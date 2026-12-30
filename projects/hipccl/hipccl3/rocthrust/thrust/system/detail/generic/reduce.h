@@ -29,13 +29,8 @@
 #include <thrust/system/detail/generic/tag.h>
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
-namespace detail
-{
-namespace generic
-{
-
 template <typename DerivedPolicy, typename InputIterator>
 THRUST_HOST_DEVICE thrust::detail::it_value_t<InputIterator>
 reduce(thrust::execution_policy<DerivedPolicy>& exec, InputIterator first, InputIterator last);
@@ -52,9 +47,23 @@ THRUST_HOST_DEVICE T reduce(
   T init,
   BinaryFunction binary_op);
 
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+template <typename DerivedPolicy, typename InputIterator, typename OutputIterator>
+THRUST_HOST_DEVICE void reduce_into(
+  thrust::execution_policy<DerivedPolicy>& exec, InputIterator first, InputIterator last, OutputIterator output);
+
+template <typename DerivedPolicy, typename InputIterator, typename OutputIterator, typename T>
+THRUST_HOST_DEVICE void reduce_into(
+  thrust::execution_policy<DerivedPolicy>& exec, InputIterator first, InputIterator last, OutputIterator output, T init);
+
+template <typename DerivedPolicy, typename InputIterator, typename OutputIterator, typename T, typename BinaryFunction>
+THRUST_HOST_DEVICE void reduce_into(
+  thrust::execution_policy<DerivedPolicy>& exec,
+  InputIterator first,
+  InputIterator last,
+  OutputIterator output,
+  T init,
+  BinaryFunction binary_op);
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END
 
 #include <thrust/system/detail/generic/reduce.inl>

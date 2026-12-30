@@ -24,12 +24,14 @@
 
 #include "rocsparse_csric0_kernel_binsearch.hpp"
 #include "rocsparse_common.hpp"
+#include "rocsparse_grid.hpp"
 #include "rocsparse_utility.hpp"
 
 namespace rocsparse
 {
     template <bool SLEEP, uint32_t BLOCKSIZE, uint32_t WF_SIZE, typename T, typename I, typename J>
-    ROCSPARSE_DEVICE_ILF void csric0_device_binsearch(J m,
+    ROCSPARSE_DEVICE_ILF void csric0_device_binsearch(int64_t block_id,
+                                                      J       m,
                                                       const I* __restrict__ csr_row_ptr,
                                                       const J* __restrict__ csr_col_ind,
                                                       T* csr_val,
@@ -45,9 +47,9 @@ namespace rocsparse
                       "WF_SIZE must be a power of two.");
         static_assert(BLOCKSIZE > 0, "BLOCKSIZE must be positive.");
         static_assert(BLOCKSIZE % WF_SIZE == 0, "BLOCKSIZE must be a multiple of WF_SIZE.");
-        const auto lid = hipThreadIdx_x & (WF_SIZE - 1);
-        const auto wid = hipThreadIdx_x / WF_SIZE;
-        const auto idx = hipBlockIdx_x * BLOCKSIZE / WF_SIZE + wid;
+        const auto    lid = hipThreadIdx_x & (WF_SIZE - 1);
+        const auto    wid = hipThreadIdx_x / WF_SIZE;
+        const int64_t idx = block_id * (BLOCKSIZE / WF_SIZE) + wid;
 
         if(idx >= m)
         {
@@ -162,8 +164,8 @@ namespace rocsparse
                 {
                     // If a match has been found, do linear combination
                     local_sum = rocsparse::fma(
-                        rocsparse::load_done_row_data(&csr_val[k]),
-                        rocsparse::conj(rocsparse::load_done_row_data(&csr_val[m])),
+                        rocsparse::load_done_row_data(&csr_val[m]),
+                        rocsparse::conj(rocsparse::load_done_row_data(&csr_val[k])),
                         local_sum);
                 }
             }
@@ -212,7 +214,8 @@ namespace rocsparse
 
     template <bool SLEEP, uint32_t BLOCKSIZE, uint32_t WF_SIZE, typename T, typename I, typename J>
     ROCSPARSE_KERNEL(BLOCKSIZE)
-    void csric0_kernel_binsearch(J m,
+    void csric0_kernel_binsearch(J       m,
+                                 int64_t batch_count,
                                  const I* __restrict__ csr_row_ptr,
                                  const J* __restrict__ csr_col_ind,
                                  T*      csr_val,
@@ -237,19 +240,38 @@ namespace rocsparse
         const double tolerance
             = (tolerance_datatype == rocsparse_datatype_f64_r) ? tolerance_64 : tolerance_32;
 
-        const auto batch_index = hipBlockIdx_y;
-        rocsparse::csric0_device_binsearch<SLEEP, BLOCKSIZE, WF_SIZE, T, I, J>(
-            m,
-            csr_row_ptr,
-            csr_col_ind,
-            csr_val + batch_index * csr_val_stride,
-            csr_diag_ind,
-            done + batch_index * done_stride,
-            map,
-            zero_pivot + batch_index * zero_pivot_stride,
-            singular_pivot + batch_index * singular_pivot_stride,
-            tolerance,
-            idx_base);
+        //
+        // grid.x is clamped, so walk the contiguous chunk of row blocks grid_x_chunk gives
+        // this block. A grid stride would deadlock, rows spin on the done flags of rows
+        // that come earlier in the map.
+        //
+        int64_t first, last;
+        rocsparse::grid_x_chunk(rocsparse::ceil_div(static_cast<int64_t>(m), BLOCKSIZE / WF_SIZE),
+                                hipGridDim_x,
+                                hipBlockIdx_x,
+                                first,
+                                last);
+
+        for(int64_t batch_index = hipBlockIdx_y; batch_index < batch_count;
+            batch_index += hipGridDim_y)
+        {
+            for(int64_t block_id = first; block_id < last; ++block_id)
+            {
+                rocsparse::csric0_device_binsearch<SLEEP, BLOCKSIZE, WF_SIZE, T, I, J>(
+                    block_id,
+                    m,
+                    csr_row_ptr,
+                    csr_col_ind,
+                    rocsparse::load_pointer(csr_val, batch_index, csr_val_stride),
+                    csr_diag_ind,
+                    rocsparse::load_pointer(done, batch_index, done_stride),
+                    map,
+                    rocsparse::load_pointer(zero_pivot, batch_index, zero_pivot_stride),
+                    rocsparse::load_pointer(singular_pivot, batch_index, singular_pivot_stride),
+                    tolerance,
+                    idx_base);
+            }
+        }
     }
 
     template <bool SLEEP, uint32_t BLOCKSIZE, uint32_t WF_SIZE, typename T, typename I, typename J>
@@ -263,9 +285,15 @@ namespace rocsparse
 
         int32_t* done_array = reinterpret_cast<int32_t*>(reinterpret_cast<char*>(buffer) + 256);
         const int64_t done_array_stride = A->rows;
+        // A zero value stride aliases every instance onto the same values.
+        const int64_t A_batch_count = (A->batch_stride == 0) ? 1 : A->batch_count;
 
-        const dim3 csric0_blocks((A->rows * handle->wavefront_size - 1) / BLOCKSIZE + 1,
-                                 A->batch_count);
+        const dim3 csric0_blocks(
+            rocsparse::get_grid_size_x(
+                handle,
+                rocsparse::ceil_div(static_cast<int64_t>(A->rows), BLOCKSIZE / WF_SIZE),
+                BLOCKSIZE),
+            rocsparse::get_grid_size_y(handle, A_batch_count));
 
         const dim3 csric0_threads(BLOCKSIZE);
 
@@ -286,6 +314,7 @@ namespace rocsparse
             0,
             handle->stream,
             A->rows,
+            A_batch_count,
             reinterpret_cast<const I*>(A->const_row_data),
             reinterpret_cast<const J*>(A->const_col_data),
             reinterpret_cast<T*>(A->val_data),

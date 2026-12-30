@@ -15,6 +15,9 @@ permissions:
 
 jobs:
   cleanup:
+    # Docs previews only support branches in this repository. Fork PRs cannot
+    # have previews to clean up and do not receive the required secrets.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Checkout docs-config only
@@ -66,8 +69,10 @@ jobs:
           RTD_TOKEN: ${{ secrets.RTD_TOKEN }}
         run: |
           branch_name="${{ github.head_ref }}"
-          # Generate slug like 'user-me-my_test_branch' from 'user/me/my_test_branch'
+          # Generate slug like 'user-me-my_test_branch' from 'user/Me/My_Test_Branch'
+          # Read the Docs lowercases version slugs, so the slug must be lowercase too
           version_slug="${branch_name//\//-}"
+          version_slug="${version_slug,,}"
 
           response=$(curl \
             --connect-timeout 180 \

@@ -8,13 +8,23 @@ All paths below are relative to the `rocke/platform/` root (with `PYTHONPATH=pyt
 
 ```text
 tests/test_rocke.py                  # unit suite: IR/lowering/transforms (most no-GPU; ~20 harness/timer tests need a GPU)
-tests/run_all.py                      # the cross-platform entrypoint (guard + byte-identity gate + pytest + ctest)
+tests/run_all.py                      # pre-merge: guard + byte identity + IR validity + arch domain + pytest + ctest
 python/rocke/examples/               # Python-owned example generators
 ../library/builders/gfx950/attention/prefill/parity_unified_attention.py   # attention parity harness (Triton/AITER vs rocKE)
-../library/builders/gfx942/attention/prefill/parity_unified_attention.py   # attention parity harness (torch reference)
-python/rocke/examples/common/ck_tile_parity.py               # small-op parity harness
+../library/builders/gfx942/attention/prefill/parity_unified_attention.py   # attention parity harness (legacy torch reference)
+python/rocke/examples/common/ck_tile_parity.py               # small-op parity harness (numpy reference)
 tests/instances/differential/run_diff.py    # C++ vs Python engine byte-identity (cross-engine parity)
+tests/CMakeLists.txt                         # stable native-test orchestrator
+tests/cmake/*.cmake                          # concern-owned native-test registrations
 ```
+
+When adding or moving a native C++ test, edit its concern-owned fragment rather
+than `tests/CMakeLists.txt`. The ownership rules, same-directory-scope rationale,
+and before/after inventory comparison recipe are in
+[`tests/README.md`](../../tests/README.md#cmake-registration-ownership).
+Installed Python CTest entries remain in `platform/CMakeLists.txt`, which
+includes `library/tests/ctest_lists.cmake`; that file owns the installed library
+CTest entries.
 
 > The upstream `python/test/test_rocke_examples.py` end-to-end harness and the
 > `example/ck_tile/dsl/<N>_*/gen.py` generators are **not** part of rocKE (they
@@ -29,24 +39,25 @@ Use the Python interpreter from your ROCm development environment:
 python
 ```
 
-Required environment:
+The host/pre-merge gates require Python 3.12 and the dependencies from
+`requirements.txt`; NumPy is the only hard runtime dependency. LLVM/COMGR-backed
+checks need the matching ROCm toolchain; a GPU is optional (how a test that needs
+one skips: [`TESTING.md` §5.4](../../../TESTING.md#54-tests-that-do-not-run-normally-one-registry)).
+This is the environment for static units, byte identity, emitted-IR validity,
+arch-domain checks, and the host parts of `tests/run_all.py`.
 
-- ROCm 7.x with `libamd_comgr` and `libamdhip64` discoverable by the dynamic linker.
-- Python 3.12 with `torch` built for ROCm.
-- AMDGPU device visible to HIP (a `gfx950` part for the default ISA). `gfx942` plus the RDNA targets `gfx1151` / `gfx1201` are also supported.
-
-Verify quickly:
+On-device numerical and parity sections additionally require ROCm 7.x with
+`libamd_comgr` and `libamdhip64` discoverable by the dynamic linker, and a GPU of
+the target under test visible to HIP. Print the target HIP launches on:
 
 ```bash
-python - <<'PY'
-import sys
-print("python", sys.version)
-import torch
-print("torch", torch.__version__, "cuda_available", torch.cuda.is_available())
-PY
+PYTHONPATH=python python -c \
+  "from rocke.runtime import hip_module as hip; print(hip.get_device_arch(hip.current_device()))"
 ```
 
-`torch.cuda.is_available() == True` is required for everything below except the static unit suite.
+rocKE adds no new torch uses ([`TESTING.md` §6](../../../TESTING.md#6-invariants--contracts));
+the remaining legacy uses, the harnesses and demos below among them, are listed in
+[`tests/tools/no_torch_allowlist.txt`](../../tests/tools/no_torch_allowlist.txt).
 
 ## Static Unit Tests
 
@@ -71,15 +82,33 @@ These tests do not require a GPU. They prove IR builds, LLVM text shape, and hel
 
 The rocKE-native cross-engine test is the byte-identity gate: it builds the C++
 engine fresh and proves the C and Python engines emit identical `.ll` for every
-kernel family, at both LLVM flavors.
+kernel family, at every supported LLVM flavor.
 
 ```bash
-python tools/check_byte_identity.py                                  # llvm20
-ROCKE_LLVM_FLAVOR=llvm22 python tools/check_byte_identity.py        # llvm22
+ROCKE_LLVM_FLAVOR=llvm20 python tools/check_byte_identity.py         # llvm20
+ROCKE_LLVM_FLAVOR=llvm22 python tools/check_byte_identity.py         # llvm22
+ROCKE_LLVM_FLAVOR=llvm23 python tools/check_byte_identity.py         # llvm23
 ```
 
-No GPU is required. For a one-shot run of the guard + gate + pytest (and ctest
-when the C++ test binaries are built), use `python tests/run_all.py`.
+No GPU is required. For the complete developer pre-merge run (guard, byte
+identity, emitted-IR validity, arch-domain warning checks, pytest, and CTest once
+native tests are built), use `python tests/run_all.py`. This is not a fast smoke:
+its unfiltered CTest phase also includes registered toolchain integration tests.
+See [`tests/README.md`](../../tests/README.md#execution-categories) for selector
+scope and focused routes. To keep the runner's build, corpus gates, and CTest
+while limiting its two pytest passes, repeat `--pytest-target` with paths or node
+IDs relative to `tests/`:
+
+```bash
+python tests/run_all.py \
+  --pytest-target tools/test_run_all.py \
+  --pytest-target core/test_arch_domain_lane.py::test_the_corpus_gate_is_green
+```
+
+The final line says `RESULT: FOCUSED GREEN`; this is an iteration result, not the
+complete pre-merge verdict. Run `python tests/run_all.py` without selectors
+before submitting a change. For a seconds-scale inner loop, invoke pytest
+itself; use the focused runner when the surrounding gates are relevant.
 
 The example generators that build HSACO + manifest and verify against a
 reference live under `python/rocke/examples/` (run them as modules, e.g.
@@ -119,7 +148,7 @@ PYTHONPATH=python python \
   python/rocke/examples/common/distribution_2d_add_demo.py --H 64 --W 128
 ```
 
-These exercise the distribution-driven `load_tile` / `store_tile` path end-to-end (build HSACO + launch + verify vs torch reference).
+These exercise the distribution-driven `load_tile` / `store_tile` path end-to-end (build HSACO + launch + verify). Both demos check against a torch reference: a legacy use on the no-torch allowlist.
 
 ## Small-Op Parity
 
@@ -128,12 +157,14 @@ PYTHONPATH=python python \
   python/rocke/examples/common/ck_tile_parity.py --op all
 ```
 
-Runs every shipped small-op against a torch reference with per-op tolerance gates. Exit non-zero if any kernel exceeds its tolerance.
+Runs every shipped small-op against a numpy reference with per-op tolerance gates. Exit non-zero if any kernel exceeds its tolerance.
 
 ## Attention Parity
 
 The attention parity harnesses live in the library, one per arch, and run as
-modules:
+modules. Both import torch (the gfx950 one for the AITER inputs and Triton
+lanes, the gfx942 one for its fp32 reference): legacy uses on the no-torch
+allowlist.
 
 ```bash
 # gfx950: Triton (AITER) vs rocKE
@@ -146,7 +177,7 @@ PYTHONPATH=python:../library \
   --set default \
   --report "${OUT_DIR:-$(mktemp -d)}"/parity.json
 
-# gfx942: rocKE vs a fp32 torch reference (no AITER)
+# gfx942: rocKE vs an fp32 torch reference (no AITER)
 PYTHONPATH=python:../library \
   python -m \
   builders.gfx942.attention.prefill.parity_unified_attention \

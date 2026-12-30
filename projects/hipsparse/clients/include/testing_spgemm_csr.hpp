@@ -26,6 +26,9 @@
 #define TESTING_SPGEMM_CSR_HPP
 
 #include "hipsparse_arguments.hpp"
+#include "hipsparse_local_descr.hpp"
+#include "hipsparse_local_handle.hpp"
+#include "hipsparse_local_spmat.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -35,301 +38,6 @@
 #include <typeinfo>
 
 using namespace hipsparse_test;
-
-template <typename I, typename J, typename T>
-void testing_spgemm_csr_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
-    int64_t              m         = 100;
-    int64_t              n         = 100;
-    int64_t              k         = 100;
-    int64_t              nnz_A     = 100;
-    int64_t              nnz_B     = 100;
-    int64_t              nnz_C     = 100;
-    int64_t              safe_size = 100;
-    float                alpha     = 0.6;
-    float                beta      = 0.2;
-    hipsparseOperation_t transA    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseOperation_t transB    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseIndexBase_t idxBaseA  = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseIndexBase_t idxBaseB  = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseIndexBase_t idxBaseC  = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseIndexType_t idxType   = HIPSPARSE_INDEX_32I;
-    hipDataType          dataType  = HIP_R_32F;
-    hipsparseSpGEMMAlg_t alg       = HIPSPARSE_SPGEMM_DEFAULT;
-
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
-
-    std::unique_ptr<spgemm_struct> unique_ptr_descr(new spgemm_struct);
-    hipsparseSpGEMMDescr_t         descr = unique_ptr_descr->descr;
-
-    auto dcsr_row_ptr_A_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_col_ind_A_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_val_A_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dcsr_row_ptr_B_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_col_ind_B_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_val_B_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dcsr_row_ptr_C_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_col_ind_C_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_val_C_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    int*   dcsr_row_ptr_A = (int*)dcsr_row_ptr_A_managed.get();
-    int*   dcsr_col_ind_A = (int*)dcsr_col_ind_A_managed.get();
-    float* dcsr_val_A     = (float*)dcsr_val_A_managed.get();
-    int*   dcsr_row_ptr_B = (int*)dcsr_row_ptr_B_managed.get();
-    int*   dcsr_col_ind_B = (int*)dcsr_col_ind_B_managed.get();
-    float* dcsr_val_B     = (float*)dcsr_val_B_managed.get();
-    int*   dcsr_row_ptr_C = (int*)dcsr_row_ptr_C_managed.get();
-    int*   dcsr_col_ind_C = (int*)dcsr_col_ind_C_managed.get();
-    float* dcsr_val_C     = (float*)dcsr_val_C_managed.get();
-    void*  dbuf           = (void*)dbuf_managed.get();
-
-    // SpGEMM structures
-    hipsparseSpMatDescr_t A, B, C;
-
-    size_t bufferSize;
-
-    // Create SpGEMM structures
-    verify_hipsparse_status_success(hipsparseCreateCsr(&A,
-                                                       m,
-                                                       k,
-                                                       nnz_A,
-                                                       dcsr_row_ptr_A,
-                                                       dcsr_col_ind_A,
-                                                       dcsr_val_A,
-                                                       idxType,
-                                                       idxType,
-                                                       idxBaseA,
-                                                       dataType),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseCreateCsr(&B,
-                                                       k,
-                                                       n,
-                                                       nnz_B,
-                                                       dcsr_row_ptr_B,
-                                                       dcsr_col_ind_B,
-                                                       dcsr_val_B,
-                                                       idxType,
-                                                       idxType,
-                                                       idxBaseB,
-                                                       dataType),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseCreateCsr(&C,
-                                                       m,
-                                                       n,
-                                                       nnz_C,
-                                                       dcsr_row_ptr_C,
-                                                       dcsr_col_ind_C,
-                                                       dcsr_val_C,
-                                                       idxType,
-                                                       idxType,
-                                                       idxBaseC,
-                                                       dataType),
-                                    "success");
-
-    // SpGEMM work estimation
-    verify_hipsparse_status_invalid_handle(hipsparseSpGEMM_workEstimation(nullptr,
-                                                                          transA,
-                                                                          transB,
-                                                                          &alpha,
-                                                                          A,
-                                                                          B,
-                                                                          &beta,
-                                                                          C,
-                                                                          dataType,
-                                                                          alg,
-                                                                          descr,
-                                                                          &bufferSize,
-                                                                          nullptr));
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_workEstimation(handle,
-                                                                           transA,
-                                                                           transB,
-                                                                           nullptr,
-                                                                           A,
-                                                                           B,
-                                                                           &beta,
-                                                                           C,
-                                                                           dataType,
-                                                                           alg,
-                                                                           descr,
-                                                                           &bufferSize,
-                                                                           nullptr),
-                                            "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_workEstimation(handle,
-                                                                           transA,
-                                                                           transB,
-                                                                           &alpha,
-                                                                           nullptr,
-                                                                           B,
-                                                                           &beta,
-                                                                           C,
-                                                                           dataType,
-                                                                           alg,
-                                                                           descr,
-                                                                           &bufferSize,
-                                                                           nullptr),
-                                            "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_workEstimation(handle,
-                                                                           transA,
-                                                                           transB,
-                                                                           &alpha,
-                                                                           A,
-                                                                           nullptr,
-                                                                           &beta,
-                                                                           C,
-                                                                           dataType,
-                                                                           alg,
-                                                                           descr,
-                                                                           &bufferSize,
-                                                                           nullptr),
-                                            "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_workEstimation(handle,
-                                                                           transA,
-                                                                           transB,
-                                                                           &alpha,
-                                                                           A,
-                                                                           B,
-                                                                           nullptr,
-                                                                           C,
-                                                                           dataType,
-                                                                           alg,
-                                                                           descr,
-                                                                           &bufferSize,
-                                                                           nullptr),
-                                            "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_workEstimation(handle,
-                                                                           transA,
-                                                                           transB,
-                                                                           &alpha,
-                                                                           A,
-                                                                           B,
-                                                                           &beta,
-                                                                           nullptr,
-                                                                           dataType,
-                                                                           alg,
-                                                                           descr,
-                                                                           &bufferSize,
-                                                                           nullptr),
-                                            "Error: C is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEMM_workEstimation(
-            handle, transA, transB, &alpha, A, B, &beta, C, dataType, alg, descr, nullptr, nullptr),
-        "Error: bufferSize is nullptr");
-
-    // SpGEMM compute
-    verify_hipsparse_status_invalid_handle(hipsparseSpGEMM_compute(
-        nullptr, transA, transB, &alpha, A, B, &beta, C, dataType, alg, descr, &bufferSize, dbuf));
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_compute(handle,
-                                                                    transA,
-                                                                    transB,
-                                                                    nullptr,
-                                                                    A,
-                                                                    B,
-                                                                    &beta,
-                                                                    C,
-                                                                    dataType,
-                                                                    alg,
-                                                                    descr,
-                                                                    &bufferSize,
-                                                                    dbuf),
-                                            "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_compute(handle,
-                                                                    transA,
-                                                                    transB,
-                                                                    &alpha,
-                                                                    nullptr,
-                                                                    B,
-                                                                    &beta,
-                                                                    C,
-                                                                    dataType,
-                                                                    alg,
-                                                                    descr,
-                                                                    &bufferSize,
-                                                                    dbuf),
-                                            "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_compute(handle,
-                                                                    transA,
-                                                                    transB,
-                                                                    &alpha,
-                                                                    A,
-                                                                    nullptr,
-                                                                    &beta,
-                                                                    C,
-                                                                    dataType,
-                                                                    alg,
-                                                                    descr,
-                                                                    &bufferSize,
-                                                                    dbuf),
-                                            "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_compute(handle,
-                                                                    transA,
-                                                                    transB,
-                                                                    &alpha,
-                                                                    A,
-                                                                    B,
-                                                                    nullptr,
-                                                                    C,
-                                                                    dataType,
-                                                                    alg,
-                                                                    descr,
-                                                                    &bufferSize,
-                                                                    dbuf),
-                                            "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_compute(handle,
-                                                                    transA,
-                                                                    transB,
-                                                                    &alpha,
-                                                                    A,
-                                                                    B,
-                                                                    &beta,
-                                                                    nullptr,
-                                                                    dataType,
-                                                                    alg,
-                                                                    descr,
-                                                                    &bufferSize,
-                                                                    dbuf),
-                                            "Error: C is nullptr");
-
-    // SpGEMM copy
-    verify_hipsparse_status_invalid_handle(hipsparseSpGEMM_copy(
-        nullptr, transA, transB, &alpha, A, B, &beta, C, dataType, alg, descr));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEMM_copy(handle, transA, transB, nullptr, A, B, &beta, C, dataType, alg, descr),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEMM_copy(
-            handle, transA, transB, &alpha, nullptr, B, &beta, C, dataType, alg, descr),
-        "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEMM_copy(
-            handle, transA, transB, &alpha, A, nullptr, &beta, C, dataType, alg, descr),
-        "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEMM_copy(
-            handle, transA, transB, &alpha, A, B, nullptr, C, dataType, alg, descr),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEMM_copy(
-            handle, transA, transB, &alpha, A, B, &beta, nullptr, dataType, alg, descr),
-        "Error: C is nullptr");
-
-    // Destruct
-    verify_hipsparse_status_success(hipsparseDestroySpMat(A), "success");
-    verify_hipsparse_status_success(hipsparseDestroySpMat(B), "success");
-    verify_hipsparse_status_success(hipsparseDestroySpMat(C), "success");
-#endif
-}
 
 template <typename I, typename J, typename T>
 void testing_spgemm_csr(Arguments argus)
@@ -354,11 +62,9 @@ void testing_spgemm_csr(Arguments argus)
     hipDataType          typeT = getDataType<T>();
 
     // hipSPARSE handles
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
+    hipsparseLocalHandle_t handle(argus);
 
-    std::unique_ptr<spgemm_struct> unique_ptr_descr(new spgemm_struct);
-    hipsparseSpGEMMDescr_t         descr = unique_ptr_descr->descr;
+    hipsparseLocalSpGEMMDescr descr;
 
     // Host structures
     std::vector<I> hcsr_row_ptr_A;
@@ -441,33 +147,14 @@ void testing_spgemm_csr(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
     // Create matrices
-    hipsparseSpMatDescr_t A, B, C1, C2;
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateCsr(&A,
-                                             m,
-                                             k,
-                                             nnz_A,
-                                             dcsr_row_ptr_A,
-                                             dcsr_col_ind_A,
-                                             dcsr_val_A,
-                                             typeI,
-                                             typeJ,
-                                             idxBaseA,
-                                             typeT));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateCsr(&B,
-                                             k,
-                                             n,
-                                             nnz_B,
-                                             dcsr_row_ptr_B,
-                                             dcsr_col_ind_B,
-                                             dcsr_val_B,
-                                             typeI,
-                                             typeJ,
-                                             idxBaseB,
-                                             typeT));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateCsr(
-        &C1, m, n, 0, dcsr_row_ptr_C_1, nullptr, nullptr, typeI, typeJ, idxBaseC, typeT));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateCsr(
-        &C2, m, n, 0, dcsr_row_ptr_C_2, nullptr, nullptr, typeI, typeJ, idxBaseC, typeT));
+    hipsparseLocalCsr A(
+        m, k, nnz_A, dcsr_row_ptr_A, dcsr_col_ind_A, dcsr_val_A, typeI, typeJ, idxBaseA, typeT);
+    hipsparseLocalCsr B(
+        k, n, nnz_B, dcsr_row_ptr_B, dcsr_col_ind_B, dcsr_val_B, typeI, typeJ, idxBaseB, typeT);
+    hipsparseLocalCsr C1(
+        m, n, 0, dcsr_row_ptr_C_1, nullptr, nullptr, typeI, typeJ, idxBaseC, typeT);
+    hipsparseLocalCsr C2(
+        m, n, 0, dcsr_row_ptr_C_2, nullptr, nullptr, typeI, typeJ, idxBaseC, typeT);
 
     // Query SpGEMM work estimation buffer
     size_t bufferSize1;
@@ -500,8 +187,8 @@ void testing_spgemm_csr(Arguments argus)
                                                          &bufferSize1,
                                                          nullptr));
 
-    void* externalBuffer1;
-    CHECK_HIP_ERROR(hipMalloc(&externalBuffer1, bufferSize1));
+    auto  externalBuffer1_managed = hipsparse_unique_ptr{device_malloc(bufferSize1), device_free};
+    void* externalBuffer1         = externalBuffer1_managed.get();
 
     // SpGEMM work estimation
     CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
@@ -564,8 +251,8 @@ void testing_spgemm_csr(Arguments argus)
                                                   &bufferSize2,
                                                   nullptr));
 
-    void* externalBuffer2;
-    CHECK_HIP_ERROR(hipMalloc(&externalBuffer2, bufferSize2));
+    auto  externalBuffer2_managed = hipsparse_unique_ptr{device_malloc(bufferSize2), device_free};
+    void* externalBuffer2         = externalBuffer2_managed.get();
 
     // SpGEMM compute
     CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
@@ -793,15 +480,7 @@ void testing_spgemm_csr(Arguments argus)
             1, nnz_C_gold, 1, hcsr_val_C_reuse_gold.data(), hcsr_val_C_1_reuse.data());
     }
 
-    // Free buffers
-    CHECK_HIP_ERROR(hipFree(externalBuffer1));
-    CHECK_HIP_ERROR(hipFree(externalBuffer2));
-
     // Clean up
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(A));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(B));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(C1));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(C2));
 #endif
 }
 

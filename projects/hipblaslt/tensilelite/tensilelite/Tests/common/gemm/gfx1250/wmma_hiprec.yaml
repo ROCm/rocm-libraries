@@ -1,0 +1,219 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# WmmaHiPrec: every value, for FP8 and for FP8 with MX block 32. DepthU 256 has two K steps per
+# loop iteration, so FlipNegate gets one loop per wave coin; DepthU 128 has one, so its loop
+# keeps the mask toggle. MIWaveTile 8x8 with DepthU 256 also hoists the flip XORs of the coin 1 loop.
+# With MIWaveTile 1x1 every WMMA of a wave writes the same accumulator.
+# BF8 and FP4 x FP8 run a subset. FP4 is on the A side: A is the flipped operand at these wave tiles.
+# Loaded by unit/test_WmmaHiPrec.py as well as common tests.
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201]
+
+GlobalParameters:
+  Architecture: gfx1250
+  NumElementsToValidate: -1
+  BoundsCheck: 0
+  KernelTime: false
+  CpuThreads: 32
+  SyncsPerBenchmark: 0
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 1
+
+BenchmarkProblems:
+- # FP8
+  - OperationType: GEMM
+    DataType: F8
+    DestDataType: B
+    ComputeDataType: S
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    UseBias: 0
+    Activation: false
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - WmmaHiPrec: [0, FlipNegate, DoubleStep]
+    - ClusterDim: [[2, 2]]
+    - InitCIterWmma: [1]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TransposeLDS: [-1]
+    - LDSTrInst: [false]
+    - LDSSegmentInterleave: [1]
+    - ScheduleIterAlg: [4]
+    - PrefetchLocalRead: [1]
+    - PrefetchGlobalRead: [2]
+    - GlobalSplitU: [1]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - VectorWidthA: [-1]
+    - VectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - SourceSwap: [true]
+    - WorkGroupMapping: [1]
+    - StoreVectorWidth: [-1]
+    - WavefrontSize: [32]
+    - Groups:
+      - - {MatrixInstruction: [16, 16, 128, 1, 1, 2, 2, 2, 2], DepthU: 256, HalfPLR: 1}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 256, HalfPLR: 1}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 128, HalfPLR: 0}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 1, 1, 2, 2], DepthU: 256, HalfPLR: 0}
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [512, 512, 1, 256]
+      - Exact: [512, 512, 1, 384]
+      - Exact: [544, 608, 1, 1056]
+      - Exact: [127, 129, 1, 640]
+      - Exact: [1024, 512, 1, 2048]
+- # FP8, MX block 32
+  - OperationType: GEMM
+    DataType: F8
+    DestDataType: B
+    ComputeDataType: S
+    HighPrecisionAccumulate: true
+    MXBlockA: 32
+    MXBlockB: 32
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    UseBias: 0
+    Activation: false
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - WmmaHiPrec: [0, FlipNegate, DoubleStep]
+    - ClusterDim: [[2, 2]]
+    - InitCIterWmma: [1]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TransposeLDS: [-1]
+    - LDSTrInst: [false]
+    - LDSSegmentInterleave: [1]
+    - ScheduleIterAlg: [4]
+    - PrefetchLocalRead: [1]
+    - PrefetchGlobalRead: [2]
+    - GlobalSplitU: [1]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - VectorWidthA: [-1]
+    - VectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - SourceSwap: [true]
+    - WorkGroupMapping: [1]
+    - StoreVectorWidth: [-1]
+    - WavefrontSize: [32]
+    - Groups:
+      - - {MatrixInstruction: [16, 16, 128, 1, 1, 2, 2, 2, 2], DepthU: 256, HalfPLR: 1}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 256, HalfPLR: 1}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 128, HalfPLR: 0}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 1, 1, 2, 2], DepthU: 256, HalfPLR: 0}
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [512, 512, 1, 256]
+      - Exact: [512, 512, 1, 384]
+      - Exact: [544, 608, 1, 1056]
+      - Exact: [127, 129, 1, 640]
+      - Exact: [1024, 512, 1, 2048]
+- # BF8
+  - OperationType: GEMM
+    DataType: B8
+    DestDataType: B
+    ComputeDataType: S
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    UseBias: 0
+    Activation: false
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - WmmaHiPrec: [FlipNegate, DoubleStep]
+    - ClusterDim: [[2, 2]]
+    - InitCIterWmma: [1]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TransposeLDS: [-1]
+    - LDSTrInst: [false]
+    - LDSSegmentInterleave: [1]
+    - ScheduleIterAlg: [4]
+    - PrefetchLocalRead: [1]
+    - PrefetchGlobalRead: [2]
+    - GlobalSplitU: [1]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - VectorWidthA: [-1]
+    - VectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - SourceSwap: [true]
+    - WorkGroupMapping: [1]
+    - StoreVectorWidth: [-1]
+    - WavefrontSize: [32]
+    - Groups:
+      - - {MatrixInstruction: [16, 16, 128, 1, 1, 2, 2, 2, 2], DepthU: 256, HalfPLR: 1}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 256, HalfPLR: 1}
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [512, 512, 1, 256]
+      - Exact: [544, 608, 1, 1056]
+      - Exact: [127, 129, 1, 640]
+- # FP4 x FP8
+  - OperationType: GEMM
+    DataType: F8
+    DataTypeA: F4
+    DataTypeB: F8
+    DestDataType: B
+    ComputeDataType: S
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    UseBias: 0
+    Activation: false
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - WmmaHiPrec: [FlipNegate, DoubleStep]
+    - ClusterDim: [[2, 2]]
+    - InitCIterWmma: [1]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TransposeLDS: [-1]
+    - LDSTrInst: [false]
+    - LDSSegmentInterleave: [1]
+    - ScheduleIterAlg: [4]
+    - PrefetchLocalRead: [1]
+    - PrefetchGlobalRead: [2]
+    - GlobalSplitU: [1]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - VectorWidthA: [-1]
+    - VectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - SourceSwap: [true]
+    - WorkGroupMapping: [1]
+    - StoreVectorWidth: [-1]
+    - WavefrontSize: [32]
+    - Groups:
+      - - {MatrixInstruction: [16, 16, 128, 1, 1, 2, 2, 2, 2], DepthU: 256, HalfPLR: 1}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 256, HalfPLR: 1}
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [512, 512, 1, 256]
+      - Exact: [544, 608, 1, 1056]
+      - Exact: [126, 130, 1, 640]  # FP4 needs even sizes

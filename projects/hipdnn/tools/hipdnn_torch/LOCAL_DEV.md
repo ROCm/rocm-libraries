@@ -21,21 +21,19 @@ hipDNN](#6-verify--prove-its-hipdnn).
 |-------|--------------------|-----------|
 | **PyTorch + ROCm SDK base** | a TheRock ROCm nightly `pip` wheel set (torch + bundled `_rocm_sdk_libraries_gfx1151`) | `pip install` into a venv |
 | **Engine plugin** (`libhip_kernel_provider.so` + the AOT `.co`/`family.json` catalog) | `hip-kernel-provider`, on the **catalog branch** | superbuild preset |
-| **Frontend bindings** (`hipdnn_frontend_python.abi3.so`) | `projects/hipdnn/python/frontend_bindings`, on **PR #10600's branch** (`users/sareeder/hipdnn-python-graph-bindings`) | standalone CMake, against an SDPA-ON frontend |
-| **Injection package** (`hipdnn_torch/`) | this directory, on the **injection branch** | run in place (no build) |
+| **Frontend bindings** (`hipdnn_frontend_python.abi3.so`) | `projects/hipdnn/python/frontend_bindings` on `develop` (graph bindings merged in #10600) | standalone CMake, against an SDPA-ON frontend |
+| **Injection package** (`hipdnn_torch/`) | this directory on `develop` (merged in #10562) | run in place (no build) |
 
-The three checkouts stay **separate on purpose** and are combined only at runtime through
+The checkouts stay **separate on purpose** and are combined only at runtime through
 `HIPDNN_TORCH_PROVIDER_SO` + the frontend on `PYTHONPATH`:
 
-- `users/brpepers/aot-catalog-engine` — the provider/engine + catalog. Never merged into
-  the injection branch.
-- `users/sareeder/hipdnn-python-graph-bindings` (**PR #10600**) — the canonical Python
-  graph bindings (rmsnorm / layernorm / sdpa / `NormFwdPhase`). This injection branch used
-  to carry its own copies of those bindings; they were **dropped** in favor of #10600, so
-  check that branch out for the `frontend_bindings/` you build in §3b.
-- `users/brpepers/hipdnn-torch-injection` — **only** this Python package now (no
-  frontend-binding commits). It calls the standard binding API #10600 exposes (e.g.
-  `SdpaAttributes.set_attn_scale(float)`, not a custom `set_attn_scale_value`).
+- `users/brpepers/aot-catalog-engine` — the provider/engine + catalog (PR #10556, **closed without
+  merging**). **This branch is not merged to `develop`**: `develop` has no `AOT_CATALOG_ENGINE`
+  engine and no `aot_catalog` tree, so the AOT sections below only apply when you build that branch.
+- Python graph bindings (rmsnorm / layernorm / sdpa / `NormFwdPhase`) — merged to `develop`
+  in #10600. Build `frontend_bindings/` (§3b) from `develop` or any branch based on it.
+- `hipdnn_torch/` — merged to `develop` in #10562. It calls the standard binding API (e.g.
+  `SdpaAttributes.set_attn_scale(float)`).
 
 > [!IMPORTANT]
 > The single hardest lesson of this bring-up: **the frontend binds to exactly one
@@ -70,8 +68,8 @@ Pick your two worktrees/checkouts and export their roots — the rest of this do
 
 ```bash
 export CAT=/path/to/worktree/aot-catalog-engine        # provider/catalog branch (also the SDPA-ON frontend)
-export INJ=/path/to/worktree/hipdnn-torch-injection    # this Python injection package
-export FE=/path/to/worktree/hipdnn-python-graph-bindings # PR #10600 (users/sareeder/...) -- the bindings
+export INJ=/path/to/worktree/hipdnn-torch-injection    # this Python injection package (`projects/hipdnn/tools/hipdnn_torch` on develop)
+export FE=/path/to/worktree/rocm-libraries             # a develop-based checkout; provides projects/hipdnn/python/frontend_bindings (#10600)
 export VENV=~/aot-ab-venv
 export SDKLIB=$(python -c "import glob,site; print(glob.glob(site.getsitepackages()[0]+'/_rocm_sdk_libraries_gfx1151/lib')[0])")
 ```
@@ -128,12 +126,11 @@ $CAT/build/lib/hipdnn_plugins/engines/arch_content/aot_catalog/gfx1151 # the 7-f
 > nm -C "$CAT/build/lib/hipdnn_plugins/engines/libhip_kernel_provider.so" | grep -iE 'layernorm|conv|pointwise|matmul|rmsnorm|sdpa' | head
 > ```
 
-### 3b. Frontend bindings (on `$FE` — PR #10600)
+### 3b. Frontend bindings (on `$FE`)
 
-The Python graph bindings come from **PR #10600**
-(`users/sareeder/hipdnn-python-graph-bindings`), *not* this injection branch — the
-injection branch dropped its own copies in favor of #10600. Check that branch out at `$FE`
-and build its `frontend_bindings/`. It references recent frontend surface — `BehaviorNote`,
+The Python graph bindings live in `projects/hipdnn/python/frontend_bindings` on `develop`
+(merged in **#10600**). Check out a `develop`-based tree at `$FE` and build its
+`frontend_bindings/`. It references recent frontend surface — `BehaviorNote`,
 the RFC-0016 `is_override_shape_enabled` graph attribute — that is **newer than what a
 several-months-old nightly's header-only frontend provides**, so build against the
 **SDPA-ON hipDNN build tree from §3a** (`$CAT/build`), not the pip nightly's stale
@@ -252,8 +249,10 @@ python -c "import hipdnn_torch; print(hipdnn_torch.provider_ready())"   # -> Tru
 cd "$INJ/projects/hipdnn/tools/hipdnn_torch"
 python -m pytest tests/ -q
 ```
-`tests/test_gates.py` runs on CPU (no GPU/provider needed) and pins the two legitimate
-native-routing stops (non-CUDA tensor, unmappable dtype) plus the pure translation
+`tests/test_gates.py` runs on CPU (no GPU/provider needed) and pins the native-routing
+stops (non-CUDA tensor, SDPA's key/value/mask off the query's device, unmappable dtype,
+and — for every op except SDPA — the grad stop: grad enabled with an operand that
+requires grad) plus the pure translation
 helpers (`_ntuple`/`_resolve_pads` padding math, the `[1,…,1,*ns]` scale-view builder,
 the N-D matmul operand builder, the gelu/silu `_mode` map) — it asserts **no** capability
 declines, because there are none under the pure-passthrough contract.
@@ -261,6 +260,22 @@ declines, because there are none under the pure-passthrough contract.
 that the census shows **`aot>0`** (it routed, not fell back) *and* the result matches
 native within the dtype tolerance, across the newly translated paths (N-D linear, grouped
 conv, `'same'` padding, causal SDPA on permuted views, multi-axis LayerNorm/RMSNorm).
+
+Alongside `test_gates.py` and `test_parity.py`, the suite also has: `tests/test_census.py`
+(CPU, no torch needed) and `tests/test_sdpa_route.py` (host-only: it imports `torch`, so
+`torch` must be importable, any build, but it needs no GPU or provider);
+`tests/test_sdpa_bwd_parity.py`,
+`tests/test_sdpa_bwd_hf.py`, `tests/test_sdpa_autocast.py` and `tests/test_training_gate.py`,
+GPU-only like `test_parity.py`; and the subprocess helper `tests/_sdpa_bwd_subproc.py` (not
+collected directly — the GPU parity tests launch it with `sys.executable`). The GPU
+backward tests read one environment variable to know which build-state expectation to
+assert, since the test process can't otherwise tell which provider build is loaded:
+
+| Variable | Values | Meaning |
+|----------|--------|---------|
+| `HIPDNN_TORCH_TEST_FLYDSL` | `on` / `off` | Whether the FlyDSL engines (`hipkernel:flydsl_*`) are in the build. They need the hip-kernel-provider built with `HIPKERNELPROVIDER_ENABLE_FLYDSL=ON`; the kernel ingestor alone does not provide them. Only FlyDSL serves dropout, so a test that needs a served dropout call skips cleanly unless this is `on`. The census-expectation tests, which state per shape whether a call is served or goes native, skip when it is unset: unset is neutral, never read as `on`. |
+
+With `off`, the expectation for the D=64 SDPA backward depends on the architecture, which the tests read from the device's `gcnArchName`; on an architecture they have no measured expectation for, they skip. `pytest -rs` lists every skip, so a run with the variable unset skips these tests rather than checking them.
 
 **(c) The census is the proof-of-hipDNN + the fallback ledger.** Every routed call
 increments an `aot` counter keyed by shape; every fallback increments `native` **with a
@@ -456,9 +471,9 @@ target is a build flag. Follow §§1–8 for the build, §9 for your OS, and use
 below as the invariants-and-acceptance checklist.
 
 **The three PRs** (build separately, combine only at *runtime* — see §1):
-- **#10556** `users/brpepers/aot-catalog-engine` — AOT catalog engine in `hip-kernel-provider`; rocKE AOT-creates kernels for your arch.
-- **#10600** `users/sareeder/hipdnn-python-graph-bindings` — the hipDNN Python graph bindings the injection depends on.
-- **#10562** `users/brpepers/hipdnn-torch-injection` — the `hipdnn_torch` injection package, this runbook, the pytest suite, model samples.
+- **#10556** (closed, not merged) `users/brpepers/aot-catalog-engine` — AOT catalog engine in `hip-kernel-provider`; rocKE AOT-creates kernels for your arch. Not on `develop`.
+- **#10600** (merged) — the hipDNN Python graph bindings the injection depends on.
+- **#10562** (merged) — the `hipdnn_torch` injection package, this runbook, the pytest suite, model samples.
 
 **Invariants (get these right or it silently no-ops):**
 1. **Probe the GPU first** on your candidate nightly (one `cuda` matmul) before building — nightly×driver pairing is not portable (§9, and §2/Phase 0).

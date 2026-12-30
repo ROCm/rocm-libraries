@@ -24,6 +24,7 @@
 
 #include "rocsparse_csric0_kernel_hash.hpp"
 #include "rocsparse_common.hpp"
+#include "rocsparse_grid.hpp"
 #include "rocsparse_utility.hpp"
 
 namespace rocsparse
@@ -34,7 +35,8 @@ namespace rocsparse
               typename T,
               typename I,
               typename J>
-    ROCSPARSE_DEVICE_ILF void csric0_device_hash(J m,
+    ROCSPARSE_DEVICE_ILF void csric0_device_hash(int64_t block_id,
+                                                 J       m,
                                                  const I* __restrict__ csr_row_ptr,
                                                  const J* __restrict__ csr_col_ind,
                                                  T* csr_val,
@@ -68,7 +70,7 @@ namespace rocsparse
 
         __threadfence_block();
 
-        const auto idx = hipBlockIdx_x * BLOCKSIZE / WFSIZE + wid;
+        const int64_t idx = block_id * (BLOCKSIZE / WFSIZE) + wid;
 
         // Do not run out of bounds
         if(idx >= m)
@@ -179,8 +181,10 @@ namespace rocsparse
                 // Compute hash
                 J hash = (key * 103) & (WFSIZE * HASH - 1);
 
-                // Hash operation
-                while(true)
+                // Hash operation. The kernel selection keeps an empty slot; the bound
+                // still stops a lookup after one pass should the table be full.
+#pragma unroll 4
+                for(uint32_t h = 0; h < WFSIZE * HASH; ++h)
                 {
                     if(table[hash] == -1)
                     {
@@ -192,8 +196,8 @@ namespace rocsparse
                         // Entry found, do linear combination
                         I idx     = data[hash];
                         local_sum = rocsparse::fma(
-                            rocsparse::load_done_row_data(&csr_val[k]),
-                            rocsparse::conj(rocsparse::load_done_row_data(&csr_val[idx])),
+                            rocsparse::load_done_row_data(&csr_val[idx]),
+                            rocsparse::conj(rocsparse::load_done_row_data(&csr_val[k])),
                             local_sum);
                         break;
                     }
@@ -255,7 +259,8 @@ namespace rocsparse
               typename I,
               typename J>
     ROCSPARSE_KERNEL(BLOCKSIZE)
-    void csric0_kernel_hash(J m,
+    void csric0_kernel_hash(J       m,
+                            int64_t batch_count,
                             const I* __restrict__ csr_row_ptr,
                             const J* __restrict__ csr_col_ind,
                             T*      csr_val,
@@ -279,19 +284,39 @@ namespace rocsparse
         const double tolerance
             = (tolerance_datatype == rocsparse_datatype_f64_r) ? tolerance_64 : tolerance_32;
 
-        const auto batch_index = hipBlockIdx_y;
-        rocsparse::csric0_device_hash<BLOCKSIZE, WFSIZE, HASH>(
-            m,
-            csr_row_ptr,
-            csr_col_ind,
-            csr_val + batch_index * csr_val_stride,
-            csr_diag_ind,
-            done + batch_index * done_stride,
-            map,
-            zero_pivot + batch_index * zero_pivot_stride,
-            singular_pivot + batch_index * singular_pivot_stride,
-            tolerance,
-            idx_base);
+        //
+        // grid.x is clamped, so walk the contiguous chunk of row blocks grid_x_chunk gives
+        // this block. A grid stride would deadlock, rows spin on the done flags of rows
+        // that come earlier in the map. No barrier is needed between row blocks, each
+        // wavefront only touches its own slice of the hash table.
+        //
+        int64_t first, last;
+        rocsparse::grid_x_chunk(rocsparse::ceil_div(static_cast<int64_t>(m), BLOCKSIZE / WFSIZE),
+                                hipGridDim_x,
+                                hipBlockIdx_x,
+                                first,
+                                last);
+
+        for(int64_t batch_index = hipBlockIdx_y; batch_index < batch_count;
+            batch_index += hipGridDim_y)
+        {
+            for(int64_t block_id = first; block_id < last; ++block_id)
+            {
+                rocsparse::csric0_device_hash<BLOCKSIZE, WFSIZE, HASH>(
+                    block_id,
+                    m,
+                    csr_row_ptr,
+                    csr_col_ind,
+                    rocsparse::load_pointer(csr_val, batch_index, csr_val_stride),
+                    csr_diag_ind,
+                    rocsparse::load_pointer(done, batch_index, done_stride),
+                    map,
+                    rocsparse::load_pointer(zero_pivot, batch_index, zero_pivot_stride),
+                    rocsparse::load_pointer(singular_pivot, batch_index, singular_pivot_stride),
+                    tolerance,
+                    idx_base);
+            }
+        }
     }
 
     template <uint32_t BLOCKSIZE,
@@ -311,9 +336,15 @@ namespace rocsparse
         // done array
         int32_t* done_array = reinterpret_cast<int32_t*>(reinterpret_cast<char*>(buffer) + 256);
         const int64_t done_array_stride = A->rows;
-        const dim3    csric0_blocks((A->rows * handle->wavefront_size - 1) / BLOCKSIZE + 1,
-                                 A->batch_count);
-        const dim3    csric0_threads(BLOCKSIZE);
+        // A zero value stride aliases every instance onto the same values.
+        const int64_t A_batch_count = (A->batch_stride == 0) ? 1 : A->batch_count;
+        const dim3    csric0_blocks(
+            rocsparse::get_grid_size_x(
+                handle,
+                rocsparse::ceil_div(static_cast<int64_t>(A->rows), BLOCKSIZE / WFSIZE),
+                BLOCKSIZE),
+            rocsparse::get_grid_size_y(handle, A_batch_count));
+        const dim3 csric0_threads(BLOCKSIZE);
 
         auto                         numeric_exact = csric0_info->get_singularity_numeric_exact();
         auto                         numeric_near  = csric0_info->get_singularity_numeric_near();
@@ -332,6 +363,7 @@ namespace rocsparse
             0,
             handle->stream,
             static_cast<J>(A->rows),
+            A_batch_count,
             reinterpret_cast<const I*>(A->const_row_data),
             reinterpret_cast<const J*>(A->const_col_data),
             reinterpret_cast<T*>(A->val_data),
@@ -445,33 +477,38 @@ namespace rocsparse
         THROW_IF_ROCSPARSE_ERROR(rocsparse_status_internal_error);
     }
 
-    template <uint32_t... V, typename... P>
+    // The table of a wavefront has WF_SIZE * HASH slots and must keep at least one empty
+    // slot, so on a wavefront of 32 a row of exactly 32 * HASH entries takes the next size.
+    template <uint32_t BLOCKSIZE, uint32_t WF_SIZE, typename... P>
     static csric0_kernel_launch_t transform_mxnnz(const int32_t max_nnz, P... p)
     {
-        if(max_nnz <= 32)
+        const auto fits = [max_nnz](int32_t hash) {
+            return max_nnz <= 32 * hash && max_nnz < int32_t(WF_SIZE) * hash;
+        };
+        if(fits(1))
         {
-            return rocsparse::transform_t_type<V..., 1>(std::forward<P>(p)...);
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 1>(std::forward<P>(p)...);
         }
-        else if(max_nnz <= 64)
+        else if(fits(2))
         {
-            return rocsparse::transform_t_type<V..., 2>(std::forward<P>(p)...);
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 2>(std::forward<P>(p)...);
         }
-        else if(max_nnz <= 128)
+        else if(fits(4))
         {
-            return rocsparse::transform_t_type<V..., 4>(std::forward<P>(p)...);
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 4>(std::forward<P>(p)...);
         }
-        else if(max_nnz <= 256)
+        else if(fits(8))
         {
-            return rocsparse::transform_t_type<V..., 8>(std::forward<P>(p)...);
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 8>(std::forward<P>(p)...);
         }
-        else if(max_nnz <= 512)
+        else if(fits(16))
         {
-            return rocsparse::transform_t_type<V..., 16>(std::forward<P>(p)...);
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 16>(std::forward<P>(p)...);
         }
         else
         {
             THROW_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
-                                                  "max_nnz > 512 is not supported");
+                                                  "max_nnz is too large for the hash kernel");
         }
     }
 

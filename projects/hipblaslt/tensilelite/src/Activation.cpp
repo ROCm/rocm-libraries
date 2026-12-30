@@ -158,22 +158,22 @@ namespace TensileLite
 
     int getAdditionalArgNum(ActivationType d)
     {
-        std::map<ActivationType, int> argMap;
-        argMap.insert(std::pair<ActivationType, int>(ActivationType::Clippedrelu, 2));
-        argMap.insert(std::pair<ActivationType, int>(ActivationType::Leakyrelu, 1));
-        argMap.insert(std::pair<ActivationType, int>(ActivationType::Tanh, 2));
-        argMap.insert(std::pair<ActivationType, int>(ActivationType::Geluscaling, 1));
-        if(d == ActivationType::All)
+        // Match ActivationType.getAdditionalArgNum() in the kernel generator.
+        // Each runtime-dispatched family reserves space for the largest activation.
+        switch(d)
         {
-            int maxArgs = 0;
-            for(auto iter = argMap.begin(); iter != argMap.end(); iter++)
-                maxArgs = std::max(maxArgs, iter->second);
-            return maxArgs;
+        case ActivationType::Clippedrelu:
+        case ActivationType::Tanh:
+        case ActivationType::Clamp:
+        case ActivationType::All:
+        case ActivationType::Hipblaslt_all:
+            return 2;
+        case ActivationType::Leakyrelu:
+        case ActivationType::Geluscaling:
+        case ActivationType::Swish:
+            return 1;
+        default:
+            return 0;
         }
-        auto iter = argMap.find(d);
-        if(iter != argMap.end())
-            return iter->second;
-
-        return 0;
     }
 }

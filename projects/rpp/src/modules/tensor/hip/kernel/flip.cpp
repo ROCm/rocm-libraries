@@ -24,6 +24,69 @@ SOFTWARE.
 
 #include "hip_tensor_executors.hpp"
 
+// Single-channel NHWC kernel (C=1) - processes 8 pixels per thread
+template <typename T>
+__global__ void flip_pkd1_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstPtr, uint2 dstStridesNH,
+                                     uint2 dstDimsWH, unsigned int* horizontalTensor,
+                                     unsigned int* verticalTensor, RpptROIPtr roiTensorPtrSrc) {
+    int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
+    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
+    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
+
+    int roiWidth = roiTensorPtrSrc[id_z].ltrbROI.rb.x - roiTensorPtrSrc[id_z].ltrbROI.lt.x + 1;
+    int roiHeight = roiTensorPtrSrc[id_z].ltrbROI.rb.y - roiTensorPtrSrc[id_z].ltrbROI.lt.y + 1;
+
+    if ((id_y >= (int)dstDimsWH.y) || (id_x >= (int)dstDimsWH.x) || (id_y >= roiHeight) ||
+        (id_x >= roiWidth)) {
+        return;
+    }
+
+    uint dstIdx = (id_z * dstStridesNH.x) + (id_y * dstStridesNH.y) + id_x;
+    d_float8 pix_f8;
+    uint srcIdx = id_z * srcStridesNH.x;
+    uint horizontalFlag = horizontalTensor[id_z];
+    uint verticalFlag = verticalTensor[id_z];
+
+    // Partial block: last block of a row that extends past roiWidth, but only when id_x > 0
+    // (so dstIdx adjustment doesn't underflow). For narrow ROIs where roiWidth < 8 and id_x == 0,
+    // we use the normal path and rely on padded row storage to absorb the overwrite.
+    bool isPartialBlock = (id_x > 0) && ((id_x + 8) > roiWidth);
+    int partialOffset = isPartialBlock ? (id_x + 8 - roiWidth) : 0;
+
+    if (horizontalFlag == 0 && verticalFlag == 0) {
+        srcIdx += ((id_y + roiTensorPtrSrc[id_z].ltrbROI.lt.y) * srcStridesNH.y) +
+                  (id_x + roiTensorPtrSrc[id_z].ltrbROI.lt.x);
+        rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &pix_f8);
+    } else if (horizontalFlag == 1 && verticalFlag == 1) {
+        if (isPartialBlock) {
+            srcIdx += ((roiTensorPtrSrc[id_z].ltrbROI.rb.y - id_y) * srcStridesNH.y) +
+                      roiTensorPtrSrc[id_z].ltrbROI.lt.x;
+            dstIdx -= partialOffset;
+        } else {
+            srcIdx += ((roiTensorPtrSrc[id_z].ltrbROI.rb.y - id_y) * srcStridesNH.y) +
+                      (roiTensorPtrSrc[id_z].ltrbROI.rb.x - id_x - 7);
+        }
+        rpp_hip_load8_and_unpack_to_float8_mirror(srcPtr + srcIdx, &pix_f8);
+    } else if (horizontalFlag == 1) {
+        if (isPartialBlock) {
+            srcIdx += ((id_y + roiTensorPtrSrc[id_z].ltrbROI.lt.y) * srcStridesNH.y) +
+                      roiTensorPtrSrc[id_z].ltrbROI.lt.x;
+            dstIdx -= partialOffset;
+        } else {
+            srcIdx += ((id_y + roiTensorPtrSrc[id_z].ltrbROI.lt.y) * srcStridesNH.y) +
+                      (roiTensorPtrSrc[id_z].ltrbROI.rb.x - id_x - 7);
+        }
+        rpp_hip_load8_and_unpack_to_float8_mirror(srcPtr + srcIdx, &pix_f8);
+    } else {
+        srcIdx += ((roiTensorPtrSrc[id_z].ltrbROI.rb.y - id_y) * srcStridesNH.y) +
+                  (id_x + roiTensorPtrSrc[id_z].ltrbROI.lt.x);
+        rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &pix_f8);
+    }
+
+    rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &pix_f8);
+}
+
+// 3-channel NHWC kernel (C=3) - processes 8 pixels (24 elements) per thread
 template <typename T>
 __global__ void flip_pkd_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstPtr, uint2 dstStridesNH,
                                     uint2 dstDimsWH, unsigned int* horizontalTensor,
@@ -32,7 +95,9 @@ __global__ void flip_pkd_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstPtr, ui
     int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    if ((id_y >= dstDimsWH.y) || (id_x >= dstDimsWH.x)) {
+    if ((id_y >= dstDimsWH.y) || (id_x >= dstDimsWH.x) ||
+        (id_y > roiTensorPtrSrc[id_z].ltrbROI.rb.y - roiTensorPtrSrc[id_z].ltrbROI.lt.y) ||
+        (id_x > roiTensorPtrSrc[id_z].ltrbROI.rb.x - roiTensorPtrSrc[id_z].ltrbROI.lt.x)) {
         return;
     }
 
@@ -80,7 +145,9 @@ __global__ void flip_pln_hip_tensor(T* srcPtr, uint3 srcStridesNCH, T* dstPtr, u
     int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    if ((id_y >= dstDimsWH.y) || (id_x >= dstDimsWH.x)) {
+    if ((id_y >= dstDimsWH.y) || (id_x >= dstDimsWH.x) ||
+        (id_y > roiTensorPtrSrc[id_z].ltrbROI.rb.y - roiTensorPtrSrc[id_z].ltrbROI.lt.y) ||
+        (id_x > roiTensorPtrSrc[id_z].ltrbROI.rb.x - roiTensorPtrSrc[id_z].ltrbROI.lt.x)) {
         return;
     }
 
@@ -158,7 +225,9 @@ __global__ void flip_pkd3_pln3_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstP
     int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    if ((id_y >= dstDimsWH.y) || (id_x >= dstDimsWH.x)) {
+    if ((id_y >= dstDimsWH.y) || (id_x >= dstDimsWH.x) ||
+        (id_y > roiTensorPtrSrc[id_z].ltrbROI.rb.y - roiTensorPtrSrc[id_z].ltrbROI.lt.y) ||
+        (id_x > roiTensorPtrSrc[id_z].ltrbROI.rb.x - roiTensorPtrSrc[id_z].ltrbROI.lt.x)) {
         return;
     }
 
@@ -206,7 +275,9 @@ __global__ void flip_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStridesNCH, T* dst
     int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    if ((id_y >= dstDimsWH.y) || (id_x >= dstDimsWH.x)) {
+    if ((id_y >= dstDimsWH.y) || (id_x >= dstDimsWH.x) ||
+        (id_y > roiTensorPtrSrc[id_z].ltrbROI.rb.y - roiTensorPtrSrc[id_z].ltrbROI.lt.y) ||
+        (id_x > roiTensorPtrSrc[id_z].ltrbROI.rb.x - roiTensorPtrSrc[id_z].ltrbROI.lt.x)) {
         return;
     }
 
@@ -261,16 +332,29 @@ RppStatus hip_exec_flip_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rpp
     int globalThreads_z = handle.GetBatchSize();
 
     if ((srcDescPtr->layout == RpptLayout::NHWC) && (dstDescPtr->layout == RpptLayout::NHWC)) {
-        hipLaunchKernelGGL(
-            flip_pkd_hip_tensor,
-            dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                 ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                 ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-            dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(), srcPtr,
-            make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride), dstPtr,
-            make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
-            make_uint2(dstDescPtr->w, dstDescPtr->h), horizontalTensor, verticalTensor,
-            roiTensorPtrSrc);
+        if (srcDescPtr->c == 1) {
+            hipLaunchKernelGGL(
+                flip_pkd1_hip_tensor,
+                dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
+                     ceil((float)globalThreads_y / LOCAL_THREADS_Y),
+                     ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
+                dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(),
+                srcPtr, make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride),
+                dstPtr, make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
+                make_uint2(dstDescPtr->w, dstDescPtr->h), horizontalTensor, verticalTensor,
+                roiTensorPtrSrc);
+        } else {
+            hipLaunchKernelGGL(
+                flip_pkd_hip_tensor,
+                dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
+                     ceil((float)globalThreads_y / LOCAL_THREADS_Y),
+                     ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
+                dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(),
+                srcPtr, make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride),
+                dstPtr, make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
+                make_uint2(dstDescPtr->w, dstDescPtr->h), horizontalTensor, verticalTensor,
+                roiTensorPtrSrc);
+        }
         HIP_CHECK_LAUNCH_RETURN();
     } else if ((srcDescPtr->layout == RpptLayout::NCHW) &&
                (dstDescPtr->layout == RpptLayout::NCHW)) {
@@ -338,16 +422,29 @@ RppStatus hip_exec_flip_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
     int globalThreads_z = 1;
 
     if ((srcDescPtr->layout == RpptLayout::NHWC) && (dstDescPtr->layout == RpptLayout::NHWC)) {
-        hipLaunchKernelGGL(
-            flip_pkd_hip_tensor,
-            dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                 ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                 ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-            dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(), srcPtr,
-            make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride), dstPtr,
-            make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
-            make_uint2(dstDescPtr->w, dstDescPtr->h), horizontalTensor, verticalTensor,
-            roiTensorPtrSrc);
+        if (srcDescPtr->c == 1) {
+            hipLaunchKernelGGL(
+                flip_pkd1_hip_tensor,
+                dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
+                     ceil((float)globalThreads_y / LOCAL_THREADS_Y),
+                     ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
+                dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(),
+                srcPtr, make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride),
+                dstPtr, make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
+                make_uint2(dstDescPtr->w, dstDescPtr->h), horizontalTensor, verticalTensor,
+                roiTensorPtrSrc);
+        } else {
+            hipLaunchKernelGGL(
+                flip_pkd_hip_tensor,
+                dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
+                     ceil((float)globalThreads_y / LOCAL_THREADS_Y),
+                     ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
+                dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(),
+                srcPtr, make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride),
+                dstPtr, make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
+                make_uint2(dstDescPtr->w, dstDescPtr->h), horizontalTensor, verticalTensor,
+                roiTensorPtrSrc);
+        }
         HIP_CHECK_LAUNCH_RETURN();
     } else if ((srcDescPtr->layout == RpptLayout::NCHW) &&
                (dstDescPtr->layout == RpptLayout::NCHW)) {

@@ -103,7 +103,7 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, CK_MIN_BLOCK_PER_CU)
         const ComputePtrOffsetOfN compute_ptr_offset_of_n,
         const index_t KBatch)
 {
-#if defined(__gfx9__) || defined(__gfx11__) || defined(__gfx12__)
+#if defined(__gfx9__) || defined(__gfx11__) || defined(__gfx12__) || defined(__gfx117__)
     if constexpr(GridwiseGemm::template IsValidCompilationParameter<OutElementOp>())
     {
         // offset base pointer for each work-group
@@ -183,8 +183,7 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, CK_MIN_BLOCK_PER_CU)
                 gemm_kernel_args[group_id].e_grid_desc_mblock_mperblock_nblock_nperblock_,
                 gemm_kernel_args[group_id].block_2_ctile_map_,
                 KBatch,
-                k_idx,
-                gemm_kernel_args[group_id].e_grid_desc_m_n_);
+                k_idx);
         }
         else
         {
@@ -205,8 +204,7 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, CK_MIN_BLOCK_PER_CU)
                     gemm_kernel_args[group_id].e_grid_desc_mblock_mperblock_nblock_nperblock_,
                     gemm_kernel_args[group_id].block_2_ctile_map_,
                     KBatch,
-                    k_idx,
-                    gemm_kernel_args[group_id].e_grid_desc_m_n_);
+                    k_idx);
             }
             else
             {
@@ -225,8 +223,7 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, CK_MIN_BLOCK_PER_CU)
                     gemm_kernel_args[group_id].e_grid_desc_mblock_mperblock_nblock_nperblock_,
                     gemm_kernel_args[group_id].block_2_ctile_map_,
                     KBatch,
-                    k_idx,
-                    gemm_kernel_args[group_id].e_grid_desc_m_n_);
+                    k_idx);
             }
         }
     }
@@ -839,17 +836,7 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffle_v1
               input_right_pads_{input_right_pads},
               k_batch_{split_k}
         {
-            stride_overflow             = stride_overflow_in;
-            bool image_covered_dilation = true;
-            bool image_covered_strides  = true;
-            for(index_t d = 0; d < NDimSpatial; d++)
-            {
-                // If dilation and stride is not equal to  the we will have some empty places
-                image_covered_dilation &=
-                    conv_filter_dilations[d] == 1 || conv_filter_strides[d] == 1;
-                // If stride is larger than windows size then we will have some empty places
-                image_covered_strides &= conv_filter_strides[d] <= b_g_k_c_xs_lengths[d + I3];
-            }
+            stride_overflow          = stride_overflow_in;
             bool if_d_is_output_mem  = false;
             const void* out_mem_void = static_cast<const void*>(p_e);
             static_for<0, NumDTensor, 1>{}([&](auto i) {
@@ -859,10 +846,16 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffle_v1
                 }
             });
 
-            bwd_needs_zero_out = k_batch_ > 1 || !image_covered_dilation || !image_covered_strides;
-
-            // Temporary workaround untill prove/fix above conditions.
-            bwd_needs_zero_out = !if_d_is_output_mem;
+            // E must be pre-zeroed only if split-K accumulates into it or some of its pixels
+            // are not written by any of the GEMMs. If a D tensor aliases E, zeroing would destroy
+            // D.
+            bwd_needs_zero_out =
+                !if_d_is_output_mem &&
+                (k_batch_ > 1 || !IsBwdDataImageFullyWritten<NDimSpatial>(b_g_k_c_xs_lengths,
+                                                                          e_g_n_c_wis_lengths,
+                                                                          conv_filter_strides,
+                                                                          conv_filter_dilations,
+                                                                          input_left_pads));
             e_space_size_bytes =
                 ck::accumulate_n<long_index_t>(
                     e_g_n_c_wis_lengths_.begin(), NDimSpatial + I3, 1, std::multiplies<>()) *
@@ -1806,7 +1799,8 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffle_v1
 
         // gfx11 doesn't support float atomic
         // Todo: Enable splitK for gfx12
-        if((ck::is_gfx12_supported() || ck::is_gfx11_supported()) && arg.k_batch_ > 1)
+        if((ck::is_gfx12_supported() || ck::is_gfx11_supported() || ck::is_gfx117_supported()) &&
+           arg.k_batch_ > 1)
         {
             return false;
         }

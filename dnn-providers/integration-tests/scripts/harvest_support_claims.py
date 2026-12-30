@@ -59,6 +59,8 @@ Writing
    has is refused: rebase onto develop first.
 9. Nothing is written if a log was rejected or any sidecar is refused (see
    support_sidecar.py).  verify_support_claims.py checks the result.
+   SUPPORT_MATRIX_OVERVIEW.md is not re-rendered: it is refreshed apart
+   from claim changes (docs/support-matrix.md).
 
 Exit status: 0 on success, 1 if any log was rejected or a sidecar was
 refused, 2 on a usage error or when a run or develop cannot be fetched.
@@ -88,6 +90,7 @@ from typing import (
     Tuple,
 )
 
+from support_claim_schema import VALID_PLATFORMS
 from support_sidecar import (
     BUNDLE_DIR,
     Claim,
@@ -98,7 +101,6 @@ from support_sidecar import (
     sidecar_path,
 )
 
-VALID_PLATFORMS = {"linux", "windows"}
 SCHEMA_VERSION = 1
 MODES = ("enforcing", "warning_only")  # modeNames in SupportClaimReport.cpp
 
@@ -125,6 +127,10 @@ NIGHTLY_WORKFLOW = "therock-multi-arch-ci-nightly.yml"
 DEFAULT_JOBS = r"Test \w+provider\b"  # every provider's engines, on every GPU
 FETCHED_CONCLUSIONS = ("success", "failure")
 NIGHTLY_PAGE = 50
+# A run's jobs are listed this many per page. GitHub answers HTTP 502 after
+# about 10 s when a page of 100 jobs of a multi-arch run (hundreds of jobs)
+# takes longer to build; a page of 30, its default, does not.
+JOBS_PAGE = 30
 INTEGRATION_TESTS = Path(__file__).resolve().parent.parent
 
 # GitHub starts each chunk of a job log with a UTF-8 BOM.
@@ -730,7 +736,7 @@ def fetch_run(
         raise FetchError(f"run {run_id} is {status}, not completed")
     listing = gh(
         [
-            f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100",
+            f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page={JOBS_PAGE}",
             "--paginate",
             "--jq",
             ".jobs[] | {id, name, conclusion}",

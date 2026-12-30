@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2019 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -30,6 +30,7 @@
 #include "gbyte.hpp"
 #include "hipsparse.hpp"
 #include "hipsparse_arguments.hpp"
+#include "hipsparse_local_handle.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -42,75 +43,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_cscsort_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int m         = 100;
-    int n         = 100;
-    int nnz       = 100;
-    int safe_size = 100;
-
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
-
-    std::unique_ptr<descr_struct> unique_ptr_descr(new descr_struct);
-    hipsparseMatDescr_t           descr = unique_ptr_descr->descr;
-
-    size_t buffer_size = 0;
-
-    auto csc_col_ptr_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto csc_row_ind_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto perm_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto buffer_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    int*  csc_col_ptr = (int*)csc_col_ptr_managed.get();
-    int*  csc_row_ind = (int*)csc_row_ind_managed.get();
-    int*  perm        = (int*)perm_managed.get();
-    void* buffer      = (void*)buffer_managed.get();
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcscsort_bufferSizeExt(
-            handle, m, n, nnz, (int*)nullptr, csc_row_ind, &buffer_size),
-        "Error: csc_col_ptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcscsort_bufferSizeExt(
-            handle, m, n, nnz, csc_col_ptr, (int*)nullptr, &buffer_size),
-        "Error: csc_row_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcscsort_bufferSizeExt(
-            handle, m, n, nnz, csc_col_ptr, csc_row_ind, (size_t*)nullptr),
-        "Error: buffer_size is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXcscsort_bufferSizeExt(
-        (hipsparseHandle_t) nullptr, m, n, nnz, csc_col_ptr, csc_row_ind, &buffer_size));
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcscsort(handle, m, n, nnz, descr, (int*)nullptr, csc_row_ind, perm, buffer),
-        "Error: csc_col_ptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcscsort(handle, m, n, nnz, descr, csc_col_ptr, (int*)nullptr, perm, buffer),
-        "Error: csc_row_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcscsort(handle, m, n, nnz, descr, csc_col_ptr, csc_row_ind, perm, (int*)nullptr),
-        "Error: buffer is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXcscsort(handle,
-                                                              m,
-                                                              n,
-                                                              nnz,
-                                                              (hipsparseMatDescr_t) nullptr,
-                                                              csc_col_ptr,
-                                                              csc_row_ind,
-                                                              perm,
-                                                              buffer),
-                                            "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXcscsort(
-        (hipsparseHandle_t) nullptr, m, n, nnz, descr, csc_col_ptr, csc_row_ind, perm, buffer));
-#endif
-}
-
-template <typename T>
 void testing_cscsort(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)
@@ -120,8 +52,7 @@ void testing_cscsort(Arguments argus)
     hipsparseIndexBase_t idx_base = argus.baseA;
     std::string          filename = argus.filename;
 
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
+    hipsparseLocalHandle_t handle(argus);
 
     std::unique_ptr<descr_struct> unique_ptr_descr(new descr_struct);
     hipsparseMatDescr_t           descr = unique_ptr_descr->descr;

@@ -18,8 +18,6 @@ import pytest
 import numpy as np
 
 from gpu_test_helpers import (
-    HAS_GFX950,
-    GFX_TARGET,
     TileConfig,
     BPE, WAVESIZE, NUM_THREADS,
     create_writer,
@@ -30,7 +28,7 @@ from gpu_test_helpers import (
     requires_gpu,
 )
 
-from Tensile.Components.Subtile.SubtileGREmit import graTileAssignment
+from tensilelite.Components.Subtile.SubtileGREmit import graTileAssignment
 from rocisa.code import Module, TextBlock
 from rocisa.container import sgpr
 from rocisa.instruction import SMovB32, SMovB64, SWaitCnt

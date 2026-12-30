@@ -12,8 +12,8 @@ Sparse metadata is out of scope; LdsPadMetadata keeps its own narrow list.
 
 import pytest
 
-from Tensile.Common.ValidParameters import checkParametersAreValid, validParametersForArch
-from Tensile.SolutionStructs.LdsPadding import (
+from tensilelite.Common.ValidParameters import checkParametersAreValid, validParametersForArch
+from tensilelite.SolutionStructs.LdsPadding import (
     get_fp4_mt_config,
     get_fp8_mt_config,
     get_fp16_mt_config,
@@ -55,9 +55,9 @@ def _solverOutputs(mt, miWaveTile, miWaveGroup, usesTDM):
         if miWaveTile % vw:
             continue
         yield "LdsPadA", get_fp32_mt_config(
-            mt, "pad", vw, 2, miWaveGroup, 2, miWaveTile, _K_B32, usesTDM)
+            mt, "pad", vw, 2, miWaveGroup, 2, miWaveTile, _K_B32, usesTDM, lrvwTile=1)
         yield "LdsBlockSizePerPadA", get_fp32_mt_config(
-            mt, "perBlock", vw, 2, miWaveGroup, 2, miWaveTile, _K_B32, usesTDM)
+            mt, "perBlock", vw, 2, miWaveGroup, 2, miWaveTile, _K_B32, usesTDM, lrvwTile=1)
 
 
 
@@ -88,6 +88,13 @@ def test_a_and_b_share_one_list():
     # the other, so the two entries must be the same object.
     assert gfx1250Parameters["LdsPadA"] is gfx1250Parameters["LdsPadB"]
     assert gfx1250Parameters["LdsBlockSizePerPadA"] is gfx1250Parameters["LdsBlockSizePerPadB"]
+
+
+def test_gfx1251_gets_the_solver_values():
+    # gfx1251 runs the same HasWMMA_V3 LDS-pad solver, so its yaml may name the same values.
+    gfx1251Parameters = validParametersForArch("gfx1251")
+    for name in ("LdsPadA", "LdsPadB", "LdsBlockSizePerPadA", "LdsBlockSizePerPadB"):
+        assert gfx1251Parameters[name] == gfx1250Parameters[name]
 
 
 def test_other_architectures_keep_their_list():

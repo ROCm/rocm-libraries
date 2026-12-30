@@ -3,48 +3,16 @@
 
 // The API log names the data types that the library accepts.
 
+#include "scoped_env.hpp"
+
 #include <gtest/gtest.h>
 #include <hipblaslt/hipblaslt.h>
 
 #include <cstdlib>
-#include <optional>
-#include <string>
 
 namespace
 {
-    // Sets an environment variable, or unsets it for nullptr, until the end of the scope.
-    class ScopedEnv
-    {
-    public:
-        ScopedEnv(const char* name, const char* value)
-            : m_name(name)
-        {
-            if(const char* old = std::getenv(name))
-                m_saved = old;
-            set(value);
-        }
-
-        ~ScopedEnv()
-        {
-            set(m_saved ? m_saved->c_str() : nullptr);
-        }
-
-    private:
-        void set(const char* value)
-        {
-#ifdef _WIN32
-            _putenv_s(m_name, value ? value : "");
-#else
-            if(value)
-                setenv(m_name, value, 1);
-            else
-                unsetenv(m_name);
-#endif
-        }
-
-        const char*                m_name;
-        std::optional<std::string> m_saved;
-    };
+    using test_env::ScopedEnv;
 
     void createLayoutAndExit(hipDataType type)
     {
@@ -55,7 +23,7 @@ namespace
         std::exit(0);
     }
 
-    TEST(DataTypeNames, smoke_LayoutLogNamesInt32AndComplexTypes)
+    TEST(DataTypeNames, pre_checkin_LayoutLogNamesInt32AndComplexTypes)
     {
         // The logger reads its environment once per process, so each case runs in a
         // newly started copy of this binary and the test matches the copy's stderr.

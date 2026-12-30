@@ -38,9 +38,7 @@
 
 #include <hip/hip_runtime.h>
 
-#ifdef __cplusplus
 extern "C" {
-#endif
 
 /*! \ingroup aux_module
  *  \brief Create a rocblaslt handle
@@ -65,14 +63,15 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle);
  *
  *  \details
  *  \p rocblaslt_destroy destroys the rocBLASLt library context and releases all
- *  resources used by the rocBLASLt library.
+ *  resources used by the rocBLASLt library. A non-null \p handle is always
+ *  deleted; if a free fails, the status is the first failure's.
  *
  *  @param[in]
  *  handle  the handle to the rocBLASLt library context.
  *
  *  \retval rocblaslt_status_success the operation completed successfully.
- *  \retval rocblaslt_status_invalid_handle \p handle is invalid.
- *  \retval rocblaslt_status_internal_error an internal error occurred.
+ *  \retval rocblaslt_status_invalid_value \p handle is NULL.
+ *  \retval other the first free that failed, mapped from its HIP error.
  */
 rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle);
 
@@ -111,7 +110,6 @@ rocblaslt_status rocblaslt_set_sm_count_target(rocblaslt_handle handle,
 rocblaslt_status rocblaslt_get_sm_count_target(rocblaslt_handle handle,
                                                int32_t*         sm_count_target);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 /*! \ingroup aux_module
  *  \brief Bytes in one device communicator channel's flag region.
  *
@@ -124,7 +122,14 @@ rocblaslt_status rocblaslt_get_sm_count_target(rocblaslt_handle handle,
  *  addresses corrupts memory rather than returning a wrong answer.
  */
 size_t rocblaslt_device_comm_flag_block_bytes(void);
-#endif
+
+/*! \ingroup aux_module
+ *  \brief Enqueue the pending deferred-completion wait of a communicator channel on a stream.
+ *  See hipblasLtExperimentalDeviceCommWait.
+ */
+rocblaslt_status rocblaslt_device_comm_wait(rocblaslt_handle handle,
+                                            uint32_t         channel,
+                                            hipStream_t      stream);
 
 /*! \ingroup aux_module
  *  \brief Set the handle-level uniform-summation-order request.
@@ -158,6 +163,18 @@ rocblaslt_status rocblaslt_matrix_layout_create(rocblaslt_matrix_layout* matDesc
                                                 uint64_t                 rows,
                                                 uint64_t                 cols,
                                                 int64_t                  ld);
+
+/*! \ingroup aux_module
+ *  \brief Create a grouped matrix descriptor (HIPBLASLT_BATCH_MODE_GROUPED).
+ *  The arrays are device pointers with groupCount elements, or null to use the
+ *  ROWS, COLS, or LD attribute for every group.
+ */
+rocblaslt_status rocblaslt_grouped_matrix_layout_create(rocblaslt_matrix_layout* matDescr,
+                                                        hipDataType              valueType,
+                                                        int                      groupCount,
+                                                        const void*              rowsArray,
+                                                        const void*              colsArray,
+                                                        const void*              ldArray);
 
 /*! \ingroup aux_module
  *  \brief Destroy a matrix descriptor
@@ -405,7 +422,6 @@ rocblaslt_status
                                         int                               requestedAlgoCount,
                                         rocblaslt_matmul_heuristic_result heuristicResultsArray[],
                                         int*                              returnAlgoCount);
-#ifdef __cplusplus
 }
 
 void rocblaslt_init_gemmData(rocblaslt_handle       handle,
@@ -437,6 +453,11 @@ rocblaslt_status rocblaslt_matmul_get_algos_from_index_cpp(
     std::vector<int>&                               solutionIndex,
     std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults);
 
+rocblaslt_status rocblaslt_matmul_get_algos_from_uid_cpp(
+    rocblaslt_handle                                handle,
+    const std::vector<uint64_t>&                    solutionUid,
+    std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults);
+
 rocblaslt_status rocblaslt_is_algo_supported_cpp(rocblaslt_handle              handle,
                                                  rocblaslt::RocGemmType        gemmType,
                                                  std::shared_ptr<void>         gemmData,
@@ -450,7 +471,7 @@ void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
 
 void applyUniformSummationOrder(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
-                                bool                   value);
+                                int32_t                value);
 
 rocblaslt_status
     rocblaslt_algo_get_heuristic_cpp(rocblaslt_handle       handle,
@@ -458,7 +479,7 @@ rocblaslt_status
                                      std::shared_ptr<void>  gemmData,
                                      const size_t           maxWorkspaceBytes,
                                      const int32_t          streamKTileSchedulingMode,
-                                     const bool             uniformSummationOrder,
+                                     const int32_t          uniformSummationOrder,
                                      const int              requestedAlgoCount,
                                      std::vector<rocblaslt_matmul_heuristic_result>& results);
 
@@ -470,6 +491,10 @@ rocblaslt_status rocblaslt_copy_matmul(rocblaslt_matmul_desc src, rocblaslt_matm
 // as gfx1250-strict, which ROCr reports for gfx1250 A0 parts -- so it names both
 // the device-library subtree and the files inside it.
 std::string rocblaslt_internal_get_arch_name();
+
+// The same name for an explicit device ID, queried once. Throws if the ID is
+// not a visible device or its properties cannot be read.
+const std::string& rocblaslt_internal_get_arch_name(int deviceId);
 
 // for internal use of testing existence of path
 bool rocblaslt_internal_test_path(const std::string&);
@@ -501,4 +526,3 @@ std::optional<std::filesystem::path>
                                          = std::nullopt);
 
 void rocblaslt_log_error(const char* func, const char* var, const char* msg);
-#endif

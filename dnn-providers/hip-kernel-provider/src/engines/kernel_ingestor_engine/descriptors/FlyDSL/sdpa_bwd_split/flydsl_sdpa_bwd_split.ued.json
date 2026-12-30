@@ -1,0 +1,98 @@
+{
+  "version": "1.1",
+  "id": "437b907a-6fb7-5ecd-8949-a4aab90c12ea",
+  "name": "hipkernel:flydsl_sdpa_bwd_split",
+  "sdk_version": "1.7.0",
+  "graph_match": {
+    "native": "hipkernel.flydsl_sdpa_bwd_split.graph_match"
+  },
+  "shared_workspace": "ws.bytes",
+  "predict_engine": {
+    "default": "cce91ef0-6b53-5888-ab97-18aa6f8cec29",
+    "gfx1100": [
+      "fcc3882e-e33a-4684-b0ce-28212252b332"
+    ],
+    "gfx1101": [
+      "67e425f5-9c60-469c-8a36-10b9b191bf04"
+    ],
+    "gfx1150": [
+      "dedd3218-6ffd-4c04-9a30-1f5c7a7f2f8d"
+    ],
+    "gfx1151": [
+      "675b9fa0-16e5-48ab-b8e8-10d33c9dd623"
+    ],
+    "gfx1201": [
+      "f6c9f992-8d39-496f-ab58-d984db841118"
+    ],
+    "gfx90a": [
+      "2789acf5-26bd-4c08-9e80-ef47c7633177"
+    ],
+    "gfx942": [
+      "52039e43-6ae6-4d14-af52-33638813e8eb"
+    ],
+    "gfx950": [
+      "42e6f796-a4df-465a-8287-79c9205285ab"
+    ]
+  },
+  "slots": [
+    {
+      "name": "prep",
+      "metadata": "8ce86793-4738-5da1-a889-79c7848adad2",
+      "knobs": [
+        "head_dim",
+        "padded",
+        "hints",
+        "floor",
+        "vec_tail"
+      ]
+    },
+    {
+      "name": "dkdv",
+      "metadata": "df3383c6-3bca-5b83-8832-e5f237096398",
+      "knobs": [
+        "head_dim",
+        "padded",
+        "hints",
+        "floor",
+        "dform",
+        "num_waves",
+        "mfma_rows",
+        "dkv_shards",
+        "block_q",
+        "waves_per_eu",
+        "tight_registers",
+        "num_stream_buffers",
+        "gqa_pack",
+        "block_threads",
+        "block_kv",
+        "bwd_policy",
+        "split_q"
+      ]
+    },
+    {
+      "name": "dq",
+      "metadata": "8da45ce1-8683-521f-94bb-f27dfd070750",
+      "knobs": [
+        "head_dim",
+        "padded",
+        "hints",
+        "floor",
+        "dform",
+        "num_waves",
+        "block_m",
+        "block_n",
+        "mfma_rows",
+        "waves_per_eu",
+        "store_db",
+        "bias_stage",
+        "block_threads",
+        "bwd_policy",
+        "split_kv"
+      ]
+    }
+  ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ],
+  "numerical_notes": []
+}

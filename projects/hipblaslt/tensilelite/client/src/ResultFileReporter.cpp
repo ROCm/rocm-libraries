@@ -27,6 +27,8 @@
 #include <ResultFileReporter.hpp>
 #include "TimingInstrumentation.hpp"
 
+#include <Tensile/FusedA2A.hpp>
+
 #include <cstddef>
 #include <sstream>
 
@@ -37,21 +39,27 @@ namespace TensileLite
         std::shared_ptr<ResultFileReporter>
             ResultFileReporter::Default(po::variables_map const& args)
         {
+            if(args["no-results-file"].as<bool>())
+                return std::shared_ptr<ResultFileReporter>();
+
             return std::make_shared<ResultFileReporter>(
                 args["results-file"].as<std::string>(),
                 args["csv-export-extra-cols"].as<bool>(),
                 args["csv-merge-same-problems"].as<bool>(),
-                args["performance-metric"].as<PerformanceMetric>());
+                args["performance-metric"].as<PerformanceMetric>(),
+                args["fused-a2a"].as<FusedA2A>() != FusedA2A::Disabled);
         }
 
         ResultFileReporter::ResultFileReporter(std::string const& filename,
                                                bool               exportExtraCols,
                                                bool               mergeSameProblems,
-                                               PerformanceMetric  performanceMetric)
+                                               PerformanceMetric  performanceMetric,
+                                               bool               fusedA2ACols)
             : m_output(filename)
             , m_extraCol(exportExtraCols)
             , m_mergeSameProblems(mergeSameProblems)
             , m_performanceMetric(performanceMetric)
+            , m_fusedA2ACols(fusedA2ACols)
         {
             if(m_performanceMetric == PerformanceMetric::CUEfficiency)
                 m_output.setHeaderForKey(ResultKey::ProblemIndex, "GFlopsPerCU");
@@ -174,6 +182,11 @@ namespace TensileLite
                 m_output.setHeaderForKey(ResultKey::LDC, "LDC");
                 m_output.setHeaderForKey(ResultKey::LDA, "LDA");
                 m_output.setHeaderForKey(ResultKey::LDB, "LDB");
+                if(m_fusedA2ACols)
+                {
+                    m_output.setHeaderForKey(ResultKey::World, "World");
+                    m_output.setHeaderForKey(ResultKey::FusedA2AExtent, "A2AExtent");
+                }
                 m_output.setHeaderForKey(ResultKey::TotalFlops, "TotalFlops");
                 m_output.setHeaderForKey(ResultKey::GbpsBW, "GbpsBW");
 
@@ -238,17 +251,20 @@ namespace TensileLite
                 if(key.compare(ResultKey::ProblemIndex) == 0
                    || key.find("Size") != std::string::npos || key.compare(ResultKey::LDD) == 0
                    || key.compare(ResultKey::LDC) == 0 || key.compare(ResultKey::LDA) == 0
-                   || key.compare(ResultKey::LDB) == 0 || key.compare(ResultKey::TotalFlops) == 0)
+                   || key.compare(ResultKey::LDB) == 0 || key.compare(ResultKey::TotalFlops) == 0
+                   || key.compare(ResultKey::World) == 0
+                   || key.compare(ResultKey::FusedA2AExtent) == 0)
                 {
                     // these data should be the same for same problem
                     assert(oldRowIter.second == newRow[key]);
                 }
                 else if(key.compare(ResultKey::FastestGFlops) == 0)
                 {
-                    // if new row is better, update, dummy guard for -1 and empty str
-                    int64_t oldFastest
-                        = (oldRowIter.second.empty()) ? 0 : std::stoll(oldRowIter.second);
-                    int64_t newFastest = (newRow[key].empty()) ? 0 : std::stoll(newRow[key]);
+                    // if new row is better, update, dummy guard for -1 and empty str.
+                    // GFlops are fractional; compare them as such (10.7 beats 10.2).
+                    double oldFastest
+                        = (oldRowIter.second.empty()) ? 0.0 : std::stod(oldRowIter.second);
+                    double newFastest = (newRow[key].empty()) ? 0.0 : std::stod(newRow[key]);
                     if(newFastest > oldFastest)
                     {
                         oldRow[ResultKey::FastestGFlops]     = newRow[ResultKey::FastestGFlops];
@@ -261,7 +277,9 @@ namespace TensileLite
                 }
                 else if(key.compare(ResultKey::TimeUS) == 0
                         || key.compare(ResultKey::SolutionWinnerIdx) == 0
-                        || key.compare(ResultKey::SolutionWinner) == 0)
+                        || key.compare(ResultKey::SolutionWinner) == 0
+                        || key.compare(ResultKey::TilesPerCu) == 0
+                        || key.compare(ResultKey::TotalGranularity) == 0)
                 {
                     // skip, we update these together with FastestGFlops
                     continue;
@@ -278,9 +296,9 @@ namespace TensileLite
                 {
                     // these are gflops for each solution
                     // if new row is better, update. Dummy guard for -1 and empty str
-                    int64_t oldFastest
-                        = (oldRowIter.second.empty()) ? 0 : std::stoll(oldRowIter.second);
-                    int64_t newFastest = (newRow[key].empty()) ? 0 : std::stoll(newRow[key]);
+                    double oldFastest
+                        = (oldRowIter.second.empty()) ? 0.0 : std::stod(oldRowIter.second);
+                    double newFastest = (newRow[key].empty()) ? 0.0 : std::stod(newRow[key]);
                     if(newFastest > oldFastest)
                     {
                         oldRow[key] = newRow[key];

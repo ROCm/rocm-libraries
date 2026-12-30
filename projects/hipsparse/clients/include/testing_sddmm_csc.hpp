@@ -31,6 +31,8 @@
 #include "hipsparse.hpp"
 #include "hipsparse_arguments.hpp"
 #include "hipsparse_graph.hpp"
+#include "hipsparse_local_dnmat.hpp"
+#include "hipsparse_local_spmat.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -41,148 +43,6 @@
 
 using namespace hipsparse;
 using namespace hipsparse_test;
-
-template <typename I, typename J, typename T>
-void testing_sddmm_csc_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-
-    int32_t              n         = 100;
-    int32_t              m         = 100;
-    int32_t              k         = 100;
-    int64_t              nnz       = 100;
-    int32_t              safe_size = 100;
-    float                alpha     = 0.6;
-    float                beta      = 0.2;
-    hipsparseOperation_t transA    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseOperation_t transB    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseOrder_t     orderA    = HIPSPARSE_ORDER_COL;
-    hipsparseOrder_t     orderB    = HIPSPARSE_ORDER_COL;
-    hipsparseIndexBase_t idxBase   = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseIndexType_t idxTypeI  = HIPSPARSE_INDEX_64I;
-    hipsparseIndexType_t idxTypeJ  = HIPSPARSE_INDEX_32I;
-    hipDataType          dataType  = HIP_R_32F;
-    hipsparseSDDMMAlg_t  alg       = HIPSPARSE_SDDMM_ALG_DEFAULT;
-
-    hipsparseLocalHandle_t handle;
-
-    auto dptr_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int64_t) * safe_size), device_free};
-    auto dcol_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int32_t) * safe_size), device_free};
-    auto dval_managed = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dB_managed   = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dA_managed   = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    int64_t* dptr = (int64_t*)dptr_managed.get();
-    int32_t* dcol = (int32_t*)dcol_managed.get();
-    float*   dval = (float*)dval_managed.get();
-    float*   dB   = (float*)dB_managed.get();
-    float*   dA   = (float*)dA_managed.get();
-    void*    dbuf = (void*)dbuf_managed.get();
-
-    // SDDMM structures
-    hipsparseDnMatDescr_t A, B;
-    hipsparseSpMatDescr_t C;
-
-    size_t bsize;
-
-    // Create SDDMM structures
-    verify_hipsparse_status_success(hipsparseCreateDnMat(&A, m, k, m, dA, dataType, orderA),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseCreateDnMat(&B, k, n, k, dB, dataType, orderB),
-                                    "success");
-    verify_hipsparse_status_success(
-        hipsparseCreateCsc(&C, m, n, nnz, dptr, dcol, dval, idxTypeI, idxTypeJ, idxBase, dataType),
-        "success");
-
-    // SDDMM buffer
-    verify_hipsparse_status_invalid_handle(hipsparseSDDMM_bufferSize(
-        nullptr, transA, transB, &alpha, A, B, &beta, C, dataType, alg, &bsize));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_bufferSize(
-            handle, transA, transB, nullptr, A, B, &beta, C, dataType, alg, &bsize),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_bufferSize(
-            handle, transA, transB, &alpha, nullptr, B, &beta, C, dataType, alg, &bsize),
-        "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_bufferSize(
-            handle, transA, transB, &alpha, A, nullptr, &beta, C, dataType, alg, &bsize),
-        "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_bufferSize(
-            handle, transA, transB, &alpha, A, B, nullptr, C, dataType, alg, &bsize),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_bufferSize(
-            handle, transA, transB, &alpha, A, B, &beta, nullptr, dataType, alg, &bsize),
-        "Error: C is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_bufferSize(
-            handle, transA, transB, &alpha, A, B, &beta, C, dataType, alg, nullptr),
-        "Error: bsize is nullptr");
-
-    // SDDMM
-    verify_hipsparse_status_invalid_handle(hipsparseSDDMM_preprocess(
-        nullptr, transA, transB, &alpha, A, B, &beta, C, dataType, alg, dbuf));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_preprocess(
-            handle, transA, transB, nullptr, A, B, &beta, C, dataType, alg, dbuf),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_preprocess(
-            handle, transA, transB, &alpha, nullptr, B, &beta, C, dataType, alg, dbuf),
-        "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_preprocess(
-            handle, transA, transB, &alpha, A, nullptr, &beta, C, dataType, alg, dbuf),
-        "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_preprocess(
-            handle, transA, transB, &alpha, A, B, nullptr, C, dataType, alg, dbuf),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_preprocess(
-            handle, transA, transB, &alpha, A, B, &beta, nullptr, dataType, alg, dbuf),
-        "Error: C is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM_preprocess(
-            handle, transA, transB, &alpha, A, B, &beta, nullptr, dataType, alg, nullptr),
-        "Error: dbuf is nullptr");
-
-    // SDDMM
-    verify_hipsparse_status_invalid_handle(
-        hipsparseSDDMM(nullptr, transA, transB, &alpha, A, B, &beta, C, dataType, alg, dbuf));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM(handle, transA, transB, nullptr, A, B, &beta, C, dataType, alg, dbuf),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM(handle, transA, transB, &alpha, nullptr, B, &beta, C, dataType, alg, dbuf),
-        "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM(handle, transA, transB, &alpha, A, nullptr, &beta, C, dataType, alg, dbuf),
-        "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM(handle, transA, transB, &alpha, A, B, nullptr, C, dataType, alg, dbuf),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM(handle, transA, transB, &alpha, A, B, &beta, nullptr, dataType, alg, dbuf),
-        "Error: C is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSDDMM(
-            handle, transA, transB, &alpha, A, B, &beta, nullptr, dataType, alg, nullptr),
-        "Error: dbuf is nullptr");
-
-    // Destruct
-    verify_hipsparse_status_success(hipsparseDestroyDnMat(A), "success");
-    verify_hipsparse_status_success(hipsparseDestroyDnMat(B), "success");
-    verify_hipsparse_status_success(hipsparseDestroySpMat(C), "success");
-
-#endif
-}
 
 template <typename I, typename J, typename T>
 void testing_sddmm_csc(Arguments argus)
@@ -298,24 +158,20 @@ void testing_sddmm_csc(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
     // Create matrices
-    hipsparseSpMatDescr_t C1, C2;
-    CHECK_HIPSPARSE_ERROR(
-        hipsparseCreateCsc(&C1, C_m, C_n, nnz, dptr, dind, dval1, typeI, typeJ, idx_base, typeT));
-    CHECK_HIPSPARSE_ERROR(
-        hipsparseCreateCsc(&C2, C_m, C_n, nnz, dptr, dind, dval2, typeI, typeJ, idx_base, typeT));
+    hipsparseLocalCsc C1(C_m, C_n, nnz, dptr, dind, dval1, typeI, typeJ, idx_base, typeT);
+    hipsparseLocalCsc C2(C_m, C_n, nnz, dptr, dind, dval2, typeI, typeJ, idx_base, typeT);
 
     // Create dense matrices
-    hipsparseDnMatDescr_t A, B;
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnMat(&A, A_m, A_n, lda, dA, typeT, orderA));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnMat(&B, B_m, B_n, ldb, dB, typeT, orderB));
+    hipsparseLocalDnMat A(A_m, A_n, lda, dA, typeT, orderA);
+    hipsparseLocalDnMat B(B_m, B_n, ldb, dB, typeT, orderB);
 
     // Query SDDMM buffer
     size_t bufferSize;
     CHECK_HIPSPARSE_ERROR(testing::hipsparseSDDMM_bufferSize(
         handle, transA, transB, &h_alpha, A, B, &h_beta, C1, typeT, alg, &bufferSize));
 
-    void* buffer;
-    CHECK_HIP_ERROR(hipMalloc(&buffer, bufferSize));
+    auto  buffer_managed = hipsparse_unique_ptr{device_malloc(bufferSize), device_free};
+    void* buffer         = buffer_managed.get();
 
     // HIPSPARSE pointer mode host
     CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
@@ -425,13 +281,6 @@ void testing_sddmm_csc(Arguments argus)
                             display_key_t::time_ms,
                             get_gpu_time_msec(gpu_time_used));
     }
-
-    // free.
-    CHECK_HIP_ERROR(hipFree(buffer));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(C1));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(C2));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnMat(A));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnMat(B));
 
 #endif
 }

@@ -30,6 +30,8 @@
 #include "gbyte.hpp"
 #include "hipsparse_arguments.hpp"
 #include "hipsparse_graph.hpp"
+#include "hipsparse_local_dnvec.hpp"
+#include "hipsparse_local_spvec.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -38,85 +40,6 @@
 #include <typeinfo>
 
 using namespace hipsparse_test;
-
-template <typename I, typename X, typename Y, typename T>
-void testing_spvv_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
-    int64_t size = 100;
-    int64_t nnz  = 100;
-
-    T result;
-
-    hipsparseOperation_t opType      = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseIndexType_t idxType     = HIPSPARSE_INDEX_32I;
-    hipsparseIndexBase_t idxBase     = HIPSPARSE_INDEX_BASE_ZERO;
-    hipDataType          xType       = getDataType<X>();
-    hipDataType          yType       = getDataType<Y>();
-    hipDataType          computeType = getDataType<T>();
-
-    hipsparseLocalHandle_t handle;
-
-    auto dx_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(X) * nnz), device_free};
-    auto dx_ind_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * nnz), device_free};
-    auto dy_managed     = hipsparse_unique_ptr{device_malloc(sizeof(Y) * size), device_free};
-
-    X*   dx_val = (X*)dx_val_managed.get();
-    int* dx_ind = (int*)dx_ind_managed.get();
-    Y*   dy     = (Y*)dy_managed.get();
-
-    // Structures
-    hipsparseSpVecDescr_t x;
-    hipsparseDnVecDescr_t y;
-
-    verify_hipsparse_status_success(
-        hipsparseCreateSpVec(&x, size, nnz, dx_ind, dx_val, idxType, idxBase, xType), "Success");
-    verify_hipsparse_status_success(hipsparseCreateDnVec(&y, size, dy, yType), "Success");
-
-    // SpVV bufferSize
-    size_t bufferSize;
-    verify_hipsparse_status_invalid_handle(
-        hipsparseSpVV_bufferSize(nullptr, opType, x, y, &result, computeType, &bufferSize));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpVV_bufferSize(handle, opType, nullptr, y, &result, computeType, &bufferSize),
-        "Error: x is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpVV_bufferSize(handle, opType, x, nullptr, &result, computeType, &bufferSize),
-        "Error: y is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpVV_bufferSize(handle, opType, x, y, nullptr, computeType, &bufferSize),
-        "Error: result is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpVV_bufferSize(handle, opType, x, y, &result, computeType, nullptr),
-        "Error: bufferSize is nullptr");
-
-    // SpVV
-    void* buffer;
-    CHECK_HIP_ERROR(hipMalloc(&buffer, 100));
-
-    verify_hipsparse_status_invalid_handle(
-        hipsparseSpVV(nullptr, opType, x, y, &result, computeType, buffer));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpVV(handle, opType, nullptr, y, &result, computeType, buffer),
-        "Error: x is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpVV(handle, opType, x, nullptr, &result, computeType, buffer),
-        "Error: y is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpVV(handle, opType, x, y, nullptr, computeType, buffer),
-        "Error: result is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpVV(handle, opType, x, y, &result, computeType, nullptr),
-        "Error: buffer is nullptr");
-
-    // Destruct
-    verify_hipsparse_status_success(hipsparseDestroySpVec(x), "Success");
-    verify_hipsparse_status_success(hipsparseDestroyDnVec(y), "Success");
-
-    CHECK_HIP_ERROR(hipFree(buffer));
-#endif
-}
 
 template <typename I, typename X, typename Y, typename T>
 void testing_spvv(Arguments argus)
@@ -168,12 +91,8 @@ void testing_spvv(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(dy, hy.data(), sizeof(Y) * size, hipMemcpyHostToDevice));
 
     // Create structures
-    hipsparseSpVecDescr_t x;
-    hipsparseDnVecDescr_t y;
-
-    CHECK_HIPSPARSE_ERROR(
-        hipsparseCreateSpVec(&x, size, nnz, dx_ind, dx_val, idxType, idxBase, xType));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnVec(&y, size, dy, yType));
+    hipsparseLocalSpVec x(size, nnz, dx_ind, dx_val, idxType, idxBase, xType);
+    hipsparseLocalDnVec y(size, dy, yType);
 
     T hresult;
     T hresult_gold;
@@ -184,8 +103,8 @@ void testing_spvv(Arguments argus)
     CHECK_HIPSPARSE_ERROR(
         testing::hipsparseSpVV_bufferSize(handle, trans, x, y, &hresult, computeType, &bufferSize));
 
-    void* externalBuffer;
-    CHECK_HIP_ERROR(hipMalloc(&externalBuffer, bufferSize));
+    auto  externalBuffer_managed = hipsparse_unique_ptr{device_malloc(bufferSize), device_free};
+    void* externalBuffer         = externalBuffer_managed.get();
 
     if(argus.unit_check)
     {
@@ -252,12 +171,6 @@ void testing_spvv(Arguments argus)
                             display_key_t::time_ms,
                             get_gpu_time_msec(gpu_time_used));
     }
-
-    CHECK_HIP_ERROR(hipFree(externalBuffer));
-
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpVec(x));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnVec(y));
-
 #endif
 }
 

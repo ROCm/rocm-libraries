@@ -1,0 +1,23 @@
+---
+# HPTT permutation [2, 0, 4, 1, 3] of rank 5 with its three HPTT sizes (Springer, Su and Bientinesi,
+# "HPTT: A High-Performance Tensor Transposition C++ Library"; github.com/springer13/hptt,
+# benchmark/benchmark.sh). Lengths are the input extents, first mode stride-1.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+Alphas:
+  - 1.0
+Lengths:
+  - [48, 28, 48, 28, 28]
+  - [352, 4, 48, 28, 28]
+  - [48, 4, 352, 28, 28]
+Operators:
+  - [HIPTENSOR_OP_IDENTITY]
+Permuted Dims:
+  - [2, 0, 4, 1, 3]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...

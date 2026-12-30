@@ -60,6 +60,7 @@ post-processing:
   - `compare_isa.py`
   - `extract_rocke_isa.py`
   - `profile_register_usage.py`
+  - `reg_report.py` — standalone CPU-only static register-pressure and occupancy report for a bare `gfx942`/`gfx950` `.hsaco`
   - `rocm_tools.py`
 
 The `dsl_probes/` folder is the "step 3: inspect the artifact before

@@ -28,6 +28,8 @@
 #include <hip/atomic>
 // For cuda::std::__cccl_thread_sleep_for / cuda::std::__libcpp_thread_sleep_for(__ns)
 #include <hip/std/atomic>
+// For hip::std::unique_ptr in device code
+#include <hip/std/memory>
 
 // Workaround: On Windows, the HIP runtime does not dispatch kernels to the GPU
 // until hipStreamSynchronize is called on the stream. We spawn a detached
@@ -66,26 +68,27 @@ struct WorkQueue {
     // Tries to fetch and simultaneously lock the next waiting worknode. If none exists, or it's currently locked, or
     // someone else got to it first, returns nullptr.
     [[nodiscard]] __device__ WorkNode_Header *tryPop(bool shouldIncrementActiveCount) {
-        return tryPop(shouldIncrementActiveCount, atomicAdd(&popCount, 0) % queueSize);
+        return tryPop(shouldIncrementActiveCount, atomicAdd(&popCount, 0));
     }
     // Tries to fetch and simultaneously lock the next waiting worknode. If none exists, or it's currently locked, or
     // someone else got to it first, returns nullptr. Safe to use with a queue which is written to by the CPU using
     // hipMemcpy.
     [[nodiscard]] __device__ WorkNode_Header *tryPop_cpuSafe(bool shouldIncrementActiveCount) {
-        return tryPop_cpuSafe(shouldIncrementActiveCount, atomicAdd(&popCount, 0) % queueSize);
+        return tryPop_cpuSafe(shouldIncrementActiveCount, atomicAdd(&popCount, 0));
     }
     // Fetches and simultaneously lock the next waiting worknode. If the queue is empty, returns nullptr.
     [[nodiscard]] __device__ WorkNode_Header *pop(bool shouldIncrementActiveCount);
 
   private:
     __device__ void waitForSpace(uint32_t myPushCount);
-    // Tries to fetch and simultaneously lock the worknode at index. If none exists, or it's currently locked, or
-    // someone else got to it first, returns nullptr.
-    [[nodiscard]] __device__ WorkNode_Header *tryPop(bool shouldIncrementActiveCount, uint32_t index);
-    // Tries to fetch and simultaneously lock the worknode at index. If none exists, or it's currently locked, or
-    // someone else got to it first, returns nullptr. Safe to use with a queue which is written to by the CPU using
-    // hipMemcpy.
-    [[nodiscard]] __device__ WorkNode_Header *tryPop_cpuSafe(bool shouldIncrementActiveCount, uint32_t index);
+    // Tries to fetch and simultaneously lock the next waiting worknode. If none exists, or it's currently locked, or
+    // someone else got to it first, returns nullptr. cachedPopCount must be a value the caller has read from popCount,
+    // which may be out of date by now; this can't pop from anywhere but the head of the queue. It's only a parameter so
+    // tryPop_cpuSafe can reuse its own read of popCount instead of doing another one.
+    [[nodiscard]] __device__ WorkNode_Header *tryPop(bool shouldIncrementActiveCount, uint32_t cachedPopCount);
+    // Same as tryPop(shouldIncrementActiveCount, cachedPopCount), but safe to use with a queue which is written to by
+    // the CPU using hipMemcpy.
+    [[nodiscard]] __device__ WorkNode_Header *tryPop_cpuSafe(bool shouldIncrementActiveCount, uint32_t cachedPopCount);
 };
 
 // TODO: should these be static members of WorkNode_Header?
@@ -163,11 +166,16 @@ __device__ WorkNode_Header **WorkNode_Header::lock() {
     return copy_of_lts;
 }
 
-// For use in functions like get_width where the WorkNode hasn't moved anywhere, and we know *link_to_self == nullptr.
-__device__ void WorkNode_Header::unlockActive() {
+// Unlock a WorkNode by putting it at location without updating link_to_self. For use when the WorkNode goes back to
+// where it was locked from (e.g. get_width), or when link_to_self must not change (e.g. a detached WorkNode). Use
+// moveAndUnlock instead when the WorkNode is moving somewhere new.
+__device__ void WorkNode_Header::restoreAndUnlock(WorkNode_Header **location) {
+    // assert(location != nullptr);
+    // Make everything that was written while holding the lock visible before anyone else can lock the WorkNode again.
     __threadfence();
     // I think this might be a strict aliasing violation, but it's kind of unavoidable
-    atomicExch(reinterpret_cast<uintptr_t*>(&currentWorkNode[blockIdx.x]), reinterpret_cast<uintptr_t>(this));
+    [[maybe_unused]] WorkNode_Header *oldValue = reinterpret_cast<WorkNode_Header*>(
+        atomicExch(reinterpret_cast<uintptr_t*>(location), reinterpret_cast<uintptr_t>(this)));
     // assert(oldValue == nullptr);
 }
 __device__ void WorkNode_Header::moveAndUnlock(WorkNode_Header **new_location) {
@@ -179,9 +187,8 @@ __device__ void WorkNode_Header::moveAndUnlock(WorkNode_Header **new_location) {
     if (atomicAdd(reinterpret_cast<uintptr_t*>(&this->link_to_self), 0) != 0)
         atomicExch(reinterpret_cast<uintptr_t*>(&this->link_to_self), reinterpret_cast<uintptr_t>(new_location));
 
-    __threadfence();
     // Complete the unlock process by setting *new_location = this;
-    atomicExch(reinterpret_cast<uintptr_t*>(new_location), reinterpret_cast<uintptr_t>(this));
+    restoreAndUnlock(new_location);
 }
 // Signal that the caller is abdicating any responsability for freeing the WorkNode, unless the caller is the last one
 // to do so, in which case, in which case, we free ourself. Note that it is legal to call `delete this`:
@@ -240,26 +247,57 @@ __device__ void WorkQueue<queueSize>::waitForSpace(uint32_t myPushCount) {
     }
 }
 
-// Tries to fetch and simultaneously lock the worknode at index. If none exists, or it's currently locked, or someone
-// else got to it first, returns nullptr.
+// Tries to fetch and simultaneously lock the next waiting worknode. If none exists, or it's currently locked, or
+// someone else got to it first, returns nullptr. cachedPopCount must be a value the caller has read from popCount (see
+// the declaration).
 template <size_t queueSize>
-[[nodiscard]] __device__ WorkNode_Header *WorkQueue<queueSize>::tryPop(bool shouldIncrementActiveCount, uint32_t index) {
+[[nodiscard]] __device__ WorkNode_Header *WorkQueue<queueSize>::tryPop(bool shouldIncrementActiveCount, uint32_t cachedPopCount) {
+    const uint32_t index = cachedPopCount % queueSize;
     WorkNode_Header *work = WorkNode_Header::tryLockAndFetch(&queue[index]);
     if (work == nullptr) {
         return nullptr;
     }
+    // work is now locked and queue[index] is empty. If for whatever reason we're unable to successfully return work to
+    // the caller, we need to put it back where we found it. Re-inserting it is safe because nobody else can write to
+    // queue[index] in the meantime:
+    // Let q be the position work was pushed at, so index == q % queueSize, and cachedPopCount == q +/- N * queueSize.
+    //
+    // The next push into queue[index] is position q + queueSize, and waitForSpace (or waitForSpaceInCPUQueue) makes
+    // that pusher wait until popCount > q. popCount only goes from q to q + 1 through the atomicCAS below, made by a
+    // caller that read popCount == q and then took a worknode from queue[index]. That worknode can only be the one at
+    // q: the push of q + queueSize is still waiting for exactly this CAS, and the worknode at q - queueSize was taken
+    // and returned from tryPop before q was pushed (its pusher waited for popCount > q - queueSize, which by the same
+    // argument one lap earlier means it returned the worknode from q - queueSize).
+    //
+    // A caller that succeeds at this CAS returns the worknode at q from tryPop instead of putting it back, so since we
+    // just took work from queue[index], nobody has made this CAS yet. And since we hold the worknode at q and
+    // queue[index] is empty, nobody else can make it. So popCount stays <= q, and queue[index] stays empty until we put
+    // work back.
+    auto putBack = [location = &queue[index]](WorkNode_Header *node) { node->restoreAndUnlock(location); };
+    hip::std::unique_ptr<WorkNode_Header, decltype(putBack)> guard(work, putBack);
     if (shouldIncrementActiveCount) {
         atomicAdd(&activeVcoreCount, 1);
     }
     __threadfence();
-    atomicAdd(&popCount, 1);
-    return work;
+    // Only the caller holding the worknode at cachedPopCount may advance popCount. If popCount has moved on since
+    // cachedPopCount was read, another vcore popped that worknode and a pusher refilled the entry with one from a later
+    // lap. Taking it would skip a position, and the queue would hang on the entry left empty, so let guard put it back
+    // (see above for why that's safe). activeVcoreCount is incremented before popCount, as shouldKeepPollingForWork
+    // expects, so undo that too.
+    if (atomicCAS(&popCount, cachedPopCount, cachedPopCount + 1) != cachedPopCount) {
+        if (shouldIncrementActiveCount) {
+            atomicSub(&activeVcoreCount, 1);
+        }
+        return nullptr;
+    }
+    return guard.release();
 }
 
-// Tries to fetch and simultaneously lock the worknode at index. If none exists, or it's currently locked, or someone
-// else got to it first, returns nullptr. Safe to use with a queue which is written to by the CPU using hipMemcpy.
+// Same as tryPop(shouldIncrementActiveCount, cachedPopCount), but safe to use with a queue which is written to by the
+// CPU using hipMemcpy.
 template <size_t queueSize>
-__device__ WorkNode_Header *WorkQueue<queueSize>::tryPop_cpuSafe(bool shouldIncrementActiveCount, uint32_t index) {
+__device__ WorkNode_Header *WorkQueue<queueSize>::tryPop_cpuSafe(bool shouldIncrementActiveCount, uint32_t cachedPopCount) {
+    const uint32_t index = cachedPopCount % queueSize;
     // Atomic ops on device memory are only atomic with respect to the actions of other GPU cores, not the
     // asyncEngine/copy engine. In other words, the copy engine can execute a write in the middle of an atomic op. Thus,
     // if we don't have this 'if' guarding the tryPop call, it's possible for the atomicExch in tryPop to load nullptr
@@ -268,7 +306,7 @@ __device__ WorkNode_Header *WorkQueue<queueSize>::tryPop_cpuSafe(bool shouldIncr
     if (atomicAdd(reinterpret_cast<uintptr_t *>(&queue[index]), 0) == 0) {
         return nullptr;
     }
-    return tryPop(shouldIncrementActiveCount, index);
+    return tryPop(shouldIncrementActiveCount, cachedPopCount);
 
     // TODO: Are we certain that we won't see individual bytes as they get written?
     // If we do see them, then we can use the least significant bit of the pointer as a flag to indicate the write is
@@ -285,7 +323,7 @@ template <size_t queueSize>
 [[nodiscard]] __device__ WorkNode_Header *WorkQueue<queueSize>::pop(bool shouldIncrementActiveCount) {
     for (uint32_t curPopCount = atomicAdd(&popCount, 0); curPopCount < atomicAdd(&pushCount, 0);
                   curPopCount = atomicAdd(&popCount, 0)) {
-        WorkNode_Header *work = tryPop(shouldIncrementActiveCount, curPopCount % queueSize);
+        WorkNode_Header *work = tryPop(shouldIncrementActiveCount, curPopCount);
         if (work != nullptr) {
             return work;
         }
@@ -354,6 +392,21 @@ static __host__ WorkNode_Header **getCPUWorkQueueAddr() {
     return cpuWorkQueueAddr;
 }
 
+  // pushCount is written by the host while threading_main is already running. Use hipStreamWriteValue32 rather than
+  // hipMemcpyToSymbolAsync: on Navi4 (gfx12) under Windows, the running kernel was observed never to see a value
+  // written by hipMemcpyToSymbolAsync, so it never exited and anything synchronizing with mainStream (e.g. a null-stream
+  // copy) hung. This is related to, but distinct from, the issue behind sendToGPU's use of hipStreamWriteValue64
+  // (the kernel seeing partially written values): both concern how a host-initiated write becomes visible to the
+  // persistent kernel.
+static __host__ uint32_t *getCPUWorkQueuePushCountAddr() {
+    static uint32_t * const pushCountAddr = [](){
+        void *temp;
+        __LIBHIPTHREADS_HIP_CHECK__(hipGetSymbolAddress(&temp, HIP_SYMBOL(cpuWorkQueue)));
+        return &static_cast<decltype(cpuWorkQueue) *>(temp)->pushCount;
+    }();
+    return pushCountAddr;
+}
+
 static __host__ void waitForSpaceInCPUQueue(const uint32_t myPushCount) {
     for (uint32_t curPopCount = 0; myPushCount - curPopCount >= CPU_WORK_QUEUE_SIZE; ) {
         // TODO: should we put this in a different stream so the copy from Device to Host can happen at the same time as other copies from Host to Device?
@@ -375,25 +428,23 @@ static __host__ void prepDeviceForWork() {
     };
 
     bool isFirstTime = false;
-    // This bit serves 2 purposes: The lambda is a trick to run a code snippet once, then, since we have to allocate a
-    // variable for the trick anyways, and we also need some persistent memory to copy from when setting
-    // cpuWorkQueue.pushCount = -1U, we'll use temp for that purpose too.
-    static uint32_t temp = ([&isFirstTime]() {
-        // TODO: investigate using hipExtStreamCreateWithCUMask for this
-        __LIBHIPTHREADS_HIP_CHECK__(hipExtStreamCreateWithCUMask(&mainStream, sizeof(cuMask)/sizeof(cuMask[0]), cuMask));
-        isFirstTime = true;
-    }(), -1U);
+    [[maybe_unused]] static const bool initialized = [&isFirstTime]() {
+          __LIBHIPTHREADS_HIP_CHECK__(hipExtStreamCreateWithCUMask(&mainStream, sizeof(cuMask)/sizeof(cuMask[0]), cuMask));
 
-    if (isFirstTime) {
-        // Initalize numVcores, so device code can call hip::wthread::hardware_concurrency
-        static uint32_t temp2 = hip::wthread::hardware_concurrency();
-        __LIBHIPTHREADS_HIP_CHECK__(hipMemcpyToSymbolAsync(HIP_SYMBOL(numVcores), &temp2, sizeof(temp2), 0, hipMemcpyHostToDevice, getEnqueingStream()));
-    } else {
+          void *numVcoresAddr;
+          __LIBHIPTHREADS_HIP_CHECK__(hipGetSymbolAddress(&numVcoresAddr, HIP_SYMBOL(numVcores)));
+          __LIBHIPTHREADS_HIP_CHECK__(hipStreamWriteValue32(getEnqueingStream(), static_cast<uint32_t *>(numVcoresAddr), hip::wthread::hardware_concurrency(), 0));
+
+          isFirstTime = true;
+          return true;
+    }();
+
+    if (!isFirstTime){
         // Tell the device there's work coming, so threading_main doesn't immediately return. This has to happen on the
-        // EnqueingStream because notifyDeviceThereMightNotBeAnyMoreWork does its copy in that stream, and we need to make
+        // EnqueingStream because notifyDeviceThereMightNotBeAnyMoreWork does its write in that stream, and we need to make
         // sure the change made by the last wthread's destructor doesn't get over-written.
         // cpuWorkQueue.pushCount is initialized to -1U, so we don't need to do this the first time through.
-        __LIBHIPTHREADS_HIP_CHECK__(hipMemcpyToSymbolAsync(HIP_SYMBOL(cpuWorkQueue), &temp, sizeof(temp), offsetof(decltype(cpuWorkQueue), pushCount), hipMemcpyHostToDevice, getEnqueingStream()));
+        __LIBHIPTHREADS_HIP_CHECK__(hipStreamWriteValue32(getEnqueingStream(), getCPUWorkQueuePushCountAddr(), -1U, 0));
         __LIBHIPTHREADS_HIP_CHECK__(hipStreamSynchronize(getEnqueingStream()));
     }
 
@@ -421,13 +472,11 @@ static __host__ void prepDeviceForWork() {
 }
 
 static __host__ void notifyDeviceThereMightNotBeAnyMoreWork [[maybe_unused]] (bool blocking = false) {
-    // Needs to be static because the copy might not be done before we return
-    static uint32_t temp;
-    temp = cpuWorkQueuePushCount;
-    __LIBHIPTHREADS_HIP_CHECK__(hipMemcpyToSymbolAsync(HIP_SYMBOL(cpuWorkQueue), &temp, sizeof(temp), offsetof(decltype(cpuWorkQueue), pushCount), hipMemcpyHostToDevice, getEnqueingStream()));
+    __LIBHIPTHREADS_HIP_CHECK__(hipStreamWriteValue32(getEnqueingStream(), getCPUWorkQueuePushCountAddr(), cpuWorkQueuePushCount, 0));
+    // Make sure the write is actually submitted: on Windows, queued work may not reach the GPU until the stream is
+    // synchronized (see the kicker thread in prepDeviceForWork), and threading_main can't exit until it sees it.
+    __LIBHIPTHREADS_HIP_CHECK__(hipStreamSynchronize(getEnqueingStream()));
     if (blocking) {
-        // We could wait for the memcpy to finish (with hipStreamSynchronize(enqueingStream)) before
-        // synchronizing on mainStream, but there's no need.
         __LIBHIPTHREADS_HIP_CHECK__(hipStreamSynchronize(mainStream));
     }
 }
@@ -514,20 +563,27 @@ static __global__ void detachWorkNode(WorkNode_Header *oldWorkNode) {
     }
 
     oldWorkNode->link_to_self = nullptr;
+
+    // If there is a waiting worknode, lock it before the memcpy. That way oldWorkNode->next is already nullptr when
+    // it's copied, so the waiting worknode is never reachable from both oldWorkNode->next and newWorkNode->next.
+    WorkNode_Header *next = nullptr;
+    if (oldWorkNode->hasWaiting) {
+        // Lock next in case it's also in the middle of being detached.
+        next = WorkNode_Header::lockAndFetch(&oldWorkNode->next);
+    }
+
     // TODO: Technically this is not standards compliant. Even though WorkNode<T> is TriviallyCopyable, it is not a
     // StandardLayoutType, so WorkNode_Header and WorkNode<T> pointers are not interchangeable.
     hip::memcpy(newWorkNode, oldWorkNode, oldWorkNode->worknodeSize);
 
     // If there is a waiting worknode, update its link_to_self value so it points at newWorkNode->next.
     if (oldWorkNode->hasWaiting) {
-        // Lock next in case it's also in the middle of being detached.
-        WorkNode_Header *next = WorkNode_Header::lockAndFetch(&oldWorkNode->next);
         next->moveAndUnlock(&newWorkNode->next);
     }
 
-    // This does an extra unnecessary load of newWorkNode->link_to_self to check if it's null, but that's unlikely to
-    // have a major performance impact.
-    newWorkNode->moveAndUnlock(link_to_self);
+    // newWorkNode->link_to_self was copied after oldWorkNode->link_to_self was set to nullptr, which marks newWorkNode
+    // as detached. Put it where oldWorkNode was without touching link_to_self.
+    newWorkNode->restoreAndUnlock(link_to_self);
 }
 
 } // namespace internal
@@ -551,7 +607,7 @@ __device__ hip::wthread::id get_id() noexcept {
     if (threadIdx.x == 0) {
         WorkNode_Header *current = WorkNode_Header::lockAndFetch(&currentWorkNode[blockIdx.x]);
         base_vtid = current->tdata.vthread_id;
-        current->unlockActive();
+        current->restoreAndUnlock(&currentWorkNode[blockIdx.x]);
     }
     // TODO: What if only some of the fibers call this_thread::get_id()? This could deadlock. Also, what if the fiber
     // with threadIdx.x == 0 isn't one of the calling fibers?
@@ -567,7 +623,7 @@ __device__ hip::wthread::id get_id() noexcept {
     //     WorkNode_Header *current = WorkNode_Header::tryLockAndFetch(&currentWorkNode[blockIdx.x]);
     //     if (current != nullptr) {
     //         base_vtid = current->tdata.vthread_id;
-    //         current->unlockActive();
+    //         current->restoreAndUnlock(&currentWorkNode[blockIdx.x]);
     //     }
     //     __syncthreads();
     // } while (base_vtid == 0);
@@ -591,7 +647,7 @@ __device__ unsigned int get_width() noexcept {
     if (threadIdx.x == 0) {
         WorkNode_Header *current = WorkNode_Header::lockAndFetch(&currentWorkNode[blockIdx.x]);
         width = current->tdata.width;
-        current->unlockActive();
+        current->restoreAndUnlock(&currentWorkNode[blockIdx.x]);
     }
     // TODO: What if only some of the fibers call this_thread::get_width()? This could deadlock. Also, what if the fiber
     // with threadIdx.x == 0 isn't one of the calling fibers?
@@ -608,6 +664,24 @@ __device__ unsigned int get_fiber_id() noexcept {
 __host__ wthread::wthread() noexcept {
     prepDeviceForWork();
 }
+
+__host__ __device__ wthread::wthread(wthread &&other) noexcept
+#ifdef __HIP_DEVICE_COMPILE__
+    : worknode_d(other.worknode_d), cached_tdata(::std::move(other.cached_tdata)) {
+    other.worknode_d = nullptr;
+}
+#else // __HIP_DEVICE_COMPILE__
+    : worknode_d(::std::move(other.worknode_d)), cached_tdata(::std::move(other.cached_tdata)) {
+    // Unlike a typical move constructor, this one has to do more than transfer ownership. gpuThreadFromHost_counter
+    // counts live host hip::wthread objects, not owned work nodes: every host constructor increments it and every
+    // destructor decrements it, including the destructor of a moved-from object. If we didn't count the new object
+    // here, each move would leave the counter one too low; once it wraps below zero, prepDeviceForWork() never sees 0
+    // again, the persistent kernel is never launched, and join() hangs (e.g. when a std::vector<hip::wthread> grows).
+    // other is still alive and was already counted, so the counter is non-zero here and this call only increments it;
+    // it never launches the persistent kernel.
+    prepDeviceForWork();
+}
+#endif // !__HIP_DEVICE_COMPILE__
 
 __host__ __device__ wthread &wthread::operator=(wthread &&other) noexcept {
 #ifdef __HIP_DEVICE_COMPILE__

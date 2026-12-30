@@ -61,6 +61,9 @@ rocblas_status rocblas_gemm_ex_get_solutions(rocblas_handle    handle,
         if(!handle)
             return rocblas_status_invalid_handle;
 
+        if(!list_size && !handle->is_device_memory_size_query())
+            return rocblas_status_invalid_pointer;
+
         const bool HPA = compute_type == rocblas_datatype_f32_r
                          && (a_type == rocblas_datatype_f16_r || a_type == rocblas_datatype_bf16_r);
 
@@ -92,7 +95,11 @@ rocblas_status rocblas_gemm_ex_get_solutions(rocblas_handle    handle,
         if(validArgs != rocblas_status_continue)
         {
             if(validArgs == rocblas_status_success)
+            {
                 RETURN_ZERO_DEVICE_MEMORY_SIZE_IF_QUERIED(handle);
+                if(!list_array)
+                    *list_size = 0;
+            }
             return validArgs;
         }
 
@@ -110,8 +117,8 @@ rocblas_status rocblas_gemm_ex_get_solutions(rocblas_handle    handle,
             auto compute_type_string = rocblas_datatype_string(compute_type);
 
             rocblas_internal_ostream alphass, betass;
-            (void)rocblas_internal_log_trace_alpha_beta_ex(
-                compute_type, alpha, beta, alphass, betass);
+            PRINT_IF_ROCBLAS_ERROR((rocblas_internal_log_trace_alpha_beta_ex(
+                compute_type, alpha, beta, alphass, betass)));
 
             logger.log_trace(handle,
                              ROCBLAS_API_STR(rocblas_gemm_ex_get_solutions),

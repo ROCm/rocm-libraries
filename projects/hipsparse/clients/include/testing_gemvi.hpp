@@ -41,122 +41,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_gemvi_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int m   = 100;
-    int n   = 100;
-    int nnz = 100;
-    int lda = 100;
-
-    static constexpr hipsparseOperation_t opType  = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseIndexBase_t                  idxBase = HIPSPARSE_INDEX_BASE_ZERO;
-
-    T alpha = make_DataType<T>(0.6);
-    T beta  = make_DataType<T>(0.1);
-
-    hipsparseLocalHandle_t handle;
-
-    auto A_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * m * n), device_free};
-    auto x_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz), device_free};
-    auto xInd_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * nnz), device_free};
-    auto y_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * m), device_free};
-
-    T*   A    = (T*)A_managed.get();
-    T*   x    = (T*)x_managed.get();
-    int* xInd = (int*)xInd_managed.get();
-    T*   y    = (T*)y_managed.get();
-
-    // gemvi
-    void* buffer;
-    CHECK_HIP_ERROR(hipMalloc(&buffer, 100));
-
-    verify_hipsparse_status_invalid_handle(hipsparseXgemvi(
-        nullptr, opType, m, n, &alpha, A, lda, nnz, x, xInd, &beta, y, idxBase, buffer));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXgemvi(
-            handle, opType, m, n, (T*)nullptr, A, lda, nnz, x, xInd, &beta, y, idxBase, buffer),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXgemvi(handle,
-                                                            opType,
-                                                            m,
-                                                            n,
-                                                            &alpha,
-                                                            (T*)nullptr,
-                                                            lda,
-                                                            nnz,
-                                                            x,
-                                                            xInd,
-                                                            &beta,
-                                                            y,
-                                                            idxBase,
-                                                            buffer),
-                                            "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXgemvi(handle,
-                                                            opType,
-                                                            m,
-                                                            n,
-                                                            &alpha,
-                                                            A,
-                                                            lda,
-                                                            nnz,
-                                                            (T*)nullptr,
-                                                            xInd,
-                                                            &beta,
-                                                            y,
-                                                            idxBase,
-                                                            buffer),
-                                            "Error: x is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXgemvi(
-            handle, opType, m, n, &alpha, A, lda, nnz, x, nullptr, &beta, y, idxBase, buffer),
-        "Error: xInd is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXgemvi(
-            handle, opType, m, n, &alpha, A, lda, nnz, x, xInd, (T*)nullptr, y, idxBase, buffer),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXgemvi(handle,
-                                                            opType,
-                                                            m,
-                                                            n,
-                                                            &alpha,
-                                                            A,
-                                                            lda,
-                                                            nnz,
-                                                            x,
-                                                            xInd,
-                                                            &beta,
-                                                            (T*)nullptr,
-                                                            idxBase,
-                                                            buffer),
-                                            "Error: y is nullptr");
-
-    verify_hipsparse_status_invalid_size(
-        hipsparseXgemvi(
-            handle, opType, -1, n, &alpha, A, lda, nnz, x, xInd, &beta, y, idxBase, buffer),
-        "Error: m is invalid");
-    verify_hipsparse_status_invalid_size(
-        hipsparseXgemvi(
-            handle, opType, m, -1, &alpha, A, lda, nnz, x, xInd, &beta, y, idxBase, buffer),
-        "Error: n is invalid");
-    verify_hipsparse_status_invalid_size(
-        hipsparseXgemvi(
-            handle, opType, m, n, &alpha, A, -1, nnz, x, xInd, &beta, y, idxBase, buffer),
-        "Error: lda is invalid");
-    verify_hipsparse_status_invalid_size(
-        hipsparseXgemvi(
-            handle, opType, m, n, &alpha, A, lda, -1, x, xInd, &beta, y, idxBase, buffer),
-        "Error: nnz is invalid");
-    verify_hipsparse_status_invalid_size(
-        hipsparseXgemvi(
-            handle, opType, m, n, &alpha, A, lda, n + 1, x, xInd, &beta, y, idxBase, buffer),
-        "Error: nnz is invalid");
-
-    CHECK_HIP_ERROR(hipFree(buffer));
-#endif
-}
-
-template <typename T>
 void testing_gemvi(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)
@@ -211,12 +95,12 @@ void testing_gemvi(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(dA, hA.data(), sizeof(T) * m * n, hipMemcpyHostToDevice));
 
     // gemvi bufferSize
-    int   bufferSize;
-    void* externalBuffer;
+    int bufferSize;
 
     CHECK_HIPSPARSE_ERROR(
         testing::hipsparseXgemvi_bufferSize<T>(handle, trans, m, n, nnz, &bufferSize));
-    CHECK_HIP_ERROR(hipMalloc(&externalBuffer, bufferSize));
+    auto  externalBuffer_managed = hipsparse_unique_ptr{device_malloc(bufferSize), device_free};
+    void* externalBuffer         = externalBuffer_managed.get();
 
     if(argus.unit_check)
     {
@@ -331,7 +215,6 @@ void testing_gemvi(Arguments argus)
                             get_gpu_time_msec(gpu_time_used));
     }
 
-    CHECK_HIP_ERROR(hipFree(externalBuffer));
 #endif
 }
 

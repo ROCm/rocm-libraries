@@ -403,6 +403,24 @@ TEST_F(InstructionSizeCostingTest, VCvtF16F32_Dst256_Src132_DestCounts_Stays4Byt
     EXPECT_EQ(totalInstructionEncodingBytes(*inst), 4);
 }
 
+TEST_F(InstructionSizeCostingTest, VCvtFP8toF16_ScalarPromotesOnDest_PackedPromotesOnSrc) {
+    auto b = makeBuilder();
+    const auto* scalar = getMCIDByUOp(GFX::v_cvt_f16_fp8, arch);
+    const auto* packed = getMCIDByUOp(GFX::v_cvt_pk_f16_fp8, arch);
+    ASSERT_NE(scalar, nullptr);
+    ASSERT_NE(packed, nullptr);
+    const auto encodingBytes = [&](const HwInstDesc* desc, int dst, int src) {
+        auto* inst = b.create(desc);
+        inst->addDestReg(StinkyRegister("v", dst, 1));
+        inst->addSrcReg(StinkyRegister("v", src, 1));
+        return totalInstructionEncodingBytes(*inst);
+    };
+    EXPECT_EQ(encodingBytes(scalar, 128, 127), 8);
+    EXPECT_EQ(encodingBytes(scalar, 127, 128), 4);
+    EXPECT_EQ(encodingBytes(packed, 128, 127), 4);
+    EXPECT_EQ(encodingBytes(packed, 127, 128), 8);
+}
+
 TEST_F(InstructionSizeCostingTest, VCndmask_LastSrcVcc_Stays4ByteBase) {
     auto b = makeBuilder();
     const HwInstDesc* d = getMCIDByUOp(GFX::v_cndmask_b32, arch);

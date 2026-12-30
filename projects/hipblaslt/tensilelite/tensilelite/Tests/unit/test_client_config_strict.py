@@ -34,7 +34,7 @@ asserts that ``libraryFile`` is supplied; this test pins that contract.
 
 import pytest
 
-from Tensile.ClientWriter import writeClientConfigIni
+from tensilelite.ClientWriter import writeClientConfigIni
 
 pytestmark = pytest.mark.unit
 
@@ -46,6 +46,7 @@ def _invoke(sourceDir, libraryFile):
         forBenchmark        = True,
         problemSizes        = None,
         biasTypeArgs        = "",
+        scaleAlphaVecTypeArgs = "",
         factorDimArgs       = "",
         activationArgs      = "",
         icacheFlushArgs     = "",

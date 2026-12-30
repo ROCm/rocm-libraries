@@ -9,8 +9,9 @@ hipdnn_setup_version(hipdnn_plugin_sdk)
 # Set project with version
 project(hipdnn_plugin_sdk VERSION ${HIPDNN_PLUGIN_SDK_VERSION} LANGUAGES CXX)
 
-# Read data_sdk version for minimum requirement
+# Read data_sdk and flatbuffers_sdk versions for minimum requirements
 hipdnn_get_component_version(hipdnn_data_sdk HIPDNN_PLUGIN_SDK_DATA_SDK_MIN_VERSION)
+hipdnn_get_component_version(hipdnn_flatbuffers_sdk HIPDNN_PLUGIN_SDK_FLATBUFFERS_SDK_MIN_VERSION)
 
 set(HIP_DNN_PLUGIN_SDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
@@ -67,8 +68,8 @@ set(HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON "${_generic_targets_build_copy}"
     CACHE INTERNAL "Path to the generic GPU target table JSON shipped with the plugin SDK"
 )
 
-# The ingestor headers are wholly inside `#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR`, and they
-# are installed whenever it is set. Carrying the definition on the exported target is what
+# The ingestor and UHD headers are wholly inside `#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR`, and
+# they are installed whenever it is set. Carrying the definition on the exported target is what
 # makes them usable: without it a consumer that find_package()s this SDK gets the headers
 # on disk and they preprocess to nothing, so the types are simply absent with no
 # diagnostic naming the cause. INTERFACE propagates to both the build tree and the
@@ -76,10 +77,8 @@ set(HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON "${_generic_targets_build_copy}"
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     target_compile_definitions(hipdnn_plugin_sdk INTERFACE HIPDNN_ENABLE_KERNEL_INGESTOR)
 
-    # DescriptorLoader.hpp includes <nlohmann/json.hpp> directly. Today that only compiles
-    # because flatbuffers_sdk happens to add the includes transitively, and only
-    # conditionally (HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB can turn it off); this target
-    # needs its own dependency rather than relying on a sibling's implementation detail.
+    # The descriptor loader and UHD parser include <nlohmann/json.hpp> directly, even when the
+    # FlatBuffers SDK's optional JSON helpers are disabled.
     if(NOT TARGET nlohmann_json::nlohmann_json)
         hipdnn_add_dependency(nlohmann_json VERSION ${HIPDNN_NLOHMANN_JSON_VERSION})
     endif()
@@ -109,13 +108,14 @@ install(TARGETS hipdnn_plugin_sdk EXPORT hipdnn_plugin_sdk_targets COMPONENT Dev
 
 # cmake-lint: disable=E1122
 #
-# ingestor/ headers are WIP (RFC 0017); this glob is unconditional, so exclude them
-# explicitly unless the feature is enabled.
+# ingestor/ headers are WIP (RFC 0017), and heuristics/uhd/ (RFC 0019) is built on them; this
+# glob is unconditional, so exclude both explicitly unless the feature is enabled.
 set(HIP_DNN_PLUGIN_SDK_INSTALL_EXCLUDE_PATTERNS "")
 if(NOT HIPDNN_ENABLE_KERNEL_INGESTOR)
     # Matches the directory itself (not "ingestor/*"): under FILES_MATCHING, excluding
     # only the contents still creates the empty directory in the install tree.
-    list(APPEND HIP_DNN_PLUGIN_SDK_INSTALL_EXCLUDE_PATTERNS PATTERN "ingestor" EXCLUDE)
+    list(APPEND HIP_DNN_PLUGIN_SDK_INSTALL_EXCLUDE_PATTERNS PATTERN "ingestor" EXCLUDE
+         PATTERN "uhd" EXCLUDE)
 endif()
 
 install(
@@ -130,9 +130,10 @@ install(
     ${HIP_DNN_PLUGIN_SDK_INSTALL_EXCLUDE_PATTERNS}
 )
 
-# Install generated version header
+# Install generated version headers
 install(
     FILES "${CMAKE_CURRENT_BINARY_DIR}/include/hipdnn_plugin_sdk/version.h"
+          "${CMAKE_CURRENT_BINARY_DIR}/include/hipdnn_plugin_sdk/version_number.h"
     DESTINATION ${HIP_DNN_PLUGIN_SDK_INSTALL_INCLUDE_DIR}/hipdnn_plugin_sdk
     COMPONENT Development
 )
@@ -148,6 +149,16 @@ install(
     DESTINATION ${HIP_DNN_PLUGIN_SDK_INSTALL_INCLUDE_DIR}/hipdnn_plugin_sdk
     COMPONENT Development
 )
+
+# The UED JSON Schema describes descriptors only the kernel ingestor reads, so it ships
+# with the ingestor headers.
+if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+    install(
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/schemas/universal_engine_descriptor.schema.json"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/hipdnn_plugin_sdk/schemas
+        COMPONENT Development
+    )
+endif()
 
 install(EXPORT hipdnn_plugin_sdk_targets DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/hipdnn_plugin_sdk
         FILE hipdnn_plugin_sdkTargets.cmake COMPONENT Development

@@ -27,6 +27,7 @@ Runtime Compilation):
 ```
 example_engine_plugin/
 ├── CMakeLists.txt                       # Root CMake: project options, dependencies
+├── CMakePresets.json                    # Ninja debug/release configure and build presets
 ├── README.md                            # This file
 ├── README_TEMPLATE.md                   # Template README for new plugins (copy as README.md)
 ├── ai_plugin_rename_prompt.md            # AI agent prompt for copy-and-rename plugin creation
@@ -53,7 +54,7 @@ example_engine_plugin/
 │   ├── ExampleProviderContainer.hpp/cpp   # Engine registration and EngineManager
 │   ├── ExampleProviderHandle.hpp/cpp      # Plugin handle (stream, container reference)
 │   ├── ExampleProviderContext.hpp         # Execution context
-│   ├── ExampleProviderSettings.hpp        # Execution settings (reluNegativeSlope)
+│   ├── ExampleProviderSettings.hpp        # Execution settings (reluNegativeSlope, blockSize)
 │   ├── hip/                             # HIPRTC infrastructure (DI interfaces + impls)
 │   │   ├── IKernelCompiler.hpp          # Interface: compile(filename, options)
 │   │   ├── ICompiledProgram.hpp         # Interface: getRunnableKernel(name)
@@ -81,6 +82,7 @@ example_engine_plugin/
 │   │   └── MockRunnableKernel.hpp
 │   ├── TestExampleProviderContainer.cpp
 │   ├── TestExampleProviderEngine.cpp
+│   ├── TestExampleProviderHandle.cpp
 │   ├── TestReluPlanBuilder.cpp
 │   ├── TestReluPlan.cpp
 │   ├── TestConvFwdPlanBuilder.cpp
@@ -201,6 +203,9 @@ The tests and sample can also be run directly:
 |---|---|---|
 | `EXAMPLEPROVIDER_BUILD_UNIT_TESTS` | `ON` | Build unit tests (no GPU required) |
 | `EXAMPLEPROVIDER_BUILD_SAMPLE` | `ON` | Build sample application (serves as acceptance test via `ctest`) |
+| `EXAMPLEPROVIDER_ENABLE_CLANG_TIDY` | `OFF` | Run clang-tidy during compilation (requires `clang-tidy` on `PATH`) |
+| `BUILD_ADDRESS_SANITIZER` | `OFF` | Build with Address Sanitizer (Linux only) |
+| `TEST_ENVIRONMENT` | `""` | Environment variables for the unit tests, as `VAR1=val1;VAR2=val2` |
 | `ALLOW_FETCH_DEPS` | `OFF` | Allow fetching GoogleTest when its CMake package is unavailable; inherited from the samples parent build |
 | `EXAMPLE_PROVIDER_GTEST_VERSION` | `1.17.0` | GoogleTest tag used by the explicit fetch fallback; installed packages and supplied source trees take precedence |
 
@@ -533,6 +538,7 @@ and `TEMPLATE REFERENCE` comment markers in the source files for per-file guidan
 | `kernels/CMakeLists.txt` | Update `KERNEL_FILES` list with your kernel filenames |
 | `tests/TestExampleProviderContainer.cpp` | Rename file, update class references and engine count |
 | `tests/TestExampleProviderEngine.cpp` | Rename file, update class references |
+| `tests/TestExampleProviderHandle.cpp` | Rename file, update class references |
 | `tests/TestHelpers.hpp` | Replace graph construction helpers for your operations |
 | `sample/ExampleProviderSample.cpp` | Rename file, adapt scenarios to your operations |
 | `version.json` | Update version key name from `example_provider_version` to `your_name_provider_version` |
@@ -615,6 +621,7 @@ prefix. These are the `ExampleProvider`-prefixed files from the
 | `ExampleProviderUtils.hpp` | `YourNameUtils.hpp` |
 | `TestExampleProviderContainer.cpp` | `TestYourNameContainer.cpp` |
 | `TestExampleProviderEngine.cpp` | `TestYourNameEngine.cpp` |
+| `TestExampleProviderHandle.cpp` | `TestYourNameHandle.cpp` |
 | `ExampleProviderSample.cpp` | `YourNameSample.cpp` |
 | `version.json` (key inside) | Update key to `your_name_provider_version` |
 | `templates/version.h.in` | Rename guard/macros to `YOUR_NAME_PROVIDER_VERSION_*` |
@@ -625,15 +632,17 @@ prefix. These are the `ExampleProvider`-prefixed files from the
 |---|---|
 | `hipdnn-example-provider` (project name) | `your-name-provider` |
 | `example_provider_impl` | `your_name_provider_impl` |
+| `example_provider_impl_kernel_sources` | `your_name_provider_impl_kernel_sources` |
 | `example_provider_private` | `your_name_provider_private` |
 | `example_provider_plugin` | `your_name_provider_plugin` |
 | `example_provider_compile_options` | `your_name_provider_compile_options` |
 | `example_provider_kernel_embed` | `your_name_provider_kernel_embed` |
-| `example_provider_tests` | `your_name_provider_tests` |
-| `example_provider_sample` | `your_name_provider_sample` |
+| `hipdnn_example_provider_unit_tests` | `hipdnn_your_name_provider_unit_tests` |
+| `hipdnn_example_provider_sample` | `hipdnn_your_name_provider_sample` |
 | `EXAMPLEPROVIDER_BUILD_UNIT_TESTS` | `YOURNAMEPROVIDER_BUILD_UNIT_TESTS` |
 | `EXAMPLEPROVIDER_BUILD_SAMPLE` | `YOURNAMEPROVIDER_BUILD_SAMPLE` |
 | `EXAMPLEPROVIDER_ENABLE_CLANG_TIDY` | `YOURNAMEPROVIDER_ENABLE_CLANG_TIDY` |
+| `EXAMPLE_PROVIDER_GTEST_VERSION` | `YOUR_NAME_PROVIDER_GTEST_VERSION` |
 | `example_provider_version_file_dir` (function) | `your_name_provider_version_file_dir` |
 | `example_provider_setup_version` (function) | `your_name_provider_setup_version` |
 | `example_provider_generate_version_header` (function) | `your_name_provider_generate_version_header` |
@@ -984,23 +993,23 @@ To facilitate plugin development, the plugin CMake project embeds `RPATH` (`RUNP
 in the `.so` as follows:
 
 ```cmake
+# Top-level CMakeLists.txt defaults CMAKE_INSTALL_RPATH_USE_LINK_PATH to TRUE.
 set_target_properties(example_provider_plugin PROPERTIES
     CXX_VISIBILITY_PRESET hidden
-    BUILD_WITH_INSTALL_RPATH TRUE
-    INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../.."
-    INSTALL_RPATH_USE_LINK_PATH TRUE
+    BUILD_WITH_INSTALL_RPATH ${CMAKE_INSTALL_RPATH_USE_LINK_PATH}
+    INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN/../.."
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 ```
-- `BUILD_WITH_INSTALL_RPATH TRUE` -- the RPATH is the same for the library in the
-  build folder and when the library is installed (otherwise CMake uses a different
-  RPATH for the library in the build folder and changes this when the library is
-  installed using `cmake --install`).
-- `INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../.."` -- search both the folder that the
-  plugin is located in and the plugin's grandparent folder.
-- `INSTALL_RPATH_USE_LINK_PATH TRUE` -- automatically adds directories of
-  linked libraries to the plugin's RPATH (e.g., the `hiprtc` library's ROCm
-  library folder).
+- `BUILD_WITH_INSTALL_RPATH ${CMAKE_INSTALL_RPATH_USE_LINK_PATH}` -- reuses the
+  install RPATH in the build folder when link paths are enabled, and keeps
+  CMake's build RPATH when `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF` is passed.
+- `INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN/../.."` --
+  searches the plugin's folder, adjacent `../lib`, and the grandparent folder.
+- `CMAKE_INSTALL_RPATH_USE_LINK_PATH` (default `TRUE` in the top-level
+  `CMakeLists.txt`) -- inherited by the target so directories of linked
+  libraries (e.g., the `hiprtc` library's ROCm folder) are added unless disabled
+  with `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF`.
 
 It is important to ensure the `RPATH` set on the plugin matches the deployment environment.
 Hard-coded paths like `/opt/rocm/lib` will fail on machines with different
@@ -1008,10 +1017,11 @@ layouts. The default `$ORIGIN` entries mitigate this by resolving relative to
 the plugin's installed location. See
 [Plugin Loading](#plugin-loading) for further context on deploying the plugin.
 
-**Note:** `INSTALL_RPATH_USE_LINK_PATH` is a development convenience that
+**Note:** `CMAKE_INSTALL_RPATH_USE_LINK_PATH` is a development convenience that
 hard-codes linked library paths (e.g., the ROCm folder) into the `RPATH`. Consider
-removing it for production builds because it can mask deployment failures when
-folder layouts differ from the development environment. See
+disabling it for production builds with `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF`
+because it can mask deployment failures when folder layouts differ from the
+development environment. See
 [Troubleshooting Plugin Loading](#troubleshooting-plugin-loading).
 
 To add additional paths to the plugin's `RPATH`, modify the `INSTALL_RPATH`

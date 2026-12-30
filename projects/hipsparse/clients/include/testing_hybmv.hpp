@@ -42,58 +42,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_hybmv_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int                  safe_size = 100;
-    T                    alpha     = make_DataType<T>(0.6);
-    T                    beta      = make_DataType<T>(0.2);
-    hipsparseOperation_t transA    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-
-    hipsparseLocalHandle_t handle;
-
-    std::unique_ptr<descr_struct> unique_ptr_descr(new descr_struct);
-    hipsparseMatDescr_t           descr = unique_ptr_descr->descr;
-
-    std::unique_ptr<hyb_struct> unique_ptr_hyb(new hyb_struct);
-    hipsparseHybMat_t           hyb = unique_ptr_hyb->hyb;
-
-    testhyb* dhyb = (testhyb*)hyb;
-    dhyb->m       = safe_size;
-    dhyb->n       = safe_size;
-    dhyb->ell_nnz = safe_size;
-    dhyb->coo_nnz = safe_size;
-
-    auto dx_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dy_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-
-    T* dx = (T*)dx_managed.get();
-    T* dy = (T*)dy_managed.get();
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, descr, hyb, (T*)nullptr, &beta, dy),
-        "Error: dx is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, descr, hyb, dx, &beta, (T*)nullptr),
-        "Error: dy is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, (T*)nullptr, descr, hyb, dx, &beta, dy),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, descr, hyb, dx, (T*)nullptr, dy),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, descr, (hipsparseHybMat_t) nullptr, dx, &beta, dy),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, (hipsparseMatDescr_t) nullptr, hyb, dx, &beta, dy),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXhybmv((hipsparseHandle_t) nullptr, transA, &alpha, descr, hyb, dx, &beta, dy));
-#endif
-}
-
-template <typename T>
 void testing_hybmv(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
@@ -175,34 +123,18 @@ void testing_hybmv(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
     // ELL width limit
-    int width_limit = (m > 0) ? ((2 * nnz - 1) / m + 1) : 0;
+    int64_t width_limit = (m > 0) ? ((2 * (static_cast<int64_t>(nnz) - 1)) / m + 1) : 0;
 
     // Limit ELL user width
     if(part == HIPSPARSE_HYB_PARTITION_USER)
     {
-        user_ell_width = (m > 0) ? (user_ell_width * nnz / m) : 0;
-        user_ell_width = std::min(width_limit, user_ell_width);
+        const int64_t scaled_width = (m > 0) ? (static_cast<int64_t>(user_ell_width) * nnz / m) : 0;
+        user_ell_width             = static_cast<int>(std::min(width_limit, scaled_width));
     }
 
     // Convert CSR to HYB
-    hipsparseStatus_t status
-        = hipsparseXcsr2hyb(handle, m, n, descr, dval, dptr, dcol, hyb, user_ell_width, part);
-
-    if(part == HIPSPARSE_HYB_PARTITION_MAX)
-    {
-        // Compute max ELL width
-        int ell_max_width = 0;
-        for(int i = 0; i < m; ++i)
-        {
-            ell_max_width = std::max(hcsr_row_ptr[i + 1] - hcsr_row_ptr[i], ell_max_width);
-        }
-
-        if(ell_max_width > width_limit)
-        {
-            verify_hipsparse_status_invalid_value(status, "ell_max_width > width_limit");
-            return;
-        }
-    }
+    CHECK_HIPSPARSE_ERROR(
+        hipsparseXcsr2hyb(handle, m, n, descr, dval, dptr, dcol, hyb, user_ell_width, part));
 
     if(argus.unit_check)
     {

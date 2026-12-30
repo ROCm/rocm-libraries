@@ -5,8 +5,20 @@
 
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/common.hpp"
+#include "ck_tile/ops/gemm/pipeline/gemm_tdm_wide.hpp"
 
 namespace ck_tile {
+
+// Optional policy hook: a policy that supplies its own scale DRAM windows (e.g. group-quant
+// scales) returns the per-iteration (scale_a, scale_b) window steps from
+// GetScaleDramTileWindowSteps. Pipelines then use the scale windows as passed in.
+template <typename Policy, typename Problem>
+using scale_dram_tile_window_steps_t =
+    decltype(Policy::template GetScaleDramTileWindowSteps<Problem>());
+
+template <typename Policy, typename Problem>
+inline constexpr bool has_scale_dram_tile_window_steps_v =
+    is_detected<scale_dram_tile_window_steps_t, Policy, Problem>::value;
 
 template <typename Policy, typename Problem, typename = void>
 struct has_get_pipeline_subtile_params : std::false_type
@@ -21,7 +33,9 @@ struct has_get_pipeline_subtile_params<
 {
 };
 
-template <typename Problem, typename Policy>
+/// WideA / WideB: the TDM pipelines' TdmGemmTraits flags, which rebase each A or B tile window at
+/// its first row with a 64-bit pointer (detail::tdm_wide_rebase). Only TDM pipelines set them.
+template <typename Problem, typename Policy, bool WideA = false, bool WideB = false>
 struct GemmPipelineAgBgCrImplBase
 {
     using AsDataType     = problem_as_data_type_t<Problem>;
@@ -103,6 +117,36 @@ struct GemmPipelineAgBgCrImplBase
                                           SrcTileWindow& dram_tile_window) const
     {
         load_tile_tdm(tdm_config, dst_block_window, dram_tile_window);
+    }
+
+    // overload for TDM groups built once (TDMDescriptor::getGroups) and kept in registers: this
+    // load's LDS and global addresses and the extent of dimension Dim replace the groups'.
+    template <index_t Dim>
+    CK_TILE_DEVICE static void GlobalPrefetchTDM(const TDMGroups& groups,
+                                                 uint32_t lds_addr,
+                                                 uint64_t global_addr,
+                                                 uint32_t extent)
+    {
+        amd_tdm_load<Dim>(groups, lds_addr, global_addr, extent);
+    }
+
+    // The TDMConfig of A's or B's LDS tile, or with IsScale of its scales: the LDS padding of
+    // Policy::GetLdsPaddingConfig and the cluster multicast workgroup_mask (none by default).
+    template <bool IsA, bool IsScale = false>
+    CK_TILE_DEVICE static TDMConfig MakeTdmConfig(uint16_t workgroup_mask = 0)
+    {
+        constexpr auto padding = [] {
+            if constexpr(IsScale)
+                return Policy::template GetLdsPaddingConfig<Problem, IsA, true>();
+            else
+                return Policy::template GetLdsPaddingConfig<Problem, IsA>();
+        }();
+        TDMConfig config;
+        config.pad_enable              = padding[number<0>{}];
+        config.pad_config.pad_amount   = padding[number<1>{}];
+        config.pad_config.pad_interval = padding[number<2>{}];
+        config.workgroup_mask          = workgroup_mask;
+        return config;
     }
 
     // Store a tile to LDS. Applies an optional element-wise function first.
@@ -273,22 +317,9 @@ struct GemmPipelineAgBgCrImplBase
     CK_TILE_DEVICE constexpr auto CopyADramWindow(const DramBlockWindowTmp& dram_block_window_tmp,
                                                   const array<index_t, 2>& offset = {0, 0}) const
     {
-        constexpr bool is_col_major = std::is_same_v<ALayout, tensor_layout::gemm::ColumnMajor>;
-
-        using YPerTile = std::conditional_t<is_col_major, number<KPerBlock>, number<MPerBlock>>;
-        using XPerTile = std::conditional_t<is_col_major, number<MPerBlock>, number<KPerBlock>>;
-        // A DRAM tile window for load
-        auto a_copy_dram_window = generate_tuple(
-            [&](auto idx) {
-                return make_tile_window(Policy::template MakeADramTensorView<Problem>(
-                                            dram_block_window_tmp[number<idx>{}]),
-                                        make_tuple(YPerTile{}, XPerTile{}),
-                                        dram_block_window_tmp[number<idx>{}].get_window_origin() +
-                                            offset,
-                                        Policy::template MakeADramTileDistribution<Problem>());
-            },
+        return generate_tuple(
+            [&](auto idx) { return CopyADramWindow(dram_block_window_tmp[idx], offset); },
             number<DramBlockWindowTmp::size()>{});
-        return std::move(a_copy_dram_window);
     }
 
     template <typename DramBlockWindowTmp,
@@ -299,16 +330,23 @@ struct GemmPipelineAgBgCrImplBase
     {
         constexpr bool is_col_major = std::is_same_v<ALayout, tensor_layout::gemm::ColumnMajor>;
 
-        using YPerTile = std::conditional_t<is_col_major, number<KPerBlock>, number<MPerBlock>>;
-        using XPerTile = std::conditional_t<is_col_major, number<MPerBlock>, number<KPerBlock>>;
-        // A DRAM tile window for load
-        auto a_copy_dram_window =
-            make_tile_window(Policy::template MakeADramTensorView<Problem>(dram_block_window_tmp),
-                             make_tuple(YPerTile{}, XPerTile{}),
-                             dram_block_window_tmp.get_window_origin() + offset,
-                             Policy::template MakeADramTileDistribution<Problem>());
-
-        return std::move(a_copy_dram_window);
+        using YPerTile    = std::conditional_t<is_col_major, number<KPerBlock>, number<MPerBlock>>;
+        using XPerTile    = std::conditional_t<is_col_major, number<MPerBlock>, number<KPerBlock>>;
+        const auto view   = Policy::template MakeADramTensorView<Problem>(dram_block_window_tmp);
+        const auto origin = dram_block_window_tmp.get_window_origin() + offset;
+        constexpr auto lengths = make_tuple(YPerTile{}, XPerTile{});
+        const auto dstr        = Policy::template MakeADramTileDistribution<Problem>();
+        if constexpr(WideA)
+        {
+            static_assert(std::is_same_v<ALayout, tensor_layout::gemm::RowMajor>,
+                          "WideA requires row-major A");
+            return make_tile_window(detail::tdm_wide_rebase<MPerBlock>(view, origin[number<0>{}]),
+                                    lengths,
+                                    {0, origin[number<1>{}]},
+                                    dstr);
+        }
+        else
+            return make_tile_window(view, lengths, origin, dstr);
     }
 
     template <typename DramBlockWindowTmp,
@@ -317,22 +355,9 @@ struct GemmPipelineAgBgCrImplBase
     CK_TILE_DEVICE constexpr auto CopyBDramWindow(const DramBlockWindowTmp& dram_block_window_tmp,
                                                   const array<index_t, 2>& offset = {0, 0}) const
     {
-        constexpr bool is_row_major = std::is_same_v<BLayout, tensor_layout::gemm::RowMajor>;
-
-        using YPerTile = std::conditional_t<is_row_major, number<KPerBlock>, number<NPerBlock>>;
-        using XPerTile = std::conditional_t<is_row_major, number<NPerBlock>, number<KPerBlock>>;
-        // A DRAM tile window for load
-        auto a_copy_dram_window = generate_tuple(
-            [&](auto idx) {
-                return make_tile_window(Policy::template MakeBDramTensorView<Problem>(
-                                            dram_block_window_tmp[number<idx>{}]),
-                                        make_tuple(YPerTile{}, XPerTile{}),
-                                        dram_block_window_tmp[number<idx>{}].get_window_origin() +
-                                            offset,
-                                        Policy::template MakeBDramTileDistribution<Problem>());
-            },
+        return generate_tuple(
+            [&](auto idx) { return CopyBDramWindow(dram_block_window_tmp[idx], offset); },
             number<DramBlockWindowTmp::size()>{});
-        return std::move(a_copy_dram_window);
     }
 
     template <typename DramBlockWindowTmp,
@@ -343,16 +368,25 @@ struct GemmPipelineAgBgCrImplBase
     {
         constexpr bool is_row_major = std::is_same_v<BLayout, tensor_layout::gemm::RowMajor>;
 
-        using YPerTile = std::conditional_t<is_row_major, number<KPerBlock>, number<NPerBlock>>;
-        using XPerTile = std::conditional_t<is_row_major, number<NPerBlock>, number<KPerBlock>>;
-        // A DRAM tile window for load
-        auto a_copy_dram_window =
-            make_tile_window(Policy::template MakeBDramTensorView<Problem>(dram_block_window_tmp),
-                             make_tuple(YPerTile{}, XPerTile{}),
-                             dram_block_window_tmp.get_window_origin() + offset,
-                             Policy::template MakeBDramTileDistribution<Problem>());
-
-        return std::move(a_copy_dram_window);
+        using YPerTile    = std::conditional_t<is_row_major, number<KPerBlock>, number<NPerBlock>>;
+        using XPerTile    = std::conditional_t<is_row_major, number<NPerBlock>, number<KPerBlock>>;
+        const auto view   = Policy::template MakeBDramTensorView<Problem>(dram_block_window_tmp);
+        const auto origin = dram_block_window_tmp.get_window_origin() + offset;
+        constexpr auto lengths = make_tuple(YPerTile{}, XPerTile{});
+        const auto dstr        = Policy::template MakeBDramTileDistribution<Problem>();
+        if constexpr(WideB)
+        {
+            static_assert(std::is_same_v<BLayout, tensor_layout::gemm::ColumnMajor>,
+                          "WideB requires column-major B");
+            static_assert(!BlockGemmShape::PermuteB && !Problem::Preshuffle,
+                          "WideB requires an untransformed B");
+            return make_tile_window(detail::tdm_wide_rebase<NPerBlock>(view, origin[number<0>{}]),
+                                    lengths,
+                                    {0, origin[number<1>{}]},
+                                    dstr);
+        }
+        else
+            return make_tile_window(view, lengths, origin, dstr);
     }
 
     template <typename ALdsTensorView, typename ALdsLoadTileDistr>

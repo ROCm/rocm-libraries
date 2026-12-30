@@ -36,7 +36,7 @@
 #  pragma system_header
 #endif // no system header
 
-#if _CCCL_HAS_CUDA_COMPILER()
+#if _CCCL_CUDA_COMPILATION()
 
 #  include <thrust/system/cuda/config.h>
 
@@ -48,14 +48,16 @@
 #  include <thrust/functional.h>
 #  include <thrust/system/cuda/detail/cdp_dispatch.h>
 #  include <thrust/system/cuda/detail/dispatch.h>
-#  include <thrust/system/cuda/detail/par_to_seq.h>
+#  include <thrust/system/cuda/detail/execution_policy.h>
 #  include <thrust/system/cuda/detail/util.h>
 #  include <thrust/type_traits/is_contiguous_iterator.h>
 #  include <thrust/type_traits/unwrap_contiguous_iterator.h>
 
-#  include <cuda/std/type_traits>
-
-#  include <cstdint>
+#  include <cuda/std/__functional/operations.h>
+#  include <cuda/std/__iterator/distance.h>
+#  include <cuda/std/__type_traits/is_pointer.h>
+#  include <cuda/std/__type_traits/is_same.h>
+#  include <cuda/std/cstdint>
 
 THRUST_NAMESPACE_BEGIN
 
@@ -69,10 +71,8 @@ _CCCL_HOST_DEVICE OutputIterator adjacent_difference(
 
 namespace cuda_cub
 {
-
 namespace __adjacent_difference
 {
-
 template <cub::MayAlias AliasOpt, class InputIt, class OutputIt, class BinaryOp>
 cudaError_t THRUST_RUNTIME_FUNCTION doit_step(
   void* d_temp_storage,
@@ -143,7 +143,7 @@ template <typename Derived, typename InputIt, typename OutputIt, typename Binary
 OutputIt THRUST_RUNTIME_FUNCTION
 adjacent_difference(execution_policy<Derived>& policy, InputIt first, InputIt last, OutputIt result, BinaryOp binary_op)
 {
-  const auto num_items     = static_cast<std::size_t>(thrust::distance(first, last));
+  const auto num_items     = static_cast<std::size_t>(_THRUST_STD::distance(first, last));
   std::size_t storage_size = 0;
   cudaStream_t stream      = cuda_cub::stream(policy);
 
@@ -154,8 +154,8 @@ adjacent_difference(execution_policy<Derived>& policy, InputIt first, InputIt la
   using OutputValueT = thrust::detail::it_value_t<UnwrapOutputIt>;
 
   constexpr bool can_compare_iterators =
-    ::cuda::std::is_pointer<UnwrapInputIt>::value && ::cuda::std::is_pointer<UnwrapOutputIt>::value
-    && std::is_same<InputValueT, OutputValueT>::value;
+    ::cuda::std::is_pointer_v<UnwrapInputIt> && ::cuda::std::is_pointer_v<UnwrapOutputIt>
+    && std::is_same_v<InputValueT, OutputValueT>;
 
   auto first_unwrap  = thrust::try_unwrap_contiguous_iterator(first);
   auto result_unwrap = thrust::try_unwrap_contiguous_iterator(result);
@@ -185,7 +185,6 @@ adjacent_difference(execution_policy<Derived>& policy, InputIt first, InputIt la
 
   return result + num_items;
 }
-
 } // namespace __adjacent_difference
 
 //-------------------------
@@ -210,7 +209,6 @@ adjacent_difference(execution_policy<Derived>& policy, InputIt first, InputIt la
   using input_type = thrust::detail::it_value_t<InputIt>;
   return cuda_cub::adjacent_difference(policy, first, last, result, minus<input_type>());
 }
-
 } // namespace cuda_cub
 THRUST_NAMESPACE_END
 

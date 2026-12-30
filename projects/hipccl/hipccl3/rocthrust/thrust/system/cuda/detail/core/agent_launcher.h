@@ -36,11 +36,11 @@
 #  pragma system_header
 #endif // no system header
 
-#if _CCCL_HAS_CUDA_COMPILER()
+#if _CCCL_CUDA_COMPILATION()
 #  include <thrust/system/cuda/detail/core/triple_chevron_launch.h>
 #  include <thrust/system/cuda/detail/core/util.h>
 
-#  include <cassert>
+#  include <cuda/std/cassert>
 
 #  include <nv/target>
 
@@ -58,17 +58,13 @@ _CCCL_DIAG_SUPPRESS_NVHPC(attribute_requires_external_linkage)
 
 THRUST_NAMESPACE_BEGIN
 
-namespace cuda_cub
-{
-namespace core
-{
-namespace detail
+namespace cuda_cub::core::detail
 {
 #  ifndef THRUST_DETAIL_KERNEL_ATTRIBUTES
 #    define THRUST_DETAIL_KERNEL_ATTRIBUTES CCCL_DETAIL_KERNEL_ATTRIBUTES
 #  endif
 
-#  if defined(__CUDA_ARCH__) || defined(_NVHPC_CUDA)
+#  if _CCCL_DEVICE_COMPILATION()
 template <class Agent, class... Args>
 THRUST_DETAIL_KERNEL_ATTRIBUTES void __launch_bounds__(Agent::ptx_plan::BLOCK_THREADS) _kernel_agent(Args... args)
 {
@@ -85,7 +81,7 @@ THRUST_DETAIL_KERNEL_ATTRIBUTES void __launch_bounds__(Agent::ptx_plan::BLOCK_TH
   Agent::entry(args..., vshmem);
 }
 
-#  else
+#  else // ^^^ _CCCL_DEVICE_COMPILATION() ^^^ / vvv !_CCCL_DEVICE_COMPILATION() vvv
 template <class, class... Args>
 THRUST_DETAIL_KERNEL_ATTRIBUTES void _kernel_agent(Args... args)
 {}
@@ -93,7 +89,7 @@ THRUST_DETAIL_KERNEL_ATTRIBUTES void _kernel_agent(Args... args)
 template <class, class... Args>
 THRUST_DETAIL_KERNEL_ATTRIBUTES void _kernel_agent_vshmem(char*, Args... args)
 {}
-#  endif
+#  endif // ^^^ !_CCCL_DEVICE_COMPILATION() ^^^
 
 template <class Agent>
 struct AgentLauncher : Agent
@@ -107,10 +103,8 @@ struct AgentLauncher : Agent
   bool has_shmem;
   size_t shmem_size;
 
-  enum
-  {
-    MAX_SHMEM_PER_BLOCK = 48 * 1024,
-  };
+  static constexpr int MAX_SHMEM_PER_BLOCK = 48 * 1024;
+
   using has_enough_shmem_t = typename has_enough_shmem<Agent, MAX_SHMEM_PER_BLOCK>::type;
   using shm1               = has_enough_shmem<Agent, MAX_SHMEM_PER_BLOCK>;
 
@@ -199,7 +193,7 @@ struct AgentLauncher : Agent
   }
 
   template <class K>
-  THRUST_RUNTIME_FUNCTION void print_info(K k) const
+  THRUST_RUNTIME_FUNCTION void print_info([[maybe_unused]] K k) const
   {
 #  if THRUST_DEBUG_SYNC_FLAG
     cuda_optional<int> occ = max_sm_occupancy(k);
@@ -234,8 +228,6 @@ struct AgentLauncher : Agent
         (!has_shmem ? (int) plan.shared_memory_size : 0),
         (int) ptx_version);
     }
-#  else
-    (void) k;
 #  endif
   }
 
@@ -249,7 +241,7 @@ struct AgentLauncher : Agent
   // don't compile other kernel which accepts pointer
   // and save on compilations
   template <class... Args>
-  void THRUST_RUNTIME_FUNCTION launch_impl(thrust::detail::true_type, Args... args) const
+  void THRUST_RUNTIME_FUNCTION launch_impl(_THRUST_STD::true_type, Args... args) const
   {
     assert(has_shmem && vshmem == nullptr);
     print_info(_kernel_agent<Agent, Args...>);
@@ -266,7 +258,7 @@ struct AgentLauncher : Agent
   // do actually have enough shared memory, the compilation time will double.
   //
   template <class... Args>
-  void THRUST_RUNTIME_FUNCTION launch_impl(thrust::detail::false_type, Args... args) const
+  void THRUST_RUNTIME_FUNCTION launch_impl(_THRUST_STD::false_type, Args... args) const
   {
     assert((has_shmem && vshmem == nullptr) || (!has_shmem && vshmem != nullptr && shmem_size == 0));
     print_info(_kernel_agent_vshmem<Agent, Args...>);
@@ -281,10 +273,7 @@ struct AgentLauncher : Agent
     sync();
   }
 };
-
-} // namespace detail
-} // namespace core
-} // namespace cuda_cub
+} // namespace cuda_cub::core::detail
 
 THRUST_NAMESPACE_END
 

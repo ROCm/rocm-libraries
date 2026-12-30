@@ -200,6 +200,7 @@ def main() -> int:
         sliding_window=0,
         use_sinks=use_sinks,
         use_fp8=kv_is_fp8,
+        num_kv_blocks=num_blocks,
     )
     ok, why = au.supports_native_unified_attention_3d_tiled(problem, arch)
     if not ok:
@@ -275,7 +276,7 @@ def main() -> int:
 
     _seg_compile = compile_kernel
     if _os.environ.get("ROCKE_DECODE3D_HIPCC") == "1":
-        from rocke.helpers.compile import compile_kernel_via_hipcc as _seg_compile
+        from rocke.helpers.compile import compile_kernel_via_hip as _seg_compile
     seg_art = _seg_compile(build_seg(seg_spec, arch=arch), arch=arch)
     red_art = compile_kernel(build_red(red_spec, arch=arch), arch=arch)
     print(

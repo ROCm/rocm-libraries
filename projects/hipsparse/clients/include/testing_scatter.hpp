@@ -30,6 +30,8 @@
 #include "gbyte.hpp"
 #include "hipsparse_arguments.hpp"
 #include "hipsparse_graph.hpp"
+#include "hipsparse_local_dnvec.hpp"
+#include "hipsparse_local_spvec.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -38,48 +40,6 @@
 #include <typeinfo>
 
 using namespace hipsparse_test;
-
-template <typename I, typename T>
-void testing_scatter_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
-    int64_t size = 100;
-    int64_t nnz  = 100;
-
-    hipsparseIndexType_t idxType  = HIPSPARSE_INDEX_32I;
-    hipsparseIndexBase_t idxBase  = HIPSPARSE_INDEX_BASE_ZERO;
-    hipDataType          dataType = HIP_R_32F;
-
-    hipsparseLocalHandle_t handle;
-
-    auto dx_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(float) * nnz), device_free};
-    auto dx_ind_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * nnz), device_free};
-    auto dy_managed     = hipsparse_unique_ptr{device_malloc(sizeof(float) * size), device_free};
-
-    float* dx_val = (float*)dx_val_managed.get();
-    int*   dx_ind = (int*)dx_ind_managed.get();
-    float* dy     = (float*)dy_managed.get();
-
-    // Structures
-    hipsparseSpVecDescr_t x;
-    hipsparseDnVecDescr_t y;
-
-    verify_hipsparse_status_success(
-        hipsparseCreateSpVec(&x, size, nnz, dx_ind, dx_val, idxType, idxBase, dataType), "Success");
-    verify_hipsparse_status_success(hipsparseCreateDnVec(&y, size, dy, dataType), "Success");
-
-    // Scatter
-    verify_hipsparse_status_invalid_handle(hipsparseScatter(nullptr, x, y));
-    verify_hipsparse_status_invalid_pointer(hipsparseScatter(handle, nullptr, y),
-                                            "Error: x is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseScatter(handle, x, nullptr),
-                                            "Error: y is nullptr");
-
-    // Destruct
-    verify_hipsparse_status_success(hipsparseDestroySpVec(x), "Success");
-    verify_hipsparse_status_success(hipsparseDestroyDnVec(y), "Success");
-#endif
-}
 
 template <typename I, typename T>
 void testing_scatter(Arguments argus)
@@ -126,12 +86,8 @@ void testing_scatter(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(dy, hy.data(), sizeof(T) * size, hipMemcpyHostToDevice));
 
     // Create structures
-    hipsparseSpVecDescr_t x;
-    hipsparseDnVecDescr_t y;
-
-    CHECK_HIPSPARSE_ERROR(
-        hipsparseCreateSpVec(&x, size, nnz, dx_ind, dx_val, idxType, idxBase, dataType));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnVec(&y, size, dy, dataType));
+    hipsparseLocalSpVec x(size, nnz, dx_ind, dx_val, idxType, idxBase, dataType);
+    hipsparseLocalDnVec y(size, dy, dataType);
 
     if(argus.unit_check)
     {
@@ -179,9 +135,6 @@ void testing_scatter(Arguments argus)
                             display_key_t::time_ms,
                             get_gpu_time_msec(gpu_time_used));
     }
-
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpVec(x));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnVec(y));
 #endif
 }
 

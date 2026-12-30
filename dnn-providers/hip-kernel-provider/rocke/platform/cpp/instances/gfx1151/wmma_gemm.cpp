@@ -4,7 +4,7 @@
  * instance_gfx1151_wmma_gemm.c -- C99 port of
  * rocke/instances/gfx1151/wmma_gemm.py.
  *
- * The gfx1151 (RDNA3.5 / Strix Halo) WMMA GEMM kernel: one wave32 per 16x16
+ * The gfx1151 (RDNA3.5) WMMA GEMM kernel: one wave32 per 16x16
  * output tile, no LDS, RCR layout (C = A @ B.T). The build op order tracks
  * build_wmma_gemm() top-to-bottom so a reviewer can diff line by line.
  *
@@ -322,10 +322,9 @@ rocke_kernel_def_t* rocke_build_wmma_gemm_gfx1151(rocke_ir_builder_t* b,
             rocke_value_t* yield_vals[1];
 
             /* a_frag = b.global_load_vN_f16(A, b.add(a_base, k0), 16) */
-            a_frag = rocke_b_global_load_vN_f16(b, A, rocke_b_add(b, a_base, k0), 16, /*align=*/-1);
+            a_frag = rocke_b_global_load_vN_f16(b, A, rocke_b_add(b, a_base, k0), 16, /*align=*/0);
             /* b_frag = b.global_load_vN_f16(Bp, b.add(b_base, k0), 16) */
-            b_frag
-                = rocke_b_global_load_vN_f16(b, Bp, rocke_b_add(b, b_base, k0), 16, /*align=*/-1);
+            b_frag = rocke_b_global_load_vN_f16(b, Bp, rocke_b_add(b, b_base, k0), 16, /*align=*/0);
             /* nacc = b.wmma_f32_16x16x16_f16(a_frag, b_frag, acc) */
             nacc = rocke_b_wmma_f32_16x16x16_f16(b, a_frag, b_frag, acc_v);
             /* b.scf_yield(nacc) */
@@ -361,7 +360,7 @@ rocke_kernel_def_t* rocke_build_wmma_gemm_gfx1151(rocke_ir_builder_t* b,
             /* idx = b.add(b.mul(out_row, N), out_col) */
             idx = rocke_b_add(b, rocke_b_mul(b, out_row, Nparam), out_col);
             /* b.global_store(C, idx, h) */
-            rocke_b_global_store(b, C, idx, h, /*align=*/-1);
+            rocke_b_global_store(b, C, idx, h, /*align=*/0);
         }
 
         /* return b.kernel -- no explicit cf.return (added at lowering); matches Python IR. */

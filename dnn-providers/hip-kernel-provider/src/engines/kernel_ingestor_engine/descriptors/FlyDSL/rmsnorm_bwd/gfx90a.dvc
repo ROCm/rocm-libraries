@@ -1,0 +1,7 @@
+outs:
+- md5: e14ccd535b9b646a55f628d7eb0d316d.dir
+  size: 838943
+  nfiles: 65
+  hash: md5
+  path: gfx90a
+  remote: ingestor

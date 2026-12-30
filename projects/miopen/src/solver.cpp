@@ -79,6 +79,7 @@ void PrecompileSolutions(const Handle& h,
         {
             if(h.HasProgram(kernel.kernel_file, kernel.comp_options))
                 continue;
+            MIOPEN_LOG_I2("Precompile " << kernel.kernel_file);
             kernels.push_back(kernel);
         }
     }
@@ -808,6 +809,8 @@ inline SolverRegistrar::SolverRegistrar(IdRegistryData& registry)
              miopenConvolutionAlgoDirect);
     RegisterWithSolver(registry, ++id, conv::ConvHipConv{}, miopenConvolutionAlgoDirect);
     Register(registry, ++id, Primitive::Softmax, softmax::SoftmaxNoncontiguous{}.SolverDbId());
+    RegisterWithSolver(
+        registry, ++id, conv::ConvDirectDepthwiseFwd2D{}, miopenConvolutionAlgoDirect);
     //  IMPORTANT: New solvers should be added to the end of the function, and don't leave a white
     //  space between this comment and the newly registered solver(s)!
 }

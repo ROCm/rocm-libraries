@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 ################################################################################
 
-"""Characterization tests for ``Tensile.Toolchain.Source``: the pure code-object
+"""Characterization tests for ``tensilelite.Toolchain.Source``: the pure code-object
 filename computation and ``buildSourceCodeObjectFiles`` orchestration (driven
 with stub compiler/bundler + the helper cache disabled — no real compilation)."""
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from Tensile.Toolchain.Source import (
+from tensilelite.Toolchain.Source import (
     _computeSourceCodeObjectFilename,
     buildSourceCodeObjectFiles,
     makeSourceToolchain,
@@ -73,6 +73,7 @@ class _StubBundler:
 
 def test_build_source_code_object_files(tmp_path, monkeypatch, snapshot):
     monkeypatch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")  # force cache miss/no-op
+    monkeypatch.setenv("TENSILE_DISABLE_HELPER_PCH", "1")  # the stub compiler cannot build one
     dest = tmp_path / "dest"
     tmpObj = tmp_path / "obj"
     inc = tmp_path / "inc"

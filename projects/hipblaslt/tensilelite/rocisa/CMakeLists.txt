@@ -32,6 +32,20 @@ option(ROCISA_USE_STABLE_ABI
 
 option(ROCISA_ENABLE_COVERAGE "Enable code coverage instrumentation for rocisa" OFF)
 
+function(_rocisa_set_python_package_output_directory target output_directory)
+    set_target_properties(${target} PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${output_directory}"
+        RUNTIME_OUTPUT_DIRECTORY "${output_directory}"
+    )
+    foreach(_config IN LISTS CMAKE_CONFIGURATION_TYPES)
+        string(TOUPPER "${_config}" _config_upper)
+        set_target_properties(${target} PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY_${_config_upper} "${output_directory}"
+            RUNTIME_OUTPUT_DIRECTORY_${_config_upper} "${output_directory}"
+        )
+    endforeach()
+endfunction()
+
 # Compiles StinkyTofu's example HelloWorldPass plugin directly into _rocisa (LLVM-style
 # static-plugin pattern: object code linked into the host, registered via an explicit
 # call rather than dlopen). This is independent of whether stinkytofu itself was built
@@ -60,16 +74,22 @@ target_include_directories(rocisa-cpp
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
 )
 
-block()
+# Device generation and test artifacts require the in-tree extension.
+# ROCISA_BUILD_PYTHON retains a root-project rocisa-only configuration; the
+# standalone project remains independently buildable by Python packaging.
+if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
+        OR HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS
+        OR ROCISA_BUILD_PYTHON OR ROCISA_STANDALONE)
+    # nanobind requires Python to be found first.
+    if(ROCISA_USE_STABLE_ABI)
+        find_package(Python 3.12 COMPONENTS Interpreter Development.Module Development.SABIModule REQUIRED)
+    else()
+        find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
+    endif()
+
     if(ROCISA_STANDALONE)
         # scikit-build-core pre-installs nanobind (from build-system.requires)
         # and injects its CMake path, so find_package works without FetchContent.
-        # nanobind requires Python to be found first.
-        if(ROCISA_USE_STABLE_ABI)
-            find_package(Python 3.12 COMPONENTS Interpreter Development.Module Development.SABIModule REQUIRED)
-        else()
-            find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
-        endif()
         find_package(nanobind REQUIRED CONFIG)
     else()
         include(FetchContent)
@@ -79,9 +99,6 @@ block()
           GIT_TAG        9b3afa9dbdc23641daf26fadef7743e7127ff92f # v2.6.1
         )
         FetchContent_MakeAvailable(nanobind)
-        if(ROCISA_USE_STABLE_ABI)
-            find_package(Python 3.12 COMPONENTS Interpreter Development.Module Development.SABIModule REQUIRED)
-        endif()
     endif()
 
     # HIP is required to build _rocisa (via hip::host).  Set the search prefix
@@ -146,6 +163,12 @@ block()
                             ${ROCISAINST_SOURCE}
                             ${ROCISAPASS_SOURCE}
                             ${ROCISAFUNC_SOURCE})
+    if(NOT ROCISA_STANDALONE)
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/__init__.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/rocisa/__init__.py"
+            COPYONLY)
+    endif()
     target_include_directories(_rocisa PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/include"
     )
@@ -160,13 +183,6 @@ block()
 
     if(ROCISA_STANDALONE)
         set(STINKYTOFU_ENABLE_WERROR ON)
-        # Both steppings need the bindings, and they are separate entries in
-        # GPU_TARGETS, so a strict-only build matches neither if only one is named.
-        if("gfx1250" IN_LIST GPU_TARGETS OR "gfx1250-strict" IN_LIST GPU_TARGETS)
-            set(STINKYTOFU_BUILD_PYTHON ON)
-        else()
-            set(STINKYTOFU_BUILD_PYTHON OFF)
-        endif()
         add_subdirectory("${_stinkytofu_src_dir}" stinkytofu EXCLUDE_FROM_ALL)
         set(_stinkytofu_from_subdirectory TRUE)
     else()
@@ -174,11 +190,6 @@ block()
             set(BUILD_SHARED_LIBS OFF)
             set(CMAKE_SKIP_INSTALL_RULES ON)
             set(STINKYTOFU_ENABLE_WERROR ON)
-            if("gfx1250" IN_LIST GPU_TARGETS OR "gfx1250-strict" IN_LIST GPU_TARGETS)
-                set(STINKYTOFU_BUILD_PYTHON ON)
-            else()
-                set(STINKYTOFU_BUILD_PYTHON OFF)
-            endif()
             add_subdirectory("${_stinkytofu_src_dir}" stinkytofu EXCLUDE_FROM_ALL)
         endblock()
         set(_stinkytofu_from_subdirectory TRUE)
@@ -242,8 +253,9 @@ block()
     # (build output dir) and the imported package target (IMPORTED_LOCATION_<CONFIG>)
     # without hand-matching configs.
     set(_st_lib_dir "$<TARGET_FILE_DIR:stinkytofu::stinkytofu>")
+    _rocisa_set_python_package_output_directory(
+        _rocisa "${CMAKE_CURRENT_BINARY_DIR}/rocisa")
     set_target_properties(_rocisa PROPERTIES
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rocisa"
         BUILD_RPATH "${_st_lib_dir}"
     )
     if(ROCISA_STANDALONE AND _stinkytofu_shared)
@@ -296,49 +308,6 @@ block()
         )
     endif()
 
-    # Stage the standalone stinkytofu Python module next to _rocisa so it
-    # resolves from the build tree at runtime.
-    if(TARGET stinkytofu_python)
-        add_dependencies(_rocisa stinkytofu_python)
-
-        set_target_properties(stinkytofu_python PROPERTIES
-            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/stinkytofu"
-            BUILD_RPATH "$ORIGIN"
-            INSTALL_RPATH "$ORIGIN"
-        )
-
-        configure_file(
-            "${_stinkytofu_src_dir}/python_module/stinkytofu/__init__.py"
-            "${CMAKE_CURRENT_BINARY_DIR}/stinkytofu/__init__.py"
-            COPYONLY
-        )
-        # The staged _build_info.py drives the standalone _stinkytofu.so guard.
-        configure_file(
-            "${_stinkytofu_src_dir}/python_module/stinkytofu/_build_info.py.in"
-            "${CMAKE_CURRENT_BINARY_DIR}/stinkytofu/_build_info.py"
-            @ONLY
-        )
-
-        # Stage intrinsics.st.bc next to _stinkytofu.so for runtime loading.
-        if(TARGET intrinsics_compiled)
-            add_dependencies(_rocisa intrinsics_compiled)
-
-            set(_intrinsics_bc_src "${CMAKE_BINARY_DIR}/intrinsics.st.bc")
-            set(_intrinsics_bc_dst "${CMAKE_CURRENT_BINARY_DIR}/stinkytofu/intrinsics.st.bc")
-            add_custom_command(
-                OUTPUT "${_intrinsics_bc_dst}"
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${_intrinsics_bc_src}" "${_intrinsics_bc_dst}"
-                DEPENDS intrinsics_compiled "${_intrinsics_bc_src}"
-                COMMENT "Staging intrinsics.st.bc next to _stinkytofu.so"
-                VERBATIM
-            )
-            add_custom_target(rocisa_stage_intrinsics ALL
-                DEPENDS "${_intrinsics_bc_dst}")
-            add_dependencies(_rocisa rocisa_stage_intrinsics)
-        endif()
-    endif()
-
     if(ROCISA_STANDALONE)
         # scikit-build-core wheel install rules: place _rocisa and __init__.py into the
         # rocisa/ package directory in the wheel.
@@ -361,9 +330,9 @@ block()
         # TheRock computes install RPATHs relative to this target location.
         set_property(TARGET _rocisa PROPERTY THEROCK_INSTALL_RPATH_ORIGIN
             "${_rocisa_install_dir}")
-        install(TARGETS _rocisa DESTINATION "${_rocisa_install_dir}" COMPONENT devel)
+        install(TARGETS _rocisa DESTINATION "${_rocisa_install_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/__init__.py"
-            DESTINATION "${_rocisa_install_dir}" COMPONENT devel)
+            DESTINATION "${_rocisa_install_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
     endif()
 
     # Example plugin — the target only exists when stinkytofu is configured with
@@ -385,4 +354,4 @@ block()
         install(TARGETS stinkytofu-plugin-helloworld
             DESTINATION "rocisa/${STINKYTOFU_PLUGIN_INSTALL_RELDIR}")
     endif()
-endblock()
+endif()

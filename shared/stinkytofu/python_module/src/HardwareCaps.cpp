@@ -82,7 +82,7 @@ std::map<std::string, int> initAsmCaps(const IsaVersion& v, const MnemonicMap& m
 
     rv["SupportedISA"] = 1;
 
-    rv["HasPartialOOB"] = !checkInList(v, {{12, 5, 0}});
+    rv["HasPartialOOB"] = !checkInList(v, {{12, 5, 0}, {12, 5, 1}});
 
     rv["HasExplicitCO"] = hasAnyMnemonic(m, {"v_add_co_u32"});
     rv["HasExplicitNC"] = hasMnemonic(m, "v_add_nc_u32");
@@ -158,6 +158,16 @@ std::map<std::string, int> initAsmCaps(const IsaVersion& v, const MnemonicMap& m
     rv["Hascvtf16_fp8_sf32"] = hasMnemonic(m, "v_cvt_scalef32_f16_fp8");
     // Tests the byte_sel modifier
     rv["HasCvtFP8toF16"] = tryAsm(isaName, ws, "v_cvt_f16_fp8 v[0], v[1] byte_sel:2");
+    // Match the packed operand probes in rocisa's hardware_caps.hpp.
+    rv["HasCvtScalePkFP8toF16"] =
+        tryAsm(isaName, ws,
+               "v_cvt_scalef32_pk_f16_fp8 v0, v2, 0x3f800000 op_sel:[1,0,0,0]\n"
+               "v_cvt_scalef32_pk_f16_fp8 v1, v2, 0x3f800000 op_sel:[0,0,0,0]\n"
+               "v_cvt_scalef32_pk_f16_fp8 v3, v3, 0x3f800000");
+    rv["HasCvtPkFP8toF16"] = tryAsm(isaName, ws,
+                                    "v_cvt_pk_f16_fp8 v0, v2 op_sel:[1,0]\n"
+                                    "v_cvt_pk_f16_fp8 v1, v2 op_sel:[0,0]\n"
+                                    "v_cvt_pk_f16_fp8 v3, v3 op_sel:[0]");
 
     rv["HasLDSTrB64B16"] = hasMnemonic(m, "ds_read_b64_tr_b16");
     rv["HasGLTr8B64"] = hasMnemonic(m, "global_load_tr_b64");
@@ -184,11 +194,19 @@ std::map<std::string, int> initAsmCaps(const IsaVersion& v, const MnemonicMap& m
     rv["HasCvtScalePk8Bf8F32"] =
         tryAsm(isaName, ws, "v_cvt_scalef32_pk8_bf8_f32 v[0:1], v[2:9], s0");
 
+    // NaN-propagating f32 clamp. PackData fp8 pk8 saturation uses this to pick
+    // v_pk_fma_f32 + v_maximumminimum_f32 over cmp_class/med3/cndmask
+    // (mirrors rocisa hardware_caps.hpp HasVMaximumMinimumF32).
+    rv["HasVMaximumMinimumF32"] = tryAsm(isaName, ws, "v_maximumminimum_f32 v0, v1, v2, v3");
+
     // v_movrelsd_2_b32: indirect-VGPR-write move used by CompactLoopStore
     // (mirrors rocisa hardware_caps.hpp HasMovRelsD2B32).
     rv["HasMovRelsD2B32"] = hasMnemonic(m, "v_movrelsd_2_b32");
 
     rv["HasAtomicAdd"] = hasAnyMnemonic(m, {"buffer_atomic_add_f32"});
+    // Packed 2xBF16 atomic add gating GSU AtomicDest for a BF16 D
+    // (mirrors rocisa hardware_caps.hpp HasAtomicPkAddBF16).
+    rv["HasAtomicPkAddBF16"] = hasAnyMnemonic(m, {"buffer_atomic_pk_add_bf16"});
 
     // Scalar-memory atomics (s_atomic_*): false on gfx12/gfx1250. The GSU and
     // StreamK paths gate on asmCaps["HasSAtomic"] (mirrors rocisa
@@ -283,14 +301,14 @@ std::map<std::string, int> initAsmCaps(const IsaVersion& v, const MnemonicMap& m
 std::map<std::string, int> initArchCaps(const IsaVersion& v, GfxArchID archID) {
     std::map<std::string, int> rv;
 
-    rv["HasEccHalf"] =
-        checkInList(v, {{9, 0, 6}, {9, 0, 8}, {9, 0, 10}, {9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
+    rv["HasEccHalf"] = checkInList(
+        v, {{9, 0, 6}, {9, 0, 8}, {9, 0, 10}, {9, 4, 2}, {9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
     rv["Waitcnt0Disabled"] = checkInList(v, {{9, 0, 8}, {9, 0, 10}, {9, 4, 2}, {9, 5, 0}});
 
     int deviceLDS = 65536;
     if (checkInList(v, {{9, 5, 0}}))
         deviceLDS = 163840;
-    else if (checkInList(v, {{12, 5, 0}}))
+    else if (checkInList(v, {{12, 5, 0}, {12, 5, 1}}))
         deviceLDS = 327680;
     rv["DeviceLDS"] = deviceLDS;
     // LDS allocation granule: a workgroup occupies a whole number of granules, so this
@@ -310,8 +328,8 @@ std::map<std::string, int> initArchCaps(const IsaVersion& v, GfxArchID archID) {
     rv["ArchAccUnifiedRegs"] = checkInList(v, {{9, 0, 10}, {9, 4, 2}, {9, 5, 0}});
     rv["MaxWavesPerSimd"] = rv["ArchAccUnifiedRegs"] ? 8 : 10;
     rv["CrosslaneWait"] = checkInList(v, {{9, 4, 2}, {9, 5, 0}});
-    rv["TransOpWait"] = checkInList(v, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
-    rv["SDWAWait"] = checkInList(v, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
+    rv["TransOpWait"] = checkInList(v, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
+    rv["SDWAWait"] = checkInList(v, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
     rv["VgprBank"] = checkMajorIn(v[0], {10, 11, 12});
     rv["DSLow16NotPreserve"] = v[0] == 12;
     rv["WorkGroupIdFromTTM"] = v[0] == 12;
@@ -320,18 +338,47 @@ std::map<std::string, int> initArchCaps(const IsaVersion& v, GfxArchID archID) {
     rv["HasFP8_OCP"] = v[0] == 12;
     rv["HasWmmaArbStallBit"] = v[0] == 12 && v[1] == 5;
     rv["WmmaArbStallBitOffset"] = arbStallBitOffset(archID);
-    rv["HasF32XEmulation"] = checkInList(v, {{9, 5, 0}, {12, 5, 0}});
-    rv["MaxSgprPreload"] = checkInList(v, {{12, 5, 0}}) ? 32 : 16;
+    rv["HasF32XEmulation"] = checkInList(v, {{9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
+    // F32X emulation Inf guard (v_cmp_class). The 3xBF16 split turns Inf into
+    // Inf - Inf = NaN unless the pack path substitutes a finite high part.
+    // gfx950 leaves it off: the extra VALU in the MFMA pack path regresses perf.
+    // Keep in lock-step with rocisa hardware_caps.hpp.
+    rv["F32XEmulationInfSupport"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
+    rv["MaxSgprPreload"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}}) ? 32 : 16;
     rv["SgprPreloadPad"] =
         checkInList(v, {{9, 5, 0}}) || checkInList(v, {{9, 0, 10}}) || (v[0] == 9 && v[1] == 4);
-    rv["HasMXScaleSwizzle"] = checkInList(v, {{9, 5, 0}, {12, 5, 0}});
-    rv["HasInvWbDevFences"] = checkInList(v, {{12, 5, 0}});
-    rv["RequiresXCntForVolatileVMEM"] = checkInList(v, {{12, 5, 0}});
-    rv["EnableXnackReplay"] = checkInList(v, {{12, 5, 0}});
-    rv["DefaultScopeIsCULocal"] = checkInList(v, {{12, 5, 0}});
+    // Also an asm cap above. TensileLite reads it from archCaps, so keep this copy in lock-step
+    // with rocisa hardware_caps.hpp initArchCaps.
+    rv["HasPartialOOB"] = !checkInList(v, {{12, 5, 0}, {12, 5, 1}});
+    rv["HasMXScaleSwizzle"] = checkInList(v, {{9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
+    rv["HasInvWbDevFences"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
+    // The target may use non-coherent (MTYPE NC) mappings. Non-strict gfx1250
+    // and gfx1251 exclude NC; consult concrete identity so a gfx1250v0/strict-only
+    // build stays conservative despite sharing gfx1250's ISA tuple.
+    // Tuple queries normally select gfx1250; TensileLite layers named overrides.
+    const auto* archInfo = ArchHelper::getInstance().getArchInfo(archID);
+    rv["MTypeNC"] = !archInfo || (archInfo->name != "gfx1250" && archInfo->name != "gfx1251");
+    rv["RequiresXCntForVolatileVMEM"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
+    rv["EnableXnackReplay"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
+    rv["DefaultScopeIsCULocal"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
+    rv["RequiresVNopAfterTensorOp"] = checkInList(v, {{12, 5, 0}});
 
     rv["LDSBankCount"] = 64;
     rv["LDSBankWidth"] = 4;
+
+    // Per-XCD work-queue count baked into StreamK dynamic-queue kernels. Single
+    // codegen-side mirror of origami get_default_num_xcds(): gfx942/gfx950 bake
+    // 8 (the MI300X value), every other arch 1. gfx942 covers BOTH MI300X (8
+    // XCDs) and MI300A (6 XCDs), which codegen cannot tell apart, so it always
+    // bakes 8; the host guard rejects a device whose runtime NUM_XCD != this
+    // baked value (so MI300A's 6 is excluded at runtime). Power-of-two keeps the
+    // StreamK queue masking (AND/shift) valid. Kept in sync with rocisa
+    // hardware_caps.hpp.
+    rv["NumXCD"] = checkInList(v, {{9, 4, 2}, {9, 5, 0}}) ? 8 : 1;
+
+    // Per-queue counter stride = L2 cache-line size (uniform 128B on supported
+    // archs). Kept in sync with rocisa hardware_caps.hpp.
+    rv["CacheLineBytes"] = 128;
 
     return rv;
 }

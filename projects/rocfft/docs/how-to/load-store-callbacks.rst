@@ -87,6 +87,13 @@ specified.
 
 Callback functions are only supported for transforms that do not use planar format for input or output.
 
+.. note::
+
+   Setting callbacks does not relax the input buffer guarantees described in
+   :ref:`resultplacement`, which continue to hold. Those guarantees cover rocFFT's own writes
+   only, though: a callback handed the address of an input buffer in ``callback_data`` can modify
+   that buffer.
+
 Compiling functions to SPIR-V for JIT callbacks
 -----------------------------------------------
 
@@ -96,6 +103,14 @@ callback functions as a named symbol in compiled SPIR-V bitcode.
 
 Symbol names can only contain digits (0-9), letters (a-z, A-Z), and
 underscores, and cannot begin with a digit.
+
+The load and store callbacks can be provided in the same SPIR-V module
+or in two separate modules.  rocFFT can link both modules into a
+single kernel, so two separate modules must not both define the same
+symbol with external linkage.  For example, declare a helper function
+that is defined in both modules as ``static`` or ``inline``.
+Otherwise, :cpp:func:`rocfft_plan_create` fails for transforms where
+one kernel calls both callbacks.
 
 A callback function written as HIP code must first be compiled to
 SPIR-V bitcode before it can be added to a plan description.  The
@@ -254,7 +269,9 @@ Legacy callback functions and their callback data are passed as
 arrays with exactly one entry.  Function pointer callbacks cannot be
 used on transforms that have :ref:`input or output fields<input_output_fields>`
 specified on the plan description: :cpp:func:`rocfft_execute` returns
-``rocfft_status_invalid_arg_value`` in that case.
+``rocfft_status_invalid_arg_value`` in that case. The specified arrays must
+remain valid until either the execution info is destroyed or callbacks are
+cleared from it.
 
 .. note::
 

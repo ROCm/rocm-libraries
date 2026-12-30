@@ -144,7 +144,7 @@ TEST(PackedFp6, ScaledConvertDevice)
 
 TEST(PackedFp6, PkscaleTypeConvertOpsel0_3)
 {
-    if(!ck_tile::is_gfx125_supported())
+    if(!ck_tile::is_gfx125_supported() || ck_tile::get_device_name() == "gfx1251")
     {
         GTEST_SKIP() << "Test for GFX1250.";
     }
@@ -155,7 +155,7 @@ TEST(PackedFp6, PkscaleTypeConvertOpsel0_3)
 
 TEST(PackedFp6, PkscaleTypeConvertOpsel4_7)
 {
-    if(!ck_tile::is_gfx125_supported())
+    if(!ck_tile::is_gfx125_supported() || ck_tile::get_device_name() == "gfx1251")
     {
         GTEST_SKIP() << "Test for GFX1250.";
     }
@@ -234,6 +234,15 @@ TEST(PackedBf6, ConvertBasic)
     EXPECT_EQ(pk_bf6_t(-1.0f).get_element(0), 0b101100);
 }
 
+TEST(PackedBf6, ConvertFp16)
+{
+    EXPECT_EQ(ck_tile::fp16_to_pk_bf6(1.0f, 1.f).get_element(0), 0b001100);
+
+    // 1.125 + 2^-10 is exact in fp16 and lies just above the midpoint of 1.0 and 1.25,
+    // so it rounds up to 1.25: 0 011 01 = 0b001101
+    EXPECT_EQ(ck_tile::fp16_to_pk_bf6(1.1259765625f, 1.f).get_element(0), 0b001101);
+}
+
 TEST(PackedBf6, ConvertHost)
 {
     constexpr bool is_device = false;
@@ -284,7 +293,7 @@ TEST(PackedBf6, ScaledConvertDevice)
 
 TEST(PackedBf6, PkscaleTypeConvertOpsel0_3)
 {
-    if(!ck_tile::is_gfx125_supported())
+    if(!ck_tile::is_gfx125_supported() || ck_tile::get_device_name() == "gfx1251")
     {
         GTEST_SKIP() << "Test for GFX1250.";
     }
@@ -295,7 +304,7 @@ TEST(PackedBf6, PkscaleTypeConvertOpsel0_3)
 
 TEST(PackedBf6, PkscaleTypeConvertOpsel4_7)
 {
-    if(!ck_tile::is_gfx125_supported())
+    if(!ck_tile::is_gfx125_supported() || ck_tile::get_device_name() == "gfx1251")
     {
         GTEST_SKIP() << "Test for GFX1250.";
     }
@@ -669,7 +678,7 @@ struct TestPk6scaleTypeConvert
         if(dst_data == nullptr || p_scale == nullptr)
             return;
 
-#if defined(__gfx125__)
+#if defined(__gfx125__) && !defined(__gfx1251__)
         using DSTx16_t       = ck_tile::ext_vector_t<DST, 16>;
         ck_tile::index_t lid = __lane_id();
         ck_tile::Packed4Scale_E8M0 scale(p_scale[lid]);

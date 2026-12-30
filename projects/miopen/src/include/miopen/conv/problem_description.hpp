@@ -32,6 +32,7 @@
 
 #include <miopen/problem_description_base.hpp>
 #include <miopen/convolution.hpp>
+#include <miopen/miopen_internal.h>
 
 #if MIOPEN_ENABLE_SQLITE
 #include <miopen/sqlite_db.hpp>
@@ -407,6 +408,8 @@ struct ProblemDescription : ProblemDescriptionBase
         Visit(std::forward<Self>(self), [&](int64_t value, std::string name) { f(value, name); });
         Visit(std::forward<Self>(self),
               [&](std::string value, std::string name) { f(value, name); });
+        if(self.GetConv().attribute.deterministic)
+            f(std::string{"DET"}, std::string{"deterministic"});
     }
 
     MIOPEN_INTERNALS_EXPORT void SetupFloats(ExecutionContext& ctx) const;

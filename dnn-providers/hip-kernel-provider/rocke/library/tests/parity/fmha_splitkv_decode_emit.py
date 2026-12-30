@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 #
 # tests/parity/fmha_splitkv_decode_emit.py -- Python reference emitter for the
-# split-KV decode FMHA parity harness. Selects one of 6 sampled
-# FmhaFwdSplitKvDecodeSpec configs by argv[1] (0..5) and a phase by argv[2]
+# split-KV decode FMHA parity harness. Selects one of 7 sampled
+# FmhaFwdSplitKvDecodeSpec configs by argv[1] (0..6) and a phase by argv[2]
 # ("seg" or "reduce"), builds via build_fmha_fwd_splitkv_decode_segment /
 # build_fmha_fwd_splitkv_decode_reduce and prints
 # _native_lower(arch='gfx950') to stdout so it can be byte-compared with
@@ -14,14 +14,15 @@ import sys
 from kernels.common._fmha_common import FmhaCommonSpec, FmhaShape
 from kernels.common.fmha_splitkv_decode import (
     FmhaFwdSplitKvDecodeSpec,
-    build_fmha_fwd_splitkv_decode_segment,
     build_fmha_fwd_splitkv_decode_reduce,
+    build_fmha_fwd_splitkv_decode_segment,
 )
 
 try:
     from rocke.core.lower_llvm import _lower_kernel_to_llvm_python as _native_lower
 except ImportError:  # pragma: no cover - older reference tree
     from rocke import lower_kernel_to_llvm as _native_lower
+from _emit_common import MODES, hip_case
 from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
@@ -89,13 +90,26 @@ def _spec(idx: int) -> FmhaFwdSplitKvDecodeSpec:
             batch=2,
             num_segments=128,
         )
+    if idx == 6:
+        # 40 query heads over 8 KV heads: the head -> KV-head magic division is by 5. A
+        # power-of-two divisor has multiplier 1 and makes the magic sum just the dividend;
+        # this one makes the sum carry a real multiply-high term.
+        return FmhaFwdSplitKvDecodeSpec(
+            common=FmhaCommonSpec(
+                shape=FmhaShape(head_size=128, num_query_heads=40, num_kv_heads=8),
+                dtype="f16",
+                mask_mode="none",
+            ),
+            batch=2,
+            num_segments=8,
+        )
     raise SystemExit(f"unknown config index {idx}")
 
 
 def main() -> int:
     if len(sys.argv) < 2:
         sys.stderr.write(
-            "usage: fmha_splitkv_decode_emit.py <config_index 0..5> [<seg|reduce>|<ll|ir|verify>]\n"
+            "usage: fmha_splitkv_decode_emit.py <config_index 0..6> [<seg|reduce>|<ll|ir|verify>]\n"
         )
         return 2
     idx = int(sys.argv[1])
@@ -108,7 +122,7 @@ def main() -> int:
     mode = "ll"
     if len(sys.argv) > 2:
         arg2 = sys.argv[2]
-        if arg2 in ("ir", "verify", "ll"):
+        if arg2 in MODES:
             mode = arg2
         elif arg2 in ("seg", "reduce"):
             phase = arg2
@@ -127,6 +141,8 @@ def main() -> int:
         sys.stdout.write(text)
     elif mode == "ir":
         sys.stdout.write(serialize(kernel))
+    elif mode == "hip-case":
+        sys.stdout.write(hip_case(kernel, "gfx950"))
     elif mode == "verify":
         sys.stdout.write("".join(str(d) + "\n" for d in verify(kernel)))
     else:

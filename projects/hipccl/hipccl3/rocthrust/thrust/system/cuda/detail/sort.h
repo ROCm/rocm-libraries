@@ -36,17 +36,15 @@
 #  pragma system_header
 #endif // no system header
 
-#if _CCCL_HAS_CUDA_COMPILER()
+#if _CCCL_CUDA_COMPILATION()
 #  include <thrust/system/cuda/config.h>
 
 #  include <cub/device/device_merge_sort.cuh>
 #  include <cub/device/device_radix_sort.cuh>
 
 #  include <thrust/detail/alignment.h>
-#  include <thrust/detail/integer_math.h>
 #  include <thrust/detail/temporary_array.h>
 #  include <thrust/detail/trivial_sequence.h>
-#  include <thrust/distance.h>
 #  include <thrust/extrema.h>
 #  include <thrust/sequence.h>
 #  include <thrust/sort.h>
@@ -54,32 +52,23 @@
 #  include <thrust/system/cuda/detail/core/agent_launcher.h>
 #  include <thrust/system/cuda/detail/core/util.h>
 #  include <thrust/system/cuda/detail/execution_policy.h>
-#  include <thrust/system/cuda/detail/par_to_seq.h>
 #  include <thrust/system/cuda/detail/util.h>
 #  include <thrust/type_traits/is_contiguous_iterator.h>
 
-#  include <cuda/cmath>
-
-#  include <cstdint>
-
-#  if _CCCL_HAS_NVFP16()
-#    include <cuda_fp16.h>
-#  endif // _CCCL_HAS_NVFP16()
-
-#  if _CCCL_HAS_NVBF16()
-_CCCL_DIAG_PUSH
-_CCCL_DIAG_SUPPRESS_CLANG("-Wunused-function")
-#    include <cuda_bf16.h>
-_CCCL_DIAG_POP
-#  endif // _CCCL_HAS_NVBF16()
+#  include <cuda/__cmath/round_up.h>
+#  include <cuda/std/__functional/operations.h>
+#  include <cuda/std/__iterator/distance.h>
+#  include <cuda/std/__type_traits/enable_if.h>
+#  include <cuda/std/__type_traits/integral_constant.h>
+#  include <cuda/std/__type_traits/is_arithmetic.h>
+#  include <cuda/std/__type_traits/is_same.h>
+#  include <cuda/std/cstdint>
 
 THRUST_NAMESPACE_BEGIN
 namespace cuda_cub
 {
-
 namespace __merge_sort
 {
-
 template <class KeysIt, class ItemsIt, class Size, class CompareOp>
 THRUST_RUNTIME_FUNCTION cudaError_t doit_step(
   void* d_temp_storage,
@@ -162,7 +151,7 @@ THRUST_RUNTIME_FUNCTION void merge_sort(
 {
   using size_type = thrust::detail::it_difference_t<KeysIt>;
 
-  size_type count = static_cast<size_type>(thrust::distance(keys_first, keys_last));
+  size_type count = static_cast<size_type>(_THRUST_STD::distance(keys_first, keys_last));
 
   size_t storage_size = 0;
   cudaStream_t stream = cuda_cub::stream(policy);
@@ -185,13 +174,12 @@ THRUST_RUNTIME_FUNCTION void merge_sort(
 
 namespace __radix_sort
 {
-
 template <class SORT_ITEMS, class Comparator>
 struct dispatch;
 
 // sort keys in ascending order
 template <class KeyOrVoid>
-struct dispatch<thrust::detail::false_type, thrust::less<KeyOrVoid>>
+struct dispatch<_THRUST_STD::false_type, _THRUST_STD::less<KeyOrVoid>>
 {
   template <class Key, class Item, class Size>
   THRUST_RUNTIME_FUNCTION static cudaError_t
@@ -209,7 +197,7 @@ struct dispatch<thrust::detail::false_type, thrust::less<KeyOrVoid>>
 
 // sort keys in descending order
 template <class KeyOrVoid>
-struct dispatch<thrust::detail::false_type, thrust::greater<KeyOrVoid>>
+struct dispatch<_THRUST_STD::false_type, _THRUST_STD::greater<KeyOrVoid>>
 {
   template <class Key, class Item, class Size>
   THRUST_RUNTIME_FUNCTION static cudaError_t
@@ -227,7 +215,7 @@ struct dispatch<thrust::detail::false_type, thrust::greater<KeyOrVoid>>
 
 // sort pairs in ascending order
 template <class KeyOrVoid>
-struct dispatch<thrust::detail::true_type, thrust::less<KeyOrVoid>>
+struct dispatch<_THRUST_STD::true_type, _THRUST_STD::less<KeyOrVoid>>
 {
   template <class Key, class Item, class Size>
   THRUST_RUNTIME_FUNCTION static cudaError_t
@@ -245,7 +233,7 @@ struct dispatch<thrust::detail::true_type, thrust::less<KeyOrVoid>>
 
 // sort pairs in descending order
 template <class KeyOrVoid>
-struct dispatch<thrust::detail::true_type, thrust::greater<KeyOrVoid>>
+struct dispatch<_THRUST_STD::true_type, _THRUST_STD::greater<KeyOrVoid>>
 {
   template <class Key, class Item, class Size>
   THRUST_RUNTIME_FUNCTION static cudaError_t
@@ -317,28 +305,22 @@ THRUST_RUNTIME_FUNCTION void radix_sort(execution_policy<Derived>& policy, Key* 
 
 namespace __smart_sort
 {
-
-// TODO(bgruber): we can drop thrust::less etc. when they truly alias to the ::cuda::std ones
 template <class Key, class CompareOp>
 using can_use_primitive_sort = ::cuda::std::integral_constant<
   bool,
-  (::cuda::std::is_arithmetic<Key>::value
+  (::cuda::std::is_arithmetic_v<Key>
 #  if _CCCL_HAS_NVFP16() && !defined(__CUDA_NO_HALF_OPERATORS__) && !defined(__CUDA_NO_HALF_CONVERSIONS__)
-   || ::cuda::std::is_same<Key, __half>::value
+   || ::cuda::std::is_same_v<Key, __half>
 #  endif // _CCCL_HAS_NVFP16() && !defined(__CUDA_NO_HALF_OPERATORS__) && !defined(__CUDA_NO_HALF_CONVERSIONS__)
 #  if _CCCL_HAS_NVBF16() && !defined(__CUDA_NO_BFLOAT16_CONVERSIONS__) && !defined(__CUDA_NO_BFLOAT16_OPERATORS__)
-   || ::cuda::std::is_same<Key, __nv_bfloat16>::value
+   || ::cuda::std::is_same_v<Key, __nv_bfloat16>
 #  endif // _CCCL_HAS_NVBF16() && !defined(__CUDA_NO_BFLOAT16_CONVERSIONS__) &&
          // !defined(__CUDA_NO_BFLOAT16_OPERATORS__)
    )
-    && (::cuda::std::is_same<CompareOp, thrust::less<Key>>::value
-        || ::cuda::std::is_same<CompareOp, ::cuda::std::less<Key>>::value
-        || ::cuda::std::is_same<CompareOp, thrust::less<void>>::value
-        || ::cuda::std::is_same<CompareOp, ::cuda::std::less<void>>::value
-        || ::cuda::std::is_same<CompareOp, thrust::greater<Key>>::value
-        || ::cuda::std::is_same<CompareOp, ::cuda::std::greater<Key>>::value
-        || ::cuda::std::is_same<CompareOp, thrust::greater<void>>::value
-        || ::cuda::std::is_same<CompareOp, ::cuda::std::greater<void>>::value)>;
+    && (::cuda::std::is_same_v<CompareOp, ::cuda::std::less<Key>>
+        || ::cuda::std::is_same_v<CompareOp, ::cuda::std::less<void>>
+        || ::cuda::std::is_same_v<CompareOp, ::cuda::std::greater<Key>>
+        || ::cuda::std::is_same_v<CompareOp, ::cuda::std::greater<void>>)>;
 
 template <
   class SORT_ITEMS,
@@ -363,12 +345,16 @@ template <
   class CompareOp,
   ::cuda::std::enable_if_t<can_use_primitive_sort<thrust::detail::it_value_t<KeysIt>, CompareOp>::value, int> = 0>
 THRUST_RUNTIME_FUNCTION void smart_sort(
-  execution_policy<Policy>& policy, KeysIt keys_first, KeysIt keys_last, ItemsIt items_first, CompareOp compare_op)
+  execution_policy<Policy>& policy,
+  KeysIt keys_first,
+  KeysIt keys_last,
+  [[maybe_unused]] ItemsIt items_first,
+  CompareOp compare_op)
 {
   // ensure sequences have trivial iterators
   thrust::detail::trivial_sequence<KeysIt, Policy> keys(policy, keys_first, keys_last);
 
-  if (SORT_ITEMS::value)
+  if constexpr (SORT_ITEMS::value)
   {
     thrust::detail::trivial_sequence<ItemsIt, Policy> values(
       policy, items_first, items_first + (keys_last - keys_first));
@@ -380,7 +366,7 @@ THRUST_RUNTIME_FUNCTION void smart_sort(
       keys_last - keys_first,
       compare_op);
 
-    if (!is_contiguous_iterator<ItemsIt>::value)
+    if constexpr (!is_contiguous_iterator_v<ItemsIt>)
     {
       cuda_cub::copy(policy, values.begin(), values.end(), items_first);
     }
@@ -396,7 +382,7 @@ THRUST_RUNTIME_FUNCTION void smart_sort(
   }
 
   // copy results back, if necessary
-  if (!is_contiguous_iterator<KeysIt>::value)
+  if constexpr (!is_contiguous_iterator_v<KeysIt>)
   {
     cuda_cub::copy(policy, keys.begin(), keys.end(), keys_first);
   }
@@ -414,7 +400,7 @@ template <class Derived, class ItemsIt, class CompareOp>
 void _CCCL_HOST_DEVICE sort(execution_policy<Derived>& policy, ItemsIt first, ItemsIt last, CompareOp compare_op)
 {
   THRUST_CDP_DISPATCH((using item_t = thrust::detail::it_value_t<ItemsIt>; item_t* null_ = nullptr;
-                       __smart_sort::smart_sort<thrust::detail::false_type, thrust::detail::false_type>(
+                       __smart_sort::smart_sort<_THRUST_STD::false_type, _THRUST_STD::false_type>(
                          policy, first, last, null_, compare_op);),
                       (thrust::sort(cvt_to_seq(derived_cast(policy)), first, last, compare_op);));
 }
@@ -423,10 +409,10 @@ _CCCL_EXEC_CHECK_DISABLE
 template <class Derived, class ItemsIt, class CompareOp>
 void _CCCL_HOST_DEVICE stable_sort(execution_policy<Derived>& policy, ItemsIt first, ItemsIt last, CompareOp compare_op)
 {
-  THRUST_CDP_DISPATCH((using item_t = thrust::detail::it_value_t<ItemsIt>; item_t* null_ = nullptr;
-                       __smart_sort::smart_sort<thrust::detail::false_type, thrust::detail::true_type>(
-                         policy, first, last, null_, compare_op);),
-                      (thrust::stable_sort(cvt_to_seq(derived_cast(policy)), first, last, compare_op);));
+  THRUST_CDP_DISPATCH(
+    (using item_t = thrust::detail::it_value_t<ItemsIt>; item_t* null_ = nullptr;
+     __smart_sort::smart_sort<_THRUST_STD::false_type, _THRUST_STD::true_type>(policy, first, last, null_, compare_op);),
+    (thrust::stable_sort(cvt_to_seq(derived_cast(policy)), first, last, compare_op);));
 }
 
 _CCCL_EXEC_CHECK_DISABLE
@@ -435,7 +421,7 @@ void _CCCL_HOST_DEVICE sort_by_key(
   execution_policy<Derived>& policy, KeysIt keys_first, KeysIt keys_last, ValuesIt values, CompareOp compare_op)
 {
   THRUST_CDP_DISPATCH(
-    (__smart_sort::smart_sort<thrust::detail::true_type, thrust::detail::false_type>(
+    (__smart_sort::smart_sort<_THRUST_STD::true_type, _THRUST_STD::false_type>(
        policy, keys_first, keys_last, values, compare_op);),
     (thrust::sort_by_key(cvt_to_seq(derived_cast(policy)), keys_first, keys_last, values, compare_op);));
 }
@@ -446,7 +432,7 @@ void _CCCL_HOST_DEVICE stable_sort_by_key(
   execution_policy<Derived>& policy, KeysIt keys_first, KeysIt keys_last, ValuesIt values, CompareOp compare_op)
 {
   THRUST_CDP_DISPATCH(
-    (__smart_sort::smart_sort<thrust::detail::true_type, thrust::detail::true_type>(
+    (__smart_sort::smart_sort<_THRUST_STD::true_type, _THRUST_STD::true_type>(
        policy, keys_first, keys_last, values, compare_op);),
     (thrust::stable_sort_by_key(cvt_to_seq(derived_cast(policy)), keys_first, keys_last, values, compare_op);));
 }
@@ -482,7 +468,6 @@ stable_sort_by_key(execution_policy<Derived>& policy, KeysIt keys_first, KeysIt 
   using key_type = thrust::detail::it_value_t<KeysIt>;
   cuda_cub::stable_sort_by_key(policy, keys_first, keys_last, values, less<key_type>());
 }
-
 } // namespace cuda_cub
 THRUST_NAMESPACE_END
 #endif

@@ -25,7 +25,6 @@
 #elif defined(_CCCL_IMPLICIT_SYSTEM_HEADER_MSVC)
 #  pragma system_header
 #endif // no system header
-#include <thrust/detail/libcxx_wrapper/std/__functional/identity.h>
 #include <thrust/functional.h>
 #include <thrust/iterator/iterator_traits.h>
 #include <thrust/iterator/permutation_iterator.h>
@@ -33,13 +32,8 @@
 #include <thrust/transform.h>
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
-namespace detail
-{
-namespace generic
-{
-
 template <typename DerivedPolicy, typename InputIterator, typename RandomAccessIterator, typename OutputIterator>
 THRUST_HOST_DEVICE OutputIterator gather(
   thrust::execution_policy<DerivedPolicy>& exec,
@@ -53,7 +47,7 @@ THRUST_HOST_DEVICE OutputIterator gather(
     thrust::make_permutation_iterator(input_first, map_first),
     thrust::make_permutation_iterator(input_first, map_last),
     result,
-    ::internal::identity{});
+    _THRUST_STD::identity{});
 } // end gather()
 
 template <typename DerivedPolicy,
@@ -69,7 +63,7 @@ THRUST_HOST_DEVICE OutputIterator gather_if(
   RandomAccessIterator input_first,
   OutputIterator result)
 {
-  return thrust::gather_if(exec, map_first, map_last, stencil, input_first, result, ::internal::identity{});
+  return thrust::gather_if(exec, map_first, map_last, stencil, input_first, result, _THRUST_STD::identity{});
 } // end gather_if()
 
 template <typename DerivedPolicy,
@@ -93,11 +87,8 @@ THRUST_HOST_DEVICE OutputIterator gather_if(
     thrust::make_permutation_iterator(input_first, map_last),
     stencil,
     result,
-    ::internal::identity{},
+    _THRUST_STD::identity{},
     pred);
 } // end gather_if()
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END

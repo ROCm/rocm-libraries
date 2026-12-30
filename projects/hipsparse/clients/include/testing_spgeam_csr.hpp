@@ -29,6 +29,9 @@
 #include "flops.hpp"
 #include "gbyte.hpp"
 #include "hipsparse_arguments.hpp"
+#include "hipsparse_local_descr.hpp"
+#include "hipsparse_local_handle.hpp"
+#include "hipsparse_local_spmat.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -40,260 +43,10 @@
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_spgeam_csr_bad_arg(const Arguments& argus)
-{
-    // clang-format 19 (math-ci) rewrites "#if(" to "#if (", which clang-format
-    // 18 (the repo pre-commit hook) reverts; disable so both formatters agree.
-    // clang-format off
-#if(defined(HIPSPARSE_WITH_SPGEAM) && (!defined(CUDART_VERSION) || CUDART_VERSION >= 13030))
-    // clang-format on
-    int64_t              m         = 100;
-    int64_t              n         = 100;
-    int64_t              nnz_A     = 100;
-    int64_t              nnz_B     = 100;
-    int64_t              nnz_C     = 100;
-    int64_t              safe_size = 100;
-    float                alpha     = 0.6;
-    float                beta      = 0.2;
-    hipsparseOperation_t transA    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseOperation_t transB    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseIndexBase_t idxBase   = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseIndexType_t idxType   = HIPSPARSE_INDEX_32I;
-    hipDataType          dataType  = HIP_R_32F;
-    hipsparseSpGEAMAlg_t alg       = HIPSPARSE_SPGEAM_ALG1;
-
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
-
-    std::unique_ptr<spgeam_struct> unique_ptr_descr(new spgeam_struct);
-    hipsparseSpGEAMDescr_t         descr = unique_ptr_descr->descr;
-
-    auto dcsr_row_ptr_A_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_col_ind_A_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_val_A_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dcsr_row_ptr_B_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_col_ind_B_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_val_B_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dcsr_row_ptr_C_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_col_ind_C_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcsr_val_C_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    int*   dcsr_row_ptr_A = (int*)dcsr_row_ptr_A_managed.get();
-    int*   dcsr_col_ind_A = (int*)dcsr_col_ind_A_managed.get();
-    float* dcsr_val_A     = (float*)dcsr_val_A_managed.get();
-    int*   dcsr_row_ptr_B = (int*)dcsr_row_ptr_B_managed.get();
-    int*   dcsr_col_ind_B = (int*)dcsr_col_ind_B_managed.get();
-    float* dcsr_val_B     = (float*)dcsr_val_B_managed.get();
-    int*   dcsr_row_ptr_C = (int*)dcsr_row_ptr_C_managed.get();
-    int*   dcsr_col_ind_C = (int*)dcsr_col_ind_C_managed.get();
-    float* dcsr_val_C     = (float*)dcsr_val_C_managed.get();
-    void*  dbuf           = (void*)dbuf_managed.get();
-
-    hipsparseSpMatDescr_t A, B, C;
-
-    size_t bufferSize;
-
-    verify_hipsparse_status_success(hipsparseCreateCsr(&A,
-                                                       m,
-                                                       n,
-                                                       nnz_A,
-                                                       dcsr_row_ptr_A,
-                                                       dcsr_col_ind_A,
-                                                       dcsr_val_A,
-                                                       idxType,
-                                                       idxType,
-                                                       idxBase,
-                                                       dataType),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseCreateCsr(&B,
-                                                       m,
-                                                       n,
-                                                       nnz_B,
-                                                       dcsr_row_ptr_B,
-                                                       dcsr_col_ind_B,
-                                                       dcsr_val_B,
-                                                       idxType,
-                                                       idxType,
-                                                       idxBase,
-                                                       dataType),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseCreateCsr(&C,
-                                                       m,
-                                                       n,
-                                                       nnz_C,
-                                                       dcsr_row_ptr_C,
-                                                       dcsr_col_ind_C,
-                                                       dcsr_val_C,
-                                                       idxType,
-                                                       idxType,
-                                                       idxBase,
-                                                       dataType),
-                                    "success");
-
-    // SpGEAM buffer size
-    verify_hipsparse_status_invalid_handle(hipsparseSpGEAM_bufferSize(
-        nullptr, transA, transB, &alpha, A, &beta, B, C, dataType, alg, descr, &bufferSize));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM_bufferSize(
-            handle, transA, transB, nullptr, A, &beta, B, C, dataType, alg, descr, &bufferSize),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEAM_bufferSize(handle,
-                                                                       transA,
-                                                                       transB,
-                                                                       &alpha,
-                                                                       nullptr,
-                                                                       &beta,
-                                                                       B,
-                                                                       C,
-                                                                       dataType,
-                                                                       alg,
-                                                                       descr,
-                                                                       &bufferSize),
-                                            "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM_bufferSize(
-            handle, transA, transB, &alpha, A, nullptr, B, C, dataType, alg, descr, &bufferSize),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEAM_bufferSize(handle,
-                                                                       transA,
-                                                                       transB,
-                                                                       &alpha,
-                                                                       A,
-                                                                       &beta,
-                                                                       nullptr,
-                                                                       C,
-                                                                       dataType,
-                                                                       alg,
-                                                                       descr,
-                                                                       &bufferSize),
-                                            "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseSpGEAM_bufferSize(handle,
-                                                                       transA,
-                                                                       transB,
-                                                                       &alpha,
-                                                                       A,
-                                                                       &beta,
-                                                                       B,
-                                                                       nullptr,
-                                                                       dataType,
-                                                                       alg,
-                                                                       descr,
-                                                                       &bufferSize),
-                                            "Error: C is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM_bufferSize(
-            handle, transA, transB, &alpha, A, &beta, B, C, dataType, alg, descr, nullptr),
-        "Error: bufferSize is nullptr");
-
-    // SpGEAM nnz
-    verify_hipsparse_status_invalid_handle(hipsparseSpGEAM_nnz(
-        nullptr, transA, transB, &alpha, A, &beta, B, C, dataType, alg, descr, dbuf));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM_nnz(
-            handle, transA, transB, nullptr, A, &beta, B, C, dataType, alg, descr, dbuf),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM_nnz(
-            handle, transA, transB, &alpha, nullptr, &beta, B, C, dataType, alg, descr, dbuf),
-        "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM_nnz(
-            handle, transA, transB, &alpha, A, &beta, nullptr, C, dataType, alg, descr, dbuf),
-        "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM_nnz(
-            handle, transA, transB, &alpha, A, &beta, B, nullptr, dataType, alg, descr, dbuf),
-        "Error: C is nullptr");
-
-    // SpGEAM compute
-    verify_hipsparse_status_invalid_handle(hipsparseSpGEAM(
-        nullptr, transA, transB, &alpha, A, &beta, B, C, dataType, alg, descr, dbuf));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM(
-            handle, transA, transB, nullptr, A, &beta, B, C, dataType, alg, descr, dbuf),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM(
-            handle, transA, transB, &alpha, nullptr, &beta, B, C, dataType, alg, descr, dbuf),
-        "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM(
-            handle, transA, transB, &alpha, A, &beta, nullptr, C, dataType, alg, descr, dbuf),
-        "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpGEAM(
-            handle, transA, transB, &alpha, A, &beta, B, nullptr, dataType, alg, descr, dbuf),
-        "Error: C is nullptr");
-
-    // Unsupported cases must return a well-defined error rather than an incorrect result.
-    // Only non-transpose operations are supported.
-    verify_hipsparse_status_not_supported(hipsparseSpGEAM_bufferSize(handle,
-                                                                     HIPSPARSE_OPERATION_TRANSPOSE,
-                                                                     transB,
-                                                                     &alpha,
-                                                                     A,
-                                                                     &beta,
-                                                                     B,
-                                                                     C,
-                                                                     dataType,
-                                                                     alg,
-                                                                     descr,
-                                                                     &bufferSize),
-                                          "Error: opA transpose is not supported");
-    verify_hipsparse_status_not_supported(hipsparseSpGEAM_bufferSize(handle,
-                                                                     transA,
-                                                                     HIPSPARSE_OPERATION_TRANSPOSE,
-                                                                     &alpha,
-                                                                     A,
-                                                                     &beta,
-                                                                     B,
-                                                                     C,
-                                                                     dataType,
-                                                                     alg,
-                                                                     descr,
-                                                                     &bufferSize),
-                                          "Error: opB transpose is not supported");
-
-    // Only the CSR format is supported.
-    hipsparseSpMatDescr_t A_coo;
-    verify_hipsparse_status_success(hipsparseCreateCoo(&A_coo,
-                                                       m,
-                                                       n,
-                                                       nnz_A,
-                                                       dcsr_row_ptr_A,
-                                                       dcsr_col_ind_A,
-                                                       dcsr_val_A,
-                                                       idxType,
-                                                       idxBase,
-                                                       dataType),
-                                    "success");
-    verify_hipsparse_status_not_supported(
-        hipsparseSpGEAM_bufferSize(
-            handle, transA, transB, &alpha, A_coo, &beta, B, C, dataType, alg, descr, &bufferSize),
-        "Error: COO format is not supported");
-    verify_hipsparse_status_success(hipsparseDestroySpMat(A_coo), "success");
-
-    verify_hipsparse_status_success(hipsparseDestroySpMat(A), "success");
-    verify_hipsparse_status_success(hipsparseDestroySpMat(B), "success");
-    verify_hipsparse_status_success(hipsparseDestroySpMat(C), "success");
-#endif
-}
-
-template <typename T>
 void testing_spgeam_csr(Arguments argus)
 {
     // clang-format off
-#if(defined(HIPSPARSE_WITH_SPGEAM) && (!defined(CUDART_VERSION) || CUDART_VERSION >= 13030))
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 13030)
     // clang-format on
     int                  m        = argus.M;
     int                  n        = argus.N;
@@ -312,19 +65,16 @@ void testing_spgeam_csr(Arguments argus)
     hipsparseIndexType_t typeJ = HIPSPARSE_INDEX_32I;
     hipDataType          typeT = getDataType<T>();
 
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
+    hipsparseLocalHandle_t handle(argus);
 
-    std::unique_ptr<spgeam_struct> unique_ptr_descr(new spgeam_struct);
-    hipsparseSpGEAMDescr_t         descr = unique_ptr_descr->descr;
+    hipsparseLocalSpGEAMDescr descr;
 
     // cusparseSpGEAM only supports host pointer mode scalars, so the device pointer mode
     // pass (matrix C2 below) is only exercised on the rocSPARSE backend.
     // clang-format off
 #if(!defined(CUDART_VERSION))
     // clang-format on
-    std::unique_ptr<spgeam_struct> unique_ptr_descr2(new spgeam_struct);
-    hipsparseSpGEAMDescr_t         descr2 = unique_ptr_descr2->descr;
+    hipsparseLocalSpGEAMDescr descr2;
 #endif
 
     // Host structures for A
@@ -406,41 +156,17 @@ void testing_spgeam_csr(Arguments argus)
 #endif
 
     // Create matrices
-    hipsparseSpMatDescr_t A, B, C1;
+    hipsparseLocalCsr A(
+        m, n, nnz_A, dcsr_row_ptr_A, dcsr_col_ind_A, dcsr_val_A, typeI, typeJ, idxBaseA, typeT);
+    hipsparseLocalCsr B(
+        m, n, nnz_B, dcsr_row_ptr_B, dcsr_col_ind_B, dcsr_val_B, typeI, typeJ, idxBaseB, typeT);
+    hipsparseLocalCsr C1(
+        m, n, 0, dcsr_row_ptr_C_1, nullptr, nullptr, typeI, typeJ, idxBaseC, typeT);
     // clang-format off
 #if(!defined(CUDART_VERSION))
     // clang-format on
-    hipsparseSpMatDescr_t C2;
-#endif
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateCsr(&A,
-                                             m,
-                                             n,
-                                             nnz_A,
-                                             dcsr_row_ptr_A,
-                                             dcsr_col_ind_A,
-                                             dcsr_val_A,
-                                             typeI,
-                                             typeJ,
-                                             idxBaseA,
-                                             typeT));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateCsr(&B,
-                                             m,
-                                             n,
-                                             nnz_B,
-                                             dcsr_row_ptr_B,
-                                             dcsr_col_ind_B,
-                                             dcsr_val_B,
-                                             typeI,
-                                             typeJ,
-                                             idxBaseB,
-                                             typeT));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateCsr(
-        &C1, m, n, 0, dcsr_row_ptr_C_1, nullptr, nullptr, typeI, typeJ, idxBaseC, typeT));
-    // clang-format off
-#if(!defined(CUDART_VERSION))
-    // clang-format on
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateCsr(
-        &C2, m, n, 0, dcsr_row_ptr_C_2, nullptr, nullptr, typeI, typeJ, idxBaseC, typeT));
+    hipsparseLocalCsr C2(
+        m, n, 0, dcsr_row_ptr_C_2, nullptr, nullptr, typeI, typeJ, idxBaseC, typeT);
 #endif
 
     // Buffer size (host pointer mode)
@@ -449,8 +175,8 @@ void testing_spgeam_csr(Arguments argus)
     CHECK_HIPSPARSE_ERROR(hipsparseSpGEAM_bufferSize(
         handle, transA, transB, &h_alpha, A, &h_beta, B, C1, typeT, alg, descr, &bufferSize1));
 
-    void* externalBuffer1;
-    CHECK_HIP_ERROR(hipMalloc(&externalBuffer1, bufferSize1));
+    auto  externalBuffer1_managed = hipsparse_unique_ptr{device_malloc(bufferSize1), device_free};
+    void* externalBuffer1         = externalBuffer1_managed.get();
 
     CHECK_HIPSPARSE_ERROR(hipsparseSpGEAM_nnz(
         handle, transA, transB, &h_alpha, A, &h_beta, B, C1, typeT, alg, descr, externalBuffer1));
@@ -464,8 +190,8 @@ void testing_spgeam_csr(Arguments argus)
     CHECK_HIPSPARSE_ERROR(hipsparseSpGEAM_bufferSize(
         handle, transA, transB, d_alpha, A, d_beta, B, C2, typeT, alg, descr2, &bufferSize2));
 
-    void* externalBuffer2;
-    CHECK_HIP_ERROR(hipMalloc(&externalBuffer2, bufferSize2));
+    auto  externalBuffer2_managed = hipsparse_unique_ptr{device_malloc(bufferSize2), device_free};
+    void* externalBuffer2         = externalBuffer2_managed.get();
 
     CHECK_HIPSPARSE_ERROR(hipsparseSpGEAM_nnz(
         handle, transA, transB, d_alpha, A, d_beta, B, C2, typeT, alg, descr2, externalBuffer2));
@@ -626,18 +352,6 @@ void testing_spgeam_csr(Arguments argus)
 #endif
     }
 
-    CHECK_HIP_ERROR(hipFree(externalBuffer1));
-
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(A));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(B));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(C1));
-
-    // clang-format off
-#if(!defined(CUDART_VERSION))
-    // clang-format on
-    CHECK_HIP_ERROR(hipFree(externalBuffer2));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(C2));
-#endif
 #endif
 }
 

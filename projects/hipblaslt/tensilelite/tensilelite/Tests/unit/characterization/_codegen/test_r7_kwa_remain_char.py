@@ -23,9 +23,8 @@ Target missing ranges:
 All tests are pure-assert (no syrupy snapshots) and CPU-only.
 """
 
-import shutil
-
 import pytest
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -34,9 +33,9 @@ pytestmark = pytest.mark.unit
 def _rocisa_gfx942():
     _init_rocisa()
 
-# Force full Tensile package init before component imports.
+# Force full TensileLite package init before component imports.
 import rocisa  # noqa: F401
-import Tensile.KernelWriter  # noqa: F401
+import tensilelite.KernelWriter  # noqa: F401
 
 
 # ---------------------------------------------------------------------------
@@ -46,7 +45,7 @@ import Tensile.KernelWriter  # noqa: F401
 def _init_rocisa(version=(9, 4, 2), wave64=True):
     """Initialise rocisa singleton for *version*.  Idempotent."""
     ri = rocisa.rocIsa.getInstance()
-    asmpath = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+    asmpath = cxx_compiler()
     ri.init(version, asmpath)
     ri.setKernel(version, 64 if wave64 else 32)
     return ri
@@ -70,9 +69,9 @@ def _build_kwa_for_global_read_inc(kernel, *, version=(9, 4, 2), bufferLoad=True
     from rocisa.enum import RegisterType
     from rocisa.register import RegisterPool
 
-    from Tensile.Common.Types import DebugConfig
-    from Tensile.KernelWriter import KernelWriter, StateValues
-    from Tensile.KernelWriterAssembly import KernelWriterAssembly, GlobalReadGprRecord
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriter import KernelWriter, StateValues
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly, GlobalReadGprRecord
 
     ri = _init_rocisa(version)
 
@@ -114,7 +113,6 @@ def _build_kwa_for_global_read_inc(kernel, *, version=(9, 4, 2), bufferLoad=True
     return kwa
 
 
-
 def _build_kwa_for_packed_coord(*, version=(9, 4, 2)):
     """Build a minimal KWA for extractPackedCoord1ToRowStart.
 
@@ -126,9 +124,9 @@ def _build_kwa_for_packed_coord(*, version=(9, 4, 2)):
     from rocisa.enum import RegisterType
     from rocisa.register import RegisterPool
 
-    from Tensile.Common.Types import DebugConfig
-    from Tensile.KernelWriter import KernelWriter, StateVgprs, StateValues
-    from Tensile.KernelWriterAssembly import KernelWriterAssembly, GlobalReadGprRecord
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriter import KernelWriter, StateVgprs, StateValues
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly, GlobalReadGprRecord
 
     ri = _init_rocisa(version)
 
@@ -227,7 +225,6 @@ def _make_gri_kernel_flat():
     }
 
 
-
 def _make_packed_coord_kernel():
     """Kernel dict for extractPackedCoord1ToRowStart.
 
@@ -298,7 +295,6 @@ def _make_tP_B_flat():
         "nrcv": 1,
         "nrcvpi": 1,
     }
-
 
 
 # ---------------------------------------------------------------------------

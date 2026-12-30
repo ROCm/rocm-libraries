@@ -6,6 +6,10 @@
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 
+#include <cstdint>
+#include <type_traits>
+#include <variant>
+
 namespace hipdnn_test_sdk::utilities
 {
 using hipdnn_data_sdk::types::bfloat16;
@@ -183,6 +187,14 @@ constexpr hipdnn_flatbuffers_sdk::data_objects::DataType nativeTypeToDataType()
     {
         return hipdnn_flatbuffers_sdk::data_objects::DataType::BOOLEAN;
     }
+    else if constexpr(std::is_same_v<T, int8_t>)
+    {
+        return hipdnn_flatbuffers_sdk::data_objects::DataType::INT8;
+    }
+    else if constexpr(std::is_same_v<T, uint8_t>)
+    {
+        return hipdnn_flatbuffers_sdk::data_objects::DataType::UINT8;
+    }
     else if constexpr(std::is_same_v<T, bfloat16>)
     {
         return hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16;
@@ -227,6 +239,23 @@ constexpr hipdnn_flatbuffers_sdk::data_objects::DataType nativeTypeToDataType()
 
 template <hipdnn_flatbuffers_sdk::data_objects::DataType DT>
 using DataTypeToNative = decltype(datatypeToNative<DT>());
+
+// Native type for an SDPA attention-mask tensor. UNSET means "no mask": the placeholder
+// float is never read because the builder for the UNSET key always passes a null mask.
+template <hipdnn_flatbuffers_sdk::data_objects::DataType DT>
+struct MaskDataTypeToNativeImpl
+{
+    using type = DataTypeToNative<DT>;
+};
+
+template <>
+struct MaskDataTypeToNativeImpl<hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET>
+{
+    using type = float;
+};
+
+template <hipdnn_flatbuffers_sdk::data_objects::DataType DT>
+using MaskDataTypeToNative = typename MaskDataTypeToNativeImpl<DT>::type;
 
 template <typename T>
 using NativeToDataType = decltype(nativeTypeToDataType<T>());

@@ -56,7 +56,7 @@ function(add_rocthrust_test TEST)
     endif()
 
     set(TEST_TARGET "${TEST}.hip")
-    add_executable(${TEST_TARGET} ${TEST_SOURCE})
+    add_executable(${TEST_TARGET} ${TEST_SOURCE} $<TARGET_OBJECTS:rocthrust_xnack_config_check>)
     target_compile_options(${TEST_TARGET} PRIVATE ${COMPILE_OPTIONS})
     target_include_directories(${TEST_TARGET} SYSTEM BEFORE
         PUBLIC
@@ -174,6 +174,26 @@ endfunction()
 
 # rocThrust tests
 if(BUILD_TEST)
+    # Startup warning about XNACK / GPU target / address sanitizer combinations
+    # that don't fit together (see xnack_config_check.hpp). Compiled once and
+    # linked into every test executable made by add_rocthrust_test.
+    if(USE_HIPCXX)
+        set_source_files_properties(xnack_config_check.cpp PROPERTIES LANGUAGE HIP)
+    endif()
+    add_library(rocthrust_xnack_config_check OBJECT xnack_config_check.cpp)
+    target_compile_definitions(rocthrust_xnack_config_check PRIVATE ${ROCTHRUST_XNACK_CONFIG_CHECK_DEFINITIONS})
+    target_compile_options(rocthrust_xnack_config_check PRIVATE ${COMPILE_OPTIONS})
+    # hip::device (not hip::host): compile this TU exactly like the test sources,
+    # which get "-x hip" and the GPU_TARGETS offload archs from hip::device via
+    # roc::rocprim_hip. Otherwise a compiler that treats .cpp as HIP (e.g. hipcc)
+    # would build it for its default arch, and an ASAN build would then fail with
+    # -Werror on "ignoring -fsanitize=address ... use xnack+".
+    if(TARGET GTest::GTest)
+        target_link_libraries(rocthrust_xnack_config_check PRIVATE GTest::GTest hip::device)
+    else()
+        target_link_libraries(rocthrust_xnack_config_check PRIVATE GTest::gtest hip::device)
+    endif()
+
     add_rocthrust_test("address_stability")
     add_rocthrust_test("adjacent_difference")
     add_rocthrust_test("advance")
@@ -222,15 +242,17 @@ if(BUILD_TEST)
     add_rocthrust_test("is_partitioned")
     add_rocthrust_test("is_sorted")
     add_rocthrust_test("is_sorted_until")
+    add_rocthrust_test("libcxx_iterators")
     add_rocthrust_test("logical")
     add_rocthrust_test("max_element")
     add_rocthrust_test("memory")
     add_rocthrust_test("merge")
     add_rocthrust_test("merge_by_key")
     add_rocthrust_test("merge_key_value")
-    add_rocthrust_test("metaprogramming")
     add_rocthrust_test("min_and_max")
     add_rocthrust_test("min_element")
+    add_rocthrust_test("minimum_system")
+    add_rocthrust_test("minimum_type")
     add_rocthrust_test("minmax_element")
     add_rocthrust_test("mismatch")
     add_rocthrust_test("mr_disjoint_pool")
@@ -255,10 +277,11 @@ if(BUILD_TEST)
     add_rocthrust_test("raw_reference_cast")
     add_rocthrust_test("reduce")
     add_rocthrust_test("reduce_by_key")
+    add_rocthrust_test("reduce_into")
     add_rocthrust_test("reduce_large")
     add_rocthrust_test("remove")
-    # Temporarily disable this test for gfx950 when CODE_COVERAGE is ON due to a compiler issue
-    if((NOT CODE_COVERAGE) OR (NOT (("gfx950" IN_LIST GPU_TARGETS) OR (GPU_TARGETS STREQUAL "all"))))
+    # Temporarily disable this test for gfx950 when ROCTHRUST_ENABLE_COVERAGE is ON due to a compiler issue
+    if((NOT ROCTHRUST_ENABLE_COVERAGE) OR (NOT (("gfx950" IN_LIST GPU_TARGETS) OR (GPU_TARGETS STREQUAL "all"))))
         add_rocthrust_test("replace")
     endif()
     add_rocthrust_test("reproducibility")
@@ -300,6 +323,7 @@ if(BUILD_TEST)
     add_rocthrust_test("stable_sort_by_key_large_keys_and_values")
     add_rocthrust_test("stable_sort_by_key_large_values")
     add_rocthrust_test("stable_sort_large")
+    add_rocthrust_test("strided_iterator")
     add_rocthrust_test("swap_ranges")
     add_rocthrust_test("tabulate")
     add_rocthrust_test("tabulate_output_iterator")
@@ -329,6 +353,8 @@ if(BUILD_TEST)
     add_rocthrust_test("vector_allocators")
     add_rocthrust_test("vector_insert")
     add_rocthrust_test("vector_manipulation")
+    add_rocthrust_test("xnack_config_check")
+    add_rocthrust_test("xor_combine_engine_max")
     add_rocthrust_test("zip_function")
     add_rocthrust_test("zip_iterator")
     add_rocthrust_test("zip_iterator_reduce")
@@ -417,6 +443,9 @@ set_target_properties(rocthrust_generate_resource_spec PROPERTIES
   OUTPUT_NAME "generate_resource_spec"
 )
 target_link_libraries(rocthrust_generate_resource_spec PRIVATE hip::host)
+# This test may still get the offload-compress flag passed. Since it does not include any kernel
+# code it will give an unused-command-line-argument warning.
+target_compile_options(rocthrust_generate_resource_spec PRIVATE "-Wno-unused-command-line-argument")
 
 # Install the executable using the standard install command instead of rocm_install
 # since we want to put it in a custom DESTINATION (rocm_install does not support

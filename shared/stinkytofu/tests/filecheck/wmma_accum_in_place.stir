@@ -1,0 +1,526 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --WmmaInPlaceAccumulationCheckPass 2>&1
+#
+# gfx1250: a WMMA that takes the D of the WMMA just ahead of it as C must write a
+# different accumulator, for every 16x16 WMMA and SWMMAC. Two ways satisfy it:
+#   - rule 1: one result moves between two accumulators (d1 = A*B + d0, then d0 again);
+#   - rule 2: results in accumulators that do not overlap take turns, each in place
+#     (D0, D1, D0 += , D1 += , ...), and so may several of them in rotation.
+# Only the 32x16x128 f4 WMMA, whose accumulator is already 32x16, may write it back
+# in place. D or C that only partly overlaps the forwarded accumulator is a violation.
+#
+# Two WMMAs are back to back while no WMMA issues between them and the earlier one
+# may still be in the matrix pipe: the time between them stays below its latency, a
+# writeback cycle, and what is left of the up to queueDepth-1 WMMAs still queued
+# ahead of it. The time between them is a lower bound: each instruction in between
+# takes its issue cycles (s_nop N takes N + 1; a co-issued s_set_vgpr_msb and the
+# s_delay_alu hint take none), and a counter wait cannot finish before the memops it
+# drains that issued after the earlier WMMA have had their latency. A vector memop
+# counts only where EXEC is known to be nonzero: with EXEC = 0 it is skipped.
+#
+# A broken rule is reported as a violation and the pass goes on, so every case runs
+# in one file.
+
+#===----------------------------------------------------------------------===#
+# Every 16x16 type: switch the accumulator.
+#===----------------------------------------------------------------------===#
+
+#--- f8 K=64.
+# CHECK: violation: WMMA in function "f8_k64_same_acc" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @f8_k64_same_acc() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[50:57], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- bf16, even with different A and B.
+# CHECK: violation: WMMA in function "bf16_same_acc" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @bf16_same_acc() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[40:47], v[50:57], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- f8 K=128, even with different A and B.
+# CHECK: violation: WMMA in function "f8_k128_same_acc" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @f8_k128_same_acc() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[20:35], v[36:51], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[52:67], v[68:83], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- 16x16x128 f4xf4.
+# CHECK: violation: WMMA in function "f4xf4_16x16_same_acc" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @f4xf4_16x16_same_acc() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x128_f8f6f4"(v[20:27], v[30:37], v[0:7]) { mod.matrix_fmt = { fmtA = MATRIX_FMT_FP4, fmtB = MATRIX_FMT_FP4 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_f8f6f4"(v[40:47], v[50:57], v[0:7]) { mod.matrix_fmt = { fmtA = MATRIX_FMT_FP4, fmtB = MATRIX_FMT_FP4 } }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- SWMMAC accumulates into its own D, so a matching D alone forwards it.
+# CHECK: violation: WMMA in function "swmmac_same_acc" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @swmmac_same_acc() {
+^entry:
+  v[0:7] = "st.v_swmmac_f32_16x16x64_f16"(v[20:27], v[30:45], v80) {}
+  v[0:7] = "st.v_swmmac_f32_16x16x64_f16"(v[50:57], v[60:75], v81) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The FP32-input WMMA (not XDL) too.
+# CHECK: violation: WMMA in function "f32_k4_same_acc" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @f32_k4_same_acc() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x4_f32"(v[20:21], v[22:23], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x4_f32"(v[24:25], v[26:27], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- A VALU in between does not break the chain.
+# CHECK: violation: WMMA in function "valu_between" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @valu_between() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[40:47], v[50:57], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Nor does a loop backedge: the WMMA follows itself.
+# CHECK: violation: WMMA in function "across_backedge" block "loop"
+# CHECK-SAME: switch the accumulator
+st.func @across_backedge() {
+^entry:
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- D partly overlaps the forwarded accumulator: not switched.
+# CHECK: violation: WMMA in function "partial_d" block "entry"
+# CHECK-SAME: switch the accumulator: it partly overlaps the forwarded one
+st.func @partial_d() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[4:11] = "st.v_wmma_f32_16x16x32_bf16"(v[40:47], v[50:57], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The customer's pair: 17 idle cycles, a WMMA on the inline 0, then one in place on it.
+# CHECK: violation: WMMA in function "idle_then_same_acc" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @idle_then_same_acc() {
+^entry:
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[32:39], v[24:31], 0) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[32:39], v[40:47], 0) {}
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[112:119], v[120:127], v[76:83]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#===----------------------------------------------------------------------===#
+# Allowed.
+#===----------------------------------------------------------------------===#
+
+#--- Rule 1: the result moves between two accumulators.
+# CHECK-NOT: "rule1_switch"
+st.func @rule1_switch() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], 0) {}
+  v[8:15] = "st.v_wmma_f32_16x16x32_bf16"(v[40:47], v[50:57], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[60:67], v[70:77], v[8:15]) {}
+  v[8:15] = "st.v_wmma_f32_16x16x32_bf16"(v[80:87], v[90:97], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Rule 2: two results take turns, each in place.
+# CHECK-NOT: "rule2_interleave"
+st.func @rule2_interleave() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], 0) {}
+  v[8:15] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[40:47], 0) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[50:57], v[60:67], v[0:7]) {}
+  v[8:15] = "st.v_wmma_f32_16x16x32_bf16"(v[50:57], v[70:77], v[8:15]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[80:87], v[90:97], v[0:7]) {}
+  v[8:15] = "st.v_wmma_f32_16x16x32_bf16"(v[80:87], v[100:107], v[8:15]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Four results in rotation, each in place.
+# CHECK-NOT: "rotation_of_four"
+st.func @rotation_of_four() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[50:57], v[0:7]) {}
+  v[8:15] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[60:67], v[8:15]) {}
+  v[16:23] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[70:77], v[50:57], v[16:23]) {}
+  v[24:31] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[70:77], v[60:67], v[24:31]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[80:87], v[90:97], v[0:7]) {}
+  v[8:15] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[80:87], v[100:107], v[8:15]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Same D, but C comes from elsewhere, so nothing is forwarded.
+# CHECK-NOT: "same_d_other_c"
+st.func @same_d_other_c() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[50:57], v[60:67], v[100:107]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The 32x16x128 f4 WMMA keeps its 32x16 accumulator in place.
+# CHECK-NOT: "f4_32x16_in_place"
+st.func @f4_32x16_in_place() {
+^entry:
+  v[0:15] = "st.v_wmma_scale_f32_32x16x128_f4"(v[20:35], v[40:47], v[0:15]) {}
+  v[0:15] = "st.v_wmma_scale_f32_32x16x128_f4"(v[50:65], v[70:77], v[0:15]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The HW reproducer's three guideline sequences (new_tile FORM 0, 1, 2), with its pauses.
+# CHECK-NOT: "new_tile_
+st.func @new_tile_form0_rule2() {
+^entry:
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[16:23], v[24:31], 0) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[16:23], v[40:47], 0) {}
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[88:95], v[96:103], v[60:67]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[88:95], v[120:127], v[52:59]) {}
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[128:135], v[136:143], v[60:67]) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[128:135], v[152:159], v[52:59]) {}
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[160:167], v[168:175], v[60:67]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[160:167], v[184:191], v[52:59]) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[32:39], v[24:31], 0) {}
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[32:39], v[40:47], 0) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[112:119], v[96:103], v[68:75]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[112:119], v[120:127], v[76:83]) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[144:151], v[136:143], v[68:75]) {}
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[144:151], v[152:159], v[76:83]) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[176:183], v[168:175], v[68:75]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[176:183], v[184:191], v[76:83]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+st.func @new_tile_form1_rule1() {
+^entry:
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[16:23], v[24:31], 0) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[16:23], v[40:47], 0) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[32:39], v[24:31], 0) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[32:39], v[40:47], 0) {}
+  v[196:203] = "st.v_wmma_f32_16x16x32_bf16"(v[112:119], v[120:127], v[76:83]) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[112:119], v[96:103], v[68:75]) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[88:95], v[120:127], v[52:59]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[88:95], v[96:103], v[60:67]) {}
+  v[204:211] = "st.v_wmma_f32_16x16x32_bf16"(v[128:135], v[136:143], v[60:67]) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[128:135], v[152:159], v[52:59]) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[144:151], v[136:143], v[68:75]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[196:203] = "st.v_wmma_f32_16x16x32_bf16"(v[144:151], v[152:159], v[196:203]) {}
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[176:183], v[184:191], v[196:203]) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[176:183], v[168:175], v[68:75]) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[160:167], v[184:191], v[52:59]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[160:167], v[168:175], v[204:211]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+st.func @new_tile_form2_order() {
+^entry:
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[16:23], v[24:31], 0) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[16:23], v[40:47], 0) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[32:39], v[24:31], 0) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[32:39], v[40:47], 0) {}
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[88:95], v[96:103], v[60:67]) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[88:95], v[120:127], v[52:59]) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[112:119], v[96:103], v[68:75]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[112:119], v[120:127], v[76:83]) {}
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[128:135], v[136:143], v[60:67]) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[128:135], v[152:159], v[52:59]) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[144:151], v[136:143], v[68:75]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[144:151], v[152:159], v[76:83]) {}
+  v[60:67] = "st.v_wmma_f32_16x16x32_bf16"(v[160:167], v[168:175], v[60:67]) {}
+  v[52:59] = "st.v_wmma_f32_16x16x32_bf16"(v[160:167], v[184:191], v[52:59]) {}
+  v[68:75] = "st.v_wmma_f32_16x16x32_bf16"(v[176:183], v[168:175], v[68:75]) {}
+  "st.s_nop"(15)
+  "st.s_nop"(0)
+  v[76:83] = "st.v_wmma_f32_16x16x32_bf16"(v[176:183], v[184:191], v[76:83]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#===----------------------------------------------------------------------===#
+# The back-to-back window. An f8 K=64 WMMA runs 4 cycles, so with nothing queued
+# ahead of it, it drains within 4 + 1 = 5 cycles of its issue.
+#===----------------------------------------------------------------------===#
+
+#--- 1 + 3 = 4 cycles apart: still in the pipe.
+# CHECK: violation: WMMA in function "within_window" block "entry"
+# CHECK-SAME: switch the accumulator (issued 4 cycles after it, which drains within 5)
+st.func @within_window() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- 1 + 4 = 5 cycles apart: drained, so not back to back.
+# CHECK-NOT: "past_window"
+st.func @past_window() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- s_nop 3 idles 4 cycles: 1 + 4 = 5, drained.
+# CHECK-NOT: "s_nop_counts_its_cycles"
+st.func @s_nop_counts_its_cycles() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  "st.s_nop"(3)
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- past_window with its fourth VALU replaced by s_set_vgpr_msb, which co-issues:
+#--- 1 + 3 = 4 cycles apart, still in the pipe.
+# CHECK: violation: WMMA in function "s_set_vgpr_msb_co_issues" block "entry"
+# CHECK-SAME: switch the accumulator (issued 4 cycles after it, which drains within 5)
+st.func @s_set_vgpr_msb_co_issues() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_set_vgpr_msb"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The same with s_delay_alu, which is not charged either.
+# CHECK: violation: WMMA in function "s_delay_alu_not_charged" block "entry"
+# CHECK-SAME: switch the accumulator (issued 4 cycles after it, which drains within 5)
+st.func @s_delay_alu_not_charged() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_delay_alu"(1)
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Three WMMAs issued just before it are still queued ahead of it. They keep the
+#--- pipe busy for 4 + 3 + 3 = 10 cycles, 9 past its issue, so it drains within
+#--- 9 + 4 + 1 = 14 cycles: 1 + 12 = 13 cycles later it is still there.
+# CHECK: violation: WMMA in function "queued_ahead" block "entry"
+# CHECK-SAME: switch the accumulator (issued 13 cycles after it, which drains within 14)
+st.func @queued_ahead() {
+^entry:
+  v[100:107] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[100:107]) {}
+  v[108:115] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[108:115]) {}
+  v[116:123] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[116:123]) {}
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  "st.s_nop"(11)
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#===----------------------------------------------------------------------===#
+# Counter waits. A bf16 WMMA with nothing queued ahead drains within 8 + 1 = 9
+# cycles; an LDS load takes 56.
+#===----------------------------------------------------------------------===#
+
+#--- An LDS load issued after the first WMMA and drained before the second: one WMMA
+#--- per loop trip, as in a kernel with one accumulator per wave. Not back to back.
+# CHECK-NOT: "lds_wait_between"
+st.func @lds_wait_between() {
+^entry:
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[20:23] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The wait drains a load issued before the first WMMA: no time between the two.
+# CHECK: violation: WMMA in function "lds_wait_older_load" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @lds_wait_older_load() {
+^entry:
+  v[20:23] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[30:37], v[0:7]) {}
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[52:59], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- s_wait_dscnt 1 leaves the one load issued since the first WMMA in flight.
+# CHECK: violation: WMMA in function "lds_wait_leaves_it" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @lds_wait_leaves_it() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(1)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- s_wait_dscnt 1 behind two loads drains the older one.
+# CHECK-NOT: "lds_wait_drains_older"
+st.func @lds_wait_drains_older() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  v[84:87] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(1)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- A wait on another counter does not wait for the LDS load.
+# CHECK: violation: WMMA in function "other_counter_wait" block "entry"
+# CHECK-SAME: switch the accumulator
+st.func @other_counter_wait() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_loadcnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- EXEC from an SGPR may be 0, so the LDS load may be skipped and the wait proves no
+#--- time: 1 + 1 + 1 + 1 = 4 cycles. Without the EXEC write it is lds_wait_drains_older.
+# CHECK: violation: WMMA in function "lds_wait_exec_from_sgpr" block "entry"
+# CHECK-SAME: switch the accumulator (issued 4 cycles after it, which drains within 9)
+st.func @lds_wait_exec_from_sgpr() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- s_and_saveexec writes EXEC implicitly: the same.
+# CHECK: violation: WMMA in function "lds_wait_after_saveexec" block "entry"
+# CHECK-SAME: switch the accumulator (issued 4 cycles after it, which drains within 9)
+st.func @lds_wait_after_saveexec() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  s0 = "st.s_and_saveexec_b32"(s1) { issueCycles = 1, latencyCycles = 2 }
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- EXEC set from an SGPR in an earlier block reaches the load too.
+# CHECK: violation: WMMA in function "lds_wait_exec_from_earlier_block" block "body"
+# CHECK-SAME: switch the accumulator (issued 3 cycles after it, which drains within 9)
+st.func @lds_wait_exec_from_earlier_block() {
+^entry:
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  "st.s_branch"("body")
+  Successors: ^body
+^body:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Moving -1 into EXEC turns every lane back on: the load is not skipped.
+# CHECK-NOT: "lds_wait_exec_restored"
+st.func @lds_wait_exec_restored() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  exec_lo[0] = "st.s_mov_b32"(-1)
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Scalar memory ignores EXEC: its wait still proves time.
+# CHECK-NOT: "smem_wait_ignores_exec"
+st.func @smem_wait_ignores_exec() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  s8 = "st.s_load_b32"(s[0:1], 0) { issueCycles = 1, latencyCycles = 200 }
+  "st.s_wait_kmcnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The SWMMAC tail of a one-accumulator kernel: each SWMMAC waits for the LDS loads
+#--- issued after the one before, on either path.
+# CHECK-NOT: "swmmac_lds_wait_tail"
+st.func @swmmac_lds_wait_tail() {
+^entry:
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_swmmac_i32_16x16x128_iu8"(v[56:63], v[30:45], v[68:69]) {}
+  v[48:51] = "st.ds_load_b128"(v4) { issueCycles = 1, latencyCycles = 56 }
+  v[14:17] = "st.ds_load_b128"(v5) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_cbranch_scc0"("tail", SCC0)
+  Successors: ^tail, ^other
+^other:
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  Successors: ^tail
+^tail:
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_swmmac_i32_16x16x128_iu8"(v[48:55], v[14:29], v[66:67]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}

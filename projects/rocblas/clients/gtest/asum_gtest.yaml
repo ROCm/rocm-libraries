@@ -47,6 +47,16 @@ Tests:
       - asum_batched: *single_double_precisions_complex_real
       - asum_strided_batched: *single_double_precisions_complex_real
 
+  # A single element reaches the wide-increment reduction without a large allocation.
+  - name: asum_wide_increment_ILP64
+    category: pre_checkin
+    function: asum
+    precision: *single_precision
+    api: C_64
+    os_flags: [ LINUX ]
+    N: 1
+    incx: 2147483649
+
   - name: asum_ILP64
     category: stress
     pointer_mode_host: false
@@ -181,7 +191,20 @@ Tests:
       - asum_strided_batched: *double_precision_complex_real
     pointer_mode_device: false
 
-# nightly
+  # AIROCBLAS-1437
+  # Stride 0 keeps asum_strided_batched to one vector (~8.6 GiB f32)
+  - name: asum_ILP64_multi_pass_batch
+    category: nightly
+    pointer_mode_host: false
+    initialization: hpl
+    arguments:
+      - { N: 2147483649, incx: 1, stride_x: 0, batch_count: 2 }
+    api: [ C_64 ]
+    os_flags: [ LINUX ]
+    function:
+      - asum_batched: *single_precision
+      - asum_strided_batched: *single_precision
+
   - name: blas1
     category: nightly
     N: [ 300001 ]

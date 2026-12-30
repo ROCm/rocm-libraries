@@ -40,18 +40,18 @@ call getModule() with dummy vgpr indices (0, 1). All calls are CPU-only; no GPU.
 """
 
 import importlib
-import shutil
 
 import pytest
-from Tensile.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+from rocisa_test_state import preserve_rocisa_kernel_state
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
 # ---------------------------------------------------------------------------
 # Module-level imports and rocisa init
 # ---------------------------------------------------------------------------
-A = importlib.import_module("Tensile.Activation")
-DataType = importlib.import_module("Tensile.Common.DataType").DataType
+A = importlib.import_module("tensilelite.Activation")
+DataType = importlib.import_module("tensilelite.Common.DataType").DataType
 
 
 def _init_rocisa():
@@ -67,7 +67,7 @@ def _init_rocisa():
 
     isa = (9, 4, 2)
     wavefront = 64
-    asmpath = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+    asmpath = cxx_compiler()
     ri = rocisa.rocIsa.getInstance()
     ri.init(isa, asmpath)
     ri.setKernel(isa, wavefront)

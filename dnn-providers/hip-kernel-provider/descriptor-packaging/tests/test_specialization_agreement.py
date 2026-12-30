@@ -31,9 +31,14 @@ from hkp_pack.desk_check import compiled_agreement, load_kernels
 from hkp_pack.kpack_resolver import load_kpack
 from pack_helpers import GENERIC_TARGETS, GENERIC_TARGETS_JSON, write_shipped
 
+# quick: no HIP compiler/comgr (the marker's definition); TestRealArchiveReaders needs only
+# rocm_kpack, as other quick files do.
+pytestmark = pytest.mark.quick
+
 ARCH = "gfx942"
 PAYLOAD = b"\x7fELF-not-really-a-code-object"
 PAYLOAD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
+PAYLOAD_IDENTITY = hashlib.sha256(b"what PAYLOAD was compiled from").hexdigest()
 SYMBOL = "attention_dense_bf16_d128"
 # One argument in the shape kernel_signature emits -- `name` is present only when the
 # code object carries one, so a bare kind/size/offset triple is a valid produced entry.
@@ -139,6 +144,7 @@ def observe_for(spec, *consumers, schema=FULL_KMD):
     observations["arch"] = ARCH
     observations["symbol"] = SYMBOL
     observations["code_object_sha256"] = PAYLOAD_SHA
+    observations["code_object_identity"] = PAYLOAD_IDENTITY
     return observations
 
 
@@ -495,7 +501,8 @@ def shipped_ukd(**overrides):
         build=None,
         symbol=SYMBOL,
         variant_key="vk-demo",
-        extra=overrides.pop("extra", {}),
+        # Every authored UKD carries a version.
+        extra={"version": "1.0", **overrides.pop("extra", {})},
         origin_kind="rocke",
         builder="demo_builder",
         spec={"head_size": 64},
@@ -538,6 +545,21 @@ def restamp_authored_spec(doc):
     doc["provenance"]["spec"] = {"head_size": 128}
     evidence = doc["provenance"]["effective_spec"]
     evidence["descriptor_digest"] = agreement.descriptor_binding(doc)
+
+
+def restamp_identity(identity):
+    """A mutation that sets the packed `identity` (dropping it for None) and re-stamps the
+    descriptor digest over it, so the identity's own binding to the evidence speaks."""
+
+    def mutate(doc):
+        if identity is None:
+            del doc["kernel_source"]["identity"]
+        else:
+            doc["kernel_source"]["identity"] = identity
+        evidence = doc["provenance"]["effective_spec"]
+        evidence["descriptor_digest"] = agreement.descriptor_binding(doc)
+
+    return mutate
 
 
 class TestProducerEvidenceReservation:
@@ -607,6 +629,23 @@ class TestPackedVerification:
                 ),
                 "code-object binding mismatch",
                 id="observed-code-object",
+            ),
+            pytest.param(
+                lambda d: observations_of(d).__setitem__(
+                    "code_object_identity", "0" * 64
+                ),
+                "code-object identity binding mismatch",
+                id="observed-identity",
+            ),
+            pytest.param(
+                restamp_identity("1" * 64),
+                "code-object identity binding mismatch",
+                id="restamped-identity",
+            ),
+            pytest.param(
+                restamp_identity(None),
+                "code-object identity binding mismatch",
+                id="dropped-identity",
             ),
             pytest.param(
                 lambda d: observations_of(d).__setitem__("symbol", "other"),
@@ -900,18 +939,19 @@ class _ReaderArtifact:
         self.kdps = [{"id": "kdp-selected", "engine": ENGINE["id"], "arch": [ARCH]}]
         declarations = [consumer()]
         if shared:
+            schema = self.schemas[0]
             if distinct_kmd:
                 schema = copy.deepcopy(FULL_KMD)
                 schema["id"] = "kmd-second"
                 schema["fields"][0]["default_value"] = 256
                 self.schemas.append(schema)
-                engine = dict(ENGINE, id="ued-second", metadata=schema["id"])
-                self.engines.append(engine)
-                declarations.append(
-                    consumer(engine_id=engine["id"], kmd_id=schema["id"])
-                )
+            engine = dict(
+                ENGINE, id="ued-second", name="demo:Sibling", metadata=schema["id"]
+            )
+            self.engines.append(engine)
+            declarations.append(consumer(engine_id=engine["id"], kmd_id=schema["id"]))
             self.kdps.append(
-                {"id": "kdp-sibling", "engine": self.engines[-1]["id"], "arch": [ARCH]}
+                {"id": "kdp-sibling", "engine": engine["id"], "arch": [ARCH]}
             )
         contract = contract_of(*declarations)
         if inherited and self.inline:
@@ -942,10 +982,13 @@ class _ReaderArtifact:
         agreement.publish(self.ukd, observations, agreement.canonical_records(records))
         # No shared Python references between mutable descriptors and old evidence.
         self.ukd = json.loads(json.dumps(self.ukd))
-        self.profile = root / "profile.json"
-        self.profile.write_text(
+        self.manifest = root / "manifest.json"
+        self.manifest.write_text(
             json.dumps(
-                {"bundle": "selected", "vocabulary": {"dtype": ["BF16", "FP16"]}}
+                {
+                    "engine": {"name": ENGINE["name"]},
+                    "specialization": {"vocabulary": {"dtype": ["BF16", "FP16"]}},
+                }
             )
         )
         self.save()
@@ -1046,8 +1089,8 @@ class _ReaderArtifact:
             str(self.root),
             "--mode",
             "full",
-            "--profile",
-            str(self.profile),
+            "--manifest",
+            str(self.manifest),
         ]
         extra = ["--kpack-python-dir", str(self.python_dir)] if self.python_dir else []
         return [

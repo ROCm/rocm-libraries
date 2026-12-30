@@ -25,16 +25,27 @@ namespace {
 const char* const kForwardingEnvVar = "MIOPEN_HIPDNN_FORWARDING";
 const char* const kDisableEnvVar    = "MIOPEN_DISABLE_HIPDNN_FOR";
 const char* const kLogLevelEnvVar   = "MIOPEN_LOG_LEVEL";
+const char* const kApiLoggingEnvVar = "MIOPEN_ENABLE_LOGGING";
 
-// MIOpen's trace level. Spelled out here because the wrapper cannot include
-// MIOpen's logging header to name the enumerator.
-const char* const kTraceLogLevel = "6";
-// MIOpen's Quiet and Fatal levels, the ones that hide its errors.
-const char* const kQuietLogLevel = "1";
-const char* const kFatalLogLevel = "2";
+// MIOpen's Default, Error and Info2 levels, as numbers because the wrapper cannot
+// include MIOpen's logging header.
+constexpr int kDefaultLogLevel = 0;
+constexpr int kErrorLogLevel   = 3;
+constexpr int kInfo2LogLevel   = 6;
 
-// Entry points redirected to hipDNN when forwarding is enabled. To add one, list
-// it here and bump the array size.
+// Entry points redirected to hipDNN when forwarding is enabled.
+//
+// To add one:
+//   1. List it here and bump the array size.
+//   2. Give it a hipDNN implementation. Until then its generated stub fails with
+//      miopenStatusNotImplemented. Move the stub from wrapper_passthrough.cpp to
+//      wrapper.cpp and call the new function through MIOPEN_WRAPPER_FORWARD, as the
+//      convolution stubs do, then rerun script/generate_wrapper_sources.py.
+//   3. Add a HipdnnShim test (suite name contains HipdnnShim) that reaches the entry
+//      point through the public miopen.h API only and checks the result against a CPU
+//      reference (see "hipDNN shim surface" in test/gtest/README.md). Without one, the
+//      parity run replays nothing for it, so a swap that changes results goes unnoticed.
+//   4. Update DefaultSetIsConvolutionAndBatchnorm in test/gtest/wrapper_routing.cpp.
 //
 // The forwarding parity tests (script/run_forwarding_parity.py) run the shim
 // tests once with forwarding disabled and once enabled and require the two runs
@@ -44,23 +55,35 @@ const char* const kFatalLogLevel = "2";
 // are deliberately absent: they are standalone bias kernels rather than
 // convolutions, and hipDNN has no matching single-op graph for them.
 //
+// Of the batchnorm entry points, miopenDeriveBNTensorDescriptor is absent because
+// it only fills a descriptor and runs nothing, and the fusion-plan batchnorm ops
+// are absent because their state lives inside the fusion plan, which is not
+// forwarded.
+//
 // constexpr so it lands in .rodata: no initialization order or exit-time
 // destructor to worry about.
-constexpr std::array<std::string_view, 4> kForwardingEntries{
+constexpr std::array<std::string_view, 17> kForwardingEntries{
     "miopenConvolutionForward",
     "miopenConvolutionBackwardData",
     "miopenConvolutionBackwardWeights",
     "miopenConvolutionBiasActivationForward",
+    "miopenBatchNormalizationForwardTraining",
+    "miopenBatchNormalizationForwardTraining_V2",
+    "miopenBatchNormalizationForwardTraining_V3",
+    "miopenBatchNormForwardTrainingActivation",
+    "miopenBatchNormForwardTrainingActivation_V2",
+    "miopenBatchNormalizationForwardInference",
+    "miopenBatchNormalizationForwardInference_V2",
+    "miopenBatchNormalizationForwardInferenceInvVariance",
+    "miopenBatchNormForwardInferenceActivationInvVariance",
+    "miopenBatchNormForwardInferenceActivation",
+    "miopenBatchNormalizationBackward",
+    "miopenBatchNormalizationBackward_V2",
+    "miopenBatchNormBackwardActivation",
 };
 
-std::string ToLower(std::string_view value)
-{
-    std::string lowered(value);
-    std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return lowered;
-}
+static_assert(kForwardingEntries.size() <= DisabledSet::kMaxEntries,
+              "increase DisabledSet::mask_ capacity to cover kForwardingEntries");
 
 std::string_view Trim(std::string_view value)
 {
@@ -77,7 +100,16 @@ const char* ModeName(ForwardingMode mode)
     return mode == ForwardingMode::Enabled ? "enabled" : "disabled";
 }
 
-const char* RouteName(Route route) { return route == Route::Hipdnn ? "hipdnn" : "miopen"; }
+const char* RouteName(Route route)
+{
+    switch(route)
+    {
+    case Route::Miopen: return "miopen";
+    case Route::Hipdnn: return "hipdnn";
+    case Route::Rejected: return "rejected";
+    }
+    return "unknown";
+}
 
 const char* ReasonName(RouteReason reason)
 {
@@ -88,11 +120,65 @@ const char* ReasonName(RouteReason reason)
     case RouteReason::DisabledByEnv: return "disabled-by-env";
     case RouteReason::HipdnnUnavailable: return "hipdnn-unavailable";
     case RouteReason::InForwardingSet: return "in-forwarding-set";
+    case RouteReason::ReentrantFromHipdnn: return "reentrant-from-hipdnn";
     }
     return "unknown";
 }
 
+enum class BoolSetting
+{
+    Enabled,
+    Disabled,
+    Unrecognized,
+};
+
+// Same tokens as MIOpen's own boolean env parser (src/include/miopen/env.hpp),
+// so these variables behave like every other MIOpen boolean variable.
+BoolSetting ParseBoolSetting(const char* value)
+{
+    if(value == nullptr)
+        return BoolSetting::Unrecognized;
+
+    const std::string lowered = ToLower(value);
+    if(lowered == "enable" || lowered == "enabled" || lowered == "1" || lowered == "yes" ||
+       lowered == "on" || lowered == "true")
+        return BoolSetting::Enabled;
+    if(lowered == "disable" || lowered == "disabled" || lowered == "0" || lowered == "no" ||
+       lowered == "off" || lowered == "false")
+        return BoolSetting::Disabled;
+    return BoolSetting::Unrecognized;
+}
+
+// No warning for an unrecognized value: MIOpen reports this variable's errors
+// itself.
+bool ApiLoggingEnabled()
+{
+    static const bool enabled =
+        ParseBoolSetting(std::getenv(kApiLoggingEnvVar)) == BoolSetting::Enabled;
+    return enabled;
+}
+
+unsigned long long LogLevel()
+{
+    static const unsigned long long level = ParseLogLevel(std::getenv(kLogLevelEnvVar));
+    return level;
+}
+
+// MIOpen stores the level as uint64 but compares it as int, so out-of-range
+// values wrap (-1 hides everything, 0x100000002 reads as Fatal). Wrap the same
+// way to agree with MIOpen.
+int AsMiopenLevel(unsigned long long level) { return static_cast<int>(level); }
+
 } // namespace
+
+std::string ToLower(std::string_view value)
+{
+    std::string lowered(value);
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return lowered;
+}
 
 ForwardingMode ParseForwardingMode(const char* value, std::ostream& diagnostics)
 {
@@ -101,34 +187,28 @@ ForwardingMode ParseForwardingMode(const char* value, std::ostream& diagnostics)
     if(value == nullptr || *value == '\0')
         return ForwardingMode::Disabled;
 
-    const std::string lowered = ToLower(value);
-
-    // These token sets match MIOpen's own boolean env parser
-    // (src/include/miopen/env.hpp) so MIOPEN_HIPDNN_FORWARDING behaves like every
-    // other MIOpen boolean variable.
-    if(lowered == "enable" || lowered == "enabled" || lowered == "1" || lowered == "yes" ||
-       lowered == "on" || lowered == "true")
+    switch(ParseBoolSetting(value))
     {
-        diagnostics << "[MIOpen] " << kForwardingEnvVar << '=' << value
-                    << ": entry points in the forwarding set are redirected to hipDNN, all others "
-                       "dispatch to the MIOpen implementation.\n";
+    case BoolSetting::Enabled:
+        diagnostics << std::string("[MIOpen] ") + kForwardingEnvVar + '=' + value +
+                           ": entry points in the forwarding set are redirected to hipDNN, all "
+                           "others dispatch to the MIOpen implementation.\n";
         return ForwardingMode::Enabled;
-    }
-
-    // Silent, like the default: nothing to tell a user who asked for the
-    // behavior they were going to get anyway.
-    if(lowered == "disable" || lowered == "disabled" || lowered == "0" || lowered == "no" ||
-       lowered == "off" || lowered == "false")
+    case BoolSetting::Disabled:
+        // Silent, like the default: nothing to tell a user who asked for the
+        // behavior they were going to get anyway.
         return ForwardingMode::Disabled;
+    case BoolSetting::Unrecognized: break;
+    }
 
     // Warn rather than throw: the common failure is a typo'd enable, and this
     // runs on the C ABI boundary of every entry point, where an escaping
     // exception would be worse than a loud warning. (MIOpen's own parser throws
     // miopenStatusInvalidValue here.)
-    diagnostics << "[MIOpen] Warning: " << kForwardingEnvVar << " is set to '" << value
-                << "', which is not a recognized value. hipDNN forwarding stays disabled. "
-                   "Recognized values are enable/enabled/1/yes/on/true and "
-                   "disable/disabled/0/no/off/false.\n";
+    diagnostics << std::string("[MIOpen] Warning: ") + kForwardingEnvVar + " is set to '" + value +
+                       "', which is not a recognized value. hipDNN forwarding stays disabled. "
+                       "Recognized values are enable/enabled/1/yes/on/true and "
+                       "disable/disabled/0/no/off/false.\n";
     return ForwardingMode::Disabled;
 }
 
@@ -151,18 +231,30 @@ bool IsInForwardingSet(const char* entryPoint)
     return IsInForwardingSet(entryPoint, DefaultForwardingSet());
 }
 
+void DisabledSet::DisableAt(std::size_t index)
+{
+    if(index < kMaxEntries)
+        mask_[index / 64] |= (std::uint64_t{1} << (index % 64));
+}
+
 bool DisabledSet::Contains(const char* entryPoint) const
 {
     if(entryPoint == nullptr)
         return false;
 
     const std::string_view name(entryPoint);
-    return std::find(names_.begin(), names_.end(), name) != names_.end();
+    const auto it = std::find(set_.begin(), set_.end(), name);
+    if(it == set_.end())
+        return false;
+    const auto index = static_cast<std::size_t>(it - set_.begin());
+    if(index >= kMaxEntries)
+        return false;
+    return (mask_[index / 64] & (std::uint64_t{1} << (index % 64))) != 0;
 }
 
 DisabledSet ParseDisabledSet(const char* value, ForwardingSet set, std::ostream& diagnostics)
 {
-    DisabledSet disabled;
+    DisabledSet disabled(set);
     if(value == nullptr)
         return disabled;
 
@@ -178,18 +270,20 @@ DisabledSet ParseDisabledSet(const char* value, ForwardingSet set, std::ostream&
         }
         else if(!element.empty())
         {
-            if(IsInForwardingSet(std::string(element).c_str(), set))
+            const auto it = std::find(set.begin(), set.end(), element);
+            if(it != set.end())
             {
-                disabled.Add(std::string(element));
+                disabled.DisableAt(static_cast<std::size_t>(it - set.begin()));
             }
             else
             {
                 // Warn rather than accept: a name this build never forwards is
                 // almost always a typo, and accepting it silently would leave the
                 // user believing they had turned something off.
-                diagnostics << "[MIOpen] Warning: " << kDisableEnvVar << " names '" << element
-                            << "', which is not an entry point this build forwards to hipDNN. "
-                               "It has no effect.\n";
+                diagnostics << std::string("[MIOpen] Warning: ") + kDisableEnvVar + " names '" +
+                                   std::string(element) +
+                                   "', which is not an entry point this build forwards to "
+                                   "hipDNN. It has no effect.\n";
             }
         }
 
@@ -212,33 +306,64 @@ const DisabledSet& GetDisabledSet()
     return disabled;
 }
 
-bool TracingEnabled()
+unsigned long long ParseLogLevel(const char* value)
 {
-    static const bool enabled = [] {
-        const char* const level = std::getenv(kLogLevelEnvVar);
-        return level != nullptr && std::string_view(level) == kTraceLogLevel;
-    }();
-    return enabled;
+    return value == nullptr ? 0 : std::strtoull(value, nullptr, 0);
 }
 
-bool ErrorLoggingEnabled()
+bool RouteTraceEnabledFor(unsigned long long level)
 {
-    static const bool enabled = [] {
-        const char* const level = std::getenv(kLogLevelEnvVar);
-        return level == nullptr || (std::string_view(level) != kQuietLogLevel &&
-                                    std::string_view(level) != kFatalLogLevel);
-    }();
-    return enabled;
+    return AsMiopenLevel(level) >= kInfo2LogLevel;
 }
 
+bool ErrorLoggingEnabledFor(unsigned long long level)
+{
+    const int narrowed = AsMiopenLevel(level);
+    return narrowed == kDefaultLogLevel || narrowed >= kErrorLogLevel;
+}
+
+bool RouteTraceEnabled() { return RouteTraceEnabledFor(LogLevel()); }
+
+bool ErrorLoggingEnabled() { return ErrorLoggingEnabledFor(LogLevel()); }
+
+// One write per line: stderr is unbuffered, so each << is a separate write and
+// two threads' lines could mix.
 void ReportRouteDecision(const char* entryPoint,
                          ForwardingMode mode,
                          RouteDecision decision,
                          std::ostream& diagnostics)
 {
-    diagnostics << "[MIOpen] hipDNN routing: " << (entryPoint == nullptr ? "<null>" : entryPoint)
-                << " mode=" << ModeName(mode) << " route=" << RouteName(decision.route)
-                << " reason=" << ReasonName(decision.reason) << '\n';
+    std::string line = "[MIOpen] hipDNN routing: ";
+    line += entryPoint == nullptr ? "<null>" : entryPoint;
+    line += " mode=";
+    line += ModeName(mode);
+    line += " route=";
+    line += RouteName(decision.route);
+    line += " reason=";
+    line += ReasonName(decision.reason);
+    line += '\n';
+    diagnostics << line;
+}
+
+void ReportForwardedCall(const char* entryPoint, std::ostream& diagnostics)
+{
+    std::string line = "[MIOpen] hipDNN forwarded: ";
+    line += entryPoint == nullptr ? "<null>" : entryPoint;
+    line += '\n';
+    diagnostics << line;
+}
+
+void LogForwardedCall(const char* entryPoint) noexcept
+{
+    try
+    {
+        if(ApiLoggingEnabled())
+            ReportForwardedCall(entryPoint, std::cerr);
+    }
+    catch(...)
+    {
+        // A lost log line must not fail the call it describes.
+    }
 }
 
 RouteDecision ResolveRouteWithReason(ForwardingMode mode,
@@ -291,25 +416,29 @@ ForwardingMode GetForwardingMode()
     return mode;
 }
 
-Route Dispatch(const char* entryPoint)
+namespace {
+
+Route DispatchImpl(const char* entryPoint, bool deferHipdnnTrace)
 {
     const ForwardingMode mode = GetForwardingMode();
 
     RouteDecision decision = ResolveRouteWithReason(
         mode, entryPoint, DefaultForwardingSet(), GetDisabledSet(), /*hipdnnAvailable=*/true);
 
-    // Probed here rather than passed in, so a process that forwards nothing never
-    // loads the hipDNN backend and never prints its diagnostics.
-    if(decision.reason == RouteReason::InForwardingSet && !hipdnn::IsAvailable())
-        decision.reason = RouteReason::HipdnnUnavailable;
-
-    // Once per entry point, not once per call: the dispatch macro caches the
-    // result, so this costs nothing in a hot loop.
-    if(TracingEnabled())
+    if(RouteTraceEnabled() && !(deferHipdnnTrace && decision.route == Route::Hipdnn))
+    {
+        if(decision.reason == RouteReason::InForwardingSet &&
+           !hipdnn::CachedAvailability().value_or(true))
+            decision.reason = RouteReason::HipdnnUnavailable;
         ReportRouteDecision(entryPoint, mode, decision, std::cerr);
+    }
 
     return decision.route;
 }
+
+} // namespace
+
+Route Dispatch(const char* entryPoint) { return DispatchImpl(entryPoint, false); }
 
 bool EntryPointNameMatches(const char* entryPoint, const char* enclosingFunction)
 {
@@ -325,7 +454,18 @@ Route DispatchFromStub(const char* entryPoint, const char* enclosingFunction)
     assert(EntryPointNameMatches(entryPoint, enclosingFunction) &&
            "MIOPEN_WRAPPER_DISPATCH was given a name other than the enclosing function's");
     std::ignore = enclosingFunction; // unused when NDEBUG is defined
-    return Dispatch(entryPoint);
+    return DispatchImpl(entryPoint, true);
+}
+
+void ReportHipdnnRouteTrace(const char* entryPoint)
+{
+    if(!RouteTraceEnabled())
+        return;
+    const ForwardingMode mode = GetForwardingMode();
+    const bool available      = hipdnn::CachedAvailability().value_or(true);
+    const RouteDecision decision{
+        Route::Hipdnn, available ? RouteReason::InForwardingSet : RouteReason::HipdnnUnavailable};
+    ReportRouteDecision(entryPoint, mode, decision, std::cerr);
 }
 
 } // namespace wrapper

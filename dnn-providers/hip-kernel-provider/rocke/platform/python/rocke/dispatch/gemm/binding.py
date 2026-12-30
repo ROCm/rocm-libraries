@@ -12,6 +12,13 @@ The launch geometry is taken from the :class:`DispatchResult` rather than
 recomputed from tile fields. The legacy manifest runner re-derives it from
 ``block_m`` / ``block_n`` / ``grid_order``, which is the same arithmetic
 written a second time and free to drift from the candidate's ``grid``.
+
+The output buffer follows the selected spec's
+:attr:`~rocke.instances.common.gemm_universal.UniversalGemmSpec.output`. When
+the dispatcher picks split-K, that is an f32 workspace the kernel adds into:
+the binding sizes it as f32, resets it to zero before the launch it checks,
+and converts the f32 sums to the 16-bit result on the host when it checks
+them. Host encodings come from :mod:`rocke.numeric.storage`.
 """
 
 from __future__ import annotations
@@ -32,24 +39,24 @@ _SEED = 0xC0FFEE
 # difference.
 _TOLERANCE = {"fp16": 1e-2, "bf16": 5e-2}
 
-
-def _bf16_from_f32(np, x):
-    """Round-to-nearest-even f32 -> bf16, carried as uint16."""
-    u = np.ascontiguousarray(x, dtype=np.float32).view(np.uint32)
-    return (((u + 0x7FFF + ((u >> 16) & 1)) >> 16) & 0xFFFF).astype(np.uint16)
-
-
-def _f32_from_bf16(np, u):
-    return (u.astype(np.uint32) << 16).view(np.float32)
+# Position of the output buffer in the packed args and the device pointers.
+_OUTPUT_PTR_INDEX = 2
 
 
 def gemm_rcr_binding(result: Any, verify: bool, *, dtype: str) -> ProblemBinding:
     """Bind an RCR UniversalGemm selection to a runnable problem."""
+    from ...numeric import storage
     from ...runtime.host_buffers import as_u8_buffer, nbytes, require_numpy
 
     np = require_numpy()
     if dtype not in _TOLERANCE:
         raise ValueError(f"unsupported gemm binding dtype {dtype!r}")
+    output = result.spec.output
+    if output.result_dtype != dtype:
+        raise ValueError(
+            f"gemm binding failed - spec.output.result_dtype="
+            f"{output.result_dtype!r}, expected the binding dtype {dtype!r}"
+        )
 
     req = result.request
     M, N, K = int(req.M), int(req.N), int(req.K)
@@ -60,45 +67,44 @@ def gemm_rcr_binding(result: Any, verify: bool, *, dtype: str) -> ProblemBinding
     rng = np.random.default_rng(_SEED)
     a_int = rng.integers(-5, 6, size=(M, K), dtype=np.int16)
     b_int = rng.integers(-5, 6, size=(N, K), dtype=np.int16)
-
-    if dtype == "fp16":
-        a_host = a_int.astype(np.float16)
-        b_host = b_int.astype(np.float16)
-        c_host = np.empty((M, N), dtype=np.float16)
-
-        def decode(buf):
-            return buf.astype(np.float32)
-
-    else:
-        a_host = _bf16_from_f32(np, a_int.astype(np.float32))
-        b_host = _bf16_from_f32(np, b_int.astype(np.float32))
-        c_host = np.empty((M, N), dtype=np.uint16)
-
-        def decode(buf):
-            return _f32_from_bf16(np, buf)
+    a_host = storage.encode(a_int, dtype)
+    b_host = storage.encode(b_int, dtype)
+    # The buffer the kernel writes, in the dtype the spec declares: the result
+    # itself, or the f32 workspace a split-K kernel adds into (twice the bytes
+    # of a 16-bit C).
+    out_host = np.empty((M, N), dtype=storage.host_dtype(output.dtype))
+    out_bytes = nbytes(out_host)
 
     def make_args(rt: Any) -> Tuple[bytes, Tuple[int, ...]]:
         a_dev = rt.alloc(nbytes(a_host))
         b_dev = rt.alloc(nbytes(b_host))
-        c_dev = rt.alloc(nbytes(c_host))
+        out_dev = rt.alloc(out_bytes)
         rt.memcpy_h2d(a_dev, as_u8_buffer(a_host), nbytes(a_host))
         rt.memcpy_h2d(b_dev, as_u8_buffer(b_host), nbytes(b_host))
-        rt.memset(c_dev, 0, nbytes(c_host))
+        rt.memset(out_dev, 0, out_bytes)
         return (
-            struct.pack("<QQQiii", a_dev, b_dev, c_dev, M, N, K),
-            (a_dev, b_dev, c_dev),
+            struct.pack("<QQQiii", a_dev, b_dev, out_dev, M, N, K),
+            (a_dev, b_dev, out_dev),
         )
+
+    def zero_output(rt: Any, ptrs: tuple[int, ...], stream: int) -> None:
+        rt.memset_async(ptrs[_OUTPUT_PTR_INDEX], 0, out_bytes, stream)
 
     def check(rt: Any, ptrs: Tuple[int, ...]) -> Tuple[float, int, int]:
         if not verify:
-            return 0.0, 0, c_host.size
-        rt.memcpy_d2h(as_u8_buffer(c_host), ptrs[2], nbytes(c_host))
+            return 0.0, 0, out_host.size
+        rt.memcpy_d2h(as_u8_buffer(out_host), ptrs[_OUTPUT_PTR_INDEX], out_bytes)
+        # Read the buffer in the dtype the kernel wrote, then round to the
+        # result dtype: a no-op for C, and for the f32 workspace the cast to
+        # the 16-bit result that the spec leaves to the host.
+        got = storage.round_to(
+            storage.decode(out_host, output.dtype), output.result_dtype
+        )
         ref = a_int.astype(np.float32) @ b_int.astype(np.float32).T
-        got = decode(c_host)
         tol = _TOLERANCE[dtype]
         err = np.abs(got - ref)
         bad = err > tol + tol * np.abs(ref)
-        return float(err.max()), int(np.count_nonzero(bad)), c_host.size
+        return float(err.max()), int(np.count_nonzero(bad)), out_host.size
 
     return ProblemBinding(
         grid=tuple(int(x) for x in result.grid),
@@ -107,4 +113,5 @@ def gemm_rcr_binding(result: Any, verify: bool, *, dtype: str) -> ProblemBinding
         check=check,
         flop=2.0 * M * N * K,
         bytes_moved=2.0 * (M * K + N * K + M * N),
+        reset_outputs=zero_output if output.accumulates else None,
     )

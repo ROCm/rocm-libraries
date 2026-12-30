@@ -66,11 +66,18 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, MinimumOccupancy)
         const ComputePtrOffsetOfBatch compute_ptr_offset_of_batch,
         const index_t num_k_per_block)
 {
-#if(!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx11__) || defined(__gfx12__))
-#if defined(__gfx11__)
-    if constexpr(CGlobalMemoryDataOperation != InMemoryDataOperationEnum::AtomicAdd)
-    {
+#if(!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx11__) || defined(__gfx12__) || \
+    defined(__gfx117__))
+#if defined(__gfx11__) || defined(__gfx117__)
+    // Split-K (AtomicAdd) is rejected on the host for gfx11, do not compile this variant
+    constexpr bool IsSplitKSupported =
+        CGlobalMemoryDataOperation != InMemoryDataOperationEnum::AtomicAdd;
+#else
+    constexpr bool IsSplitKSupported = true;
 #endif
+    if constexpr(IsSplitKSupported &&
+                 GridwiseGemm::template IsValidInstanceDevice<CGlobalMemoryDataOperation>())
+    {
         using SelectedEpilogue = get_epilogue_t<EpilogueType::CShuffle, GridwiseGemm>;
 
         const auto block_2_ctile_map_ = typename GridwiseGemm::Block2CTileMap{karg.M, karg.N, 4};
@@ -109,9 +116,7 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, MinimumOccupancy)
                 karg,
                 epilogue_args);
         }
-#if defined(__gfx11__)
     }
-#endif
 #else
     ignore = karg;
     ignore = a_grid_desc_ak0_m_ak1;
@@ -119,7 +124,7 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, MinimumOccupancy)
     ignore = c_grid_desc_mblock_mperblock_nblock_nperblock;
     ignore = compute_ptr_offset_of_batch;
     ignore = num_k_per_block;
-#endif // end of if (defined(__gfx11__) || defined(__gfx12__))
+#endif // end of if (defined(__gfx11__) || defined(__gfx12__) || defined(__gfx117__))
 }
 
 template <ck::index_t NDimSpatial,
@@ -490,7 +495,7 @@ struct DeviceGroupedConvBwdWeightTwoStage_Wmma_CShuffleV3
     {
         ActiveWorkgroupsPerCU()
         {
-            if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported())
+            if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported() && !ck::is_gfx117_supported())
             {
                 return;
             }
@@ -1182,6 +1187,12 @@ struct DeviceGroupedConvBwdWeightTwoStage_Wmma_CShuffleV3
             return false;
         }
 
+        // FP32 not supported on gfx11, gfx117, gfx120
+        if(!GridwiseGemm::CheckValidityFP32Inst())
+        {
+            return false;
+        }
+
         const index_t GemmM = arg.a_grid_desc_k0_m_k1_.GetLength(I1);
         const index_t GemmN = arg.b_grid_desc_k0_n_k1_.GetLength(I1);
         const index_t GemmK =
@@ -1216,7 +1227,7 @@ struct DeviceGroupedConvBwdWeightTwoStage_Wmma_CShuffleV3
             }
         }
 
-        if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported())
+        if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported() && !ck::is_gfx117_supported())
         {
             if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
             {
@@ -1225,13 +1236,13 @@ struct DeviceGroupedConvBwdWeightTwoStage_Wmma_CShuffleV3
             return false;
         }
 
-        if(arg.k_batch_ > 1 && ck::is_gfx11_supported())
+        if(arg.k_batch_ > 1 && (ck::is_gfx11_supported() || ck::is_gfx117_supported()))
         {
             if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
             {
                 std::cout << "Unsupported splitK on gfx11." << std::endl;
             }
-            // gfx11 does not support *_atomic_pk_add_f16/bf16 instructions
+            // gfx11/gfx117 do not support *_atomic_pk_add_f16/bf16 instructions
             return false;
         }
 
@@ -1252,7 +1263,7 @@ struct DeviceGroupedConvBwdWeightTwoStage_Wmma_CShuffleV3
         if constexpr(std::is_same_v<ComputeTypeA, f8_t> || std::is_same_v<ComputeTypeA, bf8_t> ||
                      std::is_same_v<ComputeTypeB, f8_t> || std::is_same_v<ComputeTypeB, bf8_t>)
         {
-            if(ck::is_gfx11_supported())
+            if(ck::is_gfx11_supported() || ck::is_gfx117_supported())
             {
                 if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
                 {

@@ -3,5 +3,20 @@
 
 @PACKAGE_INIT@
 
+# The installed static libraries link the OpenMP runtime.
+include(CMakeFindDependencyMacro)
+find_dependency(OpenMP COMPONENTS CXX)
+
+if("@CMAKE_CXX_COMPILER_ID@" STREQUAL "Clang"
+   AND "@OpenMP_CXX_LIB_NAMES@" MATCHES "(^|;)omp(;|$)"
+   AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND "gomp" IN_LIST OpenMP_CXX_LIB_NAMES
+   AND NOT "omp" IN_LIST OpenMP_CXX_LIB_NAMES)
+    message(WARNING
+        "This Clang-built HostNumerics package requires LLVM's OpenMP runtime, "
+        "but GNU C++ selected libgomp. Use a HostNumerics package built with GCC "
+        "or configure the consumer's OpenMP dependency to use libomp.")
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/HostNumericsTargets.cmake")
 check_required_components(HostNumerics)

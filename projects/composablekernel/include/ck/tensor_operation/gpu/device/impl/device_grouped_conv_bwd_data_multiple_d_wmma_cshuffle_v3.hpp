@@ -69,11 +69,11 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, MinimumOccupancy)
         const ComputePtrOffsetOfN compute_ptr_offset_of_n,
         const index_t KBatch)
 {
-#if(!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx11__) || defined(__gfx12__))
-#if defined(__gfx11__)
-    if constexpr(EGlobalMemoryDataOperation != InMemoryDataOperationEnum::AtomicAdd)
+#if(!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx11__) || defined(__gfx12__) || \
+    defined(__gfx117__))
+
+    if constexpr(GridwiseGemm::template IsValidInstanceDevice<EGlobalMemoryDataOperation>())
     {
-#endif
         using SelectedEpilogue = get_epilogue_t<EpilogueType::CShuffle, GridwiseGemm>;
 
         constexpr index_t LDS_size =
@@ -199,10 +199,7 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, MinimumOccupancy)
                 }
             }
         }
-
-#if defined(__gfx11__)
     }
-#endif
 #else
     ignore = karg;
     ignore = gemm_kernel_args;
@@ -211,7 +208,8 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, MinimumOccupancy)
     ignore = compute_ptr_offset_of_n;
     ignore = KBatch;
 
-#endif // End of if (!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx11__) || defined(__gfx12__))
+#endif // End of if (!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx11__) || defined(__gfx12__) ||
+       // defined(__gfx117__))
 }
 
 } // namespace
@@ -719,17 +717,7 @@ struct DeviceGroupedConvBwdDataMultipleD_Wmma_CShuffleV3
               input_right_pads_{input_right_pads},
               k_batch_{split_k}
         {
-            stride_overflow             = stride_overflow_in;
-            bool image_covered_dilation = true;
-            bool image_covered_strides  = true;
-            for(index_t d = 0; d < NDimSpatial; d++)
-            {
-                // If dilation and stride is not equal we will have some empty places
-                image_covered_dilation &=
-                    conv_filter_dilations[d] == 1 || conv_filter_strides[d] == 1;
-                // If stride is larger than windows size then we will have some empty places
-                image_covered_strides &= conv_filter_strides[d] <= b_g_k_c_xs_lengths[d + I3];
-            }
+            stride_overflow          = stride_overflow_in;
             bool if_d_is_output_mem  = false;
             const void* out_mem_void = static_cast<const void*>(p_e);
             static_for<0, NumDTensor, 1>{}([&](auto i) {
@@ -739,10 +727,16 @@ struct DeviceGroupedConvBwdDataMultipleD_Wmma_CShuffleV3
                 }
             });
 
-            bwd_needs_zero_out = k_batch_ > 1 || !image_covered_dilation || !image_covered_strides;
-
-            // Temporary workaround untill prove/fix above conditions.
-            bwd_needs_zero_out = !if_d_is_output_mem;
+            // E must be pre-zeroed only if split-K accumulates into it or some of its pixels
+            // are not written by any of the GEMMs. If a D tensor aliases E, zeroing would destroy
+            // D.
+            bwd_needs_zero_out =
+                !if_d_is_output_mem &&
+                (k_batch_ > 1 || !IsBwdDataImageFullyWritten<NDimSpatial>(b_g_k_c_xs_lengths,
+                                                                          e_g_n_c_wis_lengths,
+                                                                          conv_filter_strides,
+                                                                          conv_filter_dilations,
+                                                                          input_left_pads));
             e_space_size_bytes =
                 ck::accumulate_n<long_index_t>(
                     e_g_n_c_wis_lengths_.begin(), NDimSpatial + I3, 1, std::multiplies<>()) *
@@ -1502,7 +1496,7 @@ struct DeviceGroupedConvBwdDataMultipleD_Wmma_CShuffleV3
             }
         }
 
-        if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported())
+        if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported() && !ck::is_gfx117_supported())
         {
             if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
             {
@@ -1526,7 +1520,7 @@ struct DeviceGroupedConvBwdDataMultipleD_Wmma_CShuffleV3
             }
         }
 
-        if(ck::is_gfx11_supported() && arg.k_batch_ > 1)
+        if((ck::is_gfx11_supported() || ck::is_gfx117_supported()) && arg.k_batch_ > 1)
         {
             if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
             {

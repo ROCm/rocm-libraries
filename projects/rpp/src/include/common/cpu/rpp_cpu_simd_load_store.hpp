@@ -25,6 +25,8 @@ SOFTWARE.
 #ifndef RPP_CPU_SIMD_LOAD_STORE_HPP
 #define RPP_CPU_SIMD_LOAD_STORE_HPP
 
+#include <algorithm>
+
 #include "rppdefs.h"
 #include "stdio.h"
 
@@ -311,10 +313,8 @@ inline void rpp_load48_u8pkd3_to_f32pln3(Rpp8u* srcPtr, __m128* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     p[0] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskR));  /* Contains R01-04 */
     p[1] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskR));  /* Contains R05-08 */
     p[2] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskR));  /* Contains R09-12 */
@@ -471,10 +471,8 @@ inline void rpp_load48_u8pkd3_to_u8pln3(Rpp8u* srcPtr, __m128i* px) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    pxSrc[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    pxSrc[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     pxSrc[0] = _mm_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
                               B01|B02|B03|B04|R05|G05|B05|R06] - Need R01-04, G01-04, B01-04 */
@@ -534,9 +532,9 @@ inline void rpp_load96_u8pkd3_to_u8pln3(Rpp8u* srcPtr, __m256i* px) {
                - Need RGB 09-12, 25-28 */
     pxSrc[3] = _mm256_insertf128_si256(
         _mm256_castsi128_si256(_mm_loadu_si128((__m128i*)(srcPtr + 36))),
-        _mm_loadu_si128((__m128i*)(srcPtr + 84)),
+        _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 80)), 4),
         1); /* load
-               [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18|R29|G29|B29|R30|G30|B30|R31|G31|B31|R32|G32|B32|R33|G33|B33|R34]
+               [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18|R29|G29|B29|R30|G30|B30|R31|G31|B31|R32|G32|B32|00|00|00|00]
                - Need RGB 13-16, 29-32 */
     pxSrc[4] = _mm256_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
@@ -697,10 +695,9 @@ inline void rpp_store96_u8pln3_to_u8pkd3(Rpp8u* dstPtr, __m256i* px) {
         (__m128i*)(dstPtr + 72),
         _mm256_extractf128_si256(
             pxDst[6], 1)); /* store [R25|G25|B25|R26|G26|B26|R27|G27|B27|R28|G28|B28|00|00|00|00] */
-    _mm_storeu_si128(
-        (__m128i*)(dstPtr + 84),
-        _mm256_extractf128_si256(
-            pxDst[7], 1)); /* store [R29|G29|B29|R30|G30|B30|R31|G31|B31|R32|G32|B32|00|00|00|00] */
+    __m128i pxLast = _mm256_extractf128_si256(pxDst[7], 1);
+    _mm_storel_epi64((__m128i*)(dstPtr + 84), pxLast); /* store [R29|G29|B29|R30|G30|B30|R31|G31] */
+    rpp_storeu_si32(dstPtr + 92, _mm_srli_si128(pxLast, 8)); /* store [B31|R32|G32|B32] */
 }
 
 inline void rpp_load16_u8_to_f32(Rpp8u* srcPtr, __m128* p) {
@@ -804,23 +801,20 @@ inline void rpp_load48_i8pkd3_to_f32pln3(Rpp8s* srcPtr, __m128* p) {
                        24))); /* add I8 conversion param to load
                                  [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14]
                                  - Need RGB 09-12 */
-    px[3] = _mm_add_epi8(
-        xmm_pxConvertI8,
-        _mm_loadu_si128(
-            (__m128i*)(srcPtr +
-                       36)));                                     /* add I8 conversion param to load
-                                                                     [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18]
-                                                                     - Need RGB 13-16 */
-    p[0] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskR)); /* Contains R01-04 */
-    p[1] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskR)); /* Contains R05-08 */
-    p[2] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskR)); /* Contains R09-12 */
-    p[3] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskR)); /* Contains R13-16 */
-    p[4] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskG)); /* Contains G01-04 */
-    p[5] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskG)); /* Contains G05-08 */
-    p[6] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskG)); /* Contains G09-12 */
-    p[7] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskG)); /* Contains G13-16 */
-    p[8] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskB)); /* Contains B01-04 */
-    p[9] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskB)); /* Contains B05-08 */
+    /* add I8 conversion param to load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00]
+     * - Need RGB 13-16 */
+    px[3] =
+        _mm_add_epi8(xmm_pxConvertI8, _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4));
+    p[0] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskR));  /* Contains R01-04 */
+    p[1] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskR));  /* Contains R05-08 */
+    p[2] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskR));  /* Contains R09-12 */
+    p[3] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskR));  /* Contains R13-16 */
+    p[4] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskG));  /* Contains G01-04 */
+    p[5] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskG));  /* Contains G05-08 */
+    p[6] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskG));  /* Contains G09-12 */
+    p[7] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskG));  /* Contains G13-16 */
+    p[8] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskB));  /* Contains B01-04 */
+    p[9] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskB));  /* Contains B05-08 */
     p[10] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskB)); /* Contains B09-12 */
     p[11] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskB)); /* Contains B13-16 */
 }
@@ -1004,10 +998,8 @@ inline void rpp_load48_i8pkd3_to_i8pln3(Rpp8s* srcPtr, __m128i* px) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    pxSrc[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    pxSrc[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     pxSrc[0] = _mm_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
                               B01|B02|B03|B04|R05|G05|B05|R06] - Need R01-04, G01-04, B01-04 */
@@ -1055,10 +1047,8 @@ inline void rpp_load48_i8pkd3_to_u8pln3(Rpp8s* srcPtr, __m128i* px) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    pxSrc[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    pxSrc[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     pxSrc[0] = _mm_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
                               B01|B02|B03|B04|R05|G05|B05|R06] - Need R01-04, G01-04, B01-04 */
@@ -1149,10 +1139,8 @@ inline void rpp_load48_i8pkd3_to_i32pln3_avx(Rpp8s* srcPtr, __m256i* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    pxSrc[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    pxSrc[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     pxSrc[0] = _mm_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
                               B01|B02|B03|B04|R05|G05|B05|R06] - Need R01-04, G01-04, B01-04 */
@@ -1323,10 +1311,8 @@ inline void rpp_load48_u8pkd3_to_f32pkd3_avx(Rpp8u* srcPtr, __m256* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
 
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMask00To02),
@@ -1368,10 +1354,8 @@ inline void rpp_load48_u8pkd3_to_f32pkd3_mirror_avx(Rpp8u* srcPtr, __m256* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
 
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[3], xmm_pxMask09To11),
@@ -1509,10 +1493,8 @@ inline void rpp_load48_u8pkd3_to_f32pln3_avx(Rpp8u* srcPtr, __m256* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMaskR),
                           _mm_shuffle_epi8(px[1], xmm_pxMaskR))); /* Contains R01-08 */
@@ -1733,10 +1715,8 @@ inline void rpp_load48_u8pkd3_to_f32pln3_mirror_avx(Rpp8u* srcPtr, __m256* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[3], xmm_pxMaskRMirror),
                           _mm_shuffle_epi8(px[2], xmm_pxMaskRMirror))); /* Contains R16-09 */
@@ -1771,10 +1751,8 @@ inline void rpp_load48_u8pkd3_to_u32pln3_avx(Rpp8u* srcPtr, __m256i* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     p[0] = _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMaskR),
                              _mm_shuffle_epi8(px[1], xmm_pxMaskR)); /* Contains R01-08 */
     p[1] = _mm256_setr_m128i(_mm_shuffle_epi8(px[2], xmm_pxMaskR),
@@ -2835,13 +2813,10 @@ inline void rpp_load48_i8pkd3_to_f32pln3_avx(Rpp8s* srcPtr, __m256* p) {
                        24))); /* add I8 conversion param to load
                                  [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14]
                                  - Need RGB 09-12 */
-    px[3] = _mm_add_epi8(
-        xmm_pxConvertI8,
-        _mm_loadu_si128(
-            (__m128i*)(srcPtr +
-                       36))); /* add I8 conversion param to load
-                                 [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18]
-                                 - Need RGB 13-16 */
+    /* add I8 conversion param to load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00]
+     * - Need RGB 13-16 */
+    px[3] =
+        _mm_add_epi8(xmm_pxConvertI8, _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4));
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMaskR),
                           _mm_shuffle_epi8(px[1], xmm_pxMaskR))); /* Contains R01-08 */
@@ -2885,13 +2860,10 @@ inline void rpp_load48_i8pkd3_to_f32pln3_mirror_avx(Rpp8s* srcPtr, __m256* p) {
                        24))); /* add I8 conversion param to load
                                  [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14]
                                  - Need RGB 09-12 */
-    px[3] = _mm_add_epi8(
-        xmm_pxConvertI8,
-        _mm_loadu_si128(
-            (__m128i*)(srcPtr +
-                       36))); /* add I8 conversion param to load
-                                 [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18]
-                                 - Need RGB 13-16 */
+    /* add I8 conversion param to load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00]
+     * - Need RGB 13-16 */
+    px[3] =
+        _mm_add_epi8(xmm_pxConvertI8, _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4));
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[3], xmm_pxMaskRMirror),
                           _mm_shuffle_epi8(px[2], xmm_pxMaskRMirror))); /* Contains R01-08 */
@@ -3962,6 +3934,33 @@ inline void rpp_generic_bilinear_load_3c_avx(T* srcPtrChannel, RpptDescPtr srcDe
 inline void rpp_bilinear_load_u8pkd3_to_f32pln3_avx(Rpp8u** srcRowPtrsForInterp, Rpp32s* loc,
                                                     __m256* p, __m256i& pxSrcLoc,
                                                     __m256i& pxMaxSrcLoc, Rpp32s maxSrcLoc) {
+    // Load from column 0 when a lane maps left of the row; those lanes are fixed up below
+    Rpp32s locClamped[8];
+    bool hasLocBelowMin = (loc[0] < 0 || loc[7] < 0);
+    bool hasLocAboveMax = (loc[0] > maxSrcLoc || loc[7] > maxSrcLoc);
+    if (hasLocBelowMin) {
+        for (int i = 0; i < 8; i++) locClamped[i] = (loc[i] < 0) ? 0 : loc[i];
+        loc = locClamped;
+    }
+    // Near the row end a 16-element load would pass the last valid pixel; copy only the
+    // pixels each lane uses into a local buffer and load from there instead
+    Rpp8u rowTail[2][8 * 16];
+    Rpp8u* rowTailPtrs[2] = {rowTail[0], rowTail[1]};
+    Rpp32s locTail[8];
+    if (std::max(loc[0], loc[7]) + 16 > maxSrcLoc + 6) {
+        for (int r = 0; r < 2; r++) {
+            for (int i = 0; i < 8; i++) {
+                Rpp32s numElements = (loc[i] <= maxSrcLoc) ? 6 : 3;
+                Rpp8u* slot = rowTail[r] + i * 16;
+                std::fill(slot, slot + 16, static_cast<Rpp8u>(0));
+                std::copy(srcRowPtrsForInterp[r] + loc[i],
+                          srcRowPtrsForInterp[r] + loc[i] + numElements, slot);
+            }
+        }
+        for (int i = 0; i < 8; i++) locTail[i] = i * 16;
+        loc = locTail;
+        srcRowPtrsForInterp = rowTailPtrs;
+    }
     __m128i px[8];
     px[0] = _mm_loadu_si128(
         (__m128i*)(srcRowPtrsForInterp[0] +
@@ -4067,20 +4066,20 @@ inline void rpp_bilinear_load_u8pkd3_to_f32pln3_avx(Rpp8u** srcRowPtrsForInterp,
         _mm_shuffle_epi8(px[7],
                          xmm_pxMask04To07))); /* Contains BottomRow B02 for all the dst locations */
 
-    if (loc[0] < 0 || loc[7] < 0)  // If any src location below min src location is encountered
-                                   // replace the source pixel loaded with first pixel of the row
+    if (hasLocBelowMin)  // If any src location below min src location is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pLowerBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             avx_px0, pxSrcLoc));  // Mask set to true if the location is below min src location
-        p[0] = _mm256_blendv_ps(p[0], p[1], pLowerBoundMask);
-        p[2] = _mm256_blendv_ps(p[2], p[3], pLowerBoundMask);
-        p[4] = _mm256_blendv_ps(p[4], p[5], pLowerBoundMask);
-        p[6] = _mm256_blendv_ps(p[6], p[7], pLowerBoundMask);
-        p[8] = _mm256_blendv_ps(p[8], p[9], pLowerBoundMask);
-        p[10] = _mm256_blendv_ps(p[10], p[11], pLowerBoundMask);
-    } else if (loc[7] > maxSrcLoc ||
-               loc[0] > maxSrcLoc)  // If any src location beyond max src location -1 is encountered
-                                    // replace the source pixel loaded with first pixel of the row
+        p[1] = _mm256_blendv_ps(p[1], p[0], pLowerBoundMask);
+        p[3] = _mm256_blendv_ps(p[3], p[2], pLowerBoundMask);
+        p[5] = _mm256_blendv_ps(p[5], p[4], pLowerBoundMask);
+        p[7] = _mm256_blendv_ps(p[7], p[6], pLowerBoundMask);
+        p[9] = _mm256_blendv_ps(p[9], p[8], pLowerBoundMask);
+        p[11] = _mm256_blendv_ps(p[11], p[10], pLowerBoundMask);
+    }
+    if (hasLocAboveMax)  // If any src location beyond max src location -1 is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pUpperBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             pxSrcLoc,
@@ -4097,6 +4096,33 @@ inline void rpp_bilinear_load_u8pkd3_to_f32pln3_avx(Rpp8u** srcRowPtrsForInterp,
 inline void rpp_bilinear_load_u8pln1_to_f32pln1_avx(Rpp8u** srcRowPtrsForInterp, Rpp32s* loc,
                                                     __m256* p, __m256i& pxSrcLoc,
                                                     __m256i& pxMaxSrcLoc, Rpp32s maxSrcLoc) {
+    // Load from column 0 when a lane maps left of the row; those lanes are fixed up below
+    Rpp32s locClamped[8];
+    bool hasLocBelowMin = (loc[0] < 0 || loc[7] < 0);
+    bool hasLocAboveMax = (loc[0] > maxSrcLoc || loc[7] > maxSrcLoc);
+    if (hasLocBelowMin) {
+        for (int i = 0; i < 8; i++) locClamped[i] = (loc[i] < 0) ? 0 : loc[i];
+        loc = locClamped;
+    }
+    // Near the row end a 16-element load would pass the last valid pixel; copy only the
+    // pixels each lane uses into a local buffer and load from there instead
+    Rpp8u rowTail[2][8 * 16];
+    Rpp8u* rowTailPtrs[2] = {rowTail[0], rowTail[1]};
+    Rpp32s locTail[8];
+    if (std::max(loc[0], loc[7]) + 16 > maxSrcLoc + 2) {
+        for (int r = 0; r < 2; r++) {
+            for (int i = 0; i < 8; i++) {
+                Rpp32s numElements = (loc[i] <= maxSrcLoc) ? 2 : 1;
+                Rpp8u* slot = rowTail[r] + i * 16;
+                std::fill(slot, slot + 16, static_cast<Rpp8u>(0));
+                std::copy(srcRowPtrsForInterp[r] + loc[i],
+                          srcRowPtrsForInterp[r] + loc[i] + numElements, slot);
+            }
+        }
+        for (int i = 0; i < 8; i++) locTail[i] = i * 16;
+        loc = locTail;
+        srcRowPtrsForInterp = rowTailPtrs;
+    }
     __m128i pxTemp[8];
     pxTemp[0] =
         _mm_loadu_si128((__m128i*)(srcRowPtrsForInterp[0] +
@@ -4163,16 +4189,16 @@ inline void rpp_bilinear_load_u8pln1_to_f32pln1_avx(Rpp8u** srcRowPtrsForInterp,
         _mm_shuffle_epi8(
             pxTemp[4], xmm_pxMask04To07))); /* Contains 2nd pixels of 8 locations from Bottom row */
 
-    if (loc[0] < 0 || loc[7] < 0)  // If any src location below min src location is encountered
-                                   // replace the source pixel loaded with first pixel of the row
+    if (hasLocBelowMin)  // If any src location below min src location is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pLowerBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             avx_px0, pxSrcLoc));  // Mask set to true if the location is below min src location
-        p[0] = _mm256_blendv_ps(p[0], p[1], pLowerBoundMask);
-        p[2] = _mm256_blendv_ps(p[2], p[3], pLowerBoundMask);
-    } else if (loc[7] > maxSrcLoc ||
-               loc[0] > maxSrcLoc)  // If any src location beyond max src location -1 is encountered
-                                    // replace the source pixel loaded with first pixel of the row
+        p[1] = _mm256_blendv_ps(p[1], p[0], pLowerBoundMask);
+        p[3] = _mm256_blendv_ps(p[3], p[2], pLowerBoundMask);
+    }
+    if (hasLocAboveMax)  // If any src location beyond max src location -1 is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pUpperBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             pxSrcLoc,
@@ -4216,6 +4242,33 @@ inline void rpp_store24_f32pln3_to_u8pln3_avx(Rpp8u* dstRPtr, Rpp8u* dstGPtr, Rp
 inline void rpp_bilinear_load_i8pkd3_to_f32pln3_avx(Rpp8s** srcRowPtrsForInterp, Rpp32s* loc,
                                                     __m256* p, __m256i& pxSrcLoc,
                                                     __m256i& pxMaxSrcLoc, Rpp32s maxSrcLoc) {
+    // Load from column 0 when a lane maps left of the row; those lanes are fixed up below
+    Rpp32s locClamped[8];
+    bool hasLocBelowMin = (loc[0] < 0 || loc[7] < 0);
+    bool hasLocAboveMax = (loc[0] > maxSrcLoc || loc[7] > maxSrcLoc);
+    if (hasLocBelowMin) {
+        for (int i = 0; i < 8; i++) locClamped[i] = (loc[i] < 0) ? 0 : loc[i];
+        loc = locClamped;
+    }
+    // Near the row end a 16-element load would pass the last valid pixel; copy only the
+    // pixels each lane uses into a local buffer and load from there instead
+    Rpp8s rowTail[2][8 * 16];
+    Rpp8s* rowTailPtrs[2] = {rowTail[0], rowTail[1]};
+    Rpp32s locTail[8];
+    if (std::max(loc[0], loc[7]) + 16 > maxSrcLoc + 6) {
+        for (int r = 0; r < 2; r++) {
+            for (int i = 0; i < 8; i++) {
+                Rpp32s numElements = (loc[i] <= maxSrcLoc) ? 6 : 3;
+                Rpp8s* slot = rowTail[r] + i * 16;
+                std::fill(slot, slot + 16, static_cast<Rpp8s>(0));
+                std::copy(srcRowPtrsForInterp[r] + loc[i],
+                          srcRowPtrsForInterp[r] + loc[i] + numElements, slot);
+            }
+        }
+        for (int i = 0; i < 8; i++) locTail[i] = i * 16;
+        loc = locTail;
+        srcRowPtrsForInterp = rowTailPtrs;
+    }
     __m128i px[8];
     px[0] = _mm_loadu_si128(
         (__m128i*)(srcRowPtrsForInterp[0] +
@@ -4323,20 +4376,20 @@ inline void rpp_bilinear_load_i8pkd3_to_f32pln3_avx(Rpp8s** srcRowPtrsForInterp,
         _mm_shuffle_epi8(px[7], xmm_pxMask04To07))); /* Contains BottomRow 2nd pixels B channel for
                                                         all the dst locations */
 
-    if (loc[0] < 0 || loc[7] < 0)  // If any src location below min src location is encountered
-                                   // replace the source pixel loaded with first pixel of the row
+    if (hasLocBelowMin)  // If any src location below min src location is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pLowerBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             avx_px0, pxSrcLoc));  // Mask set to true if the location is below min src location
-        p[0] = _mm256_blendv_ps(p[0], p[1], pLowerBoundMask);
-        p[2] = _mm256_blendv_ps(p[2], p[3], pLowerBoundMask);
-        p[4] = _mm256_blendv_ps(p[4], p[5], pLowerBoundMask);
-        p[6] = _mm256_blendv_ps(p[6], p[7], pLowerBoundMask);
-        p[8] = _mm256_blendv_ps(p[8], p[9], pLowerBoundMask);
-        p[10] = _mm256_blendv_ps(p[10], p[11], pLowerBoundMask);
-    } else if (loc[7] > maxSrcLoc ||
-               loc[0] > maxSrcLoc)  // If any src location beyond max src location -1 is encountered
-                                    // replace the source pixel loaded with first pixel of the row
+        p[1] = _mm256_blendv_ps(p[1], p[0], pLowerBoundMask);
+        p[3] = _mm256_blendv_ps(p[3], p[2], pLowerBoundMask);
+        p[5] = _mm256_blendv_ps(p[5], p[4], pLowerBoundMask);
+        p[7] = _mm256_blendv_ps(p[7], p[6], pLowerBoundMask);
+        p[9] = _mm256_blendv_ps(p[9], p[8], pLowerBoundMask);
+        p[11] = _mm256_blendv_ps(p[11], p[10], pLowerBoundMask);
+    }
+    if (hasLocAboveMax)  // If any src location beyond max src location -1 is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pUpperBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             pxSrcLoc,
@@ -4353,6 +4406,33 @@ inline void rpp_bilinear_load_i8pkd3_to_f32pln3_avx(Rpp8s** srcRowPtrsForInterp,
 inline void rpp_bilinear_load_i8pln1_to_f32pln1_avx(Rpp8s** srcRowPtrsForInterp, Rpp32s* loc,
                                                     __m256* p, __m256i& pxSrcLoc,
                                                     __m256i& pxMaxSrcLoc, Rpp32s maxSrcLoc) {
+    // Load from column 0 when a lane maps left of the row; those lanes are fixed up below
+    Rpp32s locClamped[8];
+    bool hasLocBelowMin = (loc[0] < 0 || loc[7] < 0);
+    bool hasLocAboveMax = (loc[0] > maxSrcLoc || loc[7] > maxSrcLoc);
+    if (hasLocBelowMin) {
+        for (int i = 0; i < 8; i++) locClamped[i] = (loc[i] < 0) ? 0 : loc[i];
+        loc = locClamped;
+    }
+    // Near the row end a 16-element load would pass the last valid pixel; copy only the
+    // pixels each lane uses into a local buffer and load from there instead
+    Rpp8s rowTail[2][8 * 16];
+    Rpp8s* rowTailPtrs[2] = {rowTail[0], rowTail[1]};
+    Rpp32s locTail[8];
+    if (std::max(loc[0], loc[7]) + 16 > maxSrcLoc + 2) {
+        for (int r = 0; r < 2; r++) {
+            for (int i = 0; i < 8; i++) {
+                Rpp32s numElements = (loc[i] <= maxSrcLoc) ? 2 : 1;
+                Rpp8s* slot = rowTail[r] + i * 16;
+                std::fill(slot, slot + 16, static_cast<Rpp8s>(0));
+                std::copy(srcRowPtrsForInterp[r] + loc[i],
+                          srcRowPtrsForInterp[r] + loc[i] + numElements, slot);
+            }
+        }
+        for (int i = 0; i < 8; i++) locTail[i] = i * 16;
+        loc = locTail;
+        srcRowPtrsForInterp = rowTailPtrs;
+    }
     __m128i pxTemp[8];
     pxTemp[0] =
         _mm_loadu_si128((__m128i*)(srcRowPtrsForInterp[0] +
@@ -4425,16 +4505,16 @@ inline void rpp_bilinear_load_i8pln1_to_f32pln1_avx(Rpp8s** srcRowPtrsForInterp,
         _mm_shuffle_epi8(
             pxTemp[4], xmm_pxMask04To07))); /* Contains 2nd pixels of 8 locations from Bottom row */
 
-    if (loc[0] < 0 || loc[7] < 0)  // If any src location below min src location is encountered
-                                   // replace the source pixel loaded with first pixel of the row
+    if (hasLocBelowMin)  // If any src location below min src location is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pLowerBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             avx_px0, pxSrcLoc));  // Mask set to true if the location is below min src location
-        p[0] = _mm256_blendv_ps(p[0], p[1], pLowerBoundMask);
-        p[2] = _mm256_blendv_ps(p[2], p[3], pLowerBoundMask);
-    } else if (loc[7] > maxSrcLoc ||
-               loc[0] > maxSrcLoc)  // If any src location beyond max src location -1 is encountered
-                                    // replace the source pixel loaded with first pixel of the row
+        p[1] = _mm256_blendv_ps(p[1], p[0], pLowerBoundMask);
+        p[3] = _mm256_blendv_ps(p[3], p[2], pLowerBoundMask);
+    }
+    if (hasLocAboveMax)  // If any src location beyond max src location -1 is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pUpperBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             pxSrcLoc,
@@ -4478,6 +4558,33 @@ inline void rpp_store24_f32pln3_to_i8pln3_avx(Rpp8s* dstRPtr, Rpp8s* dstGPtr, Rp
 inline void rpp_bilinear_load_f32pkd3_to_f32pln3_avx(Rpp32f** srcRowPtrsForInterp, Rpp32s* loc,
                                                      __m256* p, __m256i& pxSrcLoc,
                                                      __m256i& pxMaxSrcLoc, Rpp32s maxSrcLoc) {
+    // Load from column 0 when a lane maps left of the row; those lanes are fixed up below
+    Rpp32s locClamped[8];
+    bool hasLocBelowMin = (loc[0] < 0 || loc[7] < 0);
+    bool hasLocAboveMax = (loc[0] > maxSrcLoc || loc[7] > maxSrcLoc);
+    if (hasLocBelowMin) {
+        for (int i = 0; i < 8; i++) locClamped[i] = (loc[i] < 0) ? 0 : loc[i];
+        loc = locClamped;
+    }
+    // Near the row end a 8-element load would pass the last valid pixel; copy only the
+    // pixels each lane uses into a local buffer and load from there instead
+    Rpp32f rowTail[2][8 * 8];
+    Rpp32f* rowTailPtrs[2] = {rowTail[0], rowTail[1]};
+    Rpp32s locTail[8];
+    if (std::max(loc[0], loc[7]) + 8 > maxSrcLoc + 6) {
+        for (int r = 0; r < 2; r++) {
+            for (int i = 0; i < 8; i++) {
+                Rpp32s numElements = (loc[i] <= maxSrcLoc) ? 6 : 3;
+                Rpp32f* slot = rowTail[r] + i * 8;
+                std::fill(slot, slot + 8, static_cast<Rpp32f>(0));
+                std::copy(srcRowPtrsForInterp[r] + loc[i],
+                          srcRowPtrsForInterp[r] + loc[i] + numElements, slot);
+            }
+        }
+        for (int i = 0; i < 8; i++) locTail[i] = i * 8;
+        loc = locTail;
+        srcRowPtrsForInterp = rowTailPtrs;
+    }
     __m256 pTemp[10];
     pTemp[0] = _mm256_loadu_ps(
         srcRowPtrsForInterp[0] +
@@ -4601,20 +4708,20 @@ inline void rpp_bilinear_load_f32pkd3_to_f32pln3_avx(Rpp32f** srcRowPtrsForInter
     p[11] = _mm256_permute2f128_ps(pTemp[9], pTemp[1],
                                    49); /* Permute to obtain B02 of 8 dst pixels in Bottom Row*/
 
-    if (loc[0] < 0 || loc[7] < 0)  // If any src location below min src location is encountered
-                                   // replace the source pixel loaded with first pixel of the row
+    if (hasLocBelowMin)  // If any src location below min src location is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pLowerBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             avx_px0, pxSrcLoc));  // Mask set to true if the location is below min src location
-        p[0] = _mm256_blendv_ps(p[0], p[1], pLowerBoundMask);
-        p[2] = _mm256_blendv_ps(p[2], p[3], pLowerBoundMask);
-        p[4] = _mm256_blendv_ps(p[4], p[5], pLowerBoundMask);
-        p[6] = _mm256_blendv_ps(p[6], p[7], pLowerBoundMask);
-        p[8] = _mm256_blendv_ps(p[8], p[9], pLowerBoundMask);
-        p[10] = _mm256_blendv_ps(p[10], p[11], pLowerBoundMask);
-    } else if (loc[7] > maxSrcLoc ||
-               loc[0] > maxSrcLoc)  // If any src location beyond max src location -1 is encountered
-                                    // replace the source pixel loaded with first pixel of the row
+        p[1] = _mm256_blendv_ps(p[1], p[0], pLowerBoundMask);
+        p[3] = _mm256_blendv_ps(p[3], p[2], pLowerBoundMask);
+        p[5] = _mm256_blendv_ps(p[5], p[4], pLowerBoundMask);
+        p[7] = _mm256_blendv_ps(p[7], p[6], pLowerBoundMask);
+        p[9] = _mm256_blendv_ps(p[9], p[8], pLowerBoundMask);
+        p[11] = _mm256_blendv_ps(p[11], p[10], pLowerBoundMask);
+    }
+    if (hasLocAboveMax)  // If any src location beyond max src location -1 is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pUpperBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             pxSrcLoc,
@@ -4631,6 +4738,33 @@ inline void rpp_bilinear_load_f32pkd3_to_f32pln3_avx(Rpp32f** srcRowPtrsForInter
 inline void rpp_bilinear_load_f32pln1_to_f32pln1_avx(Rpp32f** srcRowPtrsForInterp, Rpp32s* loc,
                                                      __m256* p, __m256i& pxSrcLoc,
                                                      __m256i& pxMaxSrcLoc, Rpp32s maxSrcLoc) {
+    // Load from column 0 when a lane maps left of the row; those lanes are fixed up below
+    Rpp32s locClamped[8];
+    bool hasLocBelowMin = (loc[0] < 0 || loc[7] < 0);
+    bool hasLocAboveMax = (loc[0] > maxSrcLoc || loc[7] > maxSrcLoc);
+    if (hasLocBelowMin) {
+        for (int i = 0; i < 8; i++) locClamped[i] = (loc[i] < 0) ? 0 : loc[i];
+        loc = locClamped;
+    }
+    // Near the row end a 4-element load would pass the last valid pixel; copy only the
+    // pixels each lane uses into a local buffer and load from there instead
+    Rpp32f rowTail[2][8 * 4];
+    Rpp32f* rowTailPtrs[2] = {rowTail[0], rowTail[1]};
+    Rpp32s locTail[8];
+    if (std::max(loc[0], loc[7]) + 4 > maxSrcLoc + 2) {
+        for (int r = 0; r < 2; r++) {
+            for (int i = 0; i < 8; i++) {
+                Rpp32s numElements = (loc[i] <= maxSrcLoc) ? 2 : 1;
+                Rpp32f* slot = rowTail[r] + i * 4;
+                std::fill(slot, slot + 4, static_cast<Rpp32f>(0));
+                std::copy(srcRowPtrsForInterp[r] + loc[i],
+                          srcRowPtrsForInterp[r] + loc[i] + numElements, slot);
+            }
+        }
+        for (int i = 0; i < 8; i++) locTail[i] = i * 4;
+        loc = locTail;
+        srcRowPtrsForInterp = rowTailPtrs;
+    }
     __m128 pTemp[6];
     pTemp[0] = _mm_loadu_ps(srcRowPtrsForInterp[0] +
                             loc[0]); /* Top Row load LOC0 [R01|R02|R03|R04] Need R01-02 */
@@ -4670,16 +4804,16 @@ inline void rpp_bilinear_load_f32pln1_to_f32pln1_avx(Rpp32f** srcRowPtrsForInter
     p[2] = _mm256_setr_m128(pTemp[0], pTemp[2]);
     p[3] = _mm256_setr_m128(pTemp[1], pTemp[3]);
 
-    if (loc[0] < 0 || loc[7] < 0)  // If any src location below min src location is encountered
-                                   // replace the source pixel loaded with first pixel of the row
+    if (hasLocBelowMin)  // If any src location below min src location is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pLowerBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             avx_px0, pxSrcLoc));  // Mask set to true if the location is below min src location
-        p[0] = _mm256_blendv_ps(p[0], p[1], pLowerBoundMask);
-        p[2] = _mm256_blendv_ps(p[2], p[3], pLowerBoundMask);
-    } else if (loc[7] > maxSrcLoc ||
-               loc[0] > maxSrcLoc)  // If any src location beyond max src location -1 is encountered
-                                    // replace the source pixel loaded with first pixel of the row
+        p[1] = _mm256_blendv_ps(p[1], p[0], pLowerBoundMask);
+        p[3] = _mm256_blendv_ps(p[3], p[2], pLowerBoundMask);
+    }
+    if (hasLocAboveMax)  // If any src location beyond max src location -1 is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pUpperBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             pxSrcLoc,
@@ -4696,6 +4830,14 @@ inline void rpp_store8_f32pln1_to_f32pln1_avx(Rpp32f* dstPtr, __m256 p) {
 inline void rpp_bilinear_load_f16pkd3_to_f32pln3_avx(Rpp16f** srcRowPtrsForInterp, Rpp32s* loc,
                                                      __m256* p, __m256i& pxSrcLoc,
                                                      __m256i& pxMaxSrcLoc, Rpp32s maxSrcLoc) {
+    // Load from column 0 when a lane maps left of the row; those lanes are fixed up below
+    Rpp32s locClamped[8];
+    bool hasLocBelowMin = (loc[0] < 0 || loc[7] < 0);
+    bool hasLocAboveMax = (loc[0] > maxSrcLoc || loc[7] > maxSrcLoc);
+    if (hasLocBelowMin) {
+        for (int i = 0; i < 8; i++) locClamped[i] = (loc[i] < 0) ? 0 : loc[i];
+        loc = locClamped;
+    }
     Rpp32f topRow0[3][8], topRow1[3][8], bottomRow0[3][8], bottomRow1[3][8];
     for (int cnt = 0; cnt < 8; cnt++) {
         *(topRow0[0] + cnt) = (Rpp32f) * (srcRowPtrsForInterp[0] + loc[cnt]);
@@ -4729,20 +4871,20 @@ inline void rpp_bilinear_load_f16pkd3_to_f32pln3_avx(Rpp16f** srcRowPtrsForInter
     p[7] = _mm256_loadu_ps(bottomRow1[1]);
     p[11] = _mm256_loadu_ps(bottomRow1[2]);
 
-    if (loc[0] < 0 || loc[7] < 0)  // If any src location below min src location is encountered
-                                   // replace the source pixel loaded with first pixel of the row
+    if (hasLocBelowMin)  // If any src location below min src location is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pLowerBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             avx_px0, pxSrcLoc));  // Mask set to true if the location is below min src location
-        p[0] = _mm256_blendv_ps(p[0], p[1], pLowerBoundMask);
-        p[2] = _mm256_blendv_ps(p[2], p[3], pLowerBoundMask);
-        p[4] = _mm256_blendv_ps(p[4], p[5], pLowerBoundMask);
-        p[6] = _mm256_blendv_ps(p[6], p[7], pLowerBoundMask);
-        p[8] = _mm256_blendv_ps(p[8], p[9], pLowerBoundMask);
-        p[10] = _mm256_blendv_ps(p[10], p[11], pLowerBoundMask);
-    } else if (loc[7] > maxSrcLoc ||
-               loc[0] > maxSrcLoc)  // If any src location beyond max src location -1 is encountered
-                                    // replace the source pixel loaded with first pixel of the row
+        p[1] = _mm256_blendv_ps(p[1], p[0], pLowerBoundMask);
+        p[3] = _mm256_blendv_ps(p[3], p[2], pLowerBoundMask);
+        p[5] = _mm256_blendv_ps(p[5], p[4], pLowerBoundMask);
+        p[7] = _mm256_blendv_ps(p[7], p[6], pLowerBoundMask);
+        p[9] = _mm256_blendv_ps(p[9], p[8], pLowerBoundMask);
+        p[11] = _mm256_blendv_ps(p[11], p[10], pLowerBoundMask);
+    }
+    if (hasLocAboveMax)  // If any src location beyond max src location -1 is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pUpperBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             pxSrcLoc,
@@ -4759,6 +4901,14 @@ inline void rpp_bilinear_load_f16pkd3_to_f32pln3_avx(Rpp16f** srcRowPtrsForInter
 inline void rpp_bilinear_load_f16pln1_to_f32pln1_avx(Rpp16f** srcRowPtrsForInterp, Rpp32s* loc,
                                                      __m256* p, __m256i& pxSrcLoc,
                                                      __m256i& pxMaxSrcLoc, Rpp32s maxSrcLoc) {
+    // Load from column 0 when a lane maps left of the row; those lanes are fixed up below
+    Rpp32s locClamped[8];
+    bool hasLocBelowMin = (loc[0] < 0 || loc[7] < 0);
+    bool hasLocAboveMax = (loc[0] > maxSrcLoc || loc[7] > maxSrcLoc);
+    if (hasLocBelowMin) {
+        for (int i = 0; i < 8; i++) locClamped[i] = (loc[i] < 0) ? 0 : loc[i];
+        loc = locClamped;
+    }
     Rpp32f topRow0[8], topRow1[8], bottomRow0[8], bottomRow1[8];
     for (int cnt = 0; cnt < 8; cnt++) {
         *(topRow0 + cnt) = (Rpp32f) * (srcRowPtrsForInterp[0] + loc[cnt]);
@@ -4771,16 +4921,16 @@ inline void rpp_bilinear_load_f16pln1_to_f32pln1_avx(Rpp16f** srcRowPtrsForInter
     p[2] = _mm256_loadu_ps(bottomRow0);
     p[3] = _mm256_loadu_ps(bottomRow1);
 
-    if (loc[0] < 0 || loc[7] < 0)  // If any src location below min src location is encountered
-                                   // replace the source pixel loaded with first pixel of the row
+    if (hasLocBelowMin)  // If any src location below min src location is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pLowerBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             avx_px0, pxSrcLoc));  // Mask set to true if the location is below min src location
-        p[0] = _mm256_blendv_ps(p[0], p[1], pLowerBoundMask);
-        p[2] = _mm256_blendv_ps(p[2], p[3], pLowerBoundMask);
-    } else if (loc[7] > maxSrcLoc ||
-               loc[0] > maxSrcLoc)  // If any src location beyond max src location -1 is encountered
-                                    // replace the source pixel loaded with first pixel of the row
+        p[1] = _mm256_blendv_ps(p[1], p[0], pLowerBoundMask);
+        p[3] = _mm256_blendv_ps(p[3], p[2], pLowerBoundMask);
+    }
+    if (hasLocAboveMax)  // If any src location beyond max src location -1 is encountered
+                         // replace the source pixel loaded with first pixel of the row
     {
         __m256 pUpperBoundMask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(
             pxSrcLoc,
@@ -5689,9 +5839,9 @@ inline void rpp_store12_float_pkd_pln(Rpp16f** dstPtrTempChannels, __m128* pDst)
     pxDst[0] = _mm_cvtps_ph(pDst[0], _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
     pxDst[1] = _mm_cvtps_ph(pDst[1], _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
     pxDst[2] = _mm_cvtps_ph(pDst[2], _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
-    _mm_storeu_si128((__m128i*)(dstPtrTempChannels[0]), pxDst[0]);
-    _mm_storeu_si128((__m128i*)(dstPtrTempChannels[1]), pxDst[1]);
-    _mm_storeu_si128((__m128i*)(dstPtrTempChannels[2]), pxDst[2]);
+    _mm_storeu_si64((__m128i*)(dstPtrTempChannels[0]), pxDst[0]);
+    _mm_storeu_si64((__m128i*)(dstPtrTempChannels[1]), pxDst[1]);
+    _mm_storeu_si64((__m128i*)(dstPtrTempChannels[2]), pxDst[2]);
 }
 
 inline void rpp_store12_float_pkd_pln(Rpp8u** dstPtrTempChannels, __m128* pDst) {

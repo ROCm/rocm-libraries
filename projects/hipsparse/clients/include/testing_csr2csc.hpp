@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -30,6 +30,7 @@
 #include "gbyte.hpp"
 #include "hipsparse.hpp"
 #include "hipsparse_arguments.hpp"
+#include "hipsparse_local_handle.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -42,129 +43,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_csr2csc_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int m         = 100;
-    int n         = 100;
-    int nnz       = 100;
-    int safe_size = 100;
-
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
-
-    auto csr_row_ptr_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto csr_col_ind_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto csr_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto csc_row_ind_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto csc_col_ptr_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto csc_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-
-    int* csr_row_ptr = (int*)csr_row_ptr_managed.get();
-    int* csr_col_ind = (int*)csr_col_ind_managed.get();
-    T*   csr_val     = (T*)csr_val_managed.get();
-    int* csc_row_ind = (int*)csc_row_ind_managed.get();
-    int* csc_col_ptr = (int*)csc_col_ptr_managed.get();
-    T*   csc_val     = (T*)csc_val_managed.get();
-
-    verify_hipsparse_status_invalid_pointer(hipsparseXcsr2csc(handle,
-                                                              m,
-                                                              n,
-                                                              nnz,
-                                                              csr_val,
-                                                              (int*)nullptr,
-                                                              csr_col_ind,
-                                                              csc_val,
-                                                              csc_row_ind,
-                                                              csc_col_ptr,
-                                                              HIPSPARSE_ACTION_NUMERIC,
-                                                              HIPSPARSE_INDEX_BASE_ZERO),
-                                            "Error: csr_row_ptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXcsr2csc(handle,
-                                                              m,
-                                                              n,
-                                                              nnz,
-                                                              csr_val,
-                                                              csr_row_ptr,
-                                                              (int*)nullptr,
-                                                              csc_val,
-                                                              csc_row_ind,
-                                                              csc_col_ptr,
-                                                              HIPSPARSE_ACTION_NUMERIC,
-                                                              HIPSPARSE_INDEX_BASE_ZERO),
-                                            "Error: csr_col_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXcsr2csc(handle,
-                                                              m,
-                                                              n,
-                                                              nnz,
-                                                              (T*)nullptr,
-                                                              csr_row_ptr,
-                                                              csr_col_ind,
-                                                              csc_val,
-                                                              csc_row_ind,
-                                                              csc_col_ptr,
-                                                              HIPSPARSE_ACTION_NUMERIC,
-                                                              HIPSPARSE_INDEX_BASE_ZERO),
-                                            "Error: csr_val is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXcsr2csc(handle,
-                                                              m,
-                                                              n,
-                                                              nnz,
-                                                              csr_val,
-                                                              csr_row_ptr,
-                                                              csr_col_ind,
-                                                              csc_val,
-                                                              (int*)nullptr,
-                                                              csc_col_ptr,
-                                                              HIPSPARSE_ACTION_NUMERIC,
-                                                              HIPSPARSE_INDEX_BASE_ZERO),
-                                            "Error: csc_row_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXcsr2csc(handle,
-                                                              m,
-                                                              n,
-                                                              nnz,
-                                                              csr_val,
-                                                              csr_row_ptr,
-                                                              csr_col_ind,
-                                                              csc_val,
-                                                              csc_row_ind,
-                                                              (int*)nullptr,
-                                                              HIPSPARSE_ACTION_NUMERIC,
-                                                              HIPSPARSE_INDEX_BASE_ZERO),
-                                            "Error: csc_col_ptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXcsr2csc(handle,
-                                                              m,
-                                                              n,
-                                                              nnz,
-                                                              csr_val,
-                                                              csr_row_ptr,
-                                                              csr_col_ind,
-                                                              (T*)nullptr,
-                                                              csc_row_ind,
-                                                              csc_col_ptr,
-                                                              HIPSPARSE_ACTION_NUMERIC,
-                                                              HIPSPARSE_INDEX_BASE_ZERO),
-                                            "Error: csc_val is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXcsr2csc((hipsparseHandle_t) nullptr,
-                                                             m,
-                                                             n,
-                                                             nnz,
-                                                             csr_val,
-                                                             csr_row_ptr,
-                                                             csr_col_ind,
-                                                             csc_val,
-                                                             csc_row_ind,
-                                                             csc_col_ptr,
-                                                             HIPSPARSE_ACTION_NUMERIC,
-                                                             HIPSPARSE_INDEX_BASE_ZERO));
-#endif
-}
-
-template <typename T>
 void testing_csr2csc(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
@@ -174,8 +52,7 @@ void testing_csr2csc(Arguments argus)
     hipsparseAction_t    action   = argus.action;
     std::string          filename = argus.filename;
 
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
+    hipsparseLocalHandle_t handle(argus);
 
     srand(12345ULL);
 

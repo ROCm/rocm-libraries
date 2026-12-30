@@ -31,6 +31,12 @@ def _cluster_variant_cost_offsets(mi_groups: Sequence[Dict[str, Any]]) -> np.nda
     drawn as many times more often as it has shapes. Adding ln(n) / scale to
     each of the n variants divides each variant's probability by n, so the MI
     as a whole keeps the probability its cost gives it.
+
+    Only ClusterDim is left out of the key. The gfx1250 SourceSwap split gives
+    every MI one entry per SourceSwap value, and keeping SourceSwap in the key
+    gives each value an equal share, as a flat SourceSwap would, however many
+    ClusterDim shapes each value's tile keeps. Every MI is split alike, so the
+    MIs' relative sampling mass does not change.
     """
     keys: List[Optional[tuple]] = [
         tuple((name, repr(fp.values)) for name, fp in entry.items() if name != "ClusterDim")
@@ -51,6 +57,17 @@ class ConfigSectionGenerator:
     are computed once at init. Per-size sections are built via build_config().
     """
 
+    # Real fp8-family DataType letters that need a scalar UseScaleAB / an
+    # F32 bias fallback. A naive "8" in dtype substring check also matches
+    # "I8" (int8), which has neither -- real int8 TensileLite kernels have no
+    # UseScaleAB/SAB flag, unlike fp8/bf8 ones.
+    _FP8_FAMILY_DATA_TYPES = frozenset({"F8", "F8N", "B8", "F8B8", "B8F8"})
+
+    @staticmethod
+    def _is_fp8_family(dtype: str) -> bool:
+        """Whether *dtype* is a real fp8/bf8-family DataType (not int8)."""
+        return dtype in ConfigSectionGenerator._FP8_FAMILY_DATA_TYPES
+
     @staticmethod
     def _is_tf32(dtype: str) -> bool:
         """Whether *dtype* is TF32 (X / X1)."""
@@ -58,7 +75,7 @@ class ConfigSectionGenerator:
 
     @staticmethod
     def _convert_type(dtype: str) -> str:
-        """Map config datatype to Tensile datatype."""
+        """Map config datatype to TensileLite datatype."""
         if dtype == "X1":
             return "B"
         if dtype == "X":
@@ -69,6 +86,15 @@ class ConfigSectionGenerator:
     def _calc_iters(m: int, n: int, b: int, k: int) -> int:
         """Estimate iteration count for benchmarking based on problem size."""
         return max(round((-(m + n + k) * 0.015 + 431) / b), 5)
+
+    def _i8_bias_supported(self) -> bool:
+        """Whether an int8 GEMM supports Bias.
+
+        Rule: Int8 only supports Bias when ComputeDataType is "S" (float);
+        with int32 compute (MFMA accumulation), there is no bias-capable
+        kernel variant at all.
+        """
+        return self._convert_type(self._gt.compute_data_type) == "S"
 
     def _mx_format(self) -> Optional[Tuple[int, str]]:
         """(block size, scale DataType) of this GEMM's MX format, or None when not block scaled."""
@@ -138,7 +164,9 @@ class ConfigSectionGenerator:
         equality = str(self.config.get("LIBRARY_TYPE", "OOB")).lower() == "equality"
         if not (gfx1250_mx and equality):
             pt[f'{epi_tag}UseScaleAlphaVec'] = "1"
-        if not gfx1250_mx and ("8" in pt["DataType"] or "8" in pt["DestDataType"]):
+        if not gfx1250_mx and (
+            self._is_fp8_family(pt["DataType"]) or self._is_fp8_family(pt["DestDataType"])
+        ):
             pt[f'{epi_tag}UseScaleAB'] = "Scalar"
 
         pt['TransposeA'] = val_transA
@@ -147,7 +175,9 @@ class ConfigSectionGenerator:
             pt['ComplexConjugateA'] = "True" if self._gt.transA == "C" else "False"
             pt['ComplexConjugateB'] = "True" if self._gt.transB == "C" else "False"
         pt['UseBeta'] = "True"
-        pt[f'{epi_tag}UseBias'] = "1"
+        i8_no_bias = self._gt.data_type == "I8" and not self._i8_bias_supported()
+        bias_epi_tag = "#" if (epi_tag == "#" or i8_no_bias) else ""
+        pt[f'{bias_epi_tag}UseBias'] = "1"
 
         pt[f'{epi_tag}Activation'] = "True"
         pt[f'{epi_tag}ActivationHPA'] = "True"
@@ -185,7 +215,7 @@ class ConfigSectionGenerator:
         # (DataInitialization.cpp), the client aborts with
         #   ``terminate called after throwing an instance of 'std::runtime_error'
         #    what():  Insufficient rotating buffer size.``
-        # Remove this special-case once tensilelite clamps the per-problem
+        # Remove this special-case once TensileLite clamps the per-problem
         # rotatingNum to (m_size - m_largestUnitSize) / rotatingSize instead
         # of ceil(m_rotatingBuffer / rotatingSize) - 1, or once it sizes the
         # rotating buffer using per-problem tensor bytes rather than the
@@ -218,6 +248,7 @@ class ConfigSectionGenerator:
             '#PrintSolutionRejectionReason': True,
             'KeepBuildTmp': False,
             'RotatingBufferSize': rotating_buffer_size,
+            'IcacheRotateCopies': 16,
             'UseEffLike': False,
         }
         if self._is_mx():
@@ -225,6 +256,7 @@ class ConfigSectionGenerator:
             params['DataInitTypeMXSB'] = 3
             if self.config["ARCH"].startswith("gfx950"):
                 params['MXScaleFormat'] = 1
+        params.update(self.config.get("DATA_INIT") or {})
         return params
 
     def _resolve_bias_type(self) -> Optional[str]:
@@ -233,10 +265,12 @@ class ConfigSectionGenerator:
             return None
         if self._gt.data_type in ("C", "Z"):
             return None
+        if self._gt.data_type == "I8":
+            return "[S]" if self._i8_bias_supported() else None
         bias_type = self._convert_type(self._gt.data_type)
-        if "8" in bias_type:
+        if self._is_fp8_family(bias_type):
             bias_type = self._convert_type(self._gt.dest_data_type)
-        if "8" in bias_type:
+        if self._is_fp8_family(bias_type):
             bias_type = "S"
         if self._gt.data_type == "X1":
             bias_type = "S"
@@ -326,19 +360,17 @@ class ConfigSectionGenerator:
 
         # pop_size must be <= SearchSpace.n_perms in Ductile GA.
         n_perms = self._compute_n_perms(fork_params)
-        ga_n_gen, pop_default, ga_explicit = self._ga_budget()
-        pop_size = self._safe_pop_size(n_perms, default=pop_default)
+        pop_size = self._safe_pop_size(n_perms)
+
+        ductile_conf = dict(soo=soo, n_elements_to_validate=n_elements_to_validate)
+        if pop_size:
+            ductile_conf["pop_size"] = pop_size
+        if not self.config.get("AUTO_POP_SIZE", True):
+            ductile_conf["auto_pop_size"] = False
 
         non_cms_mask = np.array([not has_priority(grp) for grp in mi_groups], dtype=bool)
         if non_cms_mask.sum() <= 1 or len(sizes) == 0:
-            d = dict(soo=soo, n_elements_to_validate=n_elements_to_validate)
-            if pop_size:
-                d["pop_size"] = pop_size
-                if ga_explicit:
-                    d["auto_pop_size"] = False
-            if ga_n_gen is not None:
-                d["n_gen"] = ga_n_gen
-            return d
+            return ductile_conf
         
         gsu_values = [float(grp["MatrixInstruction"].metadata.get("GSU", 1)) for grp in mi_groups if not has_priority(grp)]
         gsu_min = min(gsu_values) if gsu_values else 1.0
@@ -384,18 +416,9 @@ class ConfigSectionGenerator:
         cost[~non_cms_mask] = cost[non_cms_mask].min()
         cost += _cluster_variant_cost_offsets(mi_groups)
         
-        d = dict(
-            soo=soo,
-            n_elements_to_validate=n_elements_to_validate,
-            weights=[{"group_0": f"{cost.tolist()}"}],
-        )
-        if pop_size:
-            d["pop_size"] = pop_size
-            if ga_explicit:
-                d["auto_pop_size"] = False
-        if ga_n_gen is not None:
-            d["n_gen"] = ga_n_gen
-        return d
+        ductile_conf["weights"] = [{"group_0": f"{cost.tolist()}"}]
+            
+        return ductile_conf
 
     @staticmethod
     def _compute_n_perms(fork_params: Dict[str, Any]) -> int:
@@ -421,25 +444,6 @@ class ConfigSectionGenerator:
         if n_perms < 3:
             return 0
         return min(n_perms, max(3, n_perms - 1))
-
-    def _ga_budget(self):
-        """(n_gen, pop_size_default, explicit) for the active arch + search space.
-
-        Keyed by (arch, search_space): only gfx1250 generic has a budget, so every
-        other arch/mode keeps the previous ``(None, 512)`` behaviour byte for byte.
-
-        ``explicit`` says the budget was configured rather than defaulted. Only then
-        is ``auto_pop_size: False`` emitted -- pinning it unconditionally would change
-        the emitted YAML for gfx942/gfx950, which this change must not touch.
-        """
-        budget = SEARCH_SPACE_GA_BUDGET.get(
-            (self.config.get("ARCH"), self.config.get("search_space"))
-        )
-        if not budget:
-            return None, 512, False
-        # pop_size is per-generation: the number of kernels generated, built, run
-        # and evaluated in each generation. Not a total split across generations.
-        return budget["n_gen"], max(3, int(budget["pop_size"])), True
 
     # ------------------------------------------------------------------
     # Public API
@@ -496,7 +500,7 @@ class ConfigSectionGenerator:
             'BenchmarkProblems': [[self._problem_type, benchmark_common]],
             'LibraryLogic': self._library_logic,
             '#LibraryClient': '',
-            'Backend': {"Name": "Ductile"} if is_ductile else {"Name": "Tensile"}
+            'Backend': {"Name": "Ductile" if is_ductile else "Tensile", "Arch": self.config["ARCH"]}
         }
 
         if is_ductile:

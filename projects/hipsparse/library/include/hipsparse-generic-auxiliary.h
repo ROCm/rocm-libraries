@@ -30,15 +30,23 @@
 extern "C" {
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
+    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 /*! \ingroup generic_module
 *  \brief Create a sparse vector.
 *
 *  \details
 *  \p hipsparseCreateSpVec creates a sparse vector descriptor. It should be
 *  destroyed at the end using hipsparseDestroySpVec().
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spVecDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p idxType, \p idxBase, or \p valueType is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p idxType is \ref HIPSPARSE_INDEX_16U, which the rocSPARSE backend does not
+*          support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateSpVec(hipsparseSpVecDescr_t* spVecDescr,
                                        int64_t                size,
@@ -50,14 +58,22 @@ hipsparseStatus_t hipsparseCreateSpVec(hipsparseSpVecDescr_t* spVecDescr,
                                        hipDataType            valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Create a const sparse vector.
 *
 *  \details
 *  \p hipsparseCreateConstSpVec creates a const sparse vector descriptor. It should be
 *  destroyed at the end using hipsparseDestroySpVec().
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spVecDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p idxType, \p idxBase, or \p valueType is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p idxType is \ref HIPSPARSE_INDEX_16U, which the rocSPARSE backend does not
+*          support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateConstSpVec(hipsparseConstSpVecDescr_t* spVecDescr,
                                             int64_t                     size,
@@ -69,6 +85,7 @@ hipsparseStatus_t hipsparseCreateConstSpVec(hipsparseConstSpVecDescr_t* spVecDes
                                             hipDataType                 valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Destroy a sparse vector.
 *
@@ -76,7 +93,6 @@ hipsparseStatus_t hipsparseCreateConstSpVec(hipsparseConstSpVecDescr_t* spVecDes
 *  \p hipsparseDestroySpVec destroys a sparse vector descriptor and releases all
 *  resources used by the descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDestroySpVec(hipsparseConstSpVecDescr_t spVecDescr);
 #elif(CUDART_VERSION > 10010 || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
@@ -84,14 +100,14 @@ HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDestroySpVec(hipsparseSpVecDescr_t spVecDescr);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
+    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 /*! \ingroup generic_module
 *  \brief Get the fields of the sparse vector descriptor.
 *
 *  \details
 *  \p hipsparseSpVecGet gets the fields of the sparse vector descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpVecGet(const hipsparseSpVecDescr_t spVecDescr,
                                     int64_t*                    size,
@@ -103,13 +119,13 @@ hipsparseStatus_t hipsparseSpVecGet(const hipsparseSpVecDescr_t spVecDescr,
                                     hipDataType*                valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the fields of the const sparse vector descriptor.
 *
 *  \details
 *  \p hipsparseConstSpVecGet gets the fields of the const sparse vector descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstSpVecGet(hipsparseConstSpVecDescr_t spVecDescr,
                                          int64_t*                   size,
@@ -121,10 +137,10 @@ hipsparseStatus_t hipsparseConstSpVecGet(hipsparseConstSpVecDescr_t spVecDescr,
                                          hipDataType*               valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the index base of a sparse vector.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpVecGetIndexBase(const hipsparseConstSpVecDescr_t spVecDescr,
                                              hipsparseIndexBase_t*            idxBase);
@@ -134,42 +150,50 @@ hipsparseStatus_t hipsparseSpVecGetIndexBase(const hipsparseSpVecDescr_t spVecDe
                                              hipsparseIndexBase_t*       idxBase);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
+    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 /*! \ingroup generic_module
 *  \brief Get the pointer to a sparse vector data array.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpVecGetValues(const hipsparseSpVecDescr_t spVecDescr, void** values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the pointer to a sparse vector data array.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstSpVecGetValues(hipsparseConstSpVecDescr_t spVecDescr,
                                                const void**               values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
+    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 /*! \ingroup generic_module
 *  \brief Set the pointer of a sparse vector data array.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpVecSetValues(hipsparseSpVecDescr_t spVecDescr, void* values);
 #endif
 
 /* Sparse matrix API */
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Create a sparse COO matrix descriptor.
 *  \details
 *  \p hipsparseCreateCoo creates a sparse COO matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p cooIdxType, \p idxBase, or \p valueType is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p cooIdxType is \ref HIPSPARSE_INDEX_16U, which the rocSPARSE backend does
+*          not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateCoo(hipsparseSpMatDescr_t* spMatDescr,
                                      int64_t                rows,
@@ -183,13 +207,21 @@ hipsparseStatus_t hipsparseCreateCoo(hipsparseSpMatDescr_t* spMatDescr,
                                      hipDataType            valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Create a sparse COO matrix descriptor.
 *  \details
 *  \p hipsparseCreateConstCoo creates a sparse COO matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p cooIdxType, \p idxBase, or \p valueType is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p cooIdxType is \ref HIPSPARSE_INDEX_16U, which the rocSPARSE backend does
+*          not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateConstCoo(hipsparseConstSpMatDescr_t* spMatDescr,
                                           int64_t                     rows,
@@ -203,13 +235,21 @@ hipsparseStatus_t hipsparseCreateConstCoo(hipsparseConstSpMatDescr_t* spMatDescr
                                           hipDataType                 valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || (CUDART_VERSION >= 10010 && CUDART_VERSION < 12000))
 /*! \ingroup generic_module
 *  \brief Create a sparse COO (AoS) matrix descriptor.
 *  \details
 *  \p hipsparseCreateCooAoS creates a sparse COO (AoS) matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p cooIdxType, \p idxBase, or \p valueType is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p cooIdxType is \ref HIPSPARSE_INDEX_16U, which the rocSPARSE backend does
+*          not support.
 */
-#if(!defined(CUDART_VERSION) || (CUDART_VERSION >= 10010 && CUDART_VERSION < 12000))
 DEPRECATED_CUDA_11000("The routine will be removed in CUDA 12")
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateCooAoS(hipsparseSpMatDescr_t* spMatDescr,
@@ -223,13 +263,22 @@ hipsparseStatus_t hipsparseCreateCooAoS(hipsparseSpMatDescr_t* spMatDescr,
                                         hipDataType            valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Create a sparse CSR matrix descriptor.
 *  \details
 *  \p hipsparseCreateCsr creates a sparse CSR matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p csrRowOffsetsType, \p csrColIndType, \p idxBase, or \p valueType is not a valid value
+*          of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p csrRowOffsetsType or \p csrColIndType is \ref HIPSPARSE_INDEX_16U, which
+*          the rocSPARSE backend does not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateCsr(hipsparseSpMatDescr_t* spMatDescr,
                                      int64_t                rows,
@@ -244,13 +293,22 @@ hipsparseStatus_t hipsparseCreateCsr(hipsparseSpMatDescr_t* spMatDescr,
                                      hipDataType            valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 /*! \ingroup generic_module
 *  \brief Create a sparse CSR matrix descriptor.
 *  \details
 *  \p hipsparseCreateConstCsr creates a sparse CSR matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p csrRowOffsetsType, \p csrColIndType, \p idxBase, or \p valueType is not a valid value
+*          of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p csrRowOffsetsType or \p csrColIndType is \ref HIPSPARSE_INDEX_16U, which
+*          the rocSPARSE backend does not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateConstCsr(hipsparseConstSpMatDescr_t* spMatDescr,
                                           int64_t                     rows,
@@ -265,13 +323,22 @@ hipsparseStatus_t hipsparseCreateConstCsr(hipsparseConstSpMatDescr_t* spMatDescr
                                           hipDataType                 valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11020)
 /*! \ingroup generic_module
 *  \brief Create a sparse CSC matrix descriptor.
 *  \details
 *  \p hipsparseCreateCsc creates a sparse CSC matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p cscColOffsetsType, \p cscRowIndType, \p idxBase, or \p valueType is not a valid value
+*          of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p cscColOffsetsType or \p cscRowIndType is \ref HIPSPARSE_INDEX_16U, which
+*          the rocSPARSE backend does not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11020)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateCsc(hipsparseSpMatDescr_t* spMatDescr,
                                      int64_t                rows,
@@ -286,13 +353,22 @@ hipsparseStatus_t hipsparseCreateCsc(hipsparseSpMatDescr_t* spMatDescr,
                                      hipDataType            valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Create a sparse CSC matrix descriptor.
 *  \details
 *  \p hipsparseCreateConstCsc creates a sparse CSC matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p cscColOffsetsType, \p cscRowIndType, \p idxBase, or \p valueType is not a valid value
+*          of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p cscColOffsetsType or \p cscRowIndType is \ref HIPSPARSE_INDEX_16U, which
+*          the rocSPARSE backend does not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateConstCsc(hipsparseConstSpMatDescr_t* spMatDescr,
                                           int64_t                     rows,
@@ -307,13 +383,21 @@ hipsparseStatus_t hipsparseCreateConstCsc(hipsparseConstSpMatDescr_t* spMatDescr
                                           hipDataType                 valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11021)
 /*! \ingroup generic_module
 *  \brief Create a sparse Blocked ELL matrix descriptor.
 *  \details
-*  \p hipsparseCreateCsr creates a sparse Blocked ELL matrix descriptor. It should be
+*  \p hipsparseCreateBlockedEll creates a sparse Blocked ELL matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p ellIdxType, \p idxBase, or \p valueType is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p ellIdxType is \ref HIPSPARSE_INDEX_16U, which the rocSPARSE backend does
+*          not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11021)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateBlockedEll(hipsparseSpMatDescr_t* spMatDescr,
                                             int64_t                rows,
@@ -327,13 +411,21 @@ hipsparseStatus_t hipsparseCreateBlockedEll(hipsparseSpMatDescr_t* spMatDescr,
                                             hipDataType            valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Create a sparse Blocked ELL matrix descriptor.
 *  \details
 *  \p hipsparseCreateConstBlockedEll creates a sparse Blocked ELL matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p ellIdxType, \p idxBase, or \p valueType is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p ellIdxType is \ref HIPSPARSE_INDEX_16U, which the rocSPARSE backend does
+*          not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateConstBlockedEll(hipsparseConstSpMatDescr_t* spMatDescr,
                                                  int64_t                     rows,
@@ -347,13 +439,22 @@ hipsparseStatus_t hipsparseCreateConstBlockedEll(hipsparseConstSpMatDescr_t* spM
                                                  hipDataType                 valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12011)
 /*! \ingroup generic_module
 *  \brief Create a sparse Sliced ELL matrix descriptor.
 *  \details
 *  \p hipsparseCreateSlicedEll creates a sparse Sliced ELL matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p sellSliceOffsetsType, \p sellColIndType, \p idxBase, or \p valueType is not a valid
+*          value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p sellSliceOffsetsType or \p sellColIndType is \ref HIPSPARSE_INDEX_16U,
+*          which the rocSPARSE backend does not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12011)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateSlicedEll(hipsparseSpMatDescr_t* spMatDescr,
                                            int64_t                rows,
@@ -370,13 +471,22 @@ hipsparseStatus_t hipsparseCreateSlicedEll(hipsparseSpMatDescr_t* spMatDescr,
                                            hipDataType            valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12011)
 /*! \ingroup generic_module
 *  \brief Create a sparse Sliced ELL matrix descriptor.
 *  \details
 *  \p hipsparseCreateConstSlicedEll creates a sparse Sliced ELL matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p sellSliceOffsetsType, \p sellColIndType, \p idxBase, or \p valueType is not a valid
+*          value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p sellSliceOffsetsType or \p sellColIndType is \ref HIPSPARSE_INDEX_16U,
+*          which the rocSPARSE backend does not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12011)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateConstSlicedEll(hipsparseConstSpMatDescr_t* spMatDescr,
                                                 int64_t                     rows,
@@ -393,13 +503,22 @@ hipsparseStatus_t hipsparseCreateConstSlicedEll(hipsparseConstSpMatDescr_t* spMa
                                                 hipDataType                 valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12011)
 /*! \ingroup generic_module
 *  \brief Create a sparse BSR matrix descriptor.
 *  \details
 *  \p hipsparseCreateBsr creates a sparse BSR matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p bsrRowPtrType, \p bsrColIndType, \p idxBase, \p valueType, or \p order is not a valid
+*          value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p bsrRowPtrType or \p bsrColIndType is \ref HIPSPARSE_INDEX_16U, which the
+*          rocSPARSE backend does not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12011)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateBsr(hipsparseSpMatDescr_t* spMatDescr,
                                      int64_t                mb,
@@ -417,13 +536,22 @@ hipsparseStatus_t hipsparseCreateBsr(hipsparseSpMatDescr_t* spMatDescr,
                                      hipsparseOrder_t       order);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12011)
 /*! \ingroup generic_module
 *  \brief Create a sparse BSR matrix descriptor.
 *  \details
 *  \p hipsparseCreateConstBsr creates a sparse BSR matrix descriptor. It should be
 *  destroyed at the end using \p hipsparseDestroySpMat.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p bsrRowPtrType, \p bsrColIndType, \p idxBase, \p valueType, or \p order is not a valid
+*          value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support, or \p bsrRowPtrType or \p bsrColIndType is \ref HIPSPARSE_INDEX_16U, which the
+*          rocSPARSE backend does not support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12011)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateConstBsr(hipsparseConstSpMatDescr_t* spMatDescr,
                                           int64_t                     mb,
@@ -440,13 +568,13 @@ hipsparseStatus_t hipsparseCreateConstBsr(hipsparseConstSpMatDescr_t* spMatDescr
                                           hipDataType                 valueType,
                                           hipsparseOrder_t            order);
 #endif
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Destroy a sparse matrix descriptor.
 *  \details
 *  \p hipsparseDestroySpMat destroys a sparse matrix descriptor and releases all
 *  resources used by the descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDestroySpMat(hipsparseConstSpMatDescr_t spMatDescr);
 #elif(CUDART_VERSION >= 10010)
@@ -454,12 +582,12 @@ HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDestroySpMat(hipsparseSpMatDescr_t spMatDescr);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Get the pointers of a sparse COO matrix.
 *  \details
 *  \p hipsparseCooGet gets the fields of the sparse COO matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCooGet(const hipsparseSpMatDescr_t spMatDescr,
                                   int64_t*                    rows,
@@ -473,12 +601,12 @@ hipsparseStatus_t hipsparseCooGet(const hipsparseSpMatDescr_t spMatDescr,
                                   hipDataType*                valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the pointers of a sparse COO matrix.
 *  \details
 *  \p hipsparseConstCooGet gets the fields of the sparse COO matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstCooGet(hipsparseConstSpMatDescr_t spMatDescr,
                                        int64_t*                   rows,
@@ -492,12 +620,12 @@ hipsparseStatus_t hipsparseConstCooGet(hipsparseConstSpMatDescr_t spMatDescr,
                                        hipDataType*               valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || (CUDART_VERSION >= 10010 && CUDART_VERSION < 12000))
 /*! \ingroup generic_module
 *  \brief Get the pointers of a sparse COO (AoS) matrix.
 *  \details
 *  \p hipsparseCooAoSGet gets the fields of the sparse COO (AoS) matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || (CUDART_VERSION >= 10010 && CUDART_VERSION < 12000))
 DEPRECATED_CUDA_11000("The routine will be removed in CUDA 12")
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCooAoSGet(const hipsparseSpMatDescr_t spMatDescr,
@@ -511,12 +639,12 @@ hipsparseStatus_t hipsparseCooAoSGet(const hipsparseSpMatDescr_t spMatDescr,
                                      hipDataType*                valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Get the pointers of a sparse CSR matrix.
 *  \details
 *  \p hipsparseCsrGet gets the fields of the sparse CSR matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCsrGet(const hipsparseSpMatDescr_t spMatDescr,
                                   int64_t*                    rows,
@@ -531,12 +659,12 @@ hipsparseStatus_t hipsparseCsrGet(const hipsparseSpMatDescr_t spMatDescr,
                                   hipDataType*                valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 /*! \ingroup generic_module
 *  \brief Get the pointers of a sparse CSR matrix.
 *  \details
 *  \p hipsparseConstCsrGet gets the fields of the sparse CSR matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstCsrGet(hipsparseConstSpMatDescr_t spMatDescr,
                                        int64_t*                   rows,
@@ -551,12 +679,12 @@ hipsparseStatus_t hipsparseConstCsrGet(hipsparseConstSpMatDescr_t spMatDescr,
                                        hipDataType*               valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 /*! \ingroup generic_module
 *  \brief Get the pointers of a sparse CSC matrix.
 *  \details
 *  \p hipsparseCscGet gets the fields of the sparse CSC matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCscGet(const hipsparseSpMatDescr_t spMatDescr,
                                   int64_t*                    rows,
@@ -571,12 +699,12 @@ hipsparseStatus_t hipsparseCscGet(const hipsparseSpMatDescr_t spMatDescr,
                                   hipDataType*                valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 /*! \ingroup generic_module
 *  \brief Get the pointers of a sparse CSC matrix.
 *  \details
 *  \p hipsparseConstCscGet gets the fields of the sparse CSC matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstCscGet(hipsparseConstSpMatDescr_t spMatDescr,
                                        int64_t*                   rows,
@@ -591,12 +719,12 @@ hipsparseStatus_t hipsparseConstCscGet(hipsparseConstSpMatDescr_t spMatDescr,
                                        hipDataType*               valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11021)
 /*! \ingroup generic_module
 *  \brief Get the pointers of a sparse blocked ELL matrix.
 *  \details
 *  \p hipsparseBlockedEllGet gets the fields of the sparse blocked ELL matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11021)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseBlockedEllGet(const hipsparseSpMatDescr_t spMatDescr,
                                          int64_t*                    rows,
@@ -610,12 +738,12 @@ hipsparseStatus_t hipsparseBlockedEllGet(const hipsparseSpMatDescr_t spMatDescr,
                                          hipDataType*                valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the pointers of a sparse blocked ELL matrix.
 *  \details
 *  \p hipsparseConstBlockedEllGet gets the fields of the sparse blocked ELL matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstBlockedEllGet(hipsparseConstSpMatDescr_t spMatDescr,
                                               int64_t*                   rows,
@@ -629,12 +757,12 @@ hipsparseStatus_t hipsparseConstBlockedEllGet(hipsparseConstSpMatDescr_t spMatDe
                                               hipDataType*               valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
 /*! \ingroup generic_module
 *  \brief Set the pointers of a sparse CSR matrix.
 *  \details
 *  \p hipsparseCsrSetPointers sets the fields of the sparse CSR matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCsrSetPointers(hipsparseSpMatDescr_t spMatDescr,
                                           void*                 csrRowOffsets,
@@ -642,12 +770,12 @@ hipsparseStatus_t hipsparseCsrSetPointers(hipsparseSpMatDescr_t spMatDescr,
                                           void*                 csrValues);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11030)
 /*! \ingroup generic_module
 *  \brief Set the pointers of a sparse CSC matrix.
 *  \details
 *  \p hipsparseCscSetPointers sets the fields of the sparse CSC matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11030)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCscSetPointers(hipsparseSpMatDescr_t spMatDescr,
                                           void*                 cscColOffsets,
@@ -655,12 +783,12 @@ hipsparseStatus_t hipsparseCscSetPointers(hipsparseSpMatDescr_t spMatDescr,
                                           void*                 cscValues);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11040)
 /*! \ingroup generic_module
 *  \brief Set the pointers of a sparse COO matrix.
 *  \details
 *  \p hipsparseCooSetPointers sets the fields of the sparse COO matrix descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11040)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCooSetPointers(hipsparseSpMatDescr_t spMatDescr,
                                           void*                 cooRowInd,
@@ -668,22 +796,22 @@ hipsparseStatus_t hipsparseCooSetPointers(hipsparseSpMatDescr_t spMatDescr,
                                           void*                 cooValues);
 #endif
 
+#if(!defined(CUDART_VERSION))
 /*! \ingroup generic_module
 *  \brief Set the pointers of a sparse blocked ELL matrix.
 *  \details
 *  \p hipsparseBlockedEllSetPointers sets the fields of the sparse blocked ELL matrix descriptor.
 */
-#if(!defined(CUDART_VERSION))
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseBlockedEllSetPointers(hipsparseSpMatDescr_t spMatDescr,
                                                  void*                 ellColInd,
                                                  void*                 ellValue);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the sizes of a sparse matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatGetSize(hipsparseConstSpMatDescr_t spMatDescr,
                                         int64_t*                   rows,
@@ -697,10 +825,10 @@ hipsparseStatus_t hipsparseSpMatGetSize(hipsparseSpMatDescr_t spMatDescr,
                                         int64_t*              nnz);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the format of a sparse matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatGetFormat(hipsparseConstSpMatDescr_t spMatDescr,
                                           hipsparseFormat_t*         format);
@@ -710,10 +838,10 @@ hipsparseStatus_t hipsparseSpMatGetFormat(const hipsparseSpMatDescr_t spMatDescr
                                           hipsparseFormat_t*          format);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the index base of a sparse matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatGetIndexBase(hipsparseConstSpMatDescr_t spMatDescr,
                                              hipsparseIndexBase_t*      idxBase);
@@ -723,35 +851,35 @@ hipsparseStatus_t hipsparseSpMatGetIndexBase(const hipsparseSpMatDescr_t spMatDe
                                              hipsparseIndexBase_t*       idxBase);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Get the pointer of the values array of a sparse matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatGetValues(hipsparseSpMatDescr_t spMatDescr, void** values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the pointer of the values array of a sparse matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstSpMatGetValues(hipsparseConstSpMatDescr_t spMatDescr,
                                                const void**               values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Set the pointer of the values array of a sparse matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatSetValues(hipsparseSpMatDescr_t spMatDescr, void* values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the batch count of the sparse matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatGetStridedBatch(hipsparseConstSpMatDescr_t spMatDescr,
                                                 int*                       batchCount);
@@ -760,29 +888,29 @@ HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatGetStridedBatch(hipsparseSpMatDescr_t spMatDescr, int* batchCount);
 #endif
 
+#if(!defined(CUDART_VERSION) || (CUDART_VERSION >= 10010 && CUDART_VERSION < 12000))
 /*! \ingroup generic_module
 *  \brief Set the batch count of the sparse matrix.
 */
-#if(!defined(CUDART_VERSION) || (CUDART_VERSION >= 10010 && CUDART_VERSION < 12000))
 DEPRECATED_CUDA_11000("The routine will be removed in CUDA 12")
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatSetStridedBatch(hipsparseSpMatDescr_t spMatDescr, int batchCount);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
 /*! \ingroup generic_module
 *  \brief Set the batch count and stride of the sparse COO matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCooSetStridedBatch(hipsparseSpMatDescr_t spMatDescr,
                                               int                   batchCount,
                                               int64_t               batchStride);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
 /*! \ingroup generic_module
 *  \brief Set the batch count and stride of the sparse CSR matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCsrSetStridedBatch(hipsparseSpMatDescr_t spMatDescr,
                                               int                   batchCount,
@@ -790,10 +918,15 @@ hipsparseStatus_t hipsparseCsrSetStridedBatch(hipsparseSpMatDescr_t spMatDescr,
                                               int64_t               columnsValuesBatchStride);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get an attribute from a sparse matrix descriptor.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p spMatDescr or \p data is nullptr, \p dataSize does not
+*          match the size of the attribute, or \p attribute is not a valid value of its enumeration
+*          type.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatGetAttribute(hipsparseConstSpMatDescr_t spMatDescr,
@@ -808,10 +941,15 @@ hipsparseStatus_t hipsparseSpMatGetAttribute(hipsparseSpMatDescr_t     spMatDesc
                                              size_t                    dataSize);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11030)
 /*! \ingroup generic_module
 *  \brief Set an attribute in a sparse matrix descriptor.
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p spMatDescr or \p data is nullptr, \p dataSize does not
+*          match the size of the attribute, or \p attribute is not a valid value of its enumeration
+*          type.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11030)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpMatSetAttribute(hipsparseSpMatDescr_t     spMatDescr,
                                              hipsparseSpMatAttribute_t attribute,
@@ -821,14 +959,21 @@ hipsparseStatus_t hipsparseSpMatSetAttribute(hipsparseSpMatDescr_t     spMatDesc
 
 /* Dense vector API */
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
+    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 /*! \ingroup generic_module
 *  \brief Create a dense vector.
 *  \details
 *  \p hipsparseCreateDnVec creates a dense vector descriptor. It should be
 *  destroyed at the end using hipsparseDestroyDnVec().
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p dnVecDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p valueType is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateDnVec(hipsparseDnVecDescr_t* dnVecDescr,
                                        int64_t                size,
@@ -836,13 +981,20 @@ hipsparseStatus_t hipsparseCreateDnVec(hipsparseDnVecDescr_t* dnVecDescr,
                                        hipDataType            valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Create a dense vector.
 *  \details
 *  \p hipsparseCreateConstDnVec creates a dense vector descriptor. It should be
 *  destroyed at the end using hipsparseDestroyDnVec().
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p dnVecDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p valueType is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateConstDnVec(hipsparseConstDnVecDescr_t* dnVecDescr,
                                             int64_t                     size,
@@ -850,13 +1002,13 @@ hipsparseStatus_t hipsparseCreateConstDnVec(hipsparseConstDnVecDescr_t* dnVecDes
                                             hipDataType                 valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Destroy a dense vector.
 *  \details
 *  \p hipsparseDestroyDnVec destroys a dense vector descriptor and releases all
 *  resources used by the descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDestroyDnVec(hipsparseConstDnVecDescr_t dnVecDescr);
 #elif(CUDART_VERSION > 10010 || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
@@ -864,13 +1016,13 @@ HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDestroyDnVec(hipsparseDnVecDescr_t dnVecDescr);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
+    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 /*! \ingroup generic_module
 *  \brief Get the fields from a dense vector.
 *  \details
 *  \p hipsparseDnVecGet gets the fields of the dense vector descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDnVecGet(const hipsparseDnVecDescr_t dnVecDescr,
                                     int64_t*                    size,
@@ -878,12 +1030,12 @@ hipsparseStatus_t hipsparseDnVecGet(const hipsparseDnVecDescr_t dnVecDescr,
                                     hipDataType*                valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the fields from a dense vector.
 *  \details
 *  \p hipsparseConstDnVecGet gets the fields of the dense vector descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstDnVecGet(hipsparseConstDnVecDescr_t dnVecDescr,
                                          int64_t*                   size,
@@ -891,35 +1043,35 @@ hipsparseStatus_t hipsparseConstDnVecGet(hipsparseConstDnVecDescr_t dnVecDescr,
                                          hipDataType*               valueType);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
+    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 /*! \ingroup generic_module
 *  \brief Get the value pointer from a dense vector.
 *  \details
 *  \p hipsparseDnVecGetValues gets the fields of the dense vector descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDnVecGetValues(const hipsparseDnVecDescr_t dnVecDescr, void** values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 /*! \ingroup generic_module
 *  \brief Get the value pointer from a dense vector.
 *  \details
 *  \p hipsparseConstDnVecGetValues gets the fields of the dense vector descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12001)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstDnVecGetValues(hipsparseConstDnVecDescr_t dnVecDescr,
                                                const void**               values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
+    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 /*! \ingroup generic_module
 *  \brief Set the value pointer of a dense vector.
 *  \details
 *  \p hipsparseDnVecSetValues sets the fields of the dense vector descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDnVecSetValues(hipsparseDnVecDescr_t dnVecDescr, void* values);
 #endif
@@ -928,13 +1080,20 @@ hipsparseStatus_t hipsparseDnVecSetValues(hipsparseDnVecDescr_t dnVecDescr, void
 
 /* Description: Create dense matrix */
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Create a dense matrix.
 *  \details
 *  \p hipsparseCreateDnMat creates a dense matrix descriptor. It should be
 *  destroyed at the end using hipsparseDestroyDnMat().
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p dnMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p valueType or \p order is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateDnMat(hipsparseDnMatDescr_t* dnMatDescr,
                                        int64_t                rows,
@@ -945,13 +1104,20 @@ hipsparseStatus_t hipsparseCreateDnMat(hipsparseDnMatDescr_t* dnMatDescr,
                                        hipsparseOrder_t       order);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Create a dense matrix.
 *  \details
 *  \p hipsparseCreateConstDnMat creates a dense matrix descriptor. It should be
 *  destroyed at the end using hipsparseDestroyDnMat().
+*
+*  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p dnMatDescr is nullptr,
+*          a size is negative, or an array is nullptr when it must hold at least one element), or
+*          \p valueType or \p order is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
+*          support.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseCreateConstDnMat(hipsparseConstDnMatDescr_t* dnMatDescr,
                                             int64_t                     rows,
@@ -962,13 +1128,13 @@ hipsparseStatus_t hipsparseCreateConstDnMat(hipsparseConstDnMatDescr_t* dnMatDes
                                             hipsparseOrder_t            order);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Destroy a dense matrix.
 *  \details
 *  \p hipsparseDestroyDnMat destroys a dense matrix descriptor and releases all
 *  resources used by the descriptor.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDestroyDnMat(hipsparseConstDnMatDescr_t dnMatDescr);
 #elif(CUDART_VERSION >= 10010)
@@ -976,10 +1142,10 @@ HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDestroyDnMat(hipsparseDnMatDescr_t dnMatDescr);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Get fields from a dense matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDnMatGet(const hipsparseDnMatDescr_t dnMatDescr,
                                     int64_t*                    rows,
@@ -990,10 +1156,10 @@ hipsparseStatus_t hipsparseDnMatGet(const hipsparseDnMatDescr_t dnMatDescr,
                                     hipsparseOrder_t*           order);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get fields from a dense matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstDnMatGet(hipsparseConstDnMatDescr_t dnMatDescr,
                                          int64_t*                   rows,
@@ -1004,35 +1170,35 @@ hipsparseStatus_t hipsparseConstDnMatGet(hipsparseConstDnMatDescr_t dnMatDescr,
                                          hipsparseOrder_t*          order);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Get the value pointer from a dense matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDnMatGetValues(const hipsparseDnMatDescr_t dnMatDescr, void** values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the value pointer from a dense matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseConstDnMatGetValues(hipsparseConstDnMatDescr_t dnMatDescr,
                                                const void**               values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Set the value pointer of a dense matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDnMatSetValues(hipsparseDnMatDescr_t dnMatDescr, void* values);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Get the batch count and batch stride of the dense matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDnMatGetStridedBatch(hipsparseConstDnMatDescr_t dnMatDescr,
                                                 int*                       batchCount,
@@ -1044,10 +1210,10 @@ hipsparseStatus_t hipsparseDnMatGetStridedBatch(hipsparseDnMatDescr_t dnMatDescr
                                                 int64_t*              batchStride);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 /*! \ingroup generic_module
 *  \brief Set the batch count and batch stride of the dense matrix.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseDnMatSetStridedBatch(hipsparseDnMatDescr_t dnMatDescr,
                                                 int                   batchCount,
