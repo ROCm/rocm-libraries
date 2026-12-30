@@ -340,7 +340,7 @@ def make_writer_and_tileinfos(kernel, fp4=False):
     scaleTiA = makeTileInfo('MXSA', kernel) if fp4 else None
     scaleTiB = makeTileInfo('MXSB', kernel) if fp4 else None
 
-    writer = SimpleNamespace(ldsTotalSize=0)
+    writer = SimpleNamespace(ldsTotalSize=0, emitEpilogueVectorHoist=lambda kernel: None)
     writer.vgprPool = RegisterPool(0, RegisterType.Vgpr, False)
     writer.agprPool = RegisterPool(0, RegisterType.Accvgpr, False)
     writer.sgprPool = RegisterPool(0, RegisterType.Sgpr, False)

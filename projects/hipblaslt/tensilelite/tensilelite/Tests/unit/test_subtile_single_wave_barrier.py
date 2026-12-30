@@ -60,12 +60,13 @@ _SINGLE_WAVE_CONFIG = "mxf8_subtile_single_wave.yaml"
 
 # Config file, problem group -> (kernels in the group, vmcnt waits, lgkmcnt waits) summed over the
 # group. Measured on the tree before the barrier was dropped; the barrier count was 60, 152, 306
-# and 232 there.
+# and 232 there. Groups 1-3 are re-measured with the epilogue vector loads hoisted into the
+# pre-loop: each kernel gains three kernarg lgkmcnt waits and loses two vmcnt waits.
 _SINGLE_WAVE = {
     (_SINGLE_WAVE_CONFIG, 0): (4, 98, 144),
-    (_SINGLE_WAVE_CONFIG, 1): (4, 90, 260),
-    (_SINGLE_WAVE_CONFIG, 2): (4, 154, 364),
-    (_SINGLE_WAVE_CONFIG, 3): (4, 170, 352),
+    (_SINGLE_WAVE_CONFIG, 1): (4, 82, 272),
+    (_SINGLE_WAVE_CONFIG, 2): (4, 146, 376),
+    (_SINGLE_WAVE_CONFIG, 3): (4, 162, 364),
 }
 
 # Config file, problem group -> (WG threads, s_barrier lines of its only kernel).
