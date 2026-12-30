@@ -27417,7 +27417,11 @@ class KernelWriterAssembly(KernelWriter):
 
       imod.add(self.a2aDrainSendWait(kernel))
 
-    imod.add(SEndpgm(comment="Kernel End"))
+    end = SEndpgm(comment="Kernel End")
+    if addLabel and not kernel.get("UseSubtileImpl", False):
+      with logical_region("functionEnd"):
+        end = maybe_logical_leaf(end)
+    imod.add(end)
     return imod
 
   ##############################################################################
