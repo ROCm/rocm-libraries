@@ -1,6 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Native-NCDHW depthwise 3-D conv instances of the gfx950 conv AOT engines.
+"""Native-NCDHW depthwise 3-D conv instances of the gfx950 and gfx942 conv
+AOT engines.
 
 One instance is one :class:`~kernels.common.conv3d_direct_ncdhw_dw.DirectNcdhwDwSpec`
 without its problem extents (which the kernel reads as kernargs). Its
@@ -30,6 +31,35 @@ _ID = re.compile(
     r"conv3d_dw-(fwd|dgrad|wgrad)-(fp16|bf16)"
     r"-f(\d+)x(\d+)x(\d+)-s(\d+)x(\d+)x(\d+)-p(\d+)x(\d+)x(\d+)"
     r"-t(\d+)x(\d+)x(\d+)-b(\d+)x(\d+)x(\d+)-pl(\d+)(-sz)?(-pf)?"
+)
+
+#: The catalog of the gfx942 engines; the descriptors are written by
+#: ``projects/hipdnn/tools/IngestorGenerator/tools/make_conv3d_dw_ncdhw_kdp.py``.
+INSTANCES_GFX942 = (
+    "conv3d_dw-fwd-fp16-f3x3x3-s1x1x1-p1x1x1-t16x4x32-b1x2x4-pl1",
+    "conv3d_dw-fwd-fp16-f3x3x3-s1x1x1-p1x1x1-t16x4x16-b1x1x4-pl1",
+    "conv3d_dw-fwd-fp16-f3x3x3-s1x1x1-p1x1x1-t8x4x8-b1x1x4-pl1",
+    "conv3d_dw-fwd-fp16-f3x3x3-s1x1x1-p1x1x1-t4x16x16-b1x1x8-pl1",
+    "conv3d_dw-fwd-fp16-f3x3x3-s2x2x2-p1x1x1-t16x2x16-b1x1x4-pl1",
+    "conv3d_dw-fwd-fp16-f3x3x3-s2x2x2-p1x1x1-t8x4x8-b1x1x4-pl1",
+    "conv3d_dw-fwd-fp16-f3x3x3-s2x2x2-p1x1x1-t4x16x16-b1x1x4-pl1",
+    "conv3d_dw-fwd-fp16-f3x3x3-s2x2x2-p1x1x1-t4x8x8-b1x1x4-pl1",
+    "conv3d_dw-dgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t16x16x16-b2x1x4-pl1",
+    "conv3d_dw-dgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t16x4x32-b1x1x8-pl1",
+    "conv3d_dw-dgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t8x8x8-b1x1x4-pl1",
+    "conv3d_dw-dgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t8x4x16-b1x1x4-pl1",
+    "conv3d_dw-dgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t4x2x16-b1x1x4-pl2",
+    "conv3d_dw-dgrad-fp16-f3x3x3-s2x2x2-p1x1x1-t8x16x16-b2x2x8-pl4",
+    "conv3d_dw-dgrad-fp16-f3x3x3-s2x2x2-p1x1x1-t8x4x32-b2x2x8-pl4",
+    "conv3d_dw-dgrad-fp16-f3x3x3-s2x2x2-p1x1x1-t4x16x16-b2x2x8-pl4",
+    "conv3d_dw-wgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t16x16x32-b1x2x4-pl1-sz-pf",
+    "conv3d_dw-wgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t8x16x16-b2x2x4-pl2-sz",
+    "conv3d_dw-wgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t8x8x8-b1x1x4-pl2-sz",
+    "conv3d_dw-wgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t2x8x8-b1x1x4-pl2-sz",
+    "conv3d_dw-wgrad-fp16-f3x3x3-s2x2x2-p1x1x1-t4x8x8-b1x1x4-pl2-sz",
+    "conv3d_dw-wgrad-fp16-f3x3x3-s2x2x2-p1x1x1-t4x4x8-b1x1x4-pl2-sz",
+    "conv3d_dw-wgrad-fp16-f3x3x3-s2x2x2-p1x1x1-t2x16x16-b1x1x4-pl2-sz",
+    "conv3d_dw-wgrad-fp16-f3x3x3-s2x2x2-p1x1x1-t2x4x16-b1x1x4-pl2-sz",
 )
 
 

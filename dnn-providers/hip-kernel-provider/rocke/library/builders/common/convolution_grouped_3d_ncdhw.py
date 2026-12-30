@@ -1,6 +1,6 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Grouped 3x3x3 instances of the gfx950 conv AOT engines that read and write the graph's
+"""Grouped 3x3x3 instances of the gfx950 and gfx942 conv AOT engines that read and write the graph's
 own NCDHW tensors: fp16, 4 / 8 / 16 / 32 channels per group, padding 1, stride 1 or 2.
 
 One instance is one :class:`~kernels.common.conv_grouped_ncdhw.GroupedNcdhwSpec` or, for
@@ -11,7 +11,8 @@ wgrad, :class:`~kernels.common.conv_grouped_ncdhw_wgrad.GroupedNcdhwWgradSpec`. 
     conv3d_grp-wgrad-fp16-c<cpg>-s<stride>-r<runs>x<rows>-p<planes>-w<waves>-sp<splits>
 
 (``sp0``: fp16 dW in place). ``Conv3dGroupedNcdhwGeometry.hpp`` parses the same string.
-:data:`INSTANCES` is the shipped catalog; the descriptors are written by
+:data:`INSTANCES` and :data:`INSTANCES_GFX942` are the shipped catalogs; the descriptors are
+written by
 ``projects/hipdnn/tools/IngestorGenerator/tools/make_conv3d_grouped_ncdhw_kdp.py``.
 """
 
@@ -66,6 +67,34 @@ INSTANCES = (
     "conv3d_grp-wgrad-fp16-c16-s2-r1x7-p4-w9-sp0",
     "conv3d_grp-wgrad-fp16-c32-s1-r1x4-p1-w5-sp0",
     "conv3d_grp-wgrad-fp16-c32-s2-r1x4-p4-w9-sp0",
+)
+
+#: The catalog of the gfx942 engines.
+INSTANCES_GFX942 = (
+    "conv3d_grp-fwd-fp16-c4-s1-t8x4x14-w4x1-np1",
+    "conv3d_grp-fwd-fp16-c8-s1-t4x7x14-w4x1-np1",
+    "conv3d_grp-fwd-fp16-c8-s2-t8x7x7-w4x1-np1",
+    "conv3d_grp-fwd-fp16-c8-s2-t1x4x7-w1x1-np1",
+    "conv3d_grp-fwd-fp16-c16-s1-t4x4x4-w2x1-np1",
+    "conv3d_grp-fwd-fp16-c16-s2-t1x7x7-w2x1-np1",
+    "conv3d_grp-fwd-fp16-c32-s1-t2x4x4-w1x1-np2",
+    "conv3d_grp-fwd-fp16-c32-s2-t1x4x4-w1x1-np2",
+    "conv3d_grp-dgrad-fp16-c4-s1-t8x4x14-w4x1-np1",
+    "conv3d_grp-dgrad-fp16-c8-s1-t4x7x14-w4x1-np1",
+    "conv3d_grp-dgrad-fp16-c8-s2-t4x7x14-w4x1-np1",
+    "conv3d_grp-dgrad-fp16-c16-s1-t8x4x4-w2x1-np1",
+    "conv3d_grp-dgrad-fp16-c16-s1-t2x4x4-w1x1-np1",
+    "conv3d_grp-dgrad-fp16-c16-s2-t2x4x8-w1x1-np1",
+    "conv3d_grp-dgrad-fp16-c32-s1-t2x4x4-w2x1-np2",
+    "conv3d_grp-dgrad-fp16-c32-s2-t2x4x4-w1x1-np2",
+    "conv3d_grp-wgrad-fp16-c4-s1-r4x28-p1-w3-sp16",
+    "conv3d_grp-wgrad-fp16-c8-s1-r2x14-p1-w5-sp8",
+    "conv3d_grp-wgrad-fp16-c8-s2-r2x14-p1-w3-sp4",
+    "conv3d_grp-wgrad-fp16-c16-s1-r1x7-p4-w9-sp0",
+    "conv3d_grp-wgrad-fp16-c16-s1-r1x7-p1-w3-sp0",
+    "conv3d_grp-wgrad-fp16-c16-s2-r1x7-p2-w5-sp0",
+    "conv3d_grp-wgrad-fp16-c32-s1-r1x4-p1-w5-sp0",
+    "conv3d_grp-wgrad-fp16-c32-s2-r1x4-p2-w5-sp0",
 )
 
 

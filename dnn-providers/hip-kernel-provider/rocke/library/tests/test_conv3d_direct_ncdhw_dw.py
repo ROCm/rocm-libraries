@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from builders.common.convolution3d_ncdhw_dw import (
+    INSTANCES_GFX942,
     Gfx950Conv3dDwAotSpec,
     conv3d_dw_instance_id,
     supports_gfx950_conv3d_ncdhw_dw_aot,
@@ -155,28 +156,34 @@ def test_wgrad_model_matches_reference(stride, split_z, prefetch):
     )
 
 
-def _packaged():
+def _packaged(arch="gfx950"):
     for d in ("fwd", "dgrad", "wgrad"):
         for name in ("ncdhw_dw_fp16", "ncdhw_dw_v2_fp16"):
-            path = _DESCRIPTORS / f"gfx950_conv_{d}_aot/gfx950_conv_{d}_aot_{name}.kdp.json"
+            path = (
+                _DESCRIPTORS
+                / f"{arch}_conv_{d}_aot/{arch}_conv_{d}_aot_{name}.kdp.json"
+            )
             if not path.exists():
                 continue
             for kernel in json.loads(path.read_text())["kernelDescriptors"]:
                 yield d, kernel
 
 
-def test_packaged_instances():
-    seen = set()
-    for direction, kernel in _packaged():
+@pytest.mark.parametrize("arch", ("gfx950", "gfx942"))
+def test_packaged_instances(arch):
+    seen = []
+    for direction, kernel in _packaged(arch):
         spec = Gfx950Conv3dDwAotSpec(**kernel["kernel_source"]["spec"])
-        ok, why = supports_gfx950_conv3d_ncdhw_dw_aot(spec)
+        ok, why = supports_gfx950_conv3d_ncdhw_dw_aot(spec, arch=arch)
         assert ok, why
         kernel_spec = spec.kernel_spec()
         assert kernel_spec.direction == direction
         assert conv3d_dw_instance_id(kernel_spec) == spec.instance_id
         assert kernel["metadata"]["instance_id"] == spec.instance_id
-        seen.add(spec.instance_id)
-    assert len(seen) == len(list(_packaged()))
+        seen.append(spec.instance_id)
+    assert len(seen) == len(set(seen)) == len(list(_packaged(arch))) > 0
+    if arch == "gfx942":
+        assert tuple(seen) == INSTANCES_GFX942
 
 
 def test_the_kernel_reads_its_extents_at_run_time():
@@ -184,7 +191,7 @@ def test_the_kernel_reads_its_extents_at_run_time():
 
     from rocke.core.ir_print import print_ir
 
-    for _, kernel in _packaged():
+    for _, kernel in (*_packaged(), *_packaged("gfx942")):
         spec = Gfx950Conv3dDwAotSpec(**kernel["kernel_source"]["spec"]).kernel_spec()
         other = replace(spec, problem=replace(spec.problem, N=1, C=7, D=9, H=40, W=33))
         assert print_ir(dw3.build_direct_conv3d_ncdhw_dw(spec)) == print_ir(

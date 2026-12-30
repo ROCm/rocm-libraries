@@ -11,6 +11,7 @@ import pytest
 
 from builders.common.convolution_grouped_3d_ncdhw import (
     INSTANCES,
+    INSTANCES_GFX942,
     Gfx950Conv3dGroupedNcdhwAotSpec,
     build_gfx950_conv3d_grouped_ncdhw_aot,
     direction_of,
@@ -99,11 +100,16 @@ def test_launch(label, extents, grid, threads, args):
     assert list(values) == [n for n, _ in names[3:]]
 
 
-@pytest.mark.parametrize("label", INSTANCES)
-def test_builds(label):
+CATALOGS = {"gfx950": INSTANCES, "gfx942": INSTANCES_GFX942}
+
+
+@pytest.mark.parametrize(
+    "arch, label", [(arch, label) for arch, c in CATALOGS.items() for label in c]
+)
+def test_builds(arch, label):
     spec = Gfx950Conv3dGroupedNcdhwAotSpec(label)
-    assert supports_gfx950_conv3d_grouped_ncdhw_aot(spec) == (True, "ok")
-    kernel = build_gfx950_conv3d_grouped_ncdhw_aot(spec)
+    assert supports_gfx950_conv3d_grouped_ncdhw_aot(spec, arch=arch) == (True, "ok")
+    kernel = build_gfx950_conv3d_grouped_ncdhw_aot(spec, arch=arch)
     names = (
         grouped_ncdhw_wgrad_arg_names()
         if direction_of(label) == "wgrad"
@@ -112,16 +118,17 @@ def test_builds(label):
     assert [p.name for p in kernel.params] == [n for n, _ in names]
 
 
-def test_catalog_is_the_descriptors():
+@pytest.mark.parametrize("arch", CATALOGS)
+def test_catalog_is_the_descriptors(arch):
     packed = []
     for direction in ("fwd", "dgrad", "wgrad"):
-        bundle = f"gfx950_conv_{direction}_aot"
+        bundle = f"{arch}_conv_{direction}_aot"
         path = _DESCRIPTORS / bundle / f"{bundle}_ncdhw_grouped_fp16.kdp.json"
         for kernel in json.loads(path.read_text())["kernelDescriptors"]:
             spec = Gfx950Conv3dGroupedNcdhwAotSpec(**kernel["kernel_source"]["spec"])
             assert direction_of(spec.instance_id) == direction
             packed.append(spec.instance_id)
-    assert tuple(packed) == INSTANCES
+    assert tuple(packed) == CATALOGS[arch]
 
 
 @pytest.mark.parametrize("label, extents", [x[:2] for x in LAUNCHES])
