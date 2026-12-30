@@ -326,6 +326,9 @@ def ParallelMap2(
     from .GlobalParameters import globalParameters
 
     threadCount = CPUThreadCount(enable)
+    # CpuThreads=0 requests serial execution, which joblib represents as n_jobs=1.
+    if threadCount == 0:
+        threadCount = 1
     # Only the COUNT is wanted here; materialising costs 949 bytes per task before one has run.
     objectCount = count if count is not None else _lengthOrMaterialise(objects)
     if objectCount is None:

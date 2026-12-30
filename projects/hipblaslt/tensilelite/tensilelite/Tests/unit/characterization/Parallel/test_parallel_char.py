@@ -121,10 +121,9 @@ def test_parallel_map2_single_threaded_progressbar_singlearg():
     assert list(rv) == [2, 4, 6]
 
 
-def test_parallel_map2_joblib_njobs1_in_process():
-    # ShowProgressBar False + threadCount 1 -> joblib Parallel(n_jobs=1), which
-    # runs sequentially in-process (no fork).
-    with _gp(CpuThreads=1, ShowProgressBar=False):
+@pytest.mark.parametrize("cpu_threads", [0, 1])
+def test_parallel_map2_joblib_njobs1_in_process(cpu_threads):
+    with _gp(CpuThreads=cpu_threads, ShowProgressBar=False):
         rv = P.ParallelMap2(_add, [(1, 2), (10, 20)], multiArg=True)
     assert list(rv) == [3, 30]
 
