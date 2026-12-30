@@ -6,15 +6,15 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <complex>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <type_traits>
 #include <vector>
 
-#include <roc/hostnumerics/operation_types.hpp>
+#include <roc/hostnumerics/gemm.hpp>
 
-#include "reference_arithmetic.hpp"
 #include "runtime_tensor_io.hpp"
 
 namespace roc::hostnumerics::detail {
@@ -61,8 +61,8 @@ class GemmOperandReader {
                 for (const auto& scale : m_scales) real *= scale(row, column).real();
                 return m_quantize(Accumulator{real});
             }
+            if (m_conjugate) value = std::conj(value);
         }
-        value = conjugateIfNeeded(value, m_conjugate);
         for (const auto& scale : m_scales) value = multiply(value, scale(row, column));
         value = m_quantize(value);
         if constexpr (std::is_same_v<Accumulator, float>) {

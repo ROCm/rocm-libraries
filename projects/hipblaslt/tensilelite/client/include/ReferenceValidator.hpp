@@ -39,7 +39,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <roc/hostnumerics/freivalds.hpp>
-#include <roc/hostnumerics/operation_types.hpp>
+#include <roc/hostnumerics/index_range.hpp>
 #include <span>
 #include <vector>
 

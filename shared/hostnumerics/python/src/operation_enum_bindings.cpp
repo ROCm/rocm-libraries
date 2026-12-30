@@ -3,7 +3,9 @@
 
 #include <nanobind/nanobind.h>
 
-#include <roc/hostnumerics/validation.hpp>
+#include <roc/hostnumerics/epilogue.hpp>
+#include <roc/hostnumerics/gemm.hpp>
+#include <roc/hostnumerics/reduction.hpp>
 
 #include "bindings.hpp"
 
@@ -29,22 +31,6 @@ void registerOperationEnumBindings(nb::module_& module) {
         .value("Default", OutputConversion::Default)
         .value("SaturatingInt8", OutputConversion::SaturatingInt8)
         .value("InfinityToNaN", OutputConversion::InfinityToNaN);
-
-    nb::enum_<Activation>(module, "Activation")
-        .value("None_", Activation::None)
-        .value("Absolute", Activation::Absolute)
-        .value("ClippedRelu", Activation::ClippedRelu)
-        .value("Relu", Activation::Relu)
-        .value("Gelu", Activation::Gelu)
-        .value("GeluDerivative", Activation::GeluDerivative)
-        .value("GeluScaling", Activation::GeluScaling)
-        .value("LeakyRelu", Activation::LeakyRelu)
-        .value("ReluDerivative", Activation::ReluDerivative)
-        .value("Sigmoid", Activation::Sigmoid)
-        .value("Tanh", Activation::Tanh)
-        .value("Silu", Activation::Silu)
-        .value("Swish", Activation::Swish)
-        .value("Clamp", Activation::Clamp);
 
     nb::enum_<ActivationApplication>(module, "ActivationApplication")
         .value("Forward", ActivationApplication::Forward)

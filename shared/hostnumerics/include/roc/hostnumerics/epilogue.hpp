@@ -7,11 +7,18 @@
 #include <set>
 #include <vector>
 
-#include <roc/hostnumerics/operation_types.hpp>
+#include <roc/hostnumerics/activation.hpp>
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics {
+// Selects the final conversion performed before writing an output tensor.
+enum class OutputConversion {
+    Default,
+    SaturatingInt8,  // Round to nearest even and clamp to [-128, 127].
+    InfinityToNaN,   // Preserve nonfinite results in a format with NaN but no infinity.
+};
+
 enum class ActivationApplication {
     Forward,                       // Writes activation(value).
     Gradient,                      // Multiplies input by activation'(auxiliaryInput).

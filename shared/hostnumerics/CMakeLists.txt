@@ -208,6 +208,7 @@ target_sources(hostnumerics
         FILE_SET HEADERS
         BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include"
         FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/activation.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/block_dequantization.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/comparison.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/epilogue.hpp"
@@ -217,7 +218,6 @@ target_sources(hostnumerics
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/detail/counter_random.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/gemm.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/mx.hpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/operation_types.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/periodic_matmul.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/axis_reduction.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/reduction.hpp"

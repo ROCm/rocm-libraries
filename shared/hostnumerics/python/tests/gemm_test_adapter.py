@@ -251,10 +251,8 @@ def reference_gemm_into(
         output_conversion=output_conversion,
         indices=indices,
         index_order=index_order,
-        activation=hn.Activation.None_,
+        activation=hn.Activation.identity(),
         activation_application=hn.ActivationApplication.Forward,
         auxiliary_scale=complex(1.0, 0.0),
-        activation_parameter0=0.0,
-        activation_parameter1=0.0,
         accumulate_amax=False,
     )

@@ -15,6 +15,7 @@
 #include "detail/gemm_invocation.hpp"
 #include "detail/gemm_operand.hpp"
 #include "detail/threading.hpp"
+#include "detail/wrapping_arithmetic.hpp"
 
 namespace roc::hostnumerics {
 namespace {

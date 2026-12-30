@@ -9,11 +9,17 @@
 #include <set>
 #include <vector>
 
-#include <roc/hostnumerics/operation_types.hpp>
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics {
+// Selects operand arithmetic applied after input quantization and before
+// multiplication.
+enum class MathMode {
+    Default,
+    XFloat32,  // Truncate Float32 operands to the xfloat32 representation.
+};
+
 // Selects the host implementation strategy. Blocked adapts between direct
 // selected-output work and operand-block reuse, but writes only the selected D
 // coordinates. Blas delegates to a supplied BLAS implementation.

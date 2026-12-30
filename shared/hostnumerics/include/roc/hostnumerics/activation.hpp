@@ -5,32 +5,10 @@
 
 #include <variant>
 
-#include <roc/hostnumerics/index_range.hpp>
-
 namespace roc::hostnumerics {
-// Operation-specific option types describe numerical policy independently of
-// tensor ownership. Owning entry points return newly allocated tensors;
-// corresponding ...Into entry points write caller-owned destinations.
-
-// Stable activation identifiers used by product adapters and compatibility
-// bindings. Tensor-centric C++ callers use the typed ActivationFunction below.
-enum class Activation {
-    None,
-    Absolute,
-    ClippedRelu,
-    Relu,
-    Gelu,
-    GeluDerivative,
-    GeluScaling,
-    LeakyRelu,
-    ReluDerivative,
-    Sigmoid,
-    Tanh,
-    Silu,
-    Swish,
-    Clamp,
-};
-
+// Each activation carries its own parameters. A default-constructed
+// ActivationFunction is the identity. Integer computation requires integral
+// parameters and supports identity, absolute, ReLU and its variants, and clamp.
 struct IdentityActivation {};
 struct AbsoluteActivation {};
 struct ReluActivation {};
@@ -72,19 +50,4 @@ using ActivationFunction =
                  GeluActivation, GeluDerivativeActivation, GeluScalingActivation,
                  LeakyReluActivation, ReluDerivativeActivation, SigmoidActivation, TanhActivation,
                  SiluActivation, SwishActivation, ClampActivation>;
-
-// Selects operand arithmetic applied after input quantization and before
-// multiplication.
-enum class MathMode {
-    Default,
-    XFloat32,  // Truncate Float32 operands to the xfloat32 representation.
-};
-
-// Selects the final conversion performed before writing an output tensor.
-enum class OutputConversion {
-    Default,
-    SaturatingInt8,  // Round to nearest even and clamp to [-128, 127].
-    InfinityToNaN,   // Preserve nonfinite results in a format with NaN but no infinity.
-};
-
 }  // namespace roc::hostnumerics

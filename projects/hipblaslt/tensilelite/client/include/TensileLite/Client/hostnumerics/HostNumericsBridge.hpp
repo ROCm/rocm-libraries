@@ -6,9 +6,9 @@
 // TensileLite client-private adapter.
 
 #include <TensileLite/Client/hostnumerics/ReferenceElements.hpp>
+#include <roc/hostnumerics/activation.hpp>
 #include <roc/hostnumerics/comparison.hpp>
 #include <roc/hostnumerics/epilogue.hpp>
-#include <roc/hostnumerics/operation_types.hpp>
 #include <roc/hostnumerics/sampling.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 

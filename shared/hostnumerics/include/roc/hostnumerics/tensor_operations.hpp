@@ -7,8 +7,8 @@
 #include <set>
 #include <type_traits>
 
+#include <roc/hostnumerics/activation.hpp>
 #include <roc/hostnumerics/arithmetic.hpp>
-#include <roc/hostnumerics/operation_types.hpp>
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 

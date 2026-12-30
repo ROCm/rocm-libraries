@@ -28,8 +28,7 @@ class GemmFinalizationOracleTests(unittest.TestCase):
                 hv.ScalarType.Int8,
                 hv.ScalarType.Float32,
                 bias=hv.copy_from_numpy(bias, layout="compact"),
-                activation=hv.Activation.LeakyRelu,
-                activation_parameter0=0.25,
+                activation=hv.Activation.leaky_relu(negative_slope=0.25),
                 output_scale=2.0,
                 output_conversion=hv.OutputConversion.SaturatingInt8,
                 include_raw_output=True,
@@ -37,7 +36,6 @@ class GemmFinalizationOracleTests(unittest.TestCase):
                 index_order=hv.Permutation.identity(2),
                 activation_application=hv.ActivationApplication.Forward,
                 auxiliary_scale=complex(1.0, 0.0),
-                activation_parameter1=0.0,
                 include_amax=False,
             )
 

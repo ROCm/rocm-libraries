@@ -11,10 +11,8 @@ from _hostnumerics_test_support import CAST
 
 def _identity_policy(tensor):
     return dict(
-        activation=hv.Activation.None_,
+        activation=hv.Activation.identity(),
         activation_application=hv.ActivationApplication.Forward,
-        activation_parameter0=0.0,
-        activation_parameter1=0.0,
         output_scale=1 + 0j,
         auxiliary_scale=1 + 0j,
         output_conversion=hv.OutputConversion.Default,
@@ -183,7 +181,7 @@ class ReferenceOperationsTests(unittest.TestCase):
             hv.ScalarType.Float16,
             hv.ScalarType.Float32,
             bias=hv.copy_from_numpy(bias[:, None], layout="compact"),
-            activation=hv.Activation.Relu,
+            activation=hv.Activation.relu(),
             auxiliary_output_type=hv.ScalarType.BFloat16,
             output_scale=2.0,
             auxiliary_scale=3.0,
@@ -224,7 +222,7 @@ class ReferenceOperationsTests(unittest.TestCase):
             values,
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
-            activation=hv.Activation.Relu,
+            activation=hv.Activation.relu(),
             include_raw_output=True,
             indices={1, 2},
         )
@@ -255,7 +253,7 @@ class ReferenceOperationsTests(unittest.TestCase):
             gradient,
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
-            activation=hv.Activation.Relu,
+            activation=hv.Activation.relu(),
             activation_application=hv.ActivationApplication.Gradient,
             auxiliary_input=hv.copy_from_numpy(activation_input, layout="compact"),
         )
@@ -266,7 +264,7 @@ class ReferenceOperationsTests(unittest.TestCase):
             gradient,
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
-            activation=hv.Activation.Gelu,
+            activation=hv.Activation.gelu(),
             activation_application=hv.ActivationApplication.Gradient,
             auxiliary_input=hv.copy_from_numpy(activation_input, layout="compact"),
         )
@@ -291,6 +289,59 @@ class ReferenceOperationsTests(unittest.TestCase):
             rtol=5e-6,
             atol=2e-5,
         )
+
+    def test_tutorial_reuse_activation(self):
+        """Use the same slope for a vector and the activation stage of a matrix computation."""
+        activation = hv.Activation.leaky_relu(negative_slope=0.25)
+        vector = hv.Tensor.from_values(hv.ScalarType.Float32, [3], [-4, 0, 2], CAST)
+        self.assertEqual(hv.activate(vector, activation).values, [-1.0, 0.0, 2.0])
+        matrix = vector.expand_dims(0)
+        result = hv.reference_epilogue(
+            matrix,
+            vector.type,
+            vector.type,
+            include_raw_output=False,
+            include_amax=False,
+            **dict(_identity_policy(matrix), activation=activation, output_scale=2.0),
+        )
+        self.assertEqual(result.output.values, [-2.0, 0.0, 4.0])
+
+    def test_int32_activation_parameters_are_checked_before_writing(self):
+        integer = hv.ScalarType.Int32
+        matrix = hv.Tensor.from_values(integer, [1, 2], [-3, 2], CAST)
+        output = hv.Tensor.from_values(integer, [1, 2], [7, 8], CAST)
+        for activation in (hv.Activation.gelu(), hv.Activation.leaky_relu(0.25)):
+            with self.subTest(activation=activation):
+                with self.assertRaises(RuntimeError):
+                    hv.activate(matrix, activation)
+                with self.assertRaises(RuntimeError):
+                    hv.reference_epilogue_into(
+                        matrix,
+                        output,
+                        integer,
+                        accumulate_amax=False,
+                        **dict(_identity_policy(matrix), activation=activation),
+                    )
+                self.assertEqual(output.values, [7, 8])
+
+    def test_absolute_clears_the_sign_bit(self):
+        for dtype, bits in ((np.float32, np.uint32), (np.float64, np.uint64)):
+            with self.subTest(dtype=dtype):
+                values = np.array(
+                    [[-0.0, 0.0, -np.nan, np.nan, -np.inf, np.inf]], dtype=dtype
+                )
+                tensor = hv.copy_from_numpy(values, layout="compact")
+                expected = np.abs(values).view(bits)
+                epilogue = _epilogue_from_numpy(
+                    values,
+                    tensor.type,
+                    tensor.type,
+                    activation=hv.Activation.absolute(),
+                )
+                for result in (hv.absolute(tensor), epilogue.output):
+                    np.testing.assert_array_equal(
+                        hv.decode_to_numpy(result).view(bits), expected
+                    )
 
     def test_configured_activation_family_matches_numpy(self):
         values = np.asarray([[-2.0, -0.5, 0.0], [0.5, 1.0, 2.0]], dtype=np.float32)
@@ -332,23 +383,28 @@ class ReferenceOperationsTests(unittest.TestCase):
             np.float32(1.0) + np.exp(-parameter0 * values)
         )
         cases = {
-            hv.Activation.Absolute: np.abs(values),
-            hv.Activation.ClippedRelu: np.where(
+            hv.Activation.absolute(): np.abs(values),
+            hv.Activation.clipped_relu(parameter0, parameter1): np.where(
                 values > parameter0,
                 np.minimum(values, parameter1),
                 np.minimum(np.float32(0.0), parameter1),
             ),
-            hv.Activation.Gelu: gelu(values),
-            hv.Activation.GeluDerivative: gelu_derivative(values),
-            hv.Activation.GeluScaling: gelu(values) * parameter0,
-            hv.Activation.LeakyRelu: np.where(values > 0, values, values * parameter0),
-            hv.Activation.Relu: np.maximum(values, 0),
-            hv.Activation.ReluDerivative: (values > 0).astype(np.float32),
-            hv.Activation.Sigmoid: sigmoid,
-            hv.Activation.Tanh: np.tanh(values * parameter0) * parameter1,
-            hv.Activation.Silu: values * sigmoid,
-            hv.Activation.Swish: values * swish_sigmoid,
-            hv.Activation.Clamp: np.maximum(parameter0, np.minimum(values, parameter1)),
+            hv.Activation.gelu(): gelu(values),
+            hv.Activation.gelu_derivative(): gelu_derivative(values),
+            hv.Activation.gelu_scaling(parameter0): gelu(values) * parameter0,
+            hv.Activation.leaky_relu(parameter0): np.where(
+                values > 0, values, values * parameter0
+            ),
+            hv.Activation.relu(): np.maximum(values, 0),
+            hv.Activation.relu_derivative(): (values > 0).astype(np.float32),
+            hv.Activation.sigmoid(): sigmoid,
+            hv.Activation.tanh(parameter0, parameter1): np.tanh(values * parameter0)
+            * parameter1,
+            hv.Activation.silu(): values * sigmoid,
+            hv.Activation.swish(parameter0): values * swish_sigmoid,
+            hv.Activation.clamp(parameter0, parameter1): np.maximum(
+                parameter0, np.minimum(values, parameter1)
+            ),
         }
 
         for activation, expected in cases.items():
@@ -358,38 +414,53 @@ class ReferenceOperationsTests(unittest.TestCase):
                     hv.ScalarType.Float32,
                     hv.ScalarType.Float32,
                     activation=activation,
-                    activation_parameter0=float(parameter0),
-                    activation_parameter1=float(parameter1),
                 )
-                np.testing.assert_allclose(
-                    hv.decode_to_numpy(result.output),
-                    expected,
-                    rtol=5e-6,
-                    atol=2e-5,
+                standalone = hv.activate(
+                    hv.copy_from_numpy(values, layout="compact"), activation
                 )
+                for output in (standalone, result.output):
+                    np.testing.assert_allclose(
+                        hv.decode_to_numpy(output), expected, rtol=5e-6, atol=2e-5
+                    )
 
         gradient = np.asarray([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
         hyperbolic_tangent = np.tanh(values * parameter0)
+        for derivative in (
+            hv.Activation.relu_derivative(),
+            hv.Activation.gelu_derivative(),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "explicit derivative"):
+                _epilogue_from_numpy(
+                    gradient,
+                    hv.ScalarType.Float32,
+                    hv.ScalarType.Float32,
+                    activation=derivative,
+                    activation_application=hv.ActivationApplication.Gradient,
+                    auxiliary_input=hv.copy_from_numpy(values, layout="compact"),
+                )
         gradient_factors = {
-            hv.Activation.Absolute: np.sign(values),
-            hv.Activation.ClippedRelu: (
+            hv.Activation.absolute(): np.sign(values),
+            hv.Activation.clipped_relu(parameter0, parameter1): (
                 (values > parameter0) & (values < parameter1)
             ).astype(np.float32),
-            hv.Activation.Gelu: gelu_derivative(values),
-            hv.Activation.GeluScaling: gelu_derivative(values) * parameter0,
-            hv.Activation.LeakyRelu: np.where(values > 0, np.float32(1.0), parameter0),
-            hv.Activation.Relu: (values > 0).astype(np.float32),
-            hv.Activation.Sigmoid: sigmoid * (np.float32(1.0) - sigmoid),
-            hv.Activation.Tanh: parameter0
+            hv.Activation.gelu(): gelu_derivative(values),
+            hv.Activation.gelu_scaling(parameter0): gelu_derivative(values)
+            * parameter0,
+            hv.Activation.leaky_relu(parameter0): np.where(
+                values > 0, np.float32(1.0), parameter0
+            ),
+            hv.Activation.relu(): (values > 0).astype(np.float32),
+            hv.Activation.sigmoid(): sigmoid * (np.float32(1.0) - sigmoid),
+            hv.Activation.tanh(parameter0, parameter1): parameter0
             * parameter1
             * (np.float32(1.0) - hyperbolic_tangent * hyperbolic_tangent),
-            hv.Activation.Silu: sigmoid
+            hv.Activation.silu(): sigmoid
             + values * sigmoid * (np.float32(1.0) - sigmoid),
-            hv.Activation.Swish: swish_sigmoid
+            hv.Activation.swish(parameter0): swish_sigmoid
             + parameter0 * values * swish_sigmoid * (np.float32(1.0) - swish_sigmoid),
-            hv.Activation.Clamp: ((values > parameter0) & (values < parameter1)).astype(
-                np.float32
-            ),
+            hv.Activation.clamp(parameter0, parameter1): (
+                (values > parameter0) & (values < parameter1)
+            ).astype(np.float32),
         }
         for activation, factor in gradient_factors.items():
             with self.subTest(gradient_activation=activation):
@@ -400,8 +471,6 @@ class ReferenceOperationsTests(unittest.TestCase):
                     activation=activation,
                     activation_application=hv.ActivationApplication.Gradient,
                     auxiliary_input=hv.copy_from_numpy(values, layout="compact"),
-                    activation_parameter0=float(parameter0),
-                    activation_parameter1=float(parameter1),
                 )
                 np.testing.assert_allclose(
                     hv.decode_to_numpy(result.output),
@@ -416,7 +485,7 @@ class ReferenceOperationsTests(unittest.TestCase):
             values,
             hv.ScalarType.Float64,
             hv.ScalarType.Float64,
-            activation=hv.Activation.Sigmoid,
+            activation=hv.Activation.sigmoid(),
         )
         expected = 1.0 / (1.0 + np.exp(-values))
         np.testing.assert_allclose(

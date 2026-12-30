@@ -7,6 +7,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <set>
 #include <span>
@@ -20,6 +21,16 @@
 using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::requireError;
 using roc::hostnumerics::test::truncateAndWrap;
+
+TEST(Operations, Int32Activation) {
+    using namespace roc::hostnumerics;
+
+    const auto minimum = std::numeric_limits<int32_t>::min();
+    const Tensor input(minimum);
+    EXPECT_EQ(activate(input, IdentityActivation{}).item<int32_t>(truncateAndWrap), minimum);
+    EXPECT_EQ(absolute(input).item<int32_t>(truncateAndWrap), minimum);
+    EXPECT_THROW((void)gelu(input), std::runtime_error);
+}
 
 TEST(Operations, TensorOperations) {
     using namespace roc::hostnumerics;
