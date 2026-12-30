@@ -225,7 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=(
             "Source library directory (.yaml logic files) used to build a "
-            "reference custom library. Used by --bench and --search."
+            "reference custom library. Used by --bench, --search and --tune."
         ),
     )
     parser.add_argument(
@@ -495,6 +495,7 @@ def dispatch(args: CliArgs, anchor: str | None = None) -> int:
             retry=args.retry,
             verbose=args.verbose,
             bench_freq=args.bench_freq,
+            custom_lib_src=args.custom_lib_src,
         )
         logger.info(f"Tuning outputs under '{run_root_str}'")
         return 0

@@ -409,6 +409,7 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 | `-n, --n_slots INT` | `4` | Max concurrent optimization jobs per device during the optimize step. |
 | `--up_thr FLOAT` | `1.03` | Performance uplift threshold (e.g. `1.03` keeps kernels with ≥3% uplift). |
 | `--no_retry` | off | Disable retry of failed optimization jobs. |
+| `--custom-lib-src PATH` | _none_ | Optional source logic directory built into `workdir/ref_build` and used as the reference instead of the installed device library, which may lack the shipped code objects. |
 
 ### `--search` options
 | Flag | Default | Description |
@@ -429,6 +430,7 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 - `--workload-log` and `--list` paths must exist.
 - `--inline` requires integer M, N, batch, K and `transA`/`transB` ∈ {`N`, `T`}.
 - `--arch` is required with `--tune`.
+- `--custom-lib-src`, when given with `--tune`, must be an existing directory (checked before any tuning).
 - `--arch` is also required whenever `--inline ... MX` is used (needed to resolve the correct MX scale value).
 - `MX: True` (or an MX-only data type such as F4) combined with an ARCH that doesn't support Microscaling (e.g. the gfx942 family) raises an error.
 

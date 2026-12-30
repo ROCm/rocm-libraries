@@ -679,7 +679,7 @@ def test_dispatch_tune_runs_configure_and_optimize(monkeypatch: pytest.MonkeyPat
         up_thr=1.0,
         search_profile="fast",
         benchmark_duration=0.2,
-        custom_lib_src=None,
+        custom_lib_src="/tmp/shipped",
         custom_lib_dir=None,
         retry=True,
         bench_freq=False,
@@ -690,6 +690,7 @@ def test_dispatch_tune_runs_configure_and_optimize(monkeypatch: pytest.MonkeyPat
     assert rc == 0
     assert order == ["configure", "optimize"]
     assert optimize_kwargs["up_thr"] == 1.0
+    assert optimize_kwargs["custom_lib_src"] == "/tmp/shipped"
     for kwargs in (optimize_kwargs, configure_kwargs):
         assert "benchmark_duration" not in kwargs
         assert "adaptive_benchmark" not in kwargs

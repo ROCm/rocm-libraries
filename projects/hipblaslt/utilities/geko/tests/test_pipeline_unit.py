@@ -851,6 +851,79 @@ def test_run_optimize_passes_epilogues_to_library_steps(
     assert full.call_args.kwargs["epilogues"] is epilogues
 
 
+def _fake_reference_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict:
+    """Fake library creation so it leaves a MatchTable.yaml in the cwd; return the recorded call."""
+    created: dict = {}
+
+    def _fake_create(_hip, src, out):
+        created["args"] = (Path(src), Path(out))
+        (Path.cwd() / "MatchTable.yaml").write_text("{}\n")
+
+    monkeypatch.setattr(pipeline.library.operations, "create", _fake_create)
+    monkeypatch.chdir(tmp_path)
+    return created
+
+
+def _run_optimize_recording_reference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **kwargs
+) -> tuple[Path, Path, dict, dict]:
+    """Run run_optimize with fakes; return (hip, workdir, analyze kwargs, full-library kwargs)."""
+    hip, workdir = _setup_optimize_run(monkeypatch, tmp_path)
+    analyze = MagicMock(return_value=(None, pd.DataFrame([{"winner": "tuned"}])))
+    full = MagicMock()
+    monkeypatch.setattr(pipeline.optim, "process_duplicates", lambda *_a, **_k: None)
+    monkeypatch.setattr(pipeline.library, "merge_solutions", MagicMock())
+    monkeypatch.setattr(pipeline.optim, "analyze", analyze)
+    monkeypatch.setattr(pipeline.library, "from_full_dataframe", full)
+    install_codec(monkeypatch)
+
+    pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0], **kwargs)
+    return hip, workdir, analyze.call_args.kwargs, full.call_args
+
+
+def test_run_optimize_without_custom_lib_src_keeps_the_installed_reference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hip, _, analyze_kwargs, full_call = _run_optimize_recording_reference(monkeypatch, tmp_path)
+
+    assert "ref_custom_lib_dir" not in analyze_kwargs
+    assert "match_table_path" not in analyze_kwargs
+    assert full_call.args[2] == hip / "build/release/device-library/MatchTable.yaml"
+
+
+def test_run_optimize_with_custom_lib_src_benchmarks_the_reference_on_the_shipped_logic(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    created = _fake_reference_build(monkeypatch, tmp_path)
+    shipped = tmp_path / "shipped"
+    shipped.mkdir()
+
+    _, workdir, analyze_kwargs, full_call = _run_optimize_recording_reference(
+        monkeypatch, tmp_path, custom_lib_src=str(shipped)
+    )
+
+    assert created["args"] == (shipped, workdir / "ref_build")
+    assert (workdir / "ref_matchtable.yaml").is_file()
+    assert analyze_kwargs["ref_custom_lib_dir"] == workdir / "ref_build"
+    assert analyze_kwargs["match_table_path"] == workdir / "ref_matchtable.yaml"
+    assert full_call.args[2] == workdir / "ref_matchtable.yaml"
+
+
+def test_run_optimize_requires_the_custom_lib_src_to_exist_before_tuning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hip, workdir = _setup_optimize_run(monkeypatch, tmp_path)
+    tuning = MagicMock()
+    monkeypatch.setattr(pipeline.optim, "run", tuning)
+    install_codec(monkeypatch)
+
+    with pytest.raises(FileNotFoundError, match="custom_lib_src"):
+        pipeline.run_optimize(
+            str(hip), workdir=str(workdir), devices=[0], custom_lib_src=str(tmp_path / "missing")
+        )
+    tuning.assert_not_called()
+
+
 def test_run_optimize_success_without_analysis_result(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     hip = tmp_path / "hip"
     hip.mkdir()

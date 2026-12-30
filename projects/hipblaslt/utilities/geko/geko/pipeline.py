@@ -65,6 +65,44 @@ def _prepare_workflow_context(
     return hip_path, log_path, workdir_path, state, state_path
 
 
+def _build_reference_library(
+    hipblaslt_path: Path, custom_lib_src: str | Path, workdir: Path
+) -> tuple[Path, Path]:
+    """Build the reference library from a logic directory and keep its MatchTable.
+
+    The installed device library may lack code objects of the shipped logic, so the
+    reference is benchmarked on a library built from the logic itself.
+
+    Returns:
+        Tuple of (workdir/ref_build, workdir/ref_matchtable.yaml).
+
+    Raises:
+        FileNotFoundError: If custom_lib_src is not a directory, or the build leaves no
+            MatchTable.yaml in the current working directory.
+    """
+    custom_lib_src = Path(custom_lib_src)
+    if not custom_lib_src.is_dir():
+        raise FileNotFoundError(f"custom_lib_src not found: '{custom_lib_src}'")
+
+    ref_custom_lib_dir = workdir / "ref_build"
+    logger.info(
+        f"Building reference custom library from '{custom_lib_src}' into '{ref_custom_lib_dir}'"
+    )
+    library.operations.create(hipblaslt_path, custom_lib_src, ref_custom_lib_dir)
+
+    cwd_match_table = Path.cwd() / "MatchTable.yaml"
+    if not cwd_match_table.is_file():
+        raise FileNotFoundError(
+            f"Expected MatchTable.yaml in current working directory '{Path.cwd()}' "
+            "after building reference custom library"
+        )
+
+    match_table_path = workdir / "ref_matchtable.yaml"
+    shutil.copyfile(cwd_match_table, match_table_path)
+    logger.info(f"Copied reference MatchTable to '{match_table_path}'")
+    return ref_custom_lib_dir, match_table_path
+
+
 def run_bench(
     hipblaslt_path: str,
     workload_path: str,
@@ -228,7 +266,6 @@ def run_search(
     devices = parse_devices(devices)
     final_output_dir = workdir / "final_libs"
     full_output_dir = workdir / "full_libs"
-    ref_custom_lib_dir = None if custom_lib_src is None else workdir / "ref_build"
 
     logger.info("Starting search...")
     logger.info(f"hipBLASLt path: '{hipblaslt_path}'")
@@ -240,27 +277,12 @@ def run_search(
     logger.info(f"Performance threshold: {up_thr}")
     logger.info(f"Search profile: {profile}")
 
+    ref_custom_lib_dir = None
     match_table_path = hipblaslt_path / "build/release/device-library/MatchTable.yaml"
     if custom_lib_src is not None:
-        custom_lib_src = Path(custom_lib_src)
-        if not custom_lib_src.is_dir():
-            raise FileNotFoundError(f"custom_lib_src not found: '{custom_lib_src}'")
-
-        logger.info(
-            f"Building reference custom library from '{custom_lib_src}' into '{ref_custom_lib_dir}'"
+        ref_custom_lib_dir, match_table_path = _build_reference_library(
+            hipblaslt_path, custom_lib_src, workdir
         )
-        library.operations.create(hipblaslt_path, custom_lib_src, ref_custom_lib_dir)
-
-        cwd_match_table = Path.cwd() / "MatchTable.yaml"
-        if not cwd_match_table.is_file():
-            raise FileNotFoundError(
-                f"Expected MatchTable.yaml in current working directory '{Path.cwd()}' "
-                "after building reference custom library"
-            )
-
-        match_table_path = workdir / "ref_matchtable.yaml"
-        shutil.copyfile(cwd_match_table, match_table_path)
-        logger.info(f"Copied reference MatchTable to '{match_table_path}'")
 
     summary_df, uniq_df = bench.log.summarize(
         hipblaslt_path,
@@ -499,6 +521,7 @@ def run_optimize(
     stall_timeout: float = 900.0,
     abort_after_consecutive_failures: int = 8,
     max_shape_failures: int = 0,
+    custom_lib_src: str | Path | None = None,
 ) -> None:
     """Run optim.run, merge 3_LibraryLogic YAMLs, analyze, and optionally write final_libs.
 
@@ -527,12 +550,17 @@ def run_optimize(
         max_shape_failures: Retire a shape after this many failed attempts
             (tracked in a persistent .failcount file); 0 disables
             retirement. Forwarded to optim.run.
+        custom_lib_src: Optional directory of shipped logic files. A reference
+            library is built from it under workdir/ref_build, and its MatchTable
+            is saved as workdir/ref_matchtable.yaml, so analyze benchmarks the
+            reference on it and not on the installed device library.
 
     ``merge_solutions`` makes SolutionUIDs unique in the merged library; the
     ``3_LibraryLogic`` files under ``optimizations/`` are not edited.
 
     Raises:
-        FileNotFoundError: hipBLASLt, workdir, optimizations/, or state file missing.
+        FileNotFoundError: hipBLASLt, workdir, optimizations/, or state file missing, or
+            custom_lib_src is not a directory (checked before tuning).
         ValueError: configure not completed, no GEMM configs, or none completed after run.
         ImportError: If ``tensilelite`` is not installed. Checked before optim.run.
     """
@@ -561,6 +589,16 @@ def run_optimize(
     devices = parse_devices(devices)
     final_output_dir = workdir / "final_libs"
     full_output_dir = workdir / "full_libs"
+    match_table_path = hipblaslt_path / "build/release/device-library/MatchTable.yaml"
+    reference_kwargs: dict[str, Path] = {}
+    if custom_lib_src is not None:
+        ref_custom_lib_dir, match_table_path = _build_reference_library(
+            hipblaslt_path, custom_lib_src, workdir
+        )
+        reference_kwargs = {
+            "ref_custom_lib_dir": ref_custom_lib_dir,
+            "match_table_path": match_table_path,
+        }
 
     logger.info("Starting optimization phase...")
     logger.info(f"hipBLASLt path: '{hipblaslt_path}'")
@@ -655,6 +693,7 @@ def run_optimize(
         error_thr=err_thr,
         log_summary=log_summary if log_summary.is_file() else None,
         bench_freq=bench_freq,
+        **reference_kwargs,
     )
     logger.debug(
         "Analyze outcome: no improving kernels found"
@@ -668,7 +707,6 @@ def run_optimize(
         logger.info(f"Final optimized library available in: '{final_output_dir}'")
 
     logger.info("Creating full optimized libraries...")
-    match_table_path = hipblaslt_path / "build/release/device-library/MatchTable.yaml"
     if not state.epilogues:
         n_left_out = int((full_df["winner"] == "reference").sum())
         logger.info(
