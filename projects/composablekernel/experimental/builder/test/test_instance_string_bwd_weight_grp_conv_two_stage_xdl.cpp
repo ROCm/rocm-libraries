@@ -75,6 +75,7 @@ std::string expected_str =
     ",fp16"         // ComputeTypeB
     ",1"            // TransposeTransferSrcScalarPerVector
     ",1"            // TransposeTransferDstScalarPerVector
+    ",false"        // LargeTensors
     ">";
 
 TEST(InstanceString, DescribeReturnsCorrectValueForBwdWeightGrpConvTwoStageXdl)

@@ -70,8 +70,9 @@ std::string expected_str =
     ",v1"           // BlkGemmPipelineVer
     ",fp16"         // ComputeTypeA
     ",fp16"         // ComputeTypeB
-    ",0"            // DirectLoad
+    ",false"        // DirectLoad
     ",1"            // NumGroupsToMerge
+    ",false"        // LargeTensors
     ">";
 
 // Test describe() through base class pointer for XDL V3 variant

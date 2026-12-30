@@ -53,20 +53,20 @@ std::string expected_str =
     ",Seq(0,3,1,2)"  // ABlockTransferThreadClusterArrangeOrder
     ",Seq(0,2,1,3)"  // ABlockTransferSrcAccessOrder
     ",2"             // ABlockTransferSrcVectorDim
-    ",2"             // ABlockTransferSrcScalarPerVector
+    ",1"             // ABlockTransferSrcScalarPerVector
     ",4"             // ABlockTransferDstScalarPerVector_K1
     ",true"          // ABlockLdsAddExtraM
     ",Seq(1,4,8,2)"  // BBlockTransferThreadClusterLengths_K0_N_K1
     ",Seq(0,3,1,2)"  // BBlockTransferThreadClusterArrangeOrder
     ",Seq(0,2,1,3)"  // BBlockTransferSrcAccessOrder
     ",2"             // BBlockTransferSrcVectorDim
-    ",2"             // BBlockTransferSrcScalarPerVector
+    ",1"             // BBlockTransferSrcScalarPerVector
     ",4"             // BBlockTransferDstScalarPerVector_K1
     ",true"          // BBlockLdsAddExtraN
     ",1"             // CShuffleMXdlPerWavePerShuffle
     ",1"             // CShuffleNXdlPerWavePerShuffle
     ",Seq(1,16,1,4)" // CBlockTransferClusterLengths_MBlock_MPerBlock_NBlock_NPerBlock
-    ",2"             // CBlockTransferScalarPerVector_NWaveNPerXdl
+    ",1"             // CBlockTransferScalarPerVector_NWaveNPerXdl
     ",fp16"          // ComputeTypeA
     ",fp16"          // ComputeTypeB
     ">";

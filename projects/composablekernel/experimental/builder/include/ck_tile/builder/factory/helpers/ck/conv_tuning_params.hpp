@@ -62,6 +62,7 @@ consteval BlockGemmSpec SetBlockGemm()
     case PipelineVersion::ASYNC_V1: throw "PipelineVersion::ASYNC can be used only for CK TILE.";
     case PipelineVersion::ASYNC_V4: throw "PipelineVersion::ASYNC can be used only for CK TILE.";
     case PipelineVersion::V6: throw "PipelineVersion::V6 is supported only for CK Tile.";
+    case PipelineVersion::WAVELET: throw "PipelineVersion::WAVELET is supported only for CK Tile.";
     case PipelineVersion::WEIGHT_ONLY:
         throw "PipelineVersion::WEIGHT_ONLY is not supported for block GEMM.";
     default: throw "Unknown PipelineVersion";
@@ -99,6 +100,7 @@ consteval ck::PipelineVersion SetGridwiseGemmPipelineVersion()
     case PipelineVersion::ASYNC_V1: throw "PipelineVersion::ASYNC can be used only for CK TILE.";
     case PipelineVersion::ASYNC_V4: throw "PipelineVersion::ASYNC can be used only for CK TILE.";
     case PipelineVersion::V6: throw "PipelineVersion::V6 can be used only for CK TILE.";
+    case PipelineVersion::WAVELET: throw "PipelineVersion::WAVELET can be used only for CK TILE.";
     case PipelineVersion::WEIGHT_ONLY: return ck_pipeline::weight_only;
     default: throw "Unknown GridwiseGemmPipelineVersion";
     }
@@ -147,6 +149,7 @@ consteval ck::BlockGemmPipelineVersion SetBlockGemmPipelineVersion()
     case PipelineVersion::ASYNC_V1: throw "PipelineVersion::ASYNC can be used only for CK TILE.";
     case PipelineVersion::ASYNC_V4: throw "PipelineVersion::ASYNC can be used only for CK TILE.";
     case PipelineVersion::V6: throw "PipelineVersion::V6 is supported only for CK Tile.";
+    case PipelineVersion::WAVELET: throw "PipelineVersion::WAVELET is supported only for CK Tile.";
     case PipelineVersion::WEIGHT_ONLY:
         throw "PipelineVersion::WEIGHT_ONLY is not supported for block GEMM pipeline version.";
     default: throw "Unknown block GEMM PipelineVersion";

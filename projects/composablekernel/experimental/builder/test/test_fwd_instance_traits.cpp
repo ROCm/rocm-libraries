@@ -85,7 +85,8 @@ TEST(InstanceTraits, V3ExtractsAllFieldsCorrectly)
             ck::half_t,                                // AComputeDataType
             ck::half_t,                                // BComputeDataType
             false,                                     // DirectLoad
-            1>;                                        // NumGroupsToMerge
+            1,                                         // NumGroupsToMerge
+            false>;                                    // LargeTensors
 
     // Use InstanceTraits to extract compile-time information
     using Traits = ck_tile::reflect::InstanceTraits<DeviceInstance>;
@@ -228,7 +229,8 @@ TEST(InstanceTraits, V3InstanceStringReturnsCorrectFormat)
             ck::half_t,                                // AComputeDataType
             ck::half_t,                                // BComputeDataType
             false,                                     // DirectLoad
-            1>;                                        // NumGroupsToMerge
+            1,                                         // NumGroupsToMerge
+            false>;                                    // LargeTensors
 
     std::string instance_str = ck_tile::reflect::instance_string<DeviceInstance>();
 
@@ -282,7 +284,8 @@ TEST(InstanceTraits, V3InstanceStringReturnsCorrectFormat)
                                ",fp16"          // AComputeDataType
                                ",fp16"          // BComputeDataType
                                ",false"         // DirectLoad
-                               ",1>";           // NumGroupsToMerge
+                               ",1"             // NumGroupsToMerge
+                               ",false>";       // LargeTensors
 
     EXPECT_EQ(instance_str, expected_str);
 }

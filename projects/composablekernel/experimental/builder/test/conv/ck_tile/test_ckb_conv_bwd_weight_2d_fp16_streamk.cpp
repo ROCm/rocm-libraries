@@ -44,13 +44,17 @@ using Reference = ckb::ConvBuilder<SIGNATURE, ckt::ConvAlgorithm_Reference{}>::I
 
 TEST(BwdWeight_2D_FP16_NHWGC_StreamK, Create)
 {
+    // gfx1250 uses a 16x16x32 WMMA instruction for fp16
+    const char* warp_tile =
+        ck_tile::get_device_name().starts_with("gfx1250") ? "16x16x32" : "16x16x16";
+
     cku::run_ck_tile_test<Builder>({
         "grouped_convolution_backward_weight",
         "fp16",
         "NHWGC_GKYXC_NHWGK",
         "128x128x32",
         "2x2",
-        "16x16x16",
+        warp_tile,
         "Default",
         "Intrawave",
         "CShuffleEpilogue",
@@ -66,6 +70,13 @@ TEST(BwdWeight_2D_FP16_NHWGC_StreamK, Create)
 
 TEST(BwdWeight_2D_FP16_NHWGC_StreamK, Execution)
 {
+    // StreamK needs cross-CU buffer coherence, supported only on gfx90a/gfx942/gfx950
+    const auto arch = ck_tile::get_device_name();
+    if(arch != "gfx90a" && arch != "gfx942" && arch != "gfx950")
+    {
+        GTEST_SKIP() << "StreamK is not supported on " << arch;
+    }
+
     ckt::Args<SIGNATURE> args = {
         .lengths =
             {

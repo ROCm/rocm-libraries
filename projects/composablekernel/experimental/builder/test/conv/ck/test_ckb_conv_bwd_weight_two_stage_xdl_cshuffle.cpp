@@ -34,11 +34,12 @@ using Instance = Builder::Instance;
 TEST(BwdWeight_2DBf16_TwoStage_CShuffle, Create)
 {
     const auto expected_transfer_parameters = to_string(ALGORITHM);
-    cku::run_test<Builder>({"DeviceGroupedConvBwdWeightTwoStage_Xdl_CShuffle",
-                            expected_transfer_parameters,
-                            "Default",
-                            "GNHWC,GKYXC,GNHWK",
-                            "PassThrough,PassThrough,PassThrough",
-                            "Intrawave,v2",     // pipeline versions
-                            "bf16,bf16,2,4>"}); // compute types and transpose params
+    cku::run_test<Builder>(
+        {"DeviceGroupedConvBwdWeightTwoStage_Xdl_CShuffle",
+         expected_transfer_parameters,
+         "Default",
+         "GNHWC,GKYXC,GNHWK",
+         "PassThrough,PassThrough,PassThrough",
+         "Intrawave,v2",           // pipeline versions
+         "bf16,bf16,2,4,false>"}); // compute types, transpose params, LargeTensors
 }

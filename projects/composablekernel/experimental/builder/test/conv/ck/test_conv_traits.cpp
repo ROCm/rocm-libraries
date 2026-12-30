@@ -220,7 +220,9 @@ TEST_F(ConvTraitsTest, ConvBwdDataMultipleDCshuffleWmmaV3TraitsExtraction)
             ck::half_t,                                // AComputeDataType
             ck::half_t,                                // BComputeDataType
             1,                                         // MaxTransposeTransferSrcScalarPerVector
-            1>;                                        // MaxTransposeTransferDstScalarPerVector
+            1,                                         // MaxTransposeTransferDstScalarPerVector
+            false,                                     // UseLdsTranspose
+            false>;                                    // TransposeC
 
     // Use ConvTraitsTmpl to extract compile-time information
     const auto traits = ck_tile::reflect::conv::instance_to_conv_traits<DeviceInstance>();
@@ -593,7 +595,9 @@ TEST_F(ConvTraitsTest, ConvBwdWeightCshuffleWmmaV3TraitsExtraction)
         ck::half_t,                                // AComputeDataType
         ck::half_t,                                // BComputeDataType
         1,                                         // MaxTransposeTransferSrcScalarPerVector
-        1>;                                        // MaxTransposeTransferDstScalarPerVector>
+        1,                                         // MaxTransposeTransferDstScalarPerVector
+        false,                                     // UseLdsTranspose
+        false>;                                    // TransposeC
 
     // Use ConvTraitsTmpl to extract compile-time information
     const auto traits = ck_tile::reflect::conv::instance_to_conv_traits<DeviceInstance>();
@@ -839,7 +843,8 @@ TEST_F(ConvTraitsTest, ConvBwdWeightTwoStageWmmaCshuffleTraitsExtraction)
             ck::half_t,                                // AComputeDataType
             ck::half_t,                                // BComputeDataType
             1,                                         // MaxTransposeTransferSrcScalarPerVector
-            1>;                                        // MaxTransposeTransferDstScalarPerVector>
+            1,                                         // MaxTransposeTransferDstScalarPerVector
+            false>;                                    // UseLdsTranspose
 
     // Use ConvTraitsTmpl to extract compile-time information
     const auto traits = ck_tile::reflect::conv::instance_to_conv_traits<DeviceInstance>();
@@ -966,7 +971,8 @@ TEST_F(ConvTraitsTest, ConvBwdWeightTwoStageXdlCshuffleTraitsExtraction)
             ck::half_t,                                // AComputeDataType
             ck::half_t,                                // BComputeDataType
             1,                                         // MaxTransposeTransferSrcScalarPerVector
-            1>;                                        // MaxTransposeTransferDstScalarPerVector>
+            1,                                         // MaxTransposeTransferDstScalarPerVector
+            false>;                                    // LargeTensors
 
     // Use ConvTraitsTmpl to extract compile-time information
     const auto traits = ck_tile::reflect::conv::instance_to_conv_traits<DeviceInstance>();
@@ -1210,7 +1216,8 @@ TEST_F(ConvTraitsTest, ConvBwdWeightXdlCshuffleV3TraitsExtraction)
         ck::half_t,                                // AComputeDataType
         ck::half_t,                                // BComputeDataType
         false,                                     // DirectLoad
-        1>;                                        // NumGroupsToMerge
+        1,                                         // NumGroupsToMerge
+        false>;                                    // LargeTensors
 
     // Use ConvTraitsTmpl to extract compile-time information
     const auto traits = ck_tile::reflect::conv::instance_to_conv_traits<DeviceInstance>();
@@ -1588,7 +1595,8 @@ TEST_F(ConvTraitsTest, ConvFwdTraitsExtraction)
             ck::half_t,                                // AComputeDataType
             ck::half_t,                                // BComputeDataType
             false,                                     // DirectLoad
-            1>;                                        // NumGroupsToMerge
+            1,                                         // NumGroupsToMerge
+            false>;                                    // LargeTensors
 
     // Use ConvTraitsTmpl to extract compile-time information
     const auto traits = ck_tile::reflect::conv::instance_to_conv_traits<DeviceInstance>();

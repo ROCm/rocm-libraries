@@ -3,6 +3,7 @@
 
 #include "utils/ckb_conv_tile_test_configs.hpp"
 #include "utils/ckb_conv_test_utils.hpp"
+#include "ck_tile/host/device_prop.hpp"
 
 namespace {
 
@@ -30,6 +31,10 @@ TEST(BwdDataConvInstances, Create_ConvAlgorithm_Tile_GroupedConvolutionKernel_2D
                                                        .explicit_gemm       = false,
                                                        .two_stage           = false});
 
+    // gfx1250 uses a 16x16x32 WMMA instruction for fp16
+    const char* warp_tile =
+        ck_tile::get_device_name().starts_with("gfx1250") ? "16x16x32" : "16x16x16";
+
     using Builder = ConvBuilder<BwdDataConvSignature, BwdDataConvAlgorithm>;
     run_ck_tile_test<Builder>({
         "grouped_convolution_backward_data",
@@ -37,7 +42,7 @@ TEST(BwdDataConvInstances, Create_ConvAlgorithm_Tile_GroupedConvolutionKernel_2D
         "NHWGC_GKYXC_NHWGK",
         "64x64x64",
         "2x2",
-        "16x16x16",
+        warp_tile,
         //    "4x4x4", // TODO: Enable this check
         "Default",
         "Intrawave",

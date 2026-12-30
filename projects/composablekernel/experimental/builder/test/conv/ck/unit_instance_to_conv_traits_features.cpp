@@ -178,7 +178,8 @@ using DeviceInstanceForTests_V3 =
         ADataType,
         BDataType,
         defaults::kDirectLoad,
-        defaults::kNumGroupsToMerge>;
+        defaults::kNumGroupsToMerge,
+        false>; // LargeTensors
 
 // Test case helper for specialization testing
 template <ck::tensor_operation::device::ConvolutionForwardSpecialization Spec>

@@ -27,8 +27,8 @@ using InstanceTuple =
 using DeviceInstance = typename std::tuple_element<0, InstanceTuple>::type;
 
 // Expected complete instance string based on the first instance from
-// device_grouped_conv_fwd_xdl_f16_comp_instances This corresponds to the configuration with
-// BlockSize=256, MPerBlock=128, NPerBlock=128, KPerBlock=64, etc.
+// device_grouped_conv_fwd_xdl_comp_instances (half_t). This corresponds to the configuration with
+// BlockSize=256, MPerBlock=256, NPerBlock=256, KPerBlock=32, etc.
 std::string expected_str = "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3"
                            "<2"             // NDimSpatial
                            ",GNHWC"         // ALayout
@@ -47,23 +47,23 @@ std::string expected_str = "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3"
                            ",Default"       // ConvForwardSpecialization
                            ",MNKPadding"    // GemmSpec
                            ",256"           // BlockSize
-                           ",128"           // MPerBlock
-                           ",128"           // NPerBlock
-                           ",64"            // KPerBlock
+                           ",256"           // MPerBlock
+                           ",256"           // NPerBlock
+                           ",32"            // KPerBlock
                            ",8"             // AK1
                            ",8"             // BK1
                            ",32"            // MPerXDL
                            ",32"            // NPerXDL
-                           ",2"             // MXdlPerWave
-                           ",2"             // NXdlPerWave
-                           ",Seq(8,32,1)"   // ABlockTransferThreadClusterLengths
+                           ",4"             // MXdlPerWave
+                           ",4"             // NXdlPerWave
+                           ",Seq(4,64,1)"   // ABlockTransferThreadClusterLengths
                            ",Seq(1,0,2)"    // ABlockTransferThreadClusterArrangeOrder
                            ",Seq(1,0,2)"    // ABlockTransferSrcAccessOrder
                            ",2"             // ABlockTransferSrcVectorDim
                            ",8"             // ABlockTransferSrcScalarPerVector
                            ",8"             // ABlockTransferDstScalarPerVector_AK1
                            ",false"         // ABlockLdsExtraM
-                           ",Seq(8,32,1)"   // BBlockTransferThreadClusterLengths
+                           ",Seq(4,64,1)"   // BBlockTransferThreadClusterLengths
                            ",Seq(1,0,2)"    // BBlockTransferThreadClusterArrangeOrder
                            ",Seq(1,0,2)"    // BBlockTransferSrcAccessOrder
                            ",2"             // BBlockTransferSrcVectorDim
@@ -79,7 +79,8 @@ std::string expected_str = "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3"
                            ",fp16"          // AComputeDataType
                            ",fp16"          // BComputeDataType
                            ",false"         // DirectLoad
-                           ",1>";           // NumGroupsToMerge
+                           ",1"             // NumGroupsToMerge
+                           ",false>";       // LargeTensors
 
 // Test describe() through base class pointer for V3 variant
 TEST(InstanceString, DescribeReturnsCorrectValueForFwdGrpConvV3)
