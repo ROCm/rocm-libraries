@@ -1103,6 +1103,13 @@ class StaticGrid(WorkAssignment):
         if kernel["ReuseAcrossPersistent"]:
             module.add(self.rapPhaseWalkAdvance(writer, kernel, partition))
             return module
+        # The kernel emits the advance itself, later, through advanceCursor.
+        if not writer.states.deferScalePrologue:
+            module.add(self.advanceCursor(partition))
+        return module
+
+    def advanceCursor(self, partition):
+        module = Module("StaticGrid advance")
         module.add(SAddU32(dst=sgpr(partition.cursor), src0=sgpr(partition.cursor), src1=sgpr(partition.grid), comment="Advance by the persistent grid in tile units"))
         module.add(SCSelectB32(dst=sgpr(partition.cursor), src0=sgpr(partition.bound), src1=sgpr(partition.cursor), comment="A wrapped cursor is exhausted"))
         return module

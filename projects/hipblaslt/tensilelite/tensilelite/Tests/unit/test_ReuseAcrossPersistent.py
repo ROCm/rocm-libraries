@@ -1553,7 +1553,7 @@ class _PeekWriter(PersistentKernelState):
         self.labels = _Labels()
         self.sgprPool = _Pool(100)
         self.vgprPool = _Pool(0)
-        self.states = SimpleNamespace(WGMTransformLevels=-1)
+        self.states = SimpleNamespace(WGMTransformLevels=-1, deferScalePrologue=False)
 
     @contextmanager
     def allocTmpSgpr(self, size, alignment=1, tag=""):

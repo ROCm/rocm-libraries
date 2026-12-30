@@ -1578,7 +1578,11 @@ def preloopWays(src):
     The ways are the f32 block, the bf16 block and neither, which no real bias type takes.
     """
     lines = src.splitlines()
-    start = max(i for i, line in enumerate(lines) if line.startswith("s_cbranch_scc1 label_SkipPreloopGR"))
+    # With the scale prologue behind the stage-0 A/B loads, the K < DepthU skip enters at the scale set-up.
+    skips = ("s_cbranch_scc1 label_PreloopScaleSetup",
+             "s_cbranch_scc1 label_SkipPreloopGR")
+    start = next(max(i for i, line in enumerate(lines) if line.startswith(skip))
+                 for skip in skips if any(line.startswith(skip) for line in lines))
     at = {name: lines.index(f"label_{name}:") for name in
           ("HoistLoad_Biasf32", "HoistLoad_Biasbf16", "HoistLoad_Bias_End", "LoopBeginL")}
     head = parseEvents(lines[start:at["HoistLoad_Biasf32"]])

@@ -268,14 +268,15 @@ def _checkCovered(name: str, body: list, aRegisters: frozenset):
 
 
 def _isTailOnlyJoin(label, rest: list) -> bool:
-  """Whether label is the preloop's skip-GR label with the branch to the tail behind it.
+  """Whether label is one of the preloop's skip labels with the branch to the tail behind it.
 
-  The skip enters with K < DepthU and skips the prefetch loads, and the branch to
-  the tail re-tests that, so nothing that joins here reaches the loop or the exits.
+  The skips enter with K < DepthU and skip prefetch loads (the A and B loads to the
+  scale-setup label, the scale loads to the skip-GR label), and the branch to the
+  tail re-tests that, so nothing that joins here reaches the loop or the exits.
   """
-  skipGR = Label("SkipPreloopGR", "").getLabelName()
+  skips = {Label(name, "").getLabelName() for name in ("SkipPreloopGR", "PreloopScaleSetup")}
   toTail = Label("SkipToEnd", "").getLabelName()
-  return label.getLabelName() == skipGR and any(_isBranchTo(inst, toTail) for inst in rest)
+  return label.getLabelName() in skips and any(_isBranchTo(inst, toTail) for inst in rest)
 
 
 def _isLoadFreeJoin(sources: List[int], before: list) -> bool:

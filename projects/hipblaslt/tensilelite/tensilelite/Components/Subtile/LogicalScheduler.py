@@ -1710,6 +1710,15 @@ class EmittedModule:
         return self.source.kind if self.source else ""
 
 
+def _writesSgpr(module, name) -> bool:
+    """Whether any instruction in the module has the named SGPR as its destination."""
+    for inst in module.flatitems():
+        dst = getattr(inst, "dst", None)
+        if getattr(getattr(dst, "regName", None), "name", None) == name:
+            return True
+    return False
+
+
 class EpilogueFreeList:
     """VGPR free-list for the single-pass woven epilogue store allocator.
 
@@ -9445,6 +9454,36 @@ class LogicalScheduler:
             for base in reversed(lent):
                 writer.vgprPool.removeFromCheckOut(base)
 
+    def _spliceScalePrologue(self, em_list, scaleModule, scaleSetupLabel, skipGRLabel, skipGRForTail):
+        """Put the deferred scale prologue between the stage-0 A/B loads and the stage-0 scale loads.
+
+        A K < DepthU launch skips the scale loads but still needs the prologue, because the
+        tail loop reads the scale SRDs and LDS bases and a persistent loop needs the NextTile
+        advance. The module is therefore emitted once, ahead of a re-test of LoopCounterL that
+        skips only the scale loads, and the early K < DepthU branch enters at scaleSetupLabel.
+        Re-testing is valid because nothing in the module writes LoopCounterL.
+        """
+        from rocisa.instruction import SCmpEQU32, SCBranchSCC1
+        from rocisa.container import sgpr
+        scaleIdx = next((i for i, em in enumerate(em_list)
+                         if em.opType == 'gr' and em.source.tensor in ('SA', 'SB')
+                         and em.source.mtIteration == 0), None)
+        assert scaleIdx is not None, "preloop has no stage-0 scale global read"
+        assert {'A', 'B'} <= {em.source.tensor for em in em_list[:scaleIdx] if em.opType == 'gr'}, \
+            "the first stage-0 scale global read precedes the A/B global reads"
+        assert not _writesSgpr(scaleModule, "LoopCounterL"), \
+            "the scale prologue writes LoopCounterL"
+        nextId = max(em.moduleId for em in em_list) + 1
+        spliced = [EmittedModule(moduleId=nextId, instructions=[scaleModule])]
+        if skipGRForTail:
+            spliced.insert(0, EmittedModule(moduleId=nextId + 1, instructions=[scaleSetupLabel]))
+            spliced.append(EmittedModule(moduleId=nextId + 2, instructions=[
+                SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0,
+                          comment="K < DepthU? scale prologue done, skip the scale GR"),
+                SCBranchSCC1(labelName=skipGRLabel.getLabelName(),
+                             comment="K < DepthU: skip scale GR, still run initC")]))
+        em_list[scaleIdx:scaleIdx] = spliced
+
     def _preloopSpliceIndex(self, em_list, jumpedOverByNll=False) -> int:
         """Index before which state needed on every preloop path is spliced.
 
@@ -9493,6 +9532,8 @@ class LogicalScheduler:
         _mxf4 = isMxf4SubtilePath(kernel)
 
         skipGRLabel = Label("SkipPreloop" if _mxf4 else "SkipPreloopGR", "")
+        scaleSetupLabel = Label("PreloopScaleSetup", "")
+        buildScale = getattr(writer, "_buildDeferredScalePrologue", None)
         preloopEndLabel = Label("PreloopEnd", "")
         skipGRForTail = (not kernel["NoTailLoop"]) and self.config.pgr >= 1
         if skipGRForTail:
@@ -9502,9 +9543,12 @@ class LogicalScheduler:
                 module.add(SCBranchSCC1(labelName=skipGRLabel.getLabelName(),
                                         comment="K < DepthU: skip prefetch GR, run initC on slow path"))
             else:
+                # The deferred scale prologue sits behind the stage-0 A/B loads and a K < DepthU
+                # launch still has to run it.
+                skipTarget = skipGRLabel if buildScale is None else scaleSetupLabel
                 module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0,
                                      comment="K < DepthU? skip prefetch GR to initC"))
-                module.add(SCBranchSCC1(labelName=skipGRLabel.getLabelName(),
+                module.add(SCBranchSCC1(labelName=skipTarget.getLabelName(),
                                         comment="K < DepthU: skip prefetch GR, still run initC"))
 
         # ── Pre-loop scheduling (Change A): defer LDS read-address setup ──
@@ -9645,6 +9689,8 @@ class LogicalScheduler:
                             em.instructions = self._emitter.emit_wait_gr(em.source)
                 # Built after the hoist so the scratch avoids its registers, and
                 # ahead of it in the stream so the tail-only route has them too.
+                if buildScale is not None:
+                    scaleModule = self._buildLraOnIdleTiles(writer, buildScale)
                 if buildLra is not None:
                     tailTest = self._buildLraOnIdleTiles(writer, buildLra) + tailTest
                 em_list.insert(init_idx + 1, EmittedModule(
@@ -9655,6 +9701,9 @@ class LogicalScheduler:
                     em_list.insert(init_idx, EmittedModule(
                         moduleId=next_id,
                         instructions=[skipGRLabel]))
+                if buildScale is not None:
+                    self._spliceScalePrologue(em_list, scaleModule, scaleSetupLabel,
+                                              skipGRLabel, skipGRForTail)
             elif skipGRForTail:
                 # When the interleave pass ran it already distributed LRA into the
                 # clustered gaps — do NOT re-inject it here (would double-emit).
@@ -9772,6 +9821,10 @@ class LogicalScheduler:
         # NoTailLoop fallback: no split exists, so inject lraDeferred before wait_gr
         # in the flat preloop (the only path). skipGRForTail=False implies NoTailLoop=True
         # for any kernel where _lraDeferred is set (PGR=0 kernels never defer LRA).
+        if buildScale is not None and not skipGRForTail:
+            self._spliceScalePrologue(preloop_emitted[0][0],
+                                      self._buildLraOnIdleTiles(writer, buildScale),
+                                      scaleSetupLabel, skipGRLabel, skipGRForTail)
         if buildLra is not None and not skipGRForTail:
             _lraDeferred = self._buildLraOnIdleTiles(writer, buildLra)
         if _lraDeferred and not skipGRForTail and not filler_pass_ran:

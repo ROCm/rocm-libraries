@@ -80,8 +80,8 @@ from .Components.Subtile.Kernel import (
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.Subtile.SubtileDTVEmit import initDtvOffsets
 from .Components.Subtile.SubtileLdsBuffers import rotatesLdsBuffers, rotationSgprNames
-from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
-from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
+from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction, lsuEnabled
+from .Components.Subtile.SubtileScaleEmit import globalReadScaleSwizzledDTLInitCommonSgpr, graTileAssignmentScaleSwizzled, isOddScaleDim, oddScaleSchemes
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
@@ -435,6 +435,9 @@ class StateValues:
   # silencing above has to relax there: the next tile may be in another batch, and
   # then it runs the fill copy, which expects A to have been prefetched.
   rapInPapNextTilePrefetch: bool         = False
+  # MXFP8 subtile: the scale prologue (see KernelWriter.deferScalePrologue) is emitted in the
+  # preloop, so the prologue must not emit it and the static grid must not advance NextTile.
+  deferScalePrologue: bool               = False
   # Diagnostic carried alongside overflowedResources == 9.
   rapStoreNeutralityMsg: str             = ""
   # the loop model: {tensorChar: θ rotation width W} that GIR names.  Empty off that path.
@@ -5904,6 +5907,82 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                    comment="enable SCALAR_PREFETCH_EN for s_prefetch_inst"))
     return module
 
+  def deferScalePrologue(self, kernel):
+    """Whether the MXFP8 scale-tensor prologue moves behind the stage-0 A/B global reads.
+
+    The scale set-up (group span, LDS write bases, SRDs, GR offsets) and the static grid's
+    NextTile advance are not needed by the first A/B loads, so the preloop emits them in the
+    shadow of those loads instead. Everything that reads or rewrites the moved state between
+    the prologue and the preloop keeps the old order: the K offsets of StreamK, GSU and
+    LocalSplitU (a subtile kernel never emits runtime stagger), the next-tile prefetch and
+    resident-operand reuse, FusedA2A, and persistent kernels whose assignment is not the plain
+    static grid. An ordinary kernel always has GSU on, and the GSU path of computeLoadSrd uses
+    LoopCounterL as scratch, which the preloop has already set, so it keeps the old order too.
+    """
+    if not (isMxf8SubtilePath(kernel) and kernel["PrefetchGlobalRead"] >= 1):
+      return False
+    if (kernel["PrefetchAcrossPersistent"] or kernel["ReuseAcrossPersistent"]
+        or persistentSpatialCluster(kernel) or kernel["GlobalSplitU"] != 0 or self.states.staggerUCode
+        or isFusedA2A(kernel["ProblemType"]) or lsuEnabled(kernel) or kernel["DirectToVgprB"]):
+      return False
+    return isPersistentDataParallel(kernel) and hasStaticAssignment(kernel)
+
+  def scaleGroupSpan(self, kernel):
+    module = Module("scaleGroupSpan")
+    # The scale GR steps one group per 32 rows of the free dim, so Strides<tc>
+    # must hold that group's byte span, roundUp(ceil(K/mxBlock), 8) * 32.  Both
+    # numbers are properties of the swizzled layout: preSwizzleScalesGFX950 pads
+    # the K blocks to a multiple of 8 and groups 32 rows of the free dim.  The
+    # span is therefore derived from K on every layout rather than read back out
+    # of Strides<tc>+0, which only equals paddedKBlocks when the free dim is the
+    # slow one and the host did pad -- an assumption this code cannot check and
+    # which NoSwizzle breaks.  Costs five SALU per scale.
+    SWIZZLE_GROUP_ROWS = 32   # free-dim rows per scale group
+    K_BLOCK_PAD        = 8    # K blocks the host pads up to
+    for tc in ("MXSA", "MXSB"):
+      mxBlock = kernel["ProblemType"]["MXBlock%s" % tc[-1]]
+      if not mxBlock:
+        # No scales on this operand, so Strides<tc> is not a scale stride --
+        # and may not be allocated at all.
+        continue
+      # The ceil-divides below are shifts, so both have to be powers of two.
+      assert mxBlock & (mxBlock - 1) == 0, \
+             "MXBlock%s must be a power of two, got %u" % (tc[-1], mxBlock)
+      module.addComment("%s group span = roundUp(ceil(K/%u), %u) * %u"
+                        % (tc, mxBlock, K_BLOCK_PAD, SWIZZLE_GROUP_ROWS))
+      module.add(SAddU32(dst=sgpr("Strides%s"%tc), src0=sgpr("SizesSum"), src1=(mxBlock - 1),
+                         comment="K + %u - 1"%mxBlock))
+      module.add(SLShiftRightB32(sgpr("Strides%s"%tc), mxBlock.bit_length() - 1, sgpr("Strides%s"%tc),
+                                 comment="ceil(K/%u) = K blocks"%mxBlock))
+      module.add(SAddU32(dst=sgpr("Strides%s"%tc), src0=sgpr("Strides%s"%tc), src1=(K_BLOCK_PAD - 1),
+                         comment="+ %u - 1"%K_BLOCK_PAD))
+      module.add(SLShiftRightB32(sgpr("Strides%s"%tc), K_BLOCK_PAD.bit_length() - 1, sgpr("Strides%s"%tc),
+                                 comment="roundUp(K blocks, %u) / %u"%(K_BLOCK_PAD, K_BLOCK_PAD)))
+      module.add(SLShiftLeftB32(sgpr("Strides%s"%tc),
+                                (K_BLOCK_PAD * SWIZZLE_GROUP_ROWS).bit_length() - 1,
+                                sgpr("Strides%s"%tc),
+                                comment="* %u blocks * %u bytes"%(K_BLOCK_PAD, SWIZZLE_GROUP_ROWS)))
+    return module
+
+  def deferredScalePrologue(self, kernel, tensorParametersA, tensorParametersB):
+    """The set-up deferScalePrologue moves, in the order the prologue would have emitted it.
+
+    Built by the preloop so its temporaries are taken from the pools as they stand there,
+    where the direct-to-VGPR offsets and the tile registers in flight are already allocated.
+    """
+    module = Module("DeferredScalePrologue")
+    module.addComment1("scale prologue, issued in the shadow of the stage-0 A/B loads")
+    partition = Component.TileProcessingStrategy.find(self).staticPartition()
+    module.add(Component.WorkAssignment.find(self).advanceCursor(partition))
+    module.add(self.scaleGroupSpan(kernel))
+    module.add(globalReadScaleSwizzledDTLInitCommonSgpr(self, kernel))
+    module.addComment1("global read addresses: addresses mxsa")
+    module.add(self.graAddresses(kernel, tensorParametersA["MX"]))
+    module.addComment1("global read addresses: addresses mxsb")
+    module.add(self.graAddresses(kernel, tensorParametersB["MX"]))
+    module.add(graTileAssignmentScaleSwizzled(self, kernel))
+    return module
+
   def kernelBodySubtile(self, kernel, tensorParametersA, tensorParametersB):
     # Store tensor params so emitter can access them for TDM descriptor reprogramming
     self.tPA = tensorParametersA
@@ -5941,42 +6020,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if self.isPrefetchAcrossPersistentEnabled(kernel):
       module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=0, comment="PrefetchAcrossPersistent: not primed at kernel entry"))
 
+    self.states.deferScalePrologue = self.deferScalePrologue(kernel)
+    self._buildDeferredScalePrologue = None
     # Swizzled layouts only; Solution.py rejects NoSwizzle under UseSubtileImpl.
     # TODO: Move this calculation to host-side?
-    if (kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]) and kernel["UseSubtileImpl"]:
-      # The scale GR steps one group per 32 rows of the free dim, so Strides<tc>
-      # must hold that group's byte span, roundUp(ceil(K/mxBlock), 8) * 32.  Both
-      # numbers are properties of the swizzled layout: preSwizzleScalesGFX950 pads
-      # the K blocks to a multiple of 8 and groups 32 rows of the free dim.  The
-      # span is therefore derived from K on every layout rather than read back out
-      # of Strides<tc>+0, which only equals paddedKBlocks when the free dim is the
-      # slow one and the host did pad -- an assumption this code cannot check and
-      # which NoSwizzle breaks.  Costs four SALU in the prologue, once.
-      SWIZZLE_GROUP_ROWS = 32   # free-dim rows per scale group
-      K_BLOCK_PAD        = 8    # K blocks the host pads up to
-      for tc in ("MXSA", "MXSB"):
-        mxBlock = kernel["ProblemType"]["MXBlock%s" % tc[-1]]
-        if not mxBlock:
-          # No scales on this operand, so Strides<tc> is not a scale stride --
-          # and may not be allocated at all.
-          continue
-        # The ceil-divides below are shifts, so both have to be powers of two.
-        assert mxBlock & (mxBlock - 1) == 0, \
-               "MXBlock%s must be a power of two, got %u" % (tc[-1], mxBlock)
-        module.addComment("%s group span = roundUp(ceil(K/%u), %u) * %u"
-                          % (tc, mxBlock, K_BLOCK_PAD, SWIZZLE_GROUP_ROWS))
-        module.add(SAddU32(dst=sgpr("Strides%s"%tc), src0=sgpr("SizesSum"), src1=(mxBlock - 1),
-                           comment="K + %u - 1"%mxBlock))
-        module.add(SLShiftRightB32(sgpr("Strides%s"%tc), mxBlock.bit_length() - 1, sgpr("Strides%s"%tc),
-                                   comment="ceil(K/%u) = K blocks"%mxBlock))
-        module.add(SAddU32(dst=sgpr("Strides%s"%tc), src0=sgpr("Strides%s"%tc), src1=(K_BLOCK_PAD - 1),
-                           comment="+ %u - 1"%K_BLOCK_PAD))
-        module.add(SLShiftRightB32(sgpr("Strides%s"%tc), K_BLOCK_PAD.bit_length() - 1, sgpr("Strides%s"%tc),
-                                   comment="roundUp(K blocks, %u) / %u"%(K_BLOCK_PAD, K_BLOCK_PAD)))
-        module.add(SLShiftLeftB32(sgpr("Strides%s"%tc),
-                                  (K_BLOCK_PAD * SWIZZLE_GROUP_ROWS).bit_length() - 1,
-                                  sgpr("Strides%s"%tc),
-                                  comment="* %u blocks * %u bytes"%(K_BLOCK_PAD, SWIZZLE_GROUP_ROWS)))
+    if (kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]) and kernel["UseSubtileImpl"] \
+        and not self.states.deferScalePrologue:
+      module.add(self.scaleGroupSpan(kernel))
 
     # Open persistent loop
     loopComponent = Component.PersistentLoop.find(self)
@@ -6025,7 +6075,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if not (kernel["enableTDMA"] and kernel["enableTDMB"]):
       module.add(globalReadDTLInitCommonSgpr(self, kernel))
 
-    if mxsatileInfo != None and mxsbtileInfo != None:
+    if mxsatileInfo != None and mxsbtileInfo != None and not self.states.deferScalePrologue:
       if not (kernel["enableTDMA"] and kernel["enableTDMB"]):
         module.add(globalReadScaleSwizzledDTLInitCommonSgpr(self, kernel))
 
@@ -6048,12 +6098,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     module.addComment1("global read addresses: addresses a")
     if not hasTDM:
       module.add(self.graAddresses(kernel, tensorParametersA))
-      if kernel["ProblemType"]["MXBlockA"]:
+      if kernel["ProblemType"]["MXBlockA"] and not self.states.deferScalePrologue:
         module.addComment1("global read addresses: addresses mxsa")
         module.add(self.graAddresses(kernel, tensorParametersA["MX"]))
       module.addComment1("global read addresses: addresses b")
       module.add(self.graAddresses(kernel, tensorParametersB))
-      if kernel["ProblemType"]["MXBlockB"]:
+      if kernel["ProblemType"]["MXBlockB"] and not self.states.deferScalePrologue:
         module.addComment1("global read addresses: addresses mxsb")
         module.add(self.graAddresses(kernel, tensorParametersB["MX"]))
     module.add(self.a2aSetupSegments(kernel, tensorParametersA, tensorParametersB))
@@ -6133,7 +6183,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.add(_lraModule)
         module.add(_lraSwapModule)
 
-    if not hasTDM:
+    if self.states.deferScalePrologue:
+      self._buildDeferredScalePrologue = lambda: self.deferredScalePrologue(kernel, tensorParametersA, tensorParametersB)
+    elif not hasTDM:
       module.add(graTileAssignmentScaleSwizzled(self, kernel))
     if not _deferLraLate:
       _lraScaleModule = lraTileAssignmentScaleSwizzled(self, kernel)
