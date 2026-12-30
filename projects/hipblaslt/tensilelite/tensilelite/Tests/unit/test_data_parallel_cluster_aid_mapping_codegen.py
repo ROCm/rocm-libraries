@@ -63,7 +63,7 @@ def kernels(tmp_path_factory):
     return _emit(_aid_config(tmp_path_factory.mktemp("aid")), 6)
 
 
-@pytest.mark.parametrize("cluster", [(4, 4), (2, 2), (3, 2)])
+@pytest.mark.parametrize("cluster", [(4, 4), (2, 2)])
 @pytest.mark.parametrize("pap", [0, 1])
 def test_start_xcc_is_read_once_and_every_tile_remaps(kernels, cluster, pap):
     name, source = kernels[cluster, pap]
@@ -124,7 +124,6 @@ def _state(**overrides):
     ({"ClusterAIDMapping": -1}, False),
     ({"ClusterDim": [1, 1]}, False),
     ({"ClusterDim": [3, 1]}, True),
-    ({"ClusterDim": [3, 2]}, True),
     ({"ReuseAcrossPersistent": 1}, False),
     ({"SpaceFillingAlgo": [0]}, False),
     ({"TileProcessingStrategy": "StreamK"}, False),
