@@ -152,6 +152,7 @@ PIPELINE_MAP = {
     "qr_tdm_sched": "ck_tile::BlockFmhaPipelineQRKSVSTdmSched",
     "qr_tdm_fp8_sched": "ck_tile::BlockFmhaPipelineQRKSVSTdmSchedFp8",
     "qr_tdm_pingpong": "ck_tile::BlockFmhaPipelineQRKSVSTdmPingPong",
+    "qr_gfx115_sched": "ck_tile::BlockFmhaPipelineQRKSVSGfx115Sched",
 }
 
 PIPELINE_ENUM_MAP = {
@@ -169,6 +170,7 @@ PIPELINE_ENUM_MAP = {
     "qr_tdm_fp8_sched": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED_FP8",
     "qr_tdm_pingpong": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM_PINGPONG",
     "qr_tdm_decode_pagedkv": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM_DECODE_PAGEDKV",
+    "qr_gfx115_sched": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_GFX115_SCHED",
 }
 
 BOOL_MAP = {

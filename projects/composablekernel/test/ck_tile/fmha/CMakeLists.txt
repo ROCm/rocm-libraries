@@ -30,6 +30,34 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx1100|gfx11-generic" AND
         PRIVATE ${FMHA_FWD_INSTANCES})
 endif()
 
+if(SUPPORTED_GPU_TARGETS MATCHES "gfx115|gfx11-generic" AND
+   TARGET ${FMHA_FWD_INSTANCES})
+    set(FMHA_FWD_GFX115_SCHED_TEST test_ck_tile_fmha_fwd_gfx115_sched)
+    add_gtest_executable(${FMHA_FWD_GFX115_SCHED_TEST}
+        test_fmha_fwd_gfx115_sched.cpp)
+    get_test_property(${FMHA_FWD_GFX115_SCHED_TEST} LABELS COMMON_LABELS)
+    set_tests_properties(${FMHA_FWD_GFX115_SCHED_TEST} PROPERTIES
+        LABELS "${COMMON_LABELS};${TEST_NAME};CK_TILE_FMHA_TESTS")
+    target_link_libraries(${FMHA_FWD_GFX115_SCHED_TEST}
+        PRIVATE ${FMHA_FWD_INSTANCES})
+    # The test carries its own Wave32 kernel, which does not compile for other archs.
+    ck_tile_restrict_archs(${FMHA_FWD_GFX115_SCHED_TEST} "^(gfx115|gfx11-generic)")
+    # The head dims with scheduled instances in this build; the matrix skips the others.
+    get_target_property(gfx115_sched_sources ${FMHA_FWD_INSTANCES} SOURCES)
+    string(REGEX MATCHALL "fmha_fwd_d[0-9]+_[^;/]*_qr_gfx115_sched_"
+        gfx115_sched_blobs "${gfx115_sched_sources}")
+    set(gfx115_sched_hdims "")
+    foreach(gfx115_sched_blob IN LISTS gfx115_sched_blobs)
+        string(REGEX REPLACE "^fmha_fwd_d([0-9]+)_.*$" "\\1" gfx115_sched_hdim
+            "${gfx115_sched_blob}")
+        list(APPEND gfx115_sched_hdims ${gfx115_sched_hdim})
+    endforeach()
+    list(REMOVE_DUPLICATES gfx115_sched_hdims)
+    list(JOIN gfx115_sched_hdims "," gfx115_sched_hdims_arg)
+    target_compile_definitions(${FMHA_FWD_GFX115_SCHED_TEST}
+        PRIVATE CK_TILE_TEST_FMHA_GFX115_SCHED_HDIMS=${gfx115_sched_hdims_arg})
+endif()
+
 # Keep the full test matrix in sync with example/ck_tile/01_fmha/CMakeLists.txt.
 if(NOT SUPPORTED_GPU_TARGETS MATCHES "gfx9|gfx1[12]")
     return()
@@ -167,6 +195,9 @@ add_custom_target(${TEST_NAME} DEPENDS ${TEST_NAME}_fwd ${TEST_NAME}_bwd
     test_ck_tile_fmha_qr_tdm_simplified_ratio_mask)
 if(TARGET test_ck_tile_fmha_fwd_splitkv_gfx1100)
     add_dependencies(${TEST_NAME} test_ck_tile_fmha_fwd_splitkv_gfx1100)
+endif()
+if(TARGET test_ck_tile_fmha_fwd_gfx115_sched)
+    add_dependencies(${TEST_NAME} test_ck_tile_fmha_fwd_gfx115_sched)
 endif()
 
 set(FMHA_QR_TDM_TEST_TARGETS)

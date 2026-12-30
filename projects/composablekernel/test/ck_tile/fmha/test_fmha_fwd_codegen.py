@@ -31,6 +31,7 @@ from codegen.ops.fmha_fwd import (  # noqa: E402
     FMHA_FWD_API_HEADER,
     FMHA_FWD_API_INNER_DISPATCH,
     FmhaFwdApiPool,
+    GFX115_SCHED_CONSTRAINT,
     KernelComponentFactoryGfx125,
     KernelContext,
     ProblemContext,
@@ -5454,6 +5455,213 @@ int main() {
                     check=True,
                 )
                 subprocess.run([str(probe_bin)], check=True)
+
+
+def _api_hdim_bucket(api_src: str, dtype: str, hdim: int) -> str:
+    """Slice one rendered (dtype, hdim) dispatch bucket, bounded by the next
+    dtype or hdim bucket in the generated API source."""
+    dtype_marker = f'if(t.data_type.compare("{dtype}") == 0)'
+    dtype_start = api_src.index(dtype_marker)
+    next_dtype = api_src.find(
+        'if(t.data_type.compare("', dtype_start + len(dtype_marker)
+    )
+    dtype_slice = api_src[dtype_start : next_dtype if next_dtype != -1 else len(api_src)]
+    hdim_marker = f"if(t.hdim_q <= {hdim} && t.hdim_v <= {hdim})"
+    start = dtype_slice.index(hdim_marker)
+    next_hdim = dtype_slice.find("if(t.hdim_q <=", start + len(hdim_marker))
+    return dtype_slice[start : next_hdim if next_hdim != -1 else len(dtype_slice)]
+
+
+class TestGfx115SchedCodegen(unittest.TestCase):
+    def test_gfx115_sched_inventory_and_arch_isolation(self):
+        api_pool, kernels = get_fwd_blobs(
+            targets=["gfx1151"],
+            kernel_filter="*_nlogits*_nskip*",
+            receipt=0,
+            optdim_list=[32, 64, 128, 256, 512],
+            mask_impl="simplified",
+        )
+        sched_kernels = [k for k in kernels if k.F_pipeline.tag == "qr_gfx115_sched"]
+        # 2 dtypes (fp16/bf16) x 2 hdims (256/512) x 2 modes x 2 masks x 2 lse = 32
+        self.assertEqual(len(sched_kernels), 32)
+        self.assertEqual({k.F_hdim for k in sched_kernels}, {256, 512})
+        self.assertEqual({k.F_dtype for k in sched_kernels}, {"fp16", "bf16"})
+        self.assertEqual(
+            {k.F_tile.F_occupancy for k in sched_kernels if k.F_hdim == 256}, {4}
+        )
+        self.assertEqual(
+            {k.F_tile.F_occupancy for k in sched_kernels if k.F_hdim == 512}, {1}
+        )
+        self.assertTrue(all(k.F_arch.name == "gfx115" for k in sched_kernels))
+
+        sample = sched_kernels[0].render()
+        self.assertIn("defined(__gfx115__)", sample)
+        self.assertIn("ck_tile::BlockFmhaPipelineQRKSVSGfx115Sched", sample)
+        self.assertIn(
+            "qr_gfx115_sched codegen occupancy must match policy tuning", sample
+        )
+
+        # Stock qr and qr_hpad fallbacks remain present alongside qr_gfx115_sched for D=256.
+        tags_d256 = {k.F_pipeline.tag for k in kernels if k.F_hdim == 256}
+        self.assertIn("qr", tags_d256)
+        self.assertIn("qr_hpad", tags_d256)
+
+        # Non-gfx115 targets (e.g., gfx1100) must not emit qr_gfx115_sched.
+        _, gfx1100_kernels = get_fwd_blobs(
+            targets=["gfx1100"],
+            kernel_filter="*_nlogits*_nskip*",
+            receipt=0,
+            optdim_list=[256, 512],
+            mask_impl="simplified",
+        )
+        self.assertFalse(
+            any(k.F_pipeline.tag == "qr_gfx115_sched" for k in gfx1100_kernels)
+        )
+
+        # Dispatch must try QRKSVS_GFX115_SCHED before stock QRKSVS in D=256,
+        # emit only QRKSVS_GFX115_SCHED in D=512, and carry the full gate in each bucket.
+        api_src = api_pool.render("fmha_fwd_v2")
+        self.assertIn("#include <cstdint>", FMHA_FWD_API_HEADER)
+        gate_clauses = (
+            "a.sink_ptr == nullptr && a.sink_size == 0",
+            "(reinterpret_cast<std::uintptr_t>(a.q_ptr) & 15u) == 0",
+            "(reinterpret_cast<std::uintptr_t>(a.k_ptr) & 15u) == 0",
+            "(reinterpret_cast<std::uintptr_t>(a.v_ptr) & 15u) == 0",
+            "(reinterpret_cast<std::uintptr_t>(a.o_ptr) & 15u) == 0",
+            "a.stride_q % 8 == 0 && a.stride_k % 8 == 0",
+            "a.stride_v % 8 == 0 && a.stride_o % 8 == 0",
+            "a.nhead_stride_q % 8 == 0 && a.nhead_stride_k % 8 == 0",
+            "a.nhead_stride_v % 8 == 0 && a.nhead_stride_o % 8 == 0",
+            "(t.is_group_mode || (a.batch_stride_q % 8 == 0 && a.batch_stride_k % 8 == 0",
+            "a.batch_stride_v % 8 == 0 && a.batch_stride_o % 8 == 0))",
+        )
+        for dtype in ("fp16", "bf16"):
+            d256_bucket = _api_hdim_bucket(api_src, dtype, 256)
+            self.assertLess(
+                d256_bucket.index("QRKSVS_GFX115_SCHED"),
+                d256_bucket.index("BlockFmhaPipelineEnum::QRKSVS,"),
+                msg=f"{dtype} D=256 must try the scheduled pipeline first",
+            )
+            self.assertIn("BlockFmhaPipelineEnum::QRKSVS,", d256_bucket)
+            self.assertIn("BlockFmhaPipelineEnum::QRKSVS_HPAD,", d256_bucket)
+
+            d512_bucket = _api_hdim_bucket(api_src, dtype, 512)
+            self.assertIn("QRKSVS_GFX115_SCHED", d512_bucket)
+            self.assertNotIn("BlockFmhaPipelineEnum::QRKSVS,", d512_bucket)
+            self.assertNotIn("BlockFmhaPipelineEnum::QRKSVS_HPAD,", d512_bucket)
+
+            for hdim, bucket in ((256, d256_bucket), (512, d512_bucket)):
+                self.assertIn(str(GFX115_SCHED_CONSTRAINT), bucket)
+                for clause in gate_clauses:
+                    self.assertIn(
+                        clause,
+                        bucket,
+                        msg=f"{dtype} hdim={hdim} missing gate clause",
+                    )
+
+    def test_gfx115_sched_generic_mask_inventory(self):
+        _, kernels = get_fwd_blobs(
+            targets=["gfx1151"],
+            kernel_filter="*_nlogits*_nskip*",
+            receipt=0,
+            optdim_list=[256, 512],
+            mask_impl="generic",
+        )
+        sched_kernels = [k for k in kernels if k.F_pipeline.tag == "qr_gfx115_sched"]
+        # 2 dtypes x 2 hdims x 2 modes x 3 masks (no/causal/generic) x 2 lse = 48
+        self.assertEqual(len(sched_kernels), 48)
+        self.assertEqual(
+            {k.F_pipeline.F_mask for k in sched_kernels}, {"no", "causal", "generic"}
+        )
+
+    @unittest.skipUnless(
+        _HIP_HOST_CXX.is_file() and (_ROCM_ROOT / "include").is_dir(),
+        "ROCm clang and HIP headers are required for generated TU host syntax",
+    )
+    def test_gfx115_sched_generated_occupancy_contract(self):
+        resource_dir = subprocess.run(
+            [str(_HIP_HOST_CXX), "-print-resource-dir"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
+        hip_wrapper = Path(resource_dir) / "include" / "__clang_hip_runtime_wrapper.h"
+        self.assertTrue(hip_wrapper.is_file(), str(hip_wrapper))
+        _, kernels = get_fwd_blobs(
+            targets=["gfx1151"],
+            kernel_filter="*_nlogits*_nskip*",
+            receipt=0,
+            optdim_list=[256, 512],
+            mask_impl="simplified",
+        )
+        candidates = {}
+        diagnostic = "qr_gfx115_sched codegen occupancy must match policy tuning"
+        for kernel in kernels:
+            if kernel.F_pipeline.tag == "qr_gfx115_sched":
+                candidates.setdefault((kernel.F_dtype, kernel.F_hdim), kernel)
+            else:
+                self.assertNotIn(diagnostic, kernel.render())
+        self.assertEqual(
+            set(candidates),
+            {(dtype, head) for dtype in ("bf16", "fp16") for head in (256, 512)},
+        )
+        with tempfile.TemporaryDirectory(
+            prefix="fmha-gfx115-occupancy-contract-"
+        ) as directory:
+            root = Path(directory)
+            for key, kernel in candidates.items():
+                for changed in (False, True):
+                    with self.subTest(config=key, changed_occupancy=changed):
+                        rendered = (
+                            replace(
+                                kernel,
+                                F_tile=replace(
+                                    kernel.F_tile,
+                                    F_occupancy=kernel.F_tile.F_occupancy + 1,
+                                ),
+                            )
+                            if changed
+                            else kernel
+                        ).render()
+                        self.assertIn(diagnostic, rendered)
+                        source = root / "generated.cpp"
+                        source.write_text(rendered)
+                        result = subprocess.run(
+                            [
+                                str(_HIP_HOST_CXX),
+                                "-x",
+                                "hip",
+                                "--offload-host-only",
+                                "-nogpuinc",
+                                "-nogpulib",
+                                "-include",
+                                str(hip_wrapper),
+                                "-std=c++20",
+                                "-DUSE_NEW_UNIFIED_FRAMEWORK=0",
+                                "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
+                                "-I",
+                                str(_CK_ROOT / "include"),
+                                "-I",
+                                str(_CK_ROOT),
+                                "-I",
+                                str(_CK_ROOT / "library" / "include"),
+                                "-I",
+                                str(_FMHA_EXAMPLE_DIR),
+                                "-I",
+                                str(_ROCM_ROOT / "include"),
+                                "-fsyntax-only",
+                                str(source),
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=60,
+                        )
+                        if changed:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn(diagnostic, result.stderr)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
