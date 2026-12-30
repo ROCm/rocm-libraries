@@ -385,12 +385,12 @@ struct ImplicitInstance
     bool asyncDma = false;
     /// Scratch slabs per group of a two-stage binary; 0 is the builder default.
     int64_t wsReplicas = 0;
-    /// The transpose-pack LDS store (WgradConvSpec.kgroup): 0 (the scatter store), 2 or 4. It
-    /// changes no launch value, only which kernels the long-reduction numerics rule refuses.
+    /// The transpose-pack LDS store (WgradConvSpec.kgroup): 0 (the scatter store), 2 or 4.
+    /// Carried for identity only: no launch value and no refusal depends on it.
     int64_t kgroup = 0;
     /// f64 accumulators in the K loop (WgradConvSpec.acc_f64): each slice's sum is rounded
-    /// to f32 once. Changes no launch value; it lifts the two-stage numerics floor and
-    /// decides which kernels the long-reduction rule offers.
+    /// to f32 once. Two-stage only (parseAotInstance). It lifts the two-stage numerics floor
+    /// and decides which kernels the long-reduction rule offers.
     bool accF64 = false;
 };
 
@@ -674,6 +674,12 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
                 return std::nullopt;
             }
             accF64 = *value == 1;
+        }
+        // A single-stage binary accumulates its slices in the 16-bit dW, whose rounding f64
+        // sums cannot undo (rocKE's _acc_f64_conflict refuses the same).
+        if(accF64 && !twoStage)
+        {
+            return std::nullopt;
         }
         ImplicitInstance instance{tuning[0], tuning[1], tuning[2], tuning[3], tuning[4]};
         instance.kgroup = kgroup;
@@ -1277,13 +1283,21 @@ inline bool refusedOnLongReduction(const ImplicitInstance& instance, int64_t red
 /// ceil(reduction / split) terms in fp32. A kernel that stores its sums once (split 1)
 /// takes the single-stage limit on that chain; a two-stage one, whose f32 atomics add
 /// every split's sums into the workspace, misses the tolerance on shorter chains (the
-/// measured failures start at 16384 terms per split), so its limit is lower.
+/// measured failures start at 16384 terms per split), so its limit is lower. A
+/// single-stage kernel with split > 1 adds every split's sums into the 16-bit dW: it has
+/// no measured limit and is refused on every reduction (the gfx942 native catalog, built
+/// with --wgrad-two-stage, has none). Python has no counterpart of this half of the rule:
+/// rocKE's dispatcher offers no native NCHW wgrad kernel.
 constexpr int64_t NATIVE_TWO_STAGE_NUMERICS_CHAIN = 8192;
 
 /// Whether the long-reduction rule refuses a native dense wgrad kernel with launch-time
 /// @p split (0 or 1: unsplit) and @p twoStage on a @p reduction long problem.
 inline bool nativeRefusedOnLongReduction(bool twoStage, int64_t split, int64_t reduction)
 {
+    if(!twoStage && split > 1)
+    {
+        return true;
+    }
     const auto chain = ceilDiv(reduction, std::max<int64_t>(1, split));
     return twoStage ? chain > NATIVE_TWO_STAGE_NUMERICS_CHAIN
                     : chain >= SINGLE_STAGE_NUMERICS_REDUCTION;

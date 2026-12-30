@@ -3,9 +3,10 @@
 """Host-side gate for wgrad ``kgroup`` (the M-outer LDS tile's transpose-pack store).
 
 No GPU and no comgr: the loader's stores are replayed on plain integers (every
-logical tile element lands exactly once, at its own row and column, and the LDS
-write banks of a wave are spread), then the spec gate, the names and the
-identity round trip.
+logical tile element lands exactly once, at its own row and column, on every
+load path, and the LDS write banks of a wave are spread), then the spec gate, the
+names and the identity round trip. The long-reduction rule of the gfx942 engine
+is test_conv_wgrad_long_reduction.py's.
 """
 
 from __future__ import annotations
@@ -21,10 +22,12 @@ class _Replay:
     """The IRBuilder ops the sync row-mode loader uses, on Python ints.
 
     ``buffer_load_vN`` returns the logical (row, col) coordinates of the
-    ``n`` rows a chunk holds; every LDS store is recorded as written."""
+    ``n`` rows a chunk holds, or ``n`` zeros past the buffer (the resource's
+    range check); every LDS store is recorded as written."""
 
-    def __init__(self, tile_cols: int):
+    def __init__(self, tile_rows: int, tile_cols: int):
         self.tile_cols = tile_cols
+        self.num_bytes = 2 * tile_rows * tile_cols
         self.stores = []  # (row, col, logical element)
 
     def const_i32(self, v):
@@ -37,6 +40,8 @@ class _Replay:
     select = staticmethod(lambda c, a, b: a if c else b)
 
     def buffer_load_vN(self, rsrc, off_bytes, c0, dtype, n):
+        if off_bytes >= self.num_bytes:
+            return [0] * n
         row, col = divmod(off_bytes // 2, self.tile_cols)
         return [(row + i, col) for i in range(n)]
 
@@ -54,14 +59,54 @@ class _Replay:
             self.stores.append((row, col + j, v))
 
 
-def _replay(loader, tid):
-    b = _Replay(loader.tile_cols)
-    loader.load(
+def _load(b, loader, tid, descriptor):
+    """The plain K loop: load and store in one pass."""
+    loader.load(b, tid=tid, smem_dst=None, descriptor=descriptor, rsrc=object())
+
+
+def _load_global_store_lds(b, loader, tid, descriptor):
+    """The ``prefetch_global_regs`` K loop: the next tile staged in registers."""
+    staged = loader.load_global(b, tid=tid, descriptor=descriptor, rsrc=object())
+    assert not b.stores
+    loader.store_lds(b, smem_dst=None, staged=staged)
+
+
+def _issue_slots_store_lds(b, loader, tid, descriptor):
+    """The ``prefetch_addr`` K loop: offsets carried, then the staged store."""
+    slots = loader.plan_slots(b, tid=tid)
+    offsets = loader.slot_offsets(b, slots=slots, descriptor=descriptor)
+    staged = loader.issue_slots(b, rsrc=object(), slots=slots, offsets=offsets)
+    assert not b.stores
+    loader.store_lds(b, smem_dst=None, staged=staged)
+
+
+def _fetch_store_fetched(b, loader, tid, descriptor):
+    """The wavelet pair."""
+    fetched = loader.fetch(b, tid=tid, descriptor=descriptor, rsrc=object())
+    assert not b.stores
+    loader.store_fetched(b, smem_dst=None, fetched=fetched)
+
+
+_LOAD_PATHS = (
+    _load,
+    _load_global_store_lds,
+    _issue_slots_store_lds,
+    _fetch_store_fetched,
+)
+
+
+def _replay(loader, tid, path=_load, valid=None):
+    """The LDS stores thread ``tid`` makes on ``path``; ``valid(row, col)`` is
+    the descriptor's in-bounds flag (``None``: a tile fully in bounds)."""
+    b = _Replay(loader.tile_rows, loader.tile_cols)
+    path(
         b,
-        tid=tid,
-        smem_dst=None,
-        descriptor=lambda b_, r, c: (r * loader.tile_cols + c, None),
-        rsrc=object(),
+        loader,
+        tid,
+        lambda b_, r, c: (
+            r * loader.tile_cols + c,
+            None if valid is None else valid(r, c),
+        ),
     )
     return b.stores
 
@@ -79,23 +124,67 @@ def _loader(tile_rows, tile_cols, threads, vec, k_group):
 
 
 class TestKGroupLoader(unittest.TestCase):
+    TILES = (
+        ((128, 64), 512, 8, 2),
+        ((128, 64), 256, 8, 4),
+        ((192, 32), 128, 8, 2),
+        ((256, 64), 512, 8, 4),
+        ((128, 32), 256, 4, 2),
+    )
+
     def test_every_element_lands_once_at_its_own_place(self):
-        for tile, threads, vec, g in (
-            ((128, 64), 512, 8, 2),
-            ((128, 64), 256, 8, 4),
-            ((192, 32), 128, 8, 2),
-            ((256, 64), 512, 8, 4),
-            ((128, 32), 256, 4, 2),
-        ):
-            with self.subTest(tile=tile, threads=threads, vec=vec, g=g):
-                loader = _loader(*tile, threads, vec, g)
-                seen = {}
-                for tid in range(threads):
-                    for row, col, elem in _replay(loader, tid):
-                        self.assertEqual(elem, (row, col))
-                        self.assertNotIn((row, col), seen)
-                        seen[(row, col)] = tid
-                self.assertEqual(len(seen), tile[0] * tile[1])
+        for tile, threads, vec, g in self.TILES:
+            for path in _LOAD_PATHS:
+                with self.subTest(
+                    tile=tile, threads=threads, vec=vec, g=g, path=path.__name__
+                ):
+                    loader = _loader(*tile, threads, vec, g)
+                    seen = set()
+                    for tid in range(threads):
+                        for row, col, elem in _replay(loader, tid, path):
+                            self.assertEqual(elem, (row, col))
+                            self.assertNotIn((row, col), seen)
+                            seen.add((row, col))
+                    self.assertEqual(len(seen), tile[0] * tile[1])
+
+    def test_invalid_chunks_land_as_zeros_at_their_own_place(self):
+        # A reduction tail (the K columns past the slice) and a free-axis overhang
+        # (whole row chunks past the tensor): the group a chunk is packed with may
+        # be half in bounds, and each element keeps its own flag.
+        for tile, threads, vec, g in self.TILES:
+            last_col, last_row = tile[1] - g // 2 - 1, tile[0] - vec
+
+            def valid(row, col, last_col=last_col, last_row=last_row):
+                return col < last_col and row < last_row
+
+            for path in _LOAD_PATHS:
+                with self.subTest(
+                    tile=tile, threads=threads, vec=vec, g=g, path=path.__name__
+                ):
+                    loader = _loader(*tile, threads, vec, g)
+                    seen = set()
+                    for tid in range(threads):
+                        for row, col, elem in _replay(loader, tid, path, valid):
+                            self.assertEqual(elem, (row, col) if valid(row, col) else 0)
+                            self.assertNotIn((row, col), seen)
+                            seen.add((row, col))
+                    self.assertEqual(len(seen), tile[0] * tile[1])
+
+    def test_every_path_packs_its_stores(self):
+        """One ``k_group``-wide store per row on every path, not ``k_group``
+        narrow ones."""
+        loader = _loader(128, 64, 512, 8, 2)
+        for path in _LOAD_PATHS:
+            with self.subTest(path=path.__name__):
+                widths = []
+
+                class _Widths(_Replay):
+                    def smem_store_vN(self, smem, idx, value, n):
+                        widths.append(n)
+                        super().smem_store_vN(smem, idx, value, n)
+
+                path(_Widths(128, 64), loader, 0, lambda b_, r, c: (r * 64 + c, None))
+                self.assertEqual(widths, [2] * 8)
 
     def test_default_is_the_scatter_store(self):
         loader = _loader(128, 64, 512, 8, 1)
@@ -181,6 +270,33 @@ class TestKGroupSpec(unittest.TestCase):
             _spec(kgroup=3).validate()
         with self.assertRaises(ValueError):
             _spec(kgroup=2, lds_k_outer=True).validate()
+
+    def test_the_row_stride_keeps_the_packed_stores_aligned(self):
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        for kgroup, pad, aligned in (
+            (2, 4, True),
+            (4, 4, True),
+            (4, None, True),  # the default pad, 8
+            (2, 2, True),
+            (4, 2, False),
+            (2, 1, False),
+            (4, 1, False),
+        ):
+            with self.subTest(kgroup=kgroup, pad=pad):
+                # 256 threads: both widths spread evenly over the 128x64 tile.
+                spec = _spec(kgroup=kgroup, lds_k_pad=pad, warp_n=2)
+                ok, why = is_valid_wgrad_spec(spec, arch="gfx942")
+                if aligned:
+                    spec.validate()
+                    self.assertTrue(ok, why)
+                    continue
+                self.assertFalse(ok)
+                self.assertIn("row stride", why)
+                with self.assertRaisesRegex(ValueError, "row stride"):
+                    spec.validate()
+        # The scatter store has no such constraint.
+        self.assertTrue(is_valid_wgrad_spec(_spec(lds_k_pad=1), arch="gfx942")[0])
 
     def test_identity_hash_and_label(self):
         from kernels.conv.kernel_identity import KernelIdentity
@@ -296,66 +412,6 @@ class TestKGroupGrid(unittest.TestCase):
         self.assertTrue(jobs)
         for j in jobs[:6]:
             self.assertEqual(aj.job_for_identity(j.identity).identity, j.identity)
-
-
-class TestLongReductionRule(unittest.TestCase):
-    def _identity(self, **kw):
-        from kernels.conv.kernel_identity import KernelIdentity
-
-        base = dict(
-            arch="gfx942",
-            direction="wgrad",
-            algorithm="implicit_gemm",
-            dtype_a="bf16",
-            dtype_b="bf16",
-            dtype_d="bf16",
-            tile_m=128,
-            tile_n=128,
-            tile_k=64,
-            warp_m=2,
-            warp_n=4,
-            warp_tile_m=16,
-            warp_tile_n=16,
-            warp_tile_k=16,
-            pipeline="mem",
-            epilogue="cshuffle",
-            wave_size=64,
-            vector_size_a=8,
-            vector_size_b=8,
-            vector_size_c=8,
-        )
-        base.update(kw)
-        return KernelIdentity(**base)
-
-    def _problem(self, n, ho):
-        from kernels.common._conv_implicit_gemm_common import ConvProblem
-
-        return ConvProblem(N=n, Hi=ho, Wi=ho, C=64, K=64, Y=3, X=3, pH=1, pW=1)
-
-    def test_single_stage_and_two_stage_limits(self):
-        from dispatch import grouped_convolution as gc
-
-        single = self._identity()
-        packed_single = self._identity(kgroup=2)
-        two_stage = self._identity(
-            epilogue="default", two_stage=True, split_k=2, ws_replicas=8
-        )
-        packed = self._identity(
-            epilogue="default", two_stage=True, split_k=2, ws_replicas=8, kgroup=2
-        )
-        self.assertLess(gc.GFX942_SINGLE_STAGE_NUMERICS_REDUCTION, 73728)
-        self.assertLess(gc.GFX942_ACC_F64_REDUCTION, 4718592)
-        short = self._problem(8, 64)  # 32768
-        long = self._problem(8, 96)  # 73728
-        huge = self._problem(8, 768)  # 4718592
-        for identity in (single, packed_single):
-            self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(identity, short))
-            self.assertTrue(gc.gfx942_wgrad_refused_on_long_reduction(identity, long))
-        # A two-stage kernel, with or without the packed store, gives way to the
-        # f64-accumulator kernels on the longest reductions (test_conv_wgrad_acc_f64.py).
-        for identity in (two_stage, packed):
-            self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(identity, long))
-            self.assertTrue(gc.gfx942_wgrad_refused_on_long_reduction(identity, huge))
 
 
 if __name__ == "__main__":

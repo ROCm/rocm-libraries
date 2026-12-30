@@ -3,8 +3,9 @@
 """Host-side gate for wgrad ``acc_f64`` (f64 accumulators in the K loop).
 
 No GPU and no comgr: the spec gate, the name, the identity round trip, the
-gfx942 AOT grid's twins, the emitted K loop and the gfx942 engine's
-long-reduction rule and split-K degree (the Python mirrors of the pack).
+gfx942 AOT grid's twins, the emitted K loop and the gfx942 engine's split-K
+degree (the Python mirror of the pack). The engine's long-reduction rule is
+test_conv_wgrad_long_reduction.py's.
 """
 
 from __future__ import annotations
@@ -92,6 +93,7 @@ class TestAccF64Spec(unittest.TestCase):
 
         base = dict(
             acc_f64=True,
+            two_stage=True,
             unroll_k=False,
             async_dma=False,
             prefetch_addr=False,
@@ -122,6 +124,49 @@ class TestAccF64Spec(unittest.TestCase):
             "stream-K",
             _acc_f64_conflict(SimpleNamespace(**dict(base, streamk="persistent"))),
         )
+
+    def test_single_stage_is_refused(self):
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            WgradConvSpec,
+            is_valid_wgrad_spec,
+        )
+
+        def spec(**kw):
+            return WgradConvSpec(
+                problem=_problem(2, 14),
+                data=ConvDataSpec(dtype_a="bf16", dtype_b="bf16", dtype_d="bf16"),
+                tile_m=128,
+                tile_n=128,
+                tile_k=16,
+                warp_m=4,
+                warp_n=4,
+                warp_tile_m=16,
+                warp_tile_n=16,
+                warp_tile_k=16,
+                wave_size=64,
+                pipeline="compv3",
+                vector_size_a=8,
+                vector_size_b=8,
+                lds_k_pad=4,
+                acc_f64=True,
+                **kw,
+            )
+
+        two_stage = spec(split_k=2, two_stage=True, ws_replicas=8, epilogue="default")
+        two_stage.validate()
+        self.assertEqual(is_valid_wgrad_spec(two_stage, arch="gfx942")[0], True)
+        for kw in (
+            dict(split_k=1, epilogue="cshuffle"),
+            dict(split_k=2, epilogue="cshuffle"),
+        ):
+            with self.subTest(**kw):
+                single = spec(**kw)
+                with self.assertRaisesRegex(ValueError, "two_stage"):
+                    single.validate()
+                ok, why = is_valid_wgrad_spec(single, arch="gfx942")
+                self.assertFalse(ok)
+                self.assertIn("two_stage", why)
 
 
 class TestAccF64Grid(unittest.TestCase):
@@ -172,26 +217,7 @@ class TestAccF64Grid(unittest.TestCase):
         self.assertNotIn("cvt_f32_to_f64", plain_ir)
 
 
-class TestAccF64Rule(unittest.TestCase):
-    def test_long_reductions_run_only_on_the_f64_kernels(self):
-        from dispatch import grouped_convolution as gc
-
-        limit = gc.GFX942_ACC_F64_REDUCTION
-        self.assertLess(limit, 4194304)
-        short = _problem(8, 256)  # 524288
-        long = _problem(8, 768)  # 4718592
-        self.assertLess(8 * 256 * 256, limit)
-        for dtype in ("bf16", "fp16"):
-            with self.subTest(dtype=dtype):
-                plain = _identity(dtype_a=dtype, dtype_b=dtype, dtype_d=dtype)
-                f64 = replace(plain, acc_f64=True)
-                self.assertFalse(
-                    gc.gfx942_wgrad_refused_on_long_reduction(plain, short)
-                )
-                self.assertTrue(gc.gfx942_wgrad_refused_on_long_reduction(plain, long))
-                self.assertTrue(gc.gfx942_wgrad_refused_on_long_reduction(f64, short))
-                self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(f64, long))
-
+class TestAccF64SplitDegree(unittest.TestCase):
     def test_no_numerics_floor_for_the_f64_kernels(self):
         from dispatch import grouped_convolution as gc
 

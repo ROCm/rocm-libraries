@@ -669,7 +669,7 @@ class WgradConvSpec:
     # pushes a dW element near zero out of a 16-bit tolerance. Costs one f64
     # add per accumulator element per K tile and twice the accumulator
     # registers. The plain synchronous MFMA K loop only (mem/compv3/compv4/
-    # basic, no unroll_k, async_dma, prefetch or stream-K).
+    # basic, no unroll_k, async_dma, prefetch or stream-K), and two_stage only.
     acc_f64: bool = False
 
     chiplet_swizzle: bool = False
@@ -1131,16 +1131,12 @@ class WgradConvSpec:
         _pgr_why = _prefetch_global_regs_conflict(self)
         if _pgr_why:
             raise ValueError(_pgr_why)
-        if self.kgroup not in (0, 2, 4):
-            raise ValueError(f"kgroup must be 0, 2 or 4, got {self.kgroup!r}")
+        _kg_why = _kgroup_conflict(self)
+        if _kg_why:
+            raise ValueError(_kg_why)
         _a64_why = _acc_f64_conflict(self)
         if _a64_why:
             raise ValueError(_a64_why)
-        if self.kgroup and (self.lds_k_outer or self.async_dma):
-            raise ValueError(
-                "kgroup packs the M-outer LDS store; lds_k_outer and async_dma "
-                "have their own stores"
-            )
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1482,10 +1478,14 @@ def _acc_f64_conflict(spec: "WgradConvSpec") -> str:
 
     The f64 accumulators live in the plain synchronous K loop; the other K
     loops (unroll_k, async_dma, the prefetch loops, stream-K) carry their own
-    accumulator state and are not rewritten.
+    accumulator state and are not rewritten. Two-stage only: a single-stage
+    split-K kernel accumulates its slices in the 16-bit dW, whose rounding the
+    f64 sums cannot undo.
     """
     if not spec.acc_f64:
         return ""
+    if not spec.two_stage:
+        return "acc_f64 requires two_stage=True (f32 slice sums in the workspace)"
     for flag in (
         "unroll_k",
         "async_dma",
@@ -1497,6 +1497,32 @@ def _acc_f64_conflict(spec: "WgradConvSpec") -> str:
             return f"acc_f64 rewrites the plain K loop; {flag} has its own"
     if spec.streamk != "off":
         return "acc_f64 rewrites the plain K loop; stream-K has its own"
+    return ""
+
+
+def _kgroup_conflict(spec: "WgradConvSpec") -> str:
+    """Why ``spec.kgroup`` cannot be emitted ('' when it can, or is off).
+
+    Shared by ``validate`` and ``is_valid_wgrad_spec``. Whether an operand tile
+    admits the group at the block's thread count is :func:`_kgroup_for`'s.
+    """
+    if spec.kgroup not in (0, 2, 4):
+        return f"kgroup must be 0, 2 or 4, got {spec.kgroup!r}"
+    if not spec.kgroup:
+        return ""
+    if spec.lds_k_outer or spec.async_dma:
+        return (
+            "kgroup packs the M-outer LDS store; lds_k_outer and async_dma "
+            "have their own stores"
+        )
+    # Every row is written with stores of kgroup 16-bit elements at columns that
+    # are multiples of kgroup: the row stride must keep them naturally aligned.
+    stride = spec.effective_lds_layout().row_stride
+    if stride % spec.kgroup:
+        return (
+            f"kgroup={spec.kgroup} needs an LDS row stride (tile_k + pad = "
+            f"{stride}) that is a multiple of it"
+        )
     return ""
 
 
@@ -2524,6 +2550,9 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
         return False, _a64_why
     if spec.acc_f64 and family != "mma":
         return False, "acc_f64 is an MFMA wgrad K loop"
+    _kg_why = _kgroup_conflict(spec)
+    if _kg_why:
+        return False, _kg_why
     if spec.kgroup:
         if family != "mma":
             return False, "kgroup is an MFMA wgrad store"

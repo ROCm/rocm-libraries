@@ -888,8 +888,7 @@ class CoalescedTileLoader:
         fetched: list,
     ) -> None:
         """Store a register tile (returned by :meth:`fetch`) into LDS."""
-        for row, col, v in fetched:
-            self._store_tile(b, smem_dst, row, col, v)
+        self.store_lds(b, smem_dst=smem_dst, staged=fetched)
 
 
 # ---------------------------------------------------------------------

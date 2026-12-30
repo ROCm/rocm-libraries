@@ -328,8 +328,8 @@ def engine_knobs() -> tuple:
         # The transpose-pack LDS store. Twins that differ only here serve the same
         # problems.
         "kgroup",
-        # The f64-accumulator K loop. The long-reduction rule offers these twins on
-        # bf16 reductions too long for the f32 ones, and only there.
+        # The f64-accumulator K loop. The long-reduction rule offers these twins, fp16
+        # and bf16 alike, on reductions too long for the f32 ones, and only there.
         "acc_f64",
     )
     return fixed + tuple(_direct_knob_fields())

@@ -795,6 +795,11 @@ TEST(TestGfx942ConvWgradGeometry, TheAccF64KnobIsParsedAndDefaultsToOff)
     EXPECT_FALSE(plain->implicit->accF64);
     auto m = implicitMetadata();
     m.fields["acc_f64"] = int64_t{1};
+    // Two-stage only: a single-stage instance with f64 sums is no instance.
+    EXPECT_FALSE(wgrad::parseAotInstance(m));
+    m.fields["split_k"] = int64_t{2};
+    EXPECT_FALSE(wgrad::parseAotInstance(m));
+    m.fields["two_stage"] = int64_t{1};
     const auto f64 = wgrad::parseAotInstance(m);
     ASSERT_TRUE(f64 && f64->implicit);
     EXPECT_TRUE(f64->implicit->accF64);
@@ -823,6 +828,12 @@ TEST(TestGfx942ConvWgradGeometry, TheLongReductionRuleRefusesNativeDenseKernelsO
     {
         EXPECT_FALSE(wgrad::nativeRefusedOnLongReduction(false, split, singleLimit - 1));
         EXPECT_TRUE(wgrad::nativeRefusedOnLongReduction(false, split, singleLimit));
+    }
+    // A single-stage kernel that adds its splits into the 16-bit dW is refused at any length.
+    for(const int64_t reduction : {int64_t{1}, twoStageLimit, 64 * singleLimit})
+    {
+        EXPECT_TRUE(wgrad::nativeRefusedOnLongReduction(false, 2, reduction)) << reduction;
+        EXPECT_TRUE(wgrad::nativeRefusedOnLongReduction(false, 64, reduction)) << reduction;
     }
 }
 
