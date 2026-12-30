@@ -1,0 +1,31 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertCoexecHazardPass --print-output
+#
+# Without a floor (see InsertCoexecHazardPass_min_slots.stir), the coexec rule alone sets the slots
+# between a WMMA and a VALU on its D.
+
+# The co-issue window of the WMMA.
+# CHECK-LABEL: @restore_sign
+# CHECK: v_wmma_f32_16x16x128_fp8_fp8
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_xor_b32
+st.func @restore_sign() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v3 = "st.v_xor_b32"(s4, v3) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+# The rule stops at the nearest WMMA, whose D the VALU does not touch.
+# CHECK-LABEL: @restore_sign_older_wmma
+# CHECK: v_wmma_f32_16x16x128_fp8_fp8
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8
+# CHECK-NEXT: v_xor_b32
+st.func @restore_sign_older_wmma() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[8:15] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[100:107], v[110:117], v[8:15]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v3 = "st.v_xor_b32"(s4, v3) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}

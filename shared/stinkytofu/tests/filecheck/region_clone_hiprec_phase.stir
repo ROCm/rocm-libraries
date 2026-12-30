@@ -1,0 +1,322 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --RegionClonePass=noInitC,hiPrecPhase --emit-asm
+#
+# RegionClonePass WmmaHiPrecPhase (WmmaHiPrec FlipNegate): one copy of the loop per wave coin, with
+# the phase folded in.
+#
+# @one_loop_per_coin: a wave with coin 0 runs the original, which flips the operand of the second K
+#   step only. A wave with coin 1 runs the copy, which flips the first one. No toggle is left.
+# @odd_steps: three K steps, so the phase changes from one trip to the next: nothing changes.
+# @mask_read_elsewhere: another instruction reads the mask: nothing changes.
+# @flip_not_in_place: an XOR writes another register, so it cannot be dropped: nothing changes.
+# @branch_inside_a_block: a branch in the middle of a block enters the loop: nothing changes.
+# @scc_live_at_the_start: the loop reads SCC first, which the dispatch overwrites: nothing changes.
+# @branch_into_the_loop: a branch enters the loop behind its start: nothing changes.
+# @two_entering_blocks: one block jumps to the loop and one falls into it: both reach the dispatch.
+
+# @one_loop_per_coin
+# CHECK: label_WmmaHiPrecPhase_0_dispatch:
+# CHECK-NEXT: s_cmp_eq_u32 s5, 0
+# CHECK-NEXT: s_cbranch_scc1 label_LoopBeginL
+# CHECK-NEXT: label_WmmaHiPrecPhase_0_label_LoopBeginL:
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[56:71], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_WmmaHiPrecPhase_0_label_LoopBeginL
+# CHECK-NEXT: s_branch label_LoopEndL
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: v_xor_b32 v56, -2139062144, v56
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[56:71], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginL
+# CHECK-NEXT: s_endpgm
+
+st.func @one_loop_per_coin() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @odd_steps
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-3: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @odd_steps() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v72 = "st.v_xor_b32"(s5, v72)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[72:87], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @mask_read_elsewhere
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @mask_read_elsewhere() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  s11 = "st.s_mov_b32"(s5)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @flip_not_in_place
+# CHECK: .set sgprHiPrecParity, 5
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @flip_not_in_place() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(1)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v72)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @branch_inside_a_block
+# CHECK: .set sgprHiPrecParity, 5
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @branch_inside_a_block() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  "st.s_cbranch_scc1"(label_LoopBeginL, SCC0)
+  s9 = "st.s_mov_b32"(2)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @scc_live_at_the_start
+# CHECK: .set sgprHiPrecParity, 5
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @scc_live_at_the_start() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(3)
+^label_LoopBeginL:
+  s10 = "st.s_cselect_b32"(1, 0, SCC0)
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @branch_into_the_loop
+# CHECK: .set sgprHiPrecParity, 5
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @branch_into_the_loop() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(4)
+  "st.s_cbranch_scc1"(label_middle, SCC0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+^label_middle:
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @two_entering_blocks
+# CHECK: s_mov_b32 s9, 5
+# CHECK-NEXT: s_cbranch_scc1 label_WmmaHiPrecPhase_0_dispatch
+# CHECK-NEXT: s_mov_b32 s9, 6
+# CHECK-NEXT: label_WmmaHiPrecPhase_0_dispatch:
+# CHECK-NEXT: s_cmp_eq_u32 s5, 0
+# CHECK-NEXT: s_cbranch_scc1 label_LoopBeginL
+# CHECK-NEXT: label_WmmaHiPrecPhase_0_label_LoopBeginL:
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[56:71], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_WmmaHiPrecPhase_0_label_LoopBeginL
+# CHECK-NEXT: s_branch label_LoopEndL
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: v_xor_b32 v56, -2139062144, v56
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[56:71], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginL
+# CHECK-NEXT: s_endpgm
+
+st.func @two_entering_blocks() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(5)
+  "st.s_cbranch_scc1"(label_LoopBeginL, SCC0)
+^label_other:
+  s9 = "st.s_mov_b32"(6)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @scc_live_after_toggle_in_loop: a toggle's SCC is read inside the loop, so removing the toggle
+# would change s_cselect_b32: nothing changes.
+# CHECK: s_mov_b32 s9, 7
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @scc_live_after_toggle_in_loop() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(7)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  s11 = "st.s_cselect_b32"(1, 0, SCC0)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @scc_live_after_toggle_at_exit: a toggle's SCC is read after leaving the loop: nothing changes.
+# CHECK: s_mov_b32 s9, 8
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @scc_live_after_toggle_at_exit() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(8)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  "st.s_cbranch_execnz"(label_LoopBeginL)
+^label_LoopEndL:
+  s11 = "st.s_cselect_b32"(1, 0, SCC0)
+  "st.s_endpgm"()
+}
+
+# @scc_unknown_after_function_end: the function ends without an s_endpgm while a toggle's SCC may still
+# be read by the code behind it: nothing changes.
+# CHECK: s_mov_b32 s9, 10
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_mov_b32 s11, 1
+
+st.func @scc_unknown_after_function_end() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(10)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  "st.s_cbranch_execnz"(label_LoopBeginL)
+^label_LoopEndL:
+  s11 = "st.s_mov_b32"(1)
+}

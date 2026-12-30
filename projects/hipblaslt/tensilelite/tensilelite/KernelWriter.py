@@ -1502,6 +1502,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         macCnt = countMFMA(macIterCode)
         assert macCnt % 2 == 0, "HalfPLR does not support odd number of matrix instructions"
         macToSchedule = macCnt // 2
+        if kernel.get("WmmaHiPrec", 0) == "DoubleStep":
+          # DoubleStep runs the tile's WMMAs twice per K step (two passes in the same order), so
+          # the first half of the fragments is last read half-way through pass 1, not pass 0.
+          assert macCnt % 4 == 0, "WmmaHiPrec DoubleStep with HalfPLR needs a multiple of 4 matrix instructions"
+          macToSchedule = macCnt * 3 // 4
         macItems = macIterCode.flatitems()
         while macItems:
           item = macItems.pop(0)
@@ -3315,6 +3320,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if not forceNoTileCode:
       module.add(self.graWorkGroup(kernel, tensorParametersA, tensorParametersB))
 
+    # FlipNegate: the wave's coin, before any WMMA of this tile.
+    if kernel.get("WmmaHiPrec", 0) == "FlipNegate":
+      module.add(self.wmmaHiPrecSetup(kernel))
 
     self.dontAppendCode = forceNoTileCode
 
@@ -8982,6 +8990,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           # label, while quietly leaving C un-zeroed from the second tile onwards.
           cloneList.append(rocisa.CloneSpec(name="InitCIterWmma",
                                             startLabel="label_LoopBeginL" + self.RAP_ITERN_SUFFIX))
+      if kernel.get("WmmaHiPrec", 0) == "FlipNegate":
+        # FlipNegate: one copy of the main loop per wave coin with the phase folded in, so the
+        # flip XORs come only on every other K step (RegionClonePass WmmaHiPrecPhase). The
+        # recipe leaves the loop unchanged when it does not qualify (e.g. an odd number of K
+        # steps per iteration).
+        cloneList.append(rocisa.CloneSpec(name="WmmaHiPrecPhase", startLabel="label_LoopBeginL"))
       stinky_module_options["CloneList"] = cloneList
       # Prefetch lead before its tensor_load, in WMMA windows. With HalfPLR the loop body holds
       # three TDM stages: measured best ~25 when A is sub-byte and ~30 otherwise on gfx1250
@@ -9009,6 +9023,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if girContract is not None:
         stinky_module_options["EnableGirFramePipeline"] = True
         stinky_module_options["EnableGirFrameWaitCntInsertion"] = True
+      # WmmaHiPrec: spread the operand-flip XORs over earlier WMMA windows.
+      # - DoubleStep, lead 48 + WmmaParentValuFirst: faster at MIWaveTile 8x8, and never slower
+      #   at 4x4 / 4x8 / 8x4. Smaller wave tiles (e.g. 1x8) are not measured, so they keep the
+      #   default.
+      # - FlipNegate, lead 48: faster at 8x8; at 4x4 / 4x8 / 8x4 the default is best.
+      # StinkyTofuParameters in the yaml still win.
+      # Only FlipNegate and DoubleStep kernels read MIWaveTile; kernels without it (e.g. non-MI) must not.
+      wmmaHiPrec = kernel.get("WmmaHiPrec", 0)
+      if wmmaHiPrec:
+        miwt = kernel["MIWaveTile"]
+        if wmmaHiPrec == "DoubleStep" and min(miwt[0], miwt[1]) >= 4:
+          stinky_module_options["WmmaParentValuLeadWindows"] = 48
+          stinky_module_options["WmmaParentValuFirst"] = True
+        elif wmmaHiPrec == "FlipNegate" and miwt[0] * miwt[1] >= 64:
+          stinky_module_options["WmmaParentValuLeadWindows"] = 48
       # logical-IR migration (Phase 4): hand the MXScaleVgprInterleave plan to the
       # StinkyTofu lowering pass that ports remapMXScaleInterleave. One entry per
       # interleaved MXS scale block: "<base>=<pieceSize>" (base = the regName the
@@ -9025,6 +9054,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         stinky_module_options["MxScaleInterleavePlan"] = ";".join(entries)
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
       stinky_module_options.update(stinky_overrides)
+      if wmmaHiPrec:
+        # wmmaHiPrecUnsign touches the accumulators right after the last WMMAs. A VALU needs at most 3
+        # slots behind the WMMAs that WmmaHiPrec accepts (FP8, BF8, FP4). The coexec rule of
+        # InsertCoexecHazardPass gives them behind the nearest WMMA only; this also covers an
+        # accumulator that an older one writes. gfx1250-strict runs FP8 / BF8 WMMAs at half rate, over
+        # 16 cycles; keep the 8 slots of a 16-cycle WMMA there. Overrides can only raise it.
+        minSlots = 8 if globalParameters.get("StinkyTofuArchName") == "gfx1250-strict" else 3
+        stinky_module_options["WmmaDToValuMinSlots"] = \
+          max(minSlots, stinky_module_options.get("WmmaDToValuMinSlots", 0))
       print2(f"StinkyTofu module options: {stinky_module_options}")
       # The CFG builder aborts the whole process on a label defined twice, taking
       # every other kernel of the run, or a test session, down with it. Fail only

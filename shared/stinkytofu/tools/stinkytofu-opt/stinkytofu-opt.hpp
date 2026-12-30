@@ -325,12 +325,24 @@ const std::vector<PassInfo> availablePasses = {
               hasPassArg(args, "sharedOrderCountFollowers"),
               hasPassArg(args, "xdlCountFromNextWmma"), hasPassArg(args, "ignoreWaitHide")});
      }},
-    {"InsertCoexecHazardPass", [](const auto&) { return createInsertCoexecHazardPass(); }},
+    // --InsertCoexecHazardPass[=minWmmaDToValuSlots]
+    {"InsertCoexecHazardPass",
+     [](const std::vector<std::string>& args) {
+         return createInsertCoexecHazardPass(args.empty() ? 0 : std::stoi(args[0]));
+     }},
     {"WmmaInPlaceAccumulationCheckPass",
      [](const auto&) { return createWmmaInPlaceAccumulationCheckPass(); }},
     {"RegionClonePass",
-     [](const auto&) {
-         return createRegionClonePass({CloneSpec{"InitCIterWmma", "label_LoopBeginL"}});
+     [](const std::vector<std::string>& args) {
+         // --RegionClonePass=noInitC,hiPrecPhase selects the jobs; the default is InitC only.
+         // hoistXors: hiPrecPhase moves up to 64 flip XORs per block.
+         std::vector<CloneSpec> jobs;
+         if (!hasPassArg(args, "noInitC"))
+             jobs.push_back(CloneSpec{"InitCIterWmma", "label_LoopBeginL"});
+         if (hasPassArg(args, "hiPrecPhase"))
+             jobs.push_back(CloneSpec{"WmmaHiPrecPhase", "label_LoopBeginL"});
+         return createRegionClonePass(std::move(jobs), /*hiPrecParitySgpr=*/-1,
+                                      hasPassArg(args, "hoistXors") ? 64 : 0);
      }},
 };
 
