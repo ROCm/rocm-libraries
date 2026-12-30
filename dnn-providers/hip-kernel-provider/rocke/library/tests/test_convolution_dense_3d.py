@@ -38,6 +38,7 @@ PLANS = {
         None,
         None,
         None,
+        None,
     ],
     ("fwd", 2, 3, 42, 42, 384, 384): [
         (36, 7962624, 0),
@@ -48,6 +49,7 @@ PLANS = {
         (72, 7962624, 0),
         (432, 7962624, 29491200),
         (48, 7962624, 0),
+        None,
         None,
         None,
         None,
@@ -64,6 +66,7 @@ PLANS = {
         (920, 552960, 0),
         None,
         None,
+        None,
     ],
     ("fwd", 1, 6, 322, 322, 96, 3): [
         None,
@@ -77,6 +80,7 @@ PLANS = {
         None,
         (920, 184320, 0),
         (800, 184320, 0),
+        (800, 92160, 0),
     ],
     ("dgrad", 1, 4, 160, 160, 192, 192): [
         None,
@@ -199,6 +203,8 @@ def test_foreign_labels_are_refused(old, new):
         ((1, 6, 34, 34, 64, 96), {"kw16": 3, "wp": 8}),  # registers
         ((1, 6, 34, 34, 64, 128), {"kw16": 2, "k4w": True, "split": 6}),
         ((8, 40, 2002, 2002, 64, 128), {"kw16": 2, "k4w": True}),  # i32 bytes
+        # one K wave holds at most 16 channels
+        ((1, 6, 34, 34, 64, 128), {"kw16": 2, "wp": 7, "k1w": True}),
         # partials of fewer than 16 channels
         ((1, 6, 34, 34, 384, 12), {"kw16": 1, "k_small": True, "split": 3}),
     ],

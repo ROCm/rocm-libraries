@@ -138,17 +138,20 @@ class Rr3dSpec:
     # K <= 16 output channels, any count: element stores of the first K tile,
     # masked by K (the weight format zero-pads the rest); K = 16 with split
     k_small: bool = False
+    # one wave along K and four along the rows (k_small): no wave spends its
+    # MFMAs on output channels nobody stores
+    k1w: bool = False
 
     def __post_init__(self) -> None:
         require_annotated_bool_fields(self)
 
     @property
     def nwk(self) -> int:
-        return 4 if self.k4w else 2
+        return 4 if self.k4w else 1 if self.k1w else 2
 
     @property
     def tp(self) -> int:
-        return self.wp if self.k4w else 2 * self.wp
+        return self.wp * (1 if self.k4w else 4 if self.k1w else 2)
 
     @property
     def tk(self) -> int:
@@ -173,6 +176,7 @@ class Rr3dSpec:
                 "chk": self.chunk,
                 "c32": self.c32,
                 "ks": self.k_small,
+                "k1w": self.k1w,
                 "zs": p.kz == 1,
                 "bf16": p.dtype == "bf16",
             },
@@ -223,6 +227,8 @@ def rr3d_reason(spec: Rr3dSpec, arch: str = "gfx950") -> "str | None":
         return "kz must be 3, or 1 (stacked depth taps)"
     if spec.k_small and (p.K > 16 or (spec.split > 1 and p.K != 16)):
         return "k_small: K <= 16, exactly 16 with split"
+    if spec.k1w and (spec.k4w or not spec.k_small):
+        return "k1w needs k_small and excludes k4w"
     if spec.kw16 not in ((1,) if spec.k_small else (2, 3)):
         return "kw16 must be 2 or 3 (exactly 1 with k_small)"
     if not 4 <= spec.wp <= (8 if spec.kw16 == 3 else 11):
@@ -563,6 +569,9 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
     grp = b.div(wave, ci(4))
     if spec.k4w:
         wr, wq, wk = c0, b.mod(wave, c2), b.div(wave, c2)
+    elif spec.k1w:
+        wr = b.add(b.mod(wave, c2), b.mul(grp, c2))
+        wq, wk = b.mod(b.div(wave, c2), c2), c0
     else:
         wr, wq, wk = b.mod(wave, c2), b.mod(b.div(wave, c2), c2), grp
     wq4 = b.mod(wave, ci(4))

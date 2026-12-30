@@ -46,7 +46,7 @@ ENGINES = {
 STACK_CHANNELS = 16
 
 _INT_KNOBS = ("kw16", "wp", "split")
-_FLAG_KNOBS = ("k4w", "chunk", "c32", "k_small", "zs")
+_FLAG_KNOBS = ("k4w", "chunk", "c32", "k_small", "k1w", "zs")
 
 _KNOBS = (
     # K a multiple of 128.
@@ -73,6 +73,8 @@ _KNOBS = (
     "dgrad-kw16=3-wp=7-zs=true",
     # 16 layer input channels on small maps.
     "dgrad-kw16=1-wp=5-split=3-k_small=true",
+    # At most 16 output channels, one wave along K.
+    "fwd-kw16=1-wp=4-c32=true-k_small=true-k1w=true",
 )
 LABELS = tuple(LABEL_PREFIX + k + LABEL_SUFFIX for k in _KNOBS)
 

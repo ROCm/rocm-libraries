@@ -5,7 +5,8 @@
 
 The catalog is ``LABELS`` of rocKE's ``builders/common/convolution_dense_3d.py``. One
 descriptor file per launch sequence goes into each bundle's root (small, kept in git):
-``<bundle>_3d_dense_<plain|fold|stack>.kdp.json``. The metadata fields the engines'
+``<bundle>_3d_dense_<plain|fold|stack>.kdp.json``, and the plain sequence's ``k1w``
+cells in ``.._plain_k1w.kdp.json``. The metadata fields the engines'
 matchers do not read are ranking features, at a neutral value but for the tile.
 
     python tools/make_conv3d_dense_kdp.py --rocke "$ROCKE" --descriptors "$DESC"/rocKE
@@ -94,6 +95,7 @@ def main() -> None:
                 sys.exit(f"refused: {label}: {why}")
             launches = spec.launches()
             kind = next((k for k in ("fold", "stack") if k in launches), "plain")
+            kind += "_k1w" if spec.parts().get("k1w") else ""
             packs.setdefault(kind, []).append(_kernel(bundle, neutral, spec, ordinal))
         for kind, kernels in packs.items():
             name = f"hipkernel:{bundle.name}_3d_dense_{kind}"
@@ -103,7 +105,9 @@ def main() -> None:
                 "name": name,
                 "matchers": [load("kernel_dtype_matches_graph.umd.json")["id"]],
                 "engine": engine,
-                "dispatch": load(f"{bundle.name}_3d_dense_{kind}.udd.json")["id"],
+                "dispatch": load(
+                    f"{bundle.name}_3d_dense_{kind.removesuffix('_k1w')}.udd.json"
+                )["id"],
                 "provenance": {
                     "specialization_contract": {
                         "schema_version": 1,
