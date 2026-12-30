@@ -903,9 +903,10 @@ TEST(TestGfx950ConvWgradGeometry, ImplicitSplitKOutsideItsStageRangeIsRefused)
     EXPECT_EQ(wgrad::resolveWgradSplitK(problem, *geometry, single), std::optional<int64_t>(1));
 }
 
-// On a batch slice a two-stage Stage 1 slice sums at most TWO_STAGE_NUMERICS_CHAIN reduction
-// rows: the floor is the fewest such slices, capped at TWO_STAGE_NUMERICS_MAX_SPLIT_K, and the
-// slice's degree is the cost model's raised to it. A whole batch within the ABI and a ws-store
+// On a batch slice of up to 2^21 rows a two-stage Stage 1 slice sums at most
+// TWO_STAGE_NUMERICS_CHAIN of them: the floor is the fewest such slices, capped at
+// TWO_STAGE_NUMERICS_MAX_SPLIT_K (longer reductions run longer slices), and the slice's degree
+// is the cost model's raised to it. A whole batch within the ABI and a ws-store
 // instance (at most its slabs) keep the cost model's degree, and a floor past the z budget
 // refuses the instance.
 TEST(TestGfx950ConvWgradGeometry, ABatchSliceHoldsEachTwoStageSliceToTheMeasuredChain)

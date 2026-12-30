@@ -991,15 +991,21 @@ inline std::optional<int64_t> selectSplitKDegree(int64_t m,
 /// batch's reduction (N * Ho * Wo, millions of rows): one near zero is the difference of fp32
 /// running sums far larger than itself, and a long Stage 1 slice rounds it past the 16-bit
 /// tolerance of a float64 reference. Measured on gfx950: at the cost model's degree every
-/// two-stage instance missed that tolerance on such batches, and with each Stage 1 slice of a
-/// batch slice summing at most TWO_STAGE_NUMERICS_CHAIN rows (at most
-/// TWO_STAGE_NUMERICS_MAX_SPLIT_K slices) they met it. A whole batch within the ABI keeps the
-/// cost model's degree: there the floor was measured to cost tolerance, not gain it.
+/// two-stage instance missed that tolerance on such batches, and at this floor they met it. A
+/// Stage 1 slice sums at most TWO_STAGE_NUMERICS_CHAIN rows while the batch slice reduces at
+/// most TWO_STAGE_NUMERICS_CHAIN * TWO_STAGE_NUMERICS_MAX_SPLIT_K = 2M (2^21) rows. Past that
+/// the degree stays at the cap and the slices grow with the reduction: 2304 rows each on the
+/// 4 x 768 x 768 slices the floor was measured on, up to about 8192 on the longest batch slice
+/// the i32 ABI admits at K = 128. The floor bounds no slice there, so it is not a proof of the
+/// tolerance: the kernels a validation sweep finds missing it are refused by problem
+/// (ConvWgradNumericsRefusal.hpp). A whole batch within the ABI keeps the cost model's degree:
+/// there the floor was measured to cost tolerance, not gain it.
 constexpr int64_t TWO_STAGE_NUMERICS_CHAIN = 2048;
 constexpr int64_t TWO_STAGE_NUMERICS_MAX_SPLIT_K = 1024;
 
 /// The smallest two-stage degree whose slices sum at most TWO_STAGE_NUMERICS_CHAIN rows of a
-/// @p reduction (N * Ho * Wo) long reduction, capped at TWO_STAGE_NUMERICS_MAX_SPLIT_K.
+/// @p reduction (N * Ho * Wo) long reduction, capped at TWO_STAGE_NUMERICS_MAX_SPLIT_K: past
+/// 2^21 rows the capped degree leaves longer slices.
 inline int64_t twoStageNumericsFloor(int64_t reduction)
 {
     return std::min(TWO_STAGE_NUMERICS_MAX_SPLIT_K,
@@ -1013,9 +1019,10 @@ inline int64_t twoStageNumericsFloor(int64_t reduction)
 /// (the Python resolver raises) and for a two_stage instance the cost model cannot split at
 /// all (see selectSplitKDegree) -- a real "this instance cannot run this problem" refusal,
 /// not a degree. On a batch slice (@p batchSlice, batchSplitPlan) a two-stage instance's
-/// degree is raised to the numerics floor (twoStageNumericsFloor); a floor past the z budget
-/// has no degree, since a clamped floor would leave longer slices. The Python adapter plans
-/// no batch slices.
+/// degree is raised to the numerics floor (twoStageNumericsFloor, itself capped at
+/// TWO_STAGE_NUMERICS_MAX_SPLIT_K); a floor past the z budget has no degree: a grouped
+/// problem's budget can sit far below the cap, and its slices would grow past any length the
+/// floor was measured at. The Python adapter plans no batch slices.
 inline std::optional<int64_t> resolveWgradSplitK(const Problem& p,
                                                  const Geometry& g,
                                                  const ImplicitInstance& instance,
