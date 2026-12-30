@@ -101,13 +101,13 @@ bool Valid(const Config& c, int q, int k)
     return below_right && (above_left || (c.has_sink && k < c.sink));
 }
 
-template <bool Mask, bool HasSink, bool Lse>
+template <bool Mask, bool HasSink, bool Lse, bool Group = false>
 void Launch(const Config& c, fmha_fwd_args args)
 {
-    using Base = typename ck_tile::test::Model<kD, false, Mask, Lse, Data, kN, kDv, kM>::Problem;
-    // The padding of the generated batch-mode instances: D192 and D256 do not pad the sequences,
-    // which partial tiles do not need, and D64 and D256 do not pad the head dims.
-    constexpr bool kPadSeqLen  = kD == 64 || kD == 128;
+    using Base = typename ck_tile::test::Model<kD, Group, Mask, Lse, Data, kN, kDv, kM>::Problem;
+    // The padding of the generated instances: D192 and D256 do not pad the sequences in batch
+    // mode, which partial tiles do not need, and D64 and D256 do not pad the head dims.
+    constexpr bool kPadSeqLen  = Group || kD == 64 || kD == 128;
     constexpr bool kPadHeadDim = kD == 128 || kD == 192;
     using Traits               = ck_tile::TileFmhaTraits<kPadSeqLen,
                                                          kPadSeqLen,
@@ -135,7 +135,7 @@ void Launch(const Config& c, fmha_fwd_args args)
                                           float,
                                           Data,
                                           typename Base::BlockFmhaShape,
-                                          false,
+                                          Group,
                                           ck_tile::ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
                                           ck_tile::SimplifiedGenericAttentionMask<Mask>,
                                           false,
@@ -180,9 +180,9 @@ void Launch(const Config& c, fmha_fwd_args args)
     const bool finite_virtual_sink = args.sink_ptr != nullptr;
     std::cout << "sink_kernel=qr_tdm_sched dtype=" << kDtype << " dq=" << kD << " m=" << kM
               << " n=" << kN << " mask=" << Mask << " token_sink=" << HasSink << " lse=" << Lse
-              << " virtual_sink=" << finite_virtual_sink << " occupancy=" << Kernel::kBlockPerCu
-              << " grid=" << grids.x << ',' << grids.y << ',' << grids.z
-              << " folded_scale=" << kargs.scale_s << '\n';
+              << " group=" << Group << " virtual_sink=" << finite_virtual_sink
+              << " occupancy=" << Kernel::kBlockPerCu << " grid=" << grids.x << ',' << grids.y
+              << ',' << grids.z << " folded_scale=" << kargs.scale_s << '\n';
     const ck_tile::stream_config stream{nullptr, false, 0, 0, 1};
     if(finite_virtual_sink)
     {
@@ -376,6 +376,140 @@ int CheckSink(const Config& c)
     return pass ? 0 : 1;
 }
 
+// Group mode with a sink logit: sequences of different lengths one after the other, bshd.
+template <bool Mask>
+void CheckGroupSink()
+{
+    namespace reference  = ck_tile::test::reference;
+    constexpr int kHeads = 4, kKvHeads = 2;
+    // A partial last query tile, exactly 128 rows, and a single row.
+    const std::vector<int> lengths_q{200, 128, 1};
+    const std::vector<int> lengths_k{600, 130, 37};
+    const int batch = static_cast<int>(lengths_q.size());
+    std::vector<std::int32_t> starts_q{0}, starts_k{0};
+    for(int i = 0; i < batch; ++i)
+    {
+        starts_q.push_back(starts_q[i] + lengths_q[i]);
+        starts_k.push_back(starts_k[i] + lengths_k[i]);
+    }
+    auto make_input = [](int rows, int heads, int dim, int phase) {
+        std::vector<Data> values(static_cast<std::size_t>(rows) * heads * dim);
+        for(int s = 0; s < rows; ++s)
+            for(int h = 0; h < heads; ++h)
+                for(int d = 0; d < dim; ++d)
+                    values[Offset(0, h, s, d, heads, rows, dim, false)] =
+                        ck_tile::type_convert<Data>(0.4f *
+                                                    std::sin((s + 1) * (0.061f + phase * 0.017f) +
+                                                             (d + 1) * 0.137f + h * 0.53f));
+        return values;
+    };
+    const auto q = make_input(starts_q.back(), kHeads, kD, 0);
+    const auto k = make_input(starts_k.back(), kKvHeads, kD, 1);
+    const auto v = make_input(starts_k.back(), kKvHeads, kDv, 2);
+    std::vector<Data> o(static_cast<std::size_t>(starts_q.back()) * kHeads * kDv,
+                        ck_tile::type_convert<Data>(std::numeric_limits<float>::quiet_NaN()));
+    const std::vector<float> sinks{-0.7f, 0.3f, 3.2f, 5.1f};
+    Buffer<Data> qb(q.size()), kb(k.size()), vb(v.size()), ob(o.size());
+    Buffer<float> sb(sinks.size());
+    Buffer<std::int32_t> sqb(starts_q.size()), skb(starts_k.size());
+    qb.Upload(q);
+    kb.Upload(k);
+    vb.Upload(v);
+    ob.Upload(o);
+    sb.Upload(sinks);
+    sqb.Upload(starts_q);
+    skb.Upload(starts_k);
+
+    Config c{.left         = -1,
+             .right        = Mask ? 0 : -1,
+             .sink         = 0,
+             .b            = batch,
+             .h            = kHeads,
+             .hk           = kKvHeads,
+             .masked       = Mask,
+             .has_sink     = false,
+             .bottom_right = Mask,
+             .lse          = false,
+             .sink_logit   = true};
+    fmha_fwd_args args{};
+    args.q_ptr             = qb.ptr;
+    args.k_ptr             = kb.ptr;
+    args.v_ptr             = vb.ptr;
+    args.o_ptr             = ob.ptr;
+    args.sink_ptr          = sb.ptr;
+    args.seqstart_q_ptr    = sqb.ptr;
+    args.seqstart_k_ptr    = skb.ptr;
+    args.seqlen_q          = starts_q.back();
+    args.seqlen_k          = starts_k.back();
+    args.max_seqlen_q      = *std::max_element(lengths_q.begin(), lengths_q.end());
+    args.hdim_q            = kD;
+    args.hdim_v            = kDv;
+    args.batch             = batch;
+    args.nhead_q           = kHeads;
+    args.nhead_k           = kKvHeads;
+    args.scale_s           = c.scale;
+    args.stride_q          = kHeads * kD;
+    args.stride_k          = kKvHeads * kD;
+    args.stride_v          = kKvHeads * kDv;
+    args.stride_o          = kHeads * kDv;
+    args.nhead_stride_q    = kD;
+    args.nhead_stride_k    = kD;
+    args.nhead_stride_v    = kDv;
+    args.nhead_stride_o    = kDv;
+    args.window_size_left  = c.left;
+    args.window_size_right = c.right;
+    args.mask_type = static_cast<int>(ck_tile::GenericAttentionMaskEnum::MASK_FROM_BOTTOM_RIGHT);
+    Launch<Mask, false, false, true>(c, args);
+    ob.Download(o);
+
+    auto decode = [](const std::vector<Data>& input) {
+        std::vector<float> output(input.size());
+        std::transform(input.begin(), input.end(), output.begin(), [](Data value) {
+            return ck_tile::type_convert<float>(value);
+        });
+        return output;
+    };
+    const auto q_float = decode(q), k_float = decode(k), v_float = decode(v), o_float = decode(o);
+    auto view = [](const std::vector<float>& values, int start, int heads, int dim) {
+        return reference::FloatView{values.data(),
+                                    values.size(),
+                                    static_cast<std::size_t>(start) * heads * dim,
+                                    static_cast<std::size_t>(dim),
+                                    static_cast<std::size_t>(heads) * dim,
+                                    1};
+    };
+    std::vector<reference::Sequence> sequences;
+    std::vector<reference::Output> outputs;
+    for(int i = 0; i < batch; ++i)
+    {
+        c.sq = lengths_q[i];
+        c.sk = lengths_k[i];
+        reference::Sequence input;
+        input.q               = view(q_float, starts_q[i], kHeads, kD);
+        input.k               = view(k_float, starts_k[i], kKvHeads, kD);
+        input.v               = view(v_float, starts_k[i], kKvHeads, kDv);
+        input.query_length    = c.sq;
+        input.key_length      = c.sk;
+        input.query_heads     = kHeads;
+        input.kv_heads        = kKvHeads;
+        input.query_dimension = kD;
+        input.value_dimension = kDv;
+        input.score_scale     = c.scale;
+        input.sink_logits     = {sinks.begin(), sinks.end()};
+        input.is_masked       = [c](std::size_t query, std::size_t key) {
+            return !Valid(c, static_cast<int>(query), static_cast<int>(key));
+        };
+        sequences.push_back(std::move(input));
+        outputs.push_back({view(o_float, starts_q[i], kHeads, kDv), std::nullopt});
+    }
+    const auto expected = reference::Compute(sequences);
+    const reference::AccuracyContract contract{std::is_same_v<Data, ck_tile::half_t> ? 10 : 7, kN};
+    const auto metrics = reference::Compare(sequences, expected, outputs, {}, contract);
+    EXPECT_EQ(metrics.checked_rows, static_cast<std::size_t>(starts_q.back()) * kHeads);
+    EXPECT_TRUE(metrics.passed) << "max_o=" << metrics.max_abs_error
+                                << " relative_l2=" << metrics.relative_rms_error;
+}
+
 namespace {
 struct SinkCase
 {
@@ -448,6 +582,11 @@ TEST_P(QrTdmSchedSink, DirectPaddedBatch)
     SCOPED_TRACE(kSinkCases[case_index].name);
     EXPECT_EQ(CheckSink(config), 0);
 }
+class QrTdmSchedGroupSink : public ck_tile::test::Gfx125FmhaTest
+{
+};
+TEST_F(QrTdmSchedGroupSink, Dense) { CheckGroupSink<false>(); }
+TEST_F(QrTdmSchedGroupSink, BottomRightCausal) { CheckGroupSink<true>(); }
 INSTANTIATE_TEST_SUITE_P(
     VirtualAndRealPrefix,
     QrTdmSchedSink,

@@ -2289,8 +2289,8 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
 
     // On < 256-CU partitions (such as 96-CU DPX), also execute cases sized for 256-CU wave limits
     // under ScopedFmhaFwdTestTopologyOverride{256u, 8u} so their target expected_n tiles run on
-    // GPU.
-    if(properties.multiProcessorCount < 256 && !c.virtual_sink &&
+    // GPU. A batch launch that takes the M64 tile there has no expected_n.
+    if(properties.multiProcessorCount < 256 && !c.virtual_sink && !takes_batch_m64(256) &&
        actual_key_tile != static_cast<std::size_t>(c.expected_n) &&
        value_pattern == ValuePattern::Signed)
     {
