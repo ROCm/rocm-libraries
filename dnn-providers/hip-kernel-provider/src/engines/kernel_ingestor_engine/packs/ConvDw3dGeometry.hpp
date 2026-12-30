@@ -41,6 +41,8 @@ struct Instance
     int64_t planes = 1;
     /// wgrad: one workgroup per channel and depth tap.
     bool splitZ = false;
+    /// wgrad: the next unit's loads are issued before the current unit is computed (same launch).
+    bool prefetch = false;
 
     int64_t blockThreads() const
     {
@@ -122,12 +124,14 @@ inline std::optional<Instance> parseInstance(std::string_view id)
         return std::nullopt;
     }
     s.splitZ = eat(id, "-sz");
+    s.prefetch = eat(id, "-pf");
     const auto positive = [](const std::array<int64_t, 3>& v) {
         return std::all_of(v.begin(), v.end(), [](int64_t e) { return e >= 1; });
     };
     if(!id.empty() || !positive(s.filter) || !positive(s.stride) || !positive(s.tile)
        || !positive(s.rep) || s.planes < 1
-       || (s.splitZ && s.direction != conv_aot::Direction::WGRAD))
+       || (s.splitZ && s.direction != conv_aot::Direction::WGRAD)
+       || (s.prefetch && s.direction != conv_aot::Direction::WGRAD))
     {
         return std::nullopt;
     }

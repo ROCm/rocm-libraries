@@ -62,6 +62,16 @@ TEST(TestConvDw3dGeometry, PlansTheLaunchOfEachDirection)
     EXPECT_EQ(split->grid, (std::array<int64_t, 3>{64, 3, 1}));
     EXPECT_EQ(split->block, 1024);
     EXPECT_EQ(split->args[2], 2 * 64 * 27);
+
+    // The prefetching wgrad kernel launches like the plain one.
+    const auto ahead = dw3::parseInstance(
+        "conv3d_dw-wgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t16x16x32-b2x1x4-pl1-sz-pf");
+    ASSERT_TRUE(ahead);
+    EXPECT_TRUE(ahead->prefetch);
+    const auto prefetched = dw3::plan(*ahead, graph(Direction::WGRAD, 2, 64, {32, 28, 28}, 1));
+    ASSERT_TRUE(prefetched);
+    EXPECT_EQ(prefetched->grid, (std::array<int64_t, 3>{64, 3, 1}));
+    EXPECT_EQ(prefetched->block, 1024);
 }
 
 TEST(TestConvDw3dGeometry, RefusesWhatTheKernelsDoNotCover)
@@ -94,6 +104,8 @@ TEST(TestConvDw3dGeometry, ParsesOnlyItsOwnIds)
                           "conv3d_dw-fwd-fp16-f3x3x3-s1x1x1-p1x1x1-t8x8x8-b2x2x4-pl2-sz",
                           "conv3d_dw-fwd-fp16-f3x3x3-s1x1x1-p1x1x1-t8x8x0-b2x2x4-pl2",
                           "conv3d_dw-fwd-fp16-f3x3x3-s1x1x1-p1x1x1-t8x8x8-b2x2x4-pl2-x",
+                          "conv3d_dw-fwd-fp16-f3x3x3-s1x1x1-p1x1x1-t8x8x8-b2x2x4-pl2-pf",
+                          "conv3d_dw-wgrad-fp16-f3x3x3-s1x1x1-p1x1x1-t8x8x8-b2x2x4-pl2-pf-sz",
                           "fwd-direct_nchw_dw_fwd-fp16"})
     {
         EXPECT_FALSE(dw3::parseInstance(id)) << id;
