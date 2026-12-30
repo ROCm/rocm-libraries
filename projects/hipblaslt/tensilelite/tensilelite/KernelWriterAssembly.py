@@ -3370,7 +3370,9 @@ class KernelWriterAssembly(KernelWriter):
     early, so stopping early cannot drop such a kernel either.
 
     Raising before the verdict settles costs nothing: no StinkyTofu backend
-    reaches a PLSIN kernel, so it never defers.
+    reaches a PLSIN kernel, so it never defers. Under force-apply register
+    allocation, which may still settle the verdict, subtileOverflowIsFatal is
+    False and the normal rejection path reports it.
     """
     if not self.states.subtileOverflowIsFatal:
       return

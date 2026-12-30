@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Tuple
 
 from ...Common import roundUpToNearestMultiple
-from .Kernel import TileInfo, selectABGeometry, selectDGeometry, selectMXScaleGeometry
+from .Kernel import TileInfo, selectABGeometry, selectDGeometry, selectMXScaleGeometry, usesLds
 from .SubtileTLUSwizzle import swizzlePadPerStrip
 
 # A GR load round covers one MMA tile in M and two in K; when four or more waves
@@ -208,10 +208,15 @@ def computeLdsLayout(tileInfos: Dict[str, TileInfo], kernel: dict, archCaps) -> 
   ldsRowBankSize = archCaps["LDSBankCount"] * archCaps["LDSBankWidth"]
   macroTiles = {'A': kernel["MacroTile0"], 'B': kernel["MacroTile1"]}
 
-  sizes = [(tc,
-            subtileRegionSize(tileInfos[tc], macroTiles[tc], ldsRowBankSize),
-            subtileGroupStride(tileInfos[tc], macroTiles[tc], ldsRowBankSize))
-           for tc in _AB_OPERANDS]
+  # A loaded directly into VGPRs (DirectToVgprA) is never staged through LDS, so it gets no region.
+  sizes = []
+  for tc in _AB_OPERANDS:
+    if not usesLds(kernel, tc):
+      sizes.append((tc, 0, 0))
+      continue
+    sizes.append((tc,
+                  subtileRegionSize(tileInfos[tc], macroTiles[tc], ldsRowBankSize),
+                  subtileGroupStride(tileInfos[tc], macroTiles[tc], ldsRowBankSize)))
   # Scale regions are sized as a pair, so scales on one side only get no region
   # here -- initSubtileInfos builds a TileInfo per scaled operand regardless.
   if all(mxBlockOf(kernel, tc) > 0 for tc in _AB_OPERANDS):

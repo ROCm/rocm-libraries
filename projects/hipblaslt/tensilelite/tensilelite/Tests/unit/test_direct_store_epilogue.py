@@ -187,7 +187,13 @@ _CONFIGS = {
   "mt48x16x256_nonpow2": ({}, [16, 16, 128, 1, 1, 3, 1, 1, 1], 256, 3, 1, [16, 4, 1], {}),
   "mt96x32x256_4w": ({}, [16, 16, 128, 1, 1, 3, 1, 2, 2], 256, 3, 1, [64, 4, 1], {}),
   "mt256x256x256_4w": ({}, [16, 16, 128, 1, 1, 8, 8, 2, 2], 256, 1, 1, [64, 4, 1], {}),
+  # No shipped or YAML solution combines the two, so this is its only coverage.
+  "mt32x32x256_pgr2_dtva": ({"SwizzleTensorA": True}, [16, 16, 128, 1, 1, 1, 1, 2, 2], 256, 2, 1,
+                            [64, 4, 1], {"DirectToVgprA": True, "DirectToLds": 1, "PostLoopStoreInNll": False,
+                                         "AssertSummationElementMultiple": 128,
+                                         "AssertFree0ElementMultiple": 16}),
 }
+_DTVA_CONFIG = "mt32x32x256_pgr2_dtva"
 
 
 def _config(name, directStore):
@@ -225,7 +231,7 @@ def _emit(tmp_path_factory, name, directStore):
   return _cache[key]
 
 
-@pytest.fixture(params=list(_CONFIGS))
+@pytest.fixture(params=[name for name in _CONFIGS if name != _DTVA_CONFIG])
 def configName(request):
   return request.param
 
@@ -290,6 +296,15 @@ def test_arm_adds_no_bounds_checks_to_the_kernel(tmp_path_factory, configName):
 
 def test_on_kernel_assembles(tmp_path_factory, configName):
   base, src = _emit(tmp_path_factory, configName, True)
+  assert_assembles(src, base)
+
+
+def test_direct_to_vgpr_a_kernel_keeps_the_direct_arm_and_assembles(tmp_path_factory):
+  base, src = _emit(tmp_path_factory, _DTVA_CONFIG, True)
+  assert "_DTVA1_" in src and "_DSE1_" in src
+  assert src.count("label_GenericEpilogue:") == 1
+  assert src.count("label_DirectStoreEnd:") == 1
+  assert "buffer_store" in _arm(src)
   assert_assembles(src, base)
 
 

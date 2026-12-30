@@ -179,6 +179,9 @@ def validateSubtileGRKPartition(state, printRejectionReason):
   # deadlock at module-load time if imported from Solution.py's top level.
   from ...Components.Subtile.Kernel import selectABGeometry, TileInfo
   for tc in ("A", "B"):
+    # A loaded straight into VGPRs has no LDS strips and no cooperative global read to break.
+    if tc == "A" and state["DirectToVgprA"]:
+      continue
     tileInfo = TileInfo(selectABGeometry(state, tc), tc, None, state)
     stack = int(tileInfo.subtileShape[0])
     mtTiles = int(tileInfo.macroTile // state["MatrixInstM"])

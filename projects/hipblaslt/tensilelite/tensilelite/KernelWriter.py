@@ -76,6 +76,7 @@ from .Components.TDMFuse import (tdmFusedGroups, tdmGroupWaveRanges, tdmGrouping
                                  tdmLiveScales, tdmStashedMembers, TDM_GROUPING_DEFAULT)
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
+from .Components.Subtile.SubtileDTVEmit import initDtvOffsets
 from .Components.Subtile.SubtileLdsBuffers import rotatesLdsBuffers, rotationSgprNames
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
 from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
@@ -202,12 +203,13 @@ def moveIntoNoDsSpread(module):
 def subtileOverflowIsFatal(kernel):
   """Whether a register overflow of this kernel must be reported instead of dropping the kernel.
 
-  A subtile kernel with PostLoopStoreInNll, PrefetchGlobalRead 3 or PrefetchLocalRead >= 2 must exit
-  (library builds) or raise (tuning, the candidate is dropped) on a register overflow, not be
-  emitted as an empty shell and silently dropped from a library.
+  A subtile kernel with PostLoopStoreInNll, DirectToVgprA, PrefetchGlobalRead 3 or PrefetchLocalRead
+  >= 2 must exit (library builds) or raise (tuning) on a register overflow, not be emitted as an
+  empty shell and silently dropped from a library.
   """
-  return bool(kernel["UseSubtileImpl"] and (kernel["PostLoopStoreInNll"] or kernel["PrefetchGlobalRead"] >= 3
-                                            or kernel["PrefetchLocalRead"] >= 2))
+  return bool(kernel["UseSubtileImpl"]
+              and (kernel["PostLoopStoreInNll"] or kernel["DirectToVgprA"] or kernel["PrefetchGlobalRead"] >= 3
+                   or kernel["PrefetchLocalRead"] >= 2))
 
 
 def clusterBarrierSplitWaveLoop(kernel):
@@ -6091,6 +6093,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if not hasTDM:
       module.add(graTileAssignment(self, kernel))
       module.add(emitLsuGroupKOffset(self, kernel))
+    if atileInfo.isDirectToVgpr:
+      module.add(initDtvOffsets(self, kernel, atileInfo, atileInfo.dtvOffsets))
 
     # Pre-loop scheduling (Change A): the A/B and scale LDS read-address setup
     # (lraTileAssignment -> v9/v14, the DTL swap-vgpr init that READS v9/v14, and
@@ -9370,7 +9374,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # NLL. Solution-level gating already narrowed this to eligible configs; here we
     # just snapshot it and reset the per-kernel "already injected" flag.
     self.states.postLoopStoreInNll = kernel["PostLoopStoreInNll"]
-    self.states.subtileOverflowIsFatal = subtileOverflowIsFatal(kernel)
+    # Register allocation in force-apply mode may still settle an overflow verdict, so it stays deferred then.
+    self.states.subtileOverflowIsFatal = (subtileOverflowIsFatal(kernel)
+                                          and self.stinkyTofuRegisterAllocationMode(kernel) < 3)
     self.states.postLoopStoreInjected = False
     # Step 4b-2: set True once SrdD's value is computed before the main loop, so
     # the post-loop store-init emits only the C channel (D already done) instead

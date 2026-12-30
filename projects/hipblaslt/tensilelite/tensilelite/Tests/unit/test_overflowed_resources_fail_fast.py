@@ -356,21 +356,23 @@ def test_overflowed_resources_is_set_only_through_the_stopping_setter():
     assert _DIRECT_ASSIGNMENT_ALLOWLIST - found == set(), "stale allowlist entry"
 
 
-@pytest.mark.parametrize("subtile, plsin, pgr, plr, fatal", [
-    (True, True, 1, 1, True),
-    (True, False, 1, 2, True),
-    (True, False, 1, 3, True),
-    (True, False, 3, 1, True),
-    (True, False, 2, 1, False),
-    (True, False, 1, 0, False),
-    (True, False, 1, 1, False),
-    (False, True, 1, 1, False),
-    (False, False, 3, 1, False),
-    (False, False, 1, 2, False),
+@pytest.mark.parametrize("subtile, plsin, dtva, pgr, plr, fatal", [
+    (True, True, False, 1, 1, True),
+    (True, False, True, 1, 1, True),
+    (True, False, False, 1, 2, True),
+    (True, False, False, 1, 3, True),
+    (True, False, False, 3, 1, True),
+    (True, False, False, 2, 1, False),
+    (True, False, False, 1, 0, False),
+    (True, False, False, 1, 1, False),
+    (False, True, False, 1, 1, False),
+    (False, False, True, 1, 1, False),
+    (False, False, False, 3, 1, False),
+    (False, False, False, 1, 2, False),
 ])
-def test_only_a_subtile_plsin_pgr3_or_deep_plr_kernel_overflow_is_fatal(subtile, plsin, pgr, plr, fatal):
-    kernel = {"UseSubtileImpl": subtile, "PostLoopStoreInNll": plsin, "PrefetchGlobalRead": pgr,
-              "PrefetchLocalRead": plr}
+def test_only_a_subtile_plsin_dtva_pgr3_or_deep_plr_kernel_overflow_is_fatal(subtile, plsin, dtva, pgr, plr, fatal):
+    kernel = {"UseSubtileImpl": subtile, "PostLoopStoreInNll": plsin, "DirectToVgprA": dtva,
+              "PrefetchGlobalRead": pgr, "PrefetchLocalRead": plr}
     assert subtileOverflowIsFatal(kernel) is fatal
 
 
@@ -440,3 +442,32 @@ def test_kernel_generation_sets_the_fatal_overflow_state_from_the_kernel(monkeyp
     emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 4, 4, 2, 2], 128, 2,
          PostLoopStoreInNll=plsin, PrefetchLocalRead=1, StreamK=3, GlobalSplitU=0)
     assert seen == [plsin]
+
+
+@pytest.mark.parametrize("mode, fatal", [(2, True), (3, False)])
+def test_force_apply_register_allocation_keeps_a_subtile_overflow_verdict_deferred(
+        monkeypatch, gp_gfx950, gfx950_iim, assembler, mode, fatal):
+    """Mode 3 may still settle an overflow verdict, so only the lower modes make a fused kernel's overflow fatal."""
+    from subtile_mxfp8_odd_test_helpers import emit
+
+    seen = []
+    handle = KernelWriterAssembly.handleSubtileRegisterOverflow
+
+    def recordFatalState(self, totalVgprs, totalSgprs):
+        seen.append(self.states.subtileOverflowIsFatal)
+        handle(self, totalVgprs, totalSgprs)
+
+    monkeypatch.setattr(KernelWriterAssembly, "handleSubtileRegisterOverflow", recordFatalState)
+    monkeypatch.setattr(KernelWriterAssembly, "stinkyTofuRegisterAllocationMode", lambda self, kernel: mode)
+    emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 4, 4, 2, 2], 128, 2,
+         PostLoopStoreInNll=True, PrefetchLocalRead=1, StreamK=3, GlobalSplitU=0)
+    assert seen == [fatal]
+
+
+@pytest.mark.parametrize("errorTolerant, exc", [(False, SystemExit), (True, RuntimeError)])
+def test_a_direct_to_vgpr_a_kernel_overflow_is_dropped_or_exits(errorTolerant, exc):
+    kernel = {"UseSubtileImpl": True, "PostLoopStoreInNll": False, "DirectToVgprA": True, "PrefetchLocalRead": 1}
+    kw = _tolerantWriter(fatal=subtileOverflowIsFatal(kernel))
+    kw.errorTolerant = errorTolerant
+    with pytest.raises(exc):
+        kw.handleSubtileRegisterOverflow(MAX_VGPR + 1, MAX_SGPR)

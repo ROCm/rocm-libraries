@@ -24,6 +24,8 @@ _isDsRead = lambda x: isinstance(x, LocalReadInstruction)
 _isMfma = lambda x: isinstance(x, (MFMAInstruction, MXMFMAInstruction))
 _isBufferLoad = lambda x: isinstance(x, GlobalReadInstruction)
 _isBufferStore = lambda x: isinstance(x, GlobalWriteInstruction)
+# _isBufferLoad also holds the scalar loads, which lgkmcnt counts; only these are counted by vmcnt.
+_isVmemLoad = lambda x: _isBufferLoad(x) and not isinstance(x, SMemLoadInstruction)
 _isWaitCnt = lambda x: isinstance(x, SWaitCnt)
 _isM0Update = lambda x: isinstance(x, CommonInstruction) and hasattr(x, 'dst') and hasattr(x.dst, 'regType') and x.dst.regType == 'm'
 # Typed op detection (see SWaitCntEx.isWaitGr / SBarrier) rather than matching
@@ -204,6 +206,11 @@ def _mayIncrementLgkm(inst) -> bool:
         return not _isComment(inst)
     return _incrementsLgkm(inst) or type(inst).__name__.startswith(
         ("DS", "SMem", "SLoad", "SBufferLoad", "SStore", "SAtomic", "SSendMsg"))
+
+
+def _isBranch(inst):
+    """Whether inst is a branch instruction, conditional or not."""
+    return isinstance(inst, BranchInstruction)
 
 
 def _isControlFlow(inst) -> bool:

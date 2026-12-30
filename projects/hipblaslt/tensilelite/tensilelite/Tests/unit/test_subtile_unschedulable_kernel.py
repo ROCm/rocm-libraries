@@ -9,6 +9,9 @@ KernelWriterAssembly drops as a per-kernel error (see
 test_subtile_mxfp8_odd_scale_modes.test_partition_candidate_that_does_not_converge).
 """
 
+import copy
+import re
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -57,3 +60,152 @@ def test_unschedulable_is_tolerated_by_get_source_file_string(monkeypatch):
     monkeypatch.setattr(kwa, "_getKernelSource", raiseUnschedulable, raising=False)
     errcode, code = kwa.getSourceFileString({"KernelLanguage": "Assembly"})
     assert (errcode, code) == (-2, "")
+
+
+@pytest.fixture
+def restoreGlobals():
+    """Restore the process-global parameters assignGlobalParameters mutates."""
+    from tensilelite.Common.GlobalParameters import defaultSolution, globalParameters
+    from tensilelite.Common.ValidParameters import validParameters
+
+    saved = [(d, copy.deepcopy(dict(d))) for d in (globalParameters, validParameters, defaultSolution)]
+    yield
+    for d, snapshot in saved:
+        d.clear()
+        d.update(snapshot)
+
+
+def _codegenResult(mi, workGroup, problemTypeExtra, paramsExtra):
+    """Run the real codegen of a gfx950 MXFP8 subtile kernel and return its result."""
+    from tensilelite.Common.Architectures import gfxToIsa
+    from tensilelite.Common.Capabilities import makeIsaInfoMap
+    from tensilelite.Common.GlobalParameters import assignGlobalParameters
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.SolutionStructs.Solution import Solution
+    from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
+        matrixInstructionToMIParameters,
+    )
+    from tensilelite.Toolchain.Assembly import makeAssemblyToolchain
+    from tensilelite.Toolchain.Validators import validateToolchain, ToolchainDefaults
+    from tensilelite.create_library.run import (
+        generateKernelObjectsFromSolutions,
+        processKernelSource,
+    )
+    from rocisa_test_state import preserve_rocisa_kernel_state
+    import rocisa
+
+    cxx = validateToolchain("amdclang++")
+    if not cxx or not shutil.which(cxx):
+        pytest.skip("gfx950 assembly toolchain (amdclang++) unavailable")
+    isa = gfxToIsa("gfx950")
+    iim = makeIsaInfoMap([isa], cxx)
+    if not iim[isa].asmCaps["SupportedISA"]:
+        pytest.skip("amdclang++ in this environment does not support gfx950")
+    asm = makeAssemblyToolchain(
+        cxx, validateToolchain(ToolchainDefaults.OFFLOAD_BUNDLER), "default").assembler
+    assignGlobalParameters({}, iim)
+
+    problemType = {
+        "OperationType": "GEMM", "DataType": "F8", "DestDataType": "b",
+        "ComputeDataType": "s", "HighPrecisionAccumulate": True,
+        "TransposeA": True, "TransposeB": False, "UseBeta": True,
+        "Batched": True, "StridedBatched": True, "MXBlockA": 32, "MXBlockB": 32,
+    }
+    problemType.update(problemTypeExtra)
+    params = {
+        "ProblemType": problemType, "ISA": isa, "MatrixInstruction": mi,
+        "WorkGroup": workGroup, "WavefrontSize": 64, "DepthU": 256,
+        "KernelLanguage": "Assembly", "PrefetchGlobalRead": 1, "PrefetchLocalRead": 1,
+        "ScheduleIterAlg": 3, "StaggerU": 0, "GlobalSplitU": 1, "InnerUnroll": 1,
+        "TransposeLDS": 1, "DirectToLds": 0, "StreamK": 0, "UseSubtileImpl": True,
+    }
+    params.update(paramsExtra)
+    params.update(matrixInstructionToMIParameters(mi, isa, 64, problemType,
+                                                  params["WorkGroup"], iim))
+    sol = Solution(params, False, False, False, asm, iim)
+    assert sol.get("Valid"), "mxfp8 subtile solution did not validate"
+
+    with preserve_rocisa_kernel_state():
+        (kernel,) = generateKernelObjectsFromSolutions([sol])
+        ri = rocisa.rocIsa.getInstance()
+        ri.init(tuple(kernel["ISA"]), shutil.which(cxx))
+        ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
+        kwa = KernelWriterAssembly(asm, DebugConfig())
+        return processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
+
+
+@pytest.mark.parametrize("pgr", [1, 3])
+def test_direct_to_vgpr_a_that_does_not_fit_is_dropped(restoreGlobals, monkeypatch, pgr):
+    """DirectToVgprA has only the one-partition candidate, so a register overflow drops the kernel.
+
+    The solution validator rejects tiles large enough to overflow for real, so the
+    scheduler's register count is inflated instead.
+    """
+    kwargs = dict(
+        mi=[16, 16, 128, 1, 1, 2, 2, 2, 1], workGroup=[32, 4, 1],
+        problemTypeExtra={"SwizzleTensorA": True},
+        paramsExtra={"DirectToLds": 1, "DirectToVgprA": True, "PrefetchGlobalRead": pgr,
+                     "AssertSummationElementMultiple": 256, "AssertFree0ElementMultiple": 16})
+    assert _codegenResult(**kwargs).err == 0
+    monkeypatch.setattr(LogicalScheduler, "getNumVgpr", lambda *args, **kwargs: 10**6)
+    assert _codegenResult(**kwargs).err == -2
+
+
+def _dtvaKwargs(asem, **paramsExtra):
+    return dict(
+        mi=[16, 16, 128, 1, 1, 2, 2, 2, 1], workGroup=[32, 4, 1],
+        problemTypeExtra={"SwizzleTensorA": True},
+        paramsExtra={"DirectToLds": 1, "DirectToVgprA": True,
+                     "AssertSummationElementMultiple": asem, "AssertFree0ElementMultiple": 16,
+                     **paramsExtra})
+
+
+def _inflateTailPeaks(monkeypatch):
+    """Make only the K-tail layout overflow, by inflating the tile peaks of its flat allocation."""
+    real = LogicalScheduler._compute_flat_tail_tile_state
+
+    def inflated(self):
+        state, peaks = real(self)
+        return state, {tensor: 100 * peak for tensor, peak in peaks.items()}
+
+    monkeypatch.setattr(LogicalScheduler, "_compute_flat_tail_tile_state", inflated)
+
+
+def test_direct_to_vgpr_a_k_tail_that_does_not_fit_is_dropped(restoreGlobals, monkeypatch):
+    """The tail reuses the main loop's A tiles, so the overflowing layout is its B and scale tiles."""
+    assert _codegenResult(**_dtvaKwargs(128)).err == 0
+    _inflateTailPeaks(monkeypatch)
+    assert _codegenResult(**_dtvaKwargs(128)).err == -2
+
+
+def _deepDepthUKwargs(mi, workGroup, depthU, pgr):
+    return dict(
+        mi=mi, workGroup=workGroup, problemTypeExtra={"SwizzleTensorA": True},
+        paramsExtra={"DirectToLds": 1, "DirectToVgprA": True, "DepthU": depthU, "PrefetchGlobalRead": pgr,
+                     "AssertSummationElementMultiple": 128, "AssertFree0ElementMultiple": 16})
+
+
+_MT64X32 = ([16, 16, 128, 1, 1, 2, 2, 2, 1], [32, 4, 1])
+_MT16X32 = ([16, 16, 128, 1, 1, 1, 2, 1, 1], [16, 4, 1])
+# Seven A tiles per wave overflow the registers at these depths.
+_MT112X32 = ([16, 16, 128, 1, 1, 7, 1, 1, 2], [32, 2, 1])
+
+
+@pytest.mark.parametrize("tile, depthU, pgr, reason", [
+    pytest.param(_MT112X32, 512, 1, r"direct-to-vgpr A needs \d+ vgprs, \d+ available", id="du512-registers"),
+    pytest.param(_MT64X32, 1024, 1, r"direct-to-vgpr A needs \d+ vgprs, \d+ available", id="mt64x32-du1024-registers"),
+    pytest.param(_MT16X32, 512, 3, r"MAINLOOP_C0\[\d+\]: a direct-to-vgpr A wait must leave \d+ loads in flight, "
+                 r"above the vmcnt limit of 63", id="vmcnt-limit"),
+])
+def test_direct_to_vgpr_a_combination_that_does_not_fit_is_dropped_with_its_reason(
+        restoreGlobals, capsys, tile, depthU, pgr, reason):
+    capsys.readouterr()
+    assert _codegenResult(**_deepDepthUKwargs(*tile, depthU, pgr)).err == -2
+    assert re.search(r"Failed to generate assembly source code for .*: " + reason, capsys.readouterr().out)
+
+
+def test_direct_to_vgpr_a_deeper_depthu_that_fits_is_generated(restoreGlobals):
+    assert _codegenResult(**_deepDepthUKwargs(*_MT64X32, 512, 2)).err == 0
+
+
