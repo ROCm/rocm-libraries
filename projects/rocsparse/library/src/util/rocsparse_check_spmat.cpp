@@ -33,7 +33,6 @@
 #include "rocsparse_check_matrix_gebsr.hpp"
 #include "rocsparse_determine_indextype.hpp"
 
-// LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_check_spmat_stage value_)
 {
@@ -46,8 +45,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_check_spmat_stage value_)
         CASE(rocsparse_check_spmat_stage_compute);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_data_status data_status)
@@ -71,6 +72,7 @@ const char* rocsparse::enum_utils::to_string(rocsparse_data_status data_status)
     case rocsparse_data_status_invalid_fill:
         return "Fill mode was detected to be invalid.";
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
 // LCOV_EXCL_STOP
@@ -322,9 +324,7 @@ namespace rocsparse
         case rocsparse_format_bell:
         case rocsparse_format_sell:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-            // LCOV_EXCL_STOP
         }
         }
 
@@ -419,9 +419,7 @@ namespace rocsparse
         }
         }
 
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 }
 

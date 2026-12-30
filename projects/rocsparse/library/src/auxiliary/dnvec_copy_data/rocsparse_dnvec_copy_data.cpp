@@ -106,7 +106,6 @@ namespace rocsparse
     {
         switch(T_datatype)
         {
-            // LCOV_EXCL_START
         case rocsparse_datatype_f16_r:
             return dnvec_copy_data_kernel_launch<I, _Float16>;
         case rocsparse_datatype_i32_r:
@@ -119,7 +118,6 @@ namespace rocsparse
             return dnvec_copy_data_kernel_launch<I, uint8_t>;
         case rocsparse_datatype_bf16_r:
             return dnvec_copy_data_kernel_launch<I, rocsparse_bfloat16>;
-            // LCOV_EXCL_STOP
         case rocsparse_datatype_f32_r:
             return dnvec_copy_data_kernel_launch<I, float>;
         case rocsparse_datatype_f64_r:

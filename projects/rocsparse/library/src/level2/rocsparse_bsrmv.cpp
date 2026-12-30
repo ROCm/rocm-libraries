@@ -380,7 +380,6 @@ namespace rocsparse
         {
             function_[0] = it->second;
         }
-        // LCOV_EXCL_START
         else
         {
 
@@ -426,7 +425,6 @@ namespace rocsparse
             RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
                                                    sstr.str().c_str());
         }
-        // LCOV_EXCL_STOP
 
         return rocsparse_status_success;
     }

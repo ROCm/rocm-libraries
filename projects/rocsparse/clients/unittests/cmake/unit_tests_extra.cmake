@@ -42,4 +42,5 @@ list(APPEND ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   unit_test_device_extra_spmm.cpp
   unit_test_device_extra_spsm.cpp
   unit_test_device_extra_sptrsm.cpp
+  unit_test_device_lcov_level3.cpp
 )

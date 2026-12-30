@@ -116,6 +116,8 @@ extern "C" {
 *  \retval      rocsparse_status_invalid_size \p mat_A and \p mat_B have different shapes.
 *  \retval      rocsparse_status_invalid_pointer \p mat_A, \p mat_B, or \p buffer_size
 *               pointer is invalid.
+*  \retval      rocsparse_status_invalid_value the index or data type is not supported.
+*  \retval      rocsparse_status_not_implemented the ELL sparse format is not supported.
 *
 *  \par Example
 *  \snippet example_rocsparse_sparse_to_dense.cpp doc example

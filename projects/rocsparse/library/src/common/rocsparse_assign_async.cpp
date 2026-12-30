@@ -154,7 +154,6 @@ rocsparse_status rocsparse::assign_max_async(int64_t             n,
             n, reinterpret_cast<int64_t*>(dest), std::numeric_limits<int64_t>::max(), stream));
         return rocsparse_status_success;
     }
-    // LCOV_EXCL_START
     case deprecated_rocsparse_indextype_u16:
     {
         RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
@@ -162,5 +161,4 @@ rocsparse_status rocsparse::assign_max_async(int64_t             n,
     }
     }
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 }

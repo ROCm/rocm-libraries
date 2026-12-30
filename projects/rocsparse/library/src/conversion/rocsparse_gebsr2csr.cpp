@@ -165,12 +165,10 @@ namespace rocsparse
             {
                 launch_gebsr2csr_block_per_row_33_128_kernel(256, 2, 128, 2, 32);
             }
-            // LCOV_EXCL_START
             else
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-            // LCOV_EXCL_STOP
         }
         else if(row_block_dim <= 4)
         {
@@ -202,12 +200,10 @@ namespace rocsparse
             {
                 launch_gebsr2csr_block_per_row_33_128_kernel(1024, 4, 128, 4, 32);
             }
-            // LCOV_EXCL_START
             else
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-            // LCOV_EXCL_STOP
         }
         else if(row_block_dim <= 8)
         {
@@ -239,12 +235,10 @@ namespace rocsparse
             {
                 launch_gebsr2csr_block_per_row_33_128_kernel(1024, 8, 128, 8, 32);
             }
-            // LCOV_EXCL_START
             else
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-            // LCOV_EXCL_STOP
         }
         else if(row_block_dim <= 16)
         {
@@ -276,12 +270,10 @@ namespace rocsparse
             {
                 launch_gebsr2csr_block_per_row_33_128_kernel(1024, 16, 128, 16, 32);
             }
-            // LCOV_EXCL_START
             else
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-            // LCOV_EXCL_STOP
         }
         else if(row_block_dim <= 32)
         {
@@ -313,12 +305,10 @@ namespace rocsparse
             {
                 launch_gebsr2csr_block_per_row_33_128_kernel(1024, 32, 128, 32, 32);
             }
-            // LCOV_EXCL_START
             else
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-            // LCOV_EXCL_STOP
         }
         else if(row_block_dim <= 64)
         {
@@ -350,12 +340,10 @@ namespace rocsparse
             {
                 launch_gebsr2csr_block_per_row_33_128_kernel(1024, 64, 128, 32, 32);
             }
-            // LCOV_EXCL_START
             else
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-            // LCOV_EXCL_STOP
         }
         else if(row_block_dim <= 128)
         {
@@ -387,19 +375,15 @@ namespace rocsparse
             {
                 launch_gebsr2csr_block_per_row_33_128_kernel(1024, 128, 128, 32, 32);
             }
-            // LCOV_EXCL_START
             else
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         else
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-        // LCOV_EXCL_STOP
 
         return rocsparse_status_success;
     }

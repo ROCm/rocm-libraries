@@ -68,7 +68,6 @@ namespace rocsparse
             convert_host_scalars_impl(convert_scalar, source, target, p...);
             return rocsparse_status_success;
         }
-        // LCOV_EXCL_START
         else
         {
             std::stringstream sstr;
@@ -78,7 +77,6 @@ namespace rocsparse
             RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
                                                    sstr.str().c_str());
         }
-        // LCOV_EXCL_STOP
     }
 
     template <typename... P>
@@ -121,7 +119,6 @@ namespace rocsparse
             }
             return rocsparse_status_success;
         }
-        // LCOV_EXCL_START
         else
         {
             std::stringstream sstr;
@@ -131,7 +128,6 @@ namespace rocsparse
             RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
                                                    sstr.str().c_str());
         }
-        // LCOV_EXCL_STOP
     }
 
 }

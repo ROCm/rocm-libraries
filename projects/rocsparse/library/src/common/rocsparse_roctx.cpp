@@ -43,11 +43,9 @@ void rocsparse::roctx_variables_st::set_roctx_enabled(bool value)
 {
     if(value != this->roctx_enabled)
     {
-        // LCOV_EXCL_START
         s_mutex.lock();
         this->roctx_enabled = value;
         s_mutex.unlock();
-        // LCOV_EXCL_STOP
     }
 }
 
@@ -55,22 +53,16 @@ extern "C" {
 
 void rocsparse_enable_roctx()
 {
-    // LCOV_EXCL_START
     rocsparse_roctx_variables.set_roctx_enabled(true);
-    // LCOV_EXCL_STOP
 }
 
 void rocsparse_disable_roctx()
 {
-    // LCOV_EXCL_START
     rocsparse_roctx_variables.set_roctx_enabled(false);
-    // LCOV_EXCL_STOP
 }
 
 int rocsparse_state_roctx()
 {
-    // LCOV_EXCL_START
     return rocsparse_roctx_variables.get_roctx_enabled() ? 1 : 0;
-    // LCOV_EXCL_STOP
 }
 }

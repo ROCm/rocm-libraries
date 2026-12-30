@@ -53,52 +53,40 @@ rocsparse_status rocsparse::gcsr2coo(rocsparse_handle     handle_,
 
     switch(source_row_type_)
     {
-    // LCOV_EXCL_START
     case deprecated_rocsparse_indextype_u16:
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
     }
-    // LCOV_EXCL_STOP
     case rocsparse_indextype_i32:
     {
         switch(target_row_type_)
         {
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-        // LCOV_EXCL_STOP
         case rocsparse_indextype_i32:
             DO(int32_t, int32_t);
         case rocsparse_indextype_i64:
             DO(int32_t, int64_t);
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     case rocsparse_indextype_i64:
     {
         switch(target_row_type_)
         {
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-        // LCOV_EXCL_STOP
         case rocsparse_indextype_i32:
             DO(int64_t, int32_t);
         case rocsparse_indextype_i64:
             DO(int64_t, int64_t);
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
     }
 #undef DO
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 }
 
 rocsparse_status rocsparse::spmat_csr2coo_buffer_size(rocsparse_handle            handle,
