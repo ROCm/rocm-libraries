@@ -28,7 +28,8 @@ from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if any(family in (Families.TDM2_PGR1, Families.TDM3) for family, _ in entry.expect)]
+            if any(family in (Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM3)
+                   for family, _ in entry.expect)]
 
 
 def _emit(config, problem, limit, directory):
@@ -159,17 +160,18 @@ def _lowered(change):
 
     rocisa.toStinkyTofuModule = convert
     entry = next(entry for entry in MANIFEST
-                 if any(family == Families.TDM2_PGR1 for family, _ in entry.expect))
+                 if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
     return entry.config, entry.problem
 
 
-def _wrong_gdelta():
+def _wrong_gdelta(kind):
     def change(inst, data, kinds):
         accesses = data["accesses"]
-        if data["kind"] != kinds.Ds.value or not accesses or accesses[0]["gen"] < 0:
+        if data["kind"] != getattr(kinds, kind).value or not accesses or accesses[0]["gen"] < 0:
             return False
         accesses[0]["gdelta"] += 1
-        inst.setGirActionData(data["action_id"], data["anchor_action"], kinds.Ds, accesses)
+        inst.setGirActionData(data["action_id"], data["anchor_action"], getattr(kinds, kind),
+                              accesses)
         return True
 
     return _lowered(change)
@@ -196,7 +198,8 @@ def _forgotten_back_edge():
 
 _MUTATIONS = {"skip_stamp": _skip_stamp, "extra_branch": _extra_branch,
               "unmarked_swap_three_buffers": lambda: _unmarked_swap(2),
-              "wrong_access": _wrong_gdelta,
+              "wrong_access": lambda: _wrong_gdelta("Ds"),
+              "wrong_barrier": lambda: _wrong_gdelta("Fence"),
               "missing_fence": _missing_fence, "forgotten_back_edge": _forgotten_back_edge}
 
 
@@ -262,6 +265,7 @@ def test_the_comparator_names_each_injected_fault(mutation, check, evidence, tmp
 @pytest.mark.parametrize("mutation, reason", [
     # A lowered kernel keeps its writer's tokens, which the contract has to explain one by one.
     ("wrong_access", r"contract gives tokens \{\d\} but the producer \{\d\}: .*st\.ds_load"),
+    ("wrong_barrier", r"contract gives tokens \{\d\} but the producer \{\d\}: .*st\.\w*barrier"),
     ("missing_fence", r"a workgroup barrier names no buffer it guards"),
     # The loop model states its own contract.
     ("forgotten_back_edge", r"does not declare: \d+->\d+"),

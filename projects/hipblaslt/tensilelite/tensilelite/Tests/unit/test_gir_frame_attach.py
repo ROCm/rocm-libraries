@@ -20,8 +20,8 @@ _REGION_PIPELINE = {"OptLevel": 3, "EnableWaitCntInsertion": False}
 
 
 def _kernel(**overrides):
-    """A tdm2_pgr1 kernel written without the loop model: it is lowered, so it is recorded."""
-    kernel = {"enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 1, "NumLdsBlk": 2,
+    """A tdm2_pgr2 kernel written without the loop model: it is lowered, so it is recorded."""
+    kernel = {"enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 2,
               "ProblemType": {}, "NumThreads": 128, "WavefrontSize": 32, "ISA": (12, 5, 0),
               "_ScheduleIterAlg": 0, "_StinkyTofuOptLevel": 3}
     kernel.update(overrides)

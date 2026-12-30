@@ -23,6 +23,7 @@ _TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
 
 #: Kernels Lower takes, by what each entry brings: `(config, problem, limit)`.
 _LOWERED = {
+    "tdm2_pgr2": (corpus.CORPUS_CONFIG, 0, 1),
     "tdm2_pgr1_streamk": (corpus.CORPUS_CONFIG, 6, 1),
     "tdm2_pgr1": ("tensilelite/Tests/common/gsu/store_remap_accumulation_gfx1250.yaml", 0, 1),
     "tdm2_pgr1_one_wave": ("tensilelite/Tests/common/gemm/gfx12/cgemm_gfx1250.yaml", 1, 1),
@@ -50,32 +51,32 @@ def test_a_forced_lower_changes_the_kernels_with_three_buffers_alone(tmp_path):
     assert corpus.compareDigests(default, lower) == []
 
 
-def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatch, capsys):
+@pytest.mark.parametrize("skipped", [1, 2])
+def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatch, capsys, skipped):
     """The storage check cannot see this fault: it takes its candidates from the cursor that is
     wrong. K6 compares the tokens with the swaps of the read address."""
     from tensilelite.Components.GirFrame import Recorder
     entry = next(entry for entry in corpus.MANIFEST
-                 if any(family == Families.TDM2_PGR1 for family, _ in entry.expect))
+                 if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
     swapRead, calls = Recorder.LdsCursor.swapRead, []
 
     def missing(cursor):
         calls.append(cursor)
-        if len(calls) > 1:
+        if len(calls) != skipped:
             swapRead(cursor)
 
     monkeypatch.setattr(Recorder.LdsCursor, "swapRead", missing)
     (kernel,) = corpus.digestManifest((entry,), tokens=False)["kernels"]
-    assert calls
+    assert len(calls) >= skipped
     # The writer turns the refusal into a warning and an error code.
     assert kernel["err"] != 0
     assert "LDS read(s) carry the token of another LDS buffer" in capsys.readouterr().out
 
 
-def test_every_read_ahead_names_the_buffer_the_read_address_moved_to(monkeypatch):
+def test_every_read_ahead_names_the_buffer_the_read_address_moved_to():
     """A trip that prefetches two or three sub-iterations of the next one moves its read address
     once, so all of those reads name one buffer. K6 refuses a kernel whose tokens move again, and
     StinkyTofu one whose tokens the contract does not give."""
-    monkeypatch.setattr(Mode, "LOWERED_FAMILIES", Mode.LOWERED_FAMILIES | {Families.TDM2_PGR2})
     entry = corpus.configEntries(_TDM)[7]
     seen = set()
     for base, src, err, kernel in emit_kernels_from_config(

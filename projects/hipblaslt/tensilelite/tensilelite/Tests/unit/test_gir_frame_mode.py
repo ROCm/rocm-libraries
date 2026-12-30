@@ -20,7 +20,6 @@ TDM3 = {"UseLoopModel": False, "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_Stink
         "DirectToVgprA": False, "DirectToVgprB": False,
         "ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0}}
 TDM2_PGR2 = dict(TDM3, NumLdsBlk=2)
-TDM2_PGR1 = dict(TDM2_PGR2, PrefetchGlobalRead=1)
 
 
 #: What a kernel of a recorded family does that the recorder does not describe yet.
@@ -55,27 +54,27 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
     assert Mode.girFrameMode(TDM3) == Mode.OWN
     assert Mode.keepsLegacyTripleBuffer(TDM3)
-    for pgr in (0, 1):
-        assert Mode.girFrameMode(dict(TDM2_PGR1, PrefetchGlobalRead=pgr)) == Mode.LOWER
+    for pgr in (0, 1, 2):
+        assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchGlobalRead=pgr)) == Mode.LOWER
     for kernel in (LEGACY, {}):
         assert Mode.girFrameMode(kernel) == Mode.OFF
 
 
 def test_a_family_the_recorder_does_not_describe_yet_keeps_its_writer_s_tokens():
-    for kernel in (TDM2_PGR2, dict(TDM2_PGR1, PrefetchAcrossPersistent=True)):
-        assert Mode.girFrameMode(kernel) == Mode.OFF
+    for overrides in ({"PrefetchAcrossPersistent": True}, {"PrefetchGlobalReadA": 1}):
+        assert Mode.girFrameMode(dict(TDM2_PGR2, **overrides)) == Mode.OFF
 
 
 @pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [
     # Nothing reads a token or a contract below StinkyTofu's O3.
     {"_ScheduleIterAlg": 3}, {"_StinkyTofuOptLevel": 0}])
 def test_a_kernel_no_contract_describes_yet_keeps_its_writer_s_tokens(overrides):
-    assert Mode.girFrameMode(dict(TDM2_PGR1, **overrides)) == Mode.OFF
+    assert Mode.girFrameMode(dict(TDM2_PGR2, **overrides)) == Mode.OFF
 
 
 @pytest.mark.parametrize("kernel, mode", [
-    (TDM2_PGR1, Mode.OFF), (TDM2_PGR1, Mode.LOWER), (TDM2_PGR2, Mode.OFF), (TDM3, Mode.OWN),
-    (LOOP_MODEL, Mode.OWN), (LEGACY, Mode.OFF),
+    (TDM2_PGR2, Mode.OFF), (TDM2_PGR2, Mode.LOWER), (TDM3, Mode.OWN), (LOOP_MODEL, Mode.OWN),
+    (LEGACY, Mode.OFF),
 ])
 def test_a_solution_gets_the_mode_it_asks_for(kernel, mode):
     kernel = dict(kernel, GirFrameMode=mode)
@@ -86,24 +85,25 @@ def test_a_solution_gets_the_mode_it_asks_for(kernel, mode):
 @pytest.mark.parametrize("kernel, mode, reason", [
     (LOOP_MODEL, Mode.OFF, "loop-model writer"), (LOOP_MODEL, Mode.LOWER, "loop-model writer"),
     (TDM3, Mode.OFF, "three LDS buffers"), (TDM3, Mode.LOWER, "three LDS buffers"),
-    (TDM2_PGR1, Mode.OWN, "tdm2_pgr1"), (TDM2_PGR2, Mode.LOWER, "tdm2_pgr2"),
-    (dict(TDM2_PGR1, _ScheduleIterAlg=3), Mode.LOWER, "O3"),
-    (dict(TDM2_PGR1, _StinkyTofuOptLevel=0), Mode.OWN, "O3"),
-    (dict(TDM2_PGR1, ISA=(9, 5, 0)), Mode.LOWER, "ISA"),
-    (dict(TDM2_PGR1, TDMStoreInst=True), Mode.LOWER, "TDMStoreInst"),
+    (TDM2_PGR2, Mode.OWN, "tdm2_pgr2"),
+    (dict(TDM2_PGR2, PrefetchGlobalReadA=1), Mode.LOWER, "dcp"),
+    (dict(TDM2_PGR2, _ScheduleIterAlg=3), Mode.LOWER, "O3"),
+    (dict(TDM2_PGR2, _StinkyTofuOptLevel=0), Mode.OWN, "O3"),
+    (dict(TDM2_PGR2, ISA=(9, 5, 0)), Mode.LOWER, "ISA"),
+    (dict(TDM2_PGR2, TDMStoreInst=True), Mode.LOWER, "TDMStoreInst"),
 ])
 def test_a_mode_a_kernel_cannot_have_comes_with_its_reason(kernel, mode, reason):
     assert reason in Mode.whyNot(kernel, mode)
 
 
 def test_auto_picks_a_mode_the_kernel_can_have():
-    for kernel in (LOOP_MODEL, TDM3, TDM2_PGR1, TDM2_PGR2, LEGACY, dict(TDM2_PGR1, ISA=(9, 5, 0))):
+    for kernel in (LOOP_MODEL, TDM3, TDM2_PGR2, LEGACY, dict(TDM2_PGR2, ISA=(9, 5, 0))):
         assert Mode.whyNot(kernel, Mode.selectMode(kernel)) is None
         assert Mode.selectMode(dict(kernel, GirFrameMode=-1)) == Mode.selectMode(kernel)
 
 
 def test_the_mode_solution_settled_is_the_one_read():
-    assert Mode.girFrameMode(dict(TDM2_PGR1, _GirFrameMode=Mode.OFF)) == Mode.OFF
+    assert Mode.girFrameMode(dict(TDM2_PGR2, _GirFrameMode=Mode.OFF)) == Mode.OFF
 
 
 @pytest.mark.parametrize("mode", [Mode.OFF, Mode.LOWER])
@@ -147,7 +147,7 @@ def test_a_kernel_gir_cannot_order_falls_back_to_two_buffers(overrides):
 
 def test_a_forced_off_turns_every_kernel_off(monkeypatch):
     _force(monkeypatch, "off")
-    for kernel in (LOOP_MODEL, LEGACY, TDM2_PGR1):
+    for kernel in (LOOP_MODEL, LEGACY, TDM2_PGR2):
         assert Mode.girFrameMode(kernel) == Mode.OFF
     assert not Mode.keepsLegacyTripleBuffer(TDM3)
 
@@ -155,7 +155,7 @@ def test_a_forced_off_turns_every_kernel_off(monkeypatch):
 @pytest.mark.parametrize("value", ["lower", " Lower "])
 def test_a_forced_lower_leaves_what_it_cannot_lower(monkeypatch, value):
     _force(monkeypatch, value)
-    assert Mode.girFrameMode(TDM2_PGR1) == Mode.LOWER
+    assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
     assert Mode.girFrameMode(LEGACY) == Mode.OFF
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
     assert not Mode.keepsLegacyTripleBuffer(TDM3)
@@ -172,7 +172,7 @@ def test_any_other_value_is_refused(monkeypatch, value):
 
 def test_gir_owns_the_lds_of_a_legacy_kernel_only_in_mode_own():
     assert Mode.ownsLegacyLds(TDM3)
-    assert not Mode.ownsLegacyLds(TDM2_PGR1)
+    assert not Mode.ownsLegacyLds(TDM2_PGR2)
     assert not Mode.ownsLegacyLds(LOOP_MODEL)
 
 
