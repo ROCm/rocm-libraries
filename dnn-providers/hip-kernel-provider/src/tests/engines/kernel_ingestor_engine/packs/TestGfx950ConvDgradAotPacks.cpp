@@ -71,7 +71,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx950"
-constexpr std::array<const char*, 52> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 53> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_dgrad_aot_bf16_compv3",
     "hipkernel:gfx950_conv_dgrad_aot_bf16_compv4",
     "hipkernel:gfx950_conv_dgrad_aot_bf16_direct",
@@ -124,8 +124,9 @@ constexpr std::array<const char*, 52> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_dgrad_aot_fp16_volume_stem",
     "hipkernel:gfx950_conv_dgrad_aot_nchw_native_volume_fp16",
     "hipkernel:gfx950_conv_dgrad_aot_nchw_native_volume_split_c_fp16",
+    "hipkernel:gfx950_conv_dgrad_aot_ncdhw_ig_fp16",
 };
-constexpr std::array<const char*, 434> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 442> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_4c_bf16_a124d947a78624688ea5e5fc7ebc47eb3d7bb2c6",
     "gfx950_conv_dgrad_aot_4c_fp16_ccfe2a3bb438d953919fcaee0bb44a3957ede11a",
     "gfx950_conv_dgrad_aot_bf16_20e77afd13a6161a6816af1289aed3b7ee2ae09a",
@@ -560,6 +561,14 @@ constexpr std::array<const char*, 434> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_nchw_native_fp16_cacbc9cbb91052cab37d",
     "gfx950_conv_dgrad_aot_nchw_native_fp16_a047dc7aaedd57f39492",
     "gfx950_conv_dgrad_aot_nchw_native_fp16_e4c42fa2fd9a5f3a80f3",
+    "gfx950_conv_dgrad_aot_conv3d_ig_dgrad_fp16_z1_s2_t16x32x256_w1x2_a16_mv4_akv8_pg2",
+    "gfx950_conv_dgrad_aot_conv3d_ig_dgrad_fp16_z1_s2_t32x64x256_w2x4_a16_mv4_akv4_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig_dgrad_fp16_z1_s2_t64x64x64_w2x4_a16_mv4_akv2_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig_dgrad_fp16_z3_s1_t128x128x96_w2x2_a32_mv8_akv6_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig_dgrad_fp16_z3_s1_t128x64x96_w2x1_a32_mv8_akv12_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig_dgrad_fp16_z3_s1_t32x32x384_w2x2_a16_mv8_akv6_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig_dgrad_fp16_z3_s1_t32x64x384_w2x2_a16_mv8_akv6_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig_dgrad_fp16_z3_s1_t64x64x192_w2x2_a16_mv8_akv6_pg1",
 };
 // clang-format on
 

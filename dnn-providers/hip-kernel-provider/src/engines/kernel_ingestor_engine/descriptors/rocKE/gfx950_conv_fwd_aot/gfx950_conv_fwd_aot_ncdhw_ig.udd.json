@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "1f1bb951-c9ae-56f2-80a7-126b022e7275",
+  "name": "Gfx950ConvFwdAot native-NCDHW implicit-GEMM dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv_fwd_aot.ncdhw_ig_dispatch"
+}

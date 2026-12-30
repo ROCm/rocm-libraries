@@ -51,6 +51,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDw3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvIg3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeDgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
@@ -460,10 +461,24 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
         }
         return std::nullopt;
     }
-    return BoundTokens{{std::string(E.dyToken), matched->binding.dy},
+    BoundTokens tokens{{std::string(E.dyToken), matched->binding.dy},
                        {std::string(E.wToken), matched->binding.w},
                        {std::string(E.dxToken), matched->binding.dx},
                        {std::string(E.problemToken), problemTokenValues(*matched)}};
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        // A folded 3-D graph the native-NCDHW implicit-GEMM pack also serves: its kernels read
+        // the 3-D problem, every other one the 2-D problem.
+        const auto match3d
+            = conv_aot::matchConv3d<data_objects::ConvolutionBwdAttributes,
+                                    data_objects::NodeAttributes::ConvolutionBwdAttributes>(
+                context, E.target.arch, E.target.waveSize);
+        if(match3d && conv_ig3d::serves(*match3d))
+        {
+            tokens.emplace(conv_aot::PROBLEM3D_TOKEN, conv_aot::match3dTokenValues(*match3d));
+        }
+    }
+    return tokens;
 }
 
 using conv_aot::KernelMetadata;
@@ -849,7 +864,7 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
     try
     {
-        if(conv_dw3d::owns(kernel))
+        if(conv_dw3d::owns(kernel) || conv_ig3d::owns(kernel))
         {
             return std::make_shared<const AotPrepared>();
         }
@@ -1592,6 +1607,7 @@ bool aotKernelMatches(const MatchContext& context,
 {
     if(const auto admitted = std::max({conv3d_dense::admission(bound, kernel),
                                        conv_dw3d::admission(bound, kernel),
+                                       conv_ig3d::admission(bound, kernel),
                                        conv3d_grouped::kernelMatches(bound, kernel)}))
     {
         return *admitted;
@@ -1614,6 +1630,7 @@ double
     // kernels the matcher admitted are scored, so a refusal (and every helper) ranks last.
     if(const auto score = std::max({conv3d_dense::fallbackScore(bound, kernel),
                                     conv_dw3d::fallbackScore(bound, kernel),
+                                    conv_ig3d::fallbackScore(bound, kernel),
                                     conv3d_grouped::fallbackScore(bound, kernel)}))
     {
         return *score;
@@ -2874,6 +2891,7 @@ void registerGfx950ConvDgradAotSymbols(SymbolScope<Handle>& scope)
     registerSymbols<GFX950_ENGINE>(scope);
     conv3d_dense::registerDgradSymbols(scope);
     conv_dw3d::registerDgradSymbols(scope);
+    conv_ig3d::registerDgradSymbols(scope);
     conv3d_grouped::registerSymbols(scope, conv_aot::Direction::DGRAD);
 }
 
