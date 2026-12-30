@@ -60,7 +60,7 @@ The module-scoped portion contains:
 - `cfgEdges`: optional; when present, every CFG edge between two anchors, so
   that an undeclared physical transition is fatal
 - `texts`: optional; the phase of each generation along the written order of the
-  code
+  code, which only the lowering to memory tokens reads
 
 The instruction-scoped portion contains:
 
@@ -354,8 +354,10 @@ text anchor=20 gen=0 phase=1
 Paths can enter a block with different phases, but a memory token is one number.
 The producer therefore picks one path to number the buffers along, the order the
 code is written in, and a `text` record states the phase a generation has where
-that path enters the block of `anchor`. The GIR passes do not read these
-records.
+that path enters the block of `anchor`. `GirLowerToMemTokenPass` needs one for
+every generation an action of the block names, and checks that some path does
+enter the block with that phase. Nothing else reads these records, and a
+contract for GirFrameMode Own needs none.
 
 ---
 

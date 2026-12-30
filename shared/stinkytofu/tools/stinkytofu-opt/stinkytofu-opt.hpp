@@ -50,6 +50,7 @@
 #include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
 #include "stinkytofu/transforms/asm/GirFrameDumpPass.hpp"
 #include "stinkytofu/transforms/asm/GirFrameEdgeCheckPass.hpp"
+#include "stinkytofu/transforms/asm/GirLowerToMemTokenPass.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
@@ -139,6 +140,7 @@ const std::vector<PassInfo> availablePasses = {
     {"GirFencePlacementPass", [](const auto&) { return createGirFencePlacementPass(); }},
     {"GirFrameDumpPass", [](const auto&) { return createGirFrameDumpPass("-"); }},
     {"GirFrameEdgeCheckPass", [](const auto&) { return createGirFrameEdgeCheckPass(); }},
+    {"GirLowerToMemTokenPass", [](const auto&) { return createGirLowerToMemTokenPass(); }},
     {"RemoveDscntPass", [](const auto&) { return createRemoveDscntPass(); }},
     {"StinkyWaitCntInsertionPass",
      [](const std::vector<std::string>& args) {

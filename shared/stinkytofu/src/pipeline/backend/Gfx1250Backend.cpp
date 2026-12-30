@@ -52,6 +52,7 @@
 #include "stinkytofu/transforms/asm/GirFrameContractImportPass.hpp"
 #include "stinkytofu/transforms/asm/GirFrameDumpPass.hpp"
 #include "stinkytofu/transforms/asm/GirFrameEdgeCheckPass.hpp"
+#include "stinkytofu/transforms/asm/GirLowerToMemTokenPass.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
@@ -94,7 +95,7 @@ constexpr std::array<int, 3> GFX1251_ARCH{12, 5, 1};
 
 bool shouldInsertGirFrameWaits(const StinkyAsmModule& module, bool enableWaitCnt) {
     const auto& options = module.getModuleOptions();
-    return enableWaitCnt && options.EnableGirFramePipeline &&
+    return enableWaitCnt && options.girFrameMode() == GirFrameMode::Own &&
            options.EnableGirFrameWaitCntInsertion;
 }
 
@@ -117,7 +118,8 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
         pm.addPass(
             createRegionClonePass(std::move(earlyPhaseClones), hiPrecParitySgpr, hiPrecHoistXors));
     }
-    if (module.getModuleOptions().EnableGirFramePipeline) {
+    const GirFrameMode girFrameMode = module.getModuleOptions().girFrameMode();
+    if (girFrameMode != GirFrameMode::Off) {
         pm.addPass(createGirFrameContractImportPass(module));
         // Before any pass edits the region, so the dump states the contract as imported.
         if (!module.getModuleOptions().GirFrameDumpPath.empty())
@@ -125,6 +127,10 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
         // After the dump, so an undeclared transition is still written down before this aborts on
         // it.
         pm.addPass(createGirFrameEdgeCheckPass());
+        // Under Lower the contract becomes memory tokens here. Scheduling, dependencies, barrier
+        // pairing and waits all change once a contract is present, so it is gone before any of
+        // them runs, and they see what they see for a kernel written with tokens.
+        if (girFrameMode == GirFrameMode::Lower) pm.addPass(createGirLowerToMemTokenPass());
     }
     // Removal and insertion are separable: keeping the incoming waits lets a producer that already
     // derived them hand them over, and insertion CREDITS them (`observedWaitDrains`) rather than
@@ -271,7 +277,7 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 // cluster-barrier.md).
                 passFeatureConfig.dagFeatures.clusterBarrier = moduleOptions.ClusterBarrier;
                 passFeatureConfig.dagFeatures.girFramePipeline =
-                    moduleOptions.EnableGirFramePipeline;
+                    moduleOptions.girFrameMode() == GirFrameMode::Own;
                 passFeatureConfig.dagFeatures.lockDsReadOrder = moduleOptions.LockDsReadOrder;
                 passFeatureConfig.dagFeatures.evenSpreadFillers = moduleOptions.EvenSpreadFillers;
                 passFeatureConfig.dagFeatures.wmmaParentValuLeadWindows =
@@ -323,7 +329,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 waitCntOptions.mergeWaitsInWmmaRuns = moduleOptions.WmmaQueueCoverCycles != 0;
                 waitCntOptions.disableTensorcntInsertion = moduleOptions.DisableTensorcntInsertion;
                 waitCntOptions.girFrameWaits = useGirFrameWaits;
-                waitCntOptions.pruneDscnt = runScheduler && !moduleOptions.EnableGirFramePipeline;
+                waitCntOptions.pruneDscnt =
+                    runScheduler && moduleOptions.girFrameMode() != GirFrameMode::Own;
                 innerPM.addPass(createStinkyWaitCntInsertionPass(waitCntOptions));
             }
 
@@ -366,7 +373,7 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 resolvedKnobs.clusterBarrierRule3SignalLeadCycles,
                 /*splitWaveLoop=*/moduleOptions.ClusterBarrierSplitWaveLoop,
                 /*reduceClusterBarrierPerLoop=*/resolvedKnobs.reduceClusterBarrierPerLoop,
-                /*girFramePipeline=*/moduleOptions.EnableGirFramePipeline));
+                /*girFramePipeline=*/moduleOptions.girFrameMode() == GirFrameMode::Own));
         }
 
         // Build the CFG after the flat region splice-backs so RegionClonePass can
