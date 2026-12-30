@@ -82,7 +82,7 @@ from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxat
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
 from .Components.GirFrame.Finalize import nameActions
-from .Components.GirFrame.Attach import attachGirFrame
+from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
                                             LdsTokenState, recorderOf)
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
@@ -9005,6 +9005,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - runOptimizationPipeline() optimizes the instruction body
       # - emitAssembly() outputs complete kernel: signature + optimized instructions
       t1a_start = time.perf_counter()
+      girFrameDump = frameDumpPaths(kernel, self.debugConfig.splitGSU, stinky_module_options)
       memTokenDump = tokenDumpPath(kernel, self.debugConfig.splitGSU)
       if memTokenDump:
         writeTokenDump(memTokenDump, moduleKernelBody.body)
@@ -9018,7 +9019,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if girContract is not None:
         stModule.setGirFrameContract(girContract)
       else:
-        attachGirFrame(self, kernel, stModule, stinky_module_options, legacyFrame)
+        attachGirFrame(self, kernel, stModule, stinky_module_options, girFrameDump, legacyFrame)
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")
 
