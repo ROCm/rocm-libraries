@@ -198,6 +198,35 @@ namespace
     };
 }
 
+// solve() rejects inputs the solution has no support for, so drop the ones the fixture
+// solution does not declare; the pointers are not part of what these tests exercise.
+static ContractionInputs supportedBy(ContractionInputs in, ContractionSolution const& s)
+{
+    ContractionSolution::ProblemType const& type = s.problemType;
+    if(!type.useBias)
+    {
+        in.bias      = nullptr;
+        in.batchBias = nullptr;
+    }
+    if(!type.useScaleAlphaVec)
+        in.scaleAlphaVec = nullptr;
+    if(type.useScaleAB.empty())
+    {
+        in.scaleA = nullptr;
+        in.scaleB = nullptr;
+    }
+    if(!type.useScaleCD)
+    {
+        in.scaleC = nullptr;
+        in.scaleD = nullptr;
+    }
+    if(!type.useE)
+        in.e = nullptr;
+    if(!type.outputAmaxD)
+        in.amaxD = nullptr;
+    return in;
+}
+
 // ---------------------------------------------------------------------------
 // String conversions
 // ---------------------------------------------------------------------------
@@ -341,8 +370,8 @@ TEST(HelperKernelCalls, BetaOnlyCallIsPrependedForSplitKWithoutWorkspace)
     {
         ContractionSolution s;
         configure(s, problem, /*gsu*/ 2, /*ga*/ 0);
-        s.kernelArgsLog = debug;
-        auto calls      = s.solve(problem, inputs, hw);
+        s.kernelArgsLog                     = debug;
+        std::vector<KernelInvocation> calls = s.solve(problem, supportedBy(inputs, s), hw);
         ASSERT_EQ(calls.size(), 2u);
         EXPECT_EQ(calls[0].kernelName, s.betaOnlyKernelName(problem));
         EXPECT_EQ(calls[0].kernelName.rfind("C", 0), 0u);
@@ -448,11 +477,11 @@ TEST(HelperKernelCalls, BiasGradientReductionFollowsTheMainKernel)
 
         ContractionSolution s;
         configure(s, problem, 1, 0);
-        s.problemType.useBias          = 1;
-        s.problemType.useGradient      = true;
-        s.problemType.biasSrcWhiteList = {static_cast<int>(ContractionProblemGemm::TENSOR::D)};
-        s.kernelArgsLog                = (n == 64);
-        auto calls                     = s.solve(problem, inputs, hw);
+        s.problemType.useBias               = 1;
+        s.problemType.useGradient           = true;
+        s.problemType.biasSrcWhiteList      = {static_cast<int>(ContractionProblemGemm::TENSOR::D)};
+        s.kernelArgsLog                     = (n == 64);
+        std::vector<KernelInvocation> calls = s.solve(problem, supportedBy(inputs, s), hw);
         ASSERT_EQ(calls.size(), 2u);
         auto const& red = calls.back();
         EXPECT_NE(red.kernelName.find("_Reduction"), std::string::npos);
@@ -491,7 +520,7 @@ TEST(HelperKernelCalls, BiasGradientReductionFollowsTheMainKernel)
     configure(s, problem, 1, 0);
     s.problemType.useBias     = 1;
     s.problemType.useGradient = true;
-    EXPECT_EQ(s.solve(problem, inputs, hw).size(), 1u);
+    EXPECT_EQ(s.solve(problem, supportedBy(inputs, s), hw).size(), 1u);
 }
 
 TEST(HelperKernelCalls, OutputConversionNameEncodesEveryEpilogueFeature)
@@ -1111,39 +1140,39 @@ TEST(SolveInputChecks, RejectsInconsistentInputs)
     {
         auto in = buf.inputs();
         in.a    = nullptr;
-        EXPECT_THROW(s.solve(problem, in, hw), std::runtime_error);
+        EXPECT_THROW(s.solve(problem, supportedBy(in, s), hw), std::runtime_error);
         // alpha == 0 makes A unnecessary.
         in.alpha = 0.0f;
-        EXPECT_NO_THROW(s.solve(problem, in, hw));
+        EXPECT_NO_THROW(s.solve(problem, supportedBy(in, s), hw));
     }
     {
         auto np = problem;
         np.setStridedBatched(false);
         auto in   = buf.inputs();
         in.batchB = nullptr;
-        EXPECT_THROW(s.solve(np, in, hw), std::runtime_error);
+        EXPECT_THROW(s.solve(np, supportedBy(in, s), hw), std::runtime_error);
     }
     {
         auto rp = problem;
         rp.setAlphaRestriction(ScalarValue::One);
         auto in = buf.inputs(2.0f, 0.0f);
-        EXPECT_THROW(s.solve(rp, in, hw), std::runtime_error);
+        EXPECT_THROW(s.solve(rp, supportedBy(in, s), hw), std::runtime_error);
         in.alpha = 1.0f;
-        EXPECT_NO_THROW(s.solve(rp, in, hw));
+        EXPECT_NO_THROW(s.solve(rp, supportedBy(in, s), hw));
     }
     {
         auto rp = problem;
         rp.setBetaRestriction(ScalarValue::One);
         auto in = buf.inputs(1.0f, 2.0f);
-        EXPECT_THROW(s.solve(rp, in, hw), std::runtime_error);
+        EXPECT_THROW(s.solve(rp, supportedBy(in, s), hw), std::runtime_error);
     }
     {
         auto cp = problem;
         cp.setCEqualsD(true);
         auto in = buf.inputs();
-        EXPECT_THROW(s.solve(cp, in, hw), std::runtime_error);
+        EXPECT_THROW(s.solve(cp, supportedBy(in, s), hw), std::runtime_error);
         in.c = in.d;
-        EXPECT_NO_THROW(s.solve(cp, in, hw));
+        EXPECT_NO_THROW(s.solve(cp, supportedBy(in, s), hw));
     }
     {
         ContractionSolution a2a;
@@ -1174,8 +1203,8 @@ TEST(SolveInputChecks, UnsetScalarTypesFallBackToTheSolutionTypes)
     configure(s, problem);
     s.kernelArgsLog = true;
 
-    decltype(s.solve(problem, in, hw)) calls;
-    capturedStdout([&] { calls = s.solve(problem, in, hw); });
+    decltype(s.solve(problem, supportedBy(in, s), hw)) calls;
+    capturedStdout([&] { calls = s.solve(problem, supportedBy(in, s), hw); });
     ASSERT_EQ(calls.size(), 1u);
     EXPECT_EQ(calls[0].kernelName, "UnitTestKernel");
     EXPECT_EQ(argValue<void const*>(calls[0].args, "a"), buf.a.data());
@@ -1199,7 +1228,7 @@ namespace
     {
         s.kernelArgsLog = true;
         decltype(s.solve(problem, inputs, gpu())) calls;
-        capturedStdout([&] { calls = s.solve(problem, inputs, gpu()); });
+        capturedStdout([&] { calls = s.solve(problem, supportedBy(inputs, s), gpu()); });
         // The main kernel is the only one named after the solution.
         for(auto& c : calls)
             if(c.kernelName == s.kernelName)
@@ -1515,7 +1544,7 @@ TEST(SolutionHeuristics, AutoGsuFromProblemShape)
     configure(autoSol, problem, -1, 2);
     Buffers buf;
     auto    in    = buf.inputs();
-    auto    calls = autoSol.solve(problem, in, hw);
+    std::vector<KernelInvocation> calls = autoSol.solve(problem, supportedBy(in, autoSol), hw);
     ASSERT_EQ(calls.size(), 2u);
     EXPECT_EQ(calls[0].numWorkGroups.y, 42u);
 }

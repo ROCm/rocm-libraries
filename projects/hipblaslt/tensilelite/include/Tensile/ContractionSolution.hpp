@@ -459,6 +459,20 @@ namespace TensileLite
     };
 
     /**
+     * Thrown when a launch sets an input the selected solution was not generated
+     * for. A distinct type so the rocblaslt host maps it to
+     * rocblaslt_status_invalid_value.
+     */
+    class LaunchInputsMismatchError : public std::runtime_error
+    {
+    public:
+        explicit LaunchInputsMismatchError(const std::string& what)
+            : std::runtime_error(what)
+        {
+        }
+    };
+
+    /**
      * Thrown when a rocRoller Stream-K launch would run data-parallel tiles.
      * The kernel cannot execute that regime. A distinct type so the rocblaslt
      * host maps it to invalid_value; a generic runtime_error is an internal error.

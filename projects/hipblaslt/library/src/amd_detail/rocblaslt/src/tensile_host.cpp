@@ -7568,6 +7568,11 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         log_error(__func__, e.what());
         status = rocblaslt_status_invalid_value;
     }
+    catch(const TensileLite::LaunchInputsMismatchError& e)
+    {
+        log_error(__func__, e.what());
+        status = rocblaslt_status_invalid_value;
+    }
     catch(const std::exception& e)
     {
         log_error(__func__, e.what());
@@ -8115,6 +8120,11 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
         status = rocblaslt::statusForRocRollerStreamKBatch(e);
     }
     catch(const TensileLite::UniformSummationOrderError& e)
+    {
+        log_error(__func__, e.what());
+        status = rocblaslt_status_invalid_value;
+    }
+    catch(const TensileLite::LaunchInputsMismatchError& e)
     {
         log_error(__func__, e.what());
         status = rocblaslt_status_invalid_value;

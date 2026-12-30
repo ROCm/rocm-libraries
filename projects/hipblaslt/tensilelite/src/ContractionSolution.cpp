@@ -5229,6 +5229,52 @@ namespace TensileLite
            << " PersistentLoopArgsVersion=" << launch.argsVersion << "\n";
     }
 
+    [[noreturn]] static void rejectUnsupportedInput(ContractionSolution const& solution,
+                                                    char const*                input)
+    {
+        throw LaunchInputsMismatchError("solution " + solution.KernelName() + " does not support "
+                                        + input
+                                        + " but the launch sets one; select a solution after "
+                                          "setting the epilogue and inputs");
+    }
+
+    // The launch path does not re-check predicates, so inputs set after the solution was
+    // selected would otherwise be silently ignored.
+    static void checkLaunchInputs(ContractionSolution const&          solution,
+                                  ContractionSolution::Problem const& problem,
+                                  ContractionSolution::Inputs const&  inputs)
+    {
+        // Handwritten kernels have their own argument semantics.
+        if(solution.handwrittenCustomKernel())
+            return;
+
+        ContractionSolution::ProblemType const& type = solution.problemType;
+
+        // The MX block scale pointers (mxsa/mxsb) are mandatory inputs and never checked.
+        // w4a16 solutions carry their group scale in scaleA.
+        bool const scaleABUnsupported = type.useScaleAB.empty() && problem.scaleBlockSizeA() == 0;
+
+        if(!type.useBias && (inputs.bias || inputs.batchBias))
+            rejectUnsupportedInput(solution, "a bias input");
+        if(!type.useScaleAlphaVec && inputs.scaleAlphaVec)
+            rejectUnsupportedInput(solution, "a scaleAlphaVec input");
+        if(scaleABUnsupported && inputs.scaleA)
+            rejectUnsupportedInput(solution, "a scaleA input");
+        if(scaleABUnsupported && inputs.scaleB)
+            rejectUnsupportedInput(solution, "a scaleB input");
+        if(!type.useScaleCD && inputs.scaleC)
+            rejectUnsupportedInput(solution, "a scaleC input");
+        if(!type.useScaleCD && inputs.scaleD)
+            rejectUnsupportedInput(solution, "a scaleD input");
+        if(!type.useE && inputs.e)
+            rejectUnsupportedInput(solution, "an E output");
+        if(!type.outputAmaxD && inputs.amaxD)
+            rejectUnsupportedInput(solution, "an amaxD output");
+        if(type.activationType == ActivationType::None
+           && problem.getParams().activationEnum() != ActivationType::None)
+            rejectUnsupportedInput(solution, "an activation");
+    }
+
     std::vector<KernelInvocation>
         ContractionSolution::solve(ContractionSolution::Problem const& problem,
                                    ContractionSolution::Inputs const&  inputs,
@@ -5237,6 +5283,7 @@ namespace TensileLite
         if(problemType.fusedA2A != problem.fusedA2A())
             throw std::runtime_error("[fused-a2a] solution is " + ToString(problemType.fusedA2A)
                                      + ", problem is " + ToString(problem.fusedA2A()));
+        checkLaunchInputs(*this, problem, inputs);
         calculateAutoGSU(problem, &hardware);
         if(Debug::Instance().printWinningKernelName())
             std::cout << "Running kernel: " << this->KernelName()

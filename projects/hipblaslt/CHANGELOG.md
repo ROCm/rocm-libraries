@@ -63,6 +63,8 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * `hipblaslt.h` no longer includes `<regex>`, which none of the hipBLASLt headers use. Code that uses `std::regex` must include `<regex>` itself.
 * Non-grouped `hipblasLtMatmul` calls using `HIPBLASLT_POINTER_MODE_DEVICE` now return `HIPBLAS_STATUS_INTERNAL_ERROR` instead of proceeding without support for device alpha and device beta.
 * Uniform summation order is temporarily off by default on RDNA (gfx11, gfx120x), where it disables StaggerU and slows some GEMMs. It stays on by default elsewhere, and explicit settings still override it.
+* A launch that sets an epilogue input the chosen solution does not support (bias, `scaleAlphaVec`, scale A or B, scale C or D, E, `amaxD` or an activation) now returns `HIPBLAS_STATUS_INVALID_VALUE` instead of silently ignoring the input. This applies to `hipblasLtMatmul` and to the launch calls of the extension API. Select the solution after setting the epilogue and the inputs; with the extension API, scale A and B take part in selection only after `setScalingAType` and `setScalingBType`.
+* `HIPBLASLT_EPILOGUE_SIGMOID` now takes part in solution selection, so it selects a solution with activation support instead of one without.
 
 ### Removed
 
