@@ -6,7 +6,7 @@
 from tensilelite.Kintsugi.parameters import tunable_parameters
 from tensilelite.SolutionIdGen import decode_solution_uid
 
-from . import bench_runner, decision
+from . import bench_runner, decision, launch
 from .queue import candidate_plan, queued_edits
 from .schema import (
     SchemaError,
@@ -172,11 +172,13 @@ def _overlay_row(edit, record, probe, key):
 
 
 def verified_rows(report):
-    """Rebuild the first win per key. A previous export may have used just a subset."""
+    """Rebuild the first win per key. A previous export may have used just a subset. A win
+    the runtime would never apply is refused (``launch.check_overlay_compute``)."""
     winners = {}
     for edit, record in checked_measurements(report):
         if record["verifier"] != "bench" or record["decision"] != "win":
             continue
+        launch.check_overlay_compute(report["problem_type"])
         probe, key = _probe(record, report["environment"])
         identity = tuple(sorted(key.items()))
         if identity not in winners:

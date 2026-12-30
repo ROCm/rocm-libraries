@@ -148,7 +148,10 @@ launch, Kintsugi records the edit as an error.
 
 Unless you change the request with `--bench-args`, each launch passes alpha = 1 and beta = 0 as
 host scalars and uses the same buffer for C and D. hipBLASLt replays an overlay row only for
-this plain request, and only if it stores both scalars as floats.
+this plain request, and only if it stores both scalars as floats. It stores them as doubles for
+FP64 compute and as 32-bit integers for INT32 compute, so Kintsugi refuses to measure or export
+the edits of a logic file with either compute type. A logic file with TF32 math on FP32 data is
+measured with the compute type `xf32_r`.
 
 Tuning with runtime edits uses a different timing method from
 [zero-shot library evaluation](evaluation-settings.md). The two share the default workspace size

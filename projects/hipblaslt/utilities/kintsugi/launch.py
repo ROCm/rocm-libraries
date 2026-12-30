@@ -20,18 +20,48 @@ from tensilelite.Kintsugi.parameters import tunable_parameters
 
 from .advisor.zeroshot import methodology
 from .decision import check_spread_limit
-from .schema import decode, encode, require, sha256
+from .schema import SchemaError, decode, encode, require, sha256
 
 # The types a tuning run supports, which are the real types the bench times without further
 # options. This tool decides the set. The methodology decides how the bench spells each.
 REAL_TYPES = ("S", "D", "H", "B", "I", "I8", "F8N", "B8N", "F8", "B8")
+# TF32 math on FP32 data, a compute type that the bench names in its compute table. A logic
+# file states it as F32XdlMathOp X beside ComputeDataType S, and a GPU-mode request as
+# ComputeDataType X (``advisor.gpu``).
+TF32 = "X"
+# The compute types whose alpha and beta the runtime holds as a type other than float, by
+# name and held type (GetTensileInputs in the library's tensile_host.cpp). An overlay row
+# matches float scalars only (ValidatedOverlay::matchesProfile), so the runtime applies no
+# overlay row to a request of these types.
+NO_OVERLAY_COMPUTE = {"D": ("FP64", "double"), "I": ("INT32", "int32_t")}
 
 
 def type_names(kind):
     """The default methodology's names of the supported types in its ``kind`` table (storage
-    or compute), read on each call, as the document spells them."""
+    or compute), read on each call, as the document spells them. The compute table also names
+    TF32 (``TF32``)."""
     names = methodology.default_type_names(kind)
-    return {char: names[char] for char in REAL_TYPES if char in names}
+    chars = (*REAL_TYPES, TF32) if kind == "compute" else REAL_TYPES
+    return {char: names[char] for char in chars if char in names}
+
+
+def is_tf32(problem_type):
+    """Whether ``problem_type`` asks for TF32 math (``TF32``), as a logic file or a GPU-mode
+    request states it."""
+    math = problem_type.get("F32XdlMathOp")
+    return problem_type.get("ComputeDataType") == TF32 or math not in (None, 0, "S", "Float")
+
+
+def check_overlay_compute(problem_type):
+    """Refuse a problem type whose measured wins the runtime would never apply as overlay rows,
+    because of its compute type (``NO_OVERLAY_COMPUTE``)."""
+    code = problem_type.get("ComputeDataType")
+    if code in NO_OVERLAY_COMPUTE:
+        name, held = NO_OVERLAY_COMPUTE[code]
+        raise SchemaError(
+            f"the runtime applies no overlay row to {name} compute: it holds alpha and beta as "
+            f"{held}, and an overlay row matches float scalars only"
+        )
 
 
 def _named(kind):
@@ -138,8 +168,12 @@ def problem(problem_type, shape):
         return names[code_of(name)]
 
     def compute_type():
-        # The document's compute name where it has one. Another supported type keeps its
-        # storage name, because the bench has no compute name of its own for it.
+        # TF32 math on FP32 data has the compute name of TF32. Otherwise the document's compute
+        # name where it has one. Another supported type keeps its storage name, because the
+        # bench has no compute name of its own for it.
+        if is_tf32(problem_type):
+            require(TF32 in compute, "the default methodology names no TF32 compute type (X)")
+            return compute[TF32]
         code = code_of("ComputeDataType")
         return compute.get(code, names[code])
 

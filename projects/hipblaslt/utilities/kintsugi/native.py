@@ -9,11 +9,12 @@ forecast loader (``space.origami.locate``) and the ranking loader
 the interface it needs.
 
 The module registers its types when it is executed, so every caller shares the copy made by
-the first one. Nothing is added to ``sys.modules`` or ``sys.path``.
+the first one, in any thread. Nothing is added to ``sys.modules`` or ``sys.path``.
 """
 
 import importlib.machinery
 import importlib.util
+import threading
 from pathlib import Path
 
 MODULE = "_origami_edit_delta"
@@ -28,6 +29,9 @@ ACCUMULATION = {
 }
 
 _EXTENSIONS = {}
+# Held from the lookup of a file in _EXTENSIONS to the store of its module, because the MCP
+# server asks for the module on worker threads.
+_LOADING = threading.Lock()
 
 
 def module_directory(executable):
@@ -37,10 +41,21 @@ def module_directory(executable):
 
 
 def extension_file(directory, suffixes=(".so",)):
-    """The scorer's extension module in ``directory``, or None. It is the first file in name
-    order of the first of ``suffixes`` that has one."""
+    """The scorer's extension module in ``directory``, or None.
+
+    Each of this interpreter's ``importlib.machinery.EXTENSION_SUFFIXES`` that ends with one
+    of ``suffixes`` is tried in turn, so the build for this Python version comes before a
+    stable ABI build and a generic one. A build for another Python version is taken only when
+    none of these files exists, as the first file in name order of the first of ``suffixes``
+    that has one, and loading it then reports why this interpreter cannot load it.
+    """
+    directory = Path(directory)
+    for suffix in importlib.machinery.EXTENSION_SUFFIXES:
+        found = directory / f"{MODULE}{suffix}"
+        if suffix.endswith(tuple(suffixes)) and found.is_file():
+            return found
     for suffix in suffixes:
-        found = sorted(Path(directory).glob(f"{MODULE}*{suffix}"))
+        found = sorted(directory.glob(f"{MODULE}*{suffix}"))
         if found:
             return found[0]
     return None
@@ -49,13 +64,14 @@ def extension_file(directory, suffixes=(".so",)):
 def extension(path, name):
     """The extension module in the file ``path``, executed once per process."""
     key = str(Path(path).resolve())
-    if key not in _EXTENSIONS:
-        loader = importlib.machinery.ExtensionFileLoader(name, key)
-        spec = importlib.util.spec_from_file_location(name, key, loader=loader)
-        module = importlib.util.module_from_spec(spec)
-        loader.exec_module(module)
-        _EXTENSIONS[key] = module
-    return _EXTENSIONS[key]
+    with _LOADING:
+        if key not in _EXTENSIONS:
+            loader = importlib.machinery.ExtensionFileLoader(name, key)
+            spec = importlib.util.spec_from_file_location(name, key, loader=loader)
+            module = importlib.util.module_from_spec(spec)
+            loader.exec_module(module)
+            _EXTENSIONS[key] = module
+        return _EXTENSIONS[key]
 
 
 def is_type_field(key):

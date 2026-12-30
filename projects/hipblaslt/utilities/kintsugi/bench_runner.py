@@ -256,8 +256,13 @@ def _check_receipt(record, edit, plan, args, options):
 
 
 def run(args, edits, *, plan):
-    """Measure queued edits in order. Only setup failures abort the whole run."""
+    """Measure queued edits in order. Only setup failures abort the whole run.
+
+    A plan whose wins the runtime would never apply as overlay rows is refused before any
+    measurement (``launch.check_overlay_compute``).
+    """
     options = launch.options(args)
+    launch.check_overlay_compute(plan["problem_type"])
     if args.fixture:
         return _fixtures(args, edits), None
 
