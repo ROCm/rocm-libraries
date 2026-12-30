@@ -226,7 +226,13 @@ NB_MODULE(_stinkytofu, m) {
             [](GirFrameContract& c, uint64_t src, uint64_t dst, bool back) {
                 c.cfgEdges.push_back(GirFrameEdgeSpec{src, dst, back});
             },
-            nb::arg("src"), nb::arg("dst"), nb::arg("back"));
+            nb::arg("src"), nb::arg("dst"), nb::arg("back"))
+        .def(
+            "addText",
+            [](GirFrameContract& c, uint64_t anchor, int gen, int phase) {
+                c.texts.push_back(GirFrameTextSpec{anchor, gen, phase});
+            },
+            nb::arg("anchor"), nb::arg("gen"), nb::arg("phase"));
 
     // ------------------------------------------------------------------------
     // Bind CloneSpec so Python can construct entries for ModuleOptions::CloneList.
@@ -861,7 +867,7 @@ NB_MODULE(_stinkytofu, m) {
             [](LogicalInstruction& inst, const nb::dict& data) {
                 const int kind = nb::cast<int>(data["kind"]);
                 if (kind < static_cast<int>(GirActionKind::Other) ||
-                    kind > static_cast<int>(GirActionKind::Wmma))
+                    kind > static_cast<int>(GirActionKind::Anchor))
                     throw nb::value_error("invalid GIR action kind");
                 std::vector<GirAccessData> accesses;
                 for (nb::handle item : nb::cast<nb::sequence>(data["accesses"])) {

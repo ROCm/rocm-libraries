@@ -11,6 +11,7 @@ incoming dst=1 src=0 gen=0 value=0
 incoming dst=1 src=1 gen=0 value=1 relative=1
 incoming dst=11 src=10 gen=0 value=0
 incoming dst=11 src=11 gen=0 value=1 relative=1
+text anchor=1 gen=0 phase=1
 }
 
 #
@@ -38,6 +39,7 @@ incoming dst=11 src=11 gen=0 value=1 relative=1
 # CHECK-NEXT: incoming dst=1 src=1 gen=0 value=1 relative=1
 # CHECK-NEXT: incoming dst=11 src=10 gen=0 value=0
 # CHECK-NEXT: incoming dst=11 src=11 gen=0 value=1 relative=1
+# CHECK-NEXT: text anchor=1 gen=0 phase=1
 # CHECK-NEXT: contract-end
 
 st.func @gir_frame_dump_ring_two_loop() {

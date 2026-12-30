@@ -398,6 +398,7 @@ std::string_view unknownKey(const Record& record) {
         {"incoming", {"dst", "src", "gen", "value", "relative"}},
         {"requires", {"dst", "src", "gen", "values"}},
         {"edge", {"src", "dst", "back"}},
+        {"text", {"anchor", "gen", "phase"}},
     };
     const auto tag = allowed.find(record.tag);
     if (tag == allowed.end()) return {};  // an unknown TAG is reported by the dispatch
@@ -500,6 +501,12 @@ std::shared_ptr<const GirFrameContract> parseGirFrameContract(std::string_view t
                 return fail("edge needs src=, dst= and back=0 or back=1");
             edge.back = back == 1;
             contract->cfgEdges.push_back(edge);
+        } else if (record.tag == "text") {
+            GirFrameTextSpec text;
+            if (!readAction(record, "anchor", text.anchorAction) ||
+                !readField(record, "gen", text.genId) || !readField(record, "phase", text.phase))
+                return fail("text needs anchor=, gen= and phase=");
+            contract->texts.push_back(text);
         } else {
             return fail("unknown record '" + std::string(record.tag) + "'");
         }
@@ -723,6 +730,8 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         edge.sourceAction = girInternalActionId(edge.sourceAction);
         edge.destinationAction = girInternalActionId(edge.destinationAction);
     }
+    for (GirFrameTextSpec& text : result.contract.texts)
+        text.anchorAction = girInternalActionId(text.anchorAction);
 
     std::unordered_map<StinkyInstruction*, size_t> instructionIndex;
     std::unordered_map<BasicBlock*, uint64_t> blockAnchorOrder;
@@ -745,7 +754,8 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
                 // carrying the same id, so only the first occurrence contributes its accesses.
                 auto [spec, fresh] = result.contract.actions.try_emplace(
                     actionId, GirActionSpec{actionId, anchorAction, action->kind, {}});
-                if (fresh) {
+                // A fence names what it guards and touches none of it, so it adds no access.
+                if (fresh && action->kind != GirActionKind::Fence) {
                     for (const GirAccessData& touch : action->accesses) {
                         if (touch.ring < 1)
                             STINKY_UNREACHABLE("GirFrameAnalysis: access ring must be positive");
@@ -1162,6 +1172,15 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     return result;
 }
 
+/// A fence the plan coverage may name as the barrier that covers a hazard. A GIR anchor
+/// (GirActionKind::Anchor) is a scheduling fence that orders nothing across waves, so it covers
+/// no cross-agent hazard; every other fence does.
+static bool isCoveringFence(const StinkyInstruction& inst) {
+    if (!isFence(inst)) return false;
+    const auto* action = inst.getModifier<GirActionData>();
+    return !action || action->kind != GirActionKind::Anchor;
+}
+
 /// One hazard's cover. Internal: the walk is an implementation detail of the plan coverage, so
 /// nothing outside asks a per-hazard path question for itself.
 static GirHazardFenceCover coverOfHazard(
@@ -1240,7 +1259,7 @@ static GirHazardFenceCover coverOfHazard(
                 }
                 break;
             }
-            if (!(isFence(*inst) || isBarrier(*inst) || (alsoFences && alsoFences(*inst))))
+            if (!(isCoveringFence(*inst) || isBarrier(*inst) || (alsoFences && alsoFences(*inst))))
                 continue;
             // A signal is only the name of a completed split fence. If this path reaches its
             // consumer before the matching wait, keep the preceding completed fence as owner.
