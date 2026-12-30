@@ -82,9 +82,9 @@ constexpr std::string_view GRAPH_MATCHER_SYMBOL = "hipkernel.gfx942_conv_wgrad_a
 constexpr std::string_view KERNEL_MATCHER_SYMBOL = "hipkernel.gfx942_conv_wgrad_aot.kernel_match";
 constexpr std::string_view SCORE_SYMBOL = "hipkernel.gfx942_conv_wgrad_aot.score";
 constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx942_conv_wgrad_aot.dispatch";
-constexpr std::string_view X_TOKEN = "gfx942_conv_wgrad.x.uid";
-constexpr std::string_view DY_TOKEN = "gfx942_conv_wgrad.dy.uid";
-constexpr std::string_view DW_TOKEN = "gfx942_conv_wgrad.dw.uid";
+constexpr std::string_view X_TOKEN = "gfx942_conv_wgrad.x.uid"; // gitleaks:allow
+constexpr std::string_view DY_TOKEN = "gfx942_conv_wgrad.dy.uid"; // gitleaks:allow
+constexpr std::string_view DW_TOKEN = "gfx942_conv_wgrad.dw.uid"; // gitleaks:allow
 /// The whole matched problem, so a kernel matcher reads it from what graph_match bound
 /// instead of walking the graph again for every kernel: problemTokenValues() order.
 /// Private (`_`): the graph features already describe the problem, so this is no feature.

@@ -1987,14 +1987,15 @@ def test_wgrad_catalog_is_the_pruned_gfx942_list():
     """gfx942_wgrad.json: the instances the hipkernel:Gfx942ConvWgradAot catalog
     keeps after its dnn-benchmark reduction on the brad corpus (every graph within
     5% of the full catalog's best, fp16/bf16 twins kept together, one instance per
-    family left; 70: 69 implicit GEMM, 53 of them two-stage, and 1
-    direct_wgrad_dw_cols), plus 18 transpose-pack (``kgroup``) and 9 f64-accumulator
-    (``acc_f64``) kernels, 20 of them two-stage; nothing silently dropped. The one pin
-    of that census: the packaging tests and the IngestorGenerator lists derive theirs
-    from this list. A re-pruned catalog updates it."""
+    family left), plus the depthwise gap instances restored on realistic shapes and
+    the generated other-dtype twins of those with none, 18 transpose-pack
+    (``kgroup``) and 9 f64-accumulator (``acc_f64``) kernels (109: 108 implicit GEMM,
+    85 of them two-stage, and 1 direct_wgrad_dw_cols), nothing silently dropped. The
+    one pin of that census: the packaging tests and the IngestorGenerator lists
+    derive theirs from this list. A re-pruned catalog updates it."""
     insts = gc.registered_conv_grouped_instances(_GFX942_WGRAD_ARCH, direction="wgrad")
-    assert len(insts) == 97
-    assert sum(1 for i in insts if i.identity.two_stage) == 73
+    assert len(insts) == 109
+    assert sum(1 for i in insts if i.identity.two_stage) == 85
     assert sum(1 for i in insts if i.identity.kgroup) == 18
     assert sum(1 for i in insts if i.identity.acc_f64) == 9
     assert {i.identity.algorithm for i in insts} == _GFX942_WGRAD_FAMILIES

@@ -151,9 +151,9 @@ def test_instance_ids_are_unique_and_every_spec_is_packageable():
         assert seen.setdefault(spec.instance_id, path) == path, spec.instance_id
         ok, why = supports_gfx950_conv_wgrad_aot(spec)
         assert ok, (spec.direct_variant, spec.instance_id, why)
-    # 69 per dtype, less the held-back dw_cols pair and the fold helper only it
+    # 79 per dtype, less the held-back dw_cols pair and the fold helper only it
     # launches (unranked_direct_variants()).
-    assert len(seen) == 2 * 66
+    assert len(seen) == 2 * 76
 
 
 def test_knob_tuples_are_unique_within_every_dtype_family_and_capability():
@@ -371,12 +371,12 @@ def test_held_back_families_are_not_shipped_but_stay_in_the_instance_lists(tmp_p
 #: and a catalog edit the ranker never saw fails
 #: test_the_shipped_ranker_has_seen_every_shipped_kernel.
 _TRAINED_RANKERS = {
-    "b1a72829-8c1b-4fac-b589-1d22870c1c9a": {
+    "3313d4e9-228d-4948-b67c-3c2dc3ee449b": {
         "catalog_ids_sha256": (
-            "8e62ae1e5e8b6a2c3ebd3cff140b74b9aa4fd54e5ffa79cda18bb651869b817c"
+            "67ed66aeb59a70460f6b35a6978e8514bf1efbf506fb4661e29d826520f33fa3"
         ),
-        "model_md5": "bf83e65750a84263eb2722e03621cf89",
-        "model_size": 645296,
+        "model_md5": "3477efc6a39e750d30e5a21545a2e790",
+        "model_size": 123704,
     },
 }
 
@@ -388,20 +388,6 @@ def _bound_ranker():
     return uhd_id, path
 
 
-#: Why the bound ranker has not seen the shipped catalog yet. The check below is a
-#: strict xfail while this is set, so it turns red the moment the retrain lands (clear
-#: it then, recording the new ranker in _TRAINED_RANKERS); allow_skip because
-#: hipdnn_strict_skips fails an xfail like any other skip.
-_PENDING_RETRAIN = (
-    "the shipped gfx950 wgrad catalog has grown past the one its ranker was trained "
-    "on (stale on staging since #18258/#18269), and has since been reduced to the "
-    "instances that keep every brad-corpus graph within 5% of the full catalog's "
-    "best; it is retrained on the reduced catalog in a follow-up"
-)
-
-
-@pytest.mark.xfail(strict=True, reason=_PENDING_RETRAIN)
-@pytest.mark.allow_skip(reason=_PENDING_RETRAIN)
 def test_the_shipped_ranker_has_seen_every_shipped_kernel(tmp_path):
     """The loader ties a ranker to the UED/KMD/UMD ids only. The bound ranker's
     training catalog is recorded (by instance id): the shipped kernels plus the
@@ -444,7 +430,7 @@ def test_the_bound_ranker_model_is_the_recorded_artifact():
     assert hashlib.md5(data, usedforsecurity=False).hexdigest() == recorded["model_md5"]
     assert len(data) == recorded["model_size"]
     uhd = json.loads(path.read_text())
-    assert hashlib.sha256(data).hexdigest() == uhd["tree_data"]["hash"]
+    assert hashlib.sha256(data).hexdigest() == uhd[uhd["adapter"]]["hash"]
 
 
 def test_the_wgrad_enumerator_shares_the_flavor_check(capsys):

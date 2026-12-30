@@ -386,9 +386,9 @@ TEST(TestGfx942ConvDgradGeometry, Gfx950sInstructionsAreRefused)
 {
     // gfx942 ships gfx950's pipelines but has neither the 16x16x32 MFMA fold_k32 emits nor
     // the ds_read_b64_tr_b16 dgrad_weights_lds stages with. A gfx950 kernel of each variant
-    // stating one (the reduced catalog ships no fused kernel stating fold_k32, so the knob is
-    // set on the variant's first kernel), given gfx942's cpl field, is refused on gfx942 for
-    // those knobs alone: cleared, it parses.
+    // stating one (set on the variant's first kernel, so the check does not hang on which
+    // kernels the catalog ships), given gfx942's cpl field, is refused on gfx942 for those
+    // knobs alone: cleared, it parses.
     ASSERT_FALSE(dgrad::GFX942.hasMfma16x16x32);
     ASSERT_FALSE(dgrad::GFX942.hasDsReadTr);
     for(const auto& stated : std::vector<std::pair<std::string, std::string>>{

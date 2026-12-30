@@ -13,6 +13,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <unordered_map>
@@ -471,12 +472,14 @@ std::string dtypeName(const ::testing::TestParamInfo<DataType>& info)
     return info.param == DataType::BFLOAT16 ? "Bfp16" : "Fp16";
 }
 
-/// The rocKE label (instance_id) of the label-carried (c2b) main instance of @p dtype
-/// ("fp16" / "bf16") that catalog ordinal @p ordinal pins, read off the descriptors the
-/// engine serves; empty when no served kernel carries it.
-std::string c2bLabel(const std::string& dtype, int64_t ordinal)
+/// The lowest catalog ordinal of a label-carried (c2b) main instance of @p dtype whose rocKE
+/// label carries every one of @p tokens (e.g. "-slab=true-"), read off the descriptors the
+/// engine serves; nullopt when none does. The packs' tool renumbers the ordinals whenever
+/// the label lists change, so the tests look them up rather than state them.
+std::optional<int64_t> c2bOrdinal(const std::string& dtype,
+                                  std::initializer_list<const char*> tokens)
 {
-    std::string label;
+    std::optional<int64_t> lowest;
     detail::forEachServedKernel(ServedEngine{ENGINE_NAME, "gfx950"}, [&](const auto& kernel) {
         const auto field = [&](const char* name) {
             const auto it = kernel.metadata.find(name);
@@ -489,13 +492,24 @@ std::string c2bLabel(const std::string& dtype, int64_t ordinal)
         const auto* dtypeText
             = kernelDtype == nullptr ? nullptr : std::get_if<std::string>(kernelDtype);
         const auto* threadsValue = threads == nullptr ? nullptr : std::get_if<int64_t>(threads);
-        if(idText != nullptr && idText->rfind("wgrad-direct_wgrad_", 0) == 0 && dtypeText != nullptr
-           && *dtypeText == dtype && threadsValue != nullptr && *threadsValue == ordinal)
+        if(idText == nullptr || idText->rfind("wgrad-direct_wgrad_", 0) != 0 || dtypeText == nullptr
+           || *dtypeText != dtype || threadsValue == nullptr)
         {
-            label = *idText;
+            return;
+        }
+        for(const auto* token : tokens)
+        {
+            if(idText->find(token) == std::string::npos)
+            {
+                return;
+            }
+        }
+        if(!lowest || *threadsValue < *lowest)
+        {
+            lowest = *threadsValue;
         }
     });
-    return label;
+    return lowest;
 }
 
 } // namespace
@@ -1314,49 +1328,41 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, WsStoreTwoStageMatchesCpuReferenceOverAPoi
     }
 }
 
-// Label-carried (c2b) direct_wgrad_tiled instances, each pinned by its catalog ordinal: a
-// slab instance (each split stores its own fp32 slab of a poisoned workspace, which the
-// slab-fold helper sums into dW), on NHWC and on a KCYX dW; a seg_tail one (bf16 only) and
-// an ndy one (fp16 only), which reads an NKHW dY in place, its 8-row planes whole (ndyw 8).
+// Label-carried (c2b) direct_wgrad_tiled instances, each pinned by its catalog ordinal (the
+// lowest carrying the knob the case exercises, c2bOrdinal): a slab instance (each split
+// stores its own fp32 slab of a poisoned workspace, which the slab-fold helper sums into dW),
+// on NHWC and on a KCYX dW; a seg_tail one (bf16 only) and an ndy one (fp16 only), which reads
+// an NKHW dY in place, its 8-row planes whole (ndyw 8).
 TEST_P(IntegrationGpuGfx950ConvWgrad, LabelCarriedTiledInstancesMatchCpuReference)
 {
-    const bool bf16 = dtype() == DataType::BFLOAT16;
+    const std::string dtypeToken = dtype() == DataType::BFLOAT16 ? "bf16" : "fp16";
     const auto pinned = [](int64_t ordinal) {
         return std::vector<KnobSetting>{KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
                                         KnobSetting(ORDINAL_KNOB, ordinal)};
-    };
-    // The ordinals are the shipped c2b packs' own: each must still pin a label carrying the
-    // knob the case exercises.
-    const auto carries = [&](int64_t ordinal, std::initializer_list<const char*> tokens) {
-        const auto label = c2bLabel(bf16 ? "bf16" : "fp16", ordinal);
-        ASSERT_FALSE(label.empty()) << "no served c2b kernel has ordinal " << ordinal;
-        for(const auto* token : tokens)
-        {
-            EXPECT_NE(label.find(token), std::string::npos)
-                << "c2b ordinal " << ordinal << " (" << label << ") carries no " << token;
-        }
     };
     const WgradProblem dense{4, 64, 64, 56, 56, 3, 3, 1, 1, 1, 1, 1, 1, 1};
     unsigned int seed = 90;
     {
         SCOPED_TRACE("slab");
-        const int64_t slab = bf16 ? 263 : 23;
-        ASSERT_NO_FATAL_FAILURE(carries(slab, {"-slab=true-"}));
-        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++));
-        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++, {false, false, true}));
+        const auto slab = c2bOrdinal(dtypeToken, {"-slab=true-"});
+        ASSERT_TRUE(slab) << "no served " << dtypeToken << " c2b kernel carries slab";
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(*slab), seed++));
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(*slab), seed++, {false, false, true}));
     }
-    if(bf16)
+    if(dtype() == DataType::BFLOAT16)
     {
         SCOPED_TRACE("seg_tail");
-        ASSERT_NO_FATAL_FAILURE(carries(278, {"-seg_tail=true-"}));
-        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(278), seed++));
+        const auto segTail = c2bOrdinal(dtypeToken, {"-seg_tail=true-"});
+        ASSERT_TRUE(segTail) << "no served bf16 c2b kernel carries seg_tail";
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(*segTail), seed++));
     }
     else
     {
         SCOPED_TRACE("ndy");
-        ASSERT_NO_FATAL_FAILURE(carries(110, {"-ndy=true-", "-ndyw=8-"}));
+        const auto ndy = c2bOrdinal(dtypeToken, {"-ndy=true-", "-ndyw=8-"});
+        ASSERT_TRUE(ndy) << "no served fp16 c2b kernel carries ndy with ndyw 8";
         const WgradProblem planes{8, 64, 64, 8, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
-        ASSERT_NO_FATAL_FAILURE(verifyPinned(planes, pinned(110), seed++, {true, false, false}));
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(planes, pinned(*ndy), seed++, {true, false, false}));
     }
 }
 

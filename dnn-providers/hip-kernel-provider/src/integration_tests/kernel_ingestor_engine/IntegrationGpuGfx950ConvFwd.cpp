@@ -99,17 +99,17 @@ const std::vector<AotGraph>& aotGraphs()
         {"GroupedG4Cpg3", {2, 12, 24, 11, 11, 3, 3, 1, 1, 1, 1, 1, 1, 4}, 0, 1, 0, 2, 2},
         // Eight channels per group: the grouped direct instances serve it too.
         {"GroupedG8Cpg8", {2, 64, 64, 13, 15, 3, 3, 1, 1, 1, 1, 1, 1, 8}, 5, 4, 2, 2, 2},
-        {"Depthwise", {2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, 8, 3, 2, 5, 5},
+        {"Depthwise", {2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, 8, 3, 4, 8, 8},
         {"DepthwiseG5N3", {3, 5, 5, 9, 21, 3, 3, 1, 1, 1, 1, 1, 1, 5}, 8, 1, 1, 2, 2},
         // 64 groups and more: no spatial instance.
-        {"DepthwiseG96", {3, 96, 96, 20, 24, 3, 3, 1, 1, 1, 1, 1, 1, 96}, 7, 3, 2, 5, 5},
-        {"DepthwiseG256N1", {1, 256, 256, 12, 12, 3, 3, 1, 1, 1, 1, 1, 1, 256}, 7, 3, 2, 5, 5},
-        {"DepthwiseG64Strided5x5", {2, 64, 64, 17, 17, 5, 5, 2, 2, 2, 2, 1, 1, 64}, 1, 3, 0, 5, 5},
-        {"DepthwiseG48Strided5x5", {1, 48, 48, 23, 19, 5, 5, 2, 2, 2, 2, 1, 1, 48}, 1, 3, 0, 5, 5},
+        {"DepthwiseG96", {3, 96, 96, 20, 24, 3, 3, 1, 1, 1, 1, 1, 1, 96}, 7, 3, 4, 8, 8},
+        {"DepthwiseG256N1", {1, 256, 256, 12, 12, 3, 3, 1, 1, 1, 1, 1, 1, 256}, 7, 3, 4, 8, 8},
+        {"DepthwiseG64Strided5x5", {2, 64, 64, 17, 17, 5, 5, 2, 2, 2, 2, 1, 1, 64}, 1, 3, 3, 8, 8},
+        {"DepthwiseG48Strided5x5", {1, 48, 48, 23, 19, 5, 5, 2, 2, 2, 2, 1, 1, 48}, 1, 3, 3, 8, 8},
         {"DepthwiseG12Strided7x7", {2, 12, 12, 21, 15, 7, 7, 2, 2, 3, 3, 1, 1, 12}, 7, 2, 0, 4, 4},
-        {"DepthwiseG40Strided7x7", {3, 40, 40, 16, 30, 7, 7, 2, 2, 3, 3, 1, 1, 40}, 7, 3, 0, 5, 5},
+        {"DepthwiseG40Strided7x7", {3, 40, 40, 16, 30, 7, 7, 2, 2, 3, 3, 1, 1, 40}, 7, 3, 0, 8, 8},
         // "Valid" padding: of the direct instances, only col serves it.
-        {"DepthwiseG64Pad0", {2, 64, 64, 12, 12, 3, 3, 1, 1, 0, 0, 1, 1, 64}, 1, 3, 0, 5, 5},
+        {"DepthwiseG64Pad0", {2, 64, 64, 12, 12, 3, 3, 1, 1, 0, 0, 1, 1, 64}, 1, 3, 0, 8, 8},
         // C = 12 admits load widths up to 4 and K = 20 store widths up to 4.
         {"C12K20", {2, 12, 20, 13, 13, 3, 3, 1, 1, 1, 1, 1, 1}, 0, 1, 0, 2, 2},
         {"C24K40", {2, 24, 40, 9, 9, 3, 3, 1, 1, 1, 1, 1, 1}, 0, 4, 0, 2, 2},
@@ -443,10 +443,12 @@ struct NativeFwdGraph
 };
 
 // The graphs of the native suite (every operand NCHW): dense 3x3 (also a width tail, a
-// large C for split-C and a K = 3 for smallk), C % 8 != 0 for c_mask (3x3, 4x4 and the 7x7
-// stride-2 stem; no 1x1 c_mask kernel ships), grouped (also with a channel tail), stride 2,
-// pointwise, a 5x5 channel tail, the 1-D row and column filters, dilation, depthwise and the
-// strided 1-D patch row.
+// large C for split-C and a K = 3 for smallk), C % 8 != 0 for c_mask (3x3 and the 7x7
+// stride-2 stem), grouped (also with a channel tail), stride 2, a 5x5 channel tail, the
+// column and dilated row filters, dilation and depthwise (3x3, 5x5 and the unpadded 7x7).
+// The reduced catalog ships no native kernel for the pointwise, 2x2 patch, dense 4x4, 1x7
+// row and strided 1-D patch row shapes (they run through the transposes), so they are not
+// graphs of this suite.
 // clang-format off
 const std::vector<NativeFwdGraph>& nativeFwdGraphs()
 {
@@ -464,13 +466,7 @@ const std::vector<NativeFwdGraph>& nativeFwdGraphs()
         {"Strided3x3", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 1}},
         {"Strided3x3Pad0", {2, 64, 64, 29, 29, 3, 3, 2, 2, 0, 0, 1, 1, 1}},
         {"Valid3x3", {2, 64, 64, 18, 34, 3, 3, 1, 1, 0, 0, 1, 1, 1}},
-        {"Pointwise", {2, 64, 128, 16, 16, 1, 1, 1, 1, 0, 0, 1, 1, 1}},
-        {"PointwiseWidthTail", {2, 64, 128, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 1}},
-        {"PointwiseStride2", {2, 64, 128, 14, 14, 1, 1, 2, 2, 0, 0, 1, 1, 1}},
-        {"Patch2x2Stride2", {2, 64, 64, 16, 32, 2, 2, 2, 2, 0, 0, 1, 1, 1}},
         {"Dense5x5C40WidthTail", {2, 40, 64, 16, 30, 5, 5, 1, 1, 2, 2, 1, 1, 1}},
-        {"Dense4x4", {2, 12, 64, 16, 16, 4, 4, 1, 1, 2, 2, 1, 1, 1}},
-        {"Row1x7", {2, 64, 64, 8, 64, 1, 7, 1, 1, 0, 3, 1, 1, 1}},
         {"Column7x1WidthTail", {2, 64, 64, 64, 12, 7, 1, 1, 1, 3, 0, 1, 1, 1}},
         {"Row1x11Dilated3", {2, 64, 64, 4, 96, 1, 11, 1, 1, 0, 15, 1, 3, 1}},
         {"Dilated3x3", {2, 64, 64, 32, 32, 3, 3, 1, 1, 2, 2, 2, 2, 1}},
@@ -478,24 +474,12 @@ const std::vector<NativeFwdGraph>& nativeFwdGraphs()
         {"Depthwise3x3Stride2", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 64}},
         {"Depthwise5x5", {2, 64, 64, 28, 28, 5, 5, 1, 1, 2, 2, 1, 1, 64}},
         {"Depthwise5x5Stride2", {2, 64, 64, 28, 28, 5, 5, 2, 2, 2, 2, 1, 1, 64}},
+        {"Depthwise7x7Pad0", {2, 64, 64, 28, 28, 7, 7, 1, 1, 0, 0, 1, 1, 64}},
         {"Depthwise1x31", {2, 64, 64, 4, 128, 1, 31, 1, 1, 0, 15, 1, 1, 64}},
-        {"PatchRow1x16Stride8", {2, 64, 64, 1, 256, 1, 16, 8, 8, 0, 4, 1, 1, 1}},
     };
     return s_graphs;
 }
 // clang-format on
-
-/// The absolute tolerance of @p p's output: 0.001 up to a reduction of 144 terms
-/// (C/G * KH * KW), growing with its square root beyond (0.002 at 576 terms). Outputs that cancel to near zero
-/// over a long reduction keep the fp32 summation-order difference between the device
-/// (MFMA) and the reference, which every native kernel shows alike (about 0.002 at 4608
-/// terms), so a fixed 0.001 fails on the data rather than on the kernel.
-float absoluteTolerance(const ConvProblem& p)
-{
-    const int64_t channelsPerGroup = p.c / p.groups;
-    const auto terms = static_cast<float>(channelsPerGroup * p.y * p.x);
-    return 0.001F * std::max(1.0F, 2.0F * std::sqrt(terms / 576.0F));
-}
 
 /// Whether @p kernel bakes @p problem's whole geometry (a native kernel bakes its filter,
 /// padding, stride and dilation; 0 channel counts are runtime). Kernels that differ only
@@ -655,7 +639,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuRe
             }
             // executeAndVerifyStorage fills Y with a sentinel before the launch.
             executeAndVerifyStorage(
-                *graph, variant.dtype, seed++, absoluteTolerance(graphCase.problem));
+                *graph, variant.dtype, seed++, reductionAbsoluteTolerance(graphCase.problem));
             ++served;
             const auto splitC
                 = std::find_if(kernel->knobs.begin(), kernel->knobs.end(), [](const auto& knob) {
@@ -678,8 +662,8 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuRe
     EXPECT_GT(splitCExecutions, 0U) << "no split-C native kernel ran";
     // A declined kernel is skipped, so a new engine refusal would only show as fewer
     // kernels run: the native forward kernels of a dtype these graphs ran when last raised
-    // (281 of 436).
-    constexpr size_t MINIMUM_KERNELS_RUN = 281;
+    // (75 of 131).
+    constexpr size_t MINIMUM_KERNELS_RUN = 75;
     EXPECT_GE(covered.size(), MINIMUM_KERNELS_RUN)
         << "fewer native NCHW kernels ran than the graphs covered before";
     std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of "
@@ -872,7 +856,8 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
                 }
                 SCOPED_TRACE(selected->name + (nchw ? " on NCHW operands" : " on NHWC operands"));
                 // executeAndVerifyStorage fills Y with a sentinel before the launch.
-                executeAndVerifyStorage(*graph, variant.dtype, seed++, absoluteTolerance(problem));
+                executeAndVerifyStorage(
+                    *graph, variant.dtype, seed++, reductionAbsoluteTolerance(problem));
                 ++executions;
                 ran = true;
                 if(selected->id != kernel->id)
@@ -913,12 +898,10 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
             << "no kernel of the multi-launch family (kernel_family, launches) " << family
             << " operands ran";
     }
-    // The pack kernels of a dtype their own graphs ran when last set: 285 of 348 fp16,
-    // 278 of 376 bf16 (the rest are declined on every rung). The fwd artifacts bump that
-    // kept the depthwise labels in the fx packs only took 8 fp16 / 2 bf16 kernels that ran;
-    // the 224-channel rung brought back the degree 16 / 32 split-K kernels (15 per dtype)
-    // the empty-slice refusal had left without a graph, and 7 fp16 / 5 bf16 more.
-    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 285 : 278;
+    // The pack kernels of a dtype their own graphs ran when last set: 90 of 110 fp16,
+    // 94 of 130 bf16 (the rest are declined on every rung), after the brad-corpus catalog
+    // reduction and the depthwise gap additions.
+    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 90 : 94;
     EXPECT_GE(covered.size(), minimumKernelsRun)
         << "fewer pack kernels ran than their graphs covered before";
     std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of " << candidates

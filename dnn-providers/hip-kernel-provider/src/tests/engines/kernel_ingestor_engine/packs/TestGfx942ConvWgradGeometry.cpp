@@ -1004,16 +1004,16 @@ TEST(TestGfx942ConvWgradGeometry, EveryCatalogInstanceParses)
                 ++directByVariant[entry.text("direct_variant")];
             }
         }
-        // The gfx942 catalog (gfx942_wgrad.json, reduced to the instances that keep every
-        // brad-corpus graph within 5% of the full catalog's best, plus the transpose-pack
-        // (kgroup) kernels that beat that catalog by more than 5% on a wgrad corpus graph,
-        // the f64-accumulator (acc_f64) kernels of the longest reductions and the helpers
-        // its pipelines launch): fp16 is 52 implicit GEMM and the two-stage Stage 2; bf16
-        // is 44 implicit GEMM, a direct_wgrad_dw_cols and its fold, cast and the Stage 2.
+        // The gfx942 catalog (gfx942_wgrad.json: the brad-corpus reduction, the depthwise
+        // gap instances and their generated other-dtype twins, the transpose-pack (kgroup)
+        // kernels that beat the reduced catalog by more than 5% on a wgrad corpus graph, the
+        // f64-accumulator (acc_f64) kernels of the longest reductions, and the helpers its
+        // pipelines launch): fp16 is 58 implicit GEMM and the two-stage Stage 2; bf16 is 50
+        // implicit GEMM, 1 direct_wgrad_dw_cols and its fold and the two Stage 2 reductions.
         // These track the catalog: a re-pruned one updates them (and
         // test_make_gfx942_conv_wgrad_aot_config.py's).
         const bool fp16 = std::string_view(dtype) == "fp16";
-        EXPECT_EQ(implicitCount, fp16 ? 52U : 44U) << dtype;
+        EXPECT_EQ(implicitCount, fp16 ? 58U : 50U) << dtype;
         EXPECT_EQ(helpers, fp16 ? 1U : 3U) << dtype;
         size_t directTotal = 0;
         for(const auto& [variant, count] : directByVariant)
@@ -1022,7 +1022,7 @@ TEST(TestGfx942ConvWgradGeometry, EveryCatalogInstanceParses)
         }
         EXPECT_EQ(directTotal, fp16 ? 0U : 1U) << dtype;
         EXPECT_EQ(directByVariant["direct_wgrad_dw_cols"], directTotal) << dtype;
-        EXPECT_EQ(catalog::catalog(dtype).size(), fp16 ? 53U : 48U) << dtype;
+        EXPECT_EQ(catalog::catalog(dtype).size(), fp16 ? 59U : 54U) << dtype;
     }
 }
 

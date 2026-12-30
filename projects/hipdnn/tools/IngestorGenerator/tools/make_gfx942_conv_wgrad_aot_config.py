@@ -68,9 +68,9 @@ PRODUCT_ENGINE = "hipkernel:Gfx942ConvWgradAot"
 #: prefer the kgroup kernels, and among the f64 ones (the only implicit-GEMM kernels
 #: offered on the longest reductions) it ranks as it ranks their twins; autotune still
 #: finds the fastest. Its pending retrain (tests/test_trained_rankers.py) covers them.
-TRAINED_RANKERS = {"gfx942": ["ae3dc037-19cf-4e86-ba82-cf5ed06edbb0"]}
+TRAINED_RANKERS = {"gfx942": ["b8c30c54-4c21-4983-9d81-0d8507a75631"]}
 TRAINED_CATALOG_SHA256 = {
-    "gfx942": "411b2e35a803fc44b5d149e227fb77ee7bb14ed84bc86e81a16c08177c0a2d9f"
+    "gfx942": "fed0ce7c26dd4e6bffcb19240c3753fe90cb379de2f7faf351c4a4ffe99235e3"
 }
 #: The rocKE adapter every kernel of the bundle is built by.
 ADAPTER_SOURCE = "builders/common/convolution_backward_filter_gfx942.py"

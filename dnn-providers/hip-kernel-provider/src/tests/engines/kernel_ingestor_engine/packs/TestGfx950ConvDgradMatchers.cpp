@@ -600,11 +600,12 @@ TEST(TestGfx950ConvDgradKernelMatcher, ServesExactlyWhatTheAdapterServesOverTheC
                 << kernel.name;
         }
     }
-    EXPECT_GT(rows, 200U);
-    // 20000 was the floor for the pre-prune catalog, 15000 after the 640 -> 406 instance
-    // prune; the catalog reduction took the real count to 1568. A floor below that still
-    // catches a served-candidates regression without chasing every catalog-size change.
-    EXPECT_GT(served, 1400U);
+    EXPECT_GT(rows, 240U);
+    // 20000 was the floor for the pre-prune catalog; the 640 -> 406 instance prune took
+    // the real count to 16715, and the brad-corpus reduction (with the depthwise gap
+    // additions) to 1760 over 246 rows. A floor below that still catches a
+    // served-candidates regression without chasing every catalog-size change.
+    EXPECT_GT(served, 1600U);
 }
 
 TEST(TestGfx950ConvDgradKernelMatcher, RefusesOutOfContractOrIncompleteMetadata)
@@ -1057,10 +1058,11 @@ TEST(TestGfx950ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
         ++graphs;
         candidates += shipped.entries.size();
     }
-    EXPECT_GT(graphs, 200U);
-    // See ServesExactlyWhatTheAdapterServesOverTheCatalog: the reduced catalog's real count
-    // is 2154.
-    EXPECT_GT(candidates, 2000U);
+    EXPECT_GT(graphs, 240U);
+    // See ServesExactlyWhatTheAdapterServesOverTheCatalog: 20000 was the pre-prune floor;
+    // the 640 -> 406 instance prune took the real count to 16715, the brad-corpus
+    // reduction (with the depthwise gap additions) to 2404 over 246 graphs.
+    EXPECT_GT(candidates, 2200U);
 }
 
 TEST(TestGfx950ConvDgradCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
