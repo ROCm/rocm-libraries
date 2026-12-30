@@ -31,6 +31,9 @@
 //    padded strides, on the generic and the tiled kernel;
 //  - reductions of every data type row and compute type, every reduction and unary operator,
 //    every split of kept and reduced modes, split over workgroups or not;
+//  - contractions of every data type row and compute type (operands rounded once to a 16-bit
+//    compute type), complex data with conjugation, unary operators, M, N, K and batch modes in
+//    every tensor's own order, C laid out unlike D, padding, and scale contractions (no C);
 // an input whose scale is zero is not read (its buffer holds NaN), and the operations KE does not
 // serve yet are declined.
 
@@ -40,9 +43,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <numeric>
 #include <random>
@@ -981,45 +986,47 @@ TEST(KeElementwise, TooManyDimensionsDeclined)
     EXPECT_EQ(outcome.planStatus, HIPTENSOR_STATUS_NOT_SUPPORTED);
 }
 
-// Contractions are not served by KE yet: declined, and served by the fallback backend when it is
-// on.
-TEST(KeElementwise, ContractionsDeclinedAndFallBack)
+// Trinary contractions are not served by KE yet: declined, and served by the fallback backend when
+// it is on.
+TEST(KeElementwise, TrinaryContractionsDeclinedAndFallBack)
 {
-    ApiObjects                     api;
-    int32_t const                  modeA[] = {'m', 'k'}, modeB[] = {'n', 'k'}, modeD[] = {'m', 'n'};
+    ApiObjects    api;
+    int32_t const modeA[] = {'m', 'k'}, modeB[] = {'n', 'k'}, modeC[] = {'n', 'p'},
+                  modeE[]                  = {'m', 'p'};
     auto                           dA      = api.tensor({8, 4}, {}, HIPTENSOR_R_32F);
     auto                           dB      = api.tensor({6, 4}, {}, HIPTENSOR_R_32F);
-    auto                           dD      = api.tensor({8, 6}, {}, HIPTENSOR_R_32F);
+    auto                           dC      = api.tensor({6, 5}, {}, HIPTENSOR_R_32F);
+    auto                           dE      = api.tensor({8, 5}, {}, HIPTENSOR_R_32F);
     hiptensorOperationDescriptor_t op      = nullptr;
-    auto const                     created = hiptensorCreateContraction(api.handle,
-                                                    &op,
-                                                    dA,
-                                                    modeA,
-                                                    HIPTENSOR_OP_IDENTITY,
-                                                    dB,
-                                                    modeB,
-                                                    HIPTENSOR_OP_IDENTITY,
-                                                    nullptr,
-                                                    nullptr,
-                                                    HIPTENSOR_OP_IDENTITY,
-                                                    dD,
-                                                    modeD,
-                                                    HIPTENSOR_COMPUTE_DESC_32F);
+    auto const                     created = hiptensorCreateContractionTrinary(api.handle,
+                                                           &op,
+                                                           dA,
+                                                           modeA,
+                                                           HIPTENSOR_OP_IDENTITY,
+                                                           dB,
+                                                           modeB,
+                                                           HIPTENSOR_OP_IDENTITY,
+                                                           dC,
+                                                           modeC,
+                                                           HIPTENSOR_OP_IDENTITY,
+                                                           nullptr,
+                                                           nullptr,
+                                                           HIPTENSOR_OP_IDENTITY,
+                                                           dE,
+                                                           modeE,
+                                                           HIPTENSOR_COMPUTE_DESC_32F);
     if(created == HIPTENSOR_STATUS_ARCH_MISMATCH)
     {
         GTEST_SKIP() << "HIPTENSOR_STATUS_ARCH_MISMATCH: no f32 contractions on this device";
     }
     ASSERT_EQ(created, HIPTENSOR_STATUS_SUCCESS);
     api.keep(op);
-    hiptensorPlan_t plan   = nullptr;
-    auto            status = api.plan(op, plan);
-    if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
-    {
-        GTEST_SKIP() << "HIPTENSOR_STATUS_ARCH_MISMATCH: no KE kernels for this device";
-    }
-    EXPECT_EQ(status, HIPTENSOR_STATUS_NOT_SUPPORTED);
+    uint64_t        workspace = 0;
+    hiptensorPlan_t plan      = nullptr;
+    EXPECT_EQ(api.plan(op, plan, workspace), HIPTENSOR_STATUS_NOT_SUPPORTED);
     ScopedEnvironmentVariable fallback("HIPTENSOR_BACKEND_FALLBACK", "1");
-    EXPECT_EQ(api.plan(op, plan), HIPTENSOR_STATUS_SUCCESS);
+    ASSERT_EQ(api.estimate(op, workspace), HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_EQ(api.plan(op, plan, workspace), HIPTENSOR_STATUS_SUCCESS);
 }
 
 // --------------------------------------------------------------------------------- reductions
@@ -1533,6 +1540,566 @@ TEST(KeReduction, NaNPropagates)
             c.nanAt     = 12345; // in output 0
             SCOPED_TRACE(c.describe());
             expectReductionPasses(c, 7);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------- contractions
+namespace
+{
+    using cplx = std::complex<double>;
+
+    bool isComplexType(hiptensorDataType_t type)
+    {
+        return type == HIPTENSOR_C_32F || type == HIPTENSOR_C_64F;
+    }
+
+    size_t elementSize(hiptensorDataType_t type)
+    {
+        return type == HIPTENSOR_C_64F ? 16 : type == HIPTENSOR_C_32F ? 8 : sizeOf(type);
+    }
+
+    cplx readValue(std::vector<uint8_t> const& raw, hiptensorDataType_t type, int64_t i)
+    {
+        if(type == HIPTENSOR_C_64F)
+        {
+            double v[2];
+            std::memcpy(v, raw.data() + i * 16, 16);
+            return {v[0], v[1]};
+        }
+        if(type == HIPTENSOR_C_32F)
+        {
+            float v[2];
+            std::memcpy(v, raw.data() + i * 8, 8);
+            return {v[0], v[1]};
+        }
+        return {readElement(raw, type, i), 0.0};
+    }
+
+    void writeValue(std::vector<uint8_t>& raw, hiptensorDataType_t type, int64_t i, cplx x)
+    {
+        if(type == HIPTENSOR_C_64F)
+        {
+            double v[2] = {x.real(), x.imag()};
+            std::memcpy(raw.data() + i * 16, v, 16);
+        }
+        else if(type == HIPTENSOR_C_32F)
+        {
+            float v[2] = {static_cast<float>(x.real()), static_cast<float>(x.imag())};
+            std::memcpy(raw.data() + i * 8, v, 8);
+        }
+        else
+        {
+            writeElement(raw, type, i, x.real());
+        }
+    }
+
+    // An operand rounded once to a 16-bit compute type.
+    double roundToCompute(double y, hiptensorComputeDescriptor_t compute)
+    {
+        if(compute == HIPTENSOR_COMPUTE_DESC_16F)
+        {
+            return static_cast<double>(static_cast<_Float16>(y));
+        }
+        if(compute == HIPTENSOR_COMPUTE_DESC_16BF)
+        {
+            uint32_t u = static_cast<uint32_t>(floatToBf16(static_cast<float>(y))) << 16;
+            float    f;
+            std::memcpy(&f, &u, 4);
+            return f;
+        }
+        return y;
+    }
+
+    // A contraction: modes 'a'.. (M), 'i'.. (N), 'p'.. (K); each tensor lists its
+    // modes in its own order.
+    struct ConCase
+    {
+        hiptensorDataType_t          type    = HIPTENSOR_R_32F;
+        hiptensorComputeDescriptor_t compute = HIPTENSOR_COMPUTE_DESC_32F;
+        std::map<int32_t, int64_t>   extent; // per mode
+        std::vector<int32_t>         modesA, modesB, modesC, modesD;
+        bool                         hasC   = true;
+        bool                         padded = false;
+        hiptensorOperator_t          opA = HIPTENSOR_OP_IDENTITY, opB = HIPTENSOR_OP_IDENTITY,
+                            opC = HIPTENSOR_OP_IDENTITY;
+        cplx alpha = {1.5, 0}, beta = {-0.5, 0};
+        bool nanAB = false, nanC = false; // fill with NaN (their scale is zero)
+
+        std::string describe() const
+        {
+            std::ostringstream s;
+            auto               list = [&](char const* name, std::vector<int32_t> const& m) {
+                s << " " << name << "[";
+                for(auto x : m)
+                {
+                    s << char(x) << extent.at(x) << " ";
+                }
+                s << "]";
+            };
+            s << "type " << type << " compute " << compute;
+            list("A", modesA);
+            list("B", modesB);
+            if(hasC)
+            {
+                list("C", modesC);
+            }
+            list("D", modesD);
+            s << " padded " << padded << " ops " << opA << "," << opB << "," << opC << " alpha "
+              << alpha << " beta " << beta;
+            return s.str();
+        }
+    };
+
+    Outcome runContraction(ConCase const& c, uint32_t seed)
+    {
+        Outcome    outcome;
+        ApiObjects api;
+        auto       extentsOf = [&](std::vector<int32_t> const& modes) {
+            std::vector<int64_t> e;
+            for(auto m : modes)
+            {
+                e.push_back(c.extent.at(m));
+            }
+            return e;
+        };
+        auto const eA = extentsOf(c.modesA), eB = extentsOf(c.modesB), eC = extentsOf(c.modesC),
+                   eD = extentsOf(c.modesD);
+        auto const sA = stridesOf(eA, c.padded), sB = stridesOf(eB, c.padded),
+                   sC = stridesOf(eC, c.padded), sD = stridesOf(eD, c.padded);
+        auto dA = api.tensor(eA, sA, c.type), dB = api.tensor(eB, sB, c.type),
+             dD                                = api.tensor(eD, sD, c.type);
+        hiptensorTensorDescriptor_t    dC      = c.hasC ? api.tensor(eC, sC, c.type) : nullptr;
+        hiptensorOperationDescriptor_t op      = nullptr;
+        auto const                     created = hiptensorCreateContraction(api.handle,
+                                                        &op,
+                                                        dA,
+                                                        c.modesA.data(),
+                                                        c.opA,
+                                                        dB,
+                                                        c.modesB.data(),
+                                                        c.opB,
+                                                        dC,
+                                                        c.hasC ? c.modesC.data() : nullptr,
+                                                        c.opC,
+                                                        dD,
+                                                        c.modesD.data(),
+                                                        c.compute);
+        api.keep(op);
+        if(created != HIPTENSOR_STATUS_SUCCESS)
+        {
+            outcome.planStatus = created;
+            return outcome;
+        }
+        hiptensorPlan_t plan = nullptr;
+        {
+            std::scoped_lock lock(gKernelMutex);
+            gLastKernel.clear();
+        }
+        outcome.planStatus = api.plan(op, plan);
+        {
+            std::scoped_lock lock(gKernelMutex);
+            outcome.kernel = gLastKernel;
+        }
+        if(outcome.planStatus != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return outcome;
+        }
+
+        std::mt19937 rng(seed);
+        double const nan     = std::numeric_limits<double>::quiet_NaN();
+        bool const   complex = isComplexType(c.type);
+        auto         fill    = [&](std::vector<int64_t> const& ext,
+                        std::vector<int64_t> const& str,
+                        hiptensorOperator_t         uop,
+                        bool                        allNan) {
+            int64_t const        span = std::max<int64_t>(spanOf(ext, str), 1);
+            std::vector<uint8_t> raw(span * elementSize(c.type));
+            for(int64_t e = 0; e < span; e++)
+            {
+                writeValue(raw, c.type, e, {nan, nan});
+            }
+            if(allNan)
+            {
+                return raw;
+            }
+            auto const [lo, hi] = domainOf(complex ? HIPTENSOR_OP_IDENTITY : uop);
+            std::uniform_real_distribution<double> dist(lo, hi);
+            int64_t const                          total = hiptensor_test::elementCount(ext);
+            for(int64_t e = 0; e < total; e++)
+            {
+                int64_t off = 0, rest = e;
+                for(size_t d = 0; d < ext.size(); d++)
+                {
+                    off += (rest % ext[d]) * str[d];
+                    rest /= ext[d];
+                }
+                writeValue(raw, c.type, off, {dist(rng), complex ? dist(rng) : 0.0});
+            }
+            return raw;
+        };
+        auto hostA = fill(eA, sA, c.opA, c.nanAB);
+        auto hostB = fill(eB, sB, c.opB, c.nanAB);
+        auto hostC = c.hasC ? fill(eC, sC, c.opC, c.nanC) : std::vector<uint8_t>();
+        auto hostD = fill(eD, sD, HIPTENSOR_OP_IDENTITY, true);
+
+        std::vector<void*> dev;
+        for(auto* h : {&hostA, &hostB, &hostC, &hostD})
+        {
+            void* p = nullptr;
+            if(!h->empty())
+            {
+                CHECK_HIP_ERROR(hipMalloc(&p, h->size()));
+                CHECK_HIP_ERROR(hipMemcpy(p, h->data(), h->size(), hipMemcpyHostToDevice));
+            }
+            dev.push_back(p);
+        }
+        // scalars of the operation's scalar type
+        hiptensorDataType_t const scalarType
+            = c.type == HIPTENSOR_C_32F                 ? HIPTENSOR_C_32F
+              : c.type == HIPTENSOR_C_64F               ? HIPTENSOR_C_64F
+              : c.compute == HIPTENSOR_COMPUTE_DESC_64F ? HIPTENSOR_R_64F
+              : (c.type == HIPTENSOR_R_64F && c.compute == HIPTENSOR_COMPUTE_DESC_32F)
+                  ? HIPTENSOR_R_32F
+              : c.compute == HIPTENSOR_COMPUTE_DESC_16F  ? HIPTENSOR_R_16F
+              : c.compute == HIPTENSOR_COMPUTE_DESC_16BF ? HIPTENSOR_R_16BF
+                                                         : HIPTENSOR_R_32F;
+        std::vector<uint8_t> alpha(16), beta(16);
+        writeValue(alpha, scalarType, 0, c.alpha);
+        writeValue(beta, scalarType, 0, c.beta);
+        EXPECT_EQ(hiptensorContract(api.handle,
+                                    plan,
+                                    alpha.data(),
+                                    dev[0],
+                                    dev[1],
+                                    c.hasC ? beta.data() : nullptr,
+                                    dev[2],
+                                    dev[3],
+                                    nullptr,
+                                    0,
+                                    nullptr),
+                  HIPTENSOR_STATUS_SUCCESS)
+            << c.describe();
+        CHECK_HIP_ERROR(hipDeviceSynchronize());
+        std::vector<uint8_t> result(hostD.size());
+        CHECK_HIP_ERROR(hipMemcpy(result.data(), dev[3], result.size(), hipMemcpyDeviceToHost));
+        for(auto* p : dev)
+        {
+            if(p != nullptr)
+            {
+                CHECK_HIP_ERROR(hipFree(p));
+            }
+        }
+
+        // the reference: complex f64 over the stored values
+        cplx const a   = readValue(alpha, scalarType, 0);
+        cplx const b   = c.hasC ? readValue(beta, scalarType, 0) : cplx(0, 0);
+        bool const f64 = c.type == HIPTENSOR_R_64F || c.type == HIPTENSOR_C_64F
+                         || c.compute == HIPTENSOR_COMPUTE_DESC_64F
+                         || c.compute == HIPTENSOR_COMPUTE_DESC_C64F;
+        double const uc = f64 ? unitRoundoff(HIPTENSOR_R_64F) : unitRoundoff(HIPTENSOR_R_32F);
+        hiptensorDataType_t const realType = c.type == HIPTENSOR_C_32F   ? HIPTENSOR_R_32F
+                                             : c.type == HIPTENSOR_C_64F ? HIPTENSOR_R_64F
+                                                                         : c.type;
+        double const              ud       = unitRoundoff(realType);
+        std::vector<int32_t>      kModes;
+        for(auto m : c.modesA)
+        {
+            if(std::find(c.modesD.begin(), c.modesD.end(), m) == c.modesD.end())
+            {
+                kModes.push_back(m);
+            }
+        }
+        int64_t nK = 1;
+        for(auto m : kModes)
+        {
+            nK *= c.extent.at(m);
+        }
+        // an element transformed by its operator; the operands of the products (not C) are
+        // rounded once to a 16-bit compute type
+        auto operand = [&](std::vector<uint8_t> const& raw,
+                           int64_t                     off,
+                           hiptensorOperator_t         uop,
+                           bool                        product) {
+            cplx x = readValue(raw, c.type, off);
+            if(complex)
+            {
+                return uop == HIPTENSOR_OP_CONJ ? std::conj(x) : x;
+            }
+            double const y = unary(x.real(), uop);
+            return cplx(product ? roundToCompute(y, c.compute) : y, 0);
+        };
+        int64_t const nOut = hiptensor_test::elementCount(eD);
+        for(int64_t o = 0; o < nOut; o++)
+        {
+            std::map<int32_t, int64_t> idx;
+            int64_t                    rest = o, offD = 0;
+            for(size_t d = 0; d < c.modesD.size(); d++)
+            {
+                idx[c.modesD[d]] = rest % eD[d];
+                rest /= eD[d];
+                offD += idx[c.modesD[d]] * sD[d];
+            }
+            cplx   sum = 0;
+            double S   = 0;
+            if(a != cplx(0, 0))
+            {
+                for(int64_t r = 0; r < nK; r++)
+                {
+                    int64_t rr = r;
+                    for(auto m : kModes)
+                    {
+                        idx[m] = rr % c.extent.at(m);
+                        rr /= c.extent.at(m);
+                    }
+                    int64_t offA = 0, offB = 0;
+                    for(size_t d = 0; d < c.modesA.size(); d++)
+                    {
+                        offA += idx[c.modesA[d]] * sA[d];
+                    }
+                    for(size_t d = 0; d < c.modesB.size(); d++)
+                    {
+                        offB += idx[c.modesB[d]] * sB[d];
+                    }
+                    cplx const x = operand(hostA, offA, c.opA, true),
+                               y = operand(hostB, offB, c.opB, true);
+                    sum += x * y;
+                    S += std::abs(x) * std::abs(y);
+                }
+            }
+            cplx   ref        = a != cplx(0, 0) ? a * sum : cplx(0, 0);
+            double cMagnitude = 0;
+            if(c.hasC && b != cplx(0, 0))
+            {
+                int64_t offC = 0;
+                for(size_t d = 0; d < c.modesC.size(); d++)
+                {
+                    offC += idx[c.modesC[d]] * sC[d];
+                }
+                cplx const t = b * operand(hostC, offC, c.opC, false);
+                ref += t;
+                cMagnitude = std::abs(t);
+            }
+            cplx const   got = readValue(result, c.type, offD);
+            double const tol = 4 * double(nK + 4) * uc * std::abs(a) * S + 2 * ud * std::abs(ref)
+                               + 8 * uc * cMagnitude + 2 * subnormalSpacing(realType);
+            double const err = (std::isnan(got.real()) || std::isnan(got.imag()))
+                                   ? std::numeric_limits<double>::infinity()
+                                   : std::abs(got - ref) / tol;
+            if(err > outcome.worst)
+            {
+                outcome.worst = err;
+                if(err > 1 && outcome.firstBad.empty())
+                {
+                    std::ostringstream s;
+                    s << "output " << o << ": got " << got << ", expected " << ref;
+                    outcome.firstBad = s.str();
+                }
+            }
+            outcome.checked++;
+        }
+        return outcome;
+    }
+
+    // Plans and checks `c`; false when the device or the API refuses it (skipped).
+    bool expectContractionPasses(ConCase const& c, uint32_t seed)
+    {
+        ApiObjects probe;
+        if(!probe.supports(c.type))
+        {
+            return false; // no tensors of this data type on the device
+        }
+        auto const outcome = runContraction(c, seed);
+        if(outcome.planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH)
+        {
+            return false; // no contractions of this compute type on the device
+        }
+        EXPECT_EQ(outcome.planStatus, HIPTENSOR_STATUS_SUCCESS) << c.describe();
+        if(outcome.planStatus != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return false;
+        }
+        EXPECT_EQ(outcome.kernel.rfind("ke-gett", 0), 0u)
+            << c.describe() << "\nkernel: " << outcome.kernel;
+        gCases++;
+        gElements += outcome.checked;
+        EXPECT_LE(outcome.worst, 1.0) << c.describe() << "\n" << outcome.firstBad;
+        return true;
+    }
+
+    struct ConRow
+    {
+        hiptensorDataType_t          type;
+        hiptensorComputeDescriptor_t compute;
+    };
+    constexpr ConRow kConRows[] = {{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F},
+                                   {HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F},
+                                   {HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_16BF},
+                                   {HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_32F},
+                                   {HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_16F},
+                                   {HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_16BF},
+                                   {HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                                   {HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_32F},
+                                   {HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F},
+                                   {HIPTENSOR_C_32F, HIPTENSOR_COMPUTE_DESC_C32F},
+                                   {HIPTENSOR_C_64F, HIPTENSOR_COMPUTE_DESC_C64F}};
+
+    // A random contraction: 1 to `maxModes` M and N modes and 0 to `maxModes` K modes of extents 2
+    // to `maxExtent`, each tensor in a random order (C in D's order or its own). The API refuses
+    // batch modes (shared by A, B and D), so there are none.
+    ConCase randomContraction(std::mt19937& rng, ConRow row, int maxExtent, int maxModes = 3)
+    {
+        ConCase c;
+        c.type    = row.type;
+        c.compute = row.compute;
+        auto pick = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
+        std::vector<int32_t> m, n, k;
+        for(int i = pick(1, maxModes); i > 0; i--)
+        {
+            m.push_back('a' + int(m.size()));
+        }
+        for(int i = pick(1, maxModes); i > 0; i--)
+        {
+            n.push_back('i' + int(n.size()));
+        }
+        for(int i = pick(0, maxModes); i > 0; i--)
+        {
+            k.push_back('p' + int(k.size()));
+        }
+        for(auto group : {&m, &n, &k})
+        {
+            for(auto x : *group)
+            {
+                c.extent[x] = pick(2, maxExtent);
+            }
+        }
+        auto join = [](std::initializer_list<std::vector<int32_t> const*> parts) {
+            std::vector<int32_t> out;
+            for(auto* p : parts)
+            {
+                out.insert(out.end(), p->begin(), p->end());
+            }
+            return out;
+        };
+        c.modesA = join({&m, &k});
+        c.modesB = join({&n, &k});
+        c.modesD = join({&m, &n});
+        std::shuffle(c.modesA.begin(), c.modesA.end(), rng);
+        std::shuffle(c.modesB.begin(), c.modesB.end(), rng);
+        std::shuffle(c.modesD.begin(), c.modesD.end(), rng);
+        c.modesC = c.modesD;
+        if(pick(0, 1))
+        {
+            std::shuffle(c.modesC.begin(), c.modesC.end(), rng);
+        }
+        c.hasC   = pick(0, 3) != 0;
+        c.padded = pick(0, 3) == 0;
+        if(isComplexType(c.type))
+        {
+            c.alpha = {1.5, -0.5};
+            c.beta  = {-0.5, 0.25};
+            c.opA   = pick(0, 1) ? HIPTENSOR_OP_CONJ : HIPTENSOR_OP_IDENTITY;
+            c.opB   = pick(0, 1) ? HIPTENSOR_OP_CONJ : HIPTENSOR_OP_IDENTITY;
+            c.opC   = pick(0, 1) ? HIPTENSOR_OP_CONJ : HIPTENSOR_OP_IDENTITY;
+        }
+        return c;
+    }
+} // namespace
+
+// Every row, random M, N and K modes in random orders, with and without C, padded or not: small
+// extents with up to three modes per group, and one mode per group with extents up to 130 (ragged
+// edges of several tiles).
+TEST(KeContraction, MatchesLoopReference)
+{
+    std::mt19937 rng(20261231);
+    int          rows = 0;
+    for(auto const& row : kConRows)
+    {
+        bool ran = false;
+        for(int i = 0; i < 12; i++)
+        {
+            auto c = i < 8 ? randomContraction(rng, row, 5) : randomContraction(rng, row, 130, 1);
+            SCOPED_TRACE(c.describe());
+            ran = expectContractionPasses(c, static_cast<uint32_t>(rng())) || ran;
+            if(HasFatalFailure())
+            {
+                return;
+            }
+        }
+        rows += ran;
+    }
+    EXPECT_GT(rows, 0) << "no contraction row ran on this device";
+}
+
+// The doc's non-canonical patterns (interleaved K, permuted output, mismatched K order, one
+// operand permuted) and the canonical one, at a medium size.
+TEST(KeContraction, LayoutPatterns)
+{
+    // A, B, D mode orders over M = {a, b}, N = {i, j}, K = {p, q}
+    struct Pattern
+    {
+        std::vector<int32_t> a, b, d;
+    };
+    std::vector<Pattern> const patterns = {
+        {{'a', 'p', 'b', 'q'}, {'i', 'p', 'j', 'q'}, {'a', 'i', 'b', 'j'}}, // P1
+        {{'a', 'p', 'b', 'q'}, {'i', 'p', 'j', 'q'}, {'a', 'b', 'i', 'j'}}, // P2
+        {{'a', 'b', 'p', 'q'}, {'i', 'j', 'p', 'q'}, {'a', 'i', 'b', 'j'}}, // P3
+        {{'a', 'b', 'p', 'q'}, {'i', 'j', 'q', 'p'}, {'a', 'b', 'i', 'j'}}, // P4
+        {{'a', 'p', 'b', 'q'}, {'i', 'j', 'p', 'q'}, {'a', 'b', 'i', 'j'}}, // P5
+        {{'a', 'b', 'p', 'q'}, {'i', 'j', 'p', 'q'}, {'a', 'b', 'i', 'j'}}, // canonical
+    };
+    std::mt19937 rng(4);
+    for(auto row : {ConRow{HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                    ConRow{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F},
+                    ConRow{HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F}})
+    {
+        for(auto const& pattern : patterns)
+        {
+            ConCase c;
+            c.type    = row.type;
+            c.compute = row.compute;
+            c.extent  = {{'a', 24}, {'b', 9}, {'i', 20}, {'j', 7}, {'p', 12}, {'q', 5}};
+            c.modesA  = pattern.a;
+            c.modesB  = pattern.b;
+            c.modesD  = pattern.d;
+            c.modesC  = pattern.d;
+            SCOPED_TRACE(c.describe());
+            expectContractionPasses(c, static_cast<uint32_t>(rng()));
+        }
+    }
+}
+
+// Every unary operator on A, B and C (f32 and f64), and zero scales whose tensors hold NaN.
+TEST(KeContraction, OperatorsAndZeroScales)
+{
+    std::mt19937 rng(8);
+    for(auto row : {ConRow{HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                    ConRow{HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F}})
+    {
+        for(auto op : kUnaryOps)
+        {
+            auto c = randomContraction(rng, row, 6);
+            c.hasC = true;
+            c.opA  = op;
+            c.opB  = op;
+            c.opC  = op;
+            SCOPED_TRACE(c.describe());
+            expectContractionPasses(c, static_cast<uint32_t>(rng()));
+        }
+        for(bool zeroAlpha : {true, false})
+        {
+            auto c = randomContraction(rng, row, 6);
+            c.hasC = true;
+            if(zeroAlpha)
+            {
+                c.alpha = 0, c.nanAB = true;
+            }
+            else
+            {
+                c.beta = 0, c.nanC = true;
+            }
+            SCOPED_TRACE(c.describe());
+            expectContractionPasses(c, static_cast<uint32_t>(rng()));
         }
     }
 }

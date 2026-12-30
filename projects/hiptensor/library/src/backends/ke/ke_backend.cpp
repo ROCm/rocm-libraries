@@ -34,6 +34,7 @@
 #include "ke_backend.hpp"
 #include "ke_common.hpp"
 #include "ke_ew.hpp"
+#include "ke_gett.hpp"
 #include "ke_reduce.hpp"
 
 namespace hiptensor
@@ -574,6 +575,10 @@ namespace hiptensor
                     {
                         out.push_back(&mEw);
                     }
+                    else if(problem.kind == OpKind::Contraction)
+                    {
+                        out.push_back(mGett.get());
+                    }
                     else if(problem.kind == OpKind::Reduction)
                     {
                         // split first; the direct solution serves smaller workspace limits
@@ -586,6 +591,7 @@ namespace hiptensor
                 EwSolution                       mEw;
                 std::unique_ptr<ISolution> const mReduceSplit = makeReduceSolution(true);
                 std::unique_ptr<ISolution> const mReduce      = makeReduceSolution(false);
+                std::unique_ptr<ISolution> const mGett        = makeGettSolution();
             };
         } // namespace
 
