@@ -105,7 +105,8 @@ void normalize_reference(const Tin* src, Tout* dst, const RpptGenericDesc& srcDe
                          const RpptGenericDesc& dstDesc, DType dtOut, Rpp32u axisMask,
                          const Rpp32f* meanTensor, const Rpp32f* stdDevTensor,
                          Rpp8u computeMeanStddev, Rpp32f scale, Rpp32f shift,
-                         std::vector<Rpp32f>* computedStdDev = nullptr) {
+                         std::vector<Rpp32f>* computedStdDev = nullptr,
+                         std::vector<Rpp32f>* computedMean = nullptr) {
     const NdDims dims = nd_dims(srcDesc);
     const Rpp32u nDim = nd_rank(dims);
     const Rpp32u batch = dims[0];
@@ -122,6 +123,7 @@ void normalize_reference(const Tin* src, Tout* dst, const RpptGenericDesc& srcDe
     std::vector<double> acc(paramSize);
     std::vector<std::size_t> count(paramSize);
     if (computedStdDev && computeStdDev) computedStdDev->assign(batch * paramSize, 0.0f);
+    if (computedMean && computeMean) computedMean->assign(batch * paramSize, 0.0f);
 
     // Walks one sample by logical coordinate (so stride padding never enters the statistics),
     // passing the src/dst offsets and the param slot the element reduces into.
@@ -149,8 +151,12 @@ void normalize_reference(const Tin* src, Tout* dst, const RpptGenericDesc& srcDe
                 acc[p] += to_double(src[srcIdx]);
                 ++count[p];
             });
-            for (Rpp32u p = 0; p < paramSize; ++p)
+            for (Rpp32u p = 0; p < paramSize; ++p) {
                 mean[p] = count[p] ? acc[p] / static_cast<double>(count[p]) : 0.0;
+                if (computedMean)
+                    (*computedMean)[static_cast<std::size_t>(n) * paramSize + p] =
+                        static_cast<Rpp32f>(mean[p]);
+            }
         } else {
             for (Rpp32u p = 0; p < paramSize; ++p) mean[p] = static_cast<double>(sampleMean[p]);
         }

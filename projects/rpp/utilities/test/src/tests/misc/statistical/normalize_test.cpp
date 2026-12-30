@@ -67,6 +67,18 @@ Bound normalize_tolerance(DType out) {
     return out == DType::F16 ? Bound{2e-2, 4e-3} : Bound{1e-4, 1e-5};
 }
 
+// Counts the written-back statistics that differ from the reference. Written so that a NaN on
+// either side counts as a mismatch.
+std::size_t count_wrong_written_back(const Rpp32f* actual, const std::vector<Rpp32f>& golden) {
+    std::size_t wrong = 0;
+    for (std::size_t i = 0; i < golden.size(); ++i) {
+        const double diff = std::abs(static_cast<double>(actual[i]) - golden[i]);
+        const double tolerance = 1e-4 + 1e-3 * std::abs(static_cast<double>(golden[i]));
+        if (!(diff <= tolerance)) ++wrong;
+    }
+    return wrong;
+}
+
 template <typename Tin, typename Tout>
 void run_normalize(const NdConfig& cfg, const NormalizeParams& p) {
     const NdDims dims = nd_extents(cfg);
@@ -95,11 +107,11 @@ void run_normalize(const NdConfig& cfg, const NormalizeParams& p) {
 
     std::vector<Tin> input(count);
     std::vector<Tout> golden(count), actual(count);
-    std::vector<Rpp32f> goldenStdDev;
+    std::vector<Rpp32f> goldenStdDev, goldenMean;
     fill_input_nd<Tin>(input.data(), *srcDesc, cfg.dtypeIn);
     normalize_reference<Tin, Tout>(input.data(), golden.data(), *srcDesc, *dstDesc, cfg.dtypeOut,
                                    p.axisMask, mean.data(), stdDev.data(), p.computeMode, kScale,
-                                   kShift, &goldenStdDev);
+                                   kShift, &goldenStdDev, &goldenMean);
 
     DeviceTensor src(cfg.backend, srcBytes), dst(cfg.backend, dstBytes);
     src.write(input.data(), srcBytes);
@@ -117,17 +129,13 @@ void run_normalize(const NdConfig& cfg, const NormalizeParams& p) {
                                  normalize_tolerance(cfg.dtypeOut)));
 
     // A computed stddev is written back to the caller's buffer as the raw value, not as the
-    // internal scale / stddev multiplier.
-    if (p.computeMode & 2) {
-        std::size_t wrongStdDev = 0;
-        for (std::size_t i = 0; i < paramCount; ++i) {
-            const double diff = std::abs(static_cast<double>(stdDev[i]) - goldenStdDev[i]);
-            const double tolerance = 1e-4 + 1e-3 * std::abs(static_cast<double>(goldenStdDev[i]));
-            // Written so that a NaN on either side counts as a mismatch.
-            if (!(diff <= tolerance)) ++wrongStdDev;
-        }
-        EXPECT_EQ(wrongStdDev, 0u) << "stdDevTensor does not hold the computed stddev";
-    }
+    // internal scale / stddev multiplier; a computed mean is written back to meanTensor.
+    if (p.computeMode & 2)
+        EXPECT_EQ(count_wrong_written_back(stdDev.data(), goldenStdDev), 0u)
+            << "stdDevTensor does not hold the computed stddev";
+    if (p.computeMode & 1)
+        EXPECT_EQ(count_wrong_written_back(mean.data(), goldenMean), 0u)
+            << "meanTensor does not hold the computed mean";
 }
 
 // Representative reduction masks per rank: innermost axis only, every axis, and one mixed
@@ -257,10 +265,10 @@ void run_normalize_partial_roi(const NdConfig& cfg, const NormalizeRoiParams& p)
         static_cast<std::size_t>(normalize_param_size(normalize_param_dims(roiDims, p.axisMask))) *
         dims[0];
     PinnedArray<Rpp32f> mean(cfg.backend, paramCount), stdDev(cfg.backend, paramCount);
-    std::vector<Rpp32f> refMean(paramCount), refStdDev(paramCount);
-    normalize_reference<Rpp32f, Rpp32f>(cropped.data(), golden.data(), *roiDesc, *roiDesc,
-                                        DType::F32, p.axisMask, refMean.data(), refStdDev.data(),
-                                        kComputeMeanStddev, kScale, kShift);
+    std::vector<Rpp32f> refMean(paramCount), refStdDev(paramCount), goldenMean, goldenStdDev;
+    normalize_reference<Rpp32f, Rpp32f>(
+        cropped.data(), golden.data(), *roiDesc, *roiDesc, DType::F32, p.axisMask, refMean.data(),
+        refStdDev.data(), kComputeMeanStddev, kScale, kShift, &goldenStdDev, &goldenMean);
 
     std::vector<Rpp32u> roiVec;
     for (Rpp32u n = 0; n < dims[0]; ++n) {
@@ -285,6 +293,11 @@ void run_normalize_partial_roi(const NdConfig& cfg, const NormalizeRoiParams& p)
 
     EXPECT_TRUE(compare_nd<Rpp32f>(actualRoi.data(), golden.data(), *roiDesc,
                                    normalize_tolerance(DType::F32)));
+    // The computed statistics of the cropped ROI are written back on the same fold paths.
+    EXPECT_EQ(count_wrong_written_back(stdDev.data(), goldenStdDev), 0u)
+        << "stdDevTensor does not hold the computed stddev";
+    EXPECT_EQ(count_wrong_written_back(mean.data(), goldenMean), 0u)
+        << "meanTensor does not hold the computed mean";
 }
 
 // HOST F32 2D and 3D. Every reduction mask runs with every axis cropped; the variants that leave an
