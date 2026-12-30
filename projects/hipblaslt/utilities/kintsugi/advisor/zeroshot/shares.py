@@ -264,8 +264,9 @@ def final(value, tree, job):
 
 def create(path, data):
     """Write ``data`` to the new file ``path``, never in place of anything there (a file, a
-    pipe) and never through a link. OSError otherwise."""
-    descriptor = os.open(path, _NEW, 0o666)
+    pipe) and never through a link. OSError otherwise. Only its owner can write the file,
+    whatever the umask, as with ``_created``."""
+    descriptor = os.open(path, _NEW, 0o644)
     try:
         view = memoryview(data)
         while view:
