@@ -296,6 +296,12 @@ def igw_reason(spec: IgwSpec, p=None, arch: str = "gfx950") -> "str | None":
     if last and (last - 1) * spec.sc + spec.tc // 2 >= v["Li"]:
         return "a filter column leaves the row before its last tile"
     x = p.N * p.C * p.Di * p.Hi * p.Wi
+    # Without filter columns X's tile keeps what follows a row, times dY's zeros. The
+    # element past the end of an odd tensor (its last dword) is patched in the last row
+    # only, so the row before must not reach it.
+    reach = ceil_div(v["Lo"], spec.ct) * spec.ct
+    if spec.tc * spec.sc == 1 and x % 2 and reach > 2 * v["Li"]:
+        return "a row's tiles reach past the end of an odd tensor"
     y = p.N * p.K * p.Do * p.Ho * p.Wo
     if 2 * max(x, y, p.K * p.C * spec.taps) > I32_MAX - 64:
         return "a tensor exceeds the i32 buffer range"

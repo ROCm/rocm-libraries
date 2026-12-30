@@ -206,6 +206,12 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
     {
         return std::nullopt;
     }
+    // A row's tiles must not reach the element past the end of an odd X (igw_reason).
+    if(s.filterColumns * s.strideColumn == 1 && (*x / 2) % 2 == 1
+       && columnTiles * s.pixels > 2 * lineIn)
+    {
+        return std::nullopt;
+    }
     const auto tiles = p.n * images * rowTiles * columnTiles;
     const auto gridN = ceilDiv(p.k, s.tileN);
     const auto gridM = ceilDiv(p.c, s.channels);

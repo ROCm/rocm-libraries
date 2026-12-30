@@ -142,6 +142,28 @@ def test_catalog_is_the_descriptors():
     assert len(names) == len(INSTANCES)
 
 
+def test_refuses_rows_that_reach_past_an_odd_tensor():
+    """Every row before the last of X's tile must end inside X when its element count is
+    odd: the last dword holds an element that is not X's, and dY's zeros keep an Inf or a
+    NaN there alive."""
+    why = "a row's tiles reach past the end of an odd tensor"
+    short = IgwProblem(1, 3, 64, 9, 1, 9, 3, 1, 1)
+    for label in INSTANCES[:2]:
+        spec = Gfx950Conv3dIgwAotSpec(label).kernel_spec()
+        assert spec.ct == 64
+        assert igw_reason(spec, short) == why
+        assert igw_reason(spec, dataclasses.replace(short, Wi=31)) == why
+        # A second row still inside X, or an even count.
+        assert igw_reason(spec, dataclasses.replace(short, Wi=33)) is None
+        for even in ({"N": 2}, {"C": 2}, {"Di": 8}, {"Wi": 10}):
+            assert igw_reason(spec, dataclasses.replace(short, **even)) is None
+    # The other filters mask a row's end, or never use the element.
+    image = Gfx950Conv3dIgwAotSpec(INSTANCES[4]).kernel_spec()
+    assert igw_reason(image, IgwProblem(1, 3, 64, 9, 3, 3, 1, 3, 3)) is None
+    strided = Gfx950Conv3dIgwAotSpec(INSTANCES[6]).kernel_spec()
+    assert igw_reason(strided, IgwProblem(1, 3, 64, 9, 3, 3, sD=2, sH=2)) is None
+
+
 def test_refusals():
     depth = Gfx950Conv3dIgwAotSpec(LAUNCHES[0][0]).kernel_spec()
     good = IgwProblem(*LAUNCHES[0][1])

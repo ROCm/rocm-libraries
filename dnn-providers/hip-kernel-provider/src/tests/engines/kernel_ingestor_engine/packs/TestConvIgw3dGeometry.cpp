@@ -199,6 +199,25 @@ TEST(TestConvIgw3dGeometry, RefusesWhatTheKernelsDoNotCover)
     EXPECT_TRUE(igw::plan(*wide, graph({1, 3, 64, 1, 12, 12, 1, 7, 7, 1, 1})));
 }
 
+// test_refuses_rows_that_reach_past_an_odd_tensor.
+TEST(TestConvIgw3dGeometry, RefusesRowsThatReachPastAnOddTensor)
+{
+    const auto depth
+        = igw::parseInstance("conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-single");
+    const auto image
+        = igw::parseInstance("conv3d_igw-fp16-f3x3-s1x1-t16x64-k8x8-w2x2-a16-pg1-single");
+    const auto strided
+        = igw::parseInstance("conv3d_igw-fp16-f1x1-s2x2-t64x64-k8x8-w2x2-a16-pg2-single");
+    ASSERT_TRUE(depth && image && strided);
+    EXPECT_FALSE(igw::plan(*depth, graph({1, 3, 64, 9, 1, 9, 3, 1, 1, 1, 1})));
+    EXPECT_FALSE(igw::plan(*depth, graph({1, 3, 64, 9, 1, 31, 3, 1, 1, 1, 1})));
+    EXPECT_TRUE(igw::plan(*depth, graph({1, 3, 64, 9, 1, 33, 3, 1, 1, 1, 1})));
+    EXPECT_TRUE(igw::plan(*depth, graph({2, 3, 64, 9, 1, 9, 3, 1, 1, 1, 1})));
+    EXPECT_TRUE(igw::plan(*depth, graph({1, 2, 64, 9, 1, 9, 3, 1, 1, 1, 1})));
+    EXPECT_TRUE(igw::plan(*image, graph({1, 3, 64, 9, 3, 3, 1, 3, 3, 1, 1})));
+    EXPECT_TRUE(igw::plan(*strided, graph({1, 3, 64, 9, 3, 3, 1, 1, 1, 2, 2})));
+}
+
 TEST(TestConvIgw3dGeometry, ParsesOnlyItsOwnIds)
 {
     for(const auto* id : {"",
