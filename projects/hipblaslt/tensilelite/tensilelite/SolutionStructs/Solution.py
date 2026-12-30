@@ -4579,6 +4579,11 @@ class Solution(collections.abc.Mapping):
       if state["TDMInst"]:
         reject(state, printRejectionReason, "BufferLoad=0 does not support TDMInst")
         return
+      # The flat address setup reads split registers, which only a kernel with GlobalSplitU
+      # defines, and the flat Stream-K start offset is a 32-bit product.
+      if isPersistent(state):
+        reject(state, printRejectionReason, "BufferLoad=0 does not support a persistent TileProcessingStrategy (flat loads read split registers a persistent kernel does not define)")
+        return
 
     #These modes only work under certain conditions, apply them here:
     #  - The "NoLoad" loop is only generated if PrefetchGlobalRead>0
