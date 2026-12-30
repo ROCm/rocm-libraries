@@ -5027,6 +5027,16 @@ class Solution(collections.abc.Mapping):
       if (state["MIWaveTile"][1] % state["VectorWidthB"]) != 0:
         reject(state, printRejectionReason, "MIWaveTile0(%u) should be multiple of VectorWidthB(%u)" % (state["MIWaveTile"][1], state["VectorWidthB"]))
         return
+    else:
+      # The MAC writer walks each thread tile in ThreadTile//VectorWidth steps
+      # (LocalRead, NotLocalFullTileElements, KernelWriter); a remainder leaves the
+      # last rows or columns of every thread tile unread and unstored.
+      if (state["ThreadTile0"] % state["VectorWidthA"]) != 0:
+        reject(state, printRejectionReason, "ThreadTile0(%u) should be multiple of VectorWidthA(%u)" % (state["ThreadTile0"], state["VectorWidthA"]))
+        return
+      if (state["ThreadTile1"] % state["VectorWidthB"]) != 0:
+        reject(state, printRejectionReason, "ThreadTile1(%u) should be multiple of VectorWidthB(%u)" % (state["ThreadTile1"], state["VectorWidthB"]))
+        return
 
     if len(problemType["IndicesSummation"]) > 1:
       # not supported with multiple summations, bug is maybe something with
