@@ -50,6 +50,10 @@ BATCH_SINGLE_SHARE = 0.5
 BATCH_EXTREME_SHARE = 1 / 32
 # The largest M, N and K the batch strata propose.
 BATCH_DIMENSION_MAX = 8192
+# The sizes a regime needs in a sample for its 95th percentile to differ from its largest
+# value. The statistics of a sample merge batched regimes until each has as many (``pooled``).
+REGIME_SIZES = 20
+BATCHED = "batched"
 # An axis is large above its edge. The edges separate strata and never bound the domain.
 LARGE_EDGE = {"m": 32768, "n": 32768, "k": 65536, "batch": BATCH_EDGES[-1]}
 # How far the axes that are not large reach in a ``large_<axes>`` stratum.
@@ -790,6 +794,39 @@ def regime(shape, ridge):
     tiles = math.ceil(m / REFERENCE_TILE) * math.ceil(n / REFERENCE_TILE) * batch
     saturation = "saturated" if tiles >= shape["cus"] else "starved"
     return f"{aspect}/{level}/{batch_bucket(batch)}/{saturation}"
+
+
+def pooled(regimes, least=REGIME_SIZES):
+    """The regimes of the sizes of one sample as its statistics group them, one name for
+    every size.
+
+    The batched regimes of one aspect, intensity and saturation differ in their batch bucket
+    alone. Those with the fewest sizes in the sample are merged, the smallest first, until
+    the merged regime has ``least`` sizes or holds every batched size of the three. It takes
+    ``batched`` in place of a bucket. Every regime of batched sizes then has ``least`` sizes,
+    unless all the batched sizes of its aspect, intensity and saturation are fewer, which
+    were one regime before the buckets. A bucket with ``least`` sizes that is not needed for
+    that keeps its name, and so does every regime of single GEMMs. A name that is no regime
+    of ``regime`` is kept as it is.
+    """
+    regimes = list(regimes)
+    counts = collections.Counter(regimes)
+    classes = {}  # (aspect, intensity, saturation): {the regime of each batched bucket: sizes}
+    for name, count in counts.items():
+        parts = name.split("/")
+        if len(parts) == 4 and parts[2] in BATCH_BUCKETS[1:]:
+            classes.setdefault((parts[0], parts[1], parts[3]), {})[name] = count
+    merged = {}
+    for (aspect, level, saturation), found in classes.items():
+        taken, total = [], 0
+        for name in sorted(found, key=lambda name: (found[name], name)):
+            if found[name] >= least and (total >= least or not taken):
+                break
+            taken.append(name)
+            total += found[name]
+        if len(taken) > 1:  # one bucket alone is no merge, and keeps its name
+            merged.update(dict.fromkeys(taken, f"{aspect}/{level}/{BATCHED}/{saturation}"))
+    return [merged.get(name, name) for name in regimes]
 
 
 def to_problems(shapes):

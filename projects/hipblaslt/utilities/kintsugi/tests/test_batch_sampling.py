@@ -383,6 +383,135 @@ def test_a_large_batch_is_one_of_the_top_bucket():
     assert any(s["batch"] == 1 for s in by_name["large_m"])
 
 
+# --- the regimes of the statistics ------------------------------------------------------------
+
+
+def _regimes(aspect, saturation="saturated", **sizes):
+    """Regime names of one aspect, intensity and saturation, ``sizes`` of each bucket."""
+    names = {
+        "single": "1",
+        "small": "2-8",
+        "medium": "9-64",
+        "large": "65-1024",
+        "top": "above 1024",
+    }
+    return [
+        f"{aspect}/memory/{names[bucket]}/{saturation}"
+        for bucket, count in sizes.items()
+        for _ in range(count)
+    ]
+
+
+def _groups(regimes):
+    found = shapes.pooled(regimes)
+    assert len(found) == len(regimes) and shapes.pooled(found) == found  # stable
+    # A size keeps its aspect, intensity and saturation, and a single GEMM its whole regime.
+    for before, after in zip(regimes, found):
+        old, new = before.split("/"), after.split("/")
+        assert old[:2] + old[3:] == new[:2] + new[3:] and new[2] in (old[2], shapes.BATCHED)
+    return dict(collections.Counter(found))
+
+
+def test_statistics_merge_batch_buckets_until_a_regime_has_twenty_sizes():
+    assert shapes.REGIME_SIZES == 20 and shapes.BATCHED == "batched"
+    merged = "tall/memory/batched/saturated"
+    # 19 and 3 sizes are judged together; the bucket of 20 sizes keeps its regime.
+    assert _groups(_regimes("tall", medium=20, small=19, large=3)) == {
+        "tall/memory/9-64/saturated": 20,
+        merged: 22,
+    }
+    # 5 sizes are too few and no other bucket is thin: they join the smallest other bucket.
+    assert _groups(_regimes("tall", small=5, medium=30, large=40)) == {
+        merged: 35,
+        "tall/memory/65-1024/saturated": 40,
+    }
+    # 5 and 6 sizes are 11, still too few, so the next bucket joins them.
+    assert _groups(_regimes("tall", small=5, medium=6, large=30)) == {merged: 41}
+    assert _groups(_regimes("tall", small=15, medium=10, large=30, top=40)) == {
+        merged: 25,
+        "tall/memory/65-1024/saturated": 30,
+        "tall/memory/above 1024/saturated": 40,
+    }
+    # Buckets with 20 sizes each are left alone, and so is everything when 1 size is enough.
+    plenty = _regimes("tall", small=20, medium=20, large=25)
+    assert _groups(plenty) == dict(collections.Counter(plenty))
+    thin = _regimes("tall", small=1, medium=2, large=3)
+    assert shapes.pooled(thin, least=1) == thin
+    # When all the batched sizes of an aspect, intensity and saturation are too few, they are
+    # one regime, as they were before the buckets. One bucket alone keeps its name.
+    assert _groups(_regimes("tall", small=3, medium=4)) == {merged: 7}
+    assert _groups(_regimes("wide", small=2)) == {"wide/memory/2-8/saturated": 2}
+    # Aspect, intensity and saturation are never merged, and neither are single GEMMs.
+    apart = _regimes("tall", small=3) + _regimes("wide", medium=4)
+    apart += _regimes("tall", "starved", large=5) + _regimes("tall", single=2)
+    assert _groups(apart) == dict(collections.Counter(apart))
+    # A name that is no regime of a size is left as it is.
+    foreign = ["r", "balanced/compute/saturated", "a/b/2-8/c/d", "tall/memory/batched/saturated"]
+    assert shapes.pooled(foreign) == foreign and shapes.pooled([]) == []
+
+
+def test_the_merged_regimes_of_a_device_sized_sample_are_as_thin_as_before_the_buckets():
+    domain = _domain(budget=270566162432)
+    splits = synth.split_sizes(11, domain)
+    for name, sizes in splits.items():
+        for shape in sizes:
+            shape.update(bytes=shapes.operand_bytes(shape, domain), cus=256)
+        fine = [shapes.regime(shape, 300.0) for shape in sizes]
+        # The key before the buckets: every batched size of a class in one regime.
+        old = [
+            "/".join([a, b, "1" if c == "1" else "batched", d]) for a, b, c, d in map(_parts, fine)
+        ]
+        found = shapes.pooled(fine)
+        thin = lambda names: sorted(  # noqa: E731
+            count for count in collections.Counter(names).values() if count < 20
+        )
+        # The buckets alone leave many more regimes with too few sizes for a 95th percentile.
+        assert len(thin(fine)) > len(thin(old)) + 10, name
+        # Merged, the regimes below 20 sizes are exactly those of the old key.
+        assert thin(found) == thin(old), name
+        # Where the sample holds enough sizes, a batched regime keeps its bucket.
+        kept = {r for r in found if _parts(r)[2] in BUCKETS[1:]}
+        assert kept and len(set(found)) > len(set(old)), name
+        if name == "train":
+            assert len(kept) >= 8
+
+
+def _parts(regime):
+    return regime.split("/")
+
+
+def test_the_statistics_and_the_refinement_use_the_merged_regimes():
+    from kintsugi.advisor.zeroshot import select
+
+    thin = _regimes("tall", small=12, large=10)
+    regimes = _regimes("tall", medium=400) + thin
+    # Kernel 0 is within the limits on the 400 sizes and loses 4% on the 22 thin ones.
+    # Kernel 1 serves the thin ones best. Kernel 2 gains a little on each of the 400.
+    E = np.array(
+        [
+            [0.99] * 400 + [0.96] * 22,
+            [0.99] * 400 + [1.0] * 22,
+            [0.993] * 400 + [0.96] * 22,
+        ]
+    )
+    summary = select.stats(E[0], regimes)
+    merged = "tall/memory/batched/saturated"
+    assert set(summary["regimes"]) == {"tall/memory/9-64/saturated", merged}
+    assert summary["regimes"][merged]["sizes"] == 22 and summary["all"]["sizes"] == 422
+    # Its 95th percentile, 4%, is above the limit of 3%; its worst is within 5%.
+    assert select.meets(summary, 0.05, 0.03) == [merged]
+    weights = np.full(422, 1 / 422)
+    chosen, trace = select.refine(
+        E, weights, regimes, [0], worst_loss_limit=0.05, p95_loss_limit=0.03
+    )
+    # The sizes of the merged regime are up-weighted, so the kernel that serves them comes
+    # first, although the other one gains more over all sizes.
+    assert chosen[:2] == [0, 1] and trace[0]["failing_regimes"] == [merged]
+    assert 22 * 0.04 < 400 * 0.003
+    after = select.stats(select.coverage(E, chosen[:2]), regimes)
+    assert select.meets(after, 0.05, 0.03) == []
+
+
 # --- the batch buckets of the evaluation ------------------------------------------------------
 
 

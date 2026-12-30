@@ -19,6 +19,10 @@ an Origami library the runtime launches the admitted kernel Origami ranks fastes
   regimes (a DRO step), and stops when every regime is within the limits and one more kernel
   gains less than ``min_gain``. The weights change between steps, so the sequence carries no
   greedy approximation guarantee. There is no kernel cap.
+- A regime names the batch bucket of its sizes (``shapes.regime``). ``stats`` judges a batched
+  regime on its own where the sample holds enough of its sizes for a 95th percentile, and
+  together with other buckets of its aspect, intensity and saturation otherwise
+  (``shapes.pooled``).
 - ``online_bound`` is the data-dependent upper bound on the best ``|S|``-kernel facility
   location value (Minoux / Krause), valid for any set of that size on the fixed matrix. It gives
   the certified optimality gap of the chosen set.
@@ -36,6 +40,7 @@ import warnings
 import numpy as np
 
 from . import budget as budget_module
+from . import shapes as shape_module
 
 
 def coverage(E, members):
@@ -129,8 +134,11 @@ def minimum_cover(E, floor, time_limit=60.0):
 
 
 def stats(f, regimes, weights=None):
-    """Throughput-loss statistics overall and per regime for coverage ``f``."""
+    """Throughput-loss statistics overall and per regime for coverage ``f``. Batched regimes
+    with too few sizes for a 95th percentile are merged with other batch buckets of their
+    aspect, intensity and saturation (``shapes.pooled``)."""
     loss = 1.0 - f
+    regimes = shape_module.pooled(regimes)
 
     def summary(values):
         if len(values) == 0:
@@ -173,7 +181,8 @@ def refine(
     chosen = list(start)
     current = coverage(E, chosen)
     trace = []
-    regimes = list(regimes)
+    # The names the statistics give the sizes, so that a failing regime is found among them.
+    regimes = shape_module.pooled(regimes)
     while len(chosen) < E.shape[0]:
         summary = stats(current, regimes)
         failing = meets(summary, worst_loss_limit, p95_loss_limit)
