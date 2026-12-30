@@ -30,7 +30,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      pull-requests: read
     outputs:
       matrix: ${{ steps.build-matrix.outputs.matrix }}
     steps:
@@ -86,6 +85,9 @@ jobs:
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         id: changes
         with:
+          # Compare the checked-out PR merge to its base parent (fetch-depth: 2).
+          # The API path requests 100 files at once and can time out on large diffs.
+          token: ''
           filters: path-filters.yml
 
       - name: Build job matrix
