@@ -24,6 +24,7 @@ import pytest
 
 from conversion_helper_common import DATA, beta_variant
 from bespoke_codegen_common import disassemble, variant, workspace_waterfalls
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 RECIPE = "gfx950_TN_wvSpltK_m1.yaml"
@@ -36,7 +37,7 @@ def built_helpers(tmp_path, label, logic_files, loading=()):
     logic.mkdir(parents=True)
     for i, path in enumerate(logic_files):
         shutil.copy(path, logic / f"{i:03d}_{path.name}")
-    cxx = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
+    cxx = cxx_compiler()
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path),
                TENSILE_HELPER_CACHE_DIR=str(tmp_path / label / "helper_cache"))
     res = subprocess.run(

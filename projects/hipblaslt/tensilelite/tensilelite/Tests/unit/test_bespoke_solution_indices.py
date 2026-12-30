@@ -20,6 +20,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from toolchain_test_helpers import cxx_compiler
+
 pytestmark = pytest.mark.unit
 
 RECIPES = (Path(__file__).parent
@@ -74,7 +76,7 @@ def _build(files, lazy):
     from tensilelite.Common.Capabilities import makeIsaInfoMap
     from tensilelite.Toolchain.Component import Assembler
 
-    clang = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
+    clang = cxx_compiler()
     isa = gfxToIsa("gfx950")
     isaInfoMap = makeIsaInfoMap([isa], clang)
     isaInfoMap[isa].asmCaps["SupportedISA"] = True

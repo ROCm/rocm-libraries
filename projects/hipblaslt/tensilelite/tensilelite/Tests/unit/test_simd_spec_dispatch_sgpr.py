@@ -17,7 +17,6 @@ family still emits and assembles.
 
 import copy
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,19 +27,12 @@ from rocisa.enum import RegisterType
 from rocisa.register import RegisterPool
 
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+from toolchain_test_helpers import cxx_compiler
 
 _DATA = Path(__file__).resolve().parent / "test_data"
 # Origami SK #80 trimmed (MT256x256x64, CMS, AdaptiveGemm=1, AF0EM=256, ASEM=64,
 # StreamKForceDPOnly=1).
 _LOGIC_80 = _DATA / "half_exit_gfx950_cms_mt256x256.yaml"
-
-
-def _amdclang():
-    return shutil.which("amdclang++") or (
-        "/opt/rocm/bin/amdclang++" if Path("/opt/rocm/bin/amdclang++").exists() else None)
-
-
-requires_toolchain = pytest.mark.skipif(_amdclang() is None, reason="amdclang++ not available")
 
 
 def _emit_variant(tmp_path, name, logic, sol=None):
@@ -60,7 +52,7 @@ def _emit_variant(tmp_path, name, logic, sol=None):
 def _assemble(tmp_path, name, src):
     s = tmp_path / f"{name}.s"
     s.write_text(src)
-    r = subprocess.run([_amdclang(), "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
+    r = subprocess.run([cxx_compiler(), "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
                         "-mcpu=gfx950", "-c", str(s), "-o", str(tmp_path / f"{name}.o")],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-4000:]
@@ -120,7 +112,6 @@ def test_bespoke_dispatch_temporaries_grow_a_tight_pool(numCodePath):
     assert writer.sgprPool.available() == writer.sgprPool.size() - 5
 
 
-@requires_toolchain
 def test_force_dp_only_mt256_cms_sk3_emits_and_assembles(tmp_path):
     """#80 as StreamK=3 + ForceDPOnly (normalized to TileProcessingStrategy=
     DataParallel, WorkAssignment=StaticGrid): the simdSpecDispatch temporaries

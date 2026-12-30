@@ -8,7 +8,6 @@ Stock kernels keep develop's loop code (characterization/_codegen/test_stock_cod
 """
 import copy
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,6 +15,7 @@ import pytest
 import yaml
 
 from tensilelite.Common.GlobalParameters import defaultSolution
+from toolchain_test_helpers import cxx_compiler
 
 _DEFAULT = copy.deepcopy(defaultSolution)
 
@@ -73,10 +73,9 @@ def has_single_iteration_escape(source):
 
 
 def assemble(tmp_path, name, source):
-    compiler = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
     assembly = tmp_path / (name + ".s")
     assembly.write_text(source)
-    result = subprocess.run([compiler, "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
+    result = subprocess.run([cxx_compiler(), "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
                              "-mcpu=gfx950", "-c", str(assembly), "-o",
                              str(tmp_path / (name + ".o"))], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-4000:]

@@ -10,7 +10,6 @@ unconditionally eliding checkIsEdge breaks those nodes.
 
 import copy
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,18 +17,13 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from store_trim_gemm_helpers import STORE_BOUNDARY_CASES
+from toolchain_test_helpers import cxx_compiler
 
 _DATA = Path(__file__).resolve().parent / "test_data"
 _LOGIC = _DATA / "half_exit_gfx950_mt32x64.yaml"
 _LOGIC_80 = _DATA / "half_exit_gfx950_cms_mt256x256.yaml"
 # Both recipes are used here with GlobalSplitU 0.
 _GSU0 = {"GlobalSplitU": 0}
-
-
-def _amdclang():
-    compiler = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
-    assert Path(compiler).is_file(), "the configured assembler is required"
-    return compiler
 
 
 def _emit_variant(tmp_path, name, *, af0=1, af1=1, logic=_LOGIC, sol=_GSU0):
@@ -53,7 +47,7 @@ def _emit_variant(tmp_path, name, *, af0=1, af1=1, logic=_LOGIC, sol=_GSU0):
 def _assemble(tmp_path, name, src):
     path = tmp_path / (name + ".s")
     path.write_text(src)
-    result = subprocess.run([_amdclang(), "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
+    result = subprocess.run([cxx_compiler(), "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
                              "-mcpu=gfx950", "-c", str(path), "-o", str(path.with_suffix(".o"))],
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-4000:]
