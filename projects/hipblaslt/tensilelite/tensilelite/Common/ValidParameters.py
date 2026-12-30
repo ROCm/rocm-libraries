@@ -1263,6 +1263,17 @@ validParameters = { # we need to make sure this matches develop
     "ConvertAfterDS": [False, True],
     # Force disable shadow init to release more sgpr in preloop
     "ForceDisableShadowInit": [False, True],
+    # WmmaHiPrec (gfx1250 FP8/BF8/FP4 WMMA): signs of the WMMA operands and accumulators along the
+    # K chain, flipped in the loop and restored before the epilogue (the result is unchanged):
+    # 0: off
+    # FlipNegate: C-negate on every WMMA (neg_lo:[0,0,1]) and the sign of one operand flipped on
+    #     alternate K steps, so the accumulator sign alternates along each accumulator chain. Each
+    #     wave draws a random coin per tile that picks which of the two phases it starts with
+    # DoubleStep: every K step runs each WMMA twice with C-negate: once as is (C = P - C) and,
+    #     after one operand's sign is flipped, once more (C = -P - C), so each step leaves C - 2P and
+    #     its two roundings land on accumulators of opposite sign. The accumulators are scaled by
+    #     -0.5 before the epilogue. 2x the WMMA work.
+    "WmmaHiPrec": [0, "FlipNegate", "DoubleStep"],
     # Use WMMA/MFMA with src C=0 to initialize C accumulators (skipping v_mov initC).
     # -1: auto-detect
     #  0: force disable

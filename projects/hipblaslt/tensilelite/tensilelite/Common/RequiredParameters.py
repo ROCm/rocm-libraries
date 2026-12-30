@@ -64,6 +64,7 @@ def getRequiredParametersMin() -> set:
         'ExtraLatencyForLR',
         'ExtraMiLatencyLeft',
         'ForceDisableShadowInit',
+        'WmmaHiPrec',
         'GlobalReadPerMfma',
         'GlobalReadVectorWidthA',
         'GlobalReadVectorWidthB',

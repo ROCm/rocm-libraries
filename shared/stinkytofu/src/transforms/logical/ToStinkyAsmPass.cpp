@@ -117,23 +117,33 @@ std::string generateMXMFMAMnemonic(int m, int n, int k, int block, const std::st
 }
 
 /**
- * Why a negAcc request on this MFMA is refused, or nullptr when it is lowered.
+ * Why negAcc is refused on this target and accumulator, or nullptr when it is lowered.
  *
  * neg_lo:[0,0,1] is emitted only on the forms printed as v_wmma (major >= 12,
  * as in getMfmaMnemonic) with an f16, bf16 or f32 accumulator, which is where
- * the gfx1250 / gfx1251 assembler accepts it, and never together with the
- * operand negate. On gfx1250 / gfx1251 this is the rule and the messages of
- * rocisa MFMAInstruction::checkNegate. Older targets, printed as v_mfma, are
- * all refused here; rocisa refuses only those with the HasMFMA capability.
+ * the gfx1250 / gfx1251 assembler accepts it. On gfx1250 / gfx1251 this is the
+ * rule and the messages of rocisa MFMAInstruction::checkNegate. Older targets,
+ * printed as v_mfma, are all refused here; rocisa refuses only those with the
+ * HasMFMA capability.
  */
-const char* mfmaNegAccError(const MFMAData& data, GfxArchID arch) {
-    if (data.neg) return "MFMA: negAcc cannot be combined with neg";
+const char* negAccTargetError(const std::string& accType, GfxArchID arch) {
     const auto* archInfo = ArchHelper::getInstance().getArchInfo(arch);
     const bool isRDNA = (archInfo && archInfo->major >= 12);
-    const bool floatAcc = data.accType == "f16" || data.accType == "bf16" || data.accType == "f32";
+    const bool floatAcc = accType == "f16" || accType == "bf16" || accType == "f32";
     if (!isRDNA || !floatAcc)
         return "MFMA: negAcc needs a WMMA with an f16, bf16 or f32 accumulator";
     return nullptr;
+}
+
+/// As negAccTargetError; an MFMA cannot combine negAcc with the operand negate either.
+const char* mfmaNegAccError(const MFMAData& data, GfxArchID arch) {
+    if (data.neg) return "MFMA: negAcc cannot be combined with neg";
+    return negAccTargetError(data.accType, arch);
+}
+
+/// MXMFMA has no operand negate, so only the target and the accumulator can be wrong.
+const char* mfmaNegAccError(const MXMFMAData& data, GfxArchID arch) {
+    return negAccTargetError(data.accType, arch);
 }
 
 // gfx1250 logical-IR migration (W1): forceScaledWMMA verdict. Single source is
@@ -583,6 +593,13 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
             if (data) {
                 mod.reuseA = data->reuseA;
                 mod.reuseB = data->reuseB;
+                if (data->negAcc) {
+                    // Accumulator negate, as for MFMA above.
+                    const char* negAccError = mfmaNegAccError(*data, arch);
+                    if (negAccError) STINKY_UNREACHABLE(negAccError);
+                    mod.negBits.numSrcs = 3;
+                    mod.negBits.negLo = {0, 0, 1};
+                }
                 // gfx1250 f8f6f4-family scaled WMMA carries per-matrix input
                 // formats (matrix_a_fmt:MATRIX_FMT_FP4 ...) and per-matrix scale
                 // numeric formats (matrix_a_scale_fmt:N). Without the input format
