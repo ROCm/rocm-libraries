@@ -75,6 +75,7 @@ from .Components.TDMFuse import (tdmFusedGroups, tdmGroupWaveRanges, tdmGrouping
                                  tdmLiveScales, tdmStashedMembers, TDM_GROUPING_DEFAULT)
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
+from .Components.Subtile.SubtileLdsBuffers import rotatesLdsBuffers, rotationSgprNames
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
 from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
@@ -200,11 +201,12 @@ def moveIntoNoDsSpread(module):
 def subtileOverflowIsFatal(kernel):
   """Whether a register overflow of this kernel must be reported instead of dropping the kernel.
 
-  A subtile kernel with PostLoopStoreInNll or PrefetchLocalRead >= 2 must exit (library builds) or
-  raise (tuning, the candidate is dropped) on a register overflow, not be emitted as an empty shell
-  and silently dropped from a library.
+  A subtile kernel with PostLoopStoreInNll, PrefetchGlobalRead 3 or PrefetchLocalRead >= 2 must exit
+  (library builds) or raise (tuning, the candidate is dropped) on a register overflow, not be
+  emitted as an empty shell and silently dropped from a library.
   """
-  return bool(kernel["UseSubtileImpl"] and (kernel["PostLoopStoreInNll"] or kernel["PrefetchLocalRead"] >= 2))
+  return bool(kernel["UseSubtileImpl"] and (kernel["PostLoopStoreInNll"] or kernel["PrefetchGlobalRead"] >= 3
+                                            or kernel["PrefetchLocalRead"] >= 2))
 
 
 def clusterBarrierSplitWaveLoop(kernel):
@@ -9699,8 +9701,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     # set number of LDS Block
     self.states.numLDSBlk = kernel["NumLdsBlk"]
-    # use inc to switch Lds Buffers (instead of using xor)
-    self.states.IncLdsBufSwitch = kernel["NumLdsBlk"] >= 3
+    # use inc to switch Lds Buffers (instead of using xor); the subtile path steps through its
+    # buffers itself (SubtileLdsBuffers)
+    self.states.IncLdsBufSwitch = kernel["NumLdsBlk"] >= 3 and not kernel["UseSubtileImpl"]
     # oneBufferScheduling
     self.states.oneBufferScheduling = (kernel["1LDSBuffer"]) or \
                                       ((kernel["DirectToLdsA"] or kernel["DirectToLdsB"]) and \
@@ -12310,12 +12313,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
-        requiredUnalignedSgprVar.append("SwapA")
-        requiredUnalignedSgprVar.append("SwapB")
-        if kernel["ProblemType"]["MXBlockA"]:
-          requiredUnalignedSgprVar.append("SwapMXSA")
-        if kernel["ProblemType"]["MXBlockB"]:
-          requiredUnalignedSgprVar.append("SwapMXSB")
+        if rotatesLdsBuffers(kernel):
+          # Three buffers are stepped through by phase, not toggled by a swap mask.
+          tcs = ["A", "B"] + (["MXSA"] if kernel["ProblemType"]["MXBlockA"] else []) \
+                           + (["MXSB"] if kernel["ProblemType"]["MXBlockB"] else [])
+          requiredUnalignedSgprVar.extend(rotationSgprNames(tcs))
+        else:
+          requiredUnalignedSgprVar.append("SwapA")
+          requiredUnalignedSgprVar.append("SwapB")
+          if kernel["ProblemType"]["MXBlockA"]:
+            requiredUnalignedSgprVar.append("SwapMXSA")
+          if kernel["ProblemType"]["MXBlockB"]:
+            requiredUnalignedSgprVar.append("SwapMXSB")
         # A macrotile that is an odd number of 16-row MMA tiles (one wave, odd
         # MIWaveTile) starts in the second half of a 32-row scale swizzle group
         # for every other workgroup: remember that parity (set per tile in

@@ -85,6 +85,7 @@ from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGat
     emitFusedA2ADirectPrologue
 from .Components.Subtile import SubtileModTileStore
 from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
+from .Components.Subtile.SubtileLdsBuffers import rotationSgprNames
 from .Components.Subtile.LogicalScheduler import ScheduleNotConverged
 from .Components.FusedA2ALayout import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
     FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_SEND, FUSED_A2A_LINE_BYTES, FUSED_A2A_MAX_RANKS, \
@@ -1757,6 +1758,7 @@ class KernelWriterAssembly(KernelWriter):
       "LocalWriteBaseAddrA", "LocalWriteBaseAddrB",
       "LocalWriteBaseAddrMXSA", "LocalWriteBaseAddrMXSB",
       "SwapA", "SwapB", "SwapMXSA", "SwapMXSB",
+      *rotationSgprNames(["A", "B", "MXSA", "MXSB"]),
       "ScaleStartParityMXSA", "ScaleStartParityMXSB",
     ]
     for name in sgprsToUndefine:
@@ -20879,6 +20881,7 @@ class KernelWriterAssembly(KernelWriter):
     _lendNames = ["LocalWriteBaseAddrA", "LocalWriteBaseAddrB",
                   "LocalWriteBaseAddrMXSA", "LocalWriteBaseAddrMXSB",
                   "SwapA", "SwapB", "SwapMXSA", "SwapMXSB",
+                  *rotationSgprNames(["A", "B", "MXSA", "MXSB"]),
                   "SrdA", "SrdB", "SrdMXSA", "SrdMXSB",
                   "SrdC"]
     assert not (set(_lendNames) & set(_neverLend)), \

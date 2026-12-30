@@ -356,17 +356,21 @@ def test_overflowed_resources_is_set_only_through_the_stopping_setter():
     assert _DIRECT_ASSIGNMENT_ALLOWLIST - found == set(), "stale allowlist entry"
 
 
-@pytest.mark.parametrize("subtile, plsin, plr, fatal", [
-    (True, True, 1, True),
-    (True, False, 2, True),
-    (True, False, 3, True),
-    (True, False, 0, False),
-    (True, False, 1, False),
-    (False, True, 1, False),
-    (False, False, 2, False),
+@pytest.mark.parametrize("subtile, plsin, pgr, plr, fatal", [
+    (True, True, 1, 1, True),
+    (True, False, 1, 2, True),
+    (True, False, 1, 3, True),
+    (True, False, 3, 1, True),
+    (True, False, 2, 1, False),
+    (True, False, 1, 0, False),
+    (True, False, 1, 1, False),
+    (False, True, 1, 1, False),
+    (False, False, 3, 1, False),
+    (False, False, 1, 2, False),
 ])
-def test_only_a_subtile_plsin_or_deep_plr_kernel_overflow_is_fatal(subtile, plsin, plr, fatal):
-    kernel = {"UseSubtileImpl": subtile, "PostLoopStoreInNll": plsin, "PrefetchLocalRead": plr}
+def test_only_a_subtile_plsin_pgr3_or_deep_plr_kernel_overflow_is_fatal(subtile, plsin, pgr, plr, fatal):
+    kernel = {"UseSubtileImpl": subtile, "PostLoopStoreInNll": plsin, "PrefetchGlobalRead": pgr,
+              "PrefetchLocalRead": plr}
     assert subtileOverflowIsFatal(kernel) is fatal
 
 

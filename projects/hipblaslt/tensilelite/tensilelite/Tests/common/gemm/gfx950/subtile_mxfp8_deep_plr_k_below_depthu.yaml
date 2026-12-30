@@ -16,6 +16,7 @@
 # 1024: 128, 256, 384, 480, 512, 768, 896), four (MT32x16: 128, 256, 384, 480) or six (LocalSplitU 2 and 4,
 # and Stream-K: 128, 256, 480, 512, 768, 896), each at M = 1792 (a tuned M), 1168, 100 (not a multiple of
 # the tile) and 17.  The LocalSplitU 2 and 4 group (MT16x16 to MT32x32) covers the split-K reduction.
+# PrefetchGlobalRead 3 runs in the first two groups (MT16x16 to MT32x16).
 
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
@@ -68,7 +69,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 1, 2, 1, 1]  # MT16x32
         - WorkGroup: [[16, 4, 1]]
         - DepthU: [1024]
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1, 2, 3]
         - StaggerU: [0]
         - UseSubtileImpl: [true]
@@ -126,7 +127,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 1, 1, 2, 1]  # MT32x16
         - WorkGroup: [[16, 8, 1]]
         - DepthU: [512]
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1, 2, 3]
         - StaggerU: [0]
         - UseSubtileImpl: [true]

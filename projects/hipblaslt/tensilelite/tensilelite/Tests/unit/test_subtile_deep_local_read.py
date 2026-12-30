@@ -692,7 +692,7 @@ def _refusalState(isa=(9, 5, 0), plr=2, pgr=2, **problemType):
     (_refusalState(TransposeB=True), {}, "requires a TN layout"),
     (_refusalState(), {"dualPeriodMXFP8": True}, "dual-period"),
     (_refusalState(), {"multiDU": True}, "requires a single DepthU per K iteration"),
-    (_refusalState(pgr=0), {}, "requires PrefetchGlobalRead 1 or 2"),
+    (_refusalState(pgr=0), {}, "requires PrefetchGlobalRead 1, 2 or 3"),
     (_refusalState(plr=4), {}, "supports PrefetchLocalRead 0 to 3, got 4"),
 ], ids=["not-gfx950", "not-mx", "not-fp8", "not-tn-a", "not-tn-b", "dual-period", "multi-du", "pgr0", "plr4"])
 def test_a_solution_outside_the_deep_lookahead_scope_is_refused_with_its_reason(state, kwargs, message):

@@ -1527,7 +1527,7 @@ def mainLoop(writer, kernel):
   tensorParametersB = writer.tPB
 
   pgr = kernel["PrefetchGlobalRead"]
-  assert pgr in (0, 1, 2), "SubtileBasedKernel only supports PGR=0, PGR=1, and PGR=2, got PGR=%d" % pgr
+  assert pgr in (0, 1, 2, 3), "SubtileBasedKernel only supports PGR=0, 1, 2 and 3, got PGR=%d" % pgr
 
   tiA = writer.states.a.tileInfo
   tiB = writer.states.b.tileInfo
@@ -1620,9 +1620,10 @@ def mainLoop(writer, kernel):
 
   vgprBudget = writer.states.regCaps["MaxVgpr"]
   vgprUsed = writer.vgprPool.size() - writer.vgprPool.available()
-  # A PLR >= 2 schedule supports one partition only, so a tile that does not fit is reported as a
-  # register overflow instead of tripping the scheduler assertion.
-  singlePartition = (pgr == 0 or schedulerPlr in (0, 2, 3)) and not schedulerPartitionPrefetch
+  # PGR 3 supports one partition only, so a tile that does not fit is reported as a
+  # register overflow, like PLR 0/2/3, instead of tripping the scheduler assertion.
+  singlePartition = ((pgr in (0, 3)) or (schedulerPlr in (0, 2, 3))) \
+      and not schedulerPartitionPrefetch
   if forcedPartition is not None:
       candidates = [forcedPartition]
   else:

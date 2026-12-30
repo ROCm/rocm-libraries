@@ -30,7 +30,7 @@ GlobalParameters:
   PrintSolutionRejectionReason: True
 
 BenchmarkProblems:
-  # skinny MT16x16x1024, PLR2
+  # skinny MT16x16x1024, LSU 4, PGR2 and PGR3, PLR2
   -
     - # ProblemType
       OperationType: GEMM
@@ -52,7 +52,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 1, 1, 1, 1]
         - WorkGroup: [[16, 4, 4]]
         - DepthU: [1024]
-        - PrefetchGlobalRead: [2]
+        - PrefetchGlobalRead: [2, 3]
         - PrefetchLocalRead: [2]
         - TileProcessingStrategy: [StreamK]
         - WorkAssignment: [StaticGrid]

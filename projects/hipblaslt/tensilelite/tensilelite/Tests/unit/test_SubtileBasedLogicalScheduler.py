@@ -120,6 +120,7 @@ def create_kernel(MT0=256, MT1=256, fp4=False, depthU=None,
         "MIInputPerThreadB": matrixInstK // 4,
         "MIWaveGroup": list(miWaveGroup),
         "WavefrontSize": waveSize,
+        "NumLdsBlk": 2,
         "SourceSwap": sourceSwap,
         "MIArchVgpr": is_gfx1250,
         "NonTemporalA": 0,
@@ -338,7 +339,7 @@ def make_writer_and_tileinfos(kernel, fp4=False):
     scaleTiA = makeTileInfo('MXSA', kernel) if fp4 else None
     scaleTiB = makeTileInfo('MXSB', kernel) if fp4 else None
 
-    writer = SimpleNamespace()
+    writer = SimpleNamespace(ldsTotalSize=0)
     writer.vgprPool = RegisterPool(0, RegisterType.Vgpr, False)
     writer.agprPool = RegisterPool(0, RegisterType.Accvgpr, False)
     writer.sgprPool = RegisterPool(0, RegisterType.Sgpr, False)

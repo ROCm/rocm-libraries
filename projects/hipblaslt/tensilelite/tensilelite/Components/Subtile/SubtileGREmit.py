@@ -42,7 +42,7 @@ from .SubtileGeometry import (
     GRTag_1x1, GRTag_1x2, GRTag_2x2, GRTag_TLU1,
     sharedSwizzleBpe,
 )
-from .SubtileLdsBuffers import advanceWriteBase, initWriteSwapMask, swapMaskName
+from .SubtileLdsBuffers import advanceWriteBase, advanceWriteBuffer, initWriteBuffer, initWriteSwapMask
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup, wavesPerLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
@@ -391,12 +391,12 @@ def _emitDTLInit_TLU0(tag, tile, ti, writer, kernel):
 def _emitGRLDSSwap_TLU0(tag, tile, ti, writer, kernel):
   """Toggle GR DTL write target between double-buffer halves.
 
-  XOR LocalWriteBaseAddr with Swap to flip to the other LDS buffer.
+  XOR LocalWriteBaseAddr with Swap to flip to the other LDS buffer, or rotate it through three.
   """
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(advanceWriteBase(f"LocalWriteBaseAddr{tc}", swapMaskName(tc)))
+  module.add(advanceWriteBuffer(kernel, tc, writer.ldsTotalSize))
   return module
 
 
@@ -1952,7 +1952,7 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
                          ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
   for tc in ("A", "B"):
-    initWriteSwapMask(module, swapMaskName(tc), "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
+    initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
   writer.vgprPool.checkIn(vgprWaveId)
   writer.vgprPool.checkIn(tmpVgpr)
   return module
@@ -2068,19 +2068,22 @@ def _grDTLInitBase_rowMajor(writer, kernel, module, tc, ti):
   writer.vgprPool.checkIn(rowOffset)
 
 
-def _grDTLInitSwap(writer, module, tc, kernel=None):
-  """Fold in the tensor's LDS start offset and build its double-buffer Swap mask."""
+def _grDTLInitSwap(writer, module, tc, kernel):
+  """Fold in the tensor's LDS start offset and set up its write-buffer advance.
+
+  Two buffers get a swap mask, three get a phase (SubtileLdsBuffers.initWriteBuffer).
+  """
   base = "LocalWriteBaseAddr%s" % tc
-  # Must precede Swap, which is derived from whatever the base holds; the XOR
-  # delta is ldsTotalSize regardless, so every group still toggles between the
-  # same pair of buffers, just at its own offset within them.
-  if kernel is not None:
-    emitAddLsuSgprOffset(writer, kernel, module, base,
-                         ldsGroupStride(writer, tc), "%s LDS write base" % tc)
+  # Must precede the swap mask, which is derived from whatever the base holds; its
+  # XOR delta is ldsTotalSize regardless, so every group still toggles between the
+  # same pair of buffers, just at its own offset within them.  The phase of three
+  # buffers is relative to the base, so it is unaffected.
+  emitAddLsuSgprOffset(writer, kernel, module, base,
+                       ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   if tc == 'B' and writer.ldsStartOffsetB:
     module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=hex(writer.ldsStartOffsetB),
                comment="B: + ldsStartOffset"))
-  initWriteSwapMask(module, swapMaskName(tc), base, writer.ldsTotalSize)
+  initWriteBuffer(kernel, module, tc, base, writer.ldsTotalSize)
 
 ##################################################
 # Subroutine to generate DTL M0 LDS buffer swap
@@ -2093,7 +2096,7 @@ def globalReadLDSBufferSwap(tc, writer, kernel):
       swapSgpr = "tdmLdsSwapMask%s" % tc
       module = Module()
       module.addComment0("TDM: swap %s LDS buffer (XOR with per-tensor swap mask)" % tc)
-      module.add(advanceWriteBase(ldsAddrSgpr, swapSgpr))
+      module.add(advanceWriteBase(kernel, ldsAddrSgpr, swapSgpr))
       group0 = "tdm%sGroup0" % tc
       module.add(SMovB32(dst=sgpr("%s+1" % group0), src=sgpr(ldsAddrSgpr), comment="sync descriptor LDS addr"))
       return module
@@ -2266,7 +2269,7 @@ def initTDMDescriptorSubtile(writer, kernel, tP):
     # Used by globalReadLDSBufferSwap to toggle between buffer 0 and buffer 1.
     swapMaskSgpr = f"tdmLdsSwapMask{tc}"
     ldsTotalSize = writer.ldsTotalSize
-    initWriteSwapMask(mod, swapMaskSgpr, waveOffsetSgprIdx, ldsTotalSize,
+    initWriteSwapMask(kernel, mod, swapMaskSgpr, waveOffsetSgprIdx, ldsTotalSize,
                       addComment=f"addr + ldsTotalSize({ldsTotalSize})",
                       xorComment="swapMask = addr XOR (addr + ldsTotalSize)")
   sizeShifter = 1 if dtype.isFloat4() else 0
