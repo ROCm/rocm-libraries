@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Sizes without a solution in the shipped library.
+"""Sizes without a solution in the shipped library (e.g. MXFP8 1020 with swizzled A).
 
 hipblaslt-bench prints "NO solution found" for them and exits 0, so the reference
 output has no result block. geko keeps the tuned winner of such a size without an uplift.
@@ -20,10 +20,15 @@ from geko.bench import utils as butils
 from geko.constants import GEMM_FIELDS, PERF_FIELDS
 from geko.optim import optim as ocore
 
-# Mirrors hipblaslt-bench output for two sizes without a solution.
+# Copied from a real hipblaslt-bench reference run of two swizzled 1020 sizes.
 NO_SOLUTION_OUTPUT = """\
 hipBLASLt version: 100501
+hipBLASLt git version: f3dbba8921b
 Query device success: there are 1 devices. (Target device ID is 0)
+Device ID 0 : AMD Instinct MI355X gfx950:sramecc+:xnack- (PCI Chip ID: 0x75a3)
+with 309.2 GB memory, max. SCLK 2400 MHz, max. MCLK 1900 MHz, compute capability 9.5
+maxGridDimX 2147483647, sharedMemPerBlock 163.8 KB, maxThreadsPerBlock 1024, warpSize 64
+
 Rotating buffer 512 MiB. Needed Size: 5 MiB. Needed block count: 87
 error: NO solution found! at /hipblaslt/clients/common/include/testing_matmul.hpp:6873
 Rotating buffer 512 MiB. Needed Size: 6 MiB. Needed block count: 83

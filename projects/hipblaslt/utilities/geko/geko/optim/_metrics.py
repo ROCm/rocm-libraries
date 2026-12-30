@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from geko.bench.utils import ensure_scale_columns
-from geko.constants import GEMM_FIELDS
+from geko.constants import GEMM_FIELDS, MX_SCALING_FORMAT_PRESWIZZLED
 from geko.gemm_metrics import arithmetic_intensity, categorize, categorize_2
 
 
@@ -47,6 +47,19 @@ def _extract_kernel_shape(series: pd.Series) -> pd.DataFrame:
     return pd.DataFrame({"MT": mt, "MI": mi}, index=series.index)
 
 
+def _canonical_scale_codes(df: pd.DataFrame) -> pd.DataFrame:
+    """Copy of df with scale 1001 spelled 3, the value hipBLASLt logs for it.
+
+    geko benchmarks gfx950 1x32 MX as 1001 while the workload log keeps 3; both
+    are one problem. 1020 (32x32 A scale) is left alone, so it never matches 1001 / 1001.
+    """
+    out = df.copy()
+    for col in ("scaleA", "scaleB"):
+        if col in out.columns:
+            out[col] = out[col].replace(MX_SCALING_FORMAT_PRESWIZZLED, 3)
+    return out
+
+
 def _load_and_normalize_weights(
     summary: str | Path,
     df_for_reference_us: pd.DataFrame | None = None,
@@ -67,7 +80,7 @@ def _load_and_normalize_weights(
     if not path.is_file():
         logger.warning(f"Summary file '{path}' not found; skipping weighted metrics")
         return None
-    weights = ensure_scale_columns(pd.read_csv(path))
+    weights = _canonical_scale_codes(ensure_scale_columns(pd.read_csv(path)))
 
     if "compute_type" in weights.columns:
         weights["compute_type"] = (
@@ -83,7 +96,7 @@ def _load_and_normalize_weights(
             weights["total (us)"] = weights["call_count"] * weights["us"]
         elif df_for_reference_us is not None and "us_reference" in df_for_reference_us.columns:
             ref_us = (
-                df_for_reference_us[list(GEMM_FIELDS) + ["us_reference"]]
+                _canonical_scale_codes(df_for_reference_us)[list(GEMM_FIELDS) + ["us_reference"]]
                 .drop_duplicates(subset=list(GEMM_FIELDS))
             )
             ref_us = ref_us.dropna(subset=["us_reference"])
@@ -186,7 +199,7 @@ def enrich(df: pd.DataFrame, summary_csv: str | Path | None = None) -> pd.DataFr
         agg = _load_and_normalize_weights(summary_csv, df_for_reference_us=out)
         if agg is not None:
             keys = list(GEMM_FIELDS)
-            merged = out.merge(agg, on=keys, how="left")
+            merged = _canonical_scale_codes(out).merge(agg, on=keys, how="left")
             out["call_count"] = merged["call_count"]
             out["pct_of_total"] = merged["pct_of_total"]
 
@@ -387,7 +400,7 @@ def summarize(
         else:
             agg = _load_and_normalize_weights(summary_csv, df_for_reference_us=raw)
             wfinal = (
-                final.merge(agg, on=list(GEMM_FIELDS), how="left")
+                _canonical_scale_codes(final).merge(agg, on=list(GEMM_FIELDS), how="left")
                 if agg is not None else final.iloc[0:0]
             )
 

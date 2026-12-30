@@ -19,7 +19,7 @@ SIZE = (1152, 32, 1, 5120)
 DEPTHU_VALUES = [64, 128, 256]
 
 
-def _design(tmp_path: Path, **swizzle: bool) -> MIDesign:
+def _design(tmp_path: Path, mx_a_2d: bool, **swizzle: bool) -> MIDesign:
     cfg: Dict[str, Any] = {
         "TRANSA": "T",
         "TRANSB": "N",
@@ -37,6 +37,7 @@ def _design(tmp_path: Path, **swizzle: bool) -> MIDesign:
         "MI_FILTER": 0,
         "Sizes": [list(SIZE)],
         "MX": True,
+        "MX_A_2D": mx_a_2d,
         **{k.upper(): v for k, v in swizzle.items()},
     }
     validate_input_config(cfg)
@@ -44,7 +45,9 @@ def _design(tmp_path: Path, **swizzle: bool) -> MIDesign:
     get_gemm_problem(cfg)
     cfg["GemmProblem"] = cfg["GemmProblems"][0]
     tmp_path.mkdir(parents=True)
-    return MIDesign(str(tmp_path), cfg, mx_block_values=(32, 32), subtile_enabled=True)
+    return MIDesign(
+        str(tmp_path), cfg, mx_block_values=(32, 32), subtile_enabled=True, mx_a_2d=mx_a_2d
+    )
 
 
 def _groups(design: MIDesign) -> List[Dict[str, Any]]:
@@ -91,18 +94,19 @@ def _violates(group: Dict[str, Any], operand: str = "a") -> bool:
     return (mt * s["data_depthu"] // SWIZZLE_LANE_ELEMENTS) % s["threads"] != 0
 
 
-@pytest.fixture(scope="module")
-def designs(tmp_path_factory) -> Dict[str, List[Dict[str, Any]]]:
+@pytest.fixture(scope="module", params=[False, True], ids=["mx1001", "mx1020"])
+def designs(request, tmp_path_factory) -> Dict[str, List[Dict[str, Any]]]:
+    mx_a_2d = request.param
     with pytest.MonkeyPatch.context() as monkeypatch:
         from geko.config_generator.fork_params import optimization_param
 
         monkeypatch.setattr(optimization_param, "load_tensile_metadata", lambda: {})
         root = tmp_path_factory.mktemp("swz")
         return {
-            "plain": _groups(_design(root / "plain")),
-            "swizzle_a": _groups(_design(root / "a", swizzle_a=True)),
-            "swizzle_b": _groups(_design(root / "b", swizzle_b=True)),
-            "swizzle_ab": _groups(_design(root / "ab", swizzle_a=True, swizzle_b=True)),
+            "plain": _groups(_design(root / "plain", mx_a_2d)),
+            "swizzle_a": _groups(_design(root / "a", mx_a_2d, swizzle_a=True)),
+            "swizzle_b": _groups(_design(root / "b", mx_a_2d, swizzle_b=True)),
+            "swizzle_ab": _groups(_design(root / "ab", mx_a_2d, swizzle_a=True, swizzle_b=True)),
         }
 
 

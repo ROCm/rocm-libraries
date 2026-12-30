@@ -28,6 +28,15 @@ LOGIC_NAME = FIXTURE.name.replace(
 )
 
 
+# Problem-type changes, expected scaleA and swizzled-A flag of the MX scale and swizzle layouts.
+MODES = {
+    "plain_1001": ({}, 1001, False),
+    "plain_1020": ({"MXBlockFreeA": 32}, 1020, False),
+    "swizzled_1001": ({"SwizzleTensorA": True}, 1001, True),
+    "swizzled_1020": ({"MXBlockFreeA": 32, "SwizzleTensorA": True}, 1020, True),
+}
+
+
 def _place_logic(
     tmp_path: Path,
     problem_changes: dict | None = None,
@@ -157,10 +166,12 @@ def _run(
     return retime_winners("/hip", optim_dir, devices=[0], **kwargs)
 
 
+@pytest.mark.parametrize("mode", list(MODES))
 def test_retime_winners_switches_to_the_faster_variant(
-    fake_tcl, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    mode: str, fake_tcl, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    optim_dir, logic = _place_logic(tmp_path)
+    changes, scale_a, swizzled = MODES[mode]
+    optim_dir, logic = _place_logic(tmp_path, changes)
     bench = _FakeBench()
     report = _run(optim_dir, bench, monkeypatch, report_path=tmp_path / "retime.csv")
 
@@ -176,7 +187,8 @@ def test_retime_winners_switches_to_the_faster_variant(
     assert len(timing) == 3 * 10 and len(verify) == 10
     for row in timing + verify:
         assert row["algo_method"] == 2 and "solution_index" in row
-        assert row["scaleA"] == 1001
+        assert row["scaleA"] == scale_a
+        assert ("swizzle_a" in row) is swizzled
     assert all(bench.icache_rotate[name] == 16 for name in by_name if name != "retime_verify.yaml")
     for row in timing:
         assert row["rotating"] == 512 and not row.get("flush")

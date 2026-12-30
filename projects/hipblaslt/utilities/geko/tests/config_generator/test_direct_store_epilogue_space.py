@@ -17,8 +17,12 @@ from tests.config_generator.test_swizzle_depthu_prune import _design
 SIZE = (1152, 32, 1, 5120)
 KEY = "DirectStoreEpilogue"
 
-# Case name and swizzled-A flag of the layouts the twins must cover.
-CASES = {"plain": False, "swizzle_a": True}
+# Name, input-config keys and swizzled-A flag of the scale layouts the twins must cover.
+CASES = {
+    "1001": ({}, False),
+    "1020": ({"MX_A_2D": True}, False),
+    "1001_swizzle_a": ({}, True),
+}
 
 
 def _space(
@@ -74,12 +78,12 @@ def _others(fork_params: Dict[str, Any]) -> Dict[str, Any]:
 
 @pytest.fixture(scope="module", params=list(CASES), ids=list(CASES))
 def spaces(request, tmp_path_factory) -> Dict[str, Dict[str, Any]]:
-    """The space of one layout with the knob off and on."""
-    swizzle_a = CASES[request.param]
+    """The space of one scale layout with the knob off and on."""
+    extra, swizzle_a = CASES[request.param]
     tmp_path = tmp_path_factory.mktemp(f"dse_{request.param}")
     return {
-        "off": _space(tmp_path, "off", {"DIRECT_STORE_EPILOGUE": False}, swizzle_a),
-        "on": _space(tmp_path, "on", {"DIRECT_STORE_EPILOGUE": True}, swizzle_a),
+        "off": _space(tmp_path, "off", {**extra, "DIRECT_STORE_EPILOGUE": False}, swizzle_a),
+        "on": _space(tmp_path, "on", {**extra, "DIRECT_STORE_EPILOGUE": True}, swizzle_a),
     }
 
 
@@ -182,7 +186,7 @@ GOOD_TYPE = {"data_type": "F8", "dest_data_type": "B", "compute_data_type": "S"}
 
 @pytest.fixture
 def design(tmp_path: Path):
-    return _design(tmp_path / "design", direct_store_epilogue=True)
+    return _design(tmp_path / "design", False, direct_store_epilogue=True)
 
 
 def _candidate(lsu: int = 1, gsu: int = 1) -> SimpleNamespace:

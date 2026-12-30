@@ -625,8 +625,8 @@ def run_optimize(
     if custom_lib_src is None and not state.epilogues:
         logger.warning(
             "no --custom-lib-src: the reference of this plain family is the installed hipBLASLt "
-            "library, which may lack kernels (a filtered device library has no code objects of the "
-            "shipped logic); analysis fails after tuning if no size has a reference, so pass "
+            "library, which may lack kernels (a filtered device library has no MXAE8B32x32 kernels); "
+            "analysis fails after tuning if no size has a reference, so pass "
             "--custom-lib-src with the shipped logic"
         )
     if custom_lib_src is not None:

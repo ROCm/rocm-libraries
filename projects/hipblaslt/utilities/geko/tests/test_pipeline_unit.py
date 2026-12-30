@@ -973,6 +973,7 @@ def test_run_optimize_warns_only_a_plain_family_about_a_missing_reference_librar
 
     assert ("no --custom-lib-src" in caplog.text) is (not epilogues)
     assert ("filtered device library" in caplog.text) is (not epilogues)
+    assert ("MXAE8B32x32" in caplog.text) is (not epilogues)
 
 
 def test_run_optimize_forwards_seed_logic_to_the_retime(

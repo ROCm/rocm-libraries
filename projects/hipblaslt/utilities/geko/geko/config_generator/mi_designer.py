@@ -648,9 +648,12 @@ class MIDesign:
     return None
 
   @staticmethod
-  def _mx_scale_bytes(period: int, mx_block: int, mt: int) -> int:
-    """Bytes of one operand's 1D MX scales over a scale period, in 32-row groups as TL loads them."""
-    return (period // mx_block) * (-(-mt // 32) * 32)
+  def _mx_scale_bytes(period: int, mx_block: int, mt: int, rows_per_group: int = 32) -> int:
+    """Bytes of one operand's MX scales over a scale period, in 32-row groups as TL loads them.
+
+    rows_per_group is the scale rows the host stores per 32-row group: 32 for 1D scales, 1 for the 32x32 A scale.
+    """
+    return (period // mx_block) * (-(-mt // 32) * 32) * rows_per_group // 32
 
   def _get_valid_depthu(
       self,
@@ -726,18 +729,20 @@ class MIDesign:
       # reject1/reject2: bytesLoaded >= required bytes for MXSA/MXSB.
       if self._mx_enabled:
         period = MX_SCALE_SWIZZLE_K if dual_period else depthu
-        bytes_loaded = num_threads * 16
+        bytes_loaded_b = num_threads * 16
+        # The 32x32 A scale loads a dword per thread and stores one scale row per 32-row group.
+        bytes_loaded_a = num_threads * 4 if self._mx_a_2d else bytes_loaded_b
 
-        bytes_a = self._mx_scale_bytes(period, self._mx_block[0], mfma_cand.MT0)
-        if bytes_loaded < bytes_a:
-          logger.debug("reject1: DepthU=%d: bytesLoaded=%d < numBytesMXSA=%d (MT0=%d, MXBlockA=%d, WG=(%d,%d), LSU=%d)",
-                       depthu, bytes_loaded, bytes_a, mfma_cand.MT0, self._mx_block[0], mfma_cand.WG0, mfma_cand.WG1, mfma_cand.LSU)
+        bytes_a = self._mx_scale_bytes(period, self._mx_block[0], mfma_cand.MT0, 1 if self._mx_a_2d else 32)
+        if bytes_loaded_a < bytes_a:
+          logger.debug("reject1: DepthU=%d: bytesLoaded=%d < numBytesMXSA=%d (MT0=%d, MXBlockA=%d, 2D=%s, WG=(%d,%d), LSU=%d)",
+                       depthu, bytes_loaded_a, bytes_a, mfma_cand.MT0, self._mx_block[0], self._mx_a_2d, mfma_cand.WG0, mfma_cand.WG1, mfma_cand.LSU)
           continue
 
         bytes_b = self._mx_scale_bytes(period, self._mx_block[1], mfma_cand.MT1)
-        if bytes_loaded < bytes_b:
+        if bytes_loaded_b < bytes_b:
           logger.debug("reject2: DepthU=%d: bytesLoaded=%d < numBytesMXSB=%d (MT1=%d, MXBlockB=%d, WG=(%d,%d), LSU=%d)",
-                       depthu, bytes_loaded, bytes_b, mfma_cand.MT1, self._mx_block[1], mfma_cand.WG0, mfma_cand.WG1, mfma_cand.LSU)
+                       depthu, bytes_loaded_b, bytes_b, mfma_cand.MT1, self._mx_block[1], mfma_cand.WG0, mfma_cand.WG1, mfma_cand.LSU)
           continue
 
       valid_depthu_list.append((depthu, dual_period))
@@ -889,6 +894,7 @@ class MIDesign:
       config: Dict[str, Any],
       mx_block_values: Optional[Tuple[int, int]] = None,
       subtile_enabled: bool = False,
+      mx_a_2d: bool = False,
   ) -> None:
       """Initialize MI designer. Enumerates all valid MFMA configurations
       once (one-time setup). Call generate_for_size() per size.
@@ -898,6 +904,7 @@ class MIDesign:
           config: Configuration dict with GemmProblem, ARCH, etc.
           mx_block_values: (MXBlockA, MXBlockB) tuple if MX enabled, else None.
           subtile_enabled: Whether UseSubtileImpl=1 is active.
+          mx_a_2d: A has one scale per 32x32 block (MXBlockA [32, 32]).
       """
 
       self.config = config
@@ -908,6 +915,7 @@ class MIDesign:
       self._mx_block = mx_block_values
       self._mx_enabled = (mx_block_values is not None)
       self._subtile_enabled = subtile_enabled
+      self._mx_a_2d = mx_a_2d
 
       # Config must include GemmProblem (from load_prepared_config_from_yaml, optim.configure,
       # or equivalent) and ARCH/hardware defaults from apply_input_config_defaults.

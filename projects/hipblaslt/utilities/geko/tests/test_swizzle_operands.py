@@ -332,6 +332,16 @@ def test_list_yaml_swizzle_flows_through_rows(
     assert gc.name == f"F8BS_MXE8B32_TN_{tag}"
 
 
+def test_list_yaml_swizzle_a_with_32x32_a_scale(tmp_path: Path) -> None:
+    rows, _ = cli._rows_from_gemm_config_yaml(
+        _write_cfg(tmp_path, MX_A_2D=True, SWIZZLE_A=True), "gfx950"
+    )
+    assert [(r["scaleA"], r["scaleB"], r["swizzle_a"]) for r in rows] == [(1020, 1001, 1)] * 2
+    (gc,) = gemm_configs_from_gemm_dataframe(pd.DataFrame(rows))
+    assert gc.mx_a_2d
+    assert gc.name == "F8BS_MXAE8B32x32_MXBE8B32_TN_STA"
+
+
 def test_list_yaml_without_swizzle_keys_has_unswizzled_rows(tmp_path: Path) -> None:
     rows, _ = cli._rows_from_gemm_config_yaml(_write_cfg(tmp_path), "gfx950")
     assert all("swizzle_a" not in r and "swizzle_b" not in r for r in rows)
@@ -341,6 +351,12 @@ def test_list_yaml_without_swizzle_keys_has_unswizzled_rows(tmp_path: Path) -> N
 def test_list_yaml_swizzle_keys_must_be_boolean(tmp_path: Path, key: str) -> None:
     with pytest.raises(ValueError, match=f"{key} must be true or false"):
         load_prepared_config_from_yaml(_write_cfg(tmp_path, **{key: "yes please"}))
+
+
+def test_list_yaml_mx_a_2d_must_be_boolean(tmp_path: Path) -> None:
+    """The YAML string "false" is truthy, so it must not silently enable the 2D A scale."""
+    with pytest.raises(ValueError, match="MX_A_2D must be true or false"):
+        load_prepared_config_from_yaml(_write_cfg(tmp_path, MX_A_2D="false"))
 
 
 def test_list_yaml_swizzle_rejects_unaligned_size(tmp_path: Path) -> None:
@@ -703,6 +719,15 @@ def test_create_bench_input_emits_swizzle_from_problem_type(
     for path in (bench_file, verify_file):
         (row,) = yaml.safe_load(Path(path).read_text())
         assert {k: row[k] for k in SWIZZLE_FIELDS if k in row} == keys
+
+
+def test_create_bench_input_emits_32x32_a_scale_with_swizzled_a(tmp_path: Path) -> None:
+    lib = _mk_mx_lib(MXBlockA=32, MXBlockFreeA=32, MXBlockB=32, MXBlockFreeB=1, SwizzleTensorA=True)
+    bench_file, verify_file = lib.create_bench_input(tmp_path, verify=True)
+    for path in (bench_file, verify_file):
+        (row,) = yaml.safe_load(Path(path).read_text())
+        assert (row["scaleA"], row["scaleB"]) == (1020, 1001)
+        assert row["swizzle_a"] == 1 and "swizzle_b" not in row
 
 
 # ---------------------------------------------------------------------------

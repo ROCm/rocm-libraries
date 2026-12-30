@@ -17,6 +17,9 @@ SIZE = (1152, 32, 1, 5120)
 KEY = "DirectToVgprA"
 STORE_KEY = "DirectStoreEpilogue"
 
+# Input-config keys of the scale layouts the twins must cover; the A operand is swizzled in both.
+CASES = {"1001": {}, "1020": {"MX_A_2D": True}}
+
 
 def _space(
     tmp_path: Path,
@@ -71,13 +74,14 @@ def _others(fork_params: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-@pytest.fixture(scope="module")
-def spaces(tmp_path_factory) -> Dict[str, Dict[str, Any]]:
-    """The swizzled-A space with the knob off and on."""
-    tmp_path = tmp_path_factory.mktemp("dtva")
+@pytest.fixture(scope="module", params=list(CASES), ids=list(CASES))
+def spaces(request, tmp_path_factory) -> Dict[str, Dict[str, Any]]:
+    """The swizzled-A space of one scale layout with the knob off and on."""
+    extra = CASES[request.param]
+    tmp_path = tmp_path_factory.mktemp(f"dtva_{request.param}")
     return {
-        "off": _space(tmp_path, "off", {"DIRECT_TO_VGPR_A": False}),
-        "on": _space(tmp_path, "on", {"DIRECT_TO_VGPR_A": True}),
+        "off": _space(tmp_path, "off", {**extra, "DIRECT_TO_VGPR_A": False}),
+        "on": _space(tmp_path, "on", {**extra, "DIRECT_TO_VGPR_A": True}),
     }
 
 
@@ -228,7 +232,7 @@ def _candidate(
 
 @pytest.fixture
 def design(tmp_path: Path):
-    return _design(tmp_path / "design", swizzle_a=True, direct_to_vgpr_a=True)
+    return _design(tmp_path / "design", False, swizzle_a=True, direct_to_vgpr_a=True)
 
 
 def _eligible(design, candidate=None, depthu: int = 256, dual_period: bool = False) -> bool:

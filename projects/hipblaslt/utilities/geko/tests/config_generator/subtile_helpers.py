@@ -32,7 +32,7 @@ def subtile_space(
 ) -> Dict[str, Any]:
     """Fork parameters (with their Groups) of an MXFP8 TN gfx950 subtile config.
 
-    extra_config overrides or adds input-config keys, e.g. DIRECT_STORE_EPILOGUE.
+    extra_config overrides or adds input-config keys, e.g. DIRECT_STORE_EPILOGUE, DIRECT_TO_VGPR_A or MX_A_2D.
     """
     cfg = {
         "TRANSA": "T",
@@ -50,6 +50,7 @@ def subtile_space(
         "CLUSTER": 0,
         "MI_FILTER": 0,
         "Sizes": [list(size)],
+        "MX_A_2D": False,
     }
     if swizzle_a:
         cfg.update(SWIZZLE_A=True, MX=True, MX_BLOCK=32)
@@ -58,7 +59,9 @@ def subtile_space(
     apply_input_config_defaults(cfg)
     get_gemm_problem(cfg)
     cfg["GemmProblem"] = cfg["GemmProblems"][0]
-    designer = MIDesign(str(tmp_path), cfg, mx_block_values=(32, 32), subtile_enabled=True)
+    designer = MIDesign(
+        str(tmp_path), cfg, mx_block_values=(32, 32), subtile_enabled=True, mx_a_2d=cfg["MX_A_2D"]
+    )
     # The Tensile metadata lookup needs a built TensileLite, which the space does not depend on.
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(base_optimization_param, "load_tensile_metadata", lambda: {})
