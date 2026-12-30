@@ -63,8 +63,8 @@ either doesn't match:
 
 .. code-block:: cpp
 
-   #if defined(HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM) && HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM == 2
-       if(hipblasLtExperimentalGetFeatureRevision("PARTITIONED_GEMM") == 2)
+   #if defined(HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM) && HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM == 3
+       if(hipblasLtExperimentalGetFeatureRevision("PARTITIONED_GEMM") == 3)
        {
            /* Use the experimental feature. */
        }

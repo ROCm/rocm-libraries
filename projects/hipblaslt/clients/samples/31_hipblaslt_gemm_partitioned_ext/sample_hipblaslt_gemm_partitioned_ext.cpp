@@ -30,8 +30,8 @@
 #include <hipblaslt/hipblaslt-experimental.h>
 
 #if !defined(HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM) \
-    || HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM != 2
-#error "This sample is written for revision 2 of hipBLASLt PARTITIONED_GEMM; see the CHANGELOG"
+    || HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM != 3
+#error "This sample is written for revision 3 of hipBLASLt PARTITIONED_GEMM; see the CHANGELOG"
 #endif
 
 #include <hip/hip_runtime.h>
@@ -47,11 +47,11 @@
 
 int main(int argc, char** argv)
 {
-    // The header says revision 2; the loaded library must have the same one. A program with a
+    // The header says revision 3; the loaded library must have the same one. A program with a
     // non-experimental path would fall back to it here instead of stopping.
-    if(hipblasLtExperimentalGetFeatureRevision("PARTITIONED_GEMM") != 2)
+    if(hipblasLtExperimentalGetFeatureRevision("PARTITIONED_GEMM") != 3)
     {
-        std::cerr << "The loaded hipBLASLt does not have revision 2 of PARTITIONED_GEMM"
+        std::cerr << "The loaded hipBLASLt does not have revision 3 of PARTITIONED_GEMM"
                   << std::endl;
         return EXIT_FAILURE;
     }
