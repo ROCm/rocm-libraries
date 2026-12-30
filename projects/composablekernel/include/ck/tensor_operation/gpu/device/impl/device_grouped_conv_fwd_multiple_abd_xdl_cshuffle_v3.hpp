@@ -1454,7 +1454,6 @@ struct DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3
 
     static bool IsSupportedArgument(const Argument& arg)
     {
-
         if constexpr(!LargeTensors)
         {
             if(arg.stride_overflow)
