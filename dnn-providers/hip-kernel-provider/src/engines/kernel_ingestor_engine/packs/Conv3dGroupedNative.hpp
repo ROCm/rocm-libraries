@@ -30,7 +30,7 @@ void registerSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope,
 std::optional<bool> kernelMatches(const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
                                   const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
 
-/// The deterministic fallback score of @p kernel on a graph the packs serve: in (0, 1), -1
+/// The deterministic fallback score of @p kernel on a graph the packs serve: in (0, 3), -1
 /// for a kernel that does not serve it; nullopt for any other graph.
 std::optional<double> fallbackScore(const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
                                     const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);

@@ -71,7 +71,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx950"
-constexpr std::array<const char*, 52> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 53> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_fwd_aot_bf16_compv3_plain",
     "hipkernel:gfx950_conv_fwd_aot_bf16_compv4_plain",
     "hipkernel:gfx950_conv_fwd_aot_bf16_direct",
@@ -123,9 +123,10 @@ constexpr std::array<const char*, 52> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_fwd_aot_3d_dense_plain",
     "hipkernel:gfx950_conv_fwd_aot_3d_grouped",
     "hipkernel:gfx950_conv_fwd_aot_ncdhw_dw_fp16",
+    "hipkernel:gfx950_conv_fwd_aot_ncdhw_grouped_fp16",
     "hipkernel:gfx950_conv_fwd_aot_ncdhw_resample",
 };
-constexpr std::array<const char*, 595> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 603> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_fwd_aot_bf16_005b3ee28a8ebf9fb5b142e3235adbeecc088b86",
     "gfx950_conv_fwd_aot_bf16_041bbc5439b2be172a1169dff3980fad8e1268b0",
     "gfx950_conv_fwd_aot_bf16_1672ed19fb978fae7960e75c863d86559708239b",
@@ -719,6 +720,14 @@ constexpr std::array<const char*, 595> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_fwd_aot_conv3d_dw_fwd_fp16_f3x3x3_s1x1x1_p1x1x1_t8x8x8_b2x2x4_pl2",
     "gfx950_conv_fwd_aot_conv3d_dw_fwd_fp16_f3x3x3_s2x2x2_p1x1x1_t4x8x8_b1x1x4_pl1",
     "gfx950_conv_fwd_aot_conv3d_dw_fwd_fp16_f3x3x3_s2x2x2_p1x1x1_t8x8x8_b1x1x4_pl1",
+    "gfx950_conv_fwd_aot_conv3d_grp_fwd_fp16_c4_s1_t8x7x14_w8x1_np1",
+    "gfx950_conv_fwd_aot_conv3d_grp_fwd_fp16_c8_s1_t4x7x14_w4x1_np1",
+    "gfx950_conv_fwd_aot_conv3d_grp_fwd_fp16_c8_s2_t8x7x7_w4x1_np1",
+    "gfx950_conv_fwd_aot_conv3d_grp_fwd_fp16_c8_s2_t1x7x14_w1x1_np1",
+    "gfx950_conv_fwd_aot_conv3d_grp_fwd_fp16_c16_s1_t1x7x7_w1x1_np1",
+    "gfx950_conv_fwd_aot_conv3d_grp_fwd_fp16_c16_s2_t1x7x7_w1x1_np1",
+    "gfx950_conv_fwd_aot_conv3d_grp_fwd_fp16_c32_s1_t2x4x4_w1x1_np2",
+    "gfx950_conv_fwd_aot_conv3d_grp_fwd_fp16_c32_s2_t1x4x4_w1x1_np2",
     "gfx950_conv_fwd_aot_ncdhw_gather3d",
     "gfx950_conv_fwd_aot_ncdhw_planes3d",
 };
