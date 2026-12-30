@@ -1,0 +1,200 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The GIR frame differential on kernels written without the loop model: TensileLite and StinkyTofu
+must agree.
+
+In GIR frame mode Lower a kernel carries the frame contract `Finalize` derives from the
+swaps the recorder marked, and both GIR frame dumps are written: TensileLite's from that frame,
+StinkyTofu's from the contract it imported. `FrameDiff` compares them (structure, action
+coverage, frames, and the tokens of each hazard StinkyTofu finds). The mutation tests break
+one link of the chain each and expect the comparator to name it, or StinkyTofu to refuse the kernel.
+CPU-only: gfx1250 assembly is emitted, nothing runs on a GPU.
+"""
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import warnings
+
+import pytest
+
+from config_harness import emit_kernels_from_config
+from legacy_gir_corpus import MANIFEST, entryName
+from tensilelite.Components.GirFrame import Families
+from tensilelite.Components.GirFrame.FrameDiff import compare_directory
+
+pytestmark = pytest.mark.unit
+
+_ENTRIES = [entry for entry in MANIFEST
+            if any(family == Families.TDM2_PGR1 for family, _ in entry.expect)]
+
+
+def _emit(config, problem, limit, directory):
+    return emit_kernels_from_config(config, limit=limit, arch="gfx1250", problem_index=problem,
+                                    global_overrides={"StinkyTofuGirFrameDumpDir": directory})
+
+
+@pytest.mark.parametrize("entry", _ENTRIES, ids=[entryName(entry) for entry in _ENTRIES])
+def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_path):
+    results = _emit(entry.config, entry.problem, entry.limit, str(tmp_path))
+    assert results and not [base for base, _src, err in results if err]
+    reports = compare_directory(str(tmp_path))
+    assert reports, "no kernel of %s was recorded" % entryName(entry)
+    failures = [str(report) for report in reports if report.errors()]
+    assert not failures, "\n".join(failures)
+    for report in reports:
+        for finding in report.warnings():
+            warnings.warn("%s: %s" % (report.kernel, finding))
+
+
+# --- mutations ------------------------------------------------------------------------------------
+#
+# StinkyTofu aborts the process on some of these faults after both dumps are written, so each
+# mutation emits in a child process and the parent compares the dumps that child left behind. A
+# fault the recorder's own checks would refuse first has that check switched off.
+
+# The first entry that records a kernel: the probe the mutations below emit.
+_PROBE = next(entry for entry in MANIFEST
+              if any(family == Families.TDM2_PGR1 for family, _ in entry.expect))
+
+
+def _skip_stamp():
+    from tensilelite.Components.GirFrame import Finalize, Recorder
+
+    original = Recorder._attachTokens
+    skipped = []
+
+    def attach(inst, tokens, data=None):
+        if data is not None and data.kind == "Ds" and not skipped:
+            skipped.append(data.action)
+            data = None
+        return original(inst, tokens, data)
+
+    Recorder._attachTokens = attach
+    Finalize.checkCoverage = lambda *args, **kwargs: None
+    Finalize.checkFences = lambda *args, **kwargs: None
+    return _PROBE.config, _PROBE.problem
+
+
+def _lowered(change):
+    """`change(instruction, its action data, GirActionKind)` alters the action data of a lowered
+    kernel after `Finalize`, until it returns true for one instruction."""
+    import rocisa
+    from rocisa.instruction import GirActionKind
+
+    original = rocisa.toStinkyTofuModule
+
+    def convert(body, *args, **kwargs):
+        assert any(item.getGirActionData() is not None and change(
+            item, item.getGirActionData(), GirActionKind)
+            for item in body.flatitems() if hasattr(item, "getGirActionData"))
+        return original(body, *args, **kwargs)
+
+    rocisa.toStinkyTofuModule = convert
+    return _PROBE.config, _PROBE.problem
+
+
+def _wrong_gdelta():
+    def change(inst, data, kinds):
+        accesses = data["accesses"]
+        if data["kind"] != kinds.Ds.value or not accesses or accesses[0]["gen"] < 0:
+            return False
+        accesses[0]["gdelta"] += 1
+        inst.setGirActionData(data["action_id"], data["anchor_action"], kinds.Ds, accesses)
+        return True
+
+    return _lowered(change)
+
+
+def _missing_fence():
+    def change(inst, data, kinds):
+        if data["kind"] != kinds.Fence.value or data["anchor_action"] == data["action_id"]:
+            return False
+        inst.clearGirActionData()
+        return True
+
+    return _lowered(change)
+
+
+def _forgotten_back_edge():
+    from tensilelite.Lowering.gir import frame_contract
+
+    edgesOf = frame_contract._cfg_edges_of
+    frame_contract._cfg_edges_of = lambda prog, plans: [
+        edge for edge in edgesOf(prog, plans) if not edge.back]
+    return "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml", 0
+
+
+_MUTATIONS = {"skip_stamp": _skip_stamp, "wrong_access": _wrong_gdelta,
+              "missing_fence": _missing_fence, "forgotten_back_edge": _forgotten_back_edge}
+
+
+def emit_mutated(mutation, directory):
+    """The child's half: apply `mutation`, then emit one kernel of its config, with both dumps
+    on when `directory` names where they go."""
+    config, problem = _MUTATIONS[mutation]()
+    _emit(config, problem, 1, directory)
+
+
+def _no_core_dump():
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def _emit_in_child(mutation, directory, dumps=""):
+    """The exit code and the output of a child that emits the kernel of `mutation`, with its frame
+    dumps in `dumps`. `directory` holds the child's log."""
+    # The child's solution workers outlive an abort, so its output goes to a file rather than a
+    # pipe they would hold open, and its whole process group is killed once it exits.
+    log = os.path.join(directory, "child.log")
+    with open(log, "w", encoding="utf-8") as output:
+        child = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys, test_legacy_gir_frame_differential as t; "
+             "t.emit_mutated(sys.argv[1], sys.argv[2])",
+             mutation, dumps],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path),
+                 "PYTHONDONTWRITEBYTECODE": "1"},
+            stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+            preexec_fn=_no_core_dump)
+        try:
+            child.wait(timeout=1800)
+        finally:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    with open(log, encoding="utf-8") as output:
+        return child.returncode, output.read()
+
+
+def _mutated_reports(mutation, directory):
+    code, output = _emit_in_child(mutation, directory, dumps=directory)
+    reports = compare_directory(directory)
+    if not reports:
+        pytest.fail("the %s child wrote no dump (exit %s):\n%s" % (mutation, code, output[-4000:]))
+    return reports
+
+
+@pytest.mark.parametrize("mutation,check,evidence", [
+    ("skip_stamp", "A", "carries no GirActionData"),
+])
+def test_the_comparator_names_each_injected_fault(mutation, check, evidence, tmp_path):
+    reports = _mutated_reports(mutation, str(tmp_path))
+    found = [str(f) for report in reports for f in report.errors(check) if evidence in f.message]
+    assert found, "\n".join(str(report) for report in reports)
+
+
+@pytest.mark.parametrize("mutation, reason", [
+    # A lowered kernel keeps its writer's tokens, which the contract has to explain one by one.
+    ("wrong_access", r"contract gives tokens \{\d\} but the producer \{\d\}: .*st\.ds_load"),
+    ("missing_fence", r"a workgroup barrier names no buffer it guards"),
+    # The loop model states its own contract.
+    ("forgotten_back_edge", r"does not declare: \d+->\d+"),
+])
+def test_stinkytofu_refuses_a_kernel_its_contract_does_not_describe(mutation, reason, tmp_path):
+    code, output = _emit_in_child(mutation, str(tmp_path))
+    assert code != 0 and re.search(reason, output), output[-4000:]

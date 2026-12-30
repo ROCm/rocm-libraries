@@ -9,7 +9,7 @@ import types
 import pytest
 
 from tensilelite.Common.GlobalParameters import globalParameters
-from tensilelite.Components.GirFrame import Attach, Families, Finalize, LegacyDump
+from tensilelite.Components.GirFrame import Attach, Finalize, LegacyDump
 from tensilelite.Components.GirFrame import Mode as GirFrameMode
 from tensilelite.Components.LoopModel import Program
 from tensilelite.SolutionStructs import Naming
@@ -26,11 +26,6 @@ def _kernel(**overrides):
               "_ScheduleIterAlg": 0, "_StinkyTofuOptLevel": 3}
     kernel.update(overrides)
     return kernel
-
-
-@pytest.fixture(autouse=True)
-def lowered(monkeypatch):
-    monkeypatch.setattr(GirFrameMode, "LOWERED_FAMILIES", frozenset({Families.TDM2_PGR1}))
 
 
 @pytest.fixture
