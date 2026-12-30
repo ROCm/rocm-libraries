@@ -780,8 +780,10 @@ typedef enum
  *   that are still queued.
  * - When switching from ASYNC to SYNC, messages already queued remain on the async worker
  *   thread: they may arrive after newer SYNC messages and are still abandoned if the callback
- *   is later removed with SEV_OFF before the queue drains. Until then the callback must not
- *   wait for a thread that logs, because that thread waits for the running invocation.
+ *   is later removed with SEV_OFF before the queue drains.
+ * - A SYNC callback must not wait for a thread that logs, because that thread waits for the
+ *   callback to return. After a change from ASYNC, this also applies while the queued
+ *   messages are delivered.
  *
  * Callback Removal (minLevel == SEV_OFF):
  * - No further logs will be received on the callback.

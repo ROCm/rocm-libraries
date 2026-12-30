@@ -172,6 +172,7 @@ enum class LogCallbackMode
  *
  * Behavior:
  * - If (callback, userHandle) already registered: UPDATES settings (level and/or mode)
+ *   (see hipdnnSetUserLogCallback_ext() for how queued messages are delivered on a mode change)
  * - If (callback, userHandle) new: ADDS new registration
  * - If minLevel == SEV_OFF: REMOVES callback
  * - userHandle must be non-null

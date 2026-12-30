@@ -667,6 +667,10 @@ Error setUserLogCallback(hipdnnUserLogCallback_t callback,
 | `LogCallbackMode::ASYNC` | Callback is invoked on a background worker thread. hipDNN is not blocked while the callback runs. Recommended for production use. |
 | `LogCallbackMode::SYNC` | Callback is invoked on the calling thread. hipDNN blocks until the callback returns. Recommended only for debugging or testing. |
 
+If you change the mode of a registered callback, each message is delivered in the mode that was
+current when it was logged. After a change from `ASYNC` to `SYNC`, messages that are still queued
+arrive on the worker thread, possibly after newer messages.
+
 #### Removing a Callback
 
 To remove a callback, call `setUserLogCallback()` with `minLevel` set to `HIPDNN_SEV_OFF`:
