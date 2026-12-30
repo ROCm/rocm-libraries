@@ -28,6 +28,8 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -1198,6 +1200,39 @@ namespace TensileLite
                 constexpr size_t limit = std::numeric_limits<unsigned int>::max();
                 return dim.x <= limit && dim.y <= limit && dim.z <= limit;
             }
+
+            // Whether this build and the current device support cluster launch. The
+            // answer is cached per device, since this runs on every launch.
+            bool deviceSupportsClusterLaunch()
+            {
+#ifdef HIP_HAS_CLUSTER_LAUNCH
+                int device = 0;
+                if(hipGetDevice(&device) != hipSuccess || device < 0)
+                    return false;
+
+                auto query = [device]() {
+                    hipDeviceProp_t prop{};
+                    return hipGetDeviceProperties(&prop, device) == hipSuccess
+                           && prop.clusterLaunch != 0;
+                };
+
+                enum : int { Unknown, Unsupported, Supported };
+                static std::array<std::atomic<int>, 64> cache{};
+                if(static_cast<size_t>(device) >= cache.size())
+                    return query();
+
+                auto& entry = cache[device];
+                int   state = entry.load(std::memory_order_relaxed);
+                if(state == Unknown)
+                {
+                    state = query() ? Supported : Unsupported;
+                    entry.store(state, std::memory_order_relaxed);
+                }
+                return state == Supported;
+#else
+                return false;
+#endif
+            }
         }
 
         hipError_t SolutionAdapter::launchKernel(KernelInvocation const& kernel)
@@ -1271,11 +1306,20 @@ namespace TensileLite
                                                          bool&                   startSwallowed,
                                                          int                     copyIdx)
         {
-#ifdef HIP_HAS_CLUSTER_LAUNCH
-            const bool enableCluster = (kernel.clusterDim.x > 1 || kernel.clusterDim.y > 1);
-#else
-            const bool enableCluster = false;
-#endif
+            // Every kernel, helpers included, takes the cluster launch on the devices
+            // that support it. ClusterDim 1x1 is a cluster of one work-group.
+            const bool enableCluster = deviceSupportsClusterLaunch();
+
+            // A non-cluster launch would break cluster barriers and multicast loads.
+            if(!enableCluster && (kernel.clusterDim.x > 1 || kernel.clusterDim.y > 1))
+            {
+                std::cerr << "Kernel " << kernel.kernelName << " requires workgroup cluster "
+                          << kernel.clusterDim.x << "x" << kernel.clusterDim.y
+                          << ", but this device or this build (HIP_HAS_CLUSTER_LAUNCH) has no "
+                             "HIP cluster launch support"
+                          << std::endl;
+                return hipErrorNotSupported;
+            }
 
             // First thing in the function, ahead of loading the code object: a grid
             // that cannot be expressed is impossible whether or not the kernel
@@ -1402,19 +1446,6 @@ namespace TensileLite
                                        HIP_LAUNCH_PARAM_BUFFER_SIZE,
                                        &argsSize,
                                        HIP_LAUNCH_PARAM_END};
-
-#ifndef HIP_HAS_CLUSTER_LAUNCH
-            // A non-cluster launch would break cluster barriers and multicast loads.
-            if(kernel.clusterDim.x > 1 || kernel.clusterDim.y > 1)
-            {
-                std::cerr << "Kernel " << kernel.kernelName << " requires workgroup cluster "
-                          << kernel.clusterDim.x << "x" << kernel.clusterDim.y
-                          << ", but this build has no HIP cluster launch support "
-                             "(HIP_HAS_CLUSTER_LAUNCH is not defined)"
-                          << std::endl;
-                return hipErrorNotSupported;
-            }
-#endif
 
             HIP_CHECK_RETURN(recordLaunchEvent(startEvent, stream, recording, startSwallowed));
 

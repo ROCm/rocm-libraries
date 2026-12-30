@@ -117,7 +117,7 @@ from .SolutionStructs.segment_interleave import a_rotate_mid_group as segARotate
 from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelSource
-from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgprLayout, clusterEnabled, isPow2, persistentSpatialCluster, plsinBlockSchedTile
+from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgprLayout, clusterEnabled, clusterLaunch, isPow2, persistentSpatialCluster, plsinBlockSchedTile
 from .OccupancyMeasure import compute_occupancy_from_asm_source, _arch_caps_for_kernel
 from .Common.DebugInstrMask import applyDebugDisableInstrMask
 from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
@@ -4863,7 +4863,7 @@ class KernelWriterAssembly(KernelWriter):
 
       # init workgroup id from ttmp
       if self.states.archCaps["WorkGroupIdFromTTM"]:
-        if not clusterEnabled(kernel["ClusterDim"]):
+        if not clusterLaunch(kernel):
           moduleRegInit.addComment1("Init workgroup id from ttmp")
           moduleRegInit.add(SMovB32(dst=sgpr("WorkGroup0"), src="ttmp9"))
           moduleRegInit.add(SAndB32(dst=sgpr("WorkGroup1"), src0=hex(0xFFFF), src1="ttmp7"))
@@ -5116,7 +5116,7 @@ class KernelWriterAssembly(KernelWriter):
       module.add(self.a2aTailCopy(kernel, tPB))
       module.add(self.clusterPadEarlyExit(kernel))
       if not isPersistent(kernel):
-        if clusterEnabled(kernel["ClusterDim"]):
+        if clusterLaunch(kernel):
           module.add(SBranch(labelName=labelMultiGemmEnd.getLabelName(), comment="Already using 3D WorkGroups, skip remap"))
         module.add(self.remapWgSerial(kernel, earlyStop=False))
 
@@ -5417,6 +5417,8 @@ class KernelWriterAssembly(KernelWriter):
       module.add(self.a2aTailCopy(kernel, tPB))
       module.add(self.clusterPadEarlyExit(kernel))
       if not isPersistent(kernel):
+        # Not clusterLaunch: the host launches grouped / user-args gemms (ArgType 1 and 2)
+        # on a linear grid, so a ClusterDim=[1, 1] kernel still needs the serial remap here.
         if clusterEnabled(kernel["ClusterDim"]):
           module.add(SBranch(labelName=labelMultiGemmEnd.getLabelName(), comment="Already using 3D WorkGroups, skip remap"))
         module.add(self.remapWgSerial(kernel))
@@ -12180,7 +12182,7 @@ class KernelWriterAssembly(KernelWriter):
     divRes = ContinuousRegister(idx=vDiv, size=4)
 
     module.addComment1("A2A: tail work-groups copy this rank's own block of B")
-    if clusterEnabled(kernel["ClusterDim"]):
+    if clusterLaunch(kernel):
       def roundUp(dst, tiles, n, tag):
         if n == 1:
           module.add(SMovB32(dst=sgpr(dst), src=sgpr(tiles)))

@@ -94,6 +94,7 @@ gfx950-mx-gl2-prefetch:
     PrefetchGL2: 1
     PrefetchGL2SAddr: true
     ClusterDim: [2, 1]
+    ClusterLaunch: true
     _DepthUA: 128
     ProblemType.TLUA: true
     ProblemType.MXBlockB: 16

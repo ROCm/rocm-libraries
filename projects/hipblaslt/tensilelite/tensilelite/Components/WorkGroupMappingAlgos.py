@@ -39,7 +39,7 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, \
     vectorStaticMultiply, BranchIfNotZero, scalarUInt24DivideAndRemainder, \
     vectorUInt32CeilDivideAndRemainder
 
-from ..Common import roundUp, log2, ceilDivide, clusterEnabled, persistentSpatialCluster
+from ..Common import roundUp, log2, ceilDivide, clusterEnabled, clusterLaunch, persistentSpatialCluster
 from .FusedA2ALayout import fusedA2AKernArgLayout
 
 def clusterRemapEnabled(kernel):
@@ -178,9 +178,9 @@ def wgmXCC(writer, kernel, tmpSgprNumWorkGroups):
     sgprWGM = "WGM"
     label_skipWGMXCC = Label(label="skip_WGMXCC", comment="skip WGMXCC if no enough WGs to remap")
 
-    if clusterEnabled(kernel["ClusterDim"]):
-        # Cluster kernels take their work-group ids from the cluster remap and never run this; emit nothing
-        # rather than a block every wave branches over.
+    if clusterLaunch(kernel):
+        # This permutes the linear dispatch index, which a kernel launched on the 3-D tile grid never has; emit
+        # nothing rather than a block every wave branches over.
         return Module("WGMXCC")
     if(isPersistent(kernel) and kernel["WorkGroupMappingXCC"] == -1):
         SgprWGMXCC    = writer.sgprPool.checkOut(1, tag="wgmXCC_SgprWGMXCC")
@@ -391,6 +391,7 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
     module = Module("graWGMCalc")
     module.addComment0("WGM Calculation")
 
+    # ClusterDim [1, 1] has no peers to keep together, so it runs the WG-unit WGM on the 3-D ids as well.
     if clusterEnabled(kernel["ClusterDim"]):
       # The WG-unit WGM below never runs in a cluster kernel: the cluster remap already ordered the work-groups,
       # and only ClusterAIDRemap applies WGM, in cluster units, with tmpWGM (the decoded, signed WGM) as the band

@@ -653,6 +653,15 @@ def clusterEnabled(clusterDim):
     """True when a workgroup cluster is requested (ClusterDim [x, y] is not [1, 1])."""
     return (clusterDim[0] * clusterDim[1]) != 1
 
+def clusterLaunch(d):
+    """True when the kernel takes the 3-D tile grid of a cluster launch.
+
+    Covers every ClusterDim != [1, 1], plus the [1, 1] kernels that
+    ``ClusterLaunch`` puts on the same path. A [1, 1] cluster has no peers, so
+    multicast, cluster barriers and grid padding stay keyed on clusterEnabled.
+    """
+    return clusterEnabled(d["ClusterDim"]) or bool(d.get("ClusterLaunch", False))
+
 def isPow2(n):
     """True when ``n`` is a positive power of two."""
     return n > 0 and (n & (n - 1)) == 0

@@ -214,6 +214,7 @@ namespace
         add("sizeMapping.enableLDSTrB", jsonBool(size.enableLDSTrB));
         add("sizeMapping.ExpertSchedulingMode", jsonNumber(size.expertSchedulingMode));
         add("sizeMapping.clusterDim", jsonDim(size.clusterDim, 2));
+        add("sizeMapping.clusterLaunch", jsonBool(size.clusterLaunch));
         add("sizeMapping.BufferLoad", jsonBool(size.BufferLoad));
         add("sizeMapping.BufferStore", jsonBool(size.BufferStore));
         add("sizeMapping.adaptiveGemm", jsonNumber(size.adaptiveGemm));

@@ -2288,7 +2288,8 @@ namespace TensileLite
     bool ContractionSolution::clusterLaunchGridFits(Problem const&  problem,
                                                     Hardware const& hardware) const
     {
-        bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
+        bool enableCluster = sizeMapping.clusterLaunch || sizeMapping.clusterDim.x > 1
+                             || sizeMapping.clusterDim.y > 1;
         if(!enableCluster || sizeMapping.isPersistent())
             return true;
 
@@ -2390,7 +2391,8 @@ namespace TensileLite
             }
         }
 
-        bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
+        bool enableCluster = sizeMapping.clusterLaunch || sizeMapping.clusterDim.x > 1
+                             || sizeMapping.clusterDim.y > 1;
         if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep()
            && (sizeMapping.isPersistent() || rv.numWorkGroups.z != 1
                || (enableCluster ? gsu > 1 || problem.transposeC01()
@@ -3822,6 +3824,12 @@ namespace TensileLite
                     h_args.template append<uint32_t>("wgTable", 0);
             }
         }
+
+        // The loop leaves the last problem's tiles here. The launch is one linear
+        // range over the work-groups of every problem.
+        if constexpr(!std::is_same<KA, KernelArgumentsCounter>::value)
+            numWorkGroups = TensileLite::dim3(
+                numWorkItems.x / workGroupSize.x / workGroupSize.y / workGroupSize.z, 1, 1);
     }
 
     template <bool T_Debug, typename KA>
@@ -4599,6 +4607,8 @@ namespace TensileLite
 
         if constexpr(!std::is_same<KA, KernelArgumentsCounter>::value)
         {
+            // The loop leaves the last problem's count in x; launch all of them.
+            numWorkGroups.x = numWorkItems.x / workGroupSize.x;
             numWorkGroups.y = 1;
             numWorkGroups.z = 1;
             numWorkItems.y  = workGroupSize.y * numWorkGroups.y;
@@ -5053,6 +5063,8 @@ namespace TensileLite
             dummyrv.workGroupSize.x = 1;
             dummyrv.workGroupSize.y = 1;
             dummyrv.workGroupSize.z = 1;
+
+            dummyrv.numWorkGroups = dim3(1, 1, 1);
 
             dummyrv.numWorkItems.x = 1;
             dummyrv.numWorkItems.y = 1;

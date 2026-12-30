@@ -20,6 +20,7 @@ BufferStore: true
 CUOccupancy: 5
 ClusterBarrier: false
 ClusterDim: [1, 1]
+ClusterLaunch: false
 ClusterLocalRead: 1
 CodeObjectVersion: '4'
 CompactLoopStore: false

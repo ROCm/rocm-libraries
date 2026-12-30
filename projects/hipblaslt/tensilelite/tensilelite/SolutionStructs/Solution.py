@@ -2632,6 +2632,17 @@ class Solution(collections.abc.Mapping):
     # ClusterBarrier emits SCmp/branch on sgpr("WaveIdx"), which is only allocated when TDM is enabled.
     state["ClusterBarrier"] = bool(clusterPeersShareTiles and state["TDMInst"] != 0
                                    and isaInfoMap[state["ISA"]].asmCaps.get("HasClusterBarrier", False))
+    # ClusterDim=[1, 1] shares the 3-D tile grid of the larger clusters (no serial remap)
+    # on gfx1250/gfx1251. The host reads this to pick the grid, not the launch API. The
+    # kernels excluded here have no 3-D tile grid to receive: persistent work-groups are
+    # workers rather than tiles, and the assembly of custom kernels is not generated here.
+    # Do not test GroupedGemm: a grouped kernel can share its name with the non-grouped one,
+    # so both need the same assembly. A grouped launch concatenates its gemms into one linear
+    # range, which the ArgType 1 and 2 paths remap whatever this flag says.
+    state["ClusterLaunch"] = bool(clusterEnabled(state["ClusterDim"])
+                                  or (tuple(state["ISA"]) in ((12, 5, 0), (12, 5, 1))
+                                      and not isPersistent(state)
+                                      and not isCustomKernelConfig(state)))
 
     # done
     state["AssignedProblemIndependentDerivedParameters"] = True

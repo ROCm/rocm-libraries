@@ -1869,6 +1869,40 @@ TEST(SolutionQueries, GroupedActivationWorkspaceMatchesSerializedArguments)
         }
 }
 
+// hipDrvLaunchKernelEx takes numWorkGroups, hipExtModuleLaunchKernel numWorkItems. A grouped
+// launch is one linear range over every problem, so both have to describe the whole group.
+TEST(SolutionQueries, GroupedLaunchGridCoversEveryProblem)
+{
+    auto    hw = gpu();
+    Buffers buf;
+    buf.ws.resize(1 << 20);
+
+    // 64x64 tiles: 4x2 and 1x3 work-groups, doubled by GSU 2.
+    std::vector<ContractionProblemGemm> problems{makeProblem(256, 128, 64), makeProblem(64, 192, 64)};
+    for(auto& problem : problems)
+    {
+        problem.setGroupedGemm(true);
+        problem.setGroupedGemmCount(problems.size());
+    }
+    ContractionSolution s;
+    configure(s, problems[0], 2, 2);
+    s.problemType.groupedGemm = true;
+
+    ContractionGroupedInputs inputs;
+    inputs.ws      = buf.ws.data();
+    inputs.grouped = {buf.inputs(), buf.inputs()};
+
+    KernelArguments args(true);
+    auto            gemm = s.generateSingleCallGroupedGemm<true>(problems, inputs, hw, args);
+    EXPECT_EQ(gemm.numWorkGroups, TensileLite::dim3((4 * 2 + 1 * 3) * 2, 1, 1));
+    EXPECT_EQ(gemm.numWorkItems.x, gemm.workGroupSize.x * gemm.numWorkGroups.x);
+
+    // More than 2048 elements with M % 4 == 0: vector width 4, 256 work-items.
+    auto conversion = s.generateOutputConversionCallGroupedGemm<true>(problems, inputs, hw, args);
+    EXPECT_EQ(conversion.numWorkGroups, TensileLite::dim3(32 + 12, 1, 1));
+    EXPECT_EQ(conversion.numWorkItems.x, conversion.workGroupSize.x * conversion.numWorkGroups.x);
+}
+
 TEST(SolutionQueries, StaticPerformanceModelByteCounts)
 {
     auto                problem = makeProblem(256, 256, 512, 4);

@@ -8,6 +8,7 @@ sizeMapping.adaptiveGemmNTAB=0
 sizeMapping.BufferLoad=true
 sizeMapping.BufferStore=true
 sizeMapping.clusterDim=[1,1]
+sizeMapping.clusterLaunch=false
 sizeMapping.CUOccupancy=-1
 sizeMapping.customMainLoopScheduling=0
 sizeMapping.depthU=32

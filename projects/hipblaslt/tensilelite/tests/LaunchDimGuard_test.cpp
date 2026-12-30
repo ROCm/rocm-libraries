@@ -63,6 +63,20 @@ namespace
         k.sharedMemBytes = 0;
         return k;
     }
+
+    // Mirrors the adapter: without cluster launch in the build or on the device,
+    // it refuses every cluster above 1x1 with hipErrorNotSupported.
+    bool clusterLaunchSupported()
+    {
+#ifdef HIP_HAS_CLUSTER_LAUNCH
+        int             device = 0;
+        hipDeviceProp_t prop{};
+        return hipGetDevice(&device) == hipSuccess
+               && hipGetDeviceProperties(&prop, device) == hipSuccess && prop.clusterLaunch != 0;
+#else
+        return false;
+#endif
+    }
 }
 
 // The shape ROCM-31290 was measured at: 256 threads and 2^24 workgroups is
@@ -139,6 +153,8 @@ TEST(LaunchDimGuard, OversizedYDimension_Refused)
 TEST(LaunchDimGuard, ClusterLaunchWorkItemProductPastTwoPow32_Refused)
 {
     using namespace TensileLite;
+    if(!clusterLaunchSupported())
+        GTEST_SKIP() << "needs cluster launch";
 
     hip::SolutionAdapter adapter;
     auto kernel = makeInvocation(/*workGroupSize=*/{256, 1, 1},
@@ -151,9 +167,24 @@ TEST(LaunchDimGuard, ClusterLaunchWorkItemProductPastTwoPow32_Refused)
     EXPECT_EQ(adapter.launchKernel(kernel), hipErrorInvalidValue);
 }
 
+// A cluster above 1x1 must not fall back to a non-cluster launch.
+TEST(LaunchDimGuard, ClusterWithoutClusterLaunch_NotSupported)
+{
+    using namespace TensileLite;
+    if(clusterLaunchSupported())
+        GTEST_SKIP() << "needs a device or build without cluster launch";
+
+    hip::SolutionAdapter adapter;
+    auto kernel       = makeInvocation({128, 1, 1}, {4, 4, 1});
+    kernel.clusterDim = {2, 2, 1};
+    EXPECT_EQ(adapter.launchKernel(kernel), hipErrorNotSupported);
+}
+
 TEST(LaunchDimGuard, ClusterLaunchWithOversizedWorkgroupCount_Refused)
 {
     using namespace TensileLite;
+    if(!clusterLaunchSupported())
+        GTEST_SKIP() << "needs cluster launch";
 
     hip::SolutionAdapter adapter;
     auto kernel       = makeInvocation(/*workGroupSize=*/{1, 1, 1},
@@ -165,12 +196,13 @@ TEST(LaunchDimGuard, ClusterLaunchWithOversizedWorkgroupCount_Refused)
     EXPECT_EQ(adapter.launchKernel(kernel), hipErrorInvalidValue);
 }
 
-#ifdef HIP_HAS_CLUSTER_LAUNCH
 // AIHPBLAS-5190: validate each axis before kernel lookup; a divisible total
 // workgroup count alone does not guarantee complete clusters.
 TEST(LaunchDimGuard, ClusterDimensionsValidatedBeforeKernelLookup)
 {
     using namespace TensileLite;
+    if(!clusterLaunchSupported())
+        GTEST_SKIP() << "needs cluster launch";
     const struct
     {
         TensileLite::dim3 grid, cluster;
@@ -193,15 +225,15 @@ TEST(LaunchDimGuard, ClusterDimensionsValidatedBeforeKernelLookup)
         EXPECT_EQ(adapter.launchKernel(kernel) == hipErrorInvalidValue, test.invalid);
     }
 }
-#endif
 
-#ifdef HIP_HAS_CLUSTER_LAUNCH
 // A cluster launch delivers the cluster id in y and z to the kernel as 16-bit
 // values. A grid beyond 65535 clusters in either dimension used to launch
 // successfully and wrap on the device, leaving part of D unwritten.
 TEST(LaunchDimGuard, ClusterLaunchGridYZBeyond16Bits_Refused)
 {
     using namespace TensileLite;
+    if(!clusterLaunchSupported())
+        GTEST_SKIP() << "needs cluster launch";
     const struct
     {
         TensileLite::dim3 grid;
@@ -223,7 +255,6 @@ TEST(LaunchDimGuard, ClusterLaunchGridYZBeyond16Bits_Refused)
         EXPECT_EQ(adapter.launchKernel(kernel) == hipErrorInvalidValue, test.invalid);
     }
 }
-#endif
 
 namespace
 {

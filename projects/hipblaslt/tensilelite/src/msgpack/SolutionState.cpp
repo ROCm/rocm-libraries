@@ -1753,6 +1753,7 @@ namespace TensileLite
             s.TDMFuse              = int(d.integer("TDMFuse", 0));
             s.Multicast            = int(d.truthy("Multicast", false));
             assignSequence(d["ClusterDim"], s.clusterDim);
+            s.clusterLaunch = d.truthy("ClusterLaunch", false);
             // Rejects the StreamKAtomic of a state that is not StreamK.
             s.validateExecutionPolicy();
             return s;

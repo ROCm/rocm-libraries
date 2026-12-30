@@ -77,9 +77,10 @@ def _check_prologue(kernel, name, source):
   message = _first(lines, r"^s_sendmsg_rtn_b32")
   assert (message is not None) == (clustered and kernel["ClusterAIDMapping"] == -2), name
   assert message is None or message < firstLoad, name
-  # Cluster kernels take their work-group ids from the cluster remap: no WG-unit WGM or WGMXCC block.
+  # Only clusters with peers skip the WG-unit WGM. WGMXCC needs the linear dispatch index, which no kernel on the
+  # 3-D tile grid has, ClusterDim [1, 1] included.
   assert ("label_WGMPositive" in source) == (not clustered), name
-  assert ("label_skip_WGMXCC" in source) == (not clustered), name
+  assert ("label_skip_WGMXCC" in source) == (not kernel["ClusterLaunch"]), name
 
 
 @pytest.mark.parametrize("config,index,group", _CASES, ids=["%s:%u:%u" % case for case in _CASES])

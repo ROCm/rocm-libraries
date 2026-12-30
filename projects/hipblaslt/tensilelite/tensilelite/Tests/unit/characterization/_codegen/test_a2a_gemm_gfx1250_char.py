@@ -506,7 +506,8 @@ def test_a2a_gemm_gfx1250_tail_copy_stays_off_cluster_state(results, cluster):
         assert len(regions) == 2, f"Kernel {base!r}: {len(regions)} tail regions"
         for region in regions:
             assert not banned.search(region), f"Kernel {base!r}: tail copy touches shared state"
-            assert (cluster is not None) == ("s_cmp_lt_u32 s[sgprWorkGroup1]" in region), base
+            # ClusterDim [1, 1] is launched on the 3-D tile grid too: the tail is whole rows.
+            assert "s_cmp_lt_u32 s[sgprWorkGroup1]" in region, base
         if cluster is not None:
             order = re.findall(r"^label_(a2a_tail_copy_skip|ClusterPad_EarlyStop)\w*:", src, re.M)
             assert order == ["a2a_tail_copy_skip", "ClusterPad_EarlyStop"] * 2, f"Kernel {base!r}: {order}"

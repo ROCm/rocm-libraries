@@ -18,6 +18,7 @@ CUOccupancy: -1
 ClusterAIDMapping: -1
 ClusterBarrier: true
 ClusterDim: [2, 1]
+ClusterLaunch: true
 ClusterLocalRead: 1
 CodeObjectVersion: default
 CompactLoopStore: false

@@ -265,6 +265,10 @@ namespace TensileLite
         bool                    BufferLoad       = true;
         bool                    BufferStore      = true;
         dim3                    clusterDim{1, 1, 1};
+        // The kernel takes a 3-D tile grid. False in libraries built before the
+        // field existed, whose 1x1 kernels expect a linear grid. The launch API
+        // does not depend on this: SolutionAdapter picks it from the device.
+        bool                    clusterLaunch                          = false;
         int                     CUOccupancy                            = 0;
         int                     customMainLoopScheduling               = 0;
         size_t                  depthU                                 = 0;
