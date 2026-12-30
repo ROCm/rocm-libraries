@@ -29,6 +29,7 @@
 // file fragment had no valid layout and failed to compile.
 // The register file fragment is stored and loaded, then transformed back. The result
 // must match the input, and the stored register file must hold every input element once.
+// If the fragment is padded, the register file also holds its padding, which is zero.
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <rocwmma/rocwmma.hpp>
@@ -43,6 +44,28 @@
 namespace
 {
     using namespace rocwmma;
+
+    // WaveSize is the wave size that the case needs, or 0 for any wave size.
+    // Writes the element count of the stored register file, [RegCount x WaveSize].
+    // It can be larger than the input if the fragment is padded.
+    template <uint32_t WaveSize,
+              typename MatrixT,
+              uint32_t BlockM,
+              uint32_t BlockN,
+              uint32_t BlockK,
+              typename DataT,
+              typename DataLayoutT>
+    __global__ void registerFileSize(uint32_t* rfSize)
+    {
+#if ROCWMMA_BLOCK_DIM_16_SUPPORTED
+        if constexpr(WaveSize == 0u || WaveSize == Constants::AMDGCN_WAVE_SIZE)
+        {
+            using FragT         = fragment<MatrixT, BlockM, BlockN, BlockK, DataT, DataLayoutT>;
+            using RegisterFileT = decay_t<decltype(to_register_file(FragT{}))>;
+            *rfSize             = RegisterFileT::size() * Constants::AMDGCN_WAVE_SIZE;
+        }
+#endif
+    }
 
     // WaveSize is the wave size that the case needs, or 0 for any wave size.
     // RfLayoutT is the data layout of the stored register file.
@@ -107,14 +130,34 @@ namespace
         constexpr uint32_t ld   = is_same_v<DataLayoutT, row_major> ? cols : rows;
         constexpr uint32_t size = rows * cols;
 
-        // Distinct small integers are exact in every tested type
+        // The register file holds the padded fragment, so it can be larger than the input.
+        // Its size depends on the wave size, so the device reports it.
+        uint32_t* devRfSize = nullptr;
+        ASSERT_EQ(hipMalloc(&devRfSize, sizeof(uint32_t)), hipSuccess);
+        ASSERT_EQ(hipMemset(devRfSize, 0, sizeof(uint32_t)), hipSuccess);
+        hipLaunchKernelGGL(
+            (registerFileSize<WaveSize, MatrixT, BlockM, BlockN, BlockK, DataT, DataLayoutT>),
+            dim3(1),
+            dim3(1),
+            0,
+            0,
+            devRfSize);
+        EXPECT_EQ(hipGetLastError(), hipSuccess);
+        EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+        uint32_t rfSize = 0u;
+        ASSERT_EQ(hipMemcpy(&rfSize, devRfSize, sizeof(uint32_t), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        EXPECT_EQ(hipFree(devRfSize), hipSuccess);
+        ASSERT_GE(rfSize, size);
+
+        // Distinct small integers are exact in every tested type. The register file starts
+        // as -1, which must all be overwritten.
         std::vector<DataT> hostIn(size);
-        std::vector<DataT> hostRf(size);
+        std::vector<DataT> hostRf(rfSize, static_cast<DataT>(-1.0f));
         std::vector<DataT> hostOut(size);
         for(uint32_t i = 0; i < size; ++i)
         {
             hostIn[i]  = static_cast<DataT>(static_cast<float32_t>(i + 1u));
-            hostRf[i]  = static_cast<DataT>(0.0f);
             hostOut[i] = static_cast<DataT>(0.0f);
         }
 
@@ -122,11 +165,11 @@ namespace
         DataT* devRf  = nullptr;
         DataT* devOut = nullptr;
         ASSERT_EQ(hipMalloc(&devIn, size * sizeof(DataT)), hipSuccess);
-        ASSERT_EQ(hipMalloc(&devRf, size * sizeof(DataT)), hipSuccess);
+        ASSERT_EQ(hipMalloc(&devRf, rfSize * sizeof(DataT)), hipSuccess);
         ASSERT_EQ(hipMalloc(&devOut, size * sizeof(DataT)), hipSuccess);
         ASSERT_EQ(hipMemcpy(devIn, hostIn.data(), size * sizeof(DataT), hipMemcpyHostToDevice),
                   hipSuccess);
-        ASSERT_EQ(hipMemcpy(devRf, hostRf.data(), size * sizeof(DataT), hipMemcpyHostToDevice),
+        ASSERT_EQ(hipMemcpy(devRf, hostRf.data(), rfSize * sizeof(DataT), hipMemcpyHostToDevice),
                   hipSuccess);
         ASSERT_EQ(hipMemcpy(devOut, hostOut.data(), size * sizeof(DataT), hipMemcpyHostToDevice),
                   hipSuccess);
@@ -149,7 +192,7 @@ namespace
                            ld);
         EXPECT_EQ(hipGetLastError(), hipSuccess);
         EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
-        ASSERT_EQ(hipMemcpy(hostRf.data(), devRf, size * sizeof(DataT), hipMemcpyDeviceToHost),
+        ASSERT_EQ(hipMemcpy(hostRf.data(), devRf, rfSize * sizeof(DataT), hipMemcpyDeviceToHost),
                   hipSuccess);
         ASSERT_EQ(hipMemcpy(hostOut.data(), devOut, size * sizeof(DataT), hipMemcpyDeviceToHost),
                   hipSuccess);
@@ -163,17 +206,19 @@ namespace
         }
         EXPECT_EQ(errors, 0u);
 
-        // The stored register file holds a permutation of the input
-        std::vector<float32_t> sortedRf(size);
-        for(uint32_t i = 0; i < size; ++i)
+        // The stored register file holds a permutation of the input, plus zero padding
+        std::vector<float32_t> sortedRf(rfSize);
+        for(uint32_t i = 0; i < rfSize; ++i)
             sortedRf[i] = static_cast<float32_t>(hostRf[i]);
         std::sort(sortedRf.begin(), sortedRf.end());
-        uint32_t rfErrors = 0u;
-        for(uint32_t i = 0; i < size; ++i)
+        uint32_t const padding  = rfSize - size;
+        uint32_t       rfErrors = 0u;
+        for(uint32_t i = 0; i < rfSize; ++i)
         {
-            if(sortedRf[i] != static_cast<float32_t>(i + 1u) && rfErrors++ < 8u)
+            auto const expected = i < padding ? 0.0f : static_cast<float32_t>(i - padding + 1u);
+            if(sortedRf[i] != expected && rfErrors++ < 8u)
                 ADD_FAILURE() << "register file: sorted element " << i << ": " << sortedRf[i]
-                              << " != " << (i + 1u);
+                              << " != " << expected;
         }
         EXPECT_EQ(rfErrors, 0u);
 
