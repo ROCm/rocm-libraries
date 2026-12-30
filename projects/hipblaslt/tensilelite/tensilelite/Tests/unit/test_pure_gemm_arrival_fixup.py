@@ -16,14 +16,13 @@
 ################################################################################
 
 import re
-import shutil
-from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.unit
 
 from tensilelite import run
+from toolchain_test_helpers import cxx_compiler_or_skip
 
 _CONFIG = """
 GlobalParameters:
@@ -90,15 +89,13 @@ BenchmarkProblems:
           - [Enum: none]
 """
 
-_ASSEMBLER = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
-
 _SCALAR_WRITE = re.compile(r"^(s_[a-z0-9_]+|v_readfirstlane_b32|v_readlane_b32)\s+s\[?(\d+)(?::(\d+))?\]?[, ]")
 _NOT_A_WRITE = ("s_cmp", "s_bitcmp", "s_cbranch", "s_wait", "s_nop", "s_barrier", "s_branch", "s_setpc",
                 "s_prefetch", "s_set_vgpr", "s_store", "s_atomic")
 
 
-@pytest.mark.skipif(not Path(_ASSEMBLER).exists(), reason="no assembler to probe the gfx950 capabilities")
 def test_pure_flag_outlives_the_streamk_arrival_fixup(tensile_args, tmp_path, monkeypatch):
+    cxx_compiler_or_skip()  # the gfx950 capabilities are probed with it
     orig = run.applyArchCapOverrides
 
     def withMovrelsD2B32(isaInfoMap, archNames):
