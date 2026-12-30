@@ -6,6 +6,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 
 ### Resolved issues
 * The `LU` direct solver now reports a fatal error during `Build()` on a zero pivot instead of returning an invalid solution. LU still runs without pivoting.
+* Fixed `LocalVector::Power()` and `GlobalVector::Power()` ending the program for complex vectors on the HIP backend. They now compute the principal value.
 * Fixed `ReadFileCSR()` computing the row offset count in 32-bit arithmetic for files written before rocALUTION 3.0. `ReadFileCSR()` and `WriteFileCSR()` now reject matrices with `INT_MAX` or more rows, even for empty matrices and newer file versions.
 * Fixed `ReadFileCSR()` expecting 64-bit row offsets in files with exactly `INT_MAX` nonzeros. `WriteFileCSR()` stores 32-bit offsets at this boundary.
 * Fixed `LocalMatrix::ReadFileMTX()` and `GlobalMatrix::ReadFileMTX()` accepting invalid Matrix Market sizes and entries outside the declared dimensions. These errors and non-square symmetric or Hermitian matrices now cause the program to exit with an error.

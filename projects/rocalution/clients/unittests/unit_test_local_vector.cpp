@@ -85,9 +85,10 @@ namespace
 
     // The value types and backends for which the backend vectors define an
     // operation; the others end the program
-    using BlasTypes       = Concat<WithBackends<FloatingTypes>, HostOnly<IntegerTypes>>;
-    using PowerTypes      = Concat<WithBackends<testing::Types<float, double, int64_t>>,
-                                   HostOnly<Concat<testing::Types<int>, ComplexTypes>>>;
+    using BlasTypes = Concat<WithBackends<FloatingTypes>, HostOnly<IntegerTypes>>;
+    using PowerTypes
+        = Concat<WithBackends<Concat<testing::Types<float, double, int64_t>, ComplexTypes>>,
+                 HostOnly<testing::Types<int>>>;
     using SortTypes       = WithBackends<testing::Types<float, double, int, int64_t, bool>>;
     using BinaryFileTypes = WithBackends<testing::Types<float, double, int, int64_t>>;
 }
@@ -856,7 +857,7 @@ TYPED_TEST(local_vector_abs, amax_returns_the_index_and_the_largest_magnitude)
     }
 }
 
-// Power: the accelerator has no complex and no int version
+// Power: the accelerator has no int version
 
 template <typename P>
 class local_vector_power : public LocalVectorTest<P>
@@ -880,11 +881,11 @@ TYPED_TEST(local_vector_power, power_raises_every_entry)
     else if constexpr(is_complex_v<T>)
     {
         // Principal roots
-        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0)});
+        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0), T(4, 0), T(0, 0)});
         v->Power(0.5);
-        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2)});
+        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2), T(2, 0), T(0, 0)});
         v->Power(3);
-        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8)});
+        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8), T(8, 0), T(0, 0)});
     }
     else
     {

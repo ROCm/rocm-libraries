@@ -85,7 +85,7 @@ namespace
             {"Norm", {integers, integers}},
             {"Asum", {{}, integers}},
             {"Amax", {{}, integers}},
-            {"Power", {{}, {"cfloat", "cdouble", "int"}}},
+            {"Power", {{}, {"int"}}},
         };
 
         auto entry = table.find(operation);
@@ -519,11 +519,11 @@ TYPED_TEST(backend_vector, power_raises_every_entry)
     else if constexpr(is_complex_v<T>)
     {
         // Principal roots
-        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0)});
+        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0), T(4, 0), T(0, 0)});
         v->Power(0.5);
-        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2)});
+        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2), T(2, 0), T(0, 0)});
         v->Power(3);
-        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8)});
+        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8), T(8, 0), T(0, 0)});
     }
     else
     {
@@ -535,8 +535,8 @@ TYPED_TEST(backend_vector, power_raises_every_entry)
     }
 }
 
-// The accelerator ends the program in Power for complex and int vectors only if
-// they have entries
+// The accelerator ends the program in Power for int vectors only if they have
+// entries
 TYPED_TEST(backend_vector, updates_of_empty_vectors_leave_them_empty)
 {
     using T       = typename TypeParam::value_type;
@@ -1062,15 +1062,15 @@ TEST(backend_vector_fallback, unimplemented_operations_return_false_and_change_n
 // The accelerator has no implementation of these operations for these value
 // types and ends the program. One case per operation family.
 
-#ifdef SUPPORT_COMPLEX
-TEST(backend_vector_unsupported, complex_power_is_a_fatal_error_on_the_accelerator)
+TEST(backend_vector_unsupported, int_power_is_a_fatal_error_on_the_accelerator)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
 
-    auto v = make_vector(Backend::Accelerator, x<cfloat>());
+    auto v = make_vector(Backend::Accelerator, x<int>());
     EXPECT_FATAL_ERROR(v->Power(2.0), "hip_vector\\.cpp");
 }
 
+#ifdef SUPPORT_COMPLEX
 TEST(backend_vector_unsupported, complex_sort_is_a_fatal_error)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
