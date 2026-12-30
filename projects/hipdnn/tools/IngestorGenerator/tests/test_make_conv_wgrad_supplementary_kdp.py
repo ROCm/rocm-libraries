@@ -137,7 +137,11 @@ def test_every_ws_replica_count_has_its_reduce_helper():
     engine looks up across the bundle; without one it refuses N as a knob value."""
     for dt in _DTYPES:
         used, helpers = set(), set()
-        for path in sorted(_artifact(f"{_BUNDLE.name}_{dt}_implicit.kdp.json").parent.glob("*.kdp.json")):
+        for path in sorted(
+            _artifact(f"{_BUNDLE.name}_{dt}_implicit.kdp.json").parent.glob(
+                "*.kdp.json"
+            )
+        ):
             for k in json.loads(path.read_text())["kernelDescriptors"]:
                 meta = k["metadata"]
                 if meta.get("dtype") != dt:

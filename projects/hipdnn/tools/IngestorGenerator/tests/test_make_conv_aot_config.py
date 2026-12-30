@@ -139,20 +139,13 @@ _GFX950_FWD_HAND_MADE_DISPATCH = {
 _TRAINED_CATALOG_SHA256 = {
     "product": None,
     "seed": None,
-    "gfx942": "71dea56f741207ba89f9e35fbee211775de9b2c7406b102db0c7fb8812c3ff1a",
+    "gfx942": "1595fb58eebd77cfd6a5a3ef0dad51d8e78631c47b56a17c5e56801a829711ce",
 }
 #: Bundles whose shipped catalog is no longer the one their ranker was trained on: the
 #: reason names the pending retrain. Their catalog check is a strict xfail, so it turns
 #: red the moment the retrain lands (drop the entry then, recording the new fingerprint
 #: above).
-_PENDING_RETRAIN = {
-    "gfx942": (
-        "the hipkernel:Gfx942ConvFwdAot catalog was "
-        "reduced to the instances that keep every brad-corpus graph within 5% of the "
-        "full catalog's best; it is retrained on the reduced catalog, and its "
-        "fingerprint re-recorded, in a follow-up"
-    ),
-}
+_PENDING_RETRAIN: dict[str, str] = {}
 #: Worker processes that convert a catalog.
 _JOBS = min(32, os.cpu_count() or 1)
 
@@ -442,10 +435,12 @@ def test_the_ued_ranks_with_the_native_scorer_then_the_trained_ranker(name):
     for directory, model in models.values():
         assert model["trained_against"]["ued"]["id"] == ued["id"]
         assert model["trained_against"]["kmd"]["id"] == ued["metadata"]
-        artifact = directory / model["tree_data"]["artifact"]
+        # The model's data block is named for its adapter (tree_data, mlp_data).
+        data = model[model["adapter"]]
+        artifact = directory / data["artifact"]
         assert artifact.is_file(), f"{artifact} not in this checkout"
         digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-        assert digest == model["tree_data"]["hash"], artifact
+        assert digest == data["hash"], artifact
 
 
 @pytest.mark.parametrize(

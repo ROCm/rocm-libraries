@@ -357,32 +357,6 @@ inline const std::map<std::string, int64_t>&
     return families;
 }
 
-/// The kernel ids of the shipped instances of @p dtype in the bundle named
-/// @p descriptorPrefix whose kernel stores Y NCHW itself (a label-carried implicit-GEMM
-/// instance whose rocKE label carries the "onchw<v>" token): on X and W NHWC and Y NCHW
-/// such a plan reads and writes every operand as it is, so it copies none. Read once per
-/// prefix and dtype.
-inline const std::set<std::string>& shippedNchwOutputKernelIds(const std::string& descriptorPrefix,
-                                                               DataType dtype)
-{
-    static std::map<std::pair<std::string, DataType>, std::set<std::string>> s_ids;
-    const auto [slot, inserted] = s_ids.try_emplace({descriptorPrefix, dtype});
-    auto& ids = slot->second;
-    if(inserted)
-    {
-        const auto catalog = conv_aot_common::readShippedCatalog(descriptorPrefix);
-        const auto token = conv_aot_common::dtypeToken(dtype);
-        for(const auto& kernel : catalog.kernels)
-        {
-            if(kernel.dtype == token && kernel.label.find("-onchw") != std::string::npos)
-            {
-                ids.insert(kernel.id);
-            }
-        }
-    }
-    return ids;
-}
-
 /// The kernel ids (canonical, as the selection log prints them) of the shipped native NCHW
 /// instances of @p dtype in the bundle named @p descriptorPrefix
 /// (conv_aot_common::readShippedCatalog). Empty when there are none. Read once per prefix
@@ -403,6 +377,40 @@ inline const std::set<std::string>& shippedNativeNchwKernelIds(const std::string
         }
     }
     return ids;
+}
+
+/// The kernel ids (canonical) of the shipped NCHW-output instances of @p dtype in the bundle
+/// named @p descriptorPrefix (conv_aot_common::outNchwKernels), which store an NCHW Y
+/// themselves. Read once per prefix and dtype.
+inline const std::set<std::string>& shippedOutNchwKernelIds(const std::string& descriptorPrefix,
+                                                            DataType dtype)
+{
+    static std::map<std::pair<std::string, DataType>, std::set<std::string>> s_ids;
+    const auto [slot, inserted] = s_ids.try_emplace({descriptorPrefix, dtype});
+    auto& ids = slot->second;
+    if(inserted)
+    {
+        // Held by name: the kernels point into it.
+        const auto catalog = conv_aot_common::readShippedCatalog(descriptorPrefix);
+        for(const auto* kernel : conv_aot_common::outNchwKernels(catalog, dtype))
+        {
+            ids.insert(kernel->id);
+        }
+    }
+    return ids;
+}
+
+/// The absolute tolerance of @p p's output: 0.001 up to a reduction of 144 terms
+/// (C/G * KH * KW), growing with its square root beyond (0.002 at 576 terms). Outputs that
+/// cancel to near zero over a long reduction keep the fp32 summation-order difference
+/// between the device (MFMA) and the reference, which every native kernel shows alike
+/// (about 0.002 at 4608 terms), so a fixed 0.001 fails on the data rather than on the
+/// kernel.
+inline float reductionAbsoluteTolerance(const ConvProblem& p)
+{
+    const int64_t channelsPerGroup = p.c / p.groups;
+    const auto terms = static_cast<float>(channelsPerGroup * p.y * p.x);
+    return 0.001F * std::max(1.0F, 2.0F * std::sqrt(terms / 576.0F));
 }
 
 /// FNV-1a, so each graph draws its own fixed sample on every platform.
@@ -599,7 +607,8 @@ protected:
     /// (nchwOperandCases), served by the unbenchmarked plan's instance and checked against
     /// the reference. A plan that selects a native NCHW instance (which reads the operands
     /// as they are) is checked as it is, and the case is then rerun pinned to a copying
-    /// family (copyFamilyKnob), whose plan must copy and so needs a workspace.
+    /// family (copyFamilyKnob), whose plan must copy and so needs a workspace. An NCHW-output
+    /// instance (selectedOutNchw) stores an NCHW Y itself, so only X and W are copied for it.
     void nchwOperandsMatchCpuReference()
     {
         const auto& variant = GetParam();
@@ -609,32 +618,35 @@ protected:
         const auto& p = variant.problem;
         const auto ho = (p.hi + 2 * p.padH - p.dilationH * (p.y - 1) - 1) / p.strideH + 1;
         const auto wo = (p.wi + 2 * p.padW - p.dilationW * (p.x - 1) - 1) / p.strideW + 1;
+        // Whether the plan @p recorder captured copies one of the case's NCHW operands.
+        const auto copies = [&](NchwOperands nchw, const LogRecorderBase& recorder) {
+            nchw[2] = nchw[2] && !selectedOutNchw(recorder, variant.dtype);
+            return nchwNeedsTranspose(
+                {{{p.n, p.c, p.hi, p.wi}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.k, ho, wo}}},
+                nchw);
+        };
         for(const auto& nchw : nchwOperandCases())
         {
             SCOPED_TRACE(nchwLabel(nchw));
-            const bool copies = nchwNeedsTranspose(
-                {{{p.n, p.c, p.hi, p.wi}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.k, ho, wo}}},
-                nchw);
             bool native = false;
             {
                 const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
                 const ScopedPluginLogCapture capture(this);
                 ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
                 native = selectedNativeNchw(capture.recorder(), variant.dtype);
-                // A kernel that stores Y NCHW itself serves X and W NHWC and Y NCHW with no
-                // copy.
-                const bool storesY
-                    = nchw == NchwOperands{false, false, true}
-                      && shippedNchwOutputKernelIds(_target.descriptorPrefix, variant.dtype)
-                                 .count(selectedKernel(capture.recorder()))
-                             != 0;
-                if(copies && !native && !storesY)
+                if(!native && copies(nchw, capture.recorder()))
                 {
                     EXPECT_GT(_workspaceSize, 0)
                         << nativeNchwHint(capture.recorder(), variant.dtype)
                         << capture.recorder().getRecordedLogsAsString();
                 }
-                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
+                // A native instance's slack is the reduction's (reductionAbsoluteTolerance), as
+                // in the per-instance native suite.
+                ASSERT_NO_FATAL_FAILURE(
+                    executeAndVerifyStorage(*graph,
+                                            variant.dtype,
+                                            seed++,
+                                            native ? reductionAbsoluteTolerance(p) : 0.001F));
             }
             if(native)
             {
@@ -645,7 +657,7 @@ protected:
                     buildAndCompile(*graph, {copyFamilyKnob(variant), disableBenchmarkingKnob()}));
                 ASSERT_FALSE(selectedNativeNchw(capture.recorder(), variant.dtype))
                     << capture.recorder().getRecordedLogsAsString();
-                if(copies)
+                if(copies(nchw, capture.recorder()))
                 {
                     EXPECT_GT(_workspaceSize, 0) << capture.recorder().getRecordedLogsAsString();
                 }
@@ -672,7 +684,8 @@ protected:
             if(selectedNativeNchw(capture.recorder(), variant.dtype))
             {
                 SCOPED_TRACE("native NCHW instance " + selectedKernel(capture.recorder()));
-                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 83));
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(
+                    *graph, variant.dtype, 83, reductionAbsoluteTolerance(variant.problem)));
                 knobs.push_back(copyFamilyKnob(variant));
             }
         }
@@ -719,6 +732,15 @@ protected:
     bool selectedNativeNchw(const LogRecorderBase& recorder, DataType dtype) const
     {
         return shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype)
+                   .count(selectedKernel(recorder))
+               != 0;
+    }
+
+    /// Whether the plan build @p recorder captured selected an NCHW-output instance of
+    /// @p dtype (shippedOutNchwKernelIds), which writes an NCHW Y in place: Y takes no copy.
+    bool selectedOutNchw(const LogRecorderBase& recorder, DataType dtype) const
+    {
+        return shippedOutNchwKernelIds(_target.descriptorPrefix, dtype)
                    .count(selectedKernel(recorder))
                != 0;
     }
@@ -811,9 +833,12 @@ protected:
     /// C * H * W channels over the same bytes (conv_aot::fullWindowView), which changes the
     /// problem the kernels compute. On NCHW X, W and Y, dense and grouped, at stride 1 and 2
     /// (the view sets the stride to 1), on C * H * W = 147 (only width-1 loads) and on
-    /// C * H * W = 50176: Y checked against the reference, and the plan checked to be the view's,
-    /// with the kernel (when @p pinKernel) and workspace (no NHWC copies) of the explicit 1x1
-    /// graph.
+    /// C * H * W = 50176: Y checked against the reference, and the plan checked to be the view's.
+    /// The unbenchmarked plan's kernel can differ from the explicit 1x1 graph's (the trained
+    /// ranker reads the graph's own extents, not the view's), so with @p pinKernel the graph is
+    /// also built pinned to the 1x1 graph's kernel (its knobs), which must serve it with that
+    /// graph's workspace (no NHWC copies); without, the unpinned plan's workspace must be that
+    /// graph's.
     void aFullWindowConvRunsAsAOneByOneConv(bool pinKernel = true)
     {
         struct Case
@@ -828,6 +853,8 @@ protected:
             {"C3 7x7", {2, 3, 16, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
             {"C256 14x14", {2, 256, 32, 14, 14, 14, 14, 1, 1, 0, 0, 1, 1, 1}},
         };
+        // Held by name: catalog.find returns pointers into it.
+        const auto catalog = conv_aot_common::readShippedCatalog(_target.descriptorPrefix);
         unsigned int seed = 131;
         for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
         {
@@ -852,30 +879,29 @@ protected:
                 recorder.clearLogs();
                 const auto graph = buildGraph(dtype, p, {true, true, true});
                 ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-                if(pinKernel && selectedKernel(recorder) != pointwiseKernel)
+                if(!pinKernel)
                 {
-                    // The ranker scores the graph it is given (a full-window filter), not
-                    // its 1x1 view, so the two may rank the same candidates differently:
-                    // the plan it picked is checked against the reference, then the view's
-                    // kernel, pinned, must serve the full-window graph.
                     EXPECT_EQ(_workspaceSize, pointwiseWorkspace);
-                    ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, dtype, seed++));
-                    const auto catalog
-                        = conv_aot_common::readShippedCatalog(_target.descriptorPrefix);
-                    const auto* kernel = catalog.find(pointwiseKernel);
-                    ASSERT_NE(kernel, nullptr) << pointwiseKernel;
-                    auto knobs = kernel->knobs;
-                    knobs.push_back(disableBenchmarkingKnob());
-                    recorder.clearLogs();
-                    ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
                 }
-                if(pinKernel)
-                {
-                    EXPECT_EQ(selectedKernel(recorder), pointwiseKernel)
-                        << recorder.getRecordedLogsAsString();
-                }
-                EXPECT_EQ(_workspaceSize, pointwiseWorkspace);
                 ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, dtype, seed++));
+                if(!pinKernel)
+                {
+                    continue;
+                }
+
+                SCOPED_TRACE("pinned to the 1x1 graph's kernel " + pointwiseKernel);
+                const auto* kernel = catalog.find(pointwiseKernel);
+                ASSERT_NE(kernel, nullptr)
+                    << "not in the shipped " << _target.descriptorPrefix << " bundle";
+                auto knobs = kernel->knobs;
+                knobs.push_back(disableBenchmarkingKnob());
+                recorder.clearLogs();
+                const auto pinned = buildGraph(dtype, p, {true, true, true});
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*pinned, knobs));
+                EXPECT_EQ(selectedKernel(recorder), pointwiseKernel)
+                    << recorder.getRecordedLogsAsString();
+                EXPECT_EQ(_workspaceSize, pointwiseWorkspace);
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*pinned, dtype, seed++));
             }
         }
     }

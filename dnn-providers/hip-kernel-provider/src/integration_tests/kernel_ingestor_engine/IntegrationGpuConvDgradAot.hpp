@@ -13,6 +13,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -389,6 +390,44 @@ protected:
     {
         static const DgradCatalog s_catalog = readShippedCatalog(Traits::DESCRIPTOR_PREFIX);
         return s_catalog;
+    }
+
+    /// Whether the plan build @p recorder captured selected one of @p kernels.
+    static bool selectedOneOf(const std::vector<const CatalogKernel*>& kernels,
+                              const LogRecorderBase& recorder)
+    {
+        const auto selected = selectedKernel(recorder);
+        return std::any_of(kernels.begin(), kernels.end(), [&](const auto* kernel) {
+            return kernel->id == selected;
+        });
+    }
+
+    /// Whether the plan build @p recorder captured selected a native NCHW instance of @p dtype
+    /// (conv_aot_common::nativeNchwKernels), which reads NCHW operands as they are.
+    static bool selectedNativeNchw(const LogRecorderBase& recorder, DataType dtype)
+    {
+        return selectedOneOf(conv_aot_common::nativeNchwKernels(shippedCatalog(), dtype), recorder);
+    }
+
+    /// Whether the plan build @p recorder captured copies one of @p problem's operands that
+    /// @p nchw stores NCHW: a native NCHW instance (selectedNativeNchw) reads them as they
+    /// are, and an NCHW-output one (conv_aot_common::outNchwKernels) stores an NCHW dX itself.
+    static bool copiesNchwOperands(const DgradProblem& p,
+                                   NchwOperands nchw,
+                                   DataType dtype,
+                                   const LogRecorderBase& recorder)
+    {
+        if(selectedNativeNchw(recorder, dtype))
+        {
+            return false;
+        }
+        nchw[2]
+            = nchw[2]
+              && !selectedOneOf(conv_aot_common::outNchwKernels(shippedCatalog(), dtype), recorder);
+        const auto ho = (p.hi + 2 * p.padH - p.dilationH * (p.y - 1) - 1) / p.strideH + 1;
+        const auto wo = (p.wi + 2 * p.padW - p.dilationW * (p.x - 1) - 1) / p.strideW + 1;
+        return nchwNeedsTranspose(
+            {{{p.n, p.k, ho, wo}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.c, p.hi, p.wi}}}, nchw);
     }
 
     static const DgradGraph& graphOf(const DgradVariant& variant)
@@ -1133,6 +1172,8 @@ protected:
              {false, false, true}},
             {"Grouped", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 4}, all},
             {"Depthwise", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, all}};
+        const ScopedPluginLogCapture capture(this);
+        auto& recorder = capture.recorder();
         unsigned int seed = 211;
         for(const auto& variant : dtypeVariants())
         {
@@ -1140,15 +1181,57 @@ protected:
             {
                 SCOPED_TRACE(variant.name + " " + nchwCase.name);
                 auto reference = makeReference(variant, nchwCase.problem, seed++, nchwCase.nchw);
-                const auto graph = buildGraph(variant.dtype, nchwCase.problem, 16, nchwCase.nchw);
+                recorder.clearLogs();
+                auto graph = buildGraph(variant.dtype, nchwCase.problem, 16, nchwCase.nchw);
                 ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+                if(selectedNativeNchw(recorder, variant.dtype))
+                {
+                    // A native NCHW instance reads the operands as they are: checked as it is,
+                    // then the case is served pinned to a copying family.
+                    ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
+                    graph = buildCopyingPlan(
+                        variant.dtype, nchwCase.problem, nchwCase.nchw, recorder);
+                    ASSERT_NE(graph, nullptr);
+                    ASSERT_FALSE(selectedNativeNchw(recorder, variant.dtype))
+                        << recorder.getRecordedLogsAsString();
+                }
                 int64_t workspaceSize = -1;
                 ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
-                // Every case holds an NCHW operand with several channels and spatial elements, so a copy.
-                EXPECT_GT(workspaceSize, 0);
+                // Every case holds an NCHW operand with several channels and spatial elements,
+                // so a copy, unless an NCHW-output instance stores an NCHW dX alone itself.
+                if(copiesNchwOperands(nchwCase.problem, nchwCase.nchw, variant.dtype, recorder))
+                {
+                    EXPECT_GT(workspaceSize, 0) << recorder.getRecordedLogsAsString();
+                }
                 ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
             }
         }
+    }
+
+    /// The plan of @p problem's graph (operands stored as @p nchw) pinned to a family that
+    /// reads NCHW operands through NHWC copies: implicit GEMM, else direct where no
+    /// implicit-GEMM instance serves the graph (depthwise). Null (and a test failure) when
+    /// neither does.
+    std::shared_ptr<Graph> buildCopyingPlan(DataType dtype,
+                                            const DgradProblem& problem,
+                                            const NchwOperands& nchw,
+                                            IsolatedLogRecorder& recorder)
+    {
+        for(const auto family : {IMPLICIT_GEMM_FAMILY, DIRECT_FAMILY})
+        {
+            recorder.clearLogs();
+            auto graph = buildGraph(dtype, problem, 16, nchw);
+            const auto error = tryBuild(
+                *graph, {benchmarkingKnob(false), KnobSetting(KERNEL_FAMILY_KNOB, family)});
+            if(error.empty())
+            {
+                return graph;
+            }
+            EXPECT_TRUE(knobsUnsatisfiable(error, recorder)) << error << "\n"
+                                                             << recorder.getRecordedLogsAsString();
+        }
+        ADD_FAILURE() << "no implicit-GEMM or direct instance serves the graph";
+        return nullptr;
     }
 
     /// A filter covering its whole unpadded NCHW dX (H = Y, W = X) is planned as a 1x1 conv on
@@ -1231,8 +1314,18 @@ protected:
         const DgradProblem problem{2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1};
         const NchwOperands all{true, true, true};
         auto reference = makeReference(variant, problem, 307, all);
-        const auto graph = buildGraph(variant.dtype, problem, 16, all);
+        const ScopedPluginLogCapture capture(this);
+        auto& recorder = capture.recorder();
+        auto graph = buildGraph(variant.dtype, problem, 16, all);
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+        if(selectedNativeNchw(recorder, variant.dtype))
+        {
+            // A native NCHW instance copies nothing, so needs no workspace: the refusals
+            // are a copying family's (servesNchwOperandsThroughTransposes).
+            ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
+            graph = buildCopyingPlan(variant.dtype, problem, all, recorder);
+            ASSERT_NE(graph, nullptr);
+        }
         int64_t workspaceSize = -1;
         ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
         ASSERT_GT(workspaceSize, 0);
@@ -1553,51 +1646,42 @@ protected:
     static constexpr std::array<std::pair<int64_t, int64_t>, 4> PACK_GRAPH_RUNGS{
         {{64, 16}, {256, 16}, {192, 16}, {256, 48}}};
 
-    /// The value of @p kernel's integer knob @p id, 0 when it has none.
-    static int64_t knobValue(const CatalogKernel& kernel, std::string_view id)
-    {
-        for(const auto& knob : kernel.knobs)
-        {
-            if(knob.knobId() == id)
-            {
-                const auto* value = std::get_if<int64_t>(&knob.value());
-                return value == nullptr ? 0 : *value;
-            }
-        }
-        return 0;
-    }
-
     /// The graph a pack-carried kernel's baked capability names at @p rung of
     /// PACK_GRAPH_RUNGS: its filter, stride, padding and dilation (a runtime 0 filter is 3x3
-    /// p1, a runtime stride or dilation 1), the rung's channels each side (grouped 4 ways at
-    /// baked per-group channels, or block_groups ways for a kernel that walks block_groups
-    /// groups per workgroup and so serves only a multiple of them; depthwise at 1/1), on a
-    /// batch of 2 at the rung's extent. A patch kernel with a runtime filter (one GEMM over
-    /// the filter's taps, which serves only a patch embedding: no padding, a stride at least
-    /// the filter) takes a 2x2 filter at stride 2.
+    /// p1, a runtime stride or dilation 1; a patch kernel's, which serves only a patch
+    /// embedding (isPatchProblem), 2x2 at stride 2 unpadded), the rung's channels each side
+    /// (grouped 4 ways at baked per-group channels, depthwise at 1/1, either a multiple of
+    /// the kernel's block_groups), on a batch of 2 at the rung's extent.
     static DgradProblem packGraphOf(const CatalogKernel& kernel, size_t rung)
     {
         const auto [channels, extent] = PACK_GRAPH_RUNGS.at(rung);
+        // The kernel's integer knob @p name, 0 when it carries none.
+        const auto knob = [&](const std::string& name) {
+            for(const auto& setting : kernel.knobs)
+            {
+                if(setting.knobId() == name)
+                {
+                    const auto* value = std::get_if<int64_t>(&setting.value());
+                    return value == nullptr ? int64_t{0} : *value;
+                }
+            }
+            return int64_t{0};
+        };
         DgradProblem problem;
         problem.n = 2;
         problem.hi = extent;
         problem.wi = extent;
         const auto or1 = [](int64_t baked) { return baked > 0 ? baked : int64_t{1}; };
-        problem.y = kernel.filterH > 0 ? kernel.filterH : 3;
-        problem.x = kernel.filterW > 0 ? kernel.filterW : 3;
-        problem.padH = kernel.filterH > 0 ? kernel.padH : 1;
-        problem.padW = kernel.filterW > 0 ? kernel.padW : 1;
-        problem.strideH = or1(kernel.strideH);
-        problem.strideW = or1(kernel.strideW);
+        const bool patch = knob("patch") == 1;
+        const auto filter = patch ? int64_t{2} : int64_t{3};
+        problem.y = kernel.filterH > 0 ? kernel.filterH : filter;
+        problem.x = kernel.filterW > 0 ? kernel.filterW : filter;
+        problem.padH = kernel.filterH > 0 || patch ? kernel.padH : 1;
+        problem.padW = kernel.filterW > 0 || patch ? kernel.padW : 1;
+        problem.strideH = patch ? std::max(or1(kernel.strideH), problem.y) : or1(kernel.strideH);
+        problem.strideW = patch ? std::max(or1(kernel.strideW), problem.x) : or1(kernel.strideW);
         problem.dilationH = or1(kernel.dilationH);
         problem.dilationW = or1(kernel.dilationW);
-        if(knobValue(kernel, "patch") == 1 && kernel.filterH <= 0 && kernel.filterW <= 0)
-        {
-            constexpr int64_t PATCH = 2;
-            problem.y = problem.x = PATCH;
-            problem.strideH = problem.strideW = PATCH;
-            problem.padH = problem.padW = 0;
-        }
         problem.c = channels;
         problem.k = channels;
         problem.groups = 1;
@@ -1605,9 +1689,12 @@ protected:
         {
             const auto cpg = kernel.cpg > 0 ? kernel.cpg : 16;
             const auto kpg = kernel.kpg > 0 ? kernel.kpg : 16;
-            problem.groups = cpg == 1 && kpg == 1
-                                 ? 64
-                                 : std::max<int64_t>(4, knobValue(kernel, "block_groups"));
+            problem.groups = cpg == 1 && kpg == 1 ? 64 : 4;
+            // A kernel that walks block_groups groups per workgroup serves only a multiple.
+            if(const auto blockGroups = knob("block_groups"); blockGroups > 0)
+            {
+                problem.groups = std::lcm(problem.groups, blockGroups);
+            }
             problem.c = cpg * problem.groups;
             problem.k = kpg * problem.groups;
         }

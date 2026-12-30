@@ -176,16 +176,16 @@ def test_every_catalog_instance_is_packageable():
 # is re-recorded on purpose.
 _EXPECTED_CANDIDATES = (
     (
-        32,
+        33,
         (
             "c9ec28f8cf69eb69d05eccc1e427034e2fa1170e",
-            "b00e0909dbd2ad2fb5f164ac7da0a770953d93af",
+            "e72805e3bd96c216762952030fb893d360cfbed1",
         ),
         (
             "345019131a79cc72ef5be4792e44dca0218e787c",
             "ae42280b6410a5a3f4e763273bbe0552a243c30a",
         ),
-        "eee66deb421cf4ca",
+        "22486102667ed070",
     ),
     (
         24,
@@ -200,7 +200,7 @@ _EXPECTED_CANDIDATES = (
         "480aa48adb6c11a8",
     ),
     (
-        5,
+        6,
         (
             "aebc74fe3469b297b49139b35e8a790b8eef3b53",
             "70a89a6cd7eddbc7e928adf7db4640b1830bf037",
@@ -209,10 +209,10 @@ _EXPECTED_CANDIDATES = (
             "1d862ee3ebe4521c688820399cd934c63a3cfcc5",
             "293d7eb9fe9a99da74f80d1c26d11d2bd2e59dee",
         ),
-        "ca6556ab80349d61",
+        "c263c5b9d2b812c7",
     ),
     (
-        26,
+        27,
         (
             "f2fce11962b58620424ed8eb789113cdda921b14",
             "aaaa8cd3b64bdbc89fe2f33345757bd69434a91e",
@@ -221,19 +221,19 @@ _EXPECTED_CANDIDATES = (
             "345019131a79cc72ef5be4792e44dca0218e787c",
             "ae42280b6410a5a3f4e763273bbe0552a243c30a",
         ),
-        "4fd2e962ad692efe",
+        "a9e67a0574b5ab3c",
     ),
     (
-        32,
+        33,
         (
             "4478c8d639d51b134f671434b0d3c7d4a80ddeca",
-            "3d6f3957e8a7b441b86a2b581f055a0e22d7afd4",
+            "b74d85ab4116f44a521fbca49352450a07d1ce58",
         ),
         (
             "4c5bee183306286d53b2deca452ea43bd776ef45",
             "494be8b6f0fe1d6d9f66e65213a61d475bc605ad",
         ),
-        "004adca0fba1b1e8",
+        "f8a48b750f0f82eb",
     ),
 )
 

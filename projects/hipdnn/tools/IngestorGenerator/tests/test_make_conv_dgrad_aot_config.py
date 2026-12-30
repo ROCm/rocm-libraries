@@ -113,8 +113,8 @@ _NATIVE_NCHW_PACKS = {
 #: catalog edit its ranker was not retrained on. No dgrad config is committed, so
 #: tests/test_trained_rankers.py's gate does not cover these rankers: this table does.
 _TRAINED_CATALOG_SHA256 = {
-    "gfx942": "e516b8f07203e50edb3a708d0437ab61d230feb5cbf445353d3e93f7bb8cab2b",
-    "gfx950": "78f455fdb56bba652301d6aac4ab95c980b420a7ac3cf8d768d2c9a04d6f0820",
+    "gfx942": "e212a5fe7840fac37b810cae6a13600dded1a30f964523663121ec25141ed7f5",
+    "gfx950": "21614133c70dea75c5a9f69375ae039379bfae727cdcb52589c92ad67d74ad4d",
     "gfx1250": "141fa30e3e3423a0ca5d0e8be1b1f5d4ed8a39be90aeb1fa9ed99570076cbdc9",
 }
 
@@ -122,15 +122,7 @@ _TRAINED_CATALOG_SHA256 = {
 #: reason names the pending retrain. Their catalog check is a strict xfail, so it turns
 #: red the moment the retrain lands (drop the entry then, recording the new fingerprint
 #: above).
-_PENDING_RETRAIN = {
-    arch: (
-        f"the {arch} dgrad AOT catalog was "
-        "reduced to the instances that keep every brad-corpus graph within 5% of the "
-        "full catalog's best; it is retrained on the reduced catalog, and its "
-        "fingerprint re-recorded, in a follow-up"
-    )
-    for arch in ("gfx942", "gfx950")
-}
+_PENDING_RETRAIN: dict[str, str] = {}
 
 
 def slug(arch):
@@ -261,8 +253,8 @@ def test_every_engine_states_its_expectations():
         assert set(table) == set(ARCHES)
 
 
-def test_the_catalog_is_29_selectable_kernels_and_4_helpers_per_dtype(gfx950_specs):
-    """29 (11 implicit-GEMM + 18 direct) selectable kernels and 4 helpers per dtype:
+def test_the_catalog_is_34_selectable_kernels_and_4_helpers_per_dtype(gfx950_specs):
+    """34 (11 implicit-GEMM + 23 direct) selectable kernels and 4 helpers per dtype:
     the deliverable set for the gfx950 dgrad AOT catalog, one count per (kernel_family,
     direct_variant) pair."""
     by_dtype = collections.defaultdict(collections.Counter)
@@ -272,7 +264,7 @@ def test_the_catalog_is_29_selectable_kernels_and_4_helpers_per_dtype(gfx950_spe
         assert by_dtype[dtype] == {
             (0, "none"): 11,
             (1, "depthwise_dgrad"): 2,
-            (1, "depthwise_dgrad_win"): 7,
+            (1, "depthwise_dgrad_win"): 12,
             (1, "grouped_dgrad_fused"): 5,
             (1, "grouped_dgrad_mfma"): 2,
             (1, "grouped_dgrad_4c"): 1,
@@ -282,8 +274,8 @@ def test_the_catalog_is_29_selectable_kernels_and_4_helpers_per_dtype(gfx950_spe
             (2, "transpose_rtc"): 1,
             (2, "reorganize_rtc"): 1,
         }
-    assert sum(1 for s in gfx950_specs if not s.is_helper) == 58
-    assert len(gfx950_specs) == 66
+    assert sum(1 for s in gfx950_specs if not s.is_helper) == 68
+    assert len(gfx950_specs) == 76
 
 
 def test_instance_id_is_the_identity_stable_hash(identities):

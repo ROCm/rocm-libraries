@@ -37,7 +37,7 @@ struct Gfx942Traits : MfmaDgradVariants
     static constexpr const char* GRAPH_NAME = "gfx942_conv_dgrad";
     static constexpr const char* CACHE_TAG = "gfx942-conv-dgrad";
     // The instance list, per dtype (configs/gfx942_conv_dgrad_aot_<dtype>.instances.json).
-    static constexpr size_t SELECTABLE_INSTANCES = 61;
+    static constexpr size_t SELECTABLE_INSTANCES = 66;
     static constexpr size_t HELPER_INSTANCES = 8;
 
     // variants(), singleKernelVariants() and mfmaVariants(): MfmaDgradVariants'.
@@ -85,15 +85,15 @@ struct Gfx942Traits : MfmaDgradVariants
             // and paddings. Most streaming rows own cpl = 2 channels a lane: 97 groups are
             // served by the windowed kernels only. 96 and 200 groups leave a partial channel
             // tile; odd and even H under stride 2.
-            {"DepthwiseG96", {2, 96, 96, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 96}, {0, 1, 3, 0, 0, 0, 0}, {0, 1, 3, 0, 0, 0, 0}},
-            {"DepthwiseG200N1", {1, 200, 200, 9, 7, 3, 3, 1, 1, 1, 1, 1, 1, 200}, {0, 1, 3, 0, 0, 0, 0}, {0, 1, 3, 0, 0, 0, 0}},
-            {"DepthwiseG97Cpl", {2, 97, 97, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 97}, {0, 0, 3, 0, 0, 0, 0}, {0, 0, 3, 0, 0, 0, 0}},
+            {"DepthwiseG96", {2, 96, 96, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 96}, {0, 2, 4, 0, 0, 0, 0}, {0, 2, 4, 0, 0, 0, 0}},
+            {"DepthwiseG200N1", {1, 200, 200, 9, 7, 3, 3, 1, 1, 1, 1, 1, 1, 200}, {0, 2, 4, 0, 0, 0, 0}, {0, 2, 4, 0, 0, 0, 0}},
+            {"DepthwiseG97Cpl", {2, 97, 97, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 97}, {0, 0, 4, 0, 0, 0, 0}, {0, 0, 4, 0, 0, 0, 0}},
             {"DepthwiseStridedG40OddH", {2, 40, 40, 17, 15, 3, 3, 2, 2, 1, 1, 1, 1, 40}, {0, 2, 0, 0, 0, 0, 0}, {0, 2, 0, 0, 0, 0, 0}},
             {"DepthwiseStridedG8EvenH", {2, 8, 8, 16, 18, 3, 3, 2, 2, 1, 1, 1, 1, 8}, {0, 2, 0, 0, 0, 0, 0}, {0, 2, 0, 0, 0, 0, 0}},
-            {"Depthwise5x5G64", {3, 64, 64, 13, 11, 5, 5, 1, 1, 2, 2, 1, 1, 64}, {0, 0, 2, 0, 0, 0, 0}, {0, 0, 2, 0, 0, 0, 0}},
-            {"Depthwise5x5StridedG32", {2, 32, 32, 15, 15, 5, 5, 2, 2, 2, 2, 1, 1, 32}, {0, 1, 0, 0, 0, 0, 0}, {0, 1, 0, 0, 0, 0, 0}},
+            {"Depthwise5x5G64", {3, 64, 64, 13, 11, 5, 5, 1, 1, 2, 2, 1, 1, 64}, {0, 0, 3, 0, 0, 0, 0}, {0, 0, 3, 0, 0, 0, 0}},
+            {"Depthwise5x5StridedG32", {2, 32, 32, 15, 15, 5, 5, 2, 2, 2, 2, 1, 1, 32}, {0, 2, 0, 0, 0, 0, 0}, {0, 2, 0, 0, 0, 0, 0}},
             {"Depthwise7x7Pad0G64", {2, 64, 64, 16, 16, 7, 7, 1, 1, 0, 0, 1, 1, 64}, {0, 0, 1, 0, 0, 0, 0}, {0, 0, 1, 0, 0, 0, 0}},
-            {"Depthwise7x7G72", {2, 72, 72, 13, 11, 7, 7, 1, 1, 3, 3, 1, 1, 72}, {0, 0, 3, 0, 0, 0, 0}, {0, 0, 3, 0, 0, 0, 0}},
+            {"Depthwise7x7G72", {2, 72, 72, 13, 11, 7, 7, 1, 1, 3, 3, 1, 1, 72}, {0, 0, 4, 0, 0, 0, 0}, {0, 0, 4, 0, 0, 0, 0}},
             // The fused and 4c pipelines, 3x3 p1 s1 at each (C/groups, K/groups) they bake,
             // with N * ceil(Ho / block_h) at least the eight row bands an xcd_tiles row needs
             // (gfx942 bakes no fused cpg 4: the 4-channel groups go to the MFMA pipelines).

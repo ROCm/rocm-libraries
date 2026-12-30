@@ -35,7 +35,7 @@ struct Gfx950Traits : MfmaDgradVariants
     static constexpr const char* ARCH = "gfx950";
     static constexpr const char* GRAPH_NAME = "gfx950_conv_dgrad";
     static constexpr const char* CACHE_TAG = "gfx950-conv-dgrad";
-    static constexpr size_t SELECTABLE_INSTANCES = 29;
+    static constexpr size_t SELECTABLE_INSTANCES = 34;
     static constexpr size_t HELPER_INSTANCES = 4;
 
     // variants(), singleKernelVariants() and mfmaVariants(): MfmaDgradVariants'.
@@ -80,14 +80,14 @@ struct Gfx950Traits : MfmaDgradVariants
             // Depthwise (C = K = groups): the streaming and windowed kernels' filters, strides
             // and paddings. 96 and 200 groups leave a partial 64-lane channel tile; odd and even
             // H under stride 2.
-            {"DepthwiseG96", {2, 96, 96, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 96}, {0, 1, 2, 0, 0, 0, 0}, {0, 1, 2, 0, 0, 0, 0}},
-            {"DepthwiseG200N1", {1, 200, 200, 9, 7, 3, 3, 1, 1, 1, 1, 1, 1, 200}, {0, 1, 2, 0, 0, 0, 0}, {0, 1, 2, 0, 0, 0, 0}},
+            {"DepthwiseG96", {2, 96, 96, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 96}, {0, 1, 3, 0, 0, 0, 0}, {0, 1, 3, 0, 0, 0, 0}},
+            {"DepthwiseG200N1", {1, 200, 200, 9, 7, 3, 3, 1, 1, 1, 1, 1, 1, 200}, {0, 1, 3, 0, 0, 0, 0}, {0, 1, 3, 0, 0, 0, 0}},
             {"DepthwiseStridedG40OddH", {2, 40, 40, 17, 15, 3, 3, 2, 2, 1, 1, 1, 1, 40}, {0, 1, 0, 0, 0, 0, 0}, {0, 1, 0, 0, 0, 0, 0}},
             {"DepthwiseStridedG8EvenH", {2, 8, 8, 16, 18, 3, 3, 2, 2, 1, 1, 1, 1, 8}, {0, 1, 0, 0, 0, 0, 0}, {0, 1, 0, 0, 0, 0, 0}},
-            {"Depthwise5x5G64", {3, 64, 64, 13, 11, 5, 5, 1, 1, 2, 2, 1, 1, 64}, {0, 0, 1, 0, 0, 0, 0}, {0, 0, 1, 0, 0, 0, 0}},
+            {"Depthwise5x5G64", {3, 64, 64, 13, 11, 5, 5, 1, 1, 2, 2, 1, 1, 64}, {0, 0, 3, 0, 0, 0, 0}, {0, 0, 3, 0, 0, 0, 0}},
             {"Depthwise5x5StridedG32", {2, 32, 32, 15, 15, 5, 5, 2, 2, 2, 2, 1, 1, 32}, {0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0}},
             {"Depthwise7x7Pad0G64", {2, 64, 64, 16, 16, 7, 7, 1, 1, 0, 0, 1, 1, 64}, {0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0}},
-            {"Depthwise7x7G72", {2, 72, 72, 13, 11, 7, 7, 1, 1, 3, 3, 1, 1, 72}, {0, 0, 4, 0, 0, 0, 0}, {0, 0, 4, 0, 0, 0, 0}},
+            {"Depthwise7x7G72", {2, 72, 72, 13, 11, 7, 7, 1, 1, 3, 3, 1, 1, 72}, {0, 0, 6, 0, 0, 0, 0}, {0, 0, 6, 0, 0, 0, 0}},
             // The fused and 4c pipelines, 3x3 p1 s1 at each (C/groups, K/groups) they bake,
             // with N * ceil(Ho / block_h) at least the eight row bands an xcd_tiles row needs.
             {"FusedC4G8", {8, 32, 32, 16, 15, 3, 3, 1, 1, 1, 1, 1, 1, 8}, {0, 0, 0, 1, 0, 0, 0}, {0, 0, 0, 1, 0, 0, 0}},
@@ -107,11 +107,11 @@ struct Gfx950Traits : MfmaDgradVariants
     }
 
     // The graphs of the native NCHW suite (every operand NCHW): the dgrad through the
-    // forward kernel (dense, a width tail, grouped, K % 8 != 0 under c_mask dense and
-    // grouped, split-C), the strided and pointwise dgrad, depthwise, dilation, a 1-D row
-    // filter, and a 1-D row at stride (1, 8), which the engine folds to rocKE's single
-    // stride 8 (foldRowStride) for the s8x8 patch kernels. The counts are unused: the
-    // engine decides which native kernels serve.
+    // forward kernel (dense, a width tail, grouped, K % 8 != 0 under c_mask, split-C), the
+    // strided dgrad and depthwise. The reduced catalog ships no native kernel for the
+    // pointwise stride-2, dilated, 1-D row, row-at-stride-(1, 8) and grouped G2 K24 shapes
+    // (they run through the transposes), so they are not graphs of this suite. The counts
+    // are unused: the engine decides which native kernels serve.
     static const std::vector<DgradGraph>& nativeGraphs()
     {
         static const std::vector<DgradGraph> s_graphs{
@@ -119,15 +119,10 @@ struct Gfx950Traits : MfmaDgradVariants
             {"NativeFprop3x3WidthTail", {2, 64, 64, 15, 30, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
             {"NativeFprop3x3K12", {2, 64, 12, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
             {"NativeFprop3x3G4", {2, 128, 128, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 4}, {}, {}},
-            {"NativeFprop3x3G2K24", {2, 64, 24, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 2}, {}, {}},
             {"NativeFprop3x3C512", {1, 512, 512, 7, 7, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
             {"NativeStrided3x3", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 1}, {}, {}},
-            {"NativePointwiseStride2", {2, 64, 128, 14, 14, 1, 1, 2, 2, 0, 0, 1, 1, 1}, {}, {}},
             {"NativeDepthwise3x3", {2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 64}, {}, {}},
             {"NativeDepthwise3x3Stride2", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 64}, {}, {}},
-            {"NativeDilated3x3", {2, 64, 64, 32, 32, 3, 3, 1, 1, 2, 2, 2, 2, 1}, {}, {}},
-            {"NativeRow1x7", {2, 64, 64, 1, 64, 1, 7, 1, 1, 0, 3, 1, 1, 1}, {}, {}},
-            {"NativeRow1x16RowStride1ColStride8", {2, 64, 64, 1, 256, 1, 16, 1, 8, 0, 4, 1, 1, 1}, {}, {}},
         };
         return s_graphs;
     }
@@ -220,19 +215,18 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryInstanceMatchesCpuReference
 
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryNativeNchwInstanceMatchesCpuReference)
 {
-    // The native dgrad kernels of a dtype these graphs run (44 of 88 when last set, on the
-    // reduced catalog).
-    constexpr size_t MINIMUM_KERNELS_RUN = 44;
+    // The native dgrad kernels of a dtype these graphs run (40 of 84 when last raised).
+    constexpr size_t MINIMUM_KERNELS_RUN = 40;
     everyNativeInstanceServingAGraphMatchesCpuReference(
         GetParam(), Gfx950Traits::nativeGraphs(), MINIMUM_KERNELS_RUN);
 }
 
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryPackInstanceMatchesCpuReference)
 {
-    // The pack kernels of a dtype their own graphs ran when last set: 68 of 76 fp16,
-    // 60 of 77 bf16 on the reduced catalog (the rest are declined on every rung; their
-    // graphs need shapes packGraphOf does not build).
-    const size_t minimumKernelsRun = GetParam().dtype == DataType::HALF ? 68 : 60;
+    // The pack kernels of a dtype their own graphs ran when last raised: 71 of 79 fp16,
+    // 63 of 80 bf16 (the rest are declined on every rung; their graphs need shapes
+    // packGraphOf does not build).
+    const size_t minimumKernelsRun = GetParam().dtype == DataType::HALF ? 71 : 63;
     everyPackInstanceServingItsGraphMatchesCpuReference(GetParam(), minimumKernelsRun);
 }
 

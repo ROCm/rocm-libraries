@@ -2310,7 +2310,7 @@ _SGPR_SPLIT_SPILL_STATUS = (
 _SGPR_SPLIT_SPILL_ISSUE = "LCOMPILER-3317"
 # The quarantine of _SGPR_SPLIT_SPILL expires as late as the window allows
 # while the compiler fix has no target date.
-_SGPR_SPLIT_SPILL_EXPIRES = "2026-12-26"
+_SGPR_SPLIT_SPILL_EXPIRES = "2027-01-28"
 
 
 QUARANTINED: tuple[QuarantinedTest, ...] = (

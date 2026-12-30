@@ -140,8 +140,8 @@ def _without_dtype(identity):
     )
 
 
-def test_the_catalog_lists_32_kernels_per_dtype_the_same_in_both(packaged_catalog):
-    """10 implicit-GEMM and 22 direct kernels per dtype, and the two dtypes list the
+def test_the_catalog_lists_44_kernels_per_dtype_the_same_in_both(packaged_catalog):
+    """13 implicit-GEMM and 31 direct kernels per dtype, and the two dtypes list the
     same kernels."""
     by_dtype = _by_dtype(packaged_catalog)
     assert sorted(by_dtype) == sorted(tool.DTYPES)
@@ -149,15 +149,15 @@ def test_the_catalog_lists_32_kernels_per_dtype_the_same_in_both(packaged_catalo
         families = collections.Counter(
             i["algorithm"] == "implicit_gemm" for i in identities
         )
-        assert families == {True: 10, False: 22}
+        assert families == {True: 13, False: 31}
 
     assert sorted(map(_without_dtype, by_dtype["fp16"])) == sorted(
         map(_without_dtype, by_dtype["bf16"])
     )
 
 
-def test_the_gfx942_catalog_lists_the_same_144_kernels_per_dtype():
-    """Per dtype: 61 implicit-GEMM kernels, 5 of them group-merged, and 83 direct
+def test_the_gfx942_catalog_lists_the_same_161_kernels_per_dtype():
+    """Per dtype: 64 implicit-GEMM kernels, 8 of them group-merged, and 97 direct
     ones, 18 of them split-C non-grouped; the two dtypes list the same kernels."""
     by_dtype = _by_dtype(
         _packaged(tool.read_dispatcher_instances(_ROCKE, "gfx942"), "gfx942")
@@ -167,18 +167,18 @@ def test_the_gfx942_catalog_lists_the_same_144_kernels_per_dtype():
         map(_without_dtype, by_dtype["bf16"])
     )
     per_dtype = {
-        ("implicit_gemm", True): 5,
+        ("implicit_gemm", True): 8,
         ("implicit_gemm", False): 56,
         ("direct_nongrouped", False): 32,
-        ("direct_depthwise_tiled", False): 26,
+        ("direct_depthwise_tiled", False): 38,
         ("direct_grouped_halo", False): 14,
         ("direct_grouped", False): 3,
-        ("direct_depthwise", False): 5,
-        ("direct_depthwise_col", False): 1,
+        ("direct_depthwise", False): 6,
+        ("direct_depthwise_col", False): 2,
         ("direct_depthwise_spatial", False): 2,
     }
     expected = {"fp16": per_dtype, "bf16": per_dtype}
-    merged_degrees = {"fp16": {4: 1, 8: 3, 16: 1}, "bf16": {4: 1, 8: 3, 16: 1}}
+    merged_degrees = {"fp16": {4: 1, 8: 5, 16: 2}, "bf16": {4: 1, 8: 5, 16: 2}}
     split_c = {"fp16": 18, "bf16": 18}
     for dtype, identities in by_dtype.items():
         assert {i["arch"] for i in identities} == {"gfx942"}
