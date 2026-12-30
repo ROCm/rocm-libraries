@@ -108,6 +108,10 @@ _SYNCSPERBENCHMARK_OPT_OUTS = {
         "validates D after back-to-back joined split launches, run only in the sync loop",
     ),
     SyncsPerBenchmarkOptOut(
+        "common/comm/gfx1250/fused_rs.yaml",
+        "validates D after back-to-back launches, run only in the sync loop",
+    ),
+    SyncsPerBenchmarkOptOut(
         "common/gemm/fp8nfp16mix_hfp8ns.yaml",
         "LibraryLogic requires benchmark data to build the library table",
     ),
