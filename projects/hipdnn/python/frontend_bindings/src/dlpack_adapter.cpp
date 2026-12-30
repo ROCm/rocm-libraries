@@ -82,6 +82,30 @@ std::optional<nb::int_> asIndexInteger(nb::handle value)
     return nb::steal<nb::int_>(index);
 }
 
+// np.int64 and np.uint64 scalars carry pointer values. NumPy 2.6 gave scalars
+// __dlpack__, so they must be matched before the DLPack fallback; a 0-d array is
+// not an np.integer and is still read as data. NumPy is never imported here.
+bool isNumpyIntegerScalar(nb::handle value)
+{
+    const nb::str name("numpy");
+    PyObject* numpy = PyImport_GetModule(name.ptr());
+    if(numpy == nullptr)
+    {
+        if(PyErr_Occurred() != nullptr)
+        {
+            throw nb::python_error();
+        }
+        return false;
+    }
+    const nb::object numpyModule = nb::steal(numpy);
+    const int result = PyObject_IsInstance(value.ptr(), numpyModule.attr("integer").ptr());
+    if(result < 0)
+    {
+        throw nb::python_error();
+    }
+    return result == 1;
+}
+
 std::string dtypeText(const nb::dlpack::dtype& dt)
 {
     return "(code=" + std::to_string(static_cast<int>(dt.code))
@@ -235,6 +259,14 @@ void* toDataPointer(nb::handle value, const std::string& what)
         {
             // NOLINTNEXTLINE(performance-no-int-to-ptr)
             return reinterpret_cast<void*>(nb::cast<uintptr_t>(dataPtr()));
+        }
+    }
+    if(isNumpyIntegerScalar(value))
+    {
+        if(const auto index = asIndexInteger(value))
+        {
+            // NOLINTNEXTLINE(performance-no-int-to-ptr)
+            return reinterpret_cast<void*>(nb::cast<uintptr_t>(*index));
         }
     }
     if(nb::hasattr(value, "__dlpack__"))
