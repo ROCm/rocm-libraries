@@ -39,6 +39,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <random>
 #include <sstream>
@@ -52,11 +53,30 @@ namespace
     using hiptensor_test::ApiObjects;
     using hiptensor_test::ScopedEnvironmentVariable;
 
-    // Selects the KE backend without fallback for the whole test program.
+    // The kernel the last plan took (the KernelName of the plan's log line).
+    std::mutex  gKernelMutex;
+    std::string gLastKernel;
+
+    void logCallback(int32_t, char const*, char const* msg)
+    {
+        std::string const line(msg);
+        auto const        at = line.find("KernelName: ");
+        if(at != std::string::npos)
+        {
+            auto const       begin = at + 12;
+            std::scoped_lock lock(gKernelMutex);
+            gLastKernel = line.substr(begin, line.find(',', begin) - begin);
+        }
+    }
+
+    // Selects the KE backend without fallback for the whole test program, and records the kernel
+    // of each plan.
     struct KeOnly : ::testing::Environment
     {
         void SetUp() override
         {
+            hiptensorLoggerSetCallback(&logCallback);
+            hiptensorLoggerSetMask(HIPTENSOR_LOG_LEVEL_HEURISTICS_TRACE);
 #ifdef _WIN32
             _putenv_s("HIPTENSOR_BACKEND", "ke");
             _putenv_s("HIPTENSOR_BACKEND_FALLBACK", "0");
@@ -322,6 +342,8 @@ namespace
         hiptensorOperator_t              opAB = HIPTENSOR_OP_ADD, opABC = HIPTENSOR_OP_ADD;
         std::vector<double>              scales; // per input
         bool nanInZeroScaled = false; // inputs with a zero scale hold NaN
+        // when set, the kernel the plan must take (a prefix of its name, e.g. "ke-ewt")
+        std::string expectKernel;
 
         std::string describe() const
         {
@@ -378,8 +400,9 @@ namespace
     struct Outcome
     {
         hiptensorStatus_t planStatus = HIPTENSOR_STATUS_SUCCESS;
-        double            worst      = 0;
-        int64_t           checked    = 0;
+        std::string       kernel; // the plan's kernel
+        double            worst   = 0;
+        int64_t           checked = 0;
         std::string       firstBad;
     };
 
@@ -471,7 +494,15 @@ namespace
             return outcome;
         }
         hiptensorPlan_t plan = nullptr;
-        outcome.planStatus   = api.plan(op, plan);
+        {
+            std::scoped_lock lock(gKernelMutex);
+            gLastKernel.clear();
+        }
+        outcome.planStatus = api.plan(op, plan);
+        {
+            std::scoped_lock lock(gKernelMutex);
+            outcome.kernel = gLastKernel;
+        }
         if(outcome.planStatus != HIPTENSOR_STATUS_SUCCESS)
         {
             return outcome;
@@ -712,6 +743,11 @@ namespace
             GTEST_SKIP() << "HIPTENSOR_STATUS_ARCH_MISMATCH: no KE kernels for this device";
         }
         ASSERT_EQ(outcome.planStatus, HIPTENSOR_STATUS_SUCCESS) << c.describe();
+        if(!c.expectKernel.empty())
+        {
+            EXPECT_EQ(outcome.kernel.rfind(c.expectKernel, 0), 0u)
+                << c.describe() << "\nkernel: " << outcome.kernel;
+        }
         gCases++;
         gElements += outcome.checked;
         EXPECT_LE(outcome.worst, 1.0) << c.describe() << "\n" << outcome.firstBad;
@@ -856,6 +892,70 @@ TEST(KeElementwise, PermutationShapes)
             }
             SCOPED_TRACE(c.describe());
             expectPass(c, 99);
+        }
+    }
+}
+
+// Layouts the tiled kernel serves (an input contiguous along another dimension than the output):
+// ragged edges, staged and directly read inputs together, broadcasts, padding, zero-scaled staged
+// inputs, and every row (f64 with its smaller tile).
+TEST(KeElementwise, TiledLayouts)
+{
+    struct Layout
+    {
+        int                           arity;
+        std::vector<int64_t>          extents;
+        std::vector<std::vector<int>> inputModes;
+        bool                          padded;
+    };
+    std::vector<Layout> const layouts = {
+        {1, {200, 130}, {{1, 0}}, false},
+        {1, {17, 300}, {{1, 0}}, true},
+        {1, {70, 33, 50}, {{2, 0, 1}}, false},
+        {1, {16, 5, 16, 3}, {{2, 1, 0, 3}}, true},
+        {2, {96, 80}, {{1, 0}, {0, 1}}, false},
+        {2, {65, 3, 129}, {{2, 1, 0}, {2, 0}}, false},
+        {3, {40, 64, 6}, {{1, 0, 2}, {1, 0, 2}, {0, 1, 2}}, true},
+        {3, {33, 31, 2}, {{1, 0, 2}, {0, 1, 2}, {1, 0}}, false},
+    };
+    ApiObjects   probe;
+    std::mt19937 rng(5);
+    for(auto row : kRows)
+    {
+        if(!supportedOnDevice(probe, row))
+        {
+            continue;
+        }
+        for(auto const& l : layouts)
+        {
+            Case c;
+            c.arity        = l.arity;
+            c.type         = row.type;
+            c.scalarType   = row.scalarType;
+            c.extents      = l.extents;
+            c.inputModes   = l.inputModes;
+            c.padded       = l.padded;
+            c.expectKernel = "ke-ewt";
+            for(int i = 0; i < l.arity; i++)
+            {
+                c.ops.push_back(i == 0 ? HIPTENSOR_OP_NEG : HIPTENSOR_OP_IDENTITY);
+                c.scales.push_back(i == 1 ? -1.0 : 0.5);
+            }
+            c.opAB  = HIPTENSOR_OP_MAX;
+            c.opABC = HIPTENSOR_OP_ADD;
+            SCOPED_TRACE(c.describe());
+            expectPass(c, static_cast<uint32_t>(rng()));
+            if(HasFatalFailure() || IsSkipped())
+            {
+                return;
+            }
+            // the staged input A scaled by zero is not read (its buffer holds NaN)
+            if(l.arity > 1)
+            {
+                c.scales[0]       = 0;
+                c.nanInZeroScaled = true;
+                expectPass(c, static_cast<uint32_t>(rng()));
+            }
         }
     }
 }
