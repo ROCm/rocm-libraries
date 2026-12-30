@@ -135,7 +135,9 @@ namespace
         void checkFp8FnuzRejection(bool forceRocRoller);
 
         // Each case goes through hipblasLtMatmul (null algo), the heuristic and the layout-based
-        // Gemm::setProblem, with the fixture's kSize x kSize buffers.
+        // Gemm and GroupedGemm setProblem, with the fixture's kSize x kSize buffers. A case whose
+        // layouts form a GEMM also goes through the setProblem overloads that take sizes and
+        // leading dimensions; the others cannot be expressed there.
         void checkLayouts(const std::vector<LayoutCase>& cases)
         {
             constexpr size_t kWorkspace = size_t(32) << 20;
@@ -232,6 +234,86 @@ namespace
                     gemm.setProblem(
                         opDesc, &alpha, a, la.get(), b, lb.get(), &beta, c, lc.get(), d, ld.get()),
                     "Gemm::setProblem from layouts");
+
+                // The case is the second of two problems; the first is valid.
+                hipblaslt_ext::GroupedGemm         grouped(handle,
+                                                   call.opA,
+                                                   HIPBLAS_OP_N,
+                                                   kType,
+                                                   kType,
+                                                   kType,
+                                                   kType,
+                                                   HIPBLAS_COMPUTE_32F);
+                std::vector<hipblasLtMatmulDesc_t> descs(2, opDesc);
+                std::vector<void*> alphas(2, &alpha), betas(2, &beta), as(2, a), bs(2, b), cs(2, c),
+                    ds(2, d);
+                std::vector<hipblasLtMatrixLayout_t> las{layout, la.get()}, lbs{layout, lb.get()},
+                    lcs{layout, lc.get()}, lds{layout, ld.get()};
+                expectStatus(
+                    call.want,
+                    grouped.setProblem(descs, alphas, as, las, bs, lbs, betas, cs, lcs, ds, lds),
+                    "GroupedGemm::setProblem from layouts");
+
+                const bool    transA = call.opA != HIPBLAS_OP_N;
+                const int64_t m = call.d.rows, n = call.d.cols;
+                const int64_t k = transA ? call.a.rows : call.a.cols;
+                if((transA ? call.a.cols : call.a.rows) != call.d.rows || call.b.rows != uint64_t(k)
+                   || call.b.cols != call.d.cols || call.c.rows != call.d.rows
+                   || call.c.cols != call.d.cols)
+                    continue;
+                hipblaslt_ext::GemmProblemType type = gemm.getProblemTypes();
+                hipblaslt_ext::GemmEpilogue    epilogue;
+                hipblaslt_ext::GemmInputs      in = inputs();
+                expectStatus(call.want,
+                             gemm.setProblem(m,
+                                             n,
+                                             k,
+                                             1,
+                                             call.a.ld,
+                                             call.b.ld,
+                                             call.c.ld,
+                                             call.d.ld,
+                                             0,
+                                             0,
+                                             0,
+                                             0,
+                                             epilogue,
+                                             in,
+                                             type),
+                             "Gemm::setProblem from sizes");
+
+                hipblaslt_ext::GroupedGemm     groupedSizes(handle,
+                                                        call.opA,
+                                                        HIPBLAS_OP_N,
+                                                        kType,
+                                                        kType,
+                                                        kType,
+                                                        kType,
+                                                        HIPBLAS_COMPUTE_32F);
+                hipblaslt_ext::GemmProblemType groupedType = groupedSizes.getProblemTypes()[0];
+                std::vector<int64_t>           ms{kSize, m}, ns{kSize, n}, ks{kSize, k};
+                std::vector<int64_t>           batches(2, 1), strides(2, 0);
+                std::vector<int64_t>           ldas{kSize, call.a.ld}, ldbs{kSize, call.b.ld};
+                std::vector<int64_t>           ldcs{kSize, call.c.ld}, ldds{kSize, call.d.ld};
+                std::vector<hipblaslt_ext::GemmEpilogue> epilogues(2);
+                std::vector<hipblaslt_ext::GemmInputs>   ins(2, inputs());
+                expectStatus(call.want,
+                             groupedSizes.setProblem(ms,
+                                                     ns,
+                                                     ks,
+                                                     batches,
+                                                     ldas,
+                                                     ldbs,
+                                                     ldcs,
+                                                     ldds,
+                                                     strides,
+                                                     strides,
+                                                     strides,
+                                                     strides,
+                                                     epilogues,
+                                                     ins,
+                                                     groupedType),
+                             "GroupedGemm::setProblem from sizes");
             }
         }
 

@@ -49,15 +49,15 @@ TEST(pre_checkin_partitioned_gemm_contract, MSlicesRoundTo256BytesWithinOnePerce
     SKIP_UNLESS_TESTED_ARCH();
     // fp16, lda = 128 (op T), ldc = ldd = 256: the M offset moves 2 bytes per row in C and D, so
     // the slice is rounded up to 128 rows. It is used only when the last slice is at most 1%
-    // smaller than the others; otherwise the plain size/N split is kept.
+    // smaller than the others; otherwise the plain size/N split is kept. M is at most ldc and ldd.
     struct Case
     {
         size_t  parts;
         int64_t m;
         int64_t wantOffset[3], wantSize[3];
     };
-    const Case cases[] = {{2, 1000, {0, 500, 0}, {500, 500, 0}}, // 512/488 is 4.7% off: plain
-                          {3, 1000, {0, 333, 666}, {333, 333, 334}},
+    const Case cases[] = {{2, 250, {0, 125, 0}, {125, 125, 0}}, // 128/122 is 4.7% off: plain
+                          {3, 250, {0, 83, 166}, {83, 83, 84}}, // 2 * 128 leaves no last slice
                           {2, 255, {0, 128, 0}, {128, 127, 0}}}; // 0.78% off: rounded
     for(auto const& c : cases)
     {
@@ -75,6 +75,19 @@ TEST(pre_checkin_partitioned_gemm_contract, MSlicesRoundTo256BytesWithinOnePerce
             EXPECT_EQ(size, c.wantSize[i]) << c.parts << " partitions, slice " << i;
         }
     }
+}
+
+// Each M slice has 150 rows and fits ldc = ldd = 256, but the whole C and D have 300 and overlap.
+TEST(pre_checkin_partitioned_gemm_contract, LeadingDimensionsMustFitTheWholeMatrix)
+{
+    SKIP_UNLESS_TESTED_ARCH();
+    auto              parts = onDeviceZero(2);
+    auto              gemm  = makeGemm(parts);
+    Operands          op;
+    ReplicatedBuffers buffers(parts, op);
+    EXPECT_EQ(setReplicated(gemm, SplitDim::M, buffers.inputs(), kLdd), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(setReplicated(gemm, SplitDim::M, buffers.inputs(), /*m=*/300),
+              HIPBLAS_STATUS_INVALID_VALUE);
 }
 
 TEST(pre_checkin_partitioned_gemm_contract, GetSliceNeedsAProblem)

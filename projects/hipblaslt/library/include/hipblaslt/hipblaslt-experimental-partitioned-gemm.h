@@ -134,7 +134,8 @@ namespace hipblaslt_experimental
         *  @param[in]
         *  batch_count                      The batch count.
         *  @param[in]
-        *  lda,ldb,ldc,ldd                  The leading dimensions of the matrices.
+        *  lda,ldb,ldc,ldd                  The leading dimensions of the matrices. See
+        * ``HIPBLASLT_MATRIX_LAYOUT_LD`` for the accepted values.
         *  @param[in]
         *  strideA,strideB,strideC,strideD  The batch strides of the matrices.
         *  @param[in]
@@ -192,7 +193,8 @@ namespace hipblaslt_experimental
         *
         *  \retval HIPBLAS_STATUS_SUCCESS           If the problem was set on every partition.
         *  \retval HIPBLAS_STATUS_INVALID_VALUE     If `inputs` does not hold one GemmInputs
-        * per partition, a required pointer is null, a size is not positive, or the split dimension is smaller than the
+        * per partition, a required pointer is null, a size is not positive, a leading dimension
+        * is below the rows of its whole matrix, or the split dimension is smaller than the
         * number of partitions.
         *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     If a partition's device is not a gfx1250
         * (the only architecture PartitionedGemm supports), the types or operations are not

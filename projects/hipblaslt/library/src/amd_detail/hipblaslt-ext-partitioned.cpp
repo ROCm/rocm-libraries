@@ -11,6 +11,7 @@
 
 #include "hipblaslt-ext-inputs.hpp"
 #include "hipblaslt_internal.hpp"
+#include "rocblaslt_mat_utils.hpp"
 #include "utility.hpp"
 
 #include <Tensile/ContractionProblem.hpp>
@@ -527,6 +528,12 @@ namespace hipblaslt_experimental
         if((s.opA != HIPBLAS_OP_N && s.opA != HIPBLAS_OP_T)
            || (s.opB != HIPBLAS_OP_N && s.opB != HIPBLAS_OP_T))
             return HIPBLAS_STATUS_NOT_SUPPORTED;
+        // Each partition's Gemm sees only its slice: an M slice can fit a leading dimension that
+        // the whole matrix does not, so check the whole problem here.
+        if(auto status = validateLeadingDimensions(
+               s.opA, s.opB, m, n, k, lda, ldb, ldc, ldd, HIPBLASLT_ORDER_COL, HIPBLASLT_ORDER_COL);
+           status != rocblaslt_status_continue)
+            return RocBlasLtStatusToHIPStatus(status);
 
         const int64_t bits[4] = {
             elementBits(s.typeA), elementBits(s.typeB), elementBits(s.typeC), elementBits(s.typeD)};

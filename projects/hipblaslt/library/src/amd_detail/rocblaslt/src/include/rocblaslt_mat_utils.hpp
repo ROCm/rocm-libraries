@@ -756,6 +756,107 @@ inline rocblaslt_status validateMatmulArgs(int64_t                       m,
     return rocblaslt_status_continue;
 }
 
+/*******************************************************************************
+ * Validate Matmul Shapes
+ * The layout-based paths take m and n from D and k from op(A). op(A) must be m x k,
+ * op(B) k x n and C m x n. validateMatmulArgs receives only m, n and k, so it cannot
+ * check this.
+ ******************************************************************************/
+inline rocblaslt_status validateMatmulShapes(hipblasOperation_t            opA,
+                                             hipblasOperation_t            opB,
+                                             int64_t                       m,
+                                             int64_t                       n,
+                                             int64_t                       k,
+                                             const rocblaslt_matrix_layout matA,
+                                             const rocblaslt_matrix_layout matB,
+                                             const rocblaslt_matrix_layout matC)
+{
+    const int64_t rows_op_a = static_cast<int64_t>(opA == HIPBLAS_OP_N ? matA->m : matA->n);
+    const int64_t rows_op_b = static_cast<int64_t>(opB == HIPBLAS_OP_N ? matB->m : matB->n);
+    const int64_t cols_op_b = static_cast<int64_t>(opB == HIPBLAS_OP_N ? matB->n : matB->m);
+    const int64_t rows_c    = static_cast<int64_t>(matC->m);
+    const int64_t cols_c    = static_cast<int64_t>(matC->n);
+    if(rows_op_a == m && rows_op_b == k && cols_op_b == n && rows_c == m && cols_c == n)
+        return rocblaslt_status_continue;
+
+    log_error(__func__,
+              "matrix layouts do not form a GEMM: op(A) must be m x k, op(B) k x n, "
+              "and C and D m x n",
+              "m",
+              m,
+              "n",
+              n,
+              "k",
+              k,
+              "rows_op_a",
+              rows_op_a,
+              "rows_op_b",
+              rows_op_b,
+              "cols_op_b",
+              cols_op_b,
+              "rows_c",
+              rows_c,
+              "cols_c",
+              cols_c);
+    return rocblaslt_status_invalid_size;
+}
+
+/*******************************************************************************
+ * Validate Leading Dimensions
+ * A column-major leading dimension below the rows overlaps the columns. Accepted:
+ * 0 for A, B or C, which reads every column from the same storage (D is written, so it
+ * may not), and any value for a matrix with one column, which does not use it. Swizzled
+ * orders ignore the leading dimension. validateMatmulArgs does not know the orders, so
+ * its callers run this check after it.
+ ******************************************************************************/
+inline rocblaslt_status validateLeadingDimensions(hipblasOperation_t opA,
+                                                  hipblasOperation_t opB,
+                                                  int64_t            m,
+                                                  int64_t            n,
+                                                  int64_t            k,
+                                                  int64_t            lda,
+                                                  int64_t            ldb,
+                                                  int64_t            ldc,
+                                                  int64_t            ldd,
+                                                  hipblasLtOrder_t   orderA,
+                                                  hipblasLtOrder_t   orderB,
+                                                  hipblasLtOrder_t   orderC = HIPBLASLT_ORDER_COL,
+                                                  hipblasLtOrder_t   orderD = HIPBLASLT_ORDER_COL)
+{
+    const bool    transA = opA != HIPBLAS_OP_N;
+    const bool    transB = opB != HIPBLAS_OP_N;
+    const int64_t rows_a = transA ? k : m, cols_a = transA ? m : k;
+    const int64_t rows_b = transB ? n : k, cols_b = transB ? k : n;
+
+    auto overlaps = [](int64_t rows, int64_t cols, int64_t ld, hipblasLtOrder_t order) {
+        return order == HIPBLASLT_ORDER_COL && cols > 1 && ld < rows;
+    };
+    if(!(lda != 0 && overlaps(rows_a, cols_a, lda, orderA))
+       && !(ldb != 0 && overlaps(rows_b, cols_b, ldb, orderB))
+       && !(ldc != 0 && overlaps(m, n, ldc, orderC)) && !overlaps(m, n, ldd, orderD))
+        return rocblaslt_status_continue;
+
+    log_error(__func__,
+              "a leading dimension is below the rows of its matrix",
+              "rows_a",
+              rows_a,
+              "lda",
+              lda,
+              "rows_b",
+              rows_b,
+              "ldb",
+              ldb,
+              "rows_c",
+              m,
+              "ldc",
+              ldc,
+              "rows_d",
+              m,
+              "ldd",
+              ldd);
+    return rocblaslt_status_invalid_size;
+}
+
 inline rocblaslt_status
     rocblaslt_epilogue_valid_args(const rocblaslt_epilogue& epilogue,
                                   const int64_t&            num_rows_e,
@@ -987,71 +1088,25 @@ inline rocblaslt_status rocblaslt_matmul_valid_args(const rocblaslt_matmul_desc 
                                             matmul_descr->pointermode,
                                             matmul_descr->scale_type);
 
-    // m and n come from D and k from op(A); op(A), op(B) and C must agree with them.
     if(matmul_status == rocblaslt_status_continue || matmul_status == rocblaslt_status_success)
     {
-        const int64_t rows_op_a = (opA == HIPBLAS_OP_N) ? num_rows_a : num_cols_a;
-        const int64_t rows_op_b = static_cast<int64_t>(opB == HIPBLAS_OP_N ? matB->m : matB->n);
-        const int64_t cols_op_b = static_cast<int64_t>(opB == HIPBLAS_OP_N ? matB->n : matB->m);
-        const int64_t rows_c    = static_cast<int64_t>(matC->m);
-        const int64_t cols_c    = static_cast<int64_t>(matC->n);
-        if(rows_op_a != m || rows_op_b != k || cols_op_b != n || rows_c != m || cols_c != n)
-        {
-            log_error(__func__,
-                      "matrix layouts do not form a GEMM: op(A) must be m x k, op(B) k x n, "
-                      "and C and D m x n",
-                      "m",
-                      m,
-                      "n",
-                      n,
-                      "k",
-                      k,
-                      "rows_op_a",
-                      rows_op_a,
-                      "rows_op_b",
-                      rows_op_b,
-                      "cols_op_b",
-                      cols_op_b,
-                      "rows_c",
-                      rows_c,
-                      "cols_c",
-                      cols_c);
-            matmul_status = rocblaslt_status_invalid_size;
-        }
-    }
-
-    // A column-major leading dimension below the rows overlaps the columns. An input may use 0
-    // to read every column from the same storage; D is written, so it may not.
-    auto ldOverlaps = [](rocblaslt_matrix_layout mat, bool input) {
-        if(mat->order != HIPBLASLT_ORDER_COL || mat->n <= 1 || mat->m == 0)
-            return false;
-        if(input && mat->ld == 0)
-            return false;
-        return mat->ld < static_cast<int64_t>(mat->m);
-    };
-    if((matmul_status == rocblaslt_status_continue || matmul_status == rocblaslt_status_success)
-       && (ldOverlaps(matA, true) || ldOverlaps(matB, true) || ldOverlaps(matC, true)
-           || ldOverlaps(matD, false)))
-    {
-        log_error(__func__,
-                  "a leading dimension is below the rows of its matrix",
-                  "rows_a",
-                  matA->m,
-                  "lda",
-                  matA->ld,
-                  "rows_b",
-                  matB->m,
-                  "ldb",
-                  matB->ld,
-                  "rows_c",
-                  matC->m,
-                  "ldc",
-                  matC->ld,
-                  "rows_d",
-                  matD->m,
-                  "ldd",
-                  matD->ld);
-        matmul_status = rocblaslt_status_invalid_size;
+        auto layout_status = validateMatmulShapes(opA, opB, m, n, k, matA, matB, matC);
+        if(layout_status == rocblaslt_status_continue)
+            layout_status = validateLeadingDimensions(opA,
+                                                      opB,
+                                                      m,
+                                                      n,
+                                                      k,
+                                                      lda,
+                                                      ldb,
+                                                      ldc,
+                                                      ldd,
+                                                      matA->order,
+                                                      matB->order,
+                                                      matC->order,
+                                                      matD->order);
+        if(layout_status != rocblaslt_status_continue)
+            matmul_status = layout_status;
     }
 
     const void* alphaVecPtr
