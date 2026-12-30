@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import pytest
 
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
+
 from kernels.common.conv_direct_dw_wgrad import (
     DwWgradFoldSpec,
     build_dw_wgrad_fold,
@@ -221,7 +223,7 @@ def test_engines_agree_on_specs():
     channels), over the AOT grid and every rejected spec, on gfx1250 and on
     gfx950 and gfx1201 (which refuse all of them: wave64, and no WMMA
     16x16x32)."""
-    eng = pytest.importorskip("rocke_library_engine")
+    eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
     grid_specs = _grid_specs()
     assert len(grid_specs) == 2 * 4 * 72
     rejected = _rejected_specs()
@@ -255,7 +257,7 @@ def test_engines_agree_on_specs():
 def test_binding_rejects_bad_input():
     """A missing, mistyped or partial problem raises instead of reading as
     the zero default; a rejected spec does not lower."""
-    eng = pytest.importorskip("rocke_library_engine")
+    eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
     from kernels.conv.engine_bridge import conv_direct_grouped_wgrad_wmma_spec_to_dict
 
     good = conv_direct_grouped_wgrad_wmma_spec_to_dict(
@@ -292,7 +294,7 @@ def test_binding_rejects_bad_input():
     ],
 )
 def test_engines_serialize_the_same_ir(pkw, knobs):
-    eng = pytest.importorskip("rocke_library_engine")
+    eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
     from kernels.conv.engine_bridge import conv_direct_grouped_wgrad_wmma_spec_to_dict
     from rocke.core.ir_serialize import serialize
 

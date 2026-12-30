@@ -63,6 +63,7 @@ testing instructions:
 | **`TESTING.md`** (this file) | strategy, pre-merge validation, CI replay, what proves what | "how is rocKE tested, and why this way?" |
 | [**`platform/tests/README.md`**](platform/tests/README.md) | inventory — what test lives where, exact counts, the CTest target names | "which file covers X? what exactly runs?" |
 | [**`platform/dsl_docs/development/testing.md`**](platform/dsl_docs/development/testing.md) | how to run & debug tests locally | "how do I run this / why did it fail?" |
+| [**`library/tests/CONV_CHECKS.md`**](library/tests/CONV_CHECKS.md) | the conv checks: one local command per run size, kernel health, coverage | "I changed a conv kernel: what do I run?" |
 
 **Scope: the whole rocKE engine** — both the `platform/` tree (core engines, IR,
 dispatch) and the `library/` tree (the operation-specific kernel surface). Platform vs.
@@ -1540,6 +1541,13 @@ every GPU pytest entry also loads `rocke.tests.differential_engines`, which
 sets `ROCKE_BACKEND=both`: its tests run the kernels the Python engine builds,
 which the provider ships, and each lowering fails when the C++ engine's output
 differs.
+
+**Before a push.** `python tools/ci_forecast.py --install <prefix>` runs, on an
+install of the branch, the `rocke-*` hooks on the change and this check, and
+says which failures the branch introduced and which the base already has
+(exactly with `--base-install <base prefix>`), with the commands that fix them;
+`--fix scale` or `--fix local-run` applies the re-record. Its docstring says
+what it runs and what it cannot forecast.
 
 #### Which engine lowers an installed entry's kernels
 

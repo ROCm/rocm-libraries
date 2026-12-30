@@ -18,6 +18,8 @@ import re
 import unittest
 from dataclasses import replace
 
+from rocke.tests.lanes import BUILD_VARIANT, skip_until
+
 
 def _spec(dtype="fp16", **kw):
     from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
@@ -410,7 +412,7 @@ class TestFwdPrefetchGlobalRegsCrossEngine(unittest.TestCase):
         try:
             self.eng = import_engine(ENGINE_MODULE)
         except BackendError as e:
-            self.skipTest(f"C++ engine not importable: {e}")
+            skip_until(BUILD_VARIANT, reason=f"C++ engine not importable: {e}")
 
     def _lower_cpp(self, spec):
         from kernels.conv.engine_bridge import conv_implicit_gemm_spec_to_dict

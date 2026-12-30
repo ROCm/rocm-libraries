@@ -20,6 +20,8 @@ import unittest
 
 import pytest
 
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
+
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_direct_wgrad_wmma import (
     DirectWgradWmmaSpec,
@@ -234,7 +236,7 @@ class TestWgradWmmaEngines(unittest.TestCase):
     def test_engines_agree_on_specs(self):
         """Validity, reason, kernel name, launch geometry and LDS size agree
         over every cell of the AOT grid and a set of rejected specs."""
-        eng = pytest.importorskip("rocke_library_engine")
+        eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
         from kernels.conv.engine_bridge import conv_direct_wgrad_wmma_spec_to_dict
 
         specs = self._aot_specs()
@@ -302,7 +304,7 @@ class TestWgradWmmaEngines(unittest.TestCase):
         self.assertEqual(n_ok, n_grid + 6)
 
     def test_serialized_ir_matches(self):
-        eng = pytest.importorskip("rocke_library_engine")
+        eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
         from kernels.conv.engine_bridge import conv_direct_wgrad_wmma_spec_to_dict
         from rocke.core.ir_serialize import serialize
 
@@ -329,7 +331,7 @@ class TestWgradWmmaEngines(unittest.TestCase):
     def test_binding_rejects_bad_input(self):
         """A rejected spec has no launch geometry and refuses to lower with
         Python's message; a missing, mistyped or partial problem raises."""
-        eng = pytest.importorskip("rocke_library_engine")
+        eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
         from kernels.conv.engine_bridge import conv_direct_wgrad_wmma_spec_to_dict
 
         spec = DirectWgradWmmaSpec(problem=_problem(), tiles_k=3)

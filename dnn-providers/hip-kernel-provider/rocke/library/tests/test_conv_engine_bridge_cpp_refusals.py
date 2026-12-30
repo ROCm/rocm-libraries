@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import pytest
 
+from rocke.tests.lanes import BUILD_VARIANT, skip_until
+
 from kernels.common._conv_implicit_gemm_common import ConvProblem
 from kernels.common.conv_implicit_gemm import ImplicitGemmConvSpec
 from kernels.conv import engine_bridge as eb
@@ -32,7 +34,7 @@ def _engine():
     try:
         return import_engine(eb.ENGINE_MODULE)
     except BackendError as e:
-        pytest.skip(f"C++ engine not importable: {e}")
+        skip_until(BUILD_VARIANT, reason=f"C++ engine not importable: {e}")
 
 
 def _patch_spec(**kw) -> ImplicitGemmConvSpec:

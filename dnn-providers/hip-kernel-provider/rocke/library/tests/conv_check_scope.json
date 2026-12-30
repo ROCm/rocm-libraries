@@ -1,0 +1,246 @@
+{
+  "comment": [
+    "What tests/conv_check.py treats as a conv test, and what its smoke size runs.",
+    "A conv file is a test file under one of conv_files.roots whose name matches",
+    "name_pattern, or one of whose imports (a module path, or a module a",
+    "from-import names) has a dotted part matching import_part_pattern; then",
+    "less exclude, plus include (paths relative to rocke/). A conv entry is a",
+    "registered CTest entry that selects a conv file, or a non-pytest entry whose",
+    "name matches conv_entry_pattern. smoke lists node-id prefixes (relative to",
+    "rocke/): host ones run on any machine, each numeric one checks one family",
+    "on the arches it names. expected_skips lists skip reasons (regular",
+    "expressions) that are facts about the machine although they name no lane."
+  ],
+  "conv_files": {
+    "roots": [
+      "library/tests",
+      "platform/tests"
+    ],
+    "name_pattern": "conv(?!er)|wgrad|dgrad|winograd|img2col|depthwise|nchw|streamk|^test_direct_|^test_fwd_small|^test_fwd_merge|^test_kernel_label",
+    "import_part_pattern": "^(?!\\w*conver)\\w*(conv|winograd|wgrad|dgrad|depthwise|nchw)\\w*$",
+    "include": [],
+    "exclude": []
+  },
+  "conv_entry_pattern": "(^|_)conv(_|$)",
+  "smoke": {
+    "host": [
+      "library/tests/test_conv_problem_reference.py",
+      "library/tests/test_conv_spec_flags.py",
+      "library/tests/test_conv_split_k_planner.py",
+      "library/tests/test_direct_wgrad_refusals.py",
+      "library/tests/test_conv_direct_nchw_validation.py",
+      "library/tests/test_conv_tf32_validate_gate.py",
+      "library/tests/test_nchw_conv_ref.py",
+      "library/tests/test_conv_mma_operand_roles.py",
+      "library/tests/test_conv_batch_and_miopen_parse.py",
+      "library/tests/dispatch/test_grouped_conv_dispatch.py",
+      "platform/tests/numeric/test_conv_reference.py"
+    ],
+    "numeric": [
+      {
+        "family": "implicit GEMM forward",
+        "arches": [
+          "gfx942",
+          "gfx950"
+        ],
+        "algorithms": [
+          "implicit_gemm"
+        ],
+        "tests": [
+          "library/tests/test_conv_fwd_correctness.py::TestConvFwdCorrectness::test_pipeline_basic"
+        ]
+      },
+      {
+        "family": "implicit GEMM dgrad",
+        "arches": [
+          "gfx942",
+          "gfx950"
+        ],
+        "algorithms": [
+          "implicit_gemm"
+        ],
+        "tests": [
+          "library/tests/test_conv_dgrad_correctness.py::TestConvDgradCorrectness::test_fp16_stride1"
+        ]
+      },
+      {
+        "family": "implicit GEMM wgrad",
+        "arches": [
+          "gfx942",
+          "gfx950"
+        ],
+        "algorithms": [
+          "implicit_gemm"
+        ],
+        "tests": [
+          "library/tests/test_conv_wgrad_correctness.py::TestConvWgradCorrectness::test_pipeline_basic"
+        ]
+      },
+      {
+        "family": "direct forward, non-grouped MFMA",
+        "arches": [
+          "gfx950"
+        ],
+        "algorithms": [
+          "direct_nongrouped"
+        ],
+        "tests": [
+          "library/tests/test_direct_fwd_flex_mfma.py::test_forward_matches_the_reference[3-3-1-1-2-1-1-256-1-2-19-21-192-136-fp16]"
+        ]
+      },
+      {
+        "family": "direct depthwise forward, windowed",
+        "arches": [
+          "gfx950"
+        ],
+        "algorithms": [
+          "direct_depthwise_win",
+          "direct_grouped_halo"
+        ],
+        "tests": [
+          "library/tests/test_direct_grouped_dw_gfx950.py::test_win_forward_matches_the_reference[f_swz_xcd-fp16]"
+        ]
+      },
+      {
+        "family": "direct depthwise forward, spatial row tiles",
+        "arches": [
+          "gfx950"
+        ],
+        "algorithms": [
+          "direct_depthwise_spatial",
+          "direct_depthwise_tiled",
+          "direct_depthwise_col"
+        ],
+        "tests": [
+          "library/tests/test_direct_grouped_dw_gfx950.py::test_spatial_row_tiles_match_the_reference[g16_k3_bh64-fp16]"
+        ]
+      },
+      {
+        "family": "direct depthwise dgrad, windowed",
+        "arches": [
+          "gfx950"
+        ],
+        "algorithms": [
+          "direct_depthwise_dgrad_win",
+          "direct_depthwise_dgrad"
+        ],
+        "tests": [
+          "library/tests/test_direct_grouped_dw_gfx950.py::test_win_dgrad_matches_the_reference[d_s2-fp16]"
+        ]
+      },
+      {
+        "family": "direct grouped dgrad MFMA",
+        "arches": [
+          "gfx950"
+        ],
+        "algorithms": [
+          "direct_grouped_dgrad_mfma",
+          "direct_grouped_dgrad_fused",
+          "direct_dgrad_mfma_rtc"
+        ],
+        "tests": [
+          "library/tests/test_direct_grouped_dw_gfx950.py::test_pp_grouped_dgrad_matches_the_reference[g4_c56-fp16]",
+          "library/tests/test_direct_dgrad_pp_mfma.py::test_dgrad_matches_the_reference[3-128-136-96-fp16]"
+        ]
+      },
+      {
+        "family": "direct grouped dgrad 4c",
+        "arches": [
+          "gfx942",
+          "gfx950"
+        ],
+        "algorithms": [
+          "direct_grouped_dgrad_4c"
+        ],
+        "tests": [
+          "library/tests/test_conv_dgrad_4c.py::Test4cBf16Fprop::test_bf16_fprop"
+        ]
+      },
+      {
+        "family": "direct wgrad tiled and gather",
+        "arches": [
+          "gfx950"
+        ],
+        "algorithms": [
+          "direct_wgrad_tiled",
+          "direct_wgrad_gather"
+        ],
+        "tests": [
+          "library/tests/test_direct_wgrad_tiled_gather.py::test_wgrad_matches_the_reference[plain-direct_wgrad_tiled-fp16]",
+          "library/tests/test_direct_wgrad_tiled_gather.py::test_wgrad_matches_the_reference[gather-direct_wgrad_gather-fp16]"
+        ]
+      },
+      {
+        "family": "direct depthwise wgrad MFMA and LDS",
+        "arches": [
+          "gfx950"
+        ],
+        "algorithms": [
+          "direct_wgrad_dw_mfma",
+          "direct_wgrad_grouped_mfma",
+          "direct_wgrad_dw",
+          "direct_wgrad_dw_cols"
+        ],
+        "tests": [
+          "library/tests/test_direct_grouped_dw_gfx950.py::test_wgrad_mfma_matches_the_reference[s2_k3-fp16]",
+          "library/tests/test_direct_grouped_dw_gfx950.py::test_wgrad_lds_matches_the_reference[ch4_k5-fp16]"
+        ]
+      },
+      {
+        "family": "native NCHW direct forward",
+        "arches": [
+          "gfx950"
+        ],
+        "algorithms": [],
+        "tests": [
+          "library/tests/test_conv_direct_nchw_fwd.py::TestFwdNchwGpu::test_3x3_stride1"
+        ]
+      },
+      {
+        "family": "packaged AOT forward",
+        "arches": [
+          "gfx950"
+        ],
+        "algorithms": [],
+        "tests": [
+          "library/tests/test_convolution_forward_aot_numeric.py::test_one_packaged_binary_computes_every_served_problem_on_gpu[implicit_gemm_bf16_t128x128_v8_async]"
+        ]
+      },
+      {
+        "family": "Winograd forward (WMMA)",
+        "arches": [
+          "gfx1250"
+        ],
+        "algorithms": [],
+        "tests": [
+          "library/tests/test_conv_winograd_fwd_gpu.py::test_winograd_fwd_gpu[f2_fp16_p1]"
+        ]
+      },
+      {
+        "family": "direct forward WMMA",
+        "arches": [
+          "gfx1250"
+        ],
+        "algorithms": [
+          "direct_fwd_wmma"
+        ],
+        "tests": [
+          "library/tests/test_direct_fwd_wmma.py::TestFwdWmmaGpu::test_cases"
+        ]
+      },
+      {
+        "family": "direct dgrad WMMA",
+        "arches": [
+          "gfx1250"
+        ],
+        "algorithms": [
+          "direct_dgrad_wmma"
+        ],
+        "tests": [
+          "library/tests/test_direct_dgrad_wmma.py::TestDgradWmmaGpu::test_cases"
+        ]
+      }
+    ]
+  },
+  "expected_skips": []
+}

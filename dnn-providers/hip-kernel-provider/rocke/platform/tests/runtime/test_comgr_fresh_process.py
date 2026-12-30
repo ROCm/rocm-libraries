@@ -31,6 +31,14 @@ from rocke.tests.arch_marks import COVERED_ARCHES
 PKG_ROOT = str(Path(comgr.__file__).resolve().parents[2])
 
 
+@pytest.fixture(autouse=True)
+def uncached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests are of the compile itself (the child, its cap, its errors):
+    the code-object cache (``ROCKE_HSACO_CACHE``) would answer them without
+    one."""
+    monkeypatch.delenv(comgr.HSACO_CACHE_ENV, raising=False)
+
+
 @pytest.fixture
 def no_lib(monkeypatch: pytest.MonkeyPatch) -> None:
     """No comgr is loaded in this process: the parent's own checks pass."""

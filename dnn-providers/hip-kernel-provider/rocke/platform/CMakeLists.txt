@@ -791,11 +791,13 @@ if(ROCKE_INSTALL_TESTS)
     # The per-entry time check judges the installed registration against the CI
     # shard budgets, from the entry times recorded beside it. Staged with the
     # other test tools when the top-level tools/ sibling exists; the entry that
-    # runs it is registered below on the same condition.
+    # runs it is registered below on the same condition. The CI forecast that
+    # reads its failures goes with it, for tests/tools/test_ci_forecast.py.
     set(_ROCKE_ENTRY_TIME_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_entry_times.py")
     if(EXISTS "${_ROCKE_ENTRY_TIME_CHECK}")
       install(FILES "${_ROCKE_ENTRY_TIME_CHECK}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/entry_times.json"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/ci_forecast.py"
               DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/tools")
     endif()
 

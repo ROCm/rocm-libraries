@@ -19,6 +19,8 @@ import unittest
 
 import pytest
 
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
+
 from kernels.common.conv_direct_dw_wgrad_wmma import (
     DwWgradWmmaSpec,
     build_dw_wgrad_wmma,
@@ -188,7 +190,7 @@ class TestDwWgradWmmaEngines(unittest.TestCase):
         """The C++ engine's validator, kernel name, grid and LDS size match
         Python's over the AOT grid (the 1x31 per-axis rows included) and the
         rejected and extra specs above, on gfx1250 and gfx950."""
-        eng = pytest.importorskip("rocke_library_engine")
+        eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
         from kernels.conv.engine_bridge import conv_direct_dw_wgrad_wmma_spec_to_dict
 
         specs = _aot_specs()
@@ -211,7 +213,7 @@ class TestDwWgradWmmaEngines(unittest.TestCase):
                     self.assertEqual(tuple(grid), spec.grid())
 
     def test_engines_serialize_the_same_ir(self):
-        eng = pytest.importorskip("rocke_library_engine")
+        eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
         from kernels.conv.engine_bridge import conv_direct_dw_wgrad_wmma_spec_to_dict
         from rocke.core.ir_serialize import serialize
 
@@ -232,7 +234,7 @@ class TestDwWgradWmmaEngines(unittest.TestCase):
             self.assertEqual(got, want, spec.kernel_name())
 
     def test_engines_refuse_to_build_the_same_specs(self):
-        eng = pytest.importorskip("rocke_library_engine")
+        eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
         from kernels.conv.engine_bridge import conv_direct_dw_wgrad_wmma_spec_to_dict
 
         for pkw, knobs, why in _REJECTED[:3]:

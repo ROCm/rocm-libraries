@@ -2985,7 +2985,10 @@ class TestDirectConvWgradCorrectness(unittest.TestCase):
         wave_tiles_c=2 put two 16-wide tiles in one wave on each axis.
         """
         if GPU_ARCH != "gfx1250":
-            self.skipTest(f"image_per_block is wave32-only; running on {GPU_ARCH}")
+            skip_needing_arch(
+                ("gfx1250",),
+                reason=f"image_per_block is wave32-only; running on {GPU_ARCH}",
+            )
         shapes = [
             s
             for s in _WGRAD_SHAPES
@@ -3029,7 +3032,10 @@ class TestDirectConvWgradCorrectness(unittest.TestCase):
         tile's strip past the right edge, which needs a zero TDM extent.
         """
         if GPU_ARCH != "gfx1250":
-            self.skipTest(f"image_per_block is wave32-only; running on {GPU_ARCH}")
+            skip_needing_arch(
+                ("gfx1250",),
+                reason=f"image_per_block is wave32-only; running on {GPU_ARCH}",
+            )
         shapes = [
             s for s in _WGRAD_SHAPES if s.id in ("wg_g1_c48k192", "wg_oddW37", "wg_5x5")
         ]
@@ -3100,7 +3106,9 @@ class TestDirectConvWgradCorrectness(unittest.TestCase):
         vec_x, the first and last images exercise the gathering edge loops.
         """
         if GPU_ARCH != "gfx1250":
-            self.skipTest(f"small_c is wave32-only; running on {GPU_ARCH}")
+            skip_needing_arch(
+                ("gfx1250",), reason=f"small_c is wave32-only; running on {GPU_ARCH}"
+            )
         shapes = [
             _Shape(
                 "sc_c3_3x3s2", N=3, H=17, W=23, groups=1, cpg=3, kpg=24, PAD=1, stride=2
@@ -4201,7 +4209,10 @@ _AOT_WGRAD_W32_CASES = [
 
 @unittest.skipUnless(
     not _WGRAD_SKIP_REASON and GPU_ARCH == "gfx1250",
-    _WGRAD_SKIP_REASON or "the grouped WMMA wgrad is wave32 (gfx1250) only",
+    _WGRAD_SKIP_REASON
+    or arch_skip_reason(
+        ("gfx1250",), "the grouped WMMA wgrad is wave32 (gfx1250) only"
+    ),
 )
 class TestDirectWgradAotWave32Correctness(unittest.TestCase):
     """The wave32-only direct wgrad kernels of the AOT sweep (grouped and dense WMMA)."""
@@ -4328,7 +4339,10 @@ def _run_dw_wgrad_wmma_one(arch: str, problem, knobs: dict) -> float:
 
 @unittest.skipUnless(
     not _WGRAD_SKIP_REASON and GPU_ARCH == "gfx1250",
-    _WGRAD_SKIP_REASON or "the Toeplitz WMMA depthwise wgrad is gfx1250 only",
+    _WGRAD_SKIP_REASON
+    or arch_skip_reason(
+        ("gfx1250",), "the Toeplitz WMMA depthwise wgrad is gfx1250 only"
+    ),
 )
 class TestDirectDepthwiseWgradWmmaCorrectness(unittest.TestCase):
     """The Toeplitz WMMA depthwise wgrad (7x7, and 1x31 with its own column

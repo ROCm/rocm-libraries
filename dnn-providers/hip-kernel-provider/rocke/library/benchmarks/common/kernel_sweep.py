@@ -754,10 +754,14 @@ def compile_jobs(
         # Work handed over from a pool that broke (see below).
         carry: List[Tuple[str, tuple]] = []
         restarts = 0
+        # No more workers than jobs to emit: each is a fork of this process,
+        # and a pool forks all of them up front, so a call with a handful of
+        # jobs would otherwise pay one fork per CPU.
+        workers = min(jobs, len(pending))
         while True:
             broken: List[Tuple[str, tuple]] = []
             with ProcessPoolExecutor(
-                max_workers=jobs, initializer=_worker_init
+                max_workers=workers, initializer=_worker_init
             ) as pool:
                 futures: Dict = {}
 

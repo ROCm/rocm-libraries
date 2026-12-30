@@ -118,10 +118,17 @@ def pytest_configure(config):
     tests that need the package fail on it themselves, the others still run
     (the same rule as ``_restore_attention_arch_state`` below). It also
     installs what every rocKE pytest root installs
-    (``rocke.tests.pytest_roots``)."""
+    (``rocke.tests.pytest_roots``), and with ``ROCKE_RUN_RECORDS_DIR`` set the
+    kernel recorder of the conv coverage map."""
     from rocke.tests.pytest_roots import configure_pytest_root
 
     configure_pytest_root(config, _TESTROOT, "library/tests")
+    if os.environ.get("ROCKE_RUN_RECORDS_DIR"):
+        # What each test built, compiled and launched, for the conv coverage
+        # map (tests/_conv_kernel_records.py); unset, nothing is loaded.
+        from tests._conv_kernel_records import register
+
+        register(config)
     try:
         from kernels.common.attention_bwd_comgr import pin_comgr_cache
     except Exception as exc:  # noqa: BLE001 - see the docstring
