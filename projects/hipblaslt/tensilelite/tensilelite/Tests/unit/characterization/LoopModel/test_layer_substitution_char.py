@@ -117,7 +117,7 @@ def test_opaque_id_gir_reaches_contract_and_emit_plan():
     )
     assert set(result.emit_plan) == {"node_17", EXIT}
     assert result.emit_plan[EXIT] == []
-    assert result.contract.actions
+    assert result.frame.actions
     assert result.program.blocks["node_17"].block_role == BlockRole()
 
 
@@ -135,5 +135,5 @@ def test_injected_program_passes_end_to_end_without_decoder(monkeypatch):
         verify=True,
     )
     assert not check_plan(result.program)
-    assert result.contract.generations
+    assert result.frame.contract.generations
     assert any(result.emit_plan.values())
