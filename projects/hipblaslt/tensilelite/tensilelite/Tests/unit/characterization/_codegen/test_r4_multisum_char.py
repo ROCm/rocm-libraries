@@ -38,9 +38,8 @@ CPU-only.  No GPU, no compile.  Uses the rocisa singleton for rocIsa init +
 a real ``RegisterPool`` for SGPR allocation (required by ``allocTmpSgpr``).
 """
 
-import shutil
-
 import pytest
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -54,7 +53,7 @@ def _init_rocisa_gfx942():
     import rocisa
 
     ri = rocisa.rocIsa.getInstance()
-    asmpath = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+    asmpath = cxx_compiler()
     ri.init((9, 4, 2), asmpath)
     ri.setKernel((9, 4, 2), 64)
     return ri

@@ -499,7 +499,9 @@ namespace rocalution
                              double          tolerance,
                              int*            niter,
                              double*         history);
-        /** \brief Perform LU factorization */
+        /** \brief Perform LU factorization without pivoting.
+         *  \details A zero pivot encountered during factorization is a fatal error.
+         */
         ROCALUTION_EXPORT
         void LUFactorize(void);
 

@@ -43,6 +43,46 @@ namespace rocwmma
 
 #if !defined(__HIPCC_RTC__)
 
+    namespace detail
+    {
+        // Convert double to bfloat16_t, rounding once to nearest even.
+        // hip_bfloat16 has only a float constructor, and rounding to float
+        // and then to bfloat16 can round twice: 1 + 2^-8 + 2^-40 becomes 1
+        // instead of 1 + 2^-7. Round to float with round-to-odd instead:
+        // float has 16 more mantissa bits than bfloat16, so the odd bit only
+        // records that bits were lost, can never form a bfloat16 tie, and the
+        // final float -> bfloat16 rounding gives the correctly rounded result.
+        __host__ __device__ inline bfloat16_t double_to_bfloat16(double value)
+        {
+            if(__builtin_isnan(value))
+            {
+                return bfloat16_t(static_cast<float>(value));
+            }
+
+            // Inf, and finite values beyond the float range, which are also
+            // beyond the largest bfloat16 and round to Inf.
+            if(__builtin_fabs(value) > static_cast<double>(FLT_MAX))
+            {
+                return bfloat16_t(value < 0.0 ? -HUGE_VALF : HUGE_VALF);
+            }
+
+            float result = static_cast<float>(value);
+            if(static_cast<double>(result) != value)
+            {
+                Fp32Bits bits(result);
+                if(__builtin_fabs(static_cast<double>(result)) > __builtin_fabs(value))
+                {
+                    // Rounded away from zero: step back toward zero
+                    bits.i32 -= 1u;
+                }
+                bits.i32 |= 1u;
+                result = bits.f32;
+            }
+            return bfloat16_t(result);
+        }
+
+    } // namespace detail
+
     ////////////////////////////////////////////////////////////////////////
     ///////////  rocwmma::hfloat16_t host and device conversions  //////////
     ////////////////////////////////////////////////////////////////////////
@@ -51,8 +91,12 @@ namespace rocwmma
               enable_if_t<!is_same_v<Incoming, Outgoing>, int> = 0>
     __host__ __device__ inline Outgoing convert(const Incoming& value)
     {
+        if constexpr(is_same_v<Outgoing, bfloat16_t> && is_same_v<Incoming, float64_t>)
+        {
+            return detail::double_to_bfloat16(value);
+        }
 #if !ROCWMMA_NO_HALF
-        if constexpr(is_same_v<Outgoing, hfloat16_t>)
+        else if constexpr(is_same_v<Outgoing, hfloat16_t>)
         {
 
 #if defined(__HIP_NO_HALF_CONVERSIONS__)
@@ -72,8 +116,8 @@ namespace rocwmma
             return static_cast<Outgoing>(value);
 #endif // defined(__HIP_NO_HALF_CONVERSIONS__)
         }
-        else
 #endif // !ROCWMMA_NO_HALF
+        else
         {
             return static_cast<Outgoing>(value);
         }
