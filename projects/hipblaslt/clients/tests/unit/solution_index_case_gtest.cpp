@@ -238,6 +238,20 @@ TEST(HostUnitSolutionIndexCase, smoke_MXScaleLayout)
     EXPECT_EQ(arg.scaleA, hipblaslt_scaling_format::Block_32_UE8M0);
     EXPECT_EQ(arg.initialization, hipblaslt_initialization::hpl);
 
+    // 128-element blocks have E8 scales in the natural layout only.
+    p.mxBlockA = p.mxBlockB = 128;
+    arg                     = made(solution);
+    EXPECT_EQ(arg.scaleA, hipblaslt_scaling_format::Block_128_UE8M0);
+    EXPECT_EQ(arg.scaleB, hipblaslt_scaling_format::Block_128_UE8M0);
+    EXPECT_EQ(arg.K[0] % 128, 0);
+    p.mxTypeB = rocisa::DataType::Float8;
+    EXPECT_EQ(unsupported(solution), "MX scale layout the client cannot express");
+    p.mxTypeB       = rocisa::DataType::E8;
+    p.mxScaleFormat = static_cast<int>(F::HostPreSwizzle);
+    EXPECT_EQ(unsupported(solution), "MX scale layout the client cannot express");
+    p.mxScaleFormat = static_cast<int>(F::NoSwizzle);
+    p.mxBlockA = p.mxBlockB = 32;
+
     p.mxScaleFormat = static_cast<int>(F::HostPreSwizzle);
     arg             = made(solution);
     EXPECT_EQ(arg.scaleA, hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT);
