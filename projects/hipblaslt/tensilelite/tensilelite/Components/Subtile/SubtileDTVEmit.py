@@ -35,6 +35,7 @@ from rocisa.code import Module
 from rocisa.instruction import (BufferLoadB128, SMovB32, SMulI32, VAndB32,
                                 VLShiftLeftB32, VLShiftRightB32, VMulLOU32, VAddU32)
 from .SubtileScaleEmit import modTileDim
+from .SubtileLsu import isSingleWave
 
 LOAD_WIDTH_BYTES = 16
 BUFFER_OFFSET12_MASK = 0xFFF
@@ -163,17 +164,28 @@ def initDtvOffsets(writer, kernel, tileInfo, regs: DtvAOffsets) -> Module:
     module.add(SMovB32(dst=sgpr(sgprIdx), src=hex(soffsetBytes),
                        comment="A DTV: K window offset %u beyond the 12-bit immediate" % soffsetBytes))
   waveRow = _emitWaveRowBlocks(writer, module, kernel, regs, modTile)
-  lane = writer.vgprPool.checkOut(1, tag="initDtvOffsets_lane")
+  # Without a wave row partition tile 0 starts at row block 0, so its offset is the lane offset alone.
+  zeroFirstRow = waveRow is None and not modTile
+  lane = regs.voffsets[0] if zeroFirstRow else writer.vgprPool.checkOut(1, tag="initDtvOffsets_lane")
   rowBlock = writer.vgprPool.checkOut(1, tag="initDtvOffsets_rowBlock") if waveRow is not None else None
-  rowStep = writer.sgprPool.checkOut(1, tag="initDtvOffsets_rowStep", preventOverflow=False)
+  numRowTiles = numTiles - 1 if zeroFirstRow else numTiles
+  rowStep = writer.sgprPool.checkOut(1, tag="initDtvOffsets_rowStep", preventOverflow=False) if numRowTiles else None
 
-  module.add(VAndB32(dst=vgpr(lane), src0=wavefrontSize - 1, src1=vgpr("Serial"),
-                     comment="A DTV: lane id"))
+  if isSingleWave(kernel):
+    # The workgroup is one wave, so Serial is the lane id.
+    laneId = vgpr("Serial")
+  else:
+    module.add(VAndB32(dst=vgpr(lane), src0=wavefrontSize - 1, src1=vgpr("Serial"),
+                       comment="A DTV: lane id"))
+    laneId = vgpr(lane)
   module.add(VLShiftLeftB32(dst=vgpr(lane), shiftHex=hex(LOAD_WIDTH_BYTES.bit_length() - 1),
-                            src=vgpr(lane), comment="A DTV: lane * 16 bytes"))
-  module.add(SMulI32(dst=sgpr(rowStep), src0=hex(tileRows), src1=sgpr("StrideA0I"),
-                     comment="A DTV: bytes per tile row block"))
+                            src=laneId, comment="A DTV: lane * 16 bytes"))
+  if rowStep is not None:
+    module.add(SMulI32(dst=sgpr(rowStep), src0=hex(tileRows), src1=sgpr("StrideA0I"),
+                       comment="A DTV: bytes per tile row block"))
   for tile, voffset in enumerate(regs.voffsets):
+    if zeroFirstRow and tile == 0:
+      continue
     rowBlockOperand = tile
     if modTile and tile == numTiles - 1:
       # The mod tile's row block is already in its own offset register.
@@ -186,10 +198,12 @@ def initDtvOffsets(writer, kernel, tileInfo, regs: DtvAOffsets) -> Module:
                          comment="A DTV: tile %u row offset" % tile))
     module.add(VAddU32(dst=vgpr(voffset), src0=vgpr(voffset), src1=vgpr(lane),
                        comment="A DTV: tile %u per-lane global offset" % tile))
-  writer.sgprPool.checkIn(rowStep)
+  if rowStep is not None:
+    writer.sgprPool.checkIn(rowStep)
   if rowBlock is not None:
     writer.vgprPool.checkIn(rowBlock)
-  writer.vgprPool.checkIn(lane)
+  if not zeroFirstRow:
+    writer.vgprPool.checkIn(lane)
   if waveRow is not None:
     writer.vgprPool.checkIn(waveRow)
   return module

@@ -469,7 +469,9 @@ def _graTileAssignmentScaleSwizzledCommon(tc, writer, kernel):
 
   vtmp = writer.vgprPool.checkOut(1, tag="_graTileAssignmentScaleSwizzledCommon_vtmp")
 
-  stmp = writer.sgprPool.checkOut(1, tag="_graTileAssignmentScaleSwizzledCommon_stmp", preventOverflow=False)
+  # A one-byte scale span is used as it is. Only a wider scale needs a scaled copy, and its
+  # temporary must be allowed to grow the full sgpr pool.
+  stmp = None if ti_.bpe == 1 else writer.sgprPool.checkOut(1, tag="_graTileAssignmentScaleSwizzledCommon_stmp", preventOverflow=False)
 
   # Under LocalSplitU the grid above describes one group's share of the scale
   # tile, so the split below has to run on the thread's index within its group:
@@ -498,9 +500,12 @@ def _graTileAssignmentScaleSwizzledCommon(tc, writer, kernel):
   module.add(VAndB32(dst=vgpr(ti_.sharedVgprGROffset[0]),
              src0=hex(numThreadsPerGroup - 1), src1=vgpr(serialVgpr),
              comment=splitComment))
-  module.add(SLShiftLeftB32(sgpr(stmp), int(math.log2(ti_.bpe)), sgpr("ScaleGroupSpan%s"%tc), comment="*= bpe (%d)"%(ti_.bpe)))
+  spanSgpr = sgpr("ScaleGroupSpan%s"%tc)
+  if stmp is not None:
+    module.add(SLShiftLeftB32(sgpr(stmp), int(math.log2(ti_.bpe)), spanSgpr, comment="*= bpe (%d)"%(ti_.bpe)))
+    spanSgpr = sgpr(stmp)
 
-  module.add(VMulLOU32(dst=vgpr(vtmp), src1=vgpr(vtmp), src0=sgpr(stmp), comment="Apply scale%s stride to each group"%tc))
+  module.add(VMulLOU32(dst=vgpr(vtmp), src1=vgpr(vtmp), src0=spanSgpr, comment="Apply scale%s stride to each group"%tc))
   module.add(VLShiftLeftB32(dst=vgpr(ti_.sharedVgprGROffset[0]),
                             shiftHex=hex(loadWidthShift), src=vgpr(ti_.sharedVgprGROffset[0]),
                             comment="Scale by load width for each thread in group"))
@@ -514,7 +519,8 @@ def _graTileAssignmentScaleSwizzledCommon(tc, writer, kernel):
   if localSerial is not None:
     writer.vgprPool.checkIn(localSerial)
   writer.vgprPool.checkIn(vtmp)
-  writer.sgprPool.checkIn(stmp)
+  if stmp is not None:
+    writer.sgprPool.checkIn(stmp)
 
   return module
 
@@ -847,12 +853,13 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module = Module()
   module.addComment0("Compute shared offsets used by m0 in DTL loads")
   if isSingleWave(kernel):
-    for tc in ("MXSA", "MXSB"):
-      module.add(SMovB32(dst=sgpr("LocalWriteBaseAddr%s" % tc), src=0, comment="single wave, base 0"))
+    # The base is the region offset alone, so set it instead of adding it to 0.
+    module.add(SMovB32(dst=sgpr("LocalWriteBaseAddrMXSA"), src=hex(writer.ldsStartOffsetMXSA), comment="single wave, base is the MXSA region offset"))
+    module.add(SMovB32(dst=sgpr("LocalWriteBaseAddrMXSB"), src=hex(writer.ldsStartOffsetMXSB), comment="single wave, base is the MXSB region offset"))
   else:
     _emitScaleWriteBaseFromWaveId(writer, kernel, module)
-  module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=hex(writer.ldsStartOffsetMXSA), comment=""))
-  module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
+    module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=hex(writer.ldsStartOffsetMXSA), comment=""))
+    module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
 
   for tc in ("MXSA", "MXSB"):
     initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)

@@ -53,7 +53,8 @@ _BARRIER = re.compile(r"^\s*s_barrier\b", re.MULTILINE)
 _VMCNT = re.compile(r"^\s*s_waitcnt\b.*\bvmcnt\(", re.MULTILINE)
 _LGKMCNT = re.compile(r"^\s*s_waitcnt\b.*\blgkmcnt\(", re.MULTILINE)
 _WAVE_ID = re.compile(r"^\s*v_lshrrev_b32\b.*//\s*Wave Id\s*$", re.MULTILINE)
-_FOLDED_BASE = re.compile(r"^\s*s_mov_b32 s\[sgprLocalWriteBaseAddr(\w+)\], 0\s*//\s*single wave, base 0\s*$",
+# A single wave has base 0 for A and the region offset (also 0 when the region starts the LDS) for the rest.
+_FOLDED_BASE = re.compile(r"^\s*s_mov_b32 s\[sgprLocalWriteBaseAddr(\w+)\], (?:0|0x[0-9a-f]+)\s*//\s*single wave, base\b",
                           re.MULTILINE)
 
 _SINGLE_WAVE_CONFIG = "mxf8_subtile_single_wave.yaml"

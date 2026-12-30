@@ -4825,8 +4825,12 @@ class KernelWriterAssembly(KernelWriter):
             moduleRegInit.add(SMovB32(dst=sgpr("WorkGroup0+%u"%i), src=sgpr(preloadSgprStartIdx+self.states.numSgprPreload+i), \
                         comment="restore workgroup id"))
 
-      moduleRegInit.add(SAndB32(dst=sgpr("StaggerU"), src0=sgpr(sgprPackedArgs), src1=hex(0xFFFF0000), comment="Restore StaggerU related vars"))
-      moduleRegInit.add(SLShiftRightB32(dst=sgpr("StaggerU"), shiftHex=hex(16), src=sgpr("StaggerU")))
+      if kernel.get("UseSubtileImpl"):
+        # The shift of the 32-bit packed value already drops the low half.
+        moduleRegInit.add(SLShiftRightB32(dst=sgpr("StaggerU"), shiftHex=hex(16), src=sgpr(sgprPackedArgs), comment="Restore StaggerU related vars"))
+      else:
+        moduleRegInit.add(SAndB32(dst=sgpr("StaggerU"), src0=sgpr(sgprPackedArgs), src1=hex(0xFFFF0000), comment="Restore StaggerU related vars"))
+        moduleRegInit.add(SLShiftRightB32(dst=sgpr("StaggerU"), shiftHex=hex(16), src=sgpr("StaggerU")))
       if kernel["GlobalSplitU"] != 0 or kernel["AdaptiveGemmNTAB"] != 0:
         moduleRegInit.add(SAndB32(dst=sgpr("GSU"), src0=sgpr(sgprPackedArgs), src1=hex(0xFFFF), comment="Restore GSUConfig and GSU"))
 
@@ -5054,6 +5058,13 @@ class KernelWriterAssembly(KernelWriter):
 
       def calculateWG():
         #### calculate numWorkGroup ####
+        if kernel.get("UseSubtileImpl") and isPow2(kernel["MacroTile0"]) and isPow2(kernel["MacroTile1"]):
+          # ceil(size/MT) as (size + MT-1) >> log2(MT); sizes stay below 2^32 - MT, as in the subtile SRD limit math.
+          for i in range(2):
+            mt = kernel["MacroTile%u"%i]
+            moduleWg.add(SAddU32(dst=sgpr("NumWorkGroups%u"%i), src0=sgpr("SizesFree+%u"%i), src1=mt - 1, comment="size + %u - 1"%mt))
+            moduleWg.add(SLShiftRightB32(dst=sgpr("NumWorkGroups%u"%i), src=sgpr("NumWorkGroups%u"%i), shiftHex=hex(log2(mt)), comment="ceil(size/%u)"%mt))
+          return
         rReg = self.sgprPool.checkOut(1, tag="calculateWG_rReg")
         tmpSgpr = self.sgprPool.checkOutAligned(2, 2, tag="calculateWG_tmpSgpr", preventOverflow=0)
         tmpSgprRes = ContinuousRegister(idx=tmpSgpr, size=2)
@@ -6902,6 +6913,28 @@ class KernelWriterAssembly(KernelWriter):
     return module
 
   ##############################################################################
+  # Srd+2 limit of a tile that is one block of a swizzled tensor: numLine is 0,
+  # so every size-dependent term of the general sequence vanishes.
+  ##############################################################################
+  def singleBlockSrdLimit(self, kernel, tP, tc, strideF, extraBytes, isMxSwizzledScaleLayout):
+    module = Module("singleBlockSrdLimit")
+    srd2 = sgpr("Srd%s+2"%tc)
+    if isMxSwizzledScaleLayout and kernel.get("_DualPeriodMXFP8"):
+      module.add(SMovB32(dst=srd2, src=strideF, comment="(numLine+1)*span buffer_load limit for %s, numLine is 0"%tc))
+      return module
+    if isMxSwizzledScaleLayout:
+      module.add(SMovB32(dst=srd2, src=extraBytes, comment="buffer_load limit for %s, numLine is 0"%tc))
+      return module
+    # Data A/B (pre-shuffled): the limit is one DepthU block, scaled to bytes like scalarMultiplyBpe does.
+    # Sub-byte types need an even MIWaveTile, so their macrotile spans two or more blocks and never folds.
+    bpe = float(tP["bpeGR"])
+    assert bpe >= 1, "singleBlockSrdLimit: sub-byte data %s is never folded" % tc
+    limit = (extraBytes << int(log2(bpe))) & 0xffffffff
+    comment = "buffer_load limit for %s (pre-shuffled, tile-boundary), numLine is 0" % tc
+    module.add(SMovB32(dst=srd2, src=limit, comment=comment))
+    return module
+
+  ##############################################################################
   # Add the constant offsets to the specified srd.
   # Srd is set to point to the base of the tile. All offsets except lowest-order
   # 2d dims are computed into the SRD.
@@ -6966,6 +6999,17 @@ class KernelWriterAssembly(KernelWriter):
         wroteTileStart = True
         #tP['ia'][1]
 
+        strideF = self.strideRef(tc, tP['tileIdx'])
+        # A swizzled scale is block-linear, and its GR walks blocks by
+        # Strides<tc>+0 whatever the layout.  On TLU=1 strideRef returns a
+        # constStride literal, which would drop the scale into the data-shaped
+        # branch below; name the block stride so both layouts take the block
+        # formula.  TLU=0 already resolves to the same register.
+        if isMxSwizzledScaleLayout and self.isConstUnitStride(strideF):
+          strideF = sgpr("Strides%s"%tc)
+        foldSingleBlock = False
+        tileStartSrc = sgpr(tileStart+0)
+
         # This is guaranteed to fit in 32-bit since the WG*MT is a number of elements in some unsigned direction:
         if useFixedSrd2:
           # UseSubtileImpl fixedSrd2 case (including swizzle and nonSwizzle): the
@@ -6981,26 +7025,32 @@ class KernelWriterAssembly(KernelWriter):
           if useSubtile and not wholeGroups and not startsMidGroup:
             raise OddScaleSchemeError("%s: %s: macrotile %u is not a multiple of the %u-row scale group and the kernel has no start parity"
                                       % (self.states.kernelName, tc, kernel[tP["mt"]], swizzleSize0))
-          if wholeGroups or not startsMidGroup:
-            module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), mt, comment="WorkGroup[01] * roundup(MT/%u)"%swizzleSize0))
+          # The tile-offset-by-stride product below rewrites the high word of
+          # tileStart, so the products here only need their low word.
+          highRewritten = not self.isConstUnitStride(strideF)
+          # A macrotile that is one scale/data block has numLine == 0 for any
+          # launched workgroup (numBlkToEnd >= 1 as WG*MT < size), so the
+          # size-dependent limit sequence collapses to a constant.
+          foldSingleBlock = highRewritten and isSwizzledSubtile and mt == 1 \
+                            and (wholeGroups or isPow2(kernel[tP["mt"]]))
+          if foldSingleBlock and wholeGroups:
+            # mt == 1 and whole groups: the tile start is WG itself.
+            tileStartSrc = sgpr(tP["wg"])
+          elif foldSingleBlock:
+            # WG*MT < 2^32 and MT, swizzleSize0 are powers of two, so the group of the first row is a shift of WG.
+            module.add(SLShiftRightB32(dst=sgpr(tileStart+0), shiftHex=log2(swizzleSize0 // kernel[tP["mt"]]), src=sgpr(tP["wg"]), comment="floor(WG*MT / %u) -> swizzle-group units"%swizzleSize0))
+          elif wholeGroups or not startsMidGroup:
+            module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), mt, comment="WorkGroup[01] * roundup(MT/%u)"%swizzleSize0, lowOnly=highRewritten))
           else:
             # WG * roundup(MT/size) overshoots; floor(WG*MT / size) is the group
             # of the first row (MT 16: WG 0,1 -> group 0; WG 2,3 -> group 1).
             # WG*MT fits 32 bits (see above), so the high word is 0 and the
             # shift of the low word is the whole division.
-            module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
+            module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), kernel[tP["mt"]], comment="WorkGroup[01] * MT", lowOnly=highRewritten))
             module.add(SLShiftRightB32(dst=sgpr(tileStart+0), shiftHex=log2(swizzleSize0), src=sgpr(tileStart+0), comment="floor(WG*MT / %u) -> swizzle-group units"%swizzleSize0))
         else:
           module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
 
-        strideF = self.strideRef(tc, tP['tileIdx'])
-        # A swizzled scale is block-linear, and its GR walks blocks by
-        # Strides<tc>+0 whatever the layout.  On TLU=1 strideRef returns a
-        # constStride literal, which would drop the scale into the data-shaped
-        # branch below; name the block stride so both layouts take the block
-        # formula.  TLU=0 already resolves to the same register.
-        if isMxSwizzledScaleLayout and self.isConstUnitStride(strideF):
-          strideF = sgpr("Strides%s"%tc)
         if not self.isConstUnitStride(strideF):
           if useFixedSrd2:
             # Tile-boundary SRD+2 for UseSubtileImpl (unified for MX scale and data A/B).
@@ -7019,52 +7069,63 @@ class KernelWriterAssembly(KernelWriter):
 
             for i in range(0, numDim):
               idx = indices[i]
-              if idx == kernel["ProblemType"]["Index0"] or idx == kernel["ProblemType"]["Index1"]:
-                size = self.sizeRef(idx)
-                if isSwizzledSubtile:
-                  # tileStart already in block units (WG * roundUp(MT/swizzleSize0))
-                  module.add(SAddU32(dst=sgpr(stmp+0), src0=size, src1=(swizzleSize0 - 1), comment="size + %u - 1"%swizzleSize0))
-                  module.add(SLShiftRightB32(dst=sgpr(stmp+0), src=sgpr(stmp+0), shiftHex=log2(swizzleSize0), comment="roundup(size/%u)"%swizzleSize0))
-                  module.add(SSubU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr(tileStart+0), comment="numBlkToEnd = roundUp(size/%u) - tileStart_blk"%swizzleSize0))
-                else:
-                  # tileStart in element units (WG * MT); no block rounding needed
-                  module.add(SSubU32(dst=sgpr(stmp+0), src0=size, src1=sgpr(tileStart+0), comment="numToEnd = size - WG*MT"))
-                module.add(SMinU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=mt_units, comment="min (numBlkToEnd, roundup(MT/%u))"%swizzleSize0))
-                module.add(SSubU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=1, comment="numLine = min - 1 (0-based index)"))
-                module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), \
-                          strideF, comment="numLine * stride"))
-                if isMxSwizzledScaleLayout and kernel.get("_DualPeriodMXFP8"):
-                  # Dual-period MXFP8 only.  Full-tile coverage (numLine+1)*span
-                  # rather than numLine*span + extra_bytes.  The scale GR base
-                  # advances one full ScaleGroupSpan over the K-loop (sum of
-                  # per-epoch +inc == K == one span) while emitScaleGRPtrUpdate
-                  # shrinks Srd+2 by that same inc each epoch.  Starting one
-                  # swizzle-group high (strideF == span of headroom) means the
-                  # shrink never clamps a real top-group read yet tightens to
-                  # exactly the tile end by the last real epoch, so the trailing
-                  # phantom PGR prefetch (base one span past tile start on the final
-                  # M/N-tile) is bounds-clamped to 0 instead of reading past the
-                  # scale allocation and page-faulting at deep K.
-                  module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=strideF, comment="(numLine+1)*span buffer_load limit for %s"%tc))
-                elif isMxSwizzledScaleLayout:
-                  # Legacy swizzled-scale limit (e.g. MXFP4, non-dual-period):
-                  # numLine*span + one DepthU K-step.  Unchanged from before.
-                  module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=extra_bytes, comment="buffer_load limit for %s"%tc))
-                elif isPreShuffledAB:
-                  # numLine is measured in 16-row blocks.  Convert the logical
-                  # row stride to the physical block stride before adding the
-                  # final DepthU-wide block covered by this SRD.
-                  module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=swizzleSize0,
-                                     comment="numLine * stride * %u (row-block stride)"%swizzleSize0))
-                  module.add(SAddU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=extra_bytes,
-                                     comment="+ swizzleBlock*DepthU/swizzleSize1"))
+              if idx != kernel["ProblemType"]["Index0"] and idx != kernel["ProblemType"]["Index1"]:
+                continue
+              if foldSingleBlock:
+                module.add(self.singleBlockSrdLimit(kernel, tP, tc, strideF, extra_bytes, isMxSwizzledScaleLayout))
+                continue
+              # With bpe 1 the add can write the limit directly; scaling by 1 would be a copy.
+              bpeIsOne = tP["bpeGR"] == 1
+              limitDst = sgpr("Srd%s+2"%tc) if bpeIsOne else sgpr(stmp+0)
+              size = self.sizeRef(idx)
+              if isSwizzledSubtile:
+                # tileStart already in block units (WG * roundUp(MT/swizzleSize0))
+                module.add(SAddU32(dst=sgpr(stmp+0), src0=size, src1=(swizzleSize0 - 1), comment="size + %u - 1"%swizzleSize0))
+                module.add(SLShiftRightB32(dst=sgpr(stmp+0), src=sgpr(stmp+0), shiftHex=log2(swizzleSize0), comment="roundup(size/%u)"%swizzleSize0))
+                module.add(SSubU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr(tileStart+0), comment="numBlkToEnd = roundUp(size/%u) - tileStart_blk"%swizzleSize0))
+              else:
+                # tileStart in element units (WG * MT); no block rounding needed
+                module.add(SSubU32(dst=sgpr(stmp+0), src0=size, src1=sgpr(tileStart+0), comment="numToEnd = size - WG*MT"))
+              module.add(SMinU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=mt_units, comment="min (numBlkToEnd, roundup(MT/%u))"%swizzleSize0))
+              module.add(SSubU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=1, comment="numLine = min - 1 (0-based index)"))
+              # The SRD limit is 32 bits, so numLine * stride fits and the high word is dead.
+              module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), \
+                        strideF, comment="numLine * stride", lowOnly=True))
+              if isMxSwizzledScaleLayout and kernel.get("_DualPeriodMXFP8"):
+                # Dual-period MXFP8 only.  Full-tile coverage (numLine+1)*span
+                # rather than numLine*span + extra_bytes.  The scale GR base
+                # advances one full ScaleGroupSpan over the K-loop (sum of
+                # per-epoch +inc == K == one span) while emitScaleGRPtrUpdate
+                # shrinks Srd+2 by that same inc each epoch.  Starting one
+                # swizzle-group high (strideF == span of headroom) means the
+                # shrink never clamps a real top-group read yet tightens to
+                # exactly the tile end by the last real epoch, so the trailing
+                # phantom PGR prefetch (base one span past tile start on the final
+                # M/N-tile) is bounds-clamped to 0 instead of reading past the
+                # scale allocation and page-faulting at deep K.
+                module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=strideF, comment="(numLine+1)*span buffer_load limit for %s"%tc))
+              elif isMxSwizzledScaleLayout:
+                # Legacy swizzled-scale limit (e.g. MXFP4, non-dual-period):
+                # numLine*span + one DepthU K-step.  Unchanged from before.
+                module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=extra_bytes, comment="buffer_load limit for %s"%tc))
+              elif isPreShuffledAB:
+                # numLine is measured in 16-row blocks.  Convert the logical
+                # row stride to the physical block stride before adding the
+                # final DepthU-wide block covered by this SRD.
+                module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=swizzleSize0,
+                                   comment="numLine * stride * %u (row-block stride)"%swizzleSize0))
+                module.add(SAddU32(dst=limitDst, src0=sgpr(stmp+0), src1=extra_bytes,
+                                   comment="buffer_load limit for %s (pre-shuffled, tile-boundary)"%tc if bpeIsOne else "+ swizzleBlock*DepthU/swizzleSize1"))
+                if not bpeIsOne:
                   module.add(scalarMultiplyBpe("Srd%s+2"%tc, stmp+0, float(tP["bpeGR"]),
                                                comment="buffer_load limit for %s (pre-shuffled, tile-boundary)"%tc))
-                else:
-                  # (numLine * stride + DepthU) * bpe  -- mirrors scale path structure
-                  module.add(SAddU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=extra_bytes, comment="+ DepthU (one K step)"))
+              else:
+                # (numLine * stride + DepthU) * bpe  -- mirrors scale path structure
+                module.add(SAddU32(dst=limitDst, src0=sgpr(stmp+0), src1=extra_bytes,
+                                   comment="buffer_load limit for %s (tile-boundary, avoids 32-bit overflow)"%tc if bpeIsOne else "+ DepthU (one K step)"))
+                if not bpeIsOne:
                   module.add(scalarMultiplyBpe("Srd%s+2"%tc, stmp+0, float(tP["bpeGR"]), comment="buffer_load limit for %s (tile-boundary, avoids 32-bit overflow)"%tc))
-          module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart), sgpr(tileStart+1), sgpr(tileStart+0), \
+          module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart), sgpr(tileStart+1), tileStartSrc, \
                     strideF, comment="tlu=0, scaled tile-offset by stride"))
           if isMxSwizzledScaleLayout and ("ScaleStartParity%s"%tc) in self.sgprs:
             # Macrotile of an odd number of 16-row MMA tiles (16, 48, 80, ...):
@@ -7076,7 +7137,11 @@ class KernelWriterAssembly(KernelWriter):
             # selector of the scale fix-up from it.
             module.add(SAndB32(dst=sgpr("ScaleStartParity%s"%tc), src0=sgpr(tP["wg"]), src1=1,
                                comment="%s: workgroup starts in the 2nd half of a swizzle group? (LR parity)"%tc))
-          if isPreShuffledAB:
+          if isPreShuffledAB and foldSingleBlock:
+            # A 64-bit shift keeps the high word of the tile offset, which the multiply below drops.
+            module.add(SLShiftLeftB64(dst=sgpr(tileStart, 2), src=sgpr(tileStart, 2), shiftHex=hex(log2(swizzleSize0)),
+                                      comment="pre-shuffled: scale by %u rows per block"%swizzleSize0))
+          elif isPreShuffledAB:
             module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart), sgpr(tileStart+1), sgpr(tileStart+0), \
                       swizzleSize0, comment="pre-shuffled: scale by %u rows per block"%swizzleSize0))
         elif useFixedSrd2:
@@ -28059,7 +28124,16 @@ class KernelWriterAssembly(KernelWriter):
     self.vgprPool.checkIn(tmpVgpr)
     return module
 
-  def s_mul_u64_u32 (self, dst0, dst1,  src0, src1, tmpVgpr=None, comment=""):
+  def s_mul_u64_u32 (self, dst0, dst1,  src0, src1, tmpVgpr=None, comment="", lowOnly=False):
+    # lowOnly is for callers whose high word is dead or provably zero: it emits just the low product
+    # (a shift when src1 is a power-of-two constant) and leaves dst1 unwritten.
+    if lowOnly:
+      module = Module("SMulLow32")
+      if isinstance(src1, int) and isPow2(src1):
+        module.add(SLShiftLeftB32(dst=dst0, src=src0, shiftHex=hex(log2(src1)), comment=comment))
+      else:
+        module.add(SMulI32(dst=dst0, src0=src0, src1=src1, comment=comment))
+      return module
     vtmp0 = self.vgprPool.checkOut(2, tag="s_mul_u64_u32_vtmp0") if tmpVgpr == None else tmpVgpr
     tmpVgprRes = ContinuousRegister(vtmp0, 2)
     module = SMulInt64to32(dst0, dst1, src0, src1, tmpVgprRes, bool(self.states.asmCaps["HasSMulHi"]), False, comment)

@@ -5936,9 +5936,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # span is therefore derived from K on every layout rather than read back out
     # of Strides<tc>+0, which only equals paddedKBlocks when the free dim is the
     # slow one and the host did pad -- an assumption this code cannot check and
-    # which NoSwizzle breaks.  Costs five SALU per scale.
+    # which NoSwizzle breaks.  Costs five SALU for the first scale and one for the second
+    # when both share the K blocks.
     SWIZZLE_GROUP_ROWS = 32   # free-dim rows per scale group
     K_BLOCK_PAD        = 8    # K blocks the host pads up to
+    first = None    # (tc, mxBlock) of the span already in a register
     for tc in ("MXSA", "MXSB"):
       mxBlock = kernel["ProblemType"]["MXBlock%s" % tc[-1]]
       if not mxBlock:
@@ -5948,6 +5950,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # The ceil-divides below are shifts, so both have to be powers of two.
       assert mxBlock & (mxBlock - 1) == 0, \
              "MXBlock%s must be a power of two, got %u" % (tc[-1], mxBlock)
+      # Both operands pad K blocks and group 32 rows alike, so equal MXBlocks give equal spans.
+      if first and first[1] == mxBlock:
+        module.addComment("%s group span = %s group span" % (tc, first[0]))
+        module.add(SMovB32(dst=sgpr("Strides%s"%tc), src=sgpr("Strides%s"%first[0]), comment="same group span"))
+        continue
+      first = first or (tc, mxBlock)
       module.addComment("%s group span = roundUp(ceil(K/%u), %u) * %u"
                         % (tc, mxBlock, K_BLOCK_PAD, SWIZZLE_GROUP_ROWS))
       module.add(SAddU32(dst=sgpr("Strides%s"%tc), src0=sgpr("SizesSum"), src1=(mxBlock - 1),

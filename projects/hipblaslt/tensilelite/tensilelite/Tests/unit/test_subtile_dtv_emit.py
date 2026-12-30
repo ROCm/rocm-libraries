@@ -122,10 +122,33 @@ def test_init_of_a_single_wave_along_m_has_no_wave_id_arithmetic():
         assert any(re.match(r"v_mul_lo_u32 v%u, s\d+, %u " % (voffset, tile), line) for line in lines)
 
 
+def test_init_of_one_wave_is_the_lane_offset_of_tile_0():
+    lines = _init(numWavesM=1, numTiles=1)
+    # Serial is the lane id and tile 0 starts at row 0: one shift, no mask, no row step, no multiply.
+    assert len(lines) == 1
+    assert re.match(r"v_lshlrev_b32 v10, 0x4, v\[vgprSerial\] ", lines[0])
+    # With later tiles, the lane offset stays in tile 0's register and feeds their adds.
+    lines = _init(numWavesM=1, numTiles=2)
+    assert any(re.match(r"v_add_u32 v11, vcc_lo, v11, v10 ", line) for line in lines)
+
+
+def test_init_of_waves_along_n_only_keeps_the_lane_mask():
+    lines = _init(numWavesM=1, numWavesN=2, numTiles=2)
+    assert any("v_and_b32 v10" in line and "lane id" in line for line in lines)
+    assert not any("tile 0 row offset" in line for line in lines)
+
+
+def test_init_of_several_waves_keeps_the_wave_id_arithmetic():
+    lines = _init(numWavesM=4)
+    assert any(line.startswith("v_lshrrev_b32") for line in lines)
+    assert any("v_and_b32" in line and ", 0x3, " in line for line in lines)
+
+
+@pytest.mark.parametrize("numWavesM", [2, 4])
 @pytest.mark.parametrize("numWavesN", [2, 4])
-def test_init_is_the_same_for_every_wave_count_along_n(numWavesN):
+def test_init_is_the_same_for_every_wave_count_along_n(numWavesM, numWavesN):
     # M waves are the fastest wave index, so the mask keeps the M position and waves along N load the same rows.
-    assert _init(numWavesM=2, numWavesN=numWavesN) == _init(numWavesM=2)
+    assert _init(numWavesM=numWavesM, numWavesN=numWavesN) == _init(numWavesM=numWavesM)
 
 
 def test_init_sets_each_soffset_constant_once():

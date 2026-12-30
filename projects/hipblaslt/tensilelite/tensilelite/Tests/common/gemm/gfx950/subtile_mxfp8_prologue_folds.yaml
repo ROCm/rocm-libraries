@@ -1,0 +1,216 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# MXFP8 subtile kernels whose SRD limits and workgroup counts are folded at compile time (gfx950).
+#
+# A macrotile that is one swizzle block (MT 16 or 32 of a pre-shuffled operand or of a scale) has
+# its SRD limit emitted as a constant, so the last workgroup of every size here has to read exactly
+# its own block: a too small limit zeroes real data, a too large one reads the NaN poison that
+# BoundsCheck 1 places past the tensor. One wave per workgroup also folds the lane id and the LDS
+# bases. Groups 1 to 3 take the shift form of the workgroup count; group 4 keeps the division, as
+# 48 is not a power of two.
+#
+#   1  MT16x16, A and B pre-shuffled, odd group counts (a scale group of 32 rows holds two tiles)
+#   2  MT16x16, A pre-shuffled only
+#   3  MT32x32, A and B pre-shuffled (whole scale groups)
+#   4  MT16x48, A and B pre-shuffled, dual-period (DepthU 128, PGR 2)
+#
+# DestDataType is s (float32) ON PURPOSE: the client's BFloat16 tolerance lets a ~20% error pass.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 1
+  KeepBuildTmp: True
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 0
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  MXScaleFormat: 1
+  BoundsCheck: 1
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  -
+    - # MXFP8 TN, A and B pre-shuffled, MT16x16 on one wave
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+      SwizzleTensorB: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [16, 16, 1, 256]
+          - Exact: [16, 16, 1, 384]
+          - Exact: [48, 16, 1, 256]
+          - Exact: [16, 48, 1, 512]
+          - Exact: [80, 48, 1, 384]
+          - Exact: [144, 32, 1, 256]
+          - Exact: [1152, 64, 1, 1280]
+          - Exact: [528, 272, 1, 256]
+
+  -
+    - # MXFP8 TN, A pre-shuffled, MT16x16 on one wave
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [16, 16, 1, 256]
+          - Exact: [48, 16, 1, 384]
+          - Exact: [80, 64, 1, 256]
+          - Exact: [144, 48, 1, 512]
+          - Exact: [1152, 64, 1, 1280]
+
+  -
+    - # MXFP8 TN, A and B pre-shuffled, MT32x32 on one wave
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+      SwizzleTensorB: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1]
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [32, 32, 1, 256]
+          - Exact: [32, 32, 1, 384]
+          - Exact: [96, 64, 1, 256]
+          - Exact: [160, 96, 1, 512]
+          - Exact: [1152, 128, 1, 1280]
+
+  -
+    - # MXFP8 TN, A and B pre-shuffled, MT16x48 on one wave, dual-period
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+      SwizzleTensorB: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 3, 1, 1]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - AssertSummationElementMultiple: [128]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [16, 48, 1, 256]
+          - Exact: [48, 96, 1, 384]
+          - Exact: [80, 144, 1, 768]
+          - Exact: [16, 48, 1, 2176]
+          - Exact: [1152, 192, 1, 1280]

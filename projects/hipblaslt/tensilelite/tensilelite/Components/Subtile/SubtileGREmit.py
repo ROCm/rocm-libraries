@@ -851,17 +851,21 @@ def _grComputeSubtileOffsets_legacy(writer, module, tileInfo):
         if a2aRows is not None:
           a2aRows.append(("v", reg, _sharedGROffsetRows(tileInfo, i) + rowOffset * regId))
 
-def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowOffset, forGlobal=False):
+def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowOffset, forGlobal=False, emitZeroRow=True):
   """Row offset of this wave's LDS partition (and its share of a cooperative load).
 
   forGlobal: the offset addresses global memory rather than LDS.  The two
   differ under the "modtile" ownership, where LDS partition p keeps its n
   strips but its pair part starts at global tile p*(n-1).
+
+  emitZeroRow: a single wave has row offset 0; False leaves the register unwritten for a
+  consumer that folds the zero (_grComputeAllOffsets_legacy).
   """
   if tileInfo.loadRatioGR not in (0.5, 1.0, 2.0):
     raise NotImplementedError("Unsupported loadRatioGR for wave partition: %s"%str(tileInfo.loadRatioGR))
   if isSingleWave(kernel):
-    module.add(VMovB32(dst=vgpr(rowOffset), src=0, comment="%s: single wave, row offset 0" % tileInfo.tc))
+    if emitZeroRow:
+      module.add(VMovB32(dst=vgpr(rowOffset), src=0, comment="%s: single wave, row offset 0" % tileInfo.tc))
     return
   subIterKBytes = tileInfo.subIterKBytes
   wavesize = kernel["WavefrontSize"]
@@ -896,8 +900,12 @@ def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowO
   writer.vgprPool.checkIn(tmpVgpr)
   writer.sgprPool.checkIn(tmpSgpr)
 
-def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffset, swizzleBpe):
-  module.add(VAddU32(dst=vgpr(rowOffset), src0=vgpr(rowId), src1=vgpr(rowOffset), comment="%s: row offset"%tileInfo.tc))
+def _grComputeAllOffsets_legacy(module, writer, kernel, tileInfo, colId, rowId, rowOffset, swizzleBpe):
+  if isSingleWave(kernel):
+    # _grComputeRowPartition_legacy left no wave row offset, so the row is the offset.
+    module.add(VMovB32(dst=vgpr(rowOffset), src=vgpr(rowId), comment="%s: row offset"%tileInfo.tc))
+  else:
+    module.add(VAddU32(dst=vgpr(rowOffset), src0=vgpr(rowId), src1=vgpr(rowOffset), comment="%s: row offset"%tileInfo.tc))
   _grComputeOffset_legacy(module, writer, tileInfo, colId, rowOffset, tileInfo.sharedVgprGROffset[0])
   a2aRows = _a2aRowAdjB(writer, tileInfo)
   if a2aRows is not None:
@@ -1085,15 +1093,18 @@ def _graTileAssignment_rowMajorSingle(writer, kernel, module, tileInfo):
   blockSize, numRowsPerLDSBanks = _grRowTiling(writer, tileInfo)
   tmpVgpr = writer.vgprPool.checkOut(5, tag="_graTileAssignment_rowMajorSingle_tmpVgpr")
   colId, rowId, rowOffset, waveId, laneId = range(tmpVgpr, tmpVgpr + 5)
-  if not isSingleWave(kernel):
+  if isSingleWave(kernel):
+    # Serial is already below the wave size.
+    laneId = "Serial"
+  else:
     module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
-  module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment=""))
+    module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment=""))
   module.add(VAndB32(dst=vgpr(colId), src0=vgpr("Serial"), src1=(blockSize-1), comment="get col_id in wave for %uB load"%loadWidth))
   module.add(VLShiftRightB32(dst=vgpr(rowId), shiftHex=hex(blockSize.bit_length()-1), src=vgpr(laneId), comment="row id within wave"))
   _grSwizzleColIds(module, kernel, writer, [(tileInfo, colId)], blockSize,
                    numRowsPerLDSBanks, laneId, waveId, tileInfo.bpe)
-  _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowOffset, forGlobal=True)
-  _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffset, tileInfo.bpe)
+  _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowOffset, forGlobal=True, emitZeroRow=False)
+  _grComputeAllOffsets_legacy(module, writer, kernel, tileInfo, colId, rowId, rowOffset, tileInfo.bpe)
   writer.vgprPool.checkIn(tmpVgpr)
 
 
@@ -1141,9 +1152,12 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   rowOffsetB = tmpVgpr + 4
   waveId = tmpVgpr + 5
   laneId = tmpVgpr + 6
-  if not isSingleWave(kernel):
+  if isSingleWave(kernel):
+    # Serial is already below the wave size.
+    laneId = "Serial"
+  else:
     module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
-  module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment=""))
+    module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment=""))
   module.add(VAndB32(dst=vgpr(colIdA), src0=vgpr("Serial"), src1=(blockSize-1), comment="get col_id in wave for %uB load"%loadWidth))
   # A pre-shuffled tensor already carries the host's layout, and fp6 keeps the
   # identity layout its LR assumes, so neither is swizzled.
@@ -1163,13 +1177,13 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   if swizzlePairs:
     _grSwizzleColIds(module, kernel, writer, swizzlePairs,
                      blockSize, numRowsPerLDSBanks, laneId, waveId, swizzleBpe)
-  _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, waveId, rowOffsetA, forGlobal=True)
-  _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, waveId, rowOffsetB, forGlobal=True)
+  _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, waveId, rowOffsetA, forGlobal=True, emitZeroRow=tileInfoA.isFp6)
+  _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, waveId, rowOffsetB, forGlobal=True, emitZeroRow=tileInfoB.isFp6)
   for tile, colId, rowOff in ((tileInfoA, colIdA, rowOffsetA), (tileInfoB, colIdB, rowOffsetB)):
     if tile.isFp6:
       _grComputeOffsetsFp6Rows(module, writer, kernel, tile, laneId, rowOff)
       continue
-    _grComputeAllOffsets_legacy(module, writer, tile, colId, rowId, rowOff, swizzleBpe)
+    _grComputeAllOffsets_legacy(module, writer, kernel, tile, colId, rowId, rowOff, swizzleBpe)
     if tile.isPreShuffled:
       _addPreShuffleCorrectionToGROffsets(module, writer, kernel, tile, rowOff)
 
@@ -1985,7 +1999,8 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
   module.addComment0("Compute shared offsets used by m0 in DTL loads")
   if singleWave:
     module.add(SMovB32(dst=sgpr("LocalWriteBaseAddrA"), src=0, comment="single wave, base 0"))
-    module.add(SMovB32(dst=sgpr("LocalWriteBaseAddrB"), src=0, comment="single wave, base 0"))
+    # B's region offset is the whole base, so it is set here instead of added below.
+    module.add(SMovB32(dst=sgpr("LocalWriteBaseAddrB"), src=hex(writer.ldsStartOffsetB), comment="single wave, base is the B region offset"))
   else:
     wavesize = kernel["WavefrontSize"]
     vgprWaveId = writer.vgprPool.checkOut(1, tag="_globalReadDTLInitCommonSgpr_legacy_vgprWaveId")
@@ -2004,7 +2019,8 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
   for tc in ("A", "B"):
     emitAddLsuSgprOffset(writer, kernel, module, "LocalWriteBaseAddr%s" % tc,
                          ldsGroupStride(writer, tc), "%s LDS write base" % tc)
-  module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
+  if not singleWave:
+    module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
   for tc in ("A", "B"):
     initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
   if not singleWave:

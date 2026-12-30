@@ -2309,16 +2309,33 @@ def test_depth_u_finer_than_the_scale_swizzle_tile(depth_u, finer):
 # ---------------------------------------------------------------------------
 # Tile start of the global reads (computeLoadSrd)
 # ---------------------------------------------------------------------------
+# The low-only products (a left shift for a power-of-two multiplier), the single shift of a one-group
+# macrotile that starts mid-group, and a whole-group tile start of 1 that feeds the stride multiply directly.
 _TILE_START_RE = re.compile(
-    r"^s_mul_hi_u32 (s\d+), s\[sgprWorkGroup([01])\], (\d+)[^\n]*\n"
-    r"s_mul_i32 (s\d+), s\[sgprWorkGroup\2\], \3[^\n]*\n"
-    r"(s_lshr_b32 \4, \4, (\d+)\b)?", re.M)
+    r"^(?:s_mul_i32 (?P<mulDst>s\d+), s\[sgprWorkGroup(?P<mulWg>[01])\], (?P<mul>\d+)[^\n]*\n"
+    r"|s_lshl_b32 (?P<shlDst>s\d+), s\[sgprWorkGroup(?P<shlWg>[01])\], 0x(?P<shl>[0-9a-f]+)[^\n]*\n)"
+    r"(?:s_lshr_b32 (?:(?P=mulDst)|(?P=shlDst)), (?:(?P=mulDst)|(?P=shlDst)), (?P<shift>\d+)\b)?"
+    r"|^s_lshr_b32 s\d+, s\[sgprWorkGroup(?P<foldWg>[01])\], (?P<foldShift>\d+)\b"
+    r"|^s_mul_hi_u32 s\d+, s\[sgprWorkGroup(?P<groupWg>[01])\], s\[sgprStrideMXS", re.M)
 
 
 def _tile_starts(src):
-    """(workgroup index, multiplier, shift or None) of every 64-bit workgroup multiply, in emission order."""
-    return [(int(m.group(2)), int(m.group(3)), int(m.group(6)) if m.group(5) else None)
-            for m in _TILE_START_RE.finditer(src)]
+    """(workgroup index, multiplier, shift or None) of every workgroup tile start, in emission order."""
+    starts = []
+    # Only the SRD set-up of each tensor: a shift of the workgroup id is common elsewhere.
+    sections = [m.group(0) for m in re.finditer(r"/\* global read addresses: addresses \w+ \*/.*?Srd127_96", src, re.S)]
+    for m in (m for section in sections for m in _TILE_START_RE.finditer(section)):
+        shift = int(m.group("shift")) if m.group("shift") else None
+        if m.group("mul"):
+            starts.append((int(m.group("mulWg")), int(m.group("mul")), shift))
+        elif m.group("shl"):
+            starts.append((int(m.group("shlWg")), 1 << int(m.group("shl"), 16), shift))
+        elif m.group("foldWg"):
+            # floor(WG * MT / 32) of a macrotile below one group, as a single shift.
+            starts.append((int(m.group("foldWg")), 32 >> int(m.group("foldShift")), 5))
+        else:
+            starts.append((int(m.group("groupWg")), 1, None))
+    return starts
 
 
 @pytest.mark.parametrize("mi,macroTile", [

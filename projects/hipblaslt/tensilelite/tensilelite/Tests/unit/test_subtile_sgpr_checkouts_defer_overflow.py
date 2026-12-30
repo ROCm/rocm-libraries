@@ -20,8 +20,9 @@ _TAGS = {
     "_lraTileAssignment_legacy_stmp",
     "_applyScaleWavePartitionLROffset_tmpSgpr",
     "_lraTileAssignmentScaleSwizzled_legacy_tmpSgpr",
-    "_graTileAssignmentScaleSwizzledCommon_stmp",
 }
+# One-byte scales take the span as is, so they need no temporary for the span scaled by bpe.
+_SCALE_SPAN_TAG = "_graTileAssignmentScaleSwizzledCommon_stmp"
 
 
 class _RecordingPool:
@@ -52,3 +53,4 @@ def test_lr_and_scale_offset_temporaries_do_not_prevent_overflow(monkeypatch, gp
          PrefetchLocalRead=1, StreamK=3, GlobalSplitU=0)
     assert _TAGS <= record.keys()
     assert {tag: record[tag] for tag in _TAGS} == {tag: {False} for tag in _TAGS}
+    assert _SCALE_SPAN_TAG not in record
