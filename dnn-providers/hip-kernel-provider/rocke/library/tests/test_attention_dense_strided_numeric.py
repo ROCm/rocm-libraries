@@ -152,10 +152,9 @@ def test_every_planned_shape_has_a_factory_kernel(cohort):
             spec_of(h.SHAPES[name]), arch=cohort.arch
         )
         assert ok, f"{name}: {why}"
-    # The cross-length rows run wherever the factory serves them (gfx950, no mask).
-    assert ({"X", "N"} <= names) == (
-        served and not cohort.causal and cohort.arch == "gfx950"
-    )
+    # The cross-length rows run wherever the factory serves them: no mask, on
+    # both arches (gfx942 dense serves full cross-attention since the band).
+    assert ({"X", "N"} <= names) == (served and not cohort.causal)
 
 
 def test_matrix_covers_the_axes():
@@ -183,7 +182,9 @@ def test_model_backend_clean_served_cohort():
     report = h.run_cohort(h.ModelBackend(), _MODEL_COHORTS["served"])
     assert report.served and report.ok, report.text()
     counts = report.counts()
-    assert counts == {"pass": 26, "caught": 16, "refused": 3}, counts
+    # 30 = the 26 same-length rows plus the four cross-length rows (X / N on
+    # bshd and bhsd) a no-mask gfx942 cohort now plans.
+    assert counts == {"pass": 30, "caught": 16, "refused": 3}, counts
 
 
 def test_model_backend_clean_packed_only_cohort():

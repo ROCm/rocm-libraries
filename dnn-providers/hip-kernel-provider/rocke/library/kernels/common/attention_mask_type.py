@@ -45,6 +45,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+from numbers import Integral
 from typing import Optional
 
 from rocke.core.ir import IRBuilder, Value
@@ -109,6 +110,18 @@ def is_unified_band_below_i32_far(
     return is_sliding_window_below_i32_far(sliding_window)
 
 
+def require_int_right_bound(right_bound: object) -> int:
+    """``right_bound`` as an ``int``; ``ValueError`` for a bool or a non-integer
+    (``True`` or ``1.5`` would otherwise pass as 1). Integer types other than
+    ``int`` (numpy scalars) are accepted."""
+    if isinstance(right_bound, bool) or not isinstance(right_bound, Integral):
+        raise ValueError(
+            f"right_bound must be an integer, got {type(right_bound).__name__} "
+            f"{right_bound!r}"
+        )
+    return int(right_bound)
+
+
 def check_right_bound(
     right_bound: int,
     *,
@@ -124,6 +137,7 @@ def check_right_bound(
     every i32 band term (``causal_lim + right_bound``, the window literal) then
     fits. C twin: ``rocke_attn_check_band`` (``rocke_attn_check_right_bound``
     without the window)."""
+    require_int_right_bound(right_bound)
     if right_bound < -1:
         raise ValueError(
             f"right_bound must be >= -1 (-1 = unbounded), got {right_bound}"
@@ -162,6 +176,7 @@ def check_dense_right_bound(spec) -> None:
     """Raise ``ValueError`` for a dense spec's ``right_bound`` the dense bodies do
     not compute. Dense ``right_bound`` is never negative: ``causal=False`` is the
     unbounded right side."""
+    require_int_right_bound(spec.right_bound)
     if spec.right_bound < 0:
         raise ValueError(
             f"right_bound must be >= 0 (causal=False is the unbounded side), "

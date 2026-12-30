@@ -202,8 +202,8 @@ _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
 # The dense band reading, shared by the gfx942 and gfx950 dense candidates.
 # ---------------------------------------------------------------------------
 _DENSE_BR_BAND_ERROR = (
-    "dense: a window or lookahead with bottom-right alignment and "
-    "seqlen_q != seqlen_k is not implemented"
+    "NOT_YET_IMPLEMENTED: dense: a window or lookahead with bottom-right alignment "
+    "needs seqlen_q == seqlen_k (AICK-4754)"
 )
 
 

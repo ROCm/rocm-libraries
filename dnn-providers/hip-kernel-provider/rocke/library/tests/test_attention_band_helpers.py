@@ -132,6 +132,25 @@ def test_dense_right_bound_rejected(spec, message):
         band.check_dense_right_bound(spec)
 
 
+_NOT_AN_INTEGER = [True, False, 1.5, 16.0, "16", None]
+
+
+@pytest.mark.parametrize("right_bound", _NOT_AN_INTEGER)
+def test_right_bound_must_be_an_integer(right_bound):
+    # bool and float would otherwise pass as int (True -> 1, int(1.5) -> 1).
+    with pytest.raises(ValueError, match="right_bound must be an integer"):
+        band.check_right_bound(right_bound)
+    with pytest.raises(ValueError, match="right_bound must be an integer"):
+        band.check_dense_right_bound(_dense(right_bound))
+
+
+def test_numpy_integer_right_bound_is_accepted():
+    np = pytest.importorskip("numpy")
+    assert band.require_int_right_bound(np.int64(16)) == 16
+    band.check_right_bound(np.int32(-1))
+    band.check_dense_right_bound(_dense(np.int64(8)))
+
+
 # ---------------------------------------------------------------------------
 # IR emission: the causal band adds no op
 # ---------------------------------------------------------------------------

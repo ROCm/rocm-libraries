@@ -530,7 +530,7 @@ launch_surface:
   # Python (windowLeavesRowsWithoutKeys in AttentionDenseNative.cpp).
   # The LDS budget is not restated. Matching and dispatch are shared with gfx950
   # (AttentionDenseNative.cpp); Gfx942AttentionDenseNative.cpp binds them to the gfx942
-  # tile, geometry, stats (LSE) and launch-grid hooks, and the servesWindows flag.
+  # tile, geometry, stats (LSE) and launch-grid hooks, and the servesBands flag.
   - name: matcher
     python_source: kernels/gfx942/attention_dense.py:supports_attention_dense
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDenseNative.cpp

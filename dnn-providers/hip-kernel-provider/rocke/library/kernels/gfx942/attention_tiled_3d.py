@@ -213,6 +213,15 @@ class UnifiedAttention3DTiledSpec:
     # lookahead, -1 = unbounded).
     right_bound: int = 0
 
+    @property
+    def cache_key_omitted_when_unset(self) -> Tuple[str, ...]:
+        """Band fields gfx942 gained after its tuning ids were stored. At their
+        defaults (no top-left alignment, no lookahead) they stay out of the
+        tuning cache key and the defaults fingerprint, so a stored default-mask
+        id keeps resolving. gfx950 keyed them from the start and must not list
+        them, or its ids move instead."""
+        return ("causal_top_left", "right_bound")
+
     def __post_init__(self):
         # Every flag changes the kernel or its ABI: a truthy non-bool such as
         # "false" must be refused, not read as True.

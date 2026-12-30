@@ -540,14 +540,22 @@ class UnifiedAttention2DTiledSpec:
     # ``context_len + query_pos`` and ``sliding_window`` still bounds ``d - k``, so
     # ``(sliding_window, right_bound)`` is the cuDNN ``(left, right)`` band relative
     # to the alignment chosen by ``causal_top_left``. Not combinable with ALiBi /
-    # QQ-bias, whose offsets are defined on the causal diagonal. Python-only (the
-    # C++ builder rejects a non-zero value), and not supported by the 4-warp GQA
-    # bodies.
+    # QQ-bias, whose offsets are defined on the causal diagonal. Mirrored by the C++
+    # builder; the 4-warp GQA bodies refuse a non-zero value in both engines.
     right_bound: int = 0
     # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
     #   [total_q, num_query_heads, 1] through a trailing ``lse_ptr`` argument.
     #   Off by default; off emits no new IR, so shipped kernels are unchanged.
     emit_lse: bool = field(default=False, kw_only=True)
+
+    @property
+    def cache_key_omitted_when_unset(self) -> Tuple[str, ...]:
+        """Band fields gfx942 gained after its tuning ids were stored. At their
+        defaults (no top-left alignment, no lookahead) they stay out of the
+        tuning cache key and the defaults fingerprint, so a stored default-mask
+        id keeps resolving. gfx950 keyed them from the start and must not list
+        them, or its ids move instead."""
+        return ("causal_top_left", "right_bound")
 
     def __post_init__(self):
         # Every flag changes the kernel or its ABI: a truthy non-bool such as
@@ -6196,8 +6204,8 @@ def _4warp_right_bound_refusal(spec: UnifiedAttention2DTiledSpec) -> str:
     if spec.right_bound == 0:
         return ""
     return (
-        "the gfx942 4-warp GQA body is causal-only: right_bound != 0 "
-        f"(got {spec.right_bound}) is not supported"
+        "NOT_YET_IMPLEMENTED: the gfx942 4-warp GQA body is causal-only: "
+        f"right_bound != 0 (got {spec.right_bound}) is not supported (AICK-4754)"
     )
 
 

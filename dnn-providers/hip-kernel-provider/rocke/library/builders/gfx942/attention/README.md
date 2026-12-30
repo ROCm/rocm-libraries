@@ -152,8 +152,12 @@ prefill shapes are not included.
   With top-left, `context_len` is 0, so the ALiBi / QQ-bias offsets follow it;
   `right_bound != 0` is rejected together with ALiBi / QQ-bias. The 4-warp GQA
   cohorts (D256 causal, D128 sliding-window) keep top-left but decline a right
-  bound other than 0, so those problems build the generic tiled 2D spec. The
-  default mask keeps every kernel name, cache key and IR unchanged. See
+  bound other than 0, so those problems build the generic tiled 2D spec. On
+  these tiled kernels the default mask keeps every kernel name, cache key and
+  IR unchanged. The gfx942 dense bottom-right causal kernels are the exception:
+  a runtime-shape body, or one baked with seqlen_q > seqlen_kv, gains the
+  keyless-row epilogue (rows before the shifted diagonal store zeros), so its
+  IR changes; its name and cache key do not. See
   [`../../../dispatch/attention/README.md`](../../../dispatch/attention/README.md)
   ("Attention band"). gfx1250 remains the causal-only gap.
 - **The 3D decode kernel is transposed too.** The split-KV segment kernel

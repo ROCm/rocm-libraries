@@ -91,7 +91,7 @@ metric, bound in the UED's role map as `"gfx942": [<tflops id>]` beside the nati
 - Validated on the held-out graphs (never trained on): lower mean top-1 regret than static order
   and than the ranker it replaces. Stage V on gfx942 (`decide.py l2`, 200 held-out graphs against
   that ranker and against the native scorer): the runtime reads the model, no winner record
-  decides, and the regret gate passes. The PR that shipped it gives the measured ratios.
+  decides, and the regret gate passes.
 - The engine config binds the ids (`engine.heuristics`) and records what they were trained
   on: the catalog fingerprint (`engine.trained_catalog_sha256`,
   `tools/catalog_fingerprint.py`), which hashes the kernels' descriptor fields, and the

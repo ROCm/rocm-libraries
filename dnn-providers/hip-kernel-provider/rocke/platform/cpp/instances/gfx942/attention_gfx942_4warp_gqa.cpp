@@ -116,8 +116,8 @@ static bool fwg_refuses_right_bound(const rocke_attention_tiled_2d_spec_t* spec,
     if(reason != NULL && reason_cap != 0)
         snprintf(reason,
                  reason_cap,
-                 "the gfx942 4-warp GQA body is causal-only: right_bound != 0 (got %d) is not "
-                 "supported",
+                 "NOT_YET_IMPLEMENTED: the gfx942 4-warp GQA body is causal-only: "
+                 "right_bound != 0 (got %d) is not supported (AICK-4754)",
                  spec->right_bound);
     return true;
 }

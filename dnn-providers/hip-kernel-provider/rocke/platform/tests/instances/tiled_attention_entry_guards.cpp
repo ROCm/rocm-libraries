@@ -439,8 +439,8 @@ static int check_gfx942_4warp_right_bound(void)
         s.right_bound = bounds[i];
         snprintf(want,
                  sizeof(want),
-                 "the gfx942 4-warp GQA body is causal-only: right_bound != 0 (got %d) is not "
-                 "supported",
+                 "NOT_YET_IMPLEMENTED: the gfx942 4-warp GQA body is causal-only: "
+                 "right_bound != 0 (got %d) is not supported (AICK-4754)",
                  bounds[i]);
         err[0] = '\0';
         const rocke_status_t st = rocke_gfx942_attention_4warp_gqa_lower_to_llvm(

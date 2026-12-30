@@ -807,9 +807,10 @@ class Gfx942AttentionDenseSpec(Fp8KvStorageSpecMixin, AttentionDenseSpec):
 
     @property
     def cache_key_omitted_when_unset(self) -> tuple[str, ...]:
-        """Fields ``attention_dense_cache_key`` drops while they are None.
+        """Fields ``attention_dense_cache_key`` drops while they hold their
+        declared default (``kv_storage_dtype`` None, ``right_bound`` 0).
 
-        gfx942 dense shipped WITHOUT ``kv_storage_dtype``, and the cache key is
+        gfx942 dense shipped WITHOUT ``kv_storage_dtype`` or ``right_bound``, and the cache key is
         an ORDERED tuple over ``dataclasses.fields``, so simply adding the
         field appends a pair and moves the ``spec_hash`` and ``compile_key`` of
         every existing gfx942 dense spec, fp8 or not, while changing nothing
@@ -822,9 +823,10 @@ class Gfx942AttentionDenseSpec(Fp8KvStorageSpecMixin, AttentionDenseSpec):
         treatment, which is why this is per spec and not one module rule.
 
         An fp8 spec sets the field, so it stays in the key and an fp8 spec
-        never shares a key, or a compiled binary, with its bf16 twin.
+        never shares a key, or a compiled binary, with its bf16 twin; a
+        lookahead spec likewise keys apart from plain causal.
         """
-        return ("kv_storage_dtype",)
+        return ("kv_storage_dtype", "right_bound")
 
     @property
     def runtime_param_fields(self) -> tuple[str, ...]:

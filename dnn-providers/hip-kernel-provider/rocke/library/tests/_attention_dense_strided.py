@@ -907,15 +907,13 @@ POSITIVE_ROWS = (
     ("extent1", "C"),  # batch 1: garbage on the batch strides
 )
 # Cross length, no mask only (see above); N has K/V of exactly one tile (S = block_n).
-# gfx950 only: the gfx942 dense factory serves no cross-length request without a mask
-# ("cross-length NO_MASK requests are not served by the dense kernel"), so a gfx942
-# cohort plans none rather than skipping them (cross_rows_served).
+# Both dense arches serve them (gfx942 through its ragged cross-length path).
 CROSS_ROWS = (("bshd", "X"), ("bhsd", "X"), ("bshd", "N"), ("bhsd", "N"))
 
 
 def cross_rows_served(cohort: Cohort) -> bool:
-    """Whether the factory serves the cohort's CROSS_ROWS: no mask, and not gfx942."""
-    return not cohort.causal and cohort.arch != "gfx942"
+    """Whether the factory serves the cohort's CROSS_ROWS: no mask."""
+    return not cohort.causal
 
 
 # The rows of a body that keeps packed addressing: packed launches only.

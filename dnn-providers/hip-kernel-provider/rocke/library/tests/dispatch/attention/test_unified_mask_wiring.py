@@ -299,6 +299,31 @@ class TestAttentionBand(unittest.TestCase):
                 self.assertEqual("causal" in feats, want.is_causal)
 
 
+class TestRightBoundType(unittest.TestCase):
+    """The request validator takes ``right_bound`` as given: a bool or a float is
+    refused, not coerced to 1 by ``int()``."""
+
+    def test_non_integer_right_bound_is_refused(self):
+        for right_bound in (True, 1.5, 16.0, "16"):
+            with self.subTest(right_bound=right_bound):
+                with self.assertRaisesRegex(
+                    ValueError, "right_bound must be an integer"
+                ):
+                    normalize_band(
+                        _req(
+                            mask_type=NO_MASK,
+                            sliding_window=128,
+                            right_bound=right_bound,
+                        )
+                    )
+
+    def test_integer_right_bound_is_accepted(self):
+        band = normalize_band(
+            _req(mask_type=NO_MASK, sliding_window=128, right_bound=16)
+        )
+        self.assertEqual(band.right_bound, 16)
+
+
 class TestOneRowFold(unittest.TestCase):
     """``one_row_keeps_causal_keys``: the single predicate ``normalize_band`` and the
     SDPA key-equivalence check share for folding a one-row band to causal."""
@@ -765,7 +790,8 @@ class TestBandNormalization(unittest.TestCase):
                         candidate.admits(_req(arch=arch, **kw, **strided)),
                         (
                             False,
-                            "strided decode computes only the causal bottom-right band",
+                            "NOT_YET_IMPLEMENTED: strided decode computes only the "
+                            "causal bottom-right band (AICK-4754)",
                         ),
                     )
 

@@ -65,9 +65,13 @@ from rocke.helpers.spec import require_annotated_bool_fields
 from kernels.common.attention_mask_type import (
     AttentionMaskType,
     check_right_bound,
+    require_int_right_bound,
     tiled_band_name_parts,
 )
-from kernels.common.attention_dense_spec import DEFAULT_OFF_DENSE_OPTIONS
+from kernels.common.attention_dense_spec import (
+    DEFAULT_OFF_DENSE_OPTIONS,
+    cache_key_omitted_when_unset,
+)
 from kernels.common.attention_unified import (
     _BAND_KERNEL_ARCHES,
     UnifiedAttentionProblem,
@@ -103,6 +107,7 @@ QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
 # Default-off split-KV reduce flags omitted from tuning cache keys and defaults
 # fingerprints while False, so existing stored spec hashes and pins stay valid.
 DEFAULT_OFF_REDUCE_OPTIONS = ("use_scalar_reduce",)
+
 # The additive bias dtypes an ``AttentionRequest`` names: fp32, or the Q dtype.
 ATTN_BIAS_DTYPES = ("f32", "q")
 
@@ -849,7 +854,7 @@ def normalize_band(
     """
     mask_type = _parse_attention_mask_type(req.mask_type)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
-    right = int(req.right_bound)
+    right = require_int_right_bound(req.right_bound)
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
     check_right_bound(right)
@@ -1189,12 +1194,15 @@ class AttentionTuningSpec:
             # token-major), so those keys and the spec_hash taken over them are the
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
-            # of the same names) and the opt-in gfx950 split-KV reduce flag
-            # ``use_scalar_reduce`` are left out the same way while they are off.
+            # of the same names), the opt-in gfx950 split-KV reduce flag
+            # ``use_scalar_reduce`` and a spec's ``cache_key_omitted_when_unset``
+            # fields are left out the same way while they are off.
+            omit = cache_key_omitted_when_unset(spec)
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
-                if not (
+                if not (f.name in omit and getattr(spec, f.name) == f.default)
+                and not (
                     f.name
                     in (
                         "emit_lse",

@@ -254,8 +254,8 @@ def test_both_engines_refuse_a_right_bound(engine, right_bound):
     assert supports_gfx942_4warp_gqa_spec(spec, arch=_ARCH)[0]
     banded = replace(spec, right_bound=right_bound)
     want = (
-        "the gfx942 4-warp GQA body is causal-only: right_bound != 0 "
-        f"(got {right_bound}) is not supported"
+        "NOT_YET_IMPLEMENTED: the gfx942 4-warp GQA body is causal-only: "
+        f"right_bound != 0 (got {right_bound}) is not supported (AICK-4754)"
     )
     assert supports_gfx942_4warp_gqa_spec(banded, arch=_ARCH) == (False, want)
     assert tuple(

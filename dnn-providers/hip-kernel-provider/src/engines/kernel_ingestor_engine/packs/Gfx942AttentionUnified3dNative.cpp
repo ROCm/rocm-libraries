@@ -323,8 +323,8 @@ std::optional<Unified3dProblem> matchedProblem(const MatchContext& context)
 /**
  * @brief Which mask the graph asks for, or nullopt for one this engine refuses.
  *
- * Classified as Gfx950AttentionDenseNative.cpp's maskTypeFor does (resolveDiagonalBand
- * then getMaskType, no makeCoveringBoundsUnbound). Accepted: NO_MASK and
+ * Classified as UnifiedAttentionGraphMatch.hpp's maskFor does (resolveDiagonalBand then
+ * getMaskType). Accepted: NO_MASK and
  * BOTTOM_RIGHT_CAUSAL, which coincide at Sq = 1 (the one query row is the last row and
  * sees every key); the kernel computes `context_len = seq_len - q_len` and is bottom-right
  * by construction. Refused:
