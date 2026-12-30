@@ -210,11 +210,12 @@ def test_shared_gr_rule_rejects_an_odd_strip_count(gp_gfx950, gfx950_iim, assemb
     [16, 16, 128, 1, 1, 4, 2, 2, 8],
 ])
 def test_shared_gr_rule_is_for_odd_miwavetile_only(gp_gfx950, gfx950_iim, assembler, capsys, mi, dataType):
-    """An even strip count that the load ratio does not divide is not the rule's case (MXFP8 and MXFP4): such tiles validate, as without the rule."""
+    """An even strip count that the load ratio does not divide is not the rule's case (MXFP8 and MXFP4): such tiles validate, as without the rule, unless they overflow the LDS."""
     sol = _solve_data_type(gfx950_iim, assembler, mi, 256, dataType, PrefetchGlobalRead=1)
     out = capsys.readouterr().out
     assert "odd MIWaveTile on tensor" not in out
-    assert sol.get("Valid") is True, out[-400:]
+    # The exact LDS count (not the shared-GR rule) rejects the largest of these tiles.
+    assert sol.get("Valid") is True or "bytes of LDS" in out, out[-400:]
 
 
 @pytest.mark.parametrize("dataTypes,mxBlocks,admitted", [

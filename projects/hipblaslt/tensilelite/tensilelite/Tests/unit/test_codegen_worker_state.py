@@ -148,8 +148,9 @@ def _solutions(config, problemIndex, limit, assembler, isaInfoMap):
 @pytest.mark.parametrize(
     "config,problemIndex,limit,changedKey",
     [
-        # Subtile kernels: SubtileLdsLayout.applyLdsLayout sets LdsNumBytes.
-        ("gemm/gfx950/subtile_mxfp4.yaml", 0, 2, "LdsNumBytes"),
+        # Subtile kernels: the validator already sizes LdsNumBytes from the subtile layout, so
+        # codegen no longer changes it; it still sets CUOccupancy.
+        ("gemm/gfx950/subtile_mxfp4.yaml", 0, 2, "CUOccupancy"),
         # The f8 problem's kernel takes ForceUnrollSubIter: KernelWriter sets LoopIters.
         ("gemm/gfx950/custom_mainloop_scheduling.yaml", 6, None, "LoopIters"),
         # Plain FP8 subtile kernel (MatrixInstK 128, no MX scale): Components/Subtile/Kernel.py

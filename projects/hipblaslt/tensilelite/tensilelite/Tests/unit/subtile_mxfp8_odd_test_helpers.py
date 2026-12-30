@@ -57,6 +57,13 @@ def solve(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
 
 
 def emit(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
+    sol = solve(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over)
+    assert sol.get("Valid"), f"solution rejected: mi={mi} depth_u={depth_u} PrefetchGlobalRead={PrefetchGlobalRead}"
+    assert bool(sol.get("_DualPeriodMXFP8")) == (depth_u == 128)
+    return emit_solution(assembler, sol)
+
+
+def emit_solution(assembler, sol):
     from tensilelite.Toolchain.Validators import validateToolchain
     cxx = validateToolchain("amdclang++")
     if not cxx or not shutil.which(cxx):
@@ -69,9 +76,6 @@ def emit(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
     import rocisa
     from rocisa_test_state import preserve_rocisa_kernel_state
 
-    sol = solve(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over)
-    assert sol.get("Valid"), f"solution rejected: mi={mi} depth_u={depth_u} PrefetchGlobalRead={PrefetchGlobalRead}"
-    assert bool(sol.get("_DualPeriodMXFP8")) == (depth_u == 128)
     with preserve_rocisa_kernel_state():
         for kernel in generateKernelObjectsFromSolutions([sol]):
             ri = rocisa.rocIsa.getInstance()
@@ -84,7 +88,7 @@ def emit(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
                 pass
             kwa = KernelWriterAssembly(assembler, DebugConfig())
             res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
-            assert res.err == 0, f"odd mxfp8 codegen failed (err={res.err}) mi={mi}"
+            assert res.err == 0, f"odd mxfp8 codegen failed (err={res.err}) mi={sol['MatrixInstruction']}"
             return res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
     pytest.fail("no kernel object generated")
 
