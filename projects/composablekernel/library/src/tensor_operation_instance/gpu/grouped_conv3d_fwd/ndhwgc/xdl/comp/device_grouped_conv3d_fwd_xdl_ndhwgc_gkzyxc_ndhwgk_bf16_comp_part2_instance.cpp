@@ -24,15 +24,18 @@ void add_device_grouped_conv3d_fwd_xdl_ndhwgc_gkzyxc_ndhwgk_bf16_comp_part2_inst
                                                                 PassThrough,
                                                                 PassThrough>>>& instances)
 {
-    add_device_operation_instances(
-        instances,
-        device_grouped_conv_fwd_xdl_comp_instances_part2<3,
-                                                         NDHWGC,
-                                                         GKZYXC,
-                                                         Empty_Tuple,
-                                                         NDHWGK,
-                                                         BF16,
-                                                         ConvFwdDefault>{});
+    if(ck::get_device_name() != "gfx950")
+    {
+        add_device_operation_instances(
+            instances,
+            device_grouped_conv_fwd_xdl_comp_instances_part2<3,
+                                                             NDHWGC,
+                                                             GKZYXC,
+                                                             Empty_Tuple,
+                                                             NDHWGK,
+                                                             BF16,
+                                                             ConvFwdDefault>{});
+    }
 }
 
 } // namespace instance
