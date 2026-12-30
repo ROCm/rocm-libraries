@@ -353,3 +353,18 @@ def test_validator_accepts_a_wheel_without_a_revision_when_none_is_expected(tmp_
     problems = validate(wheel, tmp_path, "1.0.0+rocm7.2.4", "none")
 
     assert not any("source revision" in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["tensilelite/Tests/unit/test_x.py", "tensilelite/Kintsugi/tests/test_planner.py"],
+)
+def test_validator_refuses_a_packaged_test_tree(tmp_path, name):
+    validate = runpy.run_path(str(_VALIDATOR))["validate"]
+    wheel = _canonical_wheel(tmp_path)
+    with zipfile.ZipFile(wheel, "a") as archive:
+        archive.writestr(name, "")
+
+    problems = validate(wheel, tmp_path, "1.0.0+rocm7.2.4", "0" * 40)
+
+    assert any("forbidden entries" in problem and name in problem for problem in problems)

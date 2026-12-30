@@ -38,3 +38,4 @@ omit =
     */conftest.py
     */setup.py
     */.eggs/*
+    */Kintsugi/*

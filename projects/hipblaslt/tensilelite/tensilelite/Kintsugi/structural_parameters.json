@@ -1,0 +1,195 @@
+{
+  "schema": "kintsugi.structural-parameters/1",
+  "description": "Stored solution parameters that no launch can override: changing one means patching the logic file and rebuilding the library. Kintsugi replays each candidate value through the solution generator; this table only names the parameters, groups them and says which neighbouring values to try.",
+  "groups": [
+    {"name": "geometry", "label": "Tile and workgroup geometry"},
+    {"name": "memory", "label": "Memory path"},
+    {"name": "scheduling", "label": "Scheduling"},
+    {"name": "dispatch", "label": "Launch arguments stored in the logic"}
+  ],
+  "quantities": [
+    {"key": "MacroTile0", "label": "Macro tile M", "unit": "elements", "description": "Rows of the output tile one workgroup computes."},
+    {"key": "MacroTile1", "label": "Macro tile N", "unit": "elements", "description": "Columns of the output tile one workgroup computes."},
+    {"key": "DepthU", "label": "Depth", "unit": "elements", "description": "Summation elements one unrolled loop iteration consumes."},
+    {"key": "NumThreads", "label": "Threads per workgroup", "unit": "threads", "description": "Threads of one workgroup: waves times the wavefront size."},
+    {"key": "LdsNumBytes", "label": "LDS bytes", "unit": "bytes", "description": "Local data share one workgroup allocates, checked against the device limit."},
+    {"key": "LoopIters", "label": "Loop iterations", "unit": "iterations", "description": "Matrix-instruction iterations in one unrolled loop."}
+  ],
+  "parameters": [
+    {
+      "name": "MIWaveTile",
+      "label": "MIWT",
+      "group": "geometry",
+      "description": "Matrix-instruction blocks each wave computes along M and N. With the wave group it sets the macro tile.",
+      "neighbors": "wave_tile"
+    },
+    {
+      "name": "MIWaveGroup",
+      "label": "MIWG",
+      "group": "geometry",
+      "description": "Waves of one workgroup along M and N. It sets the thread count and, with the wave tile, the macro tile; WorkGroup follows it.",
+      "neighbors": "wave_group"
+    },
+    {
+      "name": "DepthU",
+      "label": "DU",
+      "group": "geometry",
+      "description": "Summation elements each unrolled loop iteration consumes.",
+      "neighbors": "scale"
+    },
+    {
+      "name": "PrefetchGlobalRead",
+      "label": "PGR",
+      "group": "memory",
+      "description": "How far global reads run ahead of the main loop. 1 and 2 double-buffer the LDS; 3 and above need DirectToLds.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "PrefetchLocalRead",
+      "label": "PLR",
+      "group": "memory",
+      "description": "Loop iterations of LDS reads fetched into registers ahead of use.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "DirectToLds",
+      "label": "DTL",
+      "group": "memory",
+      "description": "Load global memory straight into the LDS: both operands (1), A only (2) or B only (3).",
+      "neighbors": "registry"
+    },
+    {
+      "name": "DirectToVgprA",
+      "label": "DTVA",
+      "group": "memory",
+      "description": "Load A from global memory straight into registers, skipping the LDS.",
+      "neighbors": "registry"
+    },
+    {
+      "name": "DirectToVgprB",
+      "label": "DTVB",
+      "group": "memory",
+      "description": "Load B from global memory straight into registers, skipping the LDS.",
+      "neighbors": "registry"
+    },
+    {
+      "name": "1LDSBuffer",
+      "label": "LDSB",
+      "group": "memory",
+      "description": "Use one LDS buffer instead of two when global reads are prefetched.",
+      "neighbors": "registry"
+    },
+    {
+      "name": "LdsPadA",
+      "label": "LPA",
+      "group": "memory",
+      "description": "Padding elements between the LDS rows of A.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "LdsPadB",
+      "label": "LPB",
+      "group": "memory",
+      "description": "Padding elements between the LDS rows of B.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "GlobalReadVectorWidthA",
+      "label": "GRVWA",
+      "group": "memory",
+      "description": "Elements of A each global load reads.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "GlobalReadVectorWidthB",
+      "label": "GRVWB",
+      "group": "memory",
+      "description": "Elements of B each global load reads.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "LocalReadVectorWidth",
+      "label": "LRVW",
+      "group": "memory",
+      "description": "Elements each LDS read fetches.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "WaveSeparateGlobalReadA",
+      "label": "WSGRA",
+      "group": "memory",
+      "description": "How the waves of a workgroup share the global loads of A.",
+      "neighbors": "registry"
+    },
+    {
+      "name": "WaveSeparateGlobalReadB",
+      "label": "WSGRB",
+      "group": "memory",
+      "description": "How the waves of a workgroup share the global loads of B.",
+      "neighbors": "registry"
+    },
+    {
+      "name": "SourceSwap",
+      "label": "SS",
+      "group": "memory",
+      "description": "Swap the matrix-instruction inputs to shorten the store pattern.",
+      "neighbors": "registry"
+    },
+    {
+      "name": "ScheduleIterAlg",
+      "label": "SIA",
+      "group": "scheduling",
+      "description": "How reads, writes and matrix instructions interleave within one loop iteration.",
+      "neighbors": "registry"
+    },
+    {
+      "name": "StaggerU",
+      "label": "SU",
+      "group": "scheduling",
+      "description": "Distinct starting offsets along the summation dimension, to spread memory traffic.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "StaggerUStride",
+      "label": "SUS",
+      "group": "scheduling",
+      "description": "Bytes between two StaggerU starting offsets.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "StaggerUMapping",
+      "label": "SUM",
+      "group": "scheduling",
+      "description": "Which workgroup coordinate selects the StaggerU offset.",
+      "neighbors": "registry"
+    },
+    {
+      "name": "WorkGroupMappingXCC",
+      "label": "WGMXCC",
+      "group": "dispatch",
+      "description": "Accelerator complexes that contiguous workgroups are spread over; -1 predicts it per launch.",
+      "neighbors": "adjacent"
+    },
+    {
+      "name": "WorkGroupMappingXCCGroup",
+      "label": "WGMXCCG",
+      "group": "dispatch",
+      "description": "Workgroups remapped together for the XCC mapping; -1 uses the device's compute unit count.",
+      "neighbors": "none"
+    },
+    {
+      "name": "GlobalSplitUCoalesced",
+      "label": "GSUC",
+      "group": "dispatch",
+      "description": "Order the workgroups of a split by tile instead of by part of the summation.",
+      "neighbors": "registry"
+    },
+    {
+      "name": "GlobalSplitUWorkGroupMappingRoundRobin",
+      "label": "GSUWGMRR",
+      "group": "dispatch",
+      "description": "Issue the workgroups of a split round-robin over the parts of the summation.",
+      "neighbors": "registry"
+    }
+  ]
+}

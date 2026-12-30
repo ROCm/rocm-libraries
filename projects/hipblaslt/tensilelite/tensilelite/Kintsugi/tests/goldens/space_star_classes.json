@@ -1,0 +1,37 @@
+{
+  "fixtures": {
+    "gfx1201": {
+      "classes": {
+        "accepted": 400,
+        "indeterminate": 5,
+        "normalized": 194,
+        "refused": 373
+      },
+      "probes": 972,
+      "released": 7,
+      "sha256": "97243b1dfb5a8f985040eb96d7704ddbddf9ef0989c9fb6735747a5f0fb48647"
+    },
+    "gfx942": {
+      "classes": {
+        "accepted": 398,
+        "indeterminate": 6,
+        "normalized": 169,
+        "refused": 400
+      },
+      "probes": 973,
+      "released": 14,
+      "sha256": "bd6d46efb54538b1b0baebc142f52bb67b6019f78bd3a3815164c4ff036ac843"
+    },
+    "gfx950": {
+      "classes": {
+        "accepted": 416,
+        "indeterminate": 6,
+        "normalized": 139,
+        "refused": 407
+      },
+      "probes": 968,
+      "released": 13,
+      "sha256": "b264704413b20eabda1060ebbec5738b861a513f422511efeb7eec49e4c00efe"
+    }
+  }
+}
