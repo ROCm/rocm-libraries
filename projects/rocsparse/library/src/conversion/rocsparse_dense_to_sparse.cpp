@@ -23,6 +23,7 @@
 
 #include "internal/generic/rocsparse_dense_to_sparse.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -396,6 +397,10 @@ try
 
     ROCSPARSE_CHECKARG(1, mat_A, (mat_A->batch_count != 1), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(2, mat_B, (mat_B->batch_count != 1), rocsparse_status_not_implemented);
+
+    // The conversion keeps the shape of the matrix, up to the padding of a blocked target.
+    ROCSPARSE_CHECKARG(
+        2, mat_B, (!rocsparse::is_conversion_shape(mat_A, mat_B)), rocsparse_status_invalid_size);
 
     rocsparse::dense_to_sparse_t f;
     if(mat_B->format == rocsparse_format_csc)

@@ -24,6 +24,7 @@
 #include "internal/generic/rocsparse_spitsv.h"
 #include "rocsparse_control.hpp"
 #include "rocsparse_csritsv.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -352,6 +353,12 @@ try
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         // LCOV_EXCL_STOP
     }
+
+    // op(A) * y = alpha * x with a square A
+    ROCSPARSE_CHECKARG(6, mat, (!rocsparse::is_square(mat)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(7, x, (x->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(8, y, (y->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
+
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spitsv_dynamic_dispatch(mat->row_type,
                                                                  mat->col_type,
                                                                  compute_type,
