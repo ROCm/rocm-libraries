@@ -68,7 +68,7 @@ Sizes:
 # ONE_SIZE_PER_CONFIG: True # One size per output config file
 # CMS: True                # CMS optimization (default True for gfx950, False for gfx942*)
 # CMS_PRIORITY: True       # Prioritize CMS tiles (same ARCH rule as CMS)
-# MI_FILTER: 2             # MI filtering aggressiveness (0=none, 1=moderate, 2=aggressive)
+# MI_FILTER: 2             # MI filtering aggressiveness (0=none, 1=moderate, 2=aggressive); subtile skips the wave-count and GlobalSplitU-granularity rules, as it never uses GlobalSplitU
 # EPILOGUES: True          # Include epilogues in tuning
 # CLUSTER: 0               # 0=all-in-one, 1=cluster by top MI
 # MAX_NUM_KERNELS_PER_CONFIG: 180000000  # Kernel cap per config (heuristic only; ignored for generic search space)

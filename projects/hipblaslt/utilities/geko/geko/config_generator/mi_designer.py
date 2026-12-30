@@ -10,6 +10,7 @@ from __future__ import annotations
 
 # MI_FILTER 1 trim from the end
 # MI_FILTER 2 trim from end and in the middle
+# Subtile skips the wave-count and granularity rules, as it never uses GlobalSplitU.
 
 import logging
 import math
@@ -269,6 +270,8 @@ class MIDesign:
     min_TotalTile = sys.float_info.max
     max_totalGranularity = -1.0
     max_useful_totalGranularity = -1.0
+    # Subtile kernels never use GlobalSplitU, which the wave-count and granularity rules rely on to fill the CUs.
+    gsu_granularity_rules = not self._subtile_enabled
     
     for mfma in valid_mfmas:
         mfma_params = self.calculate_mfma_parameters(MI=mfma, waveFrontSize=wavefront_size)
@@ -282,7 +285,7 @@ class MIDesign:
         maxGSU = max(math.floor(size[3]/MinKGSU), 1) 
 
         # Skip [1, 2], [2, 1], and [1, 1] (and LSU>1) waves for larger sizes 
-        if self.config["MI_FILTER"] > 0 and ((size[0] * size[1] > 65536) and (size[0] >= 64 and size[1] >= 64) and (mfma.waveM * mfma.waveN != 4)):
+        if gsu_granularity_rules and self.config["MI_FILTER"] > 0 and ((size[0] * size[1] > 65536) and (size[0] >= 64 and size[1] >= 64) and (mfma.waveM * mfma.waveN != 4)):
             continue
 
         if self.config["MI_FILTER"] > 0: # no MI filter (if MI_FILTER is 1 or 2)
@@ -314,7 +317,7 @@ class MIDesign:
                 mfma_params.MT0, mfma_params.MT1, size[0], size[1], size[2], self.config['CUs'], LSU,  GSU, [mfma.waveM, mfma.waveN])
 
             # This condition removes MIs with less than 4 waves. 
-            if self.config["MI_FILTER"] > 0 and (mfma.waveM * mfma.waveN * LSU < 4 and (mfma.waveTileM > 1 or mfma.waveTileN > 1)):
+            if gsu_granularity_rules and self.config["MI_FILTER"] > 0 and (mfma.waveM * mfma.waveN * LSU < 4 and (mfma.waveTileM > 1 or mfma.waveTileN > 1)):
                 continue
 
             """
@@ -322,7 +325,7 @@ class MIDesign:
             For small MN sizes but batched, this is an exception as the numRounds might be large
             even with < 4 waves
             """
-            if self.config["MI_FILTER"] > 0 and (granular_metrics.TilesPerCU >= 2.0 and (mfma.waveN * mfma.waveM) < 4
+            if gsu_granularity_rules and self.config["MI_FILTER"] > 0 and (granular_metrics.TilesPerCU >= 2.0 and (mfma.waveN * mfma.waveM) < 4
                 and not (size[0] < smallest_M_in_MFMA and size[1] < smallest_N_in_MFMA)): 
                 continue
 
@@ -381,7 +384,7 @@ class MIDesign:
         logger.warning("No MI exists for %s after level 1. Try MI_FILTER = 1 or 0. Otherwise, inform GEMM team.", size)        
 
 
-    if self.config["MI_FILTER"] > 1 : # to filter the most MIs, there is a chance to miss some MT/MIs
+    if gsu_granularity_rules and self.config["MI_FILTER"] > 1 : # to filter the most MIs, there is a chance to miss some MT/MIs
         min_rounds = math.ceil(min_TotalTile/self.config["CUs"])
 
         mfma_indices_to_remove = []

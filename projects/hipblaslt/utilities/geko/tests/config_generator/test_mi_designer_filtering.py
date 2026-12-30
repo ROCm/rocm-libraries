@@ -53,7 +53,8 @@ def _base_template() -> dict:
 
 
 def _mx_subtile_groups(
-    tmp_path: Path, data_type: str, size: tuple, trans_a: str = "T", mx_a_2d: bool = False
+    tmp_path: Path, data_type: str, size: tuple, trans_a: str = "T",
+    mx_a_2d: bool = False, mi_filter: int = 0
 ) -> list:
     """Generate MX+subtile MI groups for a gfx950 problem (TN by default) with the subtile DepthU list."""
     cfg = _base_template()
@@ -62,6 +63,7 @@ def _mx_subtile_groups(
     cfg["DataType"] = data_type
     cfg["Sizes"] = [list(size)]
     cfg["MX_A_2D"] = mx_a_2d
+    cfg["MI_FILTER"] = mi_filter
 
     validate_input_config(cfg)
     apply_input_config_defaults(cfg)
@@ -94,6 +96,35 @@ def _num_threads(group: dict) -> int:
     """NumThreads of a non-MI4x4 group: 64 lanes per wave times the LSU."""
     meta = group["MatrixInstruction"].metadata
     return 64 * meta["wave"][0] * meta["wave"][1] * meta["LSU"]
+
+
+@pytest.mark.cg_components
+@pytest.mark.parametrize("size", [(4096, 4096, 1, 8192), (1152, 64, 1, 5120)])
+def test_subtile_mi_filter_keeps_one_and_two_wave_groups(tmp_path: Path, size: tuple) -> None:
+    """Subtile never uses GlobalSplitU, so MI_FILTER 2 must keep the 1-wave and 2-wave groups."""
+    groups = _mx_subtile_groups(tmp_path, "F8", size, mi_filter=2)
+    metas = [g["MatrixInstruction"].metadata for g in groups]
+    assert any(m["wave"][0] * m["wave"][1] == 1 and m["LSU"] == 1 for m in metas)
+    assert any(m["wave"][0] * m["wave"][1] == 2 for m in metas)
+
+
+@pytest.mark.cg_components
+def test_non_subtile_mi_filter_keeps_only_four_wave_mis_for_large_sizes(tmp_path: Path) -> None:
+    """Without subtile, MI_FILTER 2 still prunes every non-4-wave MI for a large size."""
+    cfg = _base_template()
+    cfg["MI_FILTER"] = 2
+    validate_input_config(cfg)
+    apply_input_config_defaults(cfg)
+    get_gemm_problem(cfg)
+    cfg["GemmProblem"] = cfg["GemmProblems"][0]
+    mi_log = tmp_path / "MI_finder_log"
+    mi_log.mkdir(parents=True, exist_ok=True)
+    designer = MIDesign(str(mi_log), cfg)
+    cands, _ = designer._find_mi_for_size(
+        designer._valid_mfmas, designer._smallest_M, designer._smallest_N, (4096, 4096, 1, 8192)
+    )
+    assert cands
+    assert {c.mfma.waveM * c.mfma.waveN for c in cands} == {4}
 
 
 # ---------------------------------------------------------------------------
