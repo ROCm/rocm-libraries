@@ -5,6 +5,7 @@ Outputs boolean flags per component via GITHUB_OUTPUT:
   - stinkytofu=true/false
   - rocisa=true/false
   - geko=true/false
+  - kintsugi=true/false
   - miopen=true/false
   - tensilelite_coverage=true/false
   - tensilelite_unit=true/false
@@ -60,6 +61,29 @@ COMPONENTS = {
         ".github/actions/setup-rocm-linux/**",
         ".github/actions/setup-rocm-windows/**",
         ".github/actions/pip-install-test/**",
+    ],
+    # Both Kintsugi suites, on CPUs. The planner runs TensileLite's generator,
+    # and part of its suite compares stored results with what the generator
+    # answers, so the generator's Python sources and the rocisa package
+    # select the lane. So do the headers and sources of TensileLite's host
+    # library, which the suites read. The suites also read Origami, the
+    # shipped logic and hipBLASLt's client and library sources, and a change
+    # confined to those does not select it.
+    "kintsugi": [
+        "projects/hipblaslt/utilities/kintsugi/**",
+        "projects/hipblaslt/tensilelite/tensilelite/Kintsugi/**",
+        # The files that generator_fingerprint() in Kintsugi/space/catalog.py
+        # hashes, with the Tests/ exclusion below. fnmatch's * crosses "/".
+        "projects/hipblaslt/tensilelite/tensilelite/*.py",
+        # The rocisa package that the generator imports, and its build files.
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/**",
+        "projects/hipblaslt/tensilelite/rocisa/CMakeLists.txt",
+        "projects/hipblaslt/tensilelite/rocisa/pyproject.toml",
+        # The host library, whose headers and sources the suites read.
+        "projects/hipblaslt/tensilelite/include/Tensile/**",
+        "projects/hipblaslt/tensilelite/src/**",
+        ".github/workflows/component-ci-kintsugi.yml",
+        ".github/actions/setup-rocm-linux/**",
     ],
     "miopen": [
         "projects/miopen/**",
@@ -196,10 +220,15 @@ COMPONENTS = {
     ],
 }
 
-# Prose that no step of a component's CI reads. A change confined to these
-# files does not trigger the component; any other matching change still does.
+# Matching files that a component's CI does not depend on, such as prose. A
+# change confined to these files does not trigger the component; any other
+# matching change still does.
 # fnmatch's * crosses "/", so "projects/miopen/*.md" covers nested files.
 EXCLUSIONS = {
+    # TensileLite's own tests, which the generator does not load.
+    "kintsugi": [
+        "projects/hipblaslt/tensilelite/tensilelite/Tests/**",
+    ],
     "miopen": [
         "projects/miopen/*.md",
         "projects/miopen/*.rst",

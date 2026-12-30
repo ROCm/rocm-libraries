@@ -1,0 +1,313 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+name: "Component CI: Kintsugi"
+
+# Exercise both Kintsugi suites on Linux CPUs. No other lane runs them, and
+# TensileLite's coverage leaves the Kintsugi package out. The parent selects
+# this lane for a change to either Kintsugi tree, the Python sources of
+# TensileLite's generator outside Tests, the rocisa package, or the headers
+# and sources of TensileLite's host library (tensilelite/include/Tensile and
+# tensilelite/src). It keeps the lane out of the required summary. An ordinary
+# run also measures the coverage of the fast tests and uploads it to Codecov
+# under the Kintsugi flag. A manual Component CI run replaces the fast, slow
+# and codecov jobs with one job that checks complete coverage.
+# Keep the Python-only job independent of rocisa and the scorer.
+
+on:
+  workflow_call:
+    inputs:
+      docker_image:
+        type: string
+        required: true
+      linux_runner:
+        type: string
+        required: true
+    secrets:
+      # A pull request from a fork has none, and its report is not uploaded.
+      CODECOV_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  HIP_VISIBLE_DEVICES: "-1"
+  ROCR_VISIBLE_DEVICES: "-1"
+  CUDA_VISIBLE_DEVICES: "-1"
+  # Fail a selected test that skips for a prerequisite the suites know. A skip
+  # for any other reason still passes, and the runner prints its reason.
+  KINTSUGI_TEST_NO_SKIP: "1"
+
+jobs:
+  python:
+    name: Python only
+    runs-on: ${{ inputs.linux_runner }}
+    container:
+      image: ${{ inputs.docker_image }} # zizmor: ignore[unpinned-images] Component CI passes its image
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: projects/hipblaslt
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install test dependencies
+        run: |
+          VENV_DIR=$(mktemp -d)
+          python3 -m venv "$VENV_DIR"
+          "$VENV_DIR/bin/python" -m pip install pytest pyyaml numpy scipy
+          echo "VENV_DIR=$VENV_DIR" >> "$GITHUB_ENV"
+
+      # No rocisa here. The shipped logic tree is part of the checkout.
+      - name: Run the tests that need only Python
+        env:
+          KINTSUGI_TEST_REQUIRE: shipped_logic
+        run: |
+          source "$VENV_DIR/bin/activate"
+          utilities/kintsugi/scripts/run-tests.sh utility -- \
+            -m "not generator and not origami and not rocm_origami and not browser and not docs and not gpu"
+
+      - name: Cleanup venv
+        if: always()
+        run: rm -rf "$VENV_DIR"
+
+  generator:
+    name: Generator (${{ matrix.workload }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The coverage run includes the timing, fast and slow workloads. The codecov
+        # run traces the fast workload.
+        workload: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["coverage"]' || '["fast","slow","codecov"]') }}
+    runs-on: ${{ inputs.linux_runner }}
+    container:
+      image: ${{ inputs.docker_image }} # zizmor: ignore[unpinned-images] Component CI passes its image
+    timeout-minutes: ${{ matrix.workload == 'coverage' && 345 || 140 }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: projects/hipblaslt
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup ROCm
+        uses: ./.github/actions/setup-rocm-linux
+        with:
+          amdgpu_family: gfx94X-dcgpu
+
+      - name: Install the headless browser dependencies and strace
+        run: |
+          yum install -y alsa-lib at-spi2-atk at-spi2-core atk dbus-libs dejavu-sans-fonts \
+            expat fontconfig glib2 libX11 libXcomposite libXdamage libXext libXfixes \
+            libXrandr libxcb libxkbcommon mesa-libgbm nspr nss strace systemd-libs
+
+      - name: Build rocisa and the Origami package and install the test dependencies
+        env:
+          CXX: ${{ env.ROCM_PATH }}/lib/llvm/bin/amdclang++
+          CC: ${{ env.ROCM_PATH }}/lib/llvm/bin/amdclang
+          CMAKE_PREFIX_PATH: ${{ env.ROCM_PATH }}
+          CMAKE_GENERATOR: Ninja
+          LD_LIBRARY_PATH: ${{ env.ROCM_PATH }}/lib:${{ env.LD_LIBRARY_PATH }}
+        run: |
+          VENV_DIR=$(mktemp -d)
+          echo "VENV_DIR=$VENV_DIR" >> "$GITHUB_ENV"
+          python3 -m venv "$VENV_DIR"
+          source "$VENV_DIR/bin/activate"
+          python -m pip install -r tensilelite/requirements.txt -r tensilelite/requirements-test.txt \
+            scipy nanobind==2.12.0 playwright==1.66.1 pytest-cov==7.1.0 coverage==7.18.1 sphinx==8.1.3
+          python -m pip install tensilelite/rocisa
+          # The planner resolves automatic splits through Origami's Python package,
+          # which links the installed library. The build trees sit under build/, because
+          # find_package also looks in <prefix>/origami*/ and would take a build tree's config.
+          cmake -S ../../shared/origami -B "$VENV_DIR/build/origami-package" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$VENV_DIR" -DCMAKE_INSTALL_LIBDIR=lib
+          cmake --build "$VENV_DIR/build/origami-package" --parallel
+          cmake --install "$VENV_DIR/build/origami-package"
+          CMAKE_PREFIX_PATH="$VENV_DIR:$ROCM_PATH" python -m pip install ../../bindings/python/rocm-origami
+          export PLAYWRIGHT_BROWSERS_PATH="$VENV_DIR/browser"
+          python -m playwright install --only-shell chromium
+          # The Origami library built here goes first. ROCm's lib directory has its own
+          # liborigami, and the loader searches LD_LIBRARY_PATH before the package's run path.
+          {
+            echo "LD_LIBRARY_PATH=$VENV_DIR/lib:$LD_LIBRARY_PATH"
+            echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
+            echo "KINTSUGI_CHROMIUM=1"
+          } >> "$GITHUB_ENV"
+          # setup-rocm sets ROCM_PATH, where the generator finds the assembler, but not PATH.
+          {
+            echo "$ROCM_PATH/bin"
+            echo "$ROCM_PATH/lib/llvm/bin"
+            echo "$VENV_DIR/bin"
+          } >> "$GITHUB_PATH"
+
+      # The automatic split needs the simds_per_cu bindings of Origami's Python package,
+      # a separate Origami change that Kintsugi depends on. When the package built from
+      # this checkout lacks them, the job runs the tests that need none and the step
+      # "Require the Origami package" fails it.
+      - name: Check the Origami package
+        run: |
+          if "$VENV_DIR/bin/python" -c \
+               'import origami, sys; sys.exit(not hasattr(origami.hardware_t, "OCCUPANCY_SIMDS"))'; then
+            echo "PACKAGE_MARKER=rocm_origami" >> "$GITHUB_ENV"
+          else
+            echo "::warning::The origami package cannot resolve an automatic split. The tests" \
+              "marked rocm_origami are left out and the step Require the Origami package fails the job."
+            echo "PACKAGE_MARKER=" >> "$GITHUB_ENV"
+          fi
+
+      # origami-score is the command line of Origami's edit_delta scorer, a separate
+      # Origami change that Kintsugi depends on. When Origami has no scorer, or one
+      # that does not build, the job runs the tests that need none and the step
+      # "Require origami-score" fails it. On a manual run with either dependency
+      # missing, the remaining tests run in place of the coverage check.
+      - name: Build origami-score
+        env:
+          CXX: ${{ env.ROCM_PATH }}/lib/llvm/bin/amdclang++
+          CC: ${{ env.ROCM_PATH }}/lib/llvm/bin/amdclang
+          CMAKE_PREFIX_PATH: ${{ env.ROCM_PATH }}
+          CMAKE_GENERATOR: Ninja
+        run: |
+          scorer="$VENV_DIR/build/origami-score/origami-score"
+          selection="not gpu"
+          if [ -z "$PACKAGE_MARKER" ]; then selection="not rocm_origami and $selection"; fi
+          # An Origami without the scorer ignores the option and writes no origami-score.
+          # The install replaces the library that the Origami package loads, so a process
+          # that loads the package and the scorer finds one Origami library.
+          if cmake -S ../../shared/origami -B "$VENV_DIR/build/origami-score" -DCMAKE_BUILD_TYPE=Release \
+               -DCMAKE_INSTALL_PREFIX="$VENV_DIR" -DCMAKE_INSTALL_LIBDIR=lib \
+               -DPython_EXECUTABLE="$VENV_DIR/bin/python" -DORIGAMI_BUILD_EDIT_DELTA_CLI=ON &&
+             cmake --build "$VENV_DIR/build/origami-score" --parallel && [ -x "$scorer" ] &&
+             cmake --install "$VENV_DIR/build/origami-score" > /dev/null; then
+            {
+              echo "KINTSUGI_SCORER=$scorer"
+              echo "SELECTION=$selection"
+              echo "SCORER_MARKER=origami"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::origami-score was not built." \
+              "The tests marked origami are left out and the step Require origami-score fails the job."
+            {
+              echo "SELECTION=not origami and $selection"
+              echo "SCORER_MARKER="
+            } >> "$GITHUB_ENV"
+          fi
+
+      - name: Check time and memory budgets serially
+        if: >-
+          matrix.workload == 'fast' ||
+          (matrix.workload == 'coverage' && (env.KINTSUGI_SCORER == '' || env.PACKAGE_MARKER == ''))
+        env:
+          KINTSUGI_TEST_REQUIRE: generator,shipped_logic,timing,resource
+        run: utilities/kintsugi/scripts/run-tests.sh --timing -- -m "$SELECTION"
+
+      - name: Run fast tests with the generator and browser
+        if: >-
+          matrix.workload == 'fast' ||
+          (matrix.workload == 'coverage' && (env.KINTSUGI_SCORER == '' || env.PACKAGE_MARKER == ''))
+        run: |
+          tests=utilities/kintsugi/scripts/run-tests.sh
+          # Both suites run, so a failure in the first does not hide the second.
+          status=0
+          KINTSUGI_TEST_REQUIRE="generator,shipped_logic,$PACKAGE_MARKER" \
+            "$tests" tensilelite --fast -- -m "$SELECTION" || status=$?
+          KINTSUGI_TEST_REQUIRE="generator,shipped_logic,browser,$SCORER_MARKER" \
+            "$tests" utility --fast -- -m "$SELECTION" || status=$?
+          exit "$status"
+
+      - name: Run slow tests, with the Sphinx build of the reference
+        if: >-
+          matrix.workload == 'slow' ||
+          (matrix.workload == 'coverage' && (env.KINTSUGI_SCORER == '' || env.PACKAGE_MARKER == ''))
+        run: |
+          tests=utilities/kintsugi/scripts/run-tests.sh
+          status=0
+          KINTSUGI_TEST_REQUIRE=generator,slow "$tests" tensilelite --slow -- -m "$SELECTION" || status=$?
+          KINTSUGI_TEST_REQUIRE="generator,slow,docs,$SCORER_MARKER" \
+            "$tests" utility --slow -- -m "$SELECTION" || status=$?
+          exit "$status"
+
+      # Complete coverage needs the tests of both dependencies. The coverage run
+      # requires its markers of both suites, so the two collections before it check
+      # the markers that are required of one suite.
+      - name: Check complete line and branch coverage
+        if: matrix.workload == 'coverage' && env.KINTSUGI_SCORER != '' && env.PACKAGE_MARKER != ''
+        run: |
+          tests=utilities/kintsugi/scripts/run-tests.sh
+          KINTSUGI_TEST_REQUIRE=origami,browser,docs "$tests" utility -- --collect-only -m "not gpu"
+          KINTSUGI_TEST_REQUIRE=rocm_origami "$tests" tensilelite -- --collect-only -m "not gpu"
+          KINTSUGI_TEST_REQUIRE=generator,shipped_logic,timing,resource,slow "$tests" --coverage -- -m "not gpu"
+
+      # Codecov shows this report on a pull request. It holds the fast tests of both
+      # suites, traced in one run. The timing and memory checks run untraced in the fast
+      # job, and the slow tests take too long traced for every pull request. The runner
+      # writes the report after failed tests too.
+      - name: Measure the coverage of the fast tests
+        if: matrix.workload == 'codecov'
+        env:
+          KINTSUGI_TEST_REQUIRE: generator,shipped_logic
+        run: |
+          KINTSUGI_COVERAGE_XML="$VENV_DIR/kintsugi-coverage.xml" \
+            utilities/kintsugi/scripts/run-tests.sh --fast --coverage -- -m "$SELECTION"
+
+      # The uploader and its options are those of the Math CI coverage jobs, with the
+      # Kintsugi flag of codecov.yml. A failed upload does not fail the job.
+      - name: Upload the coverage report to Codecov
+        if: ${{ !cancelled() && matrix.workload == 'codecov' }}
+        working-directory: .
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          report="$VENV_DIR/kintsugi-coverage.xml"
+          if [ ! -s "$report" ]; then
+            echo "::warning::The fast tests left no coverage report, so none was uploaded to Codecov."
+            exit 0
+          fi
+          # The totals of the report, for the log and the job summary.
+          "$VENV_DIR/bin/python" - "$report" <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY" || true
+          import re, sys
+
+          head = open(sys.argv[1], encoding="utf-8").read(4096)
+          for kind in ("lines", "branches"):
+              covered, valid = (
+                  int(re.search(rf'{kind}-{part}="(\d+)"', head)[1]) for part in ("covered", "valid")
+              )
+              print(f"Kintsugi fast tests, {kind}: {covered} of {valid} ({100 * covered / valid:.2f}%)")
+          EOF
+          if [ -z "$CODECOV_TOKEN" ]; then
+            echo "::notice::This run has no Codecov token, so the coverage report was not uploaded."
+            exit 0
+          fi
+          upload() {
+            curl -fsSL -o "$VENV_DIR/codecov" https://uploader.codecov.io/latest/linux/codecov &&
+              chmod +x "$VENV_DIR/codecov" &&
+              "$VENV_DIR/codecov" -Z -X search --file "$report" --name rocm-libraries \
+                --flags Kintsugi --sha "$COMMIT"
+          }
+          upload || echo "::warning::Codecov did not accept the Kintsugi coverage report."
+
+      # Both run after a failed step too, so a red job still says which tests did not run.
+      - name: Require origami-score
+        if: ${{ !cancelled() && env.SELECTION != '' && env.KINTSUGI_SCORER == '' }}
+        run: |
+          echo "::error::origami-score was not built, so the tests marked origami did not run."
+          exit 1
+
+      - name: Require the Origami package
+        if: ${{ !cancelled() && env.SELECTION != '' && env.PACKAGE_MARKER == '' }}
+        run: |
+          echo "::error::The origami package cannot resolve an automatic split," \
+            "so the tests marked rocm_origami did not run."
+          exit 1
+
+      - name: Cleanup venv
+        if: always()
+        run: rm -rf "$VENV_DIR"

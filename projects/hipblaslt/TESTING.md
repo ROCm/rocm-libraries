@@ -754,6 +754,7 @@ the C++ build and test.
 | AddressSanitizer build and tests | **No** | Component team | See [Sanitizer Coverage](#sanitizer-coverage) for the hipBLASLt ASAN lane's schedule and draft opt-in |
 | JIT build and tests (gfx942 / gfx950) | Yes, when a JIT path is touched | Component team / CI | Enforced by the `Component CI: hipBLASLt JIT` lane (`.github/workflows/component-ci-hipblaslt-jit.yml`, checks named `JIT (gfx942)` and `JIT (gfx950)`), which rolls up to the required `Component CI Summary`. It builds the host library with JIT on, runs the `jit-cpu` tests with every GPU hidden and the `jit-gpu` tests on one GPU runner per architecture, then builds without JIT and runs that build's `jit-cpu` tests. `component_ci.py` selects it from the changed paths, and a manual Component CI run includes it. A fork pull request skips the GPU jobs. Reproduce a failure locally from [clients/tests/jit/README.md](clients/tests/jit/README.md) |
 | Code coverage floor and ratchet (TensileLite) | Yes, when `tensilelite/` is touched | Component team / CI | Enforced by the `Component CI: TensileLite coverage` lane, which rolls up to the required `Component CI Summary`. Floors move up only, on the honor system |
+| Kintsugi CPU suites | No | Component team / CI | Only [`Component CI: Kintsugi`](../../.github/workflows/component-ci-kintsugi.yml) runs the utility and planner suites. If your change [starts the Kintsugi lane](#pr-test-classification), check its result directly, because the required `Component CI Summary` does not include it. |
 | Formatting and lint (`pre-commit`) | Yes | CI / DevOps | Maintain hooks |
 | Sensitive-word scan (the Math CI job named `static-analysis`) | Yes | CI / DevOps | Gating, but it is a disclosure gate rather than code analysis |
 | Code-quality static analysis (C++) | No | Unowned | **Nothing runs.** No clang-tidy or cppcheck configuration exists for hipBLASLt, and CodeQL does not cover C++ |
@@ -798,6 +799,27 @@ tracked as a gap.
 
 **Informational.** Worth reading, cannot block a merge.
 
+- The Kintsugi lane (`Kintsugi` in Component CI) is the only lane that runs the Kintsugi utility and
+  planner suites, so neither suite runs in a required lane. It starts when a change touches either
+  Kintsugi tree, the Python sources of TensileLite's generator outside `Tests`, the rocisa package,
+  or the headers and sources of TensileLite's host library (`tensilelite/include/Tensile` and
+  `tensilelite/src`). The generator and rocisa are included because the planner runs the generator
+  and some planner tests compare the generator's output with stored results. The host library is
+  included because the suites read its files. A change confined to TensileLite's own tests or docs,
+  Origami, the shipped logic, or hipBLASLt's client and library sources does not start the lane. One
+  job tests the utility without rocisa, while the generator jobs test both trees with rocisa,
+  Origami's Python package, headless Chromium, Sphinx, and `origami-score`. The fast job runs the
+  timing and memory checks serially before its other tests, and the slow job runs the longer builds.
+  A third generator job, `codecov`, traces the fast tests of both trees and uploads their coverage
+  to Codecov under the `Kintsugi` flag. It does not fail when the upload fails.
+  On a manual Component CI run, one coverage job replaces these three jobs and runs the tests
+  that have timing and memory limits without tracing. The generator and coverage jobs build
+  `origami-score`, the command-line interface to Origami's `edit_delta` scorer, from
+  `shared/origami`. The planner's automatic split needs `hardware_t.get_simds_per_cu` in Origami's
+  Python package. If `origami-score` or `hardware_t.get_simds_per_cu` is missing, the job runs the
+  tests that do not need it and then fails. A job also fails if a selected test skips because it
+  lacks a known prerequisite. It logs other skips without failing. The Kintsugi docs explain
+  [how to run both suites](utilities/kintsugi/docs/testing.md).
 - The hipBLASLt ASAN and TheRock Multi-Arch CI ASAN lanes. See
   [Sanitizer Coverage](#sanitizer-coverage) for triggers and draft opt-in.
 - The characterization-versus-unit coverage summary card
@@ -907,6 +929,8 @@ fraction of the C++ library's lines.
 | Scope | Tool | Measured in | Enforced |
 | --- | --- | --- | --- |
 | hipBLASLt C++ library | `HIPBLASLT_ENABLE_COVERAGE=ON` build, `make coverage` (Clang source-based coverage, reported with `llvm-cov`) | Math CI `codecov` job, gfx950 only, on every pull request | No. Codecov shows an 80% project target for the `hipBLASLt` flag, but the check is not required |
+| Python sources in both Kintsugi trees, including the package excluded from TensileLite coverage | `utilities/kintsugi/scripts/run-tests.sh --coverage` from `projects/hipblaslt` | Manual Component CI run on Linux CPUs | Statement coverage and branch-exit coverage must each exceed 95% before rounding. A failure does not block a merge. |
+| The same Kintsugi sources, from the fast tests of both suites | `utilities/kintsugi/scripts/run-tests.sh --fast --coverage` from `projects/hipblaslt` | The `codecov` job of `Component CI: Kintsugi`, on every run that starts the lane, on Linux CPUs | No. Codecov shows an 80% project target for the `Kintsugi` flag, but the check is not required |
 
 **How the number is produced.** The Math CI `codecov` job builds hipBLASLt for gfx950 with
 `HIPBLASLT_ENABLE_COVERAGE=ON`, runs `make coverage` with `GTEST_FILTER='*smoke*:*pre_checkin*'`

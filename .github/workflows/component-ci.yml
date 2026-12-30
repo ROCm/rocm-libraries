@@ -23,6 +23,7 @@ jobs:
       stinkytofu: ${{ steps.configure.outputs.stinkytofu }}
       rocisa: ${{ steps.configure.outputs.rocisa }}
       geko: ${{ steps.configure.outputs.geko }}
+      kintsugi: ${{ steps.configure.outputs.kintsugi }}
       miopen: ${{ steps.configure.outputs.miopen }}
       tensilelite-coverage: ${{ steps.configure.outputs.tensilelite_coverage }}
       tensilelite-unit: ${{ steps.configure.outputs.tensilelite_unit }}
@@ -94,6 +95,17 @@ jobs:
       docker_image: ${{ needs.changes.outputs.docker-image }}
       linux_runner: ${{ needs.changes.outputs.linux-runner }}
       windows_runner: ${{ needs.changes.outputs.windows-runner }}
+
+  kintsugi:
+    name: "Kintsugi"
+    needs: changes
+    if: needs.changes.outputs.kintsugi == 'true'
+    uses: ./.github/workflows/component-ci-kintsugi.yml
+    with:
+      docker_image: ${{ needs.changes.outputs.docker-image }}
+      linux_runner: ${{ needs.changes.outputs.linux-runner }}
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   miopen:
     name: "MIOpen"
@@ -181,6 +193,8 @@ jobs:
       - hipblaslt-jit
       # hipblaslt-python joins once its Linux lanes have 20 green runs; until then they're
       # informational, and a failure shows on the lane, not the summary.
+      # kintsugi joins once its jobs have run green on these runners; until then a failure
+      # shows on the lane, not the summary.
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout TheRock repository
