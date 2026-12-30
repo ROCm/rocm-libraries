@@ -3,7 +3,6 @@
 
 #include <nanobind/nanobind.h>
 
-#include <roc/hostnumerics/epilogue.hpp>
 #include <roc/hostnumerics/gemm.hpp>
 #include <roc/hostnumerics/reduction.hpp>
 
@@ -26,11 +25,6 @@ void registerOperationEnumBindings(nb::module_& module) {
     nb::enum_<GemmBackend>(module, "GemmBackend")
         .value("Automatic", GemmBackend::Automatic)
         .value("Blocked", GemmBackend::Blocked);
-
-    nb::enum_<ActivationApplication>(module, "ActivationApplication")
-        .value("Forward", ActivationApplication::Forward)
-        .value("Gradient", ActivationApplication::Gradient)
-        .value("MultiplyByActivatedAuxiliary", ActivationApplication::MultiplyByActivatedAuxiliary);
 
     nb::enum_<ReductionOperation>(module, "ReductionOperation")
         .value("Sum", ReductionOperation::Sum)

@@ -56,7 +56,7 @@ TEST(Operations, ReferenceEpilogue) {
     EpilogueOptions options(ScalarType::Float32);
     require(options.outputScale.type() == ScalarType::Float32 &&
                 options.auxiliaryScale.type() == ScalarType::Float32 &&
-                std::holds_alternative<IdentityActivation>(options.activation),
+                options.hasIdentityActivation(),
             "Reference epilogue defaults do not use the requested compute type.");
     options.bias = Tensor::copyNativeStorage<float>(
         Layout::contiguousLastDimensionFastest(Shape{2, 1}), std::span<const float>(bias));
@@ -146,11 +146,9 @@ TEST(Operations, ReferenceEpilogue) {
     const std::array<float, 4> activationInput{-1, 1, 2, -2};
     Tensor gradientOutput(ScalarType::Float32, Shape{2, 2});
     EpilogueOptions gradientOptions(ScalarType::Float32);
-    gradientOptions.auxiliaryInput =
-        Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{2, 2}),
-                                         std::span<const float>(activationInput));
-    gradientOptions.activation = ReluActivation{};
-    gradientOptions.activationApplication = ActivationApplication::Gradient;
+    gradientOptions.activation =
+        ActivationFactor{ActivationFunction{ReluActivation{}}.derivative(),
+                         Tensor::copyNativeValues<float>(Shape{2, 2}, activationInput)};
     referenceEpilogueInto(
         Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{2, 2}),
                                          std::span<const float>(gradientInput)),
@@ -220,11 +218,11 @@ TEST(Operations, ReferenceEpilogue) {
     for (const bool useTanh : {true, false}) {
         Tensor gradientResult(ScalarType::Float64, Shape{1, 1});
         EpilogueOptions highPrecisionGradient(ScalarType::Float64);
-        highPrecisionGradient.auxiliaryInput = Tensor::copyNativeValues<double>(
-            Shape{1, 1}, std::array<double, 1>{highPrecisionInput});
-        highPrecisionGradient.activation =
+        const auto function =
             useTanh ? ActivationFunction(TanhActivation{}) : ActivationFunction(SwishActivation{});
-        highPrecisionGradient.activationApplication = ActivationApplication::Gradient;
+        highPrecisionGradient.activation = ActivationFactor{
+            function.derivative(), Tensor::copyNativeValues<double>(
+                                       Shape{1, 1}, std::array<double, 1>{highPrecisionInput})};
         referenceEpilogueInto(
             Tensor::copyNativeValues<double>(Shape{1, 1}, std::array<double, 1>{1.0}),
             {.output = gradientResult}, highPrecisionGradient);

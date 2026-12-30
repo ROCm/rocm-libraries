@@ -524,12 +524,22 @@ TEST(Freivalds, RejectsInexactNonlinearAndOverBudgetProblems) {
                              EpilogueOptions{ScalarType::Float32}, ScalarType::Float32, 0, {}))
             .status,
         VerificationStatus::Unsupported);
+    a.storeFrom({0, 0}, 1, truncateAndWrap);
+    a.storeFrom({0, 1}, -1, truncateAndWrap);
     EpilogueOptions e(ScalarType::Float32);
+    auto prepare = [&] {
+        return prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32}, e, ScalarType::Float32, 0,
+                                {});
+    };
+    ASSERT_TRUE(std::holds_alternative<FreivaldsPlan>(prepare()));
     e.activation = ReluActivation{};
-    EXPECT_EQ(std::get<FreivaldsPreparationFailure>(
-                  prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32}, e, ScalarType::Float32,
-                                   0, {}))
-                  .status,
+    EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
+              VerificationStatus::Unsupported);
+    e.activation = ActivationFunction{}.derivative();
+    EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
+              VerificationStatus::Unsupported);
+    e.activation = ActivationFactor{IdentityActivation{}, Tensor(ScalarType::Float32, Shape{1, 1})};
+    EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
               VerificationStatus::Unsupported);
     // Zero-storage inputs can describe a huge output. Refuse its summaries
     // before attempting a shape-sized allocation.

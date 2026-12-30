@@ -6,13 +6,10 @@
 // TensileLite client-private adapter.
 
 #include <TensileLite/Client/hostnumerics/ReferenceElements.hpp>
-#include <roc/hostnumerics/activation.hpp>
 #include <roc/hostnumerics/comparison.hpp>
-#include <roc/hostnumerics/epilogue.hpp>
 #include <roc/hostnumerics/sampling.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 
-#include <Tensile/Activation.hpp>
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/TensorDescriptor.hpp>
 
@@ -236,46 +233,6 @@ namespace TensileLite::Client
         if(!result)
             throw std::runtime_error("rocisa data type has no MX scale HostNumerics mapping.");
         return std::move(*result);
-    }
-
-    inline std::optional<roc::hostnumerics::ActivationFunction>
-        getHostNumericsActivation(ActivationType activation)
-    {
-        switch(activation)
-        {
-        case ActivationType::None:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::IdentityActivation{});
-        case ActivationType::Abs:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::AbsoluteActivation{});
-        case ActivationType::Clippedrelu:
-            return roc::hostnumerics::ActivationFunction(
-                roc::hostnumerics::ClippedReluActivation{});
-        case ActivationType::Relu:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::ReluActivation{});
-        case ActivationType::Gelu:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::GeluActivation{});
-        case ActivationType::Geluscaling:
-            return roc::hostnumerics::ActivationFunction(
-                roc::hostnumerics::GeluScalingActivation{});
-        case ActivationType::Leakyrelu:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::LeakyReluActivation{});
-        case ActivationType::Sigmoid:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::SigmoidActivation{});
-        case ActivationType::Tanh:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::TanhActivation{});
-        case ActivationType::DGelu:
-            return roc::hostnumerics::GeluDerivativeActivation{};
-        case ActivationType::DRelu:
-            return roc::hostnumerics::ReluDerivativeActivation{};
-        case ActivationType::Silu:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::SiluActivation{});
-        case ActivationType::Swish:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::SwishActivation{});
-        case ActivationType::Clamp:
-            return roc::hostnumerics::ActivationFunction(roc::hostnumerics::ClampActivation{});
-        default:
-            return std::nullopt;
-        }
     }
 
     inline roc::hostnumerics::ComparisonOptions validationComparisonOptions(rocisa::DataType type,

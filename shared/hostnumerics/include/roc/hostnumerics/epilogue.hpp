@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <set>
+#include <variant>
 #include <vector>
 
 #include <roc/hostnumerics/activation.hpp>
@@ -12,11 +13,14 @@
 #include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics {
-enum class ActivationApplication {
-    Forward,                       // Writes activation(value).
-    Gradient,                      // Multiplies input by activation'(auxiliaryInput).
-    MultiplyByActivatedAuxiliary,  // Multiplies input by activation(auxiliaryInput).
+// For an intermediate value x, a function computes f(x). An activation factor
+// computes x * f(input) after broadcasting input to the matrix shape. For
+// example, with the ReLU derivative, x = [10, 20] and input = [-1, 2] give [0, 20].
+struct ActivationFactor {
+    ActivationFunction function;
+    Tensor input;
 };
+using EpilogueActivation = std::variant<ActivationFunction, ActivationFactor>;
 
 // Numerical policy and optional inputs for the standalone rank-two epilogue.
 struct EpilogueOptions {
@@ -29,7 +33,6 @@ struct EpilogueOptions {
     std::optional<Tensor> inputScale;
     std::optional<Tensor> addend;       // Optional matrix added before bias and activation.
     std::optional<Tensor> addendScale;  // Optional rank-zero factor applied to addend.
-    std::optional<Tensor> auxiliaryInput;
     std::optional<Tensor> gateResidual;
     std::optional<Tensor> bias;  // Any shape broadcast-compatible with input.
     Tensor outputScale;
@@ -40,9 +43,13 @@ struct EpilogueOptions {
     // in Int4. InfinityToNaN requires an output with NaN and no infinity.
     std::optional<ScalarConversionOptions> outputConversion;
     std::optional<ScalarConversionOptions> auxiliaryOutputConversion;
-    ActivationFunction activation;
-    ActivationApplication activationApplication = ActivationApplication::Forward;
+    EpilogueActivation activation;
     bool accumulateAmax = false;
+
+    [[nodiscard]] bool hasIdentityActivation() const noexcept {
+        const auto* function = std::get_if<ActivationFunction>(&activation);
+        return function && function->isIdentity();
+    }
 };
 
 // Scalar types to allocate for an owning epilogue call. Optional types request

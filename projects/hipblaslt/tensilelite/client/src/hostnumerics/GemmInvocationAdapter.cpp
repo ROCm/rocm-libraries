@@ -5,12 +5,14 @@
 #include <TensileLite/Client/hostnumerics/HostNumericsBridge.hpp>
 #include <TensileLite/Client/hostnumerics/Reference.hpp>
 
+#include <Tensile/Activation.hpp>
 #include <Tensile/TensorDescriptor_fwd.hpp>
 #include <Tensile/Utils.hpp>
 #include <roc/hostnumerics/integer_conversion.hpp>
 #include <roc/hostnumerics/tensor_operations.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -42,6 +44,48 @@ namespace TensileLite::Client::hostnumerics
         inline TranslationFailure failure(TranslationFailureCode code, std::string reason)
         {
             return {code, std::move(reason)};
+        }
+
+        std::optional<ActivationFunction>
+            mapActivation(const ContractionProblemGemm& problem, double alpha, double beta)
+        {
+            using namespace roc::hostnumerics;
+            ActivationType type = problem.activationType();
+            if(type == ActivationType::All || type == ActivationType::Hipblaslt_all)
+                type = problem.getParams().activationEnum();
+            switch(type)
+            {
+            case ActivationType::None:
+                return IdentityActivation{};
+            case ActivationType::Abs:
+                return AbsoluteActivation{};
+            case ActivationType::Clippedrelu:
+                return ClippedReluActivation{alpha, beta};
+            case ActivationType::Relu:
+                return ReluActivation{};
+            case ActivationType::Gelu:
+                return GeluActivation{};
+            case ActivationType::Geluscaling:
+                return GeluActivation{alpha};
+            case ActivationType::Leakyrelu:
+                return LeakyReluActivation{alpha};
+            case ActivationType::Sigmoid:
+                return SigmoidActivation{};
+            case ActivationType::Tanh:
+                return TanhActivation{alpha, beta};
+            case ActivationType::DGelu:
+                return ActivationFunction{GeluActivation{}}.derivative();
+            case ActivationType::DRelu:
+                return ActivationFunction{ReluActivation{}}.derivative();
+            case ActivationType::Silu:
+                return SwishActivation{};
+            case ActivationType::Swish:
+                return SwishActivation{alpha};
+            case ActivationType::Clamp:
+                return ClampActivation{alpha, beta};
+            default:
+                return std::nullopt;
+            }
         }
 
         inline bool computesProduct(const Tensor& alpha, size_t k)
@@ -458,7 +502,6 @@ namespace TensileLite::Client::hostnumerics
                              const roc::hostnumerics::Permutation& globalOrder)
         {
             using detail::failure;
-            using roc::hostnumerics::IdentityActivation;
             using roc::hostnumerics::scalarTypeInfo;
 
             if(problem.boundIndices().size() != 1 || problem.freeIndicesA().size() != 1
@@ -584,24 +627,6 @@ namespace TensileLite::Client::hostnumerics
             preQuantizationScaleB
                 = scaleABMode == detail::ScaleABMode::Scalar
                   && scalarTypeInfo(typeB).storageBits > scalarTypeInfo(computeTypeB).storageBits;
-
-            ActivationType concreteActivation = problem.activationType();
-            if(concreteActivation == ActivationType::All
-               || concreteActivation == ActivationType::Hipblaslt_all)
-                concreteActivation = problem.getParams().activationEnum();
-            auto mappedActivation = getHostNumericsActivation(concreteActivation);
-            if(!mappedActivation)
-                return failure(TranslationFailureCode::UnsupportedActivation,
-                               "Activation has no runtime HostNumerics mapping.");
-            activation = std::move(*mappedActivation);
-
-            if((operationAccumulatorType == ScalarType::ComplexFloat32
-                || operationAccumulatorType == ScalarType::ComplexFloat64)
-               && !std::holds_alternative<IdentityActivation>(activation))
-            {
-                return failure(TranslationFailureCode::UnsupportedActivation,
-                               "Complex GEMM activation is unsupported.");
-            }
 
             const auto& freeIndexA = problem.freeIndicesA()[0];
             const auto& freeIndexB = problem.freeIndicesB()[0];
@@ -738,15 +763,40 @@ namespace TensileLite::Client::hostnumerics
                     cpu->storageC, problem.c().dataType(), inputs.c, inputs.batchC);
             }
 
-            if(batches == 0 || m == 0 || n == 0)
-                return std::nullopt;
-
-            if(!detail::supportsScalarValue(problem.alphaType())
-               || !detail::supportsScalarValue(problem.betaType())
-               || (!inputs.activationArgs.empty()
-                   && !detail::supportsScalarValue(problem.computeType())))
+            const bool empty = batches == 0 || m == 0 || n == 0;
+            if(!empty
+               && (!detail::supportsScalarValue(problem.alphaType())
+                   || !detail::supportsScalarValue(problem.betaType())
+                   || (!inputs.activationArgs.empty()
+                       && !detail::supportsScalarValue(problem.computeType()))))
                 return failure(TranslationFailureCode::UnsupportedDataType,
                                "Unsupported TensileLite scalar value type.");
+
+            // Resolve descriptor parameters once for all batches. Empty problems
+            // still validate the activation type without reading any input values.
+            std::array<double, 2> parameters{};
+            const size_t          count
+                = empty ? 0 : std::min(parameters.size(), inputs.activationArgs.size());
+            for(size_t i = 0; i < count; ++i)
+            {
+                auto mapped = detail::scalarValue(problem.computeType(), inputs.activationArgs[i]);
+                if(!mapped)
+                    return failure(TranslationFailureCode::InvalidDescriptor,
+                                   "Scalar value cannot be converted to its declared type.");
+                parameters[i] = mapped->real();
+            }
+            auto mappedActivation = detail::mapActivation(problem, parameters[0], parameters[1]);
+            if(!mappedActivation)
+                return failure(TranslationFailureCode::UnsupportedActivation,
+                               "Activation has no runtime HostNumerics mapping.");
+            activation = std::move(*mappedActivation);
+            if((operationAccumulatorType == ScalarType::ComplexFloat32
+                || operationAccumulatorType == ScalarType::ComplexFloat64)
+               && !activation.isIdentity())
+                return failure(TranslationFailureCode::UnsupportedActivation,
+                               "Complex GEMM activation is unsupported.");
+            if(empty)
+                return std::nullopt;
 
             // A device scalar alpha replaces the inline alpha and disables the alpha vector.
             const bool deviceScalarAlpha = problem.getParams().deviceScalarAlpha();
@@ -819,17 +869,6 @@ namespace TensileLite::Client::hostnumerics
             {
                 scaleC      = detail::scalarFromStorage(betaType, inputs.scaleC);
                 outputScale = detail::scalarFromStorage(betaType, inputs.scaleD);
-            }
-
-            for(size_t parameter = 0; parameter < std::min<size_t>(2, inputs.activationArgs.size());
-                ++parameter)
-            {
-                auto mapped
-                    = detail::scalarValue(problem.computeType(), inputs.activationArgs[parameter]);
-                if(!mapped)
-                    return failure(TranslationFailureCode::InvalidDescriptor,
-                                   "Scalar value cannot be converted to its declared type.");
-                (parameter == 0 ? activationParameter0 : activationParameter1) = mapped->real();
             }
 
             for(size_t batch = 0; batch < batches; ++batch)
@@ -1275,8 +1314,6 @@ namespace TensileLite::Client::hostnumerics
         std::complex<double> scaleC      = {1.0, 0.0};
         std::complex<double> outputScale = {1.0, 0.0};
         ActivationFunction   activation;
-        double               activationParameter0 = 0.0;
-        double               activationParameter1 = 0.0;
 
         bool useGradient           = false;
         bool useBias               = false;
@@ -1458,7 +1495,7 @@ namespace TensileLite::Client::hostnumerics
         GemmInvocationAdapter::translateBatch(size_t batch, BatchUse use) const
     {
         using detail::failure;
-        using roc::hostnumerics::ActivationApplication;
+        using roc::hostnumerics::ActivationFactor;
 
         using roc::hostnumerics::FloatingOverflow;
         using roc::hostnumerics::IntegerOverflow;
@@ -1589,35 +1626,6 @@ namespace TensileLite::Client::hostnumerics
                                                         accumulatorType,
                                                         std::nullopt);
             }
-            epilogue.options.activation = m_state->activation;
-            std::visit(
-                [&](auto& function) {
-                    using Function = std::remove_cvref_t<decltype(function)>;
-                    if constexpr(std::is_same_v<Function, roc::hostnumerics::ClippedReluActivation>)
-                    {
-                        function.lower = m_state->activationParameter0;
-                        function.upper = m_state->activationParameter1;
-                    }
-                    else if constexpr(std::is_same_v<Function,
-                                                     roc::hostnumerics::GeluScalingActivation>)
-                        function.scale = m_state->activationParameter0;
-                    else if constexpr(std::is_same_v<Function,
-                                                     roc::hostnumerics::LeakyReluActivation>)
-                        function.negativeSlope = m_state->activationParameter0;
-                    else if constexpr(std::is_same_v<Function, roc::hostnumerics::TanhActivation>)
-                    {
-                        function.inputScale  = m_state->activationParameter0;
-                        function.outputScale = m_state->activationParameter1;
-                    }
-                    else if constexpr(std::is_same_v<Function, roc::hostnumerics::SwishActivation>)
-                        function.beta = m_state->activationParameter0;
-                    else if constexpr(std::is_same_v<Function, roc::hostnumerics::ClampActivation>)
-                    {
-                        function.minimum = m_state->activationParameter0;
-                        function.maximum = m_state->activationParameter1;
-                    }
-                },
-                epilogue.options.activation);
             epilogue.options.outputScale
                 = Tensor::scalar(accumulatorType, m_state->outputScale, castConversion);
             auto outputConversion = [](ScalarType type) -> std::optional<ScalarConversionOptions> {
@@ -1643,19 +1651,15 @@ namespace TensileLite::Client::hostnumerics
             {
                 epilogue.outputs.rawOutput.emplace(accumulatorType, Shape{m_state->m, m_state->n});
             }
-            epilogue.options.auxiliaryInput  = source.auxiliaryInput;
             epilogue.outputs.auxiliaryOutput = source.auxiliaryOutput;
-            if(m_state->useGradient
-               && !std::holds_alternative<roc::hostnumerics::IdentityActivation>(
-                   epilogue.options.activation))
+            if(m_state->useGradient && !m_state->activation.isIdentity())
             {
-                epilogue.options.activationApplication
-                    = ActivationApplication::MultiplyByActivatedAuxiliary;
-                if(!epilogue.options.auxiliaryInput)
-                    epilogue.options.auxiliaryInput
-                        = Tensor(accumulatorType, Shape{})
-                              .broadcastTo(Shape{m_state->m, m_state->n});
+                const auto input            = source.auxiliaryInput ? *source.auxiliaryInput
+                                                                    : Tensor(accumulatorType, Shape{});
+                epilogue.options.activation = ActivationFactor{m_state->activation, input};
             }
+            else
+                epilogue.options.activation = m_state->activation;
             epilogue.options.gateResidual = source.gateResidual;
             if(m_state->amax)
             {

@@ -66,6 +66,10 @@ TEST(ExactVerification, ActivationRejectsUncertifiedAuxiliaryAndUnsupportedPolic
             .status,
         VerificationStatus::Unsupported);
     EXPECT_EQ(verifyExactActivation(observed, auxiliary, Tensor(1.0), Tensor(1.0),
+                                    ActivationFunction{ReluActivation{}}.derivative(), 10)
+                  .status,
+              VerificationStatus::Unsupported);
+    EXPECT_EQ(verifyExactActivation(observed, auxiliary, Tensor(1.0), Tensor(1.0),
                                     ClampActivation{2, -2}, 10)
                   .status,
               VerificationStatus::Unsupported);

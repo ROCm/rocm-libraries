@@ -51,16 +51,9 @@ T sigmoidValue(T x) {
 }  // namespace
 
 template <typename T>
-std::function<T(T)> bindActivation(const ActivationFunction& function, bool gradient) {
+std::function<T(T)> bindActivation(const ActivationFunction& function) {
     return std::visit(
-        [gradient]<typename F>(const F& f) -> std::function<T(T)> {
-            if constexpr (std::is_same_v<F, GeluDerivativeActivation> ||
-                          std::is_same_v<F, ReluDerivativeActivation>) {
-                if (gradient)
-                    throw std::runtime_error(
-                        "Gradient application does not accept an explicit derivative activation.");
-            }
-
+        [gradient = function.isDerivative()]<typename F>(const F& f) -> std::function<T(T)> {
             if constexpr (std::is_same_v<F, IdentityActivation>) {
                 if (gradient) return [](T) { return T(1); };
                 return [](T x) { return x; };
@@ -75,10 +68,8 @@ std::function<T(T)> bindActivation(const ActivationFunction& function, bool grad
                 const T upper = checkedRuntimeScalar<T>(f.upper, "upper");
                 if (gradient) return [=](T x) { return T(x > lower && x < upper); };
                 return [=](T x) { return std::min(x > lower ? x : T(0), upper); };
-            } else if constexpr (std::is_same_v<F, ReluActivation> ||
-                                 std::is_same_v<F, ReluDerivativeActivation>) {
-                if (gradient || std::is_same_v<F, ReluDerivativeActivation>)
-                    return [](T x) { return T(x > 0); };
+            } else if constexpr (std::is_same_v<F, ReluActivation>) {
+                if (gradient) return [](T x) { return T(x > 0); };
                 return [](T x) { return std::max(T(0), x); };
             } else if constexpr (std::is_same_v<F, LeakyReluActivation>) {
                 const T slope = checkedRuntimeScalar<T>(f.negativeSlope, "negative slope");
@@ -92,12 +83,7 @@ std::function<T(T)> bindActivation(const ActivationFunction& function, bool grad
             } else if constexpr (std::is_integral_v<T>) {
                 throw std::runtime_error(
                     "Int32 activation does not support floating-point functions.");
-            } else if constexpr (std::is_same_v<F, GeluActivation> ||
-                                 std::is_same_v<F, GeluDerivativeActivation>) {
-                if (gradient || std::is_same_v<F, GeluDerivativeActivation>)
-                    return [](T x) { return geluDerivative(x); };
-                return [](T x) { return geluValue(x); };
-            } else if constexpr (std::is_same_v<F, GeluScalingActivation>) {
+            } else if constexpr (std::is_same_v<F, GeluActivation>) {
                 const T scale = static_cast<T>(f.scale);
                 if (gradient) return [=](T x) { return geluDerivative(x) * scale; };
                 return [=](T x) { return geluValue(x) * scale; };
@@ -117,10 +103,8 @@ std::function<T(T)> bindActivation(const ActivationFunction& function, bool grad
                         return inputScale * outputScale * (T(1) - y * y);
                     };
                 return [=](T x) { return std::tanh(x * inputScale) * outputScale; };
-            } else if constexpr (std::is_same_v<F, SiluActivation> ||
-                                 std::is_same_v<F, SwishActivation>) {
-                T beta = T(1);
-                if constexpr (std::is_same_v<F, SwishActivation>) beta = static_cast<T>(f.beta);
+            } else if constexpr (std::is_same_v<F, SwishActivation>) {
+                const T beta = static_cast<T>(f.beta);
                 if (gradient)
                     return [=](T x) {
                         const T s = sigmoidValue(beta * x);
@@ -129,15 +113,22 @@ std::function<T(T)> bindActivation(const ActivationFunction& function, bool grad
                 return [=](T x) { return x / (T(1) + std::exp(-beta * x)); };
             }
         },
-        function);
+        function.operation());
 }
 
-template std::function<float(float)> bindActivation(const ActivationFunction&, bool);
-template std::function<double(double)> bindActivation(const ActivationFunction&, bool);
-template std::function<int32_t(int32_t)> bindActivation(const ActivationFunction&, bool);
+template std::function<float(float)> bindActivation(const ActivationFunction&);
+template std::function<double(double)> bindActivation(const ActivationFunction&);
+template std::function<int32_t(int32_t)> bindActivation(const ActivationFunction&);
 }  // namespace roc::hostnumerics::detail
 
 namespace roc::hostnumerics {
+ActivationFunction ActivationFunction::derivative() const {
+    if (derivative_) throw std::runtime_error("Second activation derivatives are unsupported.");
+    auto result = *this;
+    result.derivative_ = true;
+    return result;
+}
+
 namespace {
 using detail::IndexSelection;
 

@@ -342,9 +342,8 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
         operation.mathMode != MathMode::Default || operation.blockScaleA || operation.blockScaleB ||
         (operation.accumulationRounding != AccumulationRounding::TypeDefault &&
          operation.accumulationRounding != AccumulationRounding::FullPrecision) ||
-        epilogue.auxiliaryInput || epilogue.gateResidual || epilogue.accumulateAmax ||
-        !std::holds_alternative<IdentityActivation>(epilogue.activation) ||
-        epilogue.activationApplication != ActivationApplication::Forward || !supportedConversion)
+        epilogue.gateResidual || epilogue.accumulateAmax || !epilogue.hasIdentityActivation() ||
+        !supportedConversion)
         return unsupported(
             "Freivalds requires supported exact-integer matmul and linear epilogue semantics.");
     auto data = std::make_shared<FreivaldsPlan::Data>();

@@ -20,17 +20,13 @@
 #include "bindings.hpp"
 #include "selected_indices.hpp"
 
-NB_MAKE_OPAQUE(roc::hostnumerics::ActivationFunction)
-
 namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace roc::hostnumerics::python_bindings {
 namespace {
 EpilogueOptions epilogueOptions(ScalarType computeType, const std::optional<Tensor>& bias,
-                                const ActivationFunction& activation,
-                                ActivationApplication activationApplication,
-                                const std::optional<Tensor>& auxiliaryInput,
+                                const EpilogueActivation& activation,
                                 const std::optional<Tensor>& gateResidual, nb::handle outputScale,
                                 nb::handle auxiliaryScale,
                                 std::optional<ScalarConversionOptions> outputConversion,
@@ -42,7 +38,6 @@ EpilogueOptions epilogueOptions(ScalarType computeType, const std::optional<Tens
     if (!inputScale.is_none()) options.inputScale = scalarFromPython(inputScale);
     options.addend = addend;
     if (!addendScale.is_none()) options.addendScale = scalarFromPython(addendScale);
-    options.auxiliaryInput = auxiliaryInput;
     options.gateResidual = gateResidual;
     options.bias = bias;
     options.outputScale = scalarFromPython(outputScale);
@@ -50,14 +45,12 @@ EpilogueOptions epilogueOptions(ScalarType computeType, const std::optional<Tens
     options.outputConversion = outputConversion;
     options.auxiliaryOutputConversion = auxiliaryOutputConversion;
     options.activation = activation;
-    options.activationApplication = activationApplication;
     return options;
 }
 
 EpilogueOutputs referenceEpilogueOwned(
     const Tensor& input, ScalarType outputType, ScalarType computeType,
-    const std::optional<Tensor>& bias, const ActivationFunction& activation,
-    ActivationApplication activationApplication, const std::optional<Tensor>& auxiliaryInput,
+    const std::optional<Tensor>& bias, const EpilogueActivation& activation,
     std::optional<ScalarType> auxiliaryOutputType, const std::optional<Tensor>& gateResidual,
     nb::handle outputScale, nb::handle auxiliaryScale,
     std::optional<ScalarConversionOptions> outputConversion, bool includeRawOutput,
@@ -66,9 +59,8 @@ EpilogueOutputs referenceEpilogueOwned(
     std::vector<Tensor> inputScaleFactors, nb::handle inputScale,
     const std::optional<Tensor>& addend, nb::handle addendScale) {
     const auto options = epilogueOptions(
-        computeType, bias, activation, activationApplication, auxiliaryInput, gateResidual,
-        outputScale, auxiliaryScale, outputConversion, auxiliaryOutputConversion,
-        std::move(inputScaleFactors), inputScale, addend, addendScale);
+        computeType, bias, activation, gateResidual, outputScale, auxiliaryScale, outputConversion,
+        auxiliaryOutputConversion, std::move(inputScaleFactors), inputScale, addend, addendScale);
     const EpilogueOutputTypes types{
         .output = outputType,
         .rawOutput = includeRawOutput ? std::optional(computeType) : std::nullopt,
@@ -81,8 +73,7 @@ EpilogueOutputs referenceEpilogueOwned(
 
 void referenceEpilogueIntoBound(
     const Tensor& input, Tensor output, ScalarType computeType, const std::optional<Tensor>& bias,
-    const ActivationFunction& activation, ActivationApplication activationApplication,
-    const std::optional<Tensor>& auxiliaryInput, std::optional<Tensor> rawOutput,
+    const EpilogueActivation& activation, std::optional<Tensor> rawOutput,
     std::optional<Tensor> auxiliaryOutput, const std::optional<Tensor>& gateResidual,
     nb::handle outputScale, nb::handle auxiliaryScale,
     std::optional<ScalarConversionOptions> outputConversion, std::optional<Tensor> amax,
@@ -90,9 +81,8 @@ void referenceEpilogueIntoBound(
     std::optional<ScalarConversionOptions> auxiliaryOutputConversion,
     std::vector<Tensor> inputScaleFactors, nb::handle inputScale,
     const std::optional<Tensor>& addend, nb::handle addendScale) {
-    auto options = epilogueOptions(computeType, bias, activation, activationApplication,
-                                   auxiliaryInput, gateResidual, outputScale, auxiliaryScale,
-                                   outputConversion, auxiliaryOutputConversion,
+    auto options = epilogueOptions(computeType, bias, activation, gateResidual, outputScale,
+                                   auxiliaryScale, outputConversion, auxiliaryOutputConversion,
                                    std::move(inputScaleFactors), inputScale, addend, addendScale);
     options.accumulateAmax = accumulateAmax;
     EpilogueOutputs outputs{.output = std::move(output),
@@ -114,6 +104,8 @@ in order, multiply the input by their product, then apply input_scale. Add the
 matching entry of addend times addend_scale, if addend is present. Scalar scales
 accept numbers or rank-zero tensors. Omit addend to avoid reading it: a zero
 addend_scale still multiplies each selected value, including NaNs.
+An Activation computes f(value). ActivationFactor(f, x) broadcasts x and
+multiplies each selected value by f(x), for example with f = Activation.relu().derivative().
 output_conversion and auxiliary_output_conversion independently accept
 ScalarConversionOptions. By default, integer stores truncate and wrap,
 except packed integer stores which saturate.
@@ -140,26 +132,21 @@ StructuredSparseTensor applyStructuredSparsityOwned(Tensor input, StructuredSpar
 
 void registerOperationBindings(nb::module_& module) {
     nb::class_<ActivationFunction>(module, "Activation", "A scalar function with its parameters.")
+        .def("derivative", &ActivationFunction::derivative,
+             "Return the first derivative with the same parameters.")
         .def_static("identity", [] { return ActivationFunction{IdentityActivation{}}; })
         .def_static("absolute", [] { return ActivationFunction{AbsoluteActivation{}}; })
         .def_static("relu", [] { return ActivationFunction{ReluActivation{}}; })
-        .def_static("gelu", [] { return ActivationFunction{GeluActivation{}}; })
-        .def_static("gelu_derivative",
-                    [] { return ActivationFunction{GeluDerivativeActivation{}}; })
-        .def_static("relu_derivative",
-                    [] { return ActivationFunction{ReluDerivativeActivation{}}; })
+        .def_static(
+            "gelu", [](double scale) { return ActivationFunction{GeluActivation{scale}}; },
+            "scale"_a = 1.0)
         .def_static("sigmoid", [] { return ActivationFunction{SigmoidActivation{}}; })
-        .def_static("silu", [] { return ActivationFunction{SiluActivation{}}; })
         .def_static(
             "clipped_relu",
             [](double lower, double upper) {
                 return ActivationFunction{ClippedReluActivation{lower, upper}};
             },
             "lower"_a, "upper"_a)
-        .def_static(
-            "gelu_scaling",
-            [](double scale) { return ActivationFunction{GeluScalingActivation{scale}}; },
-            "scale"_a)
         .def_static(
             "leaky_relu",
             [](double slope) { return ActivationFunction{LeakyReluActivation{slope}}; },
@@ -172,13 +159,17 @@ void registerOperationBindings(nb::module_& module) {
             "input_scale"_a = 1.0, "output_scale"_a = 1.0)
         .def_static(
             "swish", [](double beta) { return ActivationFunction{SwishActivation{beta}}; },
-            "beta"_a = 1.0)
+            "beta"_a = 1.0, "Swish with beta = 1 is SiLU.")
         .def_static(
             "clamp",
             [](double minimum, double maximum) {
                 return ActivationFunction{ClampActivation{minimum, maximum}};
             },
             "minimum"_a, "maximum"_a);
+
+    nb::class_<ActivationFactor>(module, "ActivationFactor",
+                                 "Multiply each epilogue value by function(input).")
+        .def(nb::init<ActivationFunction, Tensor>(), "function"_a, "input"_a);
 
     nb::class_<EpilogueOutputs>(module, "EpilogueOutputs")
         .def_prop_ro(
@@ -283,7 +274,6 @@ void registerOperationBindings(nb::module_& module) {
 
     module.def("reference_epilogue", &referenceEpilogueOwned, "input"_a, "output_type"_a,
                "compute_type"_a, "bias"_a = std::optional<Tensor>{}, "activation"_a,
-               "activation_application"_a, "auxiliary_input"_a = std::optional<Tensor>{},
                "auxiliary_output_type"_a = std::optional<ScalarType>{},
                "gate_residual"_a = std::optional<Tensor>{}, "output_scale"_a, "auxiliary_scale"_a,
                "output_conversion"_a = nb::none(), "include_raw_output"_a, "include_amax"_a,
@@ -293,7 +283,6 @@ void registerOperationBindings(nb::module_& module) {
     module.def(
         "reference_epilogue_into", &referenceEpilogueIntoBound, "input"_a, "output"_a,
         "compute_type"_a, "bias"_a = std::optional<Tensor>{}, "activation"_a,
-        "activation_application"_a, "auxiliary_input"_a = std::optional<Tensor>{},
         "raw_output"_a = std::optional<Tensor>{}, "auxiliary_output"_a = std::optional<Tensor>{},
         "gate_residual"_a = std::optional<Tensor>{}, "output_scale"_a, "auxiliary_scale"_a,
         "output_conversion"_a = nb::none(), "amax"_a = std::optional<Tensor>{}, "accumulate_amax"_a,

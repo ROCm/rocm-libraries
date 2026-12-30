@@ -277,12 +277,11 @@ PeriodicMatmulCheck PeriodicMatmulPlan::checkRegion(const Tensor& observed,
         return fail(VerificationStatus::Incomplete,
                     "Periodic comparison exceeds its block budget.");
     if (observed.type() != ScalarType::Float32 || epilogue.computeType != ScalarType::Float32 ||
-        !epilogue.inputScaleFactors.empty() || epilogue.auxiliaryInput || epilogue.gateResidual ||
+        !epilogue.inputScaleFactors.empty() || epilogue.gateResidual ||
         (epilogue.outputConversion &&
          *epilogue.outputConversion != detail::operationStoreOptions(observed.type())) ||
-        !std::holds_alternative<IdentityActivation>(epilogue.activation) ||
-        epilogue.activationApplication != ActivationApplication::Forward ||
-        epilogue.accumulateAmax || epilogue.outputScale.shape().rank() != 0 ||
+        !epilogue.hasIdentityActivation() || epilogue.accumulateAmax ||
+        epilogue.outputScale.shape().rank() != 0 ||
         epilogue.outputScale.item<double>(detail::operationLoadOptions()) != 1 ||
         epilogue.auxiliaryScale.shape().rank() != 0 ||
         epilogue.auxiliaryScale.item<double>(detail::operationLoadOptions()) != 1)

@@ -30,5 +30,5 @@ T checkedRuntimeScalar(double value, const char* name) {
 
 // Bind and check parameters once, before writing any tensor elements.
 template <typename T>
-std::function<T(T)> bindActivation(const ActivationFunction& function, bool gradient = false);
+std::function<T(T)> bindActivation(const ActivationFunction& function);
 }  // namespace roc::hostnumerics::detail

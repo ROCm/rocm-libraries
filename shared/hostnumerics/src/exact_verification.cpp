@@ -53,16 +53,17 @@ ExactVerification verifyExactActivation(const Tensor& observed, const Tensor& au
             "An auxiliary scaled by 0 or nonfinite scales cannot reconstruct activation.";
         return result;
     }
-    if (detail::exactIntegerLimit(auxiliary.type()) == 0 ||
+    const auto& operation = activation.operation();
+    if (activation.isDerivative() || detail::exactIntegerLimit(auxiliary.type()) == 0 ||
         detail::exactIntegerLimit(observed.type()) == 0 ||
-        !(std::holds_alternative<IdentityActivation>(activation) ||
-          std::holds_alternative<ReluActivation>(activation) ||
-          std::holds_alternative<ClampActivation>(activation))) {
+        !(std::holds_alternative<IdentityActivation>(operation) ||
+          std::holds_alternative<ReluActivation>(operation) ||
+          std::holds_alternative<ClampActivation>(operation))) {
         result.reason =
             "Exact activation requires supported real types and identity, ReLU or clamp.";
         return result;
     }
-    if (const auto* clamp = std::get_if<ClampActivation>(&activation))
+    if (const auto* clamp = std::get_if<ClampActivation>(&operation))
         if (!std::isfinite(clamp->minimum) || !std::isfinite(clamp->maximum) ||
             clamp->minimum > clamp->maximum) {
             result.reason = "Exact activation requires finite ordered clamp bounds.";

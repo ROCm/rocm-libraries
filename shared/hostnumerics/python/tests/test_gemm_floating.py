@@ -224,7 +224,6 @@ class GemmFloatingTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.Float32,
             activation=hv.Activation.relu(),
             output_scale=float(output_scale),
-            activation_application=hv.ActivationApplication.Forward,
             auxiliary_scale=complex(1.0, 0.0),
             include_raw_output=False,
             include_amax=False,

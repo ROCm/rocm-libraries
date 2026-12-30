@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <concepts>
+#include <utility>
 #include <variant>
 
 namespace roc::hostnumerics {
@@ -12,18 +14,14 @@ namespace roc::hostnumerics {
 struct IdentityActivation {};
 struct AbsoluteActivation {};
 struct ReluActivation {};
-struct GeluActivation {};
-struct GeluDerivativeActivation {};
-struct ReluDerivativeActivation {};
 struct SigmoidActivation {};
-struct SiluActivation {};
 
 struct ClippedReluActivation {
     double lower = 0.0;
     double upper = 0.0;
 };
 
-struct GeluScalingActivation {
+struct GeluActivation {
     double scale = 1.0;
 };
 
@@ -37,6 +35,7 @@ struct TanhActivation {
 };
 
 struct SwishActivation {
+    // beta = 1 gives SiLU.
     double beta = 1.0;
 };
 
@@ -45,9 +44,36 @@ struct ClampActivation {
     double maximum = 0.0;
 };
 
-using ActivationFunction =
-    std::variant<IdentityActivation, AbsoluteActivation, ClippedReluActivation, ReluActivation,
-                 GeluActivation, GeluDerivativeActivation, GeluScalingActivation,
-                 LeakyReluActivation, ReluDerivativeActivation, SigmoidActivation, TanhActivation,
-                 SiluActivation, SwishActivation, ClampActivation>;
+class ActivationFunction {
+   public:
+    using Operation =
+        std::variant<IdentityActivation, AbsoluteActivation, ClippedReluActivation, ReluActivation,
+                     GeluActivation, LeakyReluActivation, SigmoidActivation, TanhActivation,
+                     SwishActivation, ClampActivation>;
+
+    ActivationFunction() = default;
+
+    template <typename F>
+        requires std::constructible_from<Operation, F>
+    ActivationFunction(F operation) : operation_(std::move(operation)) {}
+
+    // The first derivative uses the same parameters as the original function.
+    // For example, the derivative of ReLU on [-1, 0, 2] gives [0, 0, 1].
+    // Requesting a second derivative throws.
+    [[nodiscard]] ActivationFunction derivative() const;
+
+    [[nodiscard]] const Operation& operation() const noexcept {
+        return operation_;
+    }
+    [[nodiscard]] bool isDerivative() const noexcept {
+        return derivative_;
+    }
+    [[nodiscard]] bool isIdentity() const noexcept {
+        return !derivative_ && std::holds_alternative<IdentityActivation>(operation_);
+    }
+
+   private:
+    Operation operation_;
+    bool derivative_ = false;
+};
 }  // namespace roc::hostnumerics

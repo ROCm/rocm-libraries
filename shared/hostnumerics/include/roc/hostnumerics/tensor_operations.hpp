@@ -100,7 +100,7 @@ inline Tensor tanh(const Tensor& input, double inputScale, double outputScale) {
 }
 
 inline Tensor silu(const Tensor& input) {
-    return activate(input, SiluActivation{});
+    return activate(input, SwishActivation{});
 }
 
 inline Tensor swish(const Tensor& input, double beta) {

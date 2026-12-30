@@ -29,7 +29,7 @@ namespace hipblaslt::hostnumerics
             return ReluActivation{};
         case hipblaslt_activation_type::swish:
             // The historical SWISH_EXT path implements SiLU and ignores the parameter.
-            return SiluActivation{};
+            return SwishActivation{};
         case hipblaslt_activation_type::clamp:
             return ClampActivation{parameter0, parameter1};
         case hipblaslt_activation_type::none:
@@ -191,15 +191,19 @@ namespace hipblaslt::hostnumerics
                 = ScalarConversionOptions{IntegerRounding::NearestEven, IntegerOverflow::Saturate};
         if(epilogue)
         {
-            options.activation = epilogue->activation;
-            options.bias       = epilogue->bias;
+            options.bias = epilogue->bias;
             if(epilogue->activationGradient)
             {
-                options.activationApplication = ActivationApplication::Gradient;
-                options.auxiliaryInput        = epilogue->auxiliary;
+                if(!epilogue->auxiliary)
+                    throw std::runtime_error("Activation gradient requires an auxiliary input.");
+                options.activation
+                    = ActivationFactor{epilogue->activation.derivative(), *epilogue->auxiliary};
             }
             else
+            {
+                options.activation      = epilogue->activation;
                 outputs.auxiliaryOutput = epilogue->auxiliary;
+            }
             if(epilogue->auxiliaryScale)
                 options.auxiliaryScale = *epilogue->auxiliaryScale;
             outputs.amax           = epilogue->amax;

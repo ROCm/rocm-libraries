@@ -93,7 +93,6 @@ void validateEpilogue(const Tensor& input, const EpilogueOutputs& outputs,
         validateOutput(*outputs.auxiliaryOutput, "auxiliary output",
                        options.auxiliaryOutputConversion);
     if (options.addend) validateMatrix(*options.addend, "addend");
-    if (options.auxiliaryInput) validateMatrix(*options.auxiliaryInput, "auxiliary input");
     if (options.gateResidual) validateMatrix(*options.gateResidual, "gate residual");
     if (outputs.amax) {
         validateEpilogueValueType(outputs.amax->type(), "AMax output");
@@ -103,26 +102,13 @@ void validateEpilogue(const Tensor& input, const EpilogueOutputs& outputs,
         throw std::runtime_error("Reference epilogue cannot accumulate an absent AMax output.");
     }
 
-    switch (options.activationApplication) {
-        case ActivationApplication::Forward:
-            break;
-        case ActivationApplication::Gradient:
-        case ActivationApplication::MultiplyByActivatedAuxiliary:
-            if (!options.auxiliaryInput)
-                throw std::runtime_error("Activation on an auxiliary input requires that tensor.");
-            break;
-        default:
-            throw std::runtime_error("Reference epilogue activation application is invalid.");
-    }
-
     if (!isConcreteScalarType(options.computeType))
         throw std::runtime_error("Invalid reference epilogue compute type.");
     const bool complexCompute = isComplexScalarType(options.computeType);
     if (complexCompute != isComplexScalarType(input.type()) ||
         complexCompute != isComplexScalarType(outputs.output.type()))
         throw std::runtime_error("Reference epilogue input/output complexity mismatch.");
-    if (complexCompute && (!std::holds_alternative<IdentityActivation>(options.activation) ||
-                           options.activationApplication != ActivationApplication::Forward))
+    if (complexCompute && !options.hasIdentityActivation())
         throw std::runtime_error("Complex reference epilogue does not support activation.");
     if (complexCompute && outputs.amax)
         throw std::runtime_error("Complex reference epilogue does not support AMax.");
@@ -134,6 +120,8 @@ void validateEpilogue(const Tensor& input, const EpilogueOutputs& outputs,
         validateEpilogueValueType(tensor.type(), name);
     };
     if (options.bias) validateBroadcast(*options.bias, "bias");
+    if (const auto* factor = std::get_if<ActivationFactor>(&options.activation))
+        validateBroadcast(factor->input, "activation factor input");
     for (const Tensor& factor : options.inputScaleFactors) {
         validateBroadcast(factor, "input scale factor");
         if (complexCompute != isComplexScalarType(factor.type()))
@@ -149,10 +137,11 @@ void validateEpilogueStorage(const Tensor& source, const EpilogueOutputs& result
         results.auxiliaryOutput ? &*results.auxiliaryOutput : nullptr,
         results.amax ? &*results.amax : nullptr,
     };
+    const auto* activationFactor = std::get_if<ActivationFactor>(&options.activation);
     const std::array<const Tensor*, 5> inputs{
         &source,
         options.addend ? &*options.addend : nullptr,
-        options.auxiliaryInput ? &*options.auxiliaryInput : nullptr,
+        activationFactor ? &activationFactor->input : nullptr,
         options.gateResidual ? &*options.gateResidual : nullptr,
         options.bias ? &*options.bias : nullptr,
     };
@@ -194,7 +183,7 @@ void referenceEpilogueTyped(const Tensor& source, const EpilogueOutputs& results
     const RuntimeMatrixWriter<Accumulator> output(results.output, options.outputConversion);
     std::optional<RuntimeMatrixWriter<Accumulator>> rawOutput;
     std::optional<RuntimeMatrixWriter<Accumulator>> auxiliaryOutput;
-    std::optional<RuntimeMatrixReader<Accumulator>> auxiliaryInput;
+    std::optional<RuntimeMatrixReader<Accumulator>> factorInput;
     std::optional<RuntimeMatrixReader<Accumulator>> gateResidual;
     std::optional<RuntimeMatrixReader<Accumulator>> bias;
     std::optional<RuntimeMatrixReader<Accumulator>> addend;
@@ -202,7 +191,6 @@ void referenceEpilogueTyped(const Tensor& source, const EpilogueOutputs& results
     if (results.rawOutput) rawOutput.emplace(*results.rawOutput);
     if (results.auxiliaryOutput)
         auxiliaryOutput.emplace(*results.auxiliaryOutput, options.auxiliaryOutputConversion);
-    if (options.auxiliaryInput) auxiliaryInput.emplace(*options.auxiliaryInput);
     if (options.gateResidual) gateResidual.emplace(*options.gateResidual);
     if (options.bias) bias.emplace(options.bias->broadcastTo(source.shape()));
     if (options.addend) addend.emplace(*options.addend);
@@ -220,9 +208,15 @@ void referenceEpilogueTyped(const Tensor& source, const EpilogueOutputs& results
     const Accumulator auxiliaryScale =
         runtimeScalar<Accumulator>(options.auxiliaryScale, "auxiliary scale");
     std::function<Accumulator(Accumulator)> activation;
-    if constexpr (!isComplexScalar<Accumulator>)
-        activation = bindActivation<Accumulator>(
-            options.activation, options.activationApplication == ActivationApplication::Gradient);
+    if constexpr (!isComplexScalar<Accumulator>) {
+        if (const auto* factor = std::get_if<ActivationFactor>(&options.activation)) {
+            activation = bindActivation<Accumulator>(factor->function);
+            factorInput.emplace(factor->input.broadcastTo(source.shape()));
+        } else {
+            activation =
+                bindActivation<Accumulator>(std::get<ActivationFunction>(options.activation));
+        }
+    }
     const RuntimeQuantizer<Accumulator> quantize(
         QuantizeResult ? std::optional<ScalarType>(options.computeType) : std::nullopt);
     // |INT32_MIN| is exactly representable in the wider reduction.
@@ -255,11 +249,11 @@ void referenceEpilogueTyped(const Tensor& source, const EpilogueOutputs& results
             auxiliaryOutput->store(row, column, quantize(wrappingMultiply(value, auxiliaryScale)));
 
         if constexpr (!isComplexScalar<Accumulator>) {
-            if (options.activationApplication == ActivationApplication::Forward) {
-                value = quantize(activation(value));
-            } else {
-                const Accumulator factor = activation((*auxiliaryInput)(row, column));
+            if (factorInput) {
+                const Accumulator factor = activation((*factorInput)(row, column));
                 value = quantize(wrappingMultiply(value, factor));
+            } else {
+                value = quantize(activation(value));
             }
         }
 

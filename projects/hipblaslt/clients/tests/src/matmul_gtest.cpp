@@ -349,9 +349,8 @@ TEST(HostNumericsEpilogue, RoutesGradientAuxiliaryInput)
     Tensor       output(ScalarType::Float32, layout);
 
     EpilogueOptions options(ScalarType::Float32);
-    options.auxiliaryInput        = activationTensor;
-    options.activation            = ReluActivation{};
-    options.activationApplication = ActivationApplication::Gradient;
+    options.activation
+        = ActivationFactor{ActivationFunction{ReluActivation{}}.derivative(), activationTensor};
     referenceEpilogueInto(gradientTensor, {.output = output}, options);
 
     const std::array<float, 4> expected{0, 20, 30, 0};
