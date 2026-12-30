@@ -4584,6 +4584,11 @@ class Solution(collections.abc.Mapping):
       if isPersistent(state):
         reject(state, printRejectionReason, "BufferLoad=0 does not support a persistent TileProcessingStrategy (flat loads read split registers a persistent kernel does not define)")
         return
+      # The flat start offset of a split is GSUSumIdx*DepthU whatever the coalesced bit says,
+      # while the flat step follows the bit, so the splits would walk overlapping K ranges.
+      if state["GlobalSplitUCoalesced"]:
+        reject(state, printRejectionReason, "BufferLoad=0 does not support GlobalSplitUCoalesced (the flat start offset of a split ignores it)")
+        return
 
     #These modes only work under certain conditions, apply them here:
     #  - The "NoLoad" loop is only generated if PrefetchGlobalRead>0
