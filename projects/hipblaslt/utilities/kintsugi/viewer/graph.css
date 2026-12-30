@@ -1,0 +1,1025 @@
+/* Copyright Advanced Micro Devices, Inc., or its affiliates. */
+/* SPDX-License-Identifier: MIT */
+
+/* Hue tells the tier (runtime, compile-time) and an edit's outcome (win, loss, ...).
+   Where a verdict comes from is told by line style and a text badge, never by colour.
+   The line is solid for the static oracle, dashed for a prediction, bold for a
+   measurement and dotted for nothing yet. */
+
+/* Light palette; the dark one overrides only the colours that differ. */
+:root {
+  color-scheme: light;
+  --surface: #ffffff;
+  --panel: #f5f6f7;
+  --raised: #ffffff;
+  --sunken: #eceef0;
+  --text: #191919;
+  --muted: #5f6368;
+  --line: #d5d9dd;
+  --wire: #9aa1a8;
+  --runtime: #00997b;
+  --compile: #6a4ce2;
+  --link: #257de0;
+  --good: #0aac23;
+  --warning: #fbb315;
+  --serious: #f18a59;
+  --critical: #dc3c3d;
+  --idle: #8a9199;
+  --select: #191919;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface: #191919;
+    --panel: #222222;
+    --raised: #2a2a2a;
+    --sunken: #202020;
+    --text: #efefef;
+    --muted: #a3a3a3;
+    --line: #3d3d3d;
+    --wire: #6f757b;
+    --runtime: #00a888;
+    --compile: #9887ef;
+    --link: #338ced;
+    --idle: #7b8187;
+    --select: #efefef;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  font: 13px/1.4 var(--sans);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+select,
+input,
+summary {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--raised);
+}
+
+button,
+summary {
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button[aria-pressed="true"] {
+  border-color: var(--select);
+  box-shadow: inset 0 0 0 1px var(--select);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 1px;
+}
+
+/* Toolbar ----------------------------------------------------------------- */
+
+#toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+#toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+#toolbar label select {
+  color: var(--text);
+}
+
+#title {
+  max-width: 26ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#search {
+  flex: 1 1 170px;
+  min-width: 130px;
+  max-width: 300px;
+}
+
+#counts {
+  flex: 1 1 auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.group {
+  display: flex;
+  gap: 2px;
+}
+
+/* A segmented filter: one caption, then one button per choice. */
+.seg {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.seg > span {
+  margin-right: 4px;
+  color: var(--muted);
+}
+
+/* Adjacent buttons overlap by 1px so that they share one border. */
+.seg button {
+  border-radius: 0;
+  margin-left: -1px;
+}
+
+.seg button:first-of-type {
+  margin-left: 0;
+  border-radius: 4px 0 0 4px;
+}
+
+.seg button:last-of-type {
+  border-radius: 0 4px 4px 0;
+}
+
+/* Raised so that its border draws over its neighbours' overlap. */
+.seg button[aria-pressed="true"] {
+  position: relative;
+  background: var(--sunken);
+}
+
+#edge-menu {
+  position: relative;
+}
+
+#edge-menu summary {
+  display: flex;
+  align-items: center;
+  list-style: none;
+}
+
+#edge-types {
+  position: absolute;
+  z-index: 5;
+  top: 30px;
+  left: 0;
+  width: 270px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--raised);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
+}
+
+#edge-types label {
+  justify-content: flex-start;
+  padding: 2px 0;
+  color: var(--text);
+}
+
+#edge-types input {
+  height: auto;
+  margin: 0 4px 0 0;
+}
+
+#edge-types p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Legend ------------------------------------------------------------------ */
+
+#legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+}
+
+#legend .key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+#legend .key small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#legend .caption {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+#legend svg {
+  flex: none;
+  width: 30px;
+  height: 14px;
+}
+
+#cue {
+  margin-left: auto;
+  padding: 1px 8px;
+  border: 1px solid var(--select);
+  border-radius: 4px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Layout: canvas beside the drawer ------------------------------------------ */
+
+main {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#canvas {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  background: var(--surface);
+  cursor: grab;
+  /* Pointer drags pan the camera; the browser must not scroll or zoom the page. */
+  touch-action: none;
+  user-select: none;
+}
+
+#canvas.dragging {
+  cursor: grabbing;
+}
+
+#drawer {
+  display: flex;
+  flex: 0 0 480px;
+  flex-direction: column;
+  width: 480px;
+  min-width: 0;
+  max-width: 480px;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+}
+
+#drawer[hidden] {
+  display: none;
+}
+
+#tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+#drawer section {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 12px 24px;
+  overflow: auto;
+}
+
+#drawer section[hidden] {
+  display: none;
+}
+
+/* Graph ------------------------------------------------------------------- */
+
+.header,
+.grouplabel {
+  fill: var(--muted);
+  font: 600 11px var(--sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* A group label never takes a click meant for the node below it. */
+.grouplabel {
+  font-size: 9px;
+  pointer-events: none;
+}
+
+.node {
+  cursor: pointer;
+}
+
+.node .body {
+  fill: var(--raised);
+  stroke: var(--line);
+}
+
+.node text {
+  fill: var(--text);
+  font: 11px var(--mono);
+  pointer-events: none;
+}
+
+.node .aside {
+  fill: var(--muted);
+  text-anchor: end;
+}
+
+.node .glyph {
+  font: 700 11px var(--sans);
+  text-anchor: middle;
+}
+
+/* The ring marks hover and selection without touching the border that tells the evidence. */
+.node .ring {
+  fill: none;
+  stroke: none;
+  pointer-events: none;
+}
+
+.node:hover .ring {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.node.selected .ring {
+  stroke: var(--select);
+  stroke-width: 2;
+}
+
+.node .pick {
+  display: none;
+  fill: var(--select);
+}
+
+.node.picked .pick {
+  display: inline;
+}
+
+.node.dim,
+.edge.dim {
+  opacity: 0.15;
+}
+
+.node.tier-runtime .stripe,
+.mark.tier-runtime {
+  fill: var(--runtime);
+}
+
+.node.tier-compile_time .stripe,
+.mark.tier-compile_time {
+  fill: var(--compile);
+}
+
+.t-derived .body {
+  fill: var(--sunken);
+}
+
+/* Tier badge: the word, in text ink, beside a mark of the tier colour. */
+.badge rect {
+  fill: var(--raised);
+  stroke: var(--line);
+}
+
+.badge text,
+.pill text {
+  font: 600 9px var(--sans);
+  letter-spacing: 0.02em;
+}
+
+/* Evidence of an edit, on its border and on the pill that names it. */
+.ev-measured .body,
+.pill.measured rect {
+  stroke: var(--text);
+  stroke-width: 1.8;
+}
+
+.ev-analytical .body,
+.pill.analytical rect {
+  stroke: var(--text);
+  stroke-width: 1.1;
+  stroke-dasharray: 5 3;
+}
+
+.ev-unmeasured .body,
+.pill.unmeasured rect {
+  stroke: var(--idle);
+  stroke-width: 1.1;
+  stroke-dasharray: 1.5 2.5;
+}
+
+.ev-blocked .body,
+.pill.blocked rect {
+  fill: var(--sunken);
+  stroke: var(--line);
+}
+
+.ev-blocked text,
+.pill.blocked text {
+  fill: var(--muted);
+}
+
+.pill rect {
+  fill: var(--raised);
+}
+
+.pill .icon {
+  font: 700 10px var(--sans);
+}
+
+.s-win .glyph,
+.s-win .icon {
+  fill: var(--good);
+}
+
+.s-loss .glyph,
+.s-loss .icon {
+  fill: var(--critical);
+}
+
+.s-unresolved .glyph,
+.s-unresolved .icon {
+  fill: var(--warning);
+}
+
+.s-stopped .glyph,
+.s-stopped .icon {
+  fill: var(--serious);
+}
+
+.s-idle .glyph,
+.s-idle .icon {
+  fill: var(--idle);
+}
+
+/* Edges: provenance picks the line, the outcome of a measurement its colour. */
+.edge {
+  fill: none;
+  stroke: var(--wire);
+  stroke-width: 1;
+}
+
+.edge.p-static_oracle {
+  stroke-opacity: 0.75;
+}
+
+.edge.e-configures.tier-compile_time {
+  stroke-opacity: 0.35;
+}
+
+.edge.p-analytical {
+  stroke: var(--text);
+  stroke-opacity: 0.6;
+  stroke-dasharray: 6 4;
+}
+
+.edge.p-measured {
+  stroke: var(--text);
+  stroke-width: 2.2;
+  stroke-opacity: 0.6;
+}
+
+.edge.p-unmeasured {
+  stroke: var(--idle);
+  stroke-dasharray: 1.5 3;
+}
+
+.edge.e-satisfies.p-measured {
+  stroke-width: 1.5;
+  stroke-opacity: 0.45;
+}
+
+.edge.e-blocked_by {
+  stroke: var(--serious);
+  stroke-opacity: 0.9;
+}
+
+.edge.e-blocked_by.p-static_oracle {
+  stroke-width: 1.3;
+}
+
+.edge.e-satisfies.p-static_oracle,
+.edge.e-couples_to,
+.edge.e-perturbs,
+.edge.e-constrains {
+  stroke-opacity: 0.45;
+}
+
+.edge.e-outcome.s-win {
+  stroke: var(--good);
+}
+
+.edge.e-outcome.s-loss {
+  stroke: var(--critical);
+}
+
+.edge.e-outcome.s-unresolved {
+  stroke: var(--warning);
+}
+
+.edge.e-outcome.s-stopped {
+  stroke: var(--serious);
+}
+
+.edge.lit {
+  stroke-opacity: 1;
+}
+
+.edge.lit.p-static_oracle,
+.edge.lit.p-analytical,
+.edge.lit.p-unmeasured {
+  stroke-width: 1.7;
+}
+
+/* Legend swatches reuse the classes above. */
+.swatch .body {
+  fill: var(--raised);
+  stroke: var(--line);
+}
+
+/* Panel ------------------------------------------------------------------- */
+
+h2 {
+  margin: 10px 0 2px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+h3 {
+  margin: 16px 0 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+p {
+  margin: 6px 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.kind {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* A text badge: tier beside a colour mark, provenance by its border. */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 16px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tag i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.tag.tier-runtime i {
+  background: var(--runtime);
+}
+
+.tag.tier-compile_time i {
+  background: var(--compile);
+}
+
+.tag.p-static_oracle {
+  border-color: var(--wire);
+}
+
+.tag.p-analytical,
+.tag.ev-analytical {
+  border-color: var(--text);
+  border-style: dashed;
+}
+
+.tag.p-measured,
+.tag.ev-measured {
+  border-color: var(--text);
+  border-width: 2px;
+  /* Keeps the tag as tall as one with a 1px border. */
+  line-height: 14px;
+}
+
+.tag.p-unmeasured,
+.tag.ev-unmeasured {
+  border-color: var(--idle);
+  border-style: dotted;
+}
+
+.tag.ev-blocked {
+  background: var(--sunken);
+  color: var(--muted);
+}
+
+.tag small {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  text-transform: none;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  padding: 3px 6px 3px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+th {
+  color: var(--muted);
+  font-weight: 500;
+  overflow-wrap: normal;
+}
+
+tbody th {
+  width: 34%;
+}
+
+td.num,
+th.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+td.short {
+  white-space: nowrap;
+}
+
+code,
+pre,
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.status b {
+  font-weight: 700;
+}
+
+.status.s-win b {
+  color: var(--good);
+}
+
+.status.s-loss b {
+  color: var(--critical);
+}
+
+.status.s-unresolved b {
+  color: var(--warning);
+}
+
+.status.s-stopped b {
+  color: var(--serious);
+}
+
+.status.s-idle b {
+  color: var(--idle);
+}
+
+.link {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+/* The edit box: what the value is, what it may become and how to test that. */
+.box {
+  margin: 10px 0;
+  border: 1px solid var(--select);
+  border-radius: 5px;
+  background: var(--raised);
+}
+
+.box > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+}
+
+.box > div {
+  padding: 6px 8px;
+}
+
+.box .row {
+  margin: 4px 0;
+}
+
+.domain {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0;
+}
+
+.domain button {
+  height: 24px;
+  padding: 0 7px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.domain button.current {
+  background: var(--sunken);
+  cursor: default;
+  font-weight: 700;
+}
+
+.domain button.ev-measured {
+  border-color: var(--text);
+  border-width: 2px;
+}
+
+.domain button.ev-analytical {
+  border-color: var(--text);
+  border-style: dashed;
+}
+
+.domain button.ev-unmeasured {
+  border-color: var(--idle);
+  border-style: dotted;
+}
+
+.domain button.ev-blocked {
+  background: var(--sunken);
+  color: var(--muted);
+}
+
+.domain button[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--select);
+}
+
+/* Analytical beside measured, never in one cell; the static oracle spans both above. */
+.evidence {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  margin: 6px 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.evidence > div {
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.evidence > div + div {
+  border-left: 1px solid var(--line);
+}
+
+.evidence .oracle {
+  grid-column: 1 / 3;
+  border-bottom: 1px solid var(--line);
+  border-left: 0;
+}
+
+.evidence .figure {
+  display: block;
+  margin: 3px 0 1px;
+  font: 600 15px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.evidence .none {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.evidence small {
+  display: block;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.trace {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trace li {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.trace .mark {
+  font-weight: 700;
+}
+
+.trace .pass .mark {
+  color: var(--good);
+}
+
+.trace .fail .mark {
+  color: var(--critical);
+}
+
+.trace .not_evaluated .mark {
+  color: var(--idle);
+}
+
+.trace small,
+.finding small {
+  display: block;
+  color: var(--muted);
+}
+
+.finding {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 0 4px;
+  padding: 5px 8px;
+  text-align: left;
+  white-space: normal;
+}
+
+/* Numbered steps: a counter numbers the title of each step's copy block. */
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.steps > li {
+  counter-increment: step;
+}
+
+.steps > li > .copy > header > span::before {
+  content: counter(step) ". ";
+  font-weight: 700;
+}
+
+.copy {
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--raised);
+}
+
+.copy header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px 4px 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.copy pre {
+  max-height: 210px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.copy.diff pre {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.row input[type="number"] {
+  width: 76px;
+}
+
+.row input[type="text"] {
+  width: 120px;
+  font-family: var(--mono);
+}
+
+.names {
+  max-height: 120px;
+  margin: 4px 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--raised);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+/* Narrow windows: the drawer goes below the canvas. */
+@media (max-width: 1000px) {
+  main {
+    flex-direction: column;
+  }
+
+  #drawer {
+    flex: 0 0 50%;
+    width: auto;
+    max-width: none;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schema": "kintsugi.runtime-policy/1",
+  "uniform_summation_order": {
+    "default": 1,
+    "off_when_arch_contains": ["gfx11", "gfx120", "gfx942"],
+    "source": "library/src/amd_detail/rocblaslt/src/include/handle.h (uniform_summation_order) and library/src/amd_detail/rocblaslt/src/handle.cpp (_rocblaslt_handle constructor)"
+  },
+  "sm_count_target": {
+    "default": 0,
+    "source": "library/src/amd_detail/rocblaslt/src/include/handle.h (sm_count_target)"
+  },
+  "stream_k_tile_scheduling_mode": {
+    "default": 0,
+    "contention_unknown_in_mode": 2,
+    "source": "tensilelite/include/Tensile/ContractionProblem.hpp (m_streamKTileSchedulingMode, cuContentionUnknown)"
+  }
+}

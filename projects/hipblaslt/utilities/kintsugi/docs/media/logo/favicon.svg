@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 16 16">
+<title>Kintsugi</title>
+<defs>
+<clipPath id="edge"><path d="M1 4.53 C1 3.40 4.20 2.62 8 2.62 S15 3.40 15 4.53 C14.90 7.74 13.14 10.45 10.46 11.41 L10.68 13.02 Q10.71 13.17 10.53 13.20 Q8 13.64 5.47 13.20 Q5.29 13.17 5.32 13.02 L5.54 11.41 C2.86 10.45 1.10 7.74 1 4.53 Z"/></clipPath>
+<clipPath id="wall"><rect x="0" y="4.53" width="16" height="14"/></clipPath>
+<mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+<rect width="16" height="16" fill="white"/>
+<g clip-path="url(#wall)"><path d="M10.20 4.54L8.22 6.74 8.19 7.19 6.38 8.19 7.90 9.26 6.17 11.06 7.12 12.04 6.73 13.62 7.55 13.62 8.09 11.95 7.46 11.19 9.94 9.10 8.53 8.28 9.91 7.53 9.92 6.91 12.22 4.54Z" fill="black" stroke="black" stroke-width="0.8" stroke-linejoin="round"/></g>
+<ellipse cx="8" cy="4.53" rx="5.86" ry="1.09" fill="black"/>
+</mask>
+<mask id="open" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+<rect width="16" height="16" fill="white"/>
+<ellipse cx="8" cy="4.53" rx="5.86" ry="1.09" fill="black"/>
+</mask>
+<linearGradient id="gold" x1="10" y1="5.4" x2="8.55" y2="13.5" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f5b530"/><stop offset="0.25" stop-color="#e8960c"/><stop offset="0.49" stop-color="#f5b530"/><stop offset="0.8" stop-color="#e3900a"/><stop offset="1" stop-color="#f2ad28"/></linearGradient>
+</defs>
+<path d="M1 4.53 C1 3.40 4.20 2.62 8 2.62 S15 3.40 15 4.53 C14.90 7.74 13.14 10.45 10.46 11.41 L10.68 13.02 Q10.71 13.17 10.53 13.20 Q8 13.64 5.47 13.20 Q5.29 13.17 5.32 13.02 L5.54 11.41 C2.86 10.45 1.10 7.74 1 4.53 Z" fill="#857f75" mask="url(#cut)"/>
+<g mask="url(#open)"><g clip-path="url(#edge)"><g clip-path="url(#wall)"><path d="M10.20 4.54L8.22 6.74 8.19 7.19 6.38 8.19 7.90 9.26 6.17 11.06 7.12 12.04 6.73 13.62 7.55 13.62 8.09 11.95 7.46 11.19 9.94 9.10 8.53 8.28 9.91 7.53 9.92 6.91 12.22 4.54Z" fill="url(#gold)"/></g></g></g>
+</svg>

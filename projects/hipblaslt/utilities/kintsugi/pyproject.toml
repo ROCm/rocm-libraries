@@ -1,0 +1,77 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+[build-system]
+# 77 is the first release that reads the SPDX `license` string.
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hipblaslt-kintsugi"
+version = "0.1.0"
+description = "Predict and measure runtime edits to incumbent hipBLASLt solutions"
+readme = "README.md"
+# MCP mode `gpu`, the tests that start its second interpreter and every `python3 -P`
+# launch need 3.11; see docs/getting-started.md.
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{name = "AMD"}]
+# Reading a logic file needs PyYAML. TensileLite and rocisa come from this checkout and are on
+# no package index, so they cannot be listed here.
+dependencies = ["pyyaml"]
+
+[project.optional-dependencies]
+# Zero-shot library builds use shape sampling (scipy.stats.qmc) and kernel selection
+# (scipy.optimize.milp, SciPy 1.9). The NumPy floor is TensileLite's.
+zeroshot = ["numpy>=1.26.0", "scipy>=1.9"]
+# The optional page tests, which KINTSUGI_CHROMIUM enables.
+browser = ["playwright"]
+test = [
+    "hipblaslt-kintsugi[zeroshot]",
+    "pytest>=7.0.0",
+    "coverage[toml]>=7.10.6",
+    "pytest-cov>=7",
+    "pytest-xdist>=3.2",
+    "tomli>=1; python_version < '3.11'",
+]
+
+[project.scripts]
+hipblaslt-kintsugi = "kintsugi.cli:main"
+
+[tool.setuptools]
+# This directory is the `kintsugi` package itself, so its packages are listed, not found.
+# tests/test_packaging.py compares the list and the data files with the tree.
+package-dir = {kintsugi = "."}
+packages = [
+    "kintsugi",
+    "kintsugi.advisor",
+    "kintsugi.advisor.zeroshot",
+    "kintsugi.mcp",
+    "kintsugi.space",
+]
+include-package-data = false
+
+[tool.setuptools.package-data]
+kintsugi = ["fixtures/*.json", "viewer/*.css", "viewer/*.js"]
+"kintsugi.advisor.zeroshot" = ["*.json"]
+
+# Keep build metadata out of the package directory. `cmake --install` copies that directory
+# and the zero-shot provenance digest reads it, and both leave tests/ out.
+[tool.distutils.egg_info]
+egg_base = "tests"
+
+[tool.distutils.build]
+build_base = "tests/build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: cases that take at least 30 seconds on the reference CPU",
+    "timing: wall-clock budgets measured serially without tracing",
+    "resource: memory and process limits sensitive to tracing",
+]
+
+[tool.coverage.run]
+branch = true
+omit = ["*/tests/*"]
+patch = ["subprocess", "_exit", "fork"]

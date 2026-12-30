@@ -1,0 +1,29 @@
+{
+  "cases": {},
+  "default": {
+    "bitwise_ok": null,
+    "pairs_us": [
+      {
+        "baseline": 10.0,
+        "edited": 9.5
+      },
+      {
+        "baseline": 10.1,
+        "edited": 9.4
+      },
+      {
+        "baseline": 9.9,
+        "edited": 9.6
+      },
+      {
+        "baseline": 10.0,
+        "edited": 9.5
+      },
+      {
+        "baseline": 10.2,
+        "edited": 9.6
+      }
+    ]
+  },
+  "schema": "kintsugi.fixture/1"
+}

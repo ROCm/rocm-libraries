@@ -126,6 +126,10 @@ and which run nowhere yet — see [`TESTING.md`](TESTING.md) (TensileLite specif
 
 `tensilelite/` is a self-contained subproject with its own toolchain (tox, invoke, rocisa C++ module). It has its own guide file covering kernel-generation workflow, rocisa, and the three-phase BenchmarkProblems → LibraryLogic → ClientWriter pipeline. Read that file before editing kernel codegen or YAML test logic there — the commands and gotchas (e.g. `tox -e unit` requiring a prior `invoke build-client`) do not apply at the hipBLASLt top level.
 
+## When working on Kintsugi
+
+Kintsugi is an MCP server that lets an agent plan, build, and evaluate hipBLASLt kernel libraries. It also includes a command-line tool, `hipblaslt-kintsugi`, for editing kernel parameters. The code is in `utilities/kintsugi/` and `tensilelite/tensilelite/Kintsugi/`. Before you edit files in either directory, read [`utilities/kintsugi/AGENTS.md`](utilities/kintsugi/AGENTS.md). That file contains the rules for both packages and explains how to write and maintain the docs. All Kintsugi documentation is in one wiki, so start at the [Kintsugi wiki index](utilities/kintsugi/docs/index.md) and update the pages that your change affects.
+
 ## Gotchas specific to this top-level
 
 - Configure/run `invoke build` from `projects/hipblaslt`, not the repo root, unless you actually need the superbuild.
