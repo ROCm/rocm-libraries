@@ -136,6 +136,14 @@ public:
         return record->GetValues(id, values);
     }
 
+    /// Counterpart of MultiFileDb::LoadInstalled(). This class cannot be a system database, so
+    /// there is never an installed record.
+    template <class T, class V>
+    bool LoadInstalled(const T&, const std::string&, V&) const
+    {
+        return false;
+    }
+
 protected:
     const DbKinds db_kind;
 
