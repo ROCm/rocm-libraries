@@ -475,8 +475,8 @@ def apply_input_config_defaults(config: Dict[str, Any]) -> None:
                 )
 
     if ss == "subtile":
-        # Subtile tuning requires a persistent StreamK strategy (self-healed downstream)
-        # and runs with CMS disabled.
+        # Every subtile candidate is persistent; StreamK mode keeps the MI designer off
+        # per-MI GlobalSplitU.
         config["StreamK"] = True
         config["CMS"] = False
         config["CMS_PRIORITY"] = False

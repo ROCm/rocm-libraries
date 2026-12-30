@@ -4,25 +4,12 @@
 """The gfx950 MXFP8 subtile search space covers the shipped hipBLASLt subtile kernels."""
 
 from pathlib import Path
-from typing import Any, Dict, Set, Tuple
+from typing import Any, Dict, Set
 
 import pytest
 import yaml
 
-from geko.config_generator.fork_param_generator import generate_fork_params
-from geko.config_generator.fork_params import (
-    get_optimization_params,
-    get_post_processor,
-)
-from geko.config_generator.fork_params import (
-    optimization_param as base_optimization_param,
-)
-from geko.config_generator.load_input_config import (
-    apply_input_config_defaults,
-    get_gemm_problem,
-    validate_input_config,
-)
-from geko.config_generator.mi_designer import MIDesign
+from tests.config_generator.subtile_helpers import subtile_space
 
 SHIPPED_LOGIC_DIR = (
     Path(__file__).resolve().parents[4]
@@ -59,39 +46,6 @@ def _load_shipped_solutions() -> list:
     return solutions
 
 
-def _subtile_space(tmp_path: Path, size: Tuple[int, int, int, int]) -> Dict[str, Any]:
-    """Fork parameters (with their Groups) of an MXFP8 TN gfx950 subtile config."""
-    cfg = {
-        "TRANSA": "T",
-        "TRANSB": "N",
-        "DataType": "F8",
-        "DestDataType": "B",
-        "ComputeDataType": "S",
-        "ARCH": "gfx950",
-        "StreamK": True,
-        "backend": "ductile",
-        "search_space": "subtile",
-        "MACROTILE_OPT": False,
-        "SIZE_OPTION": 0,
-        "ONE_SIZE_PER_CONFIG": True,
-        "CLUSTER": 0,
-        "MI_FILTER": 0,
-        "Sizes": [list(size)],
-    }
-    validate_input_config(cfg)
-    apply_input_config_defaults(cfg)
-    get_gemm_problem(cfg)
-    cfg["GemmProblem"] = cfg["GemmProblems"][0]
-    designer = MIDesign(str(tmp_path), cfg, mx_block_values=(32, 32), subtile_enabled=True)
-    # The Tensile metadata lookup needs a built TensileLite, which the space does not depend on.
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(base_optimization_param, "load_tensile_metadata", lambda: {})
-        fork_params, _, _ = generate_fork_params(
-            designer, get_optimization_params(cfg), cfg, size, get_post_processor(cfg)
-        )
-    return fork_params
-
-
 def _searched_values(fork_params: Dict[str, Any], name: str) -> Set[Any]:
     """Values of one parameter that the generated YAML searches (active fork param or group key)."""
     values: Set[Any] = set()
@@ -106,7 +60,7 @@ def _searched_values(fork_params: Dict[str, Any], name: str) -> Set[Any]:
 
 @pytest.fixture(scope="module")
 def large_space(tmp_path_factory) -> Dict[str, Any]:
-    return _subtile_space(tmp_path_factory.mktemp("large"), (8192, 8192, 1, 8192))
+    return subtile_space(tmp_path_factory.mktemp("large"), (8192, 8192, 1, 8192))
 
 
 @pytest.fixture(scope="module")
