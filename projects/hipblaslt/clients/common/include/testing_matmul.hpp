@@ -6138,6 +6138,9 @@ void testing_matmul_with_bias(const Arguments& arg,
         // Searched keys that getAlgosFrom* did not resolve, such as a UID whose map
         // entry names a solution with another UID.
         size_t unresolvedKeys = 0;
+        // The largest workspace a supported tuning asked for above max_workspace_size,
+        // so an empty selection can say whether the limit or the problem rejected it.
+        size_t workspaceAboveLimit = 0;
 
         auto searchForSupportedAlgoViaIndexAPI = [&]() -> hipblasStatus_t {
             constexpr size_t batchSize        = 100;
@@ -6216,6 +6219,8 @@ void testing_matmul_with_bias(const Arguments& arg,
                               }
                               if(tmpWorkspaceSize > max_workspace_size)
                               {
+                                  workspaceAboveLimit
+                                      = std::max(workspaceAboveLimit, tmpWorkspaceSize);
                                   continue;
                               }
                               heuristicResult.push_back(candidates[j]);
@@ -6248,8 +6253,15 @@ void testing_matmul_with_bias(const Arguments& arg,
                                                                   matD[0],
                                                                   candidates[j].algo,
                                                                   tmpWorkspaceSize)
-                                 == HIPBLAS_STATUS_SUCCESS
-                             && tmpWorkspaceSize <= max_workspace_size)
+                             != HIPBLAS_STATUS_SUCCESS)
+                          {
+                              continue;
+                          }
+                          if(tmpWorkspaceSize > max_workspace_size)
+                          {
+                              workspaceAboveLimit = std::max(workspaceAboveLimit, tmpWorkspaceSize);
+                          }
+                          else
                           {
                               heuristicResult.push_back(candidates[j]);
                               heuristicTuningIndex.push_back(0);
@@ -6451,14 +6463,18 @@ void testing_matmul_with_bias(const Arguments& arg,
             }
             else if(heuristicResult.empty())
             {
-                // A tuning that needs more workspace than the limit is dropped like an
-                // unsupported one, so the limit is part of the reason. The checks after
-                // the selection decide whether that passes, skips or fails.
+                // The checks after the selection decide whether that passes, skips or fails.
                 hipblaslt_cerr << "MatmulAlgo" << selectorName
                                << ": the solution of explicit solution_"
-                               << (byUid ? "uid=" : "index=") << explicitKeyText
-                               << " does not support this problem within max_workspace_size="
-                               << max_workspace_size << std::endl;
+                               << (byUid ? "uid=" : "index=") << explicitKeyText;
+                if(workspaceAboveLimit > 0)
+                    hipblaslt_cerr << " needs " << workspaceAboveLimit
+                                   << " bytes of workspace, more than max_workspace_size="
+                                   << max_workspace_size << std::endl;
+                else
+                    hipblaslt_cerr << " does not support this problem (isAlgoSupported "
+                                      "rejected every tuning)"
+                                   << std::endl;
             }
         }
         else if(validIndices.empty())
