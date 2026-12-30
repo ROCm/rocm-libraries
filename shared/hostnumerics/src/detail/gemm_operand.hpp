@@ -53,6 +53,15 @@ class GemmOperandReader {
     template <typename Multiply>
     Accumulator transform(Accumulator value, size_t row, size_t column,
                           const Multiply& multiply) const {
+        if constexpr (isComplexScalar<Accumulator>) {
+            // A real compute type guarantees a real operand and real factors.
+            // Complex multiplication would introduce 0 * infinity in the imaginary part.
+            if (m_realCompute) {
+                auto real = value.real();
+                for (const auto& scale : m_scales) real *= scale(row, column).real();
+                return m_quantize(Accumulator{real});
+            }
+        }
         value = conjugateIfNeeded(value, m_conjugate);
         for (const auto& scale : m_scales) value = multiply(value, scale(row, column));
         value = m_quantize(value);
@@ -70,6 +79,7 @@ class GemmOperandReader {
     RuntimeQuantizer<Accumulator> m_quantize;
     std::vector<RuntimeMatrixReader<Accumulator>> m_scales;
     bool m_conjugate;
+    bool m_realCompute;
     MathMode m_mode;
     bool m_transform;
 };

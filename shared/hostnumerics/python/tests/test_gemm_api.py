@@ -68,6 +68,52 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             run(iter([1, -1, 3]))
         self.assertEqual(output.values, [2, -99, 2, -99])
 
+    def test_complex_scale_requires_complex_compute_type(self):
+        real = hv.ScalarType.Float64
+        cplx = hv.ScalarType.ComplexFloat64
+        operand = hv.Tensor.from_values(real, [1, 1], [2.0], CAST)
+        scale = hv.Tensor.from_values(cplx, [1], [3 + 4j], CAST)
+        for side in ("a", "b"):
+            with self.subTest(side=side):
+                output = hv.Tensor.from_values(cplx, [1, 1], [-99j], CAST)
+
+                def run(compute):
+                    hv.matmul_into(
+                        operand,
+                        operand,
+                        output,
+                        cplx,
+                        backend=hv.GemmBackend.Blocked,
+                        **{
+                            f"compute_type_{side}": compute,
+                            f"pre_quantization_scales_{side}": [scale],
+                        },
+                    )
+
+                with self.assertRaisesRegex(RuntimeError, "complex"):
+                    run(real)
+                self.assertEqual(output.values, [-99j])
+                run(cplx)
+                self.assertEqual(output.values, [12 + 16j])
+
+    def test_real_scaling_stays_real_in_a_complex_product(self):
+        real = hv.ScalarType.Float64
+        cplx = hv.ScalarType.ComplexFloat64
+        a = hv.Tensor.from_values(real, [1, 1], [float("inf")], CAST)
+        b = hv.Tensor.from_values(cplx, [1, 1], [1 + 1j], CAST)
+        scale = hv.Tensor.from_values(real, [], [2.0], CAST)
+
+        result = hv.matmul(
+            a,
+            b,
+            cplx,
+            cplx,
+            backend=hv.GemmBackend.Blocked,
+            compute_type_a=real,
+            pre_quantization_scales_a=[scale],
+        )
+        self.assertEqual(result.values, [complex(float("inf"), float("inf"))])
+
     def test_gemm_accepts_owned_inputs_and_scaling_tensors(self):
         a_values = np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
         b_values = np.asarray([[5.0, 6.0], [7.0, 8.0]], dtype=np.float32)

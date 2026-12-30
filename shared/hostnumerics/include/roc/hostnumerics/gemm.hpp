@@ -53,6 +53,9 @@ struct MatmulOptions {
     AccumulationRounding accumulationRounding = AccumulationRounding::TypeDefault;
     MathMode mathMode = MathMode::Default;  // Operand transform after compute-type quantization.
 
+    // Conjugate each operand and apply its factors in order before converting to
+    // its compute type. A complex operand or factor requires a complex accumulator
+    // and, when specified, a complex compute type for that operand.
     std::optional<ScalarType> computeTypeA;
     std::optional<ScalarType> computeTypeB;
     std::vector<Tensor> preQuantizationScalesA;  // Ordered factors broadcast to A.
@@ -71,6 +74,7 @@ Tensor matmul(const Tensor& a, const Tensor& b, ScalarType outputType, const Mat
               std::optional<Layout> outputLayout, GemmBackend backend);
 
 // Write the complete product into the supplied layout, preserving padding.
+// The output must have distinct element offsets and share no storage with inputs or scales.
 // With an explicit selection and order, write only the selected coordinates.
 void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
                 GemmBackend backend);

@@ -85,6 +85,7 @@ GemmOperandReader<Accumulator>::GemmOperandReader(const Tensor& operand,
           operand.type(), []<typename Tag>() { return &decodeMatrixBlock<Accumulator, Tag>; })),
       m_quantize(computeType),
       m_conjugate(conjugate),
+      m_realCompute(computeType && !isComplexScalarType(*computeType)),
       m_mode(mode),
       m_transform(conjugate ||
                   requiresGemmOperandTransform(operand.type(), computeType,
@@ -135,7 +136,7 @@ Tensor detail::allocateMatmulOutput(const Tensor& a, const Tensor& b, ScalarType
         outputLayout ? *outputLayout : Layout::contiguousLastDimensionFastest(outputShape);
     if (layout.shape() != outputShape)
         throw std::runtime_error("matmul output layout shape mismatch.");
-    if (!outputLayout && !scalarTypeInfo(outputType).isPacked())
+    if (!outputLayout && isConcreteScalarType(outputType) && !scalarTypeInfo(outputType).isPacked())
         return Tensor::allocateUninitialized(outputType, layout);
     return Tensor(outputType, layout);
 }
@@ -211,27 +212,30 @@ detail::GemmSupportInfo detail::checkRuntimeGemm(const GemmInvocation& problem) 
         return result;
     if (auto result = validateComputeType(problem.b, problem.computeTypeB, "B"); !result)
         return result;
-    auto validatePreQuantizationScales = [&](const Tensor& operand,
-                                             const std::vector<Tensor>& scales,
-                                             const char* name) -> GemmSupportInfo {
+    auto validatePreQuantizationScales =
+        [&](const Tensor& operand, const std::vector<Tensor>& scales,
+            std::optional<ScalarType> computeType, const char* name) -> GemmSupportInfo {
+        const bool acceptsComplexScale =
+            isComplexScalarType(computeType.value_or(problem.accumulatorType));
         for (const Tensor& scale : scales) {
             if (!canBroadcastTo(scale.shape().dimensions(), operand.shape().dimensions())) {
                 return {.reason = std::string("Reference GEMM ") + name +
                                   " is not broadcast-compatible with its operand."};
             }
-            if (!complexAccumulator && isComplexScalarType(scale.type()))
-                return {.reason =
-                            std::string("Reference GEMM real accumulator cannot consume complex ") +
-                            name + "."};
+            if (!acceptsComplexScale && isComplexScalarType(scale.type()))
+                return {.reason = std::string("Reference GEMM complex ") + name +
+                                  " requires complex operand arithmetic."};
         }
         return {.supported = true};
     };
-    if (auto result = validatePreQuantizationScales(problem.a, problem.preQuantizationScalesA,
-                                                    "A pre-quantization scale");
+    if (auto result =
+            validatePreQuantizationScales(problem.a, problem.preQuantizationScalesA,
+                                          problem.computeTypeA, "A pre-quantization scale");
         !result)
         return result;
-    if (auto result = validatePreQuantizationScales(problem.b, problem.preQuantizationScalesB,
-                                                    "B pre-quantization scale");
+    if (auto result =
+            validatePreQuantizationScales(problem.b, problem.preQuantizationScalesB,
+                                          problem.computeTypeB, "B pre-quantization scale");
         !result)
         return result;
 

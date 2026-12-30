@@ -124,6 +124,9 @@ TEST(Operations, RuntimeReferenceGemm) {
             "Empty matmul failed to use the supplied output layout.");
 
     const Tensor ordinary(ScalarType::Float32, Shape{1, 1});
+    EXPECT_THROW((void)matmul(ordinary, ordinary, ScalarType::Count,
+                              MatmulOptions{ScalarType::Float32}, GemmBackend::Automatic),
+                 std::runtime_error);
     const auto validateOptions = [&](const MatmulOptions& options) {
         (void)matmul(ordinary, ordinary, ScalarType::Float32, options, std::nullopt,
                      GemmBackend::Blocked);
