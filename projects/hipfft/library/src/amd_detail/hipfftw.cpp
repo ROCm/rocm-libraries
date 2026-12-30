@@ -611,10 +611,10 @@ namespace
             size_t num_output_elements = 1;
             for(size_t dim = 0; dim < rank; dim++)
             {
-                num_output_elements *= dft_type == rocfft_transform_type_real_forward
-                                               && dim == rank - 1
-                                           ? data_layout.lengths[dim] / 2 + 1
-                                           : data_layout.lengths[dim];
+                num_output_elements
+                    *= dft_type == rocfft_transform_type_real_forward && dim == rank - 1
+                           ? data_layout.lengths[dim] / 2 + 1
+                           : data_layout.lengths[dim];
             }
             for(size_t batch_dim = 0; batch_dim < batch_rank; batch_dim++)
                 num_output_elements *= data_layout.batches[batch_dim];
