@@ -595,7 +595,7 @@ def _static_gfx1250_params(gfx1250_iim, dp_only):
 
 
 def _emit_static_kernel_asm(gfx1250_iim, assembler, capsys, dp_only):
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
 
     import rocisa
     from tensilelite.Common.Types import DebugConfig
@@ -617,7 +617,7 @@ def _emit_static_kernel_asm(gfx1250_iim, assembler, capsys, dp_only):
     kernel = kernels[0]
 
     isa = tuple(kernel["ISA"])
-    asmpath = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+    asmpath = cxx_compiler()
     ri = rocisa.rocIsa.getInstance()
     ri.init(isa, asmpath)
     ri.setKernel(isa, kernel["WavefrontSize"])
