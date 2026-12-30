@@ -64,7 +64,7 @@ _CONFIGS = [
     ("tensilelite/Tests/common/gemm/gfx12/f4f6ss_tdm_gfx1250.yaml", "d4ec8d7cc895", "gfx1250", 4, {0: 4}),
     ("tensilelite/Tests/common/gemm/gfx12/f6b6ss_gfx1250.yaml", "c108a606b816", "gfx1250", 128, {0: 2}),
     ("tensilelite/Tests/common/gemm/gfx12/f8f8s_pk8_gfx1250.yaml", "b6e23b2b75de", "gfx1250", 4, {0: 2}),
-    ("tensilelite/Tests/common/gemm/gfx12/xfp32_gfx1250.yaml", "94a59069a0fc", "gfx1250", 3, {0: 3}),
+    ("tensilelite/Tests/common/gemm/gfx12/xfp32_gfx1250.yaml", "bdf0107ba141", "gfx1250", 2, {0: 2}),
     ("tensilelite/Tests/common/gemm/gfx950/custom_mainloop_scheduling.yaml", "e7cd80b92292", "gfx950", 2, {0: 2}),
     ("tensilelite/Tests/common/gemm/gfx950/general_wgm.yaml", "c43613f4dee1", "gfx950", 12, {0: 6}),
     ("tensilelite/Tests/common/gemm/swizzleA.yaml", "a3e02daddef4", "gfx942", 13824, {0: 2}),

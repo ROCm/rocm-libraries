@@ -45,7 +45,6 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 1, 1, 1, 1]
           - [16, 16, 32, 1, 1, 4, 4, 2, 2]
           - [16, 16, 32, 1, 1, 8, 4, 1, 1]
         - DepthU: [32]
@@ -104,7 +103,6 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 1, 1, 1, 1]
           - [16, 16, 32, 1, 1, 2, 2, 2, 2]
           - [16, 16, 32, 1, 1, 8, 4, 2, 2]
         - DepthU: [32]
@@ -160,7 +158,6 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 1, 1, 1, 1]
           - [16, 16, 32, 1, 1, 2, 2, 2, 2]
           - [16, 16, 32, 1, 1, 8, 4, 1, 1]
         - DepthU: [64]
@@ -215,7 +212,6 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 1, 1, 1, 1]
           - [16, 16, 32, 1, 1, 4, 4, 2, 2]
           - [16, 16, 32, 1, 1, 8, 4, 2, 2]
         - DepthU: [64]

@@ -240,9 +240,12 @@ def test_cluster_sync_keeps_anchor_for_tail_handshake(threads, cluster_barrier, 
 # not fit the VGPR budget, in which case each subtile packs its own copy.
 # Subtractions use two consecutive matrix instructions that negate the
 # accumulator input (C = X - C ; C = Y - C  ==  C + Y - X); the product to be
-# subtracted has to come first. The tests below generate the kernels on the CPU
-# and read the instructions: first the unrolled main loop, then every emission
-# of the same code in the kernel.
+# subtracted has to come first. On gfx1250 the first matrix instruction of every
+# pair writes a second accumulator and the second one reads it and writes Cr or Ci
+# again (R = X - C ; C = Y - R); the decoders follow the sum through it, so the
+# arithmetic checks are the same on every target. The tests below generate the
+# kernels on the CPU and read the instructions: first the unrolled main loop, then
+# every emission of the same code in the kernel.
 
 _PERMS_PER_OPERAND = 16   # 8 real + 8 imaginary registers per packed operand
 _RAW_PER_OPERAND = 16     # interleaved [real:16, imag:16] registers of one wave-tile operand
@@ -288,6 +291,13 @@ _CONJ_PATTERNS = [(False, False), (False, True), (True, False), (True, True)]
 # Destination of any other instruction that writes numbered (pool) registers, printed "vN" or "v[...]";
 # stores read their first operand.
 _POOL_WRITE_RE = re.compile(r"^(?!\S*_store)\S+ v\[?(\d+(?:-\d+)?(?::\d+(?:-\d+)?)?)\]?,")
+
+# Targets whose complex matrix instructions pass the first sum of every pair through a
+# second accumulator (Cr/Ci -> second accumulator -> Cr/Ci); others accumulate in place.
+_SECOND_ACC_TARGETS = ("gfx1250",)
+_TARGET_RE = re.compile(r'\.amdgcn_target "amdgcn-amd-amdhsa--(gfx\w+?)(?:[:"])')
+_INTO_SECOND = ", into the second accumulator"
+_FROM_SECOND = ", from the second accumulator"
 
 # One matrix instruction: accumulator operand, accumulated part ("Cr" / "Ci"),
 # whether it negates the accumulator input, (A part, B part) and (A wave tile,
@@ -391,6 +401,63 @@ def _forget_overwritten(content, line):
             content.pop(register, None)
 
 
+def _passes_second_accumulator(assembly):
+    """Whether the kernel's target passes every complex pair through a second accumulator."""
+    target = _TARGET_RE.search(assembly)
+    assert target, "the kernel names no target"
+    return target[1] in _SECOND_ACC_TARGETS
+
+
+class _SumFlow:
+    """Follows the running sum of each accumulator through the second accumulator.
+
+    With `second_acc`, the first matrix instruction of every pair reads Cr (or Ci) and
+    writes the second accumulator, and the matrix instruction right after it reads the
+    second accumulator and writes the same Cr (or Ci); nothing else writes the second
+    accumulator in between and no label separates the two. Without it, every matrix
+    instruction accumulates in place. `wmma` returns the Cr / Ci operand an instruction
+    accumulates into and its comment without the note on the second accumulator, so
+    the arithmetic checks read a pair as two accumulations into Cr / Ci.
+    """
+
+    def __init__(self, second_acc):
+        self.second_acc = second_acc
+        self.open = None  # (second accumulator, Cr / Ci) between the two instructions of a pair
+
+    def wmma(self, line, acc, acc_in, comment):
+        comment = comment.strip()
+        if self.open is not None:
+            second, target = self.open
+            self.open = None
+            assert list(_registers(acc_in)) == list(_registers(second)), (
+                "does not read the second accumulator the instruction before wrote: " + line)
+            assert acc == target, "does not write the sum back into its accumulator: " + line
+            assert comment.endswith(_FROM_SECOND), line
+            return target, comment[:-len(_FROM_SECOND)]
+        assert not comment.endswith(_FROM_SECOND), line
+        if not self.second_acc:
+            assert acc == acc_in and not comment.endswith(_INTO_SECOND), line
+            return acc, comment
+        assert comment.endswith(_INTO_SECOND), line
+        assert acc_in.startswith("vgprValuC") and not acc.startswith("vgprValuC"), (
+            "the first instruction of a pair does not write the second accumulator: " + line)
+        self.open = (acc, acc_in)
+        return acc_in, comment[:-len(_INTO_SECOND)]
+
+    def other(self, line):
+        """Any other line may not separate the two instructions of a pair."""
+        if self.open is None:
+            return
+        assert not _LABEL_RE.match(line), "a label splits a matrix instruction pair: " + line
+        written = _POOL_WRITE_RE.match(line)
+        if written:
+            assert not set(_registers(written[1])) & set(_registers(self.open[0])), (
+                "overwrites the second accumulator inside a pair: " + line)
+
+    def close(self):
+        assert self.open is None, "a matrix instruction pair is left open"
+
+
 def _registers(operand):
     """Register numbers of 'v[680-512:687-512]' style operands (MSB offset dropped)."""
     first, _, last = operand.partition(":")
@@ -424,7 +491,7 @@ def _accumulator(operand, tiles_a, tiles_b):
     return ("Cr", "Ci")[imaginary], subtile % tiles_a, subtile // tiles_a
 
 
-def _decode(lines, tiles_a, tiles_b, only_matrix_writes=False, source_swap=False):
+def _decode(lines, tiles_a, tiles_b, only_matrix_writes=False, source_swap=False, second_acc=False):
     """Decode the packing and the matrix instructions in program order.
 
     Returns (products, packs): one _Product per matrix instruction and one
@@ -441,11 +508,16 @@ def _decode(lines, tiles_a, tiles_b, only_matrix_writes=False, source_swap=False
     source slot and B in the second one (exchanged by SourceSwap). The tracked
     content is dropped at every label, so no packed operand is carried across
     a branch target or from one emission of the loop body into the next.
+    `second_acc` says whether every pair passes through the second accumulator
+    (see _SumFlow); CH / CBF kernels exist only on gfx1251, which accumulates in place.
     """
     content = {}
     products = []
     packs = []
+    flow = _SumFlow(second_acc)
     for line in lines:
+        if not line.startswith("v_wmma"):
+            flow.other(line)
         if _LABEL_RE.match(line):
             content.clear()
             continue
@@ -479,7 +551,7 @@ def _decode(lines, tiles_a, tiles_b, only_matrix_writes=False, source_swap=False
                     "unexpected accumulator write: " + line)
             continue
         _, acc, src0, src1, acc_in, hints, comment = wmma.groups()
-        assert acc == acc_in, line
+        acc, comment = flow.wmma(line, acc, acc_in, comment)
         name, tile_a, tile_b = _accumulator(acc, tiles_a, tiles_b)
         # Exactly one accumulator negation, behind any operand reuse hint. That
         # is the order of the final kernel text and the one the assembler takes.
@@ -512,7 +584,8 @@ def _decode(lines, tiles_a, tiles_b, only_matrix_writes=False, source_swap=False
         # Each subtile multiplies its own A and its own B wave tile.
         assert (tiles["A"], tiles["B"]) == (tile_a, tile_b), line
         products.append(_Product(acc, name, _NEG_ACC in modifiers, (parts["A"], parts["B"]),
-                                 (tile_a, tile_b), sign, comment.strip()))
+                                 (tile_a, tile_b), sign, comment))
+    flow.close()
     return products, packs
 
 
@@ -824,20 +897,24 @@ def _c32_wmma_assembly(directory, conj_a, conj_b, tiles_a=2, tiles_b=2, **shape)
     return assembly
 
 
-def _decode_c32(lines, tiles_a, tiles_b):
+def _decode_c32(lines, tiles_a, tiles_b, second_acc):
     """Decode the fp32 operand splits and matrix instructions of one loop body in program order.
 
     Returns (products, splits, negations): one _Product per matrix instruction, one (matrix, wave tile,
     part, register) per v_mov_b32 split and the number of v_add_f32 negations. The register content is
     tracked through the splits and negations, so a matrix instruction has to read both registers of one
     planar half, of the A and the B wave tile its accumulator belongs to and of the same matrix step.
+    `second_acc` says whether every pair passes through the second accumulator (see _SumFlow).
     """
     content = {}
     products = []
     splits = []
     negations = 0
+    flow = _SumFlow(second_acc)
     for line in lines:
         line = re.sub(r" <This is \d+-cycle>$", "", line)
+        if not line.startswith("v_wmma"):
+            flow.other(line)
         if _LABEL_RE.match(line):
             # A skipped barrier signal rejoins straight-line code; any other label starts afresh.
             if not _C32_SKIP_LABEL_RE.match(line):
@@ -873,7 +950,8 @@ def _decode_c32(lines, tiles_a, tiles_b):
             assert not re.match(r"\S+ v\[vgprValuC", line), "unexpected accumulator write: " + line
             continue
         name, acc, src0, src1, acc_in, hints, comment = wmma.groups()
-        assert name == "v_wmma_f32_16x16x4_f32" and acc == acc_in, line
+        assert name == "v_wmma_f32_16x16x4_f32", line
+        acc, comment = flow.wmma(line, acc, acc_in, comment)
         part_name, tile_a, tile_b = _accumulator(acc, tiles_a, tiles_b)
         modifiers = hints.split()
         assert set(modifiers) <= _REUSE_HINTS | {_NEG_ACC}, line
@@ -898,18 +976,19 @@ def _decode_c32(lines, tiles_a, tiles_b):
         assert len(steps) == 1, "operands of different matrix steps: " + line
         assert (tiles["A"], tiles["B"]) == (tile_a, tile_b), line
         products.append(_Product(acc, part_name, _NEG_ACC in modifiers, (parts["A"], parts["B"]),
-                                 (tile_a, tile_b), sign, comment.strip()))
+                                 (tile_a, tile_b), sign, comment))
+    flow.close()
     return products, splits, negations
 
 
-def _assert_c32_emission(lines, conj_a, conj_b, tiles_a, tiles_b, hoisted):
+def _assert_c32_emission(lines, conj_a, conj_b, tiles_a, tiles_b, hoisted, second_acc):
     """Check the splits, the negations and the signed products of one emission of the loop body.
 
     Returns (splits, negations, matrix steps). The number of matrix steps is read from the lines: every
     step multiplies four products per subtile.
     """
     subtiles = tiles_a * tiles_b
-    products, splits, negations = _decode_c32(lines, tiles_a, tiles_b)
+    products, splits, negations = _decode_c32(lines, tiles_a, tiles_b, second_acc)
     steps, remainder = divmod(len(products), 4 * subtiles)
     assert steps > 0 and remainder == 0
     assert sum(line.startswith("v_wmma") for line in lines) == len(products)
@@ -937,7 +1016,8 @@ def _assert_c32_emission(lines, conj_a, conj_b, tiles_a, tiles_b, hoisted):
 def _assert_c32_main_loop(assembly, conj_a, conj_b, tiles_a, tiles_b, hoisted):
     """Check the splits, the negations and the signed products of the main loop."""
     lines, iterations = _main_loop(assembly)
-    splits, negations, steps = _assert_c32_emission(lines, conj_a, conj_b, tiles_a, tiles_b, hoisted)
+    splits, negations, steps = _assert_c32_emission(lines, conj_a, conj_b, tiles_a, tiles_b, hoisted,
+                                                    _passes_second_accumulator(assembly))
     assert steps == iterations * _C32_STEPS
     return splits, negations
 
@@ -966,7 +1046,9 @@ def _assert_c32_whole_kernel(assembly, conj_a, conj_b, tiles_a, tiles_b, hoisted
     tail = not _tail_folded(assembly)
     assert blocks[0][0] == "label_LoopBeginL:"
     assert (blocks[-1][0] == "label_TailLoopBeginL:") == tail
-    counts = [_assert_c32_emission(block, conj_a, conj_b, tiles_a, tiles_b, hoisted) for block in blocks]
+    second_acc = _passes_second_accumulator(assembly)
+    counts = [_assert_c32_emission(block, conj_a, conj_b, tiles_a, tiles_b, hoisted, second_acc)
+              for block in blocks]
     steps = [count[2] for count in counts]
     # The main loop, at least two no-load loops of one loop body each, and the tail loop (unless
     # the K tail is folded), whose matrix steps are the ones read from its block.
