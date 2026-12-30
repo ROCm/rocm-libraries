@@ -11,7 +11,8 @@ Full documentation for hipSOLVER is available at the [hipSOLVER Documentation](h
 ### Optimized
 ### Resolved issues
 
-* Fixed `HIPSOLVER_STATUS_INTERNAL_ERROR` when calling hipSOLVER methods without user-provided workspace and the required workspace is larger than `INT_MAX` bytes by removing redundant `_bufferSize` queries before `hipsolverManageWorkspace`.
+* Fixed `HIPSOLVER_STATUS_INTERNAL_ERROR` from functions that are called without a workspace when the required workspace is larger than `INT_MAX`.
+* Fixed an abort in syevd/heevd, sygvd/hegvd, gesvd, and gesvdaStridedBatched when they are called without a workspace and the required workspace is larger than the default device memory of the rocBLAS handle.
 
 ### Known issues
 ### Upcoming changes
