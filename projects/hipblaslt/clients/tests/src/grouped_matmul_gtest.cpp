@@ -1338,7 +1338,7 @@ namespace
         {
             test_env::ScopedEnv level("HIPBLASLT_LOG_LEVEL", nullptr);
             test_env::ScopedEnv mask("HIPBLASLT_LOG_MASK", "16");
-            test_env::ScopedEnv file("HIPBLASLT_LOG_FILE", log.c_str());
+            test_env::ScopedEnv file("HIPBLASLT_LOG_FILE", log.string().c_str());
             const auto launchWithEverySetting = [&] {
                 Case tc;
                 tc.opA    = HIPBLAS_OP_T;
