@@ -413,6 +413,15 @@ validParameters = { # we need to make sure this matches develop
     # 1LDSBuffer never competes with this: TDM already resolves 1LDSBuffer==-1 to 0
     # and rejects 1LDSBuffer==1 with PGR2.
     "TDMPlusLdsBuf": [-1,0,1],
+    # How StinkyTofu orders a kernel's LDS accesses (Components/GirFrame/Mode.py).
+    # -1: auto (Lower where the GIR frame contract describes the kernel's memory tokens, Own for a
+    #     UseLoopModel kernel and one with three LDS buffers, otherwise Off)
+    #  0: Off, by the memory tokens the writer puts on the instructions
+    #  1: Lower, by the memory tokens StinkyTofu derives from the GIR frame contract
+    #  2: Own, by the fences and waits GIR places
+    # A value the kernel cannot have is rejected with the reason. Library logic keeps -1. Only a value
+    # other than -1 is part of the kernel name.
+    "GirFrameMode": [-1, 0, 1, 2],
     # We use double LDS buffer when PrefetchGlobalRead.
     # While it reads data from LDS[0]/[1], it prefetch global data and writes to LDS[1]/[0]
     # If we can make sure all data are read from LDS to register before writing data to LDS, we can use 1 LDS buffer to save LDS memory.

@@ -1320,6 +1320,7 @@
     'ExtraLatencyForLR',
     'ExtraMiLatencyLeft',
     'ForceDisableShadowInit',
+    'GirFrameMode',
     'GlobalReadPerMfma',
     'GlobalReadVectorWidthA',
     'GlobalReadVectorWidthB',
@@ -1880,6 +1881,15 @@
         True,
       ]),
       'len': 2,
+      'type': 'list',
+    }),
+    'GirFrameMode': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 4,
       'type': 'list',
     }),
     'GlobalReadPerMfma': dict({
