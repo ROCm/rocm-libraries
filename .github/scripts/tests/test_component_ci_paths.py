@@ -55,6 +55,7 @@ class ComponentCIPathsTest(unittest.TestCase):
         cases = {
             ".github/workflows/component-ci-stinkytofu.yml": "stinkytofu",
             ".github/workflows/component-ci-rocisa.yml": "rocisa",
+            ".github/workflows/component-ci-kintsugi.yml": "kintsugi",
         }
         for workflow_path, expected_component in cases.items():
             with self.subTest(workflow_path=workflow_path):
@@ -107,6 +108,101 @@ class LogicCorpusSelectionTest(unittest.TestCase):
         changed = detect_changed_components({path})
         self.assertFalse(changed["hipblaslt_logic_corpus"])
         self.assertTrue(changed["tensilelite_coverage"])
+
+
+class KintsugiSelectionTest(unittest.TestCase):
+    def test_either_half_runs_kintsugi(self):
+        for path in (
+            "projects/hipblaslt/utilities/kintsugi/cli.py",
+            "projects/hipblaslt/tensilelite/tensilelite/Kintsugi/planner.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(detect_changed_components({path})["kintsugi"])
+
+    def test_generator_source_runs_kintsugi(self):
+        # The planner runs the generator, which loads these or is built from them.
+        for path in (
+            "projects/hipblaslt/tensilelite/tensilelite/KernelWriterAssembly.py",
+            "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
+            "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
+            "projects/hipblaslt/tensilelite/rocisa/CMakeLists.txt",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(detect_changed_components({path})["kintsugi"])
+
+    def test_every_source_the_fingerprint_hashes_runs_kintsugi(self):
+        # generator_fingerprint() in Kintsugi/space/catalog.py hashes
+        # TensileLite's Python sources outside Kintsugi and Tests.
+        root = "projects/hipblaslt/tensilelite/tensilelite/"
+        tracked = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+            cwd=Path(__file__).resolve().parents[3],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+        hashed = [
+            f
+            for f in tracked
+            if f.startswith(root)
+            and f.endswith(".py")
+            and f[len(root) :].split("/")[0] not in ("Kintsugi", "Tests")
+        ]
+        self.assertTrue(hashed)
+        missed = [f for f in hashed if not detect_changed_components({f})["kintsugi"]]
+        self.assertEqual(missed, [])
+
+    def test_host_library_header_or_source_runs_kintsugi(self):
+        host = "projects/hipblaslt/tensilelite/"
+        for name in (
+            "include/Tensile/ContractionTaskPredicates.hpp",
+            "include/Tensile/PredictionLibrary.hpp",
+            "include/Tensile/CachingLibrary.hpp",
+            "include/Tensile/Serialization/ContractionSolution.hpp",
+            "src/ContractionProblem.cpp",
+            "src/ContractionSolution.cpp",
+            "src/Debug.cpp",
+            "src/msgpack/SolutionState.cpp",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(detect_changed_components({host + name})["kintsugi"])
+
+    def test_tensilelite_tests_and_docs_skip_kintsugi(self):
+        for path in (
+            "projects/hipblaslt/tensilelite/tensilelite/Tests/unit/"
+            "test_solution_uid_uniqueness.py",
+            "projects/hipblaslt/tensilelite/README.md",
+            "projects/hipblaslt/tensilelite/TESTING.md",
+            "projects/hipblaslt/tensilelite/rocisa/README.md",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(detect_changed_components({path})["kintsugi"])
+
+    def test_other_trees_the_suites_read_skip_kintsugi(self):
+        for path in (
+            "shared/origami/src/origami/gemm.cpp",
+            "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic/"
+            "asm_full/gfx1201/Equality/gfx1201_Cijk_Ailk_Bjlk_D_B_UserArgs.yaml",
+            "projects/hipblaslt/clients/common/src/hipblaslt_bench_options.cpp",
+            "projects/hipblaslt/library/src/amd_detail/hipblaslt.cpp",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(detect_changed_components({path})["kintsugi"])
+
+    def test_generator_source_with_a_tensilelite_test_runs_kintsugi(self):
+        changed = {
+            "projects/hipblaslt/tensilelite/tensilelite/Activation.py",
+            "projects/hipblaslt/tensilelite/tensilelite/Tests/unit/"
+            "test_solution_uid_uniqueness.py",
+        }
+        self.assertTrue(detect_changed_components(changed)["kintsugi"])
+
+    def test_tensilelite_test_exclusion_keeps_the_planner_suite(self):
+        path = (
+            "projects/hipblaslt/tensilelite/tensilelite/Kintsugi/tests/"
+            "test_space_oracle.py"
+        )
+        self.assertTrue(detect_changed_components({path})["kintsugi"])
 
 
 class MiopenProseSelectionTest(unittest.TestCase):
