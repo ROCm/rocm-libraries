@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2023-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -35,7 +35,9 @@ using namespace std;
 
 typedef std::tuple<vector<int>, vector<printable_char>> syevdj_heevdj_tuple;
 
-// each size_range vector is a {n, lda}
+// each size_range vector is a {n, lda, singular}
+// if singular = s > 0, then the elements of the used matrix are scaled by 2^{-10*s}
+// if singular = -1, then all the elements of the used matrix are 1
 
 // each op_range vector is a {evect, uplo}
 
@@ -47,19 +49,26 @@ const vector<vector<printable_char>> op_range = {{'N', 'L'}, {'N', 'U'}, {'V', '
 // for checkin_lapack tests
 const vector<vector<int>> size_range = {
     // quick return
-    {0, 1},
+    {0, 1, 0},
     // invalid
-    {-1, 1},
-    {10, 5},
+    {-1, 1, 0},
+    {10, 5, 0},
     // normal (valid) samples
-    {1, 1},
-    {12, 12},
-    {20, 30},
-    {36, 36},
-    {50, 60}};
+    {1, 1, 0},
+    {12, 12, 0},
+    {20, 30, 0},
+    {36, 36, 0},
+    {50, 60, 0},
+    // poorly scaled matrices
+    {36, 36, 3},
+    {50, 60, 2},
+    // singular matrices
+    {36, 36, -1},
+    {50, 60, -1}};
 
 // for daily_lapack tests
-const vector<vector<int>> large_size_range = {{192, 192}, {256, 270}, {300, 300}};
+const vector<vector<int>> large_size_range
+    = {{192, 192, 0}, {256, 270, 0}, {300, 300, 0}, {192, 192, 2}, {300, 300, 3}, {192, 192, -1}};
 
 Arguments syevdj_heevdj_setup_arguments(syevdj_heevdj_tuple tup)
 {
@@ -70,6 +79,7 @@ Arguments syevdj_heevdj_setup_arguments(syevdj_heevdj_tuple tup)
 
     arg.set<rocblas_int>("n", size[0]);
     arg.set<rocblas_int>("lda", size[1]);
+    arg.singular = size[2];
 
     arg.set<char>("evect", op[0]);
     arg.set<char>("uplo", op[1]);

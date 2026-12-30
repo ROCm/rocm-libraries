@@ -145,10 +145,13 @@ void syevdj_heevdj_initData(const rocblas_handle handle,
                             const rocblas_int bc,
                             Th& hA,
                             std::vector<T>& A,
+                            const rocblas_int singular,
                             bool test = true)
 {
     if(CPU)
     {
+        using S = decltype(std::real(T{}));
+
         rocblas_init<T>(hA, true);
 
         // scale A to avoid singularities
@@ -162,6 +165,27 @@ void syevdj_heevdj_initData(const rocblas_handle handle,
                         hA[b][i + j * lda] = std::real(hA[b][i + j * lda]) + 400;
                     else
                         hA[b][i + j * lda] -= 4;
+                }
+            }
+
+            // form a singular matrix consisting of all ones
+            if(singular < 0)
+            {
+                for(rocblas_int i = 0; i < n; i++)
+                {
+                    for(rocblas_int j = 0; j < n; j++)
+                        hA[b][i + j * lda] = 1;
+                }
+            }
+
+            // to test poorly scaled matrices, divide all elements by 2^{10*singular}
+            else if(singular > 0)
+            {
+                S scl = std::ldexp(S(1), -10 * singular);
+                for(rocblas_int i = 0; i < n; i++)
+                {
+                    for(rocblas_int j = 0; j < n; j++)
+                        hA[b][i + j * lda] *= scl;
                 }
             }
 
@@ -202,7 +226,8 @@ void syevdj_heevdj_getError(const rocblas_handle handle,
                             Sh& hDres,
                             Ih& hinfo,
                             Ih& hinfoRes,
-                            double* max_err)
+                            double* max_err,
+                            const rocblas_int singular)
 {
     constexpr bool COMPLEX = rocblas_is_complex<T>;
     using S = decltype(std::real(T{}));
@@ -213,8 +238,16 @@ void syevdj_heevdj_getError(const rocblas_handle handle,
     std::vector<S> rwork(lrwork);
     std::vector<T> A(lda * n * bc);
 
+    // if the matrix is singular, solve a regular one first, so that the workspace is not clean
+    if(singular < 0)
+    {
+        syevdj_heevdj_initData<true, true, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+        CHECK_ROCBLAS_ERROR(rocsolver_syevdj_heevdj(STRIDED, handle, evect, uplo, n, dA.data(), lda,
+                                                    stA, dD.data(), stD, dinfo.data(), bc));
+    }
+
     // input data initialization
-    syevdj_heevdj_initData<true, true, T>(handle, evect, n, dA, lda, bc, hA, A);
+    syevdj_heevdj_initData<true, true, T>(handle, evect, n, dA, lda, bc, hA, A, singular);
 
     // execute computations
     // GPU lapack
@@ -248,9 +281,9 @@ void syevdj_heevdj_getError(const rocblas_handle handle,
 
     for(rocblas_int b = 0; b < bc; ++b)
     {
-        if(evect != rocblas_evect_original)
+        if(evect != rocblas_evect_original || singular < 0)
         {
-            // only eigenvalues needed; can compare with LAPACK
+            // only eigenvalues needed (or matrix is singular); can compare with LAPACK
 
             // error is ||hD - hDRes|| / ||hD||
             // using frobenius norm
@@ -304,7 +337,8 @@ void syevdj_heevdj_getPerfData(const rocblas_handle handle,
                                const rocblas_int hot_calls,
                                const int profile,
                                const bool profile_kernels,
-                               const bool perf)
+                               const bool perf,
+                               const rocblas_int singular)
 {
     std::vector<T> A(lda * n * bc);
 
@@ -314,12 +348,12 @@ void syevdj_heevdj_getPerfData(const rocblas_handle handle,
         *cpu_time_used = nan("");
     }
 
-    syevdj_heevdj_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+    syevdj_heevdj_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, singular, 0);
 
     // cold calls
     for(int iter = 0; iter < 2; iter++)
     {
-        syevdj_heevdj_initData<false, true, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+        syevdj_heevdj_initData<false, true, T>(handle, evect, n, dA, lda, bc, hA, A, singular, 0);
 
         CHECK_ROCBLAS_ERROR(rocsolver_syevdj_heevdj(STRIDED, handle, evect, uplo, n, dA.data(), lda,
                                                     stA, dD.data(), stD, dinfo.data(), bc));
@@ -342,7 +376,7 @@ void syevdj_heevdj_getPerfData(const rocblas_handle handle,
 
     for(rocblas_int iter = 0; iter < hot_calls; iter++)
     {
-        syevdj_heevdj_initData<false, true, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+        syevdj_heevdj_initData<false, true, T>(handle, evect, n, dA, lda, bc, hA, A, singular, 0);
 
         timer.start(stream);
         rocsolver_syevdj_heevdj(STRIDED, handle, evect, uplo, n, dA.data(), lda, stA, dD.data(),
@@ -478,7 +512,8 @@ void testing_syevdj_heevdj(Arguments& argus)
         if(argus.unit_check || argus.norm_check)
         {
             syevdj_heevdj_getError<STRIDED, T>(handle, evect, uplo, n, dA, lda, stA, dD, stD, dinfo,
-                                               bc, hA, hAres, hD, hDres, hinfo, hinfoRes, &max_error);
+                                               bc, hA, hAres, hD, hDres, hinfo, hinfoRes,
+                                               &max_error, argus.singular);
         }
 
         // collect performance data
@@ -487,7 +522,7 @@ void testing_syevdj_heevdj(Arguments& argus)
             syevdj_heevdj_getPerfData<STRIDED, T>(handle, evect, uplo, n, dA, lda, stA, dD, stD,
                                                   dinfo, bc, hA, hD, hinfo, &gpu_time_used,
                                                   &cpu_time_used, hot_calls, argus.profile,
-                                                  argus.profile_kernels, argus.perf);
+                                                  argus.profile_kernels, argus.perf, argus.singular);
         }
     }
 
@@ -516,7 +551,8 @@ void testing_syevdj_heevdj(Arguments& argus)
         if(argus.unit_check || argus.norm_check)
         {
             syevdj_heevdj_getError<STRIDED, T>(handle, evect, uplo, n, dA, lda, stA, dD, stD, dinfo,
-                                               bc, hA, hAres, hD, hDres, hinfo, hinfoRes, &max_error);
+                                               bc, hA, hAres, hD, hDres, hinfo, hinfoRes,
+                                               &max_error, argus.singular);
         }
 
         // collect performance data
@@ -525,7 +561,7 @@ void testing_syevdj_heevdj(Arguments& argus)
             syevdj_heevdj_getPerfData<STRIDED, T>(handle, evect, uplo, n, dA, lda, stA, dD, stD,
                                                   dinfo, bc, hA, hD, hinfo, &gpu_time_used,
                                                   &cpu_time_used, hot_calls, argus.profile,
-                                                  argus.profile_kernels, argus.perf);
+                                                  argus.profile_kernels, argus.perf, argus.singular);
         }
     }
 

@@ -521,7 +521,6 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
     extern __shared__ rocblas_int lsmem[];
     // used to store temp values during the different reductions
     S* inrmsd = reinterpret_cast<S*>(lsmem);
-    S* inrmsz = inrmsd + hipBlockDim_x;
     /* --------------------------------------------------- */
 
     // local variables
@@ -601,19 +600,15 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
 
             // 3b. calculate deflation tolerance
             /* ----------------------------------------------------------------- */
-            // compute maximum of diagonal and z in each merge block
-            S valf, valg, maxd, maxz;
+            // compute maximum of diagonal in each merge block
+            S valf, valg, maxd;
             maxd = 0;
-            maxz = 0;
             for(int i = tx; i < sz; i += dim)
             {
                 valf = std::abs(D[p2 + i]);
-                valg = std::abs(z[p2 + i]);
                 maxd = valf > maxd ? valf : maxd;
-                maxz = valg > maxz ? valg : maxz;
             }
             inrmsd[tidb] = maxd;
-            inrmsz[tidb] = maxz;
             __syncthreads();
 
             dim2 = dim;
@@ -622,23 +617,17 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
                 if(tidb < dim2)
                 {
                     valf = inrmsd[tidb + dim2];
-                    valg = inrmsz[tidb + dim2];
                     maxd = valf > maxd ? valf : maxd;
-                    maxz = valg > maxz ? valg : maxz;
                     inrmsd[tidb] = maxd;
-                    inrmsz[tidb] = maxz;
                 }
                 dim2 /= 2;
                 __syncthreads();
             }
 
-            // tol should be  8 * eps * (max diagonal or z element participating in
-            // merge)
+            // tol should be 8 * eps * (max diagonal or off diagonal element)
             maxd = inrmsd[0];
-            maxz = inrmsz[0];
-            maxd = maxz > maxd ? maxz : maxd;
 
-            S tol = 8 * eps * maxd;
+            S tol = 8 * eps * std::max(maxd, std::abs(p));
             /* ----------------------------------------------------------------- */
 
             // 3c. deflate eigenvalues
@@ -1705,7 +1694,7 @@ rocblas_status rocsolver_stedcj_template(rocblas_handle handle,
 
     // 3. merge phase
     //----------------
-    size_t lmemsize1 = sizeof(S) * 2 * STEDCJ_BDIM;
+    size_t lmemsize1 = sizeof(S) * STEDCJ_BDIM;
     size_t lmemsize3 = sizeof(S) * STEDCJ_BDIM;
     rocblas_int numgrps3 = ceildiv(n, maxblks) * maxblks;
 

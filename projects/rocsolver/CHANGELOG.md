@@ -10,6 +10,12 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Removed
 ### Optimized
 ### Resolved issues
+
+* Fixed wrong eigenvalues in STEDCJ, and therefore in SYEVDJ/HEEVDJ and SYGVDJ/HEGVDJ, for matrices of
+  small norm. The deflation tolerance now scales with the matrix.
+* Fixed an out-of-bounds read in STEDCJ when only one eigenvalue is left after deflation. It could
+  change the last digits of the results between runs, or return NaN.
+
 ### Known issues
 ### Upcoming changes
 
