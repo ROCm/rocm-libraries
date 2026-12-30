@@ -21,6 +21,7 @@
 
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvDgradTestCatalog.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 
 /// @file ConvDgradMatcherTestSupport.hpp
 /// What the dgrad AOT engines' matcher tests build their graphs and kernels from: a
@@ -343,6 +344,7 @@ inline void prepareKernels(std::vector<KernelDefinition>& kernels, std::string_v
     {
         kernel.prepared = prepareFn(kernel);
         kernel.preparedBy = prepareFn;
+        hip_kernel_provider::kernel_ingestor_engine::testing::retainPrepared(kernel.prepared);
     }
 }
 

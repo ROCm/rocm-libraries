@@ -782,7 +782,7 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         }
         else if(!instance)
         {
-            conv_nchw::fileTranspose(E.name, E.target.waveSize, kernel);
+            conv_nchw::fileTranspose(E.name, E.target.waveSize, kernel, prepared);
         }
         return prepared;
     }

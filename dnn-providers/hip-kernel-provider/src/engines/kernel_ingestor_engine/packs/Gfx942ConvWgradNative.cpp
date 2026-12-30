@@ -458,7 +458,7 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         }
         else if(!instance && !prepared->native)
         {
-            conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel);
+            conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel, prepared);
         }
         return prepared;
     }
