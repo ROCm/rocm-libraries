@@ -75,6 +75,11 @@ _KNOBS = (
     "dgrad-kw16=1-wp=5-split=3-k_small=true",
     # At most 16 output channels, one wave along K.
     "fwd-kw16=1-wp=4-c32=true-k_small=true-k1w=true",
+    # Fewer rows a tile: more tiles for the maps that leave compute units idle.
+    "fwd-kw16=2-wp=6-k4w=true",
+    "fwd-kw16=2-wp=5",
+    "dgrad-kw16=2-wp=6-k4w=true",
+    "dgrad-kw16=2-wp=6",
 )
 LABELS = tuple(LABEL_PREFIX + k + LABEL_SUFFIX for k in _KNOBS)
 
@@ -210,7 +215,10 @@ def build_gfx950_conv3d_dense_aot_fmt(
 ) -> KernelDef:
     """The instance's weight format."""
     rr, dgrad = _checked(spec, arch, "fmt")
-    fmt = _rr.Rr3dWfmtSpec(spec.dtype, rr.kw16, rr.nwk, dgrad, rr.problem.kz == 1)
+    stacked = rr.problem.kz == 1  # a filter of few workgroups
+    fmt = _rr.Rr3dWfmtSpec(
+        spec.dtype, rr.kw16, rr.nwk, dgrad, stacked, per=1 if stacked else 4
+    )
     return _named(_rr.build_rr3d_wfmt(fmt, arch=arch), spec, "fmt")
 
 

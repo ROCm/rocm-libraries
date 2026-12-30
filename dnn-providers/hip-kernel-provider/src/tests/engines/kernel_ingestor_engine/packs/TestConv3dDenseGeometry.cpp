@@ -98,6 +98,12 @@ TEST(TestConv3dDenseGeometry, PlansMatchRocke)
          problem(1, 3, 42, 16, 384),
          {{90, 663552, 1016064}}},
         {"dgrad-kw16=1-wp=5-split=3-k_small=true", problem(1, 3, 42, 12, 384), std::nullopt},
+        {"fwd-kw16=2-wp=5", problem(1, 6, 162, 192, 192), {{960, 1990656, 0}}},
+        {"fwd-kw16=2-wp=6-k4w=true", problem(2, 3, 42, 384, 384), {{84, 7962624, 0}}},
+        {"fwd-kw16=2-wp=5", problem(2, 3, 42, 384, 384), {{96, 7962624, 0}}},
+        {"dgrad-kw16=2-wp=6", problem(1, 6, 162, 192, 192), {{1512, 1990656, 0}}},
+        {"dgrad-kw16=2-wp=6-k4w=true", problem(2, 4, 82, 384, 384), {{1008, 7962624, 0}}},
+        {"dgrad-kw16=2-wp=6", problem(2, 4, 82, 384, 384), {{1008, 7962624, 0}}},
     };
     for(const auto& [knobs, p, expected] : cases)
     {
@@ -113,6 +119,9 @@ TEST(TestConv3dDenseGeometry, PlansMatchRocke)
         const auto& [tiles, filterBytes, partialBytes] = *expected;
         EXPECT_EQ(plan->conv.grid[0], std::min<int64_t>(tiles, 256));
         EXPECT_EQ(plan->fmt.args[1], filterBytes);
+        // Four 16-byte granules a lane (one with stacked taps), 256 lanes a workgroup.
+        EXPECT_EQ(plan->fmt.grid[0],
+                  conv_aot::ceilDiv(filterBytes, 16 * (plan->stack ? 1 : 4) * 256));
         EXPECT_EQ(plan->conv.args[1], filterBytes);
         EXPECT_EQ(plan->fold.has_value(), partialBytes != 0);
         EXPECT_GE(plan->secondOffset, filterBytes);
@@ -168,6 +177,23 @@ TEST(TestConv3dDenseGeometry, RefusesWhatTheKernelsDoNotRun)
     EXPECT_FALSE(d3::makePlan(fwd, problem(8, 40, 2002, 64, 128)).has_value()); // i32 bytes
     const auto split = *instance("fwd-kw16=2-wp=10-split=6-k4w=true-chunk=true");
     EXPECT_FALSE(d3::makePlan(split, problem(1, 6, 34, 64, 128)).has_value()); // short pieces
+}
+
+TEST(TestConv3dDenseGeometry, OutclassedForwardTilesAreNotOffered)
+{
+    const auto outclassed = [](const std::string& knobs, const conv_aot::Problem3d& p) {
+        const auto parsed = *instance(knobs);
+        return d3::outclassed(parsed, p, *d3::makePlan(parsed, p));
+    };
+    EXPECT_TRUE(outclassed("fwd-kw16=2-wp=7", problem(1, 6, 162, 192, 192)));
+    EXPECT_TRUE(outclassed("fwd-kw16=2-wp=5", problem(1, 6, 162, 192, 192)));
+    EXPECT_FALSE(outclassed("fwd-kw16=2-wp=5", problem(1, 3, 162, 192, 192))); // one round
+    EXPECT_FALSE(outclassed("fwd-kw16=2-wp=7", problem(1, 6, 162, 192, 64)));
+    EXPECT_FALSE(outclassed("fwd-kw16=2-wp=7-split=6", problem(2, 3, 42, 384, 384)));
+    EXPECT_FALSE(outclassed("fwd-kw16=3-wp=7-k4w=true", problem(1, 6, 162, 192, 192)));
+    EXPECT_TRUE(outclassed("fwd-kw16=3-wp=7-k4w=true", problem(1, 4, 122, 384, 384)));
+    EXPECT_FALSE(outclassed("fwd-kw16=2-wp=10-k4w=true", problem(1, 4, 122, 384, 384)));
+    EXPECT_FALSE(outclassed("dgrad-kw16=2-wp=7", problem(1, 6, 162, 192, 192)));
 }
 
 TEST(TestConv3dDenseGeometry, RefusesForeignLabels)

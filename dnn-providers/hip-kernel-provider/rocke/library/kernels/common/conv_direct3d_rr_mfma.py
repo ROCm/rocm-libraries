@@ -134,7 +134,9 @@ class Rr3dSpec:
     wp: int = 8  # output rows per wave
     chunk: bool = False  # columns as 4 slots of 8 columns, packed over images
     split: int = 1  # pieces of a tile's reduction (> 1: fp32 partials)
-    c32: bool = False  # C an odd multiple of 32 (chunks straddle planes)
+    # C an odd multiple of 32: chunks straddle planes, and a stream of an odd
+    # number of halves ends in a chunk of one half
+    c32: bool = False
     # K <= 16 output channels, any count: element stores of the first K tile,
     # masked by K (the weight format zero-pads the rest); K = 16 with split
     k_small: bool = False
@@ -296,6 +298,7 @@ class Rr3dWfmtSpec:
     dg: bool = False
     zs: bool = False
     threads: int = 256
+    per: int = 4  # granules per lane
     name: str = "rr3d_wfmt"
 
     def kernel_name(self) -> str:
@@ -305,13 +308,14 @@ class Rr3dWfmtSpec:
             self.name,
             f"k{16 * self.nwk * self.kw16}",
             f"wk{self.nwk}",
+            f"g{self.per}" if self.per > 1 else "",
             flags={"dg": self.dg, "zs": self.zs, "bf16": self.dtype == "bf16"},
         )
 
     def launch_geometry(self, p: Rr3dProblem):
         tk = 16 * self.nwk * self.kw16
         gran = rr3d_weight_bytes(p, tk) // 16
-        return (ceil_div(gran, self.threads), 1, 1), (self.threads, 1, 1)
+        return (ceil_div(gran, self.threads * self.per), 1, 1), (self.threads, 1, 1)
 
 
 def rr3d_wfmt_arg_names() -> List[Tuple[str, str]]:
@@ -338,76 +342,82 @@ def build_rr3d_wfmt(spec: Rr3dWfmtSpec, *, arch: str = "gfx950") -> KernelDef:
     def ci(v: int) -> Value:
         return b.const_i32(v)
 
-    o = b.add(b.mul(b.block_id_x(), ci(spec.threads)), b.thread_id_x())
-    rest = b.div(o, ci(64))
-    lane = b.mod(o, ci(64))
-
-    def pop(n):
-        nonlocal rest
-        n = ci(n) if isinstance(n, int) else n
-        v = b.mod(rest, n)
-        rest = b.div(rest, n)
-        return v
-
     hpp = b.div(b.add(C, ci(_HALF - 1)), ci(_HALF))
     nh = b.mul(b.div(b.add(b.mul(hpp, ci(3)), ci(1)), ci(2)), ci(2))
     if spec.zs:
         nh = ci(2)
-    k4, r, wk, s = pop(KW), pop(3), pop(NWK), pop(3)
-    h, kb = pop(nh), rest
-    z = b.div(h, hpp)
-    m = b.mod(lane, ci(16))
-    g = b.div(m, ci(4))
-    chan = b.add(
-        b.add(b.mul(b.mod(g, ci(2)), ci(8)), b.mul(b.div(g, ci(2)), ci(4))),
-        b.mod(m, ci(4)),
-    )
-    k = b.add(
-        b.add(b.mul(kb, ci(16 * NWK * KW)), b.mul(wk, ci(16 * KW))),
-        b.add(b.mul(k4, ci(16)), chan),
-    )
-    c = b.add(b.mul(b.mod(h, hpp), ci(_HALF)), b.mul(b.div(lane, ci(16)), ci(8)))
-    in_o = b.cmp_lt(b.mul(o, ci(16)), dst_bytes)
-    ok = b.land(b.land(in_o, b.cmp_lt(z, ci(3))), b.cmp_lt(k, K))
     src_rsrc = b.buffer_rsrc(src, src_bytes)
     dst_rsrc = b.buffer_rsrc(dst, dst_bytes)
     # an out-of-range VGPR offset: loads return zero, stores are dropped
     oob = ci(I32_MAX)
+    base = b.mul(b.block_id_x(), ci(spec.threads * spec.per))
+    first = b.add(base, b.thread_id_x())
 
-    def tap(z_, r_, s_):
-        return b.add(b.mul(b.add(b.mul(z_, ci(3)), r_), ci(3)), s_)
+    def granule(o: Value) -> Tuple[Value, Value]:
+        """The byte offset (masked past the end) and the elements of granule ``o``."""
+        rest = b.div(o, ci(64))
+        lane = b.mod(o, ci(64))
 
-    if spec.dg or spec.zs:
-        if spec.zs:
-            c = b.add(b.mul(h, ci(_HALF)), b.mul(b.div(lane, ci(16)), ci(8)))
-            ok = b.land(in_o, b.cmp_lt(k, K))
-        vals = []
-        for j in range(8):
-            cj, zj = b.add(c, ci(j)), z
-            okj = b.land(ok, b.cmp_lt(cj, b.mul(C, ci(3)) if spec.zs else C))
-            if spec.zs:
-                zj = b.div(cj, C)
-                cj = b.sub(cj, b.mul(zj, C))
-            if spec.dg:
-                t = tap(b.sub(ci(2), zj), b.sub(ci(2), r), b.sub(ci(2), s))
-                el = b.add(b.mul(b.add(b.mul(cj, ci(27)), t), K), k)
-            else:
-                el = b.add(b.mul(b.add(b.mul(k, ci(27)), tap(zj, r, s)), C), cj)
-            vals.append(
-                _buf_load_half(
-                    b, dtype, src_rsrc, b.select(okj, b.mul(el, ci(2)), oob), ci(0)
-                )
-            )
-        v = b.vec_pack(vals, io_type)
-    else:
-        el = b.add(b.mul(b.add(b.mul(k, ci(27)), tap(z, r, s)), C), c)
-        okc = b.land(ok, b.cmp_lt(c, C))
-        v = _buf_load_vN(
-            b, dtype, src_rsrc, b.select(okc, b.mul(el, ci(2)), oob), ci(0), 4
+        def pop(n):
+            nonlocal rest
+            n = ci(n) if isinstance(n, int) else n
+            v = b.mod(rest, n)
+            rest = b.div(rest, n)
+            return v
+
+        k4, r, wk, s = pop(KW), pop(3), pop(NWK), pop(3)
+        h, kb = pop(nh), rest
+        z = b.div(h, hpp)
+        m = b.mod(lane, ci(16))
+        g = b.div(m, ci(4))
+        chan = b.add(
+            b.add(b.mul(b.mod(g, ci(2)), ci(8)), b.mul(b.div(g, ci(2)), ci(4))),
+            b.mod(m, ci(4)),
         )
-    _buf_store_vN(
-        b, dtype, dst_rsrc, b.select(in_o, b.mul(o, ci(16)), oob), ci(0), v, 4
-    )
+        k = b.add(
+            b.add(b.mul(kb, ci(16 * NWK * KW)), b.mul(wk, ci(16 * KW))),
+            b.add(b.mul(k4, ci(16)), chan),
+        )
+        c = b.add(b.mul(b.mod(h, hpp), ci(_HALF)), b.mul(b.div(lane, ci(16)), ci(8)))
+        in_o = b.cmp_lt(b.mul(o, ci(16)), dst_bytes)
+        ok = b.land(b.land(in_o, b.cmp_lt(z, ci(3))), b.cmp_lt(k, K))
+
+        def tap(z_, r_, s_):
+            return b.add(b.mul(b.add(b.mul(z_, ci(3)), r_), ci(3)), s_)
+
+        if spec.dg or spec.zs:
+            if spec.zs:
+                c = b.add(b.mul(h, ci(_HALF)), b.mul(b.div(lane, ci(16)), ci(8)))
+                ok = b.land(in_o, b.cmp_lt(k, K))
+            vals = []
+            for j in range(8):
+                cj, zj = b.add(c, ci(j)), z
+                okj = b.land(ok, b.cmp_lt(cj, b.mul(C, ci(3)) if spec.zs else C))
+                if spec.zs:
+                    zj = b.div(cj, C)
+                    cj = b.sub(cj, b.mul(zj, C))
+                if spec.dg:
+                    t = tap(b.sub(ci(2), zj), b.sub(ci(2), r), b.sub(ci(2), s))
+                    el = b.add(b.mul(b.add(b.mul(cj, ci(27)), t), K), k)
+                else:
+                    el = b.add(b.mul(b.add(b.mul(k, ci(27)), tap(zj, r, s)), C), cj)
+                vals.append(
+                    _buf_load_half(
+                        b, dtype, src_rsrc, b.select(okj, b.mul(el, ci(2)), oob), ci(0)
+                    )
+                )
+            v = b.vec_pack(vals, io_type)
+        else:
+            el = b.add(b.mul(b.add(b.mul(k, ci(27)), tap(z, r, s)), C), c)
+            okc = b.land(ok, b.cmp_lt(c, C))
+            v = _buf_load_vN(
+                b, dtype, src_rsrc, b.select(okc, b.mul(el, ci(2)), oob), ci(0), 4
+            )
+        return b.select(in_o, b.mul(o, ci(16)), oob), v
+
+    grans = [granule(b.add(first, ci(i * spec.threads))) for i in range(spec.per)]
+    for off, v in grans:
+        _buf_store_vN(b, dtype, dst_rsrc, off, ci(0), v, 4)
     return b.kernel
 
 
@@ -820,8 +830,8 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
             out.append(b.vec_bitcast(v, LANE_VEC))
         return [out[r * KW : r * KW + KW] for r in range(3)]
 
-    def load_step(wsoff: Value, s: int):
-        return [load_w(b.add(wsoff, ci(hv * HALF_B + s * STEP_B))) for hv in (0, 1)]
+    def load_step(wsoff: Value, s: int, hvs):
+        return [load_w(b.add(wsoff, ci(hv * HALF_B + s * STEP_B))) for hv in hvs]
 
     # ---- LDS fragments: row wr * WP + t, column wq * 16 + s + lane % 16 ---------
     def read_in(buf: Value, s: int, half: int) -> List[Value]:
@@ -846,22 +856,22 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
         ]
 
     # ---- one chunk --------------------------------------------------------------
-    def chunk(accs, cur, dctx, dh, lt, ls, wsoff, epi=None):
-        """One chunk from buffer ``cur``; stages the chunk at half ``dh`` of
-        tile ``dctx`` into the other buffer."""
+    def chunk(accs, cur, dctx, dh, lt, ls, wsoff, epi=None, hvs=(0, 1)):
+        """One chunk from buffer ``cur``, its halves ``hvs``; stages the chunk
+        at half ``dh`` of tile ``dctx`` into the other buffer."""
         accs = list(accs)
         for j in range(3):
             if j > 0:
                 b.s_setprio(0)
                 b.s_barrier_bare()
                 b.sched_barrier(0)
-            wf = load_step(wsoff, j)
+            wf = load_step(wsoff, j, hvs)
             nd = max(0, min(DPS, DMA_N - j * DPS))
             if nd:
                 q = dma_scalars(dctx, dh, b.sub(ci(_BUF_B), cur))
                 for d in range(nd):
                     dma_u(j * DPS + d, q, lt, ls)
-            fr = [read_in(cur, j, hv) for hv in (0, 1)]
+            fr = [read_in(cur, j, hv) for hv in hvs]
             b.s_waitcnt(vmcnt=nd, lgkmcnt=0)
             b.sched_barrier(0)
             b.s_setprio(1)
@@ -879,7 +889,7 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
                 # MFMAs
                 store_row = epi()
                 for pr in range(WP):
-                    for hv in (0, 1):
+                    for hv in hvs:
                         for r in range(3):
                             for k in range(KW):
                                 mm(pr, hv, r, k)
@@ -888,7 +898,7 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
                         b.sched_barrier(0)
                 store_row(accs, WP - 1)
                 continue
-            for hv in (0, 1):
+            for hv in hvs:
                 for r in range(3):
                     for k in range(KW):
                         for pr in range(WP):
@@ -1036,7 +1046,32 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
         accs, lb = list(mid.results[: WP * KW]), mid.results[WP * KW]
         lt_n, ls_n = dma_lanes(cn)
         ws = b.add(wsoff, b.mul(b.sub(nch, c1), ci(2 * HALF_B)))
-        chunk(accs, lb, cn, cn["hs"], lt_n, ls_n, ws, epi=lambda: epilogue(ctx))
+
+        def last(hvs) -> None:
+            """The last chunk: one half when the stream has an odd number of them."""
+            chunk(
+                accs,
+                lb,
+                cn,
+                cn["hs"],
+                lt_n,
+                ls_n,
+                ws,
+                epi=lambda: epilogue(ctx),
+                hvs=hvs,
+            )
+
+        if not C32:
+            last((0, 1))
+        elif FWD and SPL == 1:  # 3 x an odd number of halves
+            last((0,))
+        else:
+            odd = b.cmp_ne(b.land(b.sub(ctx["he"], hs), c1), c0)
+            with b.scf_if_else(odd) as (one, two):
+                with one:
+                    last((0,))
+                with two:
+                    last((0, 1))
         return [lt_n, ls_n, b.sub(flip, lb)]
 
     with tiles as (rnd, carried):

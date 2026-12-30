@@ -68,7 +68,8 @@ std::optional<conv_aot::Match3d> servedMatch(const BoundTokens& bound)
     return match && conv_aot::servesDense3d(*match) ? match : std::nullopt;
 }
 
-/// The plan of @p kernel on @p match, whose launches are the ones the kernel packages.
+/// The plan of @p kernel on @p match, whose launches are the ones the kernel packages;
+/// nullopt also where another instance is always faster.
 std::optional<Plan> kernelPlan(const conv_aot::Match3d& match, const KernelDefinition& kernel)
 {
     const conv_aot::KernelMetadata metadata{kernel};
@@ -81,7 +82,9 @@ std::optional<Plan> kernelPlan(const conv_aot::Match3d& match, const KernelDefin
         return std::nullopt;
     }
     auto plan = makePlan(*instance, match.problem);
-    if(plan && kernel.sources.size() != (sequenceOf(*plan) == Sequence::PLAIN ? 2 : 3))
+    if(plan
+       && (outclassed(*instance, match.problem, *plan)
+           || kernel.sources.size() != (sequenceOf(*plan) == Sequence::PLAIN ? 2 : 3)))
     {
         return std::nullopt;
     }

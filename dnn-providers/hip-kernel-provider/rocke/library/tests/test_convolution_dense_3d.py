@@ -39,6 +39,8 @@ PLANS = {
         None,
         None,
         None,
+        None,
+        (960, 1990656, 0),
     ],
     ("fwd", 2, 3, 42, 42, 384, 384): [
         (36, 7962624, 0),
@@ -53,6 +55,8 @@ PLANS = {
         None,
         None,
         None,
+        (84, 7962624, 0),
+        (96, 7962624, 0),
     ],
     ("fwd", 1, 6, 322, 322, 96, 96): [
         None,
@@ -64,6 +68,8 @@ PLANS = {
         None,
         None,
         (920, 552960, 0),
+        None,
+        None,
         None,
         None,
         None,
@@ -81,6 +87,8 @@ PLANS = {
         (920, 184320, 0),
         (800, 184320, 0),
         (800, 92160, 0),
+        None,
+        None,
     ],
     ("dgrad", 1, 4, 160, 160, 192, 192): [
         None,
@@ -91,6 +99,8 @@ PLANS = {
         None,
         None,
         None,
+        None,
+        (1512, 1990656, 0),
     ],
     ("dgrad", 2, 2, 80, 80, 384, 384): [
         None,
@@ -101,9 +111,13 @@ PLANS = {
         (1728, 7962624, 165249024),
         None,
         None,
+        (1008, 7962624, 0),
+        (1008, 7962624, 0),
     ],
     ("dgrad", 1, 4, 320, 320, 96, 96): [
         (1518, 552960, 0),
+        None,
+        None,
         None,
         None,
         None,
@@ -121,6 +135,8 @@ PLANS = {
         None,
         (1518, 110592, 0),
         None,
+        None,
+        None,
     ],
     ("dgrad", 1, 1, 40, 40, 384, 16): [
         None,
@@ -131,6 +147,8 @@ PLANS = {
         None,
         None,
         (90, 663552, 1016064),
+        None,
+        None,
     ],
 }
 
@@ -158,6 +176,13 @@ def plans(direction, shape):
 @pytest.mark.parametrize("shape", list(PLANS))
 def test_launch_plan(shape):
     assert plans(shape[0], shape[1:]) == PLANS[shape]
+
+
+def test_format_launch():
+    """The filter's 16-byte granules, four a lane."""
+    p = rr.Rr3dProblem(1, 6, 162, 162, 192, 192)
+    grid, group = rr.Rr3dWfmtSpec("bf16", 3, 4).launch_geometry(p)
+    assert (grid, group) == ((122, 1, 1), (256, 1, 1))
 
 
 def test_catalog_builds_unique_symbols(monkeypatch):
