@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -42,8 +43,13 @@ constexpr std::string_view PACK_NAME = "hipkernel:gfx942 NDHWC 3x3x3 convolution
 constexpr std::string_view SYMBOL_PREFIX = "hipkernel.gfx942_conv3d_wan_";
 constexpr uintptr_t ALIGNMENT = 16;
 const std::string CONV_LAUNCH = "conv";
-/// The fold of n slabs is the launch "fold<n>".
+/// The fold of n slabs is the launch "fold<n>"; the fold of backward-data slots is "fold".
 const std::string FOLD_LAUNCH = "fold";
+
+std::string foldLaunch(int64_t slabs)
+{
+    return slabs == 0 ? FOLD_LAUNCH : FOLD_LAUNCH + std::to_string(slabs);
+}
 
 [[noreturn]] void refuse(std::string_view message)
 {
@@ -193,10 +199,12 @@ void launchStep(const IngestorKernelCode& code,
 class DispatchHandler : public hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>
 {
 public:
-    /// @p loader must outlive the handler. @p folds: the kernels carry a second launch.
-    DispatchHandler(const compilation::KpackKernelLoader& loader, bool folds)
+    /// @p loader must outlive the handler. @p folds: the slab counts the kernels carry a
+    /// second launch for (0: the one of the backward-data slots); none for a single launch.
+    DispatchHandler(const compilation::KpackKernelLoader& loader, std::vector<int64_t> folds)
         : _loader(loader)
-        , _folds(folds)
+        , _slabs(std::move(folds))
+        , _folds(!_slabs.empty())
     {
     }
 
@@ -206,9 +214,9 @@ public:
         if(_folds)
         {
             names.insert(CONV_LAUNCH);
-            for(const auto slabs : FOLD_SLABS)
+            for(const auto slabs : _slabs)
             {
-                names.insert(FOLD_LAUNCH + std::to_string(slabs));
+                names.insert(foldLaunch(slabs));
             }
         }
         return names;
@@ -229,7 +237,8 @@ public:
     {
         const auto match = servedMatch(bound);
         auto plan = match ? kernelPlan(*match, kernel, true) : std::nullopt;
-        if(!plan || plan->foldArguments.empty() == _folds)
+        if(!plan || plan->foldArguments.empty() == _folds
+           || (_folds && std::find(_slabs.begin(), _slabs.end(), plan->slabs) == _slabs.end()))
         {
             refuse("got a graph or kernel outside its contract");
         }
@@ -251,7 +260,7 @@ public:
             prepared->fold = conv_aot::loadStepKernel(
                 _loader,
                 context,
-                launchKernelDefinition(kernel, FOLD_LAUNCH + std::to_string(prepared->plan.slabs)),
+                launchKernelDefinition(kernel, foldLaunch(prepared->plan.slabs)),
                 prepared->plan.fold,
                 signatureOf(prepared->plan.foldArguments));
         }
@@ -329,6 +338,7 @@ public:
 
 private:
     const compilation::KpackKernelLoader& _loader;
+    std::vector<int64_t> _slabs;
     bool _folds;
 };
 
@@ -342,22 +352,28 @@ std::string symbol(std::string_view kind)
 void registerFwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope)
 {
     static const compilation::KpackKernelLoader s_loader(gfx942ConvFwdAotKpackModuleCache());
-    static const DispatchHandler s_handler(s_loader, false);
+    static const DispatchHandler s_handler(s_loader, {});
+    static const DispatchHandler s_foldHandler(s_loader, {ANY_SLABS.begin(), ANY_SLABS.end()});
     scope.add(symbol("fwd"), &s_handler);
+    scope.add(symbol("fwd_fold_any"), &s_foldHandler);
 }
 
 void registerDgradSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope)
 {
     static const compilation::KpackKernelLoader s_loader(gfx942ConvDgradAotKpackModuleCache());
-    static const DispatchHandler s_handler(s_loader, false);
+    static const DispatchHandler s_handler(s_loader, {});
+    static const DispatchHandler s_foldHandler(s_loader, {0});
     scope.add(symbol("dgrad"), &s_handler);
+    scope.add(symbol("dgrad_fold"), &s_foldHandler);
 }
 
 void registerWgradSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope)
 {
     static const compilation::KpackKernelLoader s_loader(gfx942ConvWgradAotKpackModuleCache());
-    static const DispatchHandler s_handler(s_loader, true);
+    static const DispatchHandler s_handler(s_loader, {FOLD_SLABS.begin(), FOLD_SLABS.end()});
+    static const DispatchHandler s_anyHandler(s_loader, {ANY_SLABS.begin(), ANY_SLABS.end()});
     scope.add(symbol("wgrad_fold"), &s_handler);
+    scope.add(symbol("wgrad_fold_any"), &s_anyHandler);
 }
 
 std::optional<bool> admission(const BoundTokens& bound, const KernelDefinition& kernel)

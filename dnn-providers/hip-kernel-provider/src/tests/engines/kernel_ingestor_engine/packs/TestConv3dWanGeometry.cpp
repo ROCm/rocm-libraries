@@ -159,6 +159,93 @@ TEST(TestConv3dWanGeometry, TwoStageBackwardWeightFoldsTheSlabsItReached)
     }
 }
 
+TEST(TestConv3dWanGeometry, PaddedTilesTakeAnySplitDegree)
+{
+    const auto cell = instance("wgrad-t192x256x32-w2x4-v8x8x1-sk2-2stage-wsr16-kpr-wss1");
+    ASSERT_TRUE(cell.anyDegree);
+    // 82 tiles: three slices fill 246 of 304 compute units in one round.
+    const auto plan = wan::makePlan(cell, problem(1, 2, 82, 82, 384, 384), COMPUTE_UNITS);
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_EQ(plan->slices, 3);
+    EXPECT_EQ(plan->slabs, 3);
+    EXPECT_EQ(plan->launch.grid, (std::array<int64_t, 3>{41, 2, 3}));
+    EXPECT_GE(argument(plan->arguments, "ks") * 3, 2 * 80 * 80);
+    EXPECT_FALSE(plan->zeroWorkspace);
+    // Its folds stop at eight slabs, whatever the problem.
+    const auto small = wan::makePlan(cell, problem(8, 4, 42, 42, 8, 16), COMPUTE_UNITS);
+    ASSERT_TRUE(small.has_value());
+    EXPECT_LE(small->slabs, wan::ANY_SLABS.back());
+    // The same tile without the padding keeps to powers of two.
+    const auto plain = wan::makePlan(instance("wgrad-t192x256x32-w2x4-v8x8x1-sk2-2stage-wsr8-wss1"),
+                                     problem(1, 2, 82, 82, 384, 384),
+                                     COMPUTE_UNITS);
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->slices & (plain->slices - 1), 0);
+}
+
+TEST(TestConv3dWanGeometry, SplitForwardFoldsItsSlabs)
+{
+    const auto p = problem(1, 1, 42, 42, 384, 384);
+    const auto plan
+        = wan::makePlan(instance("fwd-t128x192x64-w2x4-v8x8x8-sk2-skx8-sdet3"), p, COMPUTE_UNITS);
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_GT(plan->slices, 1);
+    EXPECT_EQ(plan->slabs, plan->slices);
+    EXPECT_EQ(plan->launch.grid, (std::array<int64_t, 3>{2, 13, plan->slices}));
+    EXPECT_EQ(plan->workspaceBytes, plan->slabs * 1600 * 384 * 4);
+    EXPECT_FALSE(plan->zeroOutput);
+    EXPECT_FALSE(plan->zeroWorkspace);
+    EXPECT_EQ(argument(plan->arguments, "ks_count"), plan->slices);
+    EXPECT_GE(argument(plan->arguments, "ks") * plan->slices, 27 * 384);
+    EXPECT_EQ(argument(plan->foldArguments, "wg_M"), 1600);
+    EXPECT_EQ(argument(plan->foldArguments, "wg_N"), 384);
+    EXPECT_EQ(argument(plan->foldArguments, "dw_bytes"), plan->graphBytes[2]);
+}
+
+TEST(TestConv3dWanGeometry, BackwardDataSlotsFoldEverySplitTile)
+{
+    const std::string body = "dgrad-t128x64x64-w4x2-v8x8x8-sk8-pbx77-pbc304-pbo1-pbd1-pbw";
+    const auto cell = instance(body);
+    const auto p = problem(1, 1, 42, 42, 96, 384);
+    // The table and its workspace come with every plan: the launch grid depends on them.
+    const auto plan = wan::makePlan(cell, p, COMPUTE_UNITS);
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_FALSE(plan->zeroOutput);
+    EXPECT_EQ(plan->slabs, 0);
+    const auto blocks = plan->launch.grid[0];
+    EXPECT_LE(blocks, 304);
+    EXPECT_EQ(plan->workspaceBytes, blocks * 128 * 64 * 4);
+    const auto records = argument(plan->arguments, "num_sub_gemms");
+    const auto word = argument(plan->foldArguments, "tab_word");
+    ASSERT_EQ(word + plan->fold.grid[0] * 8, static_cast<int64_t>(plan->table.size()));
+    // Every slot of a split record is read once, by a tile of its rows.
+    std::set<int64_t> slots;
+    int64_t split = 0;
+    for(int64_t r = 0; r < records; ++r)
+    {
+        const auto* record = &plan->table[static_cast<size_t>(r * 22)];
+        split += record[15] > 1 ? int64_t{record[1]} * record[2] * record[15] : 0;
+    }
+    for(int64_t t = 0; t < plan->fold.grid[0]; ++t)
+    {
+        const auto* entry = &plan->table[static_cast<size_t>(word + t * 8)];
+        EXPECT_GT(entry[1], 1);
+        for(int64_t s = 0; s < entry[1]; ++s)
+        {
+            EXPECT_TRUE(slots.insert(entry[0] + s * entry[2]).second);
+        }
+        EXPECT_GE(entry[3], records * 31);
+        EXPECT_LE(entry[3] + 128, word);
+        EXPECT_EQ(entry[4] % 64, 0);
+        EXPECT_GE(entry[5], 1);
+        EXPECT_LE(entry[5], 128);
+    }
+    EXPECT_EQ(static_cast<int64_t>(slots.size()), split);
+    EXPECT_LT(*slots.rbegin(), blocks);
+    // More tiles than the budget: nothing to split.
+    EXPECT_FALSE(wan::makePlan(cell, problem(1, 4, 162, 162, 96, 384), COMPUTE_UNITS).has_value());
+}
+
 TEST(TestConv3dWanGeometry, AWorkgroupRunsItsSlices)
 {
     const auto plan

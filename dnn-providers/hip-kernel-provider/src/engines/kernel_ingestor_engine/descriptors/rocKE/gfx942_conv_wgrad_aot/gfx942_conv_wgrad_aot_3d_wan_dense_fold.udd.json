@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "ecf896bc-a3c5-5542-a66f-467249a8a7c5",
+  "name": "Gfx942ConvWgradAot NDHWC 3x3x3 split-K any-degree slab dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv3d_wan_wgrad_fold_any.dispatch"
+}

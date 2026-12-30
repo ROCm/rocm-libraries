@@ -25,7 +25,7 @@
 /// rocke/library/kernels/conv3d_wan. Pure functions of the problem and the instance's label:
 /// the kernarg blocks of conv3d_wan/conv_abi.py, the backward-data record table
 /// (pp_box_sub_gemms and pack_sub_gemm_buffer of conv_implicit_gemm_dgrad.py) and the second
-/// launch of a two-stage backward-weight kernel (conv_wgrad_workspace_reduce.py).
+/// launch of a two-stage kernel (conv_wgrad_workspace_reduce.py, conv_dgrad_box_det.py).
 namespace hip_kernel_provider::kernel_ingestor_engine::conv3d_wan
 {
 
@@ -53,6 +53,15 @@ struct Instance
     int64_t quads; ///< Forward: the kernel stores its output channels in whole runs.
     int64_t runC; ///< The channels one store covers.
     bool shared; ///< Backward weight: the slices of a workgroup share consecutive N tiles.
+    /// Two-stage kernels that package a fold per slab count of ANY_SLABS and take any of them
+    /// as their degree: backward weight with padded tiles, and the split forward kernels.
+    bool anyDegree = false;
+    /// Forward: 3 = a K slice stores its f32 partial tile into a slab.
+    int64_t partials = 0;
+    /// Backward data: 1 = the slices of a split record store f32 accumulators into workspace
+    /// slots, which a second launch adds in slice order.
+    int64_t slots = 0;
+    int64_t boxOrder = 0; ///< Backward data: bit 0 = the slices of a record run side by side.
 };
 
 /// The digits after @p tag in the '-'-separated token @p token, or nullopt.
@@ -145,7 +154,10 @@ inline std::optional<Instance> parseInstance(std::string_view label)
                                                                          {"xg", &out.groups},
                                                                          {"xw", &out.window},
                                                                          {"xdt", &out.diet},
-                                                                         {"eqx", &out.quads}})
+                                                                         {"eqx", &out.quads},
+                                                                         {"pbd", &out.slots},
+                                                                         {"pbo", &out.boxOrder},
+                                                                         {"sdet", &out.partials}})
         {
             if(const auto value = tagValue(token, tag))
             {
@@ -153,6 +165,7 @@ inline std::optional<Instance> parseInstance(std::string_view label)
             }
         }
         out.shared = out.shared || token == "xgn2";
+        out.anyDegree = out.anyDegree || token == "kpr" || token == "sdet3";
     }
     const bool sized = out.tileM > 0 && out.tileN > 0 && out.tileK > 0 && out.warpM > 0
                        && out.warpN > 0 && out.split > 0 && out.groups > 0 && out.runC > 0;
@@ -173,7 +186,7 @@ enum class Slot
     FIRST, ///< The kernel's first tensor: X, or dY for the gradients.
     SECOND, ///< W, or X for backward weight.
     THIRD, ///< The tensor written.
-    WORKSPACE, ///< The two-stage slabs.
+    WORKSPACE, ///< The two-stage slabs or slots.
     TABLE, ///< The backward-data record table.
 };
 
@@ -190,8 +203,8 @@ struct Plan
 {
     Launch launch;
     std::vector<Argument> arguments;
-    /// Backward weight: the split-K degree, and the slabs the fold of a two-stage kernel sums
-    /// (the fold is a kernel per slab count; 0 for a kernel without one).
+    /// The split-K degree (1 for backward data, whose records carry theirs), and the slabs the fold of a two-stage kernel sums
+    /// (the fold is a kernel per slab count; 0 for a kernel without one, or with one fold).
     int64_t slices = 1;
     int64_t slabs = 0;
     /// The slab fold of a two-stage kernel, launched after it; no argument for any other.
@@ -449,6 +462,9 @@ struct Table
     std::vector<int32_t> words;
     int64_t records;
     int64_t blocks;
+    /// The tiles of the split records (Instance::slots only): where their entries start.
+    int64_t splitWord = 0;
+    int64_t splitTiles = 0;
 };
 
 /// The magic-division entry of a record: kpg, its width taps, its rows and its columns.
@@ -538,14 +554,50 @@ inline Table makeTable(const Instance& instance, const conv_aot::Problem3d& p)
                            static_cast<size_t>(r.tilesM * instance.tileM) - r.rows.size(),
                            r.rows.front());
     }
+    if(instance.slots != 0)
+    {
+        // Per split tile: its first slot, slices, slot step, row list, column and valid rows.
+        table.splitWord = static_cast<int64_t>(table.words.size());
+        auto rowsWord = table.splitWord - base;
+        int64_t block = 0;
+        for(const auto& r : records)
+        {
+            const auto rows = static_cast<int64_t>(r.rows.size());
+            for(int64_t m = 0; r.split > 1 && m < r.tilesM; ++m)
+            {
+                for(int64_t n = 0; n < tilesN; ++n)
+                {
+                    const bool sideBySide = (instance.boxOrder & 1) != 0;
+                    const auto slot
+                        = sideBySide ? n * r.split * r.tilesM + m : (m * tilesN + n) * r.split;
+                    for(const auto word : {block + slot,
+                                           r.split,
+                                           sideBySide ? r.tilesM : int64_t{1},
+                                           rowsWord + m * instance.tileM,
+                                           n * instance.tileN,
+                                           std::min(instance.tileM, rows - m * instance.tileM),
+                                           int64_t{0},
+                                           int64_t{0}})
+                    {
+                        table.words.push_back(static_cast<int32_t>(word));
+                    }
+                    ++table.splitTiles;
+                }
+            }
+            block += r.tilesM * tilesN * r.split;
+            rowsWord += r.tilesM * instance.tileM;
+        }
+    }
     return table;
 }
 
 /// The slab counts a two-stage instance packages a fold for.
 inline constexpr std::array<int64_t, 4> FOLD_SLABS{1, 2, 4, 8};
+/// The same for an instance that takes any degree.
+inline constexpr std::array<int64_t, 7> ANY_SLABS{2, 3, 4, 5, 6, 7, 8};
 
-/// The split-K degree a two-stage backward-weight instance launches: the power of two with the
-/// fewest rounds of workgroups, each weighed by its slices' K tiles and an epilogue; 0 when
+/// The split-K degree a two-stage instance launches: the power of two (Instance::anyDegree:
+/// the packaged slab count) with the fewest rounds of workgroups, each weighed by its slices' K tiles and an epilogue; 0 when
 /// none is legal.
 inline int64_t
     pickSlices(const Instance& instance, int64_t tiles, int64_t stepsK, int64_t computeUnits)
@@ -556,9 +608,11 @@ inline int64_t
     constexpr int64_t EPILOGUE_STEPS = 64;
     int64_t best = 0;
     int64_t bestCost = 0;
-    for(int64_t slices = 2; slices <= std::min(stepsK, MAX_SLICES); slices *= 2)
+    for(int64_t slices = 2; slices <= std::min(stepsK, MAX_SLICES);
+        slices += instance.anyDegree ? 1 : slices)
     {
-        if(slices % instance.groups != 0 || (instance.wsStore != 0 && slices > instance.replicas))
+        if((instance.anyDegree && slices > ANY_SLABS.back()) || slices % instance.groups != 0
+           || (instance.wsStore != 0 && slices > instance.replicas))
         {
             continue;
         }
@@ -753,7 +807,7 @@ inline std::optional<Plan> makePlan(const Instance& instance,
         magic("p_magic_m_Di_mult", "p_magic_m_Di_shift", p.di);
         magic("p_magic_m_Hi_mult", "p_magic_m_Hi_shift", p.hi);
         magic("p_magic_m_Wi_mult", "p_magic_m_Wi_shift", p.wi);
-        plan.zeroOutput = instance.split > 1;
+        plan.zeroOutput = instance.split > 1 && instance.slots == 0;
     }
     if(!divisible)
     {
@@ -761,34 +815,58 @@ inline std::optional<Plan> makePlan(const Instance& instance,
     }
     value("p_num_pid_m", tilesM);
     value("p_num_pid_n", tilesN);
+    // The fold of f32 slabs of the output matrix into the tensor written.
+    const auto foldSlabs = [&](int64_t slabs) {
+        const auto bytes = conv_aot::boundedProduct({slabs, gemmM, gemmN, 4});
+        constexpr int64_t FOLD_ROWS = 4;
+        constexpr int64_t FOLD_COLUMNS = 256;
+        if(!bytes || *bytes >= conv_aot::I32_MAX || gemmN % 4 != 0
+           || (!instance.anyDegree
+               && std::find(FOLD_SLABS.begin(), FOLD_SLABS.end(), slabs) == FOLD_SLABS.end()))
+        {
+            return false;
+        }
+        plan.slabs = slabs;
+        plan.workspaceBytes = *bytes;
+        // A thread per four columns.
+        plan.fold.block = FOLD_ROWS * FOLD_COLUMNS / 4;
+        plan.fold.grid = {ceilDiv(gemmN, FOLD_COLUMNS), ceilDiv(gemmM, FOLD_ROWS), 1};
+        plan.foldArguments = {{"ws_ptr", Slot::WORKSPACE, 0},
+                              {"dw_ptr", Slot::THIRD, 0},
+                              {"wg_M", Slot::VALUE, gemmM},
+                              {"wg_N", Slot::VALUE, gemmN},
+                              {"ws_bytes", Slot::VALUE, *bytes},
+                              {"dw_bytes", Slot::VALUE, plan.graphBytes[2]},
+                              {"groups", Slot::VALUE, 1}};
+        return true;
+    };
+    if(fwd && instance.partials != 0)
+    {
+        plan.slices
+            = pickSlices(instance, tilesM * tilesN, ceilDiv(gemmK, instance.tileK), computeUnits);
+        if(plan.slices == 0 || !foldSlabs(plan.slices))
+        {
+            return std::nullopt;
+        }
+        plan.launch.grid[2] = plan.slices;
+        value("ks", ceilDiv(gemmK, instance.tileK * plan.slices) * instance.tileK);
+        value("ks_count", plan.slices);
+        // The counters of the single-launch split kernels: not read by these.
+        args.push_back({"sk_flags", Slot::WORKSPACE, 0});
+        args.push_back({"sk_partials", Slot::WORKSPACE, 0});
+    }
     if(wgrad)
     {
         if(instance.split > 1)
         {
             // The slabs the launch reaches: slice z adds into slab z % replicas.
-            plan.slabs = std::min(instance.replicas, plan.slices);
-            const auto bytes = conv_aot::boundedProduct({plan.slabs, gemmM, gemmN, 4});
-            constexpr int64_t FOLD_ROWS = 4;
-            constexpr int64_t FOLD_COLUMNS = 256;
-            if(!bytes || *bytes >= conv_aot::I32_MAX || gemmN % 4 != 0
-               || std::find(FOLD_SLABS.begin(), FOLD_SLABS.end(), plan.slabs) == FOLD_SLABS.end())
+            if(!foldSlabs(std::min(instance.replicas, plan.slices)))
             {
                 return std::nullopt;
             }
-            plan.workspaceBytes = *bytes;
             plan.zeroWorkspace = instance.wsStore == 0;
             args.push_back({"ws_ptr", Slot::WORKSPACE, 0});
-            value("ws_bytes", *bytes);
-            // A thread per four columns.
-            plan.fold.block = FOLD_ROWS * FOLD_COLUMNS / 4;
-            plan.fold.grid = {ceilDiv(gemmN, FOLD_COLUMNS), ceilDiv(gemmM, FOLD_ROWS), 1};
-            plan.foldArguments = {{"ws_ptr", Slot::WORKSPACE, 0},
-                                  {"dw_ptr", Slot::THIRD, 0},
-                                  {"wg_M", Slot::VALUE, gemmM},
-                                  {"wg_N", Slot::VALUE, gemmN},
-                                  {"ws_bytes", Slot::VALUE, *bytes},
-                                  {"dw_bytes", Slot::VALUE, *wBytes},
-                                  {"groups", Slot::VALUE, 1}};
+            value("ws_bytes", plan.workspaceBytes);
         }
         value("ks", ceilDiv(gemmK, instance.tileK * plan.slices) * instance.tileK);
         value("ks_count", plan.slices);
@@ -796,12 +874,44 @@ inline std::optional<Plan> makePlan(const Instance& instance,
     if(!fwd && !wgrad)
     {
         Table table{{}, 1, tilesM * tilesN * std::max<int64_t>(1, instance.split)};
-        if(withTable)
+        if(instance.slots != 0)
+        {
+            // Without a split record the instance has nothing to fold: not its problem. The
+            // budget bounds the table to a few thousand rows, so it is built for every plan.
+            const auto budget = instance.boxUnits > 0 ? instance.boxUnits : BOX_SPLIT_UNITS;
+            if(tilesM * tilesN >= budget)
+            {
+                return std::nullopt;
+            }
+            table = makeTable(instance, p);
+            if(table.splitTiles == 0)
+            {
+                return std::nullopt;
+            }
+            plan.workspaceBytes = table.blocks * instance.tileM * instance.tileN * 4;
+            if(plan.workspaceBytes >= conv_aot::I32_MAX)
+            {
+                return std::nullopt;
+            }
+            plan.fold.block = plan.launch.block;
+            plan.fold.grid = {table.splitTiles, 1, 1};
+            plan.foldArguments = {{"tab", Slot::TABLE, 0},
+                                  {"ws_ptr", Slot::WORKSPACE, 0},
+                                  {"dX", Slot::THIRD, 0},
+                                  {"tab_word", Slot::VALUE, table.splitWord},
+                                  {"p_C", Slot::VALUE, p.c},
+                                  {"dX_bytes", Slot::VALUE, *xBytes}};
+        }
+        else if(withTable)
         {
             table = makeTable(instance, p);
         }
         args.push_back({"sub_gemm_buf", Slot::TABLE, 0});
         value("num_sub_gemms", table.records);
+        if(instance.slots != 0)
+        {
+            args.push_back({"ws_ptr", Slot::WORKSPACE, 0});
+        }
         plan.launch.grid = {table.blocks, 1, 1};
         plan.table = std::move(table.words);
     }
@@ -812,12 +922,11 @@ inline std::optional<Plan> makePlan(const Instance& instance,
         return std::nullopt;
     }
     // Rounds of eight waves per compute unit, each a wave's MFMAs plus its loads.
-    const auto waves
-        = tilesM * tilesN * instance.warpM * instance.warpN * (wgrad ? plan.slices : 1);
+    const auto waves = tilesM * tilesN * instance.warpM * instance.warpN * plan.slices;
     const auto perWave = static_cast<double>(instance.tileM * instance.tileN)
                          / static_cast<double>(instance.warpM * instance.warpN);
     plan.cost = static_cast<double>(ceilDiv(waves, 8 * computeUnits)) * static_cast<double>(gemmK)
-                / static_cast<double>(wgrad ? plan.slices : 1) * (perWave + 512.0);
+                / static_cast<double>(plan.slices) * (perWave + 512.0);
     return plan;
 }
 
