@@ -21,6 +21,16 @@ function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
                   AND CMAKE_HIP_COMPILER_VERSION VERSION_LESS 24)))
     list(APPEND compile_options ${expert_scheduling})
   endif()
+  # Newer Clang 24 builds flush the LDS (see lds_flush) ahead of every transfer, inside the main
+  # loop too. The forward qr_tdm_pingpong instances flush it themselves, ahead of the first
+  # transfer and at the kernel's end, and store nothing to the LDS their other transfers use.
+  # The other pipelines keep the compiler's flush: they do not flush ahead of a tensor load.
+  # A Clang without the feature ignores the option.
+  if(fwd_blob_name MATCHES "^fmha_fwd_d[0-9]+_[a-z0-9]+_.*_qr_tdm_pingpong(_.*)?_gfx125\\.cpp$"
+     AND NOT (DEFINED CMAKE_HIP_COMPILER_VERSION AND CMAKE_HIP_COMPILER_VERSION VERSION_LESS 24))
+    list(APPEND compile_options
+         -Xclang -target-feature -Xclang -needs-lds-flush-for-async-lds-access)
+  endif()
   # Same scheduling mode for the paged-KV counterpart (qr_pagedkv_tdm_sched),
   # which currently only ships the hdim=128 geometry.
   if(fwd_blob_name MATCHES "^fmha_fwd_pagedkv_d128_(fp16|bf16)_.*_qr_pagedkv_tdm_sched_.*_gfx125\\.cpp$")

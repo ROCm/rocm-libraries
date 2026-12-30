@@ -1086,6 +1086,11 @@ endforeach()
             seen[(k.F_dtype, k.F_pipeline.tag)] += 1
             with self.subTest(source=k.filename):
                 self.assertEqual("-packed-fp32-single-sgpr-ops" in flags, fp8_tdm)
+                # only pingpong flushes the LDS itself ahead of its tensor loads
+                self.assertEqual(
+                    "-needs-lds-flush-for-async-lds-access" in flags,
+                    k.F_pipeline.tag == "qr_tdm_pingpong",
+                )
                 if fp8_tdm:
                     self.assertIn("-amdgpu-expert-scheduling-mode", flags)
         # Positive names for every fp8 data type, negative names on both sides.
@@ -4620,6 +4625,11 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 self.assertEqual(expert, not refused(k))
                 self.assertEqual(
                     "-DCK_TILE_FMHA_FWD_EXPERT_SCHEDULING=1" in flags, expert
+                )
+                # in either mode the pipeline flushes the LDS itself, not the compiler
+                pos = flags.index("-needs-lds-flush-for-async-lds-access")
+                self.assertEqual(
+                    flags[pos - 3 : pos], ["-Xclang", "-target-feature", "-Xclang"]
                 )
         self.assertGreater(seen[True], 0)
         self.assertGreater(seen[False], 0)

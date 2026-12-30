@@ -4700,7 +4700,8 @@ class Product:
         return self.rule(problem_ctx, kernel_ctx)
 
 
-# Integrations must compile qr_tdm*_sched files with fmha_fwd_source_flags.cmake's per-file flags.
+# Integrations must compile qr_tdm*_sched and qr_tdm_pingpong files with
+# fmha_fwd_source_flags.cmake's per-file flags.
 def get_product(receipt: int) -> Product:
     # Flash attention integration
     if receipt == 2:
