@@ -2023,6 +2023,10 @@ def _synthesize(
             name: sum(1 for s in synth.train if s["regime"] == name)
             for name in sorted({s["regime"] for s in synth.train})
         },
+        "batch_buckets": {
+            name: shape_module.batch_buckets(getattr(synth, name))
+            for name in ("train", "unseen", "routing", "final_test")
+        },
         "ridge_flop_per_byte": synth.ridge(),
     }
     if synth.mode == "mac":

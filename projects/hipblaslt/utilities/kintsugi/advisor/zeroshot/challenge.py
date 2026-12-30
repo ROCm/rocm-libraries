@@ -289,6 +289,11 @@ def _compute(root, check, parameters):
         },
         "sizes_sha256": _digest(sizes),
         "reserved_sizes": len(reserved),
+        # The cases of each sample by the bucket of their batch count (``shapes.batch_bucket``).
+        "batch_buckets": {
+            sample: shape_module.batch_buckets(s for s in sizes if s["sample"] == sample)
+            for sample in (FRESH, KNOWN_FAILING)
+        },
         "strata": strata,
         "known_failing_sizes": failing_counts,
         "excluded": EXCLUDED,

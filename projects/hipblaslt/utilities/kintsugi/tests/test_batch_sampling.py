@@ -381,3 +381,76 @@ def test_a_large_batch_is_one_of_the_top_bucket():
     # A mix without a large batch is no longer a single GEMM only.
     assert any(s["batch"] > 1 for s in by_name["large_m"])
     assert any(s["batch"] == 1 for s in by_name["large_m"])
+
+
+# --- the batch buckets of the evaluation ------------------------------------------------------
+
+
+def test_the_evaluation_sizes_are_counted_by_batch_bucket(tmp_path, monkeypatch):
+    from kintsugi.advisor.zeroshot import challenge, driver
+
+    from . import zeroshot_fakes as fakes
+
+    fakes.install(monkeypatch, overrides={("a", "TT"): fakes.shape_record("gfx1201")})
+    driver.build_all("gfx1201", tmp_path, progress=lambda _: None)
+    drawn = challenge.draw(tmp_path)
+    manifest, sizes = drawn["manifest"], drawn["sizes"]
+    # The draw follows the batch marginal, which the protocol name states.
+    assert manifest["domain"] == challenge.DOMAIN == "kintsugi.challenge/3"
+    counts = manifest["batch_buckets"]
+    assert list(counts) == [challenge.FRESH, challenge.KNOWN_FAILING]
+    for sample, found in counts.items():
+        own = [size for size in sizes if size["sample"] == sample]
+        assert found == shapes.batch_buckets(own) and list(found) == list(BUCKETS)
+        assert sum(found.values()) == manifest["samples"][sample]
+    # Half the 64 Sobol draws of every library are single GEMMs, and every bucket has cases.
+    fresh = counts[challenge.FRESH]
+    assert fresh["1"] >= 32 * len(manifest["pairs"]) and min(fresh.values()) > 0
+    assert challenge.draw(tmp_path)["status"] == "existing"
+
+
+def test_speedups_are_grouped_by_batch_bucket():
+    from kintsugi.advisor.zeroshot import evaluation
+
+    def entries(case, sample="fresh"):
+        return [
+            {"id": f"timing:{case}:{side}", "case": case, "side": side, "sample": sample}
+            for side in evaluation.SIDES
+        ]
+
+    cases = ("a:NN:8x8x8x1", "a:NN:16x8x8x1", "a:NN:8x8x8x4", "a:TT:8x8x8x2000", "a:NN:8x8x8x9")
+    timing = [entry for case in cases for entry in entries(case)]
+    timing += entries("a:NN:8x8x8x70", "known_failing")
+    planned = {"steps": {"timing": timing}}
+    # (zero-shot, baseline) times; the case of batch 9 is not measured
+    times = {
+        "a:NN:8x8x8x1": (10.0, 20.0),
+        "a:NN:16x8x8x1": (10.0, 5.0),
+        "a:NN:8x8x8x4": (4.0, 4.0),
+        "a:TT:8x8x8x2000": (2.0, 3.0),
+    }
+    by_id = {
+        f"timing:{case}:{side}": {"time_us": time}
+        for case, pair in times.items()
+        for side, time in zip(evaluation.SIDES, pair)
+    }
+    found = evaluation.speedup_by_batch_bucket(planned, by_id)
+    assert list(found) == list(BUCKETS)
+    assert found["1"] == {
+        "cases": 2,
+        "measured": 2,
+        "min_speedup": 0.5,
+        "min_geomean_speedup": 1.0,
+        "max_slower_fraction": 0.5,
+    }
+    assert found["2-8"]["min_speedup"] == 1.0 and found["above 1024"]["min_speedup"] == 1.5
+    assert found["9-64"] == {"cases": 1, "measured": 0}
+    assert found["65-1024"] == {"cases": 0, "measured": 0}
+    # The groups together are the fresh cases of the stored summary, which stays as it was.
+    whole = evaluation.speedup(planned, by_id)
+    assert sum(group["cases"] for group in found.values()) == whole["fresh"]["cases"] == 5
+    assert sum(group["measured"] for group in found.values()) == whole["fresh"]["measured"] == 4
+    assert "batch_buckets" not in whole
+    failing = evaluation.speedup_by_batch_bucket(planned, by_id, sample="known_failing")
+    assert failing["65-1024"] == {"cases": 1, "measured": 0}
+    assert sum(group["cases"] for group in failing.values()) == 1

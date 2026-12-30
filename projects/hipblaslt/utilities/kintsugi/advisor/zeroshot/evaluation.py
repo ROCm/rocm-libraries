@@ -1530,6 +1530,31 @@ def _condition_summaries(planned, by_id):
     return out
 
 
+def speedup_by_batch_bucket(planned, by_id, sample=challenge_module.FRESH):
+    """``{batch bucket: summary}`` of the cases of a sample, grouped by the bucket of their
+    batch count (``shapes.batch_bucket``), with every bucket named. The summaries are those
+    of ``speedup``, which holds the same cases as one group. A report reads this beside it,
+    and it is no part of the stored summary."""
+    from . import shapes
+
+    sides = {name: {} for name in shapes.BATCH_BUCKETS}
+    for entry in planned["steps"]["timing"]:
+        if entry["sample"] == sample:
+            bucket = shapes.batch_bucket(_case_fields(entry)[2]["batch"])
+            sides[bucket].setdefault(entry["case"], {})[entry["side"]] = _time(
+                by_id.get(entry["id"])
+            )
+    out = {}
+    for name, cases in sides.items():
+        ratios = [
+            found[SIDES[1]] / found[SIDES[0]]
+            for found in cases.values()
+            if found.get(SIDES[0]) and found.get(SIDES[1])
+        ]
+        out[name] = _summary(len(cases), [r for r in ratios if math.isfinite(r) and r > 0])
+    return out
+
+
 def speedup(planned, by_id):
     """Each of the plan's acceptance criteria against the paired measurements of the fresh
     cases, as ``pass``, ``fail``, or ``unavailable`` while a fresh case lacks a measurement on a

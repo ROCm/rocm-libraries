@@ -20,6 +20,7 @@ for the generator's reason.
 
 from __future__ import annotations
 
+import collections
 import copy
 import itertools
 import math
@@ -108,6 +109,12 @@ def batch_bucket(batch):
         if batch <= edge:
             return name
     return BATCH_BUCKETS[-1]
+
+
+def batch_buckets(shapes):
+    """``{bucket: count}`` of the batch counts of sizes, with every bucket named."""
+    counts = collections.Counter(batch_bucket(shape["batch"]) for shape in shapes)
+    return {name: counts[name] for name in BATCH_BUCKETS}
 
 
 def batch_parts(low, high):
@@ -573,7 +580,9 @@ def boundary_strata(seed, per_stratum, domain, *, excluded=None):
                 found += draw(name, offset + place, low, high, adjust, count=count, part=part)
         if not found and excluded is not None:
             reasons = [excluded.pop(f"{name} {part}", None) for part, *_ in parts]
-            excluded[name] = next(reason for reason in reasons if reason)
+            reasons = [reason for reason in reasons if reason]
+            if reasons:
+                excluded[name] = reasons[0]
         return found
 
     tiny = (1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33)
