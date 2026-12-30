@@ -27,6 +27,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <span>
 #include <unordered_set>
 
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
@@ -46,6 +47,7 @@
 #include "stinkytofu/transforms/asm/ExecMaskGrouping.hpp"
 #include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
+#include "stinkytofu/transforms/asm/dag/SchedulingKnobHeuristics.hpp"
 
 // Before dag/CDNA*.hpp so PASS_DEBUG inside those headers uses this pass name.
 #define DEBUG_TYPE "StinkyDAGSchedulerPass"
@@ -423,7 +425,82 @@ static int matrixInputKindOfValu(const StinkyInstruction& matrix, const StinkyIn
     return matrixInputKindOfVgprs(matrix, vgprs);
 }
 
-// --- Region scheduler (does NOT move fences) ---
+// Keep the ready queue's WMMA order and its chosen fence/TDM order. Overlap a bounded
+// prefix of the tail prefetch with the last WMMAs, then let waitcnt and cluster-barrier
+// insertion rebuild their waits on the new schedule.
+static void overlapMediumFp4TailPrefetch(const RegionDAG& dag, std::span<IRBase*> scheduled) {
+    SchedulingIRStats stats;
+    for (const DAGNode& node : dag.nodes) stats.record(*node.inst);
+    // The main-loop group also includes the LDS preload region before the backedge.
+    // This region contains only the second current-trip batch and the next-trip batch.
+    if (!stats.isThreeBankMediumFp4Loop() ||
+        stats.dsLoadCount != 2 * stats.threeBankNextTripReadCount)
+        return;
+
+    // Measured on the 64-WMMA three-bank loop. Moving more reads increased pressure
+    // on the DS queue; moving them earlier would also compete with current-trip reads.
+    constexpr int kWmmaOverlap = 11;
+    constexpr int kEarlyReads = 9;
+    int remainingWmmas = stats.wmmaCount;
+    size_t anchor = 0;
+    size_t tail = 0;
+    for (size_t i = 0; i < scheduled.size(); ++i) {
+        if (!isMatrixInstruction(*cast<StinkyInstruction>(scheduled[i]))) continue;
+        if (remainingWmmas-- == kWmmaOverlap) anchor = i;
+        tail = i + 1;
+    }
+
+    std::vector<bool> move(scheduled.size(), false);
+    int reads = 0;
+    int tensors = 0;
+    int fences = 0;
+    for (size_t i = anchor; i < scheduled.size() && reads < kEarlyReads; ++i) {
+        auto& inst = *cast<StinkyInstruction>(scheduled[i]);
+        const bool syncOrLds = isBarrier(inst) || isTensorOp(inst) || isDSAccess(inst);
+        if (!syncOrLds) continue;
+        // Don't cross other LDS traffic, a preexisting barrier, or a partial chain.
+        if (i < tail) return;
+        if (isBarrier(inst) && isWorkgroupBarrier(inst) && inst.getModifier<MemTokenData>()) {
+            ++fences;
+        } else {
+            SchedulingIRStats prefetch;
+            prefetch.record(inst);
+            if (!prefetch.threeBankNextTripReadCount && !prefetch.threeBankTensorPrefetchCount)
+                return;
+            reads += prefetch.threeBankNextTripReadCount;
+            tensors += prefetch.threeBankTensorPrefetchCount;
+        }
+        move[i] = true;
+    }
+    if (reads != kEarlyReads || tensors != 2 || fences != 8) return;
+
+    std::vector<IRBase*> candidate;
+    candidate.reserve(scheduled.size());
+    candidate.insert(candidate.end(), scheduled.begin(), scheduled.begin() + anchor);
+    for (size_t i = tail; i < scheduled.size(); ++i)
+        if (move[i]) candidate.push_back(scheduled[i]);
+    for (size_t i = anchor; i < scheduled.size(); ++i)
+        if (!move[i]) candidate.push_back(scheduled[i]);
+
+    // Includes register/descriptor hazards, GIR fence windows and policy constraints.
+    // If any part of the prefix is not ready, leave the original schedule intact.
+    std::vector<size_t> positions(dag.nodes.size());
+    for (size_t i = 0; i < candidate.size(); ++i)
+        positions[dag.instToId.at(cast<StinkyInstruction>(candidate[i]))] = i;
+    for (size_t from = 0; from < dag.graph.size(); ++from)
+        for (unsigned to : dag.graph[from])
+            if (positions[from] >= positions[to]) {
+                PASS_DEBUG(std::cerr << "[DAG schedule] tail prefetch blocked by DAG edge "
+                                     << from << " -> " << to << '\n');
+                return;
+            }
+
+    std::copy(candidate.begin(), candidate.end(), scheduled.begin());
+    PASS_DEBUG(std::cerr << "[DAG schedule] overlapped " << reads << " LDS prefetches with "
+                         << kWmmaOverlap << " tail WMMAs\n");
+}
+
+// --- Region scheduler ---
 //
 // Build a DAG within a region and perform a stable topological schedule.
 // Adds RAW/WAR/WAW deps for physical regs and also respects explicitPreds
@@ -435,7 +512,8 @@ static void scheduleRegionWithMovableSideEffects(
     const std::unordered_set<StinkyInstruction*>& nextTripPrefetches,
     const GirFrameHazardAnalysis::Result& girHazards, const GirFrameAnalysis::Result& girFrames,
     const GirPlanFenceCoverage& girFenceCoverage,
-    const GirFenceWindowConstraints& girFenceWindowConstraints, int& fillerCount) {
+    const GirFenceWindowConstraints& girFenceWindowConstraints, int& fillerCount,
+    bool enableTailPrefetchOverlap) {
     if (regionStart == regionEnd) {
         return;  // Empty region, nothing to schedule.
     }
@@ -850,6 +928,7 @@ static void scheduleRegionWithMovableSideEffects(
     }
 
     // Process the ready queue until it's empty.
+    const size_t scheduleStart = scheduled.size();
     unsigned orderInRegion = 0;
     while (!readyQueue.empty()) {
         // Pop the last instruction from the ready queue.
@@ -890,6 +969,9 @@ static void scheduleRegionWithMovableSideEffects(
     }
     assert(orderInRegion == regionSize &&
            "Hard scheduling constraints must not leave unscheduled DAG nodes");
+    // Filler instructions emitted by the ready queue do not have DAG edges.
+    if (enableTailPrefetchOverlap && scheduled.size() - scheduleStart == regionSize)
+        overlapMediumFp4TailPrefetch(regionDag, std::span(scheduled).subspan(scheduleStart));
 }
 
 // Schedule the instructions in the given IRList.
@@ -904,7 +986,8 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
                           const GirFrameHazardAnalysis::Result& girHazards,
                           const GirFrameAnalysis::Result& girFrames,
                           const GirPlanFenceCoverage& girFenceCoverage,
-                          const GirFenceWindowConstraints& girFenceWindowConstraints) {
+                          const GirFenceWindowConstraints& girFenceWindowConstraints,
+                          bool enableTailPrefetchOverlap) {
     PASS_DEBUG(std::cerr << "*** Scheduling Instructions in DAG: ***\n");
 
     if (bb.empty()) return;
@@ -932,7 +1015,8 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
             // side-effect boundary so its position is strictly preserved.
             scheduleRegionWithMovableSideEffects(
                 regionStart, it, beginIt, scheduled, readyQueue, wmmaIndex, nextTripPrefetches,
-                girHazards, girFrames, girFenceCoverage, girFenceWindowConstraints, fillerCount);
+                girHazards, girFrames, girFenceCoverage, girFenceWindowConstraints, fillerCount,
+                enableTailPrefetchOverlap);
             scheduled.push_back(irNode);
             regionStart = std::next(it);
             continue;
@@ -942,7 +1026,8 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
         if (hasSideEffect(inst)) {
             scheduleRegionWithMovableSideEffects(
                 regionStart, it, beginIt, scheduled, readyQueue, wmmaIndex, nextTripPrefetches,
-                girHazards, girFrames, girFenceCoverage, girFenceWindowConstraints, fillerCount);
+                girHazards, girFrames, girFenceCoverage, girFenceWindowConstraints, fillerCount,
+                enableTailPrefetchOverlap);
 
             scheduled.push_back(&inst);
             readyQueue.onScheduled(inst);
@@ -957,7 +1042,8 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
     // Flush the last region if it has not been flushed yet.
     scheduleRegionWithMovableSideEffects(regionStart, endIt, beginIt, scheduled, readyQueue,
                                          wmmaIndex, nextTripPrefetches, girHazards, girFrames,
-                                         girFenceCoverage, girFenceWindowConstraints, fillerCount);
+                                         girFenceCoverage, girFenceWindowConstraints, fillerCount,
+                                         enableTailPrefetchOverlap);
 
     assert(scheduled.size() == bb.size() + static_cast<size_t>(fillerCount) &&
            "Scheduled instructions size must match original plus filler insts");
@@ -1135,7 +1221,9 @@ class StinkyDAGSchedulerPass : public StinkyInstPass {
             AsmIRBuilder builder(*bb, archId);
             collapseExecMaskedRegions(*bb, builder, wavefrontSize);
             scheduleInDAG(*bb, rq, wmmaIndex, nextTripPrefetches, girHazards, girFrames,
-                          girFenceCoverage, girFenceWindowConstraints);
+                          girFenceCoverage, girFenceWindowConstraints,
+                          archId == GfxArchID::Gfx1250 && bbToLoop.contains(bb) &&
+                              !girFenceCoverage.byHazard.empty());
             expandExecMaskedGroups(*bb);
             auto candidates = rq.takeLayer2BarrierOverlapCandidates();
             layer2BarrierOverlapCandidates.insert(layer2BarrierOverlapCandidates.end(),

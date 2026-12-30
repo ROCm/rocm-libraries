@@ -56,9 +56,7 @@ inline constexpr int kStaticDefaultTensorLoadDsLoadGapCycles = 64;
 inline constexpr int kPolicyTensorLoadWmmaSpace = 6;
 inline constexpr int kPolicyTensorLoadDsLoadGapCycles = 64;
 
-/// Static default when the main loop is missing or degenerate. The policy turns
-/// this on when sumWmmaLatencyCycles > 2500 and that sum covers at least 5
-/// cycles per ds_load.
+/// Static default when the main loop is missing or degenerate.
 inline constexpr bool kStaticDefaultReduceClusterBarrierPerLoop = false;
 
 enum class SchedulingKnobSource : uint8_t {
@@ -72,6 +70,15 @@ struct SchedulingIRStats {
     int dsLoadCount = 0;
     /// Sum of `latencyCycles` over main-loop matrix instructions.
     int sumWmmaLatencyCycles = 0;
+    int fp4WmmaCount = 0;
+    int threeBankTensorPrefetchCount = 0;
+    int threeBankNextTripReadCount = 0;
+
+    void record(const StinkyInstruction& inst);
+
+    /// The measured medium MXFP4 loop: two TDM launches for trip +2 and
+    /// a complete set of 26 LDS reads for trip +1, alongside 64 WMMAs.
+    bool isThreeBankMediumFp4Loop() const;
 
     bool degenerate() const {
         return wmmaCount <= 0 || dsLoadCount <= 0;
@@ -81,7 +88,7 @@ struct SchedulingIRStats {
 /// Stable feature schema for heuristic / future NN policies (bump version when
 /// the layout of fields that models train on changes).
 struct SchedulingFeatures {
-    int featureVersion = 7;
+    int featureVersion = 8;
     std::array<int, 3> arch{};
     SchedulingIRStats stats{};
     /// Optional tile/wave shape from ModuleOptions (0 = unknown / unset).
