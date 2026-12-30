@@ -542,6 +542,22 @@ def graInitPointer(writer, kernel):
   return module
 
 
+def _grStrideProductToBytes(module, vgprProduct, bpeBits, tc, vgprDst=None):
+  """Scale an element offset (rowId*stride) to bytes into vgprDst, which defaults to the product."""
+  vgprDst = vgprProduct if vgprDst is None else vgprDst
+  if bpeBits < 8:
+    # Sub-byte types go through bits so they stay exact.
+    module.add(VLShiftLeftB32(dst=vgpr(vgprProduct), shiftHex=hex(bpeBits.bit_length()-1), src=vgpr(vgprProduct), comment="%s: rowId*stride*bpe"%tc))
+    module.add(VLShiftRightB32(dst=vgpr(vgprDst), shiftHex=hex(3), src=vgpr(vgprProduct), comment="to bytes"))
+    return
+  # Bytes per element is a power of two, so one shift is exact. Shifting up by log2(bits) and
+  # back down by 3 would clear the top log2(bits)-3 bits of a product that is a valid byte offset.
+  shift = (bpeBits // 8).bit_length() - 1
+  if shift > 0:
+    module.add(VLShiftLeftB32(dst=vgpr(vgprDst), shiftHex=hex(shift), src=vgpr(vgprProduct), comment="%s: rowId*stride*bpe"%tc))
+  elif vgprDst != vgprProduct:
+    module.add(VMovB32(dst=vgpr(vgprDst), src=vgpr(vgprProduct), comment="%s: bytes == elements"%tc))
+
 ##################################################
 # Compute GR offset for a single matrix (A or B)
 #
@@ -558,8 +574,7 @@ def _grComputeOffset(module, writer, tileInfo, colId, rowId, output):
   subtileSize = tileInfo.subtileShape[0]*tileInfo.mmaTileShape[0]
   strideRef = "StrideA0I" if tc == 'A' else "StrideB1J"
   module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(strideRef), src1=vgpr(rowId), comment="%s: rowId * stride"%tc))
-  module.add(VLShiftLeftB32(dst=vgpr(tmpVgpr), shiftHex=hex(bpeBits.bit_length()-1), src=vgpr(tmpVgpr), comment="%s: rowId*stride*bpe"%tc))
-  module.add(VLShiftRightB32(dst=vgpr(tmpVgpr), shiftHex=hex(3), src=vgpr(tmpVgpr), comment="to bytes"))
+  _grStrideProductToBytes(module, tmpVgpr, bpeBits, tc)
   module.add(VAddU32(dst=vgpr(output), src0=vgpr(colBytes), src1=vgpr(tmpVgpr), comment="%s: GR row_offset"%tc))
   writer.vgprPool.checkIn(tmpVgpr)
 
@@ -736,8 +751,7 @@ def _grComputeOffset_legacy(module, writer, tileInfo, colId, rowId, output):
   else:
     strideRef = "StrideA0I" if tc == 'A' else "StrideB1J"
     module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(strideRef), src1=vgpr(rowId), comment="%s: rowId * stride"%tc))
-    module.add(VLShiftLeftB32(dst=vgpr(tmpVgpr), shiftHex=hex(bpeBits.bit_length()-1), src=vgpr(tmpVgpr), comment="%s: rowId*stride*bpe"%tc))
-    module.add(VLShiftRightB32(dst=vgpr(tmpVgpr), shiftHex=hex(3), src=vgpr(tmpVgpr), comment="to bytes"))
+    _grStrideProductToBytes(module, tmpVgpr, bpeBits, tc)
   module.add(VAddU32(dst=vgpr(output), src0=vgpr(colBytes), src1=vgpr(tmpVgpr), comment="%s: GR row_offset"%tc))
   writer.vgprPool.checkIn(tmpVgpr)
 
@@ -1241,11 +1255,7 @@ def _graTileAssignment_tlu_colScatter(writer, kernel, tileInfo, module, laneId,
       # + m_chunk*elemsPerChunk (free dim is unit stride).
       module.add(VAddU32(dst=vgpr(colK), src0=vgpr(colK), src1=vgpr(mc),
                  comment="%s: + free-dim start" % tc))
-      # * bpe (sub-byte safe).
-      module.add(VLShiftLeftB32(dst=vgpr(colK), shiftHex=hex(bpeBits.bit_length() - 1),
-                 src=vgpr(colK), comment="%s: * bpe" % tc))
-      module.add(VLShiftRightB32(dst=vgpr(out), shiftHex=hex(3), src=vgpr(colK),
-                 comment="%s: to bytes" % tc))
+      _grStrideProductToBytes(module, colK, bpeBits, tc, out)
       if waveAxisOffVgpr is not None:
         module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(waveAxisOffVgpr),
                    comment="%s: + per-wave free-dim (M/N) global offset" % tc))
@@ -1366,11 +1376,7 @@ def _graTileAssignment_tlu(writer, kernel, tileInfo):
       # * strideK (elements)
       module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=strideK,
                  src1=vgpr(tmpVgpr), comment="%s: * strideK" % tc))
-    # * bpe (sub-byte safe: <<(bpeBits.bit_length()-1) then >>3)
-    module.add(VLShiftLeftB32(dst=vgpr(tmpVgpr), shiftHex=hex(bpeBits.bit_length() - 1),
-               src=vgpr(tmpVgpr), comment="%s: K*stride*bpe" % tc))
-    module.add(VLShiftRightB32(dst=vgpr(out), shiftHex=hex(3), src=vgpr(tmpVgpr),
-               comment="%s: to bytes" % tc))
+    _grStrideProductToBytes(module, tmpVgpr, bpeBits, tc, out)
     if waveAxisOffVgpr is not None:
       module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(waveAxisOffVgpr),
                  comment="%s: + per-wave free-dim (M/N) global offset" % tc))
