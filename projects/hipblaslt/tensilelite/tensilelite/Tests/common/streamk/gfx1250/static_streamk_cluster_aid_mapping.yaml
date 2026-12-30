@@ -13,7 +13,7 @@ TestParameters:
     - {grid: 128, reduction: tree}
     - {grid: 120, reduction: tree}
     - {grid: 128, reduction: parallel}
-    - {grid: 128, reduction: whole}
+    - {grid: 128, reduction: whole, parameters: {MaxWorkspaceSize: 0}}
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941,
     skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030,
     skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
@@ -25,7 +25,8 @@ GlobalParameters: {Architecture: gfx1250, SyncsPerBenchmark: 0, NumElementsToVal
 BenchmarkProblems:
   - - {OperationType: GEMM, DataType: b, DestDataType: s, ComputeDataType: s,
       HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true}
-    # Ragged peers, batches and a K tail on one-axis and two-axis clusters.
+    # Ragged peers, batches and a K tail on one-axis and two-axis clusters. Only K = 8199 has
+    # enough iterations per tile (at least 64) for the parallel reduction.
     - BenchmarkCommonParameters: &dense_defaults
         - KernelLanguage: [Assembly]
         - MatrixInstruction: [[16, 16, 32, 1, 1, 1, 1, 2, 2]]
@@ -50,7 +51,7 @@ BenchmarkProblems:
       ForkParameters:
         - ClusterDim: [[2, 1], [4, 1], [2, 2], [4, 2], [4, 4], [1, 4]]
       BenchmarkFinalParameters:
-        - ProblemSizes: [{Exact: [33, 65, 2, 1031]}]
+        - ProblemSizes: [{Exact: [33, 65, 2, 1031]}, {Exact: [33, 65, 2, 8199]}]
     # Double prefetch and the tree fixup, with whole blocks ahead of the StreamK section:
     # 1024 x 1024 has a whole number of blocks per worker, 1000 x 900 a remainder.
     - BenchmarkCommonParameters: *dense_defaults
@@ -59,5 +60,5 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]
         - StreamKFixupTreeReduction: [1]
       BenchmarkFinalParameters:
-        - ProblemSizes: [{Exact: [33, 65, 2, 1031]}, {Exact: [256, 256, 2, 8192]},
+        - ProblemSizes: [{Exact: [33, 65, 2, 1031]}, {Exact: [33, 65, 2, 8199]}, {Exact: [256, 256, 2, 8192]},
             {Exact: [1024, 1024, 1, 1031]}, {Exact: [1000, 900, 1, 1031]}]
