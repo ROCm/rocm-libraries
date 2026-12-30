@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 import os
+import stat
 
 import pytest
 
@@ -110,3 +111,28 @@ def test_atomic_write_cleans_up_on_failure(tmp_path, monkeypatch, overwrite):
     with pytest.raises(OSError, match="flush failed"):
         atomic_write(path, b"data", overwrite=overwrite)
     assert not list(tmp_path.iterdir())
+
+
+def test_atomic_write_keeps_the_permissions_of_the_file_it_replaces(tmp_path):
+    """A logic file patched in place stays readable by the accounts that could read it."""
+    path = tmp_path / "logic.yaml"
+    path.write_bytes(b"first")
+    for mode in (0o640, 0o444):
+        path.chmod(mode)
+        atomic_write(path, b"second", overwrite=True)
+        assert path.read_bytes() == b"second"
+        assert stat.S_IMODE(path.stat().st_mode) == mode
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_atomic_write_gives_a_new_file_the_mode_that_open_gives(tmp_path):
+    """A new file, such as an overlay, has the mode of a file that ``open`` creates."""
+    umask = os.umask(0o027)
+    try:
+        atomic_write(tmp_path / "linked", b"data", overwrite=False)
+        atomic_write(tmp_path / "replaced", b"data", overwrite=True)
+        (tmp_path / "opened").write_bytes(b"data")
+    finally:
+        os.umask(umask)
+    modes = {path.name: stat.S_IMODE(path.stat().st_mode) for path in tmp_path.iterdir()}
+    assert modes == {"linked": 0o640, "replaced": 0o640, "opened": 0o640}

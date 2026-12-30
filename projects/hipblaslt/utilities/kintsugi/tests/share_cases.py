@@ -327,9 +327,11 @@ def _inject(patch, steer):
         # directory, the call does.
         plain_open = os.open
 
-        def opened(path, flags, mode=0o777, *, dir_fd=None):
+        def opened(path, flags, mode=None, *, dir_fd=None):
             if dir_fd is not None:
                 noted(_place(path, dir_fd))
+            if mode is None:  # the mode ``os.open`` itself gives
+                return plain_open(path, flags, dir_fd=dir_fd)
             return plain_open(path, flags, mode, dir_fd=dir_fd)
 
         patch.setattr(os, "open", opened)

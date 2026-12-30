@@ -3,14 +3,17 @@
 
 """Canonical documents shared by planning, scoring and measurement."""
 
+import contextlib
+import errno
 import hashlib
 import json
 import math
 import os
 import re
+import secrets
+import stat
 import sys
 from pathlib import Path, PurePosixPath
-from tempfile import NamedTemporaryFile
 
 from tensilelite.Kintsugi import schema as planner
 from tensilelite.Kintsugi.parameters import tunable_parameters
@@ -55,13 +58,40 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# The permission bits a replaced file passes on, without set-user-ID, set-group-ID or sticky.
+_PERMISSIONS = stat.S_IRWXU | stat.S_IRWXG | stat.S_IRWXO
+
+
+def _temporary(directory):
+    """A new file in ``directory``, open for writing, and its path. ``open`` creates it, so it
+    has the mode of any file that the process creates, 0o666 less the umask."""
+    for _ in range(100):
+        path = directory / f"tmp{secrets.token_hex(4)}"
+        try:
+            return open(path, "xb"), path
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "no unused temporary name", str(directory))
+
+
 def atomic_write(path, data, *, overwrite):
-    """Flush before publishing. Link new files so competing writers cannot overwrite them."""
+    """Flush before publishing. Link new files so competing writers cannot overwrite them.
+
+    A file that replaces another one keeps the permission bits of the file it replaces, so a
+    logic file patched in place stays readable by every account that could read it. A new
+    file, such as an overlay, has the mode that ``open`` gives a new file, 0o666 less the
+    umask.
+    """
     path = Path(path)
-    output = NamedTemporaryFile(dir=path.parent, delete=False)
-    temporary = Path(output.name)
+    mode = None
+    if overwrite:
+        with contextlib.suppress(FileNotFoundError):
+            mode = stat.S_IMODE(os.stat(path).st_mode) & _PERMISSIONS
+    output, temporary = _temporary(path.parent)
     try:
         with output:
+            if mode is not None:  # before any data, which the replaced file's mode protects
+                os.chmod(temporary, mode)
             output.write(data)
             output.flush()
             os.fsync(output.fileno())

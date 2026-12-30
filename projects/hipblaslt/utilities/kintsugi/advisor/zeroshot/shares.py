@@ -264,8 +264,10 @@ def final(value, tree, job):
 
 def create(path, data):
     """Write ``data`` to the new file ``path``, never in place of anything there (a file, a
-    pipe) and never through a link. OSError otherwise."""
-    descriptor = os.open(path, _NEW, 0o666)
+    pipe) and never through a link. OSError otherwise. Only its owner can read or write the
+    file, whatever the umask, as with ``_created``. It is a file of a share, which a merge
+    reads and copies into the job with the mode of any file it creates (``Merge.take``)."""
+    descriptor = os.open(path, _NEW, 0o600)
     try:
         view = memoryview(data)
         while view:
@@ -557,7 +559,7 @@ def _created(place, name, data):
     steps = _steps(name)
     inside = place[0].into([*place[1], *steps[:-1]])
     try:
-        descriptor = os.open(Path(place[0].anchor, *place[1], *steps), _NEW, 0o644)
+        descriptor = os.open(Path(place[0].anchor, *place[1], *steps), _NEW, 0o600)
         try:
             made = os.fstat(descriptor)
             listed = os.stat(steps[-1], dir_fd=inside, follow_symlinks=False)
