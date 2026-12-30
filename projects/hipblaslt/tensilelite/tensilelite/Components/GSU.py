@@ -247,10 +247,12 @@ class GSUOff(GSU):
             with writer.allocTmpSgpr(2, tag="GSUOff_graIncrements_tmpSgprInfo") as tmpSgprInfo:
                 tmpSgpr = tmpSgprInfo.idx
                 module.add(SMovB32(dst=sgpr(tmpSgpr+0), src="DepthU*%d"%(tP["bpeGR"]), comment="DepthU*Bpe"))
-                module.add(SMulI32(dst=sgpr(tmpSgpr+0), src0=sgpr(tmpSgpr+0), src1=stride, \
-                    comment="incr%s%s = %s*DepthU*bpeGR (unrollIdx)"%(tc, loopChar, stride) ))
-                # TODO - this should be mul-H??
-                module.add(SMovB32(dst=sgpr(tmpSgpr+1), src=hex(0), comment="(carry)"))
+                # The step is a 64-bit pair. DepthU*Bpe fits 32 bits, its product with lda/ldb does not.
+                if writer.isConstUnitStride(stride):
+                    module.add(SMovB32(dst=sgpr(tmpSgpr+1), src=hex(0), comment="upper word (unit stride)"))
+                else:
+                    module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(tmpSgpr+0), sgpr(tmpSgpr+1), sgpr(tmpSgpr+0), stride, \
+                        comment="incr%s%s = %s*DepthU*bpeGR (unrollIdx)"%(tc, loopChar, stride)))
                 module.add(VMovB32(dst=vgpr("GlobalReadIncs%s+%u+0"%(tc, 2*loopIdx)), src=sgpr(tmpSgpr+0)))
                 module.add(VMovB32(dst=vgpr("GlobalReadIncs%s+%u+1"%(tc, 2*loopIdx)), src=sgpr(tmpSgpr+1)))
         else:
@@ -479,13 +481,14 @@ class GSUOn(GSU):
                 module.add(SMulI32(dst=sgpr(gsuSgpr), src0=sgpr(tmpSgpr), src1=duBpe, comment="GSU*DepthU*Bpe"))
                 module.add(SAndB32(dst=sgpr(tmpSgpr), src0=sgpr("GSU"), src1=hex(0x8000), comment="SCC = (GSUC == 1) ?"))
                 module.add(SCMovB32(dst=sgpr(gsuSgpr), src=duBpe, comment="DepthU*Bpe if GSUC = 1"))
-                module.add(SMulI32(dst=sgpr(tmpSgpr+0), src0=sgpr(gsuSgpr), src1=stride, \
-                    comment="incr%s%s = %s*DepthU*bpeGR (unrollIdx)"%(tc, loopChar, stride) ))
-                # TODO - this should be mul-H??
-                module.add(SMovB32(
-                    dst=sgpr(tmpSgpr+1), \
-                    src=0, \
-                    comment="(carry)"))
+                # The step is a 64-bit pair. (GSU*)DepthU*Bpe fits 32 bits, its product with lda/ldb does not.
+                if writer.isConstUnitStride(stride):
+                    module.add(SMovB32(dst=sgpr(tmpSgpr+0), src=sgpr(gsuSgpr), \
+                        comment="incr%s%s = DepthU*bpeGR (unrollIdx), unit stride"%(tc, loopChar)))
+                    module.add(SMovB32(dst=sgpr(tmpSgpr+1), src=0, comment="upper word"))
+                else:
+                    module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(tmpSgpr+0), sgpr(tmpSgpr+1), sgpr(gsuSgpr), stride, \
+                        comment="incr%s%s = %s*DepthU*bpeGR (unrollIdx)"%(tc, loopChar, stride)))
                 module.add(VMovB32(
                     dst=vgpr("GlobalReadIncs%s+%u+0"%(tc, 2*loopIdx)), \
                     src=sgpr(tmpSgpr+0)))
