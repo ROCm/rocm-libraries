@@ -1,3 +1,5 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
 # Single-solution logic used by test_narrowed_control_preservation.py.
 # Stock gfx950 asm_full/gfx950/gfx950/Equality/gfx950_Cijk_Ailk_Bljk_BBS_BH_BiasSB_HAS_SAV_UserArgs.yaml,
 # Solutions[6] with default values left out (MT16x16, DepthU 64, TileProcessingStrategy None, GSU 1), as an Equality
