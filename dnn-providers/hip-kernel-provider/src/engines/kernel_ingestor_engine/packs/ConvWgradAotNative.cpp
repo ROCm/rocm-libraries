@@ -43,6 +43,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDw3d.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvIgw3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradDispatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
@@ -407,23 +408,30 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
 std::optional<BoundTokens> graphMatches(const MatchContext& context)
 {
     const auto matched = matchProblem(context);
+    const auto match3d
+        = conv_aot::matchConv3d<data_objects::ConvolutionWrwAttributes,
+                                data_objects::NodeAttributes::ConvolutionWrwAttributes>(
+            context, ARCH, wgrad::WAVE_SIZE);
     if(!matched)
     {
         // A true 3-D graph: bound for the 3-D packs only (every 2-D kernel refuses it).
-        const auto match3d
-            = conv_aot::matchConv3d<data_objects::ConvolutionWrwAttributes,
-                                    data_objects::NodeAttributes::ConvolutionWrwAttributes>(
-                context, ARCH, wgrad::WAVE_SIZE);
         if(match3d && conv_aot::trueConv3dServed(*match3d))
         {
             return conv_aot::bindConv3d(*match3d, {X_TOKEN, DW_TOKEN, DY_TOKEN});
         }
         return std::nullopt;
     }
-    return BoundTokens{{std::string(DY_TOKEN), matched->binding.dy},
+    BoundTokens tokens{{std::string(DY_TOKEN), matched->binding.dy},
                        {std::string(X_TOKEN), matched->binding.x},
                        {std::string(DW_TOKEN), matched->binding.dw},
                        {std::string(PROBLEM_TOKEN), problemTokenValues(*matched)}};
+    // A folded 3-D graph the native-NCDHW implicit-GEMM pack also serves: its kernels read the
+    // 3-D problem, every other one the 2-D problem.
+    if(match3d && conv_igw3d::serves(*match3d))
+    {
+        tokens.emplace(conv_aot::PROBLEM3D_TOKEN, conv_aot::match3dTokenValues(*match3d));
+    }
+    return tokens;
 }
 
 using conv_aot::KernelMetadata;
@@ -554,7 +562,7 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
     try
     {
-        if(conv_dw3d::owns(kernel))
+        if(conv_dw3d::owns(kernel) || conv_igw3d::owns(kernel))
         {
             return std::make_shared<const AotPrepared>();
         }
@@ -824,6 +832,7 @@ bool aotKernelMatches(const MatchContext& context,
 {
     if(const auto admitted = std::max({conv3d_wgrad::admission(bound, kernel),
                                        conv_dw3d::admission(bound, kernel),
+                                       conv_igw3d::admission(bound, kernel),
                                        conv3d_grouped::kernelMatches(bound, kernel)}))
     {
         return *admitted;
@@ -848,6 +857,7 @@ double
     // admitted are scored, so a refusal ranks last.
     if(const auto score = std::max({conv3d_wgrad::fallbackScore(bound, kernel),
                                     conv_dw3d::fallbackScore(bound, kernel),
+                                    conv_igw3d::fallbackScore(bound, kernel),
                                     conv3d_grouped::fallbackScore(bound, kernel)}))
     {
         return *score;
@@ -1409,6 +1419,7 @@ void registerGfx950ConvWgradAotSymbols(SymbolScope<Handle>& scope)
     registerNativeWgradSymbols(scope);
     conv3d_wgrad::registerSymbols(scope);
     conv_dw3d::registerWgradSymbols(scope);
+    conv_igw3d::registerSymbols(scope);
     conv3d_grouped::registerSymbols(scope, conv_aot::Direction::WGRAD);
 }
 

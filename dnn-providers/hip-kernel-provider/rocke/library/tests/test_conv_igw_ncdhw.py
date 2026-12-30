@@ -1,0 +1,181 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The native-NCDHW implicit-GEMM backward-weight kernel: launches, refusals and its AOT
+catalog (CPU only)."""
+
+import dataclasses
+import json
+from pathlib import Path
+
+import pytest
+
+from builders.common.convolution3d_ncdhw_igw import (
+    INSTANCES,
+    Gfx950Conv3dIgwAotSpec,
+    build_gfx950_conv3d_ncdhw_igw_aot,
+    build_gfx950_conv3d_ncdhw_igw_aot_fold,
+    supports_gfx950_conv3d_ncdhw_igw_aot,
+    supports_gfx950_conv3d_ncdhw_igw_aot_fold,
+)
+from kernels.common.conv_igw_ncdhw import (
+    IgwFoldSpec,
+    IgwProblem,
+    IgwSpec,
+    igw_arg_names,
+    igw_arg_values,
+    igw_fold_arg_names,
+    igw_fold_arg_values,
+    igw_pieces,
+    igw_reason,
+)
+
+_BUNDLE = "gfx950_conv_wgrad_aot"
+_DESCRIPTORS = (
+    Path(__file__).resolve().parents[3]
+    / "src/engines/kernel_ingestor_engine/descriptors/rocKE"
+    / _BUNDLE
+)
+
+# (instance, (N, C, K, Di, Hi, Wi, Z, Y, X, sD, sH), grid, threads, int kernargs, the fold's
+# grid and int kernargs): the numbers TestConvIgw3dGeometry.cpp holds the engine's planner to.
+# fmt: off
+LAUNCHES = (
+    (
+        "conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-split",
+        (2, 230, 128, 8, 27, 29, 3, 1, 1, 1, 1),
+        (2, 6, 24),
+        512,
+        (5762880, 3207168, 8478720, 230, 128, 1440720, 0, 6264, 783, 801792, 0, 6264, 783, 2, 8, 8, 783, 783, 52, 1, 2, 13, 24, 2, 6, 1, 0, 1, 1, 991146300, 4, 1431655766, 5, 1, 1, 1431655766, 4),
+        (44, 1, 1),
+        (88320, 24),
+    ),
+    (
+        "conv3d_igw-fp16-f3x1-s2x1-t32x32-k2x64-w2x2-a16-pg1-single",
+        (1, 45, 65, 7, 14, 13, 3, 1, 1, 2, 1),
+        (3, 2, 1),
+        256,
+        (114660, 94640, 17550, 45, 65, 57330, 0, 1274, 182, 47320, 0, 728, 182, 1, 7, 4, 182, 182, 6, 1, 2, 3, 1, 3, 2, 1, 0, 1, 1, 1431655766, 2, 1, 0, 1431655766, 2, 1431655766, 3),
+        None,
+        (),
+    ),
+    (
+        "conv3d_igw-fp16-f3x3-s2x2-t14x128-k4x16-w2x4-a32-pg1-split",
+        (3, 128, 230, 9, 55, 56, 1, 3, 3, 2, 2),
+        (2, 10, 16),
+        512,
+        (21288960, 5409600, 16957440, 128, 230, 3548160, 6160, 27720, 56, 901600, 784, 3920, 28, 3, 55, 28, 56, 28, 210, 5, 7, 2, 16, 2, 10, -1717986918, 3, 613566757, 3, 1, 1, 1, 4, 1, 1, -1717986918, 5),
+        (130, 1, 1),
+        (264960, 16),
+    ),
+    (
+        "conv3d_igw-fp16-f1x1-s2x2-t64x64-k8x8-w2x2-a16-pg2-single",
+        (1, 256, 512, 5, 13, 14, 1, 1, 1, 2, 2),
+        (8, 4, 1),
+        256,
+        (465920, 150528, 262144, 256, 512, 232960, 364, 910, 14, 75264, 49, 147, 7, 1, 13, 7, 14, 7, 3, 3, 1, 1, 1, 8, 4, 1431655766, 2, 1, 0, 1, 0, 1, 0, 1, 3, 1, 5),
+        None,
+        (),
+    ),
+    (
+        "conv3d_igw-fp16-f3x3-s1x1-t16x64-k8x8-w2x2-a16-pg1-single",
+        (1, 65, 130, 1, 14, 14, 1, 3, 3, 1, 1),
+        (3, 5, 1),
+        256,
+        (25480, 50960, 152100, 65, 130, 12740, 196, 196, 14, 25480, 196, 196, 14, 1, 14, 14, 14, 14, 4, 1, 2, 2, 1, 3, 5, 1, 0, 1, 1, 1, 1, 1, 0, 1431655766, 2, 286331154, 4),
+        None,
+        (),
+    ),
+)
+# fmt: on
+
+
+@pytest.mark.parametrize(
+    "label, extents, grid, threads, args, fold_grid, fold_args", LAUNCHES
+)
+def test_launch(label, extents, grid, threads, args, fold_grid, fold_args):
+    spec = Gfx950Conv3dIgwAotSpec(label).kernel_spec()
+    problem = IgwProblem(*extents)
+    assert igw_reason(spec, problem) is None
+    pieces = igw_pieces(spec, problem)
+    assert spec.grid(problem, pieces) == grid
+    assert spec.threads == threads
+    values = igw_arg_values(spec, problem, pieces)
+    assert tuple(values.values()) == args
+    assert list(values) == [n for n, _ in igw_arg_names()[3:]]
+    if spec.split:
+        elements = problem.K * problem.C * spec.taps
+        assert IgwFoldSpec().grid(elements) == fold_grid
+        fold = igw_fold_arg_values(problem, pieces)
+        assert tuple(fold.values()) == fold_args
+        assert list(fold) == [n for n, _ in igw_fold_arg_names()[2:]]
+
+
+@pytest.mark.parametrize("label", INSTANCES)
+def test_builds(label):
+    spec = Gfx950Conv3dIgwAotSpec(label)
+    split = spec.kernel_spec().split
+    assert supports_gfx950_conv3d_ncdhw_igw_aot(spec) == (True, "ok")
+    kernel = build_gfx950_conv3d_ncdhw_igw_aot(spec)
+    assert [p.name for p in kernel.params] == [n for n, _ in igw_arg_names()]
+    assert supports_gfx950_conv3d_ncdhw_igw_aot_fold(spec)[0] == split
+    if split:
+        fold = build_gfx950_conv3d_ncdhw_igw_aot_fold(spec)
+        assert [p.name for p in fold.params] == [n for n, _ in igw_fold_arg_names()]
+
+
+def test_catalog_is_the_descriptors():
+    packed = {}
+    for kind in ("single", "split"):
+        path = _DESCRIPTORS / f"{_BUNDLE}_ncdhw_igw_{kind}_fp16.kdp.json"
+        for kernel in json.loads(path.read_text())["kernelDescriptors"]:
+            launches = kernel.get("sources") or {"conv": kernel["kernel_source"]}
+            assert len(launches) == (2 if kind == "split" else 1)
+            for launch in launches.values():
+                spec = Gfx950Conv3dIgwAotSpec(**launch["spec"])
+                assert spec.kernel_spec().split == (kind == "split")
+                packed[spec.instance_id] = kernel["metadata"]["threads"]
+    assert tuple(sorted(packed, key=packed.get)) == INSTANCES
+    names = {
+        build_gfx950_conv3d_ncdhw_igw_aot(Gfx950Conv3dIgwAotSpec(i)).name
+        for i in INSTANCES
+    }
+    assert len(names) == len(INSTANCES)
+
+
+def test_refusals():
+    depth = Gfx950Conv3dIgwAotSpec(LAUNCHES[0][0]).kernel_spec()
+    good = IgwProblem(*LAUNCHES[0][1])
+    for change in (
+        {"Z": 1},
+        {"Z": 1, "Y": 3, "X": 3},
+        {"Y": 3},
+        {"sH": 2},
+        {"sD": 2},
+        {"dtype": "bf16"},
+        {"C": 0},
+        {"N": 1 << 12, "Hi": 512},
+    ):
+        assert igw_reason(depth, dataclasses.replace(good, **change)), change
+    strided = Gfx950Conv3dIgwAotSpec(LAUNCHES[2][0]).kernel_spec()
+    problem = IgwProblem(*LAUNCHES[2][1])
+    assert igw_reason(strided, dataclasses.replace(problem, sH=1)) == "stride"
+    assert igw_reason(strided, dataclasses.replace(problem, sD=1)) is None
+    # A piece needs a K tile, and every chiplet a piece.
+    few = IgwProblem(1, 64, 64, 1, 28, 28, 1, 3, 3, 1, 2)
+    assert strided.tiles(few) < 8 and igw_pieces(strided, few) == 0
+    # The last tile's shifted columns must start inside the row.
+    wide = IgwSpec(tr=7, tc=7, nc=3, rt=8, ct=8)
+    assert igw_reason(wide, IgwProblem(1, 3, 64, 1, 10, 10, 1, 7, 7)) == (
+        "a filter column leaves the row before its last tile"
+    )
+    for label in (
+        "",
+        INSTANCES[0] + "-x",
+        INSTANCES[0].replace("fp16", "bf16"),
+        INSTANCES[0].replace("x64-k", "x72-k"),
+    ):
+        assert not supports_gfx950_conv3d_ncdhw_igw_aot(Gfx950Conv3dIgwAotSpec(label))[
+            0
+        ]
+    other = Gfx950Conv3dIgwAotSpec(INSTANCES[0])
+    assert not supports_gfx950_conv3d_ncdhw_igw_aot(other, arch="gfx942")[0]
