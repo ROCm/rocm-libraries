@@ -126,11 +126,20 @@ def supportsBiasDataType(dataType) -> bool:
     return dataType.isSingle() or dataType.isBFloat16()
 
 
+def conversionIsAssembly(problemType) -> bool:
+    """Whether the PostGSU<n> kernels, n > 1, of a conversion object (whose problem type
+    names one bias type, BiasDataType) are assembly on SUPPORTED_ISAS, PostGSU32 and
+    PostGSU64 included. It depends on the object alone, not on the BiasDataTypeList of
+    the solution: helper objects of one name are shared by solutions of other lists."""
+    if globalParameters["PostGSUKernelLanguage"] != "Assembly" or not supportsProblemType(problemType):
+        return False
+    return not problemType["UseBias"] or supportsBiasDataType(problemType["BiasDataType"])
+
+
 def asmGlobalSplitUPGR(problemType) -> int:
-    """The largest PostGSU<G> of a problem type on the assembly ISAs: 64 when
-    PostGSUKernelLanguage is Assembly and every PostGSU kernel of the problem type
-    (each bias type) is assembly, else GlobalSplitUPGR. The same for every ISA, so
-    helper kernels shared by solutions of several ISAs agree on it."""
+    """The largest PostGSU<G> the host names for a problem type on the assembly ISAs: 64
+    when PostGSUKernelLanguage is Assembly and every PostGSU kernel of the problem type
+    (each bias type) is assembly, else GlobalSplitUPGR."""
     default = internalParameters["GlobalSplitUPGR"]
     if globalParameters["PostGSUKernelLanguage"] != "Assembly" or not supportsProblemType(problemType):
         return default
@@ -146,9 +155,23 @@ def globalSplitUPGR(problemType, isa) -> int:
     return internalParameters["GlobalSplitUPGR"]
 
 
+def hasMultipleBufferPostGsuKernels(solution) -> bool:
+    """Whether the PostGSU kernels of a solution are the MultipleBuffer PostGSU<n>, n > 1
+    (KernelHelperNaming.initConversionKernelObjects), the ones that may be assembly.
+    SingleBuffer's is PostGSU1, a HIP kernel; AtomicDest, and MultipleBufferSingleKernel
+    without AdaptiveGemmGSUA, have none."""
+    algorithm = solution.get("GlobalSplitUAlgorithm")
+    if algorithm == "MultipleBufferSingleKernel":
+        return solution.get("AdaptiveGemmGSUA", 0) != 0
+    return algorithm not in (None, "SingleBuffer", "AtomicDest")
+
+
 def solutionGlobalSplitUPGR(state) -> int:
-    """globalSplitUPGR of a solution state; GlobalSplitUPGR without its ProblemType or ISA."""
-    if "ProblemType" not in state or "ISA" not in state:
+    """globalSplitUPGR of a solution state. GlobalSplitUPGR unless its PostGSU kernels
+    are the MultipleBuffer ones (the host passes the workgroup size in batch_mode to a
+    solution with a larger one, which a HIP kernel would take for a pointer-array
+    batch mode), or without its ProblemType or ISA."""
+    if "ProblemType" not in state or "ISA" not in state or not hasMultipleBufferPostGsuKernels(state):
         return internalParameters["GlobalSplitUPGR"]
     return globalSplitUPGR(state["ProblemType"], state["ISA"])
 

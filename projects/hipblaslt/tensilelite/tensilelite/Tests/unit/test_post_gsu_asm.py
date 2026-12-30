@@ -15,9 +15,10 @@ import subprocess
 import pytest
 
 from tensilelite.Common.DataType import DataType
+from tensilelite.KernelHelperNaming import initConversionKernelObjects
 from tensilelite.KernelWriterConversionAsm import (
     ASM_GLOBAL_SPLIT_U_PGR, PostGSUAsmSpec, PostGSUAsmWriter, globalSplitUPGR,
-    supportsBiasDataType, supportsProblemType,
+    solutionGlobalSplitUPGR, supportsBiasDataType, supportsProblemType,
 )
 from tensilelite.SolutionStructs.Problem import ProblemType
 
@@ -163,8 +164,8 @@ def test_supported_bias_data_types():
 
 
 def test_global_split_u_pgr(gp_gfx1250, monkeypatch):
-    """PostGSU32/64 exist, and the host names them, only where every PostGSU kernel of
-    the problem type is assembly."""
+    """The host names PostGSU32/64 only where every PostGSU kernel of the problem type
+    is assembly."""
     from tensilelite.Common.GlobalParameters import globalParameters
     fused, plain = ProblemType(dict(_FUSED), False), ProblemType(dict(_PLAIN), False)
     halfBias = ProblemType(dict(_FUSED, BiasDataTypeList=["s", "h"]), False)
@@ -175,3 +176,43 @@ def test_global_split_u_pgr(gp_gfx1250, monkeypatch):
     assert globalSplitUPGR(fused, (9, 5, 0)) == 16
     monkeypatch.setitem(globalParameters, "PostGSUKernelLanguage", "Source")
     assert globalSplitUPGR(fused, GFX1250) == 16
+
+
+@pytest.mark.parametrize("algorithm, adaptive, expected", [
+    ("MultipleBuffer", 0, ASM_GLOBAL_SPLIT_U_PGR),
+    ("MultipleBufferSingleKernel", 1, ASM_GLOBAL_SPLIT_U_PGR),
+    ("MultipleBufferSingleKernel", 0, 16),
+    ("SingleBuffer", 0, 16),
+    ("AtomicDest", 0, 16),
+])
+def test_solution_pgr_follows_its_post_gsu_kernels(gp_gfx1250, monkeypatch, algorithm, adaptive,
+                                                   expected):
+    """Only a solution with the MultipleBuffer PostGSU kernels gets the assembly
+    globalSplitUPGR: the host passes the workgroup size in batch_mode to the kernels of
+    such a solution, and SingleBuffer's PostGSU1, a HIP kernel, would take it for a
+    pointer-array batch mode."""
+    from tensilelite.Common.GlobalParameters import globalParameters
+    monkeypatch.setitem(globalParameters, "PostGSUKernelLanguage", "Assembly")
+    state = {"ProblemType": ProblemType(dict(_FUSED), False), "ISA": list(GFX1250),
+             "GlobalSplitUAlgorithm": algorithm, "AdaptiveGemmGSUA": adaptive}
+    assert solutionGlobalSplitUPGR(state) == expected
+
+
+def test_assembly_only_kernels_follow_the_conversion_object(gfx1250_iim, gp_gfx1250, monkeypatch):
+    """Helper objects of one name are written once, for the first solution that has them,
+    so the PostGSU32/64 of an object depend on its own bias type alone: the f32-bias object
+    of a [s, h] solution has them as that of a [s, b] solution, which names them."""
+    from tensilelite.Common.GlobalParameters import globalParameters
+    monkeypatch.setitem(globalParameters, "PostGSUKernelLanguage", "Assembly")
+    objects = {}
+    for biasTypes in (["s", "h"], ["s", "b"]):
+        solution = {"ProblemType": ProblemType(dict(_FUSED, BiasDataTypeList=biasTypes), False),
+                    "GlobalSplitUAlgorithm": "MultipleBuffer", "AdaptiveGemmGSUA": 0,
+                    "_GlobalAccumulation": "MultipleBuffer", "ActivationFused": True}
+        for ko in initConversionKernelObjects(solution, gfx1250_iim):
+            objects.setdefault(ko.getKernelName(), []).append(ko)
+    for name, kos in objects.items():
+        biasType = kos[0].state["ProblemType"]["BiasDataType"]
+        expected = [(32, True), (64, False)] if supportsBiasDataType(biasType) else []
+        assert all(ko.asmOnlyGsuKernels == expected for ko in kos), name
+    assert any(len(kos) == 2 for kos in objects.values())

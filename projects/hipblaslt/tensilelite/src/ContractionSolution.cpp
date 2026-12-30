@@ -81,32 +81,31 @@ namespace TensileLite
         // assembly (KernelWriterConversionAsm.globalSplitUPGR, gfx1250) has a larger one.
         constexpr size_t HipGlobalSplitUPGR = 16;
 
-        // Whether a solution's PostGSU kernels are the assembly ones.
-        bool asmPostGsuKernels(size_t globalSplitUPGR)
+        // Whether the PostGSU kernel a solution launches for gsu is an assembly one. Where
+        // its globalSplitUPGR is above HipGlobalSplitUPGR, a solution's PostGSU<n>
+        // kernels, n > 1, are assembly (KernelWriterConversionAsm.solutionGlobalSplitUPGR);
+        // PostGSU1, the SingleBuffer one, is HIP for every solution.
+        bool asmPostGsuKernel(size_t globalSplitUPGR, uint32_t gsu)
         {
-            return globalSplitUPGR > HipGlobalSplitUPGR;
+            return globalSplitUPGR > HipGlobalSplitUPGR && gsu > 1;
         }
 
         // Workgroup size of a PostGSU (output conversion) launch of `threads` threads.
         // The PostGSU kernels read it from the hidden argument hidden_group_size_x, so
         // any size runs the same kernel. A launch with few workgroups leaves most CUs
         // idle while each of its CUs reads gsu slices of W: for the assembly PostGSU
-        // kernels (globalSplitUPGR above HipGlobalSplitUPGR), when gsu takes PostGSU16 or
-        // a larger kernel (gsu > 8) and 256-thread workgroups would not give every CU
-        // one, halve the size (down to 64) until they would. Elsewhere, and without
-        // hardware, 256. TENSILE_POSTGSU_WG sets the size, for experiments.
+        // kernels, when gsu takes PostGSU16 or a larger kernel (gsu > 8) and 256-thread
+        // workgroups would not give every CU one, halve the size (down to 64) until they
+        // would. Elsewhere, and without hardware, 256.
         uint32_t postGsuWorkGroupSize(Hardware const* hardware,
                                       size_t          globalSplitUPGR,
                                       size_t          threads,
                                       uint32_t        gsu)
         {
-            static const char* env = std::getenv("TENSILE_POSTGSU_WG");
-            if(env != nullptr)
-                return static_cast<uint32_t>(std::stoul(env));
             constexpr uint32_t maxSize = 256;
             constexpr uint32_t minSize = 64;
             auto const*        gpu     = dynamic_cast<AMDGPU const*>(hardware);
-            if(gpu == nullptr || !asmPostGsuKernels(globalSplitUPGR) || gsu <= 8)
+            if(gpu == nullptr || !asmPostGsuKernel(globalSplitUPGR, gsu) || gsu <= 8)
                 return maxSize;
             auto     cus  = static_cast<size_t>(gpu->computeUnitCount);
             uint32_t size = maxSize;
@@ -4443,9 +4442,10 @@ namespace TensileLite
             ContractionProblemGemm::BATCHMODE batchMode = problem.batchMode();
             // The assembly PostGSU kernels take the workgroup size in batchMode [31:16]
             // (KernelWriterConversionAsm): theirs may be past the preloaded arguments,
-            // as hidden_group_size_x is. The HIP kernels get the batch mode alone.
+            // as hidden_group_size_x is. The HIP kernels get the batch mode alone: they
+            // take any batch_mode but 0 for a pointer-array batch.
             uint32_t packedBatchMode = static_cast<uint32_t>(batchMode);
-            if(asmPostGsuKernels(sizeMapping.globalSplitUPGR))
+            if(asmPostGsuKernel(sizeMapping.globalSplitUPGR, gsu))
             {
                 TENSILE_ASSERT_EXC(workGroupSize > 0 && workGroupSize <= 0xFFFF);
                 packedBatchMode |= workGroupSize << 16;

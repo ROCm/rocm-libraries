@@ -30,7 +30,6 @@ from .KernelWriterBase import KernelWriterBase
 from .Common.Architectures import archMacroNames
 from .Common import INDEX_CHARS, IsaInfo
 from .Common.DataType import DataType
-from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from . import KernelWriterConversionAsm as PostGSUAsm
 
@@ -80,10 +79,11 @@ class KernelWriterConversion(KernelWriterBase):
         self.gsuKernels.append(pgrgsu)
         pgrgsu = int(pgrgsu / 2)
     # (GlobalSplitU, UnrollOnly) of the kernels past GlobalSplitU that exist only in
-    # assembly: PostGSU32 (one batch) and the largest, which reloads.
+    # assembly: PostGSU32 (one batch) and the largest, which reloads. Whether they exist
+    # depends on this object alone (conversionIsAssembly), as its name does.
     self.asmOnlyGsuKernels = []
-    asmPGR = state.get("AsmGlobalSplitUPGR", 0)
-    if self.state["GenPGRPostKernels"] and asmPGR > self.state["GlobalSplitU"]:
+    asmPGR = PostGSUAsm.ASM_GLOBAL_SPLIT_U_PGR
+    if self.state["GenPGRPostKernels"] and PostGSUAsm.conversionIsAssembly(self.state["ProblemType"]):
       gsu = self.state["GlobalSplitU"] * 2
       while gsu <= asmPGR:
         self.asmOnlyGsuKernels.append((gsu, gsu != asmPGR))
@@ -1057,14 +1057,7 @@ class KernelWriterConversion(KernelWriterBase):
     """ISAs on which the current kernel (state["GlobalSplitU"], GroupedGemm) is
     generated in assembly instead of HIP. Only the MultipleBuffer PostGSU<n>
     kernels, n > 1, are candidates."""
-    if globalParameters["PostGSUKernelLanguage"] != "Assembly":
-      return []
-    if self.state["GlobalSplitU"] <= 1:
-      return []
-    problemType = self.state["ProblemType"]
-    if not PostGSUAsm.supportsProblemType(problemType):
-      return []
-    if problemType["UseBias"] and not PostGSUAsm.supportsBiasDataType(problemType["BiasDataType"]):
+    if self.state["GlobalSplitU"] <= 1 or not PostGSUAsm.conversionIsAssembly(self.state["ProblemType"]):
       return []
     return [isa for isa in self.isaInfoMap if tuple(isa) in PostGSUAsm.SUPPORTED_ISAS]
 

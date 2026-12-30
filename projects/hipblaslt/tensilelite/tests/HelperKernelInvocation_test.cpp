@@ -138,3 +138,31 @@ TEST(HelperKernelInvocation, AssemblyPostGsuKernelsTakeTheWorkGroupSizeInBatchMo
         EXPECT_EQ(launch(m, n, gsu, 16).first, 0u) << m << "x" << n << " gsu " << gsu;
     }
 }
+
+// A SingleBuffer solution launches PostGSU1 whatever its gsu, a HIP kernel for every
+// solution: it gets the batch mode alone, which it compares with 0 for a strided batch,
+// and 256-thread workgroups, even with a globalSplitUPGR of the assembly kernels.
+TEST(HelperKernelInvocation, SingleBufferPostGsuKernelGetsTheBatchModeAlone)
+{
+    ContractionSolution solution;
+    solution.sizeMapping.globalSplitUPGR    = 64;
+    solution.sizeMapping.globalAccumulation = 1;
+    AMDGPU gfx1250(AMDGPU::Processor::gfx1250, 256, "gfx1250");
+    for(int16_t gsu : {4, 64})
+    {
+        auto problem
+            = ContractionProblemGemm::GEMM(false, false, 48, 80, 256, 48, 256, 48, 1.0, false, 1);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setAlphaType(rocisa::DataType::Float);
+        problem.setBetaType(rocisa::DataType::Float);
+        problem.setParams().setGSU(gsu);
+        ContractionInputs inputs;
+        auto              kernel
+            = solution.generateOutputConversionCall<true>(problem, inputs, {}, 1, 1, &gfx1250);
+        EXPECT_NE(kernel.kernelName.find("_PostGSU1_"), std::string::npos) << kernel.kernelName;
+        EXPECT_EQ(uint32_t(KernelArguments::const_iterator(kernel.args, "batchMode")), 0u)
+            << "gsu " << gsu;
+        EXPECT_EQ(kernel.workGroupSize.x, 256u) << "gsu " << gsu;
+    }
+}
