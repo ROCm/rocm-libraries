@@ -1,12 +1,14 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "argument_model.hpp"
 #include "hipblaslt_arguments.hpp"
 #include "hipblaslt_bench_options.hpp"
 #include <cstdint>
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -149,6 +151,109 @@ namespace
             EXPECT_THROW(hipblaslt_bench_options::apply_icache_rotate(), std::invalid_argument)
                 << "--icache_rotate " << copies;
             EXPECT_EQ(getEnv(kRotateEnv), std::nullopt) << "--icache_rotate " << copies;
+        }
+    }
+
+    constexpr const char* kPrefetchEnv = "HIPBLASLT_LAUNCH_PREFETCH_AB";
+
+    // --launch_prefetch_AB sets the library's HIPBLASLT_LAUNCH_PREFETCH_AB. Each test
+    // restores the option and the variable.
+    class HostUnitBenchLaunchPrefetchAB : public ::testing::Test
+    {
+        std::string                saved_option = hipblaslt_bench_options::launch_prefetch_AB();
+        std::optional<std::string> saved_env    = getEnv(kPrefetchEnv);
+
+        void TearDown() override
+        {
+            hipblaslt_bench_options::launch_prefetch_AB() = saved_option;
+            setEnv(kPrefetchEnv, saved_env);
+        }
+
+    protected:
+        // The option as given on the command line, "" for a command line without it.
+        static void apply(std::string const& option)
+        {
+            hipblaslt_bench_options::launch_prefetch_AB() = option;
+            hipblaslt_bench_options::apply_launch_prefetch_AB();
+        }
+    };
+
+    TEST_F(HostUnitBenchLaunchPrefetchAB, smoke_ValueSetsTheLibraryVariable)
+    {
+        setEnv(kPrefetchEnv, std::nullopt);
+        // Each value replaces the one before it, and "0" turns off what the environment turns on.
+        for(const char* value : {"1", "2", "0"})
+        {
+            apply(value);
+            EXPECT_EQ(getEnv(kPrefetchEnv), std::optional<std::string>(value));
+            EXPECT_EQ(hipblaslt_bench_options::launch_prefetch_AB(), value);
+        }
+    }
+
+    // Without the option the variable stays as it is, and the results carry its value if the
+    // library takes it.
+    TEST_F(HostUnitBenchLaunchPrefetchAB, smoke_NoOptionLeavesTheEnvironmentAlone)
+    {
+        setEnv(kPrefetchEnv, std::nullopt);
+        apply("");
+        EXPECT_EQ(getEnv(kPrefetchEnv), std::nullopt);
+        EXPECT_EQ(hipblaslt_bench_options::launch_prefetch_AB(), "");
+
+        for(const char* value : {"0", "1", "2"})
+        {
+            setEnv(kPrefetchEnv, std::string(value));
+            apply("");
+            EXPECT_EQ(getEnv(kPrefetchEnv), std::optional<std::string>(value));
+            EXPECT_EQ(hipblaslt_bench_options::launch_prefetch_AB(), value);
+        }
+        for(const char* ignored : {"3", "2d", "on"})
+        {
+            setEnv(kPrefetchEnv, std::string(ignored));
+            apply("");
+            EXPECT_EQ(getEnv(kPrefetchEnv), std::optional<std::string>(ignored));
+            EXPECT_EQ(hipblaslt_bench_options::launch_prefetch_AB(), "") << ignored;
+        }
+    }
+
+    // The results have a column for the value once there is one, 0 included.
+    TEST_F(HostUnitBenchLaunchPrefetchAB, smoke_ResultsCarryTheValue)
+    {
+        // What the results of one GEMM have in that column.
+        auto const column = []() -> std::optional<std::string> {
+            Arguments arg;
+            arg.init();
+            hipblaslt_internal_ostream out;
+            std::string                none;
+            ArgumentModel<e_transA>{}.log_args(
+                HIP_R_32F, out, 0, 0, 0, none, none, none, none, arg, 0, 0, 1.0, 1.0);
+            std::istringstream lines(out.str());
+            std::string        names, values, name, value;
+            std::getline(lines, names);
+            std::getline(lines, values);
+            std::istringstream nameList(names), valueList(values);
+            while(std::getline(nameList, name, ',') && std::getline(valueList, value, ','))
+                if(name == "launch_prefetch_AB")
+                    return value;
+            return std::nullopt;
+        };
+
+        setEnv(kPrefetchEnv, std::nullopt);
+        apply("");
+        EXPECT_EQ(column(), std::nullopt);
+        for(const char* value : {"0", "1", "2"})
+        {
+            apply(value);
+            EXPECT_EQ(column(), std::optional<std::string>(value));
+        }
+    }
+
+    TEST_F(HostUnitBenchLaunchPrefetchAB, smoke_UnknownValueIsRejectedWithoutSettingTheVariable)
+    {
+        setEnv(kPrefetchEnv, std::nullopt);
+        for(const char* value : {"3", "-1", "1d", "2d", "01", "on", " 1"})
+        {
+            EXPECT_THROW(apply(value), std::invalid_argument) << value;
+            EXPECT_EQ(getEnv(kPrefetchEnv), std::nullopt) << value;
         }
     }
 }

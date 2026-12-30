@@ -272,6 +272,10 @@ public:
         if(hipblaslt_bench_options::icache_rotate() > 0)
             print("icache_rotate", hipblaslt_bench_options::icache_rotate());
 
+        // Only when it is set, for the same reason.
+        if(!hipblaslt_bench_options::launch_prefetch_AB().empty())
+            print("launch_prefetch_AB", hipblaslt_bench_options::launch_prefetch_AB());
+
         if(arg.timing)
             log_perf(name_list,
                      value_list,

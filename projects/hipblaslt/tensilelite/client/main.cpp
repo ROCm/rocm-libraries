@@ -1002,6 +1002,12 @@ int main(int argc, const char* argv[])
     std::cout << std::endl << "srand seed is set to " << seed << std::endl << std::endl;
     srand(seed);
 
+    // The runs that a log is compared with may differ in this alone.
+    if(std::getenv("HIPBLASLT_LAUNCH_PREFETCH_AB") != nullptr)
+        std::cout << "HIPBLASLT_LAUNCH_PREFETCH_AB: "
+                  << static_cast<int>(DataPrefetch::currentMode()) << std::endl
+                  << std::endl;
+
     // Timing buffer is initialized before the problem factory so timers inside it work.
     auto const preCalibration = TimingClock::now();
     initTimingBuffer();

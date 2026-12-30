@@ -39,6 +39,7 @@
 #include <Tensile/SolutionLibrary_fwd.hpp>
 #include <Tensile/Tensile_fwd.hpp>
 
+#include <Tensile/DataPrefetch.hpp>
 #include <Tensile/KernelArguments.hpp>
 #include <Tensile/geom.hpp>
 
@@ -145,6 +146,9 @@ namespace TensileLite
         // Helper kernels (beta-only, output conversion, reduction) are in the
         // helper code object, not the solution's that codeObjectFile names.
         bool isHelperKernel = false;
+
+        // What to load into GL2 before the kernel starts.
+        DataPrefetch::Regions dataPrefetch;
     };
 
     /**

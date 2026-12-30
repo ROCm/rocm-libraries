@@ -50,12 +50,22 @@ struct Arguments;
 // device, before the first GEMM. 0 leaves the environment as it is, and takes a valid value
 // already there into icache_rotate, so the run reports the copies the library uses. A positive
 // icache_rotate adds an icache_rotate column to the results.
+//
+// launch_prefetch_AB makes every GEMM launch ask the command processor to load the first rows of
+// A and B into GL2 before the kernel starts (gfx1250). apply_launch_prefetch_AB rejects a value
+// other than 0, 1 and 2 and sets HIPBLASLT_LAUNCH_PREFETCH_AB, which the library reads when it
+// first sets up a device, before the first GEMM. An empty string, the default, leaves the
+// environment as it is, and takes a valid value already there into launch_prefetch_AB. A value, 0
+// included, adds a launch_prefetch_AB column to the results.
 namespace hipblaslt_bench_options
 {
     // Same limit as the library's for HIPBLASLT_ICACHE_ROTATE_COPIES.
     constexpr int32_t icache_rotate_max = 1024;
     int32_t&          icache_rotate();
     void              apply_icache_rotate();
+
+    std::string& launch_prefetch_AB();
+    void         apply_launch_prefetch_AB();
 
     int32_t&     cotenant_cus();
     int32_t&     cotenant_max_occupancy();

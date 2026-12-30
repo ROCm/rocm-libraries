@@ -751,6 +751,16 @@ try
          "Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 (default) leaves the value as it is. "
          "Each copy takes device memory for every code object loaded.")
 
+        ("launch_prefetch_AB",
+         value<std::string>(&hipblaslt_bench_options::launch_prefetch_AB())->default_value(""),
+         "With every GEMM launch, ask the command processor to load the first rows of A and B into "
+         "GL2 before the kernel starts (gfx1250). This loads data, not instructions, and the "
+         "kernel is the same. "
+         "0: off. 1: one contiguous range per matrix (1-D), the form that has an effect with "
+         "current firmware. 2: one burst per row if the rows take more than 512 KB (2-D), for "
+         "firmware that loads every burst. "
+         "Sets HIPBLASLT_LAUNCH_PREFETCH_AB; without the option it keeps its value (unset is off).")
+
         ("dump_matrix",
         value<bool>(&arg.dump_matrix)->default_value(false),
         "Dump input and output matrices to a file.")
@@ -809,6 +819,9 @@ try
     // The results carry the count in their icache_rotate column; HIPBLASLT_LOG_LEVEL=4
     // also has the library log it.
     hipblaslt_bench_options::apply_icache_rotate();
+
+    // The same for the prefetch at launch, in the launch_prefetch_AB column.
+    hipblaslt_bench_options::apply_launch_prefetch_AB();
 
     // Reject misuse rather than silently ignore, so a misconfigured run never
     // reports mislabeled numbers. The --adaptive_* options require --adaptive;

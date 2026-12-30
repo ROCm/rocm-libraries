@@ -2328,6 +2328,101 @@ namespace TensileLite
         }
     }
 
+    DataPrefetch::Regions ContractionSolution::dataPrefetch(DataPrefetch::Mode       mode,
+                                                            Problem const&           problem,
+                                                            ContractionInputs const& inputs,
+                                                            Hardware const&          hardware,
+                                                            LaunchOrder const&       order) const
+    {
+        // The id of an AMDGPU is its processor.
+        if(mode == DataPrefetch::Mode::Off
+           || hardware.id() != static_cast<size_t>(AMDGPU::Processor::gfx1250))
+            return {};
+        auto const& gpu = static_cast<AMDGPU const&>(hardware);
+        if(gpu.maxDataPrefetchRegions() < 2)
+            return {};
+
+        // inputs.a and inputs.b have to be the plain matrices the kernel reads.
+        if(!problemType.stridedBatched || problemType.groupedGemm
+           || problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY
+           || problemType.sparse || problemType.swizzleTensorA || problemType.swizzleTensorB
+           || problemType.fusedA2A != FusedA2A::Disabled || sizeMapping.depthU == 0)
+            return {};
+
+        // K has to be contiguous in both: A[K, M, batch], B[K, N, batch].
+        auto const& bound = problem.boundIndices();
+        auto const& freeA = problem.freeIndicesA();
+        auto const& freeB = problem.freeIndicesB();
+        auto const& batch = problem.batchIndices();
+        if(bound.size() != 1 || freeA.size() != 1 || freeB.size() != 1 || batch.size() != 1
+           || bound[0].a != 0 || bound[0].b != 0 || bound[0].aMirror || bound[0].bMirror
+           || freeA[0].i != 1 || freeB[0].i != 1 || batch[0].a != 2 || batch[0].b != 2
+           || problem.a().strides()[0] != 1 || problem.b().strides()[0] != 1
+           || problem.transposeC01())
+            return {};
+
+        // The kernel reads neither matrix if K or alpha is 0; they may even be null then.
+        size_t const M = problem.freeSizeA(0);
+        size_t const N = problem.freeSizeB(0);
+        size_t const K = problem.boundSize(0);
+        if(M == 0 || N == 0 || K == 0
+           || (!problem.getParams().deviceScalarAlpha() && CompareValue(inputs.alpha, (double)0)))
+            return {};
+
+        // The work-groups that run at once. A persistent launch has no more of them than that, and
+        // each goes on with other tiles.
+        size_t const fitting = static_cast<size_t>(gpu.computeUnitCount)
+                               * static_cast<size_t>(std::max(sizeMapping.CUOccupancy, 1));
+        size_t       count   = std::min(fitting, order.workGroups);
+        // With fewer than two tiles per work-group, Stream-K splits all of them from the start.
+        size_t const batches = order.tiles.z;
+        size_t const tiles   = order.tiles.x * order.tiles.y * batches;
+        bool const   splits  = sizeMapping.isStreamK() && tiles < 2 * order.workGroups
+                             && tiles != order.workGroups;
+        if(splits)
+            count = std::max(count, tiles);
+        DataPrefetch::FirstTiles const first
+            = DataPrefetch::firstTiles(count,
+                                       {order.tiles.x, order.tiles.y},
+                                       batches,
+                                       order.gsu,
+                                       {sizeMapping.macroTile.x, sizeMapping.macroTile.y},
+                                       {sizeMapping.clusterDim.x, sizeMapping.clusterDim.y},
+                                       order.wgm);
+
+        // Of a row, the first two K tiles. StaggerU starts some work-groups up to
+        // (StaggerU - 1) << shift tiles further in, and GSU > 1 or a split tile all along K.
+        size_t firstK = K;
+        if(order.gsu <= 1 && !splits)
+        {
+            size_t tilesK = 2;
+            if(order.staggerU > 1)
+                tilesK += (order.staggerU - 1) << order.staggerUStrideShift;
+            firstK = std::min(K, tilesK * sizeMapping.depthU);
+        }
+
+        auto operand = [&](TensorDescriptor const& t,
+                           void const*             base,
+                           size_t                  rows,
+                           size_t                  firstRows) {
+            auto const bytes
+                = [&](size_t elements) { return multiplyElementSize(elements, t.elementBytes()); };
+            return DataPrefetch::Operand{.base         = base,
+                                         .rows         = rows,
+                                         .rowBytes     = bytes(K),
+                                         .stride       = bytes(t.strides()[1]),
+                                         .firstRows    = std::min(rows, firstRows),
+                                         .firstBytes   = bytes(firstK),
+                                         .batches      = batches,
+                                         .batchStride  = batches > 1 ? bytes(t.strides()[2]) : 0,
+                                         .firstBatches = first.batches};
+        };
+        return DataPrefetch::regions(
+            mode,
+            operand(problem.a(), inputs.a, M, first.last.m * sizeMapping.macroTile.x),
+            operand(problem.b(), inputs.b, N, first.last.n * sizeMapping.macroTile.y));
+    }
+
     // Temporary: restored from develop. Builds the kernarg buffer via the
     // hand-written per-feature path (singleCallArgs) rather than the generic
     // CustomKernel.args iteration in generateCustomCall. Used for all
@@ -2490,6 +2585,21 @@ namespace TensileLite
                                             autoStaggerUStrideShift,
                                             autoGsuVal,
                                             ntab);
+            }
+
+            if(auto const mode = DataPrefetch::currentMode(); mode != DataPrefetch::Mode::Off)
+            {
+                auto const& wg  = rv.numWorkGroups;
+                rv.dataPrefetch = dataPrefetch(mode,
+                                               problem,
+                                               inputs,
+                                               hardware,
+                                               {.tiles               = problemNumGroupTiles,
+                                                .workGroups          = wg.x * wg.y * wg.z,
+                                                .wgm                 = autoWGM,
+                                                .gsu                 = gsu,
+                                                .staggerU            = autoStaggerU,
+                                                .staggerUStrideShift = autoStaggerUStrideShift});
             }
         }
         singleCallArgs<T_Debug, true>(problem,

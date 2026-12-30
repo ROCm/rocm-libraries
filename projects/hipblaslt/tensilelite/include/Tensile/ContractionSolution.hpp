@@ -694,6 +694,25 @@ namespace TensileLite
         // Always true for other kernels.
         bool                 clusterLaunchGridFits(Problem const&  problem,
                                                    Hardware const& hardware) const;
+
+        // What decides which work-groups of a launch start first.
+        struct LaunchOrder
+        {
+            dim3     tiles; // along M, N and the batch, without GSU and cluster padding
+            size_t   workGroups; // of the whole launch
+            int32_t  wgm                 = 1;
+            uint32_t gsu                 = 1;
+            size_t   staggerU            = 0;
+            size_t   staggerUStrideShift = 0;
+        };
+
+        // The parts of A and B to load into GL2 before a launch of this solution starts, all
+        // unused where that does not apply. Holds every rule but the arithmetic (DataPrefetch.hpp).
+        DataPrefetch::Regions dataPrefetch(DataPrefetch::Mode       mode,
+                                           Problem const&           problem,
+                                           ContractionInputs const& inputs,
+                                           Hardware const&          hardware,
+                                           LaunchOrder const&       order) const;
         origami::reduction_t getSKReduction(Problem const& problem, Hardware const& hardware) const;
         size_t               getSKGrid(Problem const&       problem,
                                        Hardware const&      hardware,

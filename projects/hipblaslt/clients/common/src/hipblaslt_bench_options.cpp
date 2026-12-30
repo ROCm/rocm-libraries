@@ -5,6 +5,7 @@
  *
  *******************************************************************************/
 #include "hipblaslt_bench_options.hpp"
+#include <Tensile/DataPrefetch.hpp>
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -162,5 +163,35 @@ namespace hipblaslt_bench_options
 #endif
         if(failed != 0)
             throw std::runtime_error("--icache_rotate: cannot set HIPBLASLT_ICACHE_ROTATE_COPIES");
+    }
+
+    std::string& launch_prefetch_AB()
+    {
+        static std::string v;
+        return v;
+    }
+
+    void apply_launch_prefetch_AB()
+    {
+        std::string const& value = launch_prefetch_AB();
+        if(value.empty())
+        {
+            // As for icache_rotate: report what the library does with the variable alone.
+            const char* env = std::getenv("HIPBLASLT_LAUNCH_PREFETCH_AB");
+            if(env != nullptr && TensileLite::DataPrefetch::parseMode(env))
+                launch_prefetch_AB() = env;
+            return;
+        }
+
+        if(!TensileLite::DataPrefetch::parseMode(value))
+            throw std::invalid_argument("--launch_prefetch_AB must be 0, 1 or 2");
+#ifdef _WIN32
+        int const failed = _putenv_s("HIPBLASLT_LAUNCH_PREFETCH_AB", value.c_str());
+#else
+        int const failed = setenv("HIPBLASLT_LAUNCH_PREFETCH_AB", value.c_str(), 1);
+#endif
+        if(failed != 0)
+            throw std::runtime_error(
+                "--launch_prefetch_AB: cannot set HIPBLASLT_LAUNCH_PREFETCH_AB");
     }
 }

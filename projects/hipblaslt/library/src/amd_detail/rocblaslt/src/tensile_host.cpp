@@ -67,6 +67,7 @@
 #include <Tensile/ContractionProblem_Detail.hpp>
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/Contractions.hpp>
+#include <Tensile/DataPrefetch.hpp>
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/Debug.hpp>
 #include <Tensile/EmbeddedLibrary.hpp>
@@ -1339,6 +1340,14 @@ namespace
         return copies > 0 ? "--icache_rotate " + std::to_string(copies) : std::string();
     }
 
+    // The same for the prefetch of A and B at launch; empty when it is off. A grouped GEMM
+    // never has one.
+    std::string benchLaunchPrefetchOption()
+    {
+        int const mode = static_cast<int>(TensileLite::DataPrefetch::currentMode());
+        return mode > 0 ? "--launch_prefetch_AB " + std::to_string(mode) : std::string();
+    }
+
     inline void logBenchFromTensileDataGemm(const TensileLite::ContractionProblemGemm& problem,
                                             const TensileLite::ContractionInputs&      inputs,
                                             const int&     solutionIndex,
@@ -1460,6 +1469,7 @@ namespace
             tensileActivationtType_to_bench_string(problem.getParams().activationEnum()),
             flush ? "--flush" : "",
             benchIcacheRotateOption(),
+            benchLaunchPrefetchOption(),
             "--any_stride",
             "--rotating",
             rotatingBufferSize,
@@ -3822,6 +3832,15 @@ namespace
                             << " extra copies of each code object" << std::endl;
                         log_info(__func__, msg.str());
                     }
+                }
+
+                if(int const mode = static_cast<int>(TensileLite::DataPrefetch::currentMode());
+                   mode > 0 && (get_logger_layer_mode() & rocblaslt_layer_mode_log_info))
+                {
+                    std::ostringstream msg;
+                    msg << "Prefetch of A and B at launch on device " << device
+                        << ": HIPBLASLT_LAUNCH_PREFETCH_AB=" << mode << std::endl;
+                    log_info(__func__, msg.str());
                 }
 
                 // Initialize the adapter and possibly the library
