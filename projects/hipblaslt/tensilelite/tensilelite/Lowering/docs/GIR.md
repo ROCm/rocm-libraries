@@ -411,13 +411,17 @@ check.
 
 `build_contract(prog)` in `Lowering/gir/frame_contract.py` projects the
 contract from the CFG, `EdgeAttr`, `TripDomains`, and the shared accesses. It
-has no GIR CFG topology in its output.
+returns a `ProgramFrame`: the `FrameContract` for StinkyTofu, and the actions,
+accesses and per-trip advances that the emitter and the `.gir` text read.
+Every transition between two blocks with an action is one of its `cfgEdges`, so
+StinkyTofu refuses a kernel whose branches differ from the GIR CFG.
 
 - It does not make a guard from a block role or a label.
 - It refuses a branch arm on a later edge when no trip of that arm can take
   the edge and still reach an exit (`TripDomains.live`).
-- `install_frame_contract(prog, stModule)` installs the contract as a struct.
-  Production uses only this call.
+- `install_frame_contract(prog, stModule)` installs the contract as a struct
+  through `install_contract`. That helper and the `FrameContract` type live in
+  `Lowering/gir/st_contract.py`. Production uses only this call.
 
 The record layout, the `.stir` text, and the StinkyTofu use of the contract are
 in
@@ -529,5 +533,6 @@ the accepted-solution manifest and ELF `.text` for each YAML and each
 5. `BlockRole` annotates. Body conversion does not read it.
 6. The GIR does not import Theta or LoopIR, and does not read LoopIR after the
    lowering.
-7. The frame contract has no GIR CFG topology and no role-based guard.
+7. The frame contract states the CFG only as edges between anchors, for
+   StinkyTofu's edge check, and has no role-based guard.
 8. Fences, barriers, memory tokens, and waits belong to StinkyTofu.
