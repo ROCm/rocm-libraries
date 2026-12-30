@@ -1,0 +1,131 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Native-NCDHW implicit-GEMM backward-weight instances of the gfx950 conv AOT engine.
+
+One instance is one :class:`~kernels.common.conv_igw_ncdhw.IgwSpec`, launched on the
+graph's own tensors. Its ``instance_id`` holds everything the build and the engine's
+launch read::
+
+    conv3d_igw-<dtype>-f<rows>x<cols>-s<row>x<col>-t<C>x<K>-k<rows>x<pixels>-w<m>x<n>
+        -a<atom M>-pg<p>-<single|split>
+
+``f3x1`` spans the depth planes, every other filter an image. A ``split`` instance is two
+launches: ``conv`` writes one partial per piece of the reduction into a workspace, ``fold``
+adds them up. ``ConvIgw3dGeometry.hpp`` parses the same string. :data:`INSTANCES` is the
+shipped catalog; the descriptors are written by
+``projects/hipdnn/tools/IngestorGenerator/tools/make_conv3d_igw_kdp.py``.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from kernels.common.conv_igw_ncdhw import (
+    IgwFoldSpec,
+    IgwSpec,
+    build_igw_fold,
+    build_igw_ncdhw,
+    igw_reason,
+)
+from rocke.core.ir import KernelDef
+
+_ARCH = "gfx950"
+_ID = re.compile(
+    r"conv3d_igw-(fp16)-f([1-7])x([1-7])-s([12])x([12])-t(\d+)x(\d+)-k(\d+)x(\d+)"
+    r"-w(\d+)x(\d+)-a(16|32)-pg(\d+)-(single|split)"
+)
+_ATOMS = {16: (16, 16, 32), 32: (32, 32, 16)}
+
+INSTANCES = (
+    "conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-single",
+    "conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-split",
+    "conv3d_igw-fp16-f3x1-s2x1-t32x32-k2x64-w2x2-a16-pg1-single",
+    "conv3d_igw-fp16-f3x1-s2x1-t32x64-k2x112-w2x2-a16-pg1-split",
+    "conv3d_igw-fp16-f3x3-s1x1-t16x64-k8x8-w2x2-a16-pg1-single",
+    "conv3d_igw-fp16-f3x3-s2x2-t14x128-k4x16-w2x4-a32-pg1-split",
+    "conv3d_igw-fp16-f1x1-s2x2-t64x64-k8x8-w2x2-a16-pg2-single",
+    "conv3d_igw-fp16-f1x1-s2x2-t32x128-k16x16-w2x4-a16-pg1-split",
+)
+
+
+@dataclass(frozen=True)
+class Gfx950Conv3dIgwAotSpec:
+    """One instance; ``dtype`` and ``wave_size`` restate what the engine's
+    matcher reads and must agree with ``instance_id``."""
+
+    instance_id: str
+    dtype: str = "fp16"
+    wave_size: int = 64
+
+    def kernel_spec(self) -> IgwSpec:
+        m = _ID.fullmatch(self.instance_id)
+        if m is None:
+            raise ValueError(f"not a conv3d_igw instance id: {self.instance_id!r}")
+        tr, tc, sr, sc, nc, tn, rt, ct, wm, wn, atom, ahead = map(int, m.groups()[1:13])
+        split = m.group(14) == "split"
+        return IgwSpec(
+            tr=tr,
+            tc=tc,
+            sr=sr,
+            sc=sc,
+            nc=nc,
+            tile_n=tn,
+            rt=rt,
+            ct=ct,
+            warp_m=wm,
+            warp_n=wn,
+            atom=_ATOMS[atom],
+            ahead=ahead,
+            split=split,
+            local=split,
+            out=True,
+            depth=(tr, tc) == (3, 1),
+            dtype=m.group(1),
+        )
+
+
+def supports_gfx950_conv3d_ncdhw_igw_aot(
+    spec: Gfx950Conv3dIgwAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for :func:`build_gfx950_conv3d_ncdhw_igw_aot`."""
+    if arch != _ARCH:
+        return False, f"conv3d_igw instances are packaged for {_ARCH}, not {arch!r}"
+    try:
+        kernel_spec = spec.kernel_spec()
+    except ValueError as exc:
+        return False, str(exc)
+    if (kernel_spec.dtype, 64) != (spec.dtype, spec.wave_size):
+        return False, "dtype or wave size disagrees with the instance id"
+    why = igw_reason(kernel_spec, None, arch)
+    return why is None, why or "ok"
+
+
+def build_gfx950_conv3d_ncdhw_igw_aot(
+    spec: Gfx950Conv3dIgwAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The convolution launch of an instance."""
+    ok, why = supports_gfx950_conv3d_ncdhw_igw_aot(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid conv3d_igw instance: {why}")
+    return build_igw_ncdhw(spec.kernel_spec(), arch=arch)
+
+
+def supports_gfx950_conv3d_ncdhw_igw_aot_fold(
+    spec: Gfx950Conv3dIgwAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for :func:`build_gfx950_conv3d_ncdhw_igw_aot_fold`."""
+    ok, why = supports_gfx950_conv3d_ncdhw_igw_aot(spec, arch=arch)
+    if ok and not spec.kernel_spec().split:
+        return False, "a single-launch instance has no fold"
+    return ok, why
+
+
+def build_gfx950_conv3d_ncdhw_igw_aot_fold(
+    spec: Gfx950Conv3dIgwAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The launch that adds a ``split`` instance's partials up into dW."""
+    ok, why = supports_gfx950_conv3d_ncdhw_igw_aot_fold(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid conv3d_igw instance: {why}")
+    return build_igw_fold(IgwFoldSpec(dtype=spec.dtype), arch=arch)
