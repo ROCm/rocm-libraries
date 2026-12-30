@@ -123,6 +123,7 @@ namespace hipblaslt_bench
             fields.add("transB", std::string(1, arg.transB));
             fields.add("grouped_gemm", arg.grouped_gemm);
             fields.add("batch_count", arg.batch_count);
+            fields.add("batch_mode", arg.batch_mode);
             dimension("m", arg.M);
             dimension("n", arg.N);
             dimension("k", arg.K);
@@ -136,6 +137,8 @@ namespace hipblaslt_bench
             dimension("stride_d", arg.stride_d);
             fields.add("alpha", arg.alpha);
             fields.add("beta", arg.beta);
+            fields.add("scaleAlpha_vector", arg.scaleAlpha_vector);
+            fields.add("device_scalar_alpha", arg.device_scalar_alpha);
             fields.add("a_type", hip_datatype_to_string(arg.a_type));
             fields.add("b_type", hip_datatype_to_string(arg.b_type));
             fields.add("c_type", hip_datatype_to_string(arg.c_type));
@@ -150,7 +153,10 @@ namespace hipblaslt_bench
             fields.add("swizzle_b", arg.swizzle_b);
             fields.add("activation_type", hipblaslt_activation_type_to_string(arg.activation_type));
             fields.add("bias_vector", arg.bias_vector);
+            fields.add("bias_source", hipblaslt_bias_source_to_string(arg.bias_source));
             fields.add("bias_type", hip_datatype_to_string(arg.bias_type));
+            fields.add("use_e", arg.use_e);
+            fields.add("gradient", arg.gradient);
             fields.add("aux_type", hip_datatype_to_string(arg.aux_type));
             fields.add("c_equal_d", arg.c_equal_d);
             fields.add("uniform_summation_order", arg.uniform_summation_order);
