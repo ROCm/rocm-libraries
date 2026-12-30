@@ -1122,9 +1122,29 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     wait != virtualWaits.anchorWaits.end() &&
                     wait->second.tensorCount != waitcnt::WaitCountSpec::kUnused;
 
-                const bool dropsUnwaitedRaw = !hasTensorWait &&
-                                              ownedKinds(candidate).contains(GirHazardKind::RAW) &&
-                                              allRawAreTensor(candidate);
+                bool dropsUnwaitedRaw = !hasTensorWait &&
+                                        ownedKinds(candidate).contains(GirHazardKind::RAW) &&
+                                        allRawAreTensor(candidate);
+                if (dropsUnwaitedRaw) {
+                    // Only retire a RAW barrier when another barrier still covers every cross-agent
+                    // RAW hazard it owns: a bare tail wait relaxes tensorcnt without synchronizing
+                    // waves across the workgroup.
+                    auto covered = markerCoverage.find(candidate);
+                    if (covered != markerCoverage.end()) {
+                        Markers without = markers;
+                        without.erase(candidate);
+                        const GirPlanFenceCoverage& withoutPlan = coverageCache.update(without);
+                        for (size_t h = 0; h < hazards.hazards.size(); ++h) {
+                            const GirFrameHazard& hazard = hazards.hazards[h];
+                            if (!hazard.crossAgent || hazard.kind != GirHazardKind::RAW) continue;
+                            if (!coversHazard(covered->second, hazard)) continue;
+                            if (withoutPlan.byHazard[h].hasUnfencedPath) {
+                                dropsUnwaitedRaw = false;
+                                break;
+                            }
+                        }
+                    }
+                }
                 if (dropsUnwaitedRaw) {
                     auto covered = markerCoverage.find(candidate);
                     if (covered != markerCoverage.end()) {

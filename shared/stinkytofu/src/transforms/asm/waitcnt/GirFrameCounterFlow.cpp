@@ -681,6 +681,21 @@ bool forwardReaches(BasicBlock* from, BasicBlock* to) {
     return false;
 }
 
+bool reachesWithout(BasicBlock* from, BasicBlock* to, BasicBlock* stop) {
+    std::set<BasicBlock*> seen{from};
+    std::deque<BasicBlock*> work{from};
+    while (!work.empty()) {
+        BasicBlock* here = work.front();
+        work.pop_front();
+        for (BasicBlock* successor : here->getSuccessors()) {
+            if (successor == to) return true;
+            if (successor == stop) continue;
+            if (seen.insert(successor).second) work.push_back(successor);
+        }
+    }
+    return false;
+}
+
 /// May a wait at the end of \p arm answer for the paths through it into \p block?
 ///
 /// Every path from \p arm into \p block runs that wait, so the requirement is covered; a path
@@ -718,6 +733,20 @@ PromotionPlan derivePromotions(const RequirementMap& requirements, const Decisio
         for (const auto& [pred, need] : summary.byPred) {
             if (!pred || need >= common) continue;
             if (!covers(*pred) || !armOnlyReaches(pred, block)) {
+                valid = false;
+                break;
+            }
+            // A block that still reaches a looser arm before the join is a shared fork, not an
+            // exclusive arm: draining there would retire copies before the looser arm runs.
+            bool reachesLooserArm = false;
+            for (const auto& [other, otherNeed] : summary.byPred) {
+                if (other && other != pred && otherNeed > need &&
+                    reachesWithout(pred, other, block)) {
+                    reachesLooserArm = true;
+                    break;
+                }
+            }
+            if (reachesLooserArm) {
                 valid = false;
                 break;
             }

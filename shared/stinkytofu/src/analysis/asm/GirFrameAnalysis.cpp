@@ -1225,8 +1225,7 @@ GirHazardFenceCover coverOfHazard(CoverageGraph& graph, const GirFrameHazard& ha
                 }
                 break;
             }
-            if (!(isFence(*inst) || isBarrier(*inst) || (alsoFences && alsoFences(*inst))))
-                continue;
+            if (!(isBarrier(*inst) || (alsoFences && alsoFences(*inst)))) continue;
             // A signal is only the name of a completed split fence. If this path reaches its
             // consumer before the matching wait, keep the preceding completed fence as owner.
             if (opensPair(*inst) && end != std::numeric_limits<size_t>::max()) {
