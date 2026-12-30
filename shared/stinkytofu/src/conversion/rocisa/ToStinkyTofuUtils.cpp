@@ -292,6 +292,11 @@ void LogicalLeaf::setGirActionData(uint64_t actionId, uint64_t anchorAction, Gir
             stinkytofu::girActionOf(GirActionData{actionId, anchorAction, kind, accesses});
 }
 
+void LogicalLeaf::clearGirActionData() {
+    if (rocisaInst) rocisaInst->clearGirActionData();
+    if (logicalInst) logicalInst->giraction.reset();
+}
+
 std::shared_ptr<GirActionData> LogicalLeaf::getGirActionData() const {
     return rocisaInst ? rocisaInst->getGirActionData() : nullptr;
 }
@@ -2047,6 +2052,10 @@ static GirActionData girActionOf(const rocisa::GirActionData& src) {
                   static_cast<uint8_t>(GirActionKind::Tensor));
     static_assert(static_cast<uint8_t>(rocisa::GirActionKind::Wmma) ==
                   static_cast<uint8_t>(GirActionKind::Wmma));
+    static_assert(static_cast<uint8_t>(rocisa::GirActionKind::Fence) ==
+                  static_cast<uint8_t>(GirActionKind::Fence));
+    static_assert(static_cast<uint8_t>(rocisa::GirActionKind::Anchor) ==
+                  static_cast<uint8_t>(GirActionKind::Anchor));
     return GirActionData{src.actionId, src.anchorAction, static_cast<GirActionKind>(src.kind),
                          std::move(accesses)};
 }

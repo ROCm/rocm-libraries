@@ -303,6 +303,7 @@ namespace rocisa
                                                         uint64_t                      anchorAction,
                                                         GirActionKind                 kind,
                                                         const std::vector<GirAccess>& accesses);
+        void                           clearGirActionData();
         std::shared_ptr<GirActionData> getGirActionData() const;
 
         // Mutable waitcnt accessors (logical-IR migration, §7.5 -- first MUTABLE
