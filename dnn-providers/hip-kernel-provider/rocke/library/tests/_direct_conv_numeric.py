@@ -114,9 +114,12 @@ def launch_direct_kernel(
     block: tuple[int, int, int],
     direction: str = "fwd",
     dtype: str | None = None,
+    planes: int | None = None,
 ) -> None:
     """Launch ``artifact`` with ``problem``'s direct-conv ``direction``
     kernargs over the three device ``buffers`` (ABI order), and wait for it.
+    ``planes``: the depth of the volumes a ``volume`` kernel addresses, which it
+    reads as the ``p_groups`` kernarg.
 
     ``dtype`` is the activation / filter element type of the launch signature;
     it defaults to ``problem``'s storage dtype (a spec that carries its own
@@ -126,6 +129,8 @@ def launch_direct_kernel(
         *(buffer.data_ptr() for buffer in buffers),
         *(buffer.nbytes for buffer in buffers),
     )
+    if planes is not None:
+        values["p_groups"] = planes
     launcher = KernelLauncher(
         hsaco=artifact.hsaco,
         kernel_name=artifact.kernel_name,

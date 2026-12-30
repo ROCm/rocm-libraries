@@ -134,6 +134,7 @@ from kernels.common.conv_direct_nchw_common import (
     max_operand_bytes,
     tail_end_load,
     tail_in,
+    volume_image,
 )
 
 # Widest halo (columns per side) the multi-run halo staging takes.
@@ -251,6 +252,14 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
     # 3-D stem's depth taps, which one later launch sums and rounds once.
     # Not with tap_gemm / w_tail (their epilogues read or write dX in dtype).
     fp32_out: bool = False
+    # The images are the planes of NCDHW volumes, dY read and dX written in
+    # place (DirectNchwFwdSpec.volume): the plane count is the p_groups
+    # kernarg. w_tail serves every Wo and c_mask every K (also with w_kcyx).
+    volume: bool = False
+    # volume: split the K chunks over this many workgroups per dX tile; each
+    # writes an fp32 slab of a packed [split_c, *dX] workspace bound to D,
+    # folded into dX by direct_split_reduce (an elementwise sum).
+    split_c: int = 1
 
     def __post_init__(self) -> None:
         if self.tg_kchunks == 0:
@@ -362,7 +371,15 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
             else 1 if self.tap_gemm else ceil_div(p.total_c, self.tile_c)
         )
         n = ceil_div(wp, self.tile_j) * ceil_div(hp, self.tile_i) * p.N * c_tiles
-        return (n, 1, 1)
+        return (n * self.split_c, 1, 1)
+
+    @property
+    def workspace_bytes(self) -> int:
+        """The fp32 slabs of a ``split_c`` launch."""
+        if self.split_c == 1:
+            return 0
+        p = self.problem
+        return 4 * self.split_c * p.N * p.total_c * p.H * p.W
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -388,6 +405,8 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
             f"ng{self.tg_ng}" if self.tg_ng else "",
             f"kc{self.tg_kchunks}" if self.tg_kchunks != 1 else "",
             "fo" if self.fp32_out else "",
+            f"sc{self.split_c}" if self.split_c > 1 else "",
+            "vol" if self.volume else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -395,6 +414,12 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
         p = self.problem
         if (self.tg_ng or self.tg_kchunks != 1) and not self.tap_gemm:
             raise ValueError("tg_ng / tg_kchunks take tap_gemm")
+        if self.volume and (self.tap_gemm or self.fp32_out or self.grouped):
+            raise ValueError("volume: no tap_gemm / fp32_out / grouped")
+        if self.split_c not in (1, 2, 4, 8, 16) or (
+            self.split_c > 1 and not self.volume
+        ):
+            raise ValueError("split_c must be 1/2/4/8/16 and needs volume")
         if self.fp32_out and (self.tap_gemm or self.w_tail):
             raise ValueError("fp32_out: no tap_gemm / w_tail")
         if self.tap_gemm:
@@ -416,13 +441,15 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
         check_nchw_problem(p, grouped=self.grouped)
         self.check_tiling("tile_c", self.tile_c)
         if self.w_kcyx and (
-            self.c_mask or self.row_bands or (p.cpg * p.KH * p.KW) % _ALIGN
+            (self.c_mask and not self.volume)
+            or self.row_bands
+            or (p.cpg * p.KH * p.KW) % _ALIGN
         ):
             raise ValueError("w_kcyx: no c_mask / row_bands, C * KH * KW % 8 == 0")
         if self.c_mask:
             if self.c_tail:
                 raise ValueError("c_mask and c_tail are exclusive")
-            if not p.kpg % _ALIGN:
+            if not p.kpg % _ALIGN and not self.volume:
                 raise ValueError(
                     f"c_mask binaries serve K % {_ALIGN} != 0 only (K {p.kpg})"
                 )
@@ -436,8 +463,12 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
                 raise ValueError(f"c_tail: K {p.kpg} must be a multiple of {_ALIGN}")
         elif p.kpg % self.ck:
             raise ValueError(f"K {p.kpg} not divisible by ck {self.ck}")
+        if not self.c_mask and (p.kpg // self.ck) % self.split_c:
+            raise ValueError(f"K / ck not divisible by split_c {self.split_c}")
+        if self.workspace_bytes > _OOB_BASE:
+            raise ValueError("split_c workspace must fit below the masked offset")
         if self.w_tail:
-            if not p.Wo % _ALIGN:
+            if not p.Wo % _ALIGN and not self.volume:
                 raise ValueError(
                     f"w_tail binaries serve Wo % {_ALIGN} != 0 only (Wo {p.Wo})"
                 )
@@ -517,6 +548,8 @@ def build_direct_conv_nchw_dgrad(
     RB = spec.row_bands
     DH = p.dil_h
     WK = spec.w_kcyx
+    VOL = spec.volume
+    SC = spec.split_c
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -545,6 +578,12 @@ def build_direct_conv_nchw_dgrad(
     dy_n_stride = b.mul(K_img, dy_k_stride)
     dx_c_stride = b.mul(p_Hi, p_Wi)
     dx_n_stride = b.mul(C_img, dx_c_stride)
+    if VOL:
+        # Channel strides span the volume's planes; *_plane one plane.
+        dy_plane, dx_plane = dy_k_stride, dx_c_stride
+        n_planes = params["p_groups"]
+        dy_k_stride = b.mul(dy_plane, n_planes)
+        dx_c_stride = b.mul(dx_plane, n_planes)
     # Channel stride of the repacked weights: K, padded to weight_k_align.
     if CM:
         K_W = b.mul(
@@ -579,7 +618,14 @@ def build_direct_conv_nchw_dgrad(
         n_ctg = n_ct
         n_ct = b.mul(n_ctg, params["p_groups"])
     wgid = b.block_id_x()
-    if WT:
+    if SC > 1:
+        # Split index outermost: wgid = s_idx * tiles + tile.
+        n_wg = b.mul(b.mul(n_ct, b.mul(n_jt, n_it)), params["p_N"])
+        s_idx = b.div(wgid, n_wg)
+        wgid = b.mod(wgid, n_wg)
+        if WT:
+            wgid = b.sub(b.sub(n_wg, c1), wgid)
+    elif WT:
         # Tiles in reverse: the tiles that hold the dX of dY's last element
         # (tail_end_fix) start first, off the tail of the grid.
         n_wg = b.mul(b.mul(n_ct, b.mul(n_jt, n_it)), params["p_N"])
@@ -599,7 +645,10 @@ def build_direct_conv_nchw_dgrad(
     j0 = b.mul(j_tile, b.const_i32(TJ))
     c_base = b.mul(c_tile, b.const_i32(TC))
 
-    dy_img = b.mul(n_img, dy_n_stride)
+    if VOL:
+        dy_img = volume_image(b, n_img, n_planes, dy_n_stride, dy_plane)
+    else:
+        dy_img = b.mul(n_img, dy_n_stride)
     if GR:
         # The group's dY channel planes.
         dy_img = b.add(dy_img, b.mul(b.mul(grp, K), dy_k_stride))
@@ -757,10 +806,20 @@ def build_direct_conv_nchw_dgrad(
         )
     if CT:
         stage.w_red_in = w_kin
+        stage.w_row_mask = CM
     assert not WT or len(x_rem) == len(stage.x_units)
     assert not CT or (
         len(x_kg) == len(stage.x_units) and len(w_kin) == len(stage.w_meta)
     )
+
+    def dx_image() -> Value:
+        """Element offset of the workgroup's dX image (in its split-C slab)."""
+        if not VOL:
+            return b.mul(n_img, dx_n_stride)
+        img = volume_image(b, n_img, n_planes, dx_n_stride, dx_plane)
+        if SC > 1:
+            img = b.add(img, b.mul(s_idx, b.mul(params["p_N"], dx_n_stride)))
+        return img
 
     def tail_end_fix() -> None:
         """``w_tail``, Wo odd: dY's last element read as zero (tail_end_load).
@@ -795,10 +854,12 @@ def build_direct_conv_nchw_dgrad(
         )
         if GR:
             hit = b.land(hit, b.cmp_eq(grp, b.sub(params["p_groups"], c1)))
+        if SC > 1:
+            hit = b.land(hit, b.cmp_eq(s_idx, b.const_i32(SC - 1)))
         with b.scf_if(hit):
             b.sync(fence="workgroup")  # the epilogue's stores
             dy = b.cast_to_f32(tail_end_load(b, dtype, dy_rsrc, params["A_bytes"]))
-            dx_img = b.mul(n_img, dx_n_stride)
+            dx_img = dx_image()
             # Every wave does all the items, by lane (nothing per thread kept
             # live across the main loop for it): the loads and the sums
             # before a barrier, the stores after, so the waves store the
@@ -851,16 +912,20 @@ def build_direct_conv_nchw_dgrad(
                     b.add(dx_img, b.mul(c_row, dx_c_stride)), b.add(b.mul(h, p_Wi), w)
                 )
                 items.append((ok, w_el, x_el))
+            eb_x = b.const_i32(4) if SC > 1 else c_eb
             for q in range(0, len(items), 8):
                 batch = items[q : q + 8]
-                xs = [b.select(ok, b.mul(xe, c_eb), oob) for ok, _we, xe in batch]
+                xs = [b.select(ok, b.mul(xe, eb_x), oob) for ok, _we, xe in batch]
                 ws = [
                     b.buffer_load(w_fix, b.select(ok, b.mul(we, c_eb), oob), c0, io)
                     for ok, we, _xe in batch
                 ]
-                xv = [b.buffer_load(dx_rsrc, o, c0, io) for o in xs]
+                xv = [b.buffer_load(dx_rsrc, o, c0, _F32 if SC > 1 else io) for o in xs]
                 outs = []
                 for wv, cur in zip(ws, xv):
+                    if SC > 1:
+                        outs.append(b.fadd(cur, b.fmul(dy, b.cast_to_f32(wv))))
+                        continue
                     out = b.fadd(b.cast_to_f32(cur), b.fmul(dy, b.cast_to_f32(wv)))
                     outs.append(
                         b.trunc_f32_to_bf16(out)
@@ -870,7 +935,9 @@ def build_direct_conv_nchw_dgrad(
                 b.s_waitcnt(vmcnt=0)
                 b.sync(fence="workgroup")  # every wave's loads before a store
                 for o, out in zip(xs, outs):
-                    if dtype == "bf16":
+                    if SC > 1:
+                        b.buffer_store_f32(dx_rsrc, o, c0, out)
+                    elif dtype == "bf16":
                         b.buffer_store_bf16(dx_rsrc, o, c0, out)
                     else:
                         b.buffer_store_f16(dx_rsrc, o, c0, out)
@@ -929,15 +996,18 @@ def build_direct_conv_nchw_dgrad(
                                             xf[key], wf[(tap, mt)], accs[ix]
                                         )
 
-    accs_out = stage.chunk_loop(n_acc, K, emit_mfmas, iv_name="k_iter", c_tail=CT)
+    split = (s_idx, SC) if SC > 1 else None
+    accs_out = stage.chunk_loop(
+        n_acc, K, emit_mfmas, iv_name="k_iter", c_tail=CT, split=split
+    )
 
     # ---- epilogue: NCHW, w-contiguous vector stores -----------------------
     c_wave = b.add(c_base, b.mul(wave_m, b.const_i32(MT_W * AT)))
     i_wave = b.add(i0, b.mul(wave_n, b.const_i32(ROWS_W)))
-    dx_img = b.mul(n_img, dx_n_stride)
+    dx_img = dx_image()
     lane_j = b.mul(lane_hi, b.const_i32(4))
     VW = 4 * S  # elements per lane per quad
-    F32 = spec.fp32_out
+    F32 = spec.fp32_out or SC > 1
     c_oeb = b.const_i32(4) if F32 else c_eb
     for mt in range(MT_W):
         c_out = b.add(b.add(c_wave, b.const_i32(mt * AT)), lane_lo)
@@ -954,8 +1024,7 @@ def build_direct_conv_nchw_dgrad(
                 row_off = b.add(c_off, b.mul(h, p_Wi))
                 for cb in range(NCB):
                     vals_pw = [
-                        accs_out[acc_idx[(ph, pw, row, cb, mt)]]
-                        for pw in range(S)
+                        accs_out[acc_idx[(ph, pw, row, cb, mt)]] for pw in range(S)
                     ]
                     if not F32:
                         vals_pw = [_trunc_f32(b, dtype, v) for v in vals_pw]
