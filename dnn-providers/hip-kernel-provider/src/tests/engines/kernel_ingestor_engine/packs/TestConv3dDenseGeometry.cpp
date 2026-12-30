@@ -78,6 +78,12 @@ TEST(TestConv3dDenseGeometry, PlansMatchRocke)
         {"fwd-kw16=3-wp=7-c32=true", problem(1, 6, 322, 96, 96), {{920, 552960, 0}}},
         {"fwd-kw16=1-wp=7-c32=true-k_small=true", problem(1, 6, 322, 96, 3), {{920, 184320, 0}}},
         {"fwd-kw16=1-wp=8-c32=true-k_small=true", problem(1, 6, 322, 96, 3), {{800, 184320, 0}}},
+        {"fwd-kw16=1-wp=4-c32=true-k_small=true-k1w=true",
+         problem(1, 6, 322, 96, 3),
+         {{800, 92160, 0}}},
+        {"fwd-kw16=1-wp=4-c32=true-k_small=true-k1w=true",
+         problem(1, 6, 322, 96, 96),
+         std::nullopt},
         {"dgrad-kw16=3-wp=8-k4w=true", problem(1, 6, 162, 192, 192), {{756, 1990656, 0}}},
         {"dgrad-kw16=3-wp=6-k4w=true", problem(1, 6, 162, 192, 192), {{972, 1990656, 0}}},
         {"dgrad-kw16=2-wp=7", problem(1, 6, 162, 192, 192), {{1296, 1990656, 0}}},
@@ -175,7 +181,9 @@ TEST(TestConv3dDenseGeometry, RefusesForeignLabels)
                              "fwd-kw16=2-wp=10-split=0",
                              "fwd-kw16=2-wp=1x",
                              "fwd-kw16=2-wp=10-nope=1",
-                             "fwd-kw16=2-wp=10-k_small=true"})
+                             "fwd-kw16=2-wp=10-k_small=true",
+                             "fwd-kw16=2-wp=7-k1w=true",
+                             "fwd-kw16=1-wp=4-k4w=true-k_small=true-k1w=true"})
     {
         EXPECT_FALSE(instance(knobs).has_value()) << knobs;
     }

@@ -47,16 +47,17 @@ struct Instance
     bool chunk = false;
     bool c32 = false;
     bool kSmall = false;
+    bool k1w = false;
     bool zs = false;
 
     int64_t tileK() const
     {
-        return 16 * kw16 * (k4w ? 4 : 2);
+        return 16 * kw16 * (k4w ? 4 : k1w ? 1 : 2);
     }
 
     int64_t tileRows() const
     {
-        return k4w ? wp : 2 * wp;
+        return wp * (k4w ? 1 : k1w ? 4 : 2);
     }
 };
 
@@ -101,6 +102,7 @@ inline std::optional<Instance> parseInstance(std::string_view label)
                      : name == "chunk"   ? &instance.chunk
                      : name == "c32"     ? &instance.c32
                      : name == "k_small" ? &instance.kSmall
+                     : name == "k1w"     ? &instance.k1w
                      : name == "zs"      ? &instance.zs
                                          : nullptr;
         int64_t* number = name == "kw16"    ? &instance.kw16
@@ -130,8 +132,10 @@ inline std::optional<Instance> parseInstance(std::string_view label)
         = instance.wp >= 4 && instance.wp <= (instance.kw16 == 3 ? 8 : 11)
           && !(instance.kw16 == 3 && instance.wp == 8 && (instance.chunk || !instance.k4w));
     const bool stacked = !instance.zs || (!instance.c32 && instance.split == 1);
-    return tile && rows && stacked && instance.split >= 1 ? std::optional<Instance>(instance)
-                                                          : std::nullopt;
+    const bool waves = !instance.k1w || (instance.kSmall && !instance.k4w);
+    return tile && rows && stacked && waves && instance.split >= 1
+               ? std::optional<Instance>(instance)
+               : std::nullopt;
 }
 
 /// One launch: its grid in workgroups, its workgroup's x extent and its i32 kernargs, in
