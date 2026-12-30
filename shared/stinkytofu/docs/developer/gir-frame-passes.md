@@ -78,8 +78,9 @@ raw-fence at=loop:2 tensor=1 action=11
 ```
 
 It only reads the analyses and records no `GirFenceCoverage`, so it changes no
-code. An uncovered cross-agent hazard means the frame and the kernel's own
-barriers disagree.
+code. For a kernel written without the loop model, TensileLite's `FrameDiff`
+reads these records: an uncovered cross-agent hazard means the frame and the
+kernel's own barriers disagree.
 
 `GirLowerToMemTokenPass` turns the contract into memory tokens and removes it.
 A token names an LDS buffer by its index, shared by every operand, along the

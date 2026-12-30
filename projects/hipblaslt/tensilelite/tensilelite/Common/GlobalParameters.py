@@ -269,7 +269,9 @@ globalParameters["CMakeCFlags"] = ""  # pass flags to cmake
 globalParameters["AsanBuild"] = False  # build with asan
 #globalParameters["SaveTemps"] = False  # Generate intermediate results of hip kernels
 globalParameters["KeepBuildTmp"] = False  # If true, do not remove artifacts in build_tmp
-globalParameters["OutputLoopIR"] = False  # If true, also dump the LoopModel θ-IR to a sibling ir/ dir
+# If true, also dump a LoopModel kernel's θ-IR and GIR to a sibling ir/ dir, and the GIR view of the
+# frame of a kernel the GIR frame recorder describes (Components/GirFrame/LegacyDump.girText).
+globalParameters["OutputLoopIR"] = False
 globalParameters["LoopModelIRVerify"] = False  # Set True for verifying LoopModel IR.
 globalParameters["LoopModelIRVerifyOnly"] = False  # Verify LoopModel IR without emitting assembly.
 globalParameters["GIRScheduleDumpPath"] = ""  # Directory for editable per-kernel GIR schedules.
@@ -500,6 +502,12 @@ globalParameters["StinkyTofuCostOutputDir"] = ""
 # <StinkyTofuCostOutputDir>/<kernel>/ra/, or ./<kernel>/ra/ when that is unset.
 # Changes no code, so it is global rather than part of the kernel name.
 globalParameters["StinkyTofuRegisterAllocationDump"] = False
+
+# GIR frame differential dump, for the kernels the GIR frame recorder describes. Each kernel writes
+# the frame TensileLite derived to <dir>/<kernel>.frontend.gfd, and StinkyTofu writes what it
+# derived from the contract to <dir>/<kernel>.backend.gfd; Components/GirFrame/FrameDiff.py
+# compares the two. Changes no code, so it is global rather than part of the kernel name.
+globalParameters["StinkyTofuGirFrameDumpDir"] = ""
 
 # Memory-token stream dump. Each kernel writes <dir>/<kernel>.tokens: every LDS instruction, with
 # or without a token, and every other instruction carrying one, in program order. The baseline for
