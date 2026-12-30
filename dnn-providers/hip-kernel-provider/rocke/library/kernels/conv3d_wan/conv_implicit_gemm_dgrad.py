@@ -128,6 +128,10 @@ from kernels.conv3d_wan._conv_implicit_gemm_common import (
 # ---------------------------------------------------------------------
 
 
+#: The spare rows of a padded KPackedRowLoader tile.
+_KPACK_PAD_ROWS = 64
+
+
 @dataclass(frozen=True)
 class KPackedRowLoader:
     """Global -> LDS loader of a ``(rows=n, cols=k)`` tile whose global run
@@ -157,6 +161,11 @@ class KPackedRowLoader:
     # (consecutive lanes read consecutive load_vec runs of one k row: whole
     # cache lines per load; the stores then need a row swizzle).
     n_fast: bool = False
+    # A tile whose units do not split evenly over the threads: every thread takes
+    # the rounded-up count, the surplus units read nothing and store into the
+    # PAD_ROWS spare rows behind the last k group's rows (the caller allocates
+    # them). Off (default): byte-identical.
+    pad: bool = False
 
     @staticmethod
     def fits(tile_rows, tile_cols, block_size, load_vec, kpack) -> bool:
@@ -181,7 +190,10 @@ class KPackedRowLoader:
         c_kg = b.const_i32(k_groups)
         out = []
         n_chunks = self.tile_rows // self.load_vec
-        for e in range(units // self.block_size):
+        per_thread = units // self.block_size
+        if self.pad:
+            per_thread = -(-units // self.block_size)
+        for e in range(per_thread):
             u = b.add(b.const_i32(e * self.block_size), tid)
             if self.n_fast:
                 kg = b.div(u, b.const_i32(n_chunks))
@@ -189,12 +201,22 @@ class KPackedRowLoader:
             else:
                 nc = b.div(u, c_kg)
                 kg = b.sub(u, b.mul(nc, c_kg))
-            out.append(
-                (
-                    b.mul(nc, b.const_i32(self.load_vec)),
-                    b.mul(kg, b.const_i32(self.kpack)),
+            row = b.mul(nc, b.const_i32(self.load_vec))
+            col = b.mul(kg, b.const_i32(self.kpack))
+            if self.pad:
+                # The lanes of a wave store the spare rows side by side.
+                spare = b.land(u, b.const_i32(_KPACK_PAD_ROWS // self.load_vec - 1))
+                inside = b.cmp_lt(u, b.const_i32(units))
+                row = b.select(
+                    inside,
+                    row,
+                    b.add(
+                        b.const_i32(self.tile_rows),
+                        b.mul(spare, b.const_i32(self.load_vec)),
+                    ),
                 )
-            )
+                col = b.select(inside, col, b.const_i32((k_groups - 1) * self.kpack))
+            out.append((row, col))
         return out
 
     def load_global(self, b: IRBuilder, *, tid: Value, descriptor, rsrc: Value):
@@ -211,6 +233,9 @@ class KPackedRowLoader:
                     b, row, b.add(col, b.const_i32(j)) if j else col
                 )
                 off_b = b.mul(off, c_eb)
+                if self.pad:
+                    inside = b.cmp_lt(row, b.const_i32(self.tile_rows))
+                    valid = inside if valid is None else b.land(valid, inside)
                 if valid is not None:
                     off_b = b.select(valid, off_b, c_oob)
                 vs.append(
@@ -2130,6 +2155,15 @@ class DgradConvSpec:
     # resets itself). Sum order fixed, so still bitwise deterministic.
     # Default 0; tags ``pbd<n>``.
     pp_box_det: int = 0
+    # With pp_box_det 1: 1 = the slots live in a buffer of their own, the last
+    # kernarg ``ws_ptr`` (slot 0 at its start), not behind the record table, so
+    # the table stays read-only. Tags ``pbw``. Default 0: byte-identical.
+    pp_box_ws: int = 0
+    # tapk_pp_bslab: a B tile whose b_kpack units do not split evenly over the
+    # threads (96 x 32 on 512 threads). 1 = the surplus units read nothing and
+    # store into spare rows (KPackedRowLoader.pad). Tags ``bpd``. Default 0:
+    # byte-identical.
+    b_kp_pad: int = 0
     # (epi_lds_barriers, declared with the x-halo knobs above, also covers
     # pp_boxes: the first epilogue barrier does not wait for the
     # ping-pong loop's last over-fetched global loads, nor an m-chunk for the
@@ -2468,6 +2502,8 @@ class DgradConvSpec:
                 "pbl": self.pp_boxes in (7, 77, 8, 9),
                 f"pbo{self.pp_box_order}": self.pp_box_order > 0,
                 f"pbd{self.pp_box_det}": self.pp_box_det > 0,
+                "pbw": self.pp_box_ws == 1,
+                "bpd": self.b_kp_pad == 1,
                 # Last, and only when set. The name carries no dtype, and on
                 # gfx950 a TF32 atom shares its shape with the bf16 one, so the
                 # cache would otherwise collide an fp32-storage TF32 kernel
@@ -3003,6 +3039,8 @@ def _pp_streamk_conflict(spec: DgradConvSpec) -> str:
     ):
         # (a pp_boxes binary serves groups == 1 only, as the split box store)
         return "pp_box_det is 0..4 and needs pp_boxes, split_k > 1, wave64 16x16 MFMA atoms"
+    if spec.pp_box_ws not in (0, 1) or (spec.pp_box_ws and spec.pp_box_det != 1):
+        return "pp_box_ws is 0 or 1 and needs pp_box_det 1"
     if spec.pp_sk_mode and not spec.pp_streamk:
         return "pp_sk_mode needs pp_streamk"
     if not spec.pp_streamk:
@@ -3040,7 +3078,22 @@ def _tapk_prefetch_conflict(spec: DgradConvSpec) -> str:
         if spec.pipeline == "wavelet":
             return "b_kpack is not supported with pipeline='wavelet'"
         vb = _dgrad_b_load_vec(spec)
-        if not KPackedRowLoader.choose_vec(
+        if spec.b_kp_pad:
+            if (
+                spec.b_kp_pad != 1
+                or not spec.tapk_pp_bslab
+                or spec.tapk_pp_epi
+                or spec.tile_n % 2
+                or spec.tile_k % spec.b_kpack
+                or KPackedRowLoader.choose_vec(
+                    spec.tile_n, spec.tile_k, spec.block_size, vb, spec.b_kpack
+                )
+            ):
+                return (
+                    "b_kp_pad is 0 or 1 and needs tapk_pp_bslab, no tapk_pp_epi and "
+                    "an uneven B tile"
+                )
+        elif not KPackedRowLoader.choose_vec(
             spec.tile_n, spec.tile_k, spec.block_size, vb, spec.b_kpack
         ):
             return (
@@ -3353,6 +3406,8 @@ def _dgrad_lds_charge(spec: DgradConvSpec) -> tuple[int, int, int]:
     if spec.tapk_xhalo and spec.xh_b_kpad and not spec.lds_k_outer:
         _b_shape = (_b_shape[0], spec.tile_k + spec.xh_b_kpad)
     _b_rows = _b_copies * _b_shape[0]
+    if spec.b_kp_pad:
+        _b_rows += -(-_KPACK_PAD_ROWS * 4 // _b_shape[1])
     if spec.tapk_xhalo and spec.xh_b_wide:
         # One stacked tile of the X taps plus load_vec junk rows.
         _b_rows = spec.problem.X * spec.tile_n + _xh_b_junk_rows(spec)
@@ -4393,7 +4448,8 @@ def _build_tilde_dgrad(
                         PtrType(I32, "global"),
                         noalias=True,
                         readonly=not (
-                            (_psk_fixup or spec.pp_box_det) and name == "sub_gemm_buf"
+                            (_psk_fixup or (spec.pp_box_det and not spec.pp_box_ws))
+                            and name == "sub_gemm_buf"
                         ),
                         align=4,
                     )
@@ -4401,6 +4457,11 @@ def _build_tilde_dgrad(
             )
         ),
     )
+    box_ws_ptr = None
+    if spec.pp_box_ws:
+        box_ws_ptr = b.param(
+            "ws_ptr", PtrType(F32, "global"), noalias=True, writeonly=True, align=16
+        )
     dY = params["dY"]
     W = params["W"]
     dX = params["dX"]
@@ -4631,7 +4692,7 @@ def _build_tilde_dgrad(
             b.mul(num_sub_gemms_param, b.const_i32(_RECORD_FIELDS + _MAGIC_FIELDS)),
             num_sub_gemms_param,
         )
-        if spec.pp_box_det:
+        if spec.pp_box_det and not spec.pp_box_ws:
             # pp_box_det: the header words (workspace and counter offsets)
             # precede the row tables (pp_box_det_pack).
             _rm_tab = b.add(_rm_tab, b.const_i32(2))
@@ -4852,7 +4913,12 @@ def _build_tilde_dgrad(
     elif spec.tapk_pp_bslab:
         # tapk_pp_bslab: K0 slabs of tile_n rows x 4 elements.
         B_smem = b.smem_alloc(
-            ir_dtype_b, (block_k // 4 * block_n, 4), name_hint="B_smem"
+            ir_dtype_b,
+            (
+                block_k // 4 * block_n + (_KPACK_PAD_ROWS if spec.b_kp_pad else 0),
+                4,
+            ),
+            name_hint="B_smem",
         )
     else:
         B_smem = b.smem_alloc(ir_dtype_b, b_shape, name_hint="B_smem")
@@ -5306,13 +5372,18 @@ def _build_tilde_dgrad(
             tile_rows=block_n,
             tile_cols=block_k,
             block_size=threads,
-            load_vec=KPackedRowLoader.choose_vec(
-                block_n,
-                block_k,
-                threads,
-                min(load_vec_b, 2) if spec.tapk_pp_bslab == 2 else load_vec_b,
-                spec.b_kpack,
+            load_vec=(
+                2
+                if spec.b_kp_pad
+                else KPackedRowLoader.choose_vec(
+                    block_n,
+                    block_k,
+                    threads,
+                    min(load_vec_b, 2) if spec.tapk_pp_bslab == 2 else load_vec_b,
+                    spec.b_kpack,
+                )
             ),
+            pad=spec.b_kp_pad == 1,
             kpack=spec.b_kpack,
             elem_dtype=ir_dtype_b,
             n_fast=spec.tapk_pingpong >= 3,
@@ -5742,13 +5813,22 @@ def _build_tilde_dgrad(
         n_w = spec.warp_m * spec.warp_n
         tile_elems = block_m * block_n
         _eb = 2 if spec.pp_box_det == 2 else 4  # slot element bytes
-        ws = make_buffer_resource(b, sub_gemm_buf, num_bytes=b.const_i32(0x7FFFFFF0))
-        ws_word = b.readfirstlane(
-            b.global_load_i32(
-                sub_gemm_buf,
-                b.mul(num_sub_gemms_param, b.const_i32(_RECORD_FIELDS + _MAGIC_FIELDS)),
+        if box_ws_ptr is not None:
+            ws = make_buffer_resource(b, box_ws_ptr, num_bytes=b.const_i32(0x7FFFFFF0))
+            ws_word = c0
+        else:
+            ws = make_buffer_resource(
+                b, sub_gemm_buf, num_bytes=b.const_i32(0x7FFFFFF0)
             )
-        )
+            ws_word = b.readfirstlane(
+                b.global_load_i32(
+                    sub_gemm_buf,
+                    b.mul(
+                        num_sub_gemms_param,
+                        b.const_i32(_RECORD_FIELDS + _MAGIC_FIELDS),
+                    ),
+                )
+            )
         wave = b.readfirstlane(b.div(tid, b.const_i32(spec.wave_size)))
         lane_off = b.mul(
             b.add(b.mul(wave, b.const_i32(64)), lane), b.const_i32(4 * _eb)

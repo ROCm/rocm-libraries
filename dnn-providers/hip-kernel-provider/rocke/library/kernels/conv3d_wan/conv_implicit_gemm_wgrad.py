@@ -626,6 +626,14 @@ class WgradConvSpec:
     #
     # Default 1: strictly additive, byte-identical IR and kernel name.
     lds_kpack: int = 1
+    # An operand whose tile rows do not split into whole ``lds_kpack`` units per
+    # thread (tile sides 192, 288, 384 on 512 threads) otherwise falls back to
+    # single-element stores that collide on the LDS banks. 1 = such an operand
+    # keeps the packed store at the full load width: every thread takes the
+    # rounded-up unit count, the surplus units read nothing and store into eight
+    # spare rows (CoalescedTileLoader.kp_pad). Needs sep_addr 2 (its descriptors
+    # reject the spare rows). Tags ``kpr``. Default 0: byte-identical.
+    lds_kp_pad: int = 0
 
     # XCD-aware remap of the whole (N tile, M tile, z) grid ("xcd<N>", N =
     # the device's XCD count). Workgroups are dealt to the XCDs round-robin
@@ -1173,6 +1181,7 @@ class WgradConvSpec:
                 "pfr2": self.prefetch_regs == 2,
                 "pfr3": self.prefetch_regs == 3,
                 f"kp{self.lds_kpack}": self.lds_kpack > 1,
+                "kpr": self.lds_kp_pad == 1,
                 f"xcd{self.xcd_remap}": self.xcd_remap > 1,
                 f"mb{self.m_band}": self.m_band > 0,
                 "sepa": self.sep_addr == 1,
@@ -2062,6 +2071,20 @@ def _prefetch_addr_conflict(spec: "WgradConvSpec") -> str:
         return "sep_addr covers the general (non-pointwise, unmerged) descriptors only"
     if spec.sep_addr == 2 and not (spec.prefetch_regs and spec.lds_kpack > 1):
         return "sep_addr=2 carries the address across the prefetch_regs loop with lds_kpack > 1"
+    if spec.lds_kp_pad and (
+        spec.lds_kp_pad != 1
+        or spec.sep_addr != 2
+        or spec.prefetch_regs != 1
+        or spec.xwin
+        or spec.kp_line
+        or spec.lds_bswz
+        or spec.ppp_diet
+        or not any(_kp_pad_vecs(spec))
+    ):
+        return (
+            "lds_kp_pad is 0 or 1 and needs sep_addr 2, prefetch_regs 1, no xwin / "
+            "kp_line / lds_bswz / ppp_diet and an operand that does not k-pack"
+        )
     if spec.kp_line:
         if spec.kp_line != 8 or spec.lds_kpack < 2 or not spec.prefetch_regs:
             return "kp_line=8 re-decodes the k-packed reads of the prefetch_regs loops"
@@ -2227,6 +2250,28 @@ def _staged_chunks_conflict(spec: "WgradConvSpec", label: str) -> str:
                     f"needs {n} (use a wider vector or a smaller tile)"
                 )
     return ""
+
+
+def _kp_pad_vecs(spec: "WgradConvSpec") -> Tuple[int, int]:
+    """The load widths lds_kp_pad gives the A and the B loader (0: not padded)."""
+    if not spec.lds_kp_pad or spec.lds_kpack <= 1:
+        return 0, 0
+    p = spec.merged_problem
+    out = []
+    for rows, chan, dtype, cap in (
+        (spec.tile_m, p.kpg, spec.data.dtype_a, spec.vector_size_a),
+        (spec.tile_n, p.cpg, spec.data.dtype_b, spec.vector_size_b),
+    ):
+        vec = _wgrad_free_axis_vec(chan, dtype, cap)
+        packs = CoalescedTileLoader.kpack_ok(
+            tile_rows=rows,
+            tile_cols=spec.tile_k,
+            block_size=spec.group_block_size,
+            load_vec=vec,
+            kpack=spec.lds_kpack,
+        )
+        out.append(0 if packs or vec <= 1 or rows % vec else vec)
+    return out[0], out[1]
 
 
 def _sync_kpack_operands(spec: "WgradConvSpec"):
@@ -3225,6 +3270,9 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
         _b_shape = _lds_layout.storage_shape(spec.tile_n)
         if spec.lds_bswz:
             _b_shape = (spec.tile_n, spec.tile_k)  # pad-free swizzled B
+        _pad_a, _pad_b = _kp_pad_vecs(spec)
+        _a_shape = (_a_shape[0] + _pad_a, _a_shape[1])  # spare rows of kp_pad
+        _b_shape = (_b_shape[0] + _pad_b, _b_shape[1])
     _ab_bytes = (
         _a_shape[0] * _a_shape[1] + _b_shape[0] * _b_shape[1]
     ) * _ab_dtype_bytes
@@ -3815,6 +3863,9 @@ def build_implicit_gemm_conv_wgrad(
         _b_shape = lds_layout.storage_shape(block_n)
         if spec.lds_bswz:
             _b_shape = (block_n, block_k)  # pad-free swizzled B
+        if spec.lds_kp_pad:
+            _a_shape = (_a_shape[0] + _kp_pad_vecs(spec)[0], _a_shape[1])
+            _b_shape = (_b_shape[0] + _kp_pad_vecs(spec)[1], _b_shape[1])
         if spec.xwin:
             # The X window W[c][j] of one channel block, plus 8 trash rows
             # the idle load units of a partial pass write to.
@@ -3920,6 +3971,9 @@ def build_implicit_gemm_conv_wgrad(
             ),
             vector_axis="row",
         )
+        if spec.lds_kp_pad:
+            va = _kp_pad_vecs(spec)[0] or va
+            vb = _kp_pad_vecs(spec)[1] or vb
         if va > 1:
             load_vec_a, axis_a = va, "row"
         if vb > 1:
@@ -4235,7 +4289,10 @@ def build_implicit_gemm_conv_wgrad(
             k_out = b_.add(block_m_off_v, row)
             if grouped:
                 k_out = b_.add(k_out, b_.mul(group_v, c_kpg))
-            return b_.add(f[-1], k_out), b_.cmp_lt(f[0], p_wg_K)
+            in_k = b_.cmp_lt(f[0], p_wg_K)
+            if a_sync_loader.kp_pad:
+                in_k = b_.land(in_k, b_.cmp_lt(row, b_.const_i32(block_m)))
+            return b_.add(f[-1], k_out), in_k
 
         def b_fn(b_, row, col):
             f = _cur()
@@ -4265,6 +4322,8 @@ def build_implicit_gemm_conv_wgrad(
                 zr = b_.mul(z_, P["p_dD"])
                 rpart = b_.add(rpart, b_.mul(zr, P["p_X_stride_di"]))
                 valid = b_.land(valid, b_.cmp_ult(b_.add(f[6], zr), P["p_Di"]))
+            if b_sync_loader.kp_pad:
+                valid = b_.land(valid, b_.cmp_lt(row, b_.const_i32(block_n)))
             return b_.add(f[-2], rpart), valid
 
         def _set(st):
@@ -4373,6 +4432,10 @@ def build_implicit_gemm_conv_wgrad(
                     _extra["row_kpack"] = spec.lds_kpack
                     if spec.kp_line:
                         _extra["kp_line"] = spec.kp_line
+            if spec.lds_kp_pad:
+                for _pv, _extra in zip(_kp_pad_vecs(spec), (_kp_extra_a, _kp_extra_b)):
+                    if _pv:
+                        _extra.update(row_kpack=spec.lds_kpack, kp_pad=True)
         a_sync_loader = CoalescedTileLoader(
             tile_rows=a_tile_rows,
             tile_cols=a_tile_cols,

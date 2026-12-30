@@ -258,6 +258,12 @@ class CoalescedTileLoader:
     # addressing relies on it), which needs (block_size / 64) to be a multiple
     # of the column-group blocks. Byte-identical at 0.
     kp_line: int = 0
+    # ``row_kpack > 1`` only: a tile that does not split into whole packed units
+    # per thread. Every thread takes the same (rounded-up) unit count; the units
+    # past the tile read nothing and store into ``load_vec`` spare rows behind it
+    # (the caller allocates ``tile_rows + load_vec`` rows and rejects rows
+    # ``>= tile_rows`` in its descriptor). Off (default): byte-identical.
+    kp_pad: bool = False
 
     def kp_col0(self, b: IRBuilder, tid: Value) -> Value:
         """First column of this thread's (fixed) column group, packed decode."""
@@ -363,6 +369,12 @@ class CoalescedTileLoader:
                 "lds_xor8 needs the row-mode transpose store (load_vec > 1) with "
                 "row_kpack <= 4 (a store must stay inside one 8-byte unit)"
             )
+        if self.kp_pad and (
+            self.row_kpack == 1 or self.kp_line or self.tile_rows % self.load_vec
+        ):
+            raise ValueError(
+                "kp_pad needs row_kpack > 1, no kp_line and whole row chunks"
+            )
         if self.row_kpack != 1:
             kp = self.row_kpack
             if self.vector_axis != "row" or self.load_vec <= 1:
@@ -430,6 +442,9 @@ class CoalescedTileLoader:
             colg = b.mod(unit, c_groups)
             rowc = b.div(unit, c_groups)
         row = b.mul(rowc, c_load_vec)
+        if self.kp_pad:
+            c_rows = b.const_i32(self.tile_rows)
+            row = b.select(b.cmp_lt(row, c_rows), row, c_rows)
         col = b.mul(colg, b.const_i32(kp))
         if j:
             col = b.add(col, b.const_i32(j))
@@ -514,6 +529,9 @@ class CoalescedTileLoader:
     @property
     def vecs_per_thread(self) -> int:
         total_vecs = (self.tile_rows * self.tile_cols) // self.load_vec
+        if self.kp_pad:
+            per_pass = self.block_size * self.row_kpack
+            return -(-total_vecs // per_pass) * self.row_kpack
         if total_vecs % self.block_size:
             raise ValueError(
                 f"tile {self.tile_rows}x{self.tile_cols} / {self.load_vec} = "
