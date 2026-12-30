@@ -601,6 +601,60 @@ def test_dual_period_depthu_128_pins_pgr2(mxfp8_groups: list) -> None:
 
 
 @pytest.mark.cg_components
+def test_deep_plr_is_kept_only_where_tl_reads_ahead(mxfp8_groups: list) -> None:
+    """A group TL cannot read two or three K steps ahead for pins PrefetchLocalRead; the rest keep the global fork.
+
+    TL rejects PrefetchLocalRead >= 2 with the dual-period schedule and with a multi-DU split (a macro tile wider
+    than half the DepthU), and rejects 3 when a LocalSplitU group has fewer than three loop iterations.
+    """
+    pins: dict = {}
+    for group in mxfp8_groups:
+        meta = group["MatrixInstruction"].metadata
+        mi = group["MatrixInstruction"].values
+        depthu = meta["DepthU"]
+        dual_period = "PrefetchGlobalRead" in group
+        multi_du = not dual_period and max(meta["MT"]) > depthu * mi[2] // 256
+        iterations = depthu // (mi[2] * meta["LSU"])
+        if dual_period or multi_du:
+            expected = {1}
+        elif iterations < 3:
+            expected = {1, 2}
+        else:
+            expected = None
+        key = (tuple(mi), depthu, meta["LSU"], dual_period)
+        value = group["PrefetchLocalRead"].values if "PrefetchLocalRead" in group else None
+        # One group per pinned value, each a single value.
+        assert value is None or len(value) == 1
+        pins.setdefault(key, [expected, []])[1].append(None if value is None else value[0])
+    seen = set()
+    for expected, values in pins.values():
+        if expected is None:
+            assert values == [None]
+            seen.add("global")
+            continue
+        assert set(values) == expected
+        assert len(values) == len(expected)
+        seen.add(tuple(sorted(expected)))
+    assert seen == {"global", (1,), (1, 2)}
+
+
+@pytest.mark.cg_components
+def test_mxfp4_groups_pin_plr_to_one(tmp_path: Path) -> None:
+    """TL reads ahead for MXFP8 only, so every MXFP4 group keeps PrefetchLocalRead 1."""
+    groups = _mx_subtile_groups(tmp_path, "F4", (4096, 4096, 1, 8192))
+    assert groups
+    assert all(g["PrefetchLocalRead"].values == [1] for g in groups)
+
+
+@pytest.mark.cg_components
+def test_non_tn_mxfp8_groups_pin_plr_to_one(tmp_path: Path) -> None:
+    """TL reads ahead for TN only, so every NN group keeps PrefetchLocalRead 1."""
+    groups = _mx_subtile_groups(tmp_path, "F8", (4096, 4096, 1, 8192), trans_a="N")
+    assert groups
+    assert all(g["PrefetchLocalRead"].values == [1] for g in groups)
+
+
+@pytest.mark.cg_components
 def test_mx_scale_bytes_rounds_macro_tile_to_32() -> None:
     """The scale byte count uses roundUp(MT, 32) rows, as TensileLite does."""
     assert MIDesign._mx_scale_bytes(256, 32, 16) == 8 * 32

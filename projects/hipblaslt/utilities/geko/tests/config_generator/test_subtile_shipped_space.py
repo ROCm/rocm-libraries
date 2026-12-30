@@ -28,11 +28,16 @@ SHIPPED_PARAMS: Dict[str, Any] = {
     "NonTemporalC": 0,
     "NonTemporalD": 0,
     "PrefetchGlobalRead": 1,
-    "PrefetchLocalRead": 1,
+    "PrefetchLocalRead": 1,  # shipped 0 counts as 1, see _equivalent_value
     "StaggerU": None,
     "WorkGroupMapping": None,
     "WorkGroupMappingXCC": None,
 }
+
+
+def _equivalent_value(name: str, value: Any) -> Any:
+    """The searched value that builds the same kernel: TL's subtile scheduler reads one step ahead for PrefetchLocalRead 0 and 1."""
+    return 1 if name == "PrefetchLocalRead" and value == 0 else value
 
 
 def _load_shipped_solutions() -> list:
@@ -80,7 +85,7 @@ def test_shipped_param_values_are_searched(
 ) -> None:
     """Every value a shipped MXFP8 subtile kernel uses for this parameter is searched."""
     default = SHIPPED_PARAMS[name]
-    shipped = {s.get(name, default) for s in shipped_solutions} - {None}
+    shipped = {_equivalent_value(name, s.get(name, default)) for s in shipped_solutions} - {None}
     assert shipped
     assert shipped <= _searched_values(large_space, name)
 
@@ -121,3 +126,9 @@ def test_direct_to_lds_is_not_a_search_dimension(large_space: Dict[str, Any]) ->
     ]
     assert len(entries) == 1
     assert entries[0]["DirectToLds"].values == [1]
+
+
+@pytest.mark.cg_components
+def test_prefetch_local_read_searches_one_to_three(large_space: Dict[str, Any]) -> None:
+    """PrefetchLocalRead 0 is not searched (it repeats 1); 2 and 3 are."""
+    assert _searched_values(large_space, "PrefetchLocalRead") == {1, 2, 3}
