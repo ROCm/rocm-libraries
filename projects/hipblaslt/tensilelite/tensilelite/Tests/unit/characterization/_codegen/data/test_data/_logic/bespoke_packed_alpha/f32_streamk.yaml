@@ -1,34 +1,21 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
+# bespoke_codegen/f32_streamk.yaml without activation and scale-alpha vector, NumElementsPerBatchStore 12.
 MinimumRequiredVersion: 5.0.0
 ScheduleName: gfx950
 ArchitectureName: gfx950
 DeviceNames: [Device 75a0]
 ProblemType:
-  Activation: false
   ActivationComputeDataType: 0
   ActivationFuncCall: false
-  ActivationNoGuard: false
   ActivationType: none
-  AllowNoFreeDims: false
   AssignedDerivedParameters: true
   Batched: true
   BetaOnlyUseBias: false
   BiasDataTypeList: [0]
-  BiasSrc: D
   ComplexConjugateA: false
   ComplexConjugateB: false
-  ComputeDataType: 0
   DataType: 0
-  DataTypeA: 0
-  DataTypeAmaxD: 0
-  DataTypeB: 0
-  DataTypeE: 0
-  DestDataType: 0
-  F32XdlMathOp: 0
-  Gradient: false
-  GroupedGemm: false
-  HighPrecisionAccumulate: false
   Index0: 0
   Index01A: 0
   Index01B: 1
@@ -44,44 +31,21 @@ ProblemType:
   IndicesBatch: [2]
   IndicesFree: [0, 1]
   IndicesSummation: [3]
-  MirrorDimsA: []
-  MirrorDimsB: []
-  MirrorDimsMetadata: []
   NumIndicesBatch: 1
   NumIndicesC: 3
   NumIndicesFree: 2
-  NumIndicesLD: 4
   NumIndicesSummation: 1
-  OperationType: GEMM
-  OutputAmaxD: false
-  SetConstStrideA: []
-  SetConstStrideB: []
-  SetConstStrideBias: []
-  SilentHighPrecisionAccumulate: false
-  Sparse: 0
-  StochasticRounding: false
-  StridedBatched: true
   SupportUserArgs: true
-  SwizzleTensorA: false
-  SwizzleTensorB: false
   TLUA: false
   TLUB: false
   Tensor0: 0
   Tensor1: 1
   TileA: 0
-  TileAwareSelection: false
   TileB: 1
   TotalIndices: 4
   TransposeA: true
   TransposeB: false
-  UseBeta: true
   UseBias: 1
-  UseE: false
-  UseInitialStridesAB: false
-  UseInitialStridesCD: false
-  UseScaleAB: ''
-  UseScaleAlphaVec: 0
-  UseScaleCD: false
 Solutions:
 - 1LDSBuffer: 1
   ActivationFuncCall: false
@@ -113,9 +77,6 @@ Solutions:
   StaggerUMapping: 1
   StoreVectorWidth: 1
   StreamK: 5
-  StreamKForceDPOnly: 0
-  StreamKWorkStealing: 0
-  StreamKXCCMapping: 0
   ThreadTile: [1, 1]
   TransposeLDS: 1
   TransposeLDSMetadata: 1
@@ -126,12 +87,13 @@ Solutions:
   WorkGroup: [32, 8, 1]
   WorkGroupMapping: 0
   WorkGroupMappingXCC: -1
-  ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
-    UseUniversalArgs: true}
+  InternalSupportParams:
+    SupportCustomStaggerU: true
+    SupportCustomWGM: true
+    SupportUserGSU: false
+    UseUniversalArgs: true
 IndexOrder: [2, 3, 0, 1]
 ExactLogic:
 - - [28672, 2048, 1, 4096]
   - [0, 0.0]
-RangeLogic: null
 LibraryType: Equality

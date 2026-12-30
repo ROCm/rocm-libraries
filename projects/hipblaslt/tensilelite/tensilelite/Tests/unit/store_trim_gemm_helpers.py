@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Store-trim general/bespoke logic pairs built from vendored stock solutions.
 
-Each parent is one unchanged stock solution in test_data; only the named
-mechanism knobs differ from it, and general/bespoke differ only in AF0EM/AF1EM.
+Each parent is one stock solution in test_data, with default values left out; only the
+named mechanism knobs differ from it, and general/bespoke differ only in AF0EM/AF1EM.
 The synthetic subtile recipes are test-only clones of their stock parent.
 Normal derivation applies; no forced acceptance is used.
 """

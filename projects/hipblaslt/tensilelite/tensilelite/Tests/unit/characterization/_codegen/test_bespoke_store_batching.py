@@ -8,8 +8,8 @@ breaks both balance and minimum-tail tests, with beta zero and nonzero.
 Preservation: keep stock batching and compiled bytes unchanged. Applying the
 rebalance to stock, or changing its shared store budget, breaks the stock pins.
 
-The fixtures are unchanged one-solution general recipes. The narrowing facts
-reproduce their keep-beta bespoke siblings (provenance.json). All instructions
+The fixtures are one-solution general recipes with default values left out. The
+narrowing facts reproduce their keep-beta bespoke siblings. All instructions
 come from production-assembled objects; no GPU, mocks or comment assertions.
 """
 import hashlib

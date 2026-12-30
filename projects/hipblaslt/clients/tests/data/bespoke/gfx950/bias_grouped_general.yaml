@@ -4,10 +4,8 @@
 MinimumRequiredVersion: 5.0.0
 ScheduleName: gfx950
 ArchitectureName: gfx950
-CUCount: null
 DeviceNames: [Device 75a0]
 ProblemType:
-  OperationType: GEMM
   DataType: 7
   DestDataType: 7
   ComputeDataType: 0
@@ -26,28 +24,15 @@ ProblemType:
   ComplexConjugateB: false
   ActivationComputeDataType: 0
   GroupedGemm: true
-  UseBeta: true
   UseBias: 1
   BiasDataTypeList: [0]
-  BiasSrc: D
   Activation: true
   ActivationType: none
-  UseScaleAlphaVec: 0
 Solutions:
 - SolutionIndex: 0
-  KernelLanguage: Assembly
   MatrixInstruction: [16, 16, 16, 1]
-  ISA: [9, 5, 0]
-  Valid: true
   EnableMatrixInstruction: true
-  MatrixInstM: 16
-  MatrixInstN: 16
-  MatrixInstK: 16
-  MatrixInstB: 1
-  MatrixInstBM: 1
-  MatrixInstBN: 1
   WavefrontSize: 64
-  WorkGroup: [16, 16, 1]
   ThreadTile: [1, 1]
   MFMA_BF16_1K: true
   MIBlock: [16, 16, 16, 1, 1, 1]
@@ -56,14 +41,11 @@ Solutions:
   MIInputPerThread: 4
   DepthU: 32
   GlobalSplitU: 1
-  StreamK: 0
-  PrefetchGlobalRead: 1
-  PrefetchLocalRead: 1
-  ScheduleIterAlg: 3
   StaggerU: 0
   WorkGroupMapping: 0
 IndexOrder: [2, 3, 0, 1]
-ExactLogic: [[[64, 64, 1, 128], [0, 1.0]]]
-RangeLogic: null
+ExactLogic:
+- - [64, 64, 1, 128]
+  - [0, 1.0]
 LibraryType: Equality
 PerfMetric: DeviceEfficiency
