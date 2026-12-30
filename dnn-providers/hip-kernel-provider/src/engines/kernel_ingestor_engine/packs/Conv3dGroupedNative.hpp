@@ -13,8 +13,8 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 
 /// @file Conv3dGroupedNative.hpp
-/// The 3-D grouped packs of hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot
-/// (Conv3dGroupedNative.cpp).
+/// The 3-D grouped packs of hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot and, their NCDHW
+/// instances alone, of the Gfx942 engines (Conv3dGroupedNative.cpp).
 namespace hip_kernel_provider::kernel_ingestor_engine::conv3d_grouped
 {
 
@@ -22,6 +22,11 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv3d_grouped
 /// ("hipkernel.gfx950_conv3d_grouped_{fwd,dgrad,wgrad}.dispatch").
 void registerSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope,
                      conv_aot::Direction direction);
+
+/// The same for the gfx942 engine of @p direction
+/// ("hipkernel.gfx942_conv3d_grouped_{fwd,dgrad,wgrad}.dispatch").
+void registerGfx942Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope,
+                           conv_aot::Direction direction);
 
 /// Whether @p kernel, one of these packs', serves the graph @p bound holds; nullopt for any
 /// other kernel. The packs' descriptors name their engine's own kernel matcher, which asks
