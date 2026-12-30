@@ -397,7 +397,7 @@ namespace rocwmma
                                    auto&& partialCount,
                                    auto&  processedFlag,
                                    auto&& boundsValue,
-                                   auto*  dataAddr) {
+                                   auto   dataAddr) {
                                     // Calculate potential partial and bound count match
                                     constexpr auto PartialCount = decay_t<decltype(idx)>::value;
                                     constexpr auto BoundCount   = TransactionSize - PartialCount;
