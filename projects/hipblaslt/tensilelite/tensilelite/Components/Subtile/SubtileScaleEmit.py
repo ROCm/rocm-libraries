@@ -29,6 +29,7 @@ from rocisa.instruction import (
 from ...Common import isMxf4SubtilePath
 from ...Common.ScaleAlphaVec import scaleAlphaVectorMode
 from .SubtileGeometry import GRTag_TLU1
+from .SubtileLsu import isSingleWave
 from .SubtileLdsBuffers import (advanceReadBuffer, advanceWriteBuffer, initReadBuffer, initReadSwapMask, initWriteBuffer,
                                 rotatesLdsBuffers)
 
@@ -844,14 +845,27 @@ def globalReadScalePtrUpdates(tc, writer, kernel, holdOnLastIter=False):
 #
 def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module = Module()
+  module.addComment0("Compute shared offsets used by m0 in DTL loads")
+  if isSingleWave(kernel):
+    for tc in ("MXSA", "MXSB"):
+      module.add(SMovB32(dst=sgpr("LocalWriteBaseAddr%s" % tc), src=0, comment="single wave, base 0"))
+  else:
+    _emitScaleWriteBaseFromWaveId(writer, kernel, module)
+  module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=hex(writer.ldsStartOffsetMXSA), comment=""))
+  module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
 
+  for tc in ("MXSA", "MXSB"):
+    initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
+  return module
+
+
+def _emitScaleWriteBaseFromWaveId(writer, kernel, module):
+  """Multi-wave LocalWriteBaseAddrMXSA/MXSB: each wave's slice of the scale region."""
   wavesize = kernel["WavefrontSize"]
   vgprWaveId = writer.vgprPool.checkOut(1, tag="globalReadScaleSwizzledDTLInitCommonSgpr_vgprWaveId")
-  module.addComment0("Compute shared offsets used by m0 in DTL loads")
   module.add(VLShiftRightB32(dst=vgpr(vgprWaveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
 
   tiMXSA_ = writer.states.mxsa.tileInfo
-  tiMXSB_ = writer.states.mxsb.tileInfo
 
   loadWidth = tiMXSA_.loadWidthGR
 
@@ -861,11 +875,4 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
   module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrMXSA"), src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
   module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrMXSB"), src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
-  module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=hex(writer.ldsStartOffsetMXSA), comment=""))
-  module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
-
-  for tc in ("MXSA", "MXSB"):
-    initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
-
   writer.vgprPool.checkIn(vgprWaveId)
-  return module

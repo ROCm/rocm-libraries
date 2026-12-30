@@ -96,6 +96,15 @@ def wavesPerLsuGroup(kernel) -> int:
   return int(kernel["MIWaveGroup"][0]) * int(kernel["MIWaveGroup"][1])
 
 
+def isSingleWave(kernel) -> bool:
+  """Whether the workgroup is one wave, so every wave id is 0.
+
+  Intentionally separate from workgroupNeedsBarrier: the wave-id fold is valid for every
+  one-wave workgroup, including the cluster, TDM and dual-period ones that keep their barriers.
+  """
+  return int(kernel["NumThreads"]) == int(kernel["WavefrontSize"])
+
+
 def lsuStoreSlices(kernel) -> int:
   """How many disjoint slices of the output the groups store, 1 if they share.
 

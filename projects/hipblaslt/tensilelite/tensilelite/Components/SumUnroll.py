@@ -25,13 +25,13 @@
 from rocisa.code import RegSet, Module
 from rocisa.container import EXEC, vgpr, sgpr, DSModifiers, ContinuousRegister
 from rocisa.enum import HighBitSel, SelectBit
-from rocisa.instruction import SBarrier, \
-    SMovB32, SMovMask, SWaitCnt, VAddF32, VAddU32, VCmpXEqU32, \
+from rocisa.instruction import SMovB32, SMovMask, SWaitCnt, VAddF32, VAddU32, VCmpXEqU32, \
     VDot2F32BF16, VDot2F32F16, VLShiftLeftB32, VMovB32, VCvtBF16toFP32, \
     ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorStaticMultiply
 from ..Component import SumUnroll
 from ..AsmMemoryHelpers import dsStore
+from ..KernelWriterModules import workgroupBarrier
 from ..Common import printExit, log2
 
 class SumUnrollMfma(SumUnroll):
@@ -328,7 +328,7 @@ class SumUnrollMfma(SumUnroll):
         # The new writes can reuse LDS that another wave is still reading.
         if kernel["LdsOffsetBias"] == 0 or lsu > 1:
             imod.add(SWaitCnt(dscnt=0, comment="finish LDS reads before storing bias sums"))
-            imod.add(SBarrier(comment="wait for all waves before storing bias sums"))
+            imod.add(workgroupBarrier(kernel, "wait for all waves before storing bias sums"))
 
         # Interleaved vectors span all waves on this axis. Contiguous
         # vectors cover only the current wave's rows or columns.

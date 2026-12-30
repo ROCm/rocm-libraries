@@ -44,7 +44,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLdsBuffers import advanceWriteBase, advanceWriteBuffer, initWriteBuffer, initWriteSwapMask
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
-                         lsuEnabled, waveIdInLsuGroup, wavesPerLsuGroup)
+                         isSingleWave, lsuEnabled, waveIdInLsuGroup, wavesPerLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
 from .SubtileTLUSwizzle import (selectTLUSwizzle, selectTLUColScatter, stripStrideBytes,
                                 tluPadBytes, grLoadBlockBytes)
@@ -858,6 +858,11 @@ def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowO
   differ under the "modtile" ownership, where LDS partition p keeps its n
   strips but its pair part starts at global tile p*(n-1).
   """
+  if tileInfo.loadRatioGR not in (0.5, 1.0, 2.0):
+    raise NotImplementedError("Unsupported loadRatioGR for wave partition: %s"%str(tileInfo.loadRatioGR))
+  if isSingleWave(kernel):
+    module.add(VMovB32(dst=vgpr(rowOffset), src=0, comment="%s: single wave, row offset 0" % tileInfo.tc))
+    return
   subIterKBytes = tileInfo.subIterKBytes
   wavesize = kernel["WavefrontSize"]
   loadWidth = tileInfo.loadWidthGR
@@ -872,8 +877,6 @@ def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowO
     partitionOffset = tileInfo.mmaTileShape[0]*(tileInfo.localSubtileGrid[0] - 1)
   module.add(SMovB32(dst=sgpr(tmpSgpr), src=partitionOffset, comment="%s: row offset"%tc))
   wavesPerPartition = int(2 * tileInfo.loadRatioGR)
-  if tileInfo.loadRatioGR not in (0.5, 1.0, 2.0):
-    raise NotImplementedError("Unsupported loadRatioGR for wave partition: %s"%str(tileInfo.loadRatioGR))
   # This splits the tile's rows between waves, so it counts waves within one
   # LocalSplitU group: the groups repeat the split over their own K slices
   # rather than extending it.
@@ -1003,6 +1006,7 @@ def _grSwizzleColIds(module, kernel, writer, pairs, blockSize, numRowsPerLDSBank
   FP8 and BF8); with both operands it is sharedSwizzleBpe, not each tensor's
   own bpe.
   """
+  singleWave = isSingleWave(kernel)
   tmpVgpr = writer.vgprPool.checkOut(3, tag="_grSwizzleColIds_tmpVgpr")
   ldsRowId = tmpVgpr
   tmp = tmpVgpr + 1
@@ -1029,14 +1033,18 @@ def _grSwizzleColIds(module, kernel, writer, pairs, blockSize, numRowsPerLDSBank
                comment="FP8 step1: block-swap %s" % baseName))
     for _, cId in copies:
       module.add(VMovB32(dst=vgpr(cId), src=vgpr(baseColId), comment="colIdB = colIdA"))
-    module.add(VAndB32(dst=vgpr(tmp), src0=vgpr(waveId), src1=hex(1), comment="wave_half = waveId & 1"))
-    module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(1), src=vgpr(tmp), comment="rotation = wave_half * 2"))
+    # A lone wave has rotation 0 and K_group is already masked, so the
+    # rotation add and its re-mask are identities.
+    if not singleWave:
+      module.add(VAndB32(dst=vgpr(tmp), src0=vgpr(waveId), src1=hex(1), comment="wave_half = waveId & 1"))
+      module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(1), src=vgpr(tmp), comment="rotation = wave_half * 2"))
     for tInfo, cId in pairs:
       if tInfo.loadRatioGR != 0.5:
         module.add(VAndB32(dst=vgpr(waveRotation), src0=vgpr(cId), src1=hex(4), comment="FP8 step2: block_bit = colId & 4"))
         module.add(VAndB32(dst=vgpr(cId), src0=vgpr(cId), src1=hex(3), comment="K_group = colId & 3"))
-        module.add(VAddU32(dst=vgpr(cId), src0=vgpr(cId), src1=vgpr(tmp), comment="K_group + rotation"))
-        module.add(VAndB32(dst=vgpr(cId), src0=vgpr(cId), src1=hex(3), comment="(K_group+rotation) % 4"))
+        if not singleWave:
+          module.add(VAddU32(dst=vgpr(cId), src0=vgpr(cId), src1=vgpr(tmp), comment="K_group + rotation"))
+          module.add(VAndB32(dst=vgpr(cId), src0=vgpr(cId), src1=hex(3), comment="(K_group+rotation) % 4"))
         module.add(VAddU32(dst=vgpr(cId), src0=vgpr(cId), src1=vgpr(waveRotation), comment="K_group_rot + block_bit"))
   else:  # FP4/FP16: pair-swap (even ldsRowId) + intra/inter-wave rotation
     module.add(VCmpXEqU32(dst=VCC(), src0=0, src1=vgpr(tmp), comment="lds row id % 2 == 0 ?"))
@@ -1049,7 +1057,7 @@ def _grSwizzleColIds(module, kernel, writer, pairs, blockSize, numRowsPerLDSBank
     module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(1), src=vgpr(tmp), comment="(ldsRowId //2) * 2"))
     module.add(VSubU32(dst=vgpr(tmp), src0=hex(blockSize), src1=vgpr(tmp), comment="rotation offset : blockSize - (ldsRowId//2)*2"))
     for tInfo, cId in pairs:
-      if tInfo.loadRatioGR != 0.5:
+      if tInfo.loadRatioGR != 0.5 and not singleWave:
         module.addComment0("Rotation per wave")
         module.add(VAndB32(dst=vgpr(waveRotation), src0=vgpr(waveId), src1=hex(1), comment=""))
         module.add(VLShiftLeftB32(dst=vgpr(waveRotation), shiftHex=hex((2*numRowsPerLDSBanks).bit_length() - 1), src=vgpr(waveRotation), comment=""))
@@ -1077,7 +1085,8 @@ def _graTileAssignment_rowMajorSingle(writer, kernel, module, tileInfo):
   blockSize, numRowsPerLDSBanks = _grRowTiling(writer, tileInfo)
   tmpVgpr = writer.vgprPool.checkOut(5, tag="_graTileAssignment_rowMajorSingle_tmpVgpr")
   colId, rowId, rowOffset, waveId, laneId = range(tmpVgpr, tmpVgpr + 5)
-  module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
+  if not isSingleWave(kernel):
+    module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
   module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment=""))
   module.add(VAndB32(dst=vgpr(colId), src0=vgpr("Serial"), src1=(blockSize-1), comment="get col_id in wave for %uB load"%loadWidth))
   module.add(VLShiftRightB32(dst=vgpr(rowId), shiftHex=hex(blockSize.bit_length()-1), src=vgpr(laneId), comment="row id within wave"))
@@ -1129,7 +1138,8 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   rowOffsetB = tmpVgpr + 4
   waveId = tmpVgpr + 5
   laneId = tmpVgpr + 6
-  module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
+  if not isSingleWave(kernel):
+    module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
   module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment=""))
   module.add(VAndB32(dst=vgpr(colIdA), src0=vgpr("Serial"), src1=(blockSize-1), comment="get col_id in wave for %uB load"%loadWidth))
   # A pre-shuffled tensor already carries the host's layout, and fp6 keeps the
@@ -1951,7 +1961,6 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
   module = Module()
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
-  wavesize = kernel["WavefrontSize"]
   aTLU1 = _isGRTLU1(tileInfoA)
   bTLU1 = _isGRTLU1(tileInfoB)
   if aTLU1 and bTLU1:
@@ -1966,19 +1975,25 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
         _grDTLInitBase_rowMajor(writer, kernel, module, tc, ti)
       _grDTLInitSwap(writer, module, tc, kernel)
     return module
-  vgprWaveId = writer.vgprPool.checkOut(1, tag="_globalReadDTLInitCommonSgpr_legacy_vgprWaveId")
+  singleWave = isSingleWave(kernel)
   module.addComment0("Compute shared offsets used by m0 in DTL loads")
-  module.add(VLShiftRightB32(dst=vgpr(vgprWaveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
-  tmpVgpr = writer.vgprPool.checkOut(2, tag="_globalReadDTLInitCommonSgpr_legacy_tmpVgpr")
-  rowOffsetA = tmpVgpr
-  rowOffsetB = tmpVgpr + 1
-  _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, vgprWaveId, rowOffsetA)
-  _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, vgprWaveId, rowOffsetB)
-  _emitLdsRowBytes(writer, module, rowOffsetA, tileInfoA, "Apply wave-specific offset for A")
-  _emitLdsRowBytes(writer, module, rowOffsetB, tileInfoB, "Apply wave-specific offset for B")
-  module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
-  module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrA"), src=vgpr(rowOffsetA), comment="Store base LDS offset, will be modified"))
-  module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrB"), src=vgpr(rowOffsetB), comment="Store base LDS offset, will be modified"))
+  if singleWave:
+    module.add(SMovB32(dst=sgpr("LocalWriteBaseAddrA"), src=0, comment="single wave, base 0"))
+    module.add(SMovB32(dst=sgpr("LocalWriteBaseAddrB"), src=0, comment="single wave, base 0"))
+  else:
+    wavesize = kernel["WavefrontSize"]
+    vgprWaveId = writer.vgprPool.checkOut(1, tag="_globalReadDTLInitCommonSgpr_legacy_vgprWaveId")
+    module.add(VLShiftRightB32(dst=vgpr(vgprWaveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
+    tmpVgpr = writer.vgprPool.checkOut(2, tag="_globalReadDTLInitCommonSgpr_legacy_tmpVgpr")
+    rowOffsetA = tmpVgpr
+    rowOffsetB = tmpVgpr + 1
+    _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, vgprWaveId, rowOffsetA)
+    _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, vgprWaveId, rowOffsetB)
+    _emitLdsRowBytes(writer, module, rowOffsetA, tileInfoA, "Apply wave-specific offset for A")
+    _emitLdsRowBytes(writer, module, rowOffsetB, tileInfoB, "Apply wave-specific offset for B")
+    module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
+    module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrA"), src=vgpr(rowOffsetA), comment="Store base LDS offset, will be modified"))
+    module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrB"), src=vgpr(rowOffsetB), comment="Store base LDS offset, will be modified"))
   # Same placement as _grDTLInitSwap's: before Swap is derived from the base.
   for tc in ("A", "B"):
     emitAddLsuSgprOffset(writer, kernel, module, "LocalWriteBaseAddr%s" % tc,
@@ -1986,8 +2001,9 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
   for tc in ("A", "B"):
     initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
-  writer.vgprPool.checkIn(vgprWaveId)
-  writer.vgprPool.checkIn(tmpVgpr)
+  if not singleWave:
+    writer.vgprPool.checkIn(vgprWaveId)
+    writer.vgprPool.checkIn(tmpVgpr)
   return module
 
 
@@ -2087,6 +2103,9 @@ def _emitLdsRowBytes(writer, module, rows, ti, comment):
 def _grDTLInitBase_rowMajor(writer, kernel, module, tc, ti):
   """LocalWriteBaseAddr for one TLU=0 tensor."""
   base = "LocalWriteBaseAddr%s" % tc
+  if isSingleWave(kernel):
+    module.add(SMovB32(dst=sgpr(base), src=0, comment="%s: single wave, base 0" % tc))
+    return
   wavesize = kernel["WavefrontSize"]
   vgprWaveId = writer.vgprPool.checkOut(1, tag="_grDTLInit_rm_wave_%s" % tc)
   rowOffset = writer.vgprPool.checkOut(1, tag="_grDTLInit_rm_row_%s" % tc)

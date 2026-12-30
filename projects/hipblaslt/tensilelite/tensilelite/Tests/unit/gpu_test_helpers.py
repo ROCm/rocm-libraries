@@ -139,6 +139,7 @@ def _create_kernel(cfg, mi_wave_group=None, inst_k=32, bpe=2):
         "MatrixInstK": inst_k,
         "MIWaveGroup": MIWaveGroup,
         "WavefrontSize": WAVESIZE,
+        "NumThreads": WAVESIZE * MIWaveGroup[0] * MIWaveGroup[1],
         "NumLdsBlk": 2,
         "UseSubtileImpl": True,
         "ISA": (9, 5, 0),

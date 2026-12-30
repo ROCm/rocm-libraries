@@ -8977,7 +8977,8 @@ class LogicalScheduler:
         #
         # The count is how many of those loads may stay in flight past the
         # barrier, and _tailEntryInflightBound derives it.
-        from rocisa.instruction import SWaitCnt, SBarrier
+        from rocisa.instruction import SWaitCnt
+        from ...KernelWriterModules import workgroupBarrier
         self._tail_uid_sync_slot = self._tailUidSyncSlot(nll_ft_3d)
         # Split entry: give the in-flight half its own wait and barrier at the
         # first read that touches it, so the entry wait only has to cover the
@@ -8995,7 +8996,7 @@ class LogicalScheduler:
         tailPrelude.add(SWaitCnt(vlcnt=entryVmcnt, dscnt=-1, vscnt=-1,
                             comment="four-deep tail: retire the mainloop's"
                                     " loads before reading what they wrote"))
-        tailPrelude.add(SBarrier(comment="four-deep tail entry"))
+        tailPrelude.add(workgroupBarrier(kernel, "four-deep tail entry"))
         if self._tail_prime_emitted is not None:
             # Under tailOwnTiles the body reallocates its tiles, so the
             # operands its first MFMA expects are not the ones the mainloop
@@ -9009,7 +9010,7 @@ class LogicalScheduler:
             _sync = Module("FourDeepTailUidSync")
             _sync.add(SWaitCnt(vlcnt=0, dscnt=-1, vscnt=-1,
                       comment="four-deep tail: retire the in-flight half"))
-            _sync.add(SBarrier(comment="four-deep tail: in-flight half visible"))
+            _sync.add(workgroupBarrier(kernel, "four-deep tail: in-flight half visible"))
             self._tail_uid_sync = {self._tail_uid_sync_slot: _sync}
         return tailPrelude
 

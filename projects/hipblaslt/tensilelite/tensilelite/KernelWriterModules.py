@@ -148,11 +148,40 @@ def wait(states, kernel, tPA, tPB, skipGlobalRead, skipLocalWrite, \
 ##############################################################################
 # SyncThreads
 ##############################################################################
-def syncThreads(kernel, archCaps, asmCaps, comment="", skipForceWaitcnt0=False, memoryToken=None):
-    imod = Module("syncThreads")
+def workgroupNeedsBarrier(kernel):
+    """Whether the workgroup has more than one wave, or a cluster handshake that needs barriers."""
     # The cluster handshake is anchored on workgroup barriers, so a one-wave
     # cluster kernel still needs them.
-    if kernel["NumThreads"] > kernel["WavefrontSize"] or kernel.get("ClusterBarrier"):
+    return kernel["NumThreads"] > kernel["WavefrontSize"] or bool(kernel.get("ClusterBarrier"))
+
+def subtileNeedsBarrier(kernel):
+    """Whether the subtile path keeps its workgroup barriers.
+
+    The TDM tensorcnt ordering of a single wave is not audited, so those kernels keep every barrier.
+    The half-disjoint dual-period schedule anchors its halves, its scale refreshes and the LDS
+    overwrite checks on the barriers, so it keeps them too.
+    """
+    return (workgroupNeedsBarrier(kernel) or bool(kernel.get("enableTDMA") or kernel.get("enableTDMB"))
+            or bool(kernel.get("_DualPeriodMXFP8")))
+
+def workgroupBarrier(kernel, comment="", memoryToken=None):
+    """Workgroup barrier of the subtile path, dropped for a single-wave workgroup.
+
+    Returns an empty Module instead of an SBarrier when the barrier is dropped.
+    A wave executes in program order, so the barrier only orders it against other waves. The
+    waits it is paired with (vmcnt before a local read of direct-to-LDS data, lgkmcnt before an
+    LDS overwrite) are separate s_waitcnt instructions and stay. Other kernels keep every barrier.
+    """
+    if not kernel.get("UseSubtileImpl") or subtileNeedsBarrier(kernel):
+        barrier = SBarrier(comment=comment)
+        if memoryToken is not None:
+            barrier.setMemToken(MemTokenData(memoryToken))
+        return barrier
+    return Module("workgroupBarrier")
+
+def syncThreads(kernel, archCaps, asmCaps, comment="", skipForceWaitcnt0=False, memoryToken=None):
+    imod = Module("syncThreads")
+    if workgroupNeedsBarrier(kernel):
         # These pre-barrier waits are fixed-value (concrete counts, never
         # mutated after construction), so -- unlike the scheduler's hot-loop
         # waitCode -- they can be lowered to a logical leaf right here. Flip them

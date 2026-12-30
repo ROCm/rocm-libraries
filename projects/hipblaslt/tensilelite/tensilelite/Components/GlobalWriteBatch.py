@@ -24,7 +24,7 @@ import rocisa
 from ..ExecutionPolicy import isPersistent
 from rocisa.code import Label, Module, RegSet, TextBlock
 from rocisa.container import SMEMModifiers, VOP3PModifiers, MUBUFModifiers, GLOBALModifiers, \
-  DPPModifiers, SDWAModifiers, replaceHolder, EXEC, VCC, vgpr, sgpr, ContinuousRegister, mgpr, MemTokenData
+  DPPModifiers, SDWAModifiers, replaceHolder, EXEC, VCC, vgpr, sgpr, ContinuousRegister, mgpr
 from rocisa.enum import CvtType, HighBitSel, RoundType, SaturateCastType, SelectBit, CacheScope
 from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
   GlobalAtomicIncU32Saddr, GlobalLoadB32, GlobalStoreB32, SLoadB64, SLoadB128, \
@@ -64,7 +64,7 @@ from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32, ECv
 # Width-neutral wave-mask ops (W2): rocisa ctor picks b32/b64 from the wave size,
 # so the front-end no longer hard-selects by WavefrontSize.
 from rocisa.instruction import SMovMask, SOrMask, SAndMask, SOrSaveExecMask, SBfmMask
-from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
+from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen, workgroupBarrier
 from ..ir import logical_region, maybe_logical_leaf
 from .FusedA2ALayout import FUSED_A2A_COUNTER1_OFFSET, FUSED_A2A_COUNTER2_OFFSET, \
   FUSED_A2A_COUNTER3_OFFSET, FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_RECV, FUSED_A2A_DRAIN_SEND, \
@@ -762,7 +762,7 @@ class GlobalWriteBatchWriter:
       self._emitFusedA2ADirectBlock(module, direct, self.storesIssued - storesBefore)
     if needsCrossWaveBarrier:
       module.add(SWaitCnt(dscnt=0, comment="drain bias/SAV LDS reads"))
-      module.add(SBarrier(comment="sync waves before subtile paired stores"))
+      module.add(workgroupBarrier(self.kernel, "sync waves before subtile paired stores"))
     if isMultiDU:
       self._emitAdd(module)
     self._epilog(module)
@@ -858,10 +858,10 @@ class GlobalWriteBatchWriter:
       # Only multi-DU drains bias/SAV before _emitAdd. Single-DU emits that
       # drain after the consumers, so keep its LDS loads in the ordinary
       # per-element wait accounting.
-      subtileBarrierDrains = isSubtileMultiDU(self.kernel) and self.kernel.get("UseSubtileImpl") and \
+      workgroupBarrierDrains = isSubtileMultiDU(self.kernel) and self.kernel.get("UseSubtileImpl") and \
         (self.parentWriter.states.useBias != DataDirection.NONE or \
          self.kernel["ProblemType"].get("UseScaleAlphaVec", 0))
-      if self.parentWriter.states.useBias == DataDirection.READ and not subtileBarrierDrains \
+      if self.parentWriter.states.useBias == DataDirection.READ and not workgroupBarrierDrains \
           and not self.parentWriter._plsinFusedSkipBias(self.kernel):
         waitLocalLoadCnt += self.biasLoadIssued[elementIdx]
         waitLocalLoadCntStrList.append("%d (bias)"%self.biasLoadIssued[elementIdx])
@@ -872,7 +872,7 @@ class GlobalWriteBatchWriter:
         waitLocalLoadCntStrList.append("%d (scaleBVec)"%self.scaleBVecLoadIssued[elementIdx])
       # Skip scaleAlphaVec when the cross-wave barrier drains it (multi-DU) or the
       # fused PLSIN store never loads it
-      if self.kernel["ProblemType"]["UseScaleAlphaVec"] and isSingleKernel and not subtileBarrierDrains \
+      if self.kernel["ProblemType"]["UseScaleAlphaVec"] and isSingleKernel and not workgroupBarrierDrains \
           and not self.parentWriter._plsinFusedSkipEpilogueMul():
         waitLocalLoadCnt += self.scaleAlphaVecLoadIssued[elementIdx]
         waitLocalLoadCntStrList.append("%d (scaleAlphaVec)"%self.scaleAlphaVecLoadIssued[elementIdx])
@@ -988,10 +988,10 @@ class GlobalWriteBatchWriter:
     """
     if isSingleKernel and (not self.isLocalBarrierInit):
       targetModule.add(SWaitCnt(dscnt=0, comment="Wait for LDS write"))
-      barrier = SBarrier(comment="LDS write barrier")
+      memToken = None
       if self.kernel.get("_SeparateEpilogueLds", False):
-        barrier.setMemToken(MemTokenData([self.parentWriter.states.memTokenEpilogue]))
-      targetModule.add(barrier)
+        memToken = [self.parentWriter.states.memTokenEpilogue]
+      targetModule.add(workgroupBarrier(self.kernel, "LDS write barrier", memToken))
       self.isLocalBarrierInit = True
 
   def _emitElt0EpilogueLoads(self, module: Module, addrCalc: 'AddrCalculation',

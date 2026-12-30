@@ -34,6 +34,7 @@ from ..Common.Utilities import isSubtileSwizzledTensor
 from ..Common.DebugInstrMask import keepInstrComment
 from ..Component import Component
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
+from ..KernelWriterModules import workgroupBarrier
 from .WorkAssignment import QueuePartition, StaticPartition, \
     _emitMailboxAddressAndWave0Skip, _emitWorkItemMailbox, _mailboxLds0Token
 from .ClusterTileMapping import ClusterTileMapping
@@ -1668,7 +1669,7 @@ class StreamK(TileProcessingStrategy):
                 module.add(SCBranchSCC0(labelName=skFixupWaitForFlag.getLabelName(), comment="if flag not set, wait and check again"))
                 module.add(memOrder.acquireFence(writer))
 
-            module.add(SBarrier(comment="wait for all workgroups before resetting flag"))
+            module.add(workgroupBarrier(kernel, "wait for all workgroups before resetting flag"))
             skipFlagReset = Label(label=writer.labels.getNameInc("SK_SkipFlagReset"), comment="")
             module.add(VReadfirstlaneB32(dst=sgpr(tmpSgpr+1), src=vgpr("Serial"), comment="Wave 0 updates flags"))
             module.add(SCmpEQU32(src0=sgpr(tmpSgpr+1), src1=0, comment="Check for wave 0"))
@@ -1759,7 +1760,7 @@ class StreamK(TileProcessingStrategy):
                     module.add(memOrder.acquireFence(writer))
 
                 # TODO Barrier here to sync all threads in workgroup, but maybe better to have separate flag for each wavefront (to be tested)
-                module.add(SBarrier(comment="wait for all workgroups before resetting flag"))
+                module.add(workgroupBarrier(kernel, "wait for all workgroups before resetting flag"))
                 skipFlagReset = Label(label=writer.labels.getNameInc("SK_SkipFlagReset"), comment="")
                 module.add(VReadfirstlaneB32(dst=sgpr(tmpSgpr+2), src=vgpr("Serial"), comment="Wave 0 updates flags"))
                 module.add(SCmpEQU32(src0=sgpr(tmpSgpr+2), src1=0, comment="Check for wave 0"))
@@ -2236,7 +2237,7 @@ class StreamK(TileProcessingStrategy):
             module.add(memOrder.releaseFence(writer))
             if self.usesArrivalFixup(writer, kernel):
                 module.add(SWaitCnt(dscnt=0, comment="LDS idle before the arrival mailbox"))
-            module.add(SBarrier(comment="store all data before setting flag"))
+            module.add(workgroupBarrier(kernel, "store all data before setting flag"))
 
             dynamicArrival = hasDynamicAssignment(kernel) and self.usesArrivalFixup(writer, kernel)
             if dynamicArrival:
@@ -4354,7 +4355,7 @@ class StreamKDynamic(StreamK):
                 module.add(memOrder.acquireFence(writer))
 
             # TODO Barrier here to sync all threads in workgroup, but maybe better to have separate flag for each wavefront (to be tested)
-            module.add(SBarrier(comment="wait for all workgroups before resetting flag"))
+            module.add(workgroupBarrier(kernel, "wait for all workgroups before resetting flag"))
             skipFlagReset = Label(label=writer.labels.getNameInc("SK_SkipFlagReset"), comment="")
             module.add(VReadfirstlaneB32(dst=sgpr(tmpSgpr+2), src=vgpr("Serial"), comment="Wave 0 updates flags"))
             module.add(SCmpEQU32(src0=sgpr(tmpSgpr+2), src1=0, comment="Check for wave 0"))
@@ -5030,7 +5031,7 @@ class StreamKHybrid(StreamK):
                                          comment="if flag not set, wait and check again"))
                     mod.add(memOrder.acquireFence(writer))
 
-                mod.add(SBarrier(comment="wait for all workgroups before resetting flag"))
+                mod.add(workgroupBarrier(kernel, "wait for all workgroups before resetting flag"))
                 skipFlagReset = Label(writer.labels.getNameInc("SK_SkipFlagReset"), "")
                 mod.add(VReadfirstlaneB32(dst=sgpr(tmpSgpr+2), src=vgpr("Serial"),
                                           comment="Wave 0 updates flags"))

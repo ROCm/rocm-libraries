@@ -7,12 +7,13 @@ from contextlib import contextmanager
 from copy import deepcopy
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
+from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SLShiftRightB32, SLongBranchNegative
 from ..ExecutionPolicy import isPersistent
 from ..Components.LoopModel.Program import loop_end_label
 from math import ceil, log2
 from ..Component import Component
 from ..Common import persistentSpatialCluster
+from ..KernelWriterModules import workgroupBarrier
 import abc
 
 class PersistentKernelState:
@@ -622,7 +623,7 @@ class PersistentLoop(Component):
         if persistentSpatialCluster(kernel):
             module.add(assignment.persistentClusterPrefetchHandoff(writer, kernel))
         elif not skipBarrier:
-            module.add(SBarrier(comment="Subtile PAP: sync before next-tile prefetch" if subtile else "PAP: sync before next-tile prefetch"))
+            module.add(workgroupBarrier(kernel, "Subtile PAP: sync before next-tile prefetch" if subtile else "PAP: sync before next-tile prefetch"))
         with writer.allocPapTileIdentity(kernel, subtile=subtile) as previous:
             module.add(writer.papCheckpointCurrentTileIdentity(kernel, previous, subtile=subtile))
             module.add(processing.prefetchAcrossPersistentSetupNextTile(writer, kernel, tPA, tPB, skipLroReset=True))

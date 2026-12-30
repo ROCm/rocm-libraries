@@ -63,6 +63,7 @@ from rocisa.register import RegisterPool
 from rocisa.enum import RegisterType, HighBitSel
 
 from .KernelWriterModules import *
+from .KernelWriterModules import workgroupBarrier
 
 from .Component import Component, LraTileProperties
 from .Components.SwizzledTdmLayout import SwizzledTdmGeometry
@@ -6634,7 +6635,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # A single-wave TDM kernel has no other wave to order against, so it skips the barrier.
       if (isPersistent(kernel) or self.states.actualSummationLoops>1) \
          and not (kernel["NumWaves"] == 1 and (kernel["enableTDMA"] or kernel["enableTDMB"])):
-        module.add(SBarrier(comment="For stream-k / persistent loop"))
+        module.add(workgroupBarrier(kernel, "For stream-k / persistent loop"))
 
       # local write
       if not kernel["NoLdsWriteCode"]:
