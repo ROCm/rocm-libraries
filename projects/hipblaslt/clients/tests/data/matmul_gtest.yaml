@@ -2774,6 +2774,92 @@ Tests:
   norm_check: 1
   gpu_arch: '1250'
 
+# FAST_ACCUM 0: FP8/BF8 with bias and scales on the precise kernels
+# (DoubleStep with the uniform summation order on, FlipNegate with it off).
+- name: matmul_fp8_bias_1250_precise
+  category: pre_checkin
+  function:
+    matmul: *real_precisions_1b_dst_1b
+  matrix_size:
+    - { M: 129, N: 129, K: 129 }
+    - { M: 768, N: 4096, K: 768 }
+  transA_transB: *transA_transB_range
+  alpha: 1
+  beta: 0.0
+  bias_vector: [0, 1]
+  bias_type: bf16_r
+  scaleA: 1
+  scaleB: 1
+  scaleD: 1
+  fast_accum: 0
+  uniform_summation_order: [0, 1]
+  unit_check: 1
+  gpu_arch: '1250'
+
+# Bias + activation, the epilogue of most gfx1250 FP8 logic files. FAST_ACCUM 1 too:
+# the Default kernels have no activation test on gfx1250 either.
+- name: matmul_fp8_bias_act_1250
+  category: pre_checkin
+  function:
+    matmul: *real_precisions_1b_dst_bf16
+  matrix_size:
+    - { M: 129, N: 129, K: 129 }
+    - { M: 768, N: 4096, K: 768 }
+  transA_transB: *transA_transB_range
+  alpha: 1
+  beta: [0.0, 2.0]
+  bias_vector: 1
+  bias_type: bf16_r
+  activation_type: [relu, gelu]
+  scaleA: 1
+  scaleB: 1
+  fast_accum: [0, 1]
+  uniform_summation_order: [0, 1]
+  initialization: uniform_low_precision
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '1250'
+
+# MXFP8/MXBF8 on the precise kernels.
+- name: matmul_mxfp8_1250_precise
+  category: pre_checkin
+  function:
+    matmul: *real_precisions_1b_dst_f32
+  matrix_size:
+    - { M: 129, N: 129, K: 256 }
+    - { M: 2304, N: 4096, K: 768 }
+  transA: T
+  transB: N
+  alpha: 1
+  beta: [0.0, 2.0]
+  scaleA: 3
+  scaleB: 3
+  fast_accum: 0
+  uniform_summation_order: [0, 1]
+  initialization: uniform_low_precision
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '1250'
+
+# Strided batched on the precise kernels.
+- name: matmul_fp8_batched_1250_precise
+  category: pre_checkin
+  function:
+    matmul: *real_precisions_1b_dst_bf16
+  matrix_size:
+    - { M: 257, N: 129, K: 512 }
+  transA: T
+  transB: N
+  batch_count: 2
+  alpha: 1
+  beta: 0.0
+  fast_accum: 0
+  uniform_summation_order: [0, 1]
+  initialization: uniform_low_precision
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '1250'
+
 # MXFP8 with E8M0 scales per 128 elements along K (scale mode 1019) and a bf16 D. The gfx1250
 # kernels are pure GEMM: no bias, activation, or scale-alpha vector.
 - name: matmul_mxfp8_b128_dst_bf16_1250
