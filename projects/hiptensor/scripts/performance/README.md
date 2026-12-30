@@ -14,7 +14,8 @@ cd <prefix>/bin/hiptensor/bench/scripts
 ```
 
 `run` reads the entries of `<prefix>/bin/hiptensor/bench/CTestTestfile.cmake` (the `bench`
-category) and runs each one with validation off. The output directory gets:
+category) and runs each one with validation off. Run the benchmarks one at a time on an
+otherwise idle GPU. The output directory gets:
 
 - one CSV per entry, `<binary>__<config>.csv`, with the columns the test clients print;
 - `<binary>__<config>.log`, the client output;
@@ -30,14 +31,18 @@ Options:
 
 | Option | Effect |
 |---|---|
+| `--bench-dir DIR` | directory of the bench `CTestTestfile.cmake` (default: the parent of the script's directory, `<prefix>/bin/hiptensor/bench`; pass it when running the script from the source tree) |
 | `--filter REGEX` | run the entries whose name or config matches |
+| `--label LABEL` | run the entries with this CTest label, e.g. `bench-quick` (a regression subset of about 240 cases) |
 | `--binary NAME --config FILE` | run one test client with a config instead of the bench entries (entry `NAME custom <config name>`) |
 | `--hot-runs`, `--cold-runs`, `--min-bench-ms` | timed calls, untimed calls before them, and the minimum time of the timed calls (default 5, 1 and 100 ms) |
-| `--flush-mb MIB` / `--flush-batch-count N` | cache flushing: the timing loop cycles through copies of the operands. Set `--flush-mb` to about twice the L2 plus memory-side cache |
+| `--flush-mb MIB` / `--flush-batch-count N` | cache flushing: the timing loop cycles through copies of the operands, a different copy on each call, so no flush is timed. Set `--flush-mb` to about twice the L2 plus memory-side cache. The copies are capped to nine tenths of the free device memory, with a warning in the log: the `OperandCopies` column gives the copies used, and a result whose `OperandCopies` × `FootprintBytes` is below the caches is not fully flushed |
 | `--plan-cache-file FILE\|none` | plan cache file of the contraction clients (default `plan_cache_<build>.bin` in the output directory, where `<build>` identifies the hipTensor library the clients load, from its path, size and modification time, so a rebuilt library selects its kernels again): the bench contractions select kernels with `HIPTENSOR_ALGO_DEFAULT`, which times every candidate with the Composable Kernel backend, and the file keeps the selections, so a run into the same directory selects only new problems. A cached kernel is used whatever the algorithm of a config, so run configs of other algorithms into another directory. A file given with `--plan-cache-file` keeps a kernel selected by an earlier build as long as the build has it, even when a newer one would be faster: use one file per build. Clients that write the same file at once keep only the last one's new selections. A file written for another GPU is not read |
-| `--freq` / `--freq-all` | report the clocks of each result (`HIPTENSOR_BENCH_FREQ`, `_FREQ_ALL`); needs a build with AMD SMI |
+| `--freq` / `--freq-all` | report the clocks of each result (`HIPTENSOR_BENCH_FREQ`, `_FREQ_ALL`): `lowest-avg-freq` (the slowest XCD's engine clock) and `avg-MCLK`, or one engine clock column per XCD. The first sample is taken 5 ms into the timed calls, so keep `--min-bench-ms` at 100 or more. Needs clients built with AMD SMI: without it, configure prints `amd_smi not found: the hipTensor test clients will not report GPU clocks`, the clients write `built without amd-smi; HIPTENSOR_BENCH_FREQ is ignored` to the `.log` files only, and the CSVs have no clock columns, so the plots use the published ceilings |
 | `--backend auto\|ck\|rocke` | `HIPTENSOR_BACKEND` of the runs |
-| `--gemm-baseline auto\|hipblaslt\|rocblas\|hipblas\|none` | tool of the GEMM baseline (default `auto`) |
+| `--gemm-baseline auto\|hipblaslt\|rocblas\|hipblas\|none` | tool of the GEMM baseline (default `auto`). `run` exits with an error when no tool is found, even when every benchmark passed: use `none` on a machine without the BLAS bench clients |
+| `--blas-bench-dir DIR` | directory of `rocblas-bench`, `hipblaslt-bench` or `hipblas-bench` (default: `$ROCM_PATH/bin`, `/opt/rocm/bin`, `PATH`) |
+| `--gemm-timeout SECONDS` | time limit of each GEMM run (default 600) |
 | `--dry-run` | print the commands only |
 
 ## GEMM baseline

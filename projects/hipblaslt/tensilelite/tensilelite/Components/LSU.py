@@ -243,6 +243,9 @@ class LSUOn(LSU):
         self.accVgprLdsReduction    = self.checkOutVgprPreferNoOverflow(writer, numTotalAccVgprLdsReduction, 4, "LsuReduction")
         module.add(RegSet("v", "vgprLsuReduction", self.accVgprLdsReduction))
         module.addComment0("Size of vgprLsuReduction is %u"%(numTotalAccVgprLdsReduction))
+        # The accumulators stay in [oldValuCStart, +numVgprValu) until the last local write below has
+        # copied them to LDS; after that they are dead and can hold the reduction temporaries.
+        oldValuCStart = writer.states.c.startVgprValu
         writer.states.c.startVgprValu = self.accVgprLdsReduction
 
         # Local Read VGPR idx
@@ -372,6 +375,15 @@ class LSUOn(LSU):
             # Release local write resource
             for buf in storeBufs:
                 writer.vgprPool.checkIn(buf)
+            # Keep the original allocation for plain solutions, including BF16.
+            # MultipleBufferSingleKernel still reads the accumulators below (codeAccVgprRead).
+            if kernel.get("WmmaHiPrec", 0) and reUseIdx == kernel["LocalSplitUReuseLDS"] - 1 \
+               and kernel["MIArchVgpr"] and oldValuCStart >= 0 \
+               and kernel["GlobalSplitUAlgorithm"] != "MultipleBufferSingleKernel":
+                # Every accumulator is now in LDS: hand the old ValuC range back to the pool.
+                # Nothing after this reads the accumulators there: ValuC moves to the reduction
+                # result, and a persistent loop initializes C again for the next tile.
+                writer.vgprPool.add(oldValuCStart, writer.states.c.numVgprValu, "ValuC after LSU local write")
 
             module.addComment1("LocalSplitU: local read %d/%d"%(reUseIdx+1,kernel["LocalSplitUReuseLDS"]))
 
