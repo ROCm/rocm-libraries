@@ -67,7 +67,8 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx942"
-constexpr std::array<const char*, 26> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 27> ARCH0_PACK_NAMES = {
+    "hipkernel:gfx942_conv_wgrad_aot_3d_few_channels",
     "hipkernel:gfx942_conv_wgrad_aot_bf16_direct_wgrad_dw_cols",
     "hipkernel:gfx942_conv_wgrad_aot_bf16_direct_wgrad_fold",
     "hipkernel:gfx942_conv_wgrad_aot_bf16_direct_wgrad_ws_reduce",
@@ -95,7 +96,8 @@ constexpr std::array<const char*, 26> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_wgrad_aot_nchw_tail",
     "hipkernel:gfx942_conv_wgrad_aot_nchw_transpose",
 };
-constexpr std::array<const char*, 453> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 454> ARCH0_KERNEL_NAMES = {
+    "gfx942_conv_wgrad_aot_3d_few_channels_36c567af6cf259108aba",
     "gfx942_conv_wgrad_aot_bf16_024f843298cfa132c4ac2c48c8359f3f74daa542",
     "gfx942_conv_wgrad_aot_bf16_04172e9ac76727640d406776f7bcc919ece68638",
     "gfx942_conv_wgrad_aot_bf16_084f5b445e543320c40b90cedc568a0a7ddf59d7",
