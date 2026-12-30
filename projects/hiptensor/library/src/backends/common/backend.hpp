@@ -52,6 +52,7 @@ namespace hiptensor
         // Backend names, as used by HIPTENSOR_BACKEND, logs and the plan cache.
         inline constexpr char kCkBackendName[]    = "ck";
         inline constexpr char kRockeBackendName[] = "rocke";
+        inline constexpr char kKeBackendName[]    = "ke";
 
         // Identity of the kernel, or composite of kernels, a plan runs. `specKey` is the
         // backend's name for it; `uid` is FNV-1a of (backend, specKey, kernelAbi), a handle for

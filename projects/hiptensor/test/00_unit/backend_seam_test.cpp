@@ -596,63 +596,71 @@ TEST(BackendSeamTest, UnknownSelectionIsRefused)
     }
 }
 
-// The rocKE backend serves the problem, or declines it (or is not built into the library) and
+// The rocKE (KE) backend serves the problem, or declines it (or is not built into the library) and
 // the fallback backend serves it.
 TEST(BackendSeamTest, DeclinedProblemsFallBack)
 {
-    ScopedEnvironmentVariable backend("HIPTENSOR_BACKEND", "rocke");
-    ScopedEnvironmentVariable fallback("HIPTENSOR_BACKEND_FALLBACK", nullptr);
-    ScopedEnvironmentVariable ab("HIPTENSOR_BACKEND_AB", nullptr);
-    for(auto op : allOps)
+    for(std::string const name : {"rocke", "ke"})
     {
-        LogCapture log;
-        auto       outcome = run(op, nullptr);
-        if(outcome.skipped)
+        ScopedEnvironmentVariable backend("HIPTENSOR_BACKEND", name.c_str());
+        ScopedEnvironmentVariable fallback("HIPTENSOR_BACKEND_FALLBACK", nullptr);
+        ScopedEnvironmentVariable ab("HIPTENSOR_BACKEND_AB", nullptr);
+        for(auto op : allOps)
         {
-            // The f32 elementwise and reduction kernels exist for every device; only the
-            // contractions may be unsupported.
-            EXPECT_TRUE(op == Op::Contraction || op == Op::ContractionTrinary) << opName(op);
-            continue;
+            LogCapture log;
+            auto       outcome = run(op, nullptr);
+            if(outcome.skipped)
+            {
+                // The f32 elementwise and reduction kernels exist for every device; only the
+                // contractions may be unsupported.
+                EXPECT_TRUE(op == Op::Contraction || op == Op::ContractionTrinary) << opName(op);
+                continue;
+            }
+            bool const served = log.contains(servedBy(name.c_str(), op));
+            bool const fellBack
+                = log.contains("Backend " + name + " declined the " + opName(op) + " problem")
+                  && log.contains(servedBy("ck", op));
+            EXPECT_TRUE(served || fellBack) << name << " " << opName(op) << "\n" << log.all();
         }
-        bool const rocke = log.contains(servedBy("rocke", op));
-        bool const fellBack
-            = log.contains(std::string("Backend rocke declined the ") + opName(op) + " problem")
-              && log.contains(servedBy("ck", op));
-        EXPECT_TRUE(rocke || fellBack) << opName(op) << "\n" << log.all();
     }
 }
 
 TEST(BackendSeamTest, DeclinedProblemsAreNotSupportedWithoutFallback)
 {
-    ScopedEnvironmentVariable backend("HIPTENSOR_BACKEND", "rocke");
-    ScopedEnvironmentVariable fallback("HIPTENSOR_BACKEND_FALLBACK", "0");
-    ScopedEnvironmentVariable ab("HIPTENSOR_BACKEND_AB", nullptr);
-    for(auto op : allOps)
+    for(std::string const name : {"rocke", "ke"})
     {
-        LogCapture log;
-        auto       outcome = run(op, nullptr);
-        if(outcome.deviceRefused)
+        ScopedEnvironmentVariable backend("HIPTENSOR_BACKEND", name.c_str());
+        ScopedEnvironmentVariable fallback("HIPTENSOR_BACKEND_FALLBACK", "0");
+        ScopedEnvironmentVariable ab("HIPTENSOR_BACKEND_AB", nullptr);
+        for(auto op : allOps)
         {
-            // The f32 elementwise and reduction kernels exist for every device; only the
-            // contractions may be unsupported.
-            EXPECT_TRUE(op == Op::Contraction || op == Op::ContractionTrinary) << opName(op);
-            continue;
+            LogCapture log;
+            auto       outcome = run(op, nullptr);
+            if(outcome.deviceRefused)
+            {
+                // The f32 elementwise and reduction kernels exist for every device; only the
+                // contractions may be unsupported.
+                EXPECT_TRUE(op == Op::Contraction || op == Op::ContractionTrinary) << opName(op);
+                continue;
+            }
+            if(log.contains(servedBy(name.c_str(), op)))
+            {
+                // Served, and checked by run().
+                continue;
+            }
+            EXPECT_TRUE(outcome.skipped) << name << " " << opName(op);
+            // ARCH_MISMATCH when the backend has no kernels for the device, NOT_SUPPORTED
+            // otherwise
+            EXPECT_TRUE(outcome.planStatus == HIPTENSOR_STATUS_NOT_SUPPORTED
+                        || outcome.planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH)
+                << name << " " << opName(op) << ": " << hiptensorGetErrorString(outcome.planStatus);
+            EXPECT_TRUE(
+                log.contains("Backend " + name + " declined the " + opName(op) + " problem"))
+                << name << " " << opName(op) << "\n"
+                << log.all();
+            EXPECT_FALSE(log.contains(servedBy("ck", op))) << name << " " << opName(op) << "\n"
+                                                           << log.all();
         }
-        if(log.contains(servedBy("rocke", op)))
-        {
-            // Served, and checked by run().
-            continue;
-        }
-        EXPECT_TRUE(outcome.skipped) << opName(op);
-        // ARCH_MISMATCH when rocKE has no kernels for the device, NOT_SUPPORTED otherwise
-        EXPECT_TRUE(outcome.planStatus == HIPTENSOR_STATUS_NOT_SUPPORTED
-                    || outcome.planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH)
-            << opName(op) << ": " << hiptensorGetErrorString(outcome.planStatus);
-        EXPECT_TRUE(
-            log.contains(std::string("Backend rocke declined the ") + opName(op) + " problem"))
-            << opName(op) << "\n"
-            << log.all();
-        EXPECT_FALSE(log.contains(servedBy("ck", op))) << opName(op) << "\n" << log.all();
     }
 }
 
@@ -719,7 +727,7 @@ TEST(BackendSeamTest, KernelCacheCalls)
 TEST(BackendSeamTest, ContractionEstimatesNeedAPreference)
 {
     ScopedEnvironmentVariable ab("HIPTENSOR_BACKEND_AB", nullptr);
-    for(char const* backend : {"ck", "rocke"})
+    for(char const* backend : {"ck", "rocke", "ke"})
     {
         ScopedEnvironmentVariable selected("HIPTENSOR_BACKEND", backend);
         ApiObjects                api;

@@ -808,6 +808,14 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
     endforeach()
 endforeach()
 
+# The KE backend's test, emitted once under quick like the host tests. It is skipped only on an
+# unsupported host device: it reports HIPTENSOR_STATUS_ARCH_MISMATCH itself.
+if(HIPTENSOR_ENABLE_KE_BACKEND)
+    file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"ke_backend_test quick\" \"../ke_backend_test\")\n")
+    file(APPEND "${INSTALL_TEST_FILE}"
+         "set_tests_properties(\"ke_backend_test quick\" PROPERTIES SKIP_REGULAR_EXPRESSION \"unsupported host device\")\n")
+endif()
+
 # rocKE tests, emitted once under quick like the host tests. They are skipped only on an
 # unsupported host device (the shared main()'s, and rocKE's own on a device that is not a rocKE
 # target): the HIPTENSOR_STATUS_ARCH_MISMATCH that some cases expect, printed with a failure,

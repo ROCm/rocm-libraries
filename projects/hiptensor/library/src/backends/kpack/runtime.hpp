@@ -51,6 +51,7 @@
 #include <hiptensor/hiptensor_types.h>
 
 #include "../common/backend.hpp"
+#include "magic.hpp"
 
 namespace hiptensor
 {
@@ -188,10 +189,6 @@ namespace hiptensor
         // process and location file name. nullptr with `reason` set when there is none.
         Pack const*
             packFor(PackLocation const& location, std::string const& arch, std::string& reason);
-
-        // floor(x / d) == umulhi(x, m) >> s for 0 <= x < 2^31; (0, 0) for d == 1 (the kernels
-        // then use x itself). Matches hiptensor_aot.common.magic_u31.
-        std::pair<uint32_t, uint32_t> magicU31(uint32_t d);
 
         // SHA-256 of a byte range.
         std::array<uint8_t, 32> sha256(uint8_t const* data, size_t size);

@@ -112,6 +112,7 @@ function(create_hiptensor_shared_library)
         $<TARGET_OBJECTS:hiptensor_contraction_instances>
         $<TARGET_OBJECTS:hiptensor_elementwise>
         $<TARGET_OBJECTS:hiptensor_reduction>
+        $<$<BOOL:${HIPTENSOR_ENABLE_KE_BACKEND}>:$<TARGET_OBJECTS:hiptensor_ke>>
     )
 
     # Create alias for users
@@ -241,6 +242,20 @@ hiptensor_set_host_only_sources(${HIPTENSOR_CORE_SOURCES})
 add_hiptensor_component(hiptensor_core ${HIPTENSOR_CORE_SOURCES})
 if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
     target_compile_definitions(hiptensor_core PRIVATE HIPTENSOR_ENABLE_ROCKE_BACKEND)
+endif()
+
+# The KE backend: its kernels are compiled for every target of GPU_TARGETS
+# (backends/ke/ke_*_kernels.cpp); its planner is host code.
+if(HIPTENSOR_ENABLE_KE_BACKEND)
+    set(HIPTENSOR_KE_HOST_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke/ke_backend.cpp
+    )
+    hiptensor_set_host_only_sources(${HIPTENSOR_KE_HOST_SOURCES})
+    add_hiptensor_component(hiptensor_ke
+        ${HIPTENSOR_KE_HOST_SOURCES}
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke/ke_ew_kernels.cpp
+    )
+    target_compile_definitions(hiptensor_core PRIVATE HIPTENSOR_ENABLE_KE_BACKEND)
 endif()
 
 # Create shared library for production use
