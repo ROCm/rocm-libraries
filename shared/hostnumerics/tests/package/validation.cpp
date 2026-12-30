@@ -87,15 +87,15 @@ TEST(Package, Operations) {
 
     Tensor generated =
         generate(ScalarType::Float32, Shape{4},
-                 GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {-2.0, 3.0}}), 17,
-                                            LastDimensionFastest{}));
+                 GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {-2.0, 3.0}}), 17),
+                 LastDimensionFastest{});
     for (size_t index = 0; index < generated.elementCount(); ++index) {
         const float value = generated.loadAs<float>({index}, conversion);
         ASSERT_FALSE((value != -2.0f && value != 3.0f));
     }
     generateAt(generated, 2,
-               GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 11.0}), 0,
-                                          LastDimensionFastest{}));
+               GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 11.0}), 0),
+               LastDimensionFastest{});
     ASSERT_FALSE((generated.loadAs<float>({2}, conversion) != 11.0f));
 
     const Tensor scaledA =
@@ -123,12 +123,12 @@ TEST(Package, Operations) {
         .groupSize = 4,
         .retainedElements = 2,
         .selection = FixedStructuredSparsitySelection{{0, 2}},
-        .indexOrder = Permutation{0},
     };
     const std::array<float, 4> sparseValues{1, 2, 3, 4};
     const StructuredSparseTensor sparse = applyStructuredSparsity(
         Tensor::copyNativeValues<float>(Shape{4}, std::span<const float>(sparseValues)),
-        sparsityPattern, {.retainedIndices = true, .twoOfFourMetadata = true});
+        sparsityPattern, LastDimensionFastest{},
+        {.retainedIndices = true, .twoOfFourMetadata = true});
     ASSERT_FALSE((sparse.pruned.loadAs<float>({1}, conversion) != 0 ||
                   sparse.compressed.loadAs<float>({1}, conversion) != 3 ||
                   !sparse.retainedIndices || !sparse.twoOfFourMetadata ||

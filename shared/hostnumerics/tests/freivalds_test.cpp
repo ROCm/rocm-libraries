@@ -55,10 +55,10 @@ TEST(Freivalds, PortableArithmeticAgainstPythonIntegers) {
 TEST(Freivalds, DenseIntegerOracleWithScalesBiasRoundingAndSaturation) {
     constexpr size_t m = 13, n = 11, k = 129;
     const auto recipe = GenerationRecipe::realOnly(
-        GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 10553, LastDimensionFastest{});
-    auto a = generate(ScalarType::BFloat16, Shape{m, k}, recipe);
-    auto b = generate(ScalarType::BFloat16, Shape{k, n}, recipe);
-    auto c = generate(ScalarType::Float32, Shape{m, n}, recipe);
+        GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 10553);
+    auto a = generate(ScalarType::BFloat16, Shape{m, k}, recipe, LastDimensionFastest{});
+    auto b = generate(ScalarType::BFloat16, Shape{k, n}, recipe, LastDimensionFastest{});
+    auto c = generate(ScalarType::Float32, Shape{m, n}, recipe, LastDimensionFastest{});
     Tensor row(ScalarType::Float32, Shape{m, 1}), col(ScalarType::Float32, Shape{n});
     Tensor bias(ScalarType::Float32, Shape{m, 1});
     for (size_t i = 0; i < m; ++i) {

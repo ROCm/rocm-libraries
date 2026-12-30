@@ -74,10 +74,9 @@ namespace
         static_assert(std::is_trivially_copyable_v<T>);
         using namespace roc::hostnumerics;
 
-        const auto recipe = GenerationRecipe::realOnly(
-            std::move(component), seed + stream, roc::hostnumerics::LastDimensionFastest{});
+        const auto recipe = GenerationRecipe::realOnly(std::move(component), seed + stream);
         Tensor generated(type, Layout::contiguousLastDimensionFastest(Shape{values.size()}));
-        generate(generated, recipe);
+        generate(generated, recipe, roc::hostnumerics::LastDimensionFastest{});
 
         const std::span<std::byte> destination = std::as_writable_bytes(std::span<T>(values));
         if(generated.rawEncodedBackingStorage().size() != destination.size())

@@ -255,40 +255,34 @@ GenerationRecipe::Component GenerationRecipe::rawSerialDimension(
     return Component(Component::RawSerialDimensionPattern{parameters});
 }
 
-GenerationRecipe::GenerationRecipe(uint64_t seed, IndexOrder indexOrder,
-                                   ComplexPolicy complexPolicy)
-    : seed_(seed), indexOrder_(std::move(indexOrder)), complexPolicy_(std::move(complexPolicy)) {}
+GenerationRecipe::GenerationRecipe(uint64_t seed, ComplexPolicy complexPolicy)
+    : seed_(seed), complexPolicy_(std::move(complexPolicy)) {}
 
-GenerationRecipe GenerationRecipe::realOnly(Component component, uint64_t seed,
-                                            IndexOrder indexOrder) {
+GenerationRecipe GenerationRecipe::realOnly(Component component, uint64_t seed) {
     return GenerationRecipe(
-        seed, std::move(indexOrder),
-        RealOnlyPolicy{
-            .real = {
-                .component = std::move(component),
-                .randomDomain = detail::generation_random_domain_version_1::realComponent,
-            }});
+        seed, RealOnlyPolicy{
+                  .real = {
+                      .component = std::move(component),
+                      .randomDomain = detail::generation_random_domain_version_1::realComponent,
+                  }});
 }
 
-GenerationRecipe GenerationRecipe::replicated(Component component, uint64_t seed,
-                                              IndexOrder indexOrder) {
+GenerationRecipe GenerationRecipe::replicated(Component component, uint64_t seed) {
     if (component.isRaw())
         throw std::runtime_error("Replicated complex generation requires a numerical component.");
     return GenerationRecipe(
-        seed, std::move(indexOrder),
-        ReplicatedPolicy{
-            .value = {
-                .component = std::move(component),
-                .randomDomain = detail::generation_random_domain_version_1::realComponent,
-            }});
+        seed, ReplicatedPolicy{
+                  .value = {
+                      .component = std::move(component),
+                      .randomDomain = detail::generation_random_domain_version_1::realComponent,
+                  }});
 }
 
-GenerationRecipe GenerationRecipe::cartesian(Component real, Component imaginary, uint64_t seed,
-                                             IndexOrder indexOrder) {
+GenerationRecipe GenerationRecipe::cartesian(Component real, Component imaginary, uint64_t seed) {
     if (real.isRaw() || imaginary.isRaw())
         throw std::runtime_error("Cartesian complex generation requires numerical components.");
     return GenerationRecipe(
-        seed, std::move(indexOrder),
+        seed,
         CartesianPolicy{
             .real =
                 {
@@ -317,42 +311,22 @@ GenerationRecipe GenerationRecipe::withIndexOffset(size_t offset) const {
     return result;
 }
 
-Permutation GenerationRecipe::indexOrder(size_t rank) const {
-    return indexOrder_.forRank(rank);
-}
-
 GenerationRecipe GenerationRecipe::withSeed(uint64_t seed) const {
     GenerationRecipe result = *this;
     result.seed_ = seed;
     return result;
 }
 
-GenerationRecipe GenerationRecipe::withIndexOrder(IndexOrder indexOrder) const {
-    GenerationRecipe result = *this;
-    result.indexOrder_ = std::move(indexOrder);
-    return result;
-}
-
-Tensor generate(ScalarType type, Layout layout, const GenerationRecipe& recipe) {
-    Tensor result(type, std::move(layout));
-    generate(result, recipe);
-    return result;
-}
-
-Tensor generate(ScalarType type, Shape shape, const GenerationRecipe& recipe) {
-    return generate(type, Layout::contiguousLastDimensionFastest(shape), recipe);
-}
-
 Tensor generate(ScalarType type, Layout layout, const GenerationRecipe& recipe,
-                const ScalarConversionOptions& options) {
+                const Permutation& order, std::optional<ScalarConversionOptions> options) {
     Tensor result(type, std::move(layout));
-    generate(result, recipe, options);
+    generate(result, recipe, order, options);
     return result;
 }
 
 Tensor generate(ScalarType type, Shape shape, const GenerationRecipe& recipe,
-                const ScalarConversionOptions& options) {
-    return generate(type, Layout::contiguousLastDimensionFastest(shape), recipe, options);
+                const Permutation& order, std::optional<ScalarConversionOptions> options) {
+    return generate(type, Layout::contiguousLastDimensionFastest(shape), recipe, order, options);
 }
 
 }  // namespace roc::hostnumerics

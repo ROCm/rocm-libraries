@@ -18,9 +18,10 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
                     group_size=4,
                     retained_elements=2,
                     selection=hv.FixedStructuredSparsitySelection([1, 3]),
-                    index_order=hv.Permutation([0, 1, 2]),
                 )
-                result = hv.apply_structured_sparsity(tensor, pattern, True)
+                result = hv.apply_structured_sparsity(
+                    tensor, pattern, hv.LastDimensionFastest(), True
+                )
                 for output in (
                     result.pruned,
                     result.compressed,
@@ -33,7 +34,9 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
                     self.assertEqual(output.storage, b"")
                 pattern.selection = hv.FixedStructuredSparsitySelection([1, 4])
                 with self.assertRaisesRegex(RuntimeError, "fixed position"):
-                    hv.apply_structured_sparsity(tensor, pattern, True)
+                    hv.apply_structured_sparsity(
+                        tensor, pattern, hv.LastDimensionFastest(), True
+                    )
                 with self.assertRaisesRegex(RuntimeError, "input type must be UInt8"):
                     hv.encode_two_of_four_metadata(tensor, 2)
 
@@ -58,10 +61,12 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
                     selection=hv.FixedStructuredSparsitySelection(
                         list(retained_positions)
                     ),
-                    index_order=hv.Permutation([0, 1]),
                 )
                 result = hv.apply_structured_sparsity(
-                    hv.copy_from_numpy(values, layout="compact"), pattern, True
+                    hv.copy_from_numpy(values, layout="compact"),
+                    pattern,
+                    hv.LastDimensionFastest(),
+                    True,
                 )
 
                 expected_pruned = np.zeros_like(values)
@@ -128,10 +133,13 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
                     group_size=width,
                     retained_elements=keep,
                     selection=hv.RandomStructuredSparsitySelection(seed),
-                    index_order=hv.Permutation([2, 1, 0]),
                 )
-                result = hv.apply_structured_sparsity(tensor, pattern, width == 4)
-                repeat = hv.apply_structured_sparsity(tensor, pattern, width == 4)
+                result = hv.apply_structured_sparsity(
+                    tensor, pattern, hv.Permutation([2, 1, 0]), width == 4
+                )
+                repeat = hv.apply_structured_sparsity(
+                    tensor, pattern, hv.Permutation([2, 1, 0]), width == 4
+                )
                 self.assertEqual(repeat.pruned.storage, result.pruned.storage)
                 self.assertEqual(repeat.compressed.storage, result.compressed.storage)
                 self.assertEqual(
@@ -184,10 +192,12 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
             group_size=33,
             retained_elements=16,
             selection=hv.RandomStructuredSparsitySelection(0),
-            index_order=hv.Permutation([0]),
         )
         result = hv.apply_structured_sparsity(
-            hv.copy_from_numpy(values, layout="compact"), pattern, False
+            hv.copy_from_numpy(values, layout="compact"),
+            pattern,
+            hv.LastDimensionFastest(),
+            False,
         )
         positions = hv.decode_to_numpy(result.retained_indices).tolist()
         self.assertEqual(positions, sorted(set(positions)))
@@ -200,6 +210,7 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
             hv.apply_structured_sparsity(
                 hv.copy_from_numpy(np.arange(34, dtype=np.uint8), layout="compact"),
                 pattern,
+                hv.LastDimensionFastest(),
                 False,
             )
 
@@ -218,10 +229,9 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
             group_size=4,
             retained_elements=2,
             selection=hv.FixedStructuredSparsitySelection([1, 3]),
-            index_order=hv.Permutation([0, 1]),
         )
         observed = hv.apply_structured_sparsity(
-            strided, pattern, emit_two_of_four_metadata=False
+            strided, pattern, hv.LastDimensionFastest(), emit_two_of_four_metadata=False
         )
         expected = np.zeros_like(logical)
         expected[:, 1::4] = logical[:, 1::4]
@@ -238,6 +248,7 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
         fp4 = hv.apply_structured_sparsity(
             hv.copy_from_numpy_converted(fp4_values, hv.ScalarType.Float4E2M1, CAST),
             pattern,
+            hv.LastDimensionFastest(),
             emit_two_of_four_metadata=False,
         )
         expected_fp4 = np.zeros_like(fp4_values)

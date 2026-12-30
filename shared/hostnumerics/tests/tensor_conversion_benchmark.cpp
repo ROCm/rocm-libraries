@@ -44,9 +44,10 @@ int main(int argc, char** argv) {
                                             ? Layout::contiguousFirstDimensionFastest(shape)
                                             : Layout::contiguousLastDimensionFastest(shape);
             Tensor source = Tensor::allocateUninitialized(sourceType, sourceLayout);
-            generate(source, GenerationRecipe::realOnly(
-                                 GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 1,
-                                 LastDimensionFastest{}));
+            generate(source,
+                     GenerationRecipe::realOnly(
+                         GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 1),
+                     LastDimensionFastest{});
 
             Tensor converted =
                 source.copyConvertedTo(ScalarType::Float32, destinationLayout,

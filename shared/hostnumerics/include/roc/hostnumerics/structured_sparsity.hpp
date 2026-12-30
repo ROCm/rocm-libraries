@@ -10,7 +10,7 @@
 #include <variant>
 #include <vector>
 
-#include <roc/hostnumerics/index_order.hpp>
+#include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 #include <roc/hostnumerics/two_of_four_metadata.hpp>
 
@@ -43,10 +43,6 @@ struct StructuredSparsityPattern {
     size_t retainedElements;
 
     StructuredSparsitySelection selection;
-
-    // Numbers the lines, which fix every coordinate except axis. Slice ranges
-    // and random group indices follow this numbering.
-    IndexOrder indexOrder;
 };
 
 struct StructuredSparsityOutputOptions {
@@ -72,13 +68,32 @@ struct StructuredSparsitySliceRange {
     std::optional<size_t> sliceCount;
 };
 
+// The full-rank order numbers lines with the sparsity axis omitted. Slice
+// ranges and random group indices follow this numbering.
 StructuredSparseTensor applyStructuredSparsity(Tensor input, StructuredSparsityPattern pattern,
+                                               Permutation order,
                                                StructuredSparsityOutputOptions outputOptions);
 
 // Writes caller-owned destinations. pruned has input.shape(); compressed has
 // inputExtent / groupSize * retainedElements along pattern.axis. Input may
 // exactly alias pruned. A slice fixes every coordinate except pattern.axis.
 void applyStructuredSparsityInto(Tensor input, StructuredSparseTensor outputs,
-                                 StructuredSparsityPattern pattern,
+                                 StructuredSparsityPattern pattern, Permutation order,
                                  StructuredSparsitySliceRange sliceRange);
+
+inline StructuredSparseTensor applyStructuredSparsity(
+    Tensor input, StructuredSparsityPattern pattern, LastDimensionFastest,
+    StructuredSparsityOutputOptions outputOptions) {
+    auto order = Permutation::identity(input.shape().rank());
+    return applyStructuredSparsity(std::move(input), std::move(pattern), std::move(order),
+                                   outputOptions);
+}
+
+inline void applyStructuredSparsityInto(Tensor input, StructuredSparseTensor outputs,
+                                        StructuredSparsityPattern pattern, LastDimensionFastest,
+                                        StructuredSparsitySliceRange sliceRange) {
+    auto order = Permutation::identity(input.shape().rank());
+    applyStructuredSparsityInto(std::move(input), std::move(outputs), std::move(pattern),
+                                std::move(order), sliceRange);
+}
 }  // namespace roc::hostnumerics

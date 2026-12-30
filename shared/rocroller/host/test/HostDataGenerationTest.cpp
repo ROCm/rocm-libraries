@@ -297,9 +297,7 @@ namespace
                               uint32_t   seed)
     {
         MxDataGeneration data = MxDataGeneration::preserveGeneratedEncoding(
-            GenerationRecipe::realOnly(GenerationRecipe::uniformFiniteEncodedValue(),
-                                       seed,
-                                       roc::hostnumerics::Permutation{1, 0}));
+            GenerationRecipe::realOnly(GenerationRecipe::uniformFiniteEncodedValue(), seed));
         MxGenerationOptions options;
         options.dataType         = dataType;
         options.scaleType        = scaleType;
@@ -307,7 +305,8 @@ namespace
         options.blockAxis        = blockAxis;
         options.blockSize        = 4;
         options.scale            = MxScaleGenerationMode::RandomFinite;
-        return roc::hostnumerics::generateMx(std::move(shape), std::move(data), options);
+        return roc::hostnumerics::generateMx(
+            std::move(shape), std::move(data), roc::hostnumerics::Permutation{1, 0}, options);
     }
 
     void testScaledTypeBlockAndNaturalOrder()

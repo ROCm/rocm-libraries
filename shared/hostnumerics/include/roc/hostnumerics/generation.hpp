@@ -8,10 +8,10 @@
 #include <optional>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
-#include <roc/hostnumerics/index_order.hpp>
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 
@@ -300,26 +300,19 @@ class GenerationRecipe {
     [[nodiscard]] static Component randomRawBits();
     [[nodiscard]] static Component rawSerialDimension(DimensionGenerationParameters parameters);
 
-    // Every recipe takes a seed and an index order. The same seed and logical
-    // element index always produce the same value, regardless of traversal
-    // order or thread count. The index order maps coordinates to logical
-    // indices for indexed recipes and generateAt.
-
     // For a complex destination, realOnly writes zero to the imaginary
     // component. For a non-complex destination, it evaluates component.
-    [[nodiscard]] static GenerationRecipe realOnly(Component component, uint64_t seed,
-                                                   IndexOrder indexOrder);
+    [[nodiscard]] static GenerationRecipe realOnly(Component component, uint64_t seed);
 
     // For a complex destination, replicated evaluates one component once and
     // writes the same value to both components. Raw components are rejected.
-    [[nodiscard]] static GenerationRecipe replicated(Component component, uint64_t seed,
-                                                     IndexOrder indexOrder);
+    [[nodiscard]] static GenerationRecipe replicated(Component component, uint64_t seed);
 
     // For a complex destination, cartesian evaluates real and imaginary in
     // distinct random domains. For a non-complex destination, it evaluates
     // only real. Raw components are rejected.
     [[nodiscard]] static GenerationRecipe cartesian(Component real, Component imaginary,
-                                                    uint64_t seed, IndexOrder indexOrder);
+                                                    uint64_t seed);
 
     [[nodiscard]] uint64_t seed() const noexcept;
     // Added to the sampling index without changing coordinates or storage
@@ -327,11 +320,7 @@ class GenerationRecipe {
     [[nodiscard]] size_t indexOffset() const noexcept;
     [[nodiscard]] GenerationRecipe withIndexOffset(size_t offset) const;
 
-    // Returns the index order for a tensor of `rank` dimensions, checking an
-    // explicit permutation's size.
-    [[nodiscard]] Permutation indexOrder(size_t rank) const;
     [[nodiscard]] GenerationRecipe withSeed(uint64_t seed) const;
-    [[nodiscard]] GenerationRecipe withIndexOrder(IndexOrder indexOrder) const;
 
    private:
     struct BoundComponent {
@@ -350,10 +339,9 @@ class GenerationRecipe {
     };
     using ComplexPolicy = std::variant<RealOnlyPolicy, ReplicatedPolicy, CartesianPolicy>;
 
-    GenerationRecipe(uint64_t seed, IndexOrder indexOrder, ComplexPolicy complexPolicy);
+    GenerationRecipe(uint64_t seed, ComplexPolicy complexPolicy);
 
     uint64_t seed_;
-    IndexOrder indexOrder_;
     size_t indexOffset_ = 0;
     ComplexPolicy complexPolicy_;
 
@@ -380,16 +368,45 @@ void generate(Tensor destination, Generator&& generator, const ScalarConversionO
         });
 }
 
-void generate(Tensor destination, const GenerationRecipe& recipe);
-Tensor generate(ScalarType type, Layout layout, const GenerationRecipe& recipe);
-Tensor generate(ScalarType type, Shape shape, const GenerationRecipe& recipe);
-void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe);
-void generate(Tensor destination, const GenerationRecipe& recipe,
-              const ScalarConversionOptions& options);
+// The order numbers coordinates for sampling and for generateAt. It must
+// cover the full rank, even for empty tensors. Overlapping destinations are
+// always written with the last dimension fastest.
+void generate(Tensor destination, const GenerationRecipe& recipe, const Permutation& order,
+              std::optional<ScalarConversionOptions> options = std::nullopt);
 Tensor generate(ScalarType type, Layout layout, const GenerationRecipe& recipe,
-                const ScalarConversionOptions& options);
+                const Permutation& order,
+                std::optional<ScalarConversionOptions> options = std::nullopt);
 Tensor generate(ScalarType type, Shape shape, const GenerationRecipe& recipe,
-                const ScalarConversionOptions& options);
+                const Permutation& order,
+                std::optional<ScalarConversionOptions> options = std::nullopt);
 void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe,
-                const ScalarConversionOptions& options);
+                const Permutation& order,
+                std::optional<ScalarConversionOptions> options = std::nullopt);
+
+inline void generate(Tensor destination, const GenerationRecipe& recipe, LastDimensionFastest,
+                     std::optional<ScalarConversionOptions> options = std::nullopt) {
+    const auto order = Permutation::identity(destination.shape().rank());
+    generate(std::move(destination), recipe, order, options);
+}
+
+inline Tensor generate(ScalarType type, Layout layout, const GenerationRecipe& recipe,
+                       LastDimensionFastest,
+                       std::optional<ScalarConversionOptions> options = std::nullopt) {
+    const auto order = Permutation::identity(layout.shape().rank());
+    return generate(type, std::move(layout), recipe, order, options);
+}
+
+inline Tensor generate(ScalarType type, Shape shape, const GenerationRecipe& recipe,
+                       LastDimensionFastest,
+                       std::optional<ScalarConversionOptions> options = std::nullopt) {
+    const auto order = Permutation::identity(shape.rank());
+    return generate(type, std::move(shape), recipe, order, options);
+}
+
+inline void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe,
+                       LastDimensionFastest,
+                       std::optional<ScalarConversionOptions> options = std::nullopt) {
+    const auto order = Permutation::identity(destination.shape().rank());
+    generateAt(std::move(destination), logicalIndex, recipe, order, options);
+}
 }  // namespace roc::hostnumerics

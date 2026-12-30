@@ -114,8 +114,7 @@ namespace TensileLite
                 using roc::hostnumerics::MxDataGeneration;
                 using roc::hostnumerics::ScalarType;
                 auto recipe = [&](GenerationRecipe::Component component) {
-                    return GenerationRecipe::realOnly(
-                        std::move(component), seed, roc::hostnumerics::Permutation{1, 0});
+                    return GenerationRecipe::realOnly(std::move(component), seed);
                 };
 
                 switch(mode)
@@ -322,6 +321,7 @@ namespace TensileLite
                 }
                 return generateMx(std::move(shape),
                                   std::move(generation),
+                                  roc::hostnumerics::Permutation{1, 0},
                                   {.dataType         = hostDataType,
                                    .scaleType        = hostScaleType,
                                    .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),

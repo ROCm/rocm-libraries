@@ -301,10 +301,10 @@ void execute(const StructuredSparsityPlan& plan, const StructuredSparseTensor& o
 }  // namespace
 
 void applyStructuredSparsityInto(Tensor input, StructuredSparseTensor outputs,
-                                 StructuredSparsityPattern pattern,
+                                 StructuredSparsityPattern pattern, Permutation order,
                                  StructuredSparsitySliceRange sliceRange) {
     const detail::StructuredSparsityPlan plan(
-        std::move(input), std::move(pattern),
+        std::move(input), std::move(pattern), std::move(order),
         {.retainedIndices = outputs.retainedIndices.has_value(),
          .twoOfFourMetadata = outputs.twoOfFourMetadata.has_value()});
     plan.validateDestinations(outputs);
@@ -312,8 +312,10 @@ void applyStructuredSparsityInto(Tensor input, StructuredSparseTensor outputs,
 }
 
 StructuredSparseTensor applyStructuredSparsity(Tensor input, StructuredSparsityPattern pattern,
+                                               Permutation order,
                                                StructuredSparsityOutputOptions outputOptions) {
-    const detail::StructuredSparsityPlan plan(std::move(input), std::move(pattern), outputOptions);
+    const detail::StructuredSparsityPlan plan(std::move(input), std::move(pattern),
+                                              std::move(order), outputOptions);
     StructuredSparseTensor outputs{
         .pruned = Tensor(plan.input.type(), plan.input.shape()),
         .compressed = Tensor(plan.input.type(), plan.compressedShape),

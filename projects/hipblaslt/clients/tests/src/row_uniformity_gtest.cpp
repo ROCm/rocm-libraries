@@ -459,9 +459,11 @@ namespace
             GenerationRecipe::randomEncodedExponent({.lowerUnbiasedExponent = lowerExponent,
                                                      .upperUnbiasedExponent = upperExponent,
                                                      .sourceType            = ScalarType::Float32}),
-            seed,
-            roc::hostnumerics::LastDimensionFastest{});
-        return generate(hostnumericsOperandType(type), Shape{elementCount}, recipe);
+            seed);
+        return generate(hostnumericsOperandType(type),
+                        Shape{elementCount},
+                        recipe,
+                        roc::hostnumerics::LastDimensionFastest{});
     }
 
     roc::hostnumerics::Tensor
@@ -478,9 +480,11 @@ namespace
         const auto recipe
             = GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = 8, .upper = 14})
                                              .withAffineValueMapping({.scale = 32.0}),
-                                         seed,
-                                         roc::hostnumerics::LastDimensionFastest{});
-        return generate(ScalarType::Float8E4M3, Shape{elementCount}, recipe);
+                                         seed);
+        return generate(ScalarType::Float8E4M3,
+                        Shape{elementCount},
+                        recipe,
+                        roc::hostnumerics::LastDimensionFastest{});
     }
 
     bool hasOrderSensitiveColumn(const Problem&                   problem,
@@ -728,11 +732,12 @@ namespace
                 // Constant bias across rows: identical A rows + identical bias
                 // keeps the row-uniformity assertion meaningful.
                 using namespace roc::hostnumerics;
-                const auto recipe = GenerationRecipe::realOnly(
-                    GenerationRecipe::constant({.value = 0.125}), 0, LastDimensionFastest{});
+                const auto recipe
+                    = GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 0.125}), 0);
                 const auto bias      = generate(hostnumericsOperandType(m_problem.biasType),
                                            Shape{static_cast<size_t>(m)},
-                                           recipe);
+                                           recipe,
+                                           roc::hostnumerics::LastDimensionFastest{});
                 const auto biasBytes = bias.rawEncodedBackingStorage();
                 if(hipMemcpy(
                        m_deviceBias, biasBytes.data(), biasBytes.size(), hipMemcpyHostToDevice)

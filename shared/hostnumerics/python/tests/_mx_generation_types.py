@@ -66,7 +66,6 @@ class Recipe:
             return hv.GenerationRecipe.real_only(
                 component,
                 seed=seed,
-                index_order=hv.Permutation([1, 0]),
             )
 
         if self.kind is RecipeKind.UNBOUNDED:

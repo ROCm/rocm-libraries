@@ -24,8 +24,8 @@ TEST(Operations, IndexedGeneration) {
     using namespace roc::hostnumerics;
 
     Tensor serial(ScalarType::Float32, Shape{2, 3});
-    generate(serial, GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0,
-                                                LastDimensionFastest{}));
+    generate(serial, GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0),
+             LastDimensionFastest{});
     require(serial.loadAs<float>({0, 0}, truncateAndWrap) == 0 &&
                 serial.loadAs<float>({1, 0}, truncateAndWrap) == 3 &&
                 serial.loadAs<float>({0, 1}, truncateAndWrap) == 1 &&
@@ -34,8 +34,8 @@ TEST(Operations, IndexedGeneration) {
 
     Tensor complex(ScalarType::ComplexFloat32, Shape{2, 2});
     generate(complex,
-             GenerationRecipe::cartesian(GenerationRecipe::sine(), GenerationRecipe::cosine(), 0,
-                                         LastDimensionFastest{}));
+             GenerationRecipe::cartesian(GenerationRecipe::sine(), GenerationRecipe::cosine(), 0),
+             LastDimensionFastest{});
     const std::complex<float> value = complex.loadAs<std::complex<float>>({1, 0}, truncateAndWrap);
     require(std::abs(value.real() - std::sin(2.0f)) < 1e-6f &&
                 std::abs(value.imag() - std::cos(2.0f)) < 1e-6f,
@@ -47,7 +47,8 @@ TEST(Operations, IndexedGeneration) {
     constexpr uint64_t candidateSeed = 37;
     generate(candidates,
              GenerationRecipe::realOnly(GenerationRecipe::choice({.values = candidateValues}),
-                                        candidateSeed, LastDimensionFastest{}));
+                                        candidateSeed),
+             LastDimensionFastest{});
     for (size_t index = 0; index < candidates.elementCount(); ++index) {
         require(
             candidates.loadAs<float>({index}, truncateAndWrap) == expectedCandidateValues[index],
@@ -60,9 +61,8 @@ TEST(Operations, IndexedGeneration) {
     direct.floatingSourcePrecision = FloatingSourcePrecision::Direct;
     // The Float32 midpoint 1.25 rounds to 1.0 in FP4. Preserve the double increment.
     generate(packed,
-             GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.25 + 0x1p-30}), 0,
-                                        LastDimensionFastest{}),
-             direct);
+             GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.25 + 0x1p-30}), 0),
+             LastDimensionFastest{}, direct);
     const auto bits = packed.rawEncodedBackingStorage();
     require(std::all_of(bits.begin(), bits.end() - 1,
                         [](std::byte byte) { return byte == std::byte{0x33}; }) &&
@@ -70,16 +70,14 @@ TEST(Operations, IndexedGeneration) {
             "Packed generation lost the requested source precision or changed the tail padding.");
 
     Tensor point(ScalarType::Float32, Shape{2, 3, 2});
-    generateAt(point, 3,
-               GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 9.0}), 0,
-                                          LastDimensionFastest{}));
+    generateAt(point, 3, GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 9.0}), 0),
+               LastDimensionFastest{});
     require(point.loadAs<float>({0, 1, 1}, truncateAndWrap) == 9.0f &&
                 point.loadAs<float>({1, 1, 0}, truncateAndWrap) == 0.0f,
             "First-dimension-fast point generation mismatch.");
 
-    generateAt(point, 3,
-               GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 7.0}), 0,
-                                          Permutation{2, 1, 0}));
+    generateAt(point, 3, GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 7.0}), 0),
+               Permutation{2, 1, 0});
     require(point.loadAs<float>({1, 1, 0}, truncateAndWrap) == 7.0f,
             "Last-dimension-fast point generation mismatch.");
 
@@ -87,12 +85,11 @@ TEST(Operations, IndexedGeneration) {
          {std::vector<size_t>{2, 1, 0}, std::vector<size_t>{0, 1, 2}}) {
         Tensor whole(ScalarType::Float4E2M1, Shape{2, 3, 2});
         Tensor elementwise(ScalarType::Float4E2M1, Shape{2, 3, 2});
-        const GenerationRecipe exactRecipe =
-            GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}),
-                                       0x12345678, Permutation(order));
-        generate(whole, exactRecipe);
+        const GenerationRecipe exactRecipe = GenerationRecipe::realOnly(
+            GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 0x12345678);
+        generate(whole, exactRecipe, Permutation(order));
         for (size_t index = 0; index < whole.elementCount(); ++index)
-            generateAt(elementwise, index, exactRecipe);
+            generateAt(elementwise, index, exactRecipe, Permutation(order));
         require(std::equal(whole.rawEncodedBackingStorage().begin(),
                            whole.rawEncodedBackingStorage().end(),
                            elementwise.rawEncodedBackingStorage().begin(),
@@ -102,11 +99,11 @@ TEST(Operations, IndexedGeneration) {
 
     Tensor packedRawWhole(ScalarType::Float6E3M2, Shape{13});
     Tensor packedRawElementwise(ScalarType::Float6E3M2, Shape{13});
-    const GenerationRecipe packedRawRecipe = GenerationRecipe::realOnly(
-        GenerationRecipe::uniformFiniteEncodedValue(), 0x87654321, LastDimensionFastest{});
-    generate(packedRawWhole, packedRawRecipe);
+    const GenerationRecipe packedRawRecipe =
+        GenerationRecipe::realOnly(GenerationRecipe::uniformFiniteEncodedValue(), 0x87654321);
+    generate(packedRawWhole, packedRawRecipe, LastDimensionFastest{});
     for (size_t index = 0; index < packedRawWhole.elementCount(); ++index)
-        generateAt(packedRawElementwise, index, packedRawRecipe);
+        generateAt(packedRawElementwise, index, packedRawRecipe, LastDimensionFastest{});
     require(std::equal(packedRawWhole.rawEncodedBackingStorage().begin(),
                        packedRawWhole.rawEncodedBackingStorage().end(),
                        packedRawElementwise.rawEncodedBackingStorage().begin(),
@@ -116,11 +113,10 @@ TEST(Operations, IndexedGeneration) {
     Tensor choiceWhole(ScalarType::Float8E4M3, Shape{257});
     Tensor choiceElementwise(ScalarType::Float8E4M3, Shape{257});
     const GenerationRecipe choiceRecipe = GenerationRecipe::realOnly(
-        GenerationRecipe::choice({.values = {-3.0, -0.5, 0.0, 1.5, 6.0}}), 0x31415926,
-        LastDimensionFastest{});
-    generate(choiceWhole, choiceRecipe);
+        GenerationRecipe::choice({.values = {-3.0, -0.5, 0.0, 1.5, 6.0}}), 0x31415926);
+    generate(choiceWhole, choiceRecipe, LastDimensionFastest{});
     for (size_t index = 0; index < choiceWhole.elementCount(); ++index)
-        generateAt(choiceElementwise, index, choiceRecipe);
+        generateAt(choiceElementwise, index, choiceRecipe, LastDimensionFastest{});
     require(std::equal(choiceWhole.rawEncodedBackingStorage().begin(),
                        choiceWhole.rawEncodedBackingStorage().end(),
                        choiceElementwise.rawEncodedBackingStorage().begin(),
@@ -130,11 +126,10 @@ TEST(Operations, IndexedGeneration) {
     Tensor absoluteWhole(ScalarType::Float6E2M3, Shape{257});
     Tensor absoluteElementwise(ScalarType::Float6E2M3, Shape{257});
     const GenerationRecipe absoluteRecipe = GenerationRecipe::realOnly(
-        GenerationRecipe::absoluteUniformInteger({.lower = -7, .upper = 7}), 0x16180339,
-        LastDimensionFastest{});
-    generate(absoluteWhole, absoluteRecipe);
+        GenerationRecipe::absoluteUniformInteger({.lower = -7, .upper = 7}), 0x16180339);
+    generate(absoluteWhole, absoluteRecipe, LastDimensionFastest{});
     for (size_t index = 0; index < absoluteWhole.elementCount(); ++index)
-        generateAt(absoluteElementwise, index, absoluteRecipe);
+        generateAt(absoluteElementwise, index, absoluteRecipe, LastDimensionFastest{});
     require(std::equal(absoluteWhole.rawEncodedBackingStorage().begin(),
                        absoluteWhole.rawEncodedBackingStorage().end(),
                        absoluteElementwise.rawEncodedBackingStorage().begin(),
@@ -157,10 +152,10 @@ TEST(Operations, IndexedGeneration) {
             const GenerationRecipe alternatingRecipe = GenerationRecipe::realOnly(
                 GenerationRecipe::uniformInteger({.lower = -4, .upper = 4})
                     .withAlternatingSign({.dimensions = {0, 1}, .negativeWhenOdd = false}),
-                0x14142135, Permutation(order));
-            generate(alternatingWhole, alternatingRecipe);
+                0x14142135);
+            generate(alternatingWhole, alternatingRecipe, Permutation(order));
             for (size_t index = 0; index < alternatingWhole.elementCount(); ++index)
-                generateAt(alternatingElementwise, index, alternatingRecipe);
+                generateAt(alternatingElementwise, index, alternatingRecipe, Permutation(order));
             require(std::equal(alternatingWhole.rawEncodedBackingStorage().begin(),
                                alternatingWhole.rawEncodedBackingStorage().end(),
                                alternatingElementwise.rawEncodedBackingStorage().begin(),
@@ -178,11 +173,11 @@ TEST(Operations, IndexedGeneration) {
               UniformRealGenerationParameters{.lower = -1000.0, .upper = 1000.0}}) {
             Tensor uniformWhole(type, Shape{16385});
             Tensor uniformElementwise(type, Shape{16385});
-            const GenerationRecipe uniformRecipe = GenerationRecipe::realOnly(
-                GenerationRecipe::uniformReal(parameters), 0x27182818, LastDimensionFastest{});
-            generate(uniformWhole, uniformRecipe);
+            const GenerationRecipe uniformRecipe =
+                GenerationRecipe::realOnly(GenerationRecipe::uniformReal(parameters), 0x27182818);
+            generate(uniformWhole, uniformRecipe, LastDimensionFastest{});
             for (size_t index = 0; index < uniformWhole.elementCount(); ++index)
-                generateAt(uniformElementwise, index, uniformRecipe);
+                generateAt(uniformElementwise, index, uniformRecipe, LastDimensionFastest{});
             require(std::equal(uniformWhole.rawEncodedBackingStorage().begin(),
                                uniformWhole.rawEncodedBackingStorage().end(),
                                uniformElementwise.rawEncodedBackingStorage().begin(),
@@ -196,8 +191,9 @@ TEST(Operations, IndexedGeneration) {
     Tensor packedConstant = Tensor::takeOwnershipOfEncodedBackingStorage(
         ScalarType::Float6E2M3, Layout::contiguousLastDimensionFastest(Shape{5}),
         std::move(packedStorage));
-    generate(packedConstant, GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}),
-                                                        0, LastDimensionFastest{}));
+    generate(packedConstant,
+             GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}), 0),
+             LastDimensionFastest{});
     for (size_t index = 0; index < packedConstant.elementCount(); ++index)
         require(packedConstant.loadAs<float>({index}, truncateAndWrap) == 1.0f,
                 "Packed constant generation produced an incorrect value.");
@@ -209,12 +205,11 @@ TEST(Operations, IndexedGeneration) {
     const Layout traversalLayout = Layout::contiguousFirstDimensionFastest(traversalShape);
     Tensor whole(ScalarType::Float32, traversalLayout);
     Tensor elementwise(ScalarType::Float32, traversalLayout);
-    const GenerationRecipe traversalRecipe =
-        GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = -2.0, .upper = 3.0}),
-                                   0xabcdef, LastDimensionFastest{});
-    generate(whole, traversalRecipe);
+    const GenerationRecipe traversalRecipe = GenerationRecipe::realOnly(
+        GenerationRecipe::uniformReal({.lower = -2.0, .upper = 3.0}), 0xabcdef);
+    generate(whole, traversalRecipe, LastDimensionFastest{});
     for (size_t index = 0; index < whole.elementCount(); ++index)
-        generateAt(elementwise, index, traversalRecipe);
+        generateAt(elementwise, index, traversalRecipe, LastDimensionFastest{});
     require(
         std::equal(whole.rawEncodedBackingStorage().begin(), whole.rawEncodedBackingStorage().end(),
                    elementwise.rawEncodedBackingStorage().begin()),
@@ -226,7 +221,8 @@ TEST(Operations, IndexedGeneration) {
                  GenerationRecipe::affineIndexRemainder(
                      {.dimensionCoefficients = {1, -1, 2}, .offset = -2, .positiveDivisor = 5})
                      .withAffineValueMapping({.offset = 1.0}),
-                 0, LastDimensionFastest{}));
+                 0),
+             LastDimensionFastest{});
     require(affine.loadAs<float>({0, 0, 0}, truncateAndWrap) == -1.0f &&
                 affine.loadAs<float>({1, 2, 1}, truncateAndWrap) == 0.0f,
             "Affine-index remainder generation mismatch.");
@@ -238,13 +234,12 @@ TEST(Operations, IndexedGeneration) {
     const Layout paddedLayout(Shape{128, 96}, {1, 137}, 0);
     Tensor oneThread(ScalarType::Float32, paddedLayout);
     Tensor fourThreads(ScalarType::Float32, paddedLayout);
-    const GenerationRecipe parallelRecipe =
-        GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = -3.0, .upper = 7.0}),
-                                   0x1020304050607080ULL, LastDimensionFastest{});
+    const GenerationRecipe parallelRecipe = GenerationRecipe::realOnly(
+        GenerationRecipe::uniformReal({.lower = -3.0, .upper = 7.0}), 0x1020304050607080ULL);
     omp_set_num_threads(1);
-    generate(oneThread, parallelRecipe);
+    generate(oneThread, parallelRecipe, LastDimensionFastest{});
     omp_set_num_threads(4);
-    generate(fourThreads, parallelRecipe);
+    generate(fourThreads, parallelRecipe, LastDimensionFastest{});
     require(std::equal(oneThread.rawEncodedBackingStorage().begin(),
                        oneThread.rawEncodedBackingStorage().end(),
                        fourThreads.rawEncodedBackingStorage().begin(),
@@ -256,11 +251,11 @@ TEST(Operations, IndexedGeneration) {
     const GenerationRecipe packedParallelRecipe = GenerationRecipe::realOnly(
         GenerationRecipe::uniformInteger({.lower = -28, .upper = 28})
             .withAlternatingSign({.dimensions = {0}, .negativeWhenOdd = true}),
-        0x1020304050607080ULL, LastDimensionFastest{});
+        0x1020304050607080ULL);
     omp_set_num_threads(1);
-    generate(packedOneThread, packedParallelRecipe);
+    generate(packedOneThread, packedParallelRecipe, LastDimensionFastest{});
     omp_set_num_threads(4);
-    generate(packedFourThreads, packedParallelRecipe);
+    generate(packedFourThreads, packedParallelRecipe, LastDimensionFastest{});
     require(std::equal(packedOneThread.rawEncodedBackingStorage().begin(),
                        packedOneThread.rawEncodedBackingStorage().end(),
                        packedFourThreads.rawEncodedBackingStorage().begin(),
@@ -268,8 +263,8 @@ TEST(Operations, IndexedGeneration) {
             "Packed generation changed with OpenMP thread count.");
 
     Tensor aliased(ScalarType::Float32, Layout(Shape{8192}, {0}, 0));
-    generate(aliased, GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0,
-                                                 LastDimensionFastest{}));
+    generate(aliased, GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0),
+             LastDimensionFastest{});
     require(aliased.loadAs<float>({0}, truncateAndWrap) == 8191.0f,
             "Aliased generation did not preserve deterministic traversal order.");
 

@@ -92,14 +92,13 @@ namespace hipblaslt_sample_detail
             hipblaslt::hostnumerics::defaultInitializationSeed, sequence);
         const auto recipe = roc::hostnumerics::GenerationRecipe::realOnly(
             roc::hostnumerics::GenerationRecipe::uniformInteger({.lower = -3, .upper = 3}),
-            recipeSeed,
-            roc::hostnumerics::LastDimensionFastest{});
+            recipeSeed);
         auto generated = hipblaslt::hostnumerics::copyTensorFromEncodedStorage(
             values,
             elements,
             roc::hostnumerics::Layout::contiguousLastDimensionFastest(
                 roc::hostnumerics::Shape{elements}));
-        roc::hostnumerics::generate(generated, recipe);
+        roc::hostnumerics::generate(generated, recipe, roc::hostnumerics::LastDimensionFastest{});
         hipblaslt::hostnumerics::copyTensorEncodedBackingStorageToBuffer(
             values, elements, generated);
     }

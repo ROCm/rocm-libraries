@@ -148,7 +148,8 @@ int AmaxTest(hipDataType type, hipDataType dtype, int m, int n, hipblaslt_initia
                                           hipblaslt::hostnumerics::scalarType<Ti>(),
                                           init,
                                           hipblaslt::hostnumerics::defaultInitializationSeed,
-                                          hipblaslt::hostnumerics::TrigonometricComponent::Cosine));
+                                          hipblaslt::hostnumerics::TrigonometricComponent::Cosine),
+                                      roc::hostnumerics::LastDimensionFastest{});
 
     hipErr = hipMemcpyHtoD(gpuInput,
                            cpuInput.rawEncodedBackingStorage().data(),

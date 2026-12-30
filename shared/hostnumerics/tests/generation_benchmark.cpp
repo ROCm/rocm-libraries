@@ -93,7 +93,7 @@ GenerationRecipe generationRecipe(std::string_view name) {
             "Recipe must be zero, constant, choice, uniform-integer, alternating-integer, "
             "absolute-uniform-integer, uniform-real, uniform-encoded, normal, sine, or serial.");
     }();
-    return GenerationRecipe::realOnly(std::move(component), 17, LastDimensionFastest{});
+    return GenerationRecipe::realOnly(std::move(component), 17);
 }
 
 double median(std::vector<double> values) {
@@ -116,13 +116,13 @@ int main(int argc, char** argv) {
         const GenerationRecipe recipe = generationRecipe(options.recipe);
 
         for (size_t iteration = 0; iteration < options.warmups; ++iteration)
-            generate(output, recipe);
+            generate(output, recipe, LastDimensionFastest{});
 
         std::vector<double> milliseconds;
         milliseconds.reserve(options.iterations);
         for (size_t iteration = 0; iteration < options.iterations; ++iteration) {
             const auto start = Clock::now();
-            generate(output, recipe);
+            generate(output, recipe, LastDimensionFastest{});
             milliseconds.push_back(
                 std::chrono::duration<double, std::milli>(Clock::now() - start).count());
         }

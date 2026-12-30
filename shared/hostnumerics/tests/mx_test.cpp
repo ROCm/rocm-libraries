@@ -43,7 +43,8 @@ struct MxCase : MxGenerationOptions {
 };
 
 MxTensor generateMx(const MxCase& testCase) {
-    return roc::hostnumerics::generateMx(testCase.shape, testCase.data, testCase);
+    return roc::hostnumerics::generateMx(testCase.shape, testCase.data, Permutation{1, 0},
+                                         testCase);
 }
 
 bool sameStorage(const Tensor& first, const Tensor& second) {
@@ -107,13 +108,9 @@ void checkReference(const MxCase& problem, const MxTensor& result) {
     }
 }
 
-GenerationRecipe mxRecipe(GenerationRecipe::Component component, uint64_t seed) {
-    return GenerationRecipe::realOnly(std::move(component), seed, Permutation{1, 0});
-}
-
 MxDataGeneration defaultMxDataGeneration() {
     return MxDataGeneration::preserveRange(
-        mxRecipe(GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 0),
+        GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 0),
         {.lower = -1.0, .upper = 1.0});
 }
 
@@ -124,7 +121,7 @@ MxCase defaultMxCase(Shape shape) {
 MxCase stochasticCase(GenerationRecipe::Component component, MxDataQuantization quantization,
                       std::optional<MxRepresentedValueRange> representedValueRange,
                       MxScaleGenerationMode scale) {
-    GenerationRecipe recipe = mxRecipe(std::move(component), 12345);
+    GenerationRecipe recipe = GenerationRecipe::realOnly(std::move(component), 12345);
     MxDataGeneration data = [&] {
         if (quantization == MxDataQuantization::PreserveRange)
             return MxDataGeneration::preserveRange(std::move(recipe), *representedValueRange);
@@ -155,47 +152,43 @@ MxCase unboundedCase() {
                           MxScaleGenerationMode::RandomFinite);
 }
 
-void testGenerationRecipeIndexOrder() {
-    auto makeProblem = [](std::vector<size_t> order) {
-        MxDataGeneration data = MxDataGeneration::quantize(GenerationRecipe::realOnly(
-            GenerationRecipe::uniformInteger({.lower = -4, .upper = 4}), 123, Permutation(order)));
-        MxCase problem(Shape{3, 5}, std::move(data));
-        problem.dataType = ScalarType::Float8E4M3;
-        problem.scaleType = ScalarType::E8M0;
-        problem.leadingDimension = 3;
-        problem.blockAxis = 0;
-        problem.blockSize = 3;
-        problem.scale = MxScaleGenerationMode::One;
-        return problem;
-    };
+void testGenerationOrder() {
+    const auto recipe = GenerationRecipe::realOnly(
+        GenerationRecipe::uniformInteger({.lower = -4, .upper = 4}), 123);
+    MxCase problem(Shape{3, 5}, MxDataGeneration::quantize(recipe));
+    problem.dataType = ScalarType::Float8E4M3;
+    problem.scaleType = ScalarType::E8M0;
+    problem.leadingDimension = 3;
+    problem.blockAxis = 0;
+    problem.blockSize = 3;
+    problem.scale = MxScaleGenerationMode::One;
 
-    const MxCase firstDimensionFastest = makeProblem(std::vector<size_t>{1, 0});
-    const MxCase lastDimensionFastest = makeProblem(std::vector<size_t>{0, 1});
-    const MxTensor first = generateMx(firstDimensionFastest);
-    const MxTensor last = generateMx(lastDimensionFastest);
-    require(!sameStorage(first.data, last.data),
-            "MX generation ignored the recipe's logical index order.");
-
+    const Permutation rowFastest{1, 0};
+    const auto first = generateMx(problem.shape, problem.data, rowFastest, problem);
+    const auto last = generateMx(problem.shape, problem.data, LastDimensionFastest{}, problem);
+    require(!sameStorage(first.data, last.data), "MX generation ignored the logical index order.");
     const Layout dataLayout(Shape{3, 5}, {1, 3}, 0);
-    require(sameStorage(first.data, generate(ScalarType::Float8E4M3, dataLayout,
-                                             firstDimensionFastest.data.recipe())),
-            "MX generation changed a first-dimension-fastest recipe stream.");
-    require(sameStorage(last.data, generate(ScalarType::Float8E4M3, dataLayout,
-                                            lastDimensionFastest.data.recipe())),
-            "MX generation changed a last-dimension-fastest recipe stream.");
+    require(sameStorage(first.data, generate(problem.dataType, dataLayout, recipe, rowFastest)),
+            "MX generation changed a first-dimension-fastest sample stream.");
+    require(sameStorage(last.data,
+                        generate(problem.dataType, dataLayout, recipe, LastDimensionFastest{})),
+            "MX generation changed a last-dimension-fastest sample stream.");
+    EXPECT_THROW(generateMx(problem.shape, problem.data, Permutation{}, problem),
+                 std::runtime_error);
 }
 
 void testPreservedRawGenerationMasksToDataWidth() {
     MxCase problem(Shape{17, 3},
-                   MxDataGeneration::preserveGeneratedEncoding(GenerationRecipe::realOnly(
-                       GenerationRecipe::randomRawBits(), 73, LastDimensionFastest{})));
+                   MxDataGeneration::preserveGeneratedEncoding(
+                       GenerationRecipe::realOnly(GenerationRecipe::randomRawBits(), 73)));
     problem.dataType = ScalarType::Float4E2M1;
     problem.scaleType = ScalarType::E8M0;
     problem.blockAxis = 0;
     problem.blockSize = 4;
     problem.scale = MxScaleGenerationMode::One;
 
-    const MxTensor result = generateMx(problem);
+    const MxTensor result =
+        generateMx(problem.shape, problem.data, LastDimensionFastest{}, problem);
     checkReference(problem, result);
     for (size_t index = 0; index < result.data.elementCount(); ++index) {
         const size_t row = index % problem.shape[0];
@@ -216,7 +209,7 @@ TEST(MxGeneration, Behavior) {
     require(rejectedInvalidConstruction,
             "MX problem construction accepted a shape that was not rank two.");
 
-    testGenerationRecipeIndexOrder();
+    testGenerationOrder();
     testPreservedRawGenerationMasksToDataWidth();
     const std::array typePairs{
         std::pair{ScalarType::Float8E5M2, ScalarType::E8M0},
@@ -344,8 +337,8 @@ TEST(MxGeneration, Behavior) {
         }
     }
 
-    MxCase infinity(Shape{16, 3},
-                    MxDataGeneration::quantize(mxRecipe(GenerationRecipe::typeInfinity(), 0)));
+    MxCase infinity(Shape{16, 3}, MxDataGeneration::quantize(GenerationRecipe::realOnly(
+                                      GenerationRecipe::typeInfinity(), 0)));
     infinity.dataType = ScalarType::Float8E5M2;
     infinity.scaleType = ScalarType::E8M0;
     infinity.blockSize = 16;
@@ -361,14 +354,15 @@ TEST(MxGeneration, Behavior) {
                 "MX explicit unity-scale generation mismatch.");
     checkReference(explicitScale, explicitlyScaled);
 
-    MxCase zeroScale(Shape{8, 2}, MxDataGeneration::quantize(GenerationRecipe::realOnly(
-                                      GenerationRecipe::zero(), 0, LastDimensionFastest{})));
+    MxCase zeroScale(Shape{8, 2}, MxDataGeneration::quantize(
+                                      GenerationRecipe::realOnly(GenerationRecipe::zero(), 0)));
     zeroScale.dataType = ScalarType::Float4E2M1;
     zeroScale.scaleType = ScalarType::E8M0Zero;
     zeroScale.blockAxis = 0;
     zeroScale.blockSize = 4;
     zeroScale.scale = MxScaleGenerationMode::Minimum;
-    const MxTensor zeroScaled = generateMx(zeroScale);
+    const MxTensor zeroScaled =
+        generateMx(zeroScale.shape, zeroScale.data, LastDimensionFastest{}, zeroScale);
     require(std::ranges::all_of(zeroScaled.scales.rawEncodedBackingStorage(),
                                 [](std::byte value) { return value == std::byte{0}; }),
             "E8M0Zero minimum scale did not use its zero encoding.");
@@ -424,7 +418,8 @@ TEST(MxGeneration, Behavior) {
     impossibleInterval.shape = Shape{8192, 1};
     impossibleInterval.leadingDimension = 8192;
     impossibleInterval.data = MxDataGeneration::preserveRange(
-        mxRecipe(GenerationRecipe::uniformReal({.lower = 0.1, .upper = 0.2}), 12345),
+        GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = 0.1, .upper = 0.2}),
+                                   12345),
         {.lower = 0.1, .upper = 0.2});
     bool rejectedImpossibleInterval = false;
     try {
@@ -475,8 +470,8 @@ TEST(MxGeneration, Behavior) {
     const Tensor original = refreshed.dequantize();
     const Tensor snapshot = original.deepCopy();
     generate(refreshed.scales,
-             GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 2.0}), 0,
-                                        LastDimensionFastest{}));
+             GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 2.0}), 0),
+             LastDimensionFastest{});
     const auto decoded = refreshed.dequantize();
     refreshed.data.shape().forEachCoordinateLastDimensionFastest(
         IndexRange::all(refreshed.data.shape().elementCount()),

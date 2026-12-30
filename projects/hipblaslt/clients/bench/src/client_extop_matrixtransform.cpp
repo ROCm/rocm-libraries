@@ -112,7 +112,8 @@ private:
             hipblaslt::hostnumerics::defaultInitializationSeed, sequence);
         const auto recipe = hipblaslt::hostnumerics::initializationRecipe(
             type, initialization, seed, hipblaslt::hostnumerics::TrigonometricComponent::Cosine);
-        const auto       generated = roc::hostnumerics::generate(type, layout, recipe);
+        const auto generated = roc::hostnumerics::generate(
+            type, layout, recipe, roc::hostnumerics::LastDimensionFastest{});
         const hipError_t error     = hipMemcpy(buffer,
                                            generated.rawEncodedBackingStorage().data(),
                                            generated.rawEncodedBackingStorage().size(),

@@ -19,7 +19,6 @@
 #include "detail/generation_primitives.hpp"
 #include "detail/generation_recipe_access.hpp"
 #include "detail/generation_values.hpp"
-#include "detail/index_iteration.hpp"
 #include "detail/mx_packing.hpp"
 #include "detail/scale_blocking.hpp"
 #include "detail/small_float_dispatch.hpp"
@@ -34,10 +33,15 @@ constexpr uint64_t unboundedScaleRandomDomain = 0x94d049bb133111ebULL;
 namespace {
 struct MxGenerationInvocation : MxGenerationOptions {
     MxGenerationInvocation(Shape inputShape, MxDataGeneration dataGeneration,
-                           const MxGenerationOptions& options)
+                           const Permutation& order, const MxGenerationOptions& options)
         : MxGenerationOptions(options),
           shape(std::move(inputShape)),
-          data(std::move(dataGeneration)) {}
+          data(std::move(dataGeneration)),
+          rowFastest(order[0] == 1) {}
+
+    size_t sampleIndex(size_t row, size_t column) const noexcept {
+        return rowFastest ? row + column * shape[0] : column + row * shape[1];
+    }
 
     size_t physicalLeadingDimension() const {
         return leadingDimension ? static_cast<size_t>(*leadingDimension) : shape.dimensions()[0];
@@ -45,6 +49,7 @@ struct MxGenerationInvocation : MxGenerationOptions {
 
     Shape shape;
     MxDataGeneration data;
+    bool rowFastest;
 };
 
 using detail::ScaleBlocking;
@@ -148,24 +153,6 @@ double generatedValue(const detail::PreparedNumericalGenerator& generator, const
     return generator(indices, shape, logicalIndex);
 }
 
-// Maps a coordinate to the logical index of the recipe's index order.
-class RecipeIndexing {
-   public:
-    explicit RecipeIndexing(const MxGenerationInvocation& problem)
-        : m_rows(problem.shape.dimensions()[0]),
-          m_columns(problem.shape.dimensions()[1]),
-          m_rowFastest(problem.data.recipe().indexOrder(2).entries()[0] == 1) {}
-
-    size_t operator()(size_t row, size_t column) const noexcept {
-        return m_rowFastest ? row + column * m_rows : column + row * m_columns;
-    }
-
-   private:
-    size_t m_rows;
-    size_t m_columns;
-    bool m_rowFastest;
-};
-
 // Calls function(first, pastLast) on contiguous ranges of scale indices, using
 // up to `threadCount` threads.
 template <typename Function>
@@ -222,7 +209,6 @@ void generateUnbounded(const MxGenerationInvocation& problem, const ScaleBlockin
     const size_t leadingDimension = problem.physicalLeadingDimension();
     const detail::PreparedRawGenerator generator =
         detail::prepareRawGenerator(problem.data.recipe(), problem.dataType, problem.shape);
-    const RecipeIndexing recipeIndexing(problem);
     const uint16_t dataBits = scalarTypeInfo(problem.dataType).storageBits;
     const uint8_t dataMask = static_cast<uint8_t>((uint16_t{1} << dataBits) - 1U);
 
@@ -241,7 +227,7 @@ void generateUnbounded(const MxGenerationInvocation& problem, const ScaleBlockin
             for (size_t offset = 0; offset < blocking.blockElementCount(block); ++offset) {
                 const auto [row, column] = blocking.dataCoordinates(block, freeCoordinate, offset);
                 const std::array<size_t, 2> indices{row, column};
-                const size_t recipeIndex = recipeIndexing(row, column);
+                const size_t recipeIndex = problem.sampleIndex(row, column);
                 const size_t physicalIndex = row + column * leadingDimension;
                 const uint8_t dataRaw =
                     static_cast<uint8_t>(generator(indices, problem.shape, recipeIndex)) & dataMask;
@@ -267,7 +253,6 @@ void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlockin
     const double maximumDataValue = detail::typeMaximum(problem.dataType);
     const detail::PreparedNumericalGenerator generator =
         detail::prepareNumericalGenerator(problem.data.recipe(), problem.dataType, problem.shape);
-    const RecipeIndexing recipeIndexing(problem);
 
     auto generateRange = [&](size_t firstScaleIndex, size_t endScaleIndex) {
         std::vector<double> blockValues(
@@ -283,7 +268,7 @@ void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlockin
                 for (size_t offset = 0; offset < blockElementCount; ++offset) {
                     const auto [row, column] =
                         blocking.dataCoordinates(block, freeCoordinate, offset);
-                    const size_t recipeIndex = recipeIndexing(row, column);
+                    const size_t recipeIndex = problem.sampleIndex(row, column);
                     const double value =
                         generatedValue(generator, problem.shape, row, column, recipeIndex);
                     blockValues[offset] = value;
@@ -318,7 +303,7 @@ void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlockin
                 const size_t physicalIndex = row + column * leadingDimension;
                 double sourceValue;
                 if (fixedScale || problem.scale == MxScaleGenerationMode::RandomFinite) {
-                    const size_t recipeIndex = recipeIndexing(row, column);
+                    const size_t recipeIndex = problem.sampleIndex(row, column);
                     sourceValue =
                         generatedValue(generator, problem.shape, row, column, recipeIndex);
                 } else {
@@ -376,13 +361,12 @@ MxTensor MxTensor::allocate(Shape shape, ScalarType dataType, ScalarType scaleTy
             Tensor(scaleType, storage.blocking.mxScaleShape()), blockAxis, blockSize};
 }
 
-MxTensor generateMx(Shape shape, MxDataGeneration generation, const MxGenerationOptions& options) {
+MxTensor generateMx(Shape shape, MxDataGeneration generation, const Permutation& order,
+                    const MxGenerationOptions& options) {
     auto storage = describeStorage(shape, options.dataType, options.scaleType,
                                    options.leadingDimension, options.blockAxis, options.blockSize);
-    const MxGenerationInvocation problem(std::move(shape), std::move(generation), options);
-    (void)detail::validatedIndexOrder(
-        problem.shape.rank(),
-        detail::axesOf(problem.data.recipe().indexOrder(problem.shape.rank())));
+    detail::validateShapeOrder(order, shape.rank());
+    const MxGenerationInvocation problem(std::move(shape), std::move(generation), order, options);
     const auto& blocking = storage.blocking;
     const size_t physicalElementCount = storage.physicalElements;
     std::vector<uint8_t> dataRawValues(physicalElementCount, 0);

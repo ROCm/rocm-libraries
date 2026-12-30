@@ -65,19 +65,15 @@ namespace TensileLite::Client
         {
             const uint64_t recipeSeed = seed + sequence;
             auto           realOnly   = [recipeSeed](GenerationRecipe::Component component) {
-                return GenerationRecipe::realOnly(
-                    std::move(component), recipeSeed, roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::realOnly(std::move(component), recipeSeed);
             };
             auto replicated = [recipeSeed](GenerationRecipe::Component component) {
-                return GenerationRecipe::replicated(
-                    std::move(component), recipeSeed, roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::replicated(std::move(component), recipeSeed);
             };
             auto cartesian = [recipeSeed](GenerationRecipe::Component component) {
                 GenerationRecipe::Component imaginary = component;
-                return GenerationRecipe::cartesian(std::move(component),
-                                                   std::move(imaginary),
-                                                   recipeSeed,
-                                                   roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::cartesian(
+                    std::move(component), std::move(imaginary), recipeSeed);
             };
 
             switch(mode)
@@ -299,8 +295,7 @@ namespace TensileLite::Client
             return Layout(Shape(std::move(logicalDimensions)), std::move(logicalStrides), 0);
         }
 
-        StructuredSparsityPattern
-            sparsePatternLastDimensionFastest(PruneSparseMode mode, size_t sparseAxis, size_t rank)
+        StructuredSparsityPattern sparsePattern(PruneSparseMode mode, size_t sparseAxis)
         {
             const auto fixed = [](size_t first, size_t second) -> StructuredSparsitySelection {
                 return FixedStructuredSparsitySelection{{first, second}};
@@ -331,7 +326,6 @@ namespace TensileLite::Client
                 .groupSize        = 4,
                 .retainedElements = 2,
                 .selection        = selection,
-                .indexOrder       = roc::hostnumerics::Permutation::identity(rank),
             };
         }
 
@@ -352,11 +346,11 @@ namespace TensileLite::Client
                        || key.semanticStream == stableDataInitializationStream("scaleB")))
                 {
                     hipblaslt::hostnumerics::maf::validateType(type);
-                    generate(destination,
-                             GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 0.5}),
-                                                        0,
-                                                        roc::hostnumerics::LastDimensionFastest{}),
-                             hipblaslt::hostnumerics::maf::conversion());
+                    generate(
+                        destination,
+                        GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 0.5}), 0),
+                        roc::hostnumerics::LastDimensionFastest{},
+                        hipblaslt::hostnumerics::maf::conversion());
                     return;
                 }
                 const size_t operand
@@ -373,10 +367,8 @@ namespace TensileLite::Client
                 return;
             }
             const auto order = roc::hostnumerics::Permutation::reverse(destination.shape().rank());
-            const auto recipe
-                = generationRecipe(
-                      dataType, mode, problemDependent, key.seed, key.semanticStream, freeValue)
-                      .withIndexOrder(order);
+            const auto recipe = generationRecipe(
+                dataType, mode, problemDependent, key.seed, key.semanticStream, freeValue);
             switch(mode)
             {
             case InitMode::TrigSin:
@@ -401,7 +393,8 @@ namespace TensileLite::Client
                             roc::hostnumerics::generateAt(
                                 destination,
                                 destination.shape().linearIndex(coordinates, order),
-                                recipe);
+                                recipe,
+                                order);
                         });
                     return;
                 }
@@ -409,7 +402,7 @@ namespace TensileLite::Client
             default:
                 break;
             }
-            roc::hostnumerics::generate(destination, recipe);
+            roc::hostnumerics::generate(destination, recipe, order);
         }
     } // namespace
 
@@ -513,8 +506,10 @@ namespace TensileLite::Client
         constexpr int                     minNormalExponent = -6;
 
         const auto& shape = generated.data.shape();
-        const auto  samples
-            = generate(ScalarType::Float64, Layout::contiguousFirstDimensionFastest(shape), recipe);
+        const auto  samples = generate(ScalarType::Float64,
+                                      Layout::contiguousFirstDimensionFastest(shape),
+                                      recipe,
+                                      Permutation{1, 0});
         for(size_t column = 0; column < shape[1]; ++column)
         {
             size_t start = 0;
@@ -574,11 +569,11 @@ namespace TensileLite::Client
 
         const auto uniformRealRecipe = roc::hostnumerics::GenerationRecipe::realOnly(
             roc::hostnumerics::GenerationRecipe::uniformReal({.lower = lower, .upper = upper}),
-            key.seed + key.semanticStream,
-            roc::hostnumerics::LastDimensionFastest{});
+            key.seed + key.semanticStream);
 
         Tensor generated(ScalarType::Float64, Shape{1});
-        roc::hostnumerics::generate(generated, uniformRealRecipe);
+        roc::hostnumerics::generate(
+            generated, uniformRealRecipe, roc::hostnumerics::LastDimensionFastest{});
         // Reading Float64 as double is exact, so the integer policies are unused.
         return generated.loadAs<double>({0},
                                         {roc::hostnumerics::IntegerRounding::TowardZero,
@@ -633,7 +628,8 @@ namespace TensileLite::Client
             StructuredSparseTensor{.pruned            = prunedTensor,
                                    .compressed        = compressedTensor,
                                    .twoOfFourMetadata = metadataTensor},
-            sparsePatternLastDimensionFastest(mode, dim, prunedTensor.shape().rank()),
+            sparsePattern(mode, dim),
+            roc::hostnumerics::LastDimensionFastest{},
             {});
     }
 } // namespace TensileLite::Client

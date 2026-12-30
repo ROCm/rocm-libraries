@@ -9,8 +9,7 @@ TEST(Package, Mx) {
     using namespace roc::hostnumerics;
     const Shape shape{32, 1};
     const MxDataGeneration generation = MxDataGeneration::preserveRange(
-        GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 0,
-                                   LastDimensionFastest{}),
+        GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 0),
         {.lower = -1.0, .upper = 1.0});
     MxGenerationOptions options{
         .dataType = ScalarType::Float4E2M1,
@@ -20,7 +19,7 @@ TEST(Package, Mx) {
         .blockSize = 32,
         .scale = MxScaleGenerationMode::Derived,
     };
-    const MxTensor result = generateMx(shape, generation, options);
+    const MxTensor result = generateMx(shape, generation, LastDimensionFastest{}, options);
     EXPECT_EQ(result.data.shape(), shape);
     EXPECT_EQ(result.dequantize().shape(), shape);
 }

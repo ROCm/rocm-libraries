@@ -689,29 +689,19 @@ int test_hipblaslt(hipDataType                 in_datatype,
               + static_cast<uint64_t>(i)
                     * static_cast<uint64_t>(
                         hipblaslt::hostnumerics::initialization::OperandSequence::Count);
-        const auto recipe = [&](ScalarType                                               type,
-                                hipblaslt::hostnumerics::initialization::OperandSequence sequence) {
+        using hipblaslt::hostnumerics::initialization::OperandSequence;
+        const auto initialize = [&](Tensor& tensor, OperandSequence sequence) {
             const uint64_t operandSeed
                 = hipblaslt::hostnumerics::initialization::seedForSequence(seed, sequence);
-            const roc::hostnumerics::Permutation order
-                = sequence == hipblaslt::hostnumerics::initialization::OperandSequence::Bias
-                      ? roc::hostnumerics::Permutation{0}
-                      : roc::hostnumerics::Permutation{2, 1, 0};
-            return groupedGemmInitializationRecipe(type, initialization, sequence, operandSeed)
-                .withIndexOrder(order);
+            const auto recipe = groupedGemmInitializationRecipe(
+                tensor.type(), initialization, sequence, operandSeed);
+            generate(
+                tensor, recipe, roc::hostnumerics::Permutation::reverse(tensor.shape().rank()));
         };
-        generate(ha.back(),
-                 recipe(ha.back().type(),
-                        hipblaslt::hostnumerics::initialization::OperandSequence::MatrixA));
-        generate(hb.back(),
-                 recipe(hb.back().type(),
-                        hipblaslt::hostnumerics::initialization::OperandSequence::MatrixB));
-        generate(hc.back(),
-                 recipe(hc.back().type(),
-                        hipblaslt::hostnumerics::initialization::OperandSequence::MatrixC));
-        generate(h_bias.back(),
-                 recipe(h_bias.back().type(),
-                        hipblaslt::hostnumerics::initialization::OperandSequence::Bias));
+        initialize(ha.back(), OperandSequence::MatrixA);
+        initialize(hb.back(), OperandSequence::MatrixB);
+        initialize(hc.back(), OperandSequence::MatrixC);
+        initialize(h_bias.back(), OperandSequence::Bias);
 
         CHECK_HIP_ERROR(hipMalloc(&da[i], std::max<size_t>(1, size_a[i] * sizeof(Tin))));
         CHECK_HIP_ERROR(hipMalloc(&db[i], std::max<size_t>(1, size_b[i] * sizeof(Tin))));

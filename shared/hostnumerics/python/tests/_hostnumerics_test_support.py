@@ -25,25 +25,6 @@ GENERATION_IMAGINARY_RANDOM_DOMAIN = 0x243F6A8885A308D3
 MX_BOUNDED_SCALE_RANDOM_DOMAIN = 0xA24BAED4963EE407
 
 
-def real_generation_recipe(
-    component,
-    *,
-    seed,
-    index_order,
-):
-    return hv.GenerationRecipe.real_only(
-        component,
-        seed=seed,
-        index_order=hv.Permutation(list(index_order)),
-    )
-
-
-def real_generation_recipe_last_dimension_fastest(component, *, seed):
-    return hv.GenerationRecipe.real_only(
-        component, seed, index_order=hv.LastDimensionFastest()
-    )
-
-
 def encode_fp4_e2m1(value):
     value = np.float32(value)
     sign = 0x8 if np.signbit(value) else 0

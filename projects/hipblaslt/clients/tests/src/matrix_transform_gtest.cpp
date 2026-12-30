@@ -151,14 +151,14 @@ namespace
                 static_cast<std::uint64_t>(sequence));
             const auto recipe = roc::hostnumerics::GenerationRecipe::realOnly(
                 roc::hostnumerics::GenerationRecipe::uniformInteger({.lower = -3, .upper = 3}),
-                recipeSeed,
-                roc::hostnumerics::LastDimensionFastest{});
+                recipeSeed);
             auto generated = hipblaslt::hostnumerics::copyTensorFromEncodedStorage(
                 ref.data(),
                 ref.size(),
                 roc::hostnumerics::Layout::contiguousLastDimensionFastest(
                     roc::hostnumerics::Shape{ref.size()}));
-            roc::hostnumerics::generate(generated, recipe);
+            roc::hostnumerics::generate(
+                generated, recipe, roc::hostnumerics::LastDimensionFastest{});
             hipblaslt::hostnumerics::copyTensorEncodedBackingStorageToBuffer(
                 ref.data(), ref.size(), generated);
 

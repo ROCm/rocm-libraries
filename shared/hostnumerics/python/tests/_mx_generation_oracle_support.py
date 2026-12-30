@@ -149,7 +149,7 @@ def make_problem(case):
         block_size=case.block_size,
         scale=case.scale if scale_override is None else scale_override,
     )
-    return hv.Shape(list(case.shape)), data_generation, options
+    return hv.Shape(list(case.shape)), data_generation, hv.Permutation([1, 0]), options
 
 
 __all__ = [name for name in globals() if not name.startswith("__")]

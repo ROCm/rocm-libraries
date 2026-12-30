@@ -14,12 +14,6 @@ import numpy as np
 import hostnumerics as hn
 
 
-def real_recipe_last_dimension_fastest(component, seed):
-    return hn.GenerationRecipe.real_only(
-        component, seed, index_order=hn.LastDimensionFastest()
-    )
-
-
 class HostNumericsTutorial(unittest.TestCase):
     def test_01_create_and_convert_tensors(self):
         values = np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
@@ -46,25 +40,30 @@ class HostNumericsTutorial(unittest.TestCase):
         )
 
     def test_02_generate_reproducible_tensors(self):
-        real = real_recipe_last_dimension_fastest(
+        real = hn.GenerationRecipe.real_only(
             hn.GenerationRecipe.uniform_real(
                 hn.UniformRealGenerationParameters(lower=-1.0, upper=1.0)
             ),
             seed=17,
         )
-        first = hn.generate_tensor(hn.ScalarType.Float32, [8], real)
-        replay = hn.generate_tensor(hn.ScalarType.Float32, [8], real)
+        first = hn.generate_tensor(
+            hn.ScalarType.Float32, [8], real, hn.LastDimensionFastest()
+        )
+        replay = hn.generate_tensor(
+            hn.ScalarType.Float32, [8], real, hn.LastDimensionFastest()
+        )
         self.assertEqual(first.storage, replay.storage)
 
         integers = hn.generate_tensor(
             hn.ScalarType.Int32,
             [8],
-            real_recipe_last_dimension_fastest(
+            hn.GenerationRecipe.real_only(
                 hn.GenerationRecipe.uniform_integer(
                     hn.UniformIntegerGenerationParameters(lower=1, upper=4)
                 ),
                 seed=27,
             ),
+            hn.LastDimensionFastest(),
         )
         self.assertTrue(np.any(hn.decode_to_numpy(integers) != 0))
 
@@ -79,8 +78,8 @@ class HostNumericsTutorial(unittest.TestCase):
                     hn.UniformIntegerGenerationParameters(lower=-4, upper=-1)
                 ),
                 seed=37,
-                index_order=hn.Permutation([0]),
             ),
+            hn.Permutation([0]),
         )
         self.assertTrue(np.all(hn.decode_to_numpy(complex_values).imag != 0))
 
@@ -178,7 +177,7 @@ class HostNumericsTutorial(unittest.TestCase):
         )
 
     def test_05_generate_mxfp4_data_and_scales(self):
-        recipe = real_recipe_last_dimension_fastest(
+        recipe = hn.GenerationRecipe.real_only(
             hn.GenerationRecipe.uniform_real(
                 hn.UniformRealGenerationParameters(lower=-1.0, upper=1.0)
             ),
@@ -195,7 +194,7 @@ class HostNumericsTutorial(unittest.TestCase):
             block_size=32,
             scale=hn.MxScaleGenerationMode.Derived,
         )
-        mx = hn.generate_mx([32, 2], data, options)
+        mx = hn.generate_mx([32, 2], data, hn.LastDimensionFastest(), options)
 
         self.assertEqual(mx.data.type, hn.ScalarType.Float4E2M1)
         self.assertEqual(mx.scales.shape, [2, 1])
@@ -231,13 +230,13 @@ class HostNumericsTutorial(unittest.TestCase):
             group_size=4,
             retained_elements=2,
             selection=hn.FixedStructuredSparsitySelection([0, 2]),
-            index_order=hn.Permutation([0, 1]),
         )
         sparse = hn.apply_structured_sparsity(
             hn.copy_from_numpy(
                 np.asarray([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32), layout="compact"
             ),
             pattern,
+            hn.LastDimensionFastest(),
             emit_two_of_four_metadata=True,
         )
         self.assertEqual(hn.decode_to_numpy(sparse.pruned)[0, 1], 0.0)

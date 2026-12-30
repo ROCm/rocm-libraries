@@ -278,25 +278,21 @@ class ComplexLowPrecisionTests(unittest.TestCase):
             hv.UniformRealGenerationParameters(-3.0, 3.0)
         )
         recipes = {
-            "real only": hv.GenerationRecipe.real_only(
-                normal, seed=3, index_order=order
-            ),
+            "real only": hv.GenerationRecipe.real_only(normal, seed=3),
             "replicated": hv.GenerationRecipe.replicated(
-                hv.GenerationRecipe.sine(), seed=3, index_order=order
+                hv.GenerationRecipe.sine(), seed=3
             ),
-            "cartesian": hv.GenerationRecipe.cartesian(
-                uniform, normal, seed=3, index_order=order
-            ),
+            "cartesian": hv.GenerationRecipe.cartesian(uniform, normal, seed=3),
         }
         for name, recipe in recipes.items():
             # Generated values round to FP32 before FP16 or BF16 by default, so each component
             # matches the complex FP32 value rounded once more.
             wide = hv.decode_to_numpy(
-                hv.generate_tensor(hv.ScalarType.ComplexFloat32, [7, 9], recipe)
+                hv.generate_tensor(hv.ScalarType.ComplexFloat32, [7, 9], recipe, order)
             )
             for complex_type, _, dtype in TYPES:
                 with self.subTest(recipe=name, type=complex_type):
-                    narrow = hv.generate_tensor(complex_type, [7, 9], recipe)
+                    narrow = hv.generate_tensor(complex_type, [7, 9], recipe, order)
                     np.testing.assert_array_equal(
                         hv.decode_to_numpy(narrow), round_components(wide, dtype)
                     )
@@ -304,11 +300,14 @@ class ComplexLowPrecisionTests(unittest.TestCase):
         # The real component is generated as the real type would be.
         for complex_type, component_type, _ in TYPES:
             with self.subTest(type=complex_type):
-                narrow = hv.generate_tensor(complex_type, [7, 9], recipes["cartesian"])
+                narrow = hv.generate_tensor(
+                    complex_type, [7, 9], recipes["cartesian"], order
+                )
                 real = hv.generate_tensor(
                     component_type,
                     [7, 9],
-                    hv.GenerationRecipe.real_only(uniform, seed=3, index_order=order),
+                    hv.GenerationRecipe.real_only(uniform, seed=3),
+                    order,
                 )
                 np.testing.assert_array_equal(
                     hv.decode_to_numpy(narrow).real,

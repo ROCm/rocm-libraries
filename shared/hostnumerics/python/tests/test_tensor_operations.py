@@ -8,11 +8,11 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
     def test_tensor_clone_is_independent(self):
         tensor = hv.copy_from_numpy(np.arange(6, dtype=np.float32), layout="compact")
         cloned = tensor.clone()
-        recipe = real_generation_recipe_last_dimension_fastest(
+        recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=-17.0)),
             seed=0,
         )
-        hv.generate_at(cloned, 5, recipe)
+        hv.generate_at(cloned, 5, recipe, hv.LastDimensionFastest())
         np.testing.assert_array_equal(
             hv.decode_to_numpy(tensor), np.arange(6, dtype=np.float32)
         )
@@ -22,21 +22,21 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
         values = np.arange(120, dtype=np.float32).reshape(2, 5, 3, 4)
         tensor = hv.copy_from_numpy(values, layout="compact")
         view = tensor[:, ::2, -1, :]
-        recipe = real_generation_recipe_last_dimension_fastest(
+        recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=-17.0)),
             seed=0,
         )
-        hv.generate_at(view, 5, recipe)
+        hv.generate_at(view, 5, recipe, hv.LastDimensionFastest())
         values[0, 2, 2, 1] = -17.0
         np.testing.assert_array_equal(hv.decode_to_numpy(tensor), values)
 
-        hv.generate_at(tensor, 119, recipe)
+        hv.generate_at(tensor, 119, recipe, hv.LastDimensionFastest())
         values[1, 4, 2, 3] = -17.0
         np.testing.assert_array_equal(hv.decode_to_numpy(view), values[:, ::2, -1, :])
         del tensor
         gc.collect()
         np.testing.assert_array_equal(hv.decode_to_numpy(view), values[:, ::2, -1, :])
-        hv.generate_at(view, 0, recipe)
+        hv.generate_at(view, 0, recipe, hv.LastDimensionFastest())
         self.assertEqual(view[0, 0, 0].item(), -17.0)
 
     def test_packed_slice_views_preserve_neighboring_bits(self):
@@ -57,13 +57,13 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
                 np.testing.assert_array_equal(
                     hv.decode_to_numpy(view), expected[:, ::2, -1, :]
                 )
-                recipe = real_generation_recipe_last_dimension_fastest(
+                recipe = hv.GenerationRecipe.real_only(
                     hv.GenerationRecipe.constant(
                         hv.ConstantGenerationParameters(value=2.0)
                     ),
                     seed=0,
                 )
-                hv.generate_at(view, 0, recipe)
+                hv.generate_at(view, 0, recipe, hv.LastDimensionFastest())
                 expected[0, 0, 1, 0] = 2
                 np.testing.assert_array_equal(hv.decode_to_numpy(tensor), expected)
                 bits = hv.scalar_type_info(scalar_type).storage_bits
@@ -80,21 +80,21 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
         values = np.arange(24, dtype=np.float32).reshape(4, 6)[::-2, ::-2]
         tensor = hv.copy_from_numpy(values, layout="preserve")
         first = next(iter(tensor))
-        recipe = real_generation_recipe_last_dimension_fastest(
+        recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=-17.0)),
             seed=0,
         )
-        hv.generate_at(first, 0, recipe)
+        hv.generate_at(first, 0, recipe, hv.LastDimensionFastest())
         self.assertEqual(tensor[0, 0].item(), -17.0)
 
     def test_new_axes_share_storage_for_writes(self):
         values = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
         tensor = hv.copy_from_numpy(values, layout="preserve")
-        recipe = real_generation_recipe_last_dimension_fastest(
+        recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=-17.0)),
             seed=0,
         )
-        hv.generate_at(tensor[None, ..., None], 23, recipe)
+        hv.generate_at(tensor[None, ..., None], 23, recipe, hv.LastDimensionFastest())
         self.assertEqual(tensor[-1, -1, -1].item(), -17.0)
 
     def test_arithmetic_on_a_sliced_tensor(self):
@@ -407,11 +407,11 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
             group_size=4,
             retained_elements=2,
             selection=hv.FixedStructuredSparsitySelection([0, 1]),
-            index_order=hv.Permutation([0]),
         )
         sparse = hv.apply_structured_sparsity(
             hv.copy_from_numpy(np.arange(1, 9, dtype=np.float32), layout="compact"),
             pattern,
+            hv.LastDimensionFastest(),
             emit_two_of_four_metadata=False,
         )
         self.assertIsNotNone(sparse.retained_indices)

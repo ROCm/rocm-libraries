@@ -145,7 +145,7 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
             Layout(Shape{rows, columns, size_t(batchCount)},
                    {1, leadingDimension, ptrdiff_t(plan.allocationElements)},
                    plan.logicalStart()));
-        generate(tensor, recipe);
+        generate(tensor, recipe, roc::hostnumerics::LastDimensionFastest{});
     };
 
     generateMatrices(hostA,
@@ -157,8 +157,7 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
                          roc::hostnumerics::GenerationRecipe::affineIndexRemainder(
                              {.dimensionCoefficients = {1, 1, 1}, .positiveDivisor = 7})
                              .withAffineValueMapping({.offset = 1}),
-                         0,
-                         roc::hostnumerics::LastDimensionFastest{}));
+                         0));
     generateMatrices(hostB,
                      bRows,
                      bColumns,
@@ -168,8 +167,7 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
                          roc::hostnumerics::GenerationRecipe::affineIndexRemainder(
                              {.dimensionCoefficients = {1, -1, 1}, .positiveDivisor = 5})
                              .withAffineValueMapping({.offset = 1}),
-                         0,
-                         roc::hostnumerics::LastDimensionFastest{}));
+                         0));
     generateMatrices(hostC,
                      M,
                      N,
@@ -178,8 +176,7 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
                      roc::hostnumerics::GenerationRecipe::realOnly(
                          roc::hostnumerics::GenerationRecipe::affineIndexRemainder(
                              {.dimensionCoefficients = {1, 1, 0}, .positiveDivisor = 3}),
-                         0,
-                         roc::hostnumerics::LastDimensionFastest{}));
+                         0));
 
     device_vector<Ti> deviceA(aPlan.allocationElements * batchCount);
     device_vector<Ti> deviceB(bPlan.allocationElements * batchCount);

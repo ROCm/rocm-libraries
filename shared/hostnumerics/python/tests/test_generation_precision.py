@@ -26,9 +26,8 @@ def encode_values(kind, values, conversion):
         recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value)),
             0,
-            index_order=hv.LastDimensionFastest(),
         )
-        hv.generate_at(tensor, i, recipe, conversion)
+        hv.generate_at(tensor, i, recipe, hv.LastDimensionFastest(), conversion)
     return tensor
 
 
@@ -119,10 +118,11 @@ class GenerationPrecisionTests(unittest.TestCase):
         recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.binomial_half(trials),
             31,
-            index_order=hv.LastDimensionFastest(),
         )
         values = np.asarray(
-            hv.generate_tensor(hv.ScalarType.Float64, [131072], recipe).values,
+            hv.generate_tensor(
+                hv.ScalarType.Float64, [131072], recipe, hv.LastDimensionFastest()
+            ).values,
             dtype=int,
         )
         counts = np.bincount(values, minlength=22)
@@ -131,7 +131,10 @@ class GenerationPrecisionTests(unittest.TestCase):
         )
         self.assertTrue(np.all(np.abs(counts - expected) <= 7 * np.sqrt(expected) + 8))
         shifted = hv.generate_tensor(
-            hv.ScalarType.Float64, [43], recipe.with_index_offset(11)
+            hv.ScalarType.Float64,
+            [43],
+            recipe.with_index_offset(11),
+            hv.LastDimensionFastest(),
         )
         np.testing.assert_array_equal(shifted.values, values[11:54])
         powers = hv.GenerationRecipe.real_only(
@@ -139,22 +142,26 @@ class GenerationPrecisionTests(unittest.TestCase):
             .with_exp2_transform()
             .with_affine_value_mapping(hv.GenerationAffineValueParameters(2**-11, 0)),
             31,
-            index_order=hv.LastDimensionFastest(),
         )
         np.testing.assert_array_equal(
-            hv.generate_tensor(hv.ScalarType.Float64, [43], powers).values,
+            hv.generate_tensor(
+                hv.ScalarType.Float64, [43], powers, hv.LastDimensionFastest()
+            ).values,
             np.exp2(values[:43] - 11),
         )
         with self.assertRaises(RuntimeError):
             hv.GenerationRecipe.binomial_half(hv.BinomialHalfGenerationParameters(65))
         with self.assertRaises(RuntimeError):
             hv.generate_tensor(
-                hv.ScalarType.Float64, [2], recipe.with_index_offset(2**64 - 1)
+                hv.ScalarType.Float64,
+                [2],
+                recipe.with_index_offset(2**64 - 1),
+                hv.LastDimensionFastest(),
             )
 
     def test_independent_mx_codes_and_scales(self):
         order = hv.Permutation([1, 0])
-        recipe = hv.GenerationRecipe.real_only(hv.GenerationRecipe.sine(), 0, order)
+        recipe = hv.GenerationRecipe.real_only(hv.GenerationRecipe.sine(), 0)
         mx_options = hv.MxGenerationOptions(
             data_type=hv.ScalarType.Float4E2M1,
             scale_type=hv.ScalarType.E8M0,
@@ -163,16 +170,19 @@ class GenerationPrecisionTests(unittest.TestCase):
             block_size=32,
             scale=hv.MxScaleGenerationMode.One,
         )
-        zero = hv.GenerationRecipe.real_only(hv.GenerationRecipe.zero(), 0, order)
-        tensor = hv.generate_mx([40, 4], hv.MxDataGeneration.quantize(zero), mx_options)
+        zero = hv.GenerationRecipe.real_only(hv.GenerationRecipe.zero(), 0)
+        tensor = hv.generate_mx(
+            [40, 4], hv.MxDataGeneration.quantize(zero), order, mx_options
+        )
         self.assertEqual(math.prod(tensor.scales.shape), 8)
-        hv.generate_tensor(tensor.data, recipe, options())
+        hv.generate_tensor(tensor.data, recipe, order, options())
         constant = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(0.5)),
             0,
-            index_order=hv.LastDimensionFastest(),
         )
-        hv.generate_tensor(tensor.scales, constant, options())
+        hv.generate_tensor(
+            tensor.scales, constant, hv.LastDimensionFastest(), options()
+        )
         actual = np.asarray(tensor.dequantize().values).reshape(40, 4)
         magnitudes = np.asarray([0, 0.5, 1, 1.5, 2, 3, 4, 6])
         phases = np.arange(160).reshape(4, 40).T
@@ -191,7 +201,6 @@ class GenerationPrecisionTests(unittest.TestCase):
                 hv.NormalGenerationParameters(0.34375, 0.08)
             ).with_absolute_transform(),
             0x12345,
-            index_order=hv.LastDimensionFastest(),
         )
         conversion = options()
         conversion.e8m0_underflow = hv.E8M0Underflow.FlushBelowFloat32Normal
@@ -221,7 +230,9 @@ class GenerationPrecisionTests(unittest.TestCase):
                     for code in range(fmt.maximum_finite_raw)
                 ]
             probabilities = np.diff([0] + [cdf(x) for x in boundaries] + [1])
-            tensor = hv.generate_tensor(kind, [count], recipe, conversion)
+            tensor = hv.generate_tensor(
+                kind, [count], recipe, hv.LastDimensionFastest(), conversion
+            )
             counts = np.bincount(
                 np.frombuffer(tensor.storage, dtype=np.uint8),
                 minlength=len(probabilities),
@@ -237,26 +248,35 @@ class GenerationPrecisionTests(unittest.TestCase):
         raw = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.uniform_finite_encoded_value(),
             57,
-            index_order=hv.LastDimensionFastest(),
         )
-        full = hv.generate_tensor(hv.ScalarType.Float4E2M1, [128], raw, options())
+        full = hv.generate_tensor(
+            hv.ScalarType.Float4E2M1, [128], raw, hv.LastDimensionFastest(), options()
+        )
         shifted = hv.generate_tensor(
-            hv.ScalarType.Float4E2M1, [32], raw.with_index_offset(10), options()
+            hv.ScalarType.Float4E2M1,
+            [32],
+            raw.with_index_offset(10),
+            hv.LastDimensionFastest(),
+            options(),
         )
         self.assertEqual(shifted.storage, full.storage[5:21])
         complex_recipe = hv.GenerationRecipe.cartesian(
             hv.GenerationRecipe.sine(),
             hv.GenerationRecipe.cosine(),
             19,
-            hv.Permutation([0]),
         )
         full = hv.generate_tensor(
-            hv.ScalarType.ComplexFloat64, [32], complex_recipe, options()
+            hv.ScalarType.ComplexFloat64,
+            [32],
+            complex_recipe,
+            hv.Permutation([0]),
+            options(),
         )
         shifted = hv.generate_tensor(
             hv.ScalarType.ComplexFloat64,
             [7],
             complex_recipe.with_index_offset(5),
+            hv.Permutation([0]),
             options(),
         )
         np.testing.assert_array_equal(shifted.values, full.values[5:12])

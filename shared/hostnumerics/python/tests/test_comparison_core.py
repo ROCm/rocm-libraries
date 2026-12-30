@@ -118,14 +118,18 @@ class ComparisonCoreTests(unittest.TestCase):  # noqa: F405
 
     def test_generation_and_comparison(self):
         seed = 17
-        recipe = real_generation_recipe_last_dimension_fastest(
+        recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.uniform_integer(
                 hv.UniformIntegerGenerationParameters(lower=-3, upper=3)
             ),
             seed=seed,
         )
-        first = hv.generate_tensor(hv.ScalarType.Float32, [2, 3], recipe)
-        second = hv.generate_tensor(hv.ScalarType.Float32, [2, 3], recipe)
+        first = hv.generate_tensor(
+            hv.ScalarType.Float32, [2, 3], recipe, hv.LastDimensionFastest()
+        )
+        second = hv.generate_tensor(
+            hv.ScalarType.Float32, [2, 3], recipe, hv.LastDimensionFastest()
+        )
         self.assertTrue(
             hv.compare(first, second, options=hv.ComparisonOptions()).passed
         )

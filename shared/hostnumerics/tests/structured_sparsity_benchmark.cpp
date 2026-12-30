@@ -80,7 +80,6 @@ int main(int argc, char** argv) {
         .groupSize = 4,
         .retainedElements = 2,
         .selection = FixedStructuredSparsitySelection{{0, 1}},
-        .indexOrder = Permutation{0, 1},
     };
     Tensor prunedTensor =
         Tensor::copyNativeStorage<float>(inputLayout, std::span<const float>(pruned));
@@ -95,7 +94,10 @@ int main(int argc, char** argv) {
     };
 
     const double componentMilliseconds = milliseconds(
-        [&] { applyStructuredSparsityInto(prunedTensor, outputs, pattern, {}); }, iterations);
+        [&] {
+            applyStructuredSparsityInto(prunedTensor, outputs, pattern, LastDimensionFastest{}, {});
+        },
+        iterations);
     std::memcpy(pruned.data(), prunedTensor.rawEncodedBackingStorage().data(),
                 prunedTensor.rawEncodedBackingStorage().size());
     std::memcpy(compressed.data(), compressedTensor.rawEncodedBackingStorage().data(),

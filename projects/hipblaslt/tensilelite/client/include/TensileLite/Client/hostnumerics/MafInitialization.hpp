@@ -50,15 +50,14 @@ namespace hipblaslt::hostnumerics::maf
     }
 
     inline roc::hostnumerics::GenerationRecipe
-        dataRecipe(Mode mode, size_t operand, size_t batch, size_t rank, size_t indexOffset = 0)
+        dataRecipe(Mode mode, size_t operand, size_t batch, size_t indexOffset = 0)
     {
         using namespace roc::hostnumerics;
         return GenerationRecipe::realOnly(
                    mode == Mode::Maf1
                        ? (operand == 0 ? GenerationRecipe::sine() : GenerationRecipe::cosine())
                        : GenerationRecipe::normal({.mean = 0.0, .standardDeviation = 1.0}),
-                   seed(operand, batch),
-                   Permutation::reverse(rank))
+                   seed(operand, batch))
             .withIndexOffset(indexOffset);
     }
 
@@ -75,7 +74,10 @@ namespace hipblaslt::hostnumerics::maf
         const auto& shape = destination.shape();
         if(shape.rank() == 0)
         {
-            generate(destination, dataRecipe(mode, operand, firstBatch, 0), conversion());
+            generate(destination,
+                     dataRecipe(mode, operand, firstBatch),
+                     LastDimensionFastest{},
+                     conversion());
             return;
         }
         const size_t        rows           = shape[0];
@@ -134,13 +136,12 @@ namespace hipblaslt::hostnumerics::maf
                         },
                         options);
                 else
-                    generate(view,
-                             dataRecipe(mode,
-                                        operand,
-                                        batch,
-                                        2,
-                                        mode == Mode::Maf1 ? batch * matrixElements : 0),
-                             options);
+                    generate(
+                        view,
+                        dataRecipe(
+                            mode, operand, batch, mode == Mode::Maf1 ? batch * matrixElements : 0),
+                        Permutation{1, 0},
+                        options);
             });
     }
 
@@ -168,8 +169,8 @@ namespace hipblaslt::hostnumerics::maf
         if(mode == Mode::Maf2)
             generate(generated.data,
                      GenerationRecipe::realOnly(GenerationRecipe::uniformFiniteEncodedValue(),
-                                                seed(operand, batch),
-                                                Permutation{1, 0}));
+                                                seed(operand, batch)),
+                     Permutation{1, 0});
         else
             fill(generated.data, mode, operand, batch);
         auto scaleComponent = GenerationRecipe::constant({.value = 1.0});
@@ -186,9 +187,8 @@ namespace hipblaslt::hostnumerics::maf
                             .withExp2Transform()
                             .withAffineValueMapping({.scale = 0x1p-11});
         generate(generated.scales,
-                 GenerationRecipe::realOnly(scaleComponent,
-                                            seed(operand, batch, true),
-                                            roc::hostnumerics::LastDimensionFastest{}),
+                 GenerationRecipe::realOnly(scaleComponent, seed(operand, batch, true)),
+                 roc::hostnumerics::LastDimensionFastest{},
                  conversion());
     }
 }

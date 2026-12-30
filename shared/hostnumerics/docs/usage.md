@@ -98,9 +98,8 @@ activation, reduction, conversion and comparison operations. See the
 
 ## Deterministic generation
 
-Generation uses an immutable `GenerationRecipe`. A recipe says how each
-logical value is produced, which logical index order to use, and which seed to
-use for randomized components. For example:
+A `GenerationRecipe` fixes the value generator and its seed. Pass the order
+when generating a tensor so that the same recipe works across shapes and views.
 
 ```cpp
 using namespace roc::hostnumerics;
@@ -108,14 +107,16 @@ using namespace roc::hostnumerics;
 // Fill a 2-by-3 F32 tensor with reproducible values sampled uniformly from
 // the range -1 to 1, numbering elements with the last dimension fastest.
 GenerationRecipe recipe = GenerationRecipe::realOnly(
-    GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 17, LastDimensionFastest{});
-Tensor values = generate(ScalarType::Float32, Shape{2, 3}, recipe);
+    GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 17);
+Tensor values = generate(ScalarType::Float32, Shape{2, 3}, recipe, LastDimensionFastest{});
 ```
 
-The seed and the `IndexOrder` are required. An `IndexOrder` is either
-`LastDimensionFastest`, which fits every rank, or an explicit `Permutation` of
-the axes from slowest to fastest, such as `Permutation{1, 0}` for a
-column-major matrix. An explicit permutation must have the tensor's rank.
+Pass `LastDimensionFastest{}` or a `Permutation` listing all axes from slowest
+to fastest to `generate`, `generateAt` and `generateMx`. For example,
+`Permutation{1, 0}` numbers rows first in a matrix. The order maps each
+coordinate to a sample independently of storage strides. An empty permutation
+applies only to a scalar. Structured sparsity takes the order at execution
+too, to number the lines used for slicing and random group selection.
 
 The caller owns seed selection. Each generation call sees exactly one explicit
 seed; the component neither advances caller state nor derives named streams.
@@ -123,11 +124,11 @@ Callers that want stable values for several operands can assign separate seeds
 directly:
 
 ```cpp
-generate(a, recipe.withSeed(seed + 0));
-generate(b, recipe.withSeed(seed + 10));
+generate(a, recipe.withSeed(seed + 0), LastDimensionFastest{});
+generate(b, recipe.withSeed(seed + 10), LastDimensionFastest{});
 if (useBias)
-    generate(bias, recipe.withSeed(seed + 20));
-generate(c, recipe.withSeed(seed + 30));
+    generate(bias, recipe.withSeed(seed + 20), LastDimensionFastest{});
+generate(c, recipe.withSeed(seed + 30), LastDimensionFastest{});
 ```
 
 The complete seed is mixed by the counter-based generator, so adjacent seeds

@@ -105,26 +105,29 @@ inline void testing_aux_check_numerics_gemm(const Arguments& arg)
         std::vector<float> A_clean(M * K);
         std::vector<float> B_h(K * N);
         const auto         ones = roc::hostnumerics::GenerationRecipe::realOnly(
-            roc::hostnumerics::GenerationRecipe::constant({.value = 1.0}),
-            0,
-            roc::hostnumerics::LastDimensionFastest{});
-        roc::hostnumerics::Tensor cleanTensor = roc::hostnumerics::generate(
-            roc::hostnumerics::ScalarType::Float32, roc::hostnumerics::Shape{A_clean.size()}, ones);
+            roc::hostnumerics::GenerationRecipe::constant({.value = 1.0}), 0);
+        roc::hostnumerics::Tensor cleanTensor
+            = roc::hostnumerics::generate(roc::hostnumerics::ScalarType::Float32,
+                                          roc::hostnumerics::Shape{A_clean.size()},
+                                          ones,
+                                          roc::hostnumerics::LastDimensionFastest{});
         std::memcpy(A_clean.data(),
                     cleanTensor.rawEncodedBackingStorage().data(),
                     cleanTensor.rawEncodedBackingStorage().size());
-        roc::hostnumerics::Tensor bTensor = roc::hostnumerics::generate(
-            roc::hostnumerics::ScalarType::Float32, roc::hostnumerics::Shape{B_h.size()}, ones);
+        roc::hostnumerics::Tensor bTensor
+            = roc::hostnumerics::generate(roc::hostnumerics::ScalarType::Float32,
+                                          roc::hostnumerics::Shape{B_h.size()},
+                                          ones,
+                                          roc::hostnumerics::LastDimensionFastest{});
         std::memcpy(B_h.data(),
                     bTensor.rawEncodedBackingStorage().data(),
                     bTensor.rawEncodedBackingStorage().size());
         std::vector<float> A_dirty = A_clean;
         const auto         nan     = roc::hostnumerics::GenerationRecipe::realOnly(
-            roc::hostnumerics::GenerationRecipe::typeNaN(),
-            0,
-            roc::hostnumerics::LastDimensionFastest{});
+            roc::hostnumerics::GenerationRecipe::typeNaN(), 0);
         roc::hostnumerics::Tensor dirtyTensor = cleanTensor.deepCopy();
-        roc::hostnumerics::generateAt(dirtyTensor, 0, nan);
+        roc::hostnumerics::generateAt(
+            dirtyTensor, 0, nan, roc::hostnumerics::LastDimensionFastest{});
         std::memcpy(A_dirty.data(),
                     dirtyTensor.rawEncodedBackingStorage().data(),
                     dirtyTensor.rawEncodedBackingStorage().size());

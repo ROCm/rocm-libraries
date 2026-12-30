@@ -431,10 +431,10 @@ struct GenerationRecipeAccess {
     }
 
     static void generateElement(const Tensor& destination, size_t logicalIndex,
-                                const GenerationRecipe& recipe,
-                                const ScalarConversionOptions* selectedOptions = nullptr) {
+                                const GenerationRecipe& recipe, const Permutation& indexOrder,
+                                std::optional<ScalarConversionOptions> selectedOptions) {
         const Shape& shape = destination.shape();
-        const auto indices = shape.coordinates(logicalIndex, recipe.indexOrder(shape.rank()));
+        const auto indices = shape.coordinates(logicalIndex, indexOrder);
         validateComponents(recipe, shape, destination.type());
         const auto options =
             selectedOptions ? *selectedOptions : operationStoreOptions(destination.type());
@@ -1348,16 +1348,11 @@ struct GenerationRecipeAccess {
             recipe.complexPolicy_);
     }
 
-    static Permutation validateRecipe(const GenerationRecipe& recipe, const Shape& shape,
-                                      ScalarType type) {
-        auto order = recipe.indexOrder(shape.rank());
-        validateComponents(recipe, shape, type);
-        return order;
-    }
-
     static void generateTensor(const Tensor& destination, const GenerationRecipe& recipe,
-                               const ScalarConversionOptions* selectedOptions = nullptr) {
-        const auto indexOrder = validateRecipe(recipe, destination.shape(), destination.type());
+                               const Permutation& indexOrder,
+                               std::optional<ScalarConversionOptions> selectedOptions) {
+        validateShapeOrder(indexOrder, destination.shape().rank());
+        validateComponents(recipe, destination.shape(), destination.type());
         if (destination.elementCount() == 0) return;
         const auto order = indexOrder.entries();
         const auto& bound = realComponent(recipe);
@@ -1405,14 +1400,14 @@ bool isRawGenerationComponent(const GenerationRecipe::Component& component) {
 PreparedNumericalGenerator prepareNumericalGenerator(const GenerationRecipe& recipe,
                                                      ScalarType destinationType,
                                                      const Shape& shape) {
-    GenerationRecipeAccess::validateRecipe(recipe, shape, destinationType);
+    GenerationRecipeAccess::validateComponents(recipe, shape, destinationType);
     return GenerationRecipeAccess::prepareNumericalComponent(
         GenerationRecipeAccess::realComponent(recipe), recipe, destinationType);
 }
 
 PreparedRawGenerator prepareRawGenerator(const GenerationRecipe& recipe, ScalarType destinationType,
                                          const Shape& shape) {
-    GenerationRecipeAccess::validateRecipe(recipe, shape, destinationType);
+    GenerationRecipeAccess::validateComponents(recipe, shape, destinationType);
     return GenerationRecipeAccess::prepareRawComponent(
         GenerationRecipeAccess::realComponent(recipe), recipe, destinationType);
 }
@@ -1420,21 +1415,14 @@ PreparedRawGenerator prepareRawGenerator(const GenerationRecipe& recipe, ScalarT
 }  // namespace roc::hostnumerics::detail
 
 namespace roc::hostnumerics {
-void generate(Tensor destination, const GenerationRecipe& recipe) {
-    detail::GenerationRecipeAccess::generateTensor(destination, recipe);
-}
-
-void generate(Tensor destination, const GenerationRecipe& recipe,
-              const ScalarConversionOptions& options) {
-    detail::GenerationRecipeAccess::generateTensor(destination, recipe, &options);
-}
-
-void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe) {
-    detail::GenerationRecipeAccess::generateElement(destination, logicalIndex, recipe);
+void generate(Tensor destination, const GenerationRecipe& recipe, const Permutation& order,
+              std::optional<ScalarConversionOptions> options) {
+    detail::GenerationRecipeAccess::generateTensor(destination, recipe, order, options);
 }
 
 void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe,
-                const ScalarConversionOptions& options) {
-    detail::GenerationRecipeAccess::generateElement(destination, logicalIndex, recipe, &options);
+                const Permutation& order, std::optional<ScalarConversionOptions> options) {
+    detail::GenerationRecipeAccess::generateElement(destination, logicalIndex, recipe, order,
+                                                    options);
 }
 }  // namespace roc::hostnumerics

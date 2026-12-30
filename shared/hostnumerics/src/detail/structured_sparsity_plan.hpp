@@ -13,7 +13,7 @@
 namespace roc::hostnumerics::detail {
 struct StructuredSparsityPlan {
     StructuredSparsityPlan(Tensor inputTensor, StructuredSparsityPattern sparsityPattern,
-                           StructuredSparsityOutputOptions outputs);
+                           Permutation order, StructuredSparsityOutputOptions outputs);
 
     bool isTwoOfFour() const {
         return pattern.groupSize == 4 && pattern.retainedElements == 2;

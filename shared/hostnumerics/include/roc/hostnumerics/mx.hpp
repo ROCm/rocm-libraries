@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 #include <roc/hostnumerics/generation.hpp>
 
@@ -116,5 +117,12 @@ struct MxTensor {
     [[nodiscard]] Tensor dequantize() const;
 };
 
-MxTensor generateMx(Shape shape, MxDataGeneration generation, const MxGenerationOptions& options);
+// The order numbers the source samples independently of the packed data layout.
+MxTensor generateMx(Shape shape, MxDataGeneration generation, const Permutation& order,
+                    const MxGenerationOptions& options);
+inline MxTensor generateMx(Shape shape, MxDataGeneration generation, LastDimensionFastest,
+                           const MxGenerationOptions& options) {
+    const auto order = Permutation::identity(shape.rank());
+    return generateMx(std::move(shape), std::move(generation), order, options);
+}
 }  // namespace roc::hostnumerics

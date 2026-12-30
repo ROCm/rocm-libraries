@@ -183,9 +183,8 @@ namespace rocRoller::hostnumerics
                                           float                     maximum,
                                           uint32_t                  seed)
         {
-            auto const order    = indexOrder(descriptor);
-            auto       realOnly = [seed, &order](GenerationRecipe::Component component) {
-                return GenerationRecipe::realOnly(std::move(component), seed, order);
+            auto realOnly = [seed](GenerationRecipe::Component component) {
+                return GenerationRecipe::realOnly(std::move(component), seed);
             };
 
             switch(initialization.mode)
@@ -244,8 +243,7 @@ namespace rocRoller::hostnumerics
                                           uint32_t                  seed)
         {
             auto recipe = [&](GenerationRecipe::Component component) {
-                return GenerationRecipe::realOnly(
-                    std::move(component), seed, roc::hostnumerics::Permutation{1, 0});
+                return GenerationRecipe::realOnly(std::move(component), seed);
             };
 
             switch(initialization.mode)
@@ -319,7 +317,9 @@ namespace rocRoller::hostnumerics
             auto const layout = hostTensorLayout(descriptor);
             Tensor     source(ScalarType::Float32, layout);
             roc::hostnumerics::generate(
-                source, generationRecipe(descriptor, initialization, type, minimum, maximum, seed));
+                source,
+                generationRecipe(descriptor, initialization, type, minimum, maximum, seed),
+                indexOrder(descriptor));
 
             return source.copyConvertedTo(type, floatingConversion);
         }
@@ -345,7 +345,9 @@ namespace rocRoller::hostnumerics
 
             Tensor data(type, hostTensorLayout(descriptor));
             roc::hostnumerics::generate(
-                data, generationRecipe(descriptor, initialization, type, minimum, maximum, seed));
+                data,
+                generationRecipe(descriptor, initialization, type, minimum, maximum, seed),
+                indexOrder(descriptor));
             std::optional<Tensor> reference;
             if(includeReference)
                 reference = data.copyConvertedTo(ScalarType::Float32, floatingConversion);
@@ -395,8 +397,8 @@ namespace rocRoller::hostnumerics
             options.blockSize = scaleBlockSize;
             options.scale     = mxScaleGenerationMode(initialization.mode);
 
-            auto result
-                = roc::hostnumerics::generateMx(std::move(mxShape), dataGeneration, options);
+            auto result = roc::hostnumerics::generateMx(
+                std::move(mxShape), dataGeneration, roc::hostnumerics::Permutation{1, 0}, options);
             Tensor data = result.data.shareStorageWithLayout(hostTensorLayout(descriptor));
 
             auto const scaleLayout = hostScaleLayout(descriptor, blockedDimension, scaleBlockSize);

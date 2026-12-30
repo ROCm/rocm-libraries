@@ -23,12 +23,12 @@ using roc::hostnumerics::test::truncateAndWrap;
 TEST(Operations, GenerationAndComparison) {
     using namespace roc::hostnumerics;
 
-    const GenerationRecipe binaryGeneration = GenerationRecipe::realOnly(
-        GenerationRecipe::choice({.values = {-1.0, 1.0}}), 42, LastDimensionFastest{});
+    const GenerationRecipe binaryGeneration =
+        GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {-1.0, 1.0}}), 42);
     Tensor a(ScalarType::Float32, Shape{32});
     Tensor b(ScalarType::Float32, Shape{32});
-    generate(a, binaryGeneration);
-    generate(b, binaryGeneration);
+    generate(a, binaryGeneration, LastDimensionFastest{});
+    generate(b, binaryGeneration, LastDimensionFastest{});
     require(compare(b, a, {}).passed(), "Random generation is not repeatable for equal seeds.");
 
     b.storeFrom({7}, b.loadAs<float>({7}, truncateAndWrap) + 1.0f, truncateAndWrap);
@@ -89,9 +89,9 @@ TEST(Operations, GenerationAndComparison) {
             "Matrix generation modified padding.");
 
     Tensor runtimeExpected(ScalarType::Float32, Shape{2, 3});
-    const GenerationRecipe runtimeGeneration = GenerationRecipe::realOnly(
-        GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 7, LastDimensionFastest{});
-    generate(runtimeExpected, runtimeGeneration);
+    const GenerationRecipe runtimeGeneration =
+        GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 7);
+    generate(runtimeExpected, runtimeGeneration, LastDimensionFastest{});
     Tensor runtimeObserved = runtimeExpected.deepCopy();
     runtimeObserved.storeFrom({1, 2}, runtimeExpected.loadAs<float>({1, 2}, truncateAndWrap) + 1.0f,
                               truncateAndWrap);

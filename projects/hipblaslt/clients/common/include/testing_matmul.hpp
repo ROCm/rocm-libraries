@@ -2784,7 +2784,7 @@ void testing_matmul_with_bias(const Arguments&                                  
             auto tensor = buffer.tensor(hipblaslt::hostnumerics::scalarType(type), layout);
             std::ranges::fill(tensor.rawEncodedBackingStorage(), std::byte{0});
             const auto order = roc::hostnumerics::Permutation::reverse(layout.shape().rank());
-            roc::hostnumerics::generate(tensor, recipe.withIndexOrder(order));
+            roc::hostnumerics::generate(tensor, recipe, order);
         };
         const auto randomInitializationRecipe =
             [&](hipDataType                                              type,
@@ -2795,9 +2795,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                        || sequence
                               == hipblaslt::hostnumerics::initialization::OperandSequence::ScaleB))
                     return roc::hostnumerics::GenerationRecipe::realOnly(
-                        roc::hostnumerics::GenerationRecipe::constant({.value = 0.5}),
-                        0,
-                        roc::hostnumerics::LastDimensionFastest{});
+                        roc::hostnumerics::GenerationRecipe::constant({.value = 0.5}), 0);
                 const auto scalar = hipblaslt::hostnumerics::scalarType(type);
                 const auto seed   = initializationSeed(sequence);
                 if(small)
@@ -2806,8 +2804,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                         roc::hostnumerics::GenerationRecipe::uniformInteger(
                             {.lower = 1, .upper = 10})
                             .withAffineValueMapping({.scale = 0.1}),
-                        seed,
-                        roc::hostnumerics::LastDimensionFastest{});
+                        seed);
                 }
                 return hipblaslt::hostnumerics::initializationRecipe(
                     scalar,
@@ -3428,9 +3425,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                                      Talpha,
                                      roc::hostnumerics::Layout::contiguousLastDimensionFastest({1}),
                                      roc::hostnumerics::GenerationRecipe::realOnly(
-                                         roc::hostnumerics::GenerationRecipe::zero(),
-                                         0,
-                                         roc::hostnumerics::LastDimensionFastest{}));
+                                         roc::hostnumerics::GenerationRecipe::zero(), 0));
 
             if(arg.scaleE)
                 initializeHostTensor(

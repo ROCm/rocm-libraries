@@ -53,10 +53,12 @@ void selectRandomPositions(size_t groupSize, int positionSetCount, size_t rank,
 
 StructuredSparsityPlan::StructuredSparsityPlan(Tensor inputTensor,
                                                StructuredSparsityPattern sparsityPattern,
+                                               Permutation order,
                                                StructuredSparsityOutputOptions outputs)
     : input(std::move(inputTensor)),
       pattern(std::move(sparsityPattern)),
-      indexOrder(pattern.indexOrder.forRank(input.shape().rank())) {
+      indexOrder(std::move(order)) {
+    validateShapeOrder(indexOrder, input.shape().rank());
     const Shape& inputShape = input.shape();
     if (inputShape.rank() == 0)
         throw std::runtime_error("Structured sparsity requires a rank-one or higher tensor.");

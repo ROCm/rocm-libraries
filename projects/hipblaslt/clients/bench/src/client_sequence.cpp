@@ -193,8 +193,8 @@ void initData(hipDataType type, void* data, int m, int n, int lda, int stride, i
                                       layout,
                                       roc::hostnumerics::GenerationRecipe::realOnly(
                                           roc::hostnumerics::GenerationRecipe::cosine(),
-                                          hipblaslt::hostnumerics::defaultInitializationSeed,
-                                          roc::hostnumerics::LastDimensionFastest{}));
+                                          hipblaslt::hostnumerics::defaultInitializationSeed),
+                                      roc::hostnumerics::LastDimensionFastest{});
     const auto storage = generated.rawEncodedBackingStorage();
     if(!storage.empty())
         std::memcpy(data, storage.data(), storage.size());

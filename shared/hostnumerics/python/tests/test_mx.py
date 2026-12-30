@@ -15,7 +15,7 @@ class MxTests(unittest.TestCase):  # noqa: F405
             scale=hv.MxScaleGenerationMode.Derived,
         )
         data_generation = hv.MxDataGeneration.quantize(
-            real_generation_recipe_last_dimension_fastest(
+            hv.GenerationRecipe.real_only(
                 hv.GenerationRecipe.uniform_real(
                     hv.UniformRealGenerationParameters(-1, 1)
                 ),
@@ -23,17 +23,20 @@ class MxTests(unittest.TestCase):  # noqa: F405
             )
         )
         self.assertEqual(
-            hv.generate_mx((5, 3), data_generation, options).data.strides, [1, 5]
+            hv.generate_mx(
+                (5, 3), data_generation, hv.LastDimensionFastest(), options
+            ).data.strides,
+            [1, 5],
         )
         options.leading_dimension = 0
         with self.assertRaises(RuntimeError):
-            hv.generate_mx((5, 3), data_generation, options)
+            hv.generate_mx((5, 3), data_generation, hv.LastDimensionFastest(), options)
 
     def test_mx_generation_matches_decoded_numpy_values(self):
         for dimensions, block_axis in (((64, 3), 0), ((3, 64), 1)):
             with self.subTest(dimensions=dimensions, block_axis=block_axis):
                 data_generation = hv.MxDataGeneration.preserve_range(
-                    real_generation_recipe_last_dimension_fastest(
+                    hv.GenerationRecipe.real_only(
                         hv.GenerationRecipe.uniform_real(
                             hv.UniformRealGenerationParameters(-1, 1)
                         ),
@@ -50,8 +53,12 @@ class MxTests(unittest.TestCase):  # noqa: F405
                     scale=hv.MxScaleGenerationMode.Derived,
                 )
 
-                first = hv.generate_mx(dimensions, data_generation, options)
-                second = hv.generate_mx(dimensions, data_generation, options)
+                first = hv.generate_mx(
+                    dimensions, data_generation, hv.LastDimensionFastest(), options
+                )
+                second = hv.generate_mx(
+                    dimensions, data_generation, hv.LastDimensionFastest(), options
+                )
                 self.assertEqual(first.data.storage, second.data.storage)
                 self.assertEqual(first.scales.storage, second.scales.storage)
 
@@ -83,12 +90,11 @@ class MxTests(unittest.TestCase):  # noqa: F405
             ):
                 seed = 12345
                 data_generation = hv.MxDataGeneration.preserve_range(
-                    real_generation_recipe(
+                    hv.GenerationRecipe.real_only(
                         hv.GenerationRecipe.uniform_real(
                             hv.UniformRealGenerationParameters(minimum, maximum)
                         ),
                         seed=seed,
-                        index_order=hv.Permutation([1, 0]),
                     ),
                     hv.MxRepresentedValueRange(minimum, maximum),
                 )
@@ -101,7 +107,9 @@ class MxTests(unittest.TestCase):  # noqa: F405
                     scale=hv.MxScaleGenerationMode.Derived,
                 )
 
-                observed = hv.generate_mx(dimensions, data_generation, options)
+                observed = hv.generate_mx(
+                    dimensions, data_generation, hv.Permutation([1, 0]), options
+                )
                 expected_data, expected_scales, expected_reference = (
                     bounded_mx_fp4_oracle(
                         dimensions,
@@ -121,7 +129,7 @@ class MxTests(unittest.TestCase):  # noqa: F405
 
     def test_mx_scale_policy_is_independent_of_data_generation(self):
         data_generation = hv.MxDataGeneration.preserve_range(
-            real_generation_recipe_last_dimension_fastest(
+            hv.GenerationRecipe.real_only(
                 hv.GenerationRecipe.uniform_real(
                     hv.UniformRealGenerationParameters(-1.0, 1.0)
                 ),
@@ -138,7 +146,9 @@ class MxTests(unittest.TestCase):  # noqa: F405
             scale=hv.MxScaleGenerationMode.One,
         )
 
-        observed = hv.generate_mx([8, 8], data_generation, options)
+        observed = hv.generate_mx(
+            [8, 8], data_generation, hv.LastDimensionFastest(), options
+        )
         np.testing.assert_array_equal(
             hv.decode_to_numpy(observed.scales),
             np.ones(observed.scales.shape, dtype=np.float32),

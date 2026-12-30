@@ -59,9 +59,10 @@ void tensorBasics() {
 // supplies one seed per logical operand; replaying a seed reproduces its bytes.
 void deterministicGeneration() {
     const GenerationRecipe realRecipe = GenerationRecipe::realOnly(
-        GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 17, LastDimensionFastest{});
-    const Tensor real = generate(ScalarType::Float32, Shape{8}, realRecipe);
-    const Tensor replay = generate(ScalarType::Float32, Shape{8}, realRecipe);
+        GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 17);
+    const Tensor real = generate(ScalarType::Float32, Shape{8}, realRecipe, LastDimensionFastest{});
+    const Tensor replay =
+        generate(ScalarType::Float32, Shape{8}, realRecipe, LastDimensionFastest{});
     check(std::equal(real.rawEncodedBackingStorage().begin(), real.rawEncodedBackingStorage().end(),
                      replay.rawEncodedBackingStorage().begin(),
                      replay.rawEncodedBackingStorage().end()),
@@ -69,18 +70,19 @@ void deterministicGeneration() {
 
     const Tensor integers = generate(
         ScalarType::Int32, Shape{8},
-        GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = 1, .upper = 4}), 27,
-                                   LastDimensionFastest{}));
+        GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = 1, .upper = 4}), 27),
+        LastDimensionFastest{});
     bool anyNonzero = false;
     for (size_t index = 0; index < integers.elementCount(); ++index)
         anyNonzero |= integers.loadAs<int32_t>({index}, conversion) != 0;
     check(anyNonzero, "Integer generation unexpectedly produced only zeros.");
 
-    const Tensor complex = generate(
-        ScalarType::ComplexFloat32, Shape{8},
-        GenerationRecipe::cartesian(GenerationRecipe::uniformInteger({.lower = 1, .upper = 4}),
-                                    GenerationRecipe::uniformInteger({.lower = -4, .upper = -1}),
-                                    37, LastDimensionFastest{}));
+    const Tensor complex =
+        generate(ScalarType::ComplexFloat32, Shape{8},
+                 GenerationRecipe::cartesian(
+                     GenerationRecipe::uniformInteger({.lower = 1, .upper = 4}),
+                     GenerationRecipe::uniformInteger({.lower = -4, .upper = -1}), 37),
+                 LastDimensionFastest{});
     check(complex.loadAs<std::complex<float>>({0}, conversion).imag() != 0.0f,
           "Complex generation omitted its imaginary component.");
 }
@@ -148,7 +150,7 @@ void matrixMultiplication() {
 // floating-point reference is needed.
 void blockScaledMxGeneration() {
     const GenerationRecipe recipe = GenerationRecipe::realOnly(
-        GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 47, LastDimensionFastest{});
+        GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 47);
     const MxDataGeneration data =
         MxDataGeneration::preserveRange(recipe, {.lower = -1.0, .upper = 1.0});
     MxGenerationOptions options{
@@ -159,7 +161,7 @@ void blockScaledMxGeneration() {
         .blockSize = 32,
         .scale = MxScaleGenerationMode::Derived,
     };
-    const MxTensor mx = generateMx(Shape{32, 2}, data, options);
+    const MxTensor mx = generateMx(Shape{32, 2}, data, LastDimensionFastest{}, options);
     check(mx.data.type() == ScalarType::Float4E2M1 && mx.scales.shape() == Shape{2, 1} &&
               mx.dequantize().shape() == mx.data.shape(),
           "MXFP4 generation result mismatch.");
@@ -193,11 +195,10 @@ void higherLevelOperations() {
         .groupSize = 4,
         .retainedElements = 2,
         .selection = FixedStructuredSparsitySelection{{0, 2}},
-        .indexOrder = Permutation{0, 1},
     };
     const StructuredSparseTensor sparse = applyStructuredSparsity(
         Tensor::copyNativeValues<float>(Shape{1, 4}, std::array<float, 4>{1, 2, 3, 4}), pattern,
-        {.retainedIndices = true, .twoOfFourMetadata = true});
+        LastDimensionFastest{}, {.retainedIndices = true, .twoOfFourMetadata = true});
     check(sparse.pruned.loadAs<float>({0, 1}, conversion) == 0.0f && sparse.retainedIndices &&
               sparse.twoOfFourMetadata,
           "Structured sparsity outputs mismatch.");

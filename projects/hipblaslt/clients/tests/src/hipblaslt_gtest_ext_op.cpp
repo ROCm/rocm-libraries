@@ -67,7 +67,8 @@ TEST_P(ExtOpSoftmaxTest, softmaxSuccess)
                                   initializationRecipe(ScalarType::Float32,
                                                        hipblaslt_initialization::rand_int,
                                                        defaultInitializationSeed,
-                                                       TrigonometricComponent::Cosine));
+                                                       TrigonometricComponent::Cosine),
+                                  roc::hostnumerics::LastDimensionFastest{});
     float*             gpuInput{};
     float*             gpuOutput{};
 
@@ -113,7 +114,8 @@ TEST_P(ExtOpLayerNormTest, layernormSuccess)
                             ScalarType::Float32,
                             hipblaslt_initialization::hpl,
                             initialization::seedForSequence(defaultInitializationSeed, sequence),
-                            TrigonometricComponent::Cosine));
+                            TrigonometricComponent::Cosine),
+                        roc::hostnumerics::LastDimensionFastest{});
     };
     const Tensor input = initialized(Shape{m, n}, initialization::OperandSequence::MatrixA);
     const Tensor gamma = initialized(Shape{n}, initialization::OperandSequence::ScaleA);
@@ -220,7 +222,8 @@ void AMaxTest(hipDataType type, hipDataType dtype, std::size_t m, std::size_t n)
                                          hipblaslt::hostnumerics::scalarType<Ti>(),
                                          hipblaslt_initialization::hpl,
                                          hipblaslt::hostnumerics::defaultInitializationSeed,
-                                         hipblaslt::hostnumerics::TrigonometricComponent::Cosine));
+                                         hipblaslt::hostnumerics::TrigonometricComponent::Cosine),
+                                     roc::hostnumerics::LastDimensionFastest{});
 
     ASSERT_EQ(hipMemcpyHtoD(gpuInput,
                             cpuInput.rawEncodedBackingStorage().data(),

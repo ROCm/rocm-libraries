@@ -119,7 +119,8 @@ int main(int argc, char** argv)
                                           roc::hostnumerics::ScalarType::Float32,
                                           init,
                                           hipblaslt::hostnumerics::defaultInitializationSeed,
-                                          hipblaslt::hostnumerics::TrigonometricComponent::Cosine));
+                                          hipblaslt::hostnumerics::TrigonometricComponent::Cosine),
+                                      roc::hostnumerics::LastDimensionFastest{});
     hipErr = hipMemcpyHtoD(
         input, data.rawEncodedBackingStorage().data(), data.rawEncodedBackingStorage().size());
     hipStream_t stream{};

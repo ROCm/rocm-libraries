@@ -11,74 +11,60 @@ import hostnumerics as hv
 
 
 class GenerationRecipeApiTests(unittest.TestCase):
-    def test_recipes_require_seed_and_index_order(self):
+    def test_seed_and_execution_order_are_required(self):
         component = hv.GenerationRecipe.zero()
         with self.assertRaises(TypeError):
             hv.GenerationRecipe.real_only(component)
+        recipe = hv.GenerationRecipe.real_only(component, 37)
         with self.assertRaises(TypeError):
-            hv.GenerationRecipe.real_only(component, 37)
-        with self.assertRaises(TypeError):
-            hv.IndexOrder()
+            hv.generate_tensor(hv.ScalarType.Float32, [2], recipe)
         with self.assertRaises(TypeError):
             hv.IndexRange(0, 2)
 
-    def test_strict_and_named_recipe_orders(self):
+    def test_recipe_can_be_reused_across_ranks_and_orders(self):
         component = hv.GenerationRecipe.uniform_integer(
             hv.UniformIntegerGenerationParameters(lower=-7, upper=7)
         )
-        scalar = hv.GenerationRecipe.real_only(component, 37, hv.Permutation([]))
-        self.assertEqual(scalar.index_order(0), hv.Permutation([]))
-        with self.assertRaises(RuntimeError):
-            hv.GenerationRecipe.real_only(component, 37, hv.Permutation([0, 0]))
-        with self.assertRaises(RuntimeError):
-            hv.generate_tensor(hv.ScalarType.Float32, [2, 3], scalar)
         for factory, components in (
             (hv.GenerationRecipe.real_only, [component]),
             (hv.GenerationRecipe.replicated, [component]),
             (hv.GenerationRecipe.cartesian, [component, component]),
         ):
-            named = factory(*components, seed=37, index_order=hv.LastDimensionFastest())
-            explicit = named.with_index_order(hv.Permutation([0, 1]))
-            self.assertEqual(named.index_order(2), hv.Permutation([0, 1]))
-            self.assertEqual(named.index_order(3), hv.Permutation([0, 1, 2]))
-            self.assertEqual(named.seed, 37)
+            recipe = factory(*components, seed=37)
+            self.assertEqual(recipe.seed, 37)
             for scalar_type in (hv.ScalarType.Float32, hv.ScalarType.ComplexFloat32):
-                left = hv.generate_tensor(scalar_type, [2, 3], named)
-                right = hv.generate_tensor(scalar_type, [2, 3], explicit)
-                self.assertEqual(left.storage, right.storage)
-            with self.assertRaises(RuntimeError):
-                explicit.index_order(3)
-            with self.assertRaises(RuntimeError):
-                named.with_index_order(hv.Permutation([0, 0]))
+                for shape in ([], [2, 3], [2, 3, 4]):
+                    named = hv.generate_tensor(
+                        scalar_type, shape, recipe, hv.LastDimensionFastest()
+                    )
+                    explicit = hv.generate_tensor(
+                        scalar_type,
+                        shape,
+                        recipe,
+                        hv.Permutation(list(range(len(shape)))),
+                    )
+                    self.assertEqual(named.storage, explicit.storage)
+            for shape in ([2, 3], [2, 0]):
+                with self.assertRaisesRegex(RuntimeError, "order rank"):
+                    hv.generate_tensor(
+                        hv.ScalarType.Float32, shape, recipe, hv.Permutation([])
+                    )
 
-    def test_recipes_take_permutation_orders(self):
+    def test_generation_takes_a_full_permutation(self):
+        recipe = hv.GenerationRecipe.real_only(
+            hv.GenerationRecipe.serial_index(), seed=0
+        )
         order = hv.Permutation([2, 1, 0])
-        base = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.serial_index(),
-            seed=0,
-            index_order=hv.LastDimensionFastest(),
+        tensor = hv.generate_tensor(
+            hv.ScalarType.Float32, [2, 3, 4], recipe, index_order=order
         )
-        recipe = base.with_index_order(order)
-        self.assertEqual(hv.IndexOrder(order).for_rank(3), order)
-        self.assertEqual(
-            hv.IndexOrder(hv.LastDimensionFastest()).for_rank(2), hv.Permutation([0, 1])
-        )
-        with self.assertRaises(RuntimeError):
-            hv.IndexOrder(order).for_rank(2)
-        self.assertEqual(recipe.index_order(3), order)
-        tensor = hv.generate_tensor(hv.ScalarType.Float32, [2, 3, 4], recipe)
         np.testing.assert_array_equal(
             hv.decode_to_numpy(tensor),
             np.arange(24, dtype=np.float32).reshape((2, 3, 4), order="F"),
         )
-        # Orders must be Permutations; plain sequences are rejected.
         for source in ([2, 1, 0], (2, 1, 0)):
             with self.assertRaises(TypeError):
-                hv.GenerationRecipe.real_only(
-                    hv.GenerationRecipe.serial_index(), seed=0, index_order=source
-                )
-            with self.assertRaises(TypeError):
-                base.with_index_order(source)
+                hv.generate_tensor(hv.ScalarType.Float32, [2, 3, 4], recipe, source)
 
     def test_named_parameters_and_real_only_recipe(self):
         component = hv.GenerationRecipe.uniform_integer(
@@ -93,22 +79,18 @@ class GenerationRecipeApiTests(unittest.TestCase):
                 negative_when_odd=True,
             )
         )
-        recipe = hv.GenerationRecipe.real_only(
-            component, seed=37, index_order=hv.Permutation([0, 1])
-        )
+        recipe = hv.GenerationRecipe.real_only(component, seed=37)
 
         observed = hv.decode_to_numpy(
-            hv.generate_tensor(hv.ScalarType.Float32, [2, 3], recipe)
+            hv.generate_tensor(
+                hv.ScalarType.Float32, [2, 3], recipe, hv.Permutation([0, 1])
+            )
         )
         np.testing.assert_array_equal(
             observed,
             np.asarray([[1.0, -1.0, 1.0], [-1.0, 1.0, -1.0]], dtype=np.float32),
         )
         self.assertEqual(recipe.seed, 37)
-        self.assertEqual(
-            recipe.index_order(2),
-            hv.Permutation([0, 1]),
-        )
 
     def test_explicit_complex_policy_factories(self):
         real = hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=2.0))
@@ -119,23 +101,20 @@ class GenerationRecipeApiTests(unittest.TestCase):
         real_only = hv.generate_tensor(
             hv.ScalarType.ComplexFloat32,
             hv.Shape([2]),
-            hv.GenerationRecipe.real_only(
-                real, seed=0, index_order=hv.LastDimensionFastest()
-            ),
+            hv.GenerationRecipe.real_only(real, seed=0),
+            hv.LastDimensionFastest(),
         )
         replicated = hv.generate_tensor(
             hv.ScalarType.ComplexFloat32,
             [2],
-            hv.GenerationRecipe.replicated(
-                real, seed=0, index_order=hv.LastDimensionFastest()
-            ),
+            hv.GenerationRecipe.replicated(real, seed=0),
+            hv.LastDimensionFastest(),
         )
         cartesian = hv.generate_tensor(
             hv.ScalarType.ComplexFloat32,
             [2],
-            hv.GenerationRecipe.cartesian(
-                real, imaginary, seed=0, index_order=hv.LastDimensionFastest()
-            ),
+            hv.GenerationRecipe.cartesian(real, imaginary, seed=0),
+            hv.LastDimensionFastest(),
         )
 
         np.testing.assert_array_equal(
@@ -156,9 +135,10 @@ class GenerationRecipeApiTests(unittest.TestCase):
         recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.serial_index(),
             seed=0,
-            index_order=hv.LastDimensionFastest(),
         )
-        tensor = hv.generate_tensor(hv.ScalarType.Float32, layout, recipe)
+        tensor = hv.generate_tensor(
+            hv.ScalarType.Float32, layout, recipe, hv.LastDimensionFastest()
+        )
 
         np.testing.assert_array_equal(
             hv.decode_to_numpy(tensor),
@@ -173,9 +153,10 @@ class GenerationRecipeApiTests(unittest.TestCase):
         replacement = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=9.0)),
             seed=0,
-            index_order=hv.LastDimensionFastest(),
         )
-        self.assertIs(hv.generate_at(tensor, 1, replacement), tensor)
+        self.assertIs(
+            hv.generate_at(tensor, 1, replacement, hv.LastDimensionFastest()), tensor
+        )
         np.testing.assert_array_equal(
             hv.decode_to_numpy(tensor),
             np.asarray([[0.0, 9.0], [2.0, 3.0]], dtype=np.float32),
@@ -194,7 +175,6 @@ class GenerationRecipeApiTests(unittest.TestCase):
                     hv.RawConstantGenerationParameters(bits=1)
                 ),
                 seed=0,
-                index_order=hv.LastDimensionFastest(),
             )
 
     def test_all_named_parameter_factories_are_bound(self):
@@ -280,7 +260,8 @@ class GenerationRecipeApiTests(unittest.TestCase):
         self.assertEqual(len(tensor.storage), 1)
         self.assertEqual(hv.decode_to_numpy(tensor).dtype, np.dtype(np.float32))
 
-    def test_only_canonical_index_order_name_is_exposed(self):
+    def test_order_wrappers_are_not_exposed(self):
+        self.assertFalse(hasattr(hv, "IndexOrder"))
         self.assertFalse(hasattr(hv, "LogicalIndexOrder"))
         self.assertFalse(hasattr(hv, "ComparisonIndexOrder"))
 

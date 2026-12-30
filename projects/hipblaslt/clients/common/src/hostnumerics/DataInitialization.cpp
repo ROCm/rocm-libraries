@@ -94,16 +94,11 @@ namespace hipblaslt::hostnumerics
         {
             if(scalarTypeInfo(destinationType).category != ScalarCategory::Complex
                || policy == ComplexGenerationPolicy::RealOnly)
-                return GenerationRecipe::realOnly(
-                    std::move(component), seed, roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::realOnly(std::move(component), seed);
             if(policy == ComplexGenerationPolicy::Replicated)
-                return GenerationRecipe::replicated(
-                    std::move(component), seed, roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::replicated(std::move(component), seed);
             GenerationRecipe::Component imaginary = component;
-            return GenerationRecipe::cartesian(std::move(component),
-                                               std::move(imaginary),
-                                               seed,
-                                               roc::hostnumerics::LastDimensionFastest{});
+            return GenerationRecipe::cartesian(std::move(component), std::move(imaginary), seed);
         }
 
         GenerationRecipe bindComponentPairRecipe(ScalarType                  destinationType,
@@ -114,15 +109,10 @@ namespace hipblaslt::hostnumerics
         {
             if(scalarTypeInfo(destinationType).category != ScalarCategory::Complex
                || policy == ComplexGenerationPolicy::RealOnly)
-                return GenerationRecipe::realOnly(
-                    std::move(real), seed, roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::realOnly(std::move(real), seed);
             if(policy == ComplexGenerationPolicy::Replicated)
-                return GenerationRecipe::replicated(
-                    std::move(real), seed, roc::hostnumerics::LastDimensionFastest{});
-            return GenerationRecipe::cartesian(std::move(real),
-                                               std::move(imaginary),
-                                               seed,
-                                               roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::replicated(std::move(real), seed);
+            return GenerationRecipe::cartesian(std::move(real), std::move(imaginary), seed);
         }
 
         GenerationRecipe::Component trigonometricComponent(TrigonometricComponent component,
@@ -249,9 +239,7 @@ namespace hipblaslt::hostnumerics
                                    uint64_t seed = defaultInitializationSeed)
         {
             if(!scalarTypeInfo(type).supportsNaN)
-                return GenerationRecipe::realOnly(GenerationRecipe::randomRawBits(),
-                                                  seed,
-                                                  roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::realOnly(GenerationRecipe::randomRawBits(), seed);
             return bindComponentRecipe(type, GenerationRecipe::typeNaN(), complexPolicy, seed);
         }
 
@@ -313,11 +301,8 @@ namespace hipblaslt::hostnumerics
 
         GenerationRecipe sentinelRecipe(GenerationRecipe::Component component, bool complexOutput)
         {
-            return complexOutput
-                       ? GenerationRecipe::replicated(
-                           std::move(component), 0, roc::hostnumerics::LastDimensionFastest{})
-                       : GenerationRecipe::realOnly(
-                           std::move(component), 0, roc::hostnumerics::LastDimensionFastest{});
+            return complexOutput ? GenerationRecipe::replicated(std::move(component), 0)
+                                 : GenerationRecipe::realOnly(std::move(component), 0);
         }
 
         bool supportsExplicitFloatingSentinel(ScalarType type)
@@ -332,8 +317,7 @@ namespace hipblaslt::hostnumerics
                                           MatrixRole               role)
         {
             auto recipe = [&](GenerationRecipe::Component component) {
-                return GenerationRecipe::realOnly(
-                    std::move(component), seed, roc::hostnumerics::Permutation{1, 0});
+                return GenerationRecipe::realOnly(std::move(component), seed);
             };
 
             switch(initialization)
@@ -436,22 +420,15 @@ namespace hipblaslt::hostnumerics
             {
                 if(role == MatrixRole::A)
                     return GenerationRecipe::realOnly(
-                        GenerationRecipe::constant({.value = specialInitializationAValue}),
-                        0,
-                        roc::hostnumerics::LastDimensionFastest{});
+                        GenerationRecipe::constant({.value = specialInitializationAValue}), 0);
                 if(role == MatrixRole::B)
                     return GenerationRecipe::realOnly(
-                        GenerationRecipe::constant({.value = specialInitializationBValue}),
-                        0,
-                        roc::hostnumerics::LastDimensionFastest{});
+                        GenerationRecipe::constant({.value = specialInitializationBValue}), 0);
                 return GenerationRecipe::realOnly(
-                    GenerationRecipe::uniformInteger({.lower = 1, .upper = 10}),
-                    seed,
-                    roc::hostnumerics::LastDimensionFastest{});
+                    GenerationRecipe::uniformInteger({.lower = 1, .upper = 10}), seed);
             }
             case hipblaslt_initialization::zero:
-                return GenerationRecipe::realOnly(
-                    GenerationRecipe::zero(), 0, roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::realOnly(GenerationRecipe::zero(), 0);
             case hipblaslt_initialization::norm_dist:
                 return normalRecipe(type, ComplexGenerationPolicy::RealOnly, seed);
             case hipblaslt_initialization::norm_dist_one_special:
@@ -474,8 +451,7 @@ namespace hipblaslt::hostnumerics
                     component = component.withAlternatingSign(
                         {.dimensions = {0, 1}, .negativeWhenOdd = false});
                 }
-                return GenerationRecipe::realOnly(
-                    std::move(component), seed, roc::hostnumerics::LastDimensionFastest{});
+                return GenerationRecipe::realOnly(std::move(component), seed);
             }
             case hipblaslt_initialization::fp16_accumulator_probe:
             {
@@ -486,16 +462,13 @@ namespace hipblaslt::hostnumerics
                     return GenerationRecipe::realOnly(
                         GenerationRecipe::constant(
                             {.value = maximumFiniteFloat16Value - fp16AccumulatorProbeStep}),
-                        0,
-                        roc::hostnumerics::LastDimensionFastest{});
+                        0);
                 if(role == MatrixRole::B)
                     return GenerationRecipe::realOnly(
                         GenerationRecipe::constant({.value = 2.0})
                             .withAlternatingSign({.dimensions = {0}, .negativeWhenOdd = true}),
-                        0,
-                        roc::hostnumerics::LastDimensionFastest{});
-                return GenerationRecipe::realOnly(
-                    GenerationRecipe::zero(), 0, roc::hostnumerics::LastDimensionFastest{});
+                        0);
+                return GenerationRecipe::realOnly(GenerationRecipe::zero(), 0);
             }
             case hipblaslt_initialization::inf:
                 if(!supportsExplicitFloatingSentinel(type))
@@ -539,8 +512,8 @@ namespace hipblaslt::hostnumerics
                     "Sparse-K initialization requires a matrix with an optional batch axis.");
 
             generate(destination,
-                     GenerationRecipe::realOnly(
-                         GenerationRecipe::zero(), 0, roc::hostnumerics::LastDimensionFastest{}));
+                     GenerationRecipe::realOnly(GenerationRecipe::zero(), 0),
+                     roc::hostnumerics::LastDimensionFastest{});
             const size_t kExtent = shape[reductionAxis];
             if(kExtent == 0)
                 return;
@@ -551,14 +524,15 @@ namespace hipblaslt::hostnumerics
             const size_t     batches = shape.rank() == 3 ? shape[2] : 1;
             const auto       order   = roc::hostnumerics::Permutation::reverse(shape.rank());
             const auto       nonzero = GenerationRecipe::realOnly(
-                GenerationRecipe::uniformInteger({.lower = 1, .upper = 2}), seed, order);
+                GenerationRecipe::uniformInteger({.lower = 1, .upper = 2}), seed);
             for(size_t batch = 0; batch < batches; ++batch)
                 for(size_t row = 0; row < shape[1 - reductionAxis]; ++row)
                 {
                     const auto keep = [&](size_t k) {
                         const size_t r = reductionAxis == 0 ? k : row;
                         const size_t c = reductionAxis == 0 ? row : k;
-                        generateAt(destination, r + shape[0] * (c + shape[1] * batch), nonzero);
+                        generateAt(
+                            destination, r + shape[0] * (c + shape[1] * batch), nonzero, order);
                     };
                     for(size_t start = 0; start < kExtent;)
                     {
@@ -583,9 +557,8 @@ namespace hipblaslt::hostnumerics
             if(role == MatrixRole::C)
             {
                 generate(destination,
-                         GenerationRecipe::realOnly(GenerationRecipe::zero(),
-                                                    0,
-                                                    roc::hostnumerics::LastDimensionFastest{}));
+                         GenerationRecipe::realOnly(GenerationRecipe::zero(), 0),
+                         roc::hostnumerics::LastDimensionFastest{});
                 return;
             }
             double magnitude = 0.0;
@@ -606,9 +579,8 @@ namespace hipblaslt::hostnumerics
             if(role == MatrixRole::A)
             {
                 generate(destination,
-                         GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}),
-                                                    0,
-                                                    roc::hostnumerics::LastDimensionFastest{}));
+                         GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}), 0),
+                         roc::hostnumerics::LastDimensionFastest{});
                 return;
             }
             // Row 2k holds the real part of B's row k, and row 2k + 1 its imaginary part.
@@ -652,8 +624,8 @@ namespace hipblaslt::hostnumerics
                 view,
                 specialLinearIndex,
                 sentinelRecipe(component,
-                               scalarTypeInfo(view.type()).category == ScalarCategory::Complex)
-                    .withIndexOrder(order));
+                               scalarTypeInfo(view.type()).category == ScalarCategory::Complex),
+                order);
         }
     } // namespace
 
@@ -733,16 +705,18 @@ namespace hipblaslt::hostnumerics
             .blockSize        = blockSize,
             .scale            = mxScaleGenerationMode(initialization),
         };
-        auto generated = generateMx(std::move(shape), std::move(dataGeneration), options);
+        auto generated = generateMx(std::move(shape),
+                                    std::move(dataGeneration),
+                                    roc::hostnumerics::Permutation{1, 0},
+                                    options);
         if(initialization == hipblaslt_initialization::integer_exact)
         {
             const uint64_t scaleSeed = hipblaslt::hostnumerics::initialization::seedForSequence(
                 seed, role == MatrixRole::A ? 0x41 : 0x42);
-            generate(
-                generated.scales,
-                GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}}),
-                                           scaleSeed,
-                                           roc::hostnumerics::LastDimensionFastest{}));
+            generate(generated.scales,
+                     GenerationRecipe::realOnly(
+                         GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}}), scaleSeed),
+                     roc::hostnumerics::LastDimensionFastest{});
         }
         return generated;
     }
@@ -822,12 +796,9 @@ namespace hipblaslt::hostnumerics
             return lowPrecisionRecipe(type, ComplexGenerationPolicy::Cartesian, seed);
         case hipblaslt_initialization::special:
             return GenerationRecipe::realOnly(
-                GenerationRecipe::constant({.value = specialInitializationAValue}),
-                seed,
-                roc::hostnumerics::LastDimensionFastest{});
+                GenerationRecipe::constant({.value = specialInitializationAValue}), seed);
         case hipblaslt_initialization::zero:
-            return GenerationRecipe::realOnly(
-                GenerationRecipe::zero(), seed, roc::hostnumerics::LastDimensionFastest{});
+            return GenerationRecipe::realOnly(GenerationRecipe::zero(), seed);
         case hipblaslt_initialization::norm_dist:
             return normalRecipe(type, ComplexGenerationPolicy::Cartesian, seed);
         case hipblaslt_initialization::uniform_01:
@@ -838,16 +809,11 @@ namespace hipblaslt::hostnumerics
                                        ComplexGenerationPolicy::Cartesian,
                                        seed);
         case hipblaslt_initialization::inf:
-            return GenerationRecipe::realOnly(
-                GenerationRecipe::typeInfinity(), seed, roc::hostnumerics::LastDimensionFastest{});
+            return GenerationRecipe::realOnly(GenerationRecipe::typeInfinity(), seed);
         case hipblaslt_initialization::neg_zero:
-            return GenerationRecipe::realOnly(GenerationRecipe::typeNegativeZero(),
-                                              seed,
-                                              roc::hostnumerics::LastDimensionFastest{});
+            return GenerationRecipe::realOnly(GenerationRecipe::typeNegativeZero(), seed);
         case hipblaslt_initialization::neg_inf:
-            return GenerationRecipe::realOnly(GenerationRecipe::typeNegativeInfinity(),
-                                              seed,
-                                              roc::hostnumerics::LastDimensionFastest{});
+            return GenerationRecipe::realOnly(GenerationRecipe::typeNegativeInfinity(), seed);
         case hipblaslt_initialization::nan:
             return nanRecipe(type, ComplexGenerationPolicy::RealOnly, seed);
         case hipblaslt_initialization::fp16_accumulator_probe:
@@ -912,14 +878,10 @@ namespace hipblaslt::hostnumerics
         {
             if(operand == initialization::OperandSequence::MatrixA)
                 return GenerationRecipe::realOnly(
-                    GenerationRecipe::constant({.value = specialInitializationAValue}),
-                    seed,
-                    roc::hostnumerics::LastDimensionFastest{});
+                    GenerationRecipe::constant({.value = specialInitializationAValue}), seed);
             if(operand == initialization::OperandSequence::MatrixB)
                 return GenerationRecipe::realOnly(
-                    GenerationRecipe::constant({.value = specialInitializationBValue}),
-                    seed,
-                    roc::hostnumerics::LastDimensionFastest{});
+                    GenerationRecipe::constant({.value = specialInitializationBValue}), seed);
             return hplRecipe(type, {.seed = seed});
         }
 
@@ -978,8 +940,8 @@ namespace hipblaslt::hostnumerics
                                         seed,
                                         forceNaN,
                                         positiveOnly,
-                                        integerExact.pattern)
-                     .withIndexOrder(order));
+                                        integerExact.pattern),
+                 order);
 
         if(initialization == hipblaslt_initialization::norm_dist_one_special)
             injectOneSpecial(destination, oneSpecialValue);

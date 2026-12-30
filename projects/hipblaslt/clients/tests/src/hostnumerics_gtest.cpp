@@ -64,10 +64,9 @@ namespace
         const Tensor generated = generate(
             ScalarType::Float32,
             Shape{size},
-            groupedGemmInitializationRecipe(ScalarType::Float32,
-                                            mode,
-                                            operand,
-                                            initialization::seedForSequence(seed, operand)));
+            groupedGemmInitializationRecipe(
+                ScalarType::Float32, mode, operand, initialization::seedForSequence(seed, operand)),
+            roc::hostnumerics::LastDimensionFastest{});
         std::vector<float> result(size);
         generated.copyLogicalElementsToEncodedStorage(std::as_writable_bytes(std::span(result)));
         return result;
@@ -346,7 +345,8 @@ TEST(HostNumericsDataInitializationBridge, GeneratesComplexTrigonometricValues)
                                    initializationRecipe(ScalarType::ComplexFloat32,
                                                         hipblaslt_initialization::trig_float,
                                                         17,
-                                                        TrigonometricComponent::Sine));
+                                                        TrigonometricComponent::Sine),
+                                   roc::hostnumerics::LastDimensionFastest{});
 
     for(size_t index = 0; index < values.elementCount(); ++index)
     {
@@ -365,8 +365,10 @@ TEST(HostNumericsDataInitializationBridge, ComplexRandomUsesTypedCartesianDomain
         hipblaslt_initialization::rand_int,
         hipblaslt::hostnumerics::defaultInitializationSeed,
         hipblaslt::hostnumerics::TrigonometricComponent::Cosine);
-    const Tensor first  = generate(ScalarType::ComplexFloat32, Shape{8}, recipe);
-    const Tensor second = generate(ScalarType::ComplexFloat32, Shape{8}, recipe);
+    const Tensor first = generate(
+        ScalarType::ComplexFloat32, Shape{8}, recipe, roc::hostnumerics::LastDimensionFastest{});
+    const Tensor second = generate(
+        ScalarType::ComplexFloat32, Shape{8}, recipe, roc::hostnumerics::LastDimensionFastest{});
     EXPECT_TRUE(
         std::ranges::equal(first.rawEncodedBackingStorage(), second.rawEncodedBackingStorage()));
 
@@ -406,8 +408,8 @@ TEST(HostNumericsDataInitializationBridge, GroupedGemmUsesStableRoleSequencesAnd
                        Shape{size},
                        GenerationRecipe::realOnly(
                            std::move(component),
-                           initialization::seedForSequence(defaultInitializationSeed, sequence),
-                           roc::hostnumerics::LastDimensionFastest{}));
+                           initialization::seedForSequence(defaultInitializationSeed, sequence)),
+                       roc::hostnumerics::LastDimensionFastest{});
         generated.copyLogicalElementsToEncodedStorage(std::as_writable_bytes(std::span(values)));
         return values;
     };
@@ -654,8 +656,10 @@ TEST(HostNumericsDataInitializationBridge, CounterBasedGenerationIsRepeatable)
                                                          hipblaslt_initialization::norm_dist,
                                                          17,
                                                          TrigonometricComponent::Cosine);
-    const Tensor           first  = generate(ScalarType::Float32, Shape{16}, recipe);
-    const Tensor           second = generate(ScalarType::Float32, Shape{16}, recipe);
+    const Tensor           first  = generate(
+        ScalarType::Float32, Shape{16}, recipe, roc::hostnumerics::LastDimensionFastest{});
+    const Tensor second = generate(
+        ScalarType::Float32, Shape{16}, recipe, roc::hostnumerics::LastDimensionFastest{});
     EXPECT_TRUE(
         std::ranges::equal(first.rawEncodedBackingStorage(), second.rawEncodedBackingStorage()));
 }
@@ -693,7 +697,8 @@ TEST(HostNumericsDataInitializationBridge, TranslatesInitializationModesToCompon
                    initializationRecipe(ScalarType::Float32,
                                         hipblaslt_initialization::rand_int,
                                         defaultInitializationSeed,
-                                        hipblaslt::hostnumerics::TrigonometricComponent::Cosine));
+                                        hipblaslt::hostnumerics::TrigonometricComponent::Cosine),
+                   roc::hostnumerics::LastDimensionFastest{});
 
     for(const size_t index : {size_t{0}, size_t{1}, size_t{3}, size_t{4}})
     {
@@ -713,7 +718,8 @@ TEST(HostNumericsDataInitializationBridge, TranslatesInitializationModesToCompon
                    initializationRecipe(ScalarType::Float32,
                                         hipblaslt_initialization::nan,
                                         defaultInitializationSeed,
-                                        hipblaslt::hostnumerics::TrigonometricComponent::Cosine));
+                                        hipblaslt::hostnumerics::TrigonometricComponent::Cosine),
+                   roc::hostnumerics::LastDimensionFastest{});
     for(size_t index = 0; index < nanValues.elementCount(); ++index)
         EXPECT_TRUE(std::isnan(nanValues.loadAs<float>({index}, truncateAndWrap)));
 
@@ -737,7 +743,8 @@ TEST(HostNumericsDataInitializationBridge, TranslatesInitializationModesToCompon
             initializationRecipe(type,
                                  hipblaslt_initialization::uniform_01,
                                  17,
-                                 hipblaslt::hostnumerics::TrigonometricComponent::Cosine));
+                                 hipblaslt::hostnumerics::TrigonometricComponent::Cosine),
+            roc::hostnumerics::LastDimensionFastest{});
         for(size_t index = 0; index < zeroOrOne.elementCount(); ++index)
         {
             const int64_t value = zeroOrOne.loadAs<int64_t>({index}, truncateAndWrap);
@@ -758,11 +765,10 @@ TEST(HostNumericsDataInitializationBridge, RuntimeDispatchSupportsEveryFp8Encodi
     for(const hipDataType type : fp8Types)
     {
         using namespace roc::hostnumerics;
-        const Tensor value
-            = generate(hipblaslt::hostnumerics::scalarType(type),
-                       Shape{1},
-                       GenerationRecipe::realOnly(
-                           GenerationRecipe::zero(), 0, roc::hostnumerics::LastDimensionFastest{}));
+        const Tensor value = generate(hipblaslt::hostnumerics::scalarType(type),
+                                      Shape{1},
+                                      GenerationRecipe::realOnly(GenerationRecipe::zero(), 0),
+                                      roc::hostnumerics::LastDimensionFastest{});
         EXPECT_EQ(value.rawEncodedBackingStorage().front(), std::byte{0})
             << "hipDataType=" << static_cast<int>(type);
     }
@@ -847,8 +853,8 @@ TEST(HostNumericsDataInitializationBridge,
              initializationRecipe(ScalarType::Float32,
                                   hipblaslt_initialization::norm_dist,
                                   seedForMatrixRole(oneSpecialInitializationSeed, MatrixRole::A),
-                                  hipblaslt::hostnumerics::TrigonometricComponent::Cosine)
-                 .withIndexOrder(roc::hostnumerics::Permutation{2, 1, 0}));
+                                  hipblaslt::hostnumerics::TrigonometricComponent::Cosine),
+             roc::hostnumerics::Permutation{2, 1, 0});
 
     constexpr size_t  expectedSpecialLogicalIndex = 6;
     const size_t      storageElements = actual.rawEncodedBackingStorage().size() / sizeof(float);
@@ -2179,10 +2185,9 @@ TEST(HostNumericsDataInitializationBridge, ExplicitOrderPreservesVectorAndBatche
             = initializationRecipe(ScalarType::Float32,
                                    hipblaslt_initialization::rand_int,
                                    17,
-                                   hipblaslt::hostnumerics::TrigonometricComponent::Cosine)
-                  .withIndexOrder(order);
+                                   hipblaslt::hostnumerics::TrigonometricComponent::Cosine);
         for(size_t index = 0; index < expected.elementCount(); ++index)
-            generateAt(expected, index, recipe);
+            generateAt(expected, index, recipe, order);
         EXPECT_TRUE(compare(output, expected, {}).passed());
     }
 }
@@ -2196,9 +2201,8 @@ TEST(HostNumericsDataInitializationBridge, MatmulValidationAcceptsScalarVectorAn
         const Tensor expected
             = generate(ScalarType::Float32,
                        shape,
-                       GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}),
-                                                  0,
-                                                  roc::hostnumerics::LastDimensionFastest{}));
+                       GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}), 0),
+                       roc::hostnumerics::LastDimensionFastest{});
         MatmulValidationCase testCase;
         testCase.outputs.emplace_back(expected, expected.deepCopy());
         MatmulValidationOptions options;

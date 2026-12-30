@@ -109,8 +109,8 @@ namespace
         auto storage = hn::generate(
             type,
             hn::Shape{batches * batchStride},
-            hn::GenerationRecipe::realOnly(
-                hn::GenerationRecipe::constant({.value = 40}), 0, hn::LastDimensionFastest{}));
+            hn::GenerationRecipe::realOnly(hn::GenerationRecipe::constant({.value = 40}), 0),
+            hn::LastDimensionFastest{});
         return storage.shareStorageWithLayout(hn::Layout(
             hn::Shape{batches, rows, cols}, {ptrdiff_t(batchStride), rowStride, columnStride}, 0));
     }
@@ -168,15 +168,16 @@ namespace
                     return hn::GenerationRecipe::realOnly(
                         floating ? hn::GenerationRecipe::uniformReal({.lower = -1, .upper = 1})
                                  : hn::GenerationRecipe::uniformInteger(exactRange),
-                        seed,
-                        hn::LastDimensionFastest{});
+                        seed);
                 };
                 auto at = hn::generate(hn::ScalarType::BFloat16,
                                        hn::Shape{periodsA[s], length},
-                                       recipe(31 + 101 * batch + 17 * s));
+                                       recipe(31 + 101 * batch + 17 * s),
+                                       roc::hostnumerics::LastDimensionFastest{});
                 auto bt = hn::generate(hn::ScalarType::BFloat16,
                                        hn::Shape{length, periodsB[s]},
-                                       recipe(73 + 211 * batch + 23 * s));
+                                       recipe(73 + 211 * batch + 23 * s),
+                                       roc::hostnumerics::LastDimensionFastest{});
                 definitions[batch].push_back(
                     {first,
                      hn::PeriodicInitialization(at, hn::Shape{m, length}),
