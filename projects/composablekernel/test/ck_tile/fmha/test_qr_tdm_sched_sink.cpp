@@ -403,20 +403,20 @@ void CheckGroupSink()
                                                              (d + 1) * 0.137f + h * 0.53f));
         return values;
     };
-    const auto q = make_input(starts_q.back(), kHeads, kD, 0);
-    const auto k = make_input(starts_k.back(), kKvHeads, kD, 1);
-    const auto v = make_input(starts_k.back(), kKvHeads, kDv, 2);
-    std::vector<Data> o(static_cast<std::size_t>(starts_q.back()) * kHeads * kDv,
-                        ck_tile::type_convert<Data>(std::numeric_limits<float>::quiet_NaN()));
-    const std::vector<float> sinks{-0.7f, 0.3f, 3.2f, 5.1f};
-    Buffer<Data> qb(q.size()), kb(k.size()), vb(v.size()), ob(o.size());
+    const auto q             = make_input(starts_q.back(), kHeads, kD, 0);
+    const auto k             = make_input(starts_k.back(), kKvHeads, kD, 1);
+    const auto v             = make_input(starts_k.back(), kKvHeads, kDv, 2);
+    const std::size_t o_size = static_cast<std::size_t>(starts_q.back()) * kHeads * kDv;
+    constexpr float kInf     = std::numeric_limits<float>::infinity();
+    constexpr float kNan     = std::numeric_limits<float>::quiet_NaN();
+    // Minus infinity is no sink.
+    const std::vector<float> sinks{-0.7f, 0.3f, -kInf, 5.1f};
+    Buffer<Data> qb(q.size()), kb(k.size()), vb(v.size()), ob(o_size);
     Buffer<float> sb(sinks.size());
     Buffer<std::int32_t> sqb(starts_q.size()), skb(starts_k.size());
     qb.Upload(q);
     kb.Upload(k);
     vb.Upload(v);
-    ob.Upload(o);
-    sb.Upload(sinks);
     sqb.Upload(starts_q);
     skb.Upload(starts_k);
 
@@ -459,18 +459,24 @@ void CheckGroupSink()
     args.window_size_left  = c.left;
     args.window_size_right = c.right;
     args.mask_type = static_cast<int>(ck_tile::GenericAttentionMaskEnum::MASK_FROM_BOTTOM_RIGHT);
-    Launch<Mask, false, false, true>(c, args);
-    ob.Download(o);
-
-    auto decode = [](const std::vector<Data>& input) {
+    auto decode    = [](const std::vector<Data>& input) {
         std::vector<float> output(input.size());
         std::transform(input.begin(), input.end(), output.begin(), [](Data value) {
             return ck_tile::type_convert<float>(value);
         });
         return output;
     };
-    const auto q_float = decode(q), k_float = decode(k), v_float = decode(v), o_float = decode(o);
-    auto view = [](const std::vector<float>& values, int start, int heads, int dim) {
+    auto run = [&](const std::vector<float>& logits) {
+        std::vector<Data> o(o_size, ck_tile::type_convert<Data>(kNan));
+        ob.Upload(o);
+        sb.Upload(logits);
+        Launch<Mask, false, false, true>(c, args);
+        ob.Download(o);
+        return decode(o);
+    };
+    const auto q_float = decode(q), k_float = decode(k), v_float = decode(v);
+    const auto o_float = run(sinks);
+    auto view          = [](const std::vector<float>& values, int start, int heads, int dim) {
         return reference::FloatView{values.data(),
                                     values.size(),
                                     static_cast<std::size_t>(start) * heads * dim,
@@ -508,6 +514,19 @@ void CheckGroupSink()
     EXPECT_EQ(metrics.checked_rows, static_cast<std::size_t>(starts_q.back()) * kHeads);
     EXPECT_TRUE(metrics.passed) << "max_o=" << metrics.max_abs_error
                                 << " relative_l2=" << metrics.relative_rms_error;
+
+    // An infinite logit takes the whole weight, NaN propagates, and other heads do not change.
+    const auto o_special = run({kInf, kNan, -kInf, 5.1f});
+    std::array<std::size_t, kHeads> wrong{};
+    for(int s = 0; s < starts_q.back(); ++s)
+        for(int h = 0; h < kHeads; ++h)
+            for(int d = 0; d < kDv; ++d)
+            {
+                const auto i  = Offset(0, h, s, d, kHeads, starts_q.back(), kDv, false);
+                const float x = o_special[i];
+                wrong[h] += h == 0 ? x != 0.f : h == 1 ? !std::isnan(x) : x != o_float[i];
+            }
+    EXPECT_EQ(wrong, (std::array<std::size_t, kHeads>{}));
 }
 
 namespace {

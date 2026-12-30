@@ -617,9 +617,10 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
                       int hdim,
                       int page_block_size,
                       bool shuffle,
-                      MaskKind mask_kind  = MaskKind::None,
-                      int window          = 0,
-                      bool key_length_ptr = false)
+                      MaskKind mask_kind      = MaskKind::None,
+                      int window              = 0,
+                      bool key_length_ptr     = false,
+                      const float* sink_logit = nullptr)
 {
     if(hdim != kHeadDim)
         throw std::invalid_argument("harness only supports the head dim it is built for");
@@ -678,6 +679,11 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
     const ck_tile::index_t mask_type =
         static_cast<ck_tile::index_t>(ck_tile::GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT);
     const ck_tile::stream_config stream{nullptr, false, 0, 0, 1};
+
+    ck_tile::DeviceMem sink_buf(sizeof(float));
+    if(sink_logit != nullptr)
+        sink_buf.ToDevice(sink_logit);
+    const void* const sink_ptr = sink_logit != nullptr ? sink_buf.GetDeviceBuffer() : nullptr;
 
     if constexpr(IsPaged)
     {
@@ -777,7 +783,7 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
         args.seqstart_k_ptr = key_length_ptr ? capacity_start_buf.GetDeviceBuffer()
                                              : seqstart_k_buf.GetDeviceBuffer();
         args.seqlen_k_ptr   = key_length_ptr ? key_length_buf.GetDeviceBuffer() : nullptr;
-        args.sink_ptr       = nullptr;
+        args.sink_ptr       = sink_ptr;
 
         args.seqlen_q     = max_seqlen_q;
         args.seqlen_k     = key_length_ptr ? capacity_start[batch] : total_k;
@@ -819,9 +825,15 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
         args.mask_type         = mask_type;
         args.min_seqlen_q      = 0;
 
-        using Kernel        = PagedKernelFor<true, Mask>;
-        auto [kargs, grids] = fmha_fwd_pagedkv_create_kargs_and_grids<Kernel>(args);
-        LaunchDirect<Kernel>(kargs, stream, grids);
+        auto launch = [&](auto kernel) {
+            using Kernel        = decltype(kernel);
+            auto [kargs, grids] = fmha_fwd_pagedkv_create_kargs_and_grids<Kernel>(args);
+            LaunchDirect<Kernel>(kargs, stream, grids);
+        };
+        if(sink_ptr != nullptr)
+            launch(PagedKernelFor<true, Mask, true, true>{});
+        else
+            launch(PagedKernelFor<true, Mask>{});
     }
     else
     {
@@ -837,7 +849,7 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
         args.bias_ptr = nullptr;
         args.lse_ptr  = nullptr;
         args.o_ptr    = ob.GetDeviceBuffer();
-        args.sink_ptr = nullptr;
+        args.sink_ptr = sink_ptr;
 
         args.seqstart_q_ptr = seqstart_q_buf.GetDeviceBuffer();
         args.seqstart_k_ptr = seqstart_k_buf.GetDeviceBuffer();
@@ -1157,6 +1169,32 @@ TEST(QrTdmSchedPaged, SinkLogitsMatchDense)
                              "page=" + std::to_string(page_block_size) +
                                  (kind == MaskKind::Causal ? " causal" : " sliding window"));
     }
+}
+
+template <bool Mask>
+void GroupSinkMatchesDense(MaskKind kind)
+{
+    const std::vector<int> seqlens_q = {300, 128, 1, 512};
+    const std::vector<int> seqlens_k = {1000, 130, 37, 768};
+    const float sink                 = 3.2f;
+    auto dense                       = [&](const float* logit) {
+        return LaunchGroup<false, Mask>(
+            seqlens_q, seqlens_k, kHeadDim, 0, false, kind, 0, false, logit);
+    };
+    const auto expected = dense(&sink);
+    ASSERT_NE(expected.out, dense(nullptr).out) << "the sink logit has no effect";
+    for(int page_block_size : kPageSizes)
+        ExpectSameOutput(
+            expected,
+            LaunchGroup<true, Mask>(
+                seqlens_q, seqlens_k, kHeadDim, page_block_size, true, kind, 0, false, &sink),
+            "page=" + std::to_string(page_block_size));
+}
+
+TEST(QrTdmSchedPaged, GroupModeSinkLogitMatchesDense)
+{
+    GroupSinkMatchesDense<false>(MaskKind::None);
+    GroupSinkMatchesDense<true>(MaskKind::Causal);
 }
 
 TEST(QrTdmSchedPaged, GroupModeSlidingWindowMatchesDense)
