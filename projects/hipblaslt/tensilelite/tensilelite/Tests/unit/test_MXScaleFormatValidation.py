@@ -103,6 +103,13 @@ def _local_read_state(
     }
 
 
+def _reasonOnly(out):
+    """Drop the solution-identifier line that reject() prints after the reason."""
+    return "\n".join(
+        line for line in out.splitlines() if not line.startswith("  rejected solution:")
+    ).strip()
+
+
 class TestMXBlock128Arch:
     # 2d-block64 is caught only by the 2D clause (MXBlock 64 is not 128).
     @pytest.mark.parametrize("mxBlock,free", [(128, 1), (128, 128), (64, 128)],
@@ -113,7 +120,7 @@ class TestMXBlock128Arch:
 
         assert _validateMXBlock128Arch(state, _NON_GFX1250_CAPS, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: MXBlockA 128 and 2D MX scales require WMMA_V3 (gfx1250)"
         )
 
@@ -135,7 +142,7 @@ class TestMXLocalReadWidth:
 
         assert _validateMXLocalReadWidth(state, _GFX1250_CAPS, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: M-major MX-scale local read for A requires "
             "VectorWidthA >= MatrixInstK // MXBlockA (4), got 1"
         )
@@ -146,7 +153,7 @@ class TestMXLocalReadWidth:
 
         assert _validateMXLocalReadWidth(state, _GFX1250_CAPS, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: MX-scale local read for A requires "
             "MatrixInstK >= MXBlockA (128 < 256)"
         )
@@ -156,7 +163,7 @@ class TestMXLocalReadWidth:
 
         assert _validateMXLocalReadWidth(state, _GFX1250_CAPS, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: M-major MX-scale local read for B requires "
             "VectorWidthB >= MatrixInstK // MXBlockB (4), got 1"
         )
@@ -568,7 +575,7 @@ class TestMX2DFreeTile:
 
         assert _validateMX2DFreeTile(state, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: 2D MX scale for A requires MXBlockA == MatrixInstK (128), got mxUnit 4"
         )
 
@@ -582,7 +589,7 @@ class TestMX2DFreeTile:
 
         assert _validateMX2DFreeTile(state, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             f"reject: 2D MX scale for A supports MXBlockFreeA 128 only, got {free}"
         )
 
@@ -601,7 +608,7 @@ class TestMX2DFreeTile:
 
         assert _validateMX2DTdmMSplit(state, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: 2D MX TDM M-split for A requires MacroTile0 (384) aligned to "
             "MXBlockFreeA (128) and scale rows (3) a multiple of TDM components (2); "
             "otherwise rows are dropped"
@@ -614,7 +621,7 @@ class TestMX2DFreeTile:
 
         assert _validateMX2DTdmMSplit(state, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: 2D MX TDM M-split for A requires MacroTile0 (192) aligned to "
             "MXBlockFreeA (128) and scale rows (2) a multiple of TDM components (2); "
             "otherwise rows are dropped"

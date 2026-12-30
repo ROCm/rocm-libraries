@@ -58,6 +58,19 @@ def getMiInputType(kernel: dict):
     return kernel["ProblemType"]["F32XdlMathOp"]
   return kernel["ProblemType"]["DataType"]
 
+def rejectIdentifier(state) -> str:
+  """Return a cheap identifier for a solution state, without computing its name."""
+  if state is None:
+    return "<no state>"
+  if "SolutionNameMin" in state:
+    return str(state["SolutionNameMin"])
+  if "SolutionIndex" in state:
+    return "solution %s" % state["SolutionIndex"]
+  keys = [k for k in ("MatrixInstruction", "DepthU", "WorkGroup") if k in state]
+  if keys:
+    return " ".join("%s=%s" % (k, state[k]) for k in keys)
+  return "<unnamed solution>"
+
 def reject(state: dict, printSolutionRejectionReason: bool = True, *args) -> bool:
   """
   Reject a solution based on its internal state.
@@ -76,6 +89,8 @@ def reject(state: dict, printSolutionRejectionReason: bool = True, *args) -> boo
     sys.stdout.write("\nreject: ")
     for a in args:
       print(a)
+    # Separate line so tools parsing the legacy "reject: <reason>" output keep working.
+    print("  rejected solution: %s" % rejectIdentifier(state))
     #traceback.print_stack(None, 2)
     solutionIndex = state["SolutionIndex"] if (state != None and "SolutionIndex" in state) else -1
     if solutionIndex != -1:
