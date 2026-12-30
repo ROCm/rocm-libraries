@@ -2372,13 +2372,15 @@ namespace TensileLite
         size_t const fitting = static_cast<size_t>(gpu.computeUnitCount)
                                * static_cast<size_t>(std::max(sizeMapping.CUOccupancy, 1));
         size_t       count   = std::min(fitting, order.workGroups);
-        // With fewer than two tiles per work-group, Stream-K splits all of them from the start. It
-        // hands out whole clusters, also at the edges of the matrix.
+        // With more work-groups than tiles, Stream-K splits all tiles along K from the start.
+        // Without a uniform summation order it also does with fewer than two tiles per work-group.
+        // It hands out whole clusters, also at the edges of the matrix.
         size_t const batches = order.tiles.z;
         size_t const tiles   = RoundUpToMultiple(order.tiles.x, sizeMapping.clusterDim.x)
                              * RoundUpToMultiple(order.tiles.y, sizeMapping.clusterDim.y) * batches;
-        bool const   splits  = sizeMapping.isStreamK() && tiles < 2 * order.workGroups
-                             && tiles != order.workGroups;
+        bool const   uniform = problem.getParams().uniformSummationOrder() != 0;
+        bool const   splits  = sizeMapping.isStreamK() && tiles != order.workGroups
+                             && tiles < (uniform ? 1 : 2) * order.workGroups;
         if(splits)
             count = std::max(count, tiles);
         DataPrefetch::FirstTiles const first
@@ -2390,30 +2392,44 @@ namespace TensileLite
                                        {sizeMapping.clusterDim.x, sizeMapping.clusterDim.y},
                                        order.wgm);
 
-        // Of a row, the first two K tiles. StaggerU starts some work-groups up to
-        // (StaggerU - 1) << shift tiles further in, and GSU > 1 or a split tile all along K.
-        size_t firstK = K;
-        if(order.gsu <= 1 && !splits)
-        {
-            size_t tilesK = 2;
-            if(order.staggerU > 1)
-                tilesK += (order.staggerU - 1) << order.staggerUStrideShift;
-            firstK = std::min(K, tilesK * sizeMapping.depthU);
-        }
+        // A work-group reads two K tiles first. StaggerU starts some up to (StaggerU - 1) << shift
+        // tiles further in.
+        size_t tilesK = 2;
+        if(order.staggerU > 1)
+            tilesK += (order.staggerU - 1) << order.staggerUStrideShift;
+
+        // Split tiles and a coalesced GSU cut K into parts, one after the other, and some
+        // work-groups start with each. Any other GSU deals the K tiles out in turn, so that all
+        // work-groups start at the front.
+        size_t const gsu   = std::max(order.gsu, 1u);
+        size_t       parts = 1;
+        if(splits)
+            parts = order.workGroups / std::gcd(order.workGroups, tiles);
+        else if(problem.getParams().gsuc() || sizeMapping.globalSplitUCoalesced)
+            parts = gsu;
+        else
+            tilesK *= gsu;
 
         auto operand = [&](TensorDescriptor const& t, void const* base, size_t firstRows) {
             auto const bytes
                 = [&](size_t elements) { return multiplyElementSize(elements, t.elementBytes()); };
             size_t const rows = t.sizes()[1];
-            return DataPrefetch::Operand{.base         = base,
-                                         .rows         = rows,
-                                         .rowBytes     = bytes(t.sizes()[0]),
-                                         .stride       = bytes(t.strides()[1]),
-                                         .firstRows    = rowsOfK ? std::min(rows, firstRows) : 0,
-                                         .firstBytes   = bytes(firstK),
-                                         .batches      = batches,
-                                         .batchStride  = batches > 1 ? bytes(t.strides()[2]) : 0,
-                                         .firstBatches = rowsOfK ? first.batches : 1};
+            size_t const ld   = t.strides()[1];
+            // Equal parts that fill the leading dimension count as rows of their own. Else the rows
+            // are loaded whole.
+            size_t const part = CeilDivide(K, sizeMapping.depthU) / parts * sizeMapping.depthU;
+            size_t const n    = part * parts == ld ? parts : 1;
+            size_t const read = n == parts ? std::min(K, tilesK * sizeMapping.depthU) : K;
+            return DataPrefetch::Operand{
+                .base         = base,
+                .rows         = rows * n,
+                .rowBytes     = bytes(t.sizes()[0]) - bytes(ld / n) * (n - 1),
+                .stride       = bytes(ld / n),
+                .firstRows    = rowsOfK ? std::min(rows, firstRows) * n : 0,
+                .firstBytes   = bytes(read),
+                .batches      = batches,
+                .batchStride  = batches > 1 ? bytes(t.strides()[2]) : 0,
+                .firstBatches = rowsOfK ? first.batches : 1};
         };
         return DataPrefetch::regions(
             mode,

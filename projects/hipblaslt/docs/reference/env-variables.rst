@@ -325,7 +325,7 @@ GEMM in the process.
 
     * - 2
       - 2-D: a matrix of up to 512 KB whole, else its first rows as one burst if they take up to 512 KB, else
-        one burst per row, with its first two K tiles
+        one burst per row, with the K tiles that are read first
       - The same as 1 up to 512 KB, more needs the stride fix
 
 Stride fix: HIP passes the stride between bursts in units of 256 bytes, as the launch descriptor defines it, and

@@ -11,6 +11,8 @@
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/DataPrefetch.hpp>
 
+#include <origami/streamk.hpp>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -762,6 +764,13 @@ namespace
             return r;
         }
     };
+
+    // All of the matrix as one contiguous range, but for less than a line per burst at its end.
+    bool isOneRange(Region const& r, Operand const& op)
+    {
+        return r.address == op.base && r.stride == r.width
+               && r.height * (r.width + kLine) >= (op.rows - 1) * op.stride + op.rowBytes;
+    }
 }
 
 // BF16, 512 x 1024 x 4032, small enough that every work-group starts at once. LDA is padded to
@@ -913,13 +922,6 @@ TEST(DataPrefetchGate, LargeGemmPrefetchesTheRowsOfTheFirstWorkGroups)
     EXPECT_EQ(launch.prefetch(Mode::TwoD)[0].height, 32u * 32);
     launch.order.workGroups = 128;
     EXPECT_EQ(launch.prefetch(Mode::TwoD)[0].height, 8u * 32);
-
-    // GSU > 1 starts work-groups all along K: whole rows, which are 4 KB without padding, or the
-    // first 512 KB of each.
-    launch.order.gsu = 2;
-    EXPECT_EQ(launch.prefetch(Mode::TwoD)[0].stride, kMaxWidth);
-    launch.setProblem(3200, 1600, 160 * KB, 160 * KB);
-    expectRegion(launch.prefetch(Mode::TwoD)[0], 640 * KB, 512 * KB, 96);
 }
 
 // In the 2-D form: two K tiles of 1 KB, and those that StaggerU skips at first.
@@ -936,6 +938,106 @@ TEST(DataPrefetchGate, FirstKTiles)
     EXPECT_EQ(width(1, 0), 2 * KB);
     EXPECT_EQ(width(32, 0), 33 * KB);
     EXPECT_EQ(width(4, 1), 8 * KB);
+}
+
+// GSU > 1 deals the K tiles out in turn: 2 * GSU of them are read first. A coalesced one cuts K
+// into one part for each. Equal parts that fill the leading dimension count as rows of their own.
+TEST(DataPrefetchGate, GlobalSplitU)
+{
+    // Rows of 40 K tiles of 1 KB.
+    Launch launch;
+    launch.setProblem(160, 224, 10240, 10240);
+    launch.order.gsu = 4;
+    Regions r        = launch.prefetch(Mode::TwoD);
+    expectRegion(r[0], 40 * KB, 8 * KB, 160);
+    expectRegion(r[1], 40 * KB, 8 * KB, 224);
+    launch.order.staggerU = 2; // one tile further in, of each GSU
+    EXPECT_EQ(launch.prefetch(Mode::TwoD)[0].width, 12 * KB);
+    launch.order.staggerU = 0;
+    launch.order.gsu      = 20; // all 40 tiles
+    EXPECT_TRUE(isOneRange(launch.prefetch(Mode::TwoD)[0], launch.operandOf(true)));
+
+    // From the solution or from the problem.
+    launch.order.gsu = 4;
+    for(bool ofProblem : {false, true})
+    {
+        launch.solution.sizeMapping.globalSplitUCoalesced = !ofProblem;
+        launch.problem.setParams().setGSUC(ofProblem);
+        r = launch.prefetch(Mode::TwoD);
+        expectRegion(r[0], 10 * KB, 2 * KB, 4 * 160);
+        expectRegion(r[1], 10 * KB, 2 * KB, 4 * 224);
+    }
+
+    // Whole rows: 3 parts of 40 tiles are not equal, and with an lda of 41 tiles they are not at
+    // equal distances. Of a row longer than 512 KB the first 512 KB.
+    launch.order.gsu = 3;
+    EXPECT_TRUE(isOneRange(launch.prefetch(Mode::TwoD)[0], launch.operandOf(true)));
+    launch.order.gsu                                  = 4;
+    launch.solution.sizeMapping.globalSplitUCoalesced = true;
+    launch.setProblem(160, 224, 10240, 10496);
+    expectRegion(launch.prefetch(Mode::TwoD)[0], 41 * KB, 40 * KB, 160);
+    launch.setProblem(160, 224, 160 * KB, 160 * KB + 128);
+    expectRegion(launch.prefetch(Mode::TwoD)[0], 640 * KB + 512, 512 * KB, 96);
+}
+
+// Stream-K starts work-groups inside of K, with one tile split into F parts or, without a uniform
+// summation order, anywhere. Whatever two K tiles a work-group reads first are prefetched.
+TEST(DataPrefetchGate, StreamKStartsInsideOfK)
+{
+    constexpr size_t tilesM = 2, tilesN = 5, tiles = tilesM * tilesN;
+    Launch           launch;
+    launch.solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::StreamK;
+    // Whether all whole lines of [begin, end) of the matrix op are in r.
+    auto const loads = [](Region const& r, Operand const& op, size_t begin, size_t end) {
+        for(size_t at = begin; at + kLine <= end; at += kLine)
+            if(at / r.stride >= r.height || at % r.stride >= r.width)
+                return isOneRange(r, op);
+        return true;
+    };
+    for(bool uniform : {true, false})
+        for(size_t tilesK : {16, 24, 40, 41})
+            for(size_t K : {tilesK * 256, tilesK * 256 - 64})
+                for(size_t ld : {tilesK * 256, tilesK * 256 + 128})
+                    for(size_t grid : {5, 7, 10, 15, 20, 30, 40, 80, 160})
+                    {
+                        SCOPED_TRACE(::testing::Message() << "K " << K << ", ld " << ld << ", "
+                                                          << grid << " work-groups, " << uniform);
+                        launch.setProblem(tilesM * 32, tilesN * 16, K, ld);
+                        launch.problem.setParams().setUniformSummationOrder(uniform);
+                        launch.order.workGroups = grid;
+                        Regions const r         = launch.prefetch(Mode::TwoD);
+                        Operand const a = launch.operandOf(true), b = launch.operandOf(false);
+                        for(size_t w = 0; w < grid; ++w)
+                        {
+                            // Fewer work-groups than tiles: whole tiles, or first all that are not.
+                            bool const whole = uniform ? grid < tiles : 2 * grid <= tiles;
+                            size_t const start
+                                = whole ? w * tilesK
+                                        : origami::streamk::workgroup_iter_range(
+                                              w, tiles, tilesK, grid, true, uniform)
+                                              .start;
+                            size_t const tile = start / tilesK, k = start % tilesK * KB;
+                            size_t const end = std::min(k + 2 * KB, K * 4);
+                            for(size_t row = 0; row < 32; ++row)
+                            {
+                                size_t const at = (tile % tilesM * 32 + row) * ld * 4;
+                                ASSERT_TRUE(loads(r[0], a, at + k, at + end)) << w;
+                            }
+                            for(size_t row = 0; row < 16; ++row)
+                            {
+                                size_t const at = (tile / tilesM * 16 + row) * ld * 4;
+                                ASSERT_TRUE(loads(r[1], b, at + k, at + end)) << w;
+                            }
+                        }
+                    }
+
+    // Four parts of 10 K tiles, and the first two of each. Whole rows if they are not equal.
+    launch.setProblem(tilesM * 32, tilesN * 16, 10240, 10240);
+    launch.order.workGroups = 4 * tiles;
+    expectRegion(launch.prefetch(Mode::TwoD)[0], 10 * KB, 2 * KB, 4 * 64);
+    expectRegion(launch.prefetch(Mode::TwoD)[1], 10 * KB, 2 * KB, 4 * 80);
+    launch.order.workGroups = 3 * tiles;
+    EXPECT_TRUE(isOneRange(launch.prefetch(Mode::TwoD)[0], launch.operandOf(true)));
 }
 
 // 256 work-groups start at once, on tiles of 32 rows of A by 16 of B, 2 KB each.
@@ -966,7 +1068,8 @@ TEST(DataPrefetchGate, BatchPrefetchesWhatTheFirstWorkGroupsRead)
 }
 
 // Work-group i of a persistent launch starts with tile i and goes on with others. Stream-K splits
-// all tiles from the start when there are fewer than two per work-group.
+// all tiles from the start when it has more work-groups than tiles. Without a uniform summation
+// order, fewer than two tiles per work-group are enough.
 TEST(DataPrefetchGate, PersistentLaunches)
 {
     using Strategy = TileProcessingStrategy;
@@ -979,27 +1082,35 @@ TEST(DataPrefetchGate, PersistentLaunches)
         return launch.prefetch()[1].height;
     };
     EXPECT_EQ(bursts(Strategy::DataParallel, 200), 13u); // 200 GEMMs, 6400 KB
-    EXPECT_EQ(bursts(Strategy::StreamK, 200), 19u); // all of them, 9600 KB
+    EXPECT_EQ(bursts(Strategy::StreamK, 200), 13u);
     EXPECT_EQ(bursts(Strategy::StreamK, 150), 10u); // 150 GEMMs, 4800 KB
+    launch.problem.setParams().setUniformSummationOrder(0);
+    EXPECT_EQ(bursts(Strategy::StreamK, 200), 19u); // all of them, 9600 KB
+    EXPECT_EQ(bursts(Strategy::StreamK, 150), 10u);
 
-    // 5 x 14 tiles, rows of 40 KB. A split tile starts work-groups all along K, so the 2-D form
-    // takes whole rows then.
+    // 5 x 14 tiles, rows of 40 KB. One burst per row of whole tiles, more bytes of split ones.
     launch.setProblem(160, 224, 10240, 10240);
-    auto const burstPerRow = [&](Strategy strategy, size_t workGroups) {
+    auto const burstPerRow = [&](Strategy strategy, size_t workGroups, bool uniform) {
         launch.solution.sizeMapping.tileProcessingStrategy = strategy;
         launch.order.workGroups                            = workGroups;
-        return launch.prefetch(Mode::TwoD)[0].stride == 40 * KB;
+        launch.problem.setParams().setUniformSummationOrder(uniform);
+        Region const r = launch.prefetch(Mode::TwoD)[0];
+        return r.stride == 40 * KB && r.width == 2 * KB;
     };
-    EXPECT_FALSE(burstPerRow(Strategy::StreamK, 256));
-    EXPECT_TRUE(burstPerRow(Strategy::StreamK, 70)); // a tile each
-    EXPECT_FALSE(burstPerRow(Strategy::StreamK, 36));
-    EXPECT_TRUE(burstPerRow(Strategy::StreamK, 35)); // two tiles each
-    EXPECT_TRUE(burstPerRow(Strategy::DataParallel, 36));
+    for(bool uniform : {true, false})
+    {
+        launch.solution.sizeMapping.clusterDim = {1, 1, 1};
+        EXPECT_FALSE(burstPerRow(Strategy::StreamK, 256, uniform));
+        EXPECT_TRUE(burstPerRow(Strategy::StreamK, 70, uniform)); // a tile each
+        EXPECT_EQ(burstPerRow(Strategy::StreamK, 36, uniform), uniform);
+        EXPECT_TRUE(burstPerRow(Strategy::StreamK, 35, uniform)); // two tiles each
+        EXPECT_TRUE(burstPerRow(Strategy::DataParallel, 36, uniform));
 
-    // A tile each, and work-groups that fill up the clusters at the edge.
-    launch.solution.sizeMapping.clusterDim = {2, 1, 1};
-    EXPECT_TRUE(burstPerRow(Strategy::StreamK, 6 * 14));
-    EXPECT_FALSE(burstPerRow(Strategy::StreamK, 2 * 6 * 14));
+        // A tile each, and work-groups that fill up the clusters at the edge.
+        launch.solution.sizeMapping.clusterDim = {2, 1, 1};
+        EXPECT_TRUE(burstPerRow(Strategy::StreamK, 6 * 14, uniform));
+        EXPECT_FALSE(burstPerRow(Strategy::StreamK, 2 * 6 * 14, uniform));
+    }
 }
 
 // The host cannot read a scalar alpha in device memory, so it counts as nonzero.

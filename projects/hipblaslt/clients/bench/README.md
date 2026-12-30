@@ -181,17 +181,25 @@ On gfx1250 the command processor (CP) can load memory into the GL2 cache when it
 |---|---|---|
 | `0` | None | The default, the same as without the option and the variable |
 | `1` | 1-D: a matrix of up to 512 KB whole. Of a larger one the rows as one contiguous range, in bursts of up to 512 KB | Works for up to 512 KB of A and of B, more needs the stride fix below |
-| `2` | 2-D: a matrix of up to 512 KB whole. Of a larger one rows of up to 512 KB in total as one burst, else one burst per row, with its first two K tiles | The same as `1` up to 512 KB, more needs the stride fix below |
+| `2` | 2-D: a matrix of up to 512 KB whole. Of a larger one rows of up to 512 KB in total as one burst, else one burst per row, with the K tiles that are read first | The same as `1` up to 512 KB, more needs the stride fix below |
 
 Stride fix: the launch descriptor defines the stride between bursts in units of 256 bytes, and HIP converts the bytes of its API to that. Current firmware reads the field as bytes, so all bursts of a region land on or right behind the first one. The unit has to be fixed in the firmware or in HIP. The library passes what the HIP API asks for.
 
 It is off by default for three reasons. Without the stride fix only small GEMMs become faster. A launch with a prefetch takes the CP 0.44 us longer with the runtime of ROCm 10.3.0rc1, which makes the shortest GEMMs slower. And HIP cannot report whether the firmware prefetches at all, so a value other than `0` does not prove that it did: current firmware ignores, without an error, what the runtime of ROCm 10.2 sends.
 
 - A matrix of more than 512 KB is prefetched only if K is contiguous in both A and B, as with `--transA T --transB N`.
-- For rows of more than 512 KB in total, `2` takes one contiguous range as well if the leading dimension is not a multiple of 256 bytes, or if the first two K tiles fill it. Where the first work-groups start all along K (GSU above 1, or Stream-K tiles that are split from the start), it takes whole rows, of a row longer than 512 KB the first 512 KB.
+- For rows of more than 512 KB in total, `2` takes one contiguous range as well if the leading dimension is not a multiple of 256 bytes, or if the K tiles that are read first fill it.
 - A strided batch without gaps, as with `stride_a` = m * `lda`, is prefetched like one matrix with the rows of all. Of a batch with gaps, `1` prefetches the first matrix only, and `2` one burst per matrix if the matrix is not larger than 512 KB and the stride is a multiple of 256 bytes.
 - A and B together get at most 96 MB, the capacity of the GL2 cache.
 - An array of batch pointers gets no prefetch, nor does a grouped GEMM or a launch that is captured into a HIP graph.
+
+The K tiles that are read first, and what `2` takes of each row:
+
+| Launch | Read first | Taken by `2` |
+|---|---|---|
+| GSU 1, or Stream-K without split tiles | The first 2 K tiles | These |
+| GSU above 1 | The first 2 * GSU K tiles | These |
+| K cut into consecutive parts: Stream-K with more work-groups than tiles, or a coalesced GSU | The first 2 K tiles of every part | These, as one burst per part, if the parts are equal and fill the leading dimension. Else the whole row, of a row longer than 512 KB the first 512 KB |
 
 The option sets the environment variable `HIPBLASLT_LAUNCH_PREFETCH_AB`, which also works for every other hipBLASLt process, such as `hipblaslt-test`. When either one is set, the bench adds a `launch_prefetch_AB` column to the results, and with a prefetch the `hipblaslt-bench` command that the library logs for each GEMM includes the option.
 
