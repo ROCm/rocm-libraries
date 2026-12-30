@@ -9,6 +9,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 option(ORIGAMI_BUILD_SHARED_LIBS "Build shared libraries." ON)
 option(ORIGAMI_BUILD_TESTING "Build tests." OFF)
+option(ORIGAMI_ENABLE_EDIT_DELTA "Build the edit_delta scorer for GEMM kernel edits." OFF)
 option(ORIGAMI_ENABLE_FETCH "Auto-fetch dependencies with FetchContent" ON)
 option(ORIGAMI_ENABLE_NN "Build NN inference stack (API, features, and weight layout)." OFF)
 option(ORIGAMI_ENABLE_OLC "Build the Origami Learned Correction (OLC) re-rank (no yaml-cpp)." ON)
@@ -84,6 +85,13 @@ target_include_directories(
 )
 
 target_link_libraries(origami-headers INTERFACE hip::host)
+
+if(ORIGAMI_ENABLE_EDIT_DELTA)
+    target_sources(origami-headers INTERFACE FILE_SET HEADERS
+        BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/edit_delta/include"
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/edit_delta/include/origami/edit_delta.hpp")
+    target_sources(origami PRIVATE edit_delta/edit_delta.cpp)
+endif()
 
 # origami::nn (the model registry and backend dispatch) serves both the NN backends and OLC.
 if(ORIGAMI_ENABLE_NN OR ORIGAMI_ENABLE_OLC)

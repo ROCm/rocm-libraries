@@ -27,6 +27,10 @@ target_sources(
                           "${CMAKE_CURRENT_SOURCE_DIR}/test_nn.cpp"
 )
 
+if(ORIGAMI_ENABLE_EDIT_DELTA)
+    target_sources(origami-tests PRIVATE test_edit_delta.cpp)
+endif()
+
 if(ORIGAMI_ENABLE_NN)
     # The library hides its internal symbols, so the decoder and the manifest validation under
     # test are compiled in directly.
