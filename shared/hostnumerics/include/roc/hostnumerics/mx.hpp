@@ -4,66 +4,28 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 #include <optional>
+#include <variant>
 
 #include <roc/hostnumerics/generation.hpp>
 
 namespace roc::hostnumerics {
-enum class MxDataQuantization {
-    Nearest,
-    PreserveRange,
-    PreserveGeneratedEncoding,
-};
-
 struct MxRepresentedValueRange {
     double lower;
     double upper;
 };
 
-// Couples a general source-value recipe to the MX-specific quantization
-// contract used after per-block scale selection.
-class MxDataGeneration {
-   public:
-    [[nodiscard]] static MxDataGeneration quantize(GenerationRecipe recipe);
-    [[nodiscard]] static MxDataGeneration preserveRange(
-        GenerationRecipe recipe, MxRepresentedValueRange representedValueRange);
-    [[nodiscard]] static MxDataGeneration preserveGeneratedEncoding(GenerationRecipe recipe);
-
-    [[nodiscard]] const GenerationRecipe& recipe() const noexcept;
-    [[nodiscard]] MxDataQuantization quantization() const noexcept;
-    [[nodiscard]] const std::optional<MxRepresentedValueRange>& representedValueRange()
-        const noexcept;
-    [[nodiscard]] MxDataGeneration withSeed(uint64_t seed) const;
-
-   private:
-    MxDataGeneration(GenerationRecipe recipe, MxDataQuantization quantization,
-                     std::optional<MxRepresentedValueRange> representedValueRange);
-
-    GenerationRecipe recipe_;
-    MxDataQuantization quantization_;
-    std::optional<MxRepresentedValueRange> representedValueRange_;
-};
-
-// Selects how block scales are produced, independently of the data recipe.
-// Derived chooses a scale from each block's generated source values. Every
-// other mode writes one scale-specific constant to all blocks and does not
-// change the generated data values.
+// Derived uses the finite magnitudes of a block's source values. RandomFinite
+// samples a positive finite encoding independently of the data stream.
 enum class MxScaleGenerationMode {
     Derived,
     RandomFinite,
-    // Smallest encoded finite scale: numerical zero where the scale format has
-    // one, otherwise its minimum positive value (for example E8M0 raw zero).
-    Minimum,
-    One,
-    Two,
-    Maximum,
-    NaN,
 };
 
-// Storage and scale policy for a rank-two, block-scaled MX tensor. Data
-// generation is supplied separately so scale selection cannot alter its stream.
-// Every field is required.
+using MxScaleGeneration = std::variant<MxScaleGenerationMode, Tensor>;
+
+// Storage and quantization policy for a rank-two, block-scaled MX tensor.
+// Scale selection is independent of the source recipe's sample stream.
 struct MxGenerationOptions {
     // Packed data encoding and per-block scale encoding.
     ScalarType dataType;
@@ -78,9 +40,22 @@ struct MxGenerationOptions {
     size_t blockAxis;
     size_t blockSize;
 
-    // Scale-selection policy. Derived computes scales from data; constant modes
-    // use the same encoded scale for every block.
-    MxScaleGenerationMode scale;
+    // A tensor broadcasts to the natural scale shape below and is converted
+    // to scaleType before quantization. A scalar supplies the same scale to
+    // every block. For example, source 2 with scale 2 stores 1 and decodes to 2.
+    // Preserving raw data codes requires supplied scales or RandomFinite.
+    MxScaleGeneration scale;
+
+    // Optionally constrain each decoded value to this closed interval.
+    // Bounds must be finite with lower < upper. For derived scales the next
+    // larger scale is also sampled to vary precision within the interval.
+    // Throws if the chosen scale admits no same-sign code in the interval.
+    std::optional<MxRepresentedValueRange> representedValueRange = std::nullopt;
+
+    [[nodiscard]] bool usesDerivedScales() const noexcept {
+        const auto* mode = std::get_if<MxScaleGenerationMode>(&scale);
+        return mode && *mode == MxScaleGenerationMode::Derived;
+    }
 };
 
 struct MxTensor {
@@ -117,6 +92,9 @@ struct MxTensor {
 };
 
 // The order numbers the source samples independently of the packed data layout.
-MxTensor generateMx(Shape shape, MxDataGeneration generation, const Permutation& order,
+// Numerical recipes are divided by the encoded block scales and rounded
+// to the data type. A raw recipe writes the data bits directly and requires
+// independent scales and no represented value range.
+MxTensor generateMx(const Shape& shape, const GenerationRecipe& recipe, const Permutation& order,
                     const MxGenerationOptions& options);
 }  // namespace roc::hostnumerics

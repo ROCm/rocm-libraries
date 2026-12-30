@@ -21,7 +21,7 @@ void validateIntegerInterval(const UniformIntegerGenerationParameters& parameter
 
 GenerationRecipe::Component::Component(Source source) : source_(std::move(source)) {}
 
-bool GenerationRecipe::Component::isRaw() const {
+bool GenerationRecipe::Component::isRaw() const noexcept {
     return std::holds_alternative<RawSource>(source_);
 }
 
@@ -202,6 +202,10 @@ GenerationRecipe GenerationRecipe::cartesian(Component real, Component imaginary
     if (real.isRaw() || imaginary.isRaw())
         throw std::runtime_error("Cartesian complex generation requires numerical components.");
     return GenerationRecipe(std::move(real), std::move(imaginary), seed);
+}
+
+bool GenerationRecipe::isRaw() const noexcept {
+    return real_.isRaw();
 }
 
 uint64_t GenerationRecipe::seed() const noexcept {

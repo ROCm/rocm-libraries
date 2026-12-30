@@ -56,20 +56,21 @@ namespace TensileLite
                 return MxScaleStorageLayout::Natural;
             }
 
-            inline roc::hostnumerics::MxScaleGenerationMode mxScaleGenerationMode(InitMode mode)
+            inline roc::hostnumerics::MxScaleGeneration mxScaleGeneration(InitMode mode)
             {
                 using roc::hostnumerics::MxScaleGenerationMode;
+                using roc::hostnumerics::Tensor;
                 switch(mode)
                 {
                 case InitMode::Zero:
-                    return MxScaleGenerationMode::Minimum;
+                    return Tensor(0.0);
                 case InitMode::Two:
-                    return MxScaleGenerationMode::Two;
+                    return Tensor(2.0);
                 case InitMode::Max:
-                    return MxScaleGenerationMode::Maximum;
+                    return Tensor(std::numeric_limits<float>::max());
                 case InitMode::NaN:
                 case InitMode::BadInput:
-                    return MxScaleGenerationMode::NaN;
+                    return Tensor(std::numeric_limits<float>::quiet_NaN());
                 case InitMode::One:
                 case InitMode::NegOne:
                 case InitMode::DenormMin:
@@ -81,7 +82,7 @@ namespace TensileLite
                 case InitMode::SerialDim0:
                 case InitMode::SerialDim1:
                 case InitMode::Random:
-                    return MxScaleGenerationMode::One;
+                    return Tensor(1.0);
                 case InitMode::TrigSin:
                 case InitMode::TrigCos:
                 case InitMode::TrigAbsSin:
@@ -104,53 +105,57 @@ namespace TensileLite
                 throw std::runtime_error("Unsupported TensileLite MX scale initialization.");
             }
 
-            inline roc::hostnumerics::MxDataGeneration
-                mxDataGeneration(InitMode                        mode,
-                                 roc::hostnumerics::ScalarType   dataType,
-                                 roc::hostnumerics::Shape const& shape,
-                                 uint64_t                        seed)
+            void initializeKFastTrigonometricMxFp8(
+                const roc::hostnumerics::MxTensor&         generated,
+                const roc::hostnumerics::GenerationRecipe& recipe);
+
+            inline roc::hostnumerics::MxTensor
+                generateQuantizedMx(const roc::hostnumerics::Shape&        shape,
+                                    InitMode                               mode,
+                                    uint64_t                               seed,
+                                    roc::hostnumerics::MxGenerationOptions options)
             {
-                using roc::hostnumerics::GenerationRecipe;
-                using roc::hostnumerics::MxDataGeneration;
-                using roc::hostnumerics::ScalarType;
-                auto recipe = [&](GenerationRecipe::Component component) {
-                    return GenerationRecipe::realOnly(std::move(component), seed);
+                using namespace roc::hostnumerics;
+                const auto        dataType = options.dataType;
+                const Permutation order{1, 0};
+                auto              quantize = [&](GenerationRecipe::Component component) {
+                    return generateMx(shape,
+                                      GenerationRecipe::realOnly(std::move(component), seed),
+                                      order,
+                                      options);
                 };
 
                 switch(mode)
                 {
                 case InitMode::Zero:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(0)));
+                    return quantize(GenerationRecipe::constant(0));
                 case InitMode::One:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(1.0)));
+                    return quantize(GenerationRecipe::constant(1.0));
                 case InitMode::Two:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(2.0)));
+                    return quantize(GenerationRecipe::constant(2.0));
                 case InitMode::NegOne:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(-1.0)));
+                    return quantize(GenerationRecipe::constant(-1.0));
                 case InitMode::Max:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::typeMaximum()));
+                    return quantize(GenerationRecipe::typeMaximum());
                 case InitMode::DenormMin:
-                    return MxDataGeneration::quantize(
-                        recipe(GenerationRecipe::typeDenormalMinimum()));
+                    return quantize(GenerationRecipe::typeDenormalMinimum());
                 case InitMode::DenormMax:
-                    return MxDataGeneration::quantize(
-                        recipe(GenerationRecipe::typeDenormalMaximum()));
+                    return quantize(GenerationRecipe::typeDenormalMaximum());
                 case InitMode::NaN:
                 case InitMode::BadInput:
-                    return MxDataGeneration::quantize(recipe(
-                        GenerationRecipe::constant(std::numeric_limits<double>::quiet_NaN())));
+                    return quantize(
+                        GenerationRecipe::constant(std::numeric_limits<double>::quiet_NaN()));
                 case InitMode::Inf:
                 case InitMode::BadOutput:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::typeInfinity()));
+                    return quantize(GenerationRecipe::typeInfinity());
                 case InitMode::Identity:
-                    return MxDataGeneration::quantize(
-                        recipe(GenerationRecipe::constant(1).onDiagonal(0, 1)));
+                    return quantize(GenerationRecipe::constant(1).onDiagonal(0, 1));
                 case InitMode::SerialIdx:
                 case InitMode::SerialDim0:
                 case InitMode::SerialDim1:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::affineIndexRemainder(
+                    return quantize(GenerationRecipe::affineIndexRemainder(
                         {.dimensionCoefficients = {static_cast<int64_t>(shape[1] % 256U), 1},
-                         .positiveDivisor       = 256})));
+                         .positiveDivisor       = 256}));
                 case InitMode::TrigSin:
                 case InitMode::TrigCos:
                 case InitMode::TrigAbsSin:
@@ -159,10 +164,26 @@ namespace TensileLite
                 case InitMode::TrigIndCos:
                 case InitMode::TrigIndAbsSin:
                 case InitMode::TrigIndAbsCos:
-                    return MxDataGeneration::quantize(
-                        recipe(GenerationRecipe::uniformReal(
-                                   {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
-                                   .cos()));
+                {
+                    const auto source
+                        = GenerationRecipe::uniformReal(
+                              {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
+                              .cos();
+                    if(dataType == ScalarType::Float8E4M3
+                       && options.scaleType == ScalarType::E8M0Zero && options.usesDerivedScales())
+                    {
+                        auto generated = MxTensor::allocate(shape,
+                                                            dataType,
+                                                            options.scaleType,
+                                                            options.leadingDimension,
+                                                            options.blockAxis,
+                                                            options.blockSize);
+                        initializeKFastTrigonometricMxFp8(generated,
+                                                          GenerationRecipe::realOnly(source, seed));
+                        return generated;
+                    }
+                    return quantize(source);
+                }
                 case InitMode::Random:
                 {
                     std::pair<int, int> range{1, 10};
@@ -172,18 +193,17 @@ namespace TensileLite
                         range = {-7, 7};
                     else if(dataType == ScalarType::Float6E3M2)
                         range = {-28, 28};
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::uniformInteger(
-                        {.lower = range.first, .upper = range.second})));
+                    return quantize(GenerationRecipe::uniformInteger(
+                        {.lower = range.first, .upper = range.second}));
                 }
                 case InitMode::RandomNarrow:
                 case InitMode::RandomNegPosLimited:
-                    return MxDataGeneration::preserveRange(
-                        recipe(GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0})),
-                        {.lower = -1.0, .upper = 1.0});
                 case InitMode::UniformLowPrecision:
-                    return MxDataGeneration::preserveRange(
-                        recipe(GenerationRecipe::uniformReal({.lower = -6.0, .upper = 6.0})),
-                        {.lower = -6.0, .upper = 6.0});
+                {
+                    const double bound = mode == InitMode::UniformLowPrecision ? 6.0 : 1.0;
+                    options.representedValueRange = MxRepresentedValueRange{-bound, bound};
+                    return quantize(GenerationRecipe::uniformReal({-bound, bound}));
+                }
                 case InitMode::Maf2_0:
                 case InitMode::Maf2_0UnitScale:
                 case InitMode::Maf1_0:
@@ -201,10 +221,6 @@ namespace TensileLite
                                                uint64_t         seed,
                                                const roc::hostnumerics::MxTensor& generated);
 
-            void initializeKFastTrigonometricMxFp8(
-                const roc::hostnumerics::MxTensor&         generated,
-                const roc::hostnumerics::GenerationRecipe& recipe);
-
             inline roc::hostnumerics::MxTensor generateMxData(rocisa::DataType         dataType,
                                                               rocisa::DataType         scaleType,
                                                               roc::hostnumerics::Shape shape,
@@ -218,7 +234,6 @@ namespace TensileLite
                                                               size_t   operand    = 0,
                                                               size_t   batchIndex = 0)
             {
-                using roc::hostnumerics::generateMx;
                 using roc::hostnumerics::ScalarType;
                 const ScalarType hostDataType = toHostNumericsScalarType(dataType);
                 if(leadingDimension > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
@@ -287,45 +302,16 @@ namespace TensileLite
                         generated, mafMode(dataInitialization), operand, batchIndex);
                     return generated;
                 }
-                auto generation = mxDataGeneration(dataInitialization, hostDataType, shape, seed);
-                const auto scaleMode  = mxScaleGenerationMode(scaleInitialization);
-                if(hostDataType == ScalarType::Float8E4M3 && hostScaleType == ScalarType::E8M0Zero
-                   && scaleMode == roc::hostnumerics::MxScaleGenerationMode::Derived)
-                {
-                    switch(dataInitialization)
-                    {
-                    case InitMode::TrigSin:
-                    case InitMode::TrigCos:
-                    case InitMode::TrigAbsSin:
-                    case InitMode::TrigAbsCos:
-                    case InitMode::TrigIndSin:
-                    case InitMode::TrigIndCos:
-                    case InitMode::TrigIndAbsSin:
-                    case InitMode::TrigIndAbsCos:
-                    {
-                        auto generated = roc::hostnumerics::MxTensor::allocate(
-                            std::move(shape),
-                            hostDataType,
-                            hostScaleType,
-                            static_cast<ptrdiff_t>(leadingDimension),
-                            blockAxis,
-                            blockSize);
-                        initializeKFastTrigonometricMxFp8(generated, generation.recipe());
-                        return generated;
-                    }
-                    default:
-                        break;
-                    }
-                }
-                return generateMx(std::move(shape),
-                                  std::move(generation),
-                                  roc::hostnumerics::Permutation{1, 0},
-                                  {.dataType         = hostDataType,
-                                   .scaleType        = hostScaleType,
-                                   .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
-                                   .blockAxis        = blockAxis,
-                                   .blockSize        = blockSize,
-                                   .scale            = scaleMode});
+                return generateQuantizedMx(
+                    shape,
+                    dataInitialization,
+                    seed,
+                    {.dataType         = hostDataType,
+                     .scaleType        = hostScaleType,
+                     .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
+                     .blockAxis        = blockAxis,
+                     .blockSize        = blockSize,
+                     .scale            = mxScaleGeneration(scaleInitialization)});
             }
 
             // E8M0 scale bytes order their values, with 0xFF (NaN) above every finite scale.

@@ -132,15 +132,7 @@ def expected_mx(case):
 
 
 def make_problem(case):
-    data, quantization, represented_range, scale_override = case.data.native(
-        case.shape, case.seed
-    )
-    if quantization == hv.MxDataQuantization.PreserveRange:
-        data_generation = hv.MxDataGeneration.preserve_range(data, represented_range)
-    elif quantization == hv.MxDataQuantization.PreserveGeneratedEncoding:
-        data_generation = hv.MxDataGeneration.preserve_generated_encoding(data)
-    else:
-        data_generation = hv.MxDataGeneration.quantize(data)
+    recipe, represented_range, scale_override = case.data.native(case.shape, case.seed)
     options = hv.MxGenerationOptions(
         data_type=case.data_type,
         scale_type=case.scale_type,
@@ -148,8 +140,9 @@ def make_problem(case):
         block_axis=case.block_axis,
         block_size=case.block_size,
         scale=case.scale if scale_override is None else scale_override,
+        represented_value_range=represented_range,
     )
-    return hv.Shape(list(case.shape)), data_generation, hv.Permutation([1, 0]), options
+    return hv.Shape(list(case.shape)), recipe, hv.Permutation([1, 0]), options
 
 
 __all__ = [name for name in globals() if not name.startswith("__")]

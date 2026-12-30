@@ -28,7 +28,7 @@ using roc::hostnumerics::test::require;
 // Starts from MXFP4 data with E8M0 scales in 32-element blocks along axis 0,
 // contiguous columns and derived scales; cases override fields as needed.
 struct MxCase : MxGenerationOptions {
-    MxCase(Shape inputShape, MxDataGeneration generation)
+    MxCase(Shape inputShape, GenerationRecipe generation)
         : MxGenerationOptions{.dataType = ScalarType::Float4E2M1,
                               .scaleType = ScalarType::E8M0,
                               .leadingDimension = std::nullopt,
@@ -39,7 +39,7 @@ struct MxCase : MxGenerationOptions {
           data(std::move(generation)) {}
 
     Shape shape;
-    MxDataGeneration data;
+    GenerationRecipe data;
 };
 
 MxTensor generateMx(const MxCase& testCase) {
@@ -108,60 +108,44 @@ void checkReference(const MxCase& problem, const MxTensor& result) {
     }
 }
 
-MxDataGeneration defaultMxDataGeneration() {
-    return MxDataGeneration::preserveRange(
-        GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 0),
-        {.lower = -1.0, .upper = 1.0});
-}
-
 MxCase defaultMxCase(Shape shape) {
-    return MxCase(std::move(shape), defaultMxDataGeneration());
+    MxCase problem(std::move(shape),
+                   GenerationRecipe::realOnly(
+                       GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 0));
+    problem.representedValueRange = MxRepresentedValueRange{-1.0, 1.0};
+    return problem;
 }
 
-MxCase stochasticCase(GenerationRecipe::Component component, MxDataQuantization quantization,
-                      std::optional<MxRepresentedValueRange> representedValueRange,
-                      MxScaleGenerationMode scale) {
-    GenerationRecipe recipe = GenerationRecipe::realOnly(std::move(component), 12345);
-    MxDataGeneration data = [&] {
-        if (quantization == MxDataQuantization::PreserveRange)
-            return MxDataGeneration::preserveRange(std::move(recipe), *representedValueRange);
-        if (quantization == MxDataQuantization::PreserveGeneratedEncoding)
-            return MxDataGeneration::preserveGeneratedEncoding(std::move(recipe));
-        return MxDataGeneration::quantize(std::move(recipe));
-    }();
-    MxCase problem(Shape{257, 67}, std::move(data));
-    problem.dataType = ScalarType::Float4E2M1;
-    problem.scaleType = ScalarType::E8M0;
+MxCase stochasticCase(GenerationRecipe::Component component,
+                      std::optional<MxRepresentedValueRange> range = std::nullopt) {
+    MxCase problem(Shape{257, 67}, GenerationRecipe::realOnly(std::move(component), 12345));
     problem.leadingDimension = 263;
-    problem.blockAxis = 0;
     problem.blockSize = 16;
-    problem.scale = scale;
+    problem.representedValueRange = range;
     return problem;
 }
 
 MxCase boundedCase(double lower, double upper) {
     return stochasticCase(GenerationRecipe::uniformReal({.lower = lower, .upper = upper}),
-                          MxDataQuantization::PreserveRange,
-                          MxRepresentedValueRange{.lower = lower, .upper = upper},
-                          MxScaleGenerationMode::Derived);
+                          MxRepresentedValueRange{lower, upper});
 }
 
 MxCase unboundedCase() {
-    return stochasticCase(GenerationRecipe::uniformFiniteEncodedValue(),
-                          MxDataQuantization::PreserveGeneratedEncoding, std::nullopt,
-                          MxScaleGenerationMode::RandomFinite);
+    MxCase problem = stochasticCase(GenerationRecipe::uniformFiniteEncodedValue());
+    problem.scale = MxScaleGenerationMode::RandomFinite;
+    return problem;
 }
 
 void testGenerationOrder() {
     const auto recipe = GenerationRecipe::realOnly(
         GenerationRecipe::uniformInteger({.lower = -4, .upper = 4}), 123);
-    MxCase problem(Shape{3, 5}, MxDataGeneration::quantize(recipe));
+    MxCase problem(Shape{3, 5}, recipe);
     problem.dataType = ScalarType::Float8E4M3;
     problem.scaleType = ScalarType::E8M0;
     problem.leadingDimension = 3;
     problem.blockAxis = 0;
     problem.blockSize = 3;
-    problem.scale = MxScaleGenerationMode::One;
+    problem.scale = Tensor(1.0);
 
     const Permutation rowFastest{1, 0};
     const auto columnFastest = Permutation::identity(problem.shape.rank());
@@ -178,14 +162,12 @@ void testGenerationOrder() {
 }
 
 void testPreservedRawGenerationMasksToDataWidth() {
-    MxCase problem(Shape{17, 3},
-                   MxDataGeneration::preserveGeneratedEncoding(
-                       GenerationRecipe::realOnly(GenerationRecipe::randomRawBits(), 73)));
+    MxCase problem(Shape{17, 3}, GenerationRecipe::realOnly(GenerationRecipe::randomRawBits(), 73));
     problem.dataType = ScalarType::Float4E2M1;
     problem.scaleType = ScalarType::E8M0;
     problem.blockAxis = 0;
     problem.blockSize = 4;
-    problem.scale = MxScaleGenerationMode::One;
+    problem.scale = Tensor(1.0);
 
     const MxTensor result = generateMx(problem.shape, problem.data,
                                        Permutation::identity(problem.shape.rank()), problem);
@@ -202,7 +184,7 @@ void testPreservedRawGenerationMasksToDataWidth() {
 TEST(MxGeneration, Behavior) {
     bool rejectedInvalidConstruction = false;
     try {
-        (void)generateMx(MxCase(Shape{1}, defaultMxDataGeneration()));
+        (void)generateMx(defaultMxCase(Shape{1}));
     } catch (const std::runtime_error&) {
         rejectedInvalidConstruction = true;
     }
@@ -321,9 +303,7 @@ TEST(MxGeneration, Behavior) {
         GenerationRecipe::uniformInteger({.lower = -4, .upper = 4}),
     };
     for (size_t recipeIndex = 0; recipeIndex < deterministicRecipes.size(); ++recipeIndex) {
-        MxCase problem =
-            stochasticCase(deterministicRecipes[recipeIndex], MxDataQuantization::Nearest,
-                           std::nullopt, MxScaleGenerationMode::Derived);
+        MxCase problem = stochasticCase(deterministicRecipes[recipeIndex]);
         const MxTensor result = generateMx(problem);
         checkReference(problem, result);
         if (recipeIndex == 13) {
@@ -335,15 +315,14 @@ TEST(MxGeneration, Behavior) {
         }
     }
 
-    MxCase infinity(Shape{16, 3}, MxDataGeneration::quantize(GenerationRecipe::realOnly(
-                                      GenerationRecipe::typeInfinity(), 0)));
+    MxCase infinity(Shape{16, 3}, GenerationRecipe::realOnly(GenerationRecipe::typeInfinity(), 0));
     infinity.dataType = ScalarType::Float8E5M2;
     infinity.scaleType = ScalarType::E8M0;
     infinity.blockSize = 16;
     checkReference(infinity, generateMx(infinity));
 
     MxCase explicitScale = boundedCase(-1.0, 1.0);
-    explicitScale.scale = MxScaleGenerationMode::One;
+    explicitScale.scale = Tensor(1.0);
     const MxTensor explicitlyScaled = generateMx(explicitScale);
     const Tensor explicitlyScaledFlat = explicitlyScaled.scales.reshapeSharingStorage(
         Shape{explicitlyScaled.scales.elementCount()});
@@ -352,13 +331,12 @@ TEST(MxGeneration, Behavior) {
                 "MX explicit unity-scale generation mismatch.");
     checkReference(explicitScale, explicitlyScaled);
 
-    MxCase zeroScale(Shape{8, 2}, MxDataGeneration::quantize(GenerationRecipe::realOnly(
-                                      GenerationRecipe::constant(0), 0)));
+    MxCase zeroScale(Shape{8, 2}, GenerationRecipe::realOnly(GenerationRecipe::constant(0), 0));
     zeroScale.dataType = ScalarType::Float4E2M1;
     zeroScale.scaleType = ScalarType::E8M0Zero;
     zeroScale.blockAxis = 0;
     zeroScale.blockSize = 4;
-    zeroScale.scale = MxScaleGenerationMode::Minimum;
+    zeroScale.scale = Tensor(0.0);
     const MxTensor zeroScaled = generateMx(
         zeroScale.shape, zeroScale.data, Permutation::identity(zeroScale.shape.rank()), zeroScale);
     require(std::ranges::all_of(zeroScaled.scales.rawEncodedBackingStorage(),
@@ -369,17 +347,15 @@ TEST(MxGeneration, Behavior) {
         require(decodedZero.loadAs<float>({index % 8, index / 8}, truncateAndWrap) == 0.0f,
                 "E8M0Zero minimum scale did not produce a zero reference.");
 
-    const std::array constantScaleModes{
-        std::pair{MxScaleGenerationMode::Minimum, uint8_t{0}},
-        std::pair{MxScaleGenerationMode::One, uint8_t{127}},
-        std::pair{MxScaleGenerationMode::Two, uint8_t{128}},
+    const std::array constantScales{
+        std::pair{Tensor(0.0), uint8_t{0}},
+        std::pair{Tensor(1.0), uint8_t{127}},
+        std::pair{Tensor(2.0), uint8_t{128}},
     };
-    for (const auto& [mode, expectedRaw] : constantScaleModes) {
-        MxCase constantScale = stochasticCase(
-            GenerationRecipe::affineIndexRemainder(
-                {.dimensionCoefficients = {67, 1}, .positiveDivisor = 256}),
-            MxDataQuantization::Nearest, std::nullopt, MxScaleGenerationMode::Derived);
-        constantScale.scale = mode;
+    for (const auto& [scale, expectedRaw] : constantScales) {
+        MxCase constantScale = stochasticCase(GenerationRecipe::affineIndexRemainder(
+            {.dimensionCoefficients = {67, 1}, .positiveDivisor = 256}));
+        constantScale.scale = scale;
         const MxTensor result = generateMx(constantScale);
         for (size_t scaleIndex = 0; scaleIndex < result.scales.elementCount(); ++scaleIndex)
             require(std::to_integer<uint8_t>(
@@ -388,11 +364,9 @@ TEST(MxGeneration, Behavior) {
         checkReference(constantScale, result);
     }
 
-    MxCase maximumScale =
-        stochasticCase(GenerationRecipe::affineIndexRemainder(
-                           {.dimensionCoefficients = {67, 1}, .positiveDivisor = 256}),
-                       MxDataQuantization::Nearest, std::nullopt, MxScaleGenerationMode::Derived);
-    maximumScale.scale = MxScaleGenerationMode::Maximum;
+    MxCase maximumScale = stochasticCase(GenerationRecipe::affineIndexRemainder(
+        {.dimensionCoefficients = {67, 1}, .positiveDivisor = 256}));
+    maximumScale.scale = Tensor(std::numeric_limits<float>::max());
     const MxTensor maximumScaled = generateMx(maximumScale);
     for (size_t scaleIndex = 0; scaleIndex < maximumScaled.scales.elementCount(); ++scaleIndex)
         require(std::to_integer<uint8_t>(
@@ -400,11 +374,9 @@ TEST(MxGeneration, Behavior) {
                 "MX explicit maximum-scale generation mismatch.");
     checkReference(maximumScale, maximumScaled);
 
-    MxCase nanScale =
-        stochasticCase(GenerationRecipe::affineIndexRemainder(
-                           {.dimensionCoefficients = {67, 1}, .positiveDivisor = 256}),
-                       MxDataQuantization::Nearest, std::nullopt, MxScaleGenerationMode::Derived);
-    nanScale.scale = MxScaleGenerationMode::NaN;
+    MxCase nanScale = stochasticCase(GenerationRecipe::affineIndexRemainder(
+        {.dimensionCoefficients = {67, 1}, .positiveDivisor = 256}));
+    nanScale.scale = Tensor(std::numeric_limits<float>::quiet_NaN());
     const MxTensor nanScaled = generateMx(nanScale);
     for (size_t scaleIndex = 0; scaleIndex < nanScaled.scales.elementCount(); ++scaleIndex)
         require(std::to_integer<uint8_t>(nanScaled.scales.rawEncodedBackingStorage()[scaleIndex]) ==
@@ -415,10 +387,9 @@ TEST(MxGeneration, Behavior) {
     MxCase impossibleInterval = explicitScale;
     impossibleInterval.shape = Shape{8192, 1};
     impossibleInterval.leadingDimension = 8192;
-    impossibleInterval.data = MxDataGeneration::preserveRange(
-        GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = 0.1, .upper = 0.2}),
-                                   12345),
-        {.lower = 0.1, .upper = 0.2});
+    impossibleInterval.data = GenerationRecipe::realOnly(
+        GenerationRecipe::uniformReal({.lower = 0.1, .upper = 0.2}), 12345);
+    impossibleInterval.representedValueRange = MxRepresentedValueRange{0.1, 0.2};
     bool rejectedImpossibleInterval = false;
     try {
         (void)generateMx(impossibleInterval);
@@ -430,23 +401,19 @@ TEST(MxGeneration, Behavior) {
 
     std::vector<MxCase> stochasticCases;
     stochasticCases.push_back(boundedCase(-1.0, 1.0));
-    stochasticCases.push_back(stochasticCase(
-        GenerationRecipe::uniformReal({.lower = 0.0, .upper = 1.0})
-            .withAlternatingSign({.dimensions = {0, 1}, .negativeWhenOdd = true}),
-        MxDataQuantization::PreserveRange, MxRepresentedValueRange{.lower = -1.0, .upper = 1.0},
-        MxScaleGenerationMode::Derived));
+    stochasticCases.push_back(
+        stochasticCase(GenerationRecipe::uniformReal({.lower = 0.0, .upper = 1.0})
+                           .withAlternatingSign({.dimensions = {0, 1}, .negativeWhenOdd = true}),
+                       MxRepresentedValueRange{-1.0, 1.0}));
     stochasticCases.push_back(unboundedCase());
     stochasticCases.push_back(
         stochasticCase(GenerationRecipe::uniformReal(
                            {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
-                           .cos(),
-                       MxDataQuantization::Nearest, std::nullopt, MxScaleGenerationMode::Derived));
+                           .cos()));
     stochasticCases.push_back(
-        stochasticCase(GenerationRecipe::normal({.mean = 0.0, .standardDeviation = 1.25}),
-                       MxDataQuantization::Nearest, std::nullopt, MxScaleGenerationMode::Derived));
+        stochasticCase(GenerationRecipe::normal({.mean = 0.0, .standardDeviation = 1.25})));
     stochasticCases.push_back(
-        stochasticCase(GenerationRecipe::uniformInteger({.lower = -4, .upper = 4}),
-                       MxDataQuantization::Nearest, std::nullopt, MxScaleGenerationMode::Derived));
+        stochasticCase(GenerationRecipe::uniformInteger({.lower = -4, .upper = 4})));
     for (MxCase problem : stochasticCases) {
         omp_set_dynamic(0);
         omp_set_num_threads(1);
@@ -457,7 +424,7 @@ TEST(MxGeneration, Behavior) {
                 "MX generation changed with OpenMP thread count.");
         checkReference(problem, oneThread);
 
-        problem.data = problem.data.withSeed(problem.data.recipe().seed() + 1);
+        problem.data = problem.data.withSeed(problem.data.seed() + 1);
         const MxTensor differentSeed = generateMx(problem);
         require(!sameStorage(oneThread.data, differentSeed.data) ||
                     !sameStorage(oneThread.scales, differentSeed.scales),

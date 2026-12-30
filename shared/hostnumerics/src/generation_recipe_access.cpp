@@ -432,17 +432,6 @@ struct GenerationRecipeAccess {
             *raw);
     }
 
-    static PreparedRawGenerator prepareRawComponent(const GenerationRecipe& recipe,
-                                                    ScalarType type) {
-        PreparedRawGenerator generator;
-        withRawSource(recipe, type, [&](auto sample) {
-            generator = [sample, offset = recipe.indexOffset_](Coordinates indices, size_t index) {
-                return sample(indices, index + offset);
-            };
-        });
-        return generator;
-    }
-
     // Raw codes depend only on the storage width. Use an unsigned word for
     // byte-addressable data and the existing packed codecs for four and six bits.
     template <typename Visitor>
@@ -962,11 +951,13 @@ struct GenerationRecipeAccess {
         if (scalarTypeInfo(type).category == ScalarCategory::Complex) {
             destination.storeFrom(indices, complexGenerator(recipe, type)(indices, logicalIndex),
                                   options);
-        } else if (recipe.real_.isRaw()) {
-            const auto generator = prepareRawComponent(recipe, type);
-            rawWriter(type)(destination.rawEncodedBackingStorage(),
-                            preparedElementOffset(destination.layout(), indices),
-                            generator(indices, logicalIndex));
+        } else if (recipe.isRaw()) {
+            const auto write = rawWriter(type);
+            const auto offset = preparedElementOffset(destination.layout(), indices);
+            withRawSource(recipe, type, [&](auto sample) {
+                write(destination.rawEncodedBackingStorage(), offset,
+                      sample(indices, logicalIndex + recipe.indexOffset_));
+            });
         } else {
             const auto& component = recipe.real_;
             withNumericalSource(component, type, recipe.seed_, realDomain, [&](auto sample) {
@@ -988,7 +979,7 @@ struct GenerationRecipeAccess {
         if (scalarTypeInfo(destination.type()).category == ScalarCategory::Complex)
             generateComplex(destination, recipe, order,
                             selected.value_or(operationStoreOptions(destination.type())));
-        else if (recipe.real_.isRaw())
+        else if (recipe.isRaw())
             generateRaw(destination, recipe, order);
         else
             generateReal(destination, recipe, order, selected);
@@ -1005,12 +996,6 @@ PreparedNumericalGenerator prepareNumericalGenerator(const GenerationRecipe& rec
                                                      const Shape& shape) {
     GenerationRecipeAccess::validateComponents(recipe, shape);
     return GenerationRecipeAccess::prepareNumerical(recipe, destinationType);
-}
-
-PreparedRawGenerator prepareRawGenerator(const GenerationRecipe& recipe, ScalarType destinationType,
-                                         const Shape& shape) {
-    GenerationRecipeAccess::validateComponents(recipe, shape);
-    return GenerationRecipeAccess::prepareRawComponent(recipe, destinationType);
 }
 
 }  // namespace roc::hostnumerics::detail

@@ -123,6 +123,7 @@ void registerGenerationBindings(nb::module_& module) {
         .def_static("real_only", &GenerationRecipe::realOnly, "component"_a, "seed"_a)
         .def_static("replicated", &GenerationRecipe::replicated, "component"_a, "seed"_a)
         .def_static("cartesian", &GenerationRecipe::cartesian, "real"_a, "imaginary"_a, "seed"_a)
+        .def_prop_ro("is_raw", &GenerationRecipe::isRaw)
         .def_prop_ro("seed", &GenerationRecipe::seed)
         .def_prop_ro("index_offset", &GenerationRecipe::indexOffset)
         .def("with_index_offset", &GenerationRecipe::withIndexOffset, "offset"_a)

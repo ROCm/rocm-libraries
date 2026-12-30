@@ -159,9 +159,6 @@ class HostNumericsTutorial(unittest.TestCase):
             hn.GenerationRecipe.uniform_real(lower=-1.0, upper=1.0),
             seed=47,
         )
-        data = hn.MxDataGeneration.preserve_range(
-            recipe, hn.MxRepresentedValueRange(lower=-1.0, upper=1.0)
-        )
         options = hn.MxGenerationOptions(
             data_type=hn.ScalarType.Float4E2M1,
             scale_type=hn.ScalarType.E8M0,
@@ -169,8 +166,9 @@ class HostNumericsTutorial(unittest.TestCase):
             block_axis=0,
             block_size=32,
             scale=hn.MxScaleGenerationMode.Derived,
+            represented_value_range=hn.MxRepresentedValueRange(-1.0, 1.0),
         )
-        mx = hn.generate_mx([32, 2], data, hn.Permutation.identity(2), options)
+        mx = hn.generate_mx([32, 2], recipe, hn.Permutation.identity(2), options)
 
         self.assertEqual(mx.data.type, hn.ScalarType.Float4E2M1)
         self.assertEqual(mx.scales.shape, [2, 1])

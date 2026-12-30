@@ -28,7 +28,6 @@ namespace hipblaslt::hostnumerics
     using ::roc::hostnumerics::generateAt;
     using ::roc::hostnumerics::GenerationRecipe;
     using ::roc::hostnumerics::Layout;
-    using ::roc::hostnumerics::MxDataGeneration;
     using ::roc::hostnumerics::MxGenerationOptions;
     using ::roc::hostnumerics::MxScaleGenerationMode;
     using ::roc::hostnumerics::MxTensor;
@@ -310,68 +309,58 @@ namespace hipblaslt::hostnumerics
                    || type == ScalarType::Float32 || type == ScalarType::Float64;
         }
 
-        MxDataGeneration mxDataGeneration(hipblaslt_initialization initialization,
-                                          ScalarType               dataType,
-                                          uint64_t                 seed,
-                                          MatrixRole               role)
+        MxTensor generateQuantizedMx(const Shape&             shape,
+                                     hipblaslt_initialization initialization,
+                                     uint64_t                 seed,
+                                     MxGenerationOptions      options)
         {
-            auto recipe = [&](GenerationRecipe::Component component) {
-                return GenerationRecipe::realOnly(std::move(component), seed);
+            auto quantize = [&](GenerationRecipe::Component component) {
+                return generateMx(shape,
+                                  GenerationRecipe::realOnly(std::move(component), seed),
+                                  roc::hostnumerics::Permutation{1, 0},
+                                  options);
+            };
+            auto boundedUniform = [&](double lower, double upper) {
+                options.representedValueRange
+                    = roc::hostnumerics::MxRepresentedValueRange{lower, upper};
+                return quantize(GenerationRecipe::uniformReal({lower, upper}));
             };
 
             switch(initialization)
             {
             case hipblaslt_initialization::hpl:
-                return MxDataGeneration::preserveRange(
-                    recipe(GenerationRecipe::uniformReal({.lower = -0.5, .upper = 0.5})),
-                    {.lower = -0.5, .upper = 0.5});
-            case hipblaslt_initialization::trig_float:
-                return MxDataGeneration::quantize(
-                    recipe(GenerationRecipe::uniformReal(
-                               {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
-                               .cos()));
+                return boundedUniform(-0.5, 0.5);
             case hipblaslt_initialization::uniform_01:
-                return MxDataGeneration::preserveRange(
-                    recipe(GenerationRecipe::uniformReal({.lower = 0.0, .upper = 1.0})),
-                    {.lower = 0.0, .upper = 1.0});
+                return boundedUniform(0.0, 1.0);
+            case hipblaslt_initialization::uniform_low_precision:
+                return boundedUniform(-6.0, 6.0);
+            case hipblaslt_initialization::trig_float:
+                return quantize(GenerationRecipe::uniformReal(
+                                    {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
+                                    .cos());
             case hipblaslt_initialization::zero:
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(0)));
+                options.scale = Tensor(0.0);
+                return quantize(GenerationRecipe::constant(0));
             case hipblaslt_initialization::norm_dist:
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::normal(
+                return quantize(GenerationRecipe::normal(
                     {.mean              = 0.0,
-                     .standardDeviation = dataType == ScalarType::Float4E2M1 ? 5.0 : 1.0})));
+                     .standardDeviation = options.dataType == ScalarType::Float4E2M1 ? 5.0 : 1.0}));
             case hipblaslt_initialization::rand_int:
             {
+                options.scale = Tensor(1.0);
                 std::pair<int, int> range{1, 10};
-                if(dataType == ScalarType::Float4E2M1)
+                if(options.dataType == ScalarType::Float4E2M1)
                     range = {-4, 4};
-                else if(dataType == ScalarType::Float6E2M3)
+                else if(options.dataType == ScalarType::Float6E2M3)
                     range = {-7, 7};
-                else if(dataType == ScalarType::Float6E3M2)
+                else if(options.dataType == ScalarType::Float6E3M2)
                     range = {-28, 28};
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::uniformInteger(
-                    {.lower = range.first, .upper = range.second})));
+                return quantize(GenerationRecipe::uniformInteger(
+                    {.lower = range.first, .upper = range.second}));
             }
-            case hipblaslt_initialization::uniform_low_precision:
-                return MxDataGeneration::preserveRange(
-                    recipe(GenerationRecipe::uniformReal({.lower = -6.0, .upper = 6.0})),
-                    {.lower = -6.0, .upper = 6.0});
-            case hipblaslt_initialization::integer_exact:
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::uniformInteger(
-                    {.lower = role == MatrixRole::B ? -2 : 0, .upper = 2})));
             default:
                 throw std::runtime_error("Unsupported hipBLASLt MX data initialization mode.");
             }
-        }
-
-        MxScaleGenerationMode mxScaleGenerationMode(hipblaslt_initialization initialization)
-        {
-            if(initialization == hipblaslt_initialization::zero)
-                return MxScaleGenerationMode::Minimum;
-            if(initialization == hipblaslt_initialization::rand_int
-               || initialization == hipblaslt_initialization::integer_exact)
-                return MxScaleGenerationMode::One;
-            return MxScaleGenerationMode::Derived;
         }
 
         GenerationRecipe matrixGenerationRecipe(const Tensor&            destination,
@@ -675,7 +664,17 @@ namespace hipblaslt::hostnumerics
         const ScalarType hostDataType = scalarType(dataType);
         const ScalarType hostScaleType
             = scaleType == HIP_R_8F_E4M3 ? ScalarType::E4M3 : scalarType(scaleType);
-        if(const auto mode = mafMode(initialization))
+        const auto mode         = mafMode(initialization);
+        const bool integerExact = initialization == hipblaslt_initialization::integer_exact;
+        if(integerExact
+           && ((hostDataType != ScalarType::Float8E4M3 && hostDataType != ScalarType::Float8E5M2
+                && hostDataType != ScalarType::Float6E2M3 && hostDataType != ScalarType::Float6E3M2)
+               || hostScaleType != ScalarType::E8M0
+               || (role != MatrixRole::A && role != MatrixRole::B)))
+            throw std::runtime_error(
+                "hipBLASLt integer_exact MX generation requires FP8 or FP6 A/B and E8M0 scales.");
+
+        if(mode || integerExact)
         {
             auto generated = MxTensor::allocate(std::move(shape),
                                                 hostDataType,
@@ -683,41 +682,36 @@ namespace hipblaslt::hostnumerics
                                                 static_cast<ptrdiff_t>(leadingDimension),
                                                 blockAxis,
                                                 blockSize);
-            maf::fill(generated, *mode, static_cast<size_t>(role), batchIndex);
-            return generated;
-        }
-        if(initialization == hipblaslt_initialization::integer_exact
-           && ((hostDataType != ScalarType::Float8E4M3 && hostDataType != ScalarType::Float8E5M2
-                && hostDataType != ScalarType::Float6E2M3 && hostDataType != ScalarType::Float6E3M2)
-               || hostScaleType != ScalarType::E8M0
-               || (role != MatrixRole::A && role != MatrixRole::B)))
-            throw std::runtime_error(
-                "hipBLASLt integer_exact MX generation requires FP8 or FP6 A/B and E8M0 scales.");
-        MxDataGeneration dataGeneration
-            = mxDataGeneration(initialization, hostDataType, seed, role);
-
-        MxGenerationOptions options{
-            .dataType         = hostDataType,
-            .scaleType        = hostScaleType,
-            .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
-            .blockAxis        = blockAxis,
-            .blockSize        = blockSize,
-            .scale            = mxScaleGenerationMode(initialization),
-        };
-        auto generated = generateMx(std::move(shape),
-                                    std::move(dataGeneration),
-                                    roc::hostnumerics::Permutation{1, 0},
-                                    options);
-        if(initialization == hipblaslt_initialization::integer_exact)
-        {
+            if(mode)
+            {
+                maf::fill(generated, *mode, static_cast<size_t>(role), batchIndex);
+                return generated;
+            }
+            // Generate integer codes independently of their power-of-two scales.
+            const auto codes = GenerationRecipe::uniformInteger(
+                {.lower = role == MatrixRole::B ? -2 : 0, .upper = 2});
+            generate(generated.data,
+                     GenerationRecipe::realOnly(codes, seed),
+                     roc::hostnumerics::Permutation{1, 0});
             const uint64_t scaleSeed = hipblaslt::hostnumerics::initialization::seedForSequence(
                 seed, role == MatrixRole::A ? 0x41 : 0x42);
-            generate(
-                generated.scales,
-                GenerationRecipe::realOnly(GenerationRecipe::choice({1.0, 2.0, 4.0}), scaleSeed),
-                roc::hostnumerics::Permutation::identity(generated.scales.shape().rank()));
+            generate(generated.scales,
+                     GenerationRecipe::realOnly(GenerationRecipe::choice({1, 2, 4}), scaleSeed),
+                     roc::hostnumerics::Permutation::identity(2));
+            return generated;
         }
-        return generated;
+
+        return generateQuantizedMx(shape,
+                                   initialization,
+                                   seed,
+                                   {
+                                       .dataType         = hostDataType,
+                                       .scaleType        = hostScaleType,
+                                       .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
+                                       .blockAxis        = blockAxis,
+                                       .blockSize        = blockSize,
+                                       .scale            = MxScaleGenerationMode::Derived,
+                                   });
     }
 
     MxScaleStorageLayout mxScaleStorageLayoutForArchName(std::string_view archName)

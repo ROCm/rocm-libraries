@@ -166,8 +166,6 @@ void matrixMultiplication() {
 void blockScaledMxGeneration() {
     const GenerationRecipe recipe = GenerationRecipe::realOnly(
         GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 47);
-    const MxDataGeneration data =
-        MxDataGeneration::preserveRange(recipe, {.lower = -1.0, .upper = 1.0});
     MxGenerationOptions options{
         .dataType = ScalarType::Float4E2M1,
         .scaleType = ScalarType::E8M0,
@@ -175,8 +173,9 @@ void blockScaledMxGeneration() {
         .blockAxis = 0,
         .blockSize = 32,
         .scale = MxScaleGenerationMode::Derived,
+        .representedValueRange = MxRepresentedValueRange{-1.0, 1.0},
     };
-    const MxTensor mx = generateMx(Shape{32, 2}, data, Permutation::identity(2), options);
+    const MxTensor mx = generateMx(Shape{32, 2}, recipe, Permutation::identity(2), options);
     check(mx.data.type() == ScalarType::Float4E2M1 && mx.scales.shape() == Shape{2, 1} &&
               mx.dequantize().shape() == mx.data.shape(),
           "MXFP4 generation result mismatch.");

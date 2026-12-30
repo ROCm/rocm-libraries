@@ -207,7 +207,7 @@ class MxGenerationOracleTests(unittest.TestCase):
                 block_axis=0,
                 block_size=2,
                 data=Recipe(RecipeKind.SEQUENTIAL),
-                scale=hv.MxScaleGenerationMode.Two,
+                scale=2.0,
             )
             with self.subTest(scale_type=scale_type.name):
                 observed, _ = self.assert_matches_oracle(case)
@@ -295,7 +295,7 @@ class MxGenerationOracleTests(unittest.TestCase):
             0,
             2,
             Recipe(RecipeKind.BOUNDED, lower=0.1, upper=0.2),
-            scale=hv.MxScaleGenerationMode.One,
+            scale=1.0,
         )
         with self.assertRaises(RuntimeError):
             hv.generate_mx(*make_problem(impossible_interval))

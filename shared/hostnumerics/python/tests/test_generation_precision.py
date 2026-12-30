@@ -199,12 +199,10 @@ class GenerationPrecisionTests(unittest.TestCase):
             leading_dimension=None,
             block_axis=0,
             block_size=32,
-            scale=hv.MxScaleGenerationMode.One,
+            scale=1.0,
         )
         zero = hv.GenerationRecipe.real_only(hv.GenerationRecipe.constant(0), 0)
-        tensor = hv.generate_mx(
-            [40, 4], hv.MxDataGeneration.quantize(zero), order, mx_options
-        )
+        tensor = hv.generate_mx([40, 4], zero, order, mx_options)
         self.assertEqual(math.prod(tensor.scales.shape), 8)
         hv.generate_tensor(tensor.data, recipe, order, options())
         constant = hv.GenerationRecipe.real_only(

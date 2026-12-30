@@ -68,14 +68,12 @@ class Recipe:
                 seed=seed,
             )
 
+        represented_range = None
+        scale = None
         if self.kind is RecipeKind.UNBOUNDED:
-            return (
-                recipe(hv.GenerationRecipe.uniform_finite_encoded_value()),
-                hv.MxDataQuantization.PreserveGeneratedEncoding,
-                None,
-                hv.MxScaleGenerationMode.RandomFinite,
-            )
-        if self.kind is RecipeKind.IDENTITY:
+            component = hv.GenerationRecipe.uniform_finite_encoded_value()
+            scale = hv.MxScaleGenerationMode.RandomFinite
+        elif self.kind is RecipeKind.IDENTITY:
             component = hv.GenerationRecipe.constant(1).on_diagonal(0, 1)
         elif self.kind is RecipeKind.SEQUENTIAL:
             component = hv.GenerationRecipe.affine_index_remainder(
@@ -107,55 +105,28 @@ class Recipe:
             component = hv.GenerationRecipe.type_infinity()
         elif self.kind is RecipeKind.TRIGONOMETRIC:
             component = hv.GenerationRecipe.uniform_real(0.0, TWO_PI).cos()
-        if self.kind is RecipeKind.BOUNDED:
-            return (
-                recipe(hv.GenerationRecipe.uniform_real(self.lower, self.upper)),
-                hv.MxDataQuantization.PreserveRange,
-                hv.MxRepresentedValueRange(self.lower, self.upper),
-                None,
-            )
-        if self.kind is RecipeKind.BOUNDED_ALTERNATING_SIGN:
+        elif self.kind is RecipeKind.BOUNDED:
+            component = hv.GenerationRecipe.uniform_real(self.lower, self.upper)
+            represented_range = hv.MxRepresentedValueRange(self.lower, self.upper)
+        elif self.kind is RecipeKind.BOUNDED_ALTERNATING_SIGN:
             dimensions = [0] + ([1] if shape[0] % 2 else [])
             component = hv.GenerationRecipe.uniform_real(
                 0.0, self.maximum_magnitude
             ).with_alternating_sign(dimensions, True)
-            return (
-                recipe(component),
-                hv.MxDataQuantization.PreserveRange,
-                hv.MxRepresentedValueRange(
-                    -self.maximum_magnitude, self.maximum_magnitude
-                ),
-                None,
+            represented_range = hv.MxRepresentedValueRange(
+                -self.maximum_magnitude, self.maximum_magnitude
             )
-        if self.kind is RecipeKind.CONSTANT:
+        elif self.kind is RecipeKind.CONSTANT:
             component = hv.GenerationRecipe.constant(self.value)
         elif self.kind is RecipeKind.NORMAL:
-            return (
-                recipe(hv.GenerationRecipe.normal(self.mean, self.standard_deviation)),
-                hv.MxDataQuantization.Nearest,
-                None,
-                None,
-            )
+            component = hv.GenerationRecipe.normal(self.mean, self.standard_deviation)
         elif self.kind is RecipeKind.UNIFORM_INTEGER:
             component = hv.GenerationRecipe.uniform_integer(
                 self.integer_lower, self.integer_upper
             )
-        elif self.kind not in {
-            RecipeKind.IDENTITY,
-            RecipeKind.SEQUENTIAL,
-            RecipeKind.ROW_INDEX,
-            RecipeKind.COLUMN_INDEX,
-            RecipeKind.CHECKERBOARD,
-            RecipeKind.SCALED_DIAGONAL,
-            RecipeKind.TYPE_MAXIMUM,
-            RecipeKind.TYPE_DENORMAL_MINIMUM,
-            RecipeKind.TYPE_DENORMAL_MAXIMUM,
-            RecipeKind.TYPE_NAN,
-            RecipeKind.TYPE_INFINITY,
-            RecipeKind.TRIGONOMETRIC,
-        }:
+        else:
             raise AssertionError(f"no native MX recipe for {self.kind}")
-        return recipe(component), hv.MxDataQuantization.Nearest, None, None
+        return recipe(component), represented_range, scale
 
 
 @dataclass(frozen=True)
@@ -184,23 +155,10 @@ def indexed_uniform_integer(seed, stream, index, lower, upper):
     return lower + counter_random(seed, stream, index) % width
 
 
-def explicit_scale_raw(scale_type, mode):
-    if mode in (
-        hv.MxScaleGenerationMode.Derived,
-        hv.MxScaleGenerationMode.RandomFinite,
-    ):
+def explicit_scale_raw(scale_type, scale):
+    if isinstance(scale, hv.MxScaleGenerationMode):
         return None
-    if mode == hv.MxScaleGenerationMode.Minimum:
-        return encode_scale(scale_type, 0.0)
-    if mode == hv.MxScaleGenerationMode.One:
-        return encode_scale(scale_type, 1.0)
-    if mode == hv.MxScaleGenerationMode.Two:
-        return encode_scale(scale_type, 2.0)
-    if mode == hv.MxScaleGenerationMode.Maximum:
-        return maximum_scale_raw(scale_type)
-    if mode == hv.MxScaleGenerationMode.NaN:
-        return encode_scale(scale_type, math.nan)
-    raise AssertionError(f"oracle has no MX scale formula for {mode}")
+    return encode_scale(scale_type, scale)
 
 
 def generated_value(case, row, column, logical_index):

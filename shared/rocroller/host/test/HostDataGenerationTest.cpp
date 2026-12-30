@@ -28,7 +28,6 @@ namespace
     using namespace rocRoller::hostnumerics;
     using roc::hostnumerics::GenerationRecipe;
     using roc::hostnumerics::Layout;
-    using roc::hostnumerics::MxDataGeneration;
     using roc::hostnumerics::MxGenerationOptions;
     using roc::hostnumerics::MxScaleGenerationMode;
     using roc::hostnumerics::MxTensor;
@@ -296,8 +295,8 @@ namespace
                               size_t     blockAxis,
                               uint32_t   seed)
     {
-        MxDataGeneration data = MxDataGeneration::preserveGeneratedEncoding(
-            GenerationRecipe::realOnly(GenerationRecipe::uniformFiniteEncodedValue(), seed));
+        const auto data
+            = GenerationRecipe::realOnly(GenerationRecipe::uniformFiniteEncodedValue(), seed);
         MxGenerationOptions options;
         options.dataType         = dataType;
         options.scaleType        = scaleType;
@@ -306,7 +305,7 @@ namespace
         options.blockSize        = 4;
         options.scale            = MxScaleGenerationMode::RandomFinite;
         return roc::hostnumerics::generateMx(
-            std::move(shape), std::move(data), roc::hostnumerics::Permutation{1, 0}, options);
+            shape, data, roc::hostnumerics::Permutation{1, 0}, options);
     }
 
     void testScaledTypeBlockAndNaturalOrder()

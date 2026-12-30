@@ -24,7 +24,6 @@ namespace rocRoller::hostnumerics
     {
         using roc::hostnumerics::GenerationRecipe;
         using roc::hostnumerics::Layout;
-        using roc::hostnumerics::MxDataGeneration;
         using roc::hostnumerics::MxGenerationOptions;
         using roc::hostnumerics::MxScaleGenerationMode;
         using roc::hostnumerics::ScalarType;
@@ -176,7 +175,7 @@ namespace rocRoller::hostnumerics
                        : roc::hostnumerics::Permutation{0, 1};
         }
 
-        GenerationRecipe generationRecipe(TensorDescriptor const&   descriptor,
+        GenerationRecipe generationRecipe(Layout const&             layout,
                                           DataInitialization const& initialization,
                                           ScalarType                type,
                                           float                     minimum,
@@ -195,9 +194,9 @@ namespace rocRoller::hostnumerics
             case DataInitializationMode::BoundedAlternatingSign:
             {
                 std::vector<size_t> alternatingDimensions;
-                for(size_t dimension = 0; dimension < descriptor.dimensions(); ++dimension)
+                for(size_t dimension = 0; dimension < layout.shape().rank(); ++dimension)
                 {
-                    if((descriptor.stride(dimension) & 1U) != 0)
+                    if((layout.stride(dimension) & 1U) != 0)
                         alternatingDimensions.push_back(dimension);
                 }
                 auto component = GenerationRecipe::uniformReal(
@@ -206,7 +205,7 @@ namespace rocRoller::hostnumerics
                 {
                     component = component.withAlternatingSign(
                         {.dimensions      = std::move(alternatingDimensions),
-                         .negativeWhenOdd = (1U ^ (descriptor.offset() & 1U)) != 0});
+                         .negativeWhenOdd = (1U ^ (layout.offset() & 1U)) != 0});
                 }
                 return realOnly(std::move(component));
             }
@@ -236,77 +235,6 @@ namespace rocRoller::hostnumerics
             throw std::runtime_error("Unknown rocRoller data initialization mode.");
         }
 
-        MxDataGeneration mxDataGeneration(DataInitialization const& initialization,
-                                          Shape const&              shape,
-                                          float                     minimum,
-                                          float                     maximum,
-                                          uint32_t                  seed)
-        {
-            auto recipe = [&](GenerationRecipe::Component component) {
-                return GenerationRecipe::realOnly(std::move(component), seed);
-            };
-
-            switch(initialization.mode)
-            {
-            case DataInitializationMode::Bounded:
-                return MxDataGeneration::preserveRange(
-                    recipe(GenerationRecipe::uniformReal({.lower = minimum, .upper = maximum})),
-                    {.lower = minimum, .upper = maximum});
-            case DataInitializationMode::BoundedAlternatingSign:
-            {
-                std::vector<size_t> alternatingDimensions{0};
-                if((shape[0] & 1U) != 0)
-                    alternatingDimensions.push_back(1);
-                const double maximumMagnitude = std::max(std::abs(minimum), std::abs(maximum));
-                return MxDataGeneration::preserveRange(
-                    recipe(GenerationRecipe::uniformReal({.lower = 0.0, .upper = maximumMagnitude})
-                               .withAlternatingSign({.dimensions = std::move(alternatingDimensions),
-                                                     .negativeWhenOdd = true})),
-                    {.lower = -maximumMagnitude, .upper = maximumMagnitude});
-            }
-            case DataInitializationMode::Unbounded:
-                return MxDataGeneration::preserveGeneratedEncoding(
-                    recipe(GenerationRecipe::uniformFiniteEncodedValue()));
-            case DataInitializationMode::Identity:
-                return MxDataGeneration::quantize(
-                    recipe(GenerationRecipe::constant(1).onDiagonal(0, 1)));
-            case DataInitializationMode::Ones:
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(1.0)));
-            case DataInitializationMode::Zeros:
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(0)));
-            case DataInitializationMode::TrigonometricFromFloat:
-                return MxDataGeneration::quantize(
-                    recipe(GenerationRecipe::uniformReal(
-                               {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
-                               .cos()));
-            case DataInitializationMode::NormalFromFloat:
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::normal(
-                    {.mean              = initialization.normalMean,
-                     .standardDeviation = initialization.normalStandardDeviation})));
-            }
-            throw std::runtime_error("Unknown rocRoller MX data initialization mode.");
-        }
-
-        MxScaleGenerationMode mxScaleGenerationMode(DataInitializationMode mode)
-        {
-            switch(mode)
-            {
-            case DataInitializationMode::Identity:
-            case DataInitializationMode::Ones:
-                return MxScaleGenerationMode::One;
-            case DataInitializationMode::Zeros:
-                return MxScaleGenerationMode::Minimum;
-            case DataInitializationMode::Bounded:
-            case DataInitializationMode::BoundedAlternatingSign:
-            case DataInitializationMode::TrigonometricFromFloat:
-            case DataInitializationMode::NormalFromFloat:
-                return MxScaleGenerationMode::Derived;
-            case DataInitializationMode::Unbounded:
-                return MxScaleGenerationMode::RandomFinite;
-            }
-            throw std::runtime_error("Unknown rocRoller MX scale initialization mode.");
-        }
-
         Tensor generateUnscaledF8(TensorDescriptor const&   descriptor,
                                   DataInitialization const& initialization,
                                   ScalarType                type,
@@ -318,7 +246,7 @@ namespace rocRoller::hostnumerics
             Tensor     source(ScalarType::Float32, layout);
             roc::hostnumerics::generate(
                 source,
-                generationRecipe(descriptor, initialization, type, minimum, maximum, seed),
+                generationRecipe(source.layout(), initialization, type, minimum, maximum, seed),
                 indexOrder(descriptor));
 
             return source.copyConvertedTo(type, floatingConversion);
@@ -346,7 +274,7 @@ namespace rocRoller::hostnumerics
             Tensor data(type, hostTensorLayout(descriptor));
             roc::hostnumerics::generate(
                 data,
-                generationRecipe(descriptor, initialization, type, minimum, maximum, seed),
+                generationRecipe(data.layout(), initialization, type, minimum, maximum, seed),
                 indexOrder(descriptor));
             std::optional<Tensor> reference;
             if(includeReference)
@@ -384,8 +312,6 @@ namespace rocRoller::hostnumerics
                     "rocRoller MX generation requires a stride-one matrix dimension.");
 
             Shape mxShape{descriptor.size(contiguousDimension), descriptor.size(freeDimension)};
-            MxDataGeneration dataGeneration
-                = mxDataGeneration(initialization, mxShape, minimum, maximum, seed);
             MxGenerationOptions options;
             options.dataType
                 = hostScalarType(descriptor.dataType(), DataTypeInterpretation::BlockScaled);
@@ -395,10 +321,47 @@ namespace rocRoller::hostnumerics
                                  "rocRoller MX leading dimension exceeds ptrdiff_t.");
             options.blockAxis = blockedDimension == contiguousDimension ? 0 : 1;
             options.blockSize = scaleBlockSize;
-            options.scale     = mxScaleGenerationMode(initialization.mode);
+            options.scale     = MxScaleGenerationMode::Derived;
+            using roc::hostnumerics::MxRepresentedValueRange;
+            switch(initialization.mode)
+            {
+            case DataInitializationMode::Bounded:
+                options.representedValueRange = MxRepresentedValueRange{minimum, maximum};
+                break;
+            case DataInitializationMode::BoundedAlternatingSign:
+            {
+                const double magnitude        = std::max(std::abs(minimum), std::abs(maximum));
+                options.representedValueRange = MxRepresentedValueRange{-magnitude, magnitude};
+                break;
+            }
+            case DataInitializationMode::Identity:
+            case DataInitializationMode::Ones:
+                options.scale = Tensor(1.0);
+                break;
+            case DataInitializationMode::Zeros:
+                options.scale = Tensor(0.0);
+                break;
+            case DataInitializationMode::Unbounded:
+                options.scale = MxScaleGenerationMode::RandomFinite;
+                break;
+            case DataInitializationMode::TrigonometricFromFloat:
+            case DataInitializationMode::NormalFromFloat:
+                break;
+            }
 
+            // MX alternates signs by logical sample, ignoring padding in the data columns.
+            const auto recipe
+                = initialization.mode == DataInitializationMode::Unbounded
+                      ? GenerationRecipe::realOnly(GenerationRecipe::uniformFiniteEncodedValue(),
+                                                   seed)
+                      : generationRecipe(Layout::contiguousFirstDimensionFastest(mxShape),
+                                         initialization,
+                                         options.dataType,
+                                         minimum,
+                                         maximum,
+                                         seed);
             auto result = roc::hostnumerics::generateMx(
-                std::move(mxShape), dataGeneration, roc::hostnumerics::Permutation{1, 0}, options);
+                mxShape, recipe, roc::hostnumerics::Permutation{1, 0}, options);
             Tensor data = result.data.shareStorageWithLayout(hostTensorLayout(descriptor));
 
             auto const scaleLayout = hostScaleLayout(descriptor, blockedDimension, scaleBlockSize);

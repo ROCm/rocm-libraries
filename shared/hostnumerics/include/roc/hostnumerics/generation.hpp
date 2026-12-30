@@ -144,7 +144,7 @@ class GenerationRecipe {
 
         explicit Component(Source source);
         [[nodiscard]] Component append(Transform transform) const;
-        [[nodiscard]] bool isRaw() const;
+        [[nodiscard]] bool isRaw() const noexcept;
 
         Source source_;
         std::vector<Transform> transforms_;
@@ -205,6 +205,8 @@ class GenerationRecipe {
     [[nodiscard]] static GenerationRecipe cartesian(Component real, Component imaginary,
                                                     uint64_t seed);
 
+    // Raw recipes write storage codes directly without numerical conversion.
+    [[nodiscard]] bool isRaw() const noexcept;
     [[nodiscard]] uint64_t seed() const noexcept;
     // Added to the sampling index without changing coordinates or storage
     // offsets; zero unless set by withIndexOffset.

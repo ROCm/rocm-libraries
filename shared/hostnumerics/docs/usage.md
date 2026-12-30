@@ -269,14 +269,22 @@ follows the operand axes, with one entry per block including a partial final blo
 Zero points can be a scalar or a tensor that broadcasts to the scale matrix.
 The output type selects FP16, BF16 or FP32 rounding.
 
-`generateMx` returns the packed data and its scales in MX's natural layout.
+`generateMx` accepts the same `GenerationRecipe` as `generate`. It returns
+the packed data and its scales in MX's natural layout.
 `MxTensor::dequantize` decodes their current values into compact FP32 columns.
 
-Data generation and scale generation are orthogonal. `MxDataGeneration`
-controls source values and how they are quantized into the data format.
-`MxScaleGenerationMode` controls only how block scales are selected—for
-example, deriving each scale from its block or using a fixed diagnostic value.
-Changing the scale mode does not select a different random data stream.
+For numerical data, set the scale to `MxScaleGenerationMode::Derived` to
+choose it from the values in each block. To supply scales, pass a tensor
+broadcastable to the natural scale shape. A scalar such as `Tensor(2.0)`
+applies to every block. The generator encodes the scales before dividing
+source values by them. For example, source value 2 with scale 2 stores 1.
+`RandomFinite` samples positive finite scales with a separate counter stream.
+
+Use `MxTensor::allocate` and fill `data` and `scales` separately to generate
+stored values independently. A raw data recipe writes its codes directly
+and requires a scale tensor or `RandomFinite`. For numerical recipes,
+`representedValueRange` optionally bounds the decoded values. Generation
+fails if a chosen scale has no same-sign data code in that interval.
 
 Natural scale layout is architecture-independent. Products that need a
 GFX950- or GFX1250-specific physical scale layout pass the natural bytes to the
