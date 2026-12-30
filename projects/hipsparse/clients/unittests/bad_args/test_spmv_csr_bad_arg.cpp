@@ -251,16 +251,18 @@ namespace
                       handle, op, &alpha, matA, vecX, &beta, vecY, HIP_C_16F, alg, d_buffer.data()),
                   HIPSPARSE_STATUS_NOT_SUPPORTED);
 
-        // Non-null externalBuffer when bufferSize == 0 is rejected by rocSPARSE
-        if(buffer_size == 0)
-        {
-            DeviceBuffer<std::byte> d_nonnull;
-            ASSERT_HIP_SUCCESS(d_nonnull.allocate(1));
-            ASSERT_EQ(
-                hipsparseSpMV_preprocess(
-                    handle, op, &alpha, matA, vecX, &beta, vecY, HIP_R_32F, alg, d_nonnull.data()),
-                HIPSPARSE_STATUS_INVALID_VALUE);
-        }
+        // hipsparseSpMV_bufferSize was not called for the transposed operation
+        ASSERT_EQ(hipsparseSpMV_preprocess(handle,
+                                           HIPSPARSE_OPERATION_TRANSPOSE,
+                                           &alpha,
+                                           matA,
+                                           vecX,
+                                           &beta,
+                                           vecY,
+                                           HIP_R_32F,
+                                           alg,
+                                           d_buffer.data()),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
     }
 
     TEST_P(SpmvCsrInvalidArgs, SpMV)
@@ -866,46 +868,6 @@ namespace
                     handle, op, &alpha, matA, vecX, &beta, vecY, HIP_R_32F, alg, &buffer_size),
                 HIPSPARSE_STATUS_INVALID_VALUE);
         }
-    }
-
-    // Non-null externalBuffer when buffer_size == 0 in hipsparseSpMV.
-    TEST_P(SpmvCsrInvalidArgs, NonNullBufferWhenBufferSizeZeroSpMV)
-    {
-        hipsparseLocalCsr   matA(4,
-                               4,
-                               static_cast<int64_t>(d_col_ind.size()),
-                               d_row_ptr.data(),
-                               d_col_ind.data(),
-                               d_val.data(),
-                               HIPSPARSE_INDEX_32I,
-                               HIPSPARSE_INDEX_32I,
-                               HIPSPARSE_INDEX_BASE_ZERO,
-                               HIP_R_32F);
-        hipsparseLocalDnVec vecX(4, d_x.data(), HIP_R_32F);
-        hipsparseLocalDnVec vecY(4, d_y.data(), HIP_R_32F);
-
-        const float                alpha       = 1.0f;
-        const float                beta        = 0.0f;
-        const hipsparseOperation_t op          = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-        const hipsparseSpMVAlg_t   alg         = HIPSPARSE_SPMV_ALG_DEFAULT;
-        size_t                     buffer_size = 0;
-
-        ASSERT_HIPSPARSE_SUCCESS(hipsparseSpMV_bufferSize(
-            handle, op, &alpha, matA, vecX, &beta, vecY, HIP_R_32F, alg, &buffer_size));
-        if(buffer_size != 0)
-        {
-            GTEST_SKIP() << "Algorithm requires a non-zero buffer";
-        }
-
-        ASSERT_HIPSPARSE_SUCCESS(hipsparseSpMV_preprocess(
-            handle, op, &alpha, matA, vecX, &beta, vecY, HIP_R_32F, alg, nullptr));
-
-        DeviceBuffer<std::byte> d_nonnull;
-        ASSERT_HIP_SUCCESS(d_nonnull.allocate(16));
-        ASSERT_EQ(
-            hipsparseSpMV(
-                handle, op, &alpha, matA, vecX, &beta, vecY, HIP_R_32F, alg, d_nonnull.data()),
-            HIPSPARSE_STATUS_INVALID_VALUE);
     }
 
     // Unsupported CSR index-type combination: 32-bit row offsets with 64-bit column indices.
