@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -237,7 +237,7 @@ namespace rocalution
         return pow(val, power);
     }
 
-    // Principal value, as std::pow on the host
+    // Principal value, with real powers of a non-negative real entry, as on the host
     template <typename T>
     __device__ __forceinline__ std::complex<T> power_of(std::complex<T> val, double power)
     {

@@ -887,6 +887,16 @@ TYPED_TEST(local_vector_power, power_raises_every_entry)
         expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2), T(2, 0), T(0, 0)});
         v->Power(3);
         expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8), T(8, 0), T(0, 0)});
+
+        // Real powers of a non-negative real entry, also at zero
+        using R      = typename T::value_type;
+        const R inf  = std::numeric_limits<R>::infinity();
+        auto    zero = this->vec(std::vector<T>{T(0, 0), T(4, 0)});
+        zero->Power(0);
+        EXPECT_EQ(values_of(*zero), (std::vector<T>{T(1, 0), T(1, 0)}));
+        auto inverse = this->vec(std::vector<T>{T(0, 0), T(4, 0)});
+        inverse->Power(-1);
+        EXPECT_EQ(values_of(*inverse), (std::vector<T>{T(inf, 0), T(0.25, 0)}));
     }
     else
     {

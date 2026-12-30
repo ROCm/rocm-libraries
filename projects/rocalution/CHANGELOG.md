@@ -6,7 +6,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 
 ### Resolved issues
 * The `LU` direct solver now reports a fatal error during `Build()` on a zero pivot instead of returning an invalid solution. LU still runs without pivoting.
-* Fixed `LocalVector::Power()` and `GlobalVector::Power()` ending the program for complex vectors on the HIP backend. They now compute the principal value.
+* Fixed `LocalVector::Power()` and `GlobalVector::Power()` ending the program for complex vectors on the HIP backend. They now compute the principal value. On the host, non-negative real entries now use the real `pow()` as on the HIP backend, so a zero entry gives 1 instead of NaN for a zero power and a zero imaginary part instead of NaN for a negative power.
 * Fixed `ReadFileCSR()` computing the row offset count in 32-bit arithmetic for files written before rocALUTION 3.0. `ReadFileCSR()` and `WriteFileCSR()` now reject matrices with `INT_MAX` or more rows, even for empty matrices and newer file versions.
 * Fixed `ReadFileCSR()` expecting 64-bit row offsets in files with exactly `INT_MAX` nonzeros. `WriteFileCSR()` stores 32-bit offsets at this boundary.
 * Fixed `ReadFileBinary()` and `WriteFileBinary()` of `LocalVector` and `GlobalVector` ending the program for complex vectors. Complex values are stored as complex double, as in the binary matrix files.

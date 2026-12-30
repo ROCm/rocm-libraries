@@ -1819,6 +1819,19 @@ namespace rocalution
         }
     }
 
+    // Real powers of a non-negative real entry, as on the accelerator
+    template <typename T>
+    static std::complex<T> complex_power(const std::complex<T>& val, double power)
+    {
+        if(val.imag() == static_cast<T>(0) && val.real() >= static_cast<T>(0))
+        {
+            return std::complex<T>(static_cast<T>(pow(static_cast<double>(val.real()), power)),
+                                   static_cast<T>(0));
+        }
+
+        return pow(val, std::complex<T>(static_cast<T>(power)));
+    }
+
     template <>
     void HostVector<std::complex<float>>::Power(double power)
     {
@@ -1829,7 +1842,21 @@ namespace rocalution
 #endif
         for(int64_t i = 0; i < this->size_; ++i)
         {
-            this->vec_[i] = pow(this->vec_[i], std::complex<float>(static_cast<float>(power)));
+            this->vec_[i] = complex_power(this->vec_[i], power);
+        }
+    }
+
+    template <>
+    void HostVector<std::complex<double>>::Power(double power)
+    {
+        _set_omp_backend_threads(this->local_backend_, this->size_);
+
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+        for(int64_t i = 0; i < this->size_; ++i)
+        {
+            this->vec_[i] = complex_power(this->vec_[i], power);
         }
     }
 
