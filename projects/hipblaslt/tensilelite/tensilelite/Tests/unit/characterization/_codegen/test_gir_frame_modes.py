@@ -5,10 +5,12 @@ come out exactly as with the mode off; Own places the fences itself. CPU-only: g
 emitted, nothing runs on a GPU."""
 
 import os
+import re
 
 import pytest
 
 import legacy_gir_corpus as corpus
+from config_harness import emit_kernels_from_config
 from tensilelite.Components.GirFrame import Families
 
 pytestmark = pytest.mark.unit
@@ -105,3 +107,48 @@ def test_a_forced_mode_changes_the_tdm3_kernels_alone(mode):
     assert {(entry, kernel) for what, entry, kernel in changes if what == "missing"} == tdm3
     assert sorted(what for what, _entry, _kernel in changes) \
         == ["missing"] * len(tdm3) + ["new"] * len(tdm3)
+
+
+@pytest.mark.parametrize("problem", [7, 9, 10])
+def test_an_owned_tdm3_kernel_takes_gir_s_fences_in_place_of_the_writer_s(problem):
+    # Problems 9 and 10 have LocalSplitU 2. StinkyTofu aborts when a cross-wave hazard of an owned
+    # kernel reaches its consumer on a path without a fence, so emitting one checks its fences.
+    results = emit_kernels_from_config(corpus.CORPUS_CONFIG, limit=1, arch="gfx1250",
+                                       canonical=False, problem_index=problem,
+                                       with_kernels=True)
+    [(_base, src, err, kernel)] = results
+    assert err == 0 and Families.classify(kernel) == Families.TDM3
+    assert "GIR fence" in src
+    assert "bypass sync" not in src and "auto token transition barrier" not in src
+
+
+def test_an_owned_tdm3_kernel_drains_on_the_short_arm_alone():
+    # The arm that skips the second prefetch holds no instruction of its own. Finalize anchors it, so
+    # it stays a path of the frame and pays for its own drain; the join keeps the long arm's last
+    # fill in flight. Without the anchor every tile waits for both fills at the join.
+    [(_base, src, err, kernel)] = emit_kernels_from_config(
+        "tensilelite/Tests/common/gemm/gfx12/tdm_3lds_buffers_gfx1250.yaml", limit=1, arch="gfx1250",
+        canonical=False, problem_index=0, with_kernels=True)
+    assert err == 0 and Families.classify(kernel) == Families.TDM3
+    arm, join = src.index("\nlabel_skipPGR2_1:"), src.index("\nlabel_skipPGR2_2:")
+    assert re.findall(r"s_wait_tensorcnt (\d+)", src[arm:join]) == ["0"]
+    assert re.search(r"s_wait_tensorcnt (\d+)", src[join:]).group(1) == "1"
+
+
+@pytest.mark.parametrize("problem", [7, 8])
+def test_an_owned_tdm3_kernel_keeps_a_fill_in_flight_through_its_main_loop(problem):
+    # Each trip reads the buffer filled two trips before, so no wait of the loop drains the tensor
+    # counter, the scales' read of MX problem 7 included. A short trip reaches the loop's guard with
+    # the first prefetch alone, and the guard sends it to the one-trip exit, which drains: the
+    # loop's entry has both prefetches in flight and drains nothing.
+    [(_base, src, err, kernel)] = emit_kernels_from_config(
+        corpus.CORPUS_CONFIG, limit=1, arch="gfx1250", canonical=False, problem_index=problem,
+        with_kernels=True)
+    assert err == 0 and Families.classify(kernel) == Families.TDM3
+    start = src.index("\nlabel_LoopBeginL:")
+    end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
+    waits = re.findall(r"s_wait_tensorcnt (\d+)", src[start:end])
+    assert waits and "0" not in waits
+    entry = src.index("\nlabel_openLoopL:")
+    assert "s_wait_tensorcnt 0" not in src[entry:src.index("s_barrier_signal", entry)]
+    assert "s_wait_tensorcnt 0" in src[src.index("\nlabel_toPGR1:"):]

@@ -30,6 +30,11 @@ def test_every_entry_emits_its_families_with_a_token_dump(manifest):
     assert corpus.checkManifest(digest) == []
 
 
+def test_the_manifest_holds_tdm3_with_and_without_the_tile_loop():
+    pairs = {pair for entry in corpus.MANIFEST for pair in entry.expect}
+    assert {(Families.TDM3, Families.NOT_PERSISTENT), (Families.TDM3, Families.STREAM_K)} <= pairs
+
+
 def test_inventory_counts_what_the_dumps_hold(manifest):
     dumps, digest = manifest
     tallies = corpus.inventory(dumps, digest)
@@ -115,7 +120,7 @@ def test_a_digest_records_the_mode_each_kernel_was_written_in(manifest):
     for kernel in digest["kernels"]:
         assert kernel["mode"] == modes.get(kernel["family"], "off"), kernel
     # An entry may force a mode of its own, which the digest must see too.
-    entry = next(entry for entry in corpus.MANIFEST if any(family == Families.TDM3 for family, _ in entry.expect))
+    entry = next(entry for entry in corpus.MANIFEST if (Families.TDM3, "none") in entry.expect)
     forced = corpus.digestManifest((entry._replace(overrides={"StinkyTofuGirFrameMode": "off"}),),
                                    tokens=False)
     assert [kernel["mode"] for kernel in forced["kernels"]] == ["off"]
