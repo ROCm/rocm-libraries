@@ -4,9 +4,10 @@
 """Unit tests for MI designer filtering logic (MX + subtile rejections).
 
 Tests focus on:
-- reject0: MX+subtile requires even MIWaveTile
+- reject0: MX+subtile requires even MIWaveTile unless A and B are 8-bit float
 - reject1/reject2: MX scale loading bytesLoaded checks
 - reject3: Subtile DepthU divisibility checks
+- reject4, DepthU 1024 and dual-period DepthU 128 rules for mxfp8 subtile
 """
 
 from __future__ import annotations
@@ -49,6 +50,36 @@ def _base_template() -> dict:
         "MI_FILTER": 0,
         "Sizes": [[128, 128, 1, 128]],
     }
+
+
+def _mx_subtile_groups(tmp_path: Path, data_type: str, size: tuple, trans_a: str = "T") -> list:
+    """Generate MX+subtile MI groups for a gfx950 problem (TN by default) with the subtile DepthU list."""
+    cfg = _base_template()
+    cfg["TRANSA"] = trans_a
+    cfg["search_space"] = "subtile"
+    cfg["DataType"] = data_type
+    cfg["Sizes"] = [list(size)]
+
+    validate_input_config(cfg)
+    apply_input_config_defaults(cfg)
+    get_gemm_problem(cfg)
+    cfg["GemmProblem"] = cfg["GemmProblems"][0]
+
+    mi_log = tmp_path / "MI_finder_log"
+    mi_log.mkdir(parents=True, exist_ok=True)
+    designer = MIDesign(str(mi_log), cfg, mx_block_values=(32, 32), subtile_enabled=True)
+    return designer.generate_for_size(size, depthu_values=[64, 128, 256, 512, 1024])
+
+
+@pytest.fixture(scope="module")
+def mxfp8_groups(tmp_path_factory) -> list:
+    return _mx_subtile_groups(tmp_path_factory.mktemp("mxfp8"), "F8", (4096, 4096, 1, 8192))
+
+
+def _num_threads(group: dict) -> int:
+    """NumThreads of a non-MI4x4 group: 64 lanes per wave times the LSU."""
+    meta = group["MatrixInstruction"].metadata
+    return 64 * meta["wave"][0] * meta["wave"][1] * meta["LSU"]
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +126,17 @@ def test_reject0_mx_subtile_odd_wavetile(tmp_path: Path) -> None:
 
     # Should produce valid MIs (some but not all may pass reject0)
     assert len(mi_groups_mx_subtile) > 0, "MX+subtile should produce some valid MI groups after reject0 filtering"
+    for group in mi_groups_mx_subtile:
+        mi = group["MatrixInstruction"].values
+        assert mi[5] % 2 == 0 and mi[6] % 2 == 0, f"odd MIWaveTile kept for MXFP4: {mi}"
+
+
+@pytest.mark.cg_components
+def test_reject0_mxfp8_subtile_keeps_odd_wavetile(mxfp8_groups: list) -> None:
+    """MXFP8 keeps odd MIWaveTile, including the 16x256 skinny tile."""
+    mts = {g["MatrixInstruction"].metadata["MT"] for g in mxfp8_groups}
+    assert any(g["MatrixInstruction"].values[5] % 2 for g in mxfp8_groups)
+    assert {(16, 16), (48, 48), (16, 256)} <= mts
 
 
 # ---------------------------------------------------------------------------
@@ -495,3 +537,81 @@ def test_level2_large_k_unchanged(tmp_path: Path) -> None:
 
     assert cands
     assert {c.LSU for c in cands} == {1}
+
+
+# ---------------------------------------------------------------------------
+# Tests: LocalSplitU, DepthU unit, DepthU 1024 and dual-period DepthU 128
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cg_components
+def test_reject4_mxfp8_lsu_groups(mxfp8_groups: list) -> None:
+    """LSU 2 and 4 groups exist and obey the NumThreads and DepthU unit rules."""
+    lsus = set()
+    for group in mxfp8_groups:
+        meta = group["MatrixInstruction"].metadata
+        lsu = meta["LSU"]
+        if lsu == 1:
+            continue
+        lsus.add(lsu)
+        mt0, mt1 = meta["MT"]
+        threads = _num_threads(group)
+        assert group["WorkGroup"].values[2] == lsu
+        assert threads % mt0 == 0 and (mt0 * mt1) % threads == 0 and mt0 * mt1 >= threads
+        assert meta["DepthU"] % (2 * group["MatrixInstruction"].values[2] * lsu) == 0
+        assert "PrefetchGlobalRead" not in group
+    assert lsus == {2, 4}
+
+
+@pytest.mark.cg_components
+def test_reject5_subtile_accumulator_budget(mxfp8_groups: list) -> None:
+    """No subtile group exceeds 256 accumulators per thread and the shipped 256x256 tile stays."""
+    areas = set()
+    for group in mxfp8_groups:
+        meta = group["MatrixInstruction"].metadata
+        mt0, mt1 = meta["MT"]
+        assert mt0 * mt1 * meta["LSU"] // _num_threads(group) <= 256
+        areas.add((mt0, mt1))
+    assert (256, 256) in areas
+
+
+@pytest.mark.cg_components
+def test_depthu_1024_only_with_lsu(mxfp8_groups: list) -> None:
+    """DepthU 1024 is searched only with LSU>1."""
+    lsus_1024 = {g["MatrixInstruction"].metadata["LSU"] for g in mxfp8_groups if g["DepthU"].values == [1024]}
+    assert lsus_1024 and 1 not in lsus_1024
+
+
+@pytest.mark.cg_components
+def test_dual_period_depthu_128_pins_pgr2(mxfp8_groups: list) -> None:
+    """DepthU 128 of a 16x16x128 MI needs the dual-period conditions and pins PrefetchGlobalRead 2."""
+    pinned = [g for g in mxfp8_groups if "PrefetchGlobalRead" in g]
+    assert pinned
+    for group in pinned:
+        mi = group["MatrixInstruction"].values
+        assert group["PrefetchGlobalRead"].values == [2]
+        assert group["DepthU"].values == [128]
+        assert (mi[0], mi[1], mi[2]) == (16, 16, 128)
+        assert max(mi[5], mi[6]) >= 3
+        assert group["MatrixInstruction"].metadata["LSU"] == 1
+    for group in mxfp8_groups:
+        mi = group["MatrixInstruction"].values
+        if (mi[0], mi[1], mi[2]) == (16, 16, 128) and group["DepthU"].values == [128]:
+            assert "PrefetchGlobalRead" in group
+
+
+@pytest.mark.cg_components
+def test_mx_scale_bytes_rounds_macro_tile_to_32() -> None:
+    """The scale byte count uses roundUp(MT, 32) rows, as TensileLite does."""
+    assert MIDesign._mx_scale_bytes(256, 32, 16) == 8 * 32
+    assert MIDesign._mx_scale_bytes(512, 32, 48) == 16 * 64
+    assert MIDesign._mx_scale_bytes(128, 32, 64) == 4 * 64
+
+
+@pytest.mark.cg_components
+def test_non_tn_mxfp8_has_no_depthu_128_or_pgr_pin(tmp_path: Path) -> None:
+    """Dual-period needs TN, so an NN problem gets no DepthU 128 group and no PGR pin."""
+    groups = _mx_subtile_groups(tmp_path, "F8", (4096, 4096, 1, 8192), trans_a="N")
+    assert groups
+    assert not [g for g in groups if g["DepthU"].values == [128] and g["MatrixInstruction"].values[2] == 128]
+    assert not [g for g in groups if "PrefetchGlobalRead" in g]
