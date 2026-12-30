@@ -252,6 +252,12 @@ inline std::optional<Plan> makePlan(const Instance& instance, const conv_aot::Pr
     {
         return std::nullopt;
     }
+    // A 16-channel block pays its whole row walk per 16 input channels: only for a problem of
+    // that many.
+    if(waveC * instance.wavesC == 16 && p.c > 16)
+    {
+        return std::nullopt;
+    }
     const auto dyBytes = conv_aot::boundedProduct({p.n, p.dout, p.ho, p.wo, p.k, 2});
     const auto xBytes = conv_aot::boundedProduct({p.n, p.di, p.hi, p.wi, p.c, 2});
     const auto dwElements = conv_aot::boundedProduct({p.k, p.z, p.y, p.x, p.c});

@@ -23,10 +23,13 @@ def _problem(n=4, hw=162, c=192, k=192):
 
 
 # (dY planes, H = W, C, K) -> (channel tiles, splits) of each LABELS entry, the
-# numbers TestConv3dWgradGeometry.cpp holds the engine's planner to.
+# numbers TestConv3dWgradGeometry.cpp holds the engine's planner to (which also
+# refuses the 16-channel blocks, the last three, on more input channels).
 PLANS = {
-    (4, 162, 192, 192): [(54, 4), (54, 9), (27, 9), (54, 1), (54, 1), (54, 18), None],
-    (8, 322, 96, 96): [(18, 14), (18, 14), (12, 21), (18, 1), (18, 1), (18, 56), None],
+    (4, 162, 192, 192): [(54, 4), (54, 9), (27, 9), (54, 1), (54, 1), (54, 18), None]
+    + [(432, 1), (432, 1), (432, 3)],
+    (8, 322, 96, 96): [(18, 14), (18, 14), (12, 21), (18, 1), (18, 1), (18, 56), None]
+    + [(108, 1), (108, 1), (108, 10)],
     (1, 42, 384, 384): [
         (216, 1),
         (216, 1),
@@ -35,15 +38,20 @@ PLANS = {
         (216, 1),
         (216, 2),
         None,
+        (1728, 1),
+        (1728, 1),
+        (1728, 1),
     ],
-    (4, 322, 96, 3): [None] * 6 + [(9, 114)],
+    (1, 42, 16, 384): [None, None, None, (18, 1), (18, 1), (18, 2), None]
+    + [(72, 1), (72, 1), (72, 6)],
+    (4, 322, 96, 3): [None] * 6 + [(9, 114)] + [None] * 3,
 }
 
 
 @pytest.mark.parametrize("shape", list(PLANS))
 def test_launch_plan(shape):
     n, hw, c, k = shape
-    for label, want in zip(w3.LABELS, PLANS[shape]):
+    for label, want in zip(w3.LABELS, PLANS[shape], strict=True):
         spec = dataclasses.replace(
             w3.Gfx950Conv3dWgradAotSpec(label).tiled_spec(),
             problem=_problem(n, hw, c, k),
@@ -91,7 +99,7 @@ def test_catalog_builds_and_refuses_foreign_labels(monkeypatch):
         if spec.is_slab:
             symbols.add(w3.build_gfx950_conv3d_wgrad_aot_fold2(spec).name)
             symbols.add(w3.build_gfx950_conv3d_wgrad_aot_fold8(spec).name)
-    assert len(symbols) == 2 + 3 * 5
+    assert len(symbols) == 4 + 3 * 6
     for bad in (
         w3.LABELS[0].replace("kd", "x").replace("bf16", "fp16"),
         w3.LABELS[0].replace("prefetch=2", "prefetch=2-kd=3"),
