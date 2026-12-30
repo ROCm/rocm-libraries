@@ -913,14 +913,15 @@ TEST(TestGfx942ConvFwdCatalog, EveryPackDispatchesThroughOneOfTheEnginesHandlers
     {
         GTEST_SKIP() << NOT_STAGED;
     }
-    // The single-launch handler, the split-C one the direct_split packs name, and the one of the
+    // The single-launch handler, the split-C one the direct_split packs name, and the two of the
     // NDHWC 3x3x3 instances (Conv3dWanNative.cpp).
     const std::set<std::string> symbols(bundle.dispatchSymbols.begin(),
                                         bundle.dispatchSymbols.end());
     EXPECT_EQ(symbols,
               (std::set<std::string>{std::string(GFX942_CONV_FWD_AOT.dispatch),
                                      std::string(SPLIT_C_DISPATCH),
-                                     "hipkernel.gfx942_conv3d_wan_fwd.dispatch"}));
+                                     "hipkernel.gfx942_conv3d_wan_fwd.dispatch",
+                                     "hipkernel.gfx942_conv3d_wan_fwd_fold_any.dispatch"}));
 }
 
 TEST(TestGfx942ConvFwdCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)

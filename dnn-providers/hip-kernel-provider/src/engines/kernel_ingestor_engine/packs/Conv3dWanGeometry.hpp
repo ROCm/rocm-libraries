@@ -203,8 +203,9 @@ struct Plan
 {
     Launch launch;
     std::vector<Argument> arguments;
-    /// The split-K degree (1 for backward data, whose records carry theirs), and the slabs the fold of a two-stage kernel sums
-    /// (the fold is a kernel per slab count; 0 for a kernel without one, or with one fold).
+    /// The split-K degree (1 for backward data, whose records carry theirs), and the slabs the
+    /// fold of a two-stage kernel sums (a kernel per slab count; 0 for a kernel without a fold, or
+    /// with one fold for all).
     int64_t slices = 1;
     int64_t slabs = 0;
     /// The slab fold of a two-stage kernel, launched after it; no argument for any other.
@@ -596,16 +597,29 @@ inline constexpr std::array<int64_t, 4> FOLD_SLABS{1, 2, 4, 8};
 /// The same for an instance that takes any degree.
 inline constexpr std::array<int64_t, 7> ANY_SLABS{2, 3, 4, 5, 6, 7, 8};
 
+/// What a launch of @p slices K slices per tile costs: its rounds of workgroups, each weighed by
+/// its slices' K tiles and @p epilogue.
+inline int64_t splitCost(const Instance& instance,
+                         int64_t tiles,
+                         int64_t stepsK,
+                         int64_t slices,
+                         int64_t epilogue,
+                         int64_t computeUnits)
+{
+    using conv_aot::ceilDiv;
+    const auto rounds = ceilDiv(tiles * slices, instance.groups * computeUnits);
+    return rounds * (ceilDiv(stepsK, slices) * instance.groups + epilogue);
+}
+
+/// What the epilogue of a two-stage kernel costs, in K tiles.
+inline constexpr int64_t EPILOGUE_STEPS = 64;
+
 /// The split-K degree a two-stage instance launches: the power of two (Instance::anyDegree:
-/// the packaged slab count) with the fewest rounds of workgroups, each weighed by its slices' K tiles and an epilogue; 0 when
-/// none is legal.
+/// the packaged slab count) of the smallest splitCost; 0 when none is legal.
 inline int64_t
     pickSlices(const Instance& instance, int64_t tiles, int64_t stepsK, int64_t computeUnits)
 {
-    using conv_aot::ceilDiv;
     constexpr int64_t MAX_SLICES = 256;
-    /// What an epilogue costs, in K tiles.
-    constexpr int64_t EPILOGUE_STEPS = 64;
     int64_t best = 0;
     int64_t bestCost = 0;
     for(int64_t slices = 2; slices <= std::min(stepsK, MAX_SLICES);
@@ -616,8 +630,7 @@ inline int64_t
         {
             continue;
         }
-        const auto rounds = ceilDiv(tiles * slices, instance.groups * computeUnits);
-        const auto cost = rounds * (ceilDiv(stepsK, slices) * instance.groups + EPILOGUE_STEPS);
+        const auto cost = splitCost(instance, tiles, stepsK, slices, EPILOGUE_STEPS, computeUnits);
         if(best == 0 || cost < bestCost)
         {
             best = slices;
@@ -644,6 +657,13 @@ inline std::optional<Plan> makePlan(const Instance& instance,
     const auto storeK = fwd ? instance.runC : RUN;
     if(p.c < RUN || p.c % RUN != 0 || p.k < 1 || p.k % storeK != 0
        || (instance.quads != 0 && (p.c % instance.tileK != 0 || p.k % RUN != 0)))
+    {
+        return std::nullopt;
+    }
+    // The X-halo kernels share the input loads along a row, and repeat them for every tile of
+    // output channels: with many of those the wide tiles are the ones, by a wide margin.
+    constexpr int64_t HALO_CHANNELS = 256;
+    if(fwd && instance.quads != 0 && p.k > HALO_CHANNELS)
     {
         return std::nullopt;
     }
@@ -776,6 +796,12 @@ inline std::optional<Plan> makePlan(const Instance& instance,
         {
             return std::nullopt;
         }
+        // A single tile of rows reloads its dY for every N tile: the X-window kernels, which
+        // share the loads, are the ones for it.
+        if(instance.anyDegree && tilesM < 2)
+        {
+            return std::nullopt;
+        }
         if(instance.split > 1)
         {
             plan.slices = pickSlices(
@@ -842,9 +868,15 @@ inline std::optional<Plan> makePlan(const Instance& instance,
     };
     if(fwd && instance.partials != 0)
     {
-        plan.slices
-            = pickSlices(instance, tilesM * tilesN, ceilDiv(gemmK, instance.tileK), computeUnits);
-        if(plan.slices == 0 || !foldSlabs(plan.slices))
+        const auto tiles = tilesM * tilesN;
+        const auto stepsK = ceilDiv(gemmK, instance.tileK);
+        plan.slices = pickSlices(instance, tiles, stepsK, computeUnits);
+        // A short K loop, or tiles that fill the compute units, gain nothing from slabs: the
+        // instances of one launch, which need no workspace, are the ones for them.
+        const auto whole = ceilDiv(tiles, computeUnits) * stepsK;
+        if(plan.slices == 0
+           || splitCost(instance, tiles, stepsK, plan.slices, EPILOGUE_STEPS, computeUnits) >= whole
+           || !foldSlabs(plan.slices))
         {
             return std::nullopt;
         }
