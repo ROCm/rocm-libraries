@@ -98,7 +98,8 @@ def supportsProblemType(problemType) -> bool:
     options only a bias of index 0 (f32 or bf16), ScaleAlphaVec of index 0
     without the device scalar alpha, and the hipblaslt_all activation computed in
     f32. Every other variant keeps its HIP kernel. For a conversion object, whose
-    problem type names one bias type, see supportsBiasDataType too.
+    problem type names one bias type, see supportsBiasDataType too. The problem type
+    may be a ProblemType or the state of one, with its data types as enum values.
     """
     pt = problemType
     if pt["UseE"] or pt["UseScaleAB"] or pt["UseScaleCD"] or pt["UseGateResidual"] or pt["Gradient"]:
@@ -108,12 +109,12 @@ def supportsProblemType(problemType) -> bool:
     if pt["UseScaleAlphaVec"] not in (0, 1) or scaleAlphaSupportsDeviceScalar(pt["UseScaleAlphaVec"]):
         return False
     if pt["ActivationType"] != "none" and \
-       (pt["ActivationType"] != "hipblaslt_all" or not pt["ActivationComputeDataType"].isSingle()):
+       (pt["ActivationType"] != "hipblaslt_all" or not DataType(pt["ActivationComputeDataType"]).isSingle()):
         return False
-    if pt["DataType"].isInt8() or pt["DataType"].isInt32() or pt["DataType"].isDouble() \
-       or pt["DataType"].isComplex():
+    dataType = DataType(pt["DataType"])
+    if dataType.isInt8() or dataType.isInt32() or dataType.isDouble() or dataType.isComplex():
         return False
-    if not pt["ComputeDataType"].isSingle() or not pt["DestDataType"].isBFloat16():
+    if not DataType(pt["ComputeDataType"]).isSingle() or not DataType(pt["DestDataType"]).isBFloat16():
         return False
     if not pt["StridedBatched"] or pt["NumIndicesC"] != 3 or pt["UseInitialStridesCD"]:
         return False
@@ -123,6 +124,7 @@ def supportsProblemType(problemType) -> bool:
 
 
 def supportsBiasDataType(dataType) -> bool:
+    dataType = DataType(dataType)
     return dataType.isSingle() or dataType.isBFloat16()
 
 

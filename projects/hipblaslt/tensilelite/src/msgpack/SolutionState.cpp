@@ -1609,6 +1609,70 @@ namespace TensileLite
                 props.size() == 1 ? props.front() : conjunction(props));
         }
 
+        // KernelWriterConversionAsm.supportsProblemType, with every bias type supported
+        // (asmGlobalSplitUPGR): the problem types whose PostGSU kernels are all assembly,
+        // as the library builds them (PostGSUKernelLanguage Assembly, the default).
+        bool asmPostGsuProblemType(Dict const& pt)
+        {
+            if(pt.truthy("UseE", false) || pt.truthy("UseScaleAB", false)
+               || pt.truthy("UseScaleCD", false) || pt.truthy("UseGateResidual", false)
+               || pt.truthy("Gradient", false))
+                return false;
+            auto useBias          = pt.integer("UseBias", 0);
+            auto useScaleAlphaVec = pt.integer("UseScaleAlphaVec", 0);
+            if((useBias != 0 && useBias != 1) || (useScaleAlphaVec != 0 && useScaleAlphaVec != 1))
+                return false;
+            auto activation
+                = pt.has("ActivationType") ? activationName(pt["ActivationType"]) : "none";
+            if(activation != "none"
+               && (activation != "hipblaslt_all"
+                   || pt.dataType("ActivationComputeDataType") != rocisa::DataType::Float))
+                return false;
+            auto type = pt.dataType("DataType");
+            if(type == rocisa::DataType::Int8 || type == rocisa::DataType::Int32
+               || type == rocisa::DataType::Double || DataTypeInfo::Get(type).isComplex)
+                return false;
+            if(pt.dataType("ComputeDataType") != rocisa::DataType::Float
+               || pt.dataType("DestDataType") != rocisa::DataType::BFloat16)
+                return false;
+            if(!pt.truthy("StridedBatched", true) || pt.integer("NumIndicesC") != 3
+               || pt.truthy("UseInitialStridesCD", false) || pt.truthy("StochasticRounding", false))
+                return false;
+            if(useBias)
+            {
+                auto biasTypes = pt.has("BiasDataTypeList")
+                                     ? sortedDataTypes(pt["BiasDataTypeList"])
+                                     : biasDataTypeListDefault(pt);
+                for(auto biasType : biasTypes)
+                    if(biasType != rocisa::DataType::Float
+                       && biasType != rocisa::DataType::BFloat16)
+                        return false;
+            }
+            return true;
+        }
+
+        // KernelWriterConversionAsm.solutionGlobalSplitUPGR: 64 where the PostGSU kernels
+        // of a solution are the MultipleBuffer ones and all assembly (gfx1250), else
+        // GlobalSplitUPGR.
+        size_t solutionGlobalSplitUPGR(Dict const& d)
+        {
+            constexpr size_t AsmGlobalSplitUPGR = 64;
+            bool             multipleBuffer     = false;
+            if(auto const* algorithm = d.find("GlobalSplitUAlgorithm"))
+            {
+                if(algorithm->isText("MultipleBufferSingleKernel"))
+                    multipleBuffer = d.integer("AdaptiveGemmGSUA", 0) != 0;
+                else
+                    multipleBuffer = algorithm->object().type == object_type::STR
+                                     && !algorithm->isText("SingleBuffer")
+                                     && !algorithm->isText("AtomicDest");
+            }
+            if(!multipleBuffer || d["ISA"].integers() != std::vector<int64_t>{12, 5, 0}
+               || !asmPostGsuProblemType(d.dict("ProblemType")))
+                return GlobalSplitUPGR;
+            return AsmGlobalSplitUPGR;
+        }
+
         // Contractions.SizeMapping.FromOriginalState.
         SizeMapping sizeMappingFromState(Dict const& d, SizeMapping s)
         {
@@ -1684,7 +1748,7 @@ namespace TensileLite
             s.staggerU           = d.integer("StaggerU", 0);
             s.staggerUMapping    = d.integer("StaggerUMapping", 0);
             s.depthU             = d.integer("DepthU");
-            s.globalSplitUPGR    = GlobalSplitUPGR;
+            s.globalSplitUPGR    = solutionGlobalSplitUPGR(d);
             s.globalSplitU       = int16_t(d.integer("GlobalSplitU"));
             s.staggerStrideShift = d.integer("_staggerStrideShift", 0);
             s.packBatchDims      = 0;
