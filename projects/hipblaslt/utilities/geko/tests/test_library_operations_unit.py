@@ -1199,3 +1199,43 @@ def test_extract_solutions_ok_when_both_default_solution_none(tmp_path: Path) ->
 
     libs = operations.extract_solutions(df, mt)
     assert len(libs) == 1
+
+
+@pytest.mark.parametrize(
+    "gflops_reference, expected",
+    [
+        ([6326.25, 23663.8], [6326.25, 23663.8]),
+        ([float("nan"), 50.0], [0.0, 50.0]),
+        (None, [0.0, 0.0]),
+    ],
+    ids=["measured", "unmeasured", "no_column"],
+)
+def test_from_full_dataframe_reference_speed(tmp_path: Path, gflops_reference, expected) -> None:
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    lib_path = _write_library_yaml(lib_dir, "a.yaml")
+    match_table = _write_match_table(tmp_path, {0: [str(lib_path), 0]})
+    row = {
+        "lib": "a.yaml",
+        "N": 16,
+        "K": 16,
+        "batch_count": 1,
+        "transA": "N",
+        "transB": "N",
+        "a_type": "f16_r",
+        "b_type": "f16_r",
+        "c_type": "f16_r",
+        "d_type": "f16_r",
+        "compute_type": "f32_r",
+        "scaleA": 1,
+        "scaleB": 1,
+        "winner": "reference",
+        "solutionIdx_reference": 0,
+    }
+    df = pd.DataFrame([{**row, "M": 16 * (i + 1)} for i in range(2)])
+    if gflops_reference is not None:
+        df["hipblaslt-Gflops_reference"] = gflops_reference
+
+    libs = operations.from_full_dataframe(df, lib_dir, match_table)
+
+    assert [size[1][1] for size in libs[0].sizes] == expected

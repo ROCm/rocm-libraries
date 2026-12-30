@@ -698,7 +698,10 @@ def from_full_dataframe(
                 if ref_gsi not in match_table:
                     raise ValueError(f"Reference solution index {ref_gsi} not found in MatchTable")
 
-                size = [copy.copy(size_), [0, 0.0]]
+                # Keep the measured speed so the size competes fairly in later merges.
+                ref_gflops = row.get("hipblaslt-Gflops_reference", float("nan"))
+                speed = 0.0 if pd.isna(ref_gflops) else float(ref_gflops)
+                size = [copy.copy(size_), [0, speed]]
                 if ref_gsi not in ref_sols:  # New solution, add to the list
                     kidx = len(sols)
                     ref_sols[ref_gsi] = kidx
