@@ -2498,6 +2498,29 @@ namespace
         hipblasLtMatmulMatrixScale_t scaleB = kBlk32x8;
         // False leaves the B scale mode at its default.
         bool setScaleB = true;
+        // A device pointer for the D scale and for the D amax, none if false.
+        bool setScaleD = false;
+        bool setAmaxD  = false;
+        // A in HIPBLASLT_ORDER_COL16_4R16, the only layout the tuned solutions serve.
+        bool swizzleA = false;
+
+        // A swizzled-A problem at a tuned size. A count above zero does not tell a tuned solution
+        // from the untuned fallback, so the asserts only show that swizzled A has kernels at all;
+        // every negative assert is paired with this problem as a positive control.
+        static Block32x32Problem tunedSwizzledA()
+        {
+            Block32x32Problem p;
+            p.m        = 1152;
+            p.n        = 32;
+            p.k        = 5120;
+            p.swizzleA = true;
+            return p;
+        }
+
+        hipblasLtOrder_t orderA() const
+        {
+            return swizzleA ? HIPBLASLT_ORDER_COL16_4R16 : HIPBLASLT_ORDER_COL;
+        }
     };
 
     // A GEMM with the given scale modes, through the heuristic and hipblasLtMatmul.
@@ -2528,6 +2551,14 @@ namespace
                 GTEST_SKIP() << "no HIP device";
         }
 
+        // Only gfx950 carries the 2D logic; elsewhere a valid problem has no algorithm to count.
+        static bool isGfx950()
+        {
+            hipDeviceProp_t props;
+            EXPECT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
+            return std::string(props.gcnArchName).find("gfx950") != std::string::npos;
+        }
+
         // hipblasLtMatmul without an algo runs the heuristic first, so an invalid problem is
         // refused before any kernel runs. A valid pair is not launched: the buffers are blank.
         Result run(const Block32x32Problem& p, bool launch = true) const
@@ -2556,6 +2587,21 @@ namespace
                 EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, p.scaleB),
                           HIPBLAS_STATUS_SUCCESS);
 
+            // The pointers are only read by a launch, which these problems never reach.
+            void* const scalePointer = reinterpret_cast<void*>(size_t(0x1000));
+            if(p.setScaleD)
+                EXPECT_EQ(hipblasLtMatmulDescSetAttribute(desc,
+                                                          HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER,
+                                                          &scalePointer,
+                                                          sizeof(scalePointer)),
+                          HIPBLAS_STATUS_SUCCESS);
+            if(p.setAmaxD)
+                EXPECT_EQ(hipblasLtMatmulDescSetAttribute(desc,
+                                                          HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER,
+                                                          &scalePointer,
+                                                          sizeof(scalePointer)),
+                          HIPBLAS_STATUS_SUCCESS);
+
             const bool                    transA = p.opA != HIPBLAS_OP_N;
             const bool                    transB = p.opB != HIPBLAS_OP_N;
             hipblasLtMatrixLayout_t       la = nullptr, lb = nullptr, lcd = nullptr;
@@ -2577,6 +2623,10 @@ namespace
                                   decltype(&hipblasLtMatrixLayoutDestroy)>
                 ownA(la, &hipblasLtMatrixLayoutDestroy), ownB(lb, &hipblasLtMatrixLayoutDestroy),
                 ownCD(lcd, &hipblasLtMatrixLayoutDestroy);
+            const int32_t orderA = p.orderA();
+            EXPECT_EQ(hipblasLtMatrixLayoutSetAttribute(
+                          la, HIPBLASLT_MATRIX_LAYOUT_ORDER, &orderA, sizeof(orderA)),
+                      HIPBLAS_STATUS_SUCCESS);
 
             hipblasLtMatmulPreference_t pref = nullptr;
             EXPECT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
@@ -2661,7 +2711,7 @@ namespace
             float alpha = 1.0f, beta = 0.0f;
             inputs.setAlpha(&alpha);
             inputs.setBeta(&beta);
-            result.setProblem = gemm.setProblem(p.m, p.n, p.k, 1, epilogue, inputs);
+            result.setProblem = setExtProblem(gemm, p, epilogue, inputs);
             if(result.setProblem != HIPBLAS_STATUS_SUCCESS)
                 return result;
 
@@ -2674,6 +2724,35 @@ namespace
         }
 
     private:
+        // The swizzled order is a problem type property, which only the overload with leading
+        // dimensions takes; a swizzled operand ignores its leading dimension, so it equals K.
+        static hipblasStatus_t setExtProblem(hipblaslt_ext::Gemm&         gemm,
+                                             const Block32x32Problem&     p,
+                                             hipblaslt_ext::GemmEpilogue& epilogue,
+                                             hipblaslt_ext::GemmInputs&   inputs)
+        {
+            if(!p.swizzleA)
+                return gemm.setProblem(p.m, p.n, p.k, 1, epilogue, inputs);
+            hipblaslt_ext::GemmProblemType type(
+                p.opA, p.opB, p.typeA, p.typeB, p.typeD, p.typeD, HIPBLAS_COMPUTE_32F);
+            type.setOrderA(p.orderA());
+            return gemm.setProblem(p.m,
+                                   p.n,
+                                   p.k,
+                                   1,
+                                   p.k,
+                                   p.k,
+                                   p.m,
+                                   p.m,
+                                   p.k * p.m,
+                                   p.k * p.n,
+                                   p.m * p.n,
+                                   p.m * p.n,
+                                   epilogue,
+                                   inputs,
+                                   type);
+        }
+
         // Device memory for A, B, C, D and the scale tensors, all of them at most one byte
         // per element in A and B.
         class Buffer
@@ -2706,7 +2785,7 @@ namespace
 
     // The 32x32 A mode is valid only with the 32x8 mode on B, on every device. hipblasLtMatmul
     // refuses another pair, also a B mode left at its default; the heuristic reports no algorithm
-    // for it instead.
+    // for it instead, and one for the valid pair only where the library has a kernel.
     TEST_F(Block32x32Heuristic, smoke_OnlyThe32x8BPairsWithIt)
     {
         for(hipblasLtMatmulMatrixScale_t scaleB : {kVec32,
@@ -2729,6 +2808,11 @@ namespace
         EXPECT_EQ(unsetB.count, 0);
         EXPECT_EQ(unsetB.matmul, HIPBLAS_STATUS_INVALID_VALUE);
         EXPECT_EQ(runExt(unset).setProblem, HIPBLAS_STATUS_INVALID_VALUE);
+        if(!isGfx950())
+            GTEST_SKIP() << "the 32x32 A scale logic is gfx950 only";
+        const Result valid = run(Block32x32Problem::tunedSwizzledA(), /*launch=*/false);
+        EXPECT_EQ(valid.heuristic, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_GT(valid.count, 0);
     }
 
     // Every documented requirement of the 32x32 A scale that the library can see is refused
@@ -2763,7 +2847,53 @@ namespace
         }
     }
 
-    // M is free: it need not be a multiple of 32, so the problem passes validation.
+    // The 1020 solutions exist for a BF16 C and D only, while unswizzled 1001 also has FP16 and
+    // FP32 ones. Another D type is valid for the library, so it is refused for want of a solution,
+    // not as an invalid value: setProblem accepts it and the heuristic finds nothing.
+    TEST_F(Block32x32Heuristic, smoke_OnlyBF16OutputHasSolutions)
+    {
+        if(!isGfx950())
+            GTEST_SKIP() << "the 32x32 A scale logic is gfx950 only";
+        const Block32x32Problem control = Block32x32Problem::tunedSwizzledA();
+        EXPECT_GT(run(control, /*launch=*/false).count, 0);
+        EXPECT_GT(runExt(control).count, 0);
+        for(hipDataType typeD : {HIP_R_16F, HIP_R_32F})
+        {
+            SCOPED_TRACE(static_cast<int>(typeD));
+            Block32x32Problem p = control;
+            p.typeD             = typeD;
+            const Result result = run(p);
+            EXPECT_EQ(result.heuristic, HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(result.count, 0);
+            EXPECT_EQ(result.matmul, HIPBLAS_STATUS_NOT_SUPPORTED);
+            const ExtResult ext = runExt(p);
+            EXPECT_EQ(ext.setProblem, HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(ext.count, 0);
+        }
+    }
+
+    // The 1020 solutions take no D scale and no D amax, as the 1001 ones in the same logic
+    // family do not.
+    TEST_F(Block32x32Heuristic, smoke_ScaleDAndAmaxDHaveNoSolutions)
+    {
+        if(!isGfx950())
+            GTEST_SKIP() << "the 32x32 A scale logic is gfx950 only";
+        EXPECT_GT(run(Block32x32Problem::tunedSwizzledA(), /*launch=*/false).count, 0);
+        for(bool amax : {false, true})
+        {
+            SCOPED_TRACE(amax);
+            Block32x32Problem p = Block32x32Problem::tunedSwizzledA();
+            p.setScaleD         = !amax;
+            p.setAmaxD          = amax;
+            const Result result = run(p);
+            EXPECT_EQ(result.heuristic, HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(result.count, 0);
+            EXPECT_EQ(result.matmul, HIPBLAS_STATUS_NOT_SUPPORTED);
+        }
+    }
+
+    // M is free: it need not be a multiple of 32, so these problems pass validation. They are not
+    // tuned sizes, so only the tuned problem is checked for a solution.
     TEST_F(Block32x32Heuristic, smoke_AnyMIsNotRefused)
     {
         for(auto [m, k] : {std::pair<int64_t, int64_t>{128, 128}, {33, 256}, {1, 256}})
@@ -2776,6 +2906,11 @@ namespace
             EXPECT_EQ(result.heuristic, HIPBLAS_STATUS_SUCCESS);
             EXPECT_EQ(runExt(p).setProblem, HIPBLAS_STATUS_SUCCESS);
         }
+        if(!isGfx950())
+            GTEST_SKIP() << "the 32x32 A scale logic is gfx950 only";
+        const Block32x32Problem tuned = Block32x32Problem::tunedSwizzledA();
+        EXPECT_GT(run(tuned, /*launch=*/false).count, 0);
+        EXPECT_GT(runExt(tuned).count, 0);
     }
 
 #if defined(CODE_COVERAGE) && !defined(_WIN32)

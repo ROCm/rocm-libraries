@@ -74,6 +74,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/fp_emulation_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fp6_tile128x4_args_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/mxfp8_swizzle_args_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/mxfp8_null_ab_alpha0_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/handwritten_algo_reuse_gtest.cpp
 )
 
