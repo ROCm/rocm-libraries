@@ -221,7 +221,8 @@ predicates, dispatch loss includes any throughput lost to band routing.
 ## Statistics
 
 Kintsugi computes each statistic from the per-size throughput losses `r`, both overall and for each
-regime.
+regime. For these statistics, it [merges](shape-sampling.md#regime-statistics) batched regimes that
+have fewer than 20 sizes in the sample.
 
 | Statistic | Definition |
 |---|---|

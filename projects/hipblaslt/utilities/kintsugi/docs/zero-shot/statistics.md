@@ -29,8 +29,9 @@ Origami's latency model and MAC (vector) kernels with the advisor's roofline mod
 Kintsugi uses geometric means to compute search fitness and aggregate GPU evaluation results. Ratios
 multiply, so a 2x win and a 0.5x loss cancel.
 
-Kintsugi proposes sizes in log space, which gives every octave of an axis equal weight before
-rounding. The joint limits, duplicate removal, and boundary strata then change the
+Kintsugi proposes M, N, and K in log space, which gives every octave of an axis equal weight before
+rounding, and draws the batch count from the [batch marginal](shape-sampling.md#batch-marginal).
+The joint limits, duplicate removal, and boundary strata then change the
 [sample](shape-sampling.md), so the accepted sizes are not exactly log-uniform.
 
 A library used without tuning must perform well across the full range of sizes, so Kintsugi sets

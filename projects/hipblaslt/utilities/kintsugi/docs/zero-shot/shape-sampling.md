@@ -79,8 +79,8 @@ target GPU.
 ## Sobol draws
 
 The sampler draws M, N, K, and the batch count together from a scrambled, seeded Sobol sequence. It
-maps each coordinate `u` in the unit interval to a size on the corresponding axis with this
-expression.
+maps each coordinate `u` in the unit interval to a value of M, N, or K with this expression. The
+batch count follows the [batch marginal](#batch-marginal) instead.
 
 ```
 round(exp(log(lo) + u * (log(hi) - log(lo))))
@@ -93,7 +93,40 @@ allowed for that axis when the other three are at their minimum values.
 
 If a proposal violates a joint limit, the sampler rejects it and draws again. It never clamps a
 proposal to the limit. Rejection and the later removal of duplicates change the marginal
-distribution of each axis, so the accepted sizes are not exactly log-uniform.
+distribution of M, N, and K, so the accepted sizes are not exactly log-uniform.
+
+## Batch counts
+
+The API accepts a batch count up to `2^31 - 1`, but applications use a small part of that range. A
+log-uniform draw over the whole range would give most sizes a batch count that no application uses
+and would make a single GEMM a rare draw, so the batch count has rules of its own.
+
+### Batch buckets
+
+`shapes.batch_bucket(batch)` returns the bucket of a batch count, which is `1`, `2-8`, `9-64`,
+`65-1024`, or `above 1024`. The regimes, the batch strata, the library record, and the evaluation
+manifest all group batch counts by these five buckets.
+
+### Batch marginal
+
+Every Sobol sample divides its draws among the parts that `shapes.batch_parts` returns.
+
+- Half the draws are single GEMMs, because a single GEMM is the most common call.
+- One draw in 32 has a batch count above 131,072, up to the limit of the domain. These draws keep
+  the batch limit of the API, the launch-grid limits, and the memory budget exercised.
+- The other draws are log-uniform from 2 to 131,072, which is the first power of two above the
+  batch counts that product problem sets use. They form one part for each batched bucket, and each
+  part receives the share of its octaves.
+
+Each part receives a whole number of draws in proportion to its share. A sample of 512 draws
+contains 256 single GEMMs, 37, 43, 58, and 102 batched sizes from the smallest bucket up, and 16
+sizes beyond 131,072. The sampler spreads each part evenly over the sample, so the first sizes of a
+sample follow the marginal too.
+
+Within a part, the sampler proposes M, N, and K up to the largest value that fits beside the
+smallest batch count of the part, so a batched part proposes matrices that its batch counts can
+hold. If the domain does not reach a part, the other parts share its draws. If a part holds too few
+sizes, the part with the next smaller batch counts receives its draws.
 
 ## Boundary strata
 
@@ -107,18 +140,39 @@ profile.
 | Stratum | Proposed sizes |
 |---|---|
 | `tiny_m`, `tiny_n` | The named dimension takes each of the values 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, and 33 in turn. The other two dimensions range from 64 to 32,768, and the batch count is at most `N_CU`. |
-| `prime` | The sampler uses a seeded random number generator to choose M, N, and K from the primes below 16,384. The batch count is one. |
+| `prime` | The sampler uses a seeded random number generator to choose M, N, and K from the primes below 16,384. The batch count is one by design, and `batch_prime` is the batched counterpart. |
 | `unaligned` | All three dimensions are odd and range from 65 to 16,383, and the batch count is at most `N_CU`. |
 | `long_k` | M and N are at most 1,024, K ranges from 8,192 to 65,536, and the batch count is at most `N_CU`. |
 | `short_k` | M and N range from 1,024 to 32,768, K is at most 128, and the batch count is at most `N_CU`. |
 | `skinny_m`, `skinny_n` | One output dimension is at most 64, and the other ranges from 2,048 to 32,768. K ranges from 256 to 16,384, and the batch count is at most `N_CU`. |
-| `large_square` | M and N have the same value `s` between 2,048 and 16,384. K ranges from `floor(s / 2)` to `floor(3 * s / 2)`, and the batch count is one. |
-| `large_<axes>` | There is one stratum for every non-empty set of large axes, from `large_m` to `large_m_n_k_batch`. An axis is large if its value exceeds 32,768 for M or N, 65,536 for K, or one for batch. Each named axis ranges up to its limit. Any unnamed dimension is at most 128, and the batch count is one unless batch is a named axis. |
+| `large_square` | M and N have the same value `s` between 2,048 and 16,384. K ranges from `floor(s / 2)` to `floor(3 * s / 2)`. The batch count is one by design, and `batch_large_square` is the batched counterpart. |
+| `large_<axes>` | There is one stratum for every non-empty set of large axes, from `large_m` to `large_m_n_k_batch`. An axis is large if its value exceeds 32,768 for M or N, 65,536 for K, or 1,024 for batch. Each named axis ranges up to its limit. Any unnamed dimension is at most 128, and the batch count is at most 8 unless batch is a named axis. |
 | `batch_saturation` | The batch count ranges from `N_CU - 1` to `N_CU + 1`. M and N are at most 128, and K varies. |
+| `batch_tile_saturation` | M and N are at least 129, so the matrix has several tiles of 128 and at most half of `N_CU`. The batch count is the one at which the tiles fill the compute units, one below it, or one above it, in turn. |
+| `batch_2_8`, `batch_9_64`, `batch_65_1024`, `batch_above_1024` | There is one stratum for every batched bucket, and its batch counts stay in that bucket. `batch_above_1024` ends at 131,072. Each stratum shares its draws in turn among the six size classes listed below the table. |
+| `batch_power_of_two` | The batch count is a power of two from 2 to 131,072. M, N, and K range from 16 to 8,192. |
+| `batch_prime` | The batch count is a prime from 2 to 131,071. M, N, and K are primes from 17 to 8,209. |
+| `batch_large_square` | The sizes are those of `large_square`, with a batch count from 2 to 64. |
 | `epilogue_only` | K is 0, M and N are at most 32,768, and the batch count is at most `N_CU`. |
 
 `shapes.py` derives the 15 `large_<axes>` strata from the list of four axes. A test independently
-enumerates all non-empty subsets to catch a missing combination.
+enumerates all non-empty subsets to catch a missing combination. `large_batch` covers the extreme
+batch counts, from 1,025 up to the limit of the domain. A stratum that combines a large batch with
+two large matrix axes needs more memory than a device has, so a domain with a device's memory
+records it as excluded.
+
+Each of the four bucket strata shares its draws in turn among six size classes. With fewer draws
+than classes, the first classes receive them. In the `tiny` and `skinny` classes, the short side
+alternates between M and N.
+
+- In the `general` class, each dimension ranges from 16 to 8,192.
+- In the `cube` class, M, N, and K have the same value between 16 and 8,192.
+- In the `unaligned` class, all three dimensions are odd and range from 65 to 8,191.
+- In the `tiny` class, one output dimension ranges from 1 to 33, and the other and K range from 64
+  to 8,192.
+- In the `skinny` class, one output dimension is at most 64, the other ranges from 2,048 to 32,768,
+  and K ranges from 256 to 16,384.
+- In the `long_k` class, M and N are at most 1,024, and K ranges from 8,192 to 65,536.
 
 In the `prime` stratum, M, N, and K share an upper bound when the domain has no floor or when every
 axis has a minimum of 2 or less. That bound is the smaller of 16,383 and the side of the largest
@@ -128,7 +182,9 @@ draws the primes one dimension at a time.
 
 Kintsugi records the reason for every stratum that the domain excludes. A stratum whose lower bounds
 already exceed a limit appears in `sizes.excluded_strata` with that reason. When only some of the
-values of `tiny_m` or `tiny_n` fit, the domain record identifies the first excluded value. A floor
+values of `tiny_m` or `tiny_n` fit, the domain record identifies the first excluded value. When a
+bucket stratum cannot hold a size class, the record names the stratum and the class, as in
+`batch_65_1024 skinny`. A floor
 adds [rules of its own](size-domain-floor.md#effect-on-the-boundary-strata) for strata that start
 below the smallest size that a kernel reads.
 
@@ -156,6 +212,7 @@ worst-case, and final test samples.
 The library record keeps every size that the search passed to its scorer.
 
 - `sizes.splits` contains the four fixed splits as tuples, in the axis order of `sizes.axes`.
+- `sizes.batch_buckets` counts the sizes of each fixed split by [batch bucket](#batch-buckets).
 - Each round stores the dense and local points of its worst-case search in `worst_case_sizes` and
   the sizes that it added to the training split in `feedback_sizes`.
 - `sizes.probes` contains the sizes scored outside the splits and rounds, including the
@@ -172,7 +229,8 @@ often those sizes occur in deployment.
 
 ## Regimes
 
-A regime label has four fields separated by slashes, as in `balanced/compute/single/saturated`.
+A regime label has four fields separated by slashes, as in `balanced/compute/1/saturated` for a
+single GEMM or `balanced/memory/9-64/starved` for a batched one.
 Kintsugi uses the regime label for the MAP-Elites niches and selection groups that
 [Selection](selection.md) describes. The selection check reports a separate row for each regime.
 
@@ -181,9 +239,31 @@ Kintsugi uses the regime label for the MAP-Elites niches and selection groups th
 - Kintsugi compares arithmetic intensity (`2 * M * N * K * batch` divided by the total operand
   bytes) with the device ridge (peak throughput divided by memory bandwidth). The intensity is
   `memory` below one quarter of the ridge, `compute` at or above the ridge, and `mixed` in between.
-- The batch class is `single` for a batch count of one and `batched` otherwise.
+- The batch field is the [batch bucket](#batch-buckets) of the size.
 - The grid is `saturated` if `ceil(M / 128) * ceil(N / 128) * batch` is at least `N_CU`, the
   compute-unit count of the scorer's profile, and `starved` otherwise.
+
+A library has one niche for each batch bucket of each aspect, intensity, and grid class that its
+training sizes reach, so a kernel that is best at a batch count of 4 and one that is best at 4,000
+stay apart.
+
+### Regime statistics
+
+A 95th percentile needs about 20 sizes to differ from the largest value, and the buckets split the
+batched sizes of a sample four ways. For the statistics of a sample, `shapes.pooled` therefore
+merges batched regimes until each has 20 sizes.
+
+- The batched regimes that share an aspect, an intensity, and a grid class differ only in their
+  bucket. The merge takes them in order of their number of sizes, smallest first.
+- The merge stops when the merged regime has 20 sizes or contains every batched size of the class.
+  The merged regime has `batched` in place of a bucket, as in `tall/memory/batched/saturated`.
+- A regime that the merge does not need keeps its bucket, and a regime of single GEMMs is never
+  merged.
+
+A regime of batched sizes then has fewer than 20 sizes only when all the batched sizes of its
+aspect, intensity, and grid class are fewer than 20. The merge depends on the sample, so a regime
+can keep its bucket on the training sizes and be merged on the unseen sizes. The niches are not
+merged. The per-regime rows of a round carry the names that the statistics used.
 
 ## Evaluation sizes
 
@@ -195,8 +275,9 @@ The [evaluation runbook](runbook-evaluation.md) contains the command that draws 
 
 For each library, Kintsugi draws a fresh sample from the recorded domain subject to two caps.
 `max_mnk` bounds `batch * M * N * K`, and `max_elements` bounds `batch * (M * K + K * N + M * N)`.
-The samplers apply both caps as they draw log-uniform Sobol points and sample the boundary strata,
-so they never discard a draw later for exceeding a cap.
+The samplers apply both caps as they draw Sobol points and sample the boundary strata, so they
+never discard a draw later for exceeding a cap. The Sobol points follow the
+[batch marginal](#batch-marginal), so half of them are single GEMMs.
 
 To build the fresh sample, Kintsugi reads the [recorded sizes](#splits) of every search in the job
 and excludes any size that a search sent to its scorer. If the freeze lacks a library record or the
@@ -216,9 +297,11 @@ A known failing size is never a fresh case, and the evaluation summarizes the tw
 separately.
 
 The manifest stored with `sizes.json` uses schema `kintsugi.challenge-manifest/4` and lists the
-number of cases in each sample, both per library and across the job. It also reports how many
-`known_failing` sizes each library recorded and how many Kintsugi kept for evaluation. For each
-library and stratum, the manifest counts the fresh draws that were requested, made, dropped as
+number of cases in each sample, both per library and across the job. It counts the cases of each
+sample by [batch bucket](#batch-buckets) under `batch_buckets`, and
+`evaluation.speedup_by_batch_bucket` summarizes the measured cases of each bucket. It also reports
+how many `known_failing` sizes each library recorded and how many Kintsugi kept for evaluation. For
+each library and stratum, the manifest counts the fresh draws that were requested, made, dropped as
 duplicates, dropped because a search had already scored the size, and kept. If the domain or a cap
 rules out a stratum, the manifest records why.
 
