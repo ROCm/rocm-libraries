@@ -247,8 +247,7 @@ void testing_spvv_extra(const Arguments& arg)
     // exact result of nnz shows that the kernel terminated and counted every
     // element. The int32 compute type holds that sum exactly.
     using I = int32_t;
-    using X = int8_t;
-    using Y = int8_t;
+    using V = int8_t;
     using T = int32_t;
 
     const I nnz = std::numeric_limits<I>::max();
@@ -261,17 +260,15 @@ void testing_spvv_extra(const Arguments& arg)
 
     hipStream_t stream = handle.get_stream();
 
+    // Both inputs are read-only and contain only ones. Share their full-length
+    // storage so the dense vector has the right size without another 2 GiB.
     device_vector<I> dx_ind(nnz);
-    device_vector<X> dx_val(nnz);
-    device_vector<Y> dy(1);
-
-    // Every index is 0, so y only needs one entry.
+    device_vector<V> ones(nnz);
     CHECK_HIP_ERROR(hipMemset(dx_ind, 0, sizeof(I) * nnz));
-    CHECK_HIP_ERROR(hipMemset(dx_val, 1, sizeof(X) * nnz));
-    CHECK_HIP_ERROR(hipMemset(dy, 1, sizeof(Y)));
+    CHECK_HIP_ERROR(hipMemset(ones, 1, sizeof(V) * nnz));
 
-    rocsparse_local_spvec x(nnz, nnz, dx_ind, dx_val, get_indextype<I>(), base, get_datatype<X>());
-    rocsparse_local_dnvec y(1, dy, get_datatype<Y>());
+    rocsparse_local_spvec x(nnz, nnz, dx_ind, ones, get_indextype<I>(), base, get_datatype<V>());
+    rocsparse_local_dnvec y(nnz, ones, get_datatype<V>());
 
     T hdot = static_cast<T>(0);
 

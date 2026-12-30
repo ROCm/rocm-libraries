@@ -40,7 +40,6 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_ricap` reads `permutationTensor` in place when it is in device memory.
 - HIP `rppt_channel_dropout` now processes exactly `n` images. Previously it launched work for the handle's full batch size.
 - HIP `rppt_resize`, `rppt_resize_crop_mirror`, `rppt_resize_mirror_normalize` and `rppt_pixelate` now process exactly `n` images. Previously they launched work for the handle's full batch size.
-- HIP `rppt_resize_mirror_normalize` no longer clamps F16 and F32 output to the image range, like HOST.
 - `rppt_pixelate` no longer uses `intermediateScratchBufferPtr`, which may now be null, and no longer blocks the host on HIP.
 - HOST `rppt_add_scalar`, `rppt_subtract_scalar`, `rppt_multiply_scalar`, `rppt_fused_multiply_add_scalar` and `rppt_flip_voxel` now split a single volume's rows across the handle's threads. Batches still run one volume per thread.
 - The same five voxel ops clip their ROIs to the volume, and a null ROI tensor means the full volume. They return `RPP_ERROR_INVALID_ARGUMENTS` for a null parameter tensor. The scalar ops return `RPP_ERROR_INVALID_DST_CHANNELS` when source and destination channel counts differ. `rppt_flip_voxel` returns `RPP_ERROR_INVALID_SRC_CHANNELS` or `RPP_ERROR_INVALID_DST_CHANNELS` when the channel count is not 1 or 3, and `RPP_ERROR_LAYOUT_MISMATCH` when source and destination layouts differ.
@@ -52,6 +51,8 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_shot_noise` samples each value by inverting its Poisson distribution when the rate is below 4, and from a skew-corrected normal approximation above that, on both backends. A factor of 0 leaves pixels unchanged, except that F16 and F32 values outside [0, 1] are now clamped.
 - `rppt_gaussian_noise` and `rppt_gaussian_noise_voxel` return `RPP_ERROR_INVALID_ARGUMENTS` for a negative mean or standard deviation, as their documented ranges require.
 - HIP `rppt_gaussian_noise`, `rppt_shot_noise` and `rppt_salt_and_pepper_noise` now process exactly `n` images. Previously they launched work for the handle's full batch size.
+- `rppt_resize_mirror_normalize` no longer clamps F16 and F32 output to [0,1] on HOST or HIP, so values outside that range are preserved. Callers that relied on the clamp now get negative values where they used to get 0. U8 and I8 output still saturates.
+- A 2D ROI that extends past the image is now clipped to its overlap with the image. Previously, many ops moved a negative origin to 0 and kept the width and height, so they processed pixels outside the requested region.
 
 ### Resolved issues
 
