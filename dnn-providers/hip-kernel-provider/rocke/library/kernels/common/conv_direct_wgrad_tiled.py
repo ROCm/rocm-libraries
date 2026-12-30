@@ -263,10 +263,6 @@ class DirectWgradTiledSpec:
     # element by element. Needs Wo % 8 == 0 (whole 16-byte chunks per 8
     # columns), which the launch planner checks.
     kpk: bool = False
-    # One wave per SIMD: the wave has the whole register file, so its tile can
-    # hold up to 81 accumulator quads (a 48 x 48 tile at 3x3), whose MFMAs per
-    # fragment read are the most of any tile here.
-    solo: bool = False
 
     def __post_init__(self) -> None:
         # Every flag is refused unless it is exactly a bool: read by
@@ -444,8 +440,6 @@ class DirectWgradTiledSpec:
             flags[f"kd{self.kd}"] = True
         if self.kpk:
             flags["kpk"] = True
-        if self.solo:
-            flags["so"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -592,9 +586,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "wave tile wider than the group's channels"
     if spec.pk16 and spec.n_splits() > _PK16_MAX_SPLITS:
         return False, f"pk16 sums its splits in fp16: at most {_PK16_MAX_SPLITS}"
-    acc_max = 324 if spec.solo else 192
-    if spec.acc_vgprs() > acc_max:
-        return False, f"accumulators need {spec.acc_vgprs()} VGPRs (> {acc_max})"
+    if spec.acc_vgprs() > 192:
+        return False, f"accumulators need {spec.acc_vgprs()} VGPRs (> 192)"
     if spec.slab and (spec.one_split or spec.dw16 or spec.pk16):
         return False, "slab stores fp32 partials: not with one_split / dw16 / pk16"
     if spec.cw and not spec.slab:
@@ -825,7 +818,7 @@ def build_direct_wgrad_tiled(
     # Separate scopes per row buffer, or the waitcnt pass drains the DMA ring.
     b.kernel.attrs["lds_alias_scopes"] = True
     # Two waves per SIMD: the register budget the 32x32 tile is sized for.
-    b.kernel.attrs["waves_per_eu"] = (1, 1) if spec.solo else (2, 8)
+    b.kernel.attrs["waves_per_eu"] = (2, 8)
     params = emit_direct_params(
         b, direction="wgrad", io_type=io_type, d16=spec.dw16, d16_atomic=spec.pk16
     )
