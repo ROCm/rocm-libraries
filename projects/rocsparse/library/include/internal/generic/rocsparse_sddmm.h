@@ -225,6 +225,7 @@ rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
 *  \note
 *  If \f$\beta == 0\f$, the values of \f$C\f$ are not read and do not need to be initialized.
 *  Only the sparsity pattern of \f$C\f$ is used.
+*  If \f$\alpha == 0\f$, the values of \f$A\f$ and \f$B\f$ do not affect \f$C\f$.
 *
 *  \note
 *  This routine supports execution in a hipGraph context only when \p alg == \ref rocsparse_sddmm_alg_default.

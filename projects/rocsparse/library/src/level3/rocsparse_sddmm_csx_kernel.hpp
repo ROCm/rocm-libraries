@@ -134,7 +134,19 @@ namespace rocsparse
 
                 if(slid == NTHREADS_PER_DOTPRODUCT - 1)
                 {
-                    if(beta == static_cast<T>(0))
+                    if(alpha == static_cast<T>(0))
+                    {
+                        // As in BLAS, A and B do not contribute when alpha is zero.
+                        if(beta == static_cast<T>(0))
+                        {
+                            csx_val[at] = static_cast<T>(0);
+                        }
+                        else
+                        {
+                            csx_val[at] = rocsparse::fma<T>(beta, csx_val[at], static_cast<T>(0));
+                        }
+                    }
+                    else if(beta == static_cast<T>(0))
                     {
                         csx_val[at] = alpha * sum;
                     }
@@ -172,7 +184,19 @@ namespace rocsparse
 
                 if(slid == NTHREADS_PER_DOTPRODUCT - 1)
                 {
-                    if(beta == static_cast<T>(0))
+                    if(alpha == static_cast<T>(0))
+                    {
+                        // As in BLAS, A and B do not contribute when alpha is zero.
+                        if(beta == static_cast<T>(0))
+                        {
+                            csx_val[at] = static_cast<T>(0);
+                        }
+                        else
+                        {
+                            csx_val[at] = rocsparse::fma<T>(beta, csx_val[at], static_cast<T>(0));
+                        }
+                    }
+                    else if(beta == static_cast<T>(0))
                     {
                         csx_val[at] = alpha * sum;
                     }

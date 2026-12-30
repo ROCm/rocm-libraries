@@ -254,6 +254,7 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
 *  \note
 *  If \f$\beta == 0\f$, the values of \f$C\f$ are not read and do not need to be initialized.
 *  Only the sparsity pattern of \f$C\f$ is used.
+*  If \f$\alpha == 0\f$, the values of \f$A\f$ and \f$B\f$ do not affect \f$C\f$.
 *
 *  @param[in]
 *  handle       handle to the hipSPARSE library context queue.

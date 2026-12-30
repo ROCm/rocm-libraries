@@ -110,7 +110,19 @@ namespace rocsparse
 
         if(local_thread_index == NTHREADS_PER_DOTPRODUCT - 1)
         {
-            if(beta == static_cast<T>(0))
+            if(alpha == static_cast<T>(0))
+            {
+                // As in BLAS, A and B do not contribute when alpha is zero.
+                if(beta == static_cast<T>(0))
+                {
+                    coo_val[innz] = static_cast<T>(0);
+                }
+                else
+                {
+                    coo_val[innz] = rocsparse::fma<T>(beta, coo_val[innz], static_cast<T>(0));
+                }
+            }
+            else if(beta == static_cast<T>(0))
             {
                 coo_val[innz] = alpha * sum;
             }
