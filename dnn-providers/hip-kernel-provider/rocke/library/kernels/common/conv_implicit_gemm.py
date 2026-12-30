@@ -515,6 +515,14 @@ class ImplicitGemmConvSpec:
     # ``out_nchw`` (a vector never crosses an image). Tagged ``onchw<v>``.
     # Default 0: every existing config keeps its IR and name.
     out_nchw: int = 0
+    # 3-D only: bake the problem's Z, Y, X, cpg and its stride-1, undilated,
+    # unpadded filter instead of reading them from the kernargs (which keep
+    # their layout). The k decode is then constant arithmetic, no tap needs an
+    # image bounds test and A's address splits into a row part and a k part, as
+    # on the 2-D path; the kernel serves only problems with that filter. Tagged
+    # ``ff<Z>x<Y>x<X>c<cpg>``. Default False: every existing config keeps its IR
+    # and name.
+    fixed_filter: bool = False
 
     def __post_init__(self) -> None:
         # Every flag changes the emitted kernel or its name, so a non-bool
@@ -637,6 +645,7 @@ class ImplicitGemmConvSpec:
                 # and only when set, so every existing name is unchanged.
                 "tf32": self.data.is_tf32,
                 f"onchw{self.out_nchw}": self.out_nchw > 0,
+                f"ff{p.Z}x{p.Y}x{p.X}c{p.cpg}": self.fixed_filter,
             },
         )
 
@@ -699,6 +708,9 @@ class ImplicitGemmConvSpec:
         _gm_ok, _gm_why = fwd_group_merge_available(self)
         if not _gm_ok:
             raise ValueError(_gm_why)
+        _ff_why = _fwd_fixed_filter_conflict(self)
+        if _ff_why:
+            raise ValueError(_ff_why)
 
     def effective_lds_layout(self) -> LdsLayout:
         if self.lds_layout is not None:
@@ -1283,6 +1295,9 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
         why = _fwd_out_nchw_reason(spec, arch)
         if why:
             return False, why
+    why = _fwd_fixed_filter_conflict(spec)
+    if why:
+        return False, why
 
     # The tile loaders. An explicit vector width (or the async chunk width the
     # tile admits) has to split the tile evenly over the block's threads; the
@@ -1340,6 +1355,115 @@ def _fwd_out_nchw_reason(spec: ImplicitGemmConvSpec, arch: Optional[str] = None)
     if spec.problem.is_3d:
         return "out_nchw: 2-D only"
     return ""
+
+
+def _fwd_fixed_filter_conflict(spec: ImplicitGemmConvSpec) -> str:
+    """Why ``spec.fixed_filter`` cannot be honoured, or ``""`` if it can."""
+    if not spec.fixed_filter:
+        return ""
+    p = spec.problem
+    if not p.is_3d or p.groups != 1 or spec.group_merge > 1 or p.is_pointwise:
+        return "fixed_filter serves ungrouped 3-D problems with a filter only"
+    if spec.async_dma or spec.pipeline == "wavelet" or spec.split_k != 1:
+        return "fixed_filter: no async_dma, wavelet or split-K"
+    if (
+        (p.sD, p.sH, p.sW) != (1, 1, 1)
+        or (p.dD, p.dH, p.dW) != (1, 1, 1)
+        or (p.pD, p.pH, p.pW) != (0, 0, 0)
+    ):
+        return "fixed_filter: stride 1, no dilation, no padding"
+    try:
+        for d, top in _fixed_filter_divisors(spec):
+            _reciprocal(d, top)
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
+def _fixed_filter_divisors(spec: ImplicitGemmConvSpec) -> List[Tuple[int, int]]:
+    """``(divisor, bound on the dividend)`` of the three k-decode steps."""
+    p = spec.problem
+    # The K loop decodes at most one tile past the reduction.
+    top = p.K_gemm + 2 * spec.tile_k
+    return [
+        (p.cpg, top),
+        (p.X, top // p.cpg + 1),
+        (p.Y, top // (p.cpg * p.X) + 1),
+    ]
+
+
+def _reciprocal(d: int, top: int) -> Tuple[int, int]:
+    """``(mult, shift)`` with ``v // d == v * mult >> shift`` for ``0 <= v < top``."""
+    for shift in range(17, 25):
+        mult = -(-(1 << shift) // d)
+        if top * mult >= 1 << 32 or mult >= 1 << 24:
+            break
+        if all(v * mult >> shift == v // d for v in range(top)):
+            return mult, shift
+    raise ValueError(f"fixed_filter: no 32-bit reciprocal of {d} below {top}")
+
+
+def _fixed_filter_descriptors(
+    b: IRBuilder,
+    spec: ImplicitGemmConvSpec,
+    params,
+    *,
+    block_m_off: Value,
+    block_n_off: Value,
+    k_off_capture: List[Optional[Value]],
+) -> Tuple[Callable, Callable]:
+    """The A and B loader descriptors of ``fixed_filter``: ``(row, col) -> (offset, ok)``.
+
+    ``m = (n, do, ho, wo)`` gives A's row part (the output pixel's first tap),
+    ``k = (z, y, x, c)`` its k part. The filter is packed, so ``k`` is also B's
+    own offset within one output channel.
+    """
+    p = spec.problem
+    k_gemm = b.const_i32(p.K_gemm)
+
+    def fixed_divmod(b_: IRBuilder, v: Value, d: int, top: int):
+        if d == 1:
+            return v, b_.const_i32(0)
+        if d & (d - 1) == 0:
+            q = b_.lshr(v, b_.const_i32(d.bit_length() - 1))
+            return q, b_.land(v, b_.const_i32(d - 1))
+        mult, shift = _reciprocal(d, top)
+        q = b_.lshr(mul_u24(b_, v, b_.const_i32(mult)), b_.const_i32(shift))
+        return q, b_.sub(v, mul_u24(b_, q, b_.const_i32(d)))
+
+    def m_divmod(b_: IRBuilder, v: Value, axis: str):
+        return magic_divmod(
+            b_,
+            v,
+            params[f"p_magic_m_{axis}_mult"],
+            params[f"p_magic_m_{axis}_shift"],
+            params[f"p_{axis}"],
+        )
+
+    def a_descriptor(b_: IRBuilder, row: Value, col: Value):
+        q, wo = m_divmod(b_, b_.add(block_m_off, row), "Wo")
+        q, ho = m_divmod(b_, q, "Ho")
+        n, do = m_divmod(b_, q, "Do")
+        k = b_.add(k_off_capture[0], col)
+        steps = []
+        rest = k
+        for d, top in _fixed_filter_divisors(spec):
+            rest, r = fixed_divmod(b_, rest, d, top)
+            steps.append(r)
+        c, x, y = steps
+        strides = [params[f"p_A_stride_{axis}"] for axis in ("di", "hi", "wi")]
+        off = b_.mul(n, params["p_A_stride_n"])
+        for at in ((do, ho, wo), (rest, y, x)):
+            for v, stride in zip(at, strides):
+                off = b_.add(off, b_.mul(v, stride))
+        return b_.add(off, c), b_.cmp_lt(k, k_gemm)
+
+    def b_descriptor(b_: IRBuilder, row: Value, col: Value):
+        k = b_.add(k_off_capture[0], col)
+        base = b_.mul(b_.add(block_n_off, row), params["p_B_stride_k"])
+        return b_.add(base, k), b_.cmp_lt(k, k_gemm)
+
+    return a_descriptor, b_descriptor
 
 
 def _fwd_tf32_reason(spec: ImplicitGemmConvSpec, arch: Optional[str] = None) -> str:
@@ -2065,6 +2189,19 @@ def _build_implicit_gemm_conv_impl(
     # the K-loop body without recompiling the loaders per iteration.
     # The list is mutated by `emit_load_phase`.
     k_off_capture: List[Optional[Value]] = [None]
+
+    if spec.fixed_filter:
+        if m_index_fn is not None or a_mhw_index_fn is not None:
+            raise ValueError("fixed_filter has its own output-pixel decode")
+        a_descriptor, b_descriptor = _fixed_filter_descriptors(
+            b,
+            spec,
+            params,
+            block_m_off=block_m_off_v,
+            block_n_off=block_n_off_v,
+            k_off_capture=k_off_capture,
+        )
+        c_K_gemm = b.const_i32(p.K_gemm)
 
     if spec.async_dma:
         # Async DRAM -> LDS via `raw_ptr_buffer_load_lds`. Each wave

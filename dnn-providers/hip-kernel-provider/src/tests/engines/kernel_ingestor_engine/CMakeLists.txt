@@ -84,6 +84,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942ConvDgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942ConvDgradMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConv3dDenseGeometry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConv3dIgGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvWgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvWgradLabelPlans.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConv3dWgradGeometry.cpp
