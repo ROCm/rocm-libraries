@@ -3473,6 +3473,241 @@ TEST(DownsampleMXScaleFreeDim, MafKeepsTheFirstScaleOfEachTile)
     }
 }
 
+// -----------------------------------------------------------------------------
+// Re-quantizing FP8 data to the scale of its 2D tile.
+// -----------------------------------------------------------------------------
+using TensileLite::Client::detail::MXFp8Kind;
+
+// Value of a code by its fields, written apart from the client's decoder: E4M3 and E5M2
+// differ in exponent width, bias and special codes only.
+static double fp8Value(uint8_t code, MXFp8Kind kind)
+{
+    int32_t const manBits = kind == MXFp8Kind::E4M3 ? 3 : 2;
+    int32_t const expBits = kind == MXFp8Kind::E4M3 ? 4 : 5;
+    int32_t const bias    = (1 << (expBits - 1)) - 1;
+    int32_t const exp     = (code >> manBits) & ((1 << expBits) - 1);
+    int32_t const man     = code & ((1 << manBits) - 1);
+    double const  mag
+        = exp == 0 ? std::ldexp(static_cast<double>(man) / (1 << manBits), 1 - bias)
+                   : std::ldexp(1.0 + static_cast<double>(man) / (1 << manBits), exp - bias);
+    return (code & 0x80) ? -mag : mag;
+}
+
+static bool fp8IsFinite(uint8_t code, MXFp8Kind kind)
+{
+    return kind == MXFp8Kind::E4M3 ? (code & 0x7F) != 0x7F : (code & 0x7C) != 0x7C;
+}
+
+// Brute-force nearest finite code to the target, ties to the even code, keeping the sign
+// of the original code.
+static uint8_t nearestFp8Code(double target, uint8_t signSource, MXFp8Kind kind)
+{
+    uint8_t const sign   = signSource & 0x80;
+    double const  goal   = std::fabs(target);
+    uint8_t       best   = sign;
+    double        bestEr = std::numeric_limits<double>::infinity();
+    for(int32_t c = 0; c < 128; ++c)
+    {
+        if(!fp8IsFinite(static_cast<uint8_t>(c), kind))
+            continue;
+        double const err = std::fabs(fp8Value(static_cast<uint8_t>(c), kind) - goal);
+        if(err < bestEr || (err == bestEr && c % 2 == 0))
+        {
+            best   = sign | static_cast<uint8_t>(c);
+            bestEr = err;
+        }
+    }
+    return best;
+}
+
+static uint8_t expectedRequantizedCode(uint8_t code, int32_t delta, MXFp8Kind kind)
+{
+    if(!fp8IsFinite(code, kind))
+        return code;
+    return nearestFp8Code(std::ldexp(fp8Value(code, kind), -delta), code, kind);
+}
+
+static std::vector<MXFp8Kind> const fp8Kinds{MXFp8Kind::E4M3, MXFp8Kind::E5M2};
+
+TEST(RequantizeMXFp8, CodeMatchesNearestValueForEveryCodeAndShift)
+{
+    using TensileLite::Client::detail::requantizeMXFp8Code;
+    for(MXFp8Kind kind : fp8Kinds)
+        for(int32_t delta = 0; delta <= 30; ++delta)
+            for(int32_t c = 0; c < 256; ++c)
+            {
+                uint8_t const code = static_cast<uint8_t>(c);
+                EXPECT_EQ(requantizeMXFp8Code(code, delta, kind),
+                          expectedRequantizedCode(code, delta, kind))
+                    << "kind=" << static_cast<int32_t>(kind) << " delta=" << delta << " code=" << c;
+            }
+}
+
+// Hand-computed anchors for the brute-force oracle above, which the full sweep trusts.
+TEST(RequantizeMXFp8, AShiftOfOneExactlyHalvesNormalValues)
+{
+    using TensileLite::Client::detail::requantizeMXFp8Code;
+    // 1.0 is 0x38 in E4M3 and 0x3C in E5M2; half of it is one exponent step lower.
+    EXPECT_EQ(requantizeMXFp8Code(0x38, 1, MXFp8Kind::E4M3), 0x30);
+    EXPECT_EQ(requantizeMXFp8Code(0xB8, 1, MXFp8Kind::E4M3), 0xB0);
+    EXPECT_EQ(requantizeMXFp8Code(0x3C, 1, MXFp8Kind::E5M2), 0x38);
+}
+
+// Own scales of a 5-row free dimension with 2-row tiles and three K blocks (the last one
+// partial). The byte-wise tile maximum makes a NaN scale win its tile: row 2 has a NaN scale
+// at K block 0, so tile 1 is NaN there and rows 2 and 3 are skipped; row 4 is alone in tile 2
+// with a NaN scale at K block 2, so it is skipped there. Elsewhere rows below the tile maximum
+// (such as row 0 in tile 0) are re-quantized.
+static constexpr size_t  reqFree = 5, reqTile = 2, reqKExtent = 70, reqBlock = 32, reqBlocks = 3;
+static constexpr uint8_t ownScales[reqFree][reqBlocks]
+    = {{120, 127, 100}, {125, 127, 130}, {0xFF, 127, 127}, {127, 126, 129}, {110, 127, 0xFF}};
+
+// The tile scale a caller (downsampleMXScaleFreeDim) writes: the byte-wise group maximum.
+static uint8_t tileScaleOf(size_t tile, size_t kb)
+{
+    uint8_t best = 0;
+    for(size_t f = tile * reqTile; f < std::min(reqFree, (tile + 1) * reqTile); ++f)
+        best = std::max(best, ownScales[f][kb]);
+    return best;
+}
+
+// Runs the row-level function on a padded buffer and checks every byte against the
+// brute-force expectation computed from the plain (f, k) indices.
+static void checkRequantizeRowLevel(bool kFast, MXFp8Kind kind)
+{
+    using TensileLite::Client::detail::requantizeMXFp8ToTileScales;
+    constexpr size_t tiles  = (reqFree + reqTile - 1) / reqTile;
+    size_t const     stride = kFast ? reqKExtent + 9 : reqFree + 3;
+    size_t const     bytes  = kFast ? reqFree * stride : reqKExtent * stride;
+    auto dataAt = [&](size_t f, size_t k) { return kFast ? f * stride + k : k * stride + f; };
+
+    std::vector<uint8_t> data(bytes, 0xA5);
+    for(size_t f = 0; f < reqFree; ++f)
+        for(size_t k = 0; k < reqKExtent; ++k)
+            data[dataAt(f, k)] = static_cast<uint8_t>((f * 37 + k * 11 + 5) & 0xFF);
+
+    std::vector<uint8_t> own(reqFree * reqBlocks), tile(tiles * reqBlocks);
+    for(size_t f = 0; f < reqFree; ++f)
+        for(size_t kb = 0; kb < reqBlocks; ++kb)
+            own[kFast ? f * reqBlocks + kb : kb * reqFree + f] = ownScales[f][kb];
+    for(size_t t = 0; t < tiles; ++t)
+        for(size_t kb = 0; kb < reqBlocks; ++kb)
+            tile[kFast ? t * reqBlocks + kb : kb * tiles + t] = tileScaleOf(t, kb);
+
+    std::vector<uint8_t> const original = data;
+    requantizeMXFp8ToTileScales(data.data(),
+                                stride,
+                                own.data(),
+                                tile.data(),
+                                reqFree,
+                                reqKExtent,
+                                reqBlock,
+                                reqTile,
+                                kFast,
+                                kind);
+
+    std::vector<uint8_t> expected = original;
+    for(size_t f = 0; f < reqFree; ++f)
+        for(size_t k = 0; k < reqKExtent; ++k)
+        {
+            int32_t const o = ownScales[f][k / reqBlock];
+            int32_t const t = tileScaleOf(f / reqTile, k / reqBlock);
+            // A NaN scale on either side leaves the row's codes as they are.
+            if(o == 0xFF || t == 0xFF)
+                continue;
+            expected[dataAt(f, k)] = expectedRequantizedCode(original[dataAt(f, k)], t - o, kind);
+        }
+    EXPECT_EQ(data, expected) << "kFast=" << kFast << " kind=" << static_cast<int32_t>(kind);
+    EXPECT_NE(data, original) << "the fixture must contain a row that changes";
+}
+
+TEST(RequantizeMXFp8, RowLevelFollowsTheTileScaleInBothLayouts)
+{
+    for(MXFp8Kind kind : fp8Kinds)
+        for(bool kFast : {true, false})
+            checkRequantizeRowLevel(kFast, kind);
+}
+
+// The 2D free-tile scale init on the gfx1250 host layout (K-contiguous A, free tiles of 32):
+// rows whose own scale lost to the tile maximum hold the codes that keep their generated value.
+// The free-block-1 run is the reference: it draws the same seeded data and scales as the tiled
+// run, before the tile scale replaces them.
+namespace
+{
+    struct MXOperandAFp8
+    {
+        TensorDescriptor     scaleDesc;
+        std::vector<uint8_t> scale;
+        TensorDescriptor     dataDesc;
+        std::vector<uint8_t> data;
+    };
+}
+
+static MXOperandAFp8 initGfx1250OperandA(size_t M, size_t N, size_t K, size_t batch, int freeBlockA)
+{
+    auto args = makeMXLaunchArgs({{M, N, batch, K}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+    setOption(args, "mx-a-free-block", freeBlockA);
+    setOption(args, "verify-upload-skip", true);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe init(args, factory);
+    init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel runs
+    auto*               problem = factory.problems()[0].get();
+    auto const&         gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+    ContractionSolution solution;
+    setMXSolution(solution, 1, 128);
+    init.preProblem(problem);
+    init.prepareCPUInputs(problem);
+    init.preSolution(&solution);
+    init.prepareGPUInputs(problem);
+    MXOperandAFp8 result{gemm.mxsa(),
+                         init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, gemm.mxsa()),
+                         gemm.a(),
+                         init.canonicalBytes(ContractionProblemGemm::TENSOR::A, gemm.a())};
+    init.postSolution();
+    init.postProblem();
+    return result;
+}
+
+TEST(RequantizeMXFp8, InitMXScaleARequantizesRowsBelowTheTileScale)
+{
+    SKIP_IF_NO_DEVICE();
+    size_t const M = 100, N = 64, K = 224, batch = 2, tile = 32;
+    size_t const kBlocks = TensileLite::CeilDivide(K, static_cast<size_t>(32));
+
+    MXOperandAFp8 const flat  = initGfx1250OperandA(M, N, K, batch, /*freeBlockA=*/1);
+    MXOperandAFp8 const tiled = initGfx1250OperandA(M, N, K, batch, static_cast<int>(tile));
+
+    auto flatScale = [&](size_t b, size_t m, size_t kb) -> int32_t {
+        return flat.scale[b * flat.scaleDesc.strides()[2] + m * flat.scaleDesc.strides()[1]
+                          + kb * flat.scaleDesc.strides()[0]];
+    };
+    auto dataAt = [](MXOperandAFp8 const& op, size_t b, size_t m, size_t k) {
+        return b * op.dataDesc.strides()[2] + m * op.dataDesc.strides()[1]
+               + k * op.dataDesc.strides()[0];
+    };
+
+    size_t changed = 0;
+    for(size_t b = 0; b < batch; ++b)
+        for(size_t m = 0; m < M; ++m)
+            for(size_t kb = 0; kb < kBlocks; ++kb)
+            {
+                int32_t tileScale = 0;
+                for(size_t g = m / tile * tile; g < std::min(M, m / tile * tile + tile); ++g)
+                    tileScale = std::max(tileScale, flatScale(b, g, kb));
+                int32_t const delta = tileScale - flatScale(b, m, kb);
+                for(size_t k = kb * 32; k < (kb + 1) * 32; ++k)
+                {
+                    uint8_t const original = flat.data[dataAt(flat, b, m, k)];
+                    uint8_t const actual   = tiled.data[dataAt(tiled, b, m, k)];
+                    ASSERT_EQ(actual, expectedRequantizedCode(original, delta, MXFp8Kind::E4M3))
+                        << "b=" << b << " m=" << m << " k=" << k;
+                    changed += actual != original;
+                }
+            }
+    EXPECT_GT(changed, 0u) << "no row had a scale below its tile maximum";
+}
 
 // ---------------------------------------------------------------------------
 //  Swizzled operand (SwizzleTensorA/B): K block per architecture, K padding,
