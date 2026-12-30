@@ -2103,3 +2103,59 @@ TEST(KeContraction, OperatorsAndZeroScales)
         }
     }
 }
+
+// Real contractions use the target's matrix cores: MFMA on gfx9 (gfx908: f16 and f32 only), WMMA
+// for f16 and bf16 operands on gfx11 and gfx12 (not gfx125x), FMAs otherwise; the kernel name
+// says which.
+TEST(KeContraction, UsesTheMatrixCores)
+{
+    int             device = 0;
+    hipDeviceProp_t props{};
+    CHECK_HIP_ERROR(hipGetDevice(&device));
+    CHECK_HIP_ERROR(hipGetDeviceProperties(&props, device));
+    std::string arch = props.gcnArchName;
+    arch             = arch.substr(0, arch.find(':'));
+    auto expected    = [&arch](hiptensorComputeDescriptor_t compute) -> std::string {
+        bool const f16  = compute == HIPTENSOR_COMPUTE_DESC_16F;
+        bool const bf16 = compute == HIPTENSOR_COMPUTE_DESC_16BF;
+        bool const f32  = compute == HIPTENSOR_COMPUTE_DESC_32F;
+        if(arch == "gfx90a" || arch == "gfx942" || arch == "gfx950")
+        {
+            return "mfma";
+        }
+        if(arch == "gfx908")
+        {
+            return f16 || f32 ? "mfma" : "fma";
+        }
+        if((arch.rfind("gfx11", 0) == 0 || arch == "gfx1200" || arch == "gfx1201") && (f16 || bf16))
+        {
+            return "wmma";
+        }
+        return "fma";
+    };
+    std::mt19937 rng(12);
+    int          checked = 0;
+    for(auto row : {ConRow{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F},
+                    ConRow{HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_16BF},
+                    ConRow{HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                    ConRow{HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F}})
+    {
+        ApiObjects probe;
+        if(!probe.supports(row.type))
+        {
+            continue;
+        }
+        auto       c       = randomContraction(rng, row, 40, 1);
+        auto const outcome = runContraction(c, static_cast<uint32_t>(rng()));
+        if(outcome.planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH)
+        {
+            continue;
+        }
+        ASSERT_EQ(outcome.planStatus, HIPTENSOR_STATUS_SUCCESS) << c.describe();
+        EXPECT_EQ(outcome.kernel.rfind("ke-gett|" + expected(row.compute) + "-", 0), 0u)
+            << arch << ": " << c.describe() << "\nkernel: " << outcome.kernel;
+        EXPECT_LE(outcome.worst, 1.0) << c.describe() << "\n" << outcome.firstBad;
+        checked++;
+    }
+    EXPECT_GT(checked, 0);
+}

@@ -35,6 +35,7 @@
 #include <hip/hip_runtime.h>
 
 #include "../ke_gett.hpp"
+#include "ke_mma.hpp"
 #include "ke_ops.hpp"
 #include "ke_types.hpp"
 
@@ -168,25 +169,19 @@ namespace hiptensor
             }
         } // namespace gett
 
-        // Acc: the accumulation type (float or double); Cplx: complex data.
-        template <typename Acc, bool Cplx, bool Idx64>
-        __global__ __launch_bounds__(kGettBlock) void gettKernel(GettArgs args)
+        namespace gett
         {
-            using namespace gett;
-            using Index         = typename std::conditional<Idx64, uint64_t, uint32_t>::type;
-            constexpr int Parts = Cplx ? 2 : 1;
+            template <int Parts, typename Acc>
+            using Slice = Acc[Parts][kGettBK][kGettBM + 1];
 
-            __shared__ Acc sA[Parts][kGettBK][kGettBM + 1];
-            __shared__ Acc sB[Parts][kGettBK][kGettBN + 1];
-
-            int64_t const tile = blockIdx.x;
-            int64_t const m0   = (tile / args.tilesN) * kGettBM;
-            int64_t const n0   = (tile % args.tilesN) * kGettBN;
-
-            // the batch index: offsets of A, B, C and D
-            int64_t base[4] = {};
+            // The batch offsets of A, B, C and D of workgroup y index `l`.
+            __device__ __forceinline__ void
+                batchBase(GettArgs const& args, int64_t l, int64_t (&base)[4])
             {
-                int64_t l = blockIdx.y;
+                for(int t = 0; t < 4; t++)
+                {
+                    base[t] = 0;
+                }
                 for(int d = 0; d < kGettMaxBatch; d++)
                 {
                     if(d >= args.lRank)
@@ -202,15 +197,19 @@ namespace hiptensor
                 }
             }
 
-            int const tid = static_cast<int>(threadIdx.x);
-            int const tx  = tid % kSide;
-            int const ty  = tid / kSide;
-
-            Acc acc[Parts][kMicro][kMicro] = {};
-
-            bool const alphaLive = args.alpha[0] != 0.0 || args.alpha[1] != 0.0;
-            for(int64_t k0 = 0; alphaLive && k0 < args.nK; k0 += kGettBK)
+            // Stages the K slice from k0 of A (rows m0..) into sA[.][k][m] and of B (columns n0..)
+            // into sB[.][k][n], transformed and rounded; zero past the extents.
+            template <typename Acc, bool Cplx, bool Idx64, int Parts>
+            __device__ __forceinline__ void stage(GettArgs const& args,
+                                                  int64_t         k0,
+                                                  int64_t         m0,
+                                                  int64_t         n0,
+                                                  int64_t const (&base)[4],
+                                                  Slice<Parts, Acc>& sA,
+                                                  Slice<Parts, Acc>& sB)
             {
+                using Index   = typename std::conditional<Idx64, uint64_t, uint32_t>::type;
+                int const tid = static_cast<int>(threadIdx.x);
                 // A's slice: kGettBM x kGettBK elements, along M or along K
                 for(int e = tid; e < kGettBM * kGettBK; e += kGettBlock)
                 {
@@ -255,87 +254,240 @@ namespace hiptensor
                         sB[p][kk][n] = v[p];
                     }
                 }
-                __syncthreads();
+            }
 
-                for(int kk = 0; kk < kGettBK; kk++)
+            // D at (gm, gn) = alpha acc + beta opC(C); nothing past the extents.
+            template <typename Acc, bool Cplx, bool Idx64>
+            __device__ __forceinline__ void storeOutput(GettArgs const& args,
+                                                        int64_t const (&base)[4],
+                                                        int64_t gm,
+                                                        int64_t gn,
+                                                        Acc     re,
+                                                        Acc     im)
+            {
+                using Index = typename std::conditional<Idx64, uint64_t, uint32_t>::type;
+                if(gm >= args.nM || gn >= args.nN)
                 {
-                    Acc a[Parts][kMicro], b[Parts][kMicro];
-                    for(int i = 0; i < kMicro; i++)
+                    return;
+                }
+                Index cm[kGettMaxDims], cn[kGettMaxDims];
+                coords<Idx64>(args.m, static_cast<Index>(gm), cm);
+                coords<Idx64>(args.n, static_cast<Index>(gn), cn);
+                Acc const ar = static_cast<Acc>(args.alpha[0]),
+                          ai = static_cast<Acc>(args.alpha[1]);
+                Acc const br = static_cast<Acc>(args.beta[0]), bi = static_cast<Acc>(args.beta[1]);
+                Acc       out[2] = {Acc(0), Acc(0)};
+                if(args.alpha[0] != 0.0 || args.alpha[1] != 0.0)
+                {
+                    out[0] = ar * re - ai * im;
+                    out[1] = ar * im + ai * re;
+                }
+                if(args.beta[0] != 0.0 || args.beta[1] != 0.0)
+                {
+                    Acc c[2];
+                    load<Acc, Cplx>(args.C,
+                                    base[2] + dot(args.m.rank, cm, args.mStrideC)
+                                        + dot(args.n.rank, cn, args.nStrideC),
+                                    args.type,
+                                    args.opC,
+                                    args.conjC,
+                                    static_cast<int32_t>(GettRound::None),
+                                    c);
+                    out[0] += br * c[0] - bi * c[1];
+                    out[1] += br * c[1] + bi * c[0];
+                }
+                store<Acc, Cplx>(args.D,
+                                 base[3] + dot(args.m.rank, cm, args.mStrideD)
+                                     + dot(args.n.rank, cn, args.nStrideD),
+                                 args.type,
+                                 out);
+            }
+
+            // The FMA body: each of the 16 x 16 threads accumulates a kMicro x kMicro block.
+            template <typename Acc, bool Cplx, bool Idx64>
+            __device__ void fmaBody(GettArgs const& args)
+            {
+                constexpr int Parts = Cplx ? 2 : 1;
+                __shared__ Slice<Parts, Acc> sA, sB;
+
+                int64_t const tile = blockIdx.x;
+                int64_t const m0   = (tile / args.tilesN) * kGettBM;
+                int64_t const n0   = (tile % args.tilesN) * kGettBN;
+                int64_t       base[4];
+                batchBase(args, blockIdx.y, base);
+
+                int const tid = static_cast<int>(threadIdx.x);
+                int const tx  = tid % kSide;
+                int const ty  = tid / kSide;
+
+                Acc        acc[Parts][kMicro][kMicro] = {};
+                bool const alphaLive = args.alpha[0] != 0.0 || args.alpha[1] != 0.0;
+                for(int64_t k0 = 0; alphaLive && k0 < args.nK; k0 += kGettBK)
+                {
+                    stage<Acc, Cplx, Idx64, Parts>(args, k0, m0, n0, base, sA, sB);
+                    __syncthreads();
+                    for(int kk = 0; kk < kGettBK; kk++)
                     {
-                        for(int p = 0; p < Parts; p++)
+                        Acc a[Parts][kMicro], b[Parts][kMicro];
+                        for(int i = 0; i < kMicro; i++)
                         {
-                            a[p][i] = sA[p][kk][ty * kMicro + i];
-                            b[p][i] = sB[p][kk][tx * kMicro + i];
+                            for(int p = 0; p < Parts; p++)
+                            {
+                                a[p][i] = sA[p][kk][ty * kMicro + i];
+                                b[p][i] = sB[p][kk][tx * kMicro + i];
+                            }
+                        }
+                        for(int i = 0; i < kMicro; i++)
+                        {
+                            for(int j = 0; j < kMicro; j++)
+                            {
+                                if constexpr(Cplx)
+                                {
+                                    acc[0][i][j] += a[0][i] * b[0][j];
+                                    acc[0][i][j] -= a[1][i] * b[1][j];
+                                    acc[1][i][j] += a[0][i] * b[1][j];
+                                    acc[1][i][j] += a[1][i] * b[0][j];
+                                }
+                                else
+                                {
+                                    acc[0][i][j] += a[0][i] * b[0][j];
+                                }
+                            }
                         }
                     }
-                    for(int i = 0; i < kMicro; i++)
+                    __syncthreads();
+                }
+                for(int i = 0; i < kMicro; i++)
+                {
+                    for(int j = 0; j < kMicro; j++)
                     {
-                        for(int j = 0; j < kMicro; j++)
+                        storeOutput<Acc, Cplx, Idx64>(args,
+                                                      base,
+                                                      m0 + ty * kMicro + i,
+                                                      n0 + tx * kMicro + j,
+                                                      acc[0][i][j],
+                                                      Cplx ? acc[Parts - 1][i][j] : Acc(0));
+                    }
+                }
+            }
+
+            // The matrix-core body: the wavefronts of the workgroup tile its 64 x 64 block of D
+            // (wave64: 2 x 2 wavefronts of 32 x 32; wave32: 4 x 2 of 16 x 32), each a grid of
+            // 16 x 16 atoms fed from the staged slices.
+            template <typename Atom, bool Idx64>
+            __device__ void mmaBody(GettArgs const& args)
+            {
+                using Acc             = typename Atom::AccT;
+                constexpr int kWaves  = kGettBlock / Atom::kWave;
+                constexpr int kWavesN = 2;
+                constexpr int kWavesM = kWaves / kWavesN;
+                constexpr int kTileM  = kGettBM / kWavesM;
+                constexpr int kTileN  = kGettBN / kWavesN;
+                constexpr int kAtomsM = kTileM / 16;
+                constexpr int kAtomsN = kTileN / 16;
+                __shared__ Slice<1, Acc> sA, sB;
+
+                int64_t const tile = blockIdx.x;
+                int64_t const m0   = (tile / args.tilesN) * kGettBM;
+                int64_t const n0   = (tile % args.tilesN) * kGettBN;
+                int64_t       base[4];
+                batchBase(args, blockIdx.y, base);
+
+                int const wave = static_cast<int>(threadIdx.x) / Atom::kWave;
+                int const lane = static_cast<int>(threadIdx.x) % Atom::kWave;
+                int const wm   = (wave / kWavesN) * kTileM;
+                int const wn   = (wave % kWavesN) * kTileN;
+
+                typename Atom::DFrag acc[kAtomsM][kAtomsN] = {};
+                bool const           alphaLive = args.alpha[0] != 0.0 || args.alpha[1] != 0.0;
+                for(int64_t k0 = 0; alphaLive && k0 < args.nK; k0 += kGettBK)
+                {
+                    stage<Acc, false, Idx64, 1>(args, k0, m0, n0, base, sA, sB);
+                    __syncthreads();
+                    for(int kk = 0; kk < kGettBK; kk += Atom::kK)
+                    {
+                        typename Atom::AFrag a[kAtomsM], b[kAtomsN];
+                        for(int i = 0; i < kAtomsM; i++)
                         {
-                            if constexpr(Cplx)
+                            if constexpr(Atom::kAElems == 1)
                             {
-                                acc[0][i][j] += a[0][i] * b[0][j];
-                                acc[0][i][j] -= a[1][i] * b[1][j];
-                                acc[1][i][j] += a[0][i] * b[1][j];
-                                acc[1][i][j] += a[1][i] * b[0][j];
+                                a[i] = Atom::in(sA[0][kk + Atom::aK(lane, 0)]
+                                                  [wm + 16 * i + Atom::aRow(lane, 0)]);
                             }
                             else
                             {
-                                acc[0][i][j] += a[0][i] * b[0][j];
+                                for(int j = 0; j < Atom::kAElems; j++)
+                                {
+                                    a[i][j] = Atom::in(sA[0][kk + Atom::aK(lane, j)]
+                                                         [wm + 16 * i + Atom::aRow(lane, j)]);
+                                }
+                            }
+                        }
+                        for(int i = 0; i < kAtomsN; i++)
+                        {
+                            if constexpr(Atom::kAElems == 1)
+                            {
+                                b[i] = Atom::in(sB[0][kk + Atom::aK(lane, 0)]
+                                                  [wn + 16 * i + Atom::aRow(lane, 0)]);
+                            }
+                            else
+                            {
+                                for(int j = 0; j < Atom::kAElems; j++)
+                                {
+                                    b[i][j] = Atom::in(sB[0][kk + Atom::aK(lane, j)]
+                                                         [wn + 16 * i + Atom::aRow(lane, j)]);
+                                }
+                            }
+                        }
+                        for(int i = 0; i < kAtomsM; i++)
+                        {
+                            for(int j = 0; j < kAtomsN; j++)
+                            {
+                                acc[i][j] = Atom::mma(a[i], b[j], acc[i][j]);
                             }
                         }
                     }
+                    __syncthreads();
                 }
-                __syncthreads();
+                for(int i = 0; i < kAtomsM; i++)
+                {
+                    for(int j = 0; j < kAtomsN; j++)
+                    {
+                        for(int e = 0; e < Atom::kDElems; e++)
+                        {
+                            storeOutput<Acc, false, Idx64>(args,
+                                                           base,
+                                                           m0 + wm + 16 * i + Atom::dRow(lane, e),
+                                                           n0 + wn + 16 * j + Atom::dCol(lane, e),
+                                                           acc[i][j][e],
+                                                           Acc(0));
+                        }
+                    }
+                }
             }
+        } // namespace gett
 
-            // D = alpha acc + beta opC(C)
-            Acc const  ar = static_cast<Acc>(args.alpha[0]), ai = static_cast<Acc>(args.alpha[1]);
-            Acc const  br = static_cast<Acc>(args.beta[0]), bi = static_cast<Acc>(args.beta[1]);
-            bool const betaLive = args.beta[0] != 0.0 || args.beta[1] != 0.0;
-            for(int i = 0; i < kMicro; i++)
+        // Acc: the accumulation type (float or double); Cplx: complex data. The FMA kernel.
+        template <typename Acc, bool Cplx, bool Idx64>
+        __global__ __launch_bounds__(kGettBlock) void gettKernel(GettArgs args)
+        {
+            gett::fmaBody<Acc, Cplx, Idx64>(args);
+        }
+
+        // The matrix-core kernel of operand kind `Kind` (real data); on a target without an atom
+        // for it, the FMA body with the kind's accumulation type.
+        template <int Kind, bool Idx64>
+        __global__ __launch_bounds__(kGettBlock) void gettMmaKernel(GettArgs args)
+        {
+            using Atom = mma::Atom<Kind>;
+            if constexpr(Atom::kAvailable)
             {
-                int64_t const gm = m0 + ty * kMicro + i;
-                if(gm >= args.nM)
-                {
-                    break;
-                }
-                Index cm[kGettMaxDims];
-                coords<Idx64>(args.m, static_cast<Index>(gm), cm);
-                int64_t const mC = base[2] + dot(args.m.rank, cm, args.mStrideC);
-                int64_t const mD = base[3] + dot(args.m.rank, cm, args.mStrideD);
-                for(int j = 0; j < kMicro; j++)
-                {
-                    int64_t const gn = n0 + tx * kMicro + j;
-                    if(gn >= args.nN)
-                    {
-                        break;
-                    }
-                    Index cn[kGettMaxDims];
-                    coords<Idx64>(args.n, static_cast<Index>(gn), cn);
-                    Acc out[2] = {Acc(0), Acc(0)};
-                    if(alphaLive)
-                    {
-                        Acc const r = acc[0][i][j], im = Cplx ? acc[Parts - 1][i][j] : Acc(0);
-                        out[0] = ar * r - ai * im;
-                        out[1] = ar * im + ai * r;
-                    }
-                    if(betaLive)
-                    {
-                        Acc c[2];
-                        load<Acc, Cplx>(args.C,
-                                        mC + dot(args.n.rank, cn, args.nStrideC),
-                                        args.type,
-                                        args.opC,
-                                        args.conjC,
-                                        static_cast<int32_t>(GettRound::None),
-                                        c);
-                        out[0] += br * c[0] - bi * c[1];
-                        out[1] += br * c[1] + bi * c[0];
-                    }
-                    store<Acc, Cplx>(
-                        args.D, mD + dot(args.n.rank, cn, args.nStrideD), args.type, out);
-                }
+                gett::mmaBody<Atom, Idx64>(args);
+            }
+            else
+            {
+                gett::fmaBody<std::conditional_t<Kind == mma::F64, double, float>, false, Idx64>(
+                    args);
             }
         }
     } // namespace ke

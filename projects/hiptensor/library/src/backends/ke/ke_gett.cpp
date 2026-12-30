@@ -162,6 +162,7 @@ namespace hiptensor
                 uint32_t            batches    = 0;
                 bool                hasC       = false;
                 hiptensorDataType_t scalarType = HIPTENSOR_R_32F;
+                std::string         arch; // the device's base name
             };
 
             bool planGett(Problem const& p, GettPlan& plan, std::string& reason)
@@ -373,17 +374,47 @@ namespace hiptensor
                                    || p.compute == HIPTENSOR_COMPUTE_DESC_C64F;
                 plan.variant.complex = complex;
                 plan.variant.idx64   = idx64;
-                plan.tiles           = static_cast<uint32_t>(tilesM * tilesN);
-                plan.batches         = static_cast<uint32_t>(nL);
-                plan.hasC            = C.present;
-                plan.scalarType      = p.scalarType;
+                // the operands the products take: rounded to a 16-bit compute type, else the
+                // data's own
+                plan.variant.kind = p.compute == HIPTENSOR_COMPUTE_DESC_16F    ? GettKind::F16
+                                    : p.compute == HIPTENSOR_COMPUTE_DESC_16BF ? GettKind::BF16
+                                    : type == HIPTENSOR_R_16F                  ? GettKind::F16
+                                    : type == HIPTENSOR_R_16BF                 ? GettKind::BF16
+                                    : type == HIPTENSOR_R_64F                  ? GettKind::F64
+                                                                               : GettKind::F32;
+                plan.arch         = p.device.baseArch;
+                plan.tiles        = static_cast<uint32_t>(tilesM * tilesN);
+                plan.batches      = static_cast<uint32_t>(nL);
+                plan.hasC         = C.present;
+                plan.scalarType   = p.scalarType;
                 return true;
             }
 
+            char const* kindName(GettKind kind)
+            {
+                switch(kind)
+                {
+                case GettKind::F16:
+                    return "f16";
+                case GettKind::BF16:
+                    return "bf16";
+                case GettKind::F32:
+                    return "f32";
+                default:
+                    return "f64";
+                }
+            }
+
+            // ke-gett|<atom family>-<operands>|<accumulation>|<r|c>|<indexing>
             std::string specKey(GettPlan const& plan)
             {
-                return std::string("ke-gett|") + (plan.variant.f64 ? "f64" : "f32") + "|"
-                       + (plan.variant.complex ? "c" : "r") + "|"
+                std::string const atom
+                    = plan.variant.complex
+                          ? std::string("fma-c")
+                          : std::string(gettAtomFamily(plan.arch, plan.variant.kind)) + "-"
+                                + kindName(plan.variant.kind);
+                return std::string("ke-gett|") + atom + "|" + (plan.variant.f64 ? "f64" : "f32")
+                       + "|" + (plan.variant.complex ? "c" : "r") + "|"
                        + (plan.variant.idx64 ? "idx64" : "idx32");
             }
 
@@ -515,6 +546,25 @@ namespace hiptensor
                 KernelId mId;
             };
         } // namespace
+
+        char const* gettAtomFamily(std::string const& arch, GettKind kind)
+        {
+            auto const is = [&arch](char const* prefix) { return arch.rfind(prefix, 0) == 0; };
+            if(arch == "gfx90a" || arch == "gfx942" || arch == "gfx950")
+            {
+                return "mfma";
+            }
+            if(arch == "gfx908")
+            {
+                return kind == GettKind::F16 || kind == GettKind::F32 ? "mfma" : "fma";
+            }
+            bool const wmma = is("gfx11") || arch == "gfx1200" || arch == "gfx1201";
+            if(wmma && (kind == GettKind::F16 || kind == GettKind::BF16))
+            {
+                return "wmma";
+            }
+            return "fma";
+        }
 
         std::unique_ptr<ISolution> makeGettSolution()
         {
