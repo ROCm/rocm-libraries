@@ -95,9 +95,9 @@ constexpr std::string_view GRAPH_MATCHER_SYMBOL = "hipkernel.gfx950_conv_wgrad_a
 constexpr std::string_view KERNEL_MATCHER_SYMBOL = "hipkernel.gfx950_conv_wgrad_aot.kernel_match";
 constexpr std::string_view SCORE_SYMBOL = "hipkernel.gfx950_conv_wgrad_aot.score";
 constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx950_conv_wgrad_aot.dispatch";
-constexpr std::string_view DY_TOKEN = "gfx950_conv_wgrad.dy.uid";
-constexpr std::string_view X_TOKEN = "gfx950_conv_wgrad.x.uid";
-constexpr std::string_view DW_TOKEN = "gfx950_conv_wgrad.dw.uid";
+constexpr std::string_view DY_TOKEN = "gfx950_conv_wgrad.dy.uid"; // gitleaks:allow
+constexpr std::string_view X_TOKEN = "gfx950_conv_wgrad.x.uid"; // gitleaks:allow
+constexpr std::string_view DW_TOKEN = "gfx950_conv_wgrad.dw.uid"; // gitleaks:allow
 constexpr std::string_view PROBLEM_TOKEN = "_gfx950_conv_wgrad.problem";
 /// problemTokenValues' length: the binding (3), wgrad::Problem's 14 fields, the dtype (1),
 /// the layouts (3).
