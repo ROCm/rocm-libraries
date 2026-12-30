@@ -125,7 +125,7 @@ Each record uses the `hipblaslt-bench/1` schema.
 | `message` | Diagnostic on failure |
 | `hipblas_status` | hipBLASLt status name, or `null` for an error without an API status |
 | `device` | Marketing `name`, `gcnArchName`, and `CUs` reported by HIP |
-| `problem` | Matrix dimensions, leading dimensions, strides, transposes, types, scalars, epilogue, and benchmark options |
+| `problem` | Matrix dimensions, batch mode, leading dimensions, strides, transposes, types, scalars and where alpha is read from, epilogue, and benchmark options |
 | `solution` | `index`, base-62 `uid` (`0u0` if absent), unannotated `name`, main `kernel_name`, and ordered `kernel_names` |
 | `requested` | Arrays of requested values, keyed by `splitk` and `wgm` |
 | `applied` | Single values passed to the initialization call that succeeded, keyed by `splitk` and `wgm` |

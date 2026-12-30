@@ -193,6 +193,35 @@ namespace
         EXPECT_NE(text.find(text.substr(from, to - from), to), std::string::npos);
     }
 
+    TEST_F(HostUnitBenchmarkJson, smoke_ProblemNamesEveryInputThatChangesTheGemm)
+    {
+        // A pointer-array batch, an aux output, a gradient, a bias taken from B and an
+        // alpha read from device memory each change the operation that the bench measures.
+        arg.batch_mode          = 1;
+        arg.use_e               = true;
+        arg.gradient            = true;
+        arg.bias_vector         = true;
+        arg.bias_source         = hipblaslt_bias_source::b;
+        arg.device_scalar_alpha = true;
+        output.begin(arg, gpu);
+        output.measured(arg, {3, 0, "test", "main", "main", 2, 0, timing, 1, 1, 1}, {});
+        output.finish();
+        output.begin(arg, gpu);
+        output.rejectedTuning(arg, "unsupported tuning", HIPBLAS_STATUS_INVALID_VALUE);
+        output.finish();
+        const auto text = stream.str();
+        EXPECT_EQ(std::count(text.begin(), text.end(), '\n'), 2);
+        for(auto field : {R"("batch_mode":1)",
+                          R"("scaleAlpha_vector":0,"device_scalar_alpha":1)",
+                          R"("bias_source":"b")",
+                          R"("use_e":1,"gradient":1)"})
+        {
+            const auto first = text.find(field);
+            EXPECT_NE(first, std::string::npos) << field;
+            EXPECT_NE(text.find(field, first + 1), std::string::npos) << field;
+        }
+    }
+
     TEST_F(HostUnitBenchmarkJson, smoke_FailedWriteIsNotSuccess)
     {
         output.begin(arg, gpu);
