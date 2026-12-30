@@ -13,15 +13,16 @@ For one (architecture, data type, layout):
    the target takes (``Space.probe``) on legal parents. TensileLite's generator
    (``oracle.Oracle``) certifies each one.
 2. The shortlist (``map_elites``) is found by MAP-Elites over the regimes of the sizes (aspect
-   x arithmetic intensity x CU saturation). Each niche keeps its best kernels by
+   x arithmetic intensity x batch bucket x CU saturation). Each niche keeps its best kernels by
    Origami-predicted throughput over its sizes; offspring are legal mutations of elites (one
    or two searched parameters, by the catalog's moves), kept only when the generator
    certifies them. Kernels the model cannot tell apart count once (``genes.BLIND_RULE``). The
    union of elites and of each size's champion is the shortlist. The library is selected
    from it, and the throughput loss of a library at a size is measured against the
    shortlist's best kernel there.
-3. The sizes (``shapes``) are a log-space Sobol sample over the practical box plus boundary
-   strata (the train sizes); a Sobol sample of unseen sizes with another seed decides when
+3. The sizes (``shapes``) are a log-space Sobol sample over the practical box, half of it
+   single GEMMs and the rest by the batch marginal, plus boundary strata, the batch strata
+   among them (the train sizes); a Sobol sample of unseen sizes with another seed decides when
    the rounds stop but is never selected on; a final test sample with its own seed is
    evaluated once, after the rounds stop.
 4. Selection (``select``) runs Saturate to a worst-case floor, then facility-location greedy

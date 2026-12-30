@@ -129,6 +129,11 @@ def test_sobol_sizes_stay_in_the_box_and_cover_it_in_log_space(shape_domain):
             assert values.min() >= low and values.max() <= high
             if low == high:
                 continue
+            if axis == "batch":
+                # The batch marginal: a single GEMM has its share of the sizes, and the
+                # batched ones are log-uniform from 2 up.
+                assert abs(float(np.mean(values == 1)) - shapes.BATCH_SINGLE_SHARE) < 0.02
+                values, low = values[values > 1], 2
             # log-uniform, so about half the sizes lie below the box's geometric middle
             middle = np.sqrt(low * high)
             assert 0.35 < float(np.mean(values < middle)) < 0.65

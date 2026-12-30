@@ -170,9 +170,16 @@ def test_every_stratum_of_the_domain_without_the_floor_is_drawn_with_it(name):
     before, after = {}, {}
     old = shapes.boundary_strata(3, 8, plain, excluded=before)
     new = shapes.boundary_strata(3, 8, domain, excluded=after)
-    assert {s["stratum"] for s in new} == {s["stratum"] for s in old}
-    # Only tiny values below a raised least size are named, each with the floor's reason.
-    assert set(after) - set(before) == {
+    # One case loses two strata to its floor. A batch is large above 1,024, and under the
+    # challenge caps such a batch beside the raised least sizes (M of 4, N of 32) holds more
+    # than 2^30 elements, with a large M (1,025 * 32,769 * 33 and more) and with a large K
+    # (1,025 * 65,537 * 36 and more). Without the floor both start at M = N = 1 and fit.
+    kept_out = {"large_m_batch", "large_k_batch"} if name == "raised, 16 GiB, capped" else set()
+    assert {s["stratum"] for s in old} - {s["stratum"] for s in new} == kept_out
+    assert {s["stratum"] for s in new} <= {s["stratum"] for s in old}
+    # Besides them only tiny values below a raised least size are named, each with the
+    # floor's reason.
+    assert set(after) - set(before) == kept_out | {
         f"tiny_{axis} = {value}"
         for axis in "mn"
         for value in (1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33)
@@ -451,32 +458,54 @@ def test_the_log_uniform_draw_proposes_what_the_raised_least_sizes_can_reach(mon
     every = {shapes.key(s) for s in shapes.sobol(2048, 7, domain)}
     assert every == {(1, n, 1, 1) for n in range(32, 64)}
     # The limits are those of each axis beside the least sizes; the box is not narrowed.
+    # The draw makes one call for every part of the batch marginal, the largest batch
+    # counts first and the single GEMMs last.
     seen = {}
 
     def capture(sampler, count, low, high, domain, name, adjust=None):
-        seen[name] = (list(low), list(high))
+        seen.setdefault(name, []).append((list(low), list(high)))
         return []
 
     monkeypatch.setattr(shapes, "_sample", capture)
     shapes.sobol(32, 7, domain)
-    assert seen["sobol"] == ([1, 32, 1, 1], [1, 63, 1, 1])
-    # Without a floor the proposals are those of the box, as the box states them.
+    # Beside a least N of 32 the cap holds no batch above 1, so every draw is a single GEMM.
+    assert seen["sobol"] == [([1, 32, 1, 1], [1, 63, 1, 1])]
+    # Without a floor the single GEMMs are proposed over the box, as the box states it. A
+    # batched part is proposed over what its least batch count leaves of the box, and its
+    # batch counts over whole cells in log space (half a count beyond each end).
     plain = shapes.capped(_domain(), max_mnk=63)
     shapes.sobol(32, 7, plain, stratum="plain")
-    assert seen["plain"] == ([1, 1, 1, 1], [63, 63, 63, 63])
+    assert seen["plain"] == [
+        ([1, 1, 1, 8.5], [7, 7, 7, 63.5]),
+        ([1, 1, 1, 1.5], [31, 31, 31, 8.5]),
+        ([1, 1, 1, 1], [63, 63, 63, 1]),
+    ]
     # At 16 GiB the proposals of M beside N of 2 end at the store offset of D, not at the
     # ceiling of the box; a size above them and inside the box is one the floor refuses.
     plain, domain = _pair("reads, 16 GiB")
     shapes.sobol(32, 7, domain, stratum="reads")
-    low, high = seen["reads"]
+    low, high = seen["reads"][-1]
     corner = {"m": 1, "n": 2, "k": 1, "batch": 1}
+    top = shapes._upper(domain, corner, "batch", domain["box"]["batch"][1])
     assert low == [1, 2, 1, 1] and high[0] == (0xFFFFF000 - 1) // 8 < domain["box"]["m"][1]
     assert high == [
         shapes._upper(domain, corner, axis, domain["box"][axis][1]) for axis in "mnk"
-    ] + [shapes._upper(domain, corner, "batch", domain["box"]["batch"][1])]
-    for axis, limit in zip(shapes.AXES, high):
+    ] + [1]
+    for axis, limit in zip(shapes.AXES, [*high[:3], top]):
         if limit < domain["box"][axis][1]:
             assert shapes.outside_reason(dict(corner, **{axis: limit + 1}), domain)
+    # The batched parts lie one after another from 2 up to where the batch count ends beside
+    # the least sizes, and each ends where its axes do beside its own least batch count.
+    batched = seen["reads"][:-1]
+    assert [low[3] for low, _ in batched] == [131072.5, 1024.5, 64.5, 8.5, 1.5]
+    assert [high[3] for _, high in batched] == [top + 0.5, 131072.5, 1024.5, 64.5, 8.5]
+    for low, high in batched:
+        least = dict(corner, batch=int(low[3] + 0.5))
+        assert low[:3] == [1, 2, 1] and high[:3] == [
+            shapes._upper(domain, least, axis, domain["box"][axis][1]) for axis in "mnk"
+        ]
+    # A batch above 131,072 leaves K less than a single GEMM has.
+    assert batched[0][1][2] < seen["reads"][-1][1][2]
 
 
 def test_a_domain_with_no_positive_size_draws_no_log_uniform_size():

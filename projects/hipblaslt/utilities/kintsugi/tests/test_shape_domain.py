@@ -175,15 +175,25 @@ def test_infeasible_mixes_are_reported_one_by_one():
     assert len({shapes.key(s) for s in sample}) == len(sample)
     drawn = {s["stratum"] for s in sample}
     assert not drawn & set(excluded) and drawn | set(excluded) == set(shapes.STRATA)
-    # 16 GiB of FP16 holds every mix but the one with all four axes large.
-    assert list(excluded) == ["large_m_n_k_batch"] and "budget" in excluded["large_m_n_k_batch"]
+    # 16 GiB of FP16 holds every mix but those of two large matrix axes beside a large batch
+    # (above 1,024), and every part of every batch stratum.
+    mixes = ["large_m_n_batch", "large_m_k_batch", "large_n_k_batch", "large_m_n_k_batch"]
+    assert list(excluded) == mixes and all("budget" in excluded[name] for name in mixes)
     assert {s["batch"] for s in sample if s["stratum"] == "batch_saturation"} == {79, 80, 81}
     small = _domain(budget=1 << 20)
     excluded = {}
     feasible = {s["stratum"] for s in shapes.boundary_strata(3, 32, small, excluded=excluded)}
-    assert feasible | set(excluded) == set(shapes.STRATA)
+    # A stratum is drawn, or named itself, or both drawn and named part by part: a batch
+    # stratum names the size classes 1 MiB cannot hold beside its batch counts.
+    whole = {name for name in excluded if " " not in name}
+    parts = {name.split(" ")[0] for name in excluded if " " in name}
+    assert not feasible & whole and feasible | whole == set(shapes.STRATA)
+    assert parts and parts <= feasible & set(shapes.BATCH_STRATA)
     assert "budget" in excluded["large_m_n"]
     assert {"large_m", "large_k", "large_batch"} <= feasible
+    # 2 * 65 * 3 * 65 * 65 bytes of odd sizes at a batch of 65 are more than 1 MiB.
+    assert "budget" in excluded["batch_65_1024 unaligned"]
+    assert "batch_65_1024" in feasible and "budget" in excluded["batch_above_1024"]
 
 
 def test_caps_bound_the_draws_and_name_what_they_remove():
@@ -216,7 +226,9 @@ def test_caps_bound_the_draws_and_name_what_they_remove():
     excluded = {}
     drawn = {s["stratum"] for s in shapes.boundary_strata(5, 4, tight, excluded=excluded)}
     assert excluded["prime"] == "prime: only 0 of 4 proposals fit the shape domain"
-    assert drawn == {"large_batch", shapes.EPILOGUE_ONLY}
+    # A batch is large above 1,024, and under a product cap of 8 the batch axis ends at 8.
+    assert excluded["large_batch"] == "batch outside [1, 8]"
+    assert drawn == {shapes.EPILOGUE_ONLY}
     assert drawn | set(excluded) == set(shapes.STRATA)
 
 
@@ -269,7 +281,10 @@ def test_draws_and_local_neighbours_respect_joint_limits(char):
     assert sample == shapes.sobol(256, 9, json.loads(json.dumps(domain)))
     sample += shapes.boundary_strata(9, 8, domain)
     nearby = [point for s in sample[::10] for point in shapes.refinements(s, domain)]
-    assert any(s["batch"] != sample[0]["batch"] for s in shapes.refinements(sample[0], domain))
+    # The neighbours of a size move its batch count where the budget holds a second matrix.
+    # The first size of a sample is a single GEMM, which may fill the budget alone.
+    roomy = next(s for s in sample if 2 * shapes.operand_bytes(s, domain) <= 1 << 30)
+    assert any(s["batch"] != roomy["batch"] for s in shapes.refinements(roomy, domain))
     for s in sample + nearby:
         m, n, k, batch = shapes.key(s)
         elements = m * k, k * n, m * n
@@ -294,5 +309,7 @@ def test_saturation_uses_the_batch_and_scorer_profile():
     assert len({s["regime"].split("/")[1] for s in sample}) == 1
     assert sample[2]["bytes"] == 40 * sample[0]["bytes"]
     search.domain = _domain(cus=81)
-    assert search._annotate(sample)[2]["regime"].endswith("/batched/starved")
+    assert search._annotate(sample)[2]["regime"].endswith("/9-64/starved")
+    # The batch part of a regime is the batch bucket of the size.
+    assert [s["regime"].split("/")[2] for s in sample] == ["1", "9-64", "9-64"]
     assert shapes.to_problems(sample) == points

@@ -4,14 +4,15 @@
 """A sealed challenge set for the post-hoc evaluation of a frozen zero-shot job.
 
 Kintsugi draws after freeze verification. The architecture and the library list determine the seed
-(``kintsugi.challenge/2 | arch | list digest``). Identical inputs and draw settings reproduce the
+(``kintsugi.challenge/3 | arch | list digest``). Identical inputs and draw settings reproduce the
 sizes. Per frozen (type, layout) there are two samples, kept apart. ``fresh`` draws come from the
-library's recorded sampling domain inside the caps (log-uniform Sobol and the boundary strata of
-``shapes``), without any size a search of the job gave its scorer. ``known_failing`` diagnostics
-are the known failing sizes, that is the sizes a library's last round reported above the
-throughput-loss limit, without a kernel, or without a model score, and that the search did not
-train on. A library whose synthesis sizes are not in the freeze cannot show a draw independent, and
-a pair without a fresh case has nothing to measure. Both refuse the draw and nothing is written.
+library's recorded sampling domain inside the caps (the Sobol draws, with their batch marginal, and
+the boundary strata of ``shapes``), without any size a search of the job gave its scorer.
+``known_failing`` diagnostics are the known failing sizes, that is the sizes a library's last round
+reported above the throughput-loss limit, without a kernel, or without a model score, and that the
+search did not train on. A library whose synthesis sizes are not in the freeze cannot show a draw
+independent, and a pair without a fresh case has nothing to measure. Both refuse the draw and
+nothing is written.
 
 The set and its manifest are published once, atomically, to ``evaluation/challenge/``; a later call
 recomputes both from the freeze and returns the stored set only if it is identical. A set published
@@ -37,7 +38,9 @@ from . import freeze as freeze_module
 from . import names
 from . import shapes as shape_module
 
-DOMAIN = "kintsugi.challenge/2"
+# The sampling protocol. 3 draws batch counts by the batch marginal and adds the batch strata
+# (``shapes``), so a set of protocol 2 is not the set this code draws and is refused as such.
+DOMAIN = "kintsugi.challenge/3"
 # Schema 4 holds the known failing sizes (sample, stratum and counts) under the current names.
 SCHEMA = "kintsugi.challenge-manifest/4"
 DIRECTORY = Path("evaluation") / "challenge"

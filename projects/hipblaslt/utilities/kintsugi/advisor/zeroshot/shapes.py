@@ -7,6 +7,11 @@ Scrambled Sobol and Halton points propose sizes in log M, N, K and batch. The sa
 limits apply to those proposals, local refinement and the post-freeze challenge. K = 0 is a
 stratum of its own, because the runtime still dispatches a kernel for the epilogue.
 
+The batch count has a marginal of its own (``batch_parts``). A single GEMM has a fixed share
+of the Sobol draws, the batched draws are log-uniform over the batch counts applications
+use, and a thin share reaches up to the limit of the API. ``batch_bucket`` names the bucket
+of a batch count; the regimes, the batch strata and the reports use the same names.
+
 A library's domain may carry a floor (``floor.derive``), the least the kernels TensileLite
 derives for it assert of a size, as a short list of floor kernels. A size every one of them
 refuses is accepted by the hipBLASLt API and served by no kernel, so it is outside the domain,
@@ -18,6 +23,7 @@ from __future__ import annotations
 import copy
 import itertools
 import math
+import operator
 import os
 
 import numpy as np
@@ -30,13 +36,33 @@ INDEX_MAX = np.iinfo(np.uint32).max
 BATCH_MAX = np.iinfo(np.int32).max
 MEMORY_SETTING = "KINTSUGI_OPERAND_BUDGET_BYTES"
 REFERENCE_TILE = 128
+# The batch buckets, by name, and the largest batch count of each but the last. Every report,
+# regime and batch stratum groups batch counts by them (``batch_bucket``).
+BATCH_BUCKETS = ("1", "2-8", "9-64", "65-1024", "above 1024")
+BATCH_EDGES = (1, 8, 64, 1024)
+# The largest batch count of a typical batched call. The batched Sobol draws and the batch
+# strata end here; a thin share of the draws (BATCH_EXTREME_SHARE) and the ``large_batch``
+# strata go on to the limit of the API, so that the hard limits stay exercised.
+BATCH_TYPICAL_MAX = 1 << 17
+# The share of the Sobol draws that are a single GEMM, the most common call.
+BATCH_SINGLE_SHARE = 0.5
+BATCH_EXTREME_SHARE = 1 / 32
+# The largest M, N and K the batch strata propose.
+BATCH_DIMENSION_MAX = 8192
 # An axis is large above its edge. The edges separate strata and never bound the domain.
-LARGE_EDGE = {"m": 32768, "n": 32768, "k": 65536, "batch": 1}
+LARGE_EDGE = {"m": 32768, "n": 32768, "k": 65536, "batch": BATCH_EDGES[-1]}
+# How far the axes that are not large reach in a ``large_<axes>`` stratum.
+SMALL_EDGE = {"m": REFERENCE_TILE, "n": REFERENCE_TILE, "k": REFERENCE_TILE, "batch": 8}
 # One stratum for every set of large axes; the other axes stay small.
 LARGE = {
     "large_" + "_".join(beyond): beyond
     for count in range(1, len(AXES) + 1)
     for beyond in itertools.combinations(AXES, count)
+}
+# One stratum for every batched bucket, crossed with the size classes of ``boundary_strata``.
+BATCH_STRATA = {
+    "batch_" + name.replace("above ", "above_").replace("-", "_"): name
+    for name in BATCH_BUCKETS[1:]
 }
 EPILOGUE_ONLY = "epilogue_only"
 FLOOR = "floor"
@@ -60,12 +86,66 @@ STRATA = (
     "large_square",
     *LARGE,
     "batch_saturation",
+    "batch_tile_saturation",
+    *BATCH_STRATA,
+    "batch_power_of_two",
+    "batch_prime",
+    "batch_large_square",
     EPILOGUE_ONLY,
 )
 
 
 def key(shape):
     return (shape["m"], shape["n"], shape["k"], shape["batch"])
+
+
+def batch_bucket(batch):
+    """The name of the batch bucket of a batch count, one of ``BATCH_BUCKETS``."""
+    batch = operator.index(batch)
+    if batch < 1:
+        raise ValueError("a batch count is at least 1")
+    for name, edge in zip(BATCH_BUCKETS, BATCH_EDGES):
+        if batch <= edge:
+            return name
+    return BATCH_BUCKETS[-1]
+
+
+def batch_parts(low, high):
+    """The parts of the batch marginal inside ``[low, high]``, as ``(first, last, share)``.
+
+    A single GEMM has ``BATCH_SINGLE_SHARE`` of the draws and the batch counts above
+    ``BATCH_TYPICAL_MAX`` have ``BATCH_EXTREME_SHARE``. The rest is log-uniform from 2 to
+    ``BATCH_TYPICAL_MAX``, as one part for every batch bucket, so each bucket has the share
+    of its octaves. A part the interval does not reach is left out and the others share its
+    draws in proportion.
+    """
+    parts, first = [], 2
+    for last in (*BATCH_EDGES[1:], BATCH_TYPICAL_MAX):
+        lo, hi = max(first, low), min(last, high)
+        if lo <= hi:
+            parts.append((lo, hi, math.log((hi + 0.5) / (lo - 0.5))))
+        first = last + 1
+    single = BATCH_SINGLE_SHARE if low <= 1 <= high else 0.0
+    extreme = BATCH_EXTREME_SHARE if high > BATCH_TYPICAL_MAX else 0.0
+    octaves = sum(width for *_, width in parts)
+    typical = 1.0 - single - extreme if parts else 0.0
+    parts = [(lo, hi, typical * width / octaves) for lo, hi, width in parts]
+    if single:
+        parts.insert(0, (1, 1, single))
+    if extreme:
+        parts.append((max(BATCH_TYPICAL_MAX + 1, low), high, extreme))
+    total = sum(share for *_, share in parts)
+    return [(lo, hi, share / total) for lo, hi, share in parts]
+
+
+def _apportion(count, shares):
+    """``count`` split into whole numbers by ``shares``, the largest remainders rounded up."""
+    exact = [count * share for share in shares]
+    whole = [int(value) for value in exact]
+    order = sorted(range(len(shares)), key=lambda index: (whole[index] - exact[index], index))
+    for index in order[: count - sum(whole)]:
+        whole[index] += 1
+    return whole
 
 
 def _budget(profile):
@@ -344,7 +424,15 @@ def _sample(sampler, count, low, high, domain, stratum, adjust=None):
 
 
 def sobol(count, seed, domain, stratum="sobol"):
-    """Scrambled log-uniform proposals over all four axes, conditioned on the joint limits.
+    """Scrambled proposals over all four axes, conditioned on the joint limits.
+
+    M, N and K are log-uniform. The batch count follows the batch marginal: each part of
+    ``batch_parts`` gets its share of ``count``, and is log-uniform inside the part. The
+    sizes of a part end where each axis does beside the least batch count of the part, so
+    that a batched part proposes what its batch counts can hold. A part the domain holds
+    too few sizes of gives its draws to the parts of smaller batch counts. The parts are
+    listed in turn, each spread evenly over the sample, so that the first sizes of a sample
+    follow the marginal as the whole does.
 
     The box of a domain with a floor keeps the ceilings of the domain without it, which
     the raised least sizes of the other axes may not reach. Its proposals end where each
@@ -353,13 +441,51 @@ def sobol(count, seed, domain, stratum="sobol"):
     """
     from scipy.stats import qmc
 
-    low, high = zip(*(domain["box"][axis] for axis in AXES))
-    if FLOOR in domain:
-        corner = _corner(domain)
-        if outside_reason(corner, domain):
-            return []
-        high = [_upper(domain, corner, axis, limit) for axis, limit in zip(AXES, high)]
-    return _sample(qmc.Sobol(d=4, scramble=True, seed=seed), count, low, high, domain, stratum)
+    box, corner = domain["box"], _corner(domain)
+    floored_ = FLOOR in domain
+    if floored_ and outside_reason(corner, domain):
+        return []
+    sides = AXES[:3]
+    top = box["batch"][1]
+    if floored_:
+        top = _upper(domain, corner, "batch", top)
+    parts = batch_parts(corner["batch"], top)
+    counts = _apportion(count, [share for *_, share in parts])
+    sampler = qmc.Sobol(d=4, scramble=True, seed=seed)
+    drawn, carried = [], 0
+    # From the largest batch counts down, so that what a part cannot hold goes to the next.
+    for (first, last, _), wanted in reversed(list(zip(parts, counts))):
+        wanted += carried
+        least = {**corner, "batch": first}
+        if first == corner["batch"] and not floored_:
+            high = [box[axis][1] for axis in sides]
+        else:
+            high = [_upper(domain, least, axis, box[axis][1]) for axis in sides]
+        low = [corner[axis] for axis in sides]
+        if first == last:
+            low, high, within = [*low, first], [*high, last], None
+        else:
+            # Whole cells in log space, so that every batch count has the weight of its own.
+            low, high = [*low, first - 0.5], [*high, last + 0.5]
+
+            def within(shape, first=first, last=last):
+                shape["batch"] = min(last, max(first, shape["batch"]))
+
+        try:
+            drawn.append(_sample(sampler, wanted, low, high, domain, stratum, within))
+            carried = 0
+        except ValueError:
+            if first == parts[0][0]:
+                raise
+            carried = wanted
+    # Size ``index`` of a part of ``length`` sizes stands at (index + 1/2) / length of the sample.
+    placed = [
+        ((index + 0.5) / len(part), place, shape)
+        for place, part in enumerate(reversed(drawn))
+        for index, shape in enumerate(part)
+    ]
+    placed.sort(key=lambda item: item[:2])
+    return dedupe([shape for *_, shape in placed])
 
 
 def _is_prime(value):
@@ -381,7 +507,11 @@ def _prime(high, rng, low=2):
 
 
 def boundary_strata(seed, per_stratum, domain, *, excluded=None):
-    """Scrambled Halton strata. Report any infeasible strata at their lower bounds."""
+    """Scrambled Halton strata. Report any infeasible strata at their lower bounds.
+
+    A stratum of several parts (a batch stratum has one for every size class) names a part
+    it cannot hold as ``<stratum> <part>``, and itself when it holds none of them.
+    """
     from scipy.stats import qmc
 
     if not per_stratum:
@@ -392,13 +522,14 @@ def boundary_strata(seed, per_stratum, domain, *, excluded=None):
     k = box["k"][1]
     cus = domain["compute_units"]
 
-    def draw(name, offset, low, high, adjust=None, *, count=per_stratum, at=None):
+    def draw(name, offset, low, high, adjust=None, *, count=per_stratum, at=None, part=None):
         literal = dict(zip(AXES, low))
+        named = f"{name} {part}" if part else name  # what an exclusion is recorded under
         # A corner below the least size a kernel reads moves up to it, so the stratum is kept.
         low = [max(value, box[axis][0]) for axis, value in zip(AXES, low)]
         if adjust is None and any(least > limit for least, limit in zip(low, high)):
             if excluded is not None:  # every size of the stratum is below the domain
-                excluded[name] = outside_reason(literal, domain)
+                excluded[named] = outside_reason(literal, domain)
             return []
         minimum = dict(zip(AXES, low))
         if at and FLOOR in domain:
@@ -416,7 +547,7 @@ def boundary_strata(seed, per_stratum, domain, *, excluded=None):
                 if outside_reason(origin, unfloored(domain)) is None:
                     reason = outside_reason(origin, domain) or reason
             if excluded is not None:
-                excluded[name] = reason
+                excluded[named] = reason
             return []
         limits = [
             hi if axis in (at or ()) and FLOOR in domain else _upper(domain, minimum, axis, hi)
@@ -428,8 +559,22 @@ def boundary_strata(seed, per_stratum, domain, *, excluded=None):
         except ValueError as error:
             if excluded is None:
                 raise
-            excluded[name] = str(error)
+            excluded[named] = str(error)
             return []
+
+    def draw_parts(name, offset, parts):
+        """A stratum of ``parts``, each ``(part, low, high, adjust)``, which share its draws
+        in turn. A part the domain cannot hold is named with the stratum; a stratum none of
+        whose parts it holds is named itself, with the reason of its first part."""
+        found = []
+        for place, (part, low, high, adjust) in enumerate(parts):
+            count = len(range(place, per_stratum, len(parts)))
+            if count:  # with fewer draws than parts, the first parts get them
+                found += draw(name, offset + place, low, high, adjust, count=count, part=part)
+        if not found and excluded is not None:
+            reasons = [excluded.pop(f"{name} {part}", None) for part, *_ in parts]
+            excluded[name] = next(reason for reason in reasons if reason)
+        return found
 
     tiny = (1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33)
     for axis, name in enumerate(("tiny_m", "tiny_n")):
@@ -506,6 +651,37 @@ def boundary_strata(seed, per_stratum, domain, *, excluded=None):
         limit = _upper(domain, shape, "k", 3 * side // 2)
         shape["k"] = int(rng.integers(side // 2, limit + 1))
 
+    def cube(shape):
+        shape["n"] = shape["k"] = shape["m"]
+
+    def either_side():
+        """M and N change places at every other proposal. No random number is taken."""
+        turn = itertools.count()
+
+        def swap(shape):
+            if next(turn) % 2:
+                shape["m"], shape["n"] = shape["n"], shape["m"]
+
+        return swap
+
+    def power_of_two(shape):
+        shape["batch"] = 1 << max(1, round(math.log2(shape["batch"])))
+
+    def least_primes(shape):
+        for axis in AXES:
+            shape[axis] = _least_prime(shape[axis])
+
+    def tile_saturation():
+        """The batch count at which the reference tiles of the matrix fill the compute units,
+        one below it and one above it, in turn."""
+        turn = itertools.count()
+
+        def saturate(shape):
+            tiles = -(-shape["m"] // REFERENCE_TILE) * -(-shape["n"] // REFERENCE_TILE)
+            shape["batch"] = max(1, -(-cus // tiles) + next(turn) % 3 - 1)
+
+        return saturate
+
     out += draw("prime", 0, (2, 2, 2, 1), (2, 2, 2, 1), primes)
     out += draw("unaligned", 1, (65, 65, 65, 1), (16383, 16383, 16383, cus), odd)
     out += draw("long_k", 2, (1, 1, 8192, 1), (1024, 1024, 65536, cus))
@@ -515,13 +691,40 @@ def boundary_strata(seed, per_stratum, domain, *, excluded=None):
     out += draw("large_square", 6, (2048, 2048, 1024, 1), (16384, 2048, 1024, 1), square)
 
     t = REFERENCE_TILE
-    small = {"m": t, "n": t, "k": t, "batch": 1}
     for offset, (name, beyond) in enumerate(LARGE.items(), 7):
         low = [LARGE_EDGE[axis] + 1 if axis in beyond else 1 for axis in AXES]
-        high = [box[axis][1] if axis in beyond else small[axis] for axis in AXES]
+        high = [box[axis][1] if axis in beyond else SMALL_EDGE[axis] for axis in AXES]
         out += draw(name, offset, low, high)
     offset = 7 + len(LARGE)
     out += draw("batch_saturation", offset, (1, 1, 1, max(1, cus - 1)), (t, t, k, cus + 1))
+
+    # The batch strata. Their matrices stay within what a batched call usually holds.
+    d = BATCH_DIMENSION_MAX
+    side = t * max(2, math.isqrt(cus // 2))  # at most half the compute units in one matrix
+    out += draw(
+        "batch_tile_saturation", 200, (t + 1, t + 1, 16, 1), (side, side, d, 1), tile_saturation()
+    )
+    edges = (*BATCH_EDGES, BATCH_TYPICAL_MAX)
+    for index, name in enumerate(BATCH_STRATA):
+        first, last = edges[index] + 1, edges[index + 1]
+        classes = (
+            ("general", (16, 16, 16), (d, d, d), None),
+            ("cube", (16, 16, 16), (d, d, d), cube),
+            ("unaligned", (65, 65, 65), (d - 1, d - 1, d - 1), odd),
+            ("tiny", (1, 64, 64), (33, d, d), either_side()),
+            ("skinny", (1, 2048, 256), (64, 32768, 16384), either_side()),
+            ("long_k", (1, 1, 8192), (1024, 1024, 65536), None),
+        )
+        parts = [
+            (part, (*low, first), (*high, last), adjust) for part, low, high, adjust in classes
+        ]
+        out += draw_parts(name, 210 + 10 * index, parts)
+    typical = (16, 16, 16, 2), (d, d, d, BATCH_TYPICAL_MAX)
+    out += draw("batch_power_of_two", 250, *typical, power_of_two)
+    # The batched counterparts of ``prime`` and ``large_square``, which are single GEMMs.
+    # 2^17 - 1 is a prime, so the least prime at or above a draw stays a typical batch count.
+    out += draw("batch_prime", 251, typical[0], (d, d, d, BATCH_TYPICAL_MAX - 1), least_primes)
+    out += draw("batch_large_square", 252, (2048, 2048, 1024, 2), (16384, 2048, 1024, 64), square)
     if EPILOGUE_ONLY in domain:
         out += draw(
             EPILOGUE_ONLY,
@@ -568,7 +771,8 @@ def dedupe(shapes):
 
 
 def regime(shape, ridge):
-    """Aspect, arithmetic intensity, batch class and reference-tile saturation."""
+    """Aspect, arithmetic intensity, batch bucket (``batch_bucket``) and reference-tile
+    saturation."""
     m, n, k, batch = key(shape)
     ratio = math.log2(m / n)
     aspect = "tall" if ratio > 2 else "wide" if ratio < -2 else "balanced"
@@ -576,8 +780,7 @@ def regime(shape, ridge):
     level = "memory" if intensity < ridge / 4 else "compute" if intensity >= ridge else "mixed"
     tiles = math.ceil(m / REFERENCE_TILE) * math.ceil(n / REFERENCE_TILE) * batch
     saturation = "saturated" if tiles >= shape["cus"] else "starved"
-    grouping = "single" if batch == 1 else "batched"
-    return f"{aspect}/{level}/{grouping}/{saturation}"
+    return f"{aspect}/{level}/{batch_bucket(batch)}/{saturation}"
 
 
 def to_problems(shapes):
