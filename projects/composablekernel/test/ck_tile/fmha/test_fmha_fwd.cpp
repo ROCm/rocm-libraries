@@ -829,13 +829,18 @@ TEST_P(QrTdmPingPongPersistent, DataTypeConfig)
 
         const std::string odd_batch = GetParam();
         // Chains of 32 batches on 4 workgroups a CU, a head each. The first chain's batches have
-        // the most keys, so its last batch ends after the next chain's first one.
-        constexpr int nhead = 32;
-        constexpr int chain = 32;
-        const int batch = chain * std::max(4 * static_cast<int>(ck_tile::get_num_cus()) / nhead, 1);
+        // the most keys, so its last batch ends after the next chain's first one; so does a store
+        // the kernel makes ahead of the chain, after a look at each of its batches, which a chain
+        // of 16 is too short for. More CUs than the uneven runs below take, and few enough for
+        // the reference.
+        constexpr int num_cus = 128;
+        constexpr int nhead   = 32;
+        constexpr int chain   = 32;
+        const ck_tile::ScopedFmhaFwdTestTopologyOverride topology(num_cus, 4);
+        constexpr int batch = chain * (4 * num_cus / nhead);
         std::vector<ck_tile::index_t> seqlen_qs(batch, 128);
         std::vector<ck_tile::index_t> seqlen_ks(batch, 64);
-        std::fill_n(seqlen_ks.begin(), chain, 960);
+        std::fill_n(seqlen_ks.begin(), chain, 160);
         const int odd = odd_batch == "no_rows_last" ? batch - 1 : chain - 1;
         if(odd_batch != "none")
             seqlen_ks[odd] = 0;
