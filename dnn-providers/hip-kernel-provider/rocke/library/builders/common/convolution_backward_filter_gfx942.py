@@ -185,6 +185,8 @@ _DIRECT_PLACEHOLDERS = {
     "ws_replicas": 0,
     "prefetch_addr": 0,
     "prefetch_global_regs": 0,
+    "kgroup": 0,
+    "acc_f64": 0,
     "async_dma": 0,
     "unroll_k": 0,
     "lds_k_pad": 0,
@@ -584,6 +586,8 @@ class Gfx942ConvWgradAotSpec:
     ws_replicas: int = 0
     prefetch_addr: int = 0
     prefetch_global_regs: int = 0
+    kgroup: int = 0
+    acc_f64: int = 0
     split_k: int = 1
     two_stage: int = 0
     kernel_family: int = KERNEL_FAMILY_IMPLICIT_GEMM
@@ -759,6 +763,7 @@ class Gfx942ConvWgradAotSpec:
             "split_k",
             "lds_k_pad",
             "lds_layout",
+            "kgroup",
         )
         flags = (
             "lds_k_outer",
@@ -768,6 +773,7 @@ class Gfx942ConvWgradAotSpec:
             "two_stage",
             "async_dma",
             "unroll_k",
+            "acc_f64",
         )
         return KernelIdentity(
             direction="wgrad",
@@ -827,6 +833,8 @@ class Gfx942ConvWgradAotSpec:
             group_merge=self.group_merge,
             prefetch_addr=bool(self.prefetch_addr),
             prefetch_global_regs=bool(self.prefetch_global_regs),
+            kgroup=self.kgroup,
+            acc_f64=bool(self.acc_f64),
             split_k=self.split_k,
             two_stage=bool(self.two_stage),
             ws_replicas=_wgrad.wgrad_ws_replicas(self.ws_replicas),
@@ -1131,6 +1139,7 @@ def supports_gfx942_conv_wgrad_aot(
         "async_dma",
         "unroll_k",
         "two_stage",
+        "acc_f64",
     ):
         value = getattr(spec, name)
         if type(value) is not int or value not in (0, 1):
@@ -1155,6 +1164,8 @@ def supports_gfx942_conv_wgrad_aot(
             return False, f"{name} must be a signed 32-bit integer >= 0 (got {value!r})"
     if spec.two_stage and spec.split_k == 1:
         return False, "two_stage=1 requires split_k != 1 (-1 auto or > 1)"
+    if type(spec.kgroup) is not int or spec.kgroup not in (0, 2, 4):
+        return False, f"kgroup must be 0, 2 or 4 (got {spec.kgroup!r})"
     identity = spec.to_identity()
     if identity.stable_hash() != spec.instance_id:
         return False, (
@@ -1683,6 +1694,7 @@ _IMPLICIT_CARRIED = (
     "split_k",
     "lds_k_pad",
     "lds_layout",
+    "kgroup",
 )
 _IMPLICIT_FLAGS = (
     "lds_k_outer",
@@ -1692,6 +1704,7 @@ _IMPLICIT_FLAGS = (
     "two_stage",
     "async_dma",
     "unroll_k",
+    "acc_f64",
 )
 
 

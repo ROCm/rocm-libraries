@@ -560,10 +560,11 @@ _GENERATED_SELECTIONS = ["make_gfx942_conv_wgrad_aot_config"]
 _PENDING_RETRAIN = {
     "make_gfx942_conv_wgrad_aot_config": (
         "the gfx942 wgrad ranker was trained before the native NCHW packs "
-        "(*_nchw_native*.kdp.json) joined the catalog, and the catalog has since been "
-        "reduced to the instances that keep every brad-corpus graph within 5% of the "
-        "full catalog's best; it is retrained on the reduced catalog, and "
-        "TRAINED_CATALOG_SHA256 re-recorded, in a follow-up"
+        "(*_nchw_native*.kdp.json), the transpose-pack (kgroup) and the f64-accumulator "
+        "(acc_f64) kernels joined the catalog, and the catalog has since been reduced to "
+        "the instances that keep every brad-corpus graph within 5% of the full catalog's "
+        "best; it is retrained on the reduced catalog, and TRAINED_CATALOG_SHA256 "
+        "re-recorded, in a follow-up"
     ),
 }
 

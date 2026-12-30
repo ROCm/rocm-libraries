@@ -1093,6 +1093,127 @@ def _dgrad_split_ks(
     )
 
 
+#: Arches whose AOT wgrad grid also builds the transpose-pack LDS store
+#: (``WgradConvSpec.kgroup``) beside a cover of the plain M-outer kernels: the
+#: arches without the ``ds_read_b64_tr_b16`` transpose read (``lds_k_outer``).
+CACHE_WGRAD_KGROUP_ARCHS: frozenset = frozenset({"gfx942"})
+#: The pack widths built: 2 = 32-bit LDS stores (4, the 64-bit store, measured
+#: slower on every row and is not built).
+CACHE_WGRAD_KGROUPS = (2,)
+#: The cover: widest-vector (8 / 8) 16x16 kernels of these (tile_m, tile_n)
+#: block tiles, K tiles and pipelines. The stages are the default epilogue under
+#: two-stage split-K (plain, register-prefetch and carried-offset K loops) and the
+#: cshuffle epilogue at split_k 1 (plain and register-prefetch K loops).
+CACHE_WGRAD_KGROUP_TILES = (
+    (128, 128),
+    (128, 192),
+    (192, 128),
+    (192, 192),
+    (256, 128),
+    (128, 256),
+    (256, 256),
+)
+CACHE_WGRAD_KGROUP_TILE_K = (32, 64)
+CACHE_WGRAD_KGROUP_PIPELINES = ("mem", "compv4")
+
+
+def _wgrad_kgroup_twins(cfg: dict, vec_a: int, vec_b: int) -> List[dict]:
+    """The transpose-pack twins of one plain wgrad job ``cfg`` (see
+    :data:`CACHE_WGRAD_KGROUP_TILES`); ``[]`` outside the cover."""
+    if (vec_a, vec_b) != (8, 8) or cfg.get("prefetch_global_regs"):
+        return []
+    if (
+        cfg["warp_tile_m"] != 16
+        or (cfg["tile_m"], cfg["tile_n"]) not in CACHE_WGRAD_KGROUP_TILES
+        or cfg["tile_k"] not in CACHE_WGRAD_KGROUP_TILE_K
+        or cfg["pipeline"] not in CACHE_WGRAD_KGROUP_PIPELINES
+    ):
+        return []
+    two_stage = bool(cfg.get("two_stage"))
+    if two_stage:
+        if cfg["epilogue"] != "default":
+            return []
+    elif cfg["epilogue"] != "cshuffle" or cfg.get("split_k", 1) != 1:
+        return []
+    out = []
+    for g in CACHE_WGRAD_KGROUPS:
+        base = dict(cfg, kgroup=g)
+        out.append(base)
+        out.append(dict(base, prefetch_addr=False, prefetch_global_regs=True))
+        if two_stage:
+            out.append(dict(base, prefetch_addr=True, prefetch_global_regs=False))
+    return out
+
+
+#: Arches and dD dtypes whose AOT wgrad grid also builds f64-accumulator twins
+#: (``WgradConvSpec.acc_f64``) of a cover of the two-stage kernels: the kernels
+#: the gfx942 wgrad engine offers on reductions too long for f32 sums.
+CACHE_WGRAD_ACC_F64_ARCHS: frozenset = frozenset({"gfx942"})
+CACHE_WGRAD_ACC_F64_DTYPES: frozenset = frozenset({"bf16", "fp16"})
+#: The cover: (tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_m, pipeline) of
+#: the plain two-stage default-epilogue kernels that get a twin -- the fastest
+#: validated two-stage kernels of the long-reduction wgrad problems whose
+#: accumulators (at most 32 f32 per thread) leave room for the f64 sums.
+CACHE_WGRAD_ACC_F64_TILES = frozenset(
+    {
+        (16, 64, 64, 1, 4, 16, "mem"),
+        (32, 16, 32, 2, 1, 16, "mem"),
+        (32, 32, 64, 2, 2, 16, "mem"),
+        (32, 64, 16, 1, 2, 16, "compv3"),
+        (32, 64, 16, 1, 2, 16, "mem"),
+        (32, 64, 16, 1, 2, 32, "mem"),
+        (32, 64, 32, 1, 2, 16, "compv4"),
+        (32, 64, 32, 2, 1, 16, "compv3"),
+        (32, 64, 64, 1, 4, 16, "compv3"),
+        (32, 64, 64, 1, 4, 16, "compv4"),
+        (32, 64, 64, 1, 4, 16, "mem"),
+        (32, 64, 64, 2, 1, 16, "compv4"),
+        (32, 64, 64, 2, 2, 16, "compv4"),
+        (32, 64, 64, 2, 2, 16, "mem"),
+        (32, 64, 64, 2, 4, 16, "compv3"),
+        (64, 32, 32, 2, 2, 16, "mem"),
+        (64, 32, 64, 4, 2, 16, "compv3"),
+        (64, 32, 64, 4, 2, 16, "mem"),
+        (64, 64, 32, 2, 2, 16, "compv4"),
+        (64, 64, 32, 2, 2, 32, "mem"),
+        (64, 64, 64, 2, 2, 16, "mem"),
+        (64, 64, 64, 2, 2, 32, "mem"),
+        (64, 192, 16, 2, 4, 16, "compv3"),
+        (64, 192, 16, 2, 4, 16, "compv4"),
+        (64, 192, 16, 4, 2, 16, "compv3"),
+        (64, 192, 32, 2, 4, 16, "compv4"),
+        (64, 192, 32, 2, 4, 16, "mem"),
+        (128, 128, 16, 4, 4, 16, "compv3"),
+        (256, 128, 16, 4, 4, 16, "mem"),
+    }
+)
+
+
+def _wgrad_acc_f64_twins(cfg: dict) -> List[dict]:
+    """The f64-accumulator twin of one plain two-stage wgrad job ``cfg`` (see
+    :data:`CACHE_WGRAD_ACC_F64_TILES`); ``[]`` outside the cover."""
+    if (
+        not cfg.get("two_stage")
+        or cfg["epilogue"] != "default"
+        or cfg.get("prefetch_global_regs")
+        or cfg.get("unroll_k")
+        or cfg.get("kgroup")
+    ):
+        return []
+    key = (
+        cfg["tile_m"],
+        cfg["tile_n"],
+        cfg["tile_k"],
+        cfg["warp_m"],
+        cfg["warp_n"],
+        cfg["warp_tile_m"],
+        cfg["pipeline"],
+    )
+    if key not in CACHE_WGRAD_ACC_F64_TILES:
+        return []
+    return [dict(cfg, prefetch_addr=False, acc_f64=True)]
+
+
 def _wgrad_two_stages(split_k: int) -> Tuple[bool, ...]:
     """Two-stage variants for a split-K degree.
 
@@ -1939,6 +2060,21 @@ def _wgrad_jobs(
                         kcfgs.append(
                             dict(kcfg, prefetch_addr=False, prefetch_global_regs=True)
                         )
+                    if (
+                        arch in CACHE_WGRAD_KGROUP_ARCHS
+                        and not kcfg.get("async_dma")
+                        and not kcfg.get("lds_k_outer")
+                        and mma_family == "mma"
+                    ):
+                        kcfgs += _wgrad_kgroup_twins(kcfg, vec_a, vec_bc)
+                    if (
+                        arch in CACHE_WGRAD_ACC_F64_ARCHS
+                        and dd in CACHE_WGRAD_ACC_F64_DTYPES
+                        and not kcfg.get("async_dma")
+                        and not kcfg.get("lds_k_outer")
+                        and mma_family == "mma"
+                    ):
+                        kcfgs += _wgrad_acc_f64_twins(kcfg)
                     for kc in kcfgs:
                         yield BuildJob(
                             identity=KernelIdentity(

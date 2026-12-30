@@ -198,6 +198,15 @@ class CoalescedTileLoader:
     # scattered element takes its own row's XOR. ``None`` (default):
     # unswizzled, byte-identical to the historical stores.
     col_xor: Optional[Tuple[int, int, int, int]] = None
+    # ``"row"`` mode only: transpose-pack width. Each thread owns ``k_group``
+    # adjacent columns (the tile's K axis) of one ``load_vec``-row chunk, loads
+    # the ``k_group`` vectors, transposes them in registers and writes each row
+    # as one ``k_group``-wide LDS store (ds_write_b32 / b64) instead of
+    # ``k_group`` scalar 16-bit stores per row. 1 (default) = the scatter store,
+    # byte-identical to the historical loader. Needs ``load_vec > 1``, no
+    # ``col_xor``, ``tile_cols`` divisible by ``k_group`` and the groups spread
+    # evenly over ``block_size`` threads.
+    k_group: int = 1
 
     def __post_init__(self) -> None:
         # Fail fast on a mistyped ``vector_axis`` (e.g. "Row"): silently falling
@@ -209,6 +218,25 @@ class CoalescedTileLoader:
                 f"CoalescedTileLoader: vector_axis must be one of "
                 f"{_VALID_VECTOR_AXES}, got {self.vector_axis!r}"
             )
+        if self.k_group != 1:
+            if self.k_group < 2 or isinstance(self.k_group, bool):
+                raise ValueError(
+                    f"CoalescedTileLoader: k_group must be 1 or >= 2, got {self.k_group!r}"
+                )
+            if (
+                self.vector_axis != "row"
+                or self.load_vec < 2
+                or self.col_xor is not None
+            ):
+                raise ValueError(
+                    "CoalescedTileLoader: k_group needs vector_axis='row', "
+                    "load_vec > 1 and no col_xor"
+                )
+            if self.tile_cols % self.k_group or (self.vecs_per_thread % self.k_group):
+                raise ValueError(
+                    f"CoalescedTileLoader: k_group {self.k_group} does not divide the "
+                    f"{self.tile_rows}x{self.tile_cols} tile's per-thread chunks"
+                )
         if self.col_xor is not None:
             if len(self.col_xor) != 4 or any(
                 isinstance(x, bool) or not isinstance(x, int) or x < 0
@@ -333,6 +361,13 @@ class CoalescedTileLoader:
         return total_vecs // self.block_size
 
     @property
+    def group_lane_chunks(self) -> int:
+        """Row chunks per lane run of the ``k_group`` mapping: 4 where the tile
+        has a multiple of 4 chunks per column, else all of them."""
+        span = self.rows_per_vec
+        return 4 if span % 4 == 0 and span > 4 else span
+
+    @property
     def cols_per_vec(self) -> int:
         return self.tile_cols // self.load_vec
 
@@ -358,6 +393,62 @@ class CoalescedTileLoader:
         if self.vector_axis == "row":
             return chunk, idx0  # row = idx1*load_vec, col = idx0
         return idx0, chunk  # row = idx0, col = idx1*load_vec
+
+    def _slot_rc(
+        self,
+        b: IRBuilder,
+        e: int,
+        tid: Value,
+        c_threads: Value,
+        *,
+        c_span: Value,
+        c_load_vec: Value,
+    ) -> Tuple[Value, Value]:
+        """Tile-local ``(row, col)`` of a thread's ``e``-th chunk.
+
+        ``k_group == 1``: the historical ``vec_idx = e * block_size + tid``
+        decode. ``k_group = g > 1`` (``"row"`` mode): chunks ``g*j .. g*j+g-1``
+        of a thread are the same row chunk at ``g`` adjacent columns, so
+        :meth:`_store_group` can transpose them in registers.
+        """
+        if self.k_group == 1:
+            vec_idx = b.add(b.mul(b.const_i32(e), c_threads), tid)
+            return self._decode_row_col(
+                b, vec_idx, c_span=c_span, c_load_vec=c_load_vec
+            )
+        g = self.k_group
+        j, u = divmod(e, g)
+        grp = b.add(b.mul(b.const_i32(j), c_threads), tid)
+        p = self.group_lane_chunks
+        if p == self.rows_per_vec:
+            row_chunk = b.mod(grp, c_span)
+            col0 = b.mul(b.div(grp, c_span), b.const_i32(g))
+        else:
+            # ``p`` row chunks per run of lanes, then the next K group: a
+            # wave's LDS stores then hit ``p`` rows x (64 / p) K groups, which
+            # spreads the banks of the padded M-outer tile (a stride of
+            # ``load_vec`` rows between neighbouring lanes hits only 2-4).
+            kgroups = self.tile_cols // g
+            rest = b.div(grp, b.const_i32(p))
+            chunk_hi = b.div(rest, b.const_i32(kgroups))
+            row_chunk = b.add(
+                b.mod(grp, b.const_i32(p)), b.mul(chunk_hi, b.const_i32(p))
+            )
+            col0 = b.mul(b.mod(rest, b.const_i32(kgroups)), b.const_i32(g))
+        row = b.mul(row_chunk, c_load_vec)
+        col = b.add(col0, b.const_i32(u)) if u else col0
+        return row, col
+
+    def _store_group(self, b: IRBuilder, smem_dst: Value, group: list) -> None:
+        """Write ``k_group`` staged chunks (same rows, adjacent columns) with
+        one ``k_group``-wide LDS store per row: the in-register transpose that
+        replaces the scatter of ``load_vec * k_group`` scalar stores."""
+        row0, col0, _ = group[0]
+        for i in range(self.load_vec):
+            r = b.add(row0, b.const_i32(i)) if i else row0
+            parts = [b.vec_extract(v, i) for _, _, v in group]
+            packed = b.vec_pack(parts, self.elem_dtype)
+            b.smem_store_vN(smem_dst, [r, col0], packed, self.k_group)
 
     def _store_tile(
         self, b: IRBuilder, smem_dst: Value, row: Value, col: Value, v: Value
@@ -426,9 +517,8 @@ class CoalescedTileLoader:
 
         staged = []
         for e in range(self.vecs_per_thread):
-            vec_idx = b.add(b.mul(b.const_i32(e), c_threads), tid)
-            row, col = self._decode_row_col(
-                b, vec_idx, c_span=c_span, c_load_vec=c_load_vec
+            row, col = self._slot_rc(
+                b, e, tid, c_threads, c_span=c_span, c_load_vec=c_load_vec
             )
 
             off_elems, valid = descriptor(b, row, col)
@@ -465,6 +555,10 @@ class CoalescedTileLoader:
         on the same loader instance. Emits ``smem_store_vN`` for each entry
         (a transpose-on-store scatter in ``vector_axis="row"`` mode).
         """
+        if self.k_group > 1:
+            for i in range(0, len(staged), self.k_group):
+                self._store_group(b, smem_dst, staged[i : i + self.k_group])
+            return
         for row, col, v in staged:
             self._store_tile(b, smem_dst, row, col, v)
 
@@ -493,9 +587,10 @@ class CoalescedTileLoader:
         )
         slots: List[Tuple[Value, Value]] = []
         for e in range(self.vecs_per_thread):
-            vec_idx = b.add(b.mul(b.const_i32(e), c_threads), tid)
             slots.append(
-                self._decode_row_col(b, vec_idx, c_span=c_span, c_load_vec=c_load_vec)
+                self._slot_rc(
+                    b, e, tid, c_threads, c_span=c_span, c_load_vec=c_load_vec
+                )
             )
         return slots
 
@@ -599,10 +694,10 @@ class CoalescedTileLoader:
         c0 = b.const_i32(0)
         c_oob = b.const_i32(self.oob_sentinel)
 
+        pending: list = []
         for e in range(self.vecs_per_thread):
-            vec_idx = b.add(b.mul(b.const_i32(e), c_threads), tid)
-            row, col = self._decode_row_col(
-                b, vec_idx, c_span=c_span, c_load_vec=c_load_vec
+            row, col = self._slot_rc(
+                b, e, tid, c_threads, c_span=c_span, c_load_vec=c_load_vec
             )
 
             off_elems, valid = descriptor(b, row, col)
@@ -620,7 +715,13 @@ class CoalescedTileLoader:
                     b.smem_store_vN(smem_dst, [row, col], v, 1)
                 else:
                     v = b.buffer_load_vN(rsrc, safe, c0, dtype, self.load_vec)
-                    self._store_tile(b, smem_dst, row, col, v)
+                    if self.k_group > 1:
+                        pending.append((row, col, v))
+                        if len(pending) == self.k_group:
+                            self._store_group(b, smem_dst, pending)
+                            pending = []
+                    else:
+                        self._store_tile(b, smem_dst, row, col, v)
             else:
                 if self.load_vec == 1:
                     v = b.global_load(ptr, off_elems, dtype)
@@ -629,7 +730,13 @@ class CoalescedTileLoader:
                     b.smem_store_vN(smem_dst, [row, col], v, 1)
                 else:
                     v = b.global_load_vN(ptr, off_elems, dtype, self.load_vec)
-                    self._store_tile(b, smem_dst, row, col, v)
+                    if self.k_group > 1:
+                        pending.append((row, col, v))
+                        if len(pending) == self.k_group:
+                            self._store_group(b, smem_dst, pending)
+                            pending = []
+                    else:
+                        self._store_tile(b, smem_dst, row, col, v)
 
     def load_async_to_lds(
         self,
@@ -758,9 +865,8 @@ class CoalescedTileLoader:
         # the LDS address without re-running the descriptor.
         fetched = []
         for e in range(self.vecs_per_thread):
-            vec_idx = b.add(b.mul(b.const_i32(e), c_threads), tid)
-            row, col = self._decode_row_col(
-                b, vec_idx, c_span=c_span, c_load_vec=c_load_vec
+            row, col = self._slot_rc(
+                b, e, tid, c_threads, c_span=c_span, c_load_vec=c_load_vec
             )
 
             off_elems, valid = descriptor(b, row, col)

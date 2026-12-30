@@ -62,6 +62,12 @@ PRODUCT_ENGINE = "hipkernel:Gfx942ConvWgradAot"
 #: config carries both as engine.heuristics / engine.trained_catalog_sha256, and
 #: tests/test_trained_rankers.py fails when the shipped catalog moves away from the
 #: trained one: retrain (hipdnn-uhd skill) and update both, or drop the binding.
+#: The ranker was trained before the transpose-pack (kgroup) and f64-accumulator
+#: (acc_f64) kernels joined the catalog: it scores them from the features they share
+#: with their twins (both knobs are unknown to it), so the default pick does not yet
+#: prefer the kgroup kernels, and among the f64 ones (the only implicit-GEMM kernels
+#: offered on the longest reductions) it ranks as it ranks their twins; autotune still
+#: finds the fastest. Its pending retrain (tests/test_trained_rankers.py) covers them.
 TRAINED_RANKERS = {"gfx942": ["ae3dc037-19cf-4e86-ba82-cf5ed06edbb0"]}
 TRAINED_CATALOG_SHA256 = {
     "gfx942": "411b2e35a803fc44b5d149e227fb77ee7bb14ed84bc86e81a16c08177c0a2d9f"
@@ -99,6 +105,12 @@ _CARRIED = (
     "ws_replicas",
     "prefetch_addr",
     "prefetch_global_regs",
+    # Transpose-pack width of the M-outer LDS store (0 = scatter store): another
+    # emitted-code variant, so twins that differ only here are distinct instances.
+    "kgroup",
+    # f64 accumulators in the K loop (WgradConvSpec.acc_f64): another emitted-code
+    # variant; the long-reduction rule offers these twins where the f32 ones are refused.
+    "acc_f64",
     # The catalog's own placeholder (never the value actually launched --
     # gfx942_conv_wgrad_aot_split_k always re-resolves it from the real problem), but
     # still carried: it is read back by to_identity() for an implicit-GEMM instance, so
@@ -116,6 +128,7 @@ _BOOL_CARRIED = (
     "prefetch_addr",
     "prefetch_global_regs",
     "two_stage",
+    "acc_f64",
 )
 #: Identity fields an implicit-GEMM identity must hold at their KernelIdentity default
 #: (they select emission the packaged launch or matcher does not model, or are a
@@ -190,6 +203,8 @@ DIRECT_PLACEHOLDERS = {
     "ws_replicas": 0,
     "prefetch_addr": 0,
     "prefetch_global_regs": 0,
+    "kgroup": 0,
+    "acc_f64": 0,
     "split_k": 1,
     "two_stage": 0,
 }
@@ -310,6 +325,12 @@ def engine_knobs() -> tuple:
         # current tile's MFMAs; the plain synchronous mem / compv3 / compv4 / basic
         # loop). Twins that differ only here serve the same problems.
         "prefetch_global_regs",
+        # The transpose-pack LDS store. Twins that differ only here serve the same
+        # problems.
+        "kgroup",
+        # The f64-accumulator K loop. The long-reduction rule offers these twins on
+        # bf16 reductions too long for the f32 ones, and only there.
+        "acc_f64",
     )
     return fixed + tuple(_direct_knob_fields())
 

@@ -104,6 +104,14 @@
       "type": "int"
     },
     {
+      "name": "kgroup",
+      "type": "int"
+    },
+    {
+      "name": "acc_f64",
+      "type": "int"
+    },
+    {
       "name": "split_k",
       "type": "int"
     },

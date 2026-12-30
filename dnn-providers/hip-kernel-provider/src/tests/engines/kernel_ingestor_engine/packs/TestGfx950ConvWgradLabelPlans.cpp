@@ -56,15 +56,18 @@ std::string withKnobs(std::string_view knobs)
     return label;
 }
 
-/// A shipped fp32-dW tiled instance (not dw16 / one_split): the base the labels apply to.
+/// A shipped fp32-dW tiled instance (not dw16 / one_split / ping-pong) of TILED_LABEL's
+/// padding (p1x1): the base the labels apply to.
 const wgrad::AotInstance& tiledBase()
 {
     return *catalog::firstEntry("fp16", [](const catalog::Entry& entry) {
-                return entry.instance && entry.instance->direct
-                       && entry.instance->direct->variant
-                              == wgrad::DirectVariant::DIRECT_WGRAD_TILED
-                       && !entry.instance->direct->dw16 && !entry.instance->direct->oneSplit
-                       && !entry.instance->direct->gpack;
+                if(!entry.instance || !entry.instance->direct)
+                {
+                    return false;
+                }
+                const auto& d = *entry.instance->direct;
+                return d.variant == wgrad::DirectVariant::DIRECT_WGRAD_TILED && !d.dw16
+                       && !d.oneSplit && !d.gpack && !d.pingpong && d.padH == 1 && d.padW == 1;
             }).instance;
 }
 

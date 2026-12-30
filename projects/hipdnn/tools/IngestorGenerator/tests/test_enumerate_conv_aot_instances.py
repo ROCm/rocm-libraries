@@ -156,16 +156,18 @@ def test_the_catalog_lists_32_kernels_per_dtype_the_same_in_both(packaged_catalo
     )
 
 
-def test_the_gfx942_catalog_lists_the_same_144_kernels_per_dtype():
-    """Per dtype: 61 implicit-GEMM kernels, 5 of them group-merged, and 83 direct
-    ones, 18 of them split-C non-grouped; the two dtypes list the same kernels."""
+def test_the_gfx942_catalog_lists_144_fp16_kernels_and_158_bf16_ones():
+    """fp16: 61 implicit-GEMM kernels, 5 of them group-merged, and 83 direct ones, 18
+    of them split-C non-grouped. bf16 lists the same kernels plus 5 implicit-GEMM and 9
+    direct non-grouped ones with narrower swizzle groups."""
     by_dtype = _by_dtype(
         _packaged(tool.read_dispatcher_instances(_ROCKE, "gfx942"), "gfx942")
     )
     assert sorted(by_dtype) == sorted(tool.DTYPES)
-    assert sorted(map(_without_dtype, by_dtype["fp16"])) == sorted(
-        map(_without_dtype, by_dtype["bf16"])
-    )
+    fp16 = set(map(_without_dtype, by_dtype["fp16"]))
+    bf16 = set(map(_without_dtype, by_dtype["bf16"]))
+    assert fp16 <= bf16
+    assert len(bf16 - fp16) == 14
     per_dtype = {
         ("implicit_gemm", True): 5,
         ("implicit_gemm", False): 56,
@@ -177,7 +179,11 @@ def test_the_gfx942_catalog_lists_the_same_144_kernels_per_dtype():
         ("direct_depthwise_col", False): 1,
         ("direct_depthwise_spatial", False): 2,
     }
-    expected = {"fp16": per_dtype, "bf16": per_dtype}
+    bf16_extra = {("implicit_gemm", False): 5, ("direct_nongrouped", False): 9}
+    expected = {
+        "fp16": per_dtype,
+        "bf16": {k: v + bf16_extra.get(k, 0) for k, v in per_dtype.items()},
+    }
     merged_degrees = {"fp16": {4: 1, 8: 3, 16: 1}, "bf16": {4: 1, 8: 3, 16: 1}}
     split_c = {"fp16": 18, "bf16": 18}
     for dtype, identities in by_dtype.items():

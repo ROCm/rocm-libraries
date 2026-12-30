@@ -58,9 +58,9 @@ TEST(TestGfx950ConvDgradGeometry, EveryCatalogInstanceParses)
             helpers += entry.isHelper() ? 1 : 0;
         }
         EXPECT_EQ(helpers, 4U) << dtype;
-        // 203 selectable kernels + 4 helpers per dtype, the gfx950 dgrad AOT catalog prune
-        // (see IngestorGenerator's test_make_conv_dgrad_aot_config.py).
-        EXPECT_GT(catalog::catalog(dtype).size(), 200U) << dtype;
+        // 28 selectable kernels + 4 helpers per dtype after the catalog reduction (see
+        // IngestorGenerator's test_make_conv_dgrad_aot_config.py).
+        EXPECT_GT(catalog::catalog(dtype).size(), 30U) << dtype;
     }
 }
 

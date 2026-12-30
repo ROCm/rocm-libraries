@@ -203,8 +203,10 @@ struct WgradGraph
 // N is 2 wherever the kernel's grid allows it, so a write past the last dW row lands in the
 // next one and fails. Dense unit stride, strided, dilated, a nonsquare filter, several
 // group/channel shapes, and the depthwise C = 3 11x11 pad-5 stem the shipped direct
-// instances bake (Wo 32: a multiple of their 16-column strip, and W*C of 8). Together they
-// admit every selectable catalog instance; see the file header.
+// instances bake (Wo 32: a multiple of their 16-column strip, and W*C of 8), and a
+// pointwise problem whose reduction (N * Ho * Wo) reaches ACC_F64_REDUCTION, the only one
+// the f64-accumulator instances serve. Together they admit every selectable catalog
+// instance; see the file header.
 // clang-format off
 const std::vector<WgradGraph>& wgradGraphs()
 {
@@ -220,6 +222,7 @@ const std::vector<WgradGraph>& wgradGraphs()
         {"Filter1x7", {2, 128, 128, 9, 17, 1, 7, 1, 1, 0, 3, 1, 1, 1}},
         {"HaloWo32", {2, 128, 128, 12, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
         {"StemC3Filter11x11G3", {2, 3, 3, 32, 32, 11, 11, 1, 1, 5, 5, 1, 1, 3}},
+        {"LongReduction", {2, 16, 16, 1024, 1024, 1, 1, 1, 1, 0, 0, 1, 1, 1}},
     };
     return s_graphs;
 }
@@ -263,14 +266,18 @@ std::vector<WgradVariant> graphVariants()
     return variants;
 }
 
-std::shared_ptr<Graph>
-    buildWgradGraph(DataType dtype, const WgradProblem& problem, const NchwOperands& nchw = {})
+/// The wgrad graph of @p problem; @p computeType is FLOAT for every graph the engine plans
+/// and DOUBLE for the CPU reference's.
+std::shared_ptr<Graph> buildWgradGraph(DataType dtype,
+                                       const WgradProblem& problem,
+                                       const NchwOperands& nchw = {},
+                                       DataType computeType = DataType::FLOAT)
 {
     auto graph = std::make_shared<Graph>();
     graph->set_name("gfx942_conv_wgrad")
         .set_io_data_type(dtype)
         .set_intermediate_data_type(dtype)
-        .set_compute_data_type(DataType::FLOAT);
+        .set_compute_data_type(computeType);
 
     // X [N, C, Hi, Wi] stored NHWC (or NCHW).
     const auto x = std::make_shared<TensorAttributes>();
@@ -406,7 +413,23 @@ struct CatalogKernel
                                dtype == "bf16" ? wgrad::ElementType::BF16
                                                : wgrad::ElementType::FP16,
                                false};
-        return wgrad::instancePlan(p, *instance).has_value();
+        return wgrad::instancePlan(p, *instance).has_value() && !refusedOnLongReduction(p);
+    }
+
+    /// Whether the engine's candidate filter drops this kernel on @p p by the long-reduction
+    /// numerics rule (wgrad::refusedOnLongReduction over N * Ho * Wo).
+    bool refusedOnLongReduction(
+        const hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad::Problem& p) const
+    {
+        namespace wgrad = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad;
+        if(!instance || !instance->implicit)
+        {
+            return false;
+        }
+        auto oneImage = p;
+        oneImage.n = 1;
+        const auto g = wgrad::deriveGeometry(oneImage);
+        return g && wgrad::refusedOnLongReduction(*instance->implicit, p.n * g->ho * g->wo);
     }
 
     /// Whether the engine's plan for @p problem on this kernel, with the operands @p nchw
@@ -839,8 +862,9 @@ protected:
                             const NchwOperands& nchw = {})
     {
         // Any built graph of the problem in @p nchw's layouts has the same tensors as every
-        // plan's graph.
-        const auto graph = buildWgradGraph(variant.dtype, problem, nchw);
+        // plan's graph. The CPU reference sums in double: an f32 running sum over a long
+        // reduction (N * Ho * Wo) rounds dW elements near zero past the tolerance itself.
+        const auto graph = buildWgradGraph(variant.dtype, problem, nchw, DataType::DOUBLE);
         const auto built = graph->build_operation_graph(_handle);
         EXPECT_EQ(built.code, ErrorCode::OK) << built.err_msg;
         Reference reference;
@@ -904,18 +928,22 @@ protected:
                                         reference.gpu->getTensor(DW_UID)));
     }
 
-    /// Pins every knob of @p kernel on a fresh graph of @p problem. SERVED: the engine
-    /// selected exactly that kernel and its dW matched the reference; REFUSED: no candidate
-    /// satisfied the knobs; FAILED: anything else (recorded as a test failure).
+    /// Pins every knob of @p kernel on a fresh graph of @p problem (@p nchw's operands packed
+    /// NCHW). SERVED: the engine selected exactly that kernel and its dW matched the
+    /// reference; REFUSED: no candidate satisfied the knobs; FAILED: anything else (recorded
+    /// as a test failure). On NHWC operands the candidate count before knob filtering must be
+    /// @p expectedBeforeFiltering; an all-NCHW graph also offers the native-NCHW kernels,
+    /// which that count leaves out, so only the single pinned candidate is checked there.
     PinOutcome pinAndVerify(const WgradVariant& variant,
                             const WgradProblem& problem,
                             const CatalogKernel& kernel,
                             Reference& reference,
                             IsolatedLogRecorder& recorder,
-                            size_t expectedBeforeFiltering)
+                            size_t expectedBeforeFiltering,
+                            const NchwOperands& nchw = {})
     {
         recorder.clearLogs();
-        const auto graph = buildWgradGraph(variant.dtype, problem);
+        const auto graph = buildWgradGraph(variant.dtype, problem, nchw);
         auto knobs = kernel.knobs;
         knobs.push_back(benchmarkingKnob(false));
         const auto error = tryBuild(*graph, knobs);
@@ -929,8 +957,11 @@ protected:
                           << recorder.getRecordedLogsAsString();
             return PinOutcome::FAILED;
         }
-        const auto expected = "at rank 0 from 1 candidate(s) ("
-                              + std::to_string(expectedBeforeFiltering) + " before knob filtering)";
+        const bool allNchw = nchw == NchwOperands{true, true, true};
+        const auto expected = allNchw ? std::string("at rank 0 from 1 candidate(s) (")
+                                      : "at rank 0 from 1 candidate(s) ("
+                                            + std::to_string(expectedBeforeFiltering)
+                                            + " before knob filtering)";
         if(selectedKernel(recorder) != kernel.id || !recorder.hasLogContaining(expected))
         {
             ADD_FAILURE() << kernel.name << " pinned, but expected '" << kernel.id << "' "
@@ -1327,6 +1358,69 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
         << uncovered.front();
 }
 
+// NCHW operands (dW as KCYX) run the NHWC catalog instances through NHWC copies in the
+// caller's workspace: dY and X transposed in by the merged prep launch, dW out through the
+// fused tail (a two-stage reduce or a direct cast) or an output transpose. Pins every
+// admitted (non-native) catalog instance on every graph with the graph's operand mix (all
+// three NCHW, dW alone, dY and X alone, in turn) and checks it against the CPU reference.
+// A pinned instance may be refused -- a single-stage instance whose packed 16-bit atomics
+// an NCHW plan cannot take -- but never serve a wrong dW, and each mix must serve at least
+// one instance. NchwOperandsMatchCpuReference covers the engine's own pick per layout.
+TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceServesNchwOperands)
+{
+    const auto& variant = GetParam();
+    const auto& catalog = shippedCatalog();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped wgrad bundle was not found";
+    const auto dtype = dtypeToken(variant.dtype);
+    const std::array<NchwOperands, 3> mixes{
+        {{true, true, true}, {false, false, true}, {true, true, false}}};
+
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    std::array<size_t, 3> executions{};
+    size_t refused = 0;
+    unsigned int seed = 301;
+    for(size_t index = 0; index < wgradGraphs().size(); ++index)
+    {
+        const auto& graphCase = wgradGraphs()[index];
+        SCOPED_TRACE(graphCase.name);
+        const auto total = catalog.total(dtype, graphCase.problem);
+        if(total == 0)
+        {
+            continue;
+        }
+        const auto mix = index % mixes.size();
+        auto reference = makeReference(variant, graphCase.problem, seed++, mixes[mix]);
+        for(const auto& kernel : catalog.kernels)
+        {
+            if(kernel.dtype != dtype || kernel.native || kernel.family == HELPER_FAMILY
+               || !kernel.capabilityAdmits(graphCase.problem))
+            {
+                continue;
+            }
+            const auto outcome = pinAndVerify(
+                variant, graphCase.problem, kernel, reference, recorder, total, mixes[mix]);
+            if(outcome == PinOutcome::SERVED)
+            {
+                ++executions[mix];
+            }
+            else if(outcome == PinOutcome::REFUSED)
+            {
+                ++refused;
+            }
+        }
+    }
+    std::cout << "[ wgrad    ] " << variant.name << " NCHW: " << executions[0] << " / "
+              << executions[1] << " / " << executions[2]
+              << " pinned executions (all NCHW / dW / dY and X) checked against the CPU "
+                 "reference, "
+              << refused << " refused\n";
+    for(size_t mix = 0; mix < mixes.size(); ++mix)
+    {
+        EXPECT_GT(executions[mix], 0U) << "operand mix " << mix;
+    }
+}
+
 namespace
 {
 
@@ -1655,7 +1749,8 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, ABatchPastTheI32AbiRunsAsSlicesI
     for(const auto& kernel : catalog.kernels)
     {
         if(kernel.dtype == dtype && kernel.family != HELPER_FAMILY && kernel.instance
-           && wgrad::batchSplitPlan(whole, *kernel.instance))
+           && wgrad::batchSplitPlan(whole, *kernel.instance)
+           && !kernel.refusedOnLongReduction(whole))
         {
             sliced.push_back(&kernel);
         }
