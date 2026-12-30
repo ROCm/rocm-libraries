@@ -14,6 +14,7 @@ from geko.config_generator.shared_utils import (
     GroupDimension,
     SizeContext,
 )
+from geko.constants import SWIZZLE_FREE_MULTIPLE, SWIZZLE_K_MULTIPLE
 
 # Both strategies are persistent, which WorkGroupMappingXCC -1 (auto) requires.
 SUBTILE_TILE_PROCESSING_STRATEGIES = ("StreamK", "DataParallel")
@@ -541,6 +542,8 @@ class GFX950SubtileParams(BaseOptimizationParams):
     MI filtering (16x16 base, any LSU) is handled by GFX950SubtilePostProcessor.
     The ranges cover every value the shipped gfx950 MXFP8 subtile logic uses
     (checked by a unit test).
+    A pre-shuffled (swizzled) operand additionally asserts the padding of K
+    and of the swizzled free dimension.
     """
 
     @param
@@ -550,6 +553,24 @@ class GFX950SubtileParams(BaseOptimizationParams):
     @param
     def depth_u(self, ctx: SizeContext) -> ForkParameter:
         return self._make_param("DepthU", [64, 128, 256, 512, 1024])
+
+    @param
+    def assert_summation_element_multiple(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if not (self._gt.swizzle_a or self._gt.swizzle_b):
+            return None
+        return self._make_param("AssertSummationElementMultiple", [SWIZZLE_K_MULTIPLE])
+
+    @param
+    def assert_free0_element_multiple(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if not self._gt.swizzle_a:
+            return None
+        return self._make_param("AssertFree0ElementMultiple", [SWIZZLE_FREE_MULTIPLE])
+
+    @param
+    def assert_free1_element_multiple(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if not self._gt.swizzle_b:
+            return None
+        return self._make_param("AssertFree1ElementMultiple", [SWIZZLE_FREE_MULTIPLE])
 
     @param
     def global_read_vector_width_a(self, ctx: SizeContext) -> ForkParameter:

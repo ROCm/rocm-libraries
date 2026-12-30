@@ -55,6 +55,8 @@ GEMM_FIELDS = (
     "compute_type",
     "scaleA",
     "scaleB",
+    "swizzle_a",
+    "swizzle_b",
 )
 
 GEMM_LOG_FIELDS = (
@@ -71,7 +73,19 @@ GEMM_LOG_FIELDS = (
     "compute_type",
     "scaleA",
     "scaleB",
+    "swizzle_a",
+    "swizzle_b",
 )
+
+# Pre-shuffled (TensileLite SwizzleTensorA / SwizzleTensorB) operand flags, as 0 / 1
+# columns of the GEMM identity fields. A hipBLASLt log spells them swizzleA / swizzleB.
+SWIZZLE_FIELDS = ("swizzle_a", "swizzle_b")
+
+# K and the swizzled free dimension (M for A, N for B) are padded to these on the host.
+# geko emits the matching asserts so the requirement is explicit in the tuned YAML, and
+# validates the sizes on its side.
+SWIZZLE_K_MULTIPLE = 128
+SWIZZLE_FREE_MULTIPLE = 16
 
 # GEMM_FIELDS and GEMM_LOG_FIELDS are the same GEMM identity fields in two
 # namings (lowercase m/n/k for parsed bench-output rows vs uppercase M/N/K
@@ -96,6 +110,7 @@ GEMM_TYPE_FIELDS = (
     "compute_type",
 )
 
+# Both spellings are listed on purpose: the hipBLASLt log (swizzleA / swizzleB) and geko (swizzle_a / swizzle_b).
 LOG_FIELDS = (
     "function",
     "M",
@@ -120,6 +135,8 @@ LOG_FIELDS = (
     "scaleD",
     "swizzleA",
     "swizzleB",
+    "swizzle_a",
+    "swizzle_b",
     "scaleAlpha_vector",
     "gradient",
     "use_e",

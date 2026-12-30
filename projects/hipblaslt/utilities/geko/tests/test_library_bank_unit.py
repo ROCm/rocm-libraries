@@ -37,6 +37,8 @@ def _bench_rows() -> list[dict]:
         "compute_type": "c_f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
     rows = []
     for m in (16, 32):

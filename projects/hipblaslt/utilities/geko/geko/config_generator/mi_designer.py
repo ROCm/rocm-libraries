@@ -37,6 +37,8 @@ F8_DATA_TYPES = ("F8", "F8N", "F8B8", "B8F8")
 # K covered by one HostPreSwizzle scale swizzle tile, TL's dual-period scale
 # period.
 MX_SCALE_SWIZZLE_K = 256
+# Elements one lane reads from a pre-shuffled FP8 A row (TL swizzleGeometry laneSize).
+SWIZZLE_LANE_ELEMENTS = 16
 # PrefetchGlobalRead 3 keeps three LDS buffers; gfx950 has 160 KiB of LDS.
 PGR3_LDS_BUFFERS = 3
 LDS_BYTES = 160 * 1024
@@ -598,9 +600,10 @@ class MIDesign:
     """Return the valid (DepthU, pin_pgr2) pairs of one MFMA candidate.
 
     Validates the subtile LocalSplitU thread rules (reject4), the accumulator
-    VGPR budget (reject5), the DepthU unit (reject3) and the MXSA/MXSB scale
-    loading (reject1/reject2). pin_pgr2 marks the dual-period DepthU, which TL
-    only accepts with PrefetchGlobalRead 2.
+    VGPR budget (reject5), the DepthU unit (reject3), the swizzled A/B load
+    count (reject6) and the MXSA/MXSB scale loading (reject1/reject2).
+    pin_pgr2 marks the dual-period DepthU, which TL only accepts with
+    PrefetchGlobalRead 2.
     """
     if not depthu_values:
       raise ValueError("No valid DepthU values available for MX/subtile validation.")
@@ -640,6 +643,23 @@ class MIDesign:
         if depthu % depthu_unit != 0:
           logger.debug("reject3: DepthU=%d not multiple of %d for MI mfma=%s, LSU=%d",
                        depthu, depthu_unit, mfma, mfma_cand.LSU)
+          continue
+
+      # reject6: TL applies totalVectors % NumThreads to both operands (setGlobalReadVectorWidth), and a swizzled
+      # operand pins the vector width to one 16-element lane row, so MT * dataDepthU / 16 must split over the threads.
+      if self._subtile_enabled and (self._gt.swizzle_a or self._gt.swizzle_b):
+        multi_du = self._is_multi_du(mfma_cand, depthu, dual_period)
+        data_depthu = depthu * mfma.K // MX_SCALE_SWIZZLE_K if multi_du else depthu
+        bad_mt = None
+        for swizzled, mt in ((self._gt.swizzle_a, mfma_cand.MT0), (self._gt.swizzle_b, mfma_cand.MT1)):
+          if not swizzled:
+            continue
+          if (mt * data_depthu // SWIZZLE_LANE_ELEMENTS) % num_threads != 0:
+            bad_mt = mt
+            break
+        if bad_mt is not None:
+          logger.debug("reject6: swizzled operand DepthU=%d: macro tile %d does not split into %d threads for mfma=%s",
+                       depthu, bad_mt, num_threads, mfma)
           continue
 
       # reject1/reject2: bytesLoaded >= required bytes for MXSA/MXSB.

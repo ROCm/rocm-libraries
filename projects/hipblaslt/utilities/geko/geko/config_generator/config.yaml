@@ -53,6 +53,8 @@ Sizes:
 # ============================================================
 
 # MX: False                # Microscaling mode (block-scaled MX FP4/FP8); auto-detected from workload logs
+# SWIZZLE_A: False         # Pre-shuffled A (MXFP8 TN on gfx950; K % 128 == 0 and M % 16 == 0). Picks search_space subtile.
+# SWIZZLE_B: False         # Pre-shuffled B (MXFP8 on gfx950; TRANSB N; K % 128 == 0 and N % 16 == 0).
 # StreamK: True            # True adds persistent kernels (StreamK; also DataParallel in the gfx1250
                            #   generic space). False keeps non-persistent kernels only.
                            #   Default True; False on gfx1250*.

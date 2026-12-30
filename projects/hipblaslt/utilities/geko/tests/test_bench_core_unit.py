@@ -27,6 +27,8 @@ def _bench_row(**overrides):
         "compute_type": "c_f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
     row.update(overrides)
     return row
@@ -373,6 +375,8 @@ def test_compare_happy_path_with_verify(monkeypatch: pytest.MonkeyPatch, tmp_pat
         "compute_type": "c_f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
         "kernel": "k",
         "solution": "s",
         "solutionIdx": 7,
@@ -448,7 +452,7 @@ def test_parse_output_only_adds_known_result_columns(tmp_path: Path) -> None:
     df = bcore.parse_benchmark_output(f)
 
     inputs = set(ADAPTIVE_OUTPUT_HEADER.split(",hipblaslt-Gflops")[0].split(","))
-    parser_added = {"kernel", "solution", "solutionIdx", "scaleA", "scaleB"}
+    parser_added = {"kernel", "solution", "solutionIdx", "scaleA", "scaleB", "swizzle_a", "swizzle_b"}
     unclassified = set(df.columns) - inputs - parser_added - set(bcore.UNIQ_COLS)
     assert not unclassified
 
