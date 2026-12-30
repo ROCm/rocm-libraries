@@ -114,25 +114,27 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
     struct Line
     {
         const Kargs& kargs;
+        // The line starts here: a batch cut from a larger one has a kv_indptr that does not start
+        // at 0.
+        index_t first_page;
         long_index_t length;
 
-        CK_TILE_DEVICE explicit Line(const Kargs& kargs_) : kargs(kargs_)
+        CK_TILE_DEVICE explicit Line(const Kargs& kargs_)
+            : kargs(kargs_), first_page(Base::LoadIndex(kargs_.kv_indptr, 0))
         {
-            length = PlaceOf(kargs, kargs.batch, Base::LoadIndex(kargs.kv_indptr, kargs.batch));
+            length = PlaceOf(kargs.batch, Base::LoadIndex(kargs.kv_indptr, kargs.batch));
         }
 
         // page_begin: kv_indptr of the sequence
-        CK_TILE_DEVICE static long_index_t
-        PlaceOf(const Kargs& kargs, index_t i_batch, index_t page_begin)
+        CK_TILE_DEVICE long_index_t PlaceOf(index_t i_batch, index_t page_begin) const
         {
-            return static_cast<long_index_t>(page_begin) * kargs.page_size +
+            return static_cast<long_index_t>(page_begin - first_page) * kargs.page_size +
                    static_cast<long_index_t>(i_batch) * kSequenceCost;
         }
 
         CK_TILE_DEVICE index_t FirstShare(index_t i_batch) const
         {
-            const long_index_t place =
-                PlaceOf(kargs, i_batch, Base::LoadIndex(kargs.kv_indptr, i_batch));
+            const long_index_t place = PlaceOf(i_batch, Base::LoadIndex(kargs.kv_indptr, i_batch));
             // A division of 64 bits, by hand for the reason that UniformDivisor gives. The quotient
             // is at most num_splits, which has less than kNumCounters.
             constexpr index_t kBits = 14;
@@ -162,7 +164,7 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
                 const index_t probe = found + min((lane + 1) * step, left);
                 const bool is_before =
                     lane * step < left &&
-                    PlaceOf(kargs, probe, kargs.kv_indptr[probe]) * kargs.num_splits < limit;
+                    PlaceOf(probe, kargs.kv_indptr[probe]) * kargs.num_splits < limit;
                 const index_t before = __builtin_popcount(__builtin_amdgcn_ballot_w32(is_before));
                 // the answer is less than a step past the last probe that held
                 const index_t passed = min(before * step, left);

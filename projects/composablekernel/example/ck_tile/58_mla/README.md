@@ -54,6 +54,9 @@ kernels do that themselves, and the flush of the compiler goes through LDS addre
 other waves write. `CMakeLists.txt` switches it off from clang 24 on, and whoever builds the kernels from the
 headers has to do the same: `-Xclang -target-feature -Xclang -needs-lds-flush-for-async-lds-access`.
 
+The kernels also need `-fgpu-flush-denormals-to-zero`. Without it `exp2` takes a second instruction, which
+reads the result of the first ahead of the wait that the kernels issue, and the results can be wrong.
+
 ## How a call is cut
 
 `mla_decode_get_plan` chooses, and `-tile` and `-num_splits` override it:

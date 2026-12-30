@@ -34,8 +34,8 @@ struct mla_decode_args
     const void* kv_ptr;               // [num_pages, page_size, 1, 576]
     void* o_ptr;                      // [total_q, nhead, 512] bf16
     void* lse_ptr;                    // [total_q, nhead] fp32, natural log; null if not needed
-    const int32_t* qo_indptr;         // [batch + 1], query rows
-    const int32_t* kv_indptr;         // [batch + 1], pages
+    const int32_t* qo_indptr;         // [batch + 1], query rows; need not start at 0
+    const int32_t* kv_indptr;         // [batch + 1], pages; need not start at 0
     const int32_t* kv_indices;        // [num_kv_indices], physical page of each logical page
     const int32_t* kv_last_page_lens; // [batch], tokens in the last page
 
