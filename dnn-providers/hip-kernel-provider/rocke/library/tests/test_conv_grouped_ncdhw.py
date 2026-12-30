@@ -153,6 +153,6 @@ def test_refuses_labels():
         spec = Gfx950Conv3dGroupedNcdhwAotSpec(label)
         assert not supports_gfx950_conv3d_grouped_ncdhw_aot(spec)[0], label
     good = Gfx950Conv3dGroupedNcdhwAotSpec(INSTANCES[0])
-    assert not supports_gfx950_conv3d_grouped_ncdhw_aot(good, arch="gfx942")[0]
+    assert not supports_gfx950_conv3d_grouped_ncdhw_aot(good, arch="gfx90a")[0]
     other = dataclasses.replace(good, wave_size=32)
     assert not supports_gfx950_conv3d_grouped_ncdhw_aot(other)[0]

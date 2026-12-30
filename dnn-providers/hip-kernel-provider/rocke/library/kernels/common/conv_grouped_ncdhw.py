@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Grouped 3x3x3 convolution on native NCDHW tensors (gfx950), forward and dgrad.
+"""Grouped 3x3x3 convolution on native NCDHW tensors (gfx950, gfx942), forward and dgrad.
 
 One launch and one workgroup barrier: the activations are read and written in place
 (NCDHW) and so is the filter (KCZYX). A layer of 4 / 8 / 16 / 32 channels per group is
@@ -38,6 +38,7 @@ from rocke.helpers.magic_division import calculate_magic_numbers
 from rocke.helpers.spec import ceil_div, kernel_name_join
 
 from kernels.common._conv_implicit_gemm_common import magic_divmod
+from kernels.common.conv_direct_nchw_common import WideKMfma, ncdhw_arch_reason
 
 __all__ = [
     "GroupedNcdhwProblem",
@@ -156,8 +157,9 @@ def grouped_ncdhw_reason(
     spec: GroupedNcdhwSpec, p: Optional[GroupedNcdhwProblem] = None, arch="gfx950"
 ) -> Optional[str]:
     """Why ``spec`` cannot be built, or cannot serve ``p``; None when it can."""
-    if arch != "gfx950":
-        return "gfx950 only"
+    why = ncdhw_arch_reason(arch)
+    if why:
+        return why
     if spec.dtype not in ("fp16", "bf16"):
         return "fp16/bf16 only"
     if spec.cg not in (4, 8, 16, 32) or spec.s not in (1, 2):
@@ -329,6 +331,7 @@ def build_grouped_ncdhw(spec: GroupedNcdhwSpec, *, arch: str = "gfx950") -> Kern
 
     # ---- filter: the lane's operand elements -----------------------------------
     atom = mfma_atom(spec.dtype, 16, 16, 32)
+    mma = WideKMfma(arch, atom)
     m_in, k_blk = b.mod(lane, ci(16)), b.div(lane, ci(16))
     n_in = m_in
     # a lane holds 8 consecutive reduction elements: 8 channels of one tap, or 4 of two
@@ -591,7 +594,7 @@ def build_grouped_ncdhw(spec: GroupedNcdhwSpec, *, arch: str = "gfx950") -> Kern
                 ]
                 fa = parts[0] if subs == 1 else b.vec_concat(*parts)
                 for na in range(spec.n_atoms):
-                    acc[na] = atom.emit(b, fa, weights[na][ic][j], acc[na])
+                    acc[na] = mma.emit(b, fa, weights[na][ic][j], acc[na])
             accs.append(acc)
         # C: rows 4 * k_blk .. + 3 of column n_in: one run
         d, h, px = run_at(b.add(run0, k_blk))

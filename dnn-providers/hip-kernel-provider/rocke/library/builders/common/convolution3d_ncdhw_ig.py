@@ -22,6 +22,7 @@ from kernels.common.conv_ig_ncdhw import IgNcdhwSpec, build_ig_ncdhw, ig_ncdhw_r
 from rocke.core.ir import KernelDef
 
 _ARCH = "gfx950"
+_ARCHS = (_ARCH, "gfx942")
 _ID = re.compile(
     r"conv3d_ig-(fwd|dgrad)-(fp16)-z([13])-s([12])-t(\d+)x(\d+)x(\d+)"
     r"-w(\d+)x(\d+)-a(16|32)-mv(\d+)-akv(\d+)-pg(\d+)"
@@ -87,8 +88,8 @@ def supports_gfx950_conv3d_ncdhw_ig_aot(
     spec: Gfx950Conv3dIgAotSpec, *, arch: str = _ARCH
 ) -> tuple[bool, str]:
     """hkp_pack's predicate for :func:`build_gfx950_conv3d_ncdhw_ig_aot`."""
-    if arch != _ARCH:
-        return False, f"conv3d_ig instances are packaged for {_ARCH}, not {arch!r}"
+    if arch not in _ARCHS:
+        return False, f"conv3d_ig instances are not packaged for {arch!r}"
     try:
         kernel_spec = spec.kernel_spec()
     except ValueError as exc:

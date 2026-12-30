@@ -132,4 +132,4 @@ def test_refusals():
             0
         ]
     other = Gfx950Conv3dIg2AotSpec(INSTANCES[0])
-    assert not supports_gfx950_conv3d_ncdhw_ig2_aot(other, arch="gfx942")[0]
+    assert not supports_gfx950_conv3d_ncdhw_ig2_aot(other, arch="gfx90a")[0]

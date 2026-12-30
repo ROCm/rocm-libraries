@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Implicit-GEMM 3x1x1 and 1x1x1 convolution on native NCDHW tensors (gfx950).
+"""Implicit-GEMM 3x1x1 and 1x1x1 convolution on native NCDHW tensors (gfx950, gfx942).
 
 Forward and backward-data in one launch: the activations are read and written in
 place (NCDHW) and so is the filter (KCZYX), no layout copy before or after.
@@ -46,6 +46,7 @@ from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.spec import ceil_div, require_annotated_bool_fields
 
 from kernels.common._conv_implicit_gemm_common import magic_divmod
+from kernels.common.conv_direct_nchw_common import WideKMfma, ncdhw_arch_reason
 
 __all__ = [
     "IgNcdhwProblem",
@@ -179,8 +180,9 @@ def _lds_elems(rows: int, cols: int, run: int) -> int:
 
 def ig_ncdhw_reason(spec: IgNcdhwSpec, p=None, arch: str = "gfx950") -> "str | None":
     """Why ``spec`` cannot be built, or cannot serve ``p``; None when it can."""
-    if arch != "gfx950":
-        return "gfx950 only"
+    why = ncdhw_arch_reason(arch)
+    if why:
+        return why
     if spec.dtype not in ("fp16", "bf16"):
         return "fp16/bf16 only"
     if spec.kz not in (1, 3) or (spec.s2 and spec.kz != 1):
@@ -299,6 +301,7 @@ def build_ig_ncdhw(spec: IgNcdhwSpec, *, arch: str = "gfx950") -> KernelDef:
     TM, TN, TK, MV, KZ = spec.tile_m, spec.tile_n, spec.tile_k, spec.mv, spec.kz
     threads = spec.threads
     atom = spec.mfma()
+    mma = WideKMfma(arch, atom)
     grid = WarpGrid.from_atom(
         atom, tile_m=TM, tile_n=TN, tile_k=TK, warp_m=spec.warp_m, warp_n=spec.warp_n
     ).bind(b)  # fmt: skip
@@ -554,7 +557,7 @@ def build_ig_ncdhw(spec: IgNcdhwSpec, *, arch: str = "gfx950") -> KernelDef:
                 for src, starts in ((A_lds, fa_at), (B_lds, fb_at))
             )
             for x in range(MM * NN):
-                accs[x] = atom.emit(b, fa[x // NN], fb[x % NN], accs[x])
+                accs[x] = mma.emit(b, fa[x // NN], fb[x % NN], accs[x])
         return accs
 
     zero = b.zero_vec_f32(atom.c_per_lane)

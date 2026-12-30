@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Implicit-GEMM 1x3x3 convolution on native NCDHW tensors (gfx950).
+"""Implicit-GEMM 1x3x3 convolution on native NCDHW tensors (gfx950, gfx942).
 
 Forward and backward-data in one launch: the activations are read and written in
 place (NCDHW) and so is the filter (KCZYX), no layout copy before or after. The
@@ -47,6 +47,7 @@ from rocke.helpers.spec import ceil_div, kernel_name_join
 from rocke.helpers.spec import require_annotated_bool_fields
 
 from kernels.common._conv_implicit_gemm_common import magic_divmod
+from kernels.common.conv_direct_nchw_common import WideKMfma, ncdhw_arch_reason
 
 __all__ = [
     "Ig2NcdhwProblem",
@@ -217,8 +218,9 @@ def _c_shape(spec: Ig2NcdhwSpec) -> Tuple[int, int, int]:
 
 def ig2_ncdhw_reason(spec: Ig2NcdhwSpec, p=None, arch: str = "gfx950") -> "str | None":
     """Why ``spec`` cannot be built, or cannot serve ``p``; None when it can."""
-    if arch != "gfx950":
-        return "gfx950 only"
+    why = ncdhw_arch_reason(arch)
+    if why:
+        return why
     if spec.dtype not in ("fp16", "bf16"):
         return "fp16/bf16 only"
     if spec.atom not in ((32, 32, 16), (16, 16, 32)):
@@ -317,6 +319,7 @@ def build_ig2_ncdhw(spec: Ig2NcdhwSpec, *, arch: str = "gfx950") -> KernelDef:
     RT, CT, TN, CK = spec.rt, spec.ct, spec.tile_n, spec.ck
     ST, LEAD, T2 = spec.step, spec.lead, _TAPS * _TAPS
     threads, atom = spec.threads, spec.mfma()
+    mma = WideKMfma(arch, atom)
     grid = WarpGrid.from_atom(
         atom, tile_m=spec.tile_m, tile_n=TN, tile_k=CK * T2,
         warp_m=spec.warp_m, warp_n=spec.warp_n,
@@ -553,7 +556,7 @@ def build_ig2_ncdhw(spec: Ig2NcdhwSpec, *, arch: str = "gfx950") -> KernelDef:
                 )
                 for x in range(MM * NN):
                     y = cls * MM * NN + x
-                    accs[y] = atom.emit(b, fa[x // NN], fb[x % NN], accs[y])
+                    accs[y] = mma.emit(b, fa[x // NN], fb[x % NN], accs[y])
         return accs
 
     ahead = spec.ahead

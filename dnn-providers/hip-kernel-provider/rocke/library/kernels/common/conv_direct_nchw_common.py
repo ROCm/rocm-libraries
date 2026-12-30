@@ -23,6 +23,7 @@ from dataclasses import replace
 from typing import Optional, Tuple
 
 from rocke.core.ir import I64, IRBuilder, Value, VectorType
+from rocke.helpers.atoms import MfmaAtom, mfma_atom
 from rocke.helpers.grid import NUM_XCDS_GFX942, NUM_XCDS_GFX950
 from rocke.helpers.spec import ceil_div
 from rocke.helpers.split_k import num_cus
@@ -49,8 +50,10 @@ __all__ = [
     "max_operand_bytes",
     "is_valid_nchw_mfma_spec",
     "K32Mfma",
+    "WideKMfma",
     "k32_mfma_reason",
     "nchw_wgrad_arch_reason",
+    "ncdhw_arch_reason",
     "launch_arch_reason",
     "load_elem",
     "mfma_arch_reason",
@@ -347,6 +350,52 @@ class K32Mfma:
         if self.native:
             return self._mfma(a, bv, acc)
         return self._mfma(a[1], bv[1], self._mfma(a[0], bv[0], acc))
+
+
+class WideKMfma:
+    """A K-packed 16-bit MFMA (``16x16x32`` or ``32x32x16``) of any ``arch``.
+
+    ``atom`` itself where ``arch`` has it (gfx950); else (gfx942) two issues of
+    the atom with half its reduction depth, over the halves of every lane's
+    8-element fragments (:class:`K32Mfma` says why the sums are the same; the
+    lanes of a 32x32 output tile split their rows alike).
+    """
+
+    def __init__(self, arch: str, atom: MfmaAtom):
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx(arch)
+        why = [
+            mma_reason(target, arch, f"{atom.m}x{atom.n}x{k}", atom.m, k, atom.dtype_in)
+            for k in (atom.k, atom.k // 2)
+        ]
+        if all(why):
+            raise ValueError(" and ".join(why))
+        self.atom = atom
+        self.half = why[0] and mfma_atom(atom.dtype_in, atom.m, atom.n, atom.k // 2)
+
+    def emit(self, b: IRBuilder, a: Value, bv: Value, acc: Value) -> Value:
+        """``acc`` plus the product of the ``<8 x 16-bit>`` fragments."""
+        if not self.half:
+            return self.atom.emit(b, a, bv, acc)
+
+        def halves(v: Value):
+            words = b.vec_bitcast(v, VectorType(I64, 2))
+            half = VectorType(v.type.elem, 4)
+            return [b.bitcast(b.vec_extract(words, i), half) for i in range(2)]
+
+        for x, y in zip(halves(a), halves(bv)):
+            acc = self.half.emit(b, x, y, acc)
+        return acc
+
+
+def ncdhw_arch_reason(arch: str) -> Optional[str]:
+    """Why the native-NCDHW kernels refuse ``arch``, or ``None``: like the
+    native-NCHW wgrad ones they are validated on gfx950 and the archs of
+    :data:`NCHW_ARCH_ATOMS` only."""
+    if arch == "gfx950" or arch in NCHW_ARCH_ATOMS:
+        return None
+    return " and ".join(["gfx950", *sorted(NCHW_ARCH_ATOMS)]) + " only"
 
 
 def launch_arch_reason(

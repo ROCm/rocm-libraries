@@ -17,10 +17,13 @@ from builders.common.convolution3d_ncdhw_ig import (
 )
 from kernels.common.conv_ig_ncdhw import (
     IgNcdhwProblem,
+    build_ig_ncdhw,
     ig_ncdhw_arg_names,
     ig_ncdhw_arg_values,
     ig_ncdhw_reason,
 )
+
+from ._dense_ir_integer_walk import walk_ops
 
 _DESCRIPTORS = (
     Path(__file__).resolve().parents[3]
@@ -125,4 +128,25 @@ def test_refusals():
     ):
         assert not supports_gfx950_conv3d_ncdhw_ig_aot(Gfx950Conv3dIgAotSpec(label))[0]
     other = Gfx950Conv3dIgAotSpec(INSTANCES[0])
-    assert not supports_gfx950_conv3d_ncdhw_ig_aot(other, arch="gfx942")[0]
+    assert not supports_gfx950_conv3d_ncdhw_ig_aot(other, arch="gfx90a")[0]
+
+
+@pytest.mark.parametrize(
+    "atom, half", [((32, 32, 16), "32x32x8"), ((16, 16, 32), "16x16x16")]
+)
+def test_an_arch_without_the_wide_atom_runs_two_half_ones(atom, half) -> None:
+    spec = next(
+        s
+        for s in (Gfx950Conv3dIgAotSpec(i).kernel_spec() for i in INSTANCES)
+        if s.atom == atom and ig_ncdhw_reason(s, None, "gfx942") is None
+    )
+
+    def mfmas(arch):
+        ops = (op for op in walk_ops(build_ig_ncdhw(spec, arch=arch).body))
+        names = [str(op.attrs.get("op_id", op.name)) for op in ops]
+        return [name for name in names if "mfma_" in name]
+
+    wide, split = mfmas("gfx950"), mfmas("gfx942")
+    assert wide and len(split) == 2 * len(wide)
+    assert all("%dx%dx%d" % atom in name for name in wide)
+    assert all(half in name for name in split)

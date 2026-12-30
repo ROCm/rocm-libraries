@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Backward-weight of the grouped 3x3x3 convolution on native NCDHW tensors (gfx950).
+"""Backward-weight of the grouped 3x3x3 convolution on native NCDHW tensors (gfx950, gfx942).
 
 A group's gradient is one small matrix product, dW[k][c, tap] = sum over the output
 pixels of dY[k][pixel] * X[c][pixel under tap], and in NCDHW the reduction axis -- the
@@ -31,6 +31,7 @@ from rocke.core.ir import Value
 from rocke.helpers.atoms import mfma_atom
 from rocke.helpers.spec import ceil_div, kernel_name_join
 
+from kernels.common.conv_direct_nchw_common import WideKMfma, ncdhw_arch_reason
 from kernels.common.conv_grouped_ncdhw import GroupedNcdhwProblem, I32_MAX
 
 __all__ = [
@@ -147,8 +148,9 @@ def grouped_ncdhw_wgrad_reason(
     arch: str = "gfx950",
 ) -> Optional[str]:
     """Why ``spec`` cannot be built, or cannot serve ``p``; None when it can."""
-    if arch != "gfx950":
-        return "gfx950 only"
+    why = ncdhw_arch_reason(arch)
+    if why:
+        return why
     if spec.dtype not in ("fp16", "bf16"):
         return "fp16/bf16 only"
     if spec.cg not in (4, 8, 16, 32) or spec.s not in (1, 2):
@@ -395,6 +397,7 @@ def build_grouped_ncdhw_wgrad(
 
     # ---- MFMAs ---------------------------------------------------------------------
     atom = mfma_atom(spec.dtype, 16, 16, 32)
+    mma = WideKMfma(arch, atom)
     row_a, k_blk = b.mod(lane, ci(16)), b.div(lane, ci(16))
     q_row, q_run = b.div(k_blk, ci(NR)), b.mod(k_blk, ci(NR))
     UPW, side = spec.units_per_wave, ceil_div(CG, 16)
@@ -433,7 +436,7 @@ def build_grouped_ncdhw_wgrad(
                     ob = d * YH * COLS + j * RPS * COLS
                     fa = b.smem_load_vN(x_lds, c0, b.add(ea, ci(oa)), dtype=ty, n=8)
                     fb = b.smem_load_vN(y_lds, c0, b.add(eb, ci(ob)), dtype=ty, n=8)
-                    accs[u] = atom.emit(b, fa, fb, accs[u])
+                    accs[u] = mma.emit(b, fa, fb, accs[u])
         return accs
 
     zero4 = b.zero_vec_f32(atom.c_per_lane)

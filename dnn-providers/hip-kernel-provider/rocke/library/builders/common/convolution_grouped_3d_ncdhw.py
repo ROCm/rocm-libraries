@@ -33,6 +33,7 @@ from kernels.common.conv_grouped_ncdhw_wgrad import (
 from rocke.core.ir import KernelDef
 
 _ARCH = "gfx950"
+_ARCHS = (_ARCH, "gfx942")
 _FORWARD_ID = re.compile(
     r"conv3d_grp-(fwd|dgrad)-(fp16)-c(\d+)-s([12])-t(\d+)x(\d+)x(\d+)-w(\d+)x(\d+)-np(\d+)"
 )
@@ -107,8 +108,8 @@ def supports_gfx950_conv3d_grouped_ncdhw_aot(
     spec: Gfx950Conv3dGroupedNcdhwAotSpec, *, arch: str = _ARCH
 ) -> tuple[bool, str]:
     """hkp_pack's predicate for :func:`build_gfx950_conv3d_grouped_ncdhw_aot`."""
-    if arch != _ARCH:
-        return False, f"conv3d_grp instances are packaged for {_ARCH}, not {arch!r}"
+    if arch not in _ARCHS:
+        return False, f"conv3d_grp instances are not packaged for {arch!r}"
     try:
         kernel = spec.kernel_spec()
     except ValueError as exc:

@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Implicit-GEMM backward-weight convolution on native NCDHW tensors (gfx950).
+"""Implicit-GEMM backward-weight convolution on native NCDHW tensors (gfx950, gfx942).
 
 3x1x1, 1 x ky x kx, 3 x ky x kx and strided 1x1x1 filters: X, dY and dW are read and written
 in place (NCDHW, NCDHW, KCZYX), no layout copy before or after.
@@ -52,6 +52,7 @@ from rocke.helpers.spec import ceil_div, kernel_name_join
 from rocke.helpers.spec import require_annotated_bool_fields
 
 from kernels.common._conv_implicit_gemm_common import magic_divmod
+from kernels.common.conv_direct_nchw_common import WideKMfma, ncdhw_arch_reason
 
 __all__ = [
     "IgwFoldSpec",
@@ -255,8 +256,9 @@ def _out_stride(spec: IgwSpec) -> int:
 
 def igw_reason(spec: IgwSpec, p=None, arch: str = "gfx950") -> "str | None":
     """Why ``spec`` cannot be built, or cannot serve ``p``; None when it can."""
-    if arch != "gfx950":
-        return "gfx950 only"
+    why = ncdhw_arch_reason(arch)
+    if why:
+        return why
     if spec.dtype not in ("fp16", "bf16"):
         return "fp16/bf16 only"
     if spec.atom not in ((32, 32, 16), (16, 16, 32)):
@@ -379,6 +381,7 @@ def build_igw_ncdhw(spec: IgwSpec, *, arch: str = "gfx950") -> KernelDef:
     ci = b.const_i32
     c0, c1, c2, oob = ci(0), ci(1), ci(2), ci(_OOB)
     threads, atom = spec.threads, spec.mfma()
+    mma = WideKMfma(arch, atom)
     RT, CT, TR, TC, SR, SC = spec.rt, spec.ct, spec.tr, spec.tc, spec.sr, spec.sc
     TN, TK, segs = spec.tile_n, spec.tile_k, spec.ct // _RUN
     grid = WarpGrid.from_atom(
@@ -744,7 +747,7 @@ def build_igw_ncdhw(spec: IgwSpec, *, arch: str = "gfx950") -> KernelDef:
                 for a in n_at
             ]
             for x in range(MM * NN):
-                accs[x] = atom.emit(b, fa[x // NN], fb[x % NN], accs[x])
+                accs[x] = mma.emit(b, fa[x // NN], fb[x % NN], accs[x])
         return accs
 
     acc0 = b.zero_vec_f32(atom.c_per_lane)
