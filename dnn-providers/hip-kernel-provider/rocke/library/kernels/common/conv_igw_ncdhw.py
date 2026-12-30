@@ -3,7 +3,7 @@
 
 """Implicit-GEMM backward-weight convolution on native NCDHW tensors (gfx950).
 
-3x1x1, 1 x ky x kx and strided 1x1x1 filters: X, dY and dW are read and written
+3x1x1, 1 x ky x kx, 3 x ky x kx and strided 1x1x1 filters: X, dY and dW are read and written
 in place (NCDHW, NCDHW, KCZYX), no layout copy before or after.
 
 * **Axes.** M = (input channel, filter element), the element fastest, as dW
@@ -24,6 +24,9 @@ in place (NCDHW, NCDHW, KCZYX), no layout copy before or after.
   cycle serves read eight different 16-byte columns.
 * **K loop.** The reads of the next ``ahead`` tiles are in flight under a tile's
   MFMAs.
+* **Filter planes.** A filter of ``tz`` planes of rows and columns is ``C * tz`` input
+  channels: row group ``c * tz + z``, dW's own order, reads channel ``c`` one plane per
+  ``z`` further on, and zeros where that plane is outside the volume.
 * **Split.** With ``split`` the reduction's tiles are dealt to ``pieces``
   workgroups per output tile as contiguous ranges; each writes its fp32 partial
   into a workspace and :func:`build_igw_fold` adds them up into dW. Without it
@@ -60,6 +63,7 @@ __all__ = [
     "igw_arg_values",
     "igw_fold_arg_names",
     "igw_fold_arg_values",
+    "igw_fold_reason",
     "igw_pieces",
     "igw_reason",
 ]
@@ -122,6 +126,7 @@ class IgwSpec:
     out: bool = False  # store dW in whole lines through LDS
     depth: bool = False  # the filter's rows are depth planes
     dtype: str = "fp16"
+    tz: int = 1  # filter planes of an image filter: ``nc`` counts (channel, plane)
     name: str = "igw_ncdhw"
 
     def __post_init__(self) -> None:
@@ -165,7 +170,8 @@ class IgwSpec:
     def kernel_name(self) -> str:
         return kernel_name_join(
             self.name,
-            f"f{self.tr}x{self.tc}s{self.sr}x{self.sc}",
+            (f"f{self.tz}x" if self.tz > 1 else "f")
+            + f"{self.tr}x{self.tc}s{self.sr}x{self.sc}",
             f"t{self.nc}x{self.tile_n}",
             f"k{self.rt}x{self.ct}",
             f"w{self.warp_m}x{self.warp_n}",
@@ -199,7 +205,7 @@ class IgwSpec:
         return p.N * v["Dm"] * ceil_div(v["Ro"], self.rt) * ceil_div(v["Lo"], self.ct)
 
     def grid(self, p: IgwProblem, pieces: int = 1) -> Tuple[int, int, int]:
-        return ceil_div(p.K, self.tile_n), ceil_div(p.C, self.nc), pieces
+        return ceil_div(p.K, self.tile_n), ceil_div(p.C * self.tz, self.nc), pieces
 
 
 @lru_cache(maxsize=None)
@@ -261,6 +267,10 @@ def igw_reason(spec: IgwSpec, p=None, arch: str = "gfx950") -> "str | None":
         return "strides 1 and 2"
     if spec.depth and (spec.tc, spec.sc) != (1, 1):
         return "a depth filter has one column"
+    if spec.tc > 1 and spec.rt * spec.sr <= spec.tr // 2:
+        return "only a column's first tile may read the first input row"
+    if spec.tz not in (1, 3) or (spec.tz > 1 and (spec.depth or spec.tc == 1)):
+        return "filter planes"
     if spec.tile_n % (spec.warp_n * spec.atom[1]):
         return "tile_n does not divide into the waves' atoms"
     if spec.ct % _RUN or spec.tile_k % spec.atom[2]:
@@ -278,8 +288,8 @@ def igw_reason(spec: IgwSpec, p=None, arch: str = "gfx950") -> "str | None":
         return "LDS too small"
     if p is None:
         return None
-    filt = (p.Z, 1) if spec.depth else (p.Y, p.X)
-    if filt != (spec.tr, spec.tc) or (p.Y * p.X if spec.depth else p.Z) != 1:
+    filt = (p.Y, p.Z, p.X) if spec.depth else (p.Z, p.Y, p.X)
+    if filt != (spec.tz, spec.tr, spec.tc):
         return "another filter"
     if p.dtype != spec.dtype:
         return "another data type"
@@ -303,7 +313,7 @@ def igw_reason(spec: IgwSpec, p=None, arch: str = "gfx950") -> "str | None":
     if spec.tc * spec.sc == 1 and x % 2 and reach > 2 * v["Li"]:
         return "a row's tiles reach past the end of an odd tensor"
     y = p.N * p.K * p.Do * p.Ho * p.Wo
-    if 2 * max(x, y, p.K * p.C * spec.taps) > I32_MAX - 64:
+    if 2 * max(x, y, p.K * p.C * spec.tz * spec.taps) > I32_MAX - 64:
         return "a tensor exceeds the i32 buffer range"
     return None
 
@@ -340,8 +350,8 @@ def igw_arg_values(spec: IgwSpec, p: IgwProblem, pieces: int = 1) -> Dict[str, i
     out = dict(
         A_bytes=ceil_div(p.N * p.C * x_ch, 2) * 4,
         B_bytes=ceil_div(p.N * p.K * y_ch, 2) * 4,
-        D_bytes=p.K * p.C * spec.taps * (4 * pieces if spec.split else 2),
-        p_C=p.C, p_K=p.K, x_img=p.C * x_ch, x_dep=v["x_dep"], x_ch=x_ch,
+        D_bytes=p.K * p.C * spec.tz * spec.taps * (4 * pieces if spec.split else 2),
+        p_C=p.C * spec.tz, p_K=p.K, x_img=p.C * x_ch, x_dep=v["x_dep"], x_ch=x_ch,
         x_row=v["x_row"], y_img=p.K * y_ch, y_dep=v["y_dep"], y_ch=y_ch,
         y_row=v["y_row"], p_N=p.N, p_Ri=v["Ri"], p_Ro=v["Ro"], p_Li=v["Li"], p_Lo=v["Lo"],
         p_T=spec.tiles(p), p_Dm=v["Dm"], p_rw=ceil_div(v["Ro"], spec.rt),
@@ -420,17 +430,20 @@ def build_igw_ncdhw(spec: IgwSpec, *, arch: str = "gfx950") -> KernelDef:
         return b.vec_bitcast(b.vec_pack(d, I32), v8)
 
     # ---- K tile decode (uniform) -----------------------------------------------
-    def tile_at(t: Value) -> Tuple[Value, Value, Value, Value, Value]:
-        """tile -> (live, X offset, first output row, dY offset, first pixel)."""
+    def tile_at(t: Value) -> Tuple[Value, ...]:
+        """tile -> (live, X offset, first output row, dY offset, first pixel, batch,
+        offset of the output plane's input plane)."""
         q, cw = dm(t, "p_cw")
         q, rw = dm(q, "p_rw")
         n, d = dm(q, "p_Dm") if not spec.depth else (q, c0)
         w0, r0 = b.mul(cw, ci(CT)), b.mul(rw, ci(RT))
         x = b.add(b.mul(n, P["x_img"]), b.mul(w0, ci(SC)))
         y = b.add(b.mul(n, P["y_img"]), w0)
+        plane = c0
         if not spec.depth:
-            x, y = b.add(x, b.mul(d, P["x_dep"])), b.add(y, b.mul(d, P["y_dep"]))
-        return b.cmp_lt(t, t_end), x, r0, y, w0
+            plane = b.mul(d, P["x_dep"])
+            x, y = b.add(x, plane), b.add(y, b.mul(d, P["y_dep"]))
+        return b.cmp_lt(t, t_end), x, r0, y, w0, n, plane
 
     t0, _ = dm(b.mul(piece, P["p_T"]), "p_P")
     t_end, _ = dm(b.mul(b.add(piece, c1), P["p_T"]), "p_P")
@@ -486,14 +499,30 @@ def build_igw_ncdhw(spec: IgwSpec, *, arch: str = "gfx950") -> KernelDef:
             b.select(b.cmp_lt(tile[4], w_last), ci(-1), c0),
         )
 
-    x_slots = []
+    TZ = spec.tz
+    x_pln = b.mul(P["p_Ri"], P["x_row"]) if TZ > 1 else None
+
+    def taken(c: Value) -> Tuple[Value, Value]:
+        """X's channel and plane shift (in elements) of the tile's row group ``c``."""
+        at = b.add(ch0, c)
+        if TZ == 1:
+            return at, c0
+        ch = b.div(at, ci(TZ))
+        z = b.sub(at, b.mul(ch, ci(TZ)))
+        return ch, b.mul(b.sub(z, ci(TZ // 2)), x_pln)
+
+    x_slots, x_from = [], []
     for c, pr, gx, q in deal([spec.nc, spec.patch_rows, pairs, segs]):
         at = b.add(b.mul(c, ci(s_c)), b.mul(pr, ci(s_r)))
         at = b.add(b.add(at, b.mul(gx, ci(SC * s_x))), b.mul(q, ci(_RUN)))
         # the run's first pixel in its row
         px = b.add(b.mul(q, ci(_RUN * SC)), b.sub(b.mul(gx, ci(SC)), ci(pad_c)))
         row = b.mul(pr, ci(spec.row_step))
-        off = b.add(b.mul(b.add(ch0, c), P["x_ch"]), b.mul(row, P["x_row"]))
+        ch, shift = taken(c)
+        x_from.append((ch, shift))
+        off = b.add(b.mul(ch, P["x_ch"]), b.mul(row, P["x_row"]))
+        if TZ > 1:
+            off = b.add(off, shift)
         masks = []
         for s in range(min(SC, TC)) if TC > 1 else ():
             first = b.add(px, ci(s))
@@ -506,12 +535,14 @@ def build_igw_ncdhw(spec: IgwSpec, *, arch: str = "gfx950") -> KernelDef:
         x_slots.append((at, b.add(off, px), c, row, gx, q, masks))
 
     def load_x(tile) -> List[Value]:
-        live, x0, r0, _y, _w = tile
+        live, x0, r0, _y, _w, _n, plane = tile
         first = b.sub(b.mul(r0, ci(SR)), ci(pad_r))
         base = b.add(x0, b.mul(first, P["x_row"]))
         out = []
-        for _at, off, _c, pr, _gx, _q, _m in x_slots:
+        for (_at, off, _c, pr, _gx, _q, _m), (_ch, shift) in zip(x_slots, x_from):
             ok = b.land(live, b.cmp_ult(b.add(first, pr), P["p_Ri"]))
+            if TZ > 1:  # the volume's first and last planes have no neighbour
+                ok = b.land(ok, b.cmp_ult(b.add(plane, shift), P["x_ch"]))
             o = b.add(off, base)
             if TC > 1:  # the tensor's first run starts left of it: head_x
                 ok = b.land(ok, b.cmp_ge(o, c0))
@@ -552,11 +583,16 @@ def build_igw_ncdhw(spec: IgwSpec, *, arch: str = "gfx950") -> KernelDef:
 
     def head_x(t: Value, tile) -> None:
         """The runs that start left of the tensor's first pixel."""
-        live, _x, r0, _y, _w = tile
-        with b.scf_if(b.land(live, b.cmp_eq(t, c0))):
+        live, _x, r0, _y, w0, n, plane = tile
+        first = b.cmp_eq(t, c0)
+        if TZ > 1:  # the first plane serves several output planes
+            first = b.cmp_eq(b.lor(b.lor(n, r0), w0), c0)
+        with b.scf_if(b.land(live, first)):
             el = [b.vec_extract(v, j) for v in x_head for j in range(_RUN)]
-            for at, _off, c, pr, gx, q, _m in x_slots:
-                own = b.land(b.cmp_eq(b.add(ch0, c), c0), b.cmp_eq(q, c0))
+            for (at, _off, _c, pr, gx, q, _m), (ch, shift) in zip(x_slots, x_from):
+                own = b.land(b.cmp_eq(ch, c0), b.cmp_eq(q, c0))
+                if TZ > 1:
+                    own = b.land(own, b.cmp_eq(b.add(plane, shift), c0))
                 own = b.land(own, b.cmp_eq(pr, ci(pad_r)))
                 for g in range(ceil_div(pad_c, SC)):
                     with b.scf_if(b.land(own, b.cmp_eq(gx, ci(g)))):
@@ -568,17 +604,29 @@ def build_igw_ncdhw(spec: IgwSpec, *, arch: str = "gfx950") -> KernelDef:
                             )
 
     def patch_x(t: Value, tile) -> None:
-        live, _x, r0, _y, w0 = tile
+        live, _x, r0, _y, w0, n, plane = tile
         row = b.sub(b.sub(P["p_Ri"], c1), b.sub(b.mul(r0, ci(SR)), ci(pad_r)))
         col = b.sub(b.sub(P["p_Li"], c1), b.mul(w0, ci(SC)))
-        # A depth stride may leave X's last plane out.
-        held = b.add(
-            b.mul(b.sub(P["p_Dm"], c1), P["x_dep"]), b.mul(P["p_Ri"], P["x_row"])
-        )
-        live = b.land(live, b.cmp_eq(held, P["x_ch"]))
-        with b.scf_if(b.land(live, b.cmp_ge(t, t_last))):
-            for at, _off, c, pr, gx, q, _m in x_slots:
-                own = b.cmp_eq(b.add(ch0, c), b.sub(P["p_C"], c1))
+        if TZ == 1:
+            # A depth stride may leave X's last plane out.
+            held = b.add(
+                b.mul(b.sub(P["p_Dm"], c1), P["x_dep"]), b.mul(P["p_Ri"], P["x_row"])
+            )
+            live = b.land(live, b.cmp_eq(held, P["x_ch"]))
+            live = b.land(live, b.cmp_ge(t, t_last))
+        else:  # the last plane serves several output planes
+            live = b.land(live, b.cmp_eq(n, b.sub(P["p_N"], c1)))
+            live = b.land(live, b.cmp_lt(row, ci(spec.patch_rows)))
+            # a tile's last pixel, by its last filter column
+            live = b.land(live, b.cmp_lt(col, ci((CT - 1) * SC + TC - pad_c)))
+        with b.scf_if(live):
+            for (at, _off, _c, pr, gx, q, _m), (ch, shift) in zip(x_slots, x_from):
+                if TZ == 1:
+                    own = b.cmp_eq(ch, b.sub(P["p_C"], c1))
+                else:
+                    own = b.cmp_eq(b.add(b.mul(ch, ci(TZ)), ci(TZ)), P["p_C"])
+                    end = b.add(b.add(plane, shift), x_pln)
+                    own = b.land(own, b.cmp_eq(end, P["x_ch"]))
                 own = b.land(own, b.cmp_eq(pr, row))
                 for s in range(min(SC, TC)):
                     x = b.add(b.mul(gx, ci(SC)), ci(s))
@@ -609,7 +657,7 @@ def build_igw_ncdhw(spec: IgwSpec, *, arch: str = "gfx950") -> KernelDef:
         y_slots.append((at, off, nn, r, q, b.cmp_lt(k, P["p_K"]), mask))
 
     def load_y(tile) -> List[Value]:
-        live, _x, r0, y0, _w0 = tile
+        live, _x, r0, y0, _w0, _n, _p = tile
         base = b.add(y0, b.mul(r0, P["y_row"]))
         out = []
         for _at, off, _nn, r, _q, own, _m in y_slots:
@@ -625,7 +673,7 @@ def build_igw_ncdhw(spec: IgwSpec, *, arch: str = "gfx950") -> KernelDef:
             b.smem_store_vN(B_lds, [c0, at], masked(v, mask), _RUN)
 
     def patch_y(t: Value, tile) -> None:
-        live, _x, r0, _y, w0 = tile
+        live, _x, r0, _y, w0, _n, _p = tile
         row = b.sub(b.sub(P["p_Ro"], c1), r0)
         col = b.sub(b.sub(P["p_Lo"], c1), w0)
         with b.scf_if(b.land(live, b.cmp_ge(t, t_last))):
@@ -802,16 +850,26 @@ class IgwFoldSpec:
     unroll: int = 8  # partials in flight
     threads: int = 256
     dtype: str = "fp16"
+    ways: int = 1  # threads that share an element's partials, then add up in LDS
     name: str = "igw_fold"
 
     def kernel_name(self) -> str:
         return kernel_name_join(
             self.name, f"u{self.unroll}", f"b{self.threads}",
-            flags={"bf16": self.dtype == "bf16"},
+            flags={f"y{self.ways}": self.ways > 1, "bf16": self.dtype == "bf16"},
         )  # fmt: skip
 
     def grid(self, elems: int) -> Tuple[int, int, int]:
-        return ceil_div(elems, _RUN * self.threads), 1, 1
+        return ceil_div(elems, _RUN * (self.threads // self.ways)), 1, 1
+
+
+def igw_fold_reason(spec: IgwFoldSpec) -> "str | None":
+    """Why the fold cannot be built; None when it can."""
+    if not 1 <= spec.unroll <= 32:
+        return "unroll"
+    if spec.ways < 1 or not 1 <= spec.threads <= 1024 or spec.threads % spec.ways:
+        return "the ways must divide a workgroup of at most 1024 threads"
+    return None
 
 
 def igw_fold_arg_names() -> List[Tuple[str, str]]:
@@ -823,7 +881,12 @@ def igw_fold_arg_values(p: IgwProblem, pieces: int) -> Dict[str, int]:
 
 
 def build_igw_fold(spec: IgwFoldSpec, *, arch: str = "gfx950") -> KernelDef:
-    """``D[e] = sum(S[p][e] for p in range(P))``, fp32 partials to 16 bits."""
+    """``D[e] = sum(S[p][e] for p in range(P))``, fp32 partials to 16 bits. With
+    ``ways`` > 1 as many threads each read every ``ways``-th partial of an element and
+    the first one adds up their sums, through LDS."""
+    why = igw_fold_reason(spec)
+    if why:
+        raise ValueError(f"igw_fold: {why}")
     ty = BF16 if spec.dtype == "bf16" else F16
     b = IRBuilder(spec.kernel_name())
     S = b.param("S", PtrType(F32, "global"), noalias=True, readonly=True, align=16)
@@ -833,7 +896,11 @@ def build_igw_fold(spec: IgwFoldSpec, *, arch: str = "gfx950") -> KernelDef:
     ci = b.const_i32
     c0, oob = ci(0), ci(_OOB)
     tid = b.thread_id_x()
-    e = b.mul(b.add(b.mul(b.block_id_x(), ci(spec.threads)), tid), ci(_RUN))
+    runs, way, slot = spec.threads // spec.ways, c0, tid
+    if spec.ways > 1:
+        way = b.div(tid, ci(runs))
+        slot = b.sub(tid, b.mul(way, ci(runs)))
+    e = b.mul(b.add(b.mul(b.block_id_x(), ci(runs)), slot), ci(_RUN))
     rs = b.buffer_rsrc(S, b.mul(b.mul(E, PP), ci(4)))
     rd = b.buffer_rsrc(D, b.mul(E, ci(2)))
     own = b.cmp_lt(e, E)
@@ -841,12 +908,14 @@ def build_igw_fold(spec: IgwFoldSpec, *, arch: str = "gfx950") -> KernelDef:
     # Past the end of a slab a read returns the next slab's elements, or zeros:
     # the store drops those lanes.
     loop = b.scf_for_iter(
-        c0, PP, ci(spec.unroll), [("lo", zero), ("hi", zero)], iv_name="p"
+        c0, PP, ci(spec.unroll * spec.ways), [("lo", zero), ("hi", zero)], iv_name="p"
     )
     with loop as (p, (lo, hi)):
         got = []
         for u in range(spec.unroll):
-            q = b.add(p, ci(u))
+            q = b.add(p, ci(u * spec.ways))
+            if spec.ways > 1:
+                q = b.add(q, way)
             ok = b.land(own, b.cmp_lt(q, PP))
             o = b.select(ok, b.mul(b.add(b.mul(q, E), e), ci(4)), oob)
             got.append((
@@ -856,13 +925,29 @@ def build_igw_fold(spec: IgwFoldSpec, *, arch: str = "gfx950") -> KernelDef:
         for a, c in got:
             lo, hi = b.fadd(lo, a), b.fadd(hi, c)
         b.scf_yield(lo, hi)
+    sums = list(loop.results)[:2]
+    if spec.ways > 1:
+        lds = b.smem_alloc(F32, [1, spec.threads * _RUN], name_hint="sum_smem")
+        at = b.mul(tid, ci(_RUN))
+        for i, v in enumerate(sums):
+            b.smem_store_vN(lds, [c0, b.add(at, ci(4 * i))], v, 4)
+        b.sync_lds_only()
+        own = b.land(own, b.cmp_eq(way, c0))
+        for w in range(1, spec.ways):
+            there = [b.add(at, ci(w * runs * _RUN + 4 * i)) for i in range(2)]
+            sums = [
+                b.fadd(v, b.smem_load_vN(lds, c0, i, dtype=F32, n=4))
+                for i, v in zip(there, sums)
+            ]
     parts = []
-    for v in list(loop.results)[:2]:
+    for v in sums:
         parts.append(
             b.vec_trunc_f32_to_bf16(v) if ty is BF16 else b.vec_trunc_f32_to_f16(v)
         )
     v = b.vec_concat(*parts)
     whole = b.cmp_le(b.add(e, ci(_RUN)), E)
+    if spec.ways > 1:
+        whole = b.land(whole, own)
     b.buffer_store_vN(rd, b.select(whole, b.mul(e, ci(2)), oob), c0, v)
     part = b.land(own, b.cmp_gt(b.add(e, ci(_RUN)), E))
     with b.scf_if(part):

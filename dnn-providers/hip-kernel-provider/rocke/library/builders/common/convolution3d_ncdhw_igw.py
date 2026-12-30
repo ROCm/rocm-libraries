@@ -6,13 +6,16 @@ One instance is one :class:`~kernels.common.conv_igw_ncdhw.IgwSpec`, launched on
 graph's own tensors. Its ``instance_id`` holds everything the build and the engine's
 launch read::
 
-    conv3d_igw-<dtype>-f<rows>x<cols>-s<row>x<col>-t<C>x<K>-k<rows>x<pixels>-w<m>x<n>
-        -a<atom M>-pg<p>-<single|split>
+    conv3d_igw-<dtype>-f[3x]<rows>x<cols>-s<row>x<col>-t<C>x<K>-k<rows>x<pixels>
+        -w<m>x<n>-a<atom M>-pg<p>-<single|split>[-u<n>b<threads>y<ways>]
 
-``f3x1`` spans the depth planes, every other filter an image. A ``split`` instance is two
+``f3x1`` spans the depth planes, every other filter an image; with a leading ``3x`` three
+planes of one, and ``C`` counts (channel, plane) pairs. A ``split`` instance is two
 launches: ``conv`` writes one partial per piece of the reduction into a workspace, ``fold``
-adds them up. ``ConvIgw3dGeometry.hpp`` parses the same string. :data:`INSTANCES` is the
-shipped catalog; the descriptors are written by
+adds them up. The last field is the fold's :class:`~kernels.common.conv_igw_ncdhw.IgwFoldSpec`
+where it is not the default: ``ways`` threads share the partials of an element, for a small
+filter with many pieces. ``ConvIgw3dGeometry.hpp`` parses the same string. :data:`INSTANCES`
+and :data:`INSTANCES_V2` are the shipped catalog; the descriptors are written by
 ``projects/hipdnn/tools/IngestorGenerator/tools/make_conv3d_igw_kdp.py``.
 """
 
@@ -26,14 +29,15 @@ from kernels.common.conv_igw_ncdhw import (
     IgwSpec,
     build_igw_fold,
     build_igw_ncdhw,
+    igw_fold_reason,
     igw_reason,
 )
 from rocke.core.ir import KernelDef
 
 _ARCH = "gfx950"
 _ID = re.compile(
-    r"conv3d_igw-(fp16)-f([1-7])x([1-7])-s([12])x([12])-t(\d+)x(\d+)-k(\d+)x(\d+)"
-    r"-w(\d+)x(\d+)-a(16|32)-pg(\d+)-(single|split)"
+    r"conv3d_igw-(fp16)-f(3x)?([1-7])x([1-7])-s([12])x([12])-t(\d+)x(\d+)-k(\d+)x(\d+)"
+    r"-w(\d+)x(\d+)-a(16|32)-pg(\d+)-(single|split)(?:-u(\d+)b(\d+)y(\d+))?"
 )
 _ATOMS = {16: (16, 16, 32), 32: (32, 32, 16)}
 
@@ -46,6 +50,15 @@ INSTANCES = (
     "conv3d_igw-fp16-f3x3-s2x2-t14x128-k4x16-w2x4-a32-pg1-split",
     "conv3d_igw-fp16-f1x1-s2x2-t64x64-k8x8-w2x2-a16-pg2-single",
     "conv3d_igw-fp16-f1x1-s2x2-t32x128-k16x16-w2x4-a16-pg1-split",
+)
+# 7x7 stems, and tiles for small filters under many pixels.
+INSTANCES_V2 = (
+    "conv3d_igw-fp16-f7x7-s2x2-t3x32-k8x8-w2x2-a16-pg2-split-u16b256y4",
+    "conv3d_igw-fp16-f3x7x7-s2x2-t9x64-k8x8-w2x2-a16-pg2-split-u16b256y4",
+    "conv3d_igw-fp16-f3x3-s2x2-t14x128-k4x32-w8x2-a16-pg1-split-u16b256y4",
+    "conv3d_igw-fp16-f1x1-s2x2-t32x96-k8x16-w2x2-a16-pg2-split-u16b256y4",
+    "conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-split-u16b256y4",
+    "conv3d_igw-fp16-f3x1-s1x1-t32x32-k4x112-w2x2-a16-pg1-single",
 )
 
 
@@ -62,8 +75,8 @@ class Gfx950Conv3dIgwAotSpec:
         m = _ID.fullmatch(self.instance_id)
         if m is None:
             raise ValueError(f"not a conv3d_igw instance id: {self.instance_id!r}")
-        tr, tc, sr, sc, nc, tn, rt, ct, wm, wn, atom, ahead = map(int, m.groups()[1:13])
-        split = m.group(14) == "split"
+        tr, tc, sr, sc, nc, tn, rt, ct, wm, wn, atom, ahead = map(int, m.groups()[2:14])
+        split = m.group(15) == "split"
         return IgwSpec(
             tr=tr,
             tc=tc,
@@ -82,7 +95,17 @@ class Gfx950Conv3dIgwAotSpec:
             out=True,
             depth=(tr, tc) == (3, 1),
             dtype=m.group(1),
+            tz=3 if m.group(2) else 1,
         )
+
+    def fold_spec(self) -> IgwFoldSpec:
+        m = _ID.fullmatch(self.instance_id)
+        if m is None:
+            raise ValueError(f"not a conv3d_igw instance id: {self.instance_id!r}")
+        if m.group(16) is None:
+            return IgwFoldSpec(dtype=self.dtype)
+        unroll, threads, ways = map(int, m.groups()[15:18])
+        return IgwFoldSpec(unroll, threads, self.dtype, ways)
 
 
 def supports_gfx950_conv3d_ncdhw_igw_aot(
@@ -98,6 +121,11 @@ def supports_gfx950_conv3d_ncdhw_igw_aot(
     if (kernel_spec.dtype, 64) != (spec.dtype, spec.wave_size):
         return False, "dtype or wave size disagrees with the instance id"
     why = igw_reason(kernel_spec, None, arch)
+    if why is None:
+        fold = spec.fold_spec()
+        if not kernel_spec.split and fold != IgwFoldSpec(dtype=spec.dtype):
+            return False, "a single-launch instance has no fold"
+        why = igw_fold_reason(fold)
     return why is None, why or "ok"
 
 
@@ -128,4 +156,4 @@ def build_gfx950_conv3d_ncdhw_igw_aot_fold(
     ok, why = supports_gfx950_conv3d_ncdhw_igw_aot_fold(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid conv3d_igw instance: {why}")
-    return build_igw_fold(IgwFoldSpec(dtype=spec.dtype), arch=arch)
+    return build_igw_fold(spec.fold_spec(), arch=arch)
