@@ -87,7 +87,8 @@ def _magic_quotient(dividend, divisor):
 
 
 def _exactness_limit(divisor):
-    """Largest dividend up to which the magic quotient is exact for every dividend."""
+    """A sufficient bound, up to which the magic quotient is exact for every dividend. The
+    first overshoot lies higher (for 384 the bound is 33,554,431, the overshoot 33,554,687)."""
     return ((1 << SHIFT) - 1) // (_magic(divisor) * divisor - (1 << SHIFT))
 
 
@@ -296,3 +297,16 @@ def test_dividend_in_the_scratch_pair_is_refused(mode, d):
     """The correction reads the dividend after the scratch pair has been written."""
     with pytest.raises(RuntimeError, match="tmpSgprRes"):
         scalarStaticDivideAndRemainder(16, 17, d, 384, TMP_RES, mode)
+
+
+@pytest.mark.parametrize("divisor", [0, -(1 << 31)])
+@pytest.mark.parametrize("mode", [0, 1, 2, "ceil"])
+def test_nonpositive_divisor_is_refused_before_the_bit_tests(mode, divisor):
+    """0 and INT_MIN pass the power-of-two test, so they are refused before it."""
+    quotient, dividend = sgpr(23), sgpr(18)
+    if mode == "ceil":
+        with pytest.raises(RuntimeError, match="divisor"):
+            scalarStaticCeilDivide(quotient, dividend, divisor, TMP_RES)
+    else:
+        with pytest.raises(RuntimeError, match="divisor"):
+            scalarStaticDivideAndRemainder(16, 17, 18, divisor, TMP_RES, mode)
