@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "9044238c-0841-5a17-a66c-9d3f977233f1",
+  "name": "Gfx950ConvFwdAot 3-D implicit-GEMM dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv3d_ig_fwd.dispatch"
+}
