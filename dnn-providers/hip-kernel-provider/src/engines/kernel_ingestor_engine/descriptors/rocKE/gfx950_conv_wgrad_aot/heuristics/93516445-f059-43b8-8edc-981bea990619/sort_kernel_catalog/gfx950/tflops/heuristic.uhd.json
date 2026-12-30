@@ -1,9 +1,11 @@
 {
   "version": "1.0",
-  "id": "a6881651-aace-4c70-819f-53ed2965097a",
+  "id": "3313d4e9-228d-4948-b67c-3c2dc3ee449b",
   "name": "Generated UHD",
-  "adapter": "tree_data",
+  "adapter": "mlp_data",
   "features_signature": [
+    "$device.memory_clock_rate",
+    "$device.peak_memory_bandwidth",
     "$kernel.direct_variant",
     "$kernel.dw16",
     "$kernel.epilogue",
@@ -133,7 +135,7 @@
     "$graph.nodes[0].x.strides[2]",
     "$graph.nodes[0].x.strides[3]"
   ],
-  "features_hash": "sha256:14483708775ad348",
+  "features_hash": "sha256:bfc8d6d4c4e92850",
   "trained_against": {
     "ued": {
       "id": "93516445-f059-43b8-8edc-981bea990619",
@@ -157,9 +159,9 @@
     "calibrated": true,
     "transform": "log"
   },
-  "tree_data": {
+  "mlp_data": {
     "artifact": "model.bin",
-    "hash": "635ecf4bd9245ea83338457edd627083e7d579e4e417027666f15f37da479f30"
+    "hash": "472a47128124f400c601bdcdf90282bdccc83bc0644490e62217b6c3222292ad"
   },
   "categorical_encoding": {
     "$kernel.direct_variant": {

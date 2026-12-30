@@ -335,21 +335,24 @@ subset instead, a one-off override, not the normal path:
 
 | Family | fp16 | bf16 |
 |---|---:|---:|
-| Implicit GEMM | 6 | 6 |
-| Implicit GEMM, group-merged | 3 | 3 |
+| Implicit GEMM | 7 | 7 |
+| Implicit GEMM, group-merged | 6 | 6 |
 | Direct `nongrouped` | 7 | 7 |
-| Direct depthwise/grouped `win` (`cpg` 1 or 8..64, stride 1 or 2) | 7 | 7 |
+| Direct depthwise/grouped `win` (`cpg` 1 or 8..64, stride 1 or 2) | 15 | 15 |
 | Direct `grouped_halo` | 4 | 4 |
-| Direct depthwise `tiled` | 2 | 2 |
+| Direct depthwise `tiled` | 3 | 3 |
 | Direct depthwise `col` | 1 | 1 |
 | Direct depthwise `spatial` | 1 | 1 |
-| **Total** | **31** | **31** |
+| **Total** | **44** | **44** |
 
-62 instances in all. The list was reduced from 233 per dtype to the instances that keep
+88 instances in all. The list was reduced from 233 per dtype to the instances that keep
 every graph of the brad corpus (2-D, fp16/bf16, 1x1 stride-1 unpadded excluded) within
 5% of the full catalog's best, measured with dnn-benchmark, with fp16/bf16 twins kept
 together and at least one instance left per family, group-merge degree and rocKE
-dispatch-test shape. The other packs of the bundle (label, flex, implicit-label,
+dispatch-test shape. Depthwise instances of the full catalog were then added back where
+the reduced one was more than 5% slower on realistic depthwise shapes (3x3/5x5/7x7,
+NCHW and NHWC, 7x7 to 112x112 images, 64 to 1024 channels), again as fp16/bf16 pairs.
+The other packs of the bundle (label, flex, implicit-label,
 native NCHW) were reduced the same way. Every entry must be an identity of rocKE's gfx950 forward
 sweeps (`aot_jobs.py` for implicit GEMM, `direct_aot_jobs.py` for direct) and
 must convert, that is, the packaged launch runs it. The tool fails on any entry that
