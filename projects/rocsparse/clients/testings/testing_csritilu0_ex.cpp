@@ -173,12 +173,12 @@ void testing_csritilu0_ex_bad_arg(const Arguments& arg)
         // nmaxiter is read on the host, so it must point to a valid value.
         rocsparse_int      nmaxiter_value = 1;
         rocsparse_int*     nmaxiter       = &nmaxiter_value;
-        rocsparse_int      nfreeiter   = 2;
-        size_t             buffer_size = 1;
-        T*                 val         = (T*)0x4;
-        T*                 ilu0        = (T*)0x4;
-        void*              buffer      = (void*)0x4;
-        floating_data_t<T> tol         = static_cast<floating_data_t<T>>(1.0e-8);
+        rocsparse_int      nfreeiter      = 2;
+        size_t             buffer_size    = 1;
+        T*                 val            = (T*)0x4;
+        T*                 ilu0           = (T*)0x4;
+        void*              buffer         = (void*)0x4;
+        floating_data_t<T> tol            = static_cast<floating_data_t<T>>(1.0e-8);
 
         {
 #define PARAMS_COMPUTE      \
