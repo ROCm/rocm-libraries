@@ -2,7 +2,7 @@
  *
  * MIT License
  *
- * Copyright (C) 2021-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2021-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -47,23 +47,52 @@ namespace rocwmma
             denorm_present       = 1
         };
 
-        // Currently does not have implementation as there is no current
-        // library needs for regular arithmetic types.
-        // Specializations do exist for f8, bf8 and xf32 types where they
-        // are currently defined.
+        // Replacement for std::numeric_limits under hipRTC, which has no
+        // <limits>. It is only specialized for the rocWMMA number types: the
+        // f16, bf16, f8, bf8 and xf32 types, where they are defined. Built-in
+        // types such as float, double and int are not specialized; use
+        // std::numeric_limits for them where the hipRTC environment provides
+        // <limits>. The functions of the primary template are deleted, so
+        // using a type without a specialization is a compile error rather
+        // than an undefined symbol at link time.
         template <typename T>
         class numeric_limits
         {
         public:
-            ROCWMMA_HOST_DEVICE static constexpr T min() noexcept;
-            ROCWMMA_HOST_DEVICE static constexpr T lowest() noexcept;
-            ROCWMMA_HOST_DEVICE static constexpr T max() noexcept;
-            ROCWMMA_HOST_DEVICE static constexpr T epsilon() noexcept;
-            ROCWMMA_HOST_DEVICE static constexpr T round_error() noexcept;
-            ROCWMMA_HOST_DEVICE static constexpr T infinity() noexcept;
-            ROCWMMA_HOST_DEVICE static constexpr T quiet_NaN() noexcept;
-            ROCWMMA_HOST_DEVICE static constexpr T signaling_NaN() noexcept;
-            ROCWMMA_HOST_DEVICE static constexpr T denorm_min() noexcept;
+            static constexpr bool is_specialized    = false;
+            static constexpr bool is_signed         = false;
+            static constexpr bool is_integer        = false;
+            static constexpr bool is_exact          = false;
+            static constexpr bool has_infinity      = false;
+            static constexpr bool has_quiet_NaN     = false;
+            static constexpr bool has_signaling_NaN = false;
+            static constexpr bool has_denorm_loss   = false;
+            static constexpr bool is_iec559         = false;
+            static constexpr bool is_bounded        = false;
+            static constexpr bool is_modulo         = false;
+            static constexpr int  digits            = 0;
+            static constexpr int  digits10          = 0;
+            static constexpr int  max_digits10      = 0;
+            static constexpr int  radix             = 0;
+            static constexpr int  min_exponent      = 0;
+            static constexpr int  min_exponent10    = 0;
+            static constexpr int  max_exponent      = 0;
+            static constexpr int  max_exponent10    = 0;
+            static constexpr bool traps             = false;
+            static constexpr bool tinyness_before   = false;
+
+            static constexpr float_round_style  round_style = round_toward_zero;
+            static constexpr float_denorm_style has_denorm  = denorm_absent;
+
+            ROCWMMA_HOST_DEVICE static constexpr T min() noexcept           = delete;
+            ROCWMMA_HOST_DEVICE static constexpr T lowest() noexcept        = delete;
+            ROCWMMA_HOST_DEVICE static constexpr T max() noexcept           = delete;
+            ROCWMMA_HOST_DEVICE static constexpr T epsilon() noexcept       = delete;
+            ROCWMMA_HOST_DEVICE static constexpr T round_error() noexcept   = delete;
+            ROCWMMA_HOST_DEVICE static constexpr T infinity() noexcept      = delete;
+            ROCWMMA_HOST_DEVICE static constexpr T quiet_NaN() noexcept     = delete;
+            ROCWMMA_HOST_DEVICE static constexpr T signaling_NaN() noexcept = delete;
+            ROCWMMA_HOST_DEVICE static constexpr T denorm_min() noexcept    = delete;
         };
 
     } // namespace detail
