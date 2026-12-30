@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "d8607f4b-f4a4-57b2-afc2-19335440ab1f",
+  "name": "Gfx942ConvDgradAot native-NCDHW implicit-GEMM dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv_dgrad_aot.ncdhw_ig_dispatch"
+}
