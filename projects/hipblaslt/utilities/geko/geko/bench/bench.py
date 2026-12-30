@@ -29,7 +29,12 @@ from tqdm import tqdm
 from pathlib import Path
 from typing import List, Sequence
 
-from geko.bench.utils import parse_benchmark_output, update_lib_source, is_built_custom_library
+from geko.bench.utils import (
+    NO_SOLUTION_ATTR,
+    is_built_custom_library,
+    parse_benchmark_output,
+    update_lib_source,
+)
 from geko import library
 from geko.constants import GEMM_FIELDS, GEMM_LOG_FIELDS
 from geko.bench import log
@@ -417,33 +422,66 @@ def standard_benchmark(
     )
 
 
-def _merge_reference_tuned(dfr: pd.DataFrame, dft: pd.DataFrame) -> pd.DataFrame:
+def _merge_reference_tuned(
+    dfr: pd.DataFrame, dft: pd.DataFrame, no_solution_count: int = 0
+) -> pd.DataFrame:
     """Merge reference and tuned results on every column that is not a per-run result.
 
-    Columns in UNIQ_COLS (already suffixed with _reference/_tuned) are results
-    and are kept side by side; every other column is a benchmark input and a
-    merge key. A result column missing from UNIQ_COLS makes the keys disagree
-    between both runs and silently drops rows, so that case raises instead.
+    UNIQ_COLS (suffixed with _reference/_tuned) are results kept side by side, the rest are
+    merge keys; a result column missing from UNIQ_COLS silently drops rows, so that raises.
+    Tuned rows with no reference GEMM are sizes without a shipped solution and are kept with
+    NaN reference columns, at most no_solution_count of them so a partial reference run raises.
 
     Raises:
         ValueError: If the merge loses rows, naming the key columns whose
-            values differ between both runs.
+            values differ between both runs, or too many GEMMs lack a reference.
     """
     keys = [c for c in dfr.columns if c.split("_reference")[0] not in UNIQ_COLS]
-    df = dfr.merge(dft, on=keys)
-    if len(df) >= min(len(dfr), len(dft)):
-        return df
-
-    unstable = [
-        c for c in keys
-        if c in dft.columns
-        and sorted(dfr[c].astype(str)) != sorted(dft[c].astype(str))
-    ]
-    raise ValueError(
-        f"Merging reference and tuned results kept {len(df)} of {len(dfr)} rows. "
-        f"These columns differ between both runs and are probably results that "
-        f"should be listed in UNIQ_COLS: {unstable}"
+    # The tuned lib duplicates the reference one in the merge, but orphans only have this one.
+    tuned_lib = dft["lib"]
+    dft = dft.drop(columns="lib")
+    identity = list(GEMM_FIELDS)
+    reference_ids = pd.MultiIndex.from_frame(dfr[identity].astype(str))
+    has_reference = pd.Series(
+        pd.MultiIndex.from_frame(dft[identity].astype(str)).isin(reference_ids), index=dft.index
     )
+    matched = dft[has_reference]
+    # Reference rows that no tuned row refers to cannot be told apart from a key mismatch.
+    if len(dfr) > 0 and len(dft) > 0 and matched.empty:
+        raise ValueError(
+            f"merging reference and tuned results kept 0 of {len(dfr)} rows, "
+            f"no tuned row matches the reference GEMMs"
+        )
+
+    df = dfr.merge(matched, on=keys)
+    if len(df) < min(len(dfr), len(matched)):
+        unstable = [
+            c for c in keys
+            if c in dft.columns
+            and sorted(dfr[c].astype(str)) != sorted(matched[c].astype(str))
+        ]
+        raise ValueError(
+            f"Merging reference and tuned results kept {len(df)} of {len(dfr)} rows. "
+            f"These columns differ between both runs and are probably results that "
+            f"should be listed in UNIQ_COLS: {unstable}"
+        )
+
+    # Returning here also avoids assign() on a zero-row frame, which adopts tuned_lib's index.
+    if has_reference.all():
+        return df
+    orphans = dft[~has_reference].reindex(columns=df.columns).assign(lib=tuned_lib)
+    if len(orphans) > no_solution_count:
+        raise ValueError(
+            f"{len(orphans)} tuned GEMMs have no reference row but the reference runs reported "
+            f"only {no_solution_count} sizes without a solution, the reference run is incomplete"
+        )
+    return pd.concat([df, orphans] if not df.empty else [orphans], ignore_index=True)
+
+
+def _concat_results(frames: List[pd.DataFrame]) -> pd.DataFrame:
+    """Concatenate result frames, ignoring zero-row ones (sizes without a solution) unless all are."""
+    non_empty = [f for f in frames if not f.empty]
+    return pd.concat(non_empty or frames[:1], ignore_index=True).reset_index(drop=True)
 
 
 def compare(
@@ -537,6 +575,7 @@ def compare(
 
     try:
         ref, tuned, error = [], [], []
+        no_solution_count = 0
         for lib in tqdm(libs, desc=f"Benchmarking libraries in '{lib_dir}'"):
             logger.debug(f"Benchmarking library {lib.name}")
             bench_file, verif_file = lib.create_bench_input(
@@ -562,6 +601,7 @@ def compare(
 
             # add lib_source column
             res = update_lib_source(res, match_table_path)
+            no_solution_count += res.attrs.get(NO_SOLUTION_ATTR, 0)
 
             res.rename({c: c + "_reference" for c in UNIQ_COLS}, axis=1, inplace=True)
             res["lib"] = bench_file.stem.split("_bench")[0] + ".yaml"
@@ -574,7 +614,10 @@ def compare(
                 custom_lib_dir=custom_lib_dir, devices=devices, cache=cache,
                 bench_freq=bench_freq, silent=True, icache_rotate=icache_rotate,
             )
+            if res.empty:
+                raise ValueError(f"the tuned library has no solution for the problems in '{bench_file}'")
             res.rename({c: c + "_tuned" for c in UNIQ_COLS}, axis=1, inplace=True)
+            res["lib"] = bench_file.stem.split("_bench")[0] + ".yaml"
             tuned.append(res)
 
             # Verify optimized library
@@ -597,8 +640,8 @@ def compare(
         if mute_for_progress:
             logger.setLevel(prev_level)
 
-    dfr = pd.concat(ref, ignore_index=True).reset_index(drop=True)
-    dft = pd.concat(tuned, ignore_index=True).reset_index(drop=True)
+    dfr = _concat_results(ref)
+    dft = _concat_results(tuned)
     if len(error) > 0: # if verify is true, we will have error.
         dfv = pd.concat(error, ignore_index=True).reset_index(drop=True)
         dfv = dfv[list(GEMM_FIELDS) + ["norm_error", "atol", "rtol"]]
@@ -612,11 +655,22 @@ def compare(
         dft["error_tuned"] = dft.merge(dfv, on=[c for c in dfv.columns if c not in ["norm_error", "atol", "rtol"]])["norm_error"]
         dft["error_tuned"] = dft["error_tuned"] / dft["batch_count"] # normalized by batch_count
 
-    df = _merge_reference_tuned(dfr, dft)
+    df = _merge_reference_tuned(dfr, dft, no_solution_count)
+    df["us_reference"] = df["us_reference"].astype(float)
     df["ratio"] = df["us_reference"] / df["us_tuned"]
+    # An infinite ratio passes the up_thr filter, so a valid tuned winner for a size the
+    # shipped library cannot run is kept; NaN would compare false and drop it.
+    no_reference = df["us_reference"].isna()
+    df.loc[no_reference, "ratio"] = np.inf
+    if no_reference.any():
+        logger.warning(
+            f"{int(no_reference.sum())} of {len(df)} GEMMs have no reference solution in the shipped "
+            f"library; their tuned winners are kept without an uplift"
+        )
     logger.debug(
-        f"Benchmark compare result: rows={len(df)} ratio_mean={df['ratio'].mean():.6f} "
-        f"ratio_min={df['ratio'].min():.6f} ratio_max={df['ratio'].max():.6f}"
+        f"Benchmark compare result: rows={len(df)} ratio_mean={df.loc[~no_reference, 'ratio'].mean():.6f} "
+        f"ratio_min={df.loc[~no_reference, 'ratio'].min():.6f} "
+        f"ratio_max={df.loc[~no_reference, 'ratio'].max():.6f}"
     )
 
     return df

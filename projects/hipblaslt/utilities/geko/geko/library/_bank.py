@@ -214,6 +214,9 @@ def min_assigment(
             silent=True if len(devices) == 1 else False,  # Only mute for single-device runs
         )
 
+    if df.empty:
+        raise ValueError(f"the pruning benchmark of '{cluster_dir}' found no solution for any size")
+
     df = df.drop_duplicates().reset_index(drop=True)
     df["solutionIdx"] = df["solutionIdx"].astype(int)
 
