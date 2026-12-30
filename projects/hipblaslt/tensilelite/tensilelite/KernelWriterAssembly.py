@@ -13423,9 +13423,8 @@ class KernelWriterAssembly(KernelWriter):
             if "MX" in tPB:
               evenIterCode.add(self.localWriteSwapOffsets(kernel, True, tPB["MX"]))
             evenIterCode.add(self.localWriteSwapOffsets(kernel, True, tPB))
-            #swap local write memory token
-            self.states.ldsWriteTokenIdx = \
-              self.states.memTokenLdsBuffer1 if self.states.ldsWriteTokenIdx == self.states.memTokenLdsBuffer0 else self.states.memTokenLdsBuffer0
+            # The address moves on by one buffer and the offset back by one, so the next write goes
+            # where the write token says already.
 
         # generate even, odd exit code
         # not oddLabel case, order is even -> odd

@@ -15,6 +15,7 @@ from config_harness import emit_kernels_from_config
 pytestmark = pytest.mark.unit
 
 _TDM = "tensilelite/Tests/common/gemm/gfx12/tdm_gfx1250.yaml"
+_ZGEMM = "tensilelite/Tests/common/gemm/gfx12/zgemm_gfx1250.yaml"
 
 _SECTION = re.compile(r"^label_\w+:", re.M)
 _LDS_ACCESS = re.compile(r"^ds_(load|store)_\w+ .*sync LDS(\d)", re.M)
@@ -50,3 +51,16 @@ def test_every_read_ahead_names_the_buffer_the_read_address_moved_to():
             runs = [token for token, _group in itertools.groupby(reads)]
             assert len(runs) <= 2, (base, runs)
         assert {token for _kind, token in _accesses(_section(src, "label_LoopEndL"))} == {"0", "1"}
+
+
+def test_the_trip_after_an_expand_pointer_swap_loop_reads_the_buffer_it_filled():
+    """The even exit of an ExpandPointerSwap loop moves the local-write address on by one buffer and
+    the offset back by one. The write token must stay with them: the trip after the loop reads what
+    it wrote, so its stores and its last reads name one buffer, and its first reads the other."""
+    for base, src in _emit(_ZGEMM, problem=0, limit=2):
+        assert "\nlabel_LoopBeginL:" in src and "sync LDS2" not in src, base
+        trip = _accesses(_section(src, "label_LoopEndL"))
+        kinds = [kind for kind, _token in trip]
+        assert kinds[0] == kinds[-1] == "load" and "store" in kinds, base
+        filled = {token for kind, token in trip if kind == "store"}
+        assert filled == {trip[-1][1]} and trip[0][1] not in filled, base
