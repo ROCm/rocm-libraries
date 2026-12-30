@@ -535,7 +535,8 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     Flat parameter set for subtile macro-tile tuning. MI filtering
     (16x16 base, any LSU) is handled by GFX950SubtilePostProcessor.
-    DepthU 1024 is only kept by MIDesign for LSU>1.
+    The ranges cover every value the shipped gfx950 MXFP8 subtile logic uses
+    (checked by a unit test).
     """
 
     @param
@@ -548,11 +549,11 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @param
     def global_read_vector_width_a(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("GlobalReadVectorWidthA", [8])
+        return self._make_param("GlobalReadVectorWidthA", [-1])
 
     @param
     def global_read_vector_width_b(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("GlobalReadVectorWidthB", [8])
+        return self._make_param("GlobalReadVectorWidthB", [-1])
 
     @param
     def wave_separate_global_read_a(self, ctx: SizeContext) -> ForkParameter:
@@ -564,7 +565,7 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @param
     def work_group_mapping(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("WorkGroupMapping", [0])
+        return self._make_param("WorkGroupMapping", [0, 1, 2, 4, 8, 16])
 
     @param
     def vector_width_a(self, ctx: SizeContext) -> ForkParameter:
@@ -580,7 +581,7 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @param
     def work_group_mapping_xcc(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("WorkGroupMappingXCC", [-1])
+        return self._make_param("WorkGroupMappingXCC", [-1, 2])
 
     @param
     def prefetch_global_read(self, ctx: SizeContext) -> ForkParameter:
@@ -617,7 +618,13 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @param
     def prefetch_local_read(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("PrefetchLocalRead", [1])
+        # Searched so the space covers the shipped kernels' values; 0 and 1 currently give identical subtile kernels.
+        return self._make_param("PrefetchLocalRead", [0, 1])
+
+    @param
+    def stagger_u(self, ctx: SizeContext) -> ForkParameter:
+        # Searched so the space covers the shipped kernels' values; the subtile kernel ignores StaggerU today.
+        return self._make_param("StaggerU", [0, 32])
 
     @param
     def global_split_u_algorithm(self, ctx: SizeContext) -> ForkParameter:
@@ -649,9 +656,10 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @group
     def dtl_usfgro_group(self, ctx: SizeContext) -> GroupDimension:
+        # Subtile kernels read straight to LDS, so only DirectToLds 1 is meaningful and 0 would duplicate kernels.
         return [
             {
-                "DirectToLds": self._make_param("DirectToLds", [0]),
+                "DirectToLds": self._make_param("DirectToLds", [1]),
                 "UseSgprForGRO": self._make_param("UseSgprForGRO", [0]),
             },
         ]
