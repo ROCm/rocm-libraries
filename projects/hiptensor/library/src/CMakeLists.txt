@@ -219,6 +219,7 @@ set(HIPTENSOR_CORE_SOURCES
 # default backend.
 if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
     list(APPEND HIPTENSOR_CORE_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/kpack/runtime.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_autotune.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_backend.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_plan.cpp
@@ -228,8 +229,8 @@ if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
     )
     if(HIPTENSOR_ENABLE_ROCKE_JIT)
         list(APPEND HIPTENSOR_CORE_SOURCES
-            ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_codeobject.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_comgr.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/backends/kpack/codeobject.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/backends/kpack/comgr.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_gett_jit.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_jit.cpp
         )

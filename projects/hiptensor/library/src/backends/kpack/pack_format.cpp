@@ -30,11 +30,11 @@
 #include <memory>
 #include <stdexcept>
 
-#include "rocke_pack_format.hpp"
+#include "pack_format.hpp"
 
 namespace hiptensor
 {
-    namespace rockepack
+    namespace kpack
     {
         // ----------------------------------------------------------------------------------------
         // SHA-256
@@ -1049,5 +1049,5 @@ namespace hiptensor
             top.close();
             return writeFile(dir + "/rocke.index.json", ij.out.data(), ij.out.size(), reason);
         }
-    } // namespace rockepack
+    } // namespace kpack
 } // namespace hiptensor

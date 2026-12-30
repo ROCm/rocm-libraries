@@ -28,18 +28,18 @@
 // of the ELF file. The JIT takes every kernel's argument layout from it, never from a second
 // description, as the pack builder does for the kernel pack.
 
-#ifndef HIPTENSOR_BACKENDS_ROCKE_ROCKE_CODEOBJECT_HPP
-#define HIPTENSOR_BACKENDS_ROCKE_ROCKE_CODEOBJECT_HPP
+#ifndef HIPTENSOR_BACKENDS_KPACK_CODEOBJECT_HPP
+#define HIPTENSOR_BACKENDS_KPACK_CODEOBJECT_HPP
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
-#include "rocke_runtime.hpp"
+#include "runtime.hpp"
 
 namespace hiptensor
 {
-    namespace rockebackend
+    namespace kpack
     {
         // The kernel `name` of a code object: its arguments (hidden arguments dropped), kernarg
         // segment size, LDS, scratch, workgroup and wavefront sizes. False with `reason` set
@@ -49,7 +49,7 @@ namespace hiptensor
                                 std::string const& name,
                                 PackKernel&        out,
                                 std::string&       reason);
-    } // namespace rockebackend
+    } // namespace kpack
 } // namespace hiptensor
 
-#endif // HIPTENSOR_BACKENDS_ROCKE_ROCKE_CODEOBJECT_HPP
+#endif // HIPTENSOR_BACKENDS_KPACK_CODEOBJECT_HPP

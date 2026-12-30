@@ -30,11 +30,11 @@
 
 #include <amd_comgr/amd_comgr.h>
 
-#include "rocke_comgr.hpp"
+#include "comgr.hpp"
 
 namespace hiptensor
 {
-    namespace rockebackend
+    namespace kpack
     {
         namespace
         {
@@ -308,5 +308,5 @@ namespace hiptensor
             }
             return true;
         }
-    } // namespace rockebackend
+    } // namespace kpack
 } // namespace hiptensor

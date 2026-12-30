@@ -31,8 +31,8 @@
 // the rocKE lowering emits is derived from the linked library's LLVM version, and the compile
 // options are fixed here. Calls are serialized behind one mutex.
 
-#ifndef HIPTENSOR_BACKENDS_ROCKE_ROCKE_COMGR_HPP
-#define HIPTENSOR_BACKENDS_ROCKE_ROCKE_COMGR_HPP
+#ifndef HIPTENSOR_BACKENDS_KPACK_COMGR_HPP
+#define HIPTENSOR_BACKENDS_KPACK_COMGR_HPP
 
 #include <cstdint>
 #include <string>
@@ -40,7 +40,7 @@
 
 namespace hiptensor
 {
-    namespace rockebackend
+    namespace kpack
     {
         // The linked COMGR library.
         struct CompilerInfo
@@ -72,7 +72,7 @@ namespace hiptensor
                            std::vector<std::string> const& options,
                            std::vector<uint8_t>&           codeObject,
                            std::string&                    log);
-    } // namespace rockebackend
+    } // namespace kpack
 } // namespace hiptensor
 
-#endif // HIPTENSOR_BACKENDS_ROCKE_ROCKE_COMGR_HPP
+#endif // HIPTENSOR_BACKENDS_KPACK_COMGR_HPP

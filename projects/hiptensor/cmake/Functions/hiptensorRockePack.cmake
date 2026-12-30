@@ -231,11 +231,11 @@ function(hiptensor_add_rocke_pack LIBRARY_TARGET)
         message(STATUS "rocKE packs: prebuilt from ${HIPTENSOR_ROCKE_PACK_DIR} (${pack_targets})")
     elseif(pack_targets)
         hiptensor_add_rocke_engine()
-        set(backend_dir "${PROJECT_SOURCE_DIR}/library/src/backends/rocke")
+        set(backend_dir "${PROJECT_SOURCE_DIR}/library/src/backends")
         add_executable(hiptensor_rocke_pack_builder
-            "${backend_dir}/pack/rocke_pack_builder.cpp"
-            "${backend_dir}/pack/rocke_pack_format.cpp"
-            "${backend_dir}/rocke_comgr.cpp")
+            "${backend_dir}/rocke/pack/rocke_pack_builder.cpp"
+            "${backend_dir}/kpack/pack_format.cpp"
+            "${backend_dir}/kpack/comgr.cpp")
         set_target_properties(hiptensor_rocke_pack_builder PROPERTIES
             CXX_STANDARD 20
             CXX_STANDARD_REQUIRED ON

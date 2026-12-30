@@ -55,13 +55,13 @@
 #include "rocke/lower_llvm.h"
 #include "rocke/rocke_build_id.h"
 
+#include "../kpack/codeobject.hpp"
+#include "../kpack/comgr.hpp"
 #include "data_types.hpp"
 #include "hiptensor_options.hpp"
 #include "logger.hpp"
 #include "platform.hpp"
 #include "rocke_backend.hpp"
-#include "rocke_codeobject.hpp"
-#include "rocke_comgr.hpp"
 #include "rocke_ew_rows.hpp"
 #include "rocke_jit.hpp"
 
@@ -69,6 +69,12 @@ namespace hiptensor
 {
     namespace rockebackend
     {
+        using kpack::compileLlvmIr;
+        using kpack::compilerInfo;
+        using kpack::isaName;
+        using kpack::jitCompileOptions;
+        using kpack::readKernelMetadata;
+
         namespace
         {
             using Digest = std::array<uint8_t, 32>;
