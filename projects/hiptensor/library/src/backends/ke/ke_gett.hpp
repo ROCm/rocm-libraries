@@ -1,0 +1,135 @@
+/*******************************************************************************
+ *
+ * MIT License
+ *
+ * Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ *
+ *******************************************************************************/
+
+// The direct contraction kernel of the KE backend (GETT): its argument block, shared by the host
+// planner (ke_gett.cpp) and the device code, and the host entry points of the device translation
+// unit (ke_gett_kernels.cpp).
+//
+// D = alpha opA(A) opB(B) + beta opC(C) in one launch, with no workspace, for every data type,
+// operator and layout: every tensor is read and written through its own strides. The modes form
+// four groups: M (in A and D), N (in B and D), K (in A and B, contracted) and L (in A, B and D,
+// batched). Each workgroup computes a kGettBM x kGettBN tile of D at one L index: it stages
+// kGettBK slices of A and B in LDS, each operand transformed (opA, opB) and, with a 16-bit compute
+// type, rounded once to it, and accumulates their products in f32 (f64 for f64 data or an f64
+// compute type; complex products as four real ones). A and B are not read when alpha is zero, nor
+// C when beta is zero.
+
+#ifndef HIPTENSOR_BACKENDS_KE_KE_GETT_HPP
+#define HIPTENSOR_BACKENDS_KE_KE_GETT_HPP
+
+#include <cstdint>
+#include <memory>
+
+#include <hip/hip_runtime_api.h>
+
+#include "../common/backend.hpp"
+
+namespace hiptensor
+{
+    namespace ke
+    {
+        // Dimensions of each mode group after merging contiguous modes (L: batch).
+        inline constexpr int kGettMaxDims  = 8;
+        inline constexpr int kGettMaxBatch = 4;
+        // Tile of D per workgroup, K slice per step, threads per workgroup.
+        inline constexpr int kGettBM    = 64;
+        inline constexpr int kGettBN    = 64;
+        inline constexpr int kGettBK    = 16;
+        inline constexpr int kGettBlock = 256;
+
+        // How operands are rounded before their products: not at all, or once to f16 or bf16
+        // (a 16-bit compute type).
+        enum class GettRound : int32_t
+        {
+            None = 0,
+            F16  = 1,
+            BF16 = 2,
+        };
+
+        // One mode group: extents (fastest first) and their magic divisors (32-bit indexing).
+        struct GettGroup
+        {
+            int32_t  rank                 = 0;
+            int64_t  extent[kGettMaxDims] = {};
+            uint32_t magic[kGettMaxDims]  = {};
+            uint32_t shift[kGettMaxDims]  = {};
+        };
+
+        struct GettArgs
+        {
+            void const* A = nullptr;
+            void const* B = nullptr;
+            void const* C = nullptr;
+            void*       D = nullptr;
+            // the scales (real, imaginary), as the host read them; set at execution
+            double alpha[2] = {};
+            double beta[2]  = {};
+            // hiptensorDataType_t of the tensors (one type), the operand rounding
+            int32_t type  = 0;
+            int32_t round = 0;
+            // unary operators (real data) or conjugation flags (complex data)
+            int32_t   opA = 0, opB = 0, opC = 0;
+            int32_t   conjA = 0, conjB = 0, conjC = 0;
+            GettGroup m, n, k;
+            // strides: M of A, C, D; N of B, C, D; K of A, B
+            int64_t mStrideA[kGettMaxDims] = {}, mStrideC[kGettMaxDims] = {},
+                    mStrideD[kGettMaxDims] = {};
+            int64_t nStrideB[kGettMaxDims] = {}, nStrideC[kGettMaxDims] = {},
+                    nStrideD[kGettMaxDims] = {};
+            int64_t kStrideA[kGettMaxDims] = {}, kStrideB[kGettMaxDims] = {};
+            // batch modes: extents and the strides of A, B, C and D
+            int32_t lRank                     = 0;
+            int64_t lExtent[kGettMaxBatch]    = {};
+            int64_t lStride[4][kGettMaxBatch] = {};
+            int64_t nM = 0, nN = 0, nK = 0;
+            int64_t tilesN
+                = 0; // tiles of D along N (the workgroup index is tileM * tilesN + tileN)
+            // A is read with consecutive threads along M (its fastest mode is an M mode), else
+            // along K; B along N, else along K
+            int32_t aAlongM = 0, bAlongN = 0;
+        };
+
+        // The variants of the kernel: accumulating in f64, complex data, 64-bit indexing.
+        struct GettVariant
+        {
+            bool f64     = false;
+            bool complex = false;
+            bool idx64   = false;
+        };
+
+        // Launches the kernel on `stream`: tilesM * tilesN x nL workgroups.
+        hipError_t launchGett(GettArgs const& args,
+                              GettVariant     variant,
+                              uint32_t        tiles,
+                              uint32_t        batches,
+                              hipStream_t     stream);
+
+        // The direct contraction solution of the backend.
+        std::unique_ptr<backend::ISolution> makeGettSolution();
+    } // namespace ke
+} // namespace hiptensor
+
+#endif // HIPTENSOR_BACKENDS_KE_KE_GETT_HPP

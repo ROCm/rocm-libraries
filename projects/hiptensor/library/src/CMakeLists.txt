@@ -249,12 +249,14 @@ endif()
 if(HIPTENSOR_ENABLE_KE_BACKEND)
     set(HIPTENSOR_KE_HOST_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke/ke_backend.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke/ke_gett.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke/ke_reduce.cpp
     )
     hiptensor_set_host_only_sources(${HIPTENSOR_KE_HOST_SOURCES})
     add_hiptensor_component(hiptensor_ke
         ${HIPTENSOR_KE_HOST_SOURCES}
         ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke/ke_ew_kernels.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke/ke_gett_kernels.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke/ke_reduce_kernels.cpp
     )
     target_compile_definitions(hiptensor_core PRIVATE HIPTENSOR_ENABLE_KE_BACKEND)
