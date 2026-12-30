@@ -132,11 +132,11 @@ TEST(LaunchDimGuard, OversizedYDimension_Refused)
     EXPECT_EQ(adapter.launchKernel(kernel), hipErrorInvalidValue);
 }
 
-// Cluster launches enumerate the grid in workgroups rather than work items, so
-// that path has to be bounded against numWorkGroups. A workgroup count that
-// fits must pass even when the work-item product does not, since the work-item
-// product is never handed to hipDrvLaunchKernelEx.
-TEST(LaunchDimGuard, ClusterLaunchIsBoundedByWorkgroupsNotWorkItems)
+// A cluster launch takes the grid in workgroups, but HIP still limits the work-item
+// product to 32 bits, so a workgroup count that fits is not enough. With a real
+// kernel on gfx1250, hipDrvLaunchKernelEx returns hipErrorInvalidConfiguration for
+// this grid and runs no workgroup.
+TEST(LaunchDimGuard, ClusterLaunchWorkItemProductPastTwoPow32_Refused)
 {
     using namespace TensileLite;
 
@@ -148,15 +148,7 @@ TEST(LaunchDimGuard, ClusterLaunchIsBoundedByWorkgroupsNotWorkItems)
     ASSERT_GT(kernel.numWorkItems.x, kUintMax) << "work items overflow";
     ASSERT_LE(kernel.numWorkGroups.x, kUintMax) << "but workgroups do not";
 
-#ifdef HIP_HAS_CLUSTER_LAUNCH
-    EXPECT_NE(adapter.launchKernel(kernel), hipErrorInvalidValue)
-        << "the cluster path passes numWorkGroups, which fits here, so the work-item "
-           "product must not gate it";
-#else
-    // Without cluster-launch support the invocation falls through to the
-    // work-item path, where the same grid does overflow.
     EXPECT_EQ(adapter.launchKernel(kernel), hipErrorInvalidValue);
-#endif
 }
 
 TEST(LaunchDimGuard, ClusterLaunchWithOversizedWorkgroupCount_Refused)

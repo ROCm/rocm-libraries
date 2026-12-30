@@ -1283,8 +1283,6 @@ namespace TensileLite
             // the last point where the 64-bit values are still intact. It also
             // precedes the m_debugSkipLaunch early return, so that debug knob
             // reports the invalid grid rather than hiding it behind success.
-            // The two launch APIs below narrow different quantities, so each is
-            // bounded against the one it actually passes.
             if(enableCluster)
             {
                 if(kernel.clusterDim.x == 0 || kernel.clusterDim.y == 0)
@@ -1331,19 +1329,18 @@ namespace TensileLite
                     return hipErrorInvalidValue;
                 }
             }
-            else
+
+            // HIP limits each dimension to 32 bits of work items (workGroupSize *
+            // numWorkGroups) under either API. hipExtModuleLaunchKernel would narrow
+            // a larger count and drop work-groups silently.
+            if(!fitsLaunchDim(kernel.numWorkItems))
             {
-                // hipExtModuleLaunchKernel's globalWorkSize is in work items, so
-                // the workGroupSize * numWorkGroups product is what has to fit.
-                if(!fitsLaunchDim(kernel.numWorkItems))
-                {
-                    std::cerr << "hipExtModuleLaunchKernel: work-item count exceeds the 32-bit "
-                              << "globalWorkSize parameters (numWorkItems " << kernel.numWorkItems
-                              << ", from numWorkGroups " << kernel.numWorkGroups
-                              << " of workgroup size " << kernel.workGroupSize
-                              << ") for kernel: " << kernel.kernelName << std::endl;
-                    return hipErrorInvalidValue;
-                }
+                std::cerr << "Kernel launch: work-item count exceeds the 32-bit launch "
+                          << "dimensions (numWorkItems " << kernel.numWorkItems
+                          << ", from numWorkGroups " << kernel.numWorkGroups
+                          << " of workgroup size " << kernel.workGroupSize
+                          << ") for kernel: " << kernel.kernelName << std::endl;
+                return hipErrorInvalidValue;
             }
 
             if(!isKernelLoaded && !kernel.codeObjectFile.empty())
