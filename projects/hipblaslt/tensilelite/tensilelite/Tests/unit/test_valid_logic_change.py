@@ -707,7 +707,7 @@ def test_problem_type_must_not_change_in_an_edited_file() -> None:
     other = copy.deepcopy(listed)
     other[4] = {"OperationType": "Other"}
     assert change.problem_type_errors(other, listed)
-    assert "ProblemType differs from the base revision." in change.logic_change_errors(moved, base, False)
+    assert "ProblemType differs from the base revision." in change.logic_change_errors(f"{_LOGIC}a/b.yaml", moved, base, False)
 
 
 def test_missing_solution_keys_already_in_the_base_are_not_reported() -> None:
@@ -727,7 +727,7 @@ def test_missing_solution_keys_already_in_the_base_are_not_reported() -> None:
     worse = copy.deepcopy(legacy)
     del worse["Solutions"][1]["KernelNameMin"]
     assert change.solution_key_errors(worse, legacy) == ["SolutionIndex 1: missing KernelNameMin."]
-    assert change.logic_change_errors(legacy, copy.deepcopy(legacy), False) == []
+    assert change.logic_change_errors(f"{_LOGIC}a/b.yaml", legacy, copy.deepcopy(legacy), False) == []
 
 
 def test_list_to_dict_conversion_still_catches_changed_uid() -> None:
@@ -788,4 +788,3 @@ def test_identical_text_skips_parsing_and_real_fixture_passes(tmp_path: Path) ->
     listed = tmp_path / "changed.txt"
     listed.write_text(rel + "\n", encoding="utf-8")
     assert change.check_changed_logic(tmp_path, listed, lambda path: text) == []
-
