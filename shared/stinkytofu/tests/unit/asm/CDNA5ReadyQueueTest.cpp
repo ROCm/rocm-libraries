@@ -580,8 +580,7 @@ TEST_F(CDNA5ReadyQueueTest, ExhaustedWmmaWindowKeepsCreditWaitingDsLoadAheadOfBa
     ASSERT_EQ(queue.pickOne(), &dsNodes[0]);
     queue.push(&dsNodes[1]);
     ASSERT_EQ(queue.pickOne(), &dsNodes[1]);
-    const int rem =
-        CDNA5ReadyQueueTestPeer::latency(queue) - CDNA5ReadyQueueTestPeer::pos(queue);
+    const int rem = CDNA5ReadyQueueTestPeer::latency(queue) - CDNA5ReadyQueueTestPeer::pos(queue);
     if (rem > 0) {
         CDNA5ReadyQueueTestPeer::advance(queue, rem, CDNA5ReadyQueueTestPeer::TimeKind::Issue);
     }
