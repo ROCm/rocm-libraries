@@ -1338,7 +1338,7 @@ namespace
         {
             test_env::ScopedEnv level("HIPBLASLT_LOG_LEVEL", nullptr);
             test_env::ScopedEnv mask("HIPBLASLT_LOG_MASK", "16");
-            test_env::ScopedEnv file("HIPBLASLT_LOG_FILE", log.c_str());
+            test_env::ScopedEnv file("HIPBLASLT_LOG_FILE", log.string().c_str());
             const auto launchWithEverySetting = [&] {
                 Case tc;
                 tc.opA    = HIPBLAS_OP_T;
@@ -1358,6 +1358,7 @@ namespace
             if(const auto at = line.find("reuse"); at != std::string::npos)
                 if(const auto digit = line.find_first_of("01", at); digit != std::string::npos)
                     reused += line[digit];
+        in.close(); // Windows does not remove an open file
         std::filesystem::remove(log);
         ASSERT_TRUE(logged) << "the new process wrote no API log";
         if(reused.empty())
