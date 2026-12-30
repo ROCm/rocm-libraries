@@ -402,11 +402,15 @@ namespace rocwmma
         };
 
         // MmaDim for matrix_a and matrix_b interleaved layouts.
-        // Each thread holds BlockK * MmaDim / (WaveSize * SplitK) elements in the K direction.
-        // A wave-wide block (BlockDim == WaveSize) with a small BlockK has less than one
-        // element per thread in K with the selected MmaDim, so it has no valid layout.
-        // These blocks are register file fragments (see to_register_file), not mma operands.
-        // They use the larger MmaDim that gives one element per thread in K instead.
+        // Each thread holds KPerThread = BlockK * MmaDim / (WaveSize * SplitK) elements in the
+        // K direction. A layout is valid if MmaDim divides BlockDim and KPerThread is a
+        // non-zero whole number that divides BlockK.
+        // A wave-wide block (BlockDim == WaveSize) with a small or uneven BlockK may have no
+        // valid layout with the selected MmaDim, e.g., less than one element per thread in K,
+        // or three elements per thread. These blocks are register file fragments (see
+        // to_register_file), not mma operands. They use the smallest larger power of two
+        // MmaDim that gives a valid layout instead. MmaDim = WaveSize always does if BlockK is
+        // a multiple of SplitK.
         // Every other block keeps the selected MmaDim.
         template <uint32_t BlockDim, uint32_t BlockK, typename DataT, uint32_t SplitK>
         struct MmaDimInputSelector
@@ -414,12 +418,29 @@ namespace rocwmma
         private:
             static constexpr uint32_t WaveSize       = Constants::AMDGCN_WAVE_SIZE;
             static constexpr uint32_t SelectedMmaDim = MmaDimSelector<BlockDim, DataT>::Result;
-            static constexpr bool     UseWaveKDim
-                = (BlockDim == WaveSize) && (BlockK * SelectedMmaDim < WaveSize * SplitK);
+
+            static constexpr bool isValid(uint32_t mmaDim)
+            {
+                return (BlockDim % mmaDim == 0u) && (BlockK * mmaDim % (WaveSize * SplitK) == 0u)
+                       && (BlockK * mmaDim >= WaveSize * SplitK)
+                       && (BlockK % (BlockK * mmaDim / (WaveSize * SplitK)) == 0u);
+            }
+
+            // Smallest valid power of two MmaDim from mmaDim up to BlockDim.
+            // If there is none, keep the selected MmaDim: its layout reports the error.
+            static constexpr uint32_t validMmaDim(uint32_t mmaDim)
+            {
+                return mmaDim > BlockDim ? SelectedMmaDim
+                       : isValid(mmaDim) ? mmaDim
+                                         : validMmaDim(mmaDim * 2u);
+            }
+
+            static constexpr bool UseWaveKDim
+                = (BlockDim == WaveSize) && (SplitK > 0u) && !isValid(SelectedMmaDim);
 
         public:
             static constexpr uint32_t Result
-                = UseWaveKDim ? WaveSize * SplitK / BlockK : SelectedMmaDim;
+                = UseWaveKDim ? validMmaDim(SelectedMmaDim * 2u) : SelectedMmaDim;
         };
 
     } // namespace detail

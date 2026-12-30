@@ -101,6 +101,8 @@ namespace rocwmma
     //! The register file fragment is intended to be stored and loaded with store_matrix_sync() and
     //! load_matrix_sync() as the same register file fragment type, e.g., to stage fragments in LDS,
     //! and to be transformed back with from_register_file().
+    //! With three elements per thread, the register file fragment can only be stored and loaded
+    //! row_major: rocWMMA can't load or store three consecutive elements per thread.
     //! @param frag Source fragment of type MatrixT with its associated block sizes, data type and layout
     //! @tparam FragT The source incoming fragment type
     //! @returns Target fragment after transformation

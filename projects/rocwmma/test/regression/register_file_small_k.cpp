@@ -25,7 +25,8 @@
  *******************************************************************************/
 // to_register_file views a fragment as a [RegCount x WaveSize] matrix_b fragment.
 // With fewer than four elements per thread, e.g., float64 16x16x4 or xfloat32 16x16x8 on
-// wave64, the register file fragment had no valid layout and failed to compile.
+// wave64, or with three elements per thread, e.g., float32 48x16x4 on wave64, the register
+// file fragment had no valid layout and failed to compile.
 // The register file fragment is stored and loaded, then transformed back. The result
 // must match the input, and the stored register file must hold every input element once.
 #include <gtest/gtest.h>
@@ -43,39 +44,50 @@ namespace
 {
     using namespace rocwmma;
 
-    template <typename MatrixT,
+    // WaveSize is the wave size that the case needs, or 0 for any wave size.
+    // RfLayoutT is the data layout of the stored register file.
+    template <uint32_t WaveSize,
+              typename MatrixT,
               uint32_t BlockM,
               uint32_t BlockN,
               uint32_t BlockK,
               typename DataT,
-              typename DataLayoutT>
+              typename DataLayoutT,
+              typename RfLayoutT>
     __global__ void registerFileRoundTrip(DataT const* in, DataT* rf, DataT* out, uint32_t ld)
     {
 #if ROCWMMA_BLOCK_DIM_16_SUPPORTED
-        using FragT         = fragment<MatrixT, BlockM, BlockN, BlockK, DataT, DataLayoutT>;
-        using RegisterFileT = apply_register_file_t<FragT>;
+        if constexpr(WaveSize == 0u || WaveSize == Constants::AMDGCN_WAVE_SIZE)
+        {
+            using FragT = fragment<MatrixT, BlockM, BlockN, BlockK, DataT, DataLayoutT>;
 
-        // The register file is [RegCount x WaveSize]
-        constexpr uint32_t RegCount = RegisterFileT::size();
-        constexpr uint32_t ldRf
-            = is_same_v<DataLayoutT, row_major> ? Constants::AMDGCN_WAVE_SIZE : RegCount;
+            FragT frag;
+            load_matrix_sync(frag, in, ld);
+            auto registerFile   = apply_data_layout<RfLayoutT>(to_register_file(frag));
+            using RegisterFileT = decay_t<decltype(registerFile)>;
 
-        FragT frag;
-        load_matrix_sync(frag, in, ld);
-        store_matrix_sync(rf, to_register_file(frag), ldRf);
+            // The register file is [RegCount x WaveSize]
+            constexpr uint32_t RegCount = RegisterFileT::size();
+            constexpr uint32_t ldRf
+                = is_same_v<RfLayoutT, row_major> ? Constants::AMDGCN_WAVE_SIZE : RegCount;
+            store_matrix_sync(rf, registerFile, ldRf);
 
-        RegisterFileT registerFile;
-        load_matrix_sync(registerFile, rf, ldRf);
-        store_matrix_sync(out, from_register_file<FragT>(registerFile), ld);
+            RegisterFileT loaded;
+            load_matrix_sync(loaded, rf, ldRf);
+            store_matrix_sync(
+                out, from_register_file<FragT>(apply_data_layout<DataLayoutT>(loaded)), ld);
+        }
 #endif
     }
 
-    template <typename MatrixT,
+    template <uint32_t WaveSize,
+              typename MatrixT,
               uint32_t BlockM,
               uint32_t BlockN,
               uint32_t BlockK,
               typename DataT,
-              typename DataLayoutT>
+              typename DataLayoutT,
+              typename RfLayoutT>
     void runRegisterFileRoundTrip()
     {
         // HipDevice exits the process if there is no device, so check first.
@@ -85,6 +97,8 @@ namespace
         auto& device = HipDevice::instance();
         if(device->getGcnArch() == HipDevice::UNSUPPORTED_ARCH)
             GTEST_SKIP() << "unsupported host device";
+        if(WaveSize != 0u && device->warpSize() != WaveSize)
+            GTEST_SKIP() << "the case needs wave size " << WaveSize;
 
         // matrix_a is BlockM x BlockK, matrix_b is BlockK x BlockN
         constexpr bool     isA  = is_same_v<MatrixT, matrix_a>;
@@ -117,16 +131,22 @@ namespace
         ASSERT_EQ(hipMemcpy(devOut, hostOut.data(), size * sizeof(DataT), hipMemcpyHostToDevice),
                   hipSuccess);
 
-        hipLaunchKernelGGL(
-            (registerFileRoundTrip<MatrixT, BlockM, BlockN, BlockK, DataT, DataLayoutT>),
-            dim3(1),
-            dim3(device->warpSize()),
-            0,
-            0,
-            devIn,
-            devRf,
-            devOut,
-            ld);
+        hipLaunchKernelGGL((registerFileRoundTrip<WaveSize,
+                                                  MatrixT,
+                                                  BlockM,
+                                                  BlockN,
+                                                  BlockK,
+                                                  DataT,
+                                                  DataLayoutT,
+                                                  RfLayoutT>),
+                           dim3(1),
+                           dim3(device->warpSize()),
+                           0,
+                           0,
+                           devIn,
+                           devRf,
+                           devOut,
+                           ld);
         EXPECT_EQ(hipGetLastError(), hipSuccess);
         EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
         ASSERT_EQ(hipMemcpy(hostRf.data(), devRf, size * sizeof(DataT), hipMemcpyDeviceToHost),
@@ -163,10 +183,28 @@ namespace
     }
 }
 
-#define REGISTER_FILE_TEST(MATRIX, BLOCK_M, BLOCK_N, BLOCK_K, DATA_T, LAYOUT)                  \
-    TEST(RegisterFileSmallK, MATRIX##_##DATA_T##_##BLOCK_M##x##BLOCK_N##x##BLOCK_K##_##LAYOUT) \
-    {                                                                                          \
-        runRegisterFileRoundTrip<MATRIX, BLOCK_M, BLOCK_N, BLOCK_K, DATA_T, LAYOUT>();         \
+#define REGISTER_FILE_TEST(MATRIX, BLOCK_M, BLOCK_N, BLOCK_K, DATA_T, LAYOUT)                      \
+    TEST(RegisterFileSmallK, MATRIX##_##DATA_T##_##BLOCK_M##x##BLOCK_N##x##BLOCK_K##_##LAYOUT)     \
+    {                                                                                              \
+        runRegisterFileRoundTrip<0u, MATRIX, BLOCK_M, BLOCK_N, BLOCK_K, DATA_T, LAYOUT, LAYOUT>(); \
+    }
+
+// A case for one wave size, with the register file stored in RF_LAYOUT.
+// It skips on devices with the other wave size.
+#define REGISTER_FILE_TEST_WAVE(                                                                          \
+    WAVE, MATRIX, BLOCK_M, BLOCK_N, BLOCK_K, DATA_T, LAYOUT, RF_LAYOUT)                                   \
+    TEST(                                                                                                 \
+        RegisterFileSmallK,                                                                               \
+        wave##WAVE##_##MATRIX##_##DATA_T##_##BLOCK_M##x##BLOCK_N##x##BLOCK_K##_##LAYOUT##_rf_##RF_LAYOUT) \
+    {                                                                                                     \
+        runRegisterFileRoundTrip<WAVE,                                                                    \
+                                 MATRIX,                                                                  \
+                                 BLOCK_M,                                                                 \
+                                 BLOCK_N,                                                                 \
+                                 BLOCK_K,                                                                 \
+                                 DATA_T,                                                                  \
+                                 LAYOUT,                                                                  \
+                                 RF_LAYOUT>();                                                            \
     }
 
 // One or two elements per thread on wave64
@@ -179,6 +217,14 @@ REGISTER_FILE_TEST(matrix_a, 16, 16, 4, float32_t, row_major)
 REGISTER_FILE_TEST(matrix_b, 16, 16, 4, float32_t, col_major)
 REGISTER_FILE_TEST(matrix_a, 16, 16, 8, float16_t, row_major)
 REGISTER_FILE_TEST(matrix_a, 16, 16, 8, float16_t, col_major)
+
+// Three elements per thread. rocWMMA can't load or store three consecutive elements per
+// thread (the vector size must be a power of two), so these cases use data layouts in which
+// the three elements of a thread are not consecutive in memory: row_major for the register
+// file, and the given layout for the fragment.
+REGISTER_FILE_TEST_WAVE(64, matrix_a, 48, 16, 4, float32_t, row_major, row_major)
+REGISTER_FILE_TEST_WAVE(64, matrix_a, 48, 16, 4, float64_t, row_major, row_major)
+REGISTER_FILE_TEST_WAVE(32, matrix_a, 16, 16, 6, float32_t, col_major, row_major)
 
 // Control: four elements per thread on wave64 compiled before
 REGISTER_FILE_TEST(matrix_a, 16, 16, 16, float32_t, row_major)
