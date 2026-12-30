@@ -42,7 +42,15 @@ const std::vector<std::string> KNOBS{
     "prefetch=2-row_tail=true-row_unroll=0-rows_per_seg=0-slab=true-target_blocks=1024"
     "-unfold_n=1-wave_c16=1-wave_k16=2-waves_c=2-waves_k=2",
     "kpad=true-kpk=true-prefetch=2-q_groups=2-row_unroll=0-rows_per_seg=24-slab=true"
-    "-target_blocks=1024-unfold_n=1-wave_c16=2-wave_k16=1-waves_c=1-waves_k=1"};
+    "-target_blocks=1024-unfold_n=1-wave_c16=2-wave_k16=1-waves_c=1-waves_k=1",
+    "dw16=true-one_split=true-prefetch=2-q_groups=4-row_unroll=0-rows_per_seg=12"
+    "-seg_tail=true-target_blocks=256-unfold_n=1-wave_c16=1-wave_k16=1-waves_c=1"
+    "-waves_k=1",
+    "dw16=true-one_split=true-prefetch=2-q_groups=4-row_tail=true-row_unroll=0"
+    "-rows_per_seg=0-target_blocks=256-unfold_n=2-wave_c16=1-wave_k16=1-waves_c=1"
+    "-waves_k=1",
+    "prefetch=2-row_unroll=0-rows_per_seg=21-seg_tail=true-slab=true-target_blocks=1024"
+    "-unfold_n=2-wave_c16=1-wave_k16=1-waves_c=1-waves_k=1"};
 
 std::string label(const std::string& knobs)
 {
@@ -63,30 +71,42 @@ conv_aot::Problem3d problem(int64_t n, int64_t dout, int64_t hw, int64_t c, int6
 TEST(TestConv3dWgradGeometry, PlansMatchRocke)
 {
     using Launch = std::optional<std::pair<int64_t, int64_t>>; // channel tiles, splits
-    // nullopt also where the engine alone refuses: the numerics bound.
-    const std::vector<std::pair<conv_aot::Problem3d, std::array<Launch, 7>>> cases{
+    // nullopt also where the engine alone refuses: the numerics bound, and a 16-channel block
+    // on more input channels.
+    const Launch none = std::nullopt;
+    const auto at = [](int64_t tiles, int64_t splits) { return Launch({tiles, splits}); };
+    const std::vector<std::pair<conv_aot::Problem3d, std::vector<Launch>>> cases{
         {problem(1, 4, 162, 192, 192),
-         {{{{54, 4}}, {{54, 9}}, {{27, 9}}, std::nullopt, std::nullopt, {{54, 18}}, std::nullopt}}},
+         {at(54, 4), at(54, 9), at(27, 9), none, none, at(54, 18), none, none, none, none}},
         {problem(2, 4, 322, 96, 96),
-         {{std::nullopt,
-           std::nullopt,
-           {{12, 21}},
-           std::nullopt,
-           std::nullopt,
-           std::nullopt,
-           std::nullopt}}},
+         {none, none, at(12, 21), none, none, none, none, none, none, none}},
         {problem(1, 1, 42, 384, 384),
-         {{{{216, 1}}, {{216, 1}}, {{108, 2}}, {{216, 1}}, {{216, 1}}, {{216, 2}}, std::nullopt}}},
+         {at(216, 1),
+          at(216, 1),
+          at(108, 2),
+          at(216, 1),
+          at(216, 1),
+          at(216, 2),
+          none,
+          none,
+          none,
+          none}},
+        {problem(1, 1, 42, 16, 384),
+         {none,
+          none,
+          none,
+          at(18, 1),
+          at(18, 1),
+          at(18, 2),
+          none,
+          at(72, 1),
+          at(72, 1),
+          at(72, 6)}},
         {problem(1, 4, 322, 96, 3),
-         {{std::nullopt,
-           std::nullopt,
-           std::nullopt,
-           std::nullopt,
-           std::nullopt,
-           std::nullopt,
-           {{9, 114}}}}}};
+         {none, none, none, none, none, none, at(9, 114), none, none, none}}};
     for(const auto& [p, launches] : cases)
     {
+        ASSERT_EQ(launches.size(), KNOBS.size());
         for(size_t i = 0; i < launches.size(); ++i)
         {
             const auto plan = w3::makePlan(instance(i), p);
@@ -130,6 +150,16 @@ TEST(TestConv3dWgradGeometry, SingleLaunchPlanNeedsNoWorkspace)
     EXPECT_EQ(plan->workspaceBytes, 0);
     EXPECT_TRUE(plan->foldLaunch.empty());
     EXPECT_EQ(plan->convArgs[2], 384 * 27 * 384 * 2);
+}
+
+TEST(TestConv3dWgradGeometry, WaveGroupsShareTheSegmentsOfOneLaunch)
+{
+    const auto plan = w3::makePlan(instance(7), problem(1, 1, 42, 16, 384));
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_EQ(plan->conv.grid[0], 72);
+    EXPECT_EQ(plan->conv.block, 4 * 64);
+    EXPECT_EQ(plan->workspaceBytes, 0);
+    EXPECT_TRUE(plan->foldLaunch.empty());
 }
 
 TEST(TestConv3dWgradGeometry, NumericsBoundIsOnTheChainLength)

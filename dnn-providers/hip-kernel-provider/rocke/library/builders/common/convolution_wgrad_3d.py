@@ -49,6 +49,11 @@ _KNOBS = (
     "prefetch=2-row_tail=true-row_unroll=0-rows_per_seg=0-slab=true-target_blocks=1024-unfold_n=1-wave_c16=1-wave_k16=2-waves_c=2-waves_k=2",
     # Few output channels (an RGB head).
     "kpad=true-kpk=true-prefetch=2-q_groups=2-row_unroll=0-rows_per_seg=24-slab=true-target_blocks=1024-unfold_n=1-wave_c16=2-wave_k16=1-waves_c=1-waves_k=1",
+    # 16 input channels: the smallest channel tile, so a block walks few rows. One launch
+    # whose four wave groups share the segments, or as many slabs as there are segments.
+    "dw16=true-one_split=true-prefetch=2-q_groups=4-row_unroll=0-rows_per_seg=12-seg_tail=true-target_blocks=256-unfold_n=1-wave_c16=1-wave_k16=1-waves_c=1-waves_k=1",
+    "dw16=true-one_split=true-prefetch=2-q_groups=4-row_tail=true-row_unroll=0-rows_per_seg=0-target_blocks=256-unfold_n=2-wave_c16=1-wave_k16=1-waves_c=1-waves_k=1",
+    "prefetch=2-row_unroll=0-rows_per_seg=21-seg_tail=true-slab=true-target_blocks=1024-unfold_n=2-wave_c16=1-wave_k16=1-waves_c=1-waves_k=1",
 )
 LABELS = tuple(LABEL_PREFIX + k + LABEL_SUFFIX for k in _KNOBS)
 
