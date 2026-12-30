@@ -25,6 +25,7 @@
 
 #include "internal/generic/rocsparse_spsv.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_enum_utils.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
@@ -127,7 +128,10 @@ namespace rocsparse
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_solve_buffer_size(
                     handle, trans, mat, x, y, &buffer_size_solve));
                 *buffer_size = rocsparse::max(buffer_size_analysis, buffer_size_solve);
-                *buffer_size = rocsparse::max(static_cast<size_t>(4), *buffer_size);
+                if(*buffer_size != 0)
+                {
+                    *buffer_size = rocsparse::max(static_cast<size_t>(4), *buffer_size);
+                }
                 return rocsparse_status_success;
             }
 
@@ -189,7 +193,10 @@ namespace rocsparse
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_solve_buffer_size(
                     handle, trans, mat, x, y, &buffer_size_solve));
                 *buffer_size = rocsparse::max(buffer_size_analysis, buffer_size_solve);
-                *buffer_size = rocsparse::max(static_cast<size_t>(4), *buffer_size);
+                if(*buffer_size != 0)
+                {
+                    *buffer_size = rocsparse::max(static_cast<size_t>(4), *buffer_size);
+                }
                 return rocsparse_status_success;
             }
 
@@ -247,7 +254,10 @@ namespace rocsparse
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::coosv_solve_buffer_size(
                     handle, trans, mat, x, y, &buffer_size_solve));
                 *buffer_size = rocsparse::max(buffer_size_analysis, buffer_size_solve);
-                *buffer_size = rocsparse::max(static_cast<size_t>(4), *buffer_size);
+                if(*buffer_size != 0)
+                {
+                    *buffer_size = rocsparse::max(static_cast<size_t>(4), *buffer_size);
+                }
                 return rocsparse_status_success;
             }
             case rocsparse_spsv_stage_preprocess:
@@ -390,8 +400,7 @@ try
     ROCSPARSE_CHECKARG_ENUM(7, alg);
     ROCSPARSE_CHECKARG_ENUM(8, stage);
 
-    // Check for valid buffer_size pointer only if temp_buffer is nullptr
-    if(temp_buffer == nullptr)
+    if(stage == rocsparse_spsv_stage_buffer_size)
     {
         ROCSPARSE_CHECKARG_POINTER(9, buffer_size);
     }
@@ -411,6 +420,27 @@ try
     ROCSPARSE_CHECKARG(3, mat, (mat->data_type != compute_type), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(4, x, (x->data_type != compute_type), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(5, y, (y->data_type != compute_type), rocsparse_status_not_implemented);
+
+    // op(A) * y = alpha * x with a square A
+    ROCSPARSE_CHECKARG(3, mat, (!rocsparse::is_square(mat)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(4, x, (x->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(5, y, (y->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
+
+    if(stage != rocsparse_spsv_stage_buffer_size && temp_buffer == nullptr)
+    {
+        size_t required_size = 0;
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::spsv(handle,
+                                                  trans,
+                                                  alpha,
+                                                  mat,
+                                                  x,
+                                                  y,
+                                                  alg,
+                                                  rocsparse_spsv_stage_buffer_size,
+                                                  &required_size,
+                                                  nullptr));
+        ROCSPARSE_CHECKARG_ARRAY(10, required_size, temp_buffer);
+    }
 
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::spsv(handle, trans, alpha, mat, x, y, alg, stage, buffer_size, temp_buffer));

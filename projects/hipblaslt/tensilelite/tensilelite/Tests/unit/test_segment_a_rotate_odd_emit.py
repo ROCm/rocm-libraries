@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 
 import re
-import shutil
 
 import pytest
 
@@ -24,6 +23,7 @@ def _emit_asm(iim, assembler, params):
     from tensilelite.create_library.run import (generateKernelObjectsFromSolutions,
                                                   processKernelSource)
     from rocisa_test_state import preserve_rocisa_kernel_state
+    from toolchain_test_helpers import cxx_compiler
 
     sol = Solution(params, False, True, False, assembler, iim)
     assert sol.get("Valid"), "solution did not validate"
@@ -32,7 +32,7 @@ def _emit_asm(iim, assembler, params):
         kwa = KernelWriterAssembly(assembler, DebugConfig())
         for kernel in generateKernelObjectsFromSolutions([sol]):
             ri = rocisa.rocIsa.getInstance()
-            ri.init(tuple(kernel["ISA"]), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+            ri.init(tuple(kernel["ISA"]), cxx_compiler())
             ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
             kernel.duplicate = False
             kernel["BaseName"] = getKernelFileBase(False, kernel)

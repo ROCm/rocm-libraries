@@ -23,6 +23,7 @@
 
 #include "internal/generic/rocsparse_spgemm.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_utility.hpp"
 
 #include "rocsparse_bsrgemm.hpp"
@@ -752,6 +753,37 @@ namespace rocsparse
             1, trans_A, (trans_A != rocsparse_operation_none), rocsparse_status_not_implemented);
         ROCSPARSE_CHECKARG(
             2, trans_B, (trans_B != rocsparse_operation_none), rocsparse_status_not_implemented);
+
+        // C = alpha * op(A) * op(B) + beta * D. The product is formed only if alpha is given, and D
+        // is read only if beta is given and D has non-zeros. Callers that do not need D pass an
+        // empty 0 x 0 matrix. The BSR format also needs one block dimension.
+        const bool read_D = (beta != nullptr) && (D->nnz > 0);
+        ROCSPARSE_CHECKARG(
+            5,
+            B,
+            (alpha != nullptr
+             && rocsparse::op_num_rows(trans_B, B) != rocsparse::op_num_cols(trans_A, A)),
+            rocsparse_status_invalid_size);
+        ROCSPARSE_CHECKARG(8,
+                           C,
+                           (rocsparse::num_rows(C) != rocsparse::op_num_rows(trans_A, A)),
+                           rocsparse_status_invalid_size);
+        ROCSPARSE_CHECKARG(8,
+                           C,
+                           (rocsparse::num_cols(C) != rocsparse::op_num_cols(trans_B, B)),
+                           rocsparse_status_invalid_size);
+        ROCSPARSE_CHECKARG(
+            7, D, (read_D && !rocsparse::is_same_shape(D, C)), rocsparse_status_invalid_size);
+        if(A->format == rocsparse_format_bsr)
+        {
+            ROCSPARSE_CHECKARG(5,
+                               B,
+                               (alpha != nullptr && B->block_dim != A->block_dim),
+                               rocsparse_status_invalid_size);
+            ROCSPARSE_CHECKARG(8, C, (C->block_dim != A->block_dim), rocsparse_status_invalid_size);
+            ROCSPARSE_CHECKARG(
+                7, D, (read_D && D->block_dim != A->block_dim), rocsparse_status_invalid_size);
+        }
 
         return rocsparse_status_continue;
     }

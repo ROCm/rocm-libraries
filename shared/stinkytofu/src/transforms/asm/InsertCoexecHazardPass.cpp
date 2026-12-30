@@ -167,6 +167,12 @@ class InsertCoexecHazardPass : public StinkyInstPass {
         return consumerIsWmma ? slots + 1 : slots;
     }
 
+    // Fillers after which no producer can still be too close. The floor can be above maxSlotBudget.
+    int scanLimit(ProducerKind kind) const {
+        const int budget = hw_->coexec.maxSlotBudget;
+        return kind == ProducerKind::WMMA_D ? std::max(budget, minWmmaDToValuSlots_) : budget;
+    }
+
     // Does `prod` match what `ctx` is scanning for?
     bool matches(const StinkyInstruction& prod, const ConsumerCtx& ctx) const {
         if (ctx.kind == ProducerKind::WMMA) {
@@ -191,7 +197,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
     }
 
     // Backward scan returning the max shortfall over every matching producer across
-    // all predecessor paths; memo prunes re-entries. Gives up after maxSlotBudget
+    // all predecessor paths; memo prunes re-entries. Gives up after scanLimit(ctx.kind)
     // fillers.
     int scanBack(BasicBlock& bb, const StinkyInstruction* startBefore, int accExisting,
                  const ConsumerCtx& ctx, std::unordered_map<const BasicBlock*, int>& minExisting) {
@@ -230,7 +236,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
             if (ctx.kind == ProducerKind::WMMA && isXDLWMMA(inst)) return best;
 
             if (isSlotFiller(inst)) ++existing;
-            if (existing > hw_->coexec.maxSlotBudget) return best;
+            if (existing > scanLimit(ctx.kind)) return best;
         }
 
         // Reached the top of the BB with budget to spare: continue into every
@@ -265,7 +271,8 @@ class InsertCoexecHazardPass : public StinkyInstPass {
                 } else if (isCoexecutableVALU(*inst)) {
                     toInsert = std::max(toInsert, hazardFor(bb, *inst, ProducerKind::WMMA,
                                                             /*consumerIsWmma=*/false));
-                    // The floor counts every earlier WMMA, not only the nearest one.
+                    // The rule above stops at the nearest WMMA. The floor holds for every WMMA
+                    // whose D the VALU touches, so the order of the last WMMAs does not matter.
                     if (minWmmaDToValuSlots_ > 0)
                         toInsert = std::max(toInsert, hazardFor(bb, *inst, ProducerKind::WMMA_D,
                                                                 /*consumerIsWmma=*/false));

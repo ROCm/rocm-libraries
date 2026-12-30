@@ -686,23 +686,33 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
 def _wmmaHiPrecRejectReason(state):
   """Why the state cannot run WmmaHiPrec FlipNegate or DoubleStep, None when it can."""
   pt = state["ProblemType"]
+  # gfx1250-strict has the same ISA and the same WMMAs, so it is accepted too.
   if tuple(state["ISA"]) != (12, 5, 0) or not state["EnableMatrixInstruction"]:
     return "gfx1250 WMMA only"
   if not all(pt["DataType%s" % tc].is8bitFloat() or pt["DataType%s" % tc].isFloat4() for tc in ("A", "B")):
     return "FP8/BF8/FP4 A and B only (MX allowed)"
+  if pt["DataTypeA"].isFloat4() and pt["DataTypeB"].isFloat4():
+    return "A and B must not both be FP4"
   if not pt["ComputeDataType"].isSingle():
     return "FP32 accumulator only"
   if pt["Sparse"] or pt["DataType"].isComplex():
     return "no sparse or complex"
-  if min(state["MatrixInstM"], state["MatrixInstN"]) != 16 or max(state["MatrixInstM"], state["MatrixInstN"]) not in (16, 32) \
-       or state["MatrixInstB"] != 1:
-    return "16x16 or 32x16 WMMA only"
+  if (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstB"]) != (16, 16, 1):
+    return "16x16 WMMA only"  # 32x16 exists for FP4 x FP4 only
   if state.get("DirectToVgprA") or state.get("DirectToVgprB"):
     return "no DirectToVgpr"
+  if state.get("UseSubtileImpl"):
+    return "no UseSubtileImpl"
+  if state.get("UseLoopModel"):
+    return "no UseLoopModel"
   if state.get("numSubTiles", 1) > 1 or state.get("ForceUnrollSubIter") or state.get("InnerUnroll", 1) != 1:
     return "each operand fragment must be loaded once per K step"
   if state.get("UseF32XEmulation") or state.get("ReuseAcrossPersistent", 0):
     return "no F32X emulation or ReuseAcrossPersistent"
+  # FlipNegate emits one main loop per wave coin, and the frame contract that orders a third LDS
+  # buffer needs a single loop. An auto TDMPlusLdsBuf (-1) has already fallen back to two buffers.
+  if state.get("WmmaHiPrec") == "FlipNegate" and state.get("TDMPlusLdsBuf", 0) == 1:
+    return "no third LDS buffer (TDMPlusLdsBuf=1) with FlipNegate"
   # Wider wave tiles are validated for FP8 only: unscaled, or with MX block 32 on both sides.
   if max(state["MIWaveTile"]) > 16 and not (
       all(pt["DataType%s" % tc].isFloat8() for tc in ("A", "B"))
@@ -3848,6 +3858,9 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason,
                "FusedA2A=%s requires a gfx94x/gfx95x/gfx1250 ISA" % fusedA2A)
         return
+      if fusedA2A == "GemmRS" and isa[:2] != (12, 5):
+        reject(state, printRejectionReason, "FusedA2A=GemmRS requires a gfx1250 ISA")
+        return
       if isPersistent(state):
         reject(state, printRejectionReason,
                "FusedA2A=%s requires TileProcessingStrategy=None" % fusedA2A)
@@ -3866,11 +3879,11 @@ class Solution(collections.abc.Mapping):
         return
       state["InternalSupportParams"]["SupportUserGSU"] = False # Disable UserGSU for the last-WG election
 
-    if fusedA2A == "GemmA2A":
+    if fusedA2A in ("GemmA2A", "GemmRS"):
       if not state["ProblemType"]["DestDataType"].isBFloat16():
-        reject(state, printRejectionReason, "FusedA2A=GemmA2A requires a bf16 D")
+        reject(state, printRejectionReason, "FusedA2A=%s requires a bf16 D" % fusedA2A)
         return
-      if isa[:2] == (12, 5):
+      if fusedA2A == "GemmA2A" and isa[:2] == (12, 5):
         if state["StoreRemapVectorWidth"] == -1:
           state["StoreRemapVectorWidth"] = 0
         unsupported = [name for name in ("UseSubtileImpl", "CompactLoopStore", "StoreRemapVectorWidth")
@@ -3878,6 +3891,22 @@ class Solution(collections.abc.Mapping):
         if unsupported:
           reject(state, printRejectionReason,
                  "FusedA2A=GemmA2A on gfx1250 does not support %s" % ", ".join(unsupported))
+          return
+
+    if fusedA2A == "GemmRS":
+      cs, ck = state["ClusterDim"]
+      for bad, need in ((not state["ProblemType"]["HighPrecisionAccumulate"], "HighPrecisionAccumulate"),
+                        (cs & (cs - 1) or ck & (ck - 1), "a power-of-two ClusterDim"),
+                        (state["ClusterAIDMapping"] != -1, "ClusterAIDMapping=-1"),
+                        (state["WorkGroupMapping"] != 1, "WorkGroupMapping=1"),
+                        (state["WorkGroupMappingXCC"] != 1, "WorkGroupMappingXCC=1"),
+                        (state["SpaceFillingAlgo"], "SpaceFillingAlgo=[]"),
+                        (state["UseSubtileImpl"], "UseSubtileImpl=0"),
+                        (state["InterleaveAlpha"] == 2, "InterleaveAlpha != 2"),
+                        (state["CompactLoopStore"], "CompactLoopStore=False"),
+                        (state["StoreRemapVectorWidth"] != 0, "StoreRemapVectorWidth=0")):
+        if bad:
+          reject(state, printRejectionReason, "FusedA2A=GemmRS requires " + need)
           return
 
     if state["A2ASubRounds"] != 1 and fusedA2A != "A2AGemm":
@@ -9039,6 +9068,9 @@ class Solution(collections.abc.Mapping):
       # kernel keeps 2 buffers, as library logic that selected a triple kernel expects. -1 is
       # truthy here, so leaving an uncovered auto unresolved would take a buffer nothing asked for.
       if not state.get("UseLoopModel", False) and not girFrameSupports(state, decouplePGR):
+        state["TDMPlusLdsBuf"] = 0
+      # FlipNegate cannot use the third buffer (_wmmaHiPrecRejectReason): auto keeps two.
+      if state["TDMPlusLdsBuf"] == -1 and state["WmmaHiPrec"] == "FlipNegate":
         state["TDMPlusLdsBuf"] = 0
       # Keep two buffers for explicit interleave and the auto WTCA trial.
       autoWTCA = state["LDSSegmentInterleave"] == -1 and state.get("_WaveTileContiguousA", False)

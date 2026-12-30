@@ -20,6 +20,7 @@ import yaml
 from config_harness import assert_assembles, assert_config_rejects, emit_kernels_from_config
 from logic_corpus import needs_logic_corpus, require_logic_file
 from tensilelite.Common.DataType import DataType
+from tensilelite.Common.GlobalParameters import globalParameters
 from tensilelite.Common.ValidParameters import validParameters
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 from tensilelite.SolutionStructs.Naming import getKernelNameMin, getSolutionNameFull, getSolutionNameMin
@@ -103,8 +104,8 @@ def test_doublestep_is_exact_without_rounding():
 
 
 def test_doublestep_cancels_one_sided_rounding():
-  """With every WMMA rounding toward -inf, the plain sum ends up too low; DoubleStep's two
-  roundings per step land on accumulators of opposite sign and cancel on average."""
+  """With a model that always rounds toward -inf, the plain sum ends up too low; DoubleStep's
+  two roundings cancel on average."""
   rng = random.Random(11)
   bits = 10
   errPlain, errDouble = Fraction(0), Fraction(0)
@@ -152,15 +153,15 @@ def test_flipnegate_sign_alternates_along_k(coin):
 # ---- Generated kernels --------------------------------------------------------------------------
 
 _CONFIG = Path(__file__).resolve().parents[1] / "common/gemm/gfx1250/wmma_hiprec.yaml"
-_LAYOUTS = [((2, 2), 256), ((8, 8), 256), ((8, 8), 128)]  # (MIWaveTile, DepthU)
+_LAYOUTS = [((2, 2), 256), ((8, 8), 256), ((8, 8), 128), ((1, 1), 256)]  # (MIWaveTile, DepthU)
 _FLIP_LITERALS = {"0x80808080", "-2139062144"}
 
 
 @pytest.fixture(scope="module", params=[0, 1], ids=["f8", "mxf8"])
 def kernels(request):
   """{(WmmaHiPrec, MIWaveTile, DepthU): (name, assembly lines)} of one problem of the config."""
-  results = emit_kernels_from_config(_CONFIG, limit=9, arch="gfx1250", canonical=False,
-                                     problem_index=request.param, expected_fork_count=9)
+  results = emit_kernels_from_config(_CONFIG, limit=12, arch="gfx1250", canonical=False,
+                                     problem_index=request.param, expected_fork_count=12)
   indexed = {}
   for name, source, error in results:
     assert error == 0, name
@@ -265,7 +266,7 @@ def test_kernels_assemble_and_negate_c(kernels, tile, depthU):
       assert "WmmaHiPrec" not in source and "HiPrecParity" not in source
 
 
-@pytest.mark.parametrize("tile", [(2, 2), (8, 8)])
+@pytest.mark.parametrize("tile", [(2, 2), (8, 8), (1, 1)])
 def test_flipnegate_has_one_loop_per_coin(kernels, tile):
   """Two K steps per iteration: each coin's loop flips the operand of one of them, no toggle left."""
   _, source = kernels["FlipNegate", tile, 256]
@@ -337,6 +338,163 @@ def test_accumulator_signs_are_restored(kernels, value, tile, depthU):
     assert {a[1] for _, a in restores} == {sign}
 
 
+# ---- Register reuse -----------------------------------------------------------------------------
+
+def _emitVariant(tmp_path, problem, value, group, arch="gfx1250", types=None, **params):
+  """The assembly of one kernel: problem `problem` of the config with other parameters and types."""
+  config = yaml.safe_load(_CONFIG.read_text())
+  config["BenchmarkProblems"][problem][0].update(types or {})
+  forks = config["BenchmarkProblems"][problem][1]["ForkParameters"]
+  params = {"WmmaHiPrec": value, "Groups": [group], **params}
+  forks[:] = [f for f in forks if not set(f) & set(params)] + [{k: [v]} for k, v in params.items()]
+  path = tmp_path / "variant.yaml"
+  path.write_text(yaml.safe_dump(config))
+  (name, source, error), = emit_kernels_from_config(path, limit=1, arch=arch, canonical=False,
+                                                    problem_index=problem, expected_fork_count=1)
+  assert error == 0, name  # also an SGPR or VGPR overflow
+  assert_assembles(source, name)
+  return source
+
+
+def _registers(operand, kind, symbols):
+  """The indices of the `kind` (v or s) registers of an operand such as `v[vgprValuC+8:vgprValuC+15]`."""
+  m = re.match(kind + r"(?:(\d+)|\[([^]:]+)(?::([^]]+))?\])", operand)
+  if not m:
+    return range(0)
+  first, last = m[1] or m[2], m[3] or m[1] or m[2]
+  value = lambda x: sum(symbols[t] if t in symbols else int(t) for t in x.split("+"))
+  return range(value(first), value(last) + 1)
+
+
+def _accesses(lines, kind, symbols):
+  """(line, registers read, registers written) of every instruction; follows `.set`."""
+  for line in lines:
+    if m := re.match(r"\.set (\w+), (\w+)", line):
+      symbols[m[1]] = int(m[2]) if m[2].isdigit() else symbols.get(m[2], -1)
+      continue
+    op, operands = _split(line)
+    if not re.match(r"[a-z]+_\w+$", op):
+      continue
+    regs = [_registers(x.split(" ")[0], kind, symbols) for x in operands]
+    noDest = "store" in op or op.startswith(("s_cmp", "s_bitcmp", "s_setpc", "global_prefetch"))
+    yield line, {r for x in regs[0 if noDest else 1:] for r in x}, set() if noDest else set(regs[0])
+
+
+@pytest.mark.parametrize("value", ["FlipNegate", "DoubleStep"])
+@pytest.mark.parametrize("waveTile", [(1, 1), (2, 1)], ids=str)
+@pytest.mark.parametrize("arch,override,slots", [("gfx1250", None, 3), ("gfx1250", 0, 3), ("gfx1250", 12, 12),
+                                                 ("gfx1250-strict", None, 8), ("gfx1250-strict", 3, 8)])
+def test_sign_restore_keeps_its_distance_from_its_wmma(tmp_path, monkeypatch, value, waveTile, arch, override,
+                                                       slots):
+  """The first restore touches the D of the last WMMA at wave tile 1x1, and of the one before it at
+  2x1. A tuning override of the slots in between can raise them, not lower them. gfx1250-strict runs
+  FP8 WMMAs at half rate and keeps more of them."""
+  monkeypatch.setitem(globalParameters, "StinkyTofuArchName", arch)
+  tune = {} if override is None else {"StinkyTofuParameters": {"WmmaDToValuMinSlots": override}}
+  source = _emitVariant(tmp_path, 0, value,
+                        {"MatrixInstruction": [16, 16, 128, 1, 1, *waveTile, 2, 2], "DepthU": 256,
+                         "HalfPLR": 0}, arch=arch, **tune)
+  ops = [a for a in _accesses(source.splitlines(), "v", {}) if a[0].startswith("v_")]
+  last = max(i for i, (line, _, _) in enumerate(ops) if line.startswith("v_wmma"))
+  restore = next(i for i in range(last, len(ops))
+                 if ops[i][0].startswith(("v_xor_b32", "v_mul_f32")) and "vgprValuC" in ops[i][0])
+  wmma = max(i for i in range(restore)
+             if ops[i][0].startswith("v_wmma") and ops[i][2] & ops[restore][2])
+  assert last - wmma == waveTile[0] * waveTile[1] - 1
+  assert restore - wmma - 1 == slots
+
+
+@pytest.mark.parametrize("value", ["FlipNegate", "DoubleStep"])
+@pytest.mark.parametrize("problem,literals", [(2, _FLIP_LITERALS), (3, {"0x88888888", "-2004318072"})],
+                         ids=["bf8", "fp4_fp8"])
+def test_bf8_and_fp4_kernels_flip_their_sign_bits(tmp_path, value, problem, literals):
+  """C is negated on every WMMA, and the flips use the sign bits of the type of A."""
+  source = _emitVariant(tmp_path, problem, value,
+                        {"MatrixInstruction": [16, 16, 128, 1, 1, 8, 8, 2, 2], "DepthU": 256,
+                         "HalfPLR": 1})
+  wmmas = _wmmas(source.splitlines())
+  assert wmmas and all("neg_lo:[0,0,1]" in l for l in wmmas)
+  loop = _loop(source)
+  flips = _flips(loop)
+  assert flips and {m for m, _ in flips} <= literals
+  signs = Counter(_wmmaSigns(loop))
+  assert all(signs[c, True] == signs[c, False] for c, _ in signs)
+
+
+@pytest.mark.parametrize("value", ["FlipNegate", "DoubleStep"])
+def test_lsu_reuses_the_accumulators_after_their_last_read(tmp_path, value):
+  """LocalSplitU returns the VGPRs of the accumulators once they are in LDS. From there on, in this
+  tile and in the next one of the persistent loop, each of them is written before it is read."""
+  source = _emitVariant(tmp_path, 0, value,
+                        {"MatrixInstruction": [16, 16, 128, 1, 1, 8, 8, 1, 1], "DepthU": 512,
+                         "HalfPLR": 0, "WorkGroup": [32, 1, 4]},
+                        LDSSegmentInterleave=0, TileProcessingStrategy="StreamK")
+  lines, symbols = source.splitlines(), {}
+  start = lambda label: next(i for i, l in enumerate(lines) if l.startswith(label + ":"))
+  tile, stored, close = map(start, ("label_PersistentLoopStart", "label_localSplitULocalRead_1",
+                                    "label_PersistentLoopClose"))
+  assert tile < stored < close
+  list(_accesses(lines[:tile], "v", symbols))
+  accumulators = set(range(symbols["vgprValuC"], symbols["vgprValuC"] + 8 * 8 * 8))
+  atTile = dict(symbols)
+  store = start("label_localSplitULocalWriteAndRead_1")
+  assert tile < store < stored
+  list(_accesses(lines[tile:store], "v", symbols))
+  for line, _, writes in _accesses(lines[store:stored], "v", symbols):
+    assert not writes & accumulators, "overwrites an accumulator before it is stored: " + line
+
+  written = set()
+  for line, reads, writes in _accesses(lines[stored:close], "v", symbols):
+    assert not (reads & accumulators) - written, "reads a returned accumulator: " + line
+    written |= writes
+  assert written & accumulators  # reused
+  written = set()
+  for line, reads, writes in _accesses(lines[tile:stored], "v", atTile):
+    assert not (reads & accumulators) - written, "reads the last tile's register: " + line
+    written |= writes
+
+
+@pytest.mark.parametrize("types", [{}, {"DataType": "B8"}], ids=["f8", "bf8"])
+def test_streamk_mapping_borrows_the_gl2_prefetch_base(tmp_path, types):
+  """Clustered StreamK with MX operands: FlipNegate's mask leaves too few SGPRs for the work-group
+  mapping, so the mapping uses the GL2 prefetch base of MXSB, which is set behind it."""
+  source = _emitVariant(tmp_path, 1, "FlipNegate",
+                        {"MatrixInstruction": [16, 16, 128, 1, 1, 2, 2, 2, 2], "DepthU": 256,
+                         "HalfPLR": 1},
+                        types=types, TileProcessingStrategy="StreamK", GlobalSplitU=0, PrefetchGL2=2,
+                        PrefetchGL2SAddr=True, PrefetchGL2Inc64Bit=True, ForceDisableShadowInit=True)
+  lines, symbols = source.splitlines(), {}
+  name = "sgprGL2PrefetchBaseMXSB"
+  tile = next(i for i, l in enumerate(lines) if l.startswith("label_PersistentLoopStart:"))
+  init = next(i for i, l in enumerate(lines) if l.startswith("s_mov_b64 s[%s:" % name))
+  undef = next(i for i, l in enumerate(lines) if l == ".set %s, UNDEF" % name)
+  assert tile < init < undef
+  list(_accesses(lines[:tile], "s", symbols))
+  base = {symbols[name], symbols[name] + 1}
+
+  borrowed, written = False, set()
+  for line, reads, writes in _accesses(lines[tile:init], "s", symbols):
+    assert name not in line  # not live before it is set for this tile
+    assert not (reads & base) - written, "reads the last tile's base: " + line
+    borrowed |= bool(writes & base)
+    written |= writes
+  assert borrowed
+  for line, _, writes in _accesses(lines[init:undef], "s", symbols):
+    assert name in line or not writes & base, "overwrites the live base: " + line
+
+
+@pytest.mark.parametrize("value,autoBuffers", [("FlipNegate", 2), ("DoubleStep", 3)])
+def test_auto_third_lds_buffer(tmp_path, value, autoBuffers):
+  """TDMPlusLdsBuf=-1 takes the third LDS buffer with DoubleStep and keeps two with FlipNegate."""
+  emit = lambda extra: _emitVariant(tmp_path, 0, value,
+                                    {"MatrixInstruction": [16, 16, 128, 1, 1, 2, 2, 2, 2], "DepthU": 256,
+                                     "HalfPLR": 0}, LDSSegmentInterleave=0, TDMPlusLdsBuf=extra)
+  auto, two = emit(-1), emit(0)
+  assert (auto == two) == (autoBuffers == 2)
+  if autoBuffers == 3:
+    assert auto == emit(1)
+
+
 # ---- Rejected configurations --------------------------------------------------------------------
 
 def _state(**changes):
@@ -354,9 +512,11 @@ def _state(**changes):
 @pytest.mark.parametrize("changes", [
   {},
   dict(DataTypeA=DataType("B8"), DataTypeB=DataType("F4")),
-  dict(MatrixInstM=32),
+  dict(DataTypeA=DataType("F4")),
   dict(MIWaveTile=[32, 8]),
   dict(MIWaveTile=[32, 8], MXBlockA=32, MXBlockB=32),
+  dict(WmmaHiPrec="FlipNegate", TDMPlusLdsBuf=0),
+  dict(WmmaHiPrec="DoubleStep", TDMPlusLdsBuf=1),
 ], ids=str)
 def test_supported_configurations_pass(changes):
   assert _wmmaHiPrecRejectReason(_state(**changes)) is None
@@ -367,19 +527,25 @@ def test_supported_configurations_pass(changes):
   (dict(EnableMatrixInstruction=False), "gfx1250 WMMA only"),
   (dict(DataTypeA=DataType("H")), "FP8/BF8/FP4 A and B only (MX allowed)"),
   (dict(DataTypeB=DataType("B")), "FP8/BF8/FP4 A and B only (MX allowed)"),
+  (dict(DataTypeA=DataType("F4"), DataTypeB=DataType("F4")), "A and B must not both be FP4"),
+  (dict(DataTypeA=DataType("F4"), DataTypeB=DataType("F4"), MXBlockA=32, MXBlockB=32), "A and B must not both be FP4"),
   (dict(ComputeDataType=DataType("H")), "FP32 accumulator only"),
   (dict(Sparse=1), "no sparse or complex"),
   (dict(DataType=DataType("C")), "no sparse or complex"),
-  (dict(MatrixInstM=8), "16x16 or 32x16 WMMA only"),
-  (dict(MatrixInstM=32, MatrixInstN=32), "16x16 or 32x16 WMMA only"),
-  (dict(MatrixInstB=2), "16x16 or 32x16 WMMA only"),
+  (dict(MatrixInstM=8), "16x16 WMMA only"),
+  (dict(MatrixInstM=32), "16x16 WMMA only"),
+  (dict(MatrixInstN=32), "16x16 WMMA only"),
+  (dict(MatrixInstB=2), "16x16 WMMA only"),
   (dict(DirectToVgprA=True), "no DirectToVgpr"),
   (dict(DirectToVgprB=True), "no DirectToVgpr"),
+  (dict(UseSubtileImpl=True), "no UseSubtileImpl"),
+  (dict(UseLoopModel=True), "no UseLoopModel"),
   (dict(numSubTiles=2), "each operand fragment must be loaded once per K step"),
   (dict(ForceUnrollSubIter=True), "each operand fragment must be loaded once per K step"),
   (dict(InnerUnroll=2), "each operand fragment must be loaded once per K step"),
   (dict(UseF32XEmulation=True), "no F32X emulation or ReuseAcrossPersistent"),
   (dict(ReuseAcrossPersistent=1), "no F32X emulation or ReuseAcrossPersistent"),
+  (dict(WmmaHiPrec="FlipNegate", TDMPlusLdsBuf=1), "no third LDS buffer (TDMPlusLdsBuf=1) with FlipNegate"),
   (dict(MIWaveTile=[32, 8], DataTypeB=DataType("B8")), "MIWaveTile <= 16"),
   (dict(MIWaveTile=[8, 32], MXBlockA=32), "MIWaveTile <= 16"),
   (dict(MIWaveTile=[32, 8], MXBlockA=32, MXBlockB=32, MXBlockFreeA=32), "MIWaveTile <= 16"),
