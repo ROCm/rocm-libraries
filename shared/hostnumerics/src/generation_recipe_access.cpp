@@ -25,6 +25,7 @@
 
 #include "detail/generation_primitives.hpp"
 #include "detail/generation_values.hpp"
+#include "detail/layout_analysis.hpp"
 #include "detail/layout_iteration.hpp"
 #include "detail/prepared_scalar_storage.hpp"
 #include "detail/threading.hpp"
@@ -71,8 +72,26 @@ struct GenerationRun {
     size_t axis;
 };
 
-// Overlapping views need last-dimension-fastest writes. Contiguous packed
-// views can run in parallel when every partition owns complete bytes.
+// A parallel boundary must own whole bytes. In a padded layout with distinct
+// offsets, the largest stride separates disjoint slices. Taking a whole group
+// of slices also aligns the next slice to a byte, even for an odd stride.
+size_t partitionGranularity(const Tensor& destination, std::span<const size_t> order,
+                            bool contiguous) {
+    const size_t group = scalarElementGroupSize(destination.type());
+    if (group == 1) return 1;
+    const auto& layout = destination.layout();
+    const size_t count = destination.elementCount();
+    if (static_cast<size_t>(layout.offset()) % group != 0) return count;
+    if (contiguous) return std::min(group, count);
+    const size_t outer = order.front();
+    const auto [smallest, largest] = std::ranges::minmax(layout.strides());
+    if (smallest < 0 || layout.stride(outer) != largest || layout.shape()[outer] < group)
+        return count;
+    return group * (count / layout.shape()[outer]);
+}
+
+// Overlapping views need last-dimension-fastest writes, independently of the
+// permutation that numbers their samples.
 void forEachGenerationRun(const Tensor& destination, std::span<const size_t> logicalOrder,
                           bool usesCoordinates,
                           const std::function<void(const GenerationRun&)>& generate) {
@@ -85,10 +104,10 @@ void forEachGenerationRun(const Tensor& destination, std::span<const size_t> log
         return;
     }
 
-    const size_t group = scalarElementGroupSize(destination.type());
     const bool contiguous = hasContiguousStrides(layout, logicalOrder);
-    const bool independent = contiguous ? static_cast<size_t>(layout.offset()) % group == 0
-                                        : hasProvablyIndependentElements(destination);
+    const bool independent = contiguous || hasProvablyDistinctElementOffsets(layout);
+    const size_t group =
+        independent ? partitionGranularity(destination, logicalOrder, contiguous) : count;
     const auto fixedOrder = independent ? std::vector<size_t>{} : ascendingIndexOrder(shape.rank());
     const auto order = independent ? logicalOrder : std::span<const size_t>(fixedOrder);
     const bool sameOrder = independent || std::ranges::equal(order, logicalOrder);
@@ -109,7 +128,8 @@ void forEachGenerationRun(const Tensor& destination, std::span<const size_t> log
     }
 
     const size_t partitions =
-        independent ? static_cast<size_t>(operationThreadCount(count, 4096)) : 1;
+        std::min(count / group, static_cast<size_t>(operationThreadCount(count, 4096)));
+
     forEachParallelIndex(partitions, count, true, 4096, [&](size_t partition) {
         const auto [firstGroup, endGroup] =
             evenlyPartitionedRange(count / group, partitions, partition);
@@ -423,40 +443,41 @@ struct GenerationRecipeAccess {
         return generator;
     }
 
+    // Raw codes depend only on the storage width. Use an unsigned word for
+    // byte-addressable data and the existing packed codecs for four and six bits.
+    template <typename Visitor>
+    static auto visitRawStorage(ScalarType type, Visitor&& visit) {
+        switch (scalarTypeInfo(type).storageBits) {
+            case 4:
+                return visit(ScalarTag<ScalarType::UInt4>{});
+            case 6:
+                return visit(ScalarTag<ScalarType::Float6E2M3>{});
+            case 8:
+                return visit(ScalarTag<ScalarType::UInt8>{});
+            case 16:
+                return visit(ScalarTag<ScalarType::UInt16>{});
+            case 32:
+                return visit(ScalarTag<ScalarType::UInt32>{});
+            case 64:
+                return visit(ScalarTag<ScalarType::UInt64>{});
+            default:
+                throw std::runtime_error("Unsupported width for raw generation.");
+        }
+    }
+
     using RawWriter = void (*)(std::span<std::byte>, ptrdiff_t, uint64_t);
 
     static RawWriter rawWriter(ScalarType type) {
-        return visitScalarType(type, []<typename Tag>() -> RawWriter {
-            constexpr uint16_t bits = scalarTypeInfo(Tag::type).storageBits;
-            if constexpr (bits > 64) {
-                throw std::runtime_error("Raw generation supports scalar encodings up to 64 bits.");
-            } else {
-                return [](std::span<std::byte> storage, ptrdiff_t offset, uint64_t value) {
-                    constexpr uint16_t bits = scalarTypeInfo(Tag::type).storageBits;
-                    if constexpr (bits <= 32)
-                        preparedWritePackedBits(storage, preparedBitOffset(Tag::type, offset), bits,
-                                                static_cast<uint32_t>(value));
-                    else
-                        std::memcpy(storage.data() + static_cast<size_t>(
-                                                         preparedBitOffset(Tag::type, offset) / 8),
-                                    &value, sizeof(value));
-                };
-            }
+        return visitRawStorage(type, []<typename Tag>(Tag) -> RawWriter {
+            return [](std::span<std::byte> storage, ptrdiff_t offset, uint64_t value) {
+                preparedWriteCode<Tag>(storage, offset, static_cast<ScalarCode<Tag>>(value));
+            };
         });
     }
 
     static constexpr bool isIntegerCategory(ScalarCategory category) {
         return category == ScalarCategory::Boolean || category == ScalarCategory::SignedInteger ||
                category == ScalarCategory::UnsignedInteger;
-    }
-
-    template <typename Tag>
-    static auto rawStorageValue(uint64_t value) {
-        using Storage = typename Tag::Storage;
-        if constexpr (std::is_void_v<Storage>)
-            return static_cast<uint32_t>(value);
-        else
-            return static_cast<Storage>(value);
     }
 
     template <typename EncodedValue>
@@ -608,9 +629,9 @@ struct GenerationRecipeAccess {
             const uint64_t firstMantissa = static_cast<uint64_t>(bucket) << uniformRealLookupShift;
             const uint64_t lastMantissa =
                 (static_cast<uint64_t>(bucket + 1) << uniformRealLookupShift) - 1U;
-            const uint32_t first = static_cast<uint32_t>(encodeCheckedScalarCode<Tag>(
+            const uint32_t first = static_cast<uint32_t>(encodeTensorScalarCode<Tag>(
                 uniformRealValue(pattern, firstMantissa), operationStoreOptions(Tag::type)));
-            const uint32_t last = static_cast<uint32_t>(encodeCheckedScalarCode<Tag>(
+            const uint32_t last = static_cast<uint32_t>(encodeTensorScalarCode<Tag>(
                 uniformRealValue(pattern, lastMantissa), operationStoreOptions(Tag::type)));
             values[bucket] =
                 first == last ? static_cast<uint16_t>(first) : ambiguousUniformRealLookupValue;
@@ -635,8 +656,8 @@ struct GenerationRecipeAccess {
                     const uint64_t mantissa = counterRandom(seed, realDomain, index + offset) >> 11;
                     const uint16_t encoded = encodedValues[mantissa >> uniformRealLookupShift];
                     return encoded == ambiguousUniformRealLookupValue
-                               ? encodeCheckedScalarCode<Tag>(uniformRealValue(bounds, mantissa),
-                                                              operationStoreOptions(Tag::type))
+                               ? encodeTensorScalarCode<Tag>(uniformRealValue(bounds, mantissa),
+                                                             operationStoreOptions(Tag::type))
                                : encoded;
                 });
             } else {
@@ -668,7 +689,7 @@ struct GenerationRecipeAccess {
             for (size_t group = 0; group < fullGroupCount; ++group) {
                 uint32_t packed = 0;
                 for (size_t element = 0; element < elementsPerGroup; ++element)
-                    packed |= (static_cast<uint32_t>(encodeCheckedScalarCode<Tag>(
+                    packed |= (static_cast<uint32_t>(encodeTensorScalarCode<Tag>(
                                    values[group * elementsPerGroup + element], options)) &
                                valueMask)
                               << (element * bits);
@@ -680,11 +701,11 @@ struct GenerationRecipeAccess {
             for (size_t index = fullGroupCount * elementsPerGroup; index < values.size(); ++index)
                 preparedWritePackedBits(
                     elements, (firstElement + index) * bits, bits,
-                    static_cast<uint32_t>(encodeCheckedScalarCode<Tag>(values[index], options)));
+                    static_cast<uint32_t>(encodeTensorScalarCode<Tag>(values[index], options)));
         } else {
             auto* output = reinterpret_cast<Storage*>(elements.data()) + firstElement;
             for (size_t index = 0; index < values.size(); ++index)
-                output[index] = encodeCheckedScalarCode<Tag>(values[index], options);
+                output[index] = encodeTensorScalarCode<Tag>(values[index], options);
         }
     }
 
@@ -746,26 +767,11 @@ struct GenerationRecipeAccess {
     template <typename Sampler>
     static bool generateContiguousRaw(const Tensor& destination, const Sampler& sample,
                                       size_t sampleOffset) {
-        // Raw values are storage bits. The unsigned type of the same width
-        // can write them for every destination encoding.
-        const auto generate = [&]<ScalarType StorageWidthType>() {
-            using Tag = ScalarTag<StorageWidthType>;
+        return visitRawStorage(destination.type(), [&]<typename Tag>(Tag) {
             return generateContiguousEncodedValues<Tag>(destination, [&](size_t index) {
-                return rawStorageValue<Tag>(sample({}, index + sampleOffset));
+                return static_cast<ScalarCode<Tag>>(sample({}, index + sampleOffset));
             });
-        };
-        switch (scalarTypeInfo(destination.type()).storageBits) {
-            case 8:
-                return generate.template operator()<ScalarType::UInt8>();
-            case 16:
-                return generate.template operator()<ScalarType::UInt16>();
-            case 32:
-                return generate.template operator()<ScalarType::UInt32>();
-            case 64:
-                return generate.template operator()<ScalarType::UInt64>();
-            default:
-                return generate.template operator()<ScalarType::Int4>();
-        }
+        });
     }
 
     static void generateRaw(const Tensor& destination, const GenerationRecipe& recipe,
@@ -923,21 +929,24 @@ struct GenerationRecipeAccess {
         const auto storage = destination.rawEncodedBackingStorage();
         visitScalarType(destination.type(), [&]<typename Tag>() {
             if constexpr (scalarTypeInfo(Tag::type).category == ScalarCategory::Complex) {
-                if (constant &&
-                    fillContiguous(destination, order, [&](auto bytes, ptrdiff_t offset) {
-                        preparedEncodeScalarKnown<Tag>(bytes, offset, generator({}, 0), options);
-                    }))
-                    return;
+                const auto encode = [&](Coordinates indices, size_t index) {
+                    return encodeTensorScalarCode<Tag>(generator(indices, index), options);
+                };
+                if (constant) {
+                    const auto code = encode({}, 0);
+                    if (fillContiguous(destination, order, [&](auto bytes, ptrdiff_t offset) {
+                            preparedWriteCode<Tag>(bytes, offset, code);
+                        }))
+                        return;
+                }
                 if (!coordinates && hasContiguousStrides(destination.layout(), order) &&
-                    generateContiguousEncodedValues<Tag>(destination, [&](size_t index) {
-                        return encodeCheckedScalarCode<Tag>(generator({}, index), options);
-                    }))
+                    generateContiguousEncodedValues<Tag>(
+                        destination, [&](size_t index) { return encode({}, index); }))
                     return;
                 forEachGenerationElement(destination, order, coordinates,
                                          [&](Coordinates indices, size_t index, ptrdiff_t offset) {
-                                             preparedEncodeScalarKnown<Tag>(
-                                                 storage, offset, generator(indices, index),
-                                                 options);
+                                             preparedWriteCode<Tag>(storage, offset,
+                                                                    encode(indices, index));
                                          });
             }
         });

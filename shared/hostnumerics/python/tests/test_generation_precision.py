@@ -114,6 +114,36 @@ class GenerationPrecisionTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_conversion_errors_agree_for_whole_strided_and_point_writes(self):
+        g = hv.GenerationRecipe
+        order = hv.Permutation.identity(1)
+        large = g.serial_index().affine(scale=1e50)
+        for kind, recipe, error in (
+            (hv.ScalarType.Float32, g.real_only(large, 0), "Float32 range"),
+            (
+                hv.ScalarType.ComplexFloat32,
+                g.cartesian(g.constant(0), large, 0),
+                "Float32 range",
+            ),
+            (
+                hv.ScalarType.Int8,
+                g.real_only(g.serial_index().exp2(), 0).with_index_offset(1024),
+                "infinity",
+            ),
+            (
+                hv.ScalarType.Int4,
+                g.real_only(g.uniform_integer(0, 0).affine(scale=math.inf), 0),
+                "NaN",
+            ),
+        ):
+            for stride in (1, 2):
+                with self.subTest(kind=kind, stride=stride):
+                    tensor = hv.Tensor(kind, hv.Layout(hv.Shape([3]), [stride], 0))
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        hv.generate_tensor(tensor, recipe, order)
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        hv.generate_at(tensor, 1, recipe, order)
+
     def test_binomial_distribution_and_sampling_offset(self):
         trials = 21
         recipe = hv.GenerationRecipe.real_only(

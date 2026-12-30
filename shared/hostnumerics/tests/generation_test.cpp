@@ -262,6 +262,21 @@ TEST(Operations, IndexedGeneration) {
                        packedFourThreads.rawEncodedBackingStorage().end()),
             "Packed generation changed with OpenMP thread count.");
 
+    // Adjacent FP6 columns can share a byte. Check the packed data, gaps
+    // and unused tail bits across parallel partition boundaries.
+    const Layout oddStride(Shape{257, 71}, {1, 259}, 0);
+    for (const auto& recipe : {packedRawRecipe, packedParallelRecipe}) {
+        Tensor single(ScalarType::Float6E3M2, oddStride);
+        std::ranges::fill(single.rawEncodedBackingStorage(), std::byte{0xa5});
+        Tensor parallel = single.deepCopy();
+        omp_set_num_threads(1);
+        generate(single, recipe, Permutation{1, 0});
+        omp_set_num_threads(4);
+        generate(parallel, recipe, Permutation{1, 0});
+        EXPECT_TRUE(std::ranges::equal(single.rawEncodedBackingStorage(),
+                                       parallel.rawEncodedBackingStorage()));
+    }
+
     Tensor aliased(ScalarType::Float32, Layout(Shape{8192}, {0}, 0));
     generate(aliased, GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0), vectorOrder);
     require(aliased.loadAs<float>({0}, truncateAndWrap) == 8191.0f,

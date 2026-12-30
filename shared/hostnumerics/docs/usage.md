@@ -133,16 +133,21 @@ if (useBias)
 generate(c, recipe.withSeed(seed + 30), matrixOrder);
 ```
 
-The complete seed is mixed by the counter-based generator, so adjacent seeds
-are valid. A generated element depends on the seed and its logical index, not
-on loop order or thread count. Complex Cartesian generation uses an internal
-separation between real and imaginary components, but that implementation
-detail is not part of the caller's seed contract.
+The counter-based generator mixes the complete seed, so adjacent seeds are
+valid. Sampling depends on the logical index, coordinates and seed. Results
+are independent of loop order and thread count. Complex Cartesian generation
+uses separate streams for the real and imaginary components.
 
-`binomialHalf({.trials = n})` counts successes in `n` independent fair trials,
-with `n` from 0 through 64. `withExp2Transform()` maps its result `k` to `2^k`;
-an affine value mapping can then shift the exponent by multiplying by a power
-of two. `withIndexOffset(offset)` adds to the sampling index while preserving
+Each component starts with a scalar source and applies transforms in call order.
+For example, `serialIndex().sin().abs()` evaluates `abs(sin(i))`, and
+`constant(1).onDiagonal(0, 1)` generates an identity on each matrix slice.
+`choice({-1, 0, 1})` samples one candidate per element. Integer constants
+and choices retain their full signed or unsigned width through masks and
+conversion. Arithmetic transforms compute in double.
+
+`binomialHalf(n)` counts successes in `n` independent fair trials, for `n`
+from 0 through 64. Applying `.exp2()` maps the count `k` to `2^k`.
+`withIndexOffset(offset)` adds to the sampling index while preserving
 coordinates and storage addresses. Generation rejects an overflowing sampling
 index before writing the destination.
 
@@ -156,20 +161,13 @@ destinations ignore the encoded-storage choices.
 BF16 or narrower destination rounding. `Float32` preserves the intermediate
 FP32 conversion. `FloatingOverflow::SaturateFinite` maps infinity to the largest
 finite destination value; `FormatDefault` retains each format's existing policy.
-Native FP32/FP64, ComplexFloat32 and ComplexFloat64 storage use native conversion
-independently of these encoding options; each component of ComplexFloat16 and
-ComplexBFloat16 uses them as FP16 and BF16 do.
+Generation uses the same conversion checks as `Tensor::storeFrom`. A finite
+value outside the Float32 range raises an error for a Float32 destination
+or a component of ComplexFloat32. ComplexFloat16 and ComplexBFloat16 follow
+the corresponding FP16 and BF16 policies for each component.
 `E8M0Underflow::FlushBelowFloat32Normal` maps values below `2^-126` to raw zero,
 which decodes as `2^-127` in E8M0. `Nearest` uses arithmetic midpoint rounding
 with an even biased exponent.
-
-Recipes cover constants, uniform and normal distributions, indices,
-trigonometric patterns, type limits, encoded exponents, and raw storage.
-`choice({.values = {...}})` chooses one supplied value for each element;
-it is the equivalent of sampling from a finite list, like NumPy's
-`random.choice`. Component modifiers can then apply a transform, affine
-mapping, or coordinate-based sign pattern without introducing mutable global
-generator state.
 
 ## Tutorials
 
