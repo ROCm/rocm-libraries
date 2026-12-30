@@ -411,7 +411,8 @@ def test_pgr3_preloop_loads_the_first_three_depthus_into_their_own_sets():
 
 def test_pgr3_preloop_skips_enter_the_nll_the_ngll_and_the_first_ngll():
     skips = [em.source.target for em in scheduler_preloop_of(_scheduler(pgr=3)) if em.opType == "skip"]
-    assert skips == ["NLL", "NGLL", "NGLLFirst"]
+    # The two guards of the wait paths come first, the three exit skips follow the wait paths.
+    assert skips == ["SubtilePreloopNoMT1", "SubtilePreloopOnlyMT1", "NLL", "NGLL", "NGLLFirst"]
 
 
 def test_live_operand_check_accepts_the_schedule():

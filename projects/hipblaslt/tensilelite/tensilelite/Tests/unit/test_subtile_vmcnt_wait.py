@@ -32,7 +32,7 @@ from tensilelite.Components.Subtile.ScheduleChecks import (
 )
 from tensilelite.Components.Subtile.SubtileVmcntWait import (
     MAX_VMCNT, assignExactDtvWaits, bodyPredecessors, flattenBody, fusedArmName, isRegionBody, loadFreeStages,
-    loadSkippingRuns, preloopSkipSegments, preloopTailSegment, truncateAfterBranch,
+    loadSkippingRuns, preloopSkipSegments, preloopTailSegment, preloopWaitRuns, truncateAfterBranch,
 )
 
 pytestmark = pytest.mark.unit
@@ -1706,3 +1706,30 @@ def test_generated_fused_arms_wait_as_the_counter_model_does_on_the_asm():
     assert checked == 2 * 2 * (len(copies) - 2)
 
 
+def guardedPgr3Preloop():
+    """MT0, the NoMT1 guard, MT1, the OnlyMT1 guard, MT2 and the three wait paths of a PGR3 preloop."""
+    return [ldsLoad(), SCBranchSCC1(labelName=labelName("SubtilePreloopNoMT1"), comment="skip"), ldsLoad(),
+            SCBranchSCC1(labelName=labelName("SubtilePreloopOnlyMT1"), comment="skip"), ldsLoad(),
+            SWaitCnt(vlcnt=2, comment="all"), SBranch(labelName=labelName("SubtilePreloopWaitDone"), comment="join"),
+            Label("SubtilePreloopOnlyMT1", ""), SWaitCnt(vlcnt=1, comment="mt1"),
+            SBranch(labelName=labelName("SubtilePreloopWaitDone"), comment="join"),
+            Label("SubtilePreloopNoMT1", ""), SWaitCnt(vlcnt=0, comment="none"),
+            Label("SubtilePreloopWaitDone", ""), VMovB32(dst=vgpr(120), src=0, comment="after")]
+
+
+def loadsIn(run):
+    return sum(isinstance(inst, BufferLoadB128) for inst in run)
+
+
+def test_each_route_out_of_a_guarded_pgr3_preloop_runs_only_the_stages_it_issues():
+    runs = preloopWaitRuns(guardedPgr3Preloop())
+    assert {stage: loadsIn(run) for stage, run in runs.items()} == {"NLL": 1, "NGLL": 2, "NGLLFirst": 3}
+    for run in runs.values():
+        assert not any(isinstance(inst, Label) for inst in run)
+    assert [inst.vlcnt for inst in runs["NGLL"] if isinstance(inst, SWaitCnt)] == [1]
+    assert [inst.vlcnt for inst in runs["NLL"] if isinstance(inst, SWaitCnt)] == [0]
+    assert [inst.vlcnt for inst in runs["NGLLFirst"] if isinstance(inst, SWaitCnt)] == [2]
+
+
+def test_a_preloop_without_the_pgr3_guards_has_no_wait_runs():
+    assert preloopWaitRuns(skipGrPreloop()) == {}

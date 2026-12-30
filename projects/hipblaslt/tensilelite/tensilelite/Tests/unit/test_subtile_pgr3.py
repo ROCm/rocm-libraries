@@ -7,6 +7,7 @@ Solution validation enforce, and the shape of the assembly that is generated.
 """
 
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +21,7 @@ pytestmark = pytest.mark.unit
 _MT16X16 = [16, 16, 128, 1, 1, 1, 1, 1, 1]
 _MT160X128 = [16, 16, 128, 1, 1, 5, 4, 2, 2]
 _MT32X32 = [16, 16, 128, 1, 1, 2, 2, 1, 1]
+_MAX_VMCNT = 63
 
 
 def _pgr3(gfx950_iim, assembler, mi=_MT16X16, depth_u=1024, **over):
@@ -210,6 +212,62 @@ def test_the_preloop_skips_to_the_nll_the_last_ngll_and_the_first_ngll_after_one
     assert skips == [("1", "NLL"), ("2", "NGLL"), ("3", "NGLLFirst")]
 
 
+def _preloop_events(preloop):
+    """The loads, vmcnt waits, barriers, guard labels and guard branches of the preloop, in order."""
+    events = []
+    for line in preloop.splitlines():
+        line = line.strip()
+        label = re.match(r"label_SubtilePreloop(\w+):", line)
+        branch = re.match(r"s_(?:cbranch_scc1|branch) label_SubtilePreloop(\w+)", line)
+        wait = re.match(r"s_waitcnt vmcnt[(](\d+)", line)
+        if line.startswith("buffer_load"):
+            events.append("load")
+        elif wait:
+            events.append(f"wait{wait.group(1)}")
+        elif line.startswith("s_barrier"):
+            events.append("barrier")
+        elif label:
+            events.append(f"label:{label.group(1)}")
+        elif branch:
+            events.append(f"branch:{branch.group(1)}")
+    return events
+
+
+def _first_wait(events):
+    return next(i for i, event in enumerate(events) if event.startswith("wait"))
+
+
+def test_the_preloop_issues_all_three_stages_before_its_first_wait(_pgr3_asm):
+    events = _preloop_events(_pgr3_asm["PRELOOP"])
+    before = events[:_first_wait(events)]
+    assert before.count("load") == events.count("load")
+    assert [event for event in before if event != "load"] == ["branch:NoMT1", "branch:OnlyMT1"]
+
+
+def test_the_preloop_waits_leave_the_stages_each_route_enters_with_in_flight(_pgr3_asm):
+    events = _preloop_events(_pgr3_asm["PRELOOP"])
+    # Assumes no hoisted epilogue loads, which would retire under the same counted waits.
+    stage = events.count("load") // 3
+    assert events[_first_wait(events):] == [
+        f"wait{min(2 * stage, _MAX_VMCNT)}", "branch:WaitDone",
+        "label:OnlyMT1", f"wait{stage}", "branch:WaitDone",
+        "label:NoMT1", "wait0", "label:WaitDone"]
+
+
+def test_each_preloop_stage_issues_the_same_number_of_loads(_pgr3_asm):
+    events = _preloop_events(_pgr3_asm["PRELOOP"])
+    no_mt1, only_mt1 = events.index("branch:NoMT1"), events.index("branch:OnlyMT1")
+    stages = (events[:no_mt1], events[no_mt1:only_mt1], events[only_mt1:_first_wait(events)])
+    assert len({stage.count("load") for stage in stages}) == 1 and "load" in stages[0]
+
+
+def test_the_preloop_barrier_follows_the_join_of_the_wait_paths(gp_gfx950, gfx950_iim, assembler):
+    preloop = _sections(emit(gfx950_iim, assembler, _MT16X16, depth_u=1024, PrefetchLocalRead=1,
+                             PrefetchGlobalRead=3, WorkGroup=[16, 4, 2], LocalReadVectorWidth=16))["PRELOOP"]
+    events = _preloop_events(preloop)
+    assert events.index("barrier") == events.index("label:WaitDone") + 1
+
+
 def test_only_the_last_ngll_advances_the_global_read_pointers(_pgr3_asm):
     advance = "s_add_u32 s[sgprSrdA], s[sgprSrdA]"
     assert advance not in _pgr3_asm["NGLLFirst_C0"]
@@ -351,3 +409,18 @@ def test_the_exit_checks_walk_the_first_ngll_ahead_of_the_last(gp_gfx950, gfx950
     for path in paths:
         names = [name for name, _body in path]
         assert [n.split("_C")[0] for n in names[-3:]] == ["NGLLFirst", "NGLL", "NLL"]
+
+
+def _spliceIndex(pgr, emList):
+    return LogicalScheduler._preloopSpliceIndex(SimpleNamespace(config=SimpleNamespace(pgr=pgr)), emList)
+
+
+def _em(opType, target=None, rawLabel=False):
+    return SimpleNamespace(opType=opType, source=SimpleNamespace(target=target, rawLabel=rawLabel))
+
+
+def test_the_preloop_splice_goes_before_the_guard_the_nll_route_jumps_over():
+    guarded = [_em("gr"), _em("skip", ls.PGR3_NO_MT1_LABEL, rawLabel=True), _em("gr"), _em("wait_gr")]
+    assert _spliceIndex(3, guarded) == 1
+    assert _spliceIndex(2, guarded) == 3
+    assert _spliceIndex(3, [_em("gr"), _em("skip", "NLL")]) == 2

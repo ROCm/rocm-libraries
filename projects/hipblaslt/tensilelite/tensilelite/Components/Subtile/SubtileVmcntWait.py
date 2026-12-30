@@ -36,7 +36,8 @@ from typing import Collection, Dict, List, Optional, Tuple
 from rocisa.code import Label
 from rocisa.instruction import SBranch, SEndpgm
 from .InstructionPredicates import _bodyLeaves, _isBranch, _isComment, _isMfma, _isVmemLoad, _isWaitCnt, vgprIndicesOrNone
-from .LogicalScheduler import UnschedulableKernelError
+from .LogicalScheduler import (
+    PGR3_NO_MT1_LABEL, PGR3_ONLY_MT1_LABEL, PGR3_WAIT_DONE_LABEL, UnschedulableKernelError)
 
 # vmcnt has six bits, so a wait can leave at most 63 loads in flight.
 MAX_VMCNT = 63
@@ -159,6 +160,39 @@ def preloopTailSegment(body: list) -> list:
   if len(starts) != 1:
     raise RuntimeError(f"expected one {target} label in the preloop, found {len(starts)}")
   return truncateAfterBranch(body[starts[0]:], "SkipToEnd")
+
+
+def preloopWaitRuns(body: list) -> Dict[str, list]:
+  """The ways through a PGR3 preloop with guarded wait paths, by the stage each one enters.
+
+  The NLL and NGLL routes jump over the stages they do not consume and meet the
+  wait paths at their own wait, so what they leave in flight is only what they
+  issued.  The route into the loop and the first NGLL body issues every stage.
+  Following each route's branches leaves out the code it skips, which a walk
+  back would otherwise count as issued.  The landing labels are left out too,
+  as nothing else enters a route.  Empty when the preloop has no such guards.
+  """
+  names = {name: Label(name, "").getLabelName()
+           for name in (PGR3_NO_MT1_LABEL, PGR3_ONLY_MT1_LABEL, PGR3_WAIT_DONE_LABEL)}
+  labels = {inst.getLabelName(): i for i, inst in enumerate(body) if isinstance(inst, Label)}
+  if names[PGR3_ONLY_MT1_LABEL] not in labels:
+    return {}
+  followed = {"NLL": (PGR3_NO_MT1_LABEL, PGR3_WAIT_DONE_LABEL),
+              "NGLL": (PGR3_ONLY_MT1_LABEL, PGR3_WAIT_DONE_LABEL),
+              "NGLLFirst": (PGR3_WAIT_DONE_LABEL,)}
+  runs = {}
+  for stage, guards in followed.items():
+    targets = {names[guard] for guard in guards}
+    run, position = [], 0
+    while position < len(body):
+      inst = body[position]
+      run.append(inst)
+      target = _branchTarget(inst)
+      jump = labels[target] if target in targets else position + 1
+      assert jump > position, f"{target} must be a forward branch"
+      position = jump
+    runs[stage] = [inst for inst in run if not (isinstance(inst, Label) and inst.getLabelName() in targets)]
+  return runs
 
 
 def bodyPredecessors(unrollFactor: int, pgr: int, fused: bool = False) -> Dict[str, List[str]]:

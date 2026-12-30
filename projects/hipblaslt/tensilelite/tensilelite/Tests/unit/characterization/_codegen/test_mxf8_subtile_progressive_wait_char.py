@@ -205,5 +205,10 @@ def test_deeper_prefetch_keeps_the_full_drain(group, index):
     asm = _kernels(group)[index]
     assert _pgr(asm) in (2, 3)
     assert "trailing=" not in asm
-    first_wait = next(line for line in asm.split("\n") if "// Wait GR" in line)
-    assert _VMCNT.match(first_wait).group(1) == "0"
+    waits = [_VMCNT.match(line).group(1) for line in asm.split("\n") if "// Wait GR" in line]
+    if _pgr(asm) == 2:
+        assert waits[0] == "0"
+        return
+    # PGR 3 issues all three stages first: the waits that follow keep the stages a route enters with in flight,
+    # and the NLL route drains in full.
+    assert waits[0] != "0" and waits[1] != "0" and waits[2] == "0"

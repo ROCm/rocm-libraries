@@ -73,6 +73,11 @@ WEAVE_UNIT_BLOCK = 'block'
 # with no variation, so it is a constant rather than a tuning axis.
 PRELOOP_GR_CLUSTER_SIZE = 6
 
+# Labels of the guarded PGR3 preloop wait paths.
+PGR3_NO_MT1_LABEL = "SubtilePreloopNoMT1"
+PGR3_ONLY_MT1_LABEL = "SubtilePreloopOnlyMT1"
+PGR3_WAIT_DONE_LABEL = "SubtilePreloopWaitDone"
+
 # Bound on the main-loop copies of every assignment path.  A copy is a full
 # loop body, so this is the code-size bound: the free-list search gives up
 # after this many unroll iterations and the deterministic lcm formula may not
@@ -6757,12 +6762,21 @@ class LogicalScheduler:
 
         PGR=3 sequence (one partition, one DepthU), each skip landing on the
         stage that still has that many macro tiles to consume:
-          GR(MT 0), GRInc, initC, WaitGR, Sync, LR
-          skip(LE 1, NLL)
+          GR(MT 0), GRInc, initC
+          skip(LE 1, NoMT1)
           GR(MT 1)
-          skip(LE 2, NGLL)       — the last of the two NGLL stages
+          skip(LE 2, OnlyMT1)
           GRInc, GR(MT 2)
+          WaitGR(MT 1 + MT 2), branch WaitDone
+          OnlyMT1: WaitGR(MT 1), branch WaitDone
+          NoMT1:   WaitGR(0)
+          WaitDone: Sync, LR
+          skip(LE 1, NLL)
+          skip(LE 2, NGLL)       — the last of the two NGLL stages
           skip(LE 3, NGLLFirst)  — the first of them
+        Every exit is entered with the stages it consumes still in flight.
+        The MXF4 kernels keep the one-stage form: Sync and LR follow WaitGR(0),
+        MT 1 and MT 2 follow the LE 1 and LE 2 skips.
 
         Returns [1 partition][1 subIterK][EmittedModules] to match emit() shape.
         """
@@ -6843,20 +6857,55 @@ class LogicalScheduler:
             # and the LDS write to the next buffer.  The MT1 batch's own
             # increment sits behind the LE 2 skip, where it would otherwise
             # run once too often for the NGLL that keeps one itself.
-            emitted = self._to_emitted([
-                *self._make_gr_all_tensors(0, all_tiles),
-                *self._make_depops_all_tensors(GRIncOp),
-                initC_op,
-                WaitGROp(wait_gr_counts=WaitGRCounts()),
-                SyncOp(),
-                *self._make_preloop_lrs(lr_tiles),
-                SkipOp(compare='LE', value=1, target='NLL'),
-                *self._make_preloop_mt1_grs(1),
-                SkipOp(compare='LE', value=2, target='NGLL'),
-                *self._make_depops_all_tensors(GRIncOp),
-                *self._make_preloop_mt1_grs(2),
-                SkipOp(compare='LE', value=3, target='NGLLFirst'),
-            ])
+            mt0_ops = [*self._make_gr_all_tensors(0, all_tiles),
+                       *self._make_depops_all_tensors(GRIncOp),
+                       initC_op]
+            # The MXF4 preloop splices assume the first wait follows the MT1
+            # loads, so those keep the one-stage layout.
+            if self._kernel and isMxf4SubtilePath(self._kernel):
+                emitted = self._to_emitted([
+                    *mt0_ops,
+                    WaitGROp(wait_gr_counts=WaitGRCounts()),
+                    SyncOp(),
+                    *self._make_preloop_lrs(lr_tiles),
+                    SkipOp(compare='LE', value=1, target='NLL'),
+                    *self._make_preloop_mt1_grs(1),
+                    SkipOp(compare='LE', value=2, target='NGLL'),
+                    *self._make_depops_all_tensors(GRIncOp),
+                    *self._make_preloop_mt1_grs(2),
+                    SkipOp(compare='LE', value=3, target='NGLLFirst'),
+                ])
+            else:
+                mt1_ops = self._make_preloop_mt1_grs(1)
+                mt2_ops = self._make_preloop_mt1_grs(2)
+                emitted = self._to_emitted([
+                    *mt0_ops,
+                    SkipOp(compare='LE', value=1, target=PGR3_NO_MT1_LABEL,
+                           rawLabel=True,
+                           branchComment="skip MT1 and MT2 prefetch on NLL path"),
+                    *mt1_ops,
+                    SkipOp(compare='LE', value=2, target=PGR3_ONLY_MT1_LABEL,
+                           rawLabel=True,
+                           branchComment="skip MT2 prefetch on NGLL path"),
+                    *self._make_depops_all_tensors(GRIncOp),
+                    *mt2_ops,
+                    # The hoisted epilogue loads sit between MT0 and MT1, so
+                    # these counted waits retire them as well.
+                    WaitGROp(wait_gr_counts=self._wait_gr_counts_for_ops(
+                        [*mt1_ops, *mt2_ops])),
+                    self._make_internal_branch_op(PGR3_WAIT_DONE_LABEL),
+                    self._make_internal_label_op(PGR3_ONLY_MT1_LABEL),
+                    WaitGROp(wait_gr_counts=self._wait_gr_counts_for_ops(mt1_ops)),
+                    self._make_internal_branch_op(PGR3_WAIT_DONE_LABEL),
+                    self._make_internal_label_op(PGR3_NO_MT1_LABEL),
+                    WaitGROp(wait_gr_counts=WaitGRCounts()),
+                    self._make_internal_label_op(PGR3_WAIT_DONE_LABEL),
+                    SyncOp(),
+                    *self._make_preloop_lrs(lr_tiles),
+                    SkipOp(compare='LE', value=1, target='NLL'),
+                    SkipOp(compare='LE', value=2, target='NGLL'),
+                    SkipOp(compare='LE', value=3, target='NGLLFirst'),
+                ])
         else:
             # The MT1 batch carries no scale load under a dual period (see
             # _preloop_mt1_drops_scale), so its MT0 increment has nothing left
@@ -9376,6 +9425,21 @@ class LogicalScheduler:
             self._tail_uid_sync = {self._tail_uid_sync_slot: _sync}
         return tailPrelude
 
+    def _preloopSpliceIndex(self, em_list) -> int:
+        """Index before which state needed on every preloop path is spliced.
+
+        That is the first wait_gr, except that the PGR3 wait paths sit behind
+        a guard the NLL and NGLL routes jump over, so there it is the guard.
+        """
+        for i, em in enumerate(em_list):
+            if em.opType == 'wait_gr':
+                return i
+            if (self.config.pgr == 3 and em.opType == 'skip'
+                    and em.source.rawLabel
+                    and em.source.target == PGR3_NO_MT1_LABEL):
+                return i
+        return len(em_list)
+
     def _emitPreloopPhase(self, writer, kernel, plsin, endLabel):
         """Emit the preloop: prefetch global reads, initC, and the tail-only exit.
 
@@ -9452,8 +9516,7 @@ class LogicalScheduler:
                 and self._preloop_emitted[0] and self._preloop_emitted[0][0]):
             fold_module = writer.computePostLoopFusedStore(kernel)
             em_list = self._preloop_emitted[0][0]
-            drain_idx = next((i for i, em in enumerate(em_list)
-                              if em.opType == 'wait_gr'), len(em_list))
+            drain_idx = self._preloopSpliceIndex(em_list)
             new_id = max((em.moduleId for em in em_list), default=-1) + 1
             em_list.insert(drain_idx,
                            EmittedModule(moduleId=new_id,
@@ -9680,8 +9743,7 @@ class LogicalScheduler:
         # for any kernel where _lraDeferred is set (PGR=0 kernels never defer LRA).
         if _lraDeferred and not skipGRForTail and not filler_pass_ran:
             fl = preloop_emitted[0][0]
-            drain_idx = next((i for i, em in enumerate(fl)
-                              if em.opType == 'wait_gr'), len(fl))
+            drain_idx = self._preloopSpliceIndex(fl)
             new_id = max((em.moduleId for em in fl), default=-1) + 1
             fl.insert(drain_idx, EmittedModule(
                 moduleId=new_id,
@@ -10156,23 +10218,28 @@ class LogicalScheduler:
         """
         from .SubtileVmcntWait import (
             assignExactDtvWaits, bodyPredecessors, collectBranchTargets, flattenBody, loadSkippingRuns,
-            preloopSkipSegments, preloopTailSegment, truncateAfterBranch)
+            preloopSkipSegments, preloopTailSegment, preloopWaitRuns, truncateAfterBranch)
         from .ScheduleChecks import (
             _BodySequence, checkDirectToVgprKeepsLiveA, checkDirectToVgprLoadsRetireBeforeUse,
             checkDirectToVgprReuseGap)
         regions = self._dtv_bodies(module)
         flat = {name: flattenBody(region) for name, region in regions.items()}
         self._checkLoadSkippingOnlyInPreloop(flat)
-        segments = {name: truncateAfterBranch(flat["PRELOOP"], label)
+        # Each route out of a preloop with guarded waits is walked as the run it takes.
+        waitRuns = preloopWaitRuns(flat["PRELOOP"])
+        segments = {name: truncateAfterBranch(waitRuns.get(name.split("@")[1], flat["PRELOOP"]), label)
                     for name, label in preloopSkipSegments(self.config.pgr).items()}
+        preloop = waitRuns.get("NGLLFirst", flat["PRELOOP"])
         aRegisters = frozenset(index for tile in self.vgprTilesA for index in tile.regList.indices)
-        assignExactDtvWaits({**flat, **segments},
+        assignExactDtvWaits({**flat, "PRELOOP": preloop, **segments},
                             bodyPredecessors(self.unroll_factor, self.config.pgr, fused=bool(self._fusedExitArms)),
                             aRegisters, resolved=flat.keys(), branchTargets=collectBranchTargets(flattenBody(module)))
-        paths = self._dtvPaths({**regions, **{name: _BodySequence(name, body)
-                                              for name, body in segments.items()}})
+        pathBodies = {**regions, **{name: _BodySequence(name, body) for name, body in segments.items()}}
+        if waitRuns:
+            pathBodies["PRELOOP"] = _BodySequence("PRELOOP", preloop)
+        paths = self._dtvPaths(pathBodies)
         # A branch over a load of the preloop (the hoisted run-time bias type) is a way the checks must hold on.
-        preloops = {"PRELOOP": flat["PRELOOP"], **segments}
+        preloops = {"PRELOOP": preloop, **segments}
         paths = [variant for path in paths for variant in self._dtvPreloopRuns(path, preloops)]
         for path in paths:
             if not checkDirectToVgprLoadsRetireBeforeUse(path, aRegisters):
