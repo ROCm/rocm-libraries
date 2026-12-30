@@ -69,9 +69,10 @@ _NONE, _SK = Families.NOT_PERSISTENT, Families.STREAM_K
 
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
 #: global overrides it emits with)`, one problem of `CORPUS_CONFIG` each: the production shape,
-#: persistent StreamK at PGR2, its PrefetchAcrossPersistent variant, three LDS buffers, which
-#: `GirContract.py` orders, decoupled PGR, ExpandPointerSwap, PGR1, and a kernel without TDM, whose
-#: token writes move to the recorder although it is in no family.
+#: persistent StreamK at PGR2, its PrefetchAcrossPersistent variant, three LDS buffers, with the
+#: tile loop, MX, PrefetchLocalRead 2 and LocalSplitU 2 on four and two waves, decoupled PGR,
+#: ExpandPointerSwap, PGR1, and a kernel without TDM, whose token writes move to the recorder
+#: although it is in no family.
 MANIFEST = (
     Entry(CORPUS_CONFIG, 0, 1, {(Families.TDM2_PGR2, _SK)}),
     Entry(CORPUS_CONFIG, 1, 1, {(Families.TDM2_PAP, _SK)}),
@@ -80,6 +81,10 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
     Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
     Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM2_PGR1, _SK)}),
+    Entry(CORPUS_CONFIG, 7, 1, {(Families.TDM3, _NONE)}),
+    Entry(CORPUS_CONFIG, 8, 1, {(Families.TDM3, _NONE)}),
+    Entry(CORPUS_CONFIG, 9, 1, {(Families.TDM3, _NONE)}),
+    Entry(CORPUS_CONFIG, 10, 1, {(Families.TDM3, _NONE)}),
 )
 
 
