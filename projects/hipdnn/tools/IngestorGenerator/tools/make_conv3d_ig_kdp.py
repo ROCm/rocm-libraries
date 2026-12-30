@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Write the native-NCDHW implicit-GEMM descriptors of the gfx950 forward and
-backward-data AOT engines.
+"""Write the native-NCDHW implicit-GEMM descriptors of the gfx950 and gfx942 forward
+and backward-data AOT engines.
 
-The catalogs are ``INSTANCES`` of rocKE's ``builders/common/convolution3d_ncdhw_ig.py``
+The catalogs are ``INSTANCES`` (gfx942: ``INSTANCES_GFX942``) of rocKE's ``builders/common/convolution3d_ncdhw_ig.py``
 (depth filters) and ``convolution3d_ncdhw_ig2.py`` (1x3x3).
 ``<bundle>_ncdhw_ig_fp16.kdp.json``, ``<bundle>_ncdhw_ig2_fp16.kdp.json`` and the
 ``.udd.json`` they share go into each bundle's root (small, kept in git). The metadata fields the engines' matchers do not read are ranking
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import itertools
 import json
 import sys
 import uuid
@@ -25,7 +26,8 @@ import conv_aot_common as _common
 
 DISPATCH = "ncdhw_ig"
 VARIANTS = ("ncdhw_ig", "ncdhw_ig2")
-ENGINES = {"fwd": "Gfx950ConvFwdAot", "dgrad": "Gfx950ConvDgradAot"}
+ARCHS = ("gfx950", "gfx942")
+ENGINES = {"fwd": "ConvFwdAot", "dgrad": "ConvDgradAot"}
 
 
 def _uuid(name: str) -> str:
@@ -65,7 +67,11 @@ def _kernel(bundle: str, variant: str, neutral: dict, spec, ordinal: int) -> dic
     }
     return {
         "version": "1.0",
-        "id": _uuid(spec.instance_id),
+        "id": _uuid(
+            spec.instance_id
+            if bundle.startswith("gfx950")
+            else f"{bundle}:{spec.instance_id}"
+        ),
         "name": f"{bundle}_{spec.instance_id.replace('-', '_')}",
         "kernel_source": {
             "kind": "rocke",
@@ -93,22 +99,23 @@ def main() -> None:
 
     catalogs = {
         "ncdhw_ig": (
-            ig.INSTANCES,
+            {"gfx950": ig.INSTANCES, "gfx942": ig.INSTANCES_GFX942},
             ig.Gfx950Conv3dIgAotSpec,
             ig.supports_gfx950_conv3d_ncdhw_ig_aot,
         ),
         "ncdhw_ig2": (
-            ig2.INSTANCES,
+            {"gfx950": ig2.INSTANCES, "gfx942": ig2.INSTANCES_GFX942},
             ig2.Gfx950Conv3dIg2AotSpec,
             ig2.supports_gfx950_conv3d_ncdhw_ig2_aot,
         ),
     }
-    for direction, engine_name in ENGINES.items():
-        bundle = Path(a.descriptors) / f"gfx950_conv_{direction}_aot"
+    for arch, (direction, engine_name) in itertools.product(ARCHS, ENGINES.items()):
+        bundle = Path(a.descriptors) / f"{arch}_conv_{direction}_aot"
         load = lambda name: json.loads((bundle / name).read_text())  # noqa: E731
         kmd = load(f"{bundle.name}.kmd.json")
         engine = load(f"{bundle.name}.ued.json")["id"]
-        neutral = load(f"{bundle.name}_ncdhw_dw_fp16.kdp.json")["kernelDescriptors"][0][
+        dw = f"gfx950_conv_{direction}_aot"
+        neutral = load(f"../{dw}/{dw}_ncdhw_dw_fp16.kdp.json")["kernelDescriptors"][0][
             "metadata"
         ]
         names = [f["name"] for f in kmd["fields"]]
@@ -116,7 +123,7 @@ def main() -> None:
         udd = {
             "version": "1.0",
             "id": _uuid(f"hipkernel:{dispatch} dispatch"),
-            "name": f"{engine_name} native-NCDHW implicit-GEMM dispatch",
+            "name": f"{arch.capitalize()}{engine_name} native-NCDHW implicit-GEMM dispatch",
             "dispatch_symbol": f"hipkernel.{bundle.name}.{DISPATCH}_dispatch",
         }
         documents = {f"{dispatch}.udd.json": udd}
@@ -124,11 +131,11 @@ def main() -> None:
             instances, spec_type, supports = catalogs[variant]
             spec_fields = [f.name for f in dataclasses.fields(spec_type)]
             kernels = []
-            for label in instances:
+            for label in instances[arch]:
                 spec = spec_type(label)
                 if spec.kernel_spec().dgrad != (direction == "dgrad"):
                     continue
-                ok, why = supports(spec)
+                ok, why = supports(spec, arch=arch)
                 if not ok:
                     sys.exit(f"refused: {label}: {why}")
                 kernels.append(
@@ -144,7 +151,7 @@ def main() -> None:
                 "matchers": [load("kernel_dtype_matches_graph.umd.json")["id"]],
                 "engine": engine,
                 "dispatch": udd["id"],
-                "arch": ["gfx950"],
+                "arch": [arch],
                 "provenance": {
                     "specialization_contract": {
                         "schema_version": 1,

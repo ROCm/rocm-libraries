@@ -1,6 +1,6 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Native-NCDHW implicit-GEMM 3x1x1 and 1x1x1 instances of the gfx950 conv AOT engines.
+"""Native-NCDHW implicit-GEMM 3x1x1 and 1x1x1 instances of the gfx950 and gfx942 conv AOT engines.
 
 One instance is one :class:`~kernels.common.conv_ig_ncdhw.IgNcdhwSpec`: a single
 launch on the graph's own tensors. Its ``instance_id`` holds everything the build
@@ -50,6 +50,26 @@ INSTANCES = (
     "conv3d_ig-dgrad-fp16-z1-s2-t16x32x256-w1x2-a16-mv4-akv8-pg2",
     "conv3d_ig-dgrad-fp16-z1-s2-t32x64x256-w2x4-a16-mv4-akv4-pg1",
     "conv3d_ig-dgrad-fp16-z1-s2-t64x64x64-w2x4-a16-mv4-akv2-pg1",
+)
+
+#: The gfx942 engines' catalog.
+INSTANCES_GFX942 = (
+    "conv3d_ig-fwd-fp16-z1-s2-t16x64x128-w1x4-a16-mv4-akv2-pg1",
+    "conv3d_ig-fwd-fp16-z1-s2-t64x128x64-w2x2-a32-mv4-akv4-pg1",
+    "conv3d_ig-fwd-fp16-z3-s1-t128x128x96-w2x2-a32-mv8-akv6-pg1",
+    "conv3d_ig-fwd-fp16-z3-s1-t128x64x96-w4x1-a32-mv8-akv6-pg2",
+    "conv3d_ig-fwd-fp16-z3-s1-t32x16x192-w2x1-a16-mv8-akv6-pg2",
+    "conv3d_ig-fwd-fp16-z3-s1-t32x32x384-w2x2-a16-mv8-akv6-pg1",
+    "conv3d_ig-fwd-fp16-z3-s1-t64x32x192-w2x2-a16-mv8-akv6-pg2",
+    "conv3d_ig-fwd-fp16-z3-s1-t64x64x192-w2x2-a16-mv8-akv6-pg1",
+    "conv3d_ig-dgrad-fp16-z1-s2-t16x32x256-w1x2-a16-mv4-akv8-pg2",
+    "conv3d_ig-dgrad-fp16-z1-s2-t32x64x256-w2x2-a16-mv4-akv8-pg1",
+    "conv3d_ig-dgrad-fp16-z1-s2-t64x64x64-w2x4-a16-mv4-akv2-pg1",
+    "conv3d_ig-dgrad-fp16-z3-s1-t128x128x96-w2x2-a32-mv8-akv6-pg2",
+    "conv3d_ig-dgrad-fp16-z3-s1-t32x32x192-w1x2-a16-mv8-akv6-pg2",
+    "conv3d_ig-dgrad-fp16-z3-s1-t64x64x192-w2x2-a16-mv8-akv6-pg2",
+    "conv3d_ig-dgrad-fp16-z3-s1-t64x64x96-w1x2-a32-mv8-akv6-pg1",
+    "conv3d_ig-dgrad-fp16-z3-s1-t64x64x96-w2x1-a32-mv8-akv6-pg2",
 )
 
 

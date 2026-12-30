@@ -11,6 +11,7 @@ import pytest
 
 from builders.common.convolution3d_ncdhw_ig2 import (
     INSTANCES,
+    INSTANCES_GFX942,
     Gfx950Conv3dIg2AotSpec,
     build_gfx950_conv3d_ncdhw_ig2_aot,
     supports_gfx950_conv3d_ncdhw_ig2_aot,
@@ -26,6 +27,8 @@ _DESCRIPTORS = (
     Path(__file__).resolve().parents[3]
     / "src/engines/kernel_ingestor_engine/descriptors/rocKE"
 )
+
+CATALOGS = {"gfx950": INSTANCES, "gfx942": INSTANCES_GFX942}
 
 # (instance, (N, C, K, D, Hi, Wi, stride), grid, threads, int kernargs): the numbers
 # TestConvIg3dSpatialGeometry.cpp holds the engines' planner to.
@@ -75,29 +78,32 @@ def test_launch(label, extents, grid, threads, args):
     assert list(values) == [n for n, _ in ig2_ncdhw_arg_names()[3:]]
 
 
-@pytest.mark.parametrize("label", INSTANCES)
-def test_builds(label):
+@pytest.mark.parametrize(
+    "arch, label", [(arch, label) for arch in CATALOGS for label in CATALOGS[arch]]
+)
+def test_builds(arch, label):
     spec = Gfx950Conv3dIg2AotSpec(label)
-    assert supports_gfx950_conv3d_ncdhw_ig2_aot(spec) == (True, "ok")
-    kernel = build_gfx950_conv3d_ncdhw_ig2_aot(spec)
+    assert supports_gfx950_conv3d_ncdhw_ig2_aot(spec, arch=arch) == (True, "ok")
+    kernel = build_gfx950_conv3d_ncdhw_ig2_aot(spec, arch=arch)
     assert [p.name for p in kernel.params] == [n for n, _ in ig2_ncdhw_arg_names()]
 
 
-def test_catalog_is_the_descriptors():
+@pytest.mark.parametrize("arch", CATALOGS)
+def test_catalog_is_the_descriptors(arch):
     packed = []
     for direction in ("fwd", "dgrad"):
-        bundle = f"gfx950_conv_{direction}_aot"
+        bundle = f"{arch}_conv_{direction}_aot"
         path = _DESCRIPTORS / bundle / f"{bundle}_ncdhw_ig2_fp16.kdp.json"
         for kernel in json.loads(path.read_text())["kernelDescriptors"]:
             spec = Gfx950Conv3dIg2AotSpec(**kernel["kernel_source"]["spec"])
             assert spec.kernel_spec().dgrad == (direction == "dgrad")
             packed.append(spec.instance_id)
-    assert tuple(packed) == INSTANCES
+    assert tuple(packed) == CATALOGS[arch]
     names = {
-        build_gfx950_conv3d_ncdhw_ig2_aot(Gfx950Conv3dIg2AotSpec(i)).name
-        for i in INSTANCES
+        build_gfx950_conv3d_ncdhw_ig2_aot(Gfx950Conv3dIg2AotSpec(i), arch=arch).name
+        for i in CATALOGS[arch]
     }
-    assert len(names) == len(INSTANCES)
+    assert len(names) == len(CATALOGS[arch])
 
 
 def test_refusals():
