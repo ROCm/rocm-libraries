@@ -59,7 +59,7 @@ std::vector<rocfft_brick_t> rocfft_field_t::type_bricks(std::vector<rocfft_brick
                                           "the requested array type and precision");
         }
         if(!has_array_type)
-            layout.array_type = array_type;
+            layout.set_array_type(array_type);
         if(!has_precision)
             layout.set_precision(precision);
     }
@@ -266,17 +266,18 @@ std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_
         }
         else
         {
-            // use default, packed contiguous layout for the other I/O
+            // use default, packed contiguous layout with zero offsets for the other I/O
             auto& layout = ret_bricks[brick_idx].layout;
+            layout.set_offsets({0, 0});
             switch(array_type)
             {
             case rocfft_array_type_real:
-                layout[0].upper   = layout[0].upper / 2 + 1;
-                layout.array_type = rocfft_array_type_hermitian_interleaved;
+                layout[0].upper = layout[0].upper / 2 + 1;
+                layout.set_array_type(rocfft_array_type_hermitian_interleaved);
                 break;
             case rocfft_array_type_hermitian_interleaved:
-                layout[0].upper   = 2 * (layout[0].upper - 1) + other_innermost_length_is_odd;
-                layout.array_type = rocfft_array_type_real;
+                layout[0].upper = 2 * (layout[0].upper - 1) + other_innermost_length_is_odd;
+                layout.set_array_type(rocfft_array_type_real);
                 break;
             default:
                 break; // complex array types are unchanged

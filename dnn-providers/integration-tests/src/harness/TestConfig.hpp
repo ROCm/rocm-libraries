@@ -360,6 +360,18 @@ public:
         return _testSettings->findSkip(testName, _currentArch, _currentPlatform);
     }
 
+    // Return the skip reason if the loaded TOML unconditionally skips every test ("*") on
+    // the current device arch and platform.
+    std::optional<std::string> findUnconditionalSkip() const
+    {
+        throwIfNotInitialized();
+        if(!_testSettings.has_value())
+        {
+            return std::nullopt;
+        }
+        return _testSettings->findUnconditionalSkip(_currentArch, _currentPlatform);
+    }
+
     // Get the reference executor type. Value is resolved once at init time:
     // CLI flag > HIPDNN_TEST_REFERENCE_EXECUTOR env var > CPU default.
     ReferenceExecutorType getReferenceExecutorType() const

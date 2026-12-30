@@ -33,6 +33,7 @@
 #include "common.hpp"
 #include "elementwise_resource.hpp"
 #include "elementwise_test_params.hpp"
+#include "hiptensor_bench_utils.hpp"
 
 #include <gtest/gtest.h>
 
@@ -120,6 +121,7 @@ namespace hiptensor
 
         // Performance
         float64_t mElapsedTimeMs, mTotalGFlops, mMeasuredTFlopsPerSec, mTotalGBytes, mGBytesPerSec;
+        test::BenchReport mBenchReport;
     };
 
 } // namespace hiptensor

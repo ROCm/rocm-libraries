@@ -190,6 +190,28 @@ st.func @vmem_setter_set_vmem_prefetch_before_setter() {
   "st.buffer_store_b32"(v13, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
 }
 
+#--- Same, with the first store in the previous block. The hazard pass carries the open store
+# group across the fall-through boundary and leaves the setter undrained, so the prefetch
+# must find that group in the previous block and still go in front of the setter.
+# CHECK-LABEL: function "vmem_fallthrough_setter_vmem_prefetch_before_setter"
+# CHECK: {{.*}}total=32632 bytes{{.*}}buffer_store_b32{{.*}}v12
+# CHECK-NOT: s_wait_xcnt
+# CHECK: {{.*}}total=32640 bytes{{.*}}s_prefetch_inst_pc_rel{{.*}}(0, null, 31)
+# CHECK: {{.*}}total=32644 bytes{{.*}}s_set_vgpr_msb
+# CHECK: {{.*}}total=32656 bytes{{.*}}buffer_store_b32{{.*}}v13
+# CHECK: [AccumulateInstructionSizePass] total size = 32656 bytes
+
+st.func @vmem_fallthrough_setter_vmem_prefetch_before_setter() {
+^entry:
+  v0 = "st.v_add_f32"(v1, v2) { issueCycles = 1, latencyCycles = 5 }
+  "st.asm_directive"(".align", "32620")
+  "st.buffer_store_b32"(v12, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  Successors: ^fallthrough
+^fallthrough:
+  "st.s_set_vgpr_msb"(130) { issueCycles = 1, latencyCycles = 1 }
+  "st.buffer_store_b32"(v13, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+}
+
 #--- P(0)=32640: a SALU after the SMEM load ends the group, so no explicit wait.
 # CHECK-LABEL: function "smem_then_salu_no_xcnt"
 # CHECK: {{.*}}s_load_b64

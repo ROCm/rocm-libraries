@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "id": "6bd7e76d-9883-529c-bd29-08d6aab38e32",
+  "name": "gfx1250 sdpa split kv metadata",
+  "fields": [
+    {
+      "name": "module",
+      "type": "string",
+      "default_value": ""
+    },
+    {
+      "name": "splits",
+      "type": "int",
+      "default_value": 1
+    }
+  ]
+}

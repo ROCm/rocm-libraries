@@ -76,6 +76,10 @@ _CODEGEN_DIR = os.path.join(
 GFX1250 = "gfx1250"
 GFX1250_STRICT = "gfx1250-strict"
 ISA_GFX1250 = IsaVersion(12, 5, 0)
+# Its own ISA tuple and no strict stepping: nothing below the name has to tell
+# it apart from another target.
+GFX1251 = "gfx1251"
+ISA_GFX1251 = IsaVersion(12, 5, 1)
 
 # The two capabilities v0 lacks. Absent from the probed table, so every consumer
 # reads them with a True default and no other architecture changes behavior.
@@ -706,14 +710,6 @@ def test_kernel_names_identical_across_steppings(
 MULTICAST_MARKERS = ("MulticastMask", "multicast mask")
 
 
-def _stableLabels(src):
-    # StinkyTofu suffixes labels with a random 16-char [0-9a-zA-Z] hash, which
-    # canonicalize_asm only renames when it happens to be all [A-Z0-9]. Run this
-    # first, on the raw source, so every hash takes the same path in both emits.
-    ids = {}
-    return re.sub(r"_[A-Za-z0-9]{16}(?![A-Za-z0-9])", lambda m: ids.setdefault(m.group(0), f"_L{len(ids)}"), src)
-
-
 def _emit(archName):
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
@@ -731,6 +727,7 @@ def _emit(archName):
         canonicalize_asm,
         get_assembler,
         get_isa_info_map,
+        normalize_cluster_barrier_labels,
     )
 
     asm = get_assembler()
@@ -761,7 +758,7 @@ def _emit(archName):
         ri = _init_rocisa_for(kernel)
         _prepare_kernel(kernel, False)
         res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
-        return canonicalize_asm(_stableLabels(res.src)), res.err
+        return canonicalize_asm(normalize_cluster_barrier_labels(res.src)), res.err
 
 
 def test_gfx1250_emits_multicast_gfx1250_strict_does_not(gfx1250_cxx):
@@ -804,6 +801,9 @@ _XCNT_DRAIN_MARKER = "drain xnacks before volatile VMEM"
 def _emit_streamk_srcs(stepping, *, caps_from_map=False):
     """Emit the gfx1250 StreamK config's kernels, optionally under a v0 stepping.
 
+    The config is arch-agnostic, so a gfx1251 spec emits the same kernels for
+    gfx1251: the ISA the spec names selects the toolchain map.
+
     Mirrors ``config_harness.emit_kernels_from_config`` but sets
     ``globalParameters["StinkyTofuArchName"]`` inside the isolated globals so the
     codegen seam sees the stepping (the harness never sets it). Returns the list
@@ -822,12 +822,13 @@ def _emit_streamk_srcs(stepping, *, caps_from_map=False):
         processKernelSource,
     )
 
-    assembler, iim = cfgh._toolchain_for(GFX1250)
+    isa = gfxToIsa(stepping or GFX1250)
+    assembler, iim = cfgh._toolchain_for(isaToGfx(isa))
     iim = copy_isa_info_map(iim)
     if caps_from_map:
         applyArchCapOverrides(iim, [stepping or GFX1250])
-    if not iim[ISA_GFX1250].asmCaps["SupportedISA"]:
-        pytest.skip("amdclang++ in this environment does not support gfx1250")
+    if not iim[isa].asmCaps["SupportedISA"]:
+        pytest.skip(f"amdclang++ in this environment does not support {isaToGfx(isa)}")
 
     srcs = []
     with cfgh._isolated_globals_with_isa(iim):
@@ -3613,15 +3614,31 @@ def _rocmShimReporting(tmp_path, arch):
     architecture the caller asked for.
     """
     root = tmp_path / "rocm"
+    # The package resolves its toolchain from the ROCm install alone (PATH is not
+    # searched), so the shim links the real compiler tools in. The detection tools
+    # are shimmed below and, being written second, replace any same-named link.
+    realRoot = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
+    for sub in ("bin", "lib/llvm/bin"):
+        realDir = realRoot / sub
+        if realDir.is_dir():
+            (root / sub).mkdir(parents=True, exist_ok=True)
+            for entry in realDir.iterdir():
+                if entry.is_file() and os.access(entry, os.X_OK):
+                    (root / sub / entry.name).symlink_to(entry)
     for relative, body in (
+        ("bin/offload-arch", f"echo {arch}"),
+        ("lib/llvm/bin/offload-arch", f"echo {arch}"),
         ("bin/rocm_agent_enumerator", f"echo {arch}"),
         ("lib/llvm/bin/amdgpu-arch", f"echo {arch}"),
         ("bin/rocminfo", f'echo "  Name:                    {arch}"'),
     ):
         tool = root / relative
         tool.parent.mkdir(parents=True, exist_ok=True)
+        tool.unlink(missing_ok=True)
         tool.write_text(f"#!/bin/sh\n{body}\n")
         tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    (root / ".info").mkdir(parents=True, exist_ok=True)
+    (root / ".info" / "version").write_text("7.2.4\n", encoding="utf-8")
     return root
 
 
@@ -3637,10 +3654,13 @@ def test_the_generators_build_for_the_architecture_the_device_reported(
     The gfx1250 case is the regression fence: naming the architecture must not
     change what an ordinary architecture builds."""
     out = tmp_path / "kernel.s"
+    # PREPEND, do not replace: the generator also imports rocisa, which an uninstalled
+    # tree supplies through the caller's PYTHONPATH. Erasing it hides rocisa from the child.
     env = dict(
         os.environ,
         ROCM_PATH=str(_rocmShimReporting(tmp_path, reported)),
-        PYTHONPATH=str(_TENSILELITE),
+        PYTHONPATH=os.pathsep.join(
+            p for p in (str(_TENSILELITE), os.environ.get("PYTHONPATH", "")) if p),
     )
 
     result = subprocess.run(
@@ -4018,6 +4038,23 @@ def test_overrides_do_not_outlive_the_build_that_asked_for_them(monkeypatch, tar
     assert second[ISA_GFX1250].asmCaps[CAP_FP4_32X16] is True
 
 
+@pytest.mark.parametrize("target", [
+    "gfx1251",
+    "gfx1251:xnack+",
+    "gfx1251:xnack-",
+    "gfx1251:xnack-:sramecc+[cu=64]",
+])
+def test_no_gfx1251_spelling_overrides_the_probed_memory_type(monkeypatch, target):
+    """gfx1251 has no strict stepping, so the probe alone answers MTypeNC and a
+    qualifier or predicate on the name must not reach gfx1250-strict's delta."""
+    _withSharedCacheBackend(monkeypatch)
+    from tensilelite.Common.Capabilities import applyArchCapOverrides, makeIsaInfoMap
+
+    iim = makeIsaInfoMap([ISA_GFX1251], "/stand-in/amdclang++")
+    applyArchCapOverrides(iim, [target])
+    assert iim[ISA_GFX1251].archCaps["MTypeNC"] is False
+
+
 # ---------------------------------------------------------------------------
 # The xnack qualifier on the two paths that carry a build's identity onward:
 # the argument handed to the re-spawned TensileCreateLibrary, and the benchmark
@@ -4331,6 +4368,8 @@ def test_config_allows_two_entries_with_the_same_effective_capabilities():
     ("gfx1250:xnack-", False),
     ("gfx1250-strict", True),
     ("gfx1250-strict:xnack-:sramecc+[cu=64]", True),
+    ("gfx1251", False),
+    ("gfx1251:xnack+", False),
 ])
 def test_streamk_fences_follow_target_memory_types(gfx1250_cxx, target, mtype_nc, caps_from_map):
     """Exercise both channels that carry a shared-ISA target into the real writer."""
@@ -4353,16 +4392,17 @@ def test_streamk_fences_follow_target_memory_types(gfx1250_cxx, target, mtype_nc
         assert src.count("// acquire: wait for global_inv") == len(invalidations)
 
 
+@pytest.mark.parametrize("isa", [ISA_GFX1250, ISA_GFX1251], ids=[GFX1250, GFX1251])
 @pytest.mark.parametrize("mtype_nc", [None, True, False], ids=["missing", "nc", "coherent"])
-def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc):
+def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc, isa):
     from types import SimpleNamespace
     import rocisa
     from tensilelite.Components.StreamK import StreamKMemoryOrderingDevScopeFences
 
     caps = {} if mtype_nc is None else {"MTypeNC": mtype_nc}
     writer = SimpleNamespace(states=SimpleNamespace(archCaps=caps))
-    rocisa.rocIsa.getInstance().init(ISA_GFX1250, str(gfx1250_cxx), False)
-    rocisa.rocIsa.getInstance().setKernel(ISA_GFX1250, 32)
+    rocisa.rocIsa.getInstance().init(isa, str(gfx1250_cxx), False)
+    rocisa.rocIsa.getInstance().setKernel(isa, 32)
     ordering = StreamKMemoryOrderingDevScopeFences()
     release = str(ordering.releaseFence(writer))
     acquire = str(ordering.acquireFence(writer))
@@ -4377,7 +4417,7 @@ def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc):
     assert acquire.index("global_inv") < acquire.index("s_wait_loadcnt 0")
 
 
-@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+"])
+@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+", "gfx1251:xnack+"])
 def test_the_asan_xnack_mode_is_registered_as_a_spec_of_its_own(spec):
     """Nothing in Python writes these, which is exactly why they need pinning.
 

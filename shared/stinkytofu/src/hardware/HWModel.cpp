@@ -92,10 +92,6 @@ constexpr HWModel kGfx1250Model = {
             .transToNonCoreSide = 1,
             .maxSlotBudget = 18,
         },
-    .tensor =
-        {
-            .vNopAfterTensorOp = true,
-        },
     .hazards =
         {
             .rules = kCdna5HazardRules,

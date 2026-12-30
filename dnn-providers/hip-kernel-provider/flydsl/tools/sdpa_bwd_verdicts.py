@@ -430,8 +430,17 @@ SMALL_SQ_MAX = {"dq": 128, "dkdv": 128}
 
 
 def _small_sq(spec):
-    """Whether @p spec is a gfx11-generic small-Sq row: head-dim tile 16 with the 16-row query tile (``block_m`` of dQ,
-    ``block_q`` of dK/dV), which the engine selects only at short query lengths."""
+    """Whether @p spec is a small-Sq row (gfx11 head-dim 16 with 16-row query tile, or CDNA9
+    head-dim 256 4-wave bn32 dQ twin), which the engine selects only at short query lengths.
+    """
+    if (
+        spec.arch in ("gfx942", "gfx90a")
+        and spec.kernel == "dq"
+        and spec.tile == 256
+        and spec.num_waves == 4
+        and spec.block_n == 32
+    ):
+        return True
     if spec.arch != "gfx11-generic" or spec.tile != 16:
         return False
     return (spec.kernel == "dkdv" and spec.block_q == 16) or (
@@ -479,13 +488,43 @@ def selection_from_reference(rows, model):
     for row in rows:
         spec = Spec.parse(row["spec"])
         assert spec.arch == model.arch, (row["spec"], model.arch)
-        if spec.bias_f32 or spec.u2 or _small_sq(spec):
+        if (
+            spec.bias_f32
+            or spec.u2
+            or spec.sink
+            or spec.split_q
+            or spec.split_kv
+            or spec.schedule is not None
+            or (
+                spec.arch == "gfx90a"
+                and spec.kernel == "dq"
+                and spec.dtype == "fp32"
+                and spec.tile == 256
+                and spec.block_m == 16
+            )
+            or _small_sq(spec)
+        ):
             continue
         if spec.kernel == "dq" and spec.store_db == 0:
             nulls.add((spec.dtype, spec.tile, spec.dropout, spec.padded))
     for row in rows:
         spec, h = Spec.parse(row["spec"]), row["hash"]
-        if spec.bias_f32 or spec.u2 or _small_sq(spec):
+        if (
+            spec.bias_f32
+            or spec.u2
+            or spec.sink
+            or spec.split_q
+            or spec.split_kv
+            or spec.schedule is not None
+            or (
+                spec.arch == "gfx90a"
+                and spec.kernel == "dq"
+                and spec.dtype == "fp32"
+                and spec.tile == 256
+                and spec.block_m == 16
+            )
+            or _small_sq(spec)
+        ):
             continue
         pad = spec.padded
         if spec.kernel == "prep":

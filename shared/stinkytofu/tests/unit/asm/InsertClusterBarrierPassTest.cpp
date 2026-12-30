@@ -3319,6 +3319,56 @@ TEST_F(InsertClusterBarrierPassTest, SplitWaveLoopPostsSignalOnlyOnWave0Copy) {
     EXPECT_GT(findLabel("label_Inside"), -1) << "the original label stays in wave 0";
 }
 
+// The labels the pass inserts are named from the input alone, so the same
+// kernel always gives the same assembly text. A random suffix made builds
+// irreproducible and codegen comparisons flaky. A label already in the
+// function holds the first number a run would hand out, so the numbering has to
+// start past it; a second run on the same function has to do the same.
+TEST_F(InsertClusterBarrierPassTest, InsertedLabelNamesAreDeterministic) {
+    auto buildAndRun = [&]() {
+        am.clear();
+        func = std::make_unique<Function>("cluster_barrier_test");
+        setFunctionArch(*func, arch);
+        bb = func->createBasicBlock("label_LoopBeginL");
+        func->setGemmTileConfig(config);
+
+        appendGsu1Preheader();
+        openLoop();
+        createWMMA(48, 0, 8);
+        createGuardedBranch(GFX::s_cbranch_scc1, /*sgpr=*/93, "label_Inside");
+        createWMMA(56, 8, 16);
+        createLabel("label_Inside");
+        appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        createWMMA(64, 16, 24);
+        closeLoop();
+        createLabel("label_skipCBPreSignal_LCL_0");
+
+        runPass(/*rule3SignalLeadCycles=*/0, /*splitWaveLoop=*/true);
+        runPass(/*rule3SignalLeadCycles=*/0, /*splitWaveLoop=*/true);
+        return blockListing(*bb);
+    };
+
+    const std::string first = buildAndRun();
+    const std::string second = buildAndRun();
+    EXPECT_EQ(first, second) << "same input, different output:\n--- first:" << first
+                             << "\n--- second:" << second;
+
+    std::unordered_map<std::string, int> definitions;
+    bool sawSkipLabel = false;
+    for (IRBase& ir : *bb) {
+        if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
+        auto* inst = cast<StinkyInstruction>(&ir);
+        if (!isLabel(*inst)) continue;
+        const auto* labelData = inst->getModifier<LabelData>();
+        if (labelData == nullptr) continue;
+        ++definitions[labelData->label];
+        if (labelData->label.rfind(kWaveGateLabelPrefix, 0) == 0) sawSkipLabel = true;
+    }
+    EXPECT_TRUE(sawSkipLabel) << "the input must exercise the inserted labels:" << first;
+    for (const auto& [name, count] : definitions)
+        EXPECT_EQ(count, 1) << name << " is defined more than once:" << first;
+}
+
 // HalfPLR and ExpandPointerSwap emit several copies inside one LoopBegin.
 // They fall through, and each copy has its own workgroup barrier plus
 // tensor_load. The cluster handshake goes on the first trigger of that loop.
@@ -3407,6 +3457,126 @@ TEST_F(InsertClusterBarrierPassTest, ReducedLoopSpacesItsSecondHandshakeAwayFrom
             /*streamKMulticast=*/false, /*pgrValue=*/1,
             /*reduceClusterBarrierPerLoop=*/true);
     EXPECT_EQ(blockListing(*bb), once) << "the cycle-spaced reduction must be idempotent";
+}
+
+// Waves of one workgroup run a WmmaHiPrecPhase clone and its original side by side, so both
+// must handshake at the same triggers even when their schedules differ. The clone comes first
+// here, as in a real kernel, and on its own it would pick the later trigger.
+TEST_F(InsertClusterBarrierPassTest, ReducedPhaseCloneReusesTheOriginalLoopsPicks) {
+    auto appendLoop = [&](const char* head, int leadIn, int between) {
+        createLabel(head);
+        for (int i = 0; i < leadIn; ++i) createWMMA(80, 8, 16);
+        StinkyInstruction* early = appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        for (int i = 0; i < between; ++i) createWMMA(88, 16, 24);
+        StinkyInstruction* late = appendHandshake(/*loadS0=*/48, /*loadS1=*/52);
+        createWMMA(96, 24, 32);
+        createGuardedBranch(GFX::s_cbranch_scc1, /*sgpr=*/91, "label_TestLoopEnd");
+        createGuardedBranch(GFX::s_cbranch_scc0, /*sgpr=*/92, head);
+        return std::make_pair(early, late);
+    };
+    appendGsu1Preheader();
+    const auto clone =
+        appendLoop("label_WmmaHiPrecPhase_0_label_TestLoop", /*leadIn=*/0, /*between=*/100);
+    const auto original = appendLoop("label_TestLoop", /*leadIn=*/100, /*between=*/0);
+    createLabel("label_TestLoopEnd");
+    createWMMA(8, 0, 8);
+
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+    EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(original.first)) << blockListing(*bb);
+    EXPECT_FALSE(isImmediatelyPrecededByClusterBarrierWait(original.second)) << blockListing(*bb);
+    EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(clone.first)) << blockListing(*bb);
+    EXPECT_FALSE(isImmediatelyPrecededByClusterBarrierWait(clone.second)) << blockListing(*bb);
+}
+
+// The clone and its original each have two workgroup barriers and one handshake, but at different
+// barriers. That is safe while each signal goes ahead of every barrier the other loop reaches after
+// its wait. It hangs when the original loop needs its first barrier before it can signal: the clone
+// waits for that signal in front of the same barrier.
+TEST_F(InsertClusterBarrierPassTest, PhaseCloneAndOriginalMustBeAbleToHandshakeTogether) {
+    auto build = [&](int wmmasBetweenBarriers, bool cloneHasHandshake) {
+        SetUp();
+        auto plainBarrier = [&] {
+            createBarrierSignal(kWorkgroupBarrierId);
+            createBarrierWait(kWorkgroupBarrierId);
+        };
+        auto close = [&](const char* head) {
+            createWMMA(96, 24, 32);
+            createGuardedBranch(GFX::s_cbranch_scc1, /*sgpr=*/91, "label_TestLoopEnd");
+            createGuardedBranch(GFX::s_cbranch_scc0, /*sgpr=*/92, head);
+        };
+        appendGsu1Preheader();
+        createLabel("label_WmmaHiPrecPhase_0_label_TestLoop");
+        for (int i = 0; i < 40; ++i) createWMMA(80, 8, 16);
+        if (cloneHasHandshake)
+            appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        else
+            plainBarrier();
+        plainBarrier();
+        close("label_WmmaHiPrecPhase_0_label_TestLoop");
+
+        createLabel("label_TestLoop");
+        for (int i = 0; i < 40; ++i) createWMMA(80, 8, 16);
+        plainBarrier();
+        for (int i = 0; i < wmmasBetweenBarriers; ++i) createWMMA(88, 16, 24);
+        appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        close("label_TestLoop");
+        createLabel("label_TestLoopEnd");
+        createWMMA(8, 0, 8);
+    };
+    build(/*wmmasBetweenBarriers=*/0, /*cloneHasHandshake=*/true);
+    runPass();
+    EXPECT_EQ(clusterBarrierCounts().first, 3) << blockListing(*bb);
+
+    for (const bool reduce : {false, true}) {
+        auto run = [&] {
+            runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+                    /*streamKMulticast=*/false, /*pgrValue=*/1,
+                    /*reduceClusterBarrierPerLoop=*/reduce);
+        };
+        build(/*wmmasBetweenBarriers=*/40, /*cloneHasHandshake=*/true);
+        EXPECT_DEATH(run(), "cannot hand shake with each other");
+        build(/*wmmasBetweenBarriers=*/0, /*cloneHasHandshake=*/false);
+        EXPECT_DEATH(run(), "cannot hand shake with each other");
+    }
+}
+
+// The same check on handshakes written by hand: B is a workgroup barrier, s and w are the cluster
+// signal and wait.
+TEST_F(InsertClusterBarrierPassTest, PhaseCloneHandshakeOrderRules) {
+    auto run = [&](const std::string& clone, const std::string& original) {
+        SetUp();
+        auto loop = [&](const std::string& body, const char* head) {
+            createLabel(head);
+            for (const char c : body) {
+                createWMMA(80, 8, 16);
+                if (c == 'B') {
+                    createBarrierSignal(kWorkgroupBarrierId);
+                    createBarrierWait(kWorkgroupBarrierId);
+                } else if (c == 's') {
+                    createBarrierSignal(kClusterBarrierId);
+                } else {
+                    createBarrierWait(kClusterBarrierId);
+                }
+            }
+            createGuardedBranch(GFX::s_cbranch_scc0, /*sgpr=*/92, head);
+        };
+        loop(clone, "label_WmmaHiPrecPhase_0_label_TestLoop");
+        loop(original, "label_TestLoop");
+        runPass();
+    };
+    const char* error = "cannot hand shake with each other";
+    run("swBB", "swBB");
+    run("swBB", "sBwB");
+    // The original loop signals behind its first barrier, and the clone waits in front of it.
+    EXPECT_DEATH(run("swBB", "BswB"), error);
+    EXPECT_DEATH(run("BswB", "swBB"), error);
+    // The clone sends its second signal behind one barrier. A wave in the original loop can be
+    // behind that barrier too and still in front of its first wait, so the cluster barrier could
+    // complete twice for it.
+    EXPECT_DEATH(run("swBsBwB", "sBwBswB"), error);
+    EXPECT_DEATH(run("sBwBswB", "swBsBwB"), error);
 }
 
 TEST_F(InsertClusterBarrierPassTest, LaterUnrollLoopCopiesEachGetClusterHandshakeWhenKnobOff) {

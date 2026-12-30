@@ -33,6 +33,8 @@ bool isUnwrittenSentinelValue(const Value& value) {
         return std::isinf(value.real()) && std::isinf(value.imag());
     else if constexpr (Tag::type == ScalarType::Int4)
         return value == -8;
+    else if constexpr (Tag::type == ScalarType::UInt4)
+        return value == 15;
     else if constexpr (info.category == ScalarCategory::SignedInteger)
         return value == std::numeric_limits<Value>::lowest();
     else if constexpr (info.category == ScalarCategory::UnsignedInteger)

@@ -90,11 +90,16 @@ void expectGoldenDevice(const DeviceProperties& device, const std::string& line)
 {
     EXPECT_EQ(device.gcnArchName, "gfx950") << line;
     EXPECT_EQ(device.warpSize, 64) << line;
-    EXPECT_EQ(device.multiProcessorCount, 256) << line;
+    EXPECT_EQ(device.multiProcessorCount, 32) << line;
     EXPECT_EQ(device.totalGlobalMem, 309220868096ULL) << line;
     EXPECT_EQ(device.memoryBusWidth, 8192) << line;
     EXPECT_EQ(device.memoryClockRate, 1900000) << line;
     EXPECT_EQ(device.sharedMemPerBlock, 163840U) << line;
+    EXPECT_EQ(device.clockRate, 2200000) << line;
+    EXPECT_EQ(device.l2CacheSize, 4194304) << line;
+    EXPECT_EQ(device.regsPerBlock, 32768) << line;
+    EXPECT_EQ(device.xcdCount, 8) << line;
+    EXPECT_EQ(device.physicalMultiProcessorCount, 256) << line;
 }
 
 constexpr const char* GRAPH_CONTENT
@@ -115,8 +120,8 @@ constexpr const char* D3 = "b3000000-0000-4000-8000-000000000003";
 
 TEST(TestWinnerLineGolden, TheLineVersionsAreTheOnesTheReducerAccepts)
 {
-    EXPECT_EQ(detail::WINNER_LINE_FORMAT_VERSION, 2) << UPDATE_REDUCER;
-    EXPECT_EQ(detail::WINNER_LINE_SLOTTED_FORMAT_VERSION, 3) << UPDATE_REDUCER;
+    EXPECT_EQ(detail::WINNER_LINE_FORMAT_VERSION, 4) << UPDATE_REDUCER;
+    EXPECT_EQ(detail::WINNER_LINE_SLOTTED_FORMAT_VERSION, 5) << UPDATE_REDUCER;
 }
 
 TEST(TestWinnerLineGolden, TheSdkReaderDecodesEveryGoldenLineToTheExpectedFields)
@@ -134,19 +139,19 @@ TEST(TestWinnerLineGolden, TheSdkReaderDecodesEveryGoldenLineToTheExpectedFields
         expectGoldenDevice(decoded.back()->key.device.properties(), line);
     }
 
-    // v2: a whole-graph record.
+    // v4: a whole-graph record.
     EXPECT_TRUE(decoded[0]->key.slot.empty());
     EXPECT_FALSE(decoded[0]->program.has_value());
     expectRanking(decoded[0]->record, {{K1, P1, D1, 1.5}, {K2, P1, D1, 2.25}}, lines[0]);
 
-    // v3: one slot record per slot.
+    // v5: one slot record per slot.
     EXPECT_EQ(decoded[1]->key.slot, "dkdv");
     EXPECT_FALSE(decoded[1]->program.has_value());
     expectRanking(decoded[1]->record, {{K3, P2, D2, 0.5}, {K4, P2, D2, 0.75}}, lines[1]);
     EXPECT_EQ(decoded[2]->key.slot, "dq");
     expectRanking(decoded[2]->record, {{K5, P3, D3, 1.25}}, lines[2]);
 
-    // v3: the program line, which ranks nothing.
+    // v5: the program line, which ranks nothing.
     ASSERT_TRUE(decoded[3]->program.has_value());
     const auto& program = *decoded[3]->program;
     ASSERT_EQ(program.picks.size(), 2U);

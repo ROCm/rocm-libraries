@@ -123,6 +123,7 @@ TOPOLOGIES = (
     "add_relu",  # conv -> add(residual) -> relu
     "bias_add_relu",  # conv -> bias -> add(residual) -> relu
     "act_add",  # conv -> relu -> add(residual)
+    "scaled_res_add_bias_relu",  # conv -> mul(z, alpha2) -> add -> add(bias) -> relu
 )
 FUSED = TOPOLOGIES[1:]
 BUNDLE_DIR = {
@@ -133,9 +134,10 @@ BUNDLE_DIR = {
     "add_relu": ("ConvolutionFwdPointwise", "Variant4"),
     "bias_add_relu": ("ConvolutionFwdPointwise", "Variant5"),
     "act_add": ("ConvolutionFwdPointwise", "Variant6"),
+    "scaled_res_add_bias_relu": ("ConvolutionFwdPointwise", "Variant7"),
 }
-HAS_BIAS = ("bias_act", "scale_bias_act", "bias_add_relu")
-HAS_SCALE = ("scale_bias_act",)
+HAS_BIAS = ("bias_act", "scale_bias_act", "bias_add_relu", "scaled_res_add_bias_relu")
+HAS_SCALE = ("scale_bias_act", "scaled_res_add_bias_relu")
 HAS_ACT_PLACEHOLDERS = ("act", "bias_act")  # other fused topologies fix relu_fwd
 
 # Per-level ceilings for each case: (FLOP, bytes of fp32 x + w + y). None = unbounded.
@@ -168,6 +170,7 @@ DEFAULTS = dict(
     bias_t=None,
     bias_first=False,  # F25
     scale="const",  # F27: const | runtime | channel
+    scale_val=None,
     conv_y_virtual=True,  # F30
     inter_t=None,  # F31: virtual intermediate type; None resolves
     override=False,  # F35: is_override_shape_enabled
@@ -324,7 +327,7 @@ def canon(c):
 
 
 def short_hash(c):
-    return hashlib.sha1(canon(c).encode()).hexdigest()[:6]
+    return hashlib.sha1(canon(c).encode(), usedforsecurity=False).hexdigest()[:6]
 
 
 # --------------------------------------------------------------------------
@@ -363,7 +366,7 @@ def probe_reasons(c):
     if "X3" in c["ids"]:
         why.append("F18 64-bit indexing")
     topo = c["topo"]
-    if topo in ("scale_bias_act", "add_relu", "bias_add_relu", "act_add"):
+    if topo in UNEXECUTED_TOPOLOGIES:
         why.append("F27-F29 topology")
     if topo in HAS_ACT_PLACEHOLDERS:
         if c["act"] in PROBE_ACTS:
@@ -999,7 +1002,11 @@ E_SHAPES = {
 # or a tensor feature does not depend on the geometry class (T1, T4).
 # --------------------------------------------------------------------------
 
-UNEXECUTED_TOPOLOGIES = ("scale_bias_act", "add_relu", "bias_add_relu", "act_add")
+UNEXECUTED_TOPOLOGIES = (
+    "scale_bias_act",
+    "add_relu",
+    "act_add",
+)
 # Geometry classes added from the corpus analysis and the engine review (plan
 # section 3.1), and their L forms.
 GEOMETRY_CLASS_SHAPES = tuple(f"{p}{i}" for p in "SL" for i in range(24, 63))
@@ -1012,7 +1019,7 @@ TRIMS = {
         trigger="an engine executes the activation: add it to EXECUTED_ACTS",
     ),
     "T9": dict(
-        product="comprehensive and full: plain repeats of the four fused topologies no engine executes",
+        product="comprehensive and full: plain repeats of the three fused topologies no engine executes",
         trigger="an engine executes the topology: remove it from UNEXECUTED_TOPOLOGIES",
     ),
     "T11": dict(

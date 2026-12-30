@@ -38,6 +38,7 @@
 
 #include <sstream>
 #include <string>
+#include "DeviceTestUtils.hpp"
 
 TEST(Predicates, ArithmeticIntensity)
 {
@@ -98,9 +99,7 @@ TEST(Predicates, WorkgroupMappingXCCCheck_DeviceQueryIsEvaluationOnly)
     // value[0] == -1 skips the check, so evaluation does not need a device either.
     EXPECT_TRUE(skipped(problem));
 
-    int        deviceCount = 0;
-    hipError_t deviceErr   = hipGetDeviceCount(&deviceCount);
-    if(deviceErr != hipSuccess || deviceCount == 0)
+    if(TensileLite::TestUtils::deviceCountOrFail() == 0)
     {
         EXPECT_THROW(checked(problem), std::runtime_error);
         return;
@@ -312,10 +311,14 @@ TEST(Predicates, BufferStoreOffsetLimitCheck_NarrowOutputUsesItsOwnWidth)
 // PrefetchGL2SAddr kernel, which lives in one 32-bit VGPR. A lane covers one
 // row of the perpendicular extent (DepthU along K for TLU, MacroTile *
 // ClusterDim along the free dimension otherwise) plus one coalesced element.
+// The byte offset is signed, so it must fit in 31 bits. The overflowing sizes
+// below stay under 2^32 bytes unless noted, so an unsigned limit fails these tests.
 // ----------------------------------------------------------------------------
 
 namespace
 {
+    constexpr size_t GL2_OFFSET_BYTE_LIMIT = 2147483648ull;
+
     TensileLite::ContractionProblemGemm gl2Problem(bool             transA,
                                                    bool             transB,
                                                    rocisa::DataType type,
@@ -355,6 +358,72 @@ namespace
     }
 }
 
+TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_ByteOffsetIsSigned)
+{
+    using namespace TensileLite;
+    // AIHPBLAS-6278, TN bf16 M 944 N 2288 on MT 256x288, DepthU 128, ClusterDim
+    // [2, 4]: B's cluster spans 1152 rows of ldb = K. K 1024544 page-faulted: the
+    // offset fits in 32 bits, but its sign bit is set.
+    constexpr size_t                  m = 944, n = 2288;
+    constexpr size_t                  fits = 932877, over = fits + 1, reported = 1024544;
+    GL2PrefetchSAddrCheckPacket const packet{false, false, 128, 128, 256 * 2, 288 * 4};
+    static_assert((1151 * fits + 127) * 2 < GL2_OFFSET_BYTE_LIMIT, "last K that fits");
+    static_assert((1151 * over + 127) * 2 >= GL2_OFFSET_BYTE_LIMIT, "first K that does not");
+    static_assert((1151 * reported + 127) * 2 < 4294967296ull, "fits an unsigned offset");
+
+    auto accepts = [&](size_t k) {
+        return gl2Check(packet, gl2Problem(true, false, rocisa::DataType::BFloat16, m, n, k, k, k));
+    };
+    EXPECT_TRUE(accepts(fits));
+    EXPECT_FALSE(accepts(over));
+    EXPECT_FALSE(accepts(reported));
+}
+
+TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_ExactLimits)
+{
+    using Check = TensileLite::Predicates::Contraction::GL2PrefetchSAddrOffsetLimitCheck;
+    // One-byte elements: the byte limit, 2^31, decides.
+    EXPECT_TRUE(Check::offsetFits(0x7FFFFFFFull, 1.0f));
+    EXPECT_FALSE(Check::offsetFits(0x80000000ull, 1.0f));
+    // FP4: 2^32 elements are 2^31 bytes, so both limits fall on the same element.
+    EXPECT_TRUE(Check::offsetFits(0xFFFFFFFFull, 0.5f));
+    EXPECT_FALSE(Check::offsetFits(0x100000000ull, 0.5f));
+}
+
+TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_SwizzledPrefetchesWholeBlocks)
+{
+    using namespace TensileLite;
+    // TN bf16 on a 64x128 cluster footprint, DepthU 128. N 113 leaves one row in B's
+    // last 16-row block, but the kernel prefetches the whole block's 4096-byte slice.
+    constexpr size_t            m = 64, k = 9586976;
+    GL2PrefetchSAddrCheckPacket packet{false, false, 128, 128, 64, 128};
+    static_assert(k * 2 % 64 == 0, "K needs no padding");
+    static_assert((112 * k + 127) * 2 < GL2_OFFSET_BYTE_LIMIT, "row 112 alone fits");
+    static_assert((112 * k + 16 * 128 - 1) * 2 >= GL2_OFFSET_BYTE_LIMIT, "its block does not");
+
+    auto accepts = [&](size_t n, size_t kSize, bool swizzled) {
+        auto problem
+            = gl2Problem(true, false, rocisa::DataType::BFloat16, m, n, kSize, kSize, kSize);
+        problem.setSwizzleTensorB(swizzled);
+        return gl2Check(packet, problem);
+    };
+    EXPECT_TRUE(accepts(113, k, false));
+    EXPECT_FALSE(accepts(113, k, true));
+    EXPECT_TRUE(accepts(112, k, true)); // the last block starts at row 96
+
+    // K is padded to 32 bf16 elements, which alone can cross the limit.
+    constexpr size_t kUnpadded = k - 31;
+    static_assert((112 * kUnpadded + 16 * 128 - 1) * 2 < GL2_OFFSET_BYTE_LIMIT, "unpadded K fits");
+    EXPECT_FALSE(accepts(113, kUnpadded, true));
+
+    // A takes the same path.
+    auto problem = gl2Problem(true, false, rocisa::DataType::BFloat16, 113, 64, k, k, k);
+    GL2PrefetchSAddrCheckPacket packetA{false, false, 128, 128, 128, 64};
+    EXPECT_TRUE(gl2Check(packetA, problem));
+    problem.setSwizzleTensorA(true);
+    EXPECT_FALSE(gl2Check(packetA, problem));
+}
+
 TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_ClusterDimWidensFootprint)
 {
     using namespace TensileLite;
@@ -362,9 +431,9 @@ TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_ClusterDimWidensFootprint)
     // MacroTile0 256 one tile spans 255 * K elements, which fits; a 4-wide cluster
     // prefetches 1024 rows, which does not. BufferLoadOffsetLimitCheck only
     // counts the 256 rows of one tile.
-    constexpr size_t k = 2200000;
-    static_assert((1023 * k + 255) * 2 >= 4294967296ull, "cluster footprint overflows");
-    static_assert((255 * k + 255) * 2 < 4294967296ull, "single-tile footprint fits");
+    constexpr size_t k = 1500000;
+    static_assert((1023 * k + 255) * 2 >= GL2_OFFSET_BYTE_LIMIT, "cluster footprint overflows");
+    static_assert((255 * k + 255) * 2 < GL2_OFFSET_BYTE_LIMIT, "single-tile footprint fits");
     auto problem = gl2Problem(true, false, rocisa::DataType::BFloat16, 4096, 4096, k, k, k);
 
     EXPECT_FALSE(gl2Check({false, false, 256, 256, 256 * 4, 256}, problem));
@@ -376,8 +445,9 @@ TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_FreeEdgeClampsFootprint)
     using namespace TensileLite;
     // The kernel clamps the free-dimension rows to the tensor edge, so with only
     // 512 rows of M the 1024-row cluster footprint costs 511 rows.
-    constexpr size_t k = 2200000;
-    static_assert((511 * k + 255) * 2 < 4294967296ull, "clamped footprint fits");
+    constexpr size_t k = 1500000;
+    static_assert((1023 * k + 255) * 2 >= GL2_OFFSET_BYTE_LIMIT, "unclamped footprint overflows");
+    static_assert((511 * k + 255) * 2 < GL2_OFFSET_BYTE_LIMIT, "clamped footprint fits");
     auto problem = gl2Problem(true, false, rocisa::DataType::BFloat16, 512, 4096, k, k, k);
 
     EXPECT_TRUE(gl2Check({false, false, 256, 256, 256 * 4, 256}, problem));
@@ -388,34 +458,41 @@ TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_TluSpansDepthUEvenPastK)
     using namespace TensileLite;
     // NN bf16: A's perpendicular extent runs along K with stride lda = M. The
     // kernel walks all DepthU rows whatever K is, so K = 64 does not shrink it.
-    constexpr size_t m = 9000000;
-    static_assert((255 * m + 255) * 2 >= 4294967296ull, "DepthU 256 overflows");
-    static_assert((127 * m + 255) * 2 < 4294967296ull, "DepthU 128 fits");
+    constexpr size_t m = 6000000;
+    static_assert((255 * m + 255) * 2 >= GL2_OFFSET_BYTE_LIMIT, "DepthU 256 overflows");
+    static_assert((127 * m + 255) * 2 < GL2_OFFSET_BYTE_LIMIT, "DepthU 128 fits");
     auto problem = gl2Problem(false, false, rocisa::DataType::BFloat16, m, 256, 64, m, 64);
 
     EXPECT_FALSE(gl2Check({true, false, 256, 256, 256, 256}, problem));
     EXPECT_TRUE(gl2Check({true, false, 128, 256, 256, 256}, problem));
 }
 
-TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_Fp4ElementCountMustFit)
+TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_Fp4ElementCountIsUnsigned)
 {
     using namespace TensileLite;
-    // The kernel forms the offset in elements before halving it for FP4, so an
-    // element count past 2^32 wraps even when the byte offset would fit.
-    constexpr size_t m = 20000000;
-    static_assert(255 * m + 255 >= 4294967296ull, "element offset overflows");
-    static_assert((255 * m + 255) / 2 < 4294967296ull, "byte offset alone fits");
-    auto problem = gl2Problem(false, false, rocisa::DataType::Float4, m, 256, 64, m, 64);
+    // The kernel forms the offset in elements with unsigned math before halving it
+    // for FP4, so an element count between 2^31 and 2^32 is fine; past 2^32 it wraps.
+    constexpr size_t fits = 16000000, over = 20000000;
+    static_assert(255 * fits + 255 >= 2147483648ull, "element offset needs all 32 bits");
+    static_assert(255 * fits + 255 < 4294967296ull, "element offset fits");
+    static_assert(255 * over + 255 >= 4294967296ull, "element offset overflows");
 
-    EXPECT_FALSE(gl2Check({true, false, 256, 256, 256, 256}, problem));
+    auto accepts = [](size_t m) {
+        return gl2Check({true, false, 256, 256, 256, 256},
+                        gl2Problem(false, false, rocisa::DataType::Float4, m, 256, 64, m, 64));
+    };
+    EXPECT_TRUE(accepts(fits));
+    EXPECT_FALSE(accepts(over));
 }
 
 TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_ChecksB)
 {
     using namespace TensileLite;
     // NT bf16: B is TLU along K with stride ldb = N; A is small.
-    constexpr size_t n = 9000000;
-    auto problem       = gl2Problem(false, true, rocisa::DataType::BFloat16, 256, n, 64, 256, n);
+    constexpr size_t n = 6000000;
+    static_assert((255 * n + 255) * 2 >= GL2_OFFSET_BYTE_LIMIT, "DepthU 256 overflows");
+    static_assert((127 * n + 255) * 2 < GL2_OFFSET_BYTE_LIMIT, "DepthU 128 fits");
+    auto problem = gl2Problem(false, true, rocisa::DataType::BFloat16, 256, n, 64, 256, n);
 
     EXPECT_FALSE(gl2Check({true, true, 256, 256, 256, 256}, problem));
     EXPECT_TRUE(gl2Check({true, true, 256, 128, 256, 256}, problem));
@@ -427,10 +504,10 @@ TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_ScalesStepByFullFreeSize)
     // TN: A is K-contiguous, so its offset stays inside one cluster's 256 rows.
     // The scales are K-block-major whatever A's layout: DepthU 256 / MIK 128 is
     // two scale rows of M * mxUnit(128 / 32 = 4) e8s, plus the cluster's 1024.
-    constexpr size_t big   = 1100000000;
-    constexpr size_t small = 1000000000;
-    static_assert(4 * big + 1023 >= 4294967296ull, "scale offset overflows");
-    static_assert(4 * small + 1023 < 4294967296ull, "scale offset fits");
+    constexpr size_t big   = 600000000;
+    constexpr size_t small = 500000000;
+    static_assert(4 * big + 1023 >= GL2_OFFSET_BYTE_LIMIT, "scale offset overflows");
+    static_assert(4 * small + 1023 < GL2_OFFSET_BYTE_LIMIT, "scale offset fits");
 
     GL2PrefetchSAddrCheckPacket packet{false, false, 256, 256, 256, 256, 256, 128, 32, 0, 1, 1};
 
@@ -452,8 +529,9 @@ TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_MXSBUsesN)
 {
     using namespace TensileLite;
     // NN: B is K-contiguous; its scales step by N.
-    constexpr size_t n = 1100000000;
-    auto problem       = gl2Problem(false, false, rocisa::DataType::BFloat16, 256, n, 64, 256, 64);
+    constexpr size_t n = 600000000;
+    static_assert(4 * n + 1023 >= GL2_OFFSET_BYTE_LIMIT, "scale offset overflows");
+    auto problem = gl2Problem(false, false, rocisa::DataType::BFloat16, 256, n, 64, 256, 64);
 
     EXPECT_FALSE(gl2Check({true, false, 256, 256, 256, 256, 256, 128, 0, 32, 1, 1}, problem));
     EXPECT_TRUE(gl2Check({true, false, 256, 256, 256, 256, 256, 128, 32, 0, 1, 1}, problem))
@@ -465,9 +543,9 @@ TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_SparseUsesCompressedStride)
     using namespace TensileLite;
     // TT bf16: A's rows step by lda = K dense, but by K / 2 once compressed. B
     // is TLU with ldb = N, so it stays small.
-    constexpr size_t k = 10000000;
-    static_assert((255 * k + 255) * 2 >= 4294967296ull, "dense stride overflows");
-    static_assert((255 * (k / 2) + 255) * 2 < 4294967296ull, "compressed stride fits");
+    constexpr size_t k = 6000000;
+    static_assert((255 * k + 255) * 2 >= GL2_OFFSET_BYTE_LIMIT, "dense stride overflows");
+    static_assert((255 * (k / 2) + 255) * 2 < GL2_OFFSET_BYTE_LIMIT, "compressed stride fits");
     GL2PrefetchSAddrCheckPacket packet{false, true, 256, 256, 256, 256};
 
     auto problem = gl2Problem(true, true, rocisa::DataType::BFloat16, 4096, 256, k, k, 256);
@@ -481,10 +559,10 @@ TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_TluMetadataStepsByFreeSize)
     using namespace TensileLite;
     // Sparse TN: A is K-contiguous, but MetadataLayout 1 stores the metadata
     // M-contiguous, so each of its DepthUMetadata rows steps by M bytes.
-    constexpr size_t m = 70000000;
+    constexpr size_t m = 50000000;
     constexpr size_t k = 256;
-    static_assert(63 * m + 255 >= 4294967296ull, "DepthUMetadata 64 overflows");
-    static_assert(31 * m + 255 < 4294967296ull, "DepthUMetadata 32 fits");
+    static_assert(63 * m + 255 >= GL2_OFFSET_BYTE_LIMIT, "DepthUMetadata 64 overflows");
+    static_assert(31 * m + 255 < GL2_OFFSET_BYTE_LIMIT, "DepthUMetadata 32 fits");
 
     GL2PrefetchSAddrCheckPacket packet{
         false, false, 256, 256, 256, 256, 256, 128, 0, 0, 1, 1, true, true, 64, 256};

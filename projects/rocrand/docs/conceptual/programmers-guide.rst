@@ -219,12 +219,17 @@ per-thread (for example, when compiling with ``-fgpu-default-stream=per-thread``
 
 The same applies to the ``stream()`` member function of the C++ wrapper engines in ``rocrand.hpp``.
 
+.. _use-rocrand-multiple-gpus:
+
 Use rocRAND with multiple GPUs
 ==============================
 
-A generator belongs to the device that is current when it is created, because its state is
-allocated on that device. Use it only with streams that belong to that same device, including
-the stream passed to ``rocrand_set_stream``.
+A device generator allocates its state on the device of its stream the first time it is
+initialized or generates numbers, and belongs to that device from then on. After that, use it
+only with streams that belong to the same device, including the stream passed to
+``rocrand_set_stream``. If the generator's stream belongs to another device, initialization and
+generation return ``ROCRAND_STATUS_OUT_OF_RANGE``. For the default (``NULL``) and per-thread
+streams, the device is the one that is current at the time of the call.
 
 To use several GPUs, call ``hipSetDevice`` for each device and create one generator per device.
 Distribution objects created with ``rocrand_create_poisson_distribution`` and

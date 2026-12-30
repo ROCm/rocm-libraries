@@ -34,6 +34,7 @@
 #endif
 
 #include "client_utility.hpp"
+#include "rocblas_data.hpp"
 
 #include <cstdlib>
 #include <exception>
@@ -239,6 +240,17 @@ bool rocblas_client_global_filters(const Arguments& args)
 #endif
 
     return true;
+}
+
+/************************************************************************
+ * Function which checks whether the test data lists a standalone suite *
+ ************************************************************************/
+std::vector<int> rocblas_standalone_test_params(const char* suite)
+{
+    for(auto it = RocBLAS_TestData::begin(); it != RocBLAS_TestData::end(); ++it)
+        if(!strcmp(it->function, suite))
+            return {0};
+    return {};
 }
 
 /********************************************************************************************
