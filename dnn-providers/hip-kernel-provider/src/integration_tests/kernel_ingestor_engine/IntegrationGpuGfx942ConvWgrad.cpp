@@ -1295,6 +1295,12 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
         {
             continue; // EveryNativeNchwInstanceMatchesCpuReference
         }
+        if(kernel.name.find("_conv3d_grp_wgrad_") != std::string::npos)
+        {
+            // The grouped NCDHW kernels serve 3-D graphs only and wgradGraphs() is 2-D;
+            // the pack census lists every one of them.
+            continue;
+        }
         if(kernel.family == HELPER_FAMILY)
         {
             ++helpers;
