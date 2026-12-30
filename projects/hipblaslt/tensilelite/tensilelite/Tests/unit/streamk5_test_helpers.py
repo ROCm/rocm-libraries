@@ -136,6 +136,7 @@ def collect_sk5_regset_aliases() -> list[tuple[str, str, int]]:
         "ProblemType": {
             "MXBlockA": False,
             "MXBlockB": False,
+            "UseBeta": True,
             "Sparse": False,
             "IndexAssignmentsA": [0, 2],
             "IndexAssignmentsB": [1, 2],
