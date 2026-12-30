@@ -1125,14 +1125,14 @@ void dropRefusedOnLongReduction(const MatchedProblem& matched,
         }
         AotPrepared scratch;
         const auto& prepared = preparedOf(*candidates[i], scratch);
-        if(prepared.instance && prepared.instance->implicit
-           && wgrad::refusedOnLongReduction(*prepared.instance->implicit, reduction))
-        {
-            keep[i] = false;
-        }
-        else if(prepared.native && prepared.native->family == native::WgradFamily::DENSE
-                && wgrad::nativeRefusedOnLongReduction(
-                    prepared.native->twoStage, prepared.native->split, reduction))
+        const bool implicitRefused
+            = prepared.instance && prepared.instance->implicit
+              && wgrad::refusedOnLongReduction(*prepared.instance->implicit, reduction);
+        const bool nativeRefused
+            = prepared.native && prepared.native->family == native::WgradFamily::DENSE
+              && wgrad::nativeRefusedOnLongReduction(
+                  prepared.native->twoStage, prepared.native->split, reduction);
+        if(implicitRefused || nativeRefused)
         {
             keep[i] = false;
         }

@@ -316,7 +316,10 @@ def test_the_16bit_atomic_knob_marks_exactly_the_packed_atomic_instances():
 
 
 def _rankers() -> list:
-    paths = sorted(_BUNDLE.glob("heuristics/**/heuristic.uhd.json"))
+    # The catalog rankers only: predict_engine/ holds the engine's L1 estimate.
+    paths = sorted(
+        _BUNDLE.glob("heuristics/*/sort_kernel_catalog/**/heuristic.uhd.json")
+    )
     assert paths, _BUNDLE
     return [(p, json.loads(p.read_text())) for p in paths]
 
