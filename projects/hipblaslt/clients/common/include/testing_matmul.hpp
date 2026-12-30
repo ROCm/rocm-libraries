@@ -1610,6 +1610,11 @@ void testing_matmul_with_bias(const Arguments&                                  
     const bool do_swizzle_a = arg.swizzle_a && hipblaslt::client::supportsMatmulSwizzle(TiA);
     const bool do_swizzle_b = arg.swizzle_b && hipblaslt::client::supportsMatmulSwizzle(TiB);
 
+    const bool scaleFp8Product = TiA == HIP_R_8F_E4M3 && TiB == TiA && TciA == TiA && TciB == TiB
+                                 && Talpha == HIP_R_32F && !arg.scaleAlpha_vector
+                                 && arg.scaleA == hipblaslt_scaling_format::Scalar
+                                 && arg.scaleB == hipblaslt_scaling_format::Scalar;
+
     hipDeviceProp_t mxProperties{};
     if(isBlockScaling(arg.scaleA) || isBlockScaling(arg.scaleB))
     {
@@ -2199,6 +2204,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                                    {.accumulatorType = referenceAccumulatorType(Talpha),
                                     .outputType      = scalarType(To),
                                     .scaleD          = arg.scaleD,
+                                    .scaleProduct    = scaleFp8Product,
                                     .epilogue        = prepared.epilogueEnabled,
                                     .reduceD         = arg.gradient && arg.bias_vector
                                                && arg.bias_source == hipblaslt_bias_source::d}));
@@ -5176,6 +5182,9 @@ void testing_matmul_with_bias(const Arguments&                                  
                 matmulOptions.computeTypeA = computeTypeA;
             if(computeTypeB != typeB)
                 matmulOptions.computeTypeB = computeTypeB;
+            if(scaleFp8Product)
+                return matmulOptions;
+
             if(arg.scaleA == hipblaslt_scaling_format::Scalar
                || arg.scaleA == hipblaslt_scaling_format::Vector)
             {
@@ -5209,6 +5218,15 @@ void testing_matmul_with_bias(const Arguments&                                  
             return matmulOptions;
         };
 
+    const auto productScales
+        = [&](int i) -> std::optional<hipblaslt::hostnumerics::Fp8ProductScales> {
+        if(!scaleFp8Product)
+            return std::nullopt;
+        using hipblaslt::hostnumerics::scalarValue;
+        return hipblaslt::hostnumerics::Fp8ProductScales{scalarValue(hScaleA.at(i).buf(), Talpha),
+                                                         scalarValue(hScaleB.at(i).buf(), Talpha)};
+    };
+
     const auto biasVector = [&](HipHostBuffer& buffer, size_t length, size_t batch) {
         using namespace roc::hostnumerics;
         const ptrdiff_t offset = ptrdiff_t(batch) * std::max<int64_t>(0, arg.bias_stride);
@@ -5236,8 +5254,9 @@ void testing_matmul_with_bias(const Arguments&                                  
             using hipblaslt::hostnumerics::scalarValue;
 
             hipblaslt::hostnumerics::MatmulScalars scalars{
-                .alpha = scalarValue(preparedProblem.alpha, Talpha),
-                .beta  = scalarValue(preparedProblem.beta, Talpha)};
+                .alpha         = scalarValue(preparedProblem.alpha, Talpha),
+                .beta          = scalarValue(preparedProblem.beta, Talpha),
+                .productScales = productScales(gemmIdx)};
             if(arg.scaleC)
                 scalars.scaleC
                     = hipblaslt::hostnumerics::realOnlyScalarValue(hScaleC[gemmIdx].buf(), Talpha);
@@ -6683,8 +6702,13 @@ void testing_matmul_with_bias(const Arguments&                                  
                         const auto&     b         = freivaldsB[i].at(batch);
                         auto            operation = makeMatmulOptions(i, a.type(), b.type());
                         EpilogueOptions epilogue(operation.accumulatorType);
-                        epilogue.inputScale = hipblaslt::hostnumerics::scalarValue(
+                        const auto      alpha = hipblaslt::hostnumerics::scalarValue(
                             preparedProblem.alpha, dataTypes.coefficient);
+                        // Freivalds checks exactness at each step of the scale product.
+                        if(const auto scales = productScales(i))
+                            epilogue.inputScaleFactors = {alpha, scales->a, scales->b};
+                        else
+                            epilogue.inputScale = alpha;
                         const auto beta = hipblaslt::hostnumerics::scalarValue(
                             preparedProblem.beta, dataTypes.coefficient);
                         epilogue.addendScale = multiply(beta,

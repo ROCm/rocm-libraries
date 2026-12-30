@@ -15,13 +15,21 @@ namespace hipblaslt::hostnumerics
                                                               double                    parameter0,
                                                               double                    parameter1);
 
+    // Matching E4M3 inputs use a single FP32 multiplier on the dot product.
+    struct Fp8ProductScales
+    {
+        Tensor a;
+        Tensor b;
+    };
+
     // Scalars shared by all batches. The D scale applies after any activation.
     struct MatmulScalars
     {
-        Tensor                alpha;
-        Tensor                beta;
-        std::optional<Tensor> scaleC;
-        std::optional<Tensor> scaleD;
+        Tensor                          alpha;
+        Tensor                          beta;
+        std::optional<Tensor>           scaleC;
+        std::optional<Tensor>           scaleD;
+        std::optional<Fp8ProductScales> productScales;
     };
 
     struct BiasGradient
@@ -53,15 +61,16 @@ namespace hipblaslt::hostnumerics
                              Tensor                                  d,
                              const std::optional<MatmulEpilogue>&    epilogue = {});
 
-    // Preflight runs before scaleD is generated: reserve for a non-unit value
+    // Preflight runs before scales are generated: reserve for a non-unit value
     // if requested. The coefficient type is the type of alpha.
     struct ReferenceStorage
     {
         ScalarType accumulatorType;
         ScalarType outputType;
-        bool       scaleD   = false;
-        bool       epilogue = false;
-        bool       reduceD  = false;
+        bool       scaleD       = false;
+        bool       scaleProduct = false;
+        bool       epilogue     = false;
+        bool       reduceD      = false;
     };
 
     // Upper bound for live matrix scratch in one reference batch.

@@ -8,6 +8,7 @@
 #include <complex>
 #include <initializer_list>
 #include <limits>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -67,6 +68,39 @@ namespace
                     << "i=" << i << " j=" << j;
     }
 
+    TEST(HostUnitMatmulReference, smoke_Fp8ScalarScalesPreserveEpilogueRounding)
+    {
+        constexpr auto fp8 = ScalarType::Float8E4M3;
+        const auto     a   = floats({1, 3}, {-9, -7, -3}).copyConvertedTo(fp8, castConversion);
+        const auto     b   = floats({3, 1}, {9, 3, 1}).copyConvertedTo(fp8, castConversion);
+        const auto     c   = floats({1, 1}, {4});
+        const Tensor   d(fp8, Shape{1, 1});
+
+        const Fp8ProductScales scales{Tensor(0.2f), Tensor(0.5f)};
+        for(float beta : {0.0f, 0.5f})
+        {
+            SCOPED_TRACE(beta);
+            std::optional<MatmulEpilogue> post;
+            if(beta == 0.0f)
+                post.emplace().bias = floats({1, 1}, {2});
+
+            // The dot is -105. Adding 2 through bias or beta*C gives the E4M3
+            // midpoint -8.5. Scaling A before accumulation rounds the result to -9.
+            const MatmulScalars scalars{
+                .alpha = Tensor(1.0f), .beta = Tensor(beta), .productScales = scales};
+            referenceMatmulInto(a, b, c, MatmulOptions(f32), scalars, d, post);
+            expectValues(d, {-8});
+        }
+
+        // (10 * 0.1f) * 0.1f reaches the same midpoint. Combining the two
+        // scales before multiplying by alpha gives the next larger FP32 value.
+        const Fp8ProductScales tenths{Tensor(0.1f), Tensor(0.1f)};
+        const MatmulScalars    nonunit{
+               .alpha = Tensor(10.0f), .beta = Tensor(0.5f), .productScales = tenths};
+        referenceMatmulInto(a, b, c, MatmulOptions(f32), nonunit, d);
+        expectValues(d, {-8});
+    }
+
     TEST(HostUnitMatmulReference, smoke_WorkspaceFollowsLiveMatricesInOneBatch)
     {
         constexpr size_t       m = 5, n = 7, k = 3;
@@ -78,6 +112,9 @@ namespace
         const ReferenceStorage gradient{
             .accumulatorType = f32, .outputType = f32, .epilogue = true, .reduceD = true};
         EXPECT_EQ(referenceWorkspaceBytes(m, n, k, one, zero, plain), blas);
+        const ReferenceStorage scaled{
+            .accumulatorType = f32, .outputType = f32, .scaleProduct = true};
+        EXPECT_EQ(referenceWorkspaceBytes(m, n, k, one, zero, scaled), blas + matrix);
         EXPECT_EQ(referenceWorkspaceBytes(m, n, k, one, zero, {f32, f32, true}), blas + matrix);
         EXPECT_EQ(referenceWorkspaceBytes(m, n, k, one, zero, {f32, ScalarType::Int8}),
                   blas + matrix);

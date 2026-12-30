@@ -60,7 +60,7 @@ namespace hipblaslt::hostnumerics
             const bool multiply = k != 0 && a != 0.0;
             // A plain product can go straight to D or the epilogue input.
             // Int8 D needs saturating conversion, not a wrapping store.
-            const bool direct = multiply && a == 1.0 && !addC
+            const bool direct = multiply && a == 1.0 && !storage.scaleProduct && !addC
                                 && (storage.epilogue
                                     || (!storage.scaleD && storage.outputType != ScalarType::Int8));
             // Only elide a proven identity boundary. Half and integer
@@ -131,7 +131,8 @@ namespace hipblaslt::hostnumerics
                    .outputType      = d.type(),
                    .scaleD
                    = scalars.scaleD && scalars.scaleD->item<std::complex<double>>(castConversion) != 1.0,
-                   .epilogue = epilogue.has_value()});
+                   .scaleProduct = scalars.productScales.has_value(),
+                   .epilogue     = epilogue.has_value()});
         const auto productInto = [&](Tensor destination) {
             matmulIntoWithBlasBackend(a,
                                       b,
@@ -159,7 +160,18 @@ namespace hipblaslt::hostnumerics
         if(!steps.direct)
         {
             if(steps.multiply)
+            {
                 options.inputScale = scalars.alpha;
+                if(scalars.productScales)
+                {
+                    // Scaling the operands first can move an FP8 result across a
+                    // rounding midpoint. Match the kernel's FP32 multiplication order.
+                    const auto& scales = *scalars.productScales;
+                    options.inputScale = Tensor(scalars.alpha.item<float>(castConversion)
+                                                * scales.a.item<float>(castConversion)
+                                                * scales.b.item<float>(castConversion));
+                }
+            }
             if(steps.addC)
             {
                 options.addend = c;
