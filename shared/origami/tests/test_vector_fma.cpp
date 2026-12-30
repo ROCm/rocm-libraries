@@ -112,7 +112,9 @@ TEST_CASE("Vector FMA: per-CU rates", "[gemm][vector_fma]") {
     REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch, data_type_t::Float) == 64);
     REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch, data_type_t::Double) == 64);
   }
-  REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::gfx1250, data_type_t::Float) == 0);
+  // gfx1250: 4 SIMD32 per CU; f64 at 1/32 of f32.
+  REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::gfx1250, data_type_t::Float) == 128);
+  REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::gfx1250, data_type_t::Double) == 4);
   REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::gfx1251, data_type_t::Double) == 0);
   REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::Count, data_type_t::Float) == 0);
   REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::gfx1201, data_type_t::Half) == 0);
@@ -127,9 +129,13 @@ TEST_CASE("Vector FMA: config classification", "[gemm][vector_fma]") {
     const auto p = problem(1024, 1024, 1024, type);
     REQUIRE(origami::gemm::is_config_feasible(p, gfx1201, kernel(64, 64, 16, kNoMI)));
     REQUIRE(origami::gemm::is_config_feasible(p, gfx1100, kernel(64, 64, 16, kNoMI)));
-    // CDNA and gfx1250 have f32 and f64 matrix instructions.
-    for (auto arch : {arch_t::gfx90a, arch_t::gfx942, arch_t::gfx950, arch_t::gfx1250})
+    // CDNA has f32 and f64 matrix instructions.
+    for (auto arch : {arch_t::gfx90a, arch_t::gfx942, arch_t::gfx950})
       REQUIRE_FALSE(origami::gemm::is_config_feasible(p, device(arch), kernel(64, 64, 16, kNoMI)));
+    // gfx1250 has an f32 matrix instruction and none for f64.
+    REQUIRE(
+        origami::gemm::is_config_feasible(p, device(arch_t::gfx1250), kernel(64, 64, 16, kNoMI)) ==
+        (type == data_type_t::Double));
   }
   // RDNA supports WMMA for f16 and bf16.
   for (auto type : {data_type_t::Half, data_type_t::BFloat16})
@@ -160,6 +166,31 @@ TEST_CASE("Vector FMA: gfx1201 f32 and f64 feasibility", "[gemm][vector_fma]") {
         REQUIRE(latency > 0.0);
         REQUIRE(latency < kRejected);
       }
+    }
+  }
+}
+
+TEST_CASE("Vector FMA: gfx1250 f64 feasibility", "[gemm][vector_fma]") {
+  // gfx1250 has no f64 matrix instruction, so DGEMM runs v_fma_f64.
+  const auto hw     = device(arch_t::gfx1250);
+  const double peak = static_cast<double>(hw.N_CU) *
+                      static_cast<double>(origami::hardware_t::get_vector_fma_per_clk_per_cu(
+                          hw.arch, data_type_t::Double));
+  for (size_t m : {1, 2, 3, 64, 4096}) {
+    const auto p = problem(m, 4096, 4096, data_type_t::Double);
+    for (const auto& c : {kernel(16, 16, 8, kNoMI),
+                          kernel(64, 64, 16, kNoMI),
+                          kernel(128, 128, 16, kNoMI),
+                          tensilelite_mac(64, 64, 16, 16, 16)}) {
+      INFO("M " << m << " MT " << c.mt.m << "x" << c.mt.n << "x" << c.mt.k);
+      REQUIRE(origami::gemm::is_config_feasible(p, hw, c));
+      const double latency = origami::gemm::compute_total_latency(p, hw, c);
+      REQUIRE(latency < kRejected);
+      // The device cannot issue the FMAs faster than its peak rate.
+      REQUIRE(latency > static_cast<double>(m) * 4096.0 * 4096.0 / peak);
+      // The WMMA-fit compute scale does not apply to vector FMAs.
+      const auto t = origami::gemm::compute_tile_latency_terms(p, hw, c, {p, hw, c});
+      REQUIRE(t.L_compute >= t.L_mt_compute);
     }
   }
 }
@@ -195,6 +226,9 @@ TEST_CASE("Vector FMA: compute cycles per tile", "[gemm][vector_fma]") {
               problem(4096, 4096, 4096, data_type_t::Float), hw, kernel(64, 64, 8, kNoMI)) == 512);
   REQUIRE(origami::gemm::compute_mt_compute_latency(
               problem(4096, 4096, 4096, data_type_t::Float), hw, kernel(16, 16, 8, kNoMI)) == 32);
+  // gfx1250 f64 also runs at 4 FMAs per clock per CU.
+  REQUIRE(origami::gemm::compute_mt_compute_latency(
+              problem(4096, 4096, 4096, data_type_t::Double), device(arch_t::gfx1250), c) == 16384);
 }
 
 TEST_CASE("Vector FMA: gfx1201 throughput bounds", "[gemm][vector_fma]") {

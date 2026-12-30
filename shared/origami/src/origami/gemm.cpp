@@ -2947,8 +2947,10 @@ static double tile_latency_impl(const problem_t&      problem,
     L_compute = L_compute / per_wave_score * (simds_per_cu / simds_busy);
   L_compute += L_local_read;
 
-  // gfx1250 refit: scale of the per-K-iteration compute time.
-  if (hardware.is_cdna5()) L_compute *= heuristic_defaults_t::GFX1250_FIT_COMPUTE_SCALE;
+  const bool vector_fma = is_vector_fma_config(problem, hardware, config);
+  // gfx1250 refit: scale of the per-K-iteration compute time, fit on WMMA kernels.
+  if (hardware.is_cdna5() && !vector_fma)
+    L_compute *= heuristic_defaults_t::GFX1250_FIT_COMPUTE_SCALE;
 
   // XF32 / BF16-from-f32 conversion, charged per main-loop iter.
   // TODO: gfx90a also lacks native TF32 and should get CVT overhead, but
@@ -2972,7 +2974,6 @@ static double tile_latency_impl(const problem_t&      problem,
                                  static_cast<size_t>(total_full_iters), splitting_factor))
                                     : total_full_iters;
   // L_nll already counts the last full vector FMA iteration even when prefetch is off.
-  const bool vector_fma     = is_vector_fma_config(problem, hardware, config);
   const long main_pgr       = vector_fma ? std::max<long>(pgr, 1) : pgr;
   const long num_main_iters = std::max<long>(k_iters - main_pgr, 0);
   const long num_ngll_iters = (k_iters > 0 && pgr > 1)
