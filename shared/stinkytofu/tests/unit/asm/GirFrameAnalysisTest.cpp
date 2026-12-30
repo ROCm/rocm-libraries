@@ -10,8 +10,12 @@
 #include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
 #include "stinkytofu/analysis/asm/ScalarBranchFacts.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
+#include "stinkytofu/core/PassManager.hpp"
+#include "stinkytofu/serialization/asm/StinkyAsmPrinter.hpp"
 #include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
 #include "stinkytofu/transforms/asm/GirFrameContractImportPass.hpp"
+#include "stinkytofu/transforms/asm/GirFrameDumpPass.hpp"
+#include "stinkytofu/transforms/asm/GirFrameEdgeCheckPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyBuildImplicitDependencyPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyWaitCntInsertionPass.hpp"
@@ -2447,6 +2451,34 @@ TEST(GirFrameAnalysisTest, ContractImportPassPutsTheModuleContractOnTheFunction)
     EXPECT_EQ(imported->generations.at(0).ring, 2);
 }
 
+// A handed-over contract with no record at all is still a contract: accesses that are all absolute
+// need no generation, and their hazards are found without one.
+TEST(GirFrameAnalysisTest, AContractWithoutRecordsOrdersAbsoluteAccesses) {
+    const auto declared = declareGirFrameContract(GirFrameContract{});
+    EXPECT_TRUE(declared->loaded);
+
+    Function function("absolute");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    StinkyInstruction* copy = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    copy->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, false}}});
+    StinkyInstruction* read = createDsReadB128InBlock(entry, GfxArchID::Gfx1250, 0, 20);
+    read->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+    function.setStructMetaData<GirFrameContract>(kGirFrameContractKey, declared);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_FALSE(analyses.getResult<GirFrameAnalysis>(function).empty());
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    EXPECT_TRUE(std::any_of(hazards.hazards.begin(), hazards.hazards.end(),
+                            [&](const GirFrameHazard& hazard) {
+                                return hazard.kind == GirHazardKind::RAW &&
+                                       hazard.producer == copy && hazard.consumer == read;
+                            }));
+}
+
 // The contract is machine-written, so anything it does not say exactly is an authoring mistake.
 // Each of these used to parse into a contract that quietly said something else.
 TEST(GirFrameAnalysisTest, ContractParserRejectsWhatItCannotMeanExactly) {
@@ -2486,6 +2518,70 @@ TEST(GirFrameAnalysisTest, ContractParserRejectsWhatItCannotMeanExactly) {
         rejected("gir-frame-contract\ngen 0  ring=2 entry=0\n"
                  "incoming  dst=1 src=1 gen=0 value=1 relative\n"));
     EXPECT_TRUE(rejected("gir-frame-contract\ngen 0 7  ring=2 entry=0\n"));
+
+    // An edge states both anchors and whether it crosses a back edge, nothing else.
+    EXPECT_TRUE(accepted("gir-frame-contract\nedge src=0 dst=1 back=0\nedge src=1 dst=1 back=1\n"));
+    EXPECT_TRUE(rejected("gir-frame-contract\nedge src=0 dst=1\n"));
+    EXPECT_TRUE(rejected("gir-frame-contract\nedge src=0 dst=1 back=2\n"));
+    EXPECT_TRUE(rejected("gir-frame-contract\nedge src=0 dst=1 back=0 gen=0\n"));
+    EXPECT_TRUE(rejected("gir-frame-contract\nedge 3 src=0 dst=1 back=0\n"));
+}
+
+namespace {
+// entry (action 0) enters a ring-2 loop (anchor 1) that branches back to itself.
+Function& buildEnteredLoop(Function& function, const char* contract) {
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(entry, loop);
+    function.addEdge(loop, loop);
+    createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8)
+        ->addModifier<GirActionData>(GirActionData{
+            0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, false}}});
+    createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20)
+        ->addModifier<GirActionData>(
+            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, false}}});
+    function.setStringMetaData(kGirFrameContractKey, contract);
+    return function;
+}
+
+constexpr const char* kEnteredLoopFrames =
+    "gir-frame-contract\n"
+    "gen 0  ring=2 entry=0\n"
+    "incoming  dst=1 src=0 gen=0 value=0\n"
+    "incoming  dst=1 src=1 gen=0 value=1 relative=1\n";
+}  // namespace
+
+// The transitions are the physical CFG's anchor pairs; with every one declared, the check passes,
+// and a contract that states no edge at all is not checked.
+TEST(GirFrameAnalysisTest, EdgeCheckAcceptsDeclaredTransitions) {
+    const std::string declared = std::string(kEnteredLoopFrames) +
+                                 "edge src=0 dst=1 back=0\n"
+                                 "edge src=1 dst=1 back=1\n";
+    for (const std::string& contract : {declared, std::string(kEnteredLoopFrames)}) {
+        Function function("entered_loop");
+        buildEnteredLoop(function, contract.c_str());
+        PassContext context;
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        const auto transitions =
+            girAnchorTransitions(function, analyses.getResult<GirFrameAnalysis>(function));
+        EXPECT_EQ(transitions, (std::set<GirAnchorTransition>{
+                                   {girInternalActionId(0), girInternalActionId(1), false},
+                                   {girInternalActionId(1), girInternalActionId(1), true}}));
+        createGirFrameEdgeCheckPass()->run(function, context, analyses);
+    }
+}
+
+TEST(GirFrameAnalysisDeathTest, AnUndeclaredAnchorTransitionIsFatal) {
+    const std::string contract = std::string(kEnteredLoopFrames) + "edge src=0 dst=1 back=0\n";
+    Function function("missing_back_edge");
+    buildEnteredLoop(function, contract.c_str());
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_DEATH(createGirFrameEdgeCheckPass()->run(function, context, analyses),
+                 "does not declare: 1->1 \\(back edge\\)");
 }
 
 // Lowering may split ONE GIR block across several asm blocks -- a conditionally-issued movement
