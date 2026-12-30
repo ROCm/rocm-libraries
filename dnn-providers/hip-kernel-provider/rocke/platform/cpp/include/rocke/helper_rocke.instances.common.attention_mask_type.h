@@ -17,6 +17,8 @@
  *   check_right_bound(..., sliding_window=)  rocke_attn_check_band()
  *   right_bound_tag(rb)                      rocke_attn_right_bound_tag()
  *   tiled_band_name_parts(tl, rb)            rocke_attn_tiled_band_name_parts()
+ *   dense_band_name_parts(rb)                rocke_attn_dense_band_name_part()
+ *   check_dense_right_bound(spec)            rocke_attn_check_dense_right_bound()
  *   diagonal_offset(b, tl, kv_len, q_len)    rocke_attn_diagonal_offset()
  *   upper_lim(b, causal_lim, rb)             rocke_attn_band_upper_lim()
  *   BandMask(b, rb)                          rocke_attn_band_mask_t / _make()
@@ -89,6 +91,24 @@ typedef struct rocke_attn_band_name_parts
 
 rocke_attn_band_name_parts_t rocke_attn_tiled_band_name_parts(bool causal_top_left,
                                                               int right_bound);
+
+/* dense_band_name_parts: the dense kernel-name part "rb<R>" for a lookahead
+ * (right_bound > 0), "" otherwise, written into buf as right_bound_tag does.
+ * Returns buf. */
+const char* rocke_attn_dense_band_name_part(int right_bound, char* buf, size_t cap);
+
+/* check_dense_right_bound(spec): true when a dense spec's right_bound is one the
+ * dense bodies compute (never negative: causal=False is the unbounded right
+ * side); otherwise false with Python's ValueError text in `reason`. The spec
+ * fields it reads are passed in, so the gfx942 and gfx950 dense validators
+ * share it. */
+bool rocke_attn_check_dense_right_bound(int right_bound,
+                                        bool causal,
+                                        bool causal_bottom_right,
+                                        bool paged,
+                                        bool varlen,
+                                        char* reason,
+                                        size_t reason_cap);
 
 /* diagonal_offset: context_len, the diagonal position of query 0. Bottom-right
  * kv_len - q_len; top-left const 0. */

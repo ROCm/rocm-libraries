@@ -309,13 +309,16 @@ void checkRatioAndWindow(const AttentionUnified2DCandidate& candidate,
 /// The gfx942 tiled 2D body computes the whole band, and the catalog carries four kinds (no
 /// mask, top-left and bottom-right causal, and the bottom-right lookahead of 128 keys), each
 /// as its own kernel. Decode (one query token per sequence) is hipkernel:Gfx942AttentionUnified3d's
-/// at every GQA ratio its split-KV catalog ships.
+/// at every (head size, GQA ratio) cell its split-KV catalog ships (gfx942Unified3dServesShape).
+/// Every cell this catalog ships is one Unified3d ships, so the handoff only removes overlap.
+/// Unified3d's batch-dependent i32 scratch limit is checked later, per candidate, and is not
+/// part of this rule.
 constexpr unified_attention::Unified2DArch<AttentionUnified2DCandidate> ARCH{
     {"gfx942",
      GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME,
      &GFX942_UNIFIED_ATTENTION_TRAITS,
      tokenNames(),
-     &gfx942Unified3dServesGqaGroup,
+     &gfx942Unified3dServesShape,
      "Unified3d",
      GFX942_UNIFIED_2D_SHIPPED_RATIOS.data(),
      GFX942_UNIFIED_2D_SHIPPED_RATIOS.size()},

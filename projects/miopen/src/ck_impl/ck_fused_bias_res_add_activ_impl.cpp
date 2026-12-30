@@ -80,12 +80,25 @@ struct CKArgs
         bias_strides = {K, 0, 1, 0, 0, 0};
 
         // miopen filter_stride to CK filter_stride
+        // miopen strides are ordered N, C, [D,] H, W; CK wants {G, N, C, D, H, W}. A 2-D problem
+        // has no D stride, so synthesize the one a packed tensor with a length-1 D would have
+        // (H stride * H length) and insert it after C.
         auto miopen_in_strides  = problem.GetIn().GetStrides();
         auto miopen_out_strides = problem.GetOut().GetStrides();
         auto miopen_wei_strides = problem.GetWeights().GetStrides();
         miopen_in_strides.insert(miopen_in_strides.begin(), C);
         miopen_out_strides.insert(miopen_out_strides.begin(), K);
         miopen_wei_strides.insert(miopen_wei_strides.begin(), K * miopen_wei_strides[0]);
+        if(problem.Is2d())
+        {
+            const auto insert_d_stride = [](auto& strides, int h_len) {
+                const auto d_stride = strides[3] * static_cast<std::size_t>(h_len);
+                strides.insert(strides.begin() + 3, d_stride);
+            };
+            insert_d_stride(miopen_in_strides, Hi);
+            insert_d_stride(miopen_out_strides, Ho);
+            insert_d_stride(miopen_wei_strides, Y);
+        }
         std::copy(miopen_in_strides.begin(), miopen_in_strides.end(), in_strides.begin());
         std::copy(miopen_out_strides.begin(), miopen_out_strides.end(), out_strides.begin());
         std::copy(miopen_wei_strides.begin(), miopen_wei_strides.end(), wei_strides.begin());
@@ -195,11 +208,11 @@ struct CKArgs
     int X;
     int Z;
     std::array<ck::index_t, 6> in_lens;
-    std::array<ck::index_t, 6> in_strides;
+    std::array<ck::index_t, 6> in_strides{};
     std::array<ck::index_t, 6> out_lens;
-    std::array<ck::index_t, 6> out_strides;
+    std::array<ck::index_t, 6> out_strides{};
     std::array<ck::index_t, 6> wei_lens;
-    std::array<ck::index_t, 6> wei_strides;
+    std::array<ck::index_t, 6> wei_strides{};
     std::array<ck::index_t, 6> bias_lens;
     std::array<ck::index_t, 6> bias_strides;
     std::array<ck::index_t, 3> filter_stride;

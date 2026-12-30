@@ -85,6 +85,28 @@ extern "C" {
  *  (see above), if every kernel can also run on the handle's device;
  *  otherwise the call fails as for any payload not built for the device.
  *
+ *  Each solution also keeps the SolutionUID its library file gives it, so its
+ *  algos store that UID and hipblaslt_ext::getAlgosFromUid finds it by the UID,
+ *  unless the UID already names a solution: one of the shipped library for the
+ *  architecture of the handle's device, or a kernel registered earlier. The
+ *  first solution registered with a UID keeps it; a later one keeps none and is
+ *  found by index only, so a payload copied from the shipped library keeps no
+ *  UIDs. Without the shipped library's UID map, no registered kernel keeps a
+ *  UID. With a local kernel library, "earlier" is across all processes: the
+ *  payload is saved, then registered together with what other processes saved
+ *  before it, as \ref hipblasLtLocalKernelRefresh would, and a later process
+ *  registers the saved payloads in the order they were saved. So every process
+ *  that loads the library gives a UID to the same kernel. A process that
+ *  cannot load a payload saved earlier, because its files are missing or
+ *  damaged, or that cannot read the library back, cannot tell which kernel a
+ *  UID belongs to: the kernels it registers after that keep no UID, their UIDs
+ *  find no kernel in the process, and no kernel registered later keeps them.
+ *  The same holds when the library's journal is replaced, for example deleted
+ *  and written again: the kernels a process registered before it reads the
+ *  new journal give up the UIDs they kept, which then find no kernel in the
+ *  process, and an algo returned earlier reports no UID for them either. The
+ *  kernels still work by index.
+ *
  *  With a local kernel library, both files are copied into it and the copies
  *  are what is loaded, so the originals may be removed afterwards. Files
  *  already saved there with the same contents are not copied again.

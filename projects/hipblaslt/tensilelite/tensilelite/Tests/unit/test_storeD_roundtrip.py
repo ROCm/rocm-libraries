@@ -44,7 +44,6 @@ from tensilelite.Components.Subtile.Kernel import TileInfo, CD_F32
 
 from gpu_test_helpers import (
     TileConfig,
-    GFX_TARGET,
     WAVESIZE,
     NUM_THREADS,
     create_writer,
@@ -364,10 +363,10 @@ def _build_kwa(kernel, writer, use_bf16=False):
     # Get caps from the rocisa singleton.
     # Always call init+setKernel here to ensure the singleton is properly
     # initialized regardless of what other imports may have done.
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
     from rocisa import rocIsa as rocIsaModule2
     ri2 = rocIsaModule2.getInstance()
-    asmpath = shutil.which('amdclang++') or '/usr/bin/amdclang++'
+    asmpath = cxx_compiler()
     ri2.init(version, asmpath)
     ri2.setKernel(version, WAVESIZE)
     kw.states.archCaps = ri2.getArchCaps()

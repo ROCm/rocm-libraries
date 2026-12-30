@@ -82,6 +82,49 @@ rocke_attn_band_name_parts_t rocke_attn_tiled_band_name_parts(bool causal_top_le
     return parts;
 }
 
+const char* rocke_attn_dense_band_name_part(int right_bound, char* buf, size_t cap)
+{
+    return rocke_attn_right_bound_tag(right_bound > 0 ? right_bound : 0, buf, cap);
+}
+
+#define ROCKE_ATTN_DENSE_RB_FAIL(...)                  \
+    do                                                 \
+    {                                                  \
+        if(reason != NULL && reason_cap > 0)           \
+            snprintf(reason, reason_cap, __VA_ARGS__); \
+        return false;                                  \
+    } while(0)
+
+bool rocke_attn_check_dense_right_bound(int right_bound,
+                                        bool causal,
+                                        bool causal_bottom_right,
+                                        bool paged,
+                                        bool varlen,
+                                        char* reason,
+                                        size_t reason_cap)
+{
+    if(right_bound < 0)
+        ROCKE_ATTN_DENSE_RB_FAIL(
+            "right_bound must be >= 0 (causal=False is the unbounded side), got %d", right_bound);
+    if(!rocke_is_band_bound_below_i32_far("right_bound",
+                                          right_bound,
+                                          "causal=False for an unbounded right side",
+                                          reason,
+                                          reason_cap))
+        return false;
+    if(right_bound > 0)
+    {
+        if(!causal)
+            ROCKE_ATTN_DENSE_RB_FAIL("right_bound > 0 requires causal=True");
+        if(causal_bottom_right)
+            ROCKE_ATTN_DENSE_RB_FAIL("right_bound > 0 is not supported with causal_bottom_right");
+        if(paged || varlen)
+            ROCKE_ATTN_DENSE_RB_FAIL("right_bound > 0 is not supported with paged / varlen");
+    }
+    return true;
+}
+#undef ROCKE_ATTN_DENSE_RB_FAIL
+
 rocke_value_t* rocke_attn_diagonal_offset(rocke_ir_builder_t* b,
                                           bool causal_top_left,
                                           rocke_value_t* kv_len,

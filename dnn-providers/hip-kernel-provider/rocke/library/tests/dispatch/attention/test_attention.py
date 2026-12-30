@@ -79,11 +79,14 @@ EXPECTED_FEATURES = {
         "sliding_window",
     },
     # gfx942 dense serves the gfx950 dense band plus bottom-right causal.
+    # fp8 KV is on this candidate only, as on gfx950, where it is grid-only.
+    # The ingestor-grid gfx942 dense candidates below must keep declining it.
     "attention_gfx942_dense": {
         "attn_bias",
         "band",
         "causal",
         "causal_bottom_right",
+        "fp8",
         "full_attention",
         "layout_dense",
         "layout_ragged",

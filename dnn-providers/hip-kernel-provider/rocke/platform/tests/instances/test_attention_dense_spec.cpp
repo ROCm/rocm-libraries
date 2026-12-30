@@ -20,8 +20,7 @@
  * shipped subclass (gfx950, gfx942): its per-class answers go through the traits
  * struct, and each case's recorded name parts and lookahead through the
  * name-parts struct and the lookahead argument, with a preflight validator
- * context that is never the spec. A null reason (the interpreter-specific
- * ZeroDivisionError paths) compares only the verdict.
+ * context that is never the spec. Refusals are compared across both engines.
  */
 #include <cstdint>
 #include <cstdio>
@@ -376,7 +375,9 @@ bool json_traits(const jd_val_t* h,
     return (t->type_name = rocke_jstr(rocke_jget(h, "type_name"))) != nullptr
            && json_bool(rocke_jget(h, "supports_noncausal_window"), &t->supports_noncausal_window)
            && json_bool(rocke_jget(h, "supports_noncausal_cross_length_ragged"),
-                        &t->supports_noncausal_cross_length_ragged);
+                        &t->supports_noncausal_cross_length_ragged)
+           && json_bool(rocke_jget(h, "supports_bottom_right_keyless_rows"),
+                        &t->supports_bottom_right_keyless_rows);
 }
 
 void check_vectors()

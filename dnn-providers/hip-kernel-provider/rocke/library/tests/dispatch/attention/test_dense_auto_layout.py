@@ -146,6 +146,82 @@ def test_fp8_keeps_the_unified_route_off_the_dense_layout():
     assert result.candidate.name == "attention_unified_2d"
 
 
+@pytest.mark.parametrize("head_size", [64, 128])
+def test_gfx942_fp8_dense_layout_auto_pins_to_the_dense_body(head_size):
+    """The gfx942 twin of the gfx950 auto-pin above, at both head sizes.
+
+    This IS a routing change, and the same one: declaring ``fp8`` on the gfx942
+    dense candidate makes an unpinned ``layout='dense'`` FNUZ request reach
+    ``attention_gfx942_dense``, where before it was refused outright because no
+    candidate served the feature. Only the contiguous layout moves (see the
+    companion test), and the spec the auto-pin lands on is the one the dense
+    runner can lower: fp8 is off both the persistent and the transposed-V
+    paths, so a caller who pins the same candidate by hand gets the same spec
+    rather than a legal-looking one the body would refuse.
+    """
+    request = _request(
+        "gfx942", use_fp8=True, fp8_fnuz=True, hdim_q=head_size, hdim_v=head_size
+    )
+    result = dispatch_attention(request)
+    assert result.candidate.name == "attention_gfx942_dense"
+    assert result.spec.path == "dense"
+    kernel_spec = result.spec.kernel_spec
+    assert kernel_spec.kv_storage_dtype == "fp8e4m3"
+    assert kernel_spec.persistent is False
+    assert kernel_spec.use_cfvst is False
+    pinned = dispatch_attention(
+        dataclasses.replace(
+            request,
+            algorithm=result.candidate.algorithm,
+            spec_id=result.candidate.spec_id,
+        )
+    )
+    assert pinned.spec.kernel_spec == kernel_spec
+
+
+@pytest.mark.parametrize("head_size", [64, 128])
+def test_gfx942_fp8_keeps_the_unified_route_off_the_dense_layout(head_size):
+    """The gfx942 auto-pin is scoped to ``layout='dense'`` the same way.
+
+    ``auto`` is the layout a caller who has not thought about tensor layout
+    gets, so it is the one worth pinning down: it still reaches the unified
+    kernel, which is where an fp8 request went before this change.
+    """
+    result = dispatch_attention(
+        _request(
+            "gfx942",
+            use_fp8=True,
+            fp8_fnuz=True,
+            hdim_q=head_size,
+            hdim_v=head_size,
+            layout="auto",
+        )
+    )
+    assert result.candidate.name == "attention_unified_2d"
+
+
+@pytest.mark.parametrize("head_size", [64, 128])
+def test_gfx942_fp8_in_the_wrong_encoding_is_refused_not_rerouted(head_size):
+    """An OCP-declared request does not reach the FNUZ gfx942 body.
+
+    gfx942's ``cvt_pk_f32_fp8`` family reads its operand as FNUZ, so an
+    OCP-declared cache is a different set of numbers and not a tile geometry
+    the dispatcher may substitute around. The refusal has to end the search
+    rather than hand the request to some other candidate that would also
+    misread it.
+    """
+    with pytest.raises(ValueError):
+        dispatch_attention(
+            _request(
+                "gfx942",
+                use_fp8=True,
+                fp8_fnuz=False,
+                hdim_q=head_size,
+                hdim_v=head_size,
+            )
+        )
+
+
 # --- One packed sequence (layout='ragged', batch=1) -------------------------
 
 
