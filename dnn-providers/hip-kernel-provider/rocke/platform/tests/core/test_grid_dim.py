@@ -131,20 +131,21 @@ def test_every_lowering_refuses_a_bad_axis():
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("route", ["llvm", "hipcc"])
 def test_gpu_reads_the_launched_grid(route):
     arch = current_device_arch()
-    if route == "hipcc" and shutil.which("hipcc") is None:
-        pytest.skip("hipcc not found")
+    if route == "hipcc" and shutil.which("amdclang++") is None:
+        pytest.skip("amdclang++ not found")
     kernel = _grid_dim_kernel(f"grid_dim_gpu_{route}")
     if route == "llvm":
         from rocke.helpers.compile import compile_kernel
 
         artifact = compile_kernel(kernel, arch=arch)
     else:
-        from rocke.helpers.compile import compile_kernel_via_hipcc
+        from rocke.helpers.compile import compile_kernel_via_hip
 
-        artifact = compile_kernel_via_hipcc(kernel, arch=arch)
+        artifact = compile_kernel_via_hip(kernel, arch=arch)
     grid = (5, 3, 2)
     got = np.zeros(3, dtype=np.int32)
     launch_with_buffers(

@@ -53,9 +53,9 @@ def _spec(problem, tile, **knobs):
 
 def _run_det(problem, *, degree, tile, launches=4, full_tiles=None, **knobs):
     """``(max rel err, bitwise identical over the launches)``."""
-    import torch
+    import numpy as np
 
-    from builders.common.conv_reference import conv_reference
+    from builders.common.conv_reference import conv_fwd_reference
     from kernels.common._conv_implicit_gemm_common import ConvProblem
     from kernels.common.conv_abi import conv_args_signature
     from kernels.common.conv_args import ConvArgs
@@ -71,9 +71,12 @@ def _run_det(problem, *, degree, tile, launches=4, full_tiles=None, **knobs):
         wgrad_reduce_signature,
     )
     from rocke import compile_kernel
+    from rocke.numeric import storage
+    from rocke.numeric.compare import peak_relative_error
     from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.host_buffers import as_u8_buffer
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
-    from tests.test_conv_fwd_3d_kloop_knobs import _u8, get_device_arch
+    from tests.test_conv_fwd_3d_kloop_knobs import get_device_arch
 
     arch = get_device_arch().split(":")[0]
     tm, tn, tk = tile[:3]
@@ -87,11 +90,11 @@ def _run_det(problem, *, degree, tile, launches=4, full_tiles=None, **knobs):
         ),
     )
     p = problem
-    torch.manual_seed(0)
-    A = torch.empty(p.N, p.Di, p.Hi, p.Wi, p.C).uniform_(-1, 1).to(torch.bfloat16)
-    B = torch.empty(p.K, p.Z, p.Y, p.X, p.cpg).uniform_(-1, 1).to(torch.bfloat16)
-    D = torch.empty(p.N, p.Do, p.Ho, p.Wo, p.K, dtype=torch.bfloat16)
-    ref = conv_reference(A, B, p, out_dtype=torch.bfloat16)
+    rng = np.random.default_rng(0)
+    A = storage.encode(rng.uniform(-1, 1, (p.N, p.Di, p.Hi, p.Wi, p.C)), "bf16")
+    B = storage.encode(rng.uniform(-1, 1, (p.K, p.Z, p.Y, p.X, p.cpg)), "bf16")
+    D = np.empty((p.N, p.Do, p.Ho, p.Wo, p.K), dtype=A.dtype)
+    ref = conv_fwd_reference(storage.decode(A, "bf16"), storage.decode(B, "bf16"), p)
     args = ConvArgs.from_problem(p, tile_m=tm, tile_n=tn, tile_k=tk)
     tiles = args.num_pid_m * args.num_pid_n
     fb = 8 * tiles * max(1, p.groups)
@@ -119,8 +122,8 @@ def _run_det(problem, *, degree, tile, launches=4, full_tiles=None, **knobs):
     ws = rt.alloc(fb + pb)
     outs, errs = [], []
     try:
-        rt.memcpy_h2d(ptrs[0], _u8(A), A.nbytes)
-        rt.memcpy_h2d(ptrs[1], _u8(B), B.nbytes)
+        rt.memcpy_h2d(ptrs[0], as_u8_buffer(A), A.nbytes)
+        rt.memcpy_h2d(ptrs[1], as_u8_buffer(B), B.nbytes)
         rt.memset(ws, 0, fb + pb)
         values = args.to_launch_values(
             *ptrs,
@@ -175,15 +178,16 @@ def _run_det(problem, *, degree, tile, launches=4, full_tiles=None, **knobs):
             )
             if fold is not None:
                 fold[0](fold[1], config=fold[2])
-            out = torch.empty_like(D)
-            rt.memcpy_d2h(_u8(out), ptrs[2], D.nbytes)
-            outs.append(out.view(torch.int16).clone())
-            o = out.float().to(ref.device)
-            errs.append(float((o - ref).abs().max() / ref.abs().max().clamp(min=1.0)))
+            out = np.empty_like(D)
+            rt.memcpy_d2h(as_u8_buffer(out), ptrs[2], D.nbytes)
+            outs.append(out.copy())
+            errs.append(
+                peak_relative_error(storage.decode(out, "bf16"), ref, floor=1.0)
+            )
     finally:
         for ptr in ptrs + [ws]:
             rt.free(ptr)
-    return max(errs), all(bool((o == outs[0]).all()) for o in outs[1:])
+    return max(errs), all(bool(np.array_equal(o, outs[0])) for o in outs[1:])
 
 
 @pytest.mark.gpu

@@ -409,7 +409,6 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
             fields["xwin_mrow"],
             fields["xwin_gn"],
             fields["ws_fuse"],
-            fields["ws_store"],
             fields["ws_tree"],
             fields["xwin_kband"],
             fields["plain_pp"],

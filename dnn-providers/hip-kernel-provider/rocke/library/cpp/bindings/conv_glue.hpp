@@ -23,7 +23,7 @@ namespace rocke_conv_bind
 /* Overwrite the fields of `p` present in the "problem" sub-dict `d`; an absent
  * key keeps the value already in `p`. A key set to None is refused (dict_int
  * casts it to int): Python has no None default for these fields either, and a
- * None there fails its build. */
+ * None there fails its build. The depth fields are the exception (below). */
 inline void fill_conv_problem(rocke_conv_problem_t* p, const pybind11::dict& d)
 {
     using rocke_bind::dict_bool;
@@ -43,12 +43,22 @@ inline void fill_conv_problem(rocke_conv_problem_t* p, const pybind11::dict& d)
     p->dH = dict_int(d, "dH", p->dH);
     p->dW = dict_int(d, "dW", p->dW);
     p->groups = dict_int(d, "groups", p->groups);
-    p->is_3d = dict_bool(d, "is_3d", p->is_3d);
-    p->Di = dict_int(d, "Di", p->Di);
-    p->Z = dict_int(d, "Z", p->Z);
-    p->sD = dict_int(d, "sD", p->sD);
-    p->pD = dict_int(d, "pD", p->pD);
-    p->dD = dict_int(d, "dD", p->dD);
+    /* The depth fields: None (a 2-D dataclasses.asdict(ConvProblem)) keeps
+     * the 2-D default; a set depth makes the problem 3-D unless the dict says
+     * otherwise (asdict has no is_3d key). */
+    bool has_depth = false;
+    auto depth = [&](const char* key, int dflt) -> int {
+        if(!d.contains(key) || d[key].is_none())
+            return dflt;
+        has_depth = true;
+        return d[key].cast<int>();
+    };
+    p->Di = depth("Di", p->Di);
+    p->Z = depth("Z", p->Z);
+    p->sD = depth("sD", p->sD);
+    p->pD = depth("pD", p->pD);
+    p->dD = depth("dD", p->dD);
+    p->is_3d = dict_bool(d, "is_3d", p->is_3d || has_depth);
 }
 
 } // namespace rocke_conv_bind

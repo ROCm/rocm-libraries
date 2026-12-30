@@ -24,8 +24,8 @@ print it, ``<label> [@split_k=<d>[/full<t>]]``), binds it exactly as
   max ulp difference. ``--save FILE`` writes the first output (and its
   sha256) so a run on another GPU can be compared with ``--against FILE``.
 * **accuracy** (``--acc``): max / mean / L2 relative error of the output vs an
-  fp64 (``--ref fp64``, default) or fp32 reference computed on the GPU from the
-  same bf16 inputs, plus the same numbers for the reference rounded to the
+  float64 (``--ref fp64``, default) or float32 (the same reference rounded to
+  float32) numpy reference computed from the same inputs, plus the same numbers for the reference rounded to the
   output dtype (the floor no kernel can beat). Scale-free: every error is
   divided by the reference's own max / mean / norm.
 
@@ -57,6 +57,8 @@ import time
 from dataclasses import replace as dc_replace
 from pathlib import Path
 
+import numpy as np
+
 _DIR_OF_F = {1: "fwd", 2: "dgrad", 4: "wgrad"}
 
 
@@ -84,24 +86,44 @@ def _shapes(problem, direction):
     return nhwc, krsc, nhwk
 
 
-def make_inputs(problem, direction, data: str, seed: int, torch_dt):
-    """(A, B) host tensors bound to the A / B kernarg slots."""
-    import torch
+#: Host storage of each element type: bf16 is raw ``uint16`` bits.
+_HOST_DTYPE = {"fp16": np.float16, "bf16": np.uint16, "fp32": np.float32}
 
+
+def _decode(a, dtype: str):
+    """The values of a host array of element type ``dtype``, as float32."""
+    from rocke.numeric.bf16 import bf16_to_f32
+
+    return bf16_to_f32(a) if dtype == "bf16" else a.astype(np.float32)
+
+
+def _encode(v, dtype: str):
+    """``v`` rounded (to nearest even) to the host storage of ``dtype``."""
+    from rocke.numeric.bf16 import f32_to_bf16
+
+    if dtype == "bf16":
+        return f32_to_bf16(np.asarray(v, dtype=np.float32))
+    return np.asarray(v).astype(_HOST_DTYPE[dtype])
+
+
+def make_inputs(problem, direction, data: str, seed: int, dtype: str):
+    """(A, B) host arrays (storage of ``dtype``) bound to the A / B kernarg slots."""
     a_shape, b_shape, _ = _shapes(problem, direction)
-    g = torch.Generator().manual_seed(seed)
+    g = np.random.default_rng(seed)
     fan_in = problem.cpg * problem.Z * problem.Y * problem.X
     w_std = (2.0 / fan_in) ** 0.5
 
     def act(shape):
         if data == "uniform":
-            return torch.empty(*shape).uniform_(-1, 1, generator=g).to(torch_dt)
-        return torch.randn(*shape, generator=g).to(torch_dt)
+            return _encode(g.uniform(-1, 1, shape).astype(np.float32), dtype)
+        return _encode(g.standard_normal(shape, dtype=np.float32), dtype)
 
     def wt(shape):
         if data == "uniform":
-            return torch.empty(*shape).uniform_(-1, 1, generator=g).to(torch_dt)
-        return (torch.randn(*shape, generator=g) * w_std).to(torch_dt)
+            return _encode(g.uniform(-1, 1, shape).astype(np.float32), dtype)
+        return _encode(
+            g.standard_normal(shape, dtype=np.float32) * np.float32(w_std), dtype
+        )
 
     if direction == "wgrad":  # dY, X
         return act(a_shape), act(b_shape)
@@ -110,144 +132,73 @@ def make_inputs(problem, direction, data: str, seed: int, torch_dt):
     return act(a_shape), wt(b_shape)  # X, W
 
 
-def reference(problem, direction, A, B, ref: str):
-    """fp64 / fp32 reference in the kernel's output layout, on the GPU, as a
-    tap-decomposed GEMM sum (stride 1, dilation 1, ungrouped, 3-D)."""
-    import torch
-    import torch.nn.functional as F
+def reference(problem, direction, A, B, ref: str, dtype: str):
+    """float64 reference in the kernel's output layout from the host inputs
+    ``A``, ``B`` (storage of ``dtype``); ``ref="fp32"`` rounds it to float32."""
+    from builders.common.conv_reference import (
+        conv_dgrad_reference,
+        conv_fwd_reference,
+        conv_wgrad_reference,
+    )
 
-    p = problem
-    if (
-        (p.sD, p.sH, p.sW) != (1, 1, 1)
-        or (p.dD, p.dH, p.dW) != (1, 1, 1)
-        or p.groups != 1
-    ):
-        raise ValueError("reference: stride 1, dilation 1, groups 1 only")
-    dt = torch.float64 if ref == "fp64" else torch.float32
-    dev = "cuda"
-    Z, Y, X = p.Z, p.Y, p.X
-    pads = (p.pD, p.pH, p.pW)
-    Do, Ho, Wo = p.Do, p.Ho, p.Wo
-    # chunk the outer spatial depth so one tap operand stays ~64M elements
-    if direction == "wgrad":
-        dY = A.to(dev)
-        Xp = F.pad(
-            B.to(dev), (0, 0, pads[2], pads[2], pads[1], pads[1], pads[0], pads[0])
-        )
-        out = torch.zeros(p.K, Z, Y, X, p.C, dtype=dt, device=dev)
-        plane = p.N * Ho * Wo * max(p.C, p.K)
-        dc = max(1, (64 << 20) // plane)
-        for d0 in range(0, Do, dc):
-            d1 = min(Do, d0 + dc)
-            a = dY[:, d0:d1].to(dt).reshape(-1, p.K).t()
-            for z in range(Z):
-                for y in range(Y):
-                    for x in range(X):
-                        xs = (
-                            Xp[:, d0 + z : d1 + z, y : y + Ho, x : x + Wo, :]
-                            .to(dt)
-                            .reshape(-1, p.C)
-                        )
-                        out[:, z, y, x, :] += a @ xs
-        return out
-    if direction == "fwd":
-        Xp = F.pad(
-            A.to(dev), (0, 0, pads[2], pads[2], pads[1], pads[1], pads[0], pads[0])
-        )
-        W = B.to(dev).to(dt)  # K Z Y X C
-        out = torch.zeros(p.N, Do, Ho, Wo, p.K, dtype=dt, device=dev)
-        plane = p.N * Ho * Wo * max(p.C, p.K)
-        dc = max(1, (64 << 20) // plane)
-        for d0 in range(0, Do, dc):
-            d1 = min(Do, d0 + dc)
-            acc = torch.zeros(p.N * (d1 - d0) * Ho * Wo, p.K, dtype=dt, device=dev)
-            for z in range(Z):
-                for y in range(Y):
-                    for x in range(X):
-                        xs = (
-                            Xp[:, d0 + z : d1 + z, y : y + Ho, x : x + Wo, :]
-                            .to(dt)
-                            .reshape(-1, p.C)
-                        )
-                        acc += xs @ W[:, z, y, x, :].t()
-            out[:, d0:d1] = acc.reshape(p.N, d1 - d0, Ho, Wo, p.K)
-        return out
-    # dgrad: dX[i] = sum_t dYp[i + (F-1-t)] @ W[t], dY padded by F-1-p
-    Di, Hi, Wi = p.Di, p.Hi, p.Wi
-    L = (Z - 1 - pads[0], Y - 1 - pads[1], X - 1 - pads[2])
-    if min(L) < 0:
-        raise ValueError("reference: dgrad needs pad <= filter - 1")
-    dYp = F.pad(A.to(dev), (0, 0, L[2], L[2], L[1], L[1], L[0], L[0]))
-    W = B.to(dev).to(dt)  # K Z Y X C
-    out = torch.zeros(p.N, Di, Hi, Wi, p.C, dtype=dt, device=dev)
-    plane = p.N * Hi * Wi * max(p.C, p.K)
-    dc = max(1, (64 << 20) // plane)
-    for d0 in range(0, Di, dc):
-        d1 = min(Di, d0 + dc)
-        acc = torch.zeros(p.N * (d1 - d0) * Hi * Wi, p.C, dtype=dt, device=dev)
-        for z in range(Z):
-            for y in range(Y):
-                for x in range(X):
-                    oz, oy, ox = Z - 1 - z, Y - 1 - y, X - 1 - x
-                    ys = (
-                        dYp[:, d0 + oz : d1 + oz, oy : oy + Hi, ox : ox + Wi, :]
-                        .to(dt)
-                        .reshape(-1, p.K)
-                    )
-                    acc += ys @ W[:, z, y, x, :]
-        out[:, d0:d1] = acc.reshape(p.N, d1 - d0, Hi, Wi, p.C)
-    return out
+    a, b = _decode(A, dtype).astype(np.float64), _decode(B, dtype).astype(np.float64)
+    if direction == "wgrad":  # A = dY, B = X
+        out = conv_wgrad_reference(b, a, problem)
+    elif direction == "dgrad":  # A = dY, B = W
+        out = conv_dgrad_reference(a, b, problem)
+    else:  # A = X, B = W
+        out = conv_fwd_reference(a, b, problem)
+    return out.astype(np.float32) if ref == "fp32" else out
 
 
-def accuracy(out_t, ref_t, torch_dt):
-    import torch
+def accuracy(out_h, ref_h, dtype: str):
+    """Relative errors of the output ``out_h`` (storage of ``dtype``) against the
+    reference ``ref_h``, the same for the reference rounded to ``dtype`` (the
+    floor), and the distance in output ulps from the correctly rounded reference."""
+    ref_t = ref_h.astype(np.float64)
 
     def stats(o):
-        d = (o - ref_t).abs()
-        r = ref_t.abs()
+        d = np.abs(o - ref_t)
+        r = np.abs(ref_t)
         return {
             "max_rel": float(d.max() / r.max()),
             "mean_rel": float(d.mean() / r.mean()),
             "l2_rel": float(
-                torch.linalg.vector_norm(o - ref_t) / torch.linalg.vector_norm(ref_t)
+                np.linalg.norm((o - ref_t).ravel()) / np.linalg.norm(ref_t.ravel())
             ),
         }
 
-    o = out_t.to("cuda").to(ref_t.dtype)
-    s = stats(o)
-    fl = stats(ref_t.to(torch_dt).to(ref_t.dtype))
+    rr = _encode(ref_h, dtype)
+    s = stats(_decode(out_h, dtype).astype(np.float64))
+    fl = stats(_decode(rr, dtype).astype(np.float64))
     s.update({f"floor_{k}": v for k, v in fl.items()})
     # finer: distance in output ulps from the correctly rounded reference
-    rr = ref_t.to(torch_dt).cpu()
-    oc = out_t.to(torch_dt).cpu()
-    s["frac_ne_rounded_ref"] = float((_ordered(oc) != _ordered(rr)).double().mean())
-    s["max_ulp_vs_rounded_ref"] = max_ulp(oc, rr)
+    s["frac_ne_rounded_ref"] = float((_ordered(out_h) != _ordered(rr)).mean())
+    s["max_ulp_vs_rounded_ref"] = max_ulp(out_h, rr)
     return s
 
 
 def _ordered(t):
     """Sign-magnitude float bits -> monotonic integers (ulp distance = difference)."""
-    import torch
-
-    if t.element_size() == 2:
-        i = t.view(torch.int16).to(torch.int32)
-        return torch.where(i < 0, -(i & 0x7FFF), i)
-    i = t.view(torch.int32).to(torch.int64)
-    return torch.where(i < 0, -(i & 0x7FFFFFFF), i)
+    if t.dtype.itemsize == 2:
+        i = t.view(np.int16).astype(np.int32)
+        return np.where(i < 0, -(i & 0x7FFF), i)
+    i = t.view(np.int32).astype(np.int64)
+    return np.where(i < 0, -(i & 0x7FFFFFFF), i)
 
 
 def count_unwritten(t) -> int:
-    """Elements of ``t`` whose bytes are all 0xFF: the ``--output-init poison``
-    pattern, left in place by a launch that neither wrote nor cleared them (no
-    conv output holds the all-ones NaN from finite inputs)."""
-    import torch
-
-    u8 = t.contiguous().reshape(-1).view(torch.uint8).reshape(-1, t.element_size())
-    return int((u8 == 0xFF).all(dim=1).sum())
+    """Elements of the host array ``t`` whose bytes are all 0xFF: the
+    ``--output-init poison`` pattern, left in place by a launch that neither wrote
+    nor cleared them (no conv output holds the all-ones NaN from finite inputs)."""
+    u8 = (
+        np.ascontiguousarray(t).reshape(-1).view(np.uint8).reshape(-1, t.dtype.itemsize)
+    )
+    return int((u8 == 0xFF).all(axis=1).sum())
 
 
 def max_ulp(a, b) -> int:
-    return int((_ordered(a) - _ordered(b)).abs().max())
+    return int(np.abs(_ordered(a) - _ordered(b)).max())
 
 
 def main(argv=None) -> int:
@@ -292,7 +243,7 @@ def main(argv=None) -> int:
     ap.add_argument("--data", default="train", choices=["train", "uniform"])
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument(
-        "--save", help="write the first output + its sha256 here (torch.save)"
+        "--save", help="write the first output + its sha256 here (numpy .npz)"
     )
     ap.add_argument(
         "--against", help="compare the first output with a --save file (another GPU)"
@@ -301,8 +252,6 @@ def main(argv=None) -> int:
     if args.fresh and args.output_init == "poison":
         # A fresh binding zeroes its output: the poison check would not run.
         ap.error("--output-init poison is a steady-state check; drop --fresh")
-
-    import torch
 
     from benchmarks.common import benchmark_implicit_gemm_conv as big
     from benchmarks.common.det_classify import classify
@@ -326,9 +275,6 @@ def main(argv=None) -> int:
     if direction is None:
         print(f"error: -F {forw}: one direction per check (1/2/4)", file=sys.stderr)
         return 2
-    torch_dt = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[
-        dtype
-    ]
     label, split_k = _parse_launch(args.kernel)
 
     cache = KernelCache(Path(args.cache), args.arch)
@@ -349,12 +295,12 @@ def main(argv=None) -> int:
     ident, hsaco_path, meta = hits[0]
     det_cls, det_why = classify(direction, ident, split_k)
 
-    A_t, B_t = make_inputs(problem, direction, args.data, args.seed, torch_dt)
+    A_t, B_t = make_inputs(problem, direction, args.data, args.seed, dtype)
     _, _, d_shape = _shapes(problem, direction)
-    D_t = torch.empty(*d_shape, dtype=torch_dt)
+    D_t = np.empty(d_shape, dtype=_HOST_DTYPE[dtype])
 
     def u8(t):
-        return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
+        return (ctypes.c_uint8 * t.nbytes).from_address(t.ctypes.data)
 
     rt = Runtime()
     A_dev, B_dev = rt.alloc(A_t.nbytes), rt.alloc(B_t.nbytes)
@@ -410,17 +356,19 @@ def main(argv=None) -> int:
 
     def _compare(d):
         nonlocal outs_first, n_diff, worst_ulp, worst_rel
-        o = torch.empty_like(D_t)
+        o = np.empty_like(D_t)
         rt.memcpy_d2h(u8(o), d, D_t.nbytes)
         if outs_first is None:
             outs_first = o
-        elif not torch.equal(o.view(torch.uint8), outs_first.view(torch.uint8)):
+        elif not np.array_equal(o.view(np.uint8), outs_first.view(np.uint8)):
             n_diff += 1
             worst_ulp = max(worst_ulp, max_ulp(o, outs_first))
-            f0 = outs_first.float()
+            f0 = _decode(outs_first, dtype)
             worst_rel = max(
                 worst_rel,
-                float((o.float() - f0).abs().max() / f0.abs().max().clamp(min=1e-30)),
+                float(
+                    np.abs(_decode(o, dtype) - f0).max() / max(np.abs(f0).max(), 1e-30)
+                ),
             )
 
     steady = []  # (output, run) of the reused bindings
@@ -458,9 +406,7 @@ def main(argv=None) -> int:
     for d, _ in steady:
         rt.free(d)
     big._free_extras(rt, steady_live)
-    sha = hashlib.sha256(
-        outs_first.contiguous().view(torch.uint8).numpy().tobytes()
-    ).hexdigest()
+    sha = hashlib.sha256(outs_first.tobytes()).hexdigest()
     result.update(
         {
             "runs": n_done,
@@ -475,30 +421,32 @@ def main(argv=None) -> int:
     )
     if init == 0xFF:
         result["unwritten_elements"] = count_unwritten(outs_first)
-        result["nonfinite_elements"] = int((~torch.isfinite(outs_first)).sum())
-    if args.save:
-        torch.save(
-            {
-                "out": outs_first,
-                "sha256": sha,
-                "kernel": args.kernel,
-                "case": problem.short(),
-            },
-            args.save,
+        result["nonfinite_elements"] = int(
+            (~np.isfinite(_decode(outs_first, dtype))).sum()
         )
+    if args.save:
+        with open(args.save, "wb") as f:
+            np.savez(
+                f,
+                out=outs_first,
+                sha256=sha,
+                kernel=args.kernel,
+                case=problem.short(),
+            )
     if args.against:
-        other = torch.load(args.against)
-        same = torch.equal(other["out"].view(torch.uint8), outs_first.view(torch.uint8))
+        with open(args.against, "rb") as f:
+            other = np.load(f, allow_pickle=False)["out"]
+        same = np.array_equal(other.view(np.uint8), outs_first.view(np.uint8))
         result.update(
             {
                 "against": args.against,
                 "against_identical": same,
-                "against_max_ulp": 0 if same else max_ulp(other["out"], outs_first),
+                "against_max_ulp": 0 if same else max_ulp(other, outs_first),
             }
         )
     if args.acc:
-        ref_t = reference(problem, direction, A_t, B_t, args.ref)
-        result["acc"] = accuracy(outs_first, ref_t, torch_dt)
+        ref_t = reference(problem, direction, A_t, B_t, args.ref, dtype)
+        result["acc"] = accuracy(outs_first, ref_t, dtype)
         result["acc"]["ref"] = args.ref
         del ref_t
     rt.free(A_dev)

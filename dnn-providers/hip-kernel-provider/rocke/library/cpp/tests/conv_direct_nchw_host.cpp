@@ -70,16 +70,17 @@ static_assert(offsetof(rocke_direct_nchw_dgrad_spec_t, tap_gemm) == 124
               "rocke_direct_nchw_dgrad_spec_t moved its tap-GEMM fields: bump ROCKE_ABI_VERSION");
 /* v39 appended out_nchw to the implicit-GEMM fwd / dgrad specs (the NCHW
  * output of the direct-NCHW recipes' implicit-GEMM twins) and m_major_vec /
- * m_major_x to the cshuffle epilogue that stores it. */
-static_assert(sizeof(rocke_implicit_gemm_conv_spec_t) == 336
+ * m_major_x to the cshuffle epilogue that stores it. v42 appended the 3-D
+ * conv knobs after them (the sizes), so the offsets stay. */
+static_assert(sizeof(rocke_implicit_gemm_conv_spec_t) == 464
                   && offsetof(rocke_implicit_gemm_conv_spec_t, out_nchw) == 332
-                  && sizeof(rocke_dgrad_conv_spec_t) == 344
-                  && offsetof(rocke_dgrad_conv_spec_t, out_nchw) == 340 && ROCKE_ABI_VERSION >= 39,
+                  && sizeof(rocke_dgrad_conv_spec_t) == 504
+                  && offsetof(rocke_dgrad_conv_spec_t, out_nchw) == 340 && ROCKE_ABI_VERSION >= 42,
               "an implicit-GEMM conv spec moved or resized out_nchw: bump ROCKE_ABI_VERSION");
-static_assert(sizeof(rocke_cshuffle_epilogue_t) == 168
+static_assert(sizeof(rocke_cshuffle_epilogue_t) == 232
                   && offsetof(rocke_cshuffle_epilogue_t, m_major_vec) == 160
                   && offsetof(rocke_cshuffle_epilogue_t, m_major_x) == 164
-                  && ROCKE_ABI_VERSION >= 39,
+                  && ROCKE_ABI_VERSION >= 42,
               "rocke_cshuffle_epilogue_t moved its m_major fields: bump ROCKE_ABI_VERSION");
 static_assert(offsetof(rocke_direct_nchw_dw_fwd_spec_t, dot2) == 100
                   && offsetof(rocke_direct_nchw_dw_fwd_spec_t, mfma) == 101

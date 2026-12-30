@@ -29,11 +29,10 @@ import pytest
 from rocke.core.arch import ArchTarget
 
 from kernels.conv import aot_jobs as aj
-from kernels.conv.kernel_identity import KernelIdentity
+from kernels.conv.kernel_identity import KernelIdentity, current_llvm_flavor
 
 _LIBRARY = Path(__file__).resolve().parents[1]
 _TABLE_DIRS = ("conv_pin_tables", "conv_route_tables")
-_FLAVOR = "llvm22"
 
 
 def _shipped_labels() -> dict:
@@ -171,7 +170,7 @@ def _grid_jobs(arch: str, direction: str, dtype: str, n_geometries: int):
         aj.CACHE_WGRAD_SPLIT_KS,
         aj.CACHE_DGRAD_MAX_SUB_GEMMS,
         geometries=geos[::step],
-        llvm_flavor=_FLAVOR,
+        llvm_flavor=current_llvm_flavor(),
         **(
             {"streamk_modes": aj.CACHE_WGRAD_STREAMK_MODES}
             if direction == "wgrad"

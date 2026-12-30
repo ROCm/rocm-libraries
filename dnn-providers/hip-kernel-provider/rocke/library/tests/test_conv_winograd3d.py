@@ -7,8 +7,11 @@ GPU correctness: ``test_conv_winograd3d_gpu.py`` (the shipped route specs, the s
 prescale path, determinism, the pad copy) and ``benchmarks/common/benchmark_winograd3d.py``.
 """
 
+import numpy as np
 import pytest
+from numpy.lib.stride_tricks import sliding_window_view
 
+from builders.common.conv_reference import conv_fwd_reference
 from kernels.conv import conv_winograd3d as cw
 
 UNET3D_SHAPES = {
@@ -87,46 +90,57 @@ def test_invalid_combinations():
 
 
 def test_weight_layouts_agree():
-    torch = pytest.importorskip("torch")
+    from rocke.numeric.bf16 import f32_to_bf16
+
     K, C = 32, 32
-    w = torch.empty(K, 3, 3, 3, C).uniform_(-1, 1).to(torch.bfloat16)
-    base = cw.winograd_yx_weight_transform(w, dtype=torch.float32, fold=False)
+    w = f32_to_bf16(np.random.default_rng(0).uniform(-1, 1, (K, 3, 3, 3, C)))
+    base = cw.winograd_yx_weight_transform(w, dtype=np.float32, fold=False)
     # [3][4][4][C/8][K][8] -> point-major [48][C][K]
-    ref = base.permute(0, 1, 2, 3, 5, 4).reshape(48, C, K)
-    uc = cw.winograd_yx_weight_transform(w, dtype=torch.float32, fold=False, uc=True)
+    ref = base.transpose(0, 1, 2, 3, 5, 4).reshape(48, C, K)
+    uc = cw.winograd_yx_weight_transform(w, dtype=np.float32, fold=False, uc=True)
     got = (
         uc.reshape(3, 4, C // 8, K, 2, 4, 4)
-        .permute(0, 1, 5, 2, 4, 6, 3)
+        .transpose(0, 1, 5, 2, 4, 6, 3)
         .reshape(48, C, K)
     )
-    assert torch.equal(got, ref)
-    u16 = cw.winograd_yx_weight_transform(w, dtype=torch.float32, fold=False, u16=True)
-    got = u16.reshape(3, 4, 4, C // 16, K, 2, 2, 4).permute(0, 1, 2, 3, 6, 5, 7, 4)
-    assert torch.equal(got.reshape(48, C, K), ref)
+    assert np.array_equal(got, ref)
+    u16 = cw.winograd_yx_weight_transform(w, dtype=np.float32, fold=False, u16=True)
+    got = u16.reshape(3, 4, 4, C // 16, K, 2, 2, 4).transpose(0, 1, 2, 3, 6, 5, 7, 4)
+    assert np.array_equal(got.reshape(48, C, K), ref)
+
+
+def _direct_conv(x, w):
+    """float64 valid 3-D convolution, x [D, H, W, C], w [K, 3, 3, 3, C] ->
+    [K, D-2, H-2, W-2]."""
+    from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+    D, H, W, C = x.shape
+    p = ConvProblem(
+        N=1, Hi=H, Wi=W, C=C, K=w.shape[0], Y=3, X=3, Di=D, Z=3, sD=1, pD=0, dD=1
+    )
+    return conv_fwd_reference(x[None], w, p)[0].transpose(3, 0, 1, 2)
 
 
 def test_yx_winograd_matches_direct_conv_cpu():
     """The F(2x2,3x3) (y,x) + direct z identity in float64 (no rounding)."""
-    torch = pytest.importorskip("torch")
     D, H, W, C, K = 6, 8, 8, 8, 3
-    x = torch.randn(D, H, W, C, dtype=torch.float64)
-    w = torch.randn(K, 3, 3, 3, C, dtype=torch.float64)
-    ref = torch.nn.functional.conv3d(
-        x.permute(3, 0, 1, 2)[None], w.permute(0, 4, 1, 2, 3)
-    )[0]
-    bt = torch.tensor(cw.BT, dtype=torch.float64)
-    at = torch.tensor(cw.AT, dtype=torch.float64)
-    u = cw.winograd_yx_weight_transform(w, dtype=torch.float64, fold=False)
-    u = u.permute(0, 1, 2, 3, 5, 4).reshape(3, 4, 4, C, K)  # dz, b, c, C, K
-    t = x.unfold(1, 4, 2).unfold(2, 4, 2)  # D, TY, TX, C, 4, 4
-    v = torch.einsum("bi,cj,zyxkij->bczyxk", bt, bt, t)  # 4, 4, D, TY, TX, C
+    g = np.random.default_rng(0)
+    x = g.standard_normal((D, H, W, C))
+    w = g.standard_normal((K, 3, 3, 3, C))
+    ref = _direct_conv(x, w)
+    bt = np.asarray(cw.BT, dtype=np.float64)
+    at = np.asarray(cw.AT, dtype=np.float64)
+    u = cw.winograd_yx_weight_transform(w, dtype=np.float64, fold=False)
+    u = u.transpose(0, 1, 2, 3, 5, 4).reshape(3, 4, 4, C, K)  # dz, b, c, C, K
+    t = sliding_window_view(x, (4, 4), axis=(1, 2))[:, ::2, ::2]  # D, TY, TX, C, 4, 4
+    v = np.einsum("bi,cj,zyxkij->bczyxk", bt, bt, t)  # 4, 4, D, TY, TX, C
     m = sum(
-        torch.einsum("bczyxk,bckn->bczyxn", v[:, :, dz : dz + D - 2], u[dz])
+        np.einsum("bczyxk,bckn->bczyxn", v[:, :, dz : dz + D - 2], u[dz])
         for dz in range(3)
     )
-    y = torch.einsum("pb,qc,bczyxn->nzypxq", at, at, m).reshape(K, D - 2, H - 2, W - 2)
+    y = np.einsum("pb,qc,bczyxn->nzypxq", at, at, m).reshape(K, D - 2, H - 2, W - 2)
     # the reference weight transform computes in float32
-    assert (y - ref).abs().max().item() <= 1e-5 * ref.abs().max().item()
+    assert np.abs(y - ref).max() <= 1e-5 * np.abs(ref).max()
 
 
 _BEST = dict(
@@ -397,31 +411,27 @@ def test_f42_builds_and_dgrad_shapes_refused():
 
 def test_f42_identity_cpu():
     """F(4,3) along y x F(2,3) along x + direct z equals the direct conv (float64)."""
-    torch = pytest.importorskip("torch")
     D, H, W, C, K = 6, 10, 8, 8, 3
-    x = torch.randn(D, H, W, C, dtype=torch.float64)
-    w = torch.randn(K, 3, 3, 3, C, dtype=torch.float64)
-    ref = torch.nn.functional.conv3d(
-        x.permute(3, 0, 1, 2)[None], w.permute(0, 4, 1, 2, 3)
-    )[0]
-    bty = torch.tensor(cw.BT4, dtype=torch.float64)
-    btx = torch.tensor(cw.BT, dtype=torch.float64)
-    aty = torch.tensor(cw.AT4, dtype=torch.float64)
-    atx = torch.tensor(cw.AT, dtype=torch.float64)
+    g = np.random.default_rng(0)
+    x = g.standard_normal((D, H, W, C))
+    w = g.standard_normal((K, 3, 3, 3, C))
+    ref = _direct_conv(x, w)
+    bty = np.asarray(cw.BT4, dtype=np.float64)
+    btx = np.asarray(cw.BT, dtype=np.float64)
+    aty = np.asarray(cw.AT4, dtype=np.float64)
+    atx = np.asarray(cw.AT, dtype=np.float64)
     u = cw.winograd_yx_weight_transform(
-        w, dtype=torch.float64, my=4
+        w, dtype=np.float64, my=4
     )  # [3][6][4][C/8][K][8]
-    u = u.permute(0, 1, 2, 3, 5, 4).reshape(3, 6, 4, C, K)
-    t = x.unfold(1, 6, 4).unfold(2, 4, 2)  # D, TY, TX, C, 6, 4
-    v = torch.einsum("bi,cj,zyxkij->bczyxk", bty, btx, t)
+    u = u.transpose(0, 1, 2, 3, 5, 4).reshape(3, 6, 4, C, K)
+    t = sliding_window_view(x, (6, 4), axis=(1, 2))[:, ::4, ::2]  # D, TY, TX, C, 6, 4
+    v = np.einsum("bi,cj,zyxkij->bczyxk", bty, btx, t)
     m = sum(
-        torch.einsum("bczyxk,bckn->bczyxn", v[:, :, dz : dz + D - 2], u[dz])
+        np.einsum("bczyxk,bckn->bczyxn", v[:, :, dz : dz + D - 2], u[dz])
         for dz in range(3)
     )
-    y = torch.einsum("pb,qc,bczyxn->nzypxq", aty, atx, m).reshape(
-        K, D - 2, H - 2, W - 2
-    )
-    assert (y - ref).abs().max().item() <= 1e-4 * ref.abs().max().item()
+    y = np.einsum("pb,qc,bczyxn->nzypxq", aty, atx, m).reshape(K, D - 2, H - 2, W - 2)
+    assert np.abs(y - ref).max() <= 1e-4 * np.abs(ref).max()
 
 
 def _cp(sid, **kw):
@@ -973,7 +983,6 @@ def test_dropin_spec_error_accepts_the_plain_forms():
 @pytest.mark.parametrize("extra", [{"xin": "r8"}, {"boff": True}, {"dbg": "nox"}])
 def test_dropin_wrapper_refuses_unrunnable_specs(extra):
     """Refused before anything is compiled or allocated (CPU)."""
-    pytest.importorskip("torch")
     from kernels.conv import conv_winograd3d_select as sel
     from kernels.conv.conv_winograd3d_dropin import Winograd3dDropin
 
@@ -995,14 +1004,15 @@ def test_dropin_wrapper_refuses_unrunnable_specs(extra):
 def test_benchmark_verdict_is_scale_free():
     """The benchmark's verify verdict judges scaled data like unscaled data: a zero or a
     doubled output of a 2^-20-scaled problem fails, a bf16 rounding of it passes."""
-    torch = pytest.importorskip("torch")
     from benchmarks.common.benchmark_winograd3d import run_failed, verify_verdict
+    from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 
-    g = torch.Generator().manual_seed(0)
-    ref = torch.randn(8, 8, 8, 16, generator=g) * 2.0**-20
-    assert verify_verdict(torch.zeros_like(ref), ref)["verify"] == "FAIL"
+    g = np.random.default_rng(0)
+    ref = g.standard_normal((8, 8, 8, 16), dtype=np.float32).astype(np.float64)
+    ref *= 2.0**-20
+    assert verify_verdict(np.zeros_like(ref), ref)["verify"] == "FAIL"
     assert verify_verdict(2 * ref, ref)["verify"] == "FAIL"
-    good = ref.to(torch.bfloat16).float()
+    good = bf16_to_f32(f32_to_bf16(ref.astype(np.float32))).astype(np.float64)
     v = verify_verdict(good, ref)
     assert v["verify"] == "PASS" and v["rel_err"] < 1e-2
     assert run_failed({"verify": "FAIL"}) and run_failed({"map_out_ok": False})

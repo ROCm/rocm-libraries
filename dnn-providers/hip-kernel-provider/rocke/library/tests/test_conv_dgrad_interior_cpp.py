@@ -85,7 +85,13 @@ _PROBLEMS = (
 
 
 def _pd(p) -> dict:
-    return {k: v for k, v in dataclasses.asdict(p).items() if v is not None}
+    # width_fold_factor (a Python-side width fold, 1 here) is not a field of
+    # the C++ problem, so it is not part of the dict either engine compares.
+    return {
+        k: v
+        for k, v in dataclasses.asdict(p).items()
+        if v is not None and k != "width_fold_factor"
+    }
 
 
 class TestDgradInteriorHost(unittest.TestCase):
@@ -192,13 +198,15 @@ class TestDgradInteriorHost(unittest.TestCase):
 
 class TestDgradHaloZeroKernel(unittest.TestCase):
     def test_lowered_ir_is_byte_identical(self):
-        from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         eng = _engine()
         for block, arch in ((256, "gfx942"), (64, "gfx942"), (512, "gfx950")):
             with self.subTest(block=block, arch=arch):
-                py = _lower_kernel_to_llvm_python(
-                    build_dgrad_halo_zero(DgradHaloZeroSpec(block=block)), arch=arch
+                py = lower_kernel_to_llvm(
+                    build_dgrad_halo_zero(DgradHaloZeroSpec(block=block)),
+                    arch=arch,
+                    backend="python",
                 )
                 self.assertEqual(
                     eng.conv_dgrad_halo_zero_lower_llvm({"block": block}, arch), py

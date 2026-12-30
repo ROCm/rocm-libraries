@@ -74,7 +74,6 @@ def test_overrides_are_reported(clean_env):
 
 
 def test_route_check_refuses_stage2_overrides(clean_env, tmp_path):
-    pytest.importorskip("torch")
     from benchmarks.common import conv_route_check
 
     clean_env.setenv("ROCKE_WGRAD_S2_VEC", "1")

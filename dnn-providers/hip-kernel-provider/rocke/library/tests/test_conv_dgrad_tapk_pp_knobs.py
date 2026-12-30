@@ -228,7 +228,7 @@ class TestTapkPpKnobs(unittest.TestCase):
         # so the validator refuses a tile whose pool passes the LDS.
         import re
 
-        from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         from kernels.common.conv_implicit_gemm_dgrad import dgrad_lds_bytes
 
@@ -240,8 +240,10 @@ class TestTapkPpKnobs(unittest.TestCase):
             with self.subTest(name=s.kernel_name()):
                 ok, why = is_valid_dgrad_spec(s, _ARCH)
                 self.assertTrue(ok, why)
-                ll = _lower_kernel_to_llvm_python(
-                    build_implicit_gemm_conv_dgrad(s, arch=_ARCH), arch=_ARCH
+                ll = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv_dgrad(s, arch=_ARCH),
+                    arch=_ARCH,
+                    backend="python",
                 )
                 pool = re.findall(r"addrspace\(3\) global \[(\d+) x i8\]", ll)
                 self.assertEqual([int(x) for x in pool], [dgrad_lds_bytes(s)])

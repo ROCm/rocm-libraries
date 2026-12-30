@@ -11,26 +11,20 @@ Covers the knobs that change the forward K loop or its reduction:
 * ``split_k`` -- the split binary at several launch degrees, atomic-adding
   into a zeroed D, grouped and ungrouped;
 
-each against the fp32 torch reference, on the AOT launch path (ConvArgs).
+each against the float64 numpy reference, on the AOT launch path (ConvArgs).
 Also checks the 3-D split addressing every 3-D kernel now takes, with padding
 and stride so the bounds checks are exercised.
 """
 
 from __future__ import annotations
 
-import ctypes
-import importlib.util
 import unittest
 
 import pytest
 from rocke.runtime.hip_module import get_device_arch
 
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
-
 
 def _skip_reason() -> str:
-    if not _HAS_TORCH:
-        return "torch not importable"
     try:
         arch = get_device_arch()
     except Exception as e:  # pragma: no cover - no device
@@ -45,15 +39,11 @@ def _skip_reason() -> str:
 _SKIP = _skip_reason()
 
 
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
-
-
 def _run(problem, *, degree=1, tile=(64, 64, 32, 2, 2, 32), full_tiles=None, **knobs):
     """Build, launch and verify one 3-D fwd kernel; returns the max rel error."""
-    import torch
+    import numpy as np
 
-    from builders.common.conv_reference import conv_reference
+    from builders.common.conv_reference import conv_fwd_reference
     from kernels.common.conv_abi import conv_args_signature
     from kernels.common.conv_args import ConvArgs
     from kernels.common.conv_implicit_gemm import (
@@ -64,7 +54,10 @@ def _run(problem, *, degree=1, tile=(64, 64, 32, 2, 2, 32), full_tiles=None, **k
     )
     from rocke import compile_kernel
     from rocke.core.arch import ArchTarget
+    from rocke.numeric import storage
+    from rocke.numeric.compare import peak_relative_error
     from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.host_buffers import as_u8_buffer
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     arch = get_device_arch().split(":")[0]
@@ -108,16 +101,16 @@ def _run(problem, *, degree=1, tile=(64, 64, 32, 2, 2, 32), full_tiles=None, **k
         ),
     )
     p = problem
-    torch.manual_seed(0)
-    A = torch.empty(p.N, p.Di, p.Hi, p.Wi, p.C).uniform_(-1, 1).to(torch.bfloat16)
-    B = torch.empty(p.K, p.Z, p.Y, p.X, p.cpg).uniform_(-1, 1).to(torch.bfloat16)
-    D = torch.empty(p.N, p.Do, p.Ho, p.Wo, p.K, dtype=torch.bfloat16)
-    ref = conv_reference(A, B, p, out_dtype=torch.bfloat16)
+    rng = np.random.default_rng(0)
+    A = storage.encode(rng.uniform(-1, 1, (p.N, p.Di, p.Hi, p.Wi, p.C)), "bf16")
+    B = storage.encode(rng.uniform(-1, 1, (p.K, p.Z, p.Y, p.X, p.cpg)), "bf16")
+    D = np.empty((p.N, p.Do, p.Ho, p.Wo, p.K), dtype=A.dtype)
+    ref = conv_fwd_reference(storage.decode(A, "bf16"), storage.decode(B, "bf16"), p)
     rt = Runtime()
     ptrs = [rt.alloc(t.nbytes) for t in (A, B, D)]
     try:
-        rt.memcpy_h2d(ptrs[0], _u8(A), A.nbytes)
-        rt.memcpy_h2d(ptrs[1], _u8(B), B.nbytes)
+        rt.memcpy_h2d(ptrs[0], as_u8_buffer(A), A.nbytes)
+        rt.memcpy_h2d(ptrs[1], as_u8_buffer(B), B.nbytes)
         # Garbage in D: the split binary must be launched on a zeroed D, the
         # others must overwrite every element.
         rt.memset(ptrs[2], 0x7F, D.nbytes)
@@ -152,13 +145,12 @@ def _run(problem, *, degree=1, tile=(64, 64, 32, 2, 2, 32), full_tiles=None, **k
                 fence=True,
             ),
         )
-        out = torch.empty_like(D)
-        rt.memcpy_d2h(_u8(out), ptrs[2], D.nbytes)
+        out = np.empty_like(D)
+        rt.memcpy_d2h(as_u8_buffer(out), ptrs[2], D.nbytes)
     finally:
         for ptr in ptrs:
             rt.free(ptr)
-    o = out.float().to(ref.device)
-    return float((o - ref).abs().max() / ref.abs().max().clamp(min=1.0))
+    return peak_relative_error(storage.decode(out, "bf16"), ref, floor=1.0)
 
 
 def _problem(**kw):
@@ -540,10 +532,12 @@ class TestFwdKLoopScheduleSpec(unittest.TestCase):
             vector_size_c=8,
         )
         unpadded = _problem(Hi=8, Wi=7, Di=7, pH=0, pW=0, pD=0)
-        self.assertTrue(identity_supports_problem(ident, unpadded)[0])
-        self.assertFalse(identity_supports_problem(ident, _problem())[0])
+        # The identity's own flavor, never the process's.
+        fl = ident.llvm_flavor
+        self.assertTrue(identity_supports_problem(ident, unpadded, fl)[0])
+        self.assertFalse(identity_supports_problem(ident, _problem(), fl)[0])
         self.assertTrue(
-            identity_supports_problem(replace(ident, uk_nopad=False), _problem())[0]
+            identity_supports_problem(replace(ident, uk_nopad=False), _problem(), fl)[0]
         )
 
     def test_aot_opt_in_scope(self):

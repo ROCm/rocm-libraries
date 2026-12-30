@@ -10,6 +10,7 @@ import unittest
 import numpy as np
 
 from kernels.common._conv_implicit_gemm_common import ConvProblem
+from kernels.conv.kernel_identity import identity_supports_problem
 from kernels.conv.conv_dgrad_interior import (
     DgradHaloZeroSpec,
     build_dgrad_halo_zero,
@@ -21,6 +22,12 @@ from kernels.conv.conv_dgrad_interior import (
     view_pixel_map,
     written_mask_np,
 )
+
+
+def _supports(identity, problem):
+    """``identity_supports_problem`` against the identity's own LLVM flavor, so
+    the verdict does not depend on the compiler this process lowers to."""
+    return identity_supports_problem(identity, problem, identity.llvm_flavor)
 
 
 def _dgrad_np(dy, w, p):
@@ -106,7 +113,6 @@ class Identity(unittest.TestCase):
             self.assertNotEqual(t.stable_hash(), base.stable_hash())
 
     def test_support(self):
-        from kernels.conv.kernel_identity import identity_supports_problem
         from kernels.conv.kernel_label import decode
 
         base = decode(self.LAB)
@@ -115,14 +121,10 @@ class Identity(unittest.TestCase):
         )
         same = dataclasses.replace(halo, pH=1, pW=1, pD=1)
         t = dataclasses.replace(base, dx_interior=1)
-        self.assertTrue(identity_supports_problem(t, halo)[0])
-        self.assertFalse(identity_supports_problem(t, same)[0])  # not halo form
-        self.assertFalse(
-            identity_supports_problem(dataclasses.replace(t, dx_interior=3), halo)[0]
-        )
-        self.assertFalse(
-            identity_supports_problem(dataclasses.replace(t, pp_box_det=0), halo)[0]
-        )
+        self.assertTrue(_supports(t, halo)[0])
+        self.assertFalse(_supports(t, same)[0])  # not halo form
+        self.assertFalse(_supports(dataclasses.replace(t, dx_interior=3), halo)[0])
+        self.assertFalse(_supports(dataclasses.replace(t, pp_box_det=0), halo)[0])
 
 
 class ZeroFill(unittest.TestCase):
@@ -199,7 +201,6 @@ class XhWmask(unittest.TestCase):
     )
 
     def test_support(self):
-        from kernels.conv.kernel_identity import identity_supports_problem
         from kernels.conv.kernel_label import decode
 
         base = decode(self.XH)
@@ -210,20 +211,12 @@ class XhWmask(unittest.TestCase):
             N=1, Hi=130, Wi=130, C=64, K=64, Y=3, X=3, Di=258, Z=3, sD=1, pD=0, dD=1
         )
         pad1 = dataclasses.replace(halo, Di=256, Hi=128, Wi=128, pD=1, pH=1, pW=1)
-        self.assertTrue(identity_supports_problem(base, halo)[0])
-        self.assertFalse(identity_supports_problem(base, pad1)[0])  # pW == 1
-        self.assertFalse(
-            identity_supports_problem(xwm, halo)[0]
-        )  # would skip the w columns
-        self.assertTrue(
-            identity_supports_problem(xwm, pad1)[0]
-        )  # W-extended view (Wi 130: xyr130)
+        self.assertTrue(_supports(base, halo)[0])
+        self.assertFalse(_supports(base, pad1)[0])  # pW == 1
+        self.assertFalse(_supports(xwm, halo)[0])  # would skip the w columns
+        self.assertTrue(_supports(xwm, pad1)[0])  # W-extended view (Wi 130: xyr130)
         for v in (1, 2):
-            self.assertTrue(
-                identity_supports_problem(
-                    dataclasses.replace(xwm, dx_interior=v), halo
-                )[0]
-            )
+            self.assertTrue(_supports(dataclasses.replace(xwm, dx_interior=v), halo)[0])
 
 
 class Axes(unittest.TestCase):
@@ -268,7 +261,6 @@ class Axes(unittest.TestCase):
         )
 
     def test_identity(self):
-        from kernels.conv.kernel_identity import identity_supports_problem
         from kernels.conv.kernel_label import decode
 
         t = dataclasses.replace(decode(Identity.LAB), dx_interior=1, dx_interior_axes=3)
@@ -277,18 +269,16 @@ class Axes(unittest.TestCase):
         halo = ConvProblem(
             N=1, Hi=10, Wi=10, C=1024, K=1024, Y=3, X=3, Di=18, Z=3, sD=1, pD=0, dD=1
         )
-        self.assertTrue(identity_supports_problem(t, halo)[0])
+        self.assertTrue(_supports(t, halo)[0])
         # D at pad 1 (not halo form there) is fine when D is not skipped
-        self.assertTrue(
-            identity_supports_problem(t, dataclasses.replace(halo, Di=16, pD=1))[0]
-        )
+        self.assertTrue(_supports(t, dataclasses.replace(halo, Di=16, pD=1))[0])
         x = dataclasses.replace(
             decode(XhWmask.XH), xh_dx_wmask=True, dx_interior=1, dx_interior_axes=6
         )
         hx = ConvProblem(
             N=1, Hi=130, Wi=130, C=64, K=64, Y=3, X=3, Di=258, Z=3, sD=1, pD=0, dD=1
         )
-        self.assertFalse(identity_supports_problem(x, hx)[0])
+        self.assertFalse(_supports(x, hx)[0])
 
 
 if __name__ == "__main__":

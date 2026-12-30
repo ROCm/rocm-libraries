@@ -184,9 +184,9 @@ def _run_flags(problem, *, degree, tile, launches=3, full_tiles=None, **knobs):
     """split_zero_first / split_flag_store: D left as garbage (the kernel owns
     its zeroing / ordering), the sk_flags buffer zeroed once; launched
     ``launches`` times (the flags must reset themselves). Max rel error."""
-    import torch
+    import numpy as np
 
-    from builders.common.conv_reference import conv_reference
+    from builders.common.conv_reference import conv_fwd_reference
     from kernels.common.conv_abi import conv_args_signature
     from kernels.common.conv_args import ConvArgs
     from kernels.common.conv_implicit_gemm import (
@@ -195,9 +195,12 @@ def _run_flags(problem, *, degree, tile, launches=3, full_tiles=None, **knobs):
         build_implicit_gemm_conv,
     )
     from rocke import compile_kernel
+    from rocke.numeric import storage
+    from rocke.numeric.compare import peak_relative_error
     from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.host_buffers import as_u8_buffer
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
-    from tests.test_conv_fwd_3d_kloop_knobs import _u8, get_device_arch
+    from tests.test_conv_fwd_3d_kloop_knobs import get_device_arch
 
     arch = get_device_arch().split(":")[0]
     tm, tn, tk, wm, wn, wt = tile
@@ -231,11 +234,11 @@ def _run_flags(problem, *, degree, tile, launches=3, full_tiles=None, **knobs):
         ),
     )
     p = problem
-    torch.manual_seed(0)
-    A = torch.empty(p.N, p.Di, p.Hi, p.Wi, p.C).uniform_(-1, 1).to(torch.bfloat16)
-    B = torch.empty(p.K, p.Z, p.Y, p.X, p.cpg).uniform_(-1, 1).to(torch.bfloat16)
-    D = torch.empty(p.N, p.Do, p.Ho, p.Wo, p.K, dtype=torch.bfloat16)
-    ref = conv_reference(A, B, p, out_dtype=torch.bfloat16)
+    rng = np.random.default_rng(0)
+    A = storage.encode(rng.uniform(-1, 1, (p.N, p.Di, p.Hi, p.Wi, p.C)), "bf16")
+    B = storage.encode(rng.uniform(-1, 1, (p.K, p.Z, p.Y, p.X, p.cpg)), "bf16")
+    D = np.empty((p.N, p.Do, p.Ho, p.Wo, p.K), dtype=A.dtype)
+    ref = conv_fwd_reference(storage.decode(A, "bf16"), storage.decode(B, "bf16"), p)
     args = ConvArgs.from_problem(p, tile_m=tm, tile_n=tn, tile_k=tk)
     nflag = 8 * args.num_pid_m * args.num_pid_n
     rt = Runtime()
@@ -243,8 +246,8 @@ def _run_flags(problem, *, degree, tile, launches=3, full_tiles=None, **knobs):
     flags = rt.alloc(nflag)
     errs = []
     try:
-        rt.memcpy_h2d(ptrs[0], _u8(A), A.nbytes)
-        rt.memcpy_h2d(ptrs[1], _u8(B), B.nbytes)
+        rt.memcpy_h2d(ptrs[0], as_u8_buffer(A), A.nbytes)
+        rt.memcpy_h2d(ptrs[1], as_u8_buffer(B), B.nbytes)
         rt.memset(flags, 0, nflag)
         values = args.to_launch_values(
             *ptrs,
@@ -266,10 +269,11 @@ def _run_flags(problem, *, degree, tile, launches=3, full_tiles=None, **knobs):
                     fence=True,
                 ),
             )
-            out = torch.empty_like(D)
-            rt.memcpy_d2h(_u8(out), ptrs[2], D.nbytes)
-            o = out.float().to(ref.device)
-            errs.append(float((o - ref).abs().max() / ref.abs().max().clamp(min=1.0)))
+            out = np.empty_like(D)
+            rt.memcpy_d2h(as_u8_buffer(out), ptrs[2], D.nbytes)
+            errs.append(
+                peak_relative_error(storage.decode(out, "bf16"), ref, floor=1.0)
+            )
     finally:
         for ptr in ptrs + [flags]:
             rt.free(ptr)

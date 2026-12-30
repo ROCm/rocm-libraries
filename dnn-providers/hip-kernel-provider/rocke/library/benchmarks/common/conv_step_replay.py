@@ -686,16 +686,14 @@ def main(argv=None) -> int:
     from benchmarks.common import benchmark_implicit_gemm_conv as B
     from benchmarks.common.kernel_cache import KernelCache
     from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.hip_module import HipError, Runtime
     from rocke.runtime.launcher import no_fence
     from rocke.runtime.stall_gate import time_launches_staged
 
     if args.sched >= 0:
-        import ctypes
+        from rocke.runtime.hip_module import set_device_flags
 
-        from rocke.runtime import hip_module as _hm
-
-        rc = _hm._resolve_hip().hipSetDeviceFlags(ctypes.c_uint(args.sched))
+        rc = set_device_flags(args.sched)
         print(f"[replay] hipSetDeviceFlags({args.sched}) -> {rc}", flush=True)
     if not args.pins and not args.routes:
         raise SystemExit("--pins or --routes is required")
@@ -870,20 +868,7 @@ def main(argv=None) -> int:
             variants[f"{n}_tied"] = _tied(variants[n])
     streams = None
     if args.streams_variant:
-        import ctypes
-
-        from rocke.runtime import hip_module as _hm
-
-        _hip = _hm._resolve_hip()
-        streams = []
-        for _ in range(2):
-            h = ctypes.c_void_p(0)
-            rc = _hip.hipStreamCreateWithFlags(
-                ctypes.byref(h), ctypes.c_uint(1)
-            )  # hipStreamNonBlocking
-            if rc:
-                raise SystemExit(f"hipStreamCreateWithFlags -> {rc}")
-            streams.append(int(h.value))
+        streams = [rt.create_stream(non_blocking=True) for _ in range(2)]
         _s1 = (
             {int(x) for x in args.streams_shapes.split(",")}
             if args.streams_shapes
@@ -893,8 +878,6 @@ def main(argv=None) -> int:
         def _on_s1(k):
             return _s1 is None or int(k.split("_s")[1]) in _s1
 
-        _wait = _hip.hipStreamWaitEvent
-        _wait.argtypes = [ctypes.c_void_p, _hm._HipEventHandle, ctypes.c_uint]
         variants["2stream"] = {
             k: Case(
                 k,
@@ -915,18 +898,7 @@ def main(argv=None) -> int:
         }
     gstream = None
     if args.graph_variant:
-        import ctypes
-
-        from rocke.runtime import hip_module as _hm
-
-        _hipg = _hm._resolve_hip()
-        h = ctypes.c_void_p(0)
-        rc = _hipg.hipStreamCreateWithFlags(
-            ctypes.byref(h), ctypes.c_uint(1)
-        )  # hipStreamNonBlocking
-        if rc:
-            raise SystemExit(f"hipStreamCreateWithFlags -> {rc}")
-        gstream = int(h.value)
+        gstream = rt.create_stream(non_blocking=True)
         gcases = {
             k: Case(
                 k,
@@ -1355,41 +1327,19 @@ def main(argv=None) -> int:
         if gstream is not None:
             from rocke.runtime.launcher import no_fence as _nf
 
-            _hipg.hipStreamBeginCapture.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            _hipg.hipStreamEndCapture.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_void_p),
-            ]
-            _hipg.hipGraphInstantiate.argtypes = [
-                ctypes.POINTER(ctypes.c_void_p),
-                ctypes.c_void_p,
-                ctypes.c_void_p,
-                ctypes.c_void_p,
-                ctypes.c_size_t,
-            ]
-            _hipg.hipGraphLaunch.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
             rt.sync()
-            with _nf():
-                rc = _hipg.hipStreamBeginCapture(ctypes.c_void_p(gstream), 2)  # relaxed
-                if rc:
-                    raise SystemExit(f"hipStreamBeginCapture -> {rc}")
-                for k, i in calls:
-                    variants["graph"][k].run(i)
-                g = ctypes.c_void_p(0)
-                rc = _hipg.hipStreamEndCapture(
-                    ctypes.c_void_p(gstream), ctypes.byref(g)
-                )
-                if rc:
-                    raise SystemExit(f"hipStreamEndCapture -> {rc}")
-            ge = ctypes.c_void_p(0)
-            rc = _hipg.hipGraphInstantiate(ctypes.byref(ge), g, None, None, 0)
-            if rc:
-                raise SystemExit(f"hipGraphInstantiate -> {rc}")
-            gexec = ge
-            n_nodes = ctypes.c_size_t(0)
-            _hipg.hipGraphGetNodes(g, None, ctypes.byref(n_nodes))
+
+            def _capture_step():
+                with _nf():
+                    for k, i in calls:
+                        variants["graph"][k].run(i)
+
+            try:
+                gexec = rt.capture_graph(gstream, _capture_step)
+            except HipError as e:
+                raise SystemExit(f"graph capture -> {e}")
             print(
-                f"[replay] graph variant: one step captured, {n_nodes.value} nodes",
+                f"[replay] graph variant: one step captured, {len(calls)} calls",
                 flush=True,
             )
             # Same outputs as the eager step: run each, read every output buffer, compare (bf16 -> f32).
@@ -1418,7 +1368,7 @@ def main(argv=None) -> int:
             # poison outputs so a graph that writes nothing cannot pass
             for k, ptr in eager:
                 rt.memset(ptr, 0x7F, cases[k].sizes[2])
-            _hipg.hipGraphLaunch(gexec, ctypes.c_void_p(gstream))
+            gexec.launch(gstream)
             rt.sync()
             gout = _outs()
             worst = graph_max_rel_err(eager, gout)
@@ -1479,9 +1429,7 @@ def main(argv=None) -> int:
 
                 def one_step(st=None):
                     if vname == "graph":
-                        rc_ = _hipg.hipGraphLaunch(gexec, ctypes.c_void_p(gstream))
-                        if rc_:
-                            raise SystemExit(f"hipGraphLaunch -> {rc_}")
+                        gexec.launch(gstream)
                         return
                     if not two:
                         if call_ev and st is not None:
@@ -1500,10 +1448,10 @@ def main(argv=None) -> int:
                             dep[j].record(stream=streams[0])
                             last = dep[j]
                         elif k.startswith("wgrad") and _on_s1(k):
-                            _wait(ctypes.c_void_p(streams[1]), last.handle, 0)
+                            rt.stream_wait_event(streams[1], last)
                         vcases[k].run(i)
                     join.record(stream=streams[1])
-                    _wait(ctypes.c_void_p(streams[0]), join.handle, 0)
+                    rt.stream_wait_event(streams[0], join)
 
                 with no_fence():
                     for _ in range(args.warmup_steps):

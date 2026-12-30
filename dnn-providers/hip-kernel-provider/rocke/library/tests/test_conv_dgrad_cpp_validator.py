@@ -75,23 +75,23 @@ _REFUSED = (
     (0, dict(b_kpack=3), "b_kpack must be 0, 2, 4 or 8; got 3"),
     (0, dict(tapk_prefetch=1), "it needs tap_outer_k"),
     (51, dict(tapk_xhalo=True), "tapk_xhalo and dy_halo are exclusive"),
-    (91, dict(problem=dict(pW=1)), "tapk_xhalo needs pW == 0"),
-    (91, dict(xh_defer=128), "xh_defer needs tapk_xhalo"),
-    (91, dict(tapk_setprio=12), "tapk_setprio is 0, 1 or 2"),
-    (92, dict(xh_b_kpad=9), "xh_b_kpad (2/4/6/8) needs tapk_xhalo with lds_xor"),
-    (91, dict(xcd_remap=-1), "xcd_remap must be >= 0"),
-    (91, dict(lds_k_pad=8), "lds_xor needs tapk_xhalo, lds_k_pad 0"),
-    (91, dict(problem=dict(Z=5)), "xh_fast_a is 0..2"),
-    (91, dict(tapk_ilv=-1), "tapk_ilv needs tapk_xhalo"),
-    (91, dict(tapk_lds_ahead=-2), "tapk_lds_ahead needs tapk_xhalo"),
-    (91, dict(b_kpack=0), "xh_b_wide needs tapk_xhalo"),
-    (91, dict(tile_n=256), "LDS budget 72896 bytes"),
-    (95, dict(problem=dict(Y=1)), "a filter with Y == X"),
-    (95, dict(xh_yring=40), "a filter with Y == X"),
-    (71, dict(tapk_prefetch=2), "LDS budget 98304 bytes"),
+    (141, dict(problem=dict(pW=1)), "tapk_xhalo needs pW == 0"),
+    (141, dict(xh_defer=128), "xh_defer needs tapk_xhalo"),
+    (141, dict(tapk_setprio=12), "tapk_setprio is 0, 1 or 2"),
+    (142, dict(xh_b_kpad=9), "xh_b_kpad (2/4/6/8) needs tapk_xhalo with lds_xor"),
+    (141, dict(xcd_remap=-1), "xcd_remap must be >= 0"),
+    (141, dict(lds_k_pad=8), "lds_xor needs tapk_xhalo, lds_k_pad 0"),
+    (141, dict(problem=dict(Z=5)), "xh_fast_a is 0..2"),
+    (141, dict(tapk_ilv=-1), "tapk_ilv needs tapk_xhalo"),
+    (141, dict(tapk_lds_ahead=-2), "tapk_lds_ahead needs tapk_xhalo"),
+    (141, dict(b_kpack=0), "xh_b_wide needs tapk_xhalo"),
+    (141, dict(tile_n=256), "LDS budget 72896 bytes"),
+    (145, dict(problem=dict(Y=1)), "a filter with Y == X"),
+    (145, dict(xh_yring=40), "a filter with Y == X"),
+    (121, dict(tapk_prefetch=2), "LDS budget 98304 bytes"),
     (59, dict(cshuffle_m_chunks=2), None),  # (TF32: C++ refuses it as Python-only)
-    (81, dict(tapk_pingpong=7), "tapk_pingpong must be 0..5; got 7"),
-    (81, dict(epi_lds_barriers=True, tapk_pingpong=0, tapk_xhalo=False), None),
+    (131, dict(tapk_pingpong=7), "tapk_pingpong must be 0..5; got 7"),
+    (131, dict(epi_lds_barriers=True, tapk_pingpong=0, tapk_xhalo=False), None),
 )
 
 # One-knob changes applied to every parity config (values at and past each
@@ -148,7 +148,7 @@ class TestDgradCppValidator(unittest.TestCase):
 
         eng = _engine()
         n = 0
-        for idx in range(200):
+        for idx in range(210):
             try:
                 spec, arch = _cfg(idx)
             except SystemExit:
@@ -179,8 +179,8 @@ class TestDgradCppValidator(unittest.TestCase):
         from kernels.common.conv_implicit_gemm_dgrad import dgrad_lds_bytes
 
         eng = _engine()
-        cases = [(91, {}), (93, {}), (102, {}), (126, {}), (71, {}), (75, {})]
-        cases += [(91, dict(tile_n=128, warp_n=2)), (71, dict(tapk_prefetch=0))]
+        cases = [(141, {}), (143, {}), (152, {}), (176, {}), (121, {}), (125, {})]
+        cases += [(141, dict(tile_n=128, warp_n=2)), (121, dict(tapk_prefetch=0))]
         # cshuffle_no_alias: the C tile's bytes are added to A/B, not overlaid.
         cases += [(2, dict(cshuffle_no_alias=True)), (16, dict(cshuffle_no_alias=True))]
         for idx, kw in cases:

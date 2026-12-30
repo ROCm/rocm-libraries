@@ -104,10 +104,10 @@ def _xwin_spec(**kw):
 
 def _gated():
     """(label, spec, arch, reason substring) of specs both engines refuse."""
-    s109, a109 = _emitter_spec(109)
-    s110, a110 = _emitter_spec(110)
-    s111, a111 = _emitter_spec(111)
-    s127, a127 = _emitter_spec(127)
+    s109, a109 = _emitter_spec(116)
+    s110, a110 = _emitter_spec(117)
+    s111, a111 = _emitter_spec(118)
+    s127, a127 = _emitter_spec(134)
     s16, a16 = _emitter_spec(16)
     s11, a11 = _emitter_spec(11)
     s21, a21 = _emitter_spec(21)
@@ -219,7 +219,7 @@ def _python_only_gated():
     """(label, spec, arch, reason substring) that Python refuses on its own
     rule; the C++ engine refuses them earlier, as knobs it does not port."""
     out = []
-    for idx in (0, 16, 109, 111):
+    for idx in (0, 16, 116, 118):
         spec, arch = _emitter_spec(idx)
         for kw in (dict(ws_lc=1), dict(ws_gred=1)):
             out.append((f"no_xwin_{idx}_{kw}", replace(spec, **kw), arch, "need xwin"))
@@ -228,10 +228,10 @@ def _python_only_gated():
 
 def _admitted():
     """(label, spec, arch): the near twins of the gated specs, which build."""
-    s110, a110 = _emitter_spec(110)
+    s110, a110 = _emitter_spec(117)
     s16, a16 = _emitter_spec(16)
     s11, a11 = _emitter_spec(11)
-    s109, a109 = _emitter_spec(109)
+    s109, a109 = _emitter_spec(116)
     out = [
         (
             "pfr2_fits",
@@ -282,12 +282,12 @@ def _admitted():
                 a110,
             )
         )
-    for idx in (113, 120, 127, 133, 137, 139):
+    for idx in (120, 127, 134, 140, 144, 146):
         spec, arch = _emitter_spec(idx)
         out.append((f"parity_{idx}", spec, arch))
     # The xwin loop loads the X window in its own units: a narrow B vector
     # does not count against the staged-load cap.
-    for idx in (137, 139):
+    for idx in (144, 146):
         spec, arch = _emitter_spec(idx)
         out.append((f"parity_{idx}_vb1", replace(spec, vector_size_b=1), arch))
     return out

@@ -3503,7 +3503,9 @@ def _build_implicit_gemm_conv_impl(
     # See the LDS budget note in is_valid_*_spec: "compv4" alone does not reach a
     # buffer-alternating K-loop, so allocating a second tile for it produced a
     # dead allocation that the LDS pool then stripped anyway.
-    double_buffer = spec.async_dma or spec.unroll_k or spec.dtl or spec.reg_prefetch == 2
+    double_buffer = (
+        spec.async_dma or spec.unroll_k or spec.dtl or spec.reg_prefetch == 2
+    )
     if spec.pp_b_double:
         # rpf_pingpong: B alone in two buffers (A stays single).
         A_smem2 = A_smem
@@ -4529,7 +4531,11 @@ def _build_implicit_gemm_conv_impl(
                             a_row,
                             dtl_col(
                                 a_row,
-                                lds_swz(b, a_row, col_base) if spec.lds_xor else col_base,
+                                (
+                                    lds_swz(b, a_row, col_base)
+                                    if spec.lds_xor
+                                    else col_base
+                                ),
                             ),
                             a_per_lane,
                             smem_dtype=_smem_dtype,

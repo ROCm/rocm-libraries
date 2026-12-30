@@ -8,8 +8,8 @@ Every case of a route table (``dispatch/conv_routes.py``) is resolved by
 gets from dispatch -- then:
 
 * ``--verify``: one call on training-like data (activations / gradients N(0, 1),
-  weights Kaiming normal) into a poisoned (all-ones bytes) output, against an f32
-  torch reference of the padded problem. PASS: max|err| / max(max|ref|, 1) < 5e-2
+  weights Kaiming normal) into a poisoned (all-ones bytes) output, against a float64
+  numpy reference of the padded problem. PASS: max|err| / max(max|ref|, 1) < 5e-2
   (the Winograd benchmark's rule); the scale-free mean error and the bf16 rounding
   floor are reported beside it.
 * ``--det-runs N``: N more calls, each into a re-poisoned output, compared bitwise
@@ -21,7 +21,7 @@ gets from dispatch -- then:
   ``--allow-stage2-env``.
 * ``--ref-routes``: the reference table's route of the case is bound on the same
   operands and verified against the same f32 reference (``ref_verify``; implies
-  ``--verify``). ``--ref-torchws`` / ``--ref-dropin`` bindings must reproduce the
+  ``--verify``). The ``--ref-dropin`` binding must reproduce the
   routed output bitwise. A case whose routed or reference call fails is not timed.
 * ``--rounds R``: staged per-call timing (``time_launches_staged``, median of
   ``--iters``) of the whole routed call, R interleaved rounds over the cases. With
@@ -49,46 +49,53 @@ import sys
 import time
 
 
-def _ref(direction, problem, A, Bt, torch):
-    """f32 reference of the padded problem: fwd (X, W) -> Y, dgrad (dY, W) -> dX,
-    wgrad (dY, X) -> dW; NDHWC tensors, W [K, Z, Y, X, C]."""
-    F = torch.nn.functional
-    pad = (problem.pD, problem.pH, problem.pW)
-    if direction == "fwd":
-        x = A.float().permute(0, 4, 1, 2, 3)
-        w = Bt.float().permute(0, 4, 1, 2, 3)
-        return F.conv3d(x, w, padding=pad).permute(0, 2, 3, 4, 1)
-    if direction == "dgrad":
-        dy = A.float().permute(0, 4, 1, 2, 3)
-        w = Bt.float().permute(0, 4, 1, 2, 3)
-        return F.conv_transpose3d(dy, w, padding=pad).permute(0, 2, 3, 4, 1)
-    dy = A.float().permute(0, 4, 1, 2, 3)
-    x = Bt.float().permute(0, 4, 1, 2, 3)
-    wshape = (problem.K, problem.C, problem.Z, problem.Y, problem.X)
-    return torch.nn.grad.conv3d_weight(x, wshape, dy, padding=pad).permute(
-        0, 2, 3, 4, 1
+def _ref(direction, problem, A, Bt):
+    """float64 reference of the padded problem: fwd (X, W) -> Y, dgrad (dY, W) -> dX,
+    wgrad (dY, X) -> dW; NDHWC float arrays, W [K, Z, Y, X, C]."""
+    from builders.common.conv_reference import (
+        conv_dgrad_reference,
+        conv_fwd_reference,
+        conv_wgrad_reference,
     )
 
+    if direction == "fwd":
+        return conv_fwd_reference(A, Bt, problem)
+    if direction == "dgrad":
+        return conv_dgrad_reference(A, Bt, problem)
+    return conv_wgrad_reference(Bt, A, problem)
 
-def _check(out, ref, torch) -> dict:
-    """Accuracy of one call's output ``out`` against the f32 reference ``ref``."""
-    out = out.float()
-    err = (out - ref).abs()
-    nan = int(torch.isnan(out).sum().item())
-    rel = err.max().item() / max(ref.abs().max().item(), 1.0)
-    rnd = (ref.to(torch.bfloat16).float() - ref).abs()
+
+def _check(out_bits, ref) -> dict:
+    """Accuracy of one call's output ``out_bits`` (bf16 bits) against the float64
+    reference ``ref``."""
+    import numpy as np
+
+    from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
+
+    out = bf16_to_f32(out_bits).astype(np.float64)
+    err = np.abs(out - ref)
+    nan = int(np.isnan(out).sum())
+    rel = float(err.max()) / max(float(np.abs(ref).max()), 1.0)
+    rnd = np.abs(bf16_to_f32(f32_to_bf16(ref.astype(np.float32))) - ref)
     return dict(
         verify="PASS" if (rel < 5e-2 and nan == 0) else "FAIL",
         rel_err=rel,
         nan=nan,
-        mean_rel=err.mean().item() / ref.abs().mean().item(),
-        max_rel_scale_free=err.max().item() / ref.abs().max().item(),
-        bf16_floor_mean_rel=rnd.mean().item() / ref.abs().mean().item(),
+        mean_rel=float(err.mean()) / float(np.abs(ref).mean()),
+        max_rel_scale_free=float(err.max()) / float(np.abs(ref).max()),
+        bf16_floor_mean_rel=float(rnd.mean()) / float(np.abs(ref).mean()),
     )
 
 
-def _sha(D, torch) -> str:
-    return hashlib.sha256(D.view(torch.int16).cpu().numpy().tobytes()).hexdigest()[:16]
+def _sha(bits) -> str:
+    """Short sha256 of a bf16 output's bits (a host array)."""
+    return hashlib.sha256(bits.tobytes()).hexdigest()[:16]
+
+
+def _poison(rt, D) -> None:
+    """Fill ``D`` with 0xFF bytes (bf16 NaN): every output element must be written."""
+    rt.memset(D.data_ptr(), 0xFF, D.nbytes)
+    rt.sync()
 
 
 def _kernel_flavor(plan, KernelIdentity):
@@ -141,32 +148,33 @@ def _provenance(a, argv, device_target, routes) -> dict:
     }
 
 
-def _operands(direction, p, torch, seed):
-    """(A, B, D) torch tensors of one call (training-like data, fixed seed)."""
-    g = torch.Generator(device="cuda").manual_seed(seed)
+def _operands(direction, p, seed):
+    """``(A, B, D, A_f32, B_f32)`` of one call: the device operands (bf16
+    ``DeviceArray``; training-like data, fixed seed) and the float32 values of the
+    inputs for the reference."""
+    import numpy as np
+
+    from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
+    from rocke.runtime.device_array import DeviceArray
+
+    g = np.random.default_rng(seed)
     xs = (p.N, p.Di, p.Hi, p.Wi, p.C)
     ys = (p.N, p.Do, p.Ho, p.Wo, p.K)
     ws = (p.K, p.Z, p.Y, p.X, p.C)
 
     def rn(shape, std=1.0):
-        return (torch.randn(*shape, device="cuda", generator=g) * std).to(
-            torch.bfloat16
-        )
+        bits = f32_to_bf16(g.standard_normal(shape, dtype=np.float32) * np.float32(std))
+        return DeviceArray(bits, "bf16"), bf16_to_f32(bits)
 
     wstd = (2.0 / (27 * p.C)) ** 0.5
     if direction == "fwd":
-        return (
-            rn(xs),
-            rn(ws, wstd),
-            torch.empty(ys, device="cuda", dtype=torch.bfloat16),
-        )
+        (a, ah), (b, bh) = rn(xs), rn(ws, wstd)
+        return a, b, DeviceArray.zeros(ys, "bf16"), ah, bh
     if direction == "dgrad":
-        return (
-            rn(ys),
-            rn(ws, wstd),
-            torch.empty(xs, device="cuda", dtype=torch.bfloat16),
-        )
-    return rn(ys), rn(xs), torch.empty(ws, device="cuda", dtype=torch.bfloat16)
+        (a, ah), (b, bh) = rn(ys), rn(ws, wstd)
+        return a, b, DeviceArray.zeros(xs, "bf16"), ah, bh
+    (a, ah), (b, bh) = rn(ys), rn(xs)
+    return a, b, DeviceArray.zeros(ws, "bf16"), ah, bh
 
 
 def main(argv=None) -> int:
@@ -207,12 +215,6 @@ def main(argv=None) -> int:
         "same plan and buffers -- its output must equal the route's bitwise -- and time it "
         "interleaved (ms_dropin)",
     )
-    ap.add_argument(
-        "--ref-torchws",
-        action="store_true",
-        help="also bind the route with its workspaces from torch's allocator (timed interleaved, "
-        "ms_torchws): isolates the workspace placement",
-    )
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument(
         "--against",
@@ -233,7 +235,7 @@ def main(argv=None) -> int:
 
     import os
 
-    import torch
+    import numpy as np
 
     from benchmarks.common import benchmark_implicit_gemm_conv as B
     from benchmarks.common.conv_route_exec import RouteBinding
@@ -244,7 +246,11 @@ def main(argv=None) -> int:
         load_conv_routes,
         request_for_route,
     )
-    from rocke.runtime.hip_module import Runtime, get_device_target_id
+    from rocke.runtime.hip_module import (
+        Runtime,
+        current_device,
+        get_device_target_id,
+    )
     from rocke.runtime.stall_gate import time_launches_staged
     from pathlib import Path
 
@@ -284,7 +290,7 @@ def main(argv=None) -> int:
     gpu = os.environ.get("HIP_VISIBLE_DEVICES", "?")
     # Run target vs compile target: binaries built for another gfx target
     # would run (or fail) on the device, not give a result for --arch.
-    device_target = get_device_target_id(torch.cuda.current_device()) or "?"
+    device_target = get_device_target_id(current_device()) or "?"
     if device_target.split(":")[0] != a.arch:
         print(
             f"error: the device is {device_target}, the cache and routes are for "
@@ -302,7 +308,7 @@ def main(argv=None) -> int:
         plan = dispatch_conv_route(req, routes, pins)
         p = plan.problem
         t0 = time.time()
-        A, Bt, D = _operands(plan.direction, p, torch, a.seed)
+        A, Bt, D, Ah, Bh = _operands(plan.direction, p, a.seed)
         rb = RouteBinding(
             plan,
             cache,
@@ -313,7 +319,7 @@ def main(argv=None) -> int:
             stage2_kernels=stage2,
             B=B,
         )
-        torch.cuda.synchronize()
+        rt.sync()
         row = {
             "case": case,
             "route": plan.route,
@@ -348,38 +354,33 @@ def main(argv=None) -> int:
             row["ref_table_llvm_flavor"] = ref_routes.llvm_flavor
             row["ref_kernel_llvm_flavor"] = _kernel_flavor(rplan, KernelIdentity)
         if a.verify or a.det_runs:
-            D.view(torch.int16).fill_(
-                -1
-            )  # poison (bf16 NaN): every output element must be written
+            _poison(rt, D)
             rb.run()
-            torch.cuda.synchronize()
-            first = D.clone()
-            row["sha256"] = _sha(first, torch)
+            rt.sync()
+            first = D.values()
+            row["sha256"] = _sha(first)
             if a.verify:
-                ref = _ref(plan.direction, p, A, Bt, torch)
-                row.update(_check(first, ref, torch))
+                ref = _ref(plan.direction, p, Ah, Bh)
+                row.update(_check(first, ref))
                 failed |= row["verify"] != "PASS"
                 if rbr is not None:
                     # The reference route on the same operands, against the
                     # same f32 reference: an A/B is reported only when both pass.
-                    D.view(torch.int16).fill_(-1)
+                    _poison(rt, D)
                     rbr.run()
-                    torch.cuda.synchronize()
-                    row["ref_sha256"] = _sha(D, torch)
-                    row.update(
-                        {f"ref_{k}": v for k, v in _check(D, ref, torch).items()}
-                    )
+                    rt.sync()
+                    ref_out = D.values()
+                    row["ref_sha256"] = _sha(ref_out)
+                    row.update({f"ref_{k}": v for k, v in _check(ref_out, ref).items()})
                     failed |= row["ref_verify"] != "PASS"
                 del ref
             if a.det_runs:
                 diff = 0
                 for _ in range(a.det_runs):
-                    D.view(torch.int16).fill_(-1)
+                    _poison(rt, D)
                     rb.run()
-                    torch.cuda.synchronize()
-                    diff += int(
-                        not torch.equal(D.view(torch.int16), first.view(torch.int16))
-                    )
+                    rt.sync()
+                    diff += int(not np.array_equal(D.values(), first))
                 row["det_runs"] = a.det_runs
                 row["det_identical"] = diff == 0
                 failed |= diff != 0
@@ -399,42 +400,18 @@ def main(argv=None) -> int:
                 run=lambda dobj=dobj, A=A, Bt=Bt, Dd=Dd: dobj(A, Bt, Dd), obj=dobj
             )
             if "sha256" in row:
-                D.view(torch.int16).fill_(-1)
+                _poison(rt, D)
                 drop.run()
-                torch.cuda.synchronize()
-                row["dropin_sha256"] = _sha(D, torch)
+                rt.sync()
+                row["dropin_sha256"] = _sha(D.values())
                 row["dropin_identical"] = row["dropin_sha256"] == row["sha256"]
                 failed |= not row["dropin_identical"]
-        rtw = None
-        if a.ref_torchws and plan.workspaces:
-
-            def _talloc(n):
-                t = torch.empty(n, device="cuda", dtype=torch.uint8)
-                return t.data_ptr(), t
-
-            rtw = RouteBinding(
-                plan,
-                cache,
-                rt,
-                a.arch,
-                ptrs=rb.ptrs,
-                sizes=rb.sizes,
-                stage2_kernels=stage2,
-                B=B,
-                alloc=_talloc,
-            )
-            if "sha256" in row:
-                D.view(torch.int16).fill_(-1)
-                rtw.run()
-                torch.cuda.synchronize()
-                row["torchws_identical"] = _sha(D, torch) == row["sha256"]
-                failed |= not row["torchws_identical"]
         rows[case] = row
         if failed:
             rc = 1
             if a.rounds > 0:
                 row["timing_skipped"] = "a routed or reference call failed its check"
-        bound[case] = (rb, A, Bt, D, rbr, drop, rtw)
+        bound[case] = (rb, A, Bt, D, rbr, drop)
         print(
             f"[route] {case}: {plan.route} {row.get('verify', '')} det={row.get('det_identical', '')} "
             + (
@@ -452,25 +429,22 @@ def main(argv=None) -> int:
             flush=True,
         )
         if a.rounds <= 0 or failed:
-            torch.cuda.synchronize()
-            for b in (rb, rbr, rtw):
+            rt.sync()
+            for b in (rb, rbr):
                 if b is not None:
                     b.free(B)
             del bound[case]
-            torch.cuda.empty_cache()
     if a.rounds > 0:
         ms = {c: [] for c in bound}
         ms_ref = {c: [] for c in bound}
         ms_drop = {c: [] for c in bound}
-        ms_tw = {c: [] for c in bound}
         parts = {c: {} for c in bound}
         for rnd in range(a.rounds):
-            for c, (rb, _A, _B, _D, rbr, drop, rtw) in bound.items():
+            for c, (rb, _A, _B, _D, rbr, drop) in bound.items():
                 order = (
                     [(ms[c], rb)]
                     + ([(ms_ref[c], rbr)] if rbr is not None else [])
                     + ([(ms_drop[c], drop)] if drop is not None else [])
-                    + ([(ms_tw[c], rtw)] if rtw is not None else [])
                 )
                 if rnd % 2:
                     order.reverse()
@@ -496,8 +470,6 @@ def main(argv=None) -> int:
                 rows[c]["ms_ref_rounds"] = [round(x, 4) for x in ms_ref[c]]
                 rows[c]["ms_ref"] = round(statistics.median(ms_ref[c]), 4)
                 rows[c]["ratio_vs_ref"] = round(rows[c]["ms"] / rows[c]["ms_ref"], 4)
-            if ms_tw[c]:
-                rows[c]["ms_torchws"] = round(statistics.median(ms_tw[c]), 4)
             if ms_drop[c]:
                 rows[c]["ms_dropin_rounds"] = [round(x, 4) for x in ms_drop[c]]
                 rows[c]["ms_dropin"] = round(statistics.median(ms_drop[c]), 4)
@@ -513,7 +485,6 @@ def main(argv=None) -> int:
                     else ""
                 )
                 + (f"  dropin {rows[c]['ms_dropin']:.4f}" if ms_drop[c] else "")
-                + (f"  torchws {rows[c]['ms_torchws']:.4f}" if ms_tw[c] else "")
                 + (f"  parts {rows[c]['ms_parts']}" if parts[c] else ""),
                 flush=True,
             )

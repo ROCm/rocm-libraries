@@ -1667,6 +1667,8 @@ IDENTITY_CAPABILITY_FIELDS = (
     "is_pointwise",
     "grouped",
     "patch",
+    # The DMA-staged K loops: serve only whole 16-byte chunk runs.
+    "dtl",
     "group_merge",
     "tile_m",
     "tile_n",

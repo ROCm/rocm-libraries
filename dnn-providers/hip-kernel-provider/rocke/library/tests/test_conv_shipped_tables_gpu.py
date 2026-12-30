@@ -13,7 +13,7 @@ depth planes where the plane is large. The pinned kernels are built from their
 identity labels into a per-session AOT cache (the ``--compile-all`` build path),
 so no prebuilt cache is needed.
 
-Each call writes into a poisoned output and is compared with an f32 torch
+Each call writes into a poisoned output and is compared with a float64 numpy
 reference. Every selection is launched again over the same workspaces, and each
 rerun is checked against the reference too, so a workspace, slab or flag that a
 launch fails to reset shows up on the second launch; the selections of a
@@ -35,6 +35,7 @@ import json
 import math
 import re
 
+import numpy as np
 import pytest
 
 from dispatch import conv_pins as cp
@@ -52,19 +53,12 @@ MEAN_REL = 1e-2
 _MIN_VOXELS = 4096
 
 
-def _torch():
-    return pytest.importorskip("torch")
-
-
 @functools.lru_cache(maxsize=None)
 def _gfx942() -> bool:
-    try:
-        import torch
-    except ImportError:
-        return False
-    if not torch.cuda.is_available():
-        return False
-    return ARCH in getattr(torch.cuda.get_device_properties(0), "gcnArchName", "")
+    from rocke.tests.gpu import probe_device_arch
+
+    arch, _ = probe_device_arch()
+    return bool(arch) and arch.startswith(ARCH)
 
 
 # ---------------------------------------------------------------------------
@@ -245,47 +239,46 @@ def _check(plan, cache, *, deterministic: bool, runs: int = 2, seed: int = 1234)
     workspaces, each time into a freshly poisoned output that must match the
     f32 reference; a deterministic plan must also reproduce its first output
     bitwise on every rerun."""
-    torch = _torch()
     from benchmarks.common import benchmark_implicit_gemm_conv as B
-    from benchmarks.common.conv_route_check import _operands, _ref
+    from benchmarks.common.conv_route_check import _check as accuracy
+    from benchmarks.common.conv_route_check import _operands, _poison, _ref
     from benchmarks.common.conv_route_exec import RouteBinding
     from rocke.runtime.hip_module import Runtime
 
     p = plan.problem
-    A, Bt, D = _operands(plan.direction, p, torch, seed)
+    rt = Runtime()
+    A, Bt, D, a_f32, b_f32 = _operands(plan.direction, p, seed)
     rb = RouteBinding(
         plan,
         cache,
-        Runtime(),
+        rt,
         ARCH,
         ptrs=(A.data_ptr(), Bt.data_ptr(), D.data_ptr()),
-        sizes=tuple(t.numel() * 2 for t in (A, Bt, D)),
+        sizes=(A.nbytes, Bt.nbytes, D.nbytes),
         stage2_kernels={},
         B=B,
     )
     try:
-        ref = _ref(plan.direction, p, A, Bt, torch)
+        ref = _ref(plan.direction, p, a_f32, b_f32)
         first = None
         for launch in range(1 + runs):
-            D.view(torch.int16).fill_(-1)  # bf16 NaN: every element must be written
+            _poison(rt, D)  # bf16 NaN: every element must be written
             rb.run()
-            torch.cuda.synchronize()
-            out = D.float()
-            assert not torch.isnan(
-                out
-            ).any(), f"launch {launch}: output elements left unwritten (NaN)"
-            err = (out - ref).abs()
-            rel = err.max().item() / max(ref.abs().max().item(), 1.0)
-            mean = err.mean().item() / max(ref.abs().mean().item(), 1e-30)
-            assert rel < MAX_REL and mean < MEAN_REL, (launch, rel, mean)
+            rt.sync()
+            bits = D.read()
+            r = accuracy(bits, ref)
+            assert (
+                r["nan"] == 0
+            ), f"launch {launch}: output elements left unwritten (NaN)"
+            assert r["rel_err"] < MAX_REL and r["mean_rel"] < MEAN_REL, (launch, r)
             if first is None:
-                first = D.clone()
+                first = bits
             elif deterministic:
-                assert torch.equal(
-                    D.view(torch.int16), first.view(torch.int16)
+                assert np.array_equal(
+                    bits, first
                 ), f"launch {launch}: a deterministic selection is not bitwise reproducible"
     finally:
-        torch.cuda.synchronize()
+        rt.sync()
         rb.free(B)
 
 

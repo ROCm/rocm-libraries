@@ -485,7 +485,6 @@ class TestTapOuterKIdentity(unittest.TestCase):
             "xwin_mrow",
             "xwin_gn",
             "ws_fuse",
-            "ws_store",
             "xwin_kband",
             "plain_pp",
             "xwin_bq",

@@ -3543,8 +3543,6 @@ def _run_wgrad_epi(spec, split_k: int, reps: int, *, skew: int = 0) -> int:
     skew barrier-correct code does not care about."""
     import contextlib
 
-    import torch
-
     from rocke import compile_kernel
     from rocke.core.ir import IRBuilder
     from rocke.runtime import synchronize_and_release
@@ -3583,24 +3581,19 @@ def _run_wgrad_epi(spec, split_k: int, reps: int, *, skew: int = 0) -> int:
         kernel = build_implicit_gemm_conv_wgrad(spec, arch=arch)
     launcher = KernelLauncher.from_artifact(compile_kernel(kernel, arch=arch))
     p = spec.problem
-    torch.manual_seed(0)
-    X = torch.empty(p.N, p.Di, p.Hi, p.Wi, p.C).uniform_(-1, 1).to(torch.bfloat16)
-    dY = torch.empty(p.N, p.Do, p.Ho, p.Wo, p.K).uniform_(-1, 1).to(torch.bfloat16)
-    ref = torch.nn.grad.conv3d_weight(
-        X.float().permute(0, 4, 1, 2, 3),
-        (p.K, p.C, p.Z, p.Y, p.X),
-        dY.float().permute(0, 4, 1, 2, 3),
-        padding=(p.pD, p.pH, p.pW),
-    ).permute(0, 2, 3, 4, 1)
-    dW = torch.empty(p.K, p.Z, p.Y, p.X, p.C, dtype=torch.bfloat16)
-    tol = 2e-2 * float(ref.abs().max())
+    rng = np.random.default_rng(0)
+    X = storage.encode(rng.uniform(-1, 1, (p.N, p.Di, p.Hi, p.Wi, p.C)), "bf16")
+    dY = storage.encode(rng.uniform(-1, 1, (p.N, p.Do, p.Ho, p.Wo, p.K)), "bf16")
+    ref = conv_wgrad_reference(storage.decode(X, "bf16"), storage.decode(dY, "bf16"), p)
+    dW = np.zeros((p.K, p.Z, p.Y, p.X, p.C), dtype=storage.host_dtype("bf16"))
+    tol = 2e-2 * float(np.abs(ref).max())
     rt = Runtime()
     bufs = [rt.alloc(t.nbytes) for t in (dY, X, dW)]
     live: list = []
     bad = 0
     try:
-        rt.memcpy_h2d(bufs[0], _u8(dY), dY.nbytes)
-        rt.memcpy_h2d(bufs[1], _u8(X), X.nbytes)
+        rt.memcpy_h2d(bufs[0], as_u8_buffer(dY), dY.nbytes)
+        rt.memcpy_h2d(bufs[1], as_u8_buffer(X), X.nbytes)
         run, _ = _cached_bind(
             "wgrad",
             p,
@@ -3622,8 +3615,8 @@ def _run_wgrad_epi(spec, split_k: int, reps: int, *, skew: int = 0) -> int:
             rt.memset(bufs[2], 0xFF, dW.nbytes)  # poison: every element is stored
             run()
             synchronize_and_release(0)
-            rt.memcpy_d2h(_u8(dW), bufs[2], dW.nbytes)
-            if not bool(((dW.float() - ref).abs() <= tol).all()):
+            rt.memcpy_d2h(as_u8_buffer(dW), bufs[2], dW.nbytes)
+            if not bool((np.abs(storage.decode(dW, "bf16") - ref) <= tol).all()):
                 bad += 1
     finally:
         _free_extras(rt, live)

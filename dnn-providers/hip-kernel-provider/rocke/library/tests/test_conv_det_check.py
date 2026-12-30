@@ -7,25 +7,29 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
-
-torch = pytest.importorskip("torch")
 
 from benchmarks.common.conv_det_check import count_unwritten
 
 
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
-def test_count_unwritten(dtype):
-    t = torch.empty((2, 3, 5), dtype=dtype)
-    t.view(torch.uint8).fill_(0xFF)
-    assert count_unwritten(t) == t.numel()
-    t.fill_(0.5)
+@pytest.mark.parametrize(
+    "dtype,half",
+    [(np.uint16, 0x3F00), (np.float16, 0.5), (np.float32, 0.5)],
+    ids=["bf16", "fp16", "fp32"],
+)
+def test_count_unwritten(dtype, half):
+    # bf16 is held as uint16 bits: 0x3F00 is 0.5.
+    t = np.empty((2, 3, 5), dtype=dtype)
+    t.view(np.uint8)[...] = 0xFF
+    assert count_unwritten(t) == t.size
+    t[...] = half
     assert count_unwritten(t) == 0
-    flat = t.view(-1)
-    flat.view(torch.uint8).view(-1, t.element_size())[3].fill_(0xFF)
+    elements = t.reshape(-1).view(np.uint8).reshape(-1, t.itemsize)
+    elements[3] = 0xFF
     assert count_unwritten(t) == 1
     # A partly written element (one byte changed) is written.
-    flat.view(torch.uint8).view(-1, t.element_size())[3, 0] = 0
+    elements[3, 0] = 0
     assert count_unwritten(t) == 0
 
 

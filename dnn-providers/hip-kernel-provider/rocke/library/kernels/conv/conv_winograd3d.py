@@ -30,7 +30,7 @@ Kernel (one launch, everything fused):
   plane (``P1 - P2 - P3``).
 
 The weight transform ``U = s_a * (G (x) G (x) G) g`` is a separate (small) step,
-``winograd3d_weight_transform`` (torch reference) -- it is part of the timed call.
+``winograd3d_weight_transform`` (numpy reference) -- it is part of the timed call.
 
 Accuracy (bf16 transformed operands, f32 transforms and accumulation): peak-normalised
 max error 5-6e-3 on uniform(-1,1) data, against 2-4e-3 for the direct conv (the
@@ -674,41 +674,74 @@ def build_winograd3d_fwd(spec: Winograd3dSpec, *, arch: str = "gfx942") -> Kerne
 _WT_CONST: dict = {}
 
 
-def winograd3d_weight_transform(w, *, dtype=None, layout="ndhwc"):
-    """Torch reference weight transform. ``w``: [K, 3, 3, 3, C] (KZYXC) ->
-    ``U``: [64, K, C] bf16, point ``p = a*16 + b*4 + c``, z-sign ``ZS0[a]`` folded in.
-    """
-    import torch
+def _wt_f32(w):
+    """A host weight as float32: a ``uint16`` array holds bf16 bits."""
+    import numpy as np
 
-    key = str(w.device)
+    from rocke.numeric.bf16 import bf16_to_f32
+
+    w = np.asarray(w)
+    return bf16_to_f32(w) if w.dtype == np.uint16 else w.astype(np.float32)
+
+
+def _wt_out(u, dtype, default):
+    """``u`` (float32) as ``dtype`` (``None``: ``default``): ``"bf16"`` gives raw
+    ``uint16`` bits (round to nearest even), a numpy dtype a plain cast."""
+    import numpy as np
+
+    from rocke.numeric.bf16 import f32_to_bf16
+
+    dtype = default if dtype is None else dtype
+    if dtype == "bf16":
+        return np.ascontiguousarray(f32_to_bf16(u))
+    return np.ascontiguousarray(u.astype(dtype))
+
+
+def _wt_consts(key, *consts):
+    """The transform constants as float32 arrays, built once per ``key``."""
+    import numpy as np
+
     if key not in _WT_CONST:
-        _WT_CONST[key] = (
-            torch.tensor(G, dtype=torch.float32, device=w.device),
-            torch.tensor(ZS0, dtype=torch.float32, device=w.device).view(1, 4, 1, 1, 1),
+        _WT_CONST[key] = tuple(
+            None if c is None else np.asarray(c, dtype=np.float32) for c in consts
         )
-    g, s = _WT_CONST[key]
-    wf = w.float()  # [K, z, y, x, C]
-    u = torch.einsum("ai,nijkc->najkc", g, wf)
-    u = torch.einsum("bj,najkc->nabkc", g, u)
-    u = torch.einsum("dk,nabkc->nabdc", g, u)
+    return _WT_CONST[key]
+
+
+def winograd3d_weight_transform(w, *, dtype=None, layout="ndhwc"):
+    """Numpy reference weight transform. ``w``: [K, 3, 3, 3, C] (KZYXC; float, or
+    ``uint16`` bf16 bits) -> ``U``: [64, K, C] bf16 (``uint16`` bits, or ``dtype``),
+    point ``p = a*16 + b*4 + c``, z-sign ``ZS0[a]`` folded in.
+    """
+    import numpy as np
+
+    g, s = _wt_consts("ndhwc", G, np.reshape(ZS0, (1, 4, 1, 1, 1)))
+    wf = _wt_f32(w)  # [K, z, y, x, C]
+    u = np.einsum("ai,nijkc->najkc", g, wf)
+    u = np.einsum("bj,najkc->nabkc", g, u)
+    u = np.einsum("dk,nabkc->nabdc", g, u)
     u = u * s  # [K, a, b, c, C]
-    K, C = w.shape[0], w.shape[-1]
-    u = u.permute(1, 2, 3, 0, 4).reshape(64, K, C)
+    K, C = wf.shape[0], wf.shape[-1]
+    u = u.transpose(1, 2, 3, 0, 4).reshape(64, K, C)
     if layout == "c8":
-        u = u.reshape(64, K, C // 8, 8).permute(0, 2, 1, 3)
-    return u.to(dtype or torch.bfloat16).contiguous()
+        u = u.reshape(64, K, C // 8, 8).transpose(0, 2, 1, 3)
+    return _wt_out(u, dtype, "bf16")
 
 
 def winograd_x_to_r8(x):
-    """[D, H, W, C] -> [D, H, C/8, W, 8] (torch reference relayout, "r8")."""
+    """[D, H, W, C] -> [D, H, C/8, W, 8] (numpy reference relayout, "r8")."""
+    import numpy as np
+
     D, H, W, C = x.shape
-    return x.reshape(D, H, W, C // 8, 8).permute(0, 1, 3, 2, 4).contiguous()
+    return np.ascontiguousarray(x.reshape(D, H, W, C // 8, 8).transpose(0, 1, 3, 2, 4))
 
 
 def winograd3d_x_to_c8(x):
-    """[D, H, W, C] -> [C/8, D, H, W, 8] (torch reference relayout)."""
+    """[D, H, W, C] -> [C/8, D, H, W, 8] (numpy reference relayout)."""
+    import numpy as np
+
     D, H, W, C = x.shape
-    return x.reshape(D, H, W, C // 8, 8).permute(3, 0, 1, 2, 4).contiguous()
+    return np.ascontiguousarray(x.reshape(D, H, W, C // 8, 8).transpose(3, 0, 1, 2, 4))
 
 
 # ---------------------------------------------------------------------------------
@@ -4179,7 +4212,7 @@ def build_winograd_yx_lds16_fwd(
         nfill = len(g0[0])
         iters = [(f"{PFX}acc{i}", atom.zero_acc(b)) for i in range(4 * ZTW)]
         iters += [
-            (f"{PFX}raw{i}_{j}", v) for i in range(XS) for j, v in enumerate(g0[i])
+            (f"{PFX}raw{i}c{j}", v) for i in range(XS) for j, v in enumerate(g0[i])
         ]
         iters += [(f"{PFX}bfr{i}", b0[k]) for i, k in enumerate(bkeys)]
         if track:
@@ -4277,7 +4310,7 @@ def build_winograd_yx_lds16_fwd(
         nfill = len(g1[0])
         iters = [(f"{PFX}acc{i}", atom.zero_acc(b)) for i in range(4 * ZTW)]
         iters += [
-            (f"{PFX}raw{i}_{j}", v) for i in range(XS) for j, v in enumerate(g1[i])
+            (f"{PFX}raw{i}c{j}", v) for i in range(XS) for j, v in enumerate(g1[i])
         ]
         iters += [(f"{PFX}bfr{i}", b0[k]) for i, k in enumerate(bkeys)]
         if track:
@@ -4635,47 +4668,43 @@ def build_winograd_yx_wlds_fwd(
 def winograd_yx_weight_transform(
     w, *, dtype=None, fold=True, u16=False, uc=False, my=2
 ):
-    """``w``: [K, 3, 3, 3, C] (KZYXC) -> U [3 dz][4 b][4 c][C/8][K][8] (y-sign folded).
+    """``w``: [K, 3, 3, 3, C] (KZYXC; float, or ``uint16`` bf16 bits) -> U
+    [3 dz][4 b][4 c][C/8][K][8] (y-sign folded), bf16 as ``uint16`` bits unless
+    ``dtype`` names a numpy dtype.
     ``my=4``: F(4,3) along y -> U [3 dz][6 b][4 c][C/8][K][8] (lds16, no fold)."""
-    import torch
+    import numpy as np
 
-    key = "yx" + str(w.device)
-    if key not in _WT_CONST:
-        _WT_CONST[key] = (
-            torch.tensor(G, dtype=torch.float32, device=w.device),
-            torch.tensor(ZS0, dtype=torch.float32, device=w.device).view(1, 1, 4, 1, 1),
-        )
-    g, s = _WT_CONST[key]
-    K, C = w.shape[0], w.shape[-1]
-    wf = w.float()  # [K, z, y, x, C]
+    g, s = _wt_consts("yx", G, np.reshape(ZS0, (1, 1, 4, 1, 1)))
+    wf = _wt_f32(w)  # [K, z, y, x, C]
+    K, C = wf.shape[0], wf.shape[-1]
     if my == 4:
-        g4 = torch.tensor(G4, dtype=torch.float32, device=w.device)
-        u = torch.einsum("bj,nzjkc->nzbkc", g4, wf)
-        u = torch.einsum("dk,nzbkc->nzbdc", g, u)  # [K, dz, 6 b, 4 c, C]
+        (g4,) = _wt_consts("g4", G4)
+        u = np.einsum("bj,nzjkc->nzbkc", g4, wf)
+        u = np.einsum("dk,nzbkc->nzbdc", g, u)  # [K, dz, 6 b, 4 c, C]
         u = (
-            u.permute(1, 2, 3, 0, 4)
+            u.transpose(1, 2, 3, 0, 4)
             .reshape(3, 6, 4, K, C // 8, 8)
-            .permute(0, 1, 2, 4, 3, 5)
+            .transpose(0, 1, 2, 4, 3, 5)
         )
-        return u.to(dtype or torch.bfloat16).contiguous()
-    u = torch.einsum("bj,nzjkc->nzbkc", g, wf)
-    u = torch.einsum("dk,nzbkc->nzbdc", g, u)  # [K, dz, b, c, C]
+        return _wt_out(u, dtype, "bf16")
+    u = np.einsum("bj,nzjkc->nzbkc", g, wf)
+    u = np.einsum("dk,nzbkc->nzbdc", g, u)  # [K, dz, b, c, C]
     if fold:
         u = u * s
     if uc:  # [3 dz][4 b][C/8][K][2 kq][4 c][4]
-        u = u.permute(1, 2, 3, 0, 4).reshape(3, 4, 4, K, C // 8, 2, 4)
-        u = u.permute(0, 1, 4, 3, 5, 2, 6)
-        return u.to(dtype or torch.bfloat16).contiguous()
+        u = u.transpose(1, 2, 3, 0, 4).reshape(3, 4, 4, K, C // 8, 2, 4)
+        u = u.transpose(0, 1, 4, 3, 5, 2, 6)
+        return _wt_out(u, dtype, "bf16")
     if u16:  # [3][4][4][C/16][K][2 kq][2 chunk][4]
-        u = u.permute(1, 2, 3, 0, 4).reshape(3, 4, 4, K, C // 16, 2, 2, 4)
-        u = u.permute(0, 1, 2, 4, 3, 6, 5, 7)
-        return u.to(dtype or torch.bfloat16).contiguous()
+        u = u.transpose(1, 2, 3, 0, 4).reshape(3, 4, 4, K, C // 16, 2, 2, 4)
+        u = u.transpose(0, 1, 2, 4, 3, 6, 5, 7)
+        return _wt_out(u, dtype, "bf16")
     u = (
-        u.permute(1, 2, 3, 0, 4)
+        u.transpose(1, 2, 3, 0, 4)
         .reshape(3, 4, 4, K, C // 8, 8)
-        .permute(0, 1, 2, 4, 3, 5)
+        .transpose(0, 1, 2, 4, 3, 5)
     )
-    return u.to(dtype or torch.bfloat16).contiguous()
+    return _wt_out(u, dtype, "bf16")
 
 
 # ---------------------------------------------------------------------------------
@@ -6118,21 +6147,20 @@ def build_winograd_x_fwd(spec: WinogradXSpec, *, arch: str = "gfx942") -> Kernel
 
 
 def winograd_x_weight_transform(w, *, dtype=None):
-    """``w``: [K, 3, 3, 3, C] -> U [3 dz][3 dy][4 c][C/8][K][8] (G along x only)."""
-    import torch
+    """``w``: [K, 3, 3, 3, C] -> U [3 dz][3 dy][4 c][C/8][K][8] (G along x only),
+    float16 unless ``dtype`` names another (numpy dtype, or ``"bf16"`` for bits)."""
+    import numpy as np
 
-    key = "x" + str(w.device)
-    if key not in _WT_CONST:
-        _WT_CONST[key] = (torch.tensor(G, dtype=torch.float32, device=w.device), None)
-    g, _ = _WT_CONST[key]
-    K, C = w.shape[0], w.shape[-1]
-    u = torch.einsum("ck,nzyks->nzycs", g, w.float())  # [K, 3, 3, 4, C]
+    (g,) = _wt_consts("x", G)
+    wf = _wt_f32(w)
+    K, C = wf.shape[0], wf.shape[-1]
+    u = np.einsum("ck,nzyks->nzycs", g, wf)  # [K, 3, 3, 4, C]
     u = (
-        u.permute(1, 2, 3, 0, 4)
+        u.transpose(1, 2, 3, 0, 4)
         .reshape(3, 3, 4, K, C // 8, 8)
-        .permute(0, 1, 2, 4, 3, 5)
+        .transpose(0, 1, 2, 4, 3, 5)
     )
-    return u.to(dtype or torch.float16).contiguous()
+    return _wt_out(u, dtype, np.float16)
 
 
 @dataclass(frozen=True)

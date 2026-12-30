@@ -5,17 +5,18 @@ benchmarks.common.conv_route_exec.RouteBinding (no AOT cache needed)."""
 
 import dataclasses
 
+import numpy as np
 import pytest
+from rocke.runtime.host_buffers import as_u8_buffer
+from rocke.tests.gpu import probe_device_arch
 
-torch = pytest.importorskip("torch")
-
-from dispatch import conv_routes as cr  # noqa: E402
+from benchmarks.common.conv_route_check import _check, _operands, _poison, _ref
+from dispatch import conv_routes as cr
 
 
 def _gfx942():
-    if not torch.cuda.is_available():
-        return False
-    return "gfx942" in getattr(torch.cuda.get_device_properties(0), "gcnArchName", "")
+    arch, _ = probe_device_arch()
+    return bool(arch) and arch.startswith("gfx942")
 
 
 pytestmark = [
@@ -74,34 +75,17 @@ ROUTES = cr.routes_from_mapping(
 )
 
 
-class _Rt:
-    """The Runtime calls RouteBinding makes, on torch memory."""
-
-    def __init__(self):
-        self.keep = {}
-
-    def alloc(self, n):
-        t = torch.empty(n, dtype=torch.uint8, device="cuda")
-        self.keep[t.data_ptr()] = t
-        return t.data_ptr()
-
-    def memset(self, p, v, n):
-        self.keep[p].fill_(v)
-
-    def free(self, p):
-        self.keep.pop(p, None)
-
-
 def _bind(plan, A, Bt, D):
     from benchmarks.common.conv_route_exec import RouteBinding
+    from rocke.runtime.hip_module import Runtime
 
     return RouteBinding(
         plan,
         None,
-        _Rt(),
+        Runtime(),
         "gfx942",
         ptrs=(A.data_ptr(), Bt.data_ptr(), D.data_ptr()),
-        sizes=tuple(t.numel() * 2 for t in (A, Bt, D)),
+        sizes=(A.nbytes, Bt.nbytes, D.nbytes),
         B=object(),
     )
 
@@ -116,39 +100,18 @@ def test_winograd_route_matches_dropin_and_reference(case):
 
     plan = cr.dispatch_conv_route(_req(case), ROUTES)
     p = plan.problem
-    g = torch.Generator(device="cuda").manual_seed(0)
-    xs, ys = (p.Di, p.Hi, p.Wi, p.C), (p.Do, p.Ho, p.Wo, p.K)
-    A = torch.randn(
-        *(xs if plan.direction == "fwd" else ys), device="cuda", generator=g
-    ).to(torch.bfloat16)
-    Bt = (
-        torch.randn(p.K, 3, 3, 3, p.C, device="cuda", generator=g)
-        * (2 / (27 * p.C)) ** 0.5
-    ).to(torch.bfloat16)
-    D = torch.full(
-        ys if plan.direction == "fwd" else xs,
-        float("nan"),
-        device="cuda",
-        dtype=torch.bfloat16,
-    )
+    A, Bt, D, a_f32, b_f32 = _operands(plan.direction, p, 0)
     rb = _bind(plan, A, Bt, D)
+    _poison(rb.rt, D)
     rb.run()
-    torch.cuda.synchronize()
+    rb.rt.sync()
+    got = D.read()
     ref_out = Winograd3dDropin(p, plan.direction, plan.winograd)(A, Bt)
-    torch.cuda.synchronize()
-    assert torch.equal(D.view(torch.int16), ref_out.view(torch.int16))
-    x = A.float().permute(3, 0, 1, 2)[None]
-    w = Bt.float().permute(0, 4, 1, 2, 3)
-    pad = (p.pD, p.pH, p.pW)
-    f = (
-        torch.nn.functional.conv3d
-        if plan.direction == "fwd"
-        else torch.nn.functional.conv_transpose3d
-    )
-    ref = f(x, w, padding=pad)[0].permute(1, 2, 3, 0)
-    err = (D.float() - ref).abs()
-    assert err.max().item() / max(ref.abs().max().item(), 1.0) < 5e-2
-    assert err.mean().item() / ref.abs().mean().item() < 4e-3
+    assert np.array_equal(got.reshape(-1), ref_out.read().reshape(-1))
+    r = _check(got, _ref(plan.direction, p, a_f32, b_f32))
+    assert r["nan"] == 0
+    assert r["rel_err"] < 5e-2
+    assert r["mean_rel"] < 4e-3
 
 
 def test_pad_copy_step():
@@ -170,16 +133,19 @@ def test_pad_copy_step():
         steps=(step,),
         workspaces=(cr.RouteWorkspace("Xp", pc.out_bytes, zero_once=True),),
     )
-    X = torch.randn(p.Di, p.Hi, p.Wi, p.C, device="cuda").to(torch.bfloat16)
-    W = torch.empty(p.K, 3, 3, 3, p.C, device="cuda", dtype=torch.bfloat16)
-    Y = torch.empty(p.Do, p.Ho, p.Wo, p.K, device="cuda", dtype=torch.bfloat16)
+    from rocke.numeric.bf16 import f32_to_bf16
+    from rocke.runtime.device_array import DeviceArray
+
+    X_bits = f32_to_bf16(
+        np.random.default_rng(0).standard_normal((p.Di, p.Hi, p.Wi, p.C), np.float32)
+    )
+    X = DeviceArray(X_bits, "bf16")
+    W = DeviceArray.zeros((p.K, 3, 3, 3, p.C), "bf16")
+    Y = DeviceArray.zeros((p.Do, p.Ho, p.Wo, p.K), "bf16")
     rb = _bind(plan, X, W, Y)
     for _ in range(2):  # the halo stays zero call after call
         rb.run()
-    torch.cuda.synchronize()
-    Xp = (
-        rb.rt.keep[rb.workspaces["Xp"]]
-        .view(torch.bfloat16)
-        .view(p.Di, p.Hi + 2, p.Wi + 2, p.C)
-    )
-    assert torch.equal(Xp, torch.nn.functional.pad(X, (0, 0, 1, 1, 1, 1, 0, 0)))
+    rb.rt.sync()
+    Xp = np.empty((p.Di, p.Hi + 2, p.Wi + 2, p.C), dtype=np.uint16)
+    rb.rt.memcpy_d2h(as_u8_buffer(Xp), rb.workspaces["Xp"], Xp.nbytes)
+    assert np.array_equal(Xp, np.pad(X_bits, ((0, 0), (1, 1), (1, 1), (0, 0))))

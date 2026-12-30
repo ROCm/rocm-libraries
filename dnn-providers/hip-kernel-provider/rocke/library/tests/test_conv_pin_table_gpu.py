@@ -8,7 +8,7 @@ scratch AOT cache and launched the way a pinned route launches it
 (:class:`benchmarks.common.conv_route_exec.RouteBinding`) on its table
 problem with the depth cut down (the same form: padding, channels, height and
 width; a tail split, whose full-tile count is the problem's own, on the table
-problem), and compared with a torch reference. The x-halo y-ring dgrad kernels
+problem), and compared with a float64 numpy reference. The x-halo y-ring dgrad kernels
 are also launched repeatedly and must give bitwise-identical output.
 """
 
@@ -17,18 +17,18 @@ from __future__ import annotations
 import json
 import re
 
+import numpy as np
 import pytest
+from rocke.tests.gpu import probe_device_arch
 
-torch = pytest.importorskip("torch")
-
-from dispatch import conv_pins as cp  # noqa: E402
-from dispatch import conv_routes as cr  # noqa: E402
+from benchmarks.common.conv_route_check import _check, _operands, _ref
+from dispatch import conv_pins as cp
+from dispatch import conv_routes as cr
 
 
 def _gfx942():
-    if not torch.cuda.is_available():
-        return False
-    return "gfx942" in getattr(torch.cuda.get_device_properties(0), "gcnArchName", "")
+    arch, _ = probe_device_arch()
+    return bool(arch) and arch.startswith("gfx942")
 
 
 pytestmark = [
@@ -112,65 +112,31 @@ def _plan(label: str, cmd: str):
     return cr.dispatch_conv_route(req, routes)
 
 
-def _operands(plan, seed: int = 0):
-    p = plan.problem
-    g = torch.Generator(device="cuda").manual_seed(seed)
-    xs, ys = (p.Di, p.Hi, p.Wi, p.C), (p.Do, p.Ho, p.Wo, p.K)
-    ws = (p.K, p.Z, p.Y, p.X, p.C)
-
-    def rnd(shape, scale=1.0):
-        return (torch.randn(*shape, device="cuda", generator=g) * scale).to(
-            torch.bfloat16
-        )
-
-    wscale = (2 / (27 * p.C)) ** 0.5
-    if plan.direction == "fwd":
-        return rnd(xs), rnd(ws, wscale), xs, ys
-    if plan.direction == "dgrad":
-        return rnd(ys), rnd(ws, wscale), ys, xs
-    return rnd(ys), rnd(xs), ys, ws
-
-
-def _reference(plan, A, Bt):
-    p = plan.problem
-    pad = (p.pD, p.pH, p.pW)
-    if plan.direction == "fwd":
-        x, w = A.float().permute(3, 0, 1, 2)[None], Bt.float().permute(0, 4, 1, 2, 3)
-        return torch.nn.functional.conv3d(x, w, padding=pad)[0].permute(1, 2, 3, 0)
-    if plan.direction == "dgrad":
-        dy, w = A.float().permute(3, 0, 1, 2)[None], Bt.float().permute(0, 4, 1, 2, 3)
-        dx = torch.nn.grad.conv3d_input((1, p.C, p.Di, p.Hi, p.Wi), w, dy, padding=pad)
-        return dx[0].permute(1, 2, 3, 0)
-    dy, x = A.float().permute(3, 0, 1, 2)[None], Bt.float().permute(3, 0, 1, 2)[None]
-    dw = torch.nn.grad.conv3d_weight(x, (p.K, p.C, p.Z, p.Y, p.X), dy, padding=pad)
-    return dw.permute(0, 2, 3, 4, 1)
-
-
-def _run(plan, cache, rt, A, Bt, out_shape, repeats: int = 1, check=None):
-    """Launch the plan ``repeats`` times; the first output is returned, every
-    later one handed to ``check(first, out)``."""
+def _run(plan, cache, rt, A, Bt, D, repeats: int = 1, check=None):
+    """Launch the plan ``repeats`` times into a poisoned ``D``; the first output
+    (bf16 bits) is returned, every later one handed to ``check(first, out)``."""
+    from benchmarks.common.conv_route_check import _poison
     from benchmarks.common.conv_route_exec import RouteBinding
 
     first = None
-    D = torch.full(out_shape, float("nan"), device="cuda", dtype=torch.bfloat16)
     rb = RouteBinding(
         plan,
         cache,
         rt,
         _ARCH,
         ptrs=(A.data_ptr(), Bt.data_ptr(), D.data_ptr()),
-        sizes=tuple(t.numel() * 2 for t in (A, Bt, D)),
+        sizes=(A.nbytes, Bt.nbytes, D.nbytes),
     )
     try:
         for _ in range(repeats):
-            D.fill_(float("nan"))
-            torch.cuda.synchronize()
+            _poison(rt, D)
             rb.run()
             rt.sync()
+            out = D.read()
             if first is None:
-                first = D.clone()
+                first = out
             else:
-                check(first, D)
+                check(first, out)
     finally:
         rt.sync()
         rb.free()
@@ -183,14 +149,12 @@ def test_shipped_pinned_kernel_matches_the_reference(cache, rt, label):
     _compiled(cache, label)
     # A tail split's full-tile count is the table problem's own.
     plan = _plan(label, cmd if "/full" in label else _cut_depth(cmd))
-    A, Bt, _, out_shape = _operands(plan)
-    D = _run(plan, cache, rt, A, Bt, out_shape)
-    ref = _reference(plan, A, Bt)
-    assert not torch.isnan(D).any(), f"{where}: unwritten output"
-    err = (D.float() - ref).abs()
-    scale = max(ref.abs().max().item(), 1.0)
-    assert err.max().item() / scale < 5e-2, where
-    assert err.mean().item() / ref.abs().mean().item() < 1e-2, where
+    A, Bt, D, a_f32, b_f32 = _operands(plan.direction, plan.problem, 0)
+    bits = _run(plan, cache, rt, A, Bt, D)
+    r = _check(bits, _ref(plan.direction, plan.problem, a_f32, b_f32))
+    assert r["nan"] == 0, f"{where}: unwritten output"
+    assert r["rel_err"] < 5e-2, where
+    assert r["mean_rel"] < 1e-2, where
 
 
 # The y-ring kernels whose ring is exactly the A tile (input width 130): the
@@ -207,14 +171,14 @@ def test_yring_dgrad_is_bitwise_repeatable(cache, rt, label):
     where, cmd = _CASES[label]
     _compiled(cache, label)
     plan = _plan(label, cmd)
-    A, Bt, _, out_shape = _operands(plan, seed=1)
+    A, Bt, D, _, _ = _operands(plan.direction, plan.problem, 1)
     bad = []
 
     def same(first, out):
-        if not torch.equal(out.view(torch.int16), first.view(torch.int16)):
-            bad.append(int((out.view(torch.int16) != first.view(torch.int16)).sum()))
+        if not np.array_equal(out, first):
+            bad.append(int((out != first).sum()))
 
-    _run(plan, cache, rt, A, Bt, out_shape, repeats=_YRING_REPEATS, check=same)
+    _run(plan, cache, rt, A, Bt, D, repeats=_YRING_REPEATS, check=same)
     assert (
         not bad
     ), f"{where}: {len(bad)} of {_YRING_REPEATS - 1} launches differ {bad[:8]}"

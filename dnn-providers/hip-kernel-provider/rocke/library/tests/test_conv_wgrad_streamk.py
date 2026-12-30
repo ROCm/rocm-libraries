@@ -320,7 +320,7 @@ class TestStreamKValidator(unittest.TestCase):
         # on block_id_z), so the C port accepts the grouped specs Python
         # accepts, reports the same first failing gate otherwise, and lowers
         # them to the same bytes. Group merging stays stream-K only in C++.
-        from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         eng = _engine()
         for arch, edge in (("gfx950", 32), ("gfx942", 16)):
@@ -331,8 +331,10 @@ class TestStreamKValidator(unittest.TestCase):
                     tuple(eng.conv_wgrad_is_valid_spec(_spec_dict(spec), arch)),
                     (True, "ok"),
                 )
-                py_ll = _lower_kernel_to_llvm_python(
-                    build_implicit_gemm_conv_wgrad(spec, arch=arch), arch=arch
+                py_ll = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv_wgrad(spec, arch=arch),
+                    arch=arch,
+                    backend="python",
                 )
                 self.assertEqual(
                     eng.conv_wgrad_lower_llvm(_spec_dict(spec), arch), py_ll

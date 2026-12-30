@@ -30,39 +30,63 @@ _PARITY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity")
 # Parity config indices: a greedy cover of every non-default spec field the
 # emitters set on configs that lower at llvm20 and llvm22 (fwd / dgrad /
 # wgrad), so each field reaches the binding at least once. The gfx942 3-D
-# configs sit past the emitters' own configs (fwd from 86, dgrad from 71,
-# wgrad from 109).
+# configs sit past the emitters' own configs (fwd from 121, dgrad from 121,
+# wgrad from 116).
 _FWD = (
     3,
     9,
     10,
     19,
     30,
-    92,
-    118,
-    131,
-    136,
-    140,
-    142,
-    147,
-    151,
-    155,
-    157,
-    165,
-    167,
-    168,
-    170,
+    86,
+    98,
+    100,
+    110,
+    127,
+    153,
+    166,
+    171,
     175,
-    176,
-    178,
-    180,
+    177,
+    182,
+    186,
+    190,
+    192,
+    200,
+    202,
+    203,
+    205,
+    210,
+    211,
+    213,
+    215,
 )
-_DGRAD = (1, 8, 34, 50, 52, 87, 101, 116, 127, 128, 129, 130, 147, 151, 152)
-_WGRAD = (10, 17, 18, 20, 22, 33, 114, 117, 133, 139, 140, 141, 142, 143, 144)
+_DGRAD = (
+    1,
+    8,
+    34,
+    50,
+    52,
+    71,
+    78,
+    92,
+    108,
+    137,
+    151,
+    166,
+    177,
+    178,
+    179,
+    180,
+    197,
+    201,
+    202,
+)
+_WGRAD = (10, 17, 18, 20, 22, 33, 121, 124, 140, 146, 147, 148, 149, 150, 151)
 # Stage 2 fold configs that build: the scalar folds and the vector / looped
-# ones (vec, rezero, ws_bf16, fold_loop, slab_par); 16-21 both engines refuse.
-_REDUCE = tuple(range(16))
-_REDUCE_REFUSED = (16, 17, 18, 19, 20, 21)
+# ones (vec, rezero, ws_bf16, fold_loop, slab_par); 17-22 both engines refuse.
+_REDUCE = tuple(range(17))
+_REDUCE_REFUSED = (17, 18, 19, 20, 21, 22)
 
 # Non-default spec fields some emitter config sets but no config of the cover
 # above does: they are set only by configs left out of the cover (configs
@@ -78,7 +102,6 @@ _NOT_IN_COVER = {
     },
     "conv_implicit_gemm_dgrad_emit": {
         "async_dma",
-        "chiplet_swizzle",
         "data.mma_dtype",
         "unroll_k",
     },
@@ -181,9 +204,9 @@ def _reduce_dict(spec) -> dict:
 
 
 def _python_ll(build, spec, arch: str) -> str:
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
-    return _lower_kernel_to_llvm_python(build(spec, arch=arch), arch=arch)
+    return lower_kernel_to_llvm(build(spec, arch=arch), arch=arch, backend="python")
 
 
 class TestConvBindingForwardsKnobs(unittest.TestCase):
@@ -281,8 +304,8 @@ class TestConvBindingForwardsKnobs(unittest.TestCase):
     def test_refuses_a_key_it_does_not_read(self):
         eng = _engine()
         wg, warch = _emitter_spec("conv_implicit_gemm_wgrad_emit", 10)
-        dg, darch = _emitter_spec("conv_implicit_gemm_dgrad_emit", 91)
-        rd, rarch = _emitter_spec("conv_wgrad_workspace_reduce_emit", 9)
+        dg, darch = _emitter_spec("conv_implicit_gemm_dgrad_emit", 141)
+        rd, rarch = _emitter_spec("conv_wgrad_workspace_reduce_emit", 10)
         for call, d, arch in (
             (eng.conv_wgrad_lower_llvm, _flat_dict(wg), warch),
             (eng.conv_wgrad_is_valid_spec, _flat_dict(wg), warch),
@@ -307,7 +330,7 @@ class TestConvBindingForwardsKnobs(unittest.TestCase):
         eng = _engine()
         relu = _conv_acc_epilogue_to_dict(ConvAccumulatorEpilogue(scale=2.0, relu=True))
         wg, warch = _emitter_spec("conv_implicit_gemm_wgrad_emit", 0)
-        dg, darch = _emitter_spec("conv_implicit_gemm_dgrad_emit", 91)
+        dg, darch = _emitter_spec("conv_implicit_gemm_dgrad_emit", 141)
         d = _flat_dict(wg)
         eng.conv_wgrad_lower_llvm(dict(d, acc_epilogue=None), warch)
         with self.assertRaisesRegex(ValueError, "acc_epilogue"):
@@ -331,7 +354,7 @@ class TestConvBindingForwardsKnobs(unittest.TestCase):
         )
 
         eng = _engine()
-        spec, arch = _emitter_spec("conv_implicit_gemm_dgrad_emit", 91)
+        spec, arch = _emitter_spec("conv_implicit_gemm_dgrad_emit", 141)
         epi = ConvAccumulatorEpilogue(bias=-0.5, relu=True, clamp_max=6.0)
         spec = dataclasses.replace(spec, acc_epilogue=epi)
         ll = eng.conv_dgrad_lower_llvm(_flat_dict(spec), arch)
@@ -372,7 +395,7 @@ class TestConvBindingForwardsKnobs(unittest.TestCase):
         )
 
         eng = _engine()
-        spec, arch = _emitter_spec("conv_implicit_gemm_dgrad_emit", 91)
+        spec, arch = _emitter_spec("conv_implicit_gemm_dgrad_emit", 141)
         d = _flat_dict(spec)
         self.assertNotIn("is_3d", d["problem"])
         self.assertEqual(

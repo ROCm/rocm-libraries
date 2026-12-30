@@ -5,7 +5,7 @@
 * every distinct Winograd spec of the shipped route tables (``xpf``, the per-axis
   prescale halo, split-K), on a reduced problem of its own padding form, at input scales
   inside and outside the f16 window of the transformed operands (the unscaled and the
-  scaled copies of the main loop), against an f32 torch reference and bitwise across
+  scaled copies of the main loop), against a float64 numpy reference and bitwise across
   repeated calls (determinism);
 * the halo-form BWD-data drop-in (``lin`` tiling, relayout halo 2);
 * the pad copy at the halos the ``padcopy_halo`` routes use;
@@ -16,19 +16,22 @@
 import json
 import re
 
+import numpy as np
 import pytest
+from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
+from rocke.runtime.device_array import DeviceArray
+from rocke.tests.gpu import probe_device_arch
 
-torch = pytest.importorskip("torch")
-
+from benchmarks.common.conv_route_check import _check as _accuracy
+from benchmarks.common.conv_route_check import _ref
 from dispatch import conv_routes as cr
 from kernels.conv import conv_winograd3d as cw
 from kernels.conv import conv_winograd3d_select as sel
 
 
 def _gfx942():
-    if not torch.cuda.is_available():
-        return False
-    return "gfx942" in getattr(torch.cuda.get_device_properties(0), "gcnArchName", "")
+    arch, _ = probe_device_arch()
+    return bool(arch) and arch.startswith("gfx942")
 
 
 pytestmark = [
@@ -83,43 +86,50 @@ def _routed(F, pd, spec, wtv, D=32, H=16, W=16, K=128):
 
 
 def _data(p, direction, scale, seed=0):
-    g = torch.Generator(device="cuda").manual_seed(seed)
-    xs, ys = (p.Di, p.Hi, p.Wi, p.C), (p.Do, p.Ho, p.Wo, p.K)
-    a = torch.randn(*(xs if direction == "fwd" else ys), device="cuda", generator=g)
-    a = (a * scale).to(torch.bfloat16)
-    w = torch.randn(p.K, 3, 3, 3, p.C, device="cuda", generator=g)
-    w = (w * (2 / (27 * p.C)) ** 0.5).to(torch.bfloat16)
-    return a, w
-
-
-def _reference(p, direction, a, w):
-    x = a.float().permute(3, 0, 1, 2)[None]
-    wt = w.float().permute(0, 4, 1, 2, 3)
-    f = (
-        torch.nn.functional.conv3d
-        if direction == "fwd"
-        else torch.nn.functional.conv_transpose3d
+    """``(a, w, a_f32, w_f32)``: the bf16 device operands (X or dY, and the forward
+    filter) and the float32 values they hold, for the reference."""
+    g = np.random.default_rng(seed)
+    xs = (p.N, p.Di, p.Hi, p.Wi, p.C)
+    ys = (p.N, p.Do, p.Ho, p.Wo, p.K)
+    a = f32_to_bf16(
+        g.standard_normal(xs if direction == "fwd" else ys, dtype=np.float32)
+        * np.float32(scale)
     )
-    return f(x, wt, padding=(p.pD, p.pH, p.pW))[0].permute(1, 2, 3, 0)
+    w = f32_to_bf16(
+        g.standard_normal((p.K, 3, 3, 3, p.C), dtype=np.float32)
+        * np.float32((2 / (27 * p.C)) ** 0.5)
+    )
+    return (
+        DeviceArray(a, "bf16"),
+        DeviceArray(w, "bf16"),
+        bf16_to_f32(a),
+        bf16_to_f32(w),
+    )
 
 
-def _check(out, ref):
-    err = (out.float() - ref).abs()
-    ra = ref.abs()
-    rel = err.max().item() / ra.max().item()
-    mrel = err.mean().item() / ra.mean().item()
-    assert rel < MAX_REL and mrel < MEAN_REL, (rel, mrel)
+def _poisoned(shape):
+    """A bf16 device array of all-ones bytes (NaN): every element must be written."""
+    return DeviceArray(np.full(shape, 0xFFFF, dtype=np.uint16), "bf16")
+
+
+def _check(bits, p, direction, a_f32, w_f32):
+    """``bits`` (an output's bf16 bits) against the float64 reference, by the
+    scale-free max and mean relative errors."""
+    ref = _ref(direction, p, a_f32, w_f32).reshape(bits.shape)
+    r = _accuracy(bits, ref)
+    assert r["nan"] == 0
+    assert r["max_rel_scale_free"] < MAX_REL and r["mean_rel"] < MEAN_REL, r
 
 
 def _run_twice(call, a, w):
-    """Two calls into NaN-poisoned outputs: equal bit for bit (deterministic)."""
+    """Two calls into NaN-poisoned outputs: equal bit for bit (deterministic).
+    Returns the first output's bits."""
     outs = []
     for _ in range(2):
-        y = torch.full(call.out, float("nan"), device="cuda", dtype=torch.bfloat16)
+        y = _poisoned(call.out)
         call(a, w, y)
-        torch.cuda.synchronize()
-        outs.append(y)
-    assert torch.equal(outs[0].view(torch.int16), outs[1].view(torch.int16))
+        outs.append(y.read())
+    assert np.array_equal(outs[0], outs[1])
     return outs[0]
 
 
@@ -138,9 +148,8 @@ def test_shipped_winograd_specs(key):
     p, direction = plan.problem, plan.direction
     call = Winograd3dDropin(p, direction, plan.winograd)
     for scale in (1.0, 2.0**-30, 2.0**13):
-        a, w = _data(p, direction, scale)
-        out = _run_twice(call, a, w)
-        _check(out, _reference(p, direction, a, w))
+        a, w, a_f32, w_f32 = _data(p, direction, scale)
+        _check(_run_twice(call, a, w), p, direction, a_f32, w_f32)
 
 
 def test_halo_form_dgrad_lin():
@@ -157,8 +166,8 @@ def test_halo_form_dgrad_lin():
     call = Winograd3dDropin(p, "dgrad", plan)
     assert call.spec.lin and call.src == (p.Do, p.Ho, p.Wo, p.K)
     for scale in (1.0, 2.0**-30):
-        a, w = _data(p, "dgrad", scale)
-        _check(_run_twice(call, a, w), _reference(p, "dgrad", a, w))
+        a, w, a_f32, w_f32 = _data(p, "dgrad", scale)
+        _check(_run_twice(call, a, w), p, "dgrad", a_f32, w_f32)
 
 
 @pytest.mark.parametrize("halo", [(1, 1, 1), (0, 1, 1)])
@@ -175,61 +184,45 @@ def test_pad_copy(halo, C):
         kernel_name=k.name,
         signature=SignatureBuilder().ptr("X", "bf16").ptr("Xp", "bf16").build(),
     )
-    X = torch.randn(D, H, W, C, device="cuda").to(torch.bfloat16)
+    X_bits = f32_to_bf16(
+        np.random.default_rng(0).standard_normal((D, H, W, C), dtype=np.float32)
+    )
+    X = DeviceArray(X_bits, "bf16")
     hz, hy, hx = halo
-    Xp = torch.zeros(D + 2 * hz, H + 2 * hy, W + 2 * hx, C, device="cuda")
-    Xp = Xp.to(torch.bfloat16)
+    Xp = DeviceArray.zeros((D + 2 * hz, H + 2 * hy, W + 2 * hx, C), "bf16")
     cfg = LaunchConfig(grid=cw.pad_copy_grid(D, H, W, C), block=(256, 1, 1))
     for _ in range(2):  # the halo stays zero call after call
         run({"X": X, "Xp": Xp}, config=cfg)
-    torch.cuda.synchronize()
-    ref = torch.nn.functional.pad(X, (0, 0, hx, hx, hy, hy, hz, hz))
-    assert torch.equal(Xp, ref)
-
-
-class _Rt:
-    """The Runtime calls RouteBinding makes, on torch memory."""
-
-    def __init__(self):
-        self.keep = {}
-
-    def alloc(self, n):
-        t = torch.empty(n, dtype=torch.uint8, device="cuda")
-        self.keep[t.data_ptr()] = t
-        return t.data_ptr()
-
-    def memset(self, p, v, n):
-        self.keep[p].fill_(v)
-
-    def free(self, p):
-        self.keep.pop(p, None)
+    ref = np.pad(X_bits, ((hz, hz), (hy, hy), (hx, hx), (0, 0)))
+    assert np.array_equal(Xp.read(), ref)
 
 
 def test_same_volume_routes_in_one_process():
     """(64,64,64) and (256,32,32) pad (1,1,1) routes have one volume: the route executor
     (kernels memoised by name) must still run each shape's own halo relayout."""
     from benchmarks.common.conv_route_exec import RouteBinding
+    from rocke.runtime.hip_module import Runtime
 
     fwd = [json.loads(k[2]) for k, _ in SHIPPED if k[0] == 1 and k[1] == 1]
     spec = next(s for s in fwd if s.get("ksplit", 1) == 1)
     for D, H, W in ((64, 64, 64), (256, 32, 32)):
         plan = _routed(1, 1, spec, 4, D=D, H=H, W=W, K=128)
         p = plan.problem
-        a, w = _data(p, "fwd", 1.0)
-        y = torch.full((p.Do, p.Ho, p.Wo, p.K), float("nan"), device="cuda")
-        y = y.to(torch.bfloat16)
+        a, w, a_f32, w_f32 = _data(p, "fwd", 1.0)
+        y = _poisoned((p.Do, p.Ho, p.Wo, p.K))
+        rt = Runtime()
         rb = RouteBinding(
             plan,
             None,
-            _Rt(),
+            rt,
             "gfx942",
             ptrs=(a.data_ptr(), w.data_ptr(), y.data_ptr()),
-            sizes=tuple(t.numel() * 2 for t in (a, w, y)),
+            sizes=(a.nbytes, w.nbytes, y.nbytes),
             B=object(),
         )
         rb.run()
-        torch.cuda.synchronize()
-        _check(y, _reference(p, "fwd", a, w))
+        rt.sync()
+        _check(y.read(), p, "fwd", a_f32, w_f32)
 
 
 def test_dropin_refuses_mismatched_tensors():
@@ -241,16 +234,21 @@ def test_dropin_refuses_mismatched_tensors():
     plan = _routed(F, pd, json.loads(spec_json), wtv)
     p = plan.problem
     call = Winograd3dDropin(p, "fwd", plan.winograd)
-    a, w = _data(p, "fwd", 1.0)
-    bf = {"device": "cuda", "dtype": torch.bfloat16}
-    half = torch.empty(p.Do, p.Ho, p.Wo, p.K // 2, **bf)
-    f32 = torch.empty(p.Do, p.Ho, p.Wo, p.K, device="cuda", dtype=torch.float32)
-    strided = torch.empty(p.Do, p.Ho, p.Wo, 2 * p.K, **bf)[..., ::2]
+    a, w, a_f32, w_f32 = _data(p, "fwd", 1.0)
+    half = DeviceArray.zeros((p.Do, p.Ho, p.Wo, p.K // 2), "bf16")
+    f32 = DeviceArray.zeros((p.Do, p.Ho, p.Wo, p.K), "fp32")
+    # every other element of a twice-as-wide last axis: right shape, strided
+    strided = DeviceArray.zeros((p.Do, p.Ho, p.Wo, 2 * p.K), "bf16").view(
+        (p.Do, p.Ho, p.Wo, p.K),
+        (p.Ho * p.Wo * 2 * p.K, p.Wo * 2 * p.K, 2 * p.K, 2),
+    )
     for y in (half, f32, strided):
         with pytest.raises(ValueError, match="y:"):
             call(a, w, y)
+    short_w = DeviceArray.zeros((p.K // 2, 3, 3, 3, p.C), "bf16")
     with pytest.raises(ValueError, match="w:"):
-        call(a, w[: p.K // 2], None)
+        call(a, short_w, None)
+    f32_w = DeviceArray.zeros((p.K, 3, 3, 3, p.C), "fp32")
     with pytest.raises(ValueError, match="w:"):
-        call(a, w.float(), None)
-    _check(call(a, w), _reference(p, "fwd", a, w))
+        call(a, f32_w, None)
+    _check(call(a, w).read(), p, "fwd", a_f32, w_f32)

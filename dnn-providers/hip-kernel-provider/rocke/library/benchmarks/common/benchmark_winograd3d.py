@@ -4,7 +4,7 @@
 """Opt-in benchmark for the 3-D Winograd F(2x2x2,3x3x3) forward prototype.
 
 Runs ``kernels.conv.conv_winograd3d`` on halo-form NDHWC bf16 problems (N=1, valid
-conv, stride 1), verifies against a float32 torch conv3d with scale-free metrics
+conv, stride 1), verifies against a float64 numpy conv3d with scale-free metrics
 (``max|out-ref| / max|ref|`` below 5e-2 and ``mean|out-ref| / mean|ref|`` below
 ``VERIFY_MEAN_REL``, so scaled data modes are judged like unscaled ones; the exit status
 is 1 when a verified run fails), and times it with the
@@ -27,6 +27,8 @@ from __future__ import annotations
 import argparse
 import json
 import time
+
+import numpy as np
 
 # verify verdict: scale-free max and mean relative error of the output against the f32
 # reference (both independent of the data scale, so tr@-20 / tv<b>@e data cannot pass a
@@ -55,7 +57,8 @@ def _power_probe(fn, seconds=1.5):
     import threading
 
     import amdsmi
-    import torch
+
+    from rocke.runtime.hip_module import Runtime
 
     amdsmi.amdsmi_init()
     gidx = int((os.environ.get("HIP_VISIBLE_DEVICES") or "0").split(",")[0])
@@ -85,7 +88,7 @@ def _power_probe(fn, seconds=1.5):
         for _ in range(20):
             fn()
         n += 20
-    torch.cuda.synchronize()
+    Runtime().sync()
     t1 = time.perf_counter()
     e1 = amdsmi.amdsmi_get_energy_count(h)
     stop.set()
@@ -107,7 +110,10 @@ def _provenance(res: dict) -> dict:
     measured times were taken."""
     out = {
         "measured": sorted(
-            k for k in res if k.startswith("ms_") or k in ("b2b_ms", "mhz", "watt")
+            k
+            for k in res
+            if (k.startswith("ms_") or k in ("b2b_ms", "mhz", "watt"))
+            and res[k] is not None
         ),
         "modelled": {
             "flops_model": "direct-convolution FLOPs of the problem, 2*C*K*27*Do*Ho*Wo; "
@@ -135,75 +141,113 @@ def _provenance(res: dict) -> dict:
     return out
 
 
-def _make_data(kind, xs, ws, dev):
-    """Operands (bf16). u1: uniform(-1, 1) both (the rocKE verify data); tr: training-like
-    -- activations N(0, 1), weights Kaiming-normal std sqrt(2 / (27 C)); a suffix ``@e`` scales
-    the activations by 2**e (e.g. tr@-20: gradients ~1e-6, f16 subnormal range)."""
-    import torch
+def _bits(x):
+    """float32 values -> bf16 bits (``uint16``, round to nearest even)."""
+    from rocke.numeric.bf16 import f32_to_bf16
 
+    return f32_to_bf16(np.asarray(x, dtype=np.float32))
+
+
+def _f32(bits):
+    """bf16 bits (``uint16``) -> float32 values."""
+    from rocke.numeric.bf16 import bf16_to_f32
+
+    return bf16_to_f32(bits)
+
+
+def _absbits(bits):
+    """|x| bf16 bit patterns of a bf16 array, as int32."""
+    return np.ascontiguousarray(bits).view(np.int16).astype(np.int32) & 0x7FFF
+
+
+def _make_data(kind, xs, ws, rng):
+    """Operands (bf16 bits, ``uint16``). u1: uniform(-1, 1) both (the rocKE verify data);
+    tr: training-like -- activations N(0, 1), weights Kaiming-normal std sqrt(2 / (27 C));
+    a suffix ``@e`` scales the activations by 2**e (e.g. tr@-20: gradients ~1e-6, f16
+    subnormal range). ``rng``: a numpy Generator."""
+    f32 = np.float32
     base, _, e = kind.partition("@")
     if base == "u1":
-        X = torch.empty(*xs, device=dev).uniform_(-1, 1)
-        W = torch.empty(*ws, device=dev).uniform_(-1, 1)
+        X = rng.uniform(-1, 1, xs).astype(f32)
+        W = rng.uniform(-1, 1, ws).astype(f32)
     elif base == "tr":
-        X = torch.randn(*xs, device=dev)
-        W = torch.randn(*ws, device=dev) * (2.0 / (27 * ws[-1])) ** 0.5
+        X = rng.standard_normal(xs, dtype=f32)
+        W = rng.standard_normal(ws, dtype=f32) * f32((2.0 / (27 * ws[-1])) ** 0.5)
     elif base.startswith("tv"):
         # tv<b>: training-like with a smooth spatial magnitude field 2^(b s(z,y,x)), s in
         # [-1, 1] (gradients whose magnitude varies by +-b binades across the volume)
         import math
 
         bnd = float(base[2:])
-        g = [torch.linspace(0, math.pi * 1.7, n, device=dev) for n in xs[:3]]
-        zz, yy, xx = torch.meshgrid(*g, indexing="ij")
-        sf = torch.sin(zz + 0.3) * torch.cos(1.3 * yy) * torch.sin(0.7 * xx + 1.0)
-        X = torch.randn(*xs, device=dev) * (2.0 ** (bnd * sf))[..., None]
-        W = torch.randn(*ws, device=dev) * (2.0 / (27 * ws[-1])) ** 0.5
+        g = [np.linspace(0, math.pi * 1.7, n, dtype=f32) for n in xs[:3]]
+        zz, yy, xx = np.meshgrid(*g, indexing="ij")
+        sf = np.sin(zz + 0.3) * np.cos(1.3 * yy) * np.sin(0.7 * xx + 1.0)
+        X = rng.standard_normal(xs, dtype=f32) * (2.0 ** (bnd * sf))[..., None]
+        W = rng.standard_normal(ws, dtype=f32) * f32((2.0 / (27 * ws[-1])) ** 0.5)
     else:
         raise ValueError(kind)
     if e:
-        X = X * 2.0 ** int(e)
-    return X.to(torch.bfloat16), W.to(torch.bfloat16)
+        X = X * f32(2.0 ** int(e))
+    return _bits(X), _bits(W)
 
 
 def verify_verdict(Yv, ref) -> dict:
-    """The verify verdict of an output Yv against the f32 reference: ``rel_err`` =
+    """The verify verdict of an output Yv against the float reference: ``rel_err`` =
     max|err| / max|ref|, ``mean_rel`` = mean|err| / mean|ref| (both scale-free) and
     ``verify`` PASS when they are below VERIFY_MAX_REL / VERIFY_MEAN_REL."""
-    err = (Yv - ref).abs()
-    ra = ref.abs()
-    rel = err.max().item() / max(ra.max().item(), 1e-30)
-    mrel = err.mean().item() / max(ra.mean().item(), 1e-30)
+    err = np.abs(Yv - ref)
+    ra = np.abs(ref)
+    rel = float(err.max()) / max(float(ra.max()), 1e-30)
+    mrel = float(err.mean()) / max(float(ra.mean()), 1e-30)
     ok = rel < VERIFY_MAX_REL and mrel < VERIFY_MEAN_REL
     return {"rel_err": rel, "mean_rel": mrel, "verify": "PASS" if ok else "FAIL"}
 
 
 def _acc_stats(Yv, ref):
-    """Error of Yv (f32 view of the bf16 output) vs the f32 reference: the scale-free
+    """Error of Yv (float view of the bf16 output) vs the float reference: the scale-free
     max|err| / max|ref| and mean|err| / mean|ref| (the verify verdict's two metrics),
     the worst output channel (max_c max|err_c| / max|ref_c|) and the relative error of the
     output's bf16 rounding alone (the floor any bf16-output kernel has)."""
-    import torch
-
-    err = (Yv - ref).abs()
+    err = np.abs(Yv - ref)
     K = ref.shape[-1]
     e2 = err.reshape(-1, K)
-    r2 = ref.abs().reshape(-1, K)
-    rmax = r2.amax(0).clamp_min(1e-30)
-    per_c = e2.amax(0) / rmax
-    rnd = (ref.to(torch.bfloat16).float() - ref).abs()
+    r2 = np.abs(ref).reshape(-1, K)
+    rmax = np.maximum(r2.max(0), 1e-30)
+    per_c = e2.max(0) / rmax
+    rnd = np.abs(_f32(_bits(ref)).astype(np.float64) - ref)
+    amax, amean = float(np.abs(ref).max()), float(np.abs(ref).mean())
     out = {
-        "max_rel_scale_free": (err.max() / ref.abs().max()).item(),
-        "mean_rel": (err.mean() / ref.abs().mean()).item(),
-        "worst_ch_rel": per_c.max().item(),
-        "worst_ch": int(per_c.argmax().item()),
-        "median_ch_rel": per_c.median().item(),
-        "bf16_round_max_rel": (rnd.max() / ref.abs().max()).item(),
-        "bf16_round_mean_rel": (rnd.mean() / ref.abs().mean()).item(),
-        "ref_absmax": ref.abs().max().item(),
+        "max_rel_scale_free": float(err.max()) / amax,
+        "mean_rel": float(err.mean()) / amean,
+        "worst_ch_rel": float(per_c.max()),
+        "worst_ch": int(per_c.argmax()),
+        "median_ch_rel": float(np.median(per_c)),
+        "bf16_round_max_rel": float(rnd.max()) / amax,
+        "bf16_round_mean_rel": float(rnd.mean()) / amean,
+        "ref_absmax": amax,
     }
     del err, e2, r2, rnd
     return out
+
+
+def _fill(rt, arr, byte):
+    """Set every byte of the device array ``arr`` to ``byte``."""
+    rt.memset(arr.data_ptr(), byte, arr.nbytes)
+    rt.sync()
+
+
+def _ref_conv(X, W, *, dgrad, pd_):
+    """float64 reference of the halo / adapter-form problem: forward conv of
+    ``X [D, H, W, C]`` by ``W [K, 3, 3, 3, C]`` (or, ``dgrad``, its data gradient from
+    ``X`` = dY), zero padding ``pd_`` (an int or a (z, y, x) triple). NDHWC out."""
+    from rocke.numeric.conv import conv_dgrad, conv_fwd
+
+    pad = (pd_,) * 3 if isinstance(pd_, int) else tuple(pd_)
+    x, w = X[None].astype(np.float64), W.astype(np.float64)
+    if dgrad:
+        in_spatial = tuple((n - 1) - 2 * q + 3 for n, q in zip(x.shape[1:4], pad))
+        return conv_dgrad(x, w, in_spatial=in_spatial, padding=pad)[0]
+    return conv_fwd(x, w, padding=pad)[0]
 
 
 def run_one(
@@ -227,18 +271,18 @@ def run_one(
     adapter=False,
     adapter_pd=1,
 ):
-    import torch
-
     from kernels.conv import conv_winograd3d as cw
     from rocke.helpers import compile_kernel
     from rocke.helpers.spec import SignatureBuilder
+    from rocke.runtime.device_array import DeviceArray, copy_elements
+    from rocke.runtime.hip_module import Runtime
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
     from rocke.runtime.stall_gate import time_launches_staged
 
+    rt = Runtime()
     spec_kw = dict(spec_kw)
     variant = spec_kw.pop("variant", "3d")
-    torch.manual_seed(0)
-    dev = "cuda"
+    rng = np.random.default_rng(0)
     if dgrad:
         # BWD-data as a forward conv: dX = conv(pad(dY, 2), Wd), Wd[c][dz][dy][dx][k] =
         # W[k][2-dz][2-dy][2-dx][c]. The Winograd problem is (Do+4, Ho+4, Wo+4, C=K, K=C);
@@ -250,35 +294,47 @@ def run_one(
             Di, Hi, Wi, C, K = fDi + 2 - 2 * adapter_pd, fHi, fWi, fK, fC
         else:
             Di, Hi, Wi, C, K = fDi + 2, fHi + 2, fWi + 2, fK, fC
-        X, W = _make_data(data, (fDi - 2, fHi - 2, fWi - 2, fK), (fK, 3, 3, 3, fC), dev)
+        Xb, Wb = _make_data(
+            data, (fDi - 2, fHi - 2, fWi - 2, fK), (fK, 3, 3, 3, fC), rng
+        )
     else:
         Di, Hi, Wi, C, K = shape
         hs_ = (
             2 if adapter else 0
         )  # adapter form: X is the unpadded (pad (pd,1,1)) input
-        X, W = _make_data(
-            data, (Di - hs_ * adapter_pd, Hi - hs_, Wi - hs_, C), (K, 3, 3, 3, C), dev
+        Xb, Wb = _make_data(
+            data,
+            (Di - hs_ * adapter_pd, Hi - hs_, Wi - hs_, C),
+            (K, 3, 3, 3, C),
+            rng,
         )
+    # Xb / Wb: bf16 bits on the host (X's device copy is made below, after the
+    # chained-input edit); the reference and the layout references work on them.
     # zero halo the relayout adds around X: halo-form dgrad 2, adapter (pad 1,1,1) form 1;
     # z may differ (adapter pad (0,1,1): FWD 0, BWD-data 2)
     hx = 1 if adapter else (2 if dgrad else 0)
     hz = (2 - adapter_pd if dgrad else adapter_pd) if adapter else hx
     hxs = hx if hz == hx else (hz, hx, hx)
-    Wd = W.flip(1, 2, 3).permute(4, 1, 2, 3, 0).contiguous() if dgrad else W
+    Wd = (
+        np.ascontiguousarray(Wb[:, ::-1, ::-1, ::-1].transpose(4, 1, 2, 3, 0))
+        if dgrad
+        else Wb
+    )
+    # the host weight transform's result as the device array it is uploaded as
     if variant == "x":
         spec = cw.WinogradXSpec(Di=Di, Hi=Hi, Wi=Wi, C=C, K=K, **spec_kw)
         ok, why = cw.is_valid_x_spec(spec)
         build, grid_fn = cw.build_winograd_x_fwd, cw.winograd_x_grid
 
         def wt():
-            return cw.winograd_x_weight_transform(W)
+            return cw.winograd_x_weight_transform(Wb)
 
         lay = "c8"
     elif variant == "yx":
         spec = cw.WinogradYxSpec(Di=Di, Hi=Hi, Wi=Wi, C=C, K=K, **spec_kw)
         ok, why = cw.is_valid_yx_spec(spec)
         build, grid_fn = cw.build_winograd_yx, cw.winograd_yx_grid
-        udt = torch.float16 if spec.op_dtype == "f16" else torch.bfloat16
+        udt = np.float16 if spec.op_dtype == "f16" else "bf16"
 
         def wt():
             return cw.winograd_yx_weight_transform(
@@ -298,7 +354,7 @@ def run_one(
         lay = spec.layout
 
         def wt():
-            return cw.winograd3d_weight_transform(W, layout=lay)
+            return cw.winograd3d_weight_transform(Wb, layout=lay)
 
     if not ok:
         print(f"{label} skip: {why}", flush=True)
@@ -340,39 +396,48 @@ def run_one(
     yc8h = variant == "yx" and getattr(spec, "yc8h", False)
     if yc8h:  # next layer's input layout: c8 with a zero one-voxel halo
         hh = spec.yc8h_halo
-        Y = torch.zeros(
-            K // 8,
-            spec.Do + 2 * hh,
-            spec.Ho + 2 * hh,
-            spec.Wo + 2 * hh,
-            8,
-            device=dev,
-            dtype=torch.bfloat16,
+        Y = DeviceArray.zeros(
+            (
+                K // 8,
+                spec.Do + 2 * hh,
+                spec.Ho + 2 * hh,
+                spec.Wo + 2 * hh,
+                8,
+            ),
+            "bf16",
         )
     else:
-        Y = torch.zeros(spec.Do, spec.Ho, spec.Wo, K, device=dev, dtype=torch.bfloat16)
-    U = wt()
+        Y = DeviceArray.zeros((spec.Do, spec.Ho, spec.Wo, K), "bf16")
+    U_h = wt()
+    U = DeviceArray(U_h, "bf16" if U_h.dtype == np.uint16 else "fp16")
     if bps == 2 and not dgrad:  # chained input: the producer's yc8h halo is zero
         hb = spec.bps_halo
-        Xh = torch.zeros_like(X)
-        Xh[hb : Di - hb, hb : Hi - hb, hb : Wi - hb] = X[
+        Xh = np.zeros_like(Xb)
+        Xh[hb : Di - hb, hb : Hi - hb, hb : Wi - hb] = Xb[
             hb : Di - hb, hb : Hi - hb, hb : Wi - hb
         ]
-        X = Xh
+        Xb = Xh
         del Xh
+    X = DeviceArray(Xb, "bf16")
+    W = DeviceArray(Wb, "bf16")
+
+    def scaled(bits):  # X * SX in bf16 (a power of two: exact)
+        return bits if SX == 1.0 else _bits(_f32(bits) * np.float32(SX))
+
     if lay == "ndhwc" and variant == "yx":
         # the main kernel reads X / dY in place; a padded form's zero halo by predication
         if cw._xpad(spec) != (hz, hx):
             raise ValueError(f"xin ndhwc: spec xpad (z, yx) must be {(hz, hx)}")
-        Xk = X * SX if SX != 1.0 else X
+        Xk_h = scaled(Xb)
     elif hx:
-        Xk = cw.winograd3d_x_to_c8(
-            torch.nn.functional.pad(X * SX, (0, 0) + (hx,) * 4 + (hz,) * 2)
+        Xk_h = cw.winograd3d_x_to_c8(
+            np.pad(scaled(Xb), ((hz, hz), (hx, hx), (hx, hx), (0, 0)))
         )
     else:
-        Xk = {"c8": cw.winograd3d_x_to_c8, "r8": cw.winograd_x_to_r8}.get(
+        Xk_h = {"c8": cw.winograd3d_x_to_c8, "r8": cw.winograd_x_to_r8}.get(
             lay, lambda t: t
-        )(X * SX)
+        )(scaled(Xb))
+    Xk = DeviceArray(Xk_h, "bf16")
     grid = grid_fn(spec)
     cfg = LaunchConfig(grid=grid, block=(spec.block_size, 1, 1))
     args = {"X": Xk, "U": U, "Y": Y}
@@ -380,9 +445,6 @@ def run_one(
         args["BOFF"] = 0
     if osc:
         args["OS"] = 1.0 / SX
-
-    def _absbits(t):  # |x| bf16 bit patterns as int32
-        return t.contiguous().view(torch.int16).to(torch.int32) & 0x7FFF
 
     if bps and osc:
         raise ValueError("bps replaces oscale: use one of them")
@@ -394,64 +456,63 @@ def run_one(
             raise ValueError(
                 f"bps=1: bps_halo must be {hx} and the z halo {hz} (the relayout's)"
             )
-        src = (X * SX) if osc else X
+        src = scaled(Xb) if osc else Xb
         n_ent = cw.x_to_c8_lds_grid(Di - 2 * hz, Hi - 2 * hb, Wi - 2 * hb, C)[0]
         vb = cw._x8_vb(C)
-        Em = torch.zeros(n_ent * vb, device=dev, dtype=torch.int32)
-        am = _absbits(src).amax(-1).reshape(-1)
-        Em[: am.numel()] = am
-        E_ref = Em.reshape(n_ent, vb).amax(1)
-        E = torch.zeros(n_ent, device=dev, dtype=torch.int32)
+        Em = np.zeros(n_ent * vb, dtype=np.int32)
+        am = _absbits(src).max(-1).reshape(-1)
+        Em[: am.size] = am
+        E_ref = Em.reshape(n_ent, vb).max(1)
+        E = DeviceArray.zeros((n_ent,), "i32")
         args["E"] = E
         del Em, am
     elif bps == 2:
         hb = spec.bps_halo
         Xin = (
-            torch.nn.functional.pad(X * SX, (0, 0, 2, 2, 2, 2, 2, 2))
+            np.pad(scaled(Xb), ((2, 2), (2, 2), (2, 2), (0, 0)))
             if dgrad
-            else (X * SX if osc else X)
+            else (scaled(Xb) if osc else Xb)
         )
         P = Xin[hb : Di - hb, hb : Hi - hb, hb : Wi - hb]  # the producer's output
         Dp, Hp, Wp = P.shape[:3]
         ZTp = spec.bps_pz or spec.z_tile
         NBp = spec.bps_pn or C // spec.n_tile
         pmy = spec.bps_pmy or spec.my
-        a_ = _absbits(P).reshape(Dp, Hp // pmy, pmy, Wp // 2, 2, C).amax(4).amax(2)
+        a_ = _absbits(P).reshape(Dp, Hp // pmy, pmy, Wp // 2, 2, C).max(4).max(2)
         a_ = a_.reshape(Dp, -1, C)
         ntbp = -(-a_.shape[1] // 32)
-        a_ = torch.nn.functional.pad(
-            a_, (0, 0, 0, ntbp * 32 - a_.shape[1], 0, -(-Dp // ZTp) * ZTp - Dp)
+        a_ = np.pad(
+            a_, ((0, -(-Dp // ZTp) * ZTp - Dp), (0, ntbp * 32 - a_.shape[1]), (0, 0))
         )
-        E = (
+        E_h = (
             a_.reshape(-1, ZTp, ntbp, 32, NBp, C // NBp)
-            .amax(5)
-            .amax(3)
-            .amax(1)
+            .max(5)
+            .max(3)
+            .max(1)
             .reshape(-1)
         )
-        E = E.repeat_interleave(spec.bps_pw or spec.waves).contiguous()  # one per wave
-        assert E.numel() == cw.bps_map_entries(spec), (
-            E.numel(),
+        E_h = np.repeat(E_h, spec.bps_pw or spec.waves)  # one per wave
+        assert E_h.size == cw.bps_map_entries(spec), (
+            E_h.size,
             cw.bps_map_entries(spec),
         )
+        E = DeviceArray(np.ascontiguousarray(E_h, dtype=np.int32), "i32")
         args["E"] = E
         del Xin, P, a_
     if bpo:
-        EO = torch.zeros(
-            grid[0] * (grid[1] if len(grid) > 1 else 1) * spec.waves,
-            device=dev,
-            dtype=torch.int32,
+        EO = DeviceArray.zeros(
+            (grid[0] * (grid[1] if len(grid) > 1 else 1) * spec.waves,), "i32"
         )
         args["EO"] = EO
     if frel:
-        Fl = torch.zeros(grid[0], device=dev, dtype=torch.int32)
+        Fl = DeviceArray.zeros((grid[0],), "i32")
         args.update({"Xn": X, "F": Fl})
         res_plan = cw._frel_plan(spec)
 
     KS = getattr(spec, "ksplit", 1) if variant == "yx" else 1
     if KS > 1:
         nel = spec.Do * spec.Ho * spec.Wo * K
-        Yp = torch.zeros(KS * nel, device=dev, dtype=torch.float32)
+        Yp = DeviceArray.zeros((KS * nel,), "fp32")
         args["Y"] = Yp
         kr_ = cw.build_ks_reduce(cw.KsReduceSpec(nel, KS))
         lred = KernelLauncher(
@@ -633,19 +694,18 @@ def run_one(
         aux[2]({"W": W, "U": U}, config=aux[3])
 
     def full():
-        if aux is not None:
-            run_aux()
-            launcher(args, config=cfg)
-            return
-        if lay == "c8":
-            Xk.copy_(cw.winograd3d_x_to_c8(X))
-        elif lay == "r8":
-            Xk.copy_(cw.winograd_x_to_r8(X))
-        U.copy_(wt())
+        # the whole call: only a variant with device auxiliary kernels has one (the
+        # host reference transforms are not device work)
+        run_aux()
         launcher(args, config=cfg)
 
     def aux_only():
         run_aux()
+
+    def u_f32(arr):
+        """A transformed-weight array's values (host) as float32."""
+        v = arr.values()
+        return _f32(v) if arr.dtype == "bf16" else v.astype(np.float32)
 
     pipe_fn = None
     if boff and pipe:
@@ -685,46 +745,44 @@ def run_one(
             v1 = min(Di * PV, (bnd * spec.z_tile + 2) * PV)
             pieces.append((v_done, v1, a * wps, (bnd - a) * wps))
             v_done = v1
-        sB, sA1, sA2 = torch.cuda.Stream(), torch.cuda.Stream(), torch.cuda.Stream()
+        sB, sA1, sA2 = (rt.create_stream(non_blocking=True) for _ in range(3))
         res_pipe = [list(p_) for p_ in pieces]
 
         def pipe_fn():
-            cur = torch.cuda.current_stream()
-            fork = torch.cuda.Event()
+            cur = 0
+            fork = rt.event()
             fork.record(cur)
             lwp({"W": W, "U": U}, config=cwp)  # weights on the current stream
-            wdone = torch.cuda.Event()
+            wdone = rt.event()
             wdone.record(cur)
             evs = []
-            sB.wait_event(fork)
-            with torch.cuda.stream(sB):
-                for v0, v1, _, _ in pieces:
-                    lr(
-                        {"X": X, "X8": Xk, "V0": v0, "V1": v1},
-                        config=LaunchConfig(
-                            grid=(-(-(v1 - v0) // 64), 1, 1), block=(256, 1, 1)
-                        ),
-                    )
-                    e = torch.cuda.Event()
-                    e.record(sB)
-                    evs.append(e)
+            rt.stream_wait_event(sB, fork)
+            for v0, v1, _, _ in pieces:
+                lr(
+                    {"X": X, "X8": Xk, "V0": v0, "V1": v1},
+                    config=LaunchConfig(
+                        stream=sB, grid=(-(-(v1 - v0) // 64), 1, 1), block=(256, 1, 1)
+                    ),
+                )
+                e = rt.event()
+                e.record(sB)
+                evs.append(e)
             done = []
             for i_, (_, _, b0, nbk) in enumerate(pieces):
                 st = (sA1, sA2)[i_ % 2]
-                st.wait_event(evs[i_])
-                st.wait_event(wdone)
-                with torch.cuda.stream(st):
-                    launcher(
-                        dict(args, BOFF=b0),
-                        config=LaunchConfig(
-                            grid=(nbk, 1, 1), block=(spec.block_size, 1, 1)
-                        ),
-                    )
-                    e = torch.cuda.Event()
-                    e.record(st)
-                    done.append(e)
+                rt.stream_wait_event(st, evs[i_])
+                rt.stream_wait_event(st, wdone)
+                launcher(
+                    dict(args, BOFF=b0),
+                    config=LaunchConfig(
+                        stream=st, grid=(nbk, 1, 1), block=(spec.block_size, 1, 1)
+                    ),
+                )
+                e = rt.event()
+                e.record(st)
+                done.append(e)
             for e in done:
-                cur.wait_event(e)
+                rt.stream_wait_event(cur, e)
 
     res = {
         **({"pipe_pieces": res_pipe} if pipe_fn is not None else {}),
@@ -738,110 +796,100 @@ def run_one(
         res["frel_plan"] = list(res_plan)
     if verify and pipe_fn is not None:
         # pipelined whole call from a poisoned c8 buffer
-        Xk.view(torch.int16).fill_(-1)
-        U.zero_()
-        Y.zero_()
+        _fill(rt, Xk, 0xFF)
+        _fill(rt, U, 0)
+        _fill(rt, Y, 0)
         pipe_fn()
-        torch.cuda.synchronize()
-        res["x8_exact"] = bool(torch.equal(Xk, cw.winograd3d_x_to_c8(X)))
+        rt.sync()
+        res["x8_exact"] = bool(np.array_equal(Xk.values(), cw.winograd3d_x_to_c8(Xb)))
     if verify and frel:
         # whole call from a poisoned c8 buffer (NaN): any read of a voxel before its
         # producer published it shows up as a failure
-        Xk.view(torch.int16).fill_(-1)
-        U.zero_()
+        _fill(rt, Xk, 0xFF)
+        _fill(rt, U, 0)
         full()
-        torch.cuda.synchronize()
-        res["x8_exact"] = bool(torch.equal(Xk, cw.winograd3d_x_to_c8(X)))
-        res["flags_set"] = int(Fl.sum().item())
+        rt.sync()
+        res["x8_exact"] = bool(np.array_equal(Xk.values(), cw.winograd3d_x_to_c8(Xb)))
+        res["flags_set"] = int(Fl.values().sum())
     elif verify and aux is not None:
-        # the auxiliary kernels must reproduce the torch reference layouts exactly
-        X8r, Ur = Xk.clone(), U.clone()
+        # the auxiliary kernels must reproduce the numpy reference layouts exactly
+        X8r, Ur = Xk.values(), u_f32(U)
         if lay in ("c8", "r8"):
-            Xk.zero_()
-        U.zero_()
+            _fill(rt, Xk, 0)
+        _fill(rt, U, 0)
         aux_only()
-        torch.cuda.synchronize()
+        rt.sync()
         if bps == 1:
-            res["map_exact"] = bool(torch.equal(args["E"], E_ref))
-        res["aux_exact"] = bool(torch.equal(Xk, X8r)) and bool(
-            (U.float() - Ur.float()).abs().max().item()
-            <= 1e-3 * Ur.float().abs().max().item()
+            res["map_exact"] = bool(np.array_equal(args["E"].values(), E_ref))
+        res["aux_exact"] = bool(np.array_equal(Xk.values(), X8r)) and bool(
+            np.abs(u_f32(U) - Ur).max() <= 1e-3 * np.abs(Ur).max()
         )
         if variant == "yx":  # the stand-alone weight transform (chained call) too
-            U.zero_()
+            _fill(rt, U, 0)
             lw({"W": W, "U": U}, config=cwt)
-            torch.cuda.synchronize()
+            rt.sync()
             res["wt_exact"] = bool(
-                (U.float() - Ur.float()).abs().max().item()
-                <= 1e-3 * Ur.float().abs().max().item()
+                np.abs(u_f32(U) - Ur).max() <= 1e-3 * np.abs(Ur).max()
             )
     if verify:
         if (
             not frel and pipe_fn is None
         ):  # Y is the poisoned whole call's output (above)
             main()
-        torch.cuda.synchronize()
-        xr = X.float().permute(3, 0, 1, 2)[None]
-        wr = W.float().permute(0, 4, 1, 2, 3)
+        rt.sync()
         pd_ = (adapter_pd, 1, 1) if adapter else 0
-        if dgrad:
-            ref = torch.nn.functional.conv_transpose3d(xr, wr, padding=pd_)[0].permute(
-                1, 2, 3, 0
-            )
-        else:
-            ref = torch.nn.functional.conv3d(xr, wr, padding=pd_)[0].permute(1, 2, 3, 0)
+        ref = _ref_conv(_f32(Xb), _f32(Wb), dgrad=dgrad, pd_=pd_)
         if yc8h:
-            Yc = Y.float()
-            hal = Yc.clone()
+            Yc = _f32(Y.values())
+            hal = Yc.copy()
             hal[:, hh:-hh, hh:-hh, hh:-hh, :] = 0
-            res["halo_zero"] = bool(hal.abs().max().item() == 0)
-            Yv = (
+            res["halo_zero"] = bool(np.abs(hal).max() == 0)
+            Yv = np.ascontiguousarray(
                 Yc[:, hh:-hh, hh:-hh, hh:-hh, :]
-                .permute(1, 2, 3, 0, 4)
+                .transpose(1, 2, 3, 0, 4)
                 .reshape(spec.Do, spec.Ho, spec.Wo, K)
             )
             del Yc, hal
         else:
-            Yv = Y.float()
-        if bpo:  # the output map this producer wrote vs torch on its bf16 output
-            Yb = Yv.to(torch.bfloat16)
+            Yv = _f32(Y.values())
+        if bpo:  # the output map this producer wrote vs numpy on its bf16 output
+            Yb = _bits(Yv)
             ZT_ = spec.z_tile
             Dq = -(-spec.Do // ZT_) * ZT_
             a_ = (
                 _absbits(Yb)
                 .reshape(spec.Do, spec.Ho // spec.my, spec.my, spec.Wo // 2, 2, K)
-                .amax(4)
-                .amax(2)
+                .max(4)
+                .max(2)
             )
             a_ = a_.reshape(spec.Do, -1, K)
             ntb_ = -(-a_.shape[1] // 32)
-            a_ = torch.nn.functional.pad(
-                a_, (0, 0, 0, ntb_ * 32 - a_.shape[1], 0, Dq - spec.Do)
-            )
+            a_ = np.pad(a_, ((0, Dq - spec.Do), (0, ntb_ * 32 - a_.shape[1]), (0, 0)))
             ref_eo = (
                 a_.reshape(-1, ZT_, ntb_, 32, K // spec.n_tile, spec.n_tile)
-                .amax(5)
-                .amax(3)
+                .max(5)
+                .max(3)
             )
-            ref_eo = ref_eo.amax(1).reshape(-1)
-            d_ = EO.reshape(-1, spec.waves).amax(1).to(torch.int64) - ref_eo.to(
-                torch.int64
-            )
+            ref_eo = ref_eo.max(1).reshape(-1)
+            d_ = EO.values().reshape(-1, spec.waves).max(1).astype(
+                np.int64
+            ) - ref_eo.astype(np.int64)
             # (yc8h_crop: the unstored ring still counts in the kernel's max -> upper bound only)
             res["map_out_ok"] = bool(
-                (d_ >= 0).all().item()
-                and (getattr(spec, "yc8h_crop", False) or (d_ <= 1).all().item())
+                (d_ >= 0).all()
+                and (getattr(spec, "yc8h_crop", False) or (d_ <= 1).all())
             )
             del Yb, a_, ref_eo, d_
         if yc8h and getattr(spec, "yc8h_crop", False):
             # the outer ring is not stored (chained BWD-data layout): compare the rest
-            Yv = Yv[1:-1, 1:-1, 1:-1].contiguous()
-            ref = ref[1:-1, 1:-1, 1:-1].contiguous()
+            Yv = np.ascontiguousarray(Yv[1:-1, 1:-1, 1:-1])
+            ref = np.ascontiguousarray(ref[1:-1, 1:-1, 1:-1])
         res.update(verify_verdict(Yv, ref))
         res.update(_acc_stats(Yv, ref))
         if acc_out:
-            torch.save({"Y": Yv.to(torch.bfloat16).cpu()}, acc_out)
-        del ref, xr, wr
+            with open(acc_out, "wb") as f:
+                np.savez(f, Y=_bits(Yv))
+        del ref
     from statistics import median
 
     res["dir"] = "dgrad" if dgrad else "fwd"
@@ -856,32 +904,33 @@ def run_one(
 
         outs = []
         for _ in range(det_runs):
-            Y.view(torch.int16).fill_(-1)
+            _fill(rt, Y, 0xFF)
             if KS > 1:
-                Yp.fill_(float("nan"))
+                Yp.write(np.full(Yp.shape, np.nan, dtype=np.float32))
             full()
-            torch.cuda.synchronize()
-            outs.append(Y.clone())
+            rt.sync()
+            outs.append(Y.values())
         res["det_runs"] = det_runs
-        res["det_identical"] = all(
-            torch.equal(outs[0].view(torch.int16), o.view(torch.int16))
-            for o in outs[1:]
-        )
-        res["out_sha256"] = hashlib.sha256(
-            outs[0].cpu().view(torch.int16).numpy().tobytes()
-        ).hexdigest()[:16]
+        res["det_identical"] = all(np.array_equal(outs[0], o) for o in outs[1:])
+        res["out_sha256"] = hashlib.sha256(outs[0].tobytes()).hexdigest()[:16]
         del outs
     if not timing:
         print(json.dumps(res), flush=True)
         return res
     for _ in range(3):
         main()
-    torch.cuda.synchronize()
+    rt.sync()
     tm = median(time_launches_staged(main, warmup=warmup, iters=iters))
     from rocke.runtime.launcher import time_launches
 
     res["ms_main_block"] = time_launches(main, warmup=warmup, iters=iters)
-    tf = median(time_launches_staged(full, warmup=warmup, iters=iters))
+    # The whole call needs device auxiliary kernels; the 3-D prototype variant's weight
+    # transform and relayout are host numpy references and are not timed.
+    tf = (
+        median(time_launches_staged(full, warmup=warmup, iters=iters))
+        if aux is not None
+        else None
+    )
     res["ms_main"] = tm
     res["ms_full"] = tf
     if variant == "yx" and aux is not None and aux[0] != "frel":
@@ -907,13 +956,17 @@ def run_one(
         )
     if adapter and not dgrad:
         # the direct alternative's extra pass: zero-pad copy of X into the halo-form input
-        # (torch strided copy into the interior of a preallocated, zero-haloed buffer), after
-        # which a halo-form (pad 0) direct kernel computes the adapter conv
-        Xpad = torch.zeros(Di, Hi, Wi, C, device=dev, dtype=torch.bfloat16)
-        Xin_ = Xpad[hz : Di - hz, hx : Hi - hx, hx : Wi - hx]
+        # (a strided device copy into the interior of a preallocated, zero-haloed buffer),
+        # after which a halo-form (pad 0) direct kernel computes the adapter conv
+        Xpad = DeviceArray.zeros((Di, Hi, Wi, C), "bf16")
+        Xin_ = Xpad.view(
+            (Di - 2 * hz, Hi - 2 * hx, Wi - 2 * hx, C),
+            (Hi * Wi * C, Wi * C, C, 1),
+            offset=(hz * Hi * Wi + hx * Wi + hx) * C,
+        )
 
         def padcopy():
-            Xin_.copy_(X)
+            copy_elements(Xin_.info(), X.info())
 
         res["ms_padcopy"] = median(
             time_launches_staged(padcopy, warmup=warmup, iters=iters)
@@ -933,10 +986,10 @@ def run_one(
             grid=cw.pad_copy_grid(Di - 2 * hz, Hi - 2 * hx, Wi - 2 * hx, C),
             block=(256, 1, 1),
         )
-        Xpad.zero_()
+        _fill(rt, Xpad, 0)
         lpc({"X": X, "Xp": Xpad}, config=cpc)
-        torch.cuda.synchronize()
-        res["padcopy_rocke_exact"] = bool(torch.equal(Xin_, X))
+        rt.sync()
+        res["padcopy_rocke_exact"] = bool(np.array_equal(Xin_.values(), Xb))
         res["ms_padcopy_rocke"] = median(
             time_launches_staged(
                 lambda: lpc({"X": X, "Xp": Xpad}, config=cpc),
@@ -953,7 +1006,8 @@ def run_one(
     res["eff_tf_main"] = res["flops_model"] / tm / 1e9
     if power:
         res.update(_power_probe(main))
-    res["eff_tf_full"] = res["flops_model"] / tf / 1e9
+    if tf is not None:
+        res["eff_tf_full"] = res["flops_model"] / tf / 1e9
     res["provenance"] = _provenance(res)
     print(json.dumps(res), flush=True)
     return res
@@ -1000,7 +1054,7 @@ def main(argv=None):
         help="operands: u1 | tr [@exp2 scale of X], see _make_data",
     )
     p.add_argument(
-        "--acc-out", default=None, help="save the output (bf16) here (torch.save)"
+        "--acc-out", default=None, help="save the output (bf16 bits) here (numpy .npz)"
     )
     p.add_argument("--timing", type=int, default=1, help="0: verify / accuracy only")
     p.add_argument(

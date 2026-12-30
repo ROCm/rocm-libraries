@@ -21,6 +21,12 @@ _XYR = (
 )
 
 
+def _supports(identity, problem):
+    """``identity_supports_problem`` against the identity's own LLVM flavor, so
+    the verdict does not depend on the compiler this process lowers to."""
+    return identity_supports_problem(identity, problem, identity.llvm_flavor)
+
+
 def _p(**kw):
     base = dict(
         N=1,
@@ -47,7 +53,7 @@ class TestFwdLaunchRules(unittest.TestCase):
         self.ident = KernelIdentity.from_label(_XYR)
 
     def test_table_problem_is_admitted(self):
-        self.assertEqual(identity_supports_problem(self.ident, _p()), (True, "ok"))
+        self.assertEqual(_supports(self.ident, _p()), (True, "ok"))
 
     def test_refusals_match_the_predicate(self):
         for kw in (dict(C=48), dict(dH=2)):
@@ -55,7 +61,7 @@ class TestFwdLaunchRules(unittest.TestCase):
                 p = _p(**kw)
                 why = fwd_launch_problem_reason(self.ident, p)
                 self.assertIsNotNone(why)
-                self.assertEqual(identity_supports_problem(self.ident, p), (False, why))
+                self.assertEqual(_supports(self.ident, p), (False, why))
 
     def test_stream_k_serves_one_group(self):
         sk = dataclasses.replace(
@@ -64,7 +70,7 @@ class TestFwdLaunchRules(unittest.TestCase):
         p = _p(C=128, K=128, groups=2)
         why = fwd_launch_problem_reason(sk, p)
         self.assertIsNotNone(why)
-        ok, reason = identity_supports_problem(sk, p)
+        ok, reason = _supports(sk, p)
         self.assertFalse(ok)
 
 
