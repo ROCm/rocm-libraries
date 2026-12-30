@@ -133,7 +133,7 @@ constexpr std::array<const char*, 60> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_fwd_aot_ncdhw_dw_v2_fp16",
     "hipkernel:gfx950_conv_fwd_aot_ncdhw_ig2_fp16",
 };
-constexpr std::array<const char*, 633> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 635> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_fwd_aot_bf16_005b3ee28a8ebf9fb5b142e3235adbeecc088b86",
     "gfx950_conv_fwd_aot_bf16_041bbc5439b2be172a1169dff3980fad8e1268b0",
     "gfx950_conv_fwd_aot_bf16_1672ed19fb978fae7960e75c863d86559708239b",
@@ -767,6 +767,8 @@ constexpr std::array<const char*, 633> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s2_t7x14x64x32_w1x4_a16_q4_p1_pg1",
     "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s2_t7x28x128x32_w2x4_a16_q8_p1_pg1",
     "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s2_t8x7x32x64_w4x1_a16_q2_p1_pg1",
+    "gfx950_conv_fwd_aot_3d_dense_0bb2c5d5d1a9546887c7",
+    "gfx950_conv_fwd_aot_3d_dense_65cba3c6ae63516d895b",
 };
 // clang-format on
 
