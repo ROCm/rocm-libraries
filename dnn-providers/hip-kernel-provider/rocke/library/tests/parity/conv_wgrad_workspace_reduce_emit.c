@@ -21,6 +21,10 @@
  *   7  fp16 output, ws_replicas=1 (fold elided), wg_M=64, wg_N=576, gfx950
  *   8  bf16 output, ws_replicas=4, wg_M=32, wg_N=72, gfx950
  *   9  bf16 output, ws_replicas=1 (fold elided), wg_M=64, wg_N=576, gfx950
+ *   10-18 the vector / looped folds on bf16 wg_M=64, wg_N=576, gfx942 (18 both
+ *        engines must reject)
+ *   19-22 both engines must reject: ws_bf16 on the scalar fold, slab_par
+ *        without fold_loop, vec=32, fold_loop=128
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,6 +118,51 @@ static int make_cfg(int idx, rocke_wgrad_reduce_spec_t* spec, const char** arch)
         spec->dtype_d = "bf16";
         spec->ws_replicas = 1;
         spec->problem_short = "N1H4W4C64_K64Y3X3";
+        return 0;
+    case 10:
+    case 11:
+    case 12:
+    case 13:
+    case 14:
+    case 15:
+    case 16:
+    case 17:
+    case 18:
+        /* The vector / looped folds; mirrors _v in the Python emitter. */
+        spec->wg_M = 64;
+        spec->wg_N = 576;
+        spec->dtype_d = idx == 16 ? "fp32" : "bf16";
+        spec->problem_short = "N1H4W4C64_K64Y3X3";
+        *arch = "gfx942";
+        spec->vec = idx == 17 ? 1 : 4;
+        spec->rezero = (idx == 11 || idx == 17) ? 1 : 0;
+        spec->ws_bf16 = idx == 12 || idx == 15;
+        spec->ws_replicas = idx == 13 ? 48 : idx == 14 ? 50 : idx == 15 ? 10 : idx == 16 ? 2 : 8;
+        spec->fold_loop = (idx == 13 || idx == 14 || idx == 15 || idx == 18) ? 4 : 0;
+        spec->slab_par = (idx == 13 || idx == 14) ? 4 : 1;
+        if(idx == 13 || idx == 14)
+            spec->tile_m = 1;
+        if(idx == 18)
+            spec->groups = 2;
+        return 0;
+    case 19: /* both engines must reject: ws_bf16 on the scalar fold */
+    case 20: /* slab_par without fold_loop */
+    case 21: /* vec past the widest the folds hold */
+    case 22: /* fold_loop past the deepest the folds hold */
+        spec->wg_M = 64;
+        spec->wg_N = 576;
+        spec->dtype_d = "bf16";
+        spec->problem_short = "N1H4W4C64_K64Y3X3";
+        *arch = "gfx942";
+        spec->ws_bf16 = idx == 19;
+        spec->vec = idx == 19 ? 1 : idx == 21 ? 32 : 4;
+        spec->slab_par = idx == 20 ? 4 : 1;
+        if(idx == 22)
+        {
+            spec->ws_replicas = 256;
+            spec->fold_loop = 128;
+            spec->tile_m = 1;
+        }
         return 0;
     default:
         return -1;

@@ -20,6 +20,12 @@
 #   7  -- fp16 output, ws_replicas=1 (fold elided), wg_M=64, wg_N=576, gfx950
 #   8  -- bf16 output, ws_replicas=4, wg_M=32, wg_N=72, gfx950
 #   9  -- bf16 output, ws_replicas=1 (fold elided), wg_M=64, wg_N=576, gfx950
+#   10-18 -- the vector / looped folds (vec, rezero, ws_bf16, fold_loop,
+#         slab_par) on the bf16 64x576 problem, gfx942; 18 (fold_loop on a
+#         grouped fold) both engines must reject
+#   19-22 -- both engines must reject: ws_bf16 on the scalar fold, slab_par
+#         without fold_loop, vec=32 and fold_loop=128 (past the widest vector
+#         and the deepest loop the folds hold)
 from kernels.common.conv_wgrad_workspace_reduce import (
     WgradReduceSpec,
     build_conv_wgrad_workspace_reduce,
@@ -132,6 +138,28 @@ def _spec(idx: int):
             ),
             "gfx950",
         )
+    # 10-22: the vector / looped folds (vec, rezero, ws_bf16, fold_loop,
+    # slab_par) on the bf16 64x576 problem; 18-22 both engines must reject.
+    # Keep in lockstep with the C emitter.
+    _v = {
+        10: dict(vec=4),
+        11: dict(vec=4, rezero=1),
+        12: dict(vec=4, ws_bf16=True),
+        13: dict(vec=4, ws_replicas=48, fold_loop=4, slab_par=4, tile_m=1),
+        14: dict(vec=4, ws_replicas=50, fold_loop=4, slab_par=4, tile_m=1),
+        15: dict(vec=4, ws_replicas=10, fold_loop=4, ws_bf16=True),
+        16: dict(vec=4, ws_replicas=2, dtype_d="fp32"),
+        17: dict(rezero=1),
+        18: dict(vec=4, fold_loop=4, groups=2),
+        19: dict(ws_bf16=True),
+        20: dict(vec=4, slab_par=4),
+        21: dict(vec=32),
+        22: dict(vec=4, ws_replicas=256, fold_loop=128, tile_m=1),
+    }
+    if idx in _v:
+        kw = dict(dtype_d="bf16")
+        kw.update(_v[idx])
+        return WgradReduceSpec(problem=_make_problem(64, 576), **kw), "gfx942"
     raise SystemExit(f"unknown config index {idx}")
 
 

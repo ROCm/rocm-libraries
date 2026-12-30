@@ -746,12 +746,14 @@ class TestConvDgradGfx1250Emit(unittest.TestCase):
 
 
 def _dgrad_inputs(problem, dtype, seed=0):
-    """The stored ``(dY, W)`` of ``problem`` an in-process launch reads:
-    U(-1, 1) drawn from ``seed``, dY first, as ``dtype`` host data."""
+    """The stored ``(dY, W)`` of ``problem`` (NHWK / NDHWK and KYXC / KZYXC)
+    an in-process launch reads: U(-1, 1) drawn from ``seed``, dY first, as
+    ``dtype`` host data."""
     p = problem
     rng = np.random.default_rng(seed)
-    dy = storage.encode(rng.uniform(-1.0, 1.0, (p.N, p.Ho, p.Wo, p.K)), dtype)
-    w = storage.encode(rng.uniform(-1.0, 1.0, (p.K, p.Y, p.X, p.cpg)), dtype)
+    d_o, z = ((p.Do,), (p.Z,)) if p.is_3d else ((), ())
+    dy = storage.encode(rng.uniform(-1.0, 1.0, (p.N, *d_o, p.Ho, p.Wo, p.K)), dtype)
+    w = storage.encode(rng.uniform(-1.0, 1.0, (p.K, *z, p.Y, p.X, p.cpg)), dtype)
     return dy, w
 
 
@@ -816,7 +818,9 @@ def _dgrad_launch(
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     p = spec.problem if problem is None else problem
-    dX = np.zeros((p.N, p.Hi, p.Wi, p.C), dtype=grad_output.dtype)
+    dX = np.zeros(
+        (p.N, *((p.Di,) if p.is_3d else ()), p.Hi, p.Wi, p.C), dtype=grad_output.dtype
+    )
 
     rt = Runtime()
     dY_d, W_d, dX_d = (
@@ -839,7 +843,7 @@ def _dgrad_launch(
     rt.memcpy_h2d(sg_d, raw, ctypes.sizeof(raw))
 
     # The tilde record buffer is part of the dgrad ABI, not an extension.
-    sig = conv_args_signature(dtype, direction="dgrad")
+    sig = conv_args_signature(dtype, direction="dgrad", is_3d=p.is_3d)
     launcher = KernelLauncher(hsaco=hsaco, kernel_name=kernel_name, signature=sig)
     launcher(
         ConvArgs.from_problem(
@@ -2343,6 +2347,124 @@ class TestConvDgradRegKnobs(unittest.TestCase):
             lds_frag_window=1,
             stage_ab_sequential=False,
         )
+
+
+@unittest.skipUnless(ARCH == "gfx942", "the x-halo / ping-pong dgrad knobs are gfx942")
+class TestConvDgradTapkSplitKGrouped(unittest.TestCase):
+    """Split-K on the x-halo and ping-pong tap-outer loops: the cshuffle
+    packed-atomic store of a grouped problem lands in each group's channel
+    slab of dX (the GEMM columns are the group's channels), and an
+    ungrouped problem is unchanged."""
+
+    _COMMON = dict(
+        warp_tile_m=16,
+        warp_tile_n=16,
+        wave_size=64,
+        epilogue="cshuffle",
+        lds_k_pad=0,
+        vector_size_a=8,
+        vector_size_b=8,
+        vector_size_c=8,
+        tap_outer_k=True,
+        lds_xor=True,
+    )
+
+    def _check(self, problem, **kw):
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            DgradConvSpec,
+            is_valid_dgrad_spec,
+        )
+
+        spec = DgradConvSpec(
+            problem=problem,
+            name="rocke_test_dgrad_tapk_sk_grouped",
+            data=ConvDataSpec(dtype_a="bf16", dtype_b="bf16", dtype_d="bf16"),
+            **self._COMMON,
+            **kw,
+        )
+        ok, reason = is_valid_dgrad_spec(spec, ARCH)
+        self.assertTrue(ok, reason)
+        got = _dgrad_run_inprocess(spec, "bf16")
+        ref = _dgrad_reference(problem, "bf16")
+        self.assertFalse(np.isnan(got).any(), "dX contains NaN")
+        delta = float(np.abs(got - ref).max())
+        self.assertLess(delta / max(float(np.abs(ref).max()), 1e-6), 2e-2)
+
+    def _xhalo(self, groups):
+        from benchmarks.common.benchmark_implicit_gemm_conv import parse_miopen_cmd
+
+        p = parse_miopen_cmd(
+            "./MIOpenDriver convbfp16 -n 2 -c 128 -H 14 -W 17 -k 128 -y 3 -x 3 "
+            f"-p 1 -q 0 -u 1 -v 1 -l 1 -j 1 -m conv -g {groups} -F 2 -t 1"
+        )[0]
+        self._check(
+            p,
+            tile_m=256,
+            tile_n=64,
+            tile_k=32,
+            warp_m=4,
+            warp_n=1,
+            warp_tile_k=16,
+            waves_per_eu=2,
+            split_k=2,
+            tapk_prefetch=3,
+            tapk_xhalo=True,
+            b_kpack=2,
+            tapk_ilv=4,
+            xhalo_exact=True,
+            tapk_lds_barrier=True,
+            tapk_setprio=1,
+            xh_b_wide=True,
+            xh_b_kpad=4,
+            xh_a_k4=True,
+            xh_order=1,
+        )
+
+    def _pingpong(self, groups):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        p = ConvProblem(
+            N=1,
+            Hi=16,
+            Wi=16,
+            C=128,
+            K=128,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+            groups=groups,
+            Di=16,
+            Z=3,
+            sD=1,
+            pD=1,
+            dD=1,
+        )
+        self._check(
+            p,
+            tile_m=128,
+            tile_n=256,
+            tile_k=64,
+            warp_m=2,
+            warp_n=4,
+            warp_tile_k=16,
+            split_k=4,
+            tapk_prefetch=1,
+            b_kpack=4,
+            xcd_remap=6,
+            tapk_pingpong=4,
+            tapk_pp_sched=5,
+        )
+
+    def test_xhalo_split2_grouped(self):
+        self._xhalo(groups=2)
+
+    def test_xhalo_split2_ungrouped(self):
+        self._xhalo(groups=1)
+
+    def test_pingpong_3d_split4_grouped(self):
+        self._pingpong(groups=2)
 
 
 def test_the_pinned_sample_is_the_sweeps_draw():

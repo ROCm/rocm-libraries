@@ -234,6 +234,10 @@ test_categories:
       - "rocke_pytest_[a-z0-9_]+"
       - "rocke_tiling_pytest"
       - "rocke_library_conv_pytest"
+      # Library 3-D NDHWC conv and conv pin / route table host tests: not
+      # smoke, so standard (rocke/TESTING.md section 5.0.3).
+      - "rocke_library_conv3d_pytest"
+      - "rocke_library_conv_tables_pytest"
       - "rocke_library_host_pytest"
       - "rocke_library_attention_cpu_pytest"
       - "rocke_library_gfx950_dense_builder_pytest"
@@ -329,6 +333,21 @@ test_categories:
       - "standard"
       - "comprehensive"
       - "full"
+      - "python"
+      - "ckc"
+      - "hip-kernel-provider"
+
+  python-gpu-standard:
+    description: "rocKE Python GPU checks that start at the standard tier, not quick"
+    test_patterns:
+      # GPU numeric tests that are not a published operation's pinned
+      # reference lane (rocke/TESTING.md section 5.0.3).
+      - "rocke_library_conv3d_gpu_pytest"
+    labels:
+      - "standard"
+      - "comprehensive"
+      - "full"
+      - "gpu"
       - "python"
       - "ckc"
       - "hip-kernel-provider"

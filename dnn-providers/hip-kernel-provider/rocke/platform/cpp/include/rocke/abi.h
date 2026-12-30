@@ -267,8 +267,17 @@ extern "C" {
  *     m_major_vec and m_major_x at its end (after no_alias), which changes
  *     their sizes.
  * 41: rocke_direct_nchw_dgrad_spec_t gained tap_gemm, tg_ng and tg_kchunks at
- *     its end (after w_kcyx), which changes its size. */
-#define ROCKE_ABI_VERSION 41
+ *     its end (after w_kcyx), which changes its size.
+ * 42: rocke_ir_builder_t gained block_id_override[3] at its end;
+ *     rocke_coalesced_tile_loader_t gained row_kpack, kp_line, no_loads,
+ *     vec_lo and vec_hi at its end; rocke_cshuffle_epilogue_t gained
+ *     atomic_pair_lanes through atomic_row_map_user at its end;
+ *     rocke_implicit_gemm_conv_spec_t gained split_atomic mid-struct and,
+ *     with rocke_dgrad_conv_spec_t and rocke_implicit_gemm_conv_wgrad_spec_t,
+ *     the 3-D conv knob fields; rocke_wgrad_reduce_spec_t gained vec through
+ *     slab_par at its end. Each change alters the struct's size, and the
+ *     mid-struct field also the offsets of every field after it. */
+#define ROCKE_ABI_VERSION 42
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
