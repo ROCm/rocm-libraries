@@ -322,31 +322,6 @@ namespace hiptensor
             return hash.finish();
         }
 
-        std::pair<uint32_t, uint32_t> magicU31(uint32_t d)
-        {
-            if(d <= 1u)
-            {
-                return {0u, 0u};
-            }
-            constexpr uint64_t limit = uint64_t(1) << 31;
-            for(uint32_t s = 32; s < 64; s++)
-            {
-                // m = ceil(2^s / d), exact in 128-bit arithmetic
-                unsigned __int128 p = static_cast<unsigned __int128>(1) << s;
-                unsigned __int128 m = (p + d - 1) / d;
-                if(m >= (static_cast<unsigned __int128>(1) << 32))
-                {
-                    break;
-                }
-                unsigned __int128 e = m * d - p;
-                if(e * (limit - 1) < p)
-                {
-                    return {static_cast<uint32_t>(m), s - 32};
-                }
-            }
-            return {0u, 0u}; // unreachable for 1 < d < 2^31
-        }
-
         // ------------------------------------------------------------------------- PackKernel
 
         int64_t PackKernel::attr(std::string_view key, int64_t fallback) const

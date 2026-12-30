@@ -165,6 +165,14 @@ add_hiptensor_unit_test(backend_seam_test DEVICE_SKIP_ONLY
     ${CMAKE_CURRENT_SOURCE_DIR}/backend_seam_test.cpp
     )
 
+# The KE backend's kernels through the public API (HIPTENSOR_BACKEND=ke, no fallback).
+if(HIPTENSOR_ENABLE_KE_BACKEND)
+    add_hiptensor_unit_test(ke_backend_test DEVICE_SKIP_ONLY NO_INSTALL_ENTRIES
+        ${HIPTENSOR_COMMON_TEST_SOURCES}
+        ${CMAKE_CURRENT_SOURCE_DIR}/ke_backend_test.cpp
+        )
+endif()
+
 # The rocKE backend's kernels through the public API (HIPTENSOR_BACKEND=rocke, no fallback).
 if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
     # The C++ pack builder lists the kernels, attributes, routes and JIT classes rocKE's Python

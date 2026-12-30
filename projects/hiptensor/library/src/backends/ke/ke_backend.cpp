@@ -1,0 +1,565 @@
+/*******************************************************************************
+ *
+ * MIT License
+ *
+ * Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ *
+ *******************************************************************************/
+
+#include <algorithm>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "../kpack/magic.hpp"
+#include "data_types.hpp"
+#include "ke_backend.hpp"
+#include "ke_ew.hpp"
+
+namespace hiptensor
+{
+    namespace ke
+    {
+        namespace
+        {
+            using backend::Buffers;
+            using backend::DeviceKey;
+            using backend::IBackend;
+            using backend::IPrepared;
+            using backend::ISolution;
+            using backend::KernelId;
+            using backend::LaunchConfig;
+            using backend::OpKind;
+            using backend::PlanContext;
+            using backend::Problem;
+            using backend::Scalars;
+            using backend::Verdict;
+
+            constexpr int64_t kIndex32Limit = int64_t(1) << 31;
+
+            bool isElementwise(OpKind kind)
+            {
+                return kind == OpKind::Permute || kind == OpKind::ElementwiseBinary
+                       || kind == OpKind::ElementwiseTrinary;
+            }
+
+            bool isUnaryOperator(hiptensorOperator_t op)
+            {
+                switch(op)
+                {
+                case HIPTENSOR_OP_IDENTITY:
+                case HIPTENSOR_OP_SQRT:
+                case HIPTENSOR_OP_RELU:
+                case HIPTENSOR_OP_CONJ:
+                case HIPTENSOR_OP_RCP:
+                case HIPTENSOR_OP_SIGMOID:
+                case HIPTENSOR_OP_TANH:
+                case HIPTENSOR_OP_EXP:
+                case HIPTENSOR_OP_LOG:
+                case HIPTENSOR_OP_ABS:
+                case HIPTENSOR_OP_NEG:
+                case HIPTENSOR_OP_SIN:
+                case HIPTENSOR_OP_COS:
+                case HIPTENSOR_OP_TAN:
+                case HIPTENSOR_OP_SINH:
+                case HIPTENSOR_OP_COSH:
+                case HIPTENSOR_OP_ASIN:
+                case HIPTENSOR_OP_ACOS:
+                case HIPTENSOR_OP_ATAN:
+                case HIPTENSOR_OP_ASINH:
+                case HIPTENSOR_OP_ACOSH:
+                case HIPTENSOR_OP_ATANH:
+                case HIPTENSOR_OP_CEIL:
+                case HIPTENSOR_OP_FLOOR:
+                    return true;
+                default:
+                    return false;
+                }
+            }
+
+            bool isBinaryOperator(hiptensorOperator_t op)
+            {
+                return op == HIPTENSOR_OP_ADD || op == HIPTENSOR_OP_MUL || op == HIPTENSOR_OP_MAX
+                       || op == HIPTENSOR_OP_MIN;
+            }
+
+            bool isRealType(hiptensorDataType_t type)
+            {
+                return type == HIPTENSOR_R_16F || type == HIPTENSOR_R_16BF
+                       || type == HIPTENSOR_R_32F || type == HIPTENSOR_R_64F;
+            }
+
+            // The data type rows of the API's elementwise operations that KE serves: those of
+            // cuTENSOR 2.x that the rocKE backend served (ta, tb, tc: the inputs in the slots the
+            // operation has; td: the output; sc: the scalars).
+            //  - permutation: f16 data with f16 or f32 scalars, f32 with f32, f64 with f64; bf16
+            //    into bf16 with bf16 or f32 scalars; f32 into f64 with f64 scalars;
+            //  - binary (D of C's type): f16 or bf16 data with scalars of the data type or f32,
+            //    f32 with f32, f64 with f64; an f32 A with an f16 C and f32 scalars; an f64 A with
+            //    an f32 C and f64 scalars;
+            //  - trinary (A, B and C of one type): f16, f32 or f64 data with scalars of the data
+            //    type; f16 data with f32 scalars and bf16 data with bf16 or f32 scalars (D of C's
+            //    type).
+            bool elementwiseRow(OpKind              kind,
+                                hiptensorDataType_t ta,
+                                hiptensorDataType_t tb,
+                                hiptensorDataType_t tc,
+                                hiptensorDataType_t td,
+                                hiptensorDataType_t sc)
+            {
+                auto const f16 = HIPTENSOR_R_16F, bf16 = HIPTENSOR_R_16BF, f32 = HIPTENSOR_R_32F,
+                           f64 = HIPTENSOR_R_64F;
+                switch(kind)
+                {
+                case OpKind::Permute:
+                    return (ta == f16 && (sc == f16 || sc == f32)) || (ta == f32 && sc == f32)
+                           || (ta == f64 && sc == f64)
+                           || (ta == bf16 && td == bf16 && (sc == bf16 || sc == f32))
+                           || (ta == f32 && td == f64 && sc == f64);
+                case OpKind::ElementwiseBinary:
+                    if(tc != td)
+                    {
+                        return false;
+                    }
+                    if(ta != tc)
+                    {
+                        return (ta == f32 && tc == f16 && sc == f32)
+                               || (ta == f64 && tc == f32 && sc == f64);
+                    }
+                    return ((ta == f16 || ta == bf16) && (sc == ta || sc == f32))
+                           || (ta == f32 && sc == f32) || (ta == f64 && sc == f64);
+                case OpKind::ElementwiseTrinary:
+                    if(ta != tb || ta != tc)
+                    {
+                        return false;
+                    }
+                    if(sc == ta && (ta == f16 || ta == f32 || ta == f64))
+                    {
+                        return true;
+                    }
+                    return td == tc
+                           && ((ta == f16 && sc == f32)
+                               || (ta == bf16 && (sc == bf16 || sc == f32)));
+                default:
+                    return false;
+                }
+            }
+
+            // The problem slots of an elementwise operation's inputs, in kernel order, and the
+            // scalar (0 alpha, 1 beta, 2 gamma) that scales each.
+            std::vector<int> inputSlots(OpKind kind)
+            {
+                switch(kind)
+                {
+                case OpKind::Permute:
+                    return {0};
+                case OpKind::ElementwiseBinary:
+                    return {0, 2};
+                case OpKind::ElementwiseTrinary:
+                    return {0, 1, 2};
+                default:
+                    return {};
+                }
+            }
+
+            // One dimension of the output with every tensor's stride along it (inputs, then the
+            // output); a stride of 0 broadcasts an input.
+            struct Dim
+            {
+                int64_t extent = 1;
+                int64_t stride[kEwMaxInputs + 1]{};
+            };
+
+            // The launch of an elementwise problem.
+            struct EwPlan
+            {
+                EwArgs           args;
+                EwVariant        variant;
+                uint32_t         grid = 1;
+                std::vector<int> slots; // the problem slot of each kernel input
+            };
+
+            // Plans `problem` (an elementwise operation). False with `reason` set when KE declines
+            // it.
+            bool planElementwise(Problem const& problem, EwPlan& plan, std::string& reason)
+            {
+                auto const& out   = problem.output();
+                auto const  slots = inputSlots(problem.kind);
+                int const   nin   = static_cast<int>(slots.size());
+                if(nin == 0)
+                {
+                    reason = "not an elementwise operation";
+                    return false;
+                }
+                if(out.unaryOp != HIPTENSOR_OP_IDENTITY && out.unaryOp != HIPTENSOR_OP_UNKNOWN)
+                {
+                    reason = "an operator on the output tensor is not supported";
+                    return false;
+                }
+                if(problem.kind != OpKind::Permute
+                   && (!isBinaryOperator(problem.opAB)
+                       || (problem.kind == OpKind::ElementwiseTrinary
+                           && !isBinaryOperator(problem.opABC))))
+                {
+                    reason = "binary operator not supported";
+                    return false;
+                }
+                if(!isRealType(out.type) || !isRealType(problem.scalarType))
+                {
+                    reason = "complex data or scalars are not supported";
+                    return false;
+                }
+                for(int slot : slots)
+                {
+                    auto const& in = problem.t[slot];
+                    if(!isRealType(in.type))
+                    {
+                        reason = "complex data is not supported";
+                        return false;
+                    }
+                    if(!isUnaryOperator(in.unaryOp))
+                    {
+                        reason = "unary operator not supported";
+                        return false;
+                    }
+                }
+                if(!elementwiseRow(problem.kind,
+                                   problem.t[0].type,
+                                   problem.t[1].type,
+                                   problem.t[2].type,
+                                   out.type,
+                                   problem.scalarType))
+                {
+                    reason = "data type combination not supported";
+                    return false;
+                }
+
+                // The output's modes, with each input's stride along them.
+                auto extentOf = [](backend::TensorArg const& t, int32_t mode, int64_t& stride) {
+                    for(int i = 0; i < t.numModes(); i++)
+                    {
+                        if(t.modes[i] == mode)
+                        {
+                            stride = t.strides[i];
+                            return t.extents[i];
+                        }
+                    }
+                    return int64_t(0);
+                };
+                std::vector<Dim> dims;
+                int64_t          n = 1;
+                for(int d = 0; d < out.numModes(); d++)
+                {
+                    Dim dim;
+                    dim.extent               = out.extents[d];
+                    dim.stride[kEwMaxInputs] = out.strides[d];
+                    for(int i = 0; i < nin; i++)
+                    {
+                        int64_t stride = 0;
+                        auto    extent = extentOf(problem.t[slots[i]], out.modes[d], stride);
+                        if(extent != 0 && extent != dim.extent)
+                        {
+                            reason = "input and output extents differ";
+                            return false;
+                        }
+                        dim.stride[i] = extent == 0 ? 0 : stride;
+                    }
+                    n *= dim.extent;
+                    dims.push_back(dim);
+                }
+                for(int i = 0; i < nin; i++)
+                {
+                    auto const& in = problem.t[slots[i]];
+                    for(int m = 0; m < in.numModes(); m++)
+                    {
+                        int64_t stride = 0;
+                        if(extentOf(out, in.modes[m], stride) == 0 && in.extents[m] != 1)
+                        {
+                            reason = "an input mode is not an output mode";
+                            return false;
+                        }
+                    }
+                }
+
+                // Drop unit dimensions, put the output's fastest first and merge the dimensions
+                // every tensor walks contiguously.
+                dims.erase(std::remove_if(dims.begin(),
+                                          dims.end(),
+                                          [](Dim const& d) { return d.extent == 1; }),
+                           dims.end());
+                std::stable_sort(dims.begin(), dims.end(), [](Dim const& a, Dim const& b) {
+                    return a.stride[kEwMaxInputs] < b.stride[kEwMaxInputs];
+                });
+                std::vector<Dim> merged;
+                for(auto const& d : dims)
+                {
+                    if(!merged.empty())
+                    {
+                        auto& last       = merged.back();
+                        bool  contiguous = true;
+                        for(int i = 0; i <= kEwMaxInputs; i++)
+                        {
+                            contiguous = contiguous && d.stride[i] == last.stride[i] * last.extent;
+                        }
+                        if(contiguous)
+                        {
+                            last.extent *= d.extent;
+                            continue;
+                        }
+                    }
+                    merged.push_back(d);
+                }
+                if(merged.size() > static_cast<size_t>(kEwMaxDims))
+                {
+                    reason = "more than " + std::to_string(kEwMaxDims)
+                             + " dimensions after merging contiguous modes";
+                    return false;
+                }
+
+                // 64-bit indexing when an element count or a tensor span needs it.
+                bool idx64 = n >= kIndex32Limit;
+                for(int i = 0; i <= kEwMaxInputs; i++)
+                {
+                    int64_t span = 0;
+                    for(auto const& d : merged)
+                    {
+                        span += (d.extent - 1) * (d.stride[i] < 0 ? -d.stride[i] : d.stride[i]);
+                    }
+                    idx64 = idx64 || span >= kIndex32Limit;
+                }
+
+                bool f64 = problem.scalarType == HIPTENSOR_R_64F || out.type == HIPTENSOR_R_64F;
+                for(int slot : slots)
+                {
+                    f64 = f64 || problem.t[slot].type == HIPTENSOR_R_64F;
+                }
+
+                plan       = EwPlan{};
+                plan.slots = slots;
+                auto& a    = plan.args;
+                a.n        = n;
+                a.rank     = static_cast<int32_t>(merged.size());
+                a.nin      = nin;
+                a.outType  = out.type;
+                a.opAB     = problem.opAB;
+                a.opABC    = problem.opABC;
+                for(int i = 0; i < nin; i++)
+                {
+                    a.inType[i]  = problem.t[slots[i]].type;
+                    a.unaryOp[i] = problem.t[slots[i]].unaryOp;
+                }
+                for(size_t d = 0; d < merged.size(); d++)
+                {
+                    a.extent[d] = merged[d].extent;
+                    for(int i = 0; i <= kEwMaxInputs; i++)
+                    {
+                        a.stride[i][d] = merged[d].stride[i];
+                    }
+                    if(!idx64)
+                    {
+                        auto const magic = kpack::magicU31(static_cast<uint32_t>(merged[d].extent));
+                        a.magic[d]       = magic.first;
+                        a.shift[d]       = magic.second;
+                    }
+                }
+                plan.variant.f64   = f64;
+                plan.variant.idx64 = idx64;
+
+                // One thread per element, a grid-stride loop past 64 workgroups per CU.
+                int64_t const cus    = std::max<int64_t>(problem.device.cuCount, 1);
+                int64_t const blocks = (n + kEwBlock - 1) / kEwBlock;
+                plan.grid = static_cast<uint32_t>(std::clamp<int64_t>(blocks, 1, cus * 64));
+                return true;
+            }
+
+            std::string specKey(EwPlan const& plan)
+            {
+                return std::string("ke-ew|") + (plan.variant.f64 ? "f64" : "f32") + "|"
+                       + (plan.variant.idx64 ? "idx64" : "idx32");
+            }
+
+            KernelId makeKernelId(std::string const& spec)
+            {
+                KernelId id;
+                id.backend   = backend::kKeBackendName;
+                id.specKey   = spec;
+                id.kernelAbi = kKernelAbi;
+                id.uid       = backend::kernelUid(id.backend, id.specKey, id.kernelAbi);
+                return id;
+            }
+
+            class EwPrepared final : public IPrepared
+            {
+            public:
+                EwPrepared(EwPlan plan, hiptensorDataType_t scalarType)
+                    : mPlan(std::move(plan))
+                    , mScalarType(scalarType)
+                    , mId(makeKernelId(specKey(mPlan)))
+                {
+                }
+
+                KernelId const& kernelId() const override
+                {
+                    return mId;
+                }
+
+                uint64_t workspaceSize() const override
+                {
+                    return 0;
+                }
+
+                hiptensorStatus_t run(PlanContext const&  context,
+                                      Scalars const&      scalars,
+                                      Buffers const&      buffers,
+                                      void*               workspace,
+                                      uint64_t            workspaceSize,
+                                      LaunchConfig const& cfg) const override
+                {
+                    void const* const scalarOf[] = {scalars.alpha, scalars.beta, scalars.gamma};
+                    void const* const bufferOf[] = {buffers.A, buffers.B, buffers.C};
+                    EwArgs            args       = mPlan.args;
+                    for(int i = 0; i < args.nin; i++)
+                    {
+                        int const slot = mPlan.slots[i];
+                        if(scalarOf[slot] == nullptr)
+                        {
+                            return HIPTENSOR_STATUS_NOT_INITIALIZED;
+                        }
+                        args.scale[i] = readVal<double>(scalarOf[slot], mScalarType);
+                        args.in[i]    = bufferOf[slot];
+                        // a tensor whose scale is zero is not read and may be null
+                        if(args.scale[i] != 0.0 && args.in[i] == nullptr)
+                        {
+                            return HIPTENSOR_STATUS_NOT_INITIALIZED;
+                        }
+                    }
+                    args.out = buffers.out;
+                    if(args.out == nullptr)
+                    {
+                        return HIPTENSOR_STATUS_NOT_INITIALIZED;
+                    }
+                    if(args.n == 0)
+                    {
+                        return HIPTENSOR_STATUS_SUCCESS;
+                    }
+                    return launchEw(args, mPlan.variant, mPlan.grid, cfg.stream) == hipSuccess
+                               ? HIPTENSOR_STATUS_SUCCESS
+                               : HIPTENSOR_STATUS_HIP_ERROR;
+                }
+
+            private:
+                EwPlan              mPlan;
+                hiptensorDataType_t mScalarType;
+                KernelId            mId;
+            };
+
+            // The generic elementwise kernel: every permutation and elementwise binary or
+            // trinary operation of the supported rows with at most kEwMaxDims dimensions after
+            // merging.
+            class EwSolution final : public ISolution
+            {
+            public:
+                EwSolution()
+                    : mId(makeKernelId("ke-ew"))
+                {
+                }
+
+                KernelId const& id() const override
+                {
+                    return mId;
+                }
+
+                Verdict admits(Problem const& problem) const override
+                {
+                    EwPlan  plan;
+                    Verdict verdict;
+                    verdict.admits = planElementwise(problem, plan, verdict.reason);
+                    return verdict;
+                }
+
+                uint64_t workspaceSize(Problem const& problem) const override
+                {
+                    return 0;
+                }
+
+                hiptensorStatus_t prepare(Problem const&              problem,
+                                          PlanContext const&          context,
+                                          std::unique_ptr<IPrepared>& out) const override
+                {
+                    EwPlan      plan;
+                    std::string reason;
+                    if(!planElementwise(problem, plan, reason))
+                    {
+                        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+                    }
+                    out = std::make_unique<EwPrepared>(std::move(plan), problem.scalarType);
+                    return HIPTENSOR_STATUS_SUCCESS;
+                }
+
+            private:
+                KernelId mId;
+            };
+
+            class KeBackend final : public IBackend
+            {
+            public:
+                std::string_view name() const override
+                {
+                    return backend::kKeBackendName;
+                }
+
+                uint32_t kernelAbi() const override
+                {
+                    return kKernelAbi;
+                }
+
+                Verdict supportsArch(DeviceKey const& device) const override
+                {
+                    Verdict verdict;
+                    verdict.admits = ewAvailable();
+                    if(!verdict.admits)
+                    {
+                        verdict.reason = "the KE kernels are not built for " + device.baseArch
+                                         + " (GPU_TARGETS)";
+                    }
+                    return verdict;
+                }
+
+                void enumerate(Problem const&                 problem,
+                               std::vector<ISolution const*>& out) const override
+                {
+                    if(isElementwise(problem.kind))
+                    {
+                        out.push_back(&mEw);
+                    }
+                }
+
+            private:
+                EwSolution mEw;
+            };
+        } // namespace
+
+        std::unique_ptr<IBackend> makeKeBackend()
+        {
+            return std::make_unique<KeBackend>();
+        }
+    } // namespace ke
+} // namespace hiptensor
