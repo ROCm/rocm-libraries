@@ -316,7 +316,6 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
                         const rocblas_int shiftC,
                         const rocblas_int ldc,
                         const rocblas_stride strideC,
-                        rocblas_int* iinfo,
                         S* WA,
                         rocblas_int* splitsA,
                         const S eps,
@@ -342,7 +341,6 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
         C = load_ptr_batch<S>(CC, bid, shiftC, strideC);
     S* D = DD + bid * strideD;
     S* E = EE + bid * strideE;
-    rocblas_int* info = iinfo + bid;
     /* --------------------------------------------------- */
 
     // temporary arrays in global memory
@@ -435,8 +433,8 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
             // solve
             run_syevj<S, S>(ddx, ddy, tix, tiy, rocblas_esort_none, rocblas_evect_original,
                             rocblas_fill_upper, sbs, C + p2 + p2 * ldc, ldc, 0, eps, W_residual,
-                            MAXSWEEPS, W_n_sweeps, D + p2, info, W_Acpy + p2 + p2 * n, cosines_res,
-                            sines_diag, top, bottom);
+                            MAXSWEEPS, W_n_sweeps, D + p2, nullptr, W_Acpy + p2 + p2 * n,
+                            cosines_res, sines_diag, top, bottom);
             __syncthreads();
         }
     }
@@ -1701,7 +1699,7 @@ rocblas_status rocsolver_stedcj_template(rocblas_handle handle,
     ROCSOLVER_LAUNCH_KERNEL((stedcj_solve_kernel<S>),
                             dim3(maxblks, STEDC_NUM_SPLIT_BLKS, batch_count), dim3(STEDCJ_BDIM),
                             lmemsize, stream, n, D, strideD, E, strideE, tempvect, 0, ldt, strideT,
-                            info, static_cast<S*>(work_stack), splits_map, eps, ssfmin, ssfmax);
+                            static_cast<S*>(work_stack), splits_map, eps, ssfmin, ssfmax);
 
     // 3. merge phase
     //----------------
