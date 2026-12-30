@@ -191,6 +191,9 @@ is the only lane that runs the two suites and the only place where their coverag
 The lane starts for a change to either Kintsugi tree or to the rocisa package. It also starts
 for a change to the Python sources of TensileLite's generator outside `Tests`, or to the headers
 and sources of TensileLite's host library (`tensilelite/include/Tensile` and `tensilelite/src`).
+A change to Origami or to its Python package starts it too, as does a change to a client or
+library source that Kintsugi parses. `SOURCES` in `advisor/zeroshot/conditions.py` and
+`advisor/zeroshot/mx.py` name those sources.
 
 One job runs the Python-only tests, while the generator jobs build `rocisa` and `origami-score`
 and install the remaining prerequisites. An ordinary run has separate fast and slow jobs, and

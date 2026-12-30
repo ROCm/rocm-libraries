@@ -4,6 +4,7 @@
 """The catalog of run-time conditions is derived from the runtime, the client and a library's
 header, pinned to those sources, and checked against the request a command states."""
 
+import importlib.util
 import json
 import re
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from kintsugi.advisor import models
-from kintsugi.advisor.zeroshot import conditions
+from kintsugi.advisor.zeroshot import conditions, mx
 
 from . import zeroshot_fakes as fakes
 
@@ -56,6 +57,31 @@ def test_every_runtime_predicate_and_client_option_is_classified():
     # every predicate type string in the header was parsed, whatever its indentation
     text = conditions._text("predicates")
     assert len(re.findall(r"static\s+std::string\s+Type\(\)", text)) == len(predicates)
+
+
+# What decides from the files a pull request changes whether it runs the Kintsugi suites.
+COMPONENT_CI = conditions.PROJECT.parents[1] / ".github" / "scripts" / "component_ci.py"
+
+
+def test_a_change_to_a_file_kintsugi_parses_runs_the_suites():
+    """A pull request that changes a hipBLASLt file that the catalog or the MX tables are
+    derived from runs the Kintsugi lane, which checks that Kintsugi still reads the file."""
+    if not COMPONENT_CI.is_file():
+        pytest.skip(".github/scripts is not in this tree")
+    sys.path.insert(0, str(COMPONENT_CI.parent))  # for its ci_utils
+    try:
+        spec = importlib.util.spec_from_file_location("component_ci", COMPONENT_CI)
+        component_ci = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(component_ci)
+    finally:
+        sys.path.remove(str(COMPONENT_CI.parent))
+    parsed = {*conditions.SOURCES.values(), conditions.HOST_SOURCE, *mx.SOURCES.values()}
+    missed = sorted(
+        name
+        for name in parsed
+        if not component_ci.detect_changed_components({f"projects/hipblaslt/{name}"})["kintsugi"]
+    )
+    assert not missed
 
 
 PREDICATE = (
