@@ -18,6 +18,14 @@ competitors inflates the apparent gain by roughly one noise sigma. It sits below
 the 3% ``up_thr`` that ``analyze`` applies later against the shipped library. The
 shipped kernel is never re-timed here: the pass only raises the tuned side of
 that comparison.
+
+A DirectStoreEpilogue winner also has a sibling variant at its own pair with the
+parameter off, which the rule above never picks. If the problem has a bias, every
+variant of such a winner is also timed on the bias launch the GA tuned for. The
+direct-store choice is kept only if it is ``RETIME_MIN_GAIN`` faster than the sibling
+on the plain launch and at most ``RETIME_BIAS_MAX_LOSS`` slower on the bias launch (a
+missing bias timing counts as slower); otherwise the sibling wins. An unusable sibling
+keeps the direct-store choice, and an unusable choice gives the sibling.
 """
 
 from __future__ import annotations
@@ -31,6 +39,8 @@ from geko.optim.retime.timing import TIMED, Measurement
 # Adaptive timing targets 0.5% relative error and the max over up to 9 competitors inflates
 # the apparent gain by about one sigma, so the margin sits below geko's 3% up_thr.
 RETIME_MIN_GAIN = 1.02
+# About twice the 0.5% adaptive-timing error, so noise alone does not drop a direct-store winner.
+RETIME_BIAS_MAX_LOSS = 1.01
 
 
 def baseline(measurements: Sequence[Measurement]) -> Measurement:
@@ -38,18 +48,22 @@ def baseline(measurements: Sequence[Measurement]) -> Measurement:
     return next(m for m in measurements if m.variant.baseline)
 
 
+def is_usable(measurement: Measurement) -> bool:
+    """Whether the variant timed and validated."""
+    return measurement.status == TIMED and bool(measurement.us)
+
+
 def choose_variant(measurements: Sequence[Measurement], min_gain: float) -> tuple[Measurement, str]:
-    """Apply the selection rule described in the module docstring.
+    """Apply the selection rule of the module docstring; the direct-store sibling is never chosen.
 
     Returns:
         The chosen measurement and one of "kept", "switched", "switched_baseline_unusable",
         "kept_nothing_usable".
     """
+    measurements = [m for m in measurements if not m.variant.sibling]
     base = baseline(measurements)
-    usable = [
-        (m.us, position, m) for position, m in enumerate(measurements) if m.status == TIMED and m.us
-    ]
-    if base.status != TIMED or not base.us:
+    usable = [(m.us, position, m) for position, m in enumerate(measurements) if is_usable(m)]
+    if not is_usable(base):
         if not usable:
             return base, "kept_nothing_usable"
         return min(usable, key=lambda item: item[:2])[2], "switched_baseline_unusable"
@@ -62,6 +76,46 @@ def choose_variant(measurements: Sequence[Measurement], min_gain: float) -> tupl
     if not qualifying:
         return base, "kept"
     return min(qualifying, key=lambda item: item[:2])[2], "switched"
+
+
+def _bias_within_loss(chosen: Measurement, sibling: Measurement, max_loss: float) -> bool:
+    if chosen.us_bias is None or sibling.us_bias is None:
+        return False
+    return chosen.us_bias <= sibling.us_bias * max_loss
+
+
+def choose_direct_store(
+    measurements: Sequence[Measurement],
+    chosen: Measurement,
+    min_gain: float,
+    max_loss: float,
+    bias: bool,
+) -> tuple[Measurement, str]:
+    """Decide between the direct-store choice and its sibling, as described in the module docstring.
+
+    Args:
+        measurements: All measurements of the size, sibling included.
+        chosen: The choice of ``choose_variant``.
+        min_gain: Plain-launch gain the choice needs over the sibling.
+        max_loss: Bias-launch slowdown the choice may have over the sibling.
+        bias: Whether the bias launch was timed.
+
+    Returns:
+        The final measurement and one of "" (no sibling), "kept", "sibling_unusable",
+        "direct_store_unusable", "plain_gain_below_min", "bias_slower".
+    """
+    sibling = next((m for m in measurements if m.variant.sibling), None)
+    if sibling is None:
+        return chosen, ""
+    if not is_usable(sibling):
+        return chosen, "sibling_unusable"
+    if not is_usable(chosen):
+        return sibling, "direct_store_unusable"
+    if sibling.us / chosen.us < min_gain:
+        return sibling, "plain_gain_below_min"
+    if bias and not _bias_within_loss(chosen, sibling, max_loss):
+        return sibling, "bias_slower"
+    return chosen, "kept"
 
 
 def drop_default_valued(state: dict, original: dict, default_solution: dict) -> dict:
@@ -97,8 +151,8 @@ def apply_choice(
         size_position: Position of the size in ``lib.sizes``.
         chosen: The chosen measurement.
         baseline_solution_index: SolutionIndex of the GA winner.
-        appended: Variants already appended, keyed by (winner index, strategy, xcc); share it across
-            the sizes of one library.
+        appended: Variants already appended, keyed by (winner index, strategy, xcc, sibling); share
+            it across the sizes of one library.
 
     Returns:
         Whether the library changed.
@@ -106,7 +160,12 @@ def apply_choice(
     if chosen.variant.baseline:
         return False
     appended = {} if appended is None else appended
-    key = (baseline_solution_index, chosen.variant.strategy, chosen.variant.xcc)
+    key = (
+        baseline_solution_index,
+        chosen.variant.strategy,
+        chosen.variant.xcc,
+        chosen.variant.sibling,
+    )
     if key not in appended:
         original = next(s for s in lib.solutions if s["SolutionIndex"] == baseline_solution_index)
         state = _written_solution(chosen, original, lib.default_solution or {})

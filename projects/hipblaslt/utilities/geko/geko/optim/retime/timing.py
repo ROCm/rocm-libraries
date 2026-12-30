@@ -45,6 +45,7 @@ class Measurement:
     kernel_name: str = ""
     reason: str = ""
     rounds_us: tuple[float, ...] = ()
+    us_bias: float | None = None
 
 
 @dataclass
@@ -126,6 +127,51 @@ def _expand_rows(rows: list[dict], size_variants: Sequence[Sequence[Variant]]) -
     ]
 
 
+def has_bias_launch(problem: dict) -> bool:
+    """Whether the tuned problem has a bias, so a direct-store choice is also judged on a bias launch."""
+    return bool(problem.get("UseBias"))
+
+
+def _bias_row(row: dict, problem: dict) -> dict:
+    """The row as the bias launch the GA tuned for: a D-typed bias vector, plus the scaleAlpha vector
+    if the problem has one."""
+    extra = {"bias_vector": True, "bias_type": row["d_type"]}
+    if problem.get("UseScaleAlphaVec"):
+        extra["scaleAlpha_vector"] = True
+    return {**row, **extra}
+
+
+def _bias_launches(
+    rows: list[dict], size_variants: Sequence[Sequence[Variant]], problem: dict
+) -> tuple[list[dict], list[Sequence[Variant]]]:
+    """Bias rows, with their variants, of the sizes whose winner has a direct-store sibling."""
+    if not has_bias_launch(problem):
+        return [], []
+    pairs = [
+        (_bias_row(row, problem), variants)
+        for row, variants in zip(rows, size_variants)
+        if any(v.sibling for v in variants)
+    ]
+    return [row for row, _ in pairs], [variants for _, variants in pairs]
+
+
+def _split_bias(results: pd.DataFrame, bias_launched: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split bench results into plain and bias launches by the bias_vector column hipblaslt-bench echoes.
+
+    Raises:
+        ValueError: If bias rows were run but the results lack the column, as they would merge into
+            the plain timings.
+    """
+    if not bias_launched or results.empty:
+        return results, results.iloc[0:0]
+    if "bias_vector" not in results:
+        raise ValueError(
+            "hipblaslt-bench output has no 'bias_vector' column to tell the bias launches apart"
+        )
+    bias = pd.to_numeric(results["bias_vector"]).astype(bool)
+    return results[~bias], results[bias]
+
+
 def _group_by_key(results: pd.DataFrame) -> dict[_Key, pd.DataFrame]:
     rows: dict[_Key, list[pd.Series]] = {}
     for _, row in results.iterrows():
@@ -185,9 +231,10 @@ def time_variants(
     bench_dir = work_dir / "bench"
     # One bench run per round: hipblaslt-bench drops identical rows of one file, so rounds cannot
     # share a file. Every run times all variants, which keeps the variants interleaved across rounds.
+    bias_rows, bias_variants = _bias_launches(size_rows, size_variants, aux.problem)
     timing_frames, crashed = [], set()
     for number in range(ctx.rounds):
-        rows = _expand_rows(size_rows, size_variants)
+        rows = _expand_rows(size_rows, size_variants) + _expand_rows(bias_rows, bias_variants)
         frame, round_crashed = _run_rows(
             ctx, rows, bench_dir / f"retime_bench_r{number}.yaml", lib_dir
         )
@@ -199,16 +246,19 @@ def time_variants(
         ctx, verify_rows, bench_dir / "retime_verify.yaml", lib_dir
     )
     crashed |= verify_crashed
-    timing, verify = _group_by_key(timing_results), _group_by_key(verify_results)
+    plain_results, bias_results = _split_bias(timing_results, bool(bias_rows))
+    timing, bias_timing = _group_by_key(plain_results), _group_by_key(bias_results)
+    verify = _group_by_key(verify_results)
 
     measured = []
     for row, variants in zip(size_rows, size_variants):
-        measured.append(
-            {
-                v.index: _measure(
-                    ctx, v, _row_key({**row, "solution_index": v.index}), timing, verify, crashed
+        by_index = {}
+        for v in variants:
+            key = _row_key({**row, "solution_index": v.index})
+            by_index[v.index] = _measure(ctx, v, key, timing, verify, crashed)
+            if key in bias_timing:
+                by_index[v.index].us_bias = statistics.median(
+                    float(us) for us in bias_timing[key]["us"]
                 )
-                for v in variants
-            }
-        )
+        measured.append(by_index)
     return measured

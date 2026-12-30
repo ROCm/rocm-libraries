@@ -27,7 +27,13 @@ import geko.library as library
 from geko.concurrency.runner import Runner, Worker
 from geko.library import Library
 from geko.optim.retime.build import aux_library, build_variant_library
-from geko.optim.retime.decision import RETIME_MIN_GAIN, apply_choice, choose_variant
+from geko.optim.retime.decision import (
+    RETIME_BIAS_MAX_LOSS,
+    RETIME_MIN_GAIN,
+    apply_choice,
+    choose_direct_store,
+    choose_variant,
+)
 from geko.optim.retime.report import (
     RETIME_COLUMNS,
     decision_text,
@@ -40,6 +46,7 @@ from geko.optim.retime.timing import (
     RETIME_ROUNDS,
     Measurement,
     TimingContext,
+    has_bias_launch,
     time_variants,
 )
 from geko.optim.retime.variants import (
@@ -91,6 +98,7 @@ def _decide_sizes(
 ) -> tuple[list[dict], int]:
     """Choose a variant per measured size and apply it to ``lib``; return the report rows and the switch count."""
     rows: list[dict] = []
+    bias = has_bias_launch(lib.problem)
     appended: dict[tuple, int] = {}
     changed = 0
     for position, by_index in zip(positions, measured):
@@ -101,11 +109,17 @@ def _decide_sizes(
             for v in groups[winner]
         ]
         chosen, decision = choose_variant(measurements, ctx.min_gain)
-        dims = size[0][:4]
-        logger.info(
-            f"retime {'x'.join(str(d) for d in dims)}: {decision_text(measurements, chosen, decision, ctx.min_gain)}"
+        final, decision_bias = choose_direct_store(
+            measurements, chosen, ctx.min_gain, RETIME_BIAS_MAX_LOSS, bias
         )
-        rows += size_rows(build, lib_name, dims, measurements, chosen, decision)
+        if final is not chosen:
+            chosen, decision = final, "switched_direct_store_off"
+        dims = size[0][:4]
+        text = decision_text(measurements, chosen, decision, ctx.min_gain)
+        if decision_bias:
+            text += f" (direct store: {decision_bias})"
+        logger.info(f"retime {'x'.join(str(d) for d in dims)}: {text}")
+        rows += size_rows(build, lib_name, dims, measurements, chosen, (decision, decision_bias))
         changed += apply_choice(lib, position, chosen, winner, appended)
     return rows, changed
 

@@ -30,12 +30,16 @@ _STREAMK_DIRECT_STORE_REASON = (
 
 @dataclass
 class Variant:
-    """One (strategy, XCC) variant of a winner; ``state is None`` means dropped."""
+    """One (strategy, XCC) variant of a winner; ``state is None`` means dropped.
+
+    ``sibling`` marks the winner's own pair with DirectStoreEpilogue off.
+    """
 
     strategy: str
     xcc: int
     state: dict | None
     baseline: bool = False
+    sibling: bool = False
     reason: str = ""
     index: int = -1
 
@@ -112,12 +116,21 @@ def _make_variant(
     return Variant(strategy, xcc, state)
 
 
+def _direct_store_sibling(solution: dict, baseline_pair: tuple[Any, Any]) -> Variant:
+    state = copy.deepcopy(solution)
+    state["DirectStoreEpilogue"] = False
+    state["AssignedDerivedParameters"] = False
+    state["AssignedProblemIndependentDerivedParameters"] = False
+    _drop_stale_keys(state)
+    return Variant(*baseline_pair, state, sibling=True)
+
+
 def make_variants(solution: dict, default_solution: dict) -> list[Variant]:
     """Build one variant per entry of RETIME_VARIANTS, in order, without mutating the solution.
 
     The GA winner's own pair is the baseline and carries the original solution. A baseline pair
     outside RETIME_VARIANTS is appended so the winner is always measured. The StreamK variants of a
-    DirectStoreEpilogue winner are dropped with a reason.
+    DirectStoreEpilogue winner are dropped with a reason, and its sibling is appended last.
     """
     baseline_pair = _selector_pair(solution, default_solution)
     variants = [
@@ -125,6 +138,8 @@ def make_variants(solution: dict, default_solution: dict) -> list[Variant]:
     ]
     if not any(v.baseline for v in variants):
         variants.append(Variant(*baseline_pair, copy.deepcopy(solution), baseline=True))
+    if solution.get("DirectStoreEpilogue"):
+        variants.append(_direct_store_sibling(solution, baseline_pair))
     return variants
 
 

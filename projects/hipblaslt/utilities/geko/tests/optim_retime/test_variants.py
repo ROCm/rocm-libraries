@@ -80,6 +80,7 @@ def test_variants_change_only_the_selector_pair(policy) -> None:
     assert solution == lib.solutions[0]
     _check_variants(solution, variants)
     assert all(v.state is not None for v in variants)
+    assert not any(v.sibling for v in variants)
 
 
 def test_streamk_variants_of_a_direct_store_winner_are_dropped(policy) -> None:
@@ -87,9 +88,14 @@ def test_streamk_variants_of_a_direct_store_winner_are_dropped(policy) -> None:
     solution = copy.deepcopy(lib.solutions[0])
     solution["DirectStoreEpilogue"] = True
     before = copy.deepcopy(solution)
-    variants = make_variants(solution, lib.default_solution)
+    *variants, sibling = make_variants(solution, lib.default_solution)
     assert solution == before
     assert _pairs(variants) == list(RETIME_VARIANTS)
+    assert (
+        sibling.sibling and not sibling.baseline and (sibling.strategy, sibling.xcc) == DEFAULT_PAIR
+    )
+    assert sibling.state["DirectStoreEpilogue"] is False
+    assert not any(v.sibling for v in variants)
     for variant in variants:
         if variant.strategy == "StreamK":
             assert variant.state is None and not variant.baseline
@@ -100,6 +106,22 @@ def test_streamk_variants_of_a_direct_store_winner_are_dropped(policy) -> None:
     baseline = next(v for v in variants if v.baseline)
     assert (baseline.strategy, baseline.xcc) == DEFAULT_PAIR
     assert baseline.state == solution
+
+
+def test_the_direct_store_sibling_only_turns_the_parameter_off(fake_policy) -> None:
+    lib = load_fixture()
+    solution = {**lib.solutions[0], "DirectStoreEpilogue": True}
+    state = make_variants(solution, lib.default_solution)[-1].state
+    for key in ("CustomKernel", "SolutionNameMin", "KernelNameMin", "SolutionUID"):
+        assert key not in state
+    assert state["AssignedDerivedParameters"] is False
+    assert state["AssignedProblemIndependentDerivedParameters"] is False
+    differing = {
+        k
+        for k in set(state) | set(solution)
+        if state.get(k, "<absent>") != solution.get(k, "<absent>")
+    }
+    assert differing - POLICY_KEYS == {"DirectStoreEpilogue"}
 
 
 def test_illegal_pairs_are_dropped_with_a_reason(fake_policy) -> None:

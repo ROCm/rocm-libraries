@@ -25,15 +25,18 @@ RETIME_COLUMNS = (
     "xcc",
     "solution_index",
     "ga_winner",
+    "direct_store_sibling",
     "status",
     "reason",
     "us",
     "rounds_us",
+    "us_bias",
     "gflops",
     "error",
     "ratio_vs_ga",
     "chosen",
     "decision",
+    "decision_bias",
 )
 
 
@@ -45,7 +48,8 @@ def ratio(base: Measurement, measurement: Measurement) -> float | None:
 
 
 def _pair_name(variant: Variant) -> str:
-    return f"{variant.strategy}/XCC {variant.xcc}"
+    suffix = " without DirectStoreEpilogue" if variant.sibling else ""
+    return f"{variant.strategy}/XCC {variant.xcc}{suffix}"
 
 
 def decision_text(
@@ -55,11 +59,17 @@ def decision_text(
     base = baseline(measurements)
     if decision == "switched":
         return f"switched to {_pair_name(chosen.variant)} ({ratio(base, chosen):.3f}x)"
+    if decision == "switched_direct_store_off":
+        return f"switched to {_pair_name(chosen.variant)}"
     if decision == "switched_baseline_unusable":
         return f"switched to {_pair_name(chosen.variant)} (baseline {base.status})"
     if decision == "kept_nothing_usable":
         return f"kept {_pair_name(base.variant)} (nothing usable)"
-    others = [m for m in measurements if m.status == TIMED and not m.variant.baseline]
+    others = [
+        m
+        for m in measurements
+        if m.status == TIMED and not m.variant.baseline and not m.variant.sibling
+    ]
     if not others or base.status != TIMED:
         return f"kept {_pair_name(base.variant)} (no other variant timed)"
     best = min(others, key=lambda m: m.us)
@@ -89,9 +99,12 @@ def size_rows(
     dims: Sequence[int],
     measurements: Sequence[Measurement],
     chosen: Measurement,
-    decision: str,
+    decisions: tuple[str, str],
 ) -> list[dict]:
-    """One row per variant of a size, with the chosen one marked."""
+    """One row per variant of a size, with the chosen one marked.
+
+    ``decisions`` is the selection outcome and the direct-store outcome (empty without a sibling).
+    """
     base = baseline(measurements)
     rows = []
     for m in measurements:
@@ -105,15 +118,18 @@ def size_rows(
                 xcc=m.variant.xcc,
                 solution_index=m.variant.index if m.variant.state is not None else None,
                 ga_winner=m.variant.baseline,
+                direct_store_sibling=m.variant.sibling,
                 status=m.status,
                 reason=m.reason,
                 us=m.us,
                 rounds_us=";".join(f"{us:.4f}" for us in m.rounds_us),
+                us_bias=m.us_bias,
                 gflops=m.gflops,
                 error=m.error,
                 ratio_vs_ga=ratio(base, m),
                 chosen=is_chosen,
-                decision=decision if is_chosen else "",
+                decision=decisions[0] if is_chosen else "",
+                decision_bias=decisions[1] if is_chosen else "",
             )
         )
     return rows

@@ -11,13 +11,14 @@
 - ``driver``: ``retime_winners``, the loop over the completed logic files.
 """
 
-from geko.optim.retime.decision import RETIME_MIN_GAIN
+from geko.optim.retime.decision import RETIME_BIAS_MAX_LOSS, RETIME_MIN_GAIN
 from geko.optim.retime.driver import retime_winners
 from geko.optim.retime.report import RETIME_COLUMNS
 from geko.optim.retime.timing import RETIME_ROUNDS
 from geko.optim.retime.variants import RETIME_VARIANTS
 
 __all__ = [
+    "RETIME_BIAS_MAX_LOSS",
     "RETIME_COLUMNS",
     "RETIME_MIN_GAIN",
     "RETIME_ROUNDS",

@@ -12,8 +12,10 @@ import pytest
 
 import geko.library as library
 from geko.optim.retime.decision import (
+    RETIME_BIAS_MAX_LOSS,
     RETIME_MIN_GAIN,
     apply_choice,
+    choose_direct_store,
     choose_variant,
     drop_default_valued,
 )
@@ -90,6 +92,64 @@ def test_variants_that_did_not_time_and_validate_are_never_chosen() -> None:
     by_pair[("StreamK", 1)].status = "failed_validation"
     by_pair[("DataParallel", 2)].status = "crashed"
     assert choose_variant(measurements, RETIME_MIN_GAIN)[1] == "kept"
+
+
+def test_the_sibling_is_never_chosen_by_the_selection_rule() -> None:
+    measurements = _measurements({DEFAULT_PAIR: 100.0})
+    measurements.append(
+        Measurement(Variant(*DEFAULT_PAIR, state={}, sibling=True), "timed", us=50.0)
+    )
+    chosen, decision = choose_variant(measurements, RETIME_MIN_GAIN)
+    assert chosen.variant.baseline and decision == "kept"
+
+
+def _direct_store_pair(
+    us: float | None, us_bias: float | None, sibling_us: float | None, sibling_us_bias: float | None
+) -> list[Measurement]:
+    """The direct-store choice and its sibling; a None plain time means the measurement is unusable."""
+    choice = Measurement(
+        Variant(*DEFAULT_PAIR, state={}, baseline=True), "timed", us=us, us_bias=us_bias
+    )
+    sibling = Measurement(
+        Variant(*DEFAULT_PAIR, state={}, sibling=True),
+        "timed",
+        us=sibling_us,
+        us_bias=sibling_us_bias,
+    )
+    for measurement in (choice, sibling):
+        if measurement.us is None:
+            measurement.status = "crashed"
+    return [choice, sibling]
+
+
+@pytest.mark.parametrize(
+    "times, bias, expected",
+    [
+        ((100.0, 100.0, 102.0, 100.0), True, ("choice", "kept")),
+        ((100.0, 101.0, 102.0, 100.0), True, ("choice", "kept")),
+        ((100.0, 101.1, 102.0, 100.0), True, ("sibling", "bias_slower")),
+        ((100.0, None, 102.0, 100.0), True, ("sibling", "bias_slower")),
+        ((100.0, 100.0, 102.0, None), True, ("sibling", "bias_slower")),
+        ((100.0, None, 102.0, None), False, ("choice", "kept")),
+        ((100.0, 90.0, 101.9, 100.0), True, ("sibling", "plain_gain_below_min")),
+        ((100.0, 90.0, None, 100.0), True, ("choice", "sibling_unusable")),
+        ((None, 90.0, 102.0, 100.0), True, ("sibling", "direct_store_unusable")),
+    ],
+)
+def test_choose_direct_store(times: tuple, bias: bool, expected: tuple) -> None:
+    measurements = _direct_store_pair(*times)
+    final, reason = choose_direct_store(
+        measurements, measurements[0], RETIME_MIN_GAIN, RETIME_BIAS_MAX_LOSS, bias
+    )
+    assert ("sibling" if final.variant.sibling else "choice", reason) == expected
+
+
+def test_choose_direct_store_without_a_sibling_keeps_the_choice() -> None:
+    measurements = _measurements({DEFAULT_PAIR: 100.0})
+    final, reason = choose_direct_store(
+        measurements, measurements[0], RETIME_MIN_GAIN, RETIME_BIAS_MAX_LOSS, True
+    )
+    assert final is measurements[0] and reason == ""
 
 
 def _variant_measurement(pair: tuple, lib: library.Library | None = None) -> Measurement:
