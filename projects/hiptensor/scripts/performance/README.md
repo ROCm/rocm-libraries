@@ -15,7 +15,10 @@ cd <prefix>/bin/hiptensor/bench/scripts
 
 `run` reads the entries of `<prefix>/bin/hiptensor/bench/CTestTestfile.cmake` (the `bench`
 category) and runs each one with validation off. Run the benchmarks one at a time on an
-otherwise idle GPU. The output directory gets:
+otherwise idle GPU. When a client loses the GPU (its output reports a GPU hang, an `HW
+Exception` or no device), `run` records that entry as `failed (GPU lost)` and the remaining
+ones as `not run`, and stops with an error, rather than failing every later entry; rerun
+them with `--filter` once the GPU is back. The output directory gets:
 
 - one CSV per entry, `<binary>__<config>.csv`, with the columns the test clients print;
 - `<binary>__<config>.log`, the client output;
@@ -33,7 +36,7 @@ Options:
 |---|---|
 | `--bench-dir DIR` | directory of the bench `CTestTestfile.cmake` (default: the parent of the script's directory, `<prefix>/bin/hiptensor/bench`; pass it when running the script from the source tree) |
 | `--filter REGEX` | run the entries whose name or config matches |
-| `--label LABEL` | run the entries with this CTest label, e.g. `bench-quick` (a regression subset of about 240 cases) |
+| `--label LABEL` | run the entries with this CTest label: `bench-quick` (a regression subset of about 240 cases), `bench-sweep` (the size sweeps and grids of the performance curves and heatmaps, about 1,950 cases), or `all`. Without `--label` or `--filter`, `run` runs every entry but the `bench-sweep` ones |
 | `--binary NAME --config FILE` | run one test client with a config instead of the bench entries (entry `NAME custom <config name>`) |
 | `--hot-runs`, `--cold-runs`, `--min-bench-ms` | timed calls, untimed calls before them, and the minimum time of the timed calls (default 5, 1 and 100 ms) |
 | `--flush-mb MIB` / `--flush-batch-count N` | cache flushing: the timing loop cycles through copies of the operands, a different copy on each call, so no flush is timed. Set `--flush-mb` to about twice the L2 plus memory-side cache. The copies are capped to nine tenths of the free device memory, with a warning in the log: the `OperandCopies` column gives the copies used, and a result whose `OperandCopies` × `FootprintBytes` is below the caches is not fully flushed |
@@ -86,15 +89,24 @@ type of the measured contractions:
 ./hiptensor_plot.py compare results/new results/old
 ```
 
-`report` writes to `results/my_gpu/plots`, every chart with a CSV of the values it shows:
+`report` writes to `results/my_gpu/plots`, every chart with a CSV of the values it shows.
+`<op>` is `contraction`, `permute`, `binary`, `trinary` or `reduction`, and there is one chart
+per data type `<series>`: the data type, with the compute type when it differs (`f32`, `cf32`,
+`f16-compute-f32`):
 
 | Chart | Shows |
 |---|---|
-| `roofline_<compute>.png` | contractions: GFLOP/s against arithmetic intensity, under the compute peak and the bandwidth ceiling, published and at the clocks of the run |
-| `efficiency_<op>.png` | every result's percentage of its ceiling, sorted |
-| `gemm_ratio.png` | every contraction's GFLOP/s over its GEMM baseline's |
-| `bandwidth_<op>.png` | elementwise and reduction bandwidth by problem class |
-| `sweep_<op>.png` | bandwidth (or efficiency) against the operand bytes of a call |
+| `roofline_<op>_<series>.png` | GFLOP/s against arithmetic intensity under the compute peak and the bandwidth ceiling, published and at the median clocks of the run. Elementwise operations and reductions use `vector_peak_gflops`; without it they get the bandwidth slope only |
+| `perf_<op>_<series>.png` | GFLOP/s (contractions) or GB/s against the problem size: the equivalent GEMM size (M N K)^(1/3) of a contraction, the bytes moved by one call otherwise. A **line per layout** measured at 3 or more sizes with the same shape (one result file, one index string or output order, one aspect ratio), colored by problem class, with a legend entry naming its layout (`D[ab] = A[ac]·B[bc]` for a contraction: the index of each mode, first one stride-1; the output order of an elementwise operation; the kept modes of a reduction), layouts of one class differing in line style; the other results as faint points. Contractions also show the ceiling of a square GEMM (dashed) and the GEMMs of `gemm_baseline.csv` (dotted); the other operations the memory bandwidth and the cache size |
+| `heatmap_<op>_<series>_<class>_ceiling.png` | % of the ceiling on a grid of two problem dimensions (log2 bins, the median of a bin): sqrt(M N) against K for contractions, the two extents of rank-2 permutes and elementwise operations, kept against reduced extent of rank-2 reductions. Drawn when there are at least 4 cells |
+| `heatmap_contraction_<series>_<class>_gemm.png` | the same grid, colored by the contraction's GFLOP/s over the GEMM of the same M, N and K (needs `gemm_baseline.csv`) |
+| `efficiency_<op>.png` | % of the ceiling of every result, one row per data type and problem class with its median; the 20 results furthest from their ceiling are circled |
+| `worst_<op>.csv` | those 20 results (lengths, modes, kernel, % of the ceiling, GEMM ratio): where to look first |
+| `summary.csv` | per operation, data type and class: results, median and lowest % of the ceiling, geometric mean of the ratio to GEMM |
+
+The curves and heatmaps come from the `bench-sweep` entries (`run --label bench-sweep`); the
+published suites of the `bench` entries add points, not lines. Result files whose name
+contains `grid` (the heatmap configs) are never joined into lines.
 
 Results are colored by problem class, with the same color and marker in every chart:
 
@@ -120,6 +132,7 @@ The ceilings come from `--machine-file` (YAML), overridden by `--gbps`, `--peak-
 name: my_gpu
 gbps: <memory bandwidth, GB/s>
 peak_gflops: {f16: <GFLOP/s>, bf16: <GFLOP/s>, f32: <GFLOP/s>, f64: <GFLOP/s>}
+vector_peak_gflops: {f16: <GFLOP/s>, f32: <GFLOP/s>, f64: <GFLOP/s>}
 sclk_peak_mhz: <engine clock the peaks are quoted at>
 mclk_max_mhz: <memory clock the bandwidth is quoted at>
 l2_mb: <L2, MiB>
@@ -127,9 +140,12 @@ mall_mb: <memory-side last-level cache (Infinity Cache), MiB; 0 when there is no
 partitions: <compute partitions the GPU is split into; default 1>
 ```
 
-- The peak of a contraction is the one of its compute type (`HIPTENSOR_COMPUTE_DESC_*`).
-  Complex contractions count 8 real FLOPs per multiply-add and use the real peak of their
-  width.
+- The peak of a contraction with 16-bit data is the peak of its data type, whatever its
+  compute type (an f32 compute type accumulates in f32 on the 16-bit matrix instructions);
+  otherwise it is the peak of its compute type (`HIPTENSOR_COMPUTE_DESC_*`). Complex
+  contractions count 8 real FLOPs per multiply-add and use the real peak of their width.
+- `vector_peak_gflops` (same keys, optional) is the compute roof of the elementwise and
+  reduction rooflines.
 - Without a machine file, the bandwidth of gfx90a, gfx942 and gfx950 is built in (from the
   `arch` of `manifest.json`), and the charts show no compute peak.
 - With clock columns in the results and the reference clocks in the machine description,
@@ -137,11 +153,6 @@ partitions: <compute partitions the GPU is split into; default 1>
   clock over `sclk_peak_mhz`, and the average memory clock over `mclk_max_mhz`.
   `--clock-scale` and `--mclk-scale` set the scales instead, and `--no-clock-scale` keeps
   the published ceilings.
-
-## tensor-benchmark
-
-The cuTENSOR benchmarks of tensor-benchmark write the same columns, so `hiptensor_plot.py`
-plots their results and `compare` matches them with hipTensor's.
 
 ## Tests
 

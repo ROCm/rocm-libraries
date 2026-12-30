@@ -277,12 +277,19 @@ def filter_entries(entries, regex):
     return entries
 
 
+# Output of a client that lost the GPU: every later entry would fail the same way
+GPU_LOST = re.compile(r'GPU Hang|HW Exception|no ROCm-capable device|hipErrorNoDevice')
+# Suffix of the names of the bench-sweep entries, which run only when asked for
+SWEEP_SUFFIX = ' bench-sweep'
+
+
 def run_entries(args, entries, env, detect=detect_arch, command_for=bench_command):
     """
     Runs entries (name, executable, arguments, skip patterns) into args.output_dir: one CSV
     and log each, recorded in manifest.json. command_for(executable, arguments, output, args)
     gives an entry's command line. With args.dry_run, prints the commands only. Returns the
-    number of entries that failed or did not run.
+    number of entries that failed or did not run. When a client loses the GPU (a hang, or no
+    device left), the remaining entries are recorded as not run and the run stops.
     """
     out_dir = Path(args.output_dir)
     if args.dry_run:
@@ -337,12 +344,27 @@ def run_entries(args, entries, env, detect=detect_arch, command_for=bench_comman
         entry.update(status=status, returncode=returncode)
         if output.exists():
             entry['csv'] = output.name
+        lost = status == 'failed' and GPU_LOST.search(text)
+        if lost:
+            entry['status'] = status = 'failed (GPU lost)'
         record_entry(entry)
-        if status in ('failed', 'not run'):
+        if status != 'passed' and status != 'skipped':
             failures += 1
             print(f'  {status} (exit code {returncode}), see {log}', file=sys.stderr)
         elif status == 'skipped':
             print('  skipped: not supported on this GPU')
+        if lost:
+            rest = entries[index + 1:]
+            for name_rest, _, arguments_rest, _ in rest:
+                record_entry({'name': name_rest, 'status': 'not run', **record,
+                              'log': output_name(name_rest, arguments_rest)[:-4] + '.log',
+                              'reason': f'GPU lost in {name}'})
+            failures += len(rest)
+            print(f'GPU lost in {name} ({lost.group(0)}): {len(rest)} remaining entries not '
+                  f'run. Check the GPU (amd-smi, dmesg) and rerun them, for example with '
+                  f'--filter.', file=sys.stderr)
+            args.gpu_lost = True
+            break
     return failures
 
 
@@ -361,9 +383,12 @@ def command_run(args):
                     ['HIPTENSOR_STATUS_ARCH_MISMATCH', 'unsupported host device'])]
     else:
         entries = parse_ctest_file(ctest_file)
-        if args.label:
+        if args.label and args.label != 'all':
             labels = ctest_labels(ctest_file)
             entries = [e for e in entries if args.label in labels.get(e[0], [])]
+        elif not args.label and not args.filter:
+            # the size sweeps run only when asked for (--label bench-sweep or all, --filter)
+            entries = [e for e in entries if not e[0].endswith(SWEEP_SUFFIX)]
     entries = filter_entries(entries, args.filter)
     if not args.plan_cache_file:
         library = next(filter(None, (hiptensor_library(e[1]) for e in entries[:1])), None)
@@ -375,6 +400,8 @@ def command_run(args):
     failures = run_entries(args, entries, bench_environment(args, 'HIPTENSOR'))
     if args.dry_run:
         return 0
+    if getattr(args, 'gpu_lost', False):
+        return 1
     gemm_code = command_gemm(args) if args.gemm_baseline != 'none' else 0
     return 1 if failures or gemm_code else 0
 
@@ -767,7 +794,9 @@ def main(argv=None):
                      help='directory of the bench CTestTestfile.cmake '
                           '(default: the parent of this script, <prefix>/bin/hiptensor/bench)')
     run.add_argument('--filter', help='regular expression on the entry names and configs')
-    run.add_argument('--label', help='run the entries with this CTest label (e.g. bench-quick)')
+    run.add_argument('--label', help='run the entries with this CTest label (e.g. bench-quick, '
+                                     'bench-sweep), or all of them with "all" (default: every '
+                                     'entry but the bench-sweep ones)')
     run.add_argument('--binary', help='run this test client (in <prefix>/bin) with --config '
                                       'instead of the bench entries')
     run.add_argument('--config', help='YAML config for --binary')

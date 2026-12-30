@@ -228,6 +228,8 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 | `ffm-quick` | `emulation/quick` | Long | FFM simulator PR |
 | `ffm-full` | `emulation/full` | Long | FFM simulator nightly |
 | `bench` | `bench` | Very Long | Manual / nightly perf (own `bench/` subdir; excluded from bare `ctest`) |
+| `bench-quick` | `bench` | Medium | Regression subset of `bench` (about 240 cases) |
+| `bench-sweep` | `bench` (`sweep_*`) | Very Long | Size sweeps and grids for the performance curves and heatmaps (about 1,950 cases; not selected by the `bench` label) |
 
 > See [test_categories.yaml](test_categories.yaml) for the specific timeouts on each category.
 
@@ -285,6 +287,12 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 - Sizes are capped per call: at most 140 GFLOP and 64 Mi elements in the largest tensor in the f16/bf16/f32 configs, and 16 GFLOP (real) and 32 Mi elements in the `_fp64` configs. A published problem over a cap has all its extents multiplied by the largest factor that fits, then stride-1 extents of 64 or more rounded down to a multiple of 16; this keeps its index structure and, nearly, its extent ratios. The 24 random contractions are those at evenly spaced ranks of arithmetic intensity (FLOPs per element moved) among the 1,000. Problems that fit in the caches need cache flushing (`hiptensor_bench.py --flush-mb`) to measure memory bandwidth; so do 16-bit elementwise operations and reductions on GPUs with a large memory-side cache.
 - A GPU skips the cases it does not support, so a run reports fewer: the contraction clients run f16 and bf16 with 16-bit compute only on RDNA GPUs, and RDNA GPUs run no f32, f64 or complex contractions. On gfx90a the full set reports about 1,150 results, in about 15 minutes with kernel selection and 2 more for a rerun of the contractions with the plan cache file.
 - `bench-quick` labels a regression subset (about 240 cases: the `canonical` and `gemm_transposed` contractions in f16, bf16 and f32, the `ccsdt` contractions in f64 and cf64, `permute_rank3_021`, `binary_rank3` and `reduction_rank2`). Run it with `ctest -L '^bench-quick$'` from `<prefix>/bin/hiptensor/bench`, or `hiptensor_bench.py run --label bench-quick`.
+- `bench-sweep` labels the size sweeps and grids (`sweep_*` configs, entries named `<binary> <config> bench-sweep`, about 1,950 cases), which the published suites have too few sizes for. They feed the performance curves and heatmaps of `hiptensor_plot.py`:
+  - `sweep_gemm` (f16 and bf16, with a 16-bit and an f32 compute type), `sweep_gemm_f32` (f32 and cf32) and `sweep_gemm_fp64` (f64 and cf64): M = N = K = s from 128 up to 16,384, 8,192 and 4,096, in about sqrt(2) steps. Each size is in five layouts: canonical with one and with two modes per M, N and K (`ab-ac-bc`, `abcd-abef-cdef`), gemm-transposed (`ab-ca-cb`), interleaved (`abc-dca-bd`) and stride1-conflict (`abc-bda-dc`).
+  - `sweep_gemm_grid` (f16, with f16 and f32 compute) and `sweep_gemm_grid_f32`: canonical `ab-ac-bc` over M = N from 256 to 16,384 (8,192 in f32) and K from 64, by powers of two.
+  - `sweep_permute_rank2_grid`, `sweep_binary_rank2_grid` and `sweep_reduction_rank2_grid`: a x b from 256 to 16,384 by powers of two, up to 2^26 elements. Identity and transposed output orders; sums of either mode.
+  - `sweep_permute_rank3`, `sweep_binary_rank3`, `sweep_trinary_rank3` and `sweep_reduction_rank3`: n x n x n for n from 32 to 512, with the identity, stride-1-kept, reversed and general output orders, and the fastest-reduced, fastest-kept and full reductions.
+  - Memory-bound sweeps run f16, f32 and f64. f64 and complex contractions are skipped on GPUs without them (for example gfx1250).
 
 **Gating:**
 

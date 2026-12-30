@@ -1,0 +1,34 @@
+---
+# Size sweep of rank-3 elementwise binary operations (D = A + C) for performance curves (bench-
+# sweep). Lengths: n x n x n for n from 32 to 512 (32 Ki to 128 Mi elements). Output orders of
+# every class: identity, stride-1 kept, reversed and general. Run with cache flushing to measure
+# memory bandwidth.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+Alphas:
+  - 1.0
+Gammas:
+  - 1.0
+Lengths:
+  - [32, 32, 32]
+  - [48, 48, 48]
+  - [64, 64, 64]
+  - [96, 96, 96]
+  - [128, 128, 128]
+  - [192, 192, 192]
+  - [256, 256, 256]
+  - [384, 384, 384]
+  - [512, 512, 512]
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_ADD]
+Permuted Dims:
+  - [0, 1, 2]
+  - [0, 2, 1]
+  - [2, 1, 0]
+  - [1, 2, 0]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...
