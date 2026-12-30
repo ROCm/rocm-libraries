@@ -1028,6 +1028,12 @@ class WgradConvSpec:
         # Every flag is refused unless it is exactly a bool: read by
         # truthiness, "false" would name and build the flag-on kernel.
         require_annotated_bool_fields(self)
+        # ws_store is a count (0 off, 1 f32 slabs, 2 bf16 slabs) that a bool
+        # spells for 0 / 1; anything else would be read by truthiness.
+        if type(self.ws_store) not in (bool, int):
+            raise ValueError(
+                f"ws_store must be 0, 1 or 2 (or a bool), got {self.ws_store!r}"
+            )
 
     @property
     def block_size(self) -> int:

@@ -1092,9 +1092,9 @@ static bool wgrad_branch_conflict(const rocke_implicit_gemm_conv_wgrad_spec_t* s
     if(s->m_band < 0 || (s->m_band && (s->xcd_remap == 0 || s->xcd_remap == 1 || sk)))
         BR_REJECT("m_band (split-K slice band order) needs xcd_remap and the grid-per-tile kernel");
     if(s->ws_store < 0 || s->ws_store > 2
-       || (s->ws_store && (!two || sk || s->group_merge > 1 || s->ws_fuse)))
-        BR_REJECT("ws_store is 0..2 and needs the two_stage grid-per-tile kernel (no group_merge "
-                  "/ ws_fuse)");
+       || (s->ws_store && (!two || sk || (s->ws_store == 2 && s->group_merge > 1) || s->ws_fuse)))
+        BR_REJECT("ws_store is 0..2 and needs the two_stage grid-per-tile kernel (no ws_fuse; "
+                  "ws_store 2 no group_merge)");
     if(s->epi_store_fast)
     {
         const char* epi = s->epilogue ? s->epilogue : "default";

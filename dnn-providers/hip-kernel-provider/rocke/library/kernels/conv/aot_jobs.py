@@ -3628,10 +3628,12 @@ def _wgrad_jobs(
                             dict(kcfg, prefetch_addr=False, prefetch_global_regs=True)
                         )
                     # The per-arch K-loop variants of the plain synchronous
-                    # loop (CACHE_WGRAD_KLOOP_VARIANTS), next to it.
-                    kcfgs += [
-                        dict(kcfg, **v) for v in _wgrad_kloop_variants(arch, kcfg)
-                    ]
+                    # loop (CACHE_WGRAD_KLOOP_VARIANTS), next to it, on the 3-D
+                    # capabilities only: the 2-D grid is the one it always was.
+                    if caps.get("is_3d", False):
+                        kcfgs += [
+                            dict(kcfg, **v) for v in _wgrad_kloop_variants(arch, kcfg)
+                        ]
                     for kc in kcfgs:
                         yield BuildJob(
                             identity=KernelIdentity(

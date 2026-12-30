@@ -15,6 +15,8 @@ import dataclasses
 import unittest
 from dataclasses import replace
 
+from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
 from rocke.tests.engines import skip_without_cpp_engine
 
 
@@ -102,17 +104,40 @@ class TestWsStoreBinding(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("ws_store", why)
 
-    def test_a_non_bool_flag_is_refused_with_the_python_text(self):
+    def test_a_value_that_is_not_a_count_is_refused_by_both_engines(self):
+        # ws_store is 0 / 1 / 2 (a bool spells 0 / 1): a string or None is
+        # refused when the Python spec is built and by the binding's reader.
         fields = self._dict(_spec())
-        for value in (1, "true", None):
+        for value in ("true", None):
             with self.subTest(value=value):
-                with self.assertRaises(ValueError) as py:
+                with self.assertRaises(ValueError):
                     _spec(ws_store=value)
-                with self.assertRaises(ValueError) as cc:
+                with self.assertRaises(RuntimeError):
                     self.eng.conv_wgrad_lower_llvm(
                         {**fields, "ws_store": value}, "gfx950"
                     )
-                self.assertEqual(str(cc.exception), str(py.exception))
+
+    def test_a_count_out_of_range_is_refused_with_the_python_text(self):
+        for value in (3, -1):
+            with self.subTest(value=value):
+                spec = _spec(ws_store=value)
+                py = is_valid_wgrad_spec(spec, "gfx950")
+                self.assertFalse(py[0])
+                self.assertEqual(
+                    tuple(
+                        self.eng.conv_wgrad_is_valid_spec(self._dict(spec), "gfx950")
+                    ),
+                    py,
+                )
+
+    def test_a_bool_and_the_counts_agree_in_both_engines(self):
+        for value in (True, 1, 2):
+            with self.subTest(value=value):
+                spec = _spec(ws_store=value)
+                self.assertEqual(
+                    self.eng.conv_wgrad_lower_llvm(self._dict(spec), "gfx950"),
+                    _lower(spec),
+                )
 
 
 if __name__ == "__main__":
