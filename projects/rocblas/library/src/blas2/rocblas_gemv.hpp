@@ -31,6 +31,16 @@ template <typename To>
 ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t rocblas_internal_gemv_kernel_workspace_size(
     rocblas_operation transA, rocblas_int m, rocblas_int n, rocblas_int batch_count);
 
+// Workspace for rocblas_internal_gemv_launcher on the handle's device: the size above,
+// raised to what the gfx125x kernels need, which split their reduction by CU count.
+// Pass the result as workspace_size so the launcher knows the split fits.
+template <typename To>
+size_t rocblas_internal_gemv_kernel_workspace_size(rocblas_handle    handle,
+                                                   rocblas_operation transA,
+                                                   rocblas_int       m,
+                                                   rocblas_int       n,
+                                                   rocblas_int       batch_count);
+
 template <typename API_INT, typename Ti, typename Tex, typename To>
 inline rocblas_status rocblas_internal_gemv_arg_check(rocblas_handle    handle,
                                                       rocblas_operation transA,
@@ -101,7 +111,8 @@ rocblas_status rocblas_internal_gemv_launcher(rocblas_handle    handle,
                                               int64_t           incy,
                                               rocblas_stride    stridey,
                                               rocblas_int       batch_count,
-                                              Tex*              workspace = nullptr);
+                                              Tex*              workspace      = nullptr,
+                                              size_t            workspace_size = 0);
 
 template <typename T>
 ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status

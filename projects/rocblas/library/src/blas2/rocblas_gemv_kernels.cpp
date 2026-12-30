@@ -28,6 +28,7 @@
 #include "handle.hpp"
 #include "int64_helpers.hpp"
 #include "rocblas_gemv.hpp"
+#include "rocblas_gemv_gfx125x.hpp"
 #include "rocblas_level2_threshold.hpp"
 
 // The warpSize * 2 corresponds to the number of x-dimension threads per block optimized for better performance in the double_buffered_kernels.
@@ -280,6 +281,22 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t rocblas_internal_gemv_kernel_workspace_s
     return sizeof(To) * blocks * n * batch_count;
 }
 
+template <typename To>
+size_t rocblas_internal_gemv_kernel_workspace_size(rocblas_handle    handle,
+                                                   rocblas_operation transA,
+                                                   rocblas_int       m,
+                                                   rocblas_int       n,
+                                                   rocblas_int       batch_count)
+{
+    size_t size = rocblas_internal_gemv_kernel_workspace_size<To>(transA, m, n, batch_count);
+    if(handle && m > 0 && n > 0 && batch_count > 0 && rocblas_gemv_is_gfx125x(handle))
+        size = std::max(
+            size,
+            rocblas_gemv_gfx125x_workspace_size<To>(
+                handle->device_properties.multiProcessorCount, transA, m, n, batch_count));
+    return size;
+}
+
 template <typename Ti, typename Tex, typename To>
 rocblas_status rocblas_internal_gemv_launcher(rocblas_handle    handle,
                                               rocblas_operation transA,
@@ -302,7 +319,8 @@ rocblas_status rocblas_internal_gemv_launcher(rocblas_handle    handle,
                                               int64_t           incy,
                                               rocblas_stride    stridey,
                                               rocblas_int       batch_count,
-                                              Tex*              workspace)
+                                              Tex*              workspace,
+                                              size_t            workspace_size)
 {
     //quick return
     if(!m || !n || !batch_count)
@@ -325,6 +343,35 @@ rocblas_status rocblas_internal_gemv_launcher(rocblas_handle    handle,
         = i64_incs || size_t(n) * lda > c_i32_max
           || size_t(transA == rocblas_operation_none ? n - 1 : m - 1) * std::abs(incx) >= c_i32_max
           || size_t(transA == rocblas_operation_none ? m - 1 : n - 1) * std::abs(incy) >= c_i32_max;
+
+    if(rocblas_gemv_is_gfx125x(handle))
+    {
+        rocblas_status status = rocblas_gemv_gfx125x_launcher(handle,
+                                                              transA,
+                                                              m,
+                                                              n,
+                                                              alpha,
+                                                              stride_alpha,
+                                                              A,
+                                                              offseta,
+                                                              lda,
+                                                              strideA,
+                                                              x,
+                                                              shiftx,
+                                                              incx,
+                                                              stridex,
+                                                              beta,
+                                                              stride_beta,
+                                                              y,
+                                                              shifty,
+                                                              incy,
+                                                              stridey,
+                                                              batch_count,
+                                                              workspace,
+                                                              workspace_size);
+        if(status != rocblas_status_continue)
+            return status;
+    }
 
     //Identifying the precision to have an appropriate optimization
     static constexpr bool is_float = std::is_same_v<Ti, float> || std::is_same_v<Ti, float const*>;
@@ -1607,10 +1654,15 @@ rocblas_status rocblas_gemv_check_numerics(const char*       function_name,
 #error INSTANTIATE_GEMV_WORKSPACE already defined
 #endif
 
-#define INSTANTIATE_GEMV_WORKSPACE(To_)                   \
-    template ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t      \
-        rocblas_internal_gemv_kernel_workspace_size<To_>( \
-            rocblas_operation transA, rocblas_int m, rocblas_int n, rocblas_int batch_count);
+#define INSTANTIATE_GEMV_WORKSPACE(To_)                                                        \
+    template ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t                                           \
+        rocblas_internal_gemv_kernel_workspace_size<To_>(                                      \
+            rocblas_operation transA, rocblas_int m, rocblas_int n, rocblas_int batch_count);  \
+    template size_t rocblas_internal_gemv_kernel_workspace_size<To_>(rocblas_handle    handle, \
+                                                                     rocblas_operation transA, \
+                                                                     rocblas_int       m,      \
+                                                                     rocblas_int       n,      \
+                                                                     rocblas_int       batch_count);
 
 INSTANTIATE_GEMV_WORKSPACE(float)
 INSTANTIATE_GEMV_WORKSPACE(double)
@@ -1720,7 +1772,8 @@ INSTANTIATE_GEMV_BATCHED_TEMPLATE(rocblas_double_complex)
                                                        int64_t           incy,         \
                                                        rocblas_stride    stridey,      \
                                                        rocblas_int       batch_count,  \
-                                                       Tex_*             workspace);
+                                                       Tex_*             workspace,    \
+                                                       size_t            workspace_size);
 
 INST_GEMV_MIXED_LAUNCHER(rocblas_half, float, rocblas_half)
 INST_GEMV_MIXED_LAUNCHER(rocblas_half const*, float, rocblas_half* const)

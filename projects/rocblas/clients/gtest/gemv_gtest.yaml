@@ -94,6 +94,37 @@ Definitions:
     - { M:        60, N:   512, lda:     256, stride_a:   131072 } # z, m<=128
     - { M:       300, N:  2400, lda:     300, stride_a:   720000 } # d, c, m<=384
 
+  - &gfx125x_matrix_size_range
+    # gfx125x kernels (rocblas_gemv_gfx125x.hpp), one row per dispatch class. stride_a is
+    # not a multiple of 4 elements, so later strided batches start off a 16-byte boundary
+    # and exercise the peeled leading rows.
+    - { M:    32, N:  70000, lda:    32, stride_a:  2240002 } # T: column <= 128 B (8 per wave); N: wide n split
+    - { M:   120, N:  70000, lda:   120, stride_a:  8400002 } # T: 4 columns per wave
+    - { M:   100, N:  70000, lda:   101, stride_a:  7070003 } # lda % 4 != 0: N element loads, T 1 column per wave
+    - { M:  1000, N:  66000, lda:  1000, stride_a: 66000002 } # T: 4 columns per wave, 512 threads (n >= 65536)
+    - { M:  2000, N:   1000, lda:  2004, stride_a:  2004002 } # T: 1 column per workgroup
+    - { M:  5000, N:   6000, lda:  5004, stride_a: 30024002 } # T: 8 columns per workgroup; N: 8 column groups + n split
+    - { M: 13000, N:   2000, lda: 13000, stride_a: 26000002 } # N: 1 column group (m > 12288, not tall)
+    - { M: 70001, N:    300, lda: 70004, stride_a: 21001202 } # tall: N 2 column groups, T m split + reduce
+    - { M: 70000, N:    100, lda: 70000, stride_a:  7000002 } # tall, small n: complex T 4 columns per workgroup
+    - { M:   257, N:    257, lda:   260, stride_a:    66822 } # small, ragged tails
+
+  - &gfx125x_batched_matrix_size_range
+    # many batches share the grid, so each batch gets a smaller split
+    - { M:  300, N:  300, lda:  300, stride_a:  90002 }
+    - { M: 5000, N:   64, lda: 5000, stride_a: 320002 }
+    - { M:   64, N: 5000, lda:   64, stride_a: 320002 }
+
+  - &gfx125x_incx_incy_range
+    - { incx:  1, incy:  1, stride_scale: 1 }
+    - { incx:  2, incy: -1, stride_scale: 1 } # gemvt with incx != 1 keeps the generic kernels
+    - { incx: -1, incy:  3, stride_scale: 1 }
+
+  - &gfx125x_alpha_beta_range
+    - { alpha:  2.0, beta: 0.0, alphai:  1.5, betai: 0.0 }
+    - { alpha: -1.0, beta: 2.0, alphai:  0.5, betai: 1.5 }
+    - { alpha:  0.0, beta: 2.0, alphai:  0.0, betai: 0.5 }
+
   - &incx_incy_range
     - { incx:   2, incy:   1, stride_scale: 1   }
     - { incx:  -1, incy:   2, stride_scale: 1   }
@@ -386,6 +417,51 @@ Tests:
   matrix_size: *skinny_m_matrix_size_range
   incx_incy: *incx_incy_range_small
   alpha_beta: *alpha_beta_range
+
+- name: gemv_gfx125x
+  category: pre_checkin
+  function: gemv
+  precision: *single_precision_complex_real
+  transA: [ N, T, C ]
+  matrix_size: *gfx125x_matrix_size_range
+  incx_incy: *gfx125x_incx_incy_range
+  alpha_beta: *gfx125x_alpha_beta_range
+  api: [ C, C_64 ]
+  gpu_arch: '125'
+
+- name: gemv_batched_gfx125x
+  category: pre_checkin
+  function: gemv_batched
+  precision: *single_precision_complex_real
+  transA: [ N, T, C ]
+  matrix_size: *gfx125x_matrix_size_range
+  incx_incy: *incx_incy_unity
+  alpha_beta: *gfx125x_alpha_beta_range
+  batch_count: [ 2 ]
+  gpu_arch: '125'
+
+- name: gemv_strided_batched_gfx125x
+  category: pre_checkin
+  function: gemv_strided_batched
+  precision: *single_precision_complex_real
+  transA: [ N, T, C ]
+  matrix_size: *gfx125x_matrix_size_range
+  incx_incy: *gfx125x_incx_incy_range
+  alpha_beta: *gfx125x_alpha_beta_range
+  batch_count: [ 2 ]
+  api: [ C, C_64 ]
+  gpu_arch: '125'
+
+- name: gemv_strided_batched_gfx125x_many
+  category: pre_checkin
+  function: gemv_strided_batched
+  precision: *single_precision_complex_real
+  transA: [ N, T, C ]
+  matrix_size: *gfx125x_batched_matrix_size_range
+  incx_incy: *incx_incy_unity
+  alpha_beta: *gfx125x_alpha_beta_range
+  batch_count: [ 300 ]
+  gpu_arch: '125'
 
 - name: gemv_size_t_non_transpose_90a
   category: stress
