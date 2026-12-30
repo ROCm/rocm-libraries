@@ -581,6 +581,23 @@ def test_cli_stdout_file_and_error(logic_file, tmp_path, capsysbinary, monkeypat
     assert b"WorkGroupMapping override" in capsysbinary.readouterr().err
 
 
+def test_cli_never_writes_over_its_logic_file(logic_file, tmp_path, capsys, monkeypatch):
+    """An output that names the input, directly or through a symbolic or a hard link, is
+    refused before anything is planned or written."""
+    # A copy stands in for the input, so a regression here cannot damage the fixture.
+    logic = tmp_path / "logic.yaml"
+    logic.write_bytes(logic_file.read_bytes())
+    (tmp_path / "symbolic.yaml").symlink_to(logic)
+    os.link(logic, tmp_path / "hard.yaml")
+    for output in ("logic.yaml", "symbolic.yaml", "hard.yaml"):
+        monkeypatch.setattr(sys, "argv", ["Kintsugi", str(logic), "-o", str(tmp_path / output)])
+        with pytest.raises(SystemExit) as failure:
+            main()
+        assert failure.value.code == 2, output
+        assert "cannot overwrite the input logic file" in capsys.readouterr().err
+        assert logic.read_bytes() == logic_file.read_bytes()
+
+
 @pytest.mark.parametrize(
     "target", ["BadName=3", "=4", "GlobalSplitU", "WorkGroupMapping=two", "GlobalSplitU=3"]
 )

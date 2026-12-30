@@ -47,6 +47,11 @@ def main() -> None:
     )
     parser.add_argument("-o", "--output", type=Path)
     args = parser.parse_args()
+    if args.output:
+        from .space.__main__ import same_file
+
+        if same_file(args.output, args.logic_file):
+            parser.error(f"cannot overwrite the input logic file {args.logic_file}")
     try:
         with redirect_stdout(sys.stderr):
             plan = plan_candidates(

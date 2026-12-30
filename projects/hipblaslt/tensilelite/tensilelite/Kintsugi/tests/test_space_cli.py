@@ -9,6 +9,7 @@ functions; ``utilities/kintsugi/tests/test_seams.py`` compares the two.
 """
 
 import json
+import os
 
 import pytest
 
@@ -72,6 +73,18 @@ def test_output_is_published_whole_and_never_over_an_input(
     message = refused(capsysbinary, "light", "--logic", logic, "--slot", 1, "-o", saved)
     assert "the disk is full" in message and saved.read_bytes() == printed
     assert sorted(path.name for path in tmp_path.iterdir()) == ["light.json", "logic.yaml"]
+
+
+def test_output_is_never_the_input_by_another_name(logic_file, tmp_path, capsysbinary):
+    """A symbolic or a hard link to the input names the input."""
+    logic = tmp_path / "logic.yaml"
+    logic.write_bytes(logic_file.read_bytes())
+    (tmp_path / "symbolic.yaml").symlink_to(logic)
+    os.link(logic, tmp_path / "hard.yaml")
+    for output in ("symbolic.yaml", "hard.yaml"):
+        message = refused(capsysbinary, "witnesses", "--logic", logic, "-o", tmp_path / output)
+        assert "cannot overwrite --logic input" in message, output
+        assert logic.read_bytes() == logic_file.read_bytes()
 
 
 @pytest.mark.parametrize(
