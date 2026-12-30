@@ -4295,6 +4295,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # GIR owns these reads. Keep the offset and the read count; do not build the modules this walk drops.
     self._recordScaffoldReads = kernel.get("UseLoopModel", False)
 
+    readBufferSwapped = False
     for uIdx in range(0, kernel["LoopIters"]):
       u = uIdx % kernel["LoopIters"]    #   u: index in compute loop (in contrast to the notion of global read loop)
       isLastLoop = not isNGLL
@@ -4512,8 +4513,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       doReadMXSA = doReadMXSA and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "MXSA")
       doReadB = doReadB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "B")
       doReadMXSB = doReadMXSB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "MXSB")
-      if ((hasLiveLdsData and doNext) or (self.states.numItersPLR == 0 and uIdx == 0)) and not self.states.lockLdsReadTokenSwap:
-        # swap LR buffer token only when the LR buffer actually changes
+      if ((hasLiveLdsData and doNext) or (self.states.numItersPLR == 0 and uIdx == 0)) \
+         and not readBufferSwapped and not self.states.lockLdsReadTokenSwap:
+        # The read address moves to the next buffer once per body, however many
+        # sub-iterations the local-read prefetch then reads there.
+        readBufferSwapped = True
         self.states.ldsReadTokenIdx = self._nextLdsToken(self.states.ldsReadTokenIdx)
         if self.states.dcpTokenGate:
           self._dcpAdvanceTokens("Read")
@@ -5278,6 +5282,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # unrolled loop: mac iterations
     ############################################################################
     # double/quadruple the number of compute loop for each DepthU's worth of data read
+    readBufferSwapped = False
     for uIdx in range(0, kernel["LoopIters"]):
       u = uIdx % kernel["LoopIters"]    #   u: index in compute loop (in contrast to the notion of global read loop)
 
@@ -5426,8 +5431,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       doReadB = doReadB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "B")
       doReadMXSB = doReadMXSB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "MXSB")
       # Prefetch reads for next loop target LDS1; current iteration reads target LDS0
-      if hasLiveLdsData and doNext and not self.states.lockLdsReadTokenSwap:
-        # swap LR buffer
+      if hasLiveLdsData and doNext and not readBufferSwapped and not self.states.lockLdsReadTokenSwap:
+        # Swap the LR buffer once per body, as the read address does: every
+        # sub-iteration the prefetch reads for the next trip is in one buffer.
+        readBufferSwapped = True
         self.states.ldsReadTokenIdx = self._nextLdsToken(self.states.ldsReadTokenIdx)
         if self.states.dcpTokenGate:
           self._dcpAdvanceTokens("Read")
