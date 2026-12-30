@@ -844,6 +844,17 @@ namespace rocsparse
         const auto process_block = [&](auto wg_row_start, auto wg_row_end) {
             const uint32_t wg_num_rows = static_cast<uint32_t>(wg_row_end - wg_row_start);
 
+            if(alpha == static_cast<T>(0))
+            {
+                if(lid < wg_num_rows)
+                {
+                    const J row_id = rows_bins[bin_start + wg_row_start + lid];
+                    y[row_id]      = rocsparse::scaled_y_plus_extras(
+                        row_id, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
+
             // Load a block of row data using all threads in the WG.
             for(uint32_t base_idx = 0; base_idx < (BLOCKSIZE << bin_id); base_idx += BLOCKSIZE)
             {
@@ -859,7 +870,7 @@ namespace rocsparse
                     const uint32_t col_idx_in_row = lid & ((1 << bin_id) - 1);
                     const uint32_t lds_idx        = base_idx + lid;
 
-                    if(alpha != static_cast<T>(0) && col_idx_in_row < row_len)
+                    if(col_idx_in_row < row_len)
                     {
                         const A val
                             = rocsparse::conj_val(csr_val[row_start + col_idx_in_row], conj);
@@ -977,6 +988,17 @@ namespace rocsparse
         const auto process_block = [&](auto wg_row_start, auto wg_row_end) {
             const uint32_t wg_num_rows = static_cast<uint32_t>(wg_row_end - wg_row_start);
 
+            if(alpha == static_cast<T>(0))
+            {
+                for(uint32_t row_offset = lid; row_offset < wg_num_rows; row_offset += BLOCKSIZE)
+                {
+                    const J row_id = rows_bins[bin_start + wg_row_start + row_offset];
+                    y[row_id]      = rocsparse::scaled_y_plus_extras(
+                        row_id, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
+
             // Load a block of row data using all threads in the WG.
             for(uint32_t base_idx = 0; base_idx < CSRMV_LRB_SHORT_ROWS_2_LDS_ELEMS;
                 base_idx += BLOCKSIZE)
@@ -992,7 +1014,7 @@ namespace rocsparse
 
                     const uint32_t col_idx_in_row = lid & ((1 << bin_id) - 1);
                     const uint32_t lds_idx        = base_idx + lid;
-                    if(alpha != static_cast<T>(0) && col_idx_in_row < row_len)
+                    if(col_idx_in_row < row_len)
                     {
                         const A val
                             = rocsparse::conj_val(csr_val[row_start + col_idx_in_row], conj);
@@ -1113,18 +1135,25 @@ namespace rocsparse
             const J bin_start = n_rows_bins[bin_id];
             const J row       = rows_bins[bin_start + gid];
 
+            if(alpha == static_cast<T>(0))
+            {
+                if(lid == WF_SIZE - 1)
+                {
+                    y[row] = rocsparse::scaled_y_plus_extras(
+                        row, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
+
             T       temp_sum = static_cast<T>(0);
             const I vecStart = csr_row_ptr[row] - idx_base;
             const I vecEnd   = csr_row_ptr[row + 1] - idx_base;
 
-            if(alpha != static_cast<T>(0))
+            for(I j = vecStart + lid; j < vecEnd; j += WF_SIZE)
             {
-                for(I j = vecStart + lid; j < vecEnd; j += WF_SIZE)
-                {
-                    temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
-                                                 x[csr_col_ind[j] - idx_base],
-                                                 temp_sum);
-                }
+                temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
+                                             x[csr_col_ind[j] - idx_base],
+                                             temp_sum);
             }
 
             // Obtain row sum using parallel warp reduction
@@ -1222,6 +1251,17 @@ namespace rocsparse
         const auto process_row = [&](auto gid) {
             const J row = rows_bins[bin_start + gid];
 
+            // alpha is uniform, so the whole block leaves before the barriers
+            if(alpha == static_cast<T>(0))
+            {
+                if(lid == 0)
+                {
+                    y[row] = rocsparse::scaled_y_plus_extras(
+                        row, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
+
             // In its original form, any CSR-Vector workgroup only calculates, at most, BLOCKSIZE items in its row;
             // if there are more items in this row, CSR-LongRows is used instead.
             // In its LRB-ized form, we'll calculate as much as we need, with parallelism bounded only by grid size
@@ -1235,14 +1275,11 @@ namespace rocsparse
 
             // Load in a bunch of partial results into your register space, rather than LDS (no contention)
             // Then dump the partially reduced answers into the LDS for inter-work-item reduction.
-            if(alpha != static_cast<T>(0))
+            for(I j = vecStart + lid; j < vecEnd; j += BLOCKSIZE)
             {
-                for(I j = vecStart + lid; j < vecEnd; j += BLOCKSIZE)
-                {
-                    temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
-                                                 x[csr_col_ind[j] - idx_base],
-                                                 temp_sum);
-                }
+                temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
+                                             x[csr_col_ind[j] - idx_base],
+                                             temp_sum);
             }
 
             partialSums[lid] = temp_sum;
