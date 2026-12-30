@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "fc7d6ff0-9c80-5e28-9f0d-86c1ebf8c9d8",
+  "name": "Gfx942ConvFwdAot NDHWC 3x3x3 dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv3d_wan_fwd.dispatch"
+}

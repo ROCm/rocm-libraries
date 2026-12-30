@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "063a8041-0efc-587c-972d-0215ca701838",
+  "name": "Gfx942ConvWgradAot NDHWC 3x3x3 slab dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv3d_wan_wgrad_fold.dispatch"
+}

@@ -1,0 +1,1159 @@
+{
+  "version": "1.0",
+  "id": "49f1f5a1-cc71-5a72-8640-93fe27b266b3",
+  "name": "hipkernel:gfx942_conv_wgrad_aot_3d_wan_fold",
+  "matchers": [
+    "70b2a2af-147d-4656-95f8-2047cf3a695d"
+  ],
+  "engine": "015244a0-dd60-49e3-8906-e2176c327cad",
+  "dispatch": "063a8041-0efc-587c-972d-0215ca701838",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "015244a0-dd60-49e3-8906-e2176c327cad",
+          "kmd_id": "b05bee81-c56a-479a-b3a4-e227c53b1c0c",
+          "metadata_fields": [
+            "instance_id",
+            "dtype",
+            "wave_size",
+            "layout"
+          ],
+          "matcher_only_fields": [
+            "tile_m",
+            "tile_n",
+            "tile_k",
+            "warp_m",
+            "warp_n",
+            "warp_tile_m",
+            "warp_tile_n",
+            "warp_tile_k",
+            "pipeline",
+            "epilogue",
+            "vector_size_a",
+            "vector_size_b",
+            "vector_size_c",
+            "lds_k_outer",
+            "grouped",
+            "async_dma",
+            "unroll_k",
+            "lds_k_pad",
+            "lds_layout",
+            "group_merge",
+            "ws_replicas",
+            "prefetch_addr",
+            "prefetch_global_regs",
+            "kgroup",
+            "acc_f64",
+            "split_k",
+            "two_stage",
+            "kernel_family",
+            "direct_variant",
+            "filter_h",
+            "filter_w",
+            "stride_h",
+            "stride_w",
+            "pad_h",
+            "pad_w",
+            "dilation_h",
+            "dilation_w",
+            "cpg",
+            "kpg",
+            "ho_per_block",
+            "mfma_k",
+            "waves_c",
+            "waves_k",
+            "waves_q",
+            "pingpong",
+            "prefetch",
+            "q_groups",
+            "row_unroll",
+            "rows_per_seg",
+            "target_blocks",
+            "unfold_n",
+            "wave_c16",
+            "wave_k16",
+            "lanes_c",
+            "lanes_w",
+            "channels",
+            "strip",
+            "threads",
+            "q_tiles",
+            "rows_per_chunk",
+            "wave_q4",
+            "taps"
+          ],
+          "bindings": {
+            "instance_id": {
+              "field": "instance_id"
+            },
+            "dtype": {
+              "field": "dtype"
+            },
+            "wave_size": {
+              "field": "wave_size"
+            },
+            "layout": {
+              "field": "layout"
+            }
+          },
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "arch": [
+    "gfx942"
+  ],
+  "kernelDescriptors": [
+    {
+      "version": "1.1",
+      "id": "a0dee00a-6ee6-59f0-8363-213048659a9d",
+      "name": "gfx942_conv_wgrad_aot_3d_wan_a0dee00a6ee659f08363",
+      "sources": {
+        "conv": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x64x32-w4x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold1": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold1",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x64x32-w4x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold2": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold2",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x64x32-w4x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold4": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold4",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x64x32-w4x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold8": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold8",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x64x32-w4x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 64,
+        "tile_n": 64,
+        "tile_k": 32,
+        "warp_m": 4,
+        "warp_n": 2,
+        "warp_tile_m": 16,
+        "warp_tile_n": 16,
+        "warp_tile_k": 16,
+        "wave_size": 64,
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 8,
+        "vector_size_b": 8,
+        "vector_size_c": 1,
+        "lds_k_outer": 0,
+        "grouped": 0,
+        "async_dma": 0,
+        "unroll_k": 0,
+        "lds_k_pad": 4,
+        "lds_layout": "",
+        "group_merge": 1,
+        "ws_replicas": 8,
+        "prefetch_addr": 0,
+        "prefetch_global_regs": 0,
+        "kgroup": 0,
+        "acc_f64": 0,
+        "split_k": 2,
+        "two_stage": 1,
+        "instance_id": "wan3d-wgrad-t64x64x32-w4x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+        "layout": "NHWC",
+        "kernel_family": 0,
+        "direct_variant": "none",
+        "filter_h": 0,
+        "filter_w": 0,
+        "stride_h": 0,
+        "stride_w": 0,
+        "pad_h": 0,
+        "pad_w": 0,
+        "dilation_h": 0,
+        "dilation_w": 0,
+        "cpg": 0,
+        "kpg": 0,
+        "ho_per_block": 0,
+        "mfma_k": 0,
+        "waves_c": 0,
+        "waves_k": 0,
+        "waves_q": 0,
+        "pingpong": 0,
+        "prefetch": 0,
+        "q_groups": 0,
+        "row_unroll": 0,
+        "rows_per_seg": 0,
+        "target_blocks": 0,
+        "unfold_n": 0,
+        "wave_c16": 0,
+        "wave_k16": 0,
+        "lanes_c": 0,
+        "lanes_w": 0,
+        "channels": 0,
+        "strip": 0,
+        "threads": 9001,
+        "q_tiles": 0,
+        "rows_per_chunk": 0,
+        "wave_q4": 0,
+        "taps": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "3ed0fbb7-3379-58d2-b171-13796d2b54ea",
+      "name": "gfx942_conv_wgrad_aot_3d_wan_3ed0fbb7337958d2b171",
+      "sources": {
+        "conv": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x1-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr8-pfr1-kp2-xcd8-xw3-xg4-xpp8-xgn2-xps1-xrot1-xko1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold1": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold1",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x1-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr8-pfr1-kp2-xcd8-xw3-xg4-xpp8-xgn2-xps1-xrot1-xko1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold2": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold2",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x1-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr8-pfr1-kp2-xcd8-xw3-xg4-xpp8-xgn2-xps1-xrot1-xko1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold4": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold4",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x1-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr8-pfr1-kp2-xcd8-xw3-xg4-xpp8-xgn2-xps1-xrot1-xko1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold8": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold8",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x1-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr8-pfr1-kp2-xcd8-xw3-xg4-xpp8-xgn2-xps1-xrot1-xko1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 128,
+        "tile_n": 96,
+        "tile_k": 32,
+        "warp_m": 2,
+        "warp_n": 1,
+        "warp_tile_m": 16,
+        "warp_tile_n": 16,
+        "warp_tile_k": 16,
+        "wave_size": 64,
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 8,
+        "vector_size_b": 8,
+        "vector_size_c": 1,
+        "lds_k_outer": 0,
+        "grouped": 0,
+        "async_dma": 0,
+        "unroll_k": 0,
+        "lds_k_pad": 4,
+        "lds_layout": "",
+        "group_merge": 1,
+        "ws_replicas": 8,
+        "prefetch_addr": 0,
+        "prefetch_global_regs": 0,
+        "kgroup": 0,
+        "acc_f64": 0,
+        "split_k": 2,
+        "two_stage": 1,
+        "instance_id": "wan3d-wgrad-t128x96x32-w2x1-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr8-pfr1-kp2-xcd8-xw3-xg4-xpp8-xgn2-xps1-xrot1-xko1-wave64-gfx942-llvm24",
+        "layout": "NHWC",
+        "kernel_family": 0,
+        "direct_variant": "none",
+        "filter_h": 0,
+        "filter_w": 0,
+        "stride_h": 0,
+        "stride_w": 0,
+        "pad_h": 0,
+        "pad_w": 0,
+        "dilation_h": 0,
+        "dilation_w": 0,
+        "cpg": 0,
+        "kpg": 0,
+        "ho_per_block": 0,
+        "mfma_k": 0,
+        "waves_c": 0,
+        "waves_k": 0,
+        "waves_q": 0,
+        "pingpong": 0,
+        "prefetch": 0,
+        "q_groups": 0,
+        "row_unroll": 0,
+        "rows_per_seg": 0,
+        "target_blocks": 0,
+        "unfold_n": 0,
+        "wave_c16": 0,
+        "wave_k16": 0,
+        "lanes_c": 0,
+        "lanes_w": 0,
+        "channels": 0,
+        "strip": 0,
+        "threads": 9002,
+        "q_tiles": 0,
+        "rows_per_chunk": 0,
+        "wave_q4": 0,
+        "taps": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "a250b330-3262-51b6-9259-a58c9bdad6da",
+      "name": "gfx942_conv_wgrad_aot_3d_wan_a250b330326251b69259",
+      "sources": {
+        "conv": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold1": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold1",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold2": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold2",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold4": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold4",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold8": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold8",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 128,
+        "tile_n": 256,
+        "tile_k": 32,
+        "warp_m": 2,
+        "warp_n": 4,
+        "warp_tile_m": 16,
+        "warp_tile_n": 16,
+        "warp_tile_k": 16,
+        "wave_size": 64,
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 8,
+        "vector_size_b": 8,
+        "vector_size_c": 1,
+        "lds_k_outer": 0,
+        "grouped": 0,
+        "async_dma": 0,
+        "unroll_k": 0,
+        "lds_k_pad": 4,
+        "lds_layout": "",
+        "group_merge": 1,
+        "ws_replicas": 8,
+        "prefetch_addr": 0,
+        "prefetch_global_regs": 0,
+        "kgroup": 0,
+        "acc_f64": 0,
+        "split_k": 2,
+        "two_stage": 1,
+        "instance_id": "wan3d-wgrad-t128x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+        "layout": "NHWC",
+        "kernel_family": 0,
+        "direct_variant": "none",
+        "filter_h": 0,
+        "filter_w": 0,
+        "stride_h": 0,
+        "stride_w": 0,
+        "pad_h": 0,
+        "pad_w": 0,
+        "dilation_h": 0,
+        "dilation_w": 0,
+        "cpg": 0,
+        "kpg": 0,
+        "ho_per_block": 0,
+        "mfma_k": 0,
+        "waves_c": 0,
+        "waves_k": 0,
+        "waves_q": 0,
+        "pingpong": 0,
+        "prefetch": 0,
+        "q_groups": 0,
+        "row_unroll": 0,
+        "rows_per_seg": 0,
+        "target_blocks": 0,
+        "unfold_n": 0,
+        "wave_c16": 0,
+        "wave_k16": 0,
+        "lanes_c": 0,
+        "lanes_w": 0,
+        "channels": 0,
+        "strip": 0,
+        "threads": 9003,
+        "q_tiles": 0,
+        "rows_per_chunk": 0,
+        "wave_q4": 0,
+        "taps": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "dc0d0fed-4563-5110-97e0-0f72a230b98e",
+      "name": "gfx942_conv_wgrad_aot_3d_wan_dc0d0fed4563511097e0",
+      "sources": {
+        "conv": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x192x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold1": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold1",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x192x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold2": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold2",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x192x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold4": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold4",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x192x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold8": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold8",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x192x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 256,
+        "tile_n": 192,
+        "tile_k": 32,
+        "warp_m": 2,
+        "warp_n": 4,
+        "warp_tile_m": 16,
+        "warp_tile_n": 16,
+        "warp_tile_k": 16,
+        "wave_size": 64,
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 8,
+        "vector_size_b": 8,
+        "vector_size_c": 1,
+        "lds_k_outer": 0,
+        "grouped": 0,
+        "async_dma": 0,
+        "unroll_k": 0,
+        "lds_k_pad": 4,
+        "lds_layout": "",
+        "group_merge": 1,
+        "ws_replicas": 8,
+        "prefetch_addr": 0,
+        "prefetch_global_regs": 0,
+        "kgroup": 0,
+        "acc_f64": 0,
+        "split_k": 2,
+        "two_stage": 1,
+        "instance_id": "wan3d-wgrad-t256x192x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-wss1-wpl4-wave64-gfx942-llvm24",
+        "layout": "NHWC",
+        "kernel_family": 0,
+        "direct_variant": "none",
+        "filter_h": 0,
+        "filter_w": 0,
+        "stride_h": 0,
+        "stride_w": 0,
+        "pad_h": 0,
+        "pad_w": 0,
+        "dilation_h": 0,
+        "dilation_w": 0,
+        "cpg": 0,
+        "kpg": 0,
+        "ho_per_block": 0,
+        "mfma_k": 0,
+        "waves_c": 0,
+        "waves_k": 0,
+        "waves_q": 0,
+        "pingpong": 0,
+        "prefetch": 0,
+        "q_groups": 0,
+        "row_unroll": 0,
+        "rows_per_seg": 0,
+        "target_blocks": 0,
+        "unfold_n": 0,
+        "wave_c16": 0,
+        "wave_k16": 0,
+        "lanes_c": 0,
+        "lanes_w": 0,
+        "channels": 0,
+        "strip": 0,
+        "threads": 9004,
+        "q_tiles": 0,
+        "rows_per_chunk": 0,
+        "wave_q4": 0,
+        "taps": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "9e1d14c9-61d9-5fa8-8195-b338322c54c9",
+      "name": "gfx942_conv_wgrad_aot_3d_wan_9e1d14c961d95fa88195",
+      "sources": {
+        "conv": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr2-pfr1-kp2-xcd8-pfs1-xw3-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold1": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold1",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr2-pfr1-kp2-xcd8-pfs1-xw3-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold2": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold2",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr2-pfr1-kp2-xcd8-pfs1-xw3-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold4": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold4",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr2-pfr1-kp2-xcd8-pfs1-xw3-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold8": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold8",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t64x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr2-pfr1-kp2-xcd8-pfs1-xw3-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 64,
+        "tile_n": 192,
+        "tile_k": 32,
+        "warp_m": 2,
+        "warp_n": 2,
+        "warp_tile_m": 16,
+        "warp_tile_n": 16,
+        "warp_tile_k": 16,
+        "wave_size": 64,
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 8,
+        "vector_size_b": 8,
+        "vector_size_c": 1,
+        "lds_k_outer": 0,
+        "grouped": 0,
+        "async_dma": 0,
+        "unroll_k": 0,
+        "lds_k_pad": 4,
+        "lds_layout": "",
+        "group_merge": 1,
+        "ws_replicas": 2,
+        "prefetch_addr": 0,
+        "prefetch_global_regs": 0,
+        "kgroup": 0,
+        "acc_f64": 0,
+        "split_k": 2,
+        "two_stage": 1,
+        "instance_id": "wan3d-wgrad-t64x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr2-pfr1-kp2-xcd8-pfs1-xw3-wave64-gfx942-llvm24",
+        "layout": "NHWC",
+        "kernel_family": 0,
+        "direct_variant": "none",
+        "filter_h": 0,
+        "filter_w": 0,
+        "stride_h": 0,
+        "stride_w": 0,
+        "pad_h": 0,
+        "pad_w": 0,
+        "dilation_h": 0,
+        "dilation_w": 0,
+        "cpg": 0,
+        "kpg": 0,
+        "ho_per_block": 0,
+        "mfma_k": 0,
+        "waves_c": 0,
+        "waves_k": 0,
+        "waves_q": 0,
+        "pingpong": 0,
+        "prefetch": 0,
+        "q_groups": 0,
+        "row_unroll": 0,
+        "rows_per_seg": 0,
+        "target_blocks": 0,
+        "unfold_n": 0,
+        "wave_c16": 0,
+        "wave_k16": 0,
+        "lanes_c": 0,
+        "lanes_w": 0,
+        "channels": 0,
+        "strip": 0,
+        "threads": 9005,
+        "q_tiles": 0,
+        "rows_per_chunk": 0,
+        "wave_q4": 0,
+        "taps": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "41ae7fca-1677-5a8b-8453-580296f3fa38",
+      "name": "gfx942_conv_wgrad_aot_3d_wan_41ae7fca16775a8b8453",
+      "sources": {
+        "conv": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr1-pfr1-kp2-xcd8-xw3-xg2-xpp8-xgn2-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold1": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold1",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr1-pfr1-kp2-xcd8-xw3-xg2-xpp8-xgn2-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold2": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold2",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr1-pfr1-kp2-xcd8-xw3-xg2-xpp8-xgn2-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold4": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold4",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr1-pfr1-kp2-xcd8-xw3-xg2-xpp8-xgn2-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold8": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold8",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr1-pfr1-kp2-xcd8-xw3-xg2-xpp8-xgn2-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 128,
+        "tile_n": 192,
+        "tile_k": 32,
+        "warp_m": 2,
+        "warp_n": 2,
+        "warp_tile_m": 16,
+        "warp_tile_n": 16,
+        "warp_tile_k": 16,
+        "wave_size": 64,
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 8,
+        "vector_size_b": 8,
+        "vector_size_c": 1,
+        "lds_k_outer": 0,
+        "grouped": 0,
+        "async_dma": 0,
+        "unroll_k": 0,
+        "lds_k_pad": 4,
+        "lds_layout": "",
+        "group_merge": 1,
+        "ws_replicas": 1,
+        "prefetch_addr": 0,
+        "prefetch_global_regs": 0,
+        "kgroup": 0,
+        "acc_f64": 0,
+        "split_k": 2,
+        "two_stage": 1,
+        "instance_id": "wan3d-wgrad-t128x192x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe2-sk2-2stage-wsr1-pfr1-kp2-xcd8-xw3-xg2-xpp8-xgn2-wave64-gfx942-llvm24",
+        "layout": "NHWC",
+        "kernel_family": 0,
+        "direct_variant": "none",
+        "filter_h": 0,
+        "filter_w": 0,
+        "stride_h": 0,
+        "stride_w": 0,
+        "pad_h": 0,
+        "pad_w": 0,
+        "dilation_h": 0,
+        "dilation_w": 0,
+        "cpg": 0,
+        "kpg": 0,
+        "ho_per_block": 0,
+        "mfma_k": 0,
+        "waves_c": 0,
+        "waves_k": 0,
+        "waves_q": 0,
+        "pingpong": 0,
+        "prefetch": 0,
+        "q_groups": 0,
+        "row_unroll": 0,
+        "rows_per_seg": 0,
+        "target_blocks": 0,
+        "unfold_n": 0,
+        "wave_c16": 0,
+        "wave_k16": 0,
+        "lanes_c": 0,
+        "lanes_w": 0,
+        "channels": 0,
+        "strip": 0,
+        "threads": 9006,
+        "q_tiles": 0,
+        "rows_per_chunk": 0,
+        "wave_q4": 0,
+        "taps": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "ec91c61e-ee3c-5d41-93a9-15a4d1ddddd2",
+      "name": "gfx942_conv_wgrad_aot_3d_wan_ec91c61eee3c5d4193a9",
+      "sources": {
+        "conv": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr1024-pfr1-kp2-xcd8-pfs1-xw3-wss1-mb1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold1": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold1",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr1024-pfr1-kp2-xcd8-pfs1-xw3-wss1-mb1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold2": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold2",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr1024-pfr1-kp2-xcd8-pfs1-xw3-wss1-mb1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold4": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold4",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr1024-pfr1-kp2-xcd8-pfs1-xw3-wss1-mb1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold8": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold8",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t128x96x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr1024-pfr1-kp2-xcd8-pfs1-xw3-wss1-mb1-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 128,
+        "tile_n": 96,
+        "tile_k": 32,
+        "warp_m": 2,
+        "warp_n": 2,
+        "warp_tile_m": 16,
+        "warp_tile_n": 16,
+        "warp_tile_k": 16,
+        "wave_size": 64,
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 8,
+        "vector_size_b": 8,
+        "vector_size_c": 1,
+        "lds_k_outer": 0,
+        "grouped": 0,
+        "async_dma": 0,
+        "unroll_k": 0,
+        "lds_k_pad": 4,
+        "lds_layout": "",
+        "group_merge": 1,
+        "ws_replicas": 1024,
+        "prefetch_addr": 0,
+        "prefetch_global_regs": 0,
+        "kgroup": 0,
+        "acc_f64": 0,
+        "split_k": 2,
+        "two_stage": 1,
+        "instance_id": "wan3d-wgrad-t128x96x32-w2x2-a16x16x16-v8x8x1-mem-default-grp-kpad4-wpe3-sk2-2stage-wsr1024-pfr1-kp2-xcd8-pfs1-xw3-wss1-mb1-wave64-gfx942-llvm24",
+        "layout": "NHWC",
+        "kernel_family": 0,
+        "direct_variant": "none",
+        "filter_h": 0,
+        "filter_w": 0,
+        "stride_h": 0,
+        "stride_w": 0,
+        "pad_h": 0,
+        "pad_w": 0,
+        "dilation_h": 0,
+        "dilation_w": 0,
+        "cpg": 0,
+        "kpg": 0,
+        "ho_per_block": 0,
+        "mfma_k": 0,
+        "waves_c": 0,
+        "waves_k": 0,
+        "waves_q": 0,
+        "pingpong": 0,
+        "prefetch": 0,
+        "q_groups": 0,
+        "row_unroll": 0,
+        "rows_per_seg": 0,
+        "target_blocks": 0,
+        "unfold_n": 0,
+        "wave_c16": 0,
+        "wave_k16": 0,
+        "lanes_c": 0,
+        "lanes_w": 0,
+        "channels": 0,
+        "strip": 0,
+        "threads": 9007,
+        "q_tiles": 0,
+        "rows_per_chunk": 0,
+        "wave_q4": 0,
+        "taps": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.1",
+      "id": "ef8930fc-fe4c-57fc-b9ff-7b3835e66568",
+      "name": "gfx942_conv_wgrad_aot_3d_wan_ef8930fcfe4c57fcb9ff",
+      "sources": {
+        "conv": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-kpl8-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold1": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold1",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-kpl8-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold2": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold2",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-kpl8-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold4": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold4",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-kpl8-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        },
+        "fold8": {
+          "kind": "rocke",
+          "source": "builders/common/convolution_wan_3d.py",
+          "builder": "build_gfx942_conv3d_wan_aot_fold8",
+          "spec": {
+            "instance_id": "wan3d-wgrad-t256x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-kpl8-wss1-wpl4-wave64-gfx942-llvm24",
+            "dtype": "bf16",
+            "wave_size": 64,
+            "layout": "NHWC"
+          }
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 256,
+        "tile_n": 256,
+        "tile_k": 32,
+        "warp_m": 2,
+        "warp_n": 4,
+        "warp_tile_m": 16,
+        "warp_tile_n": 16,
+        "warp_tile_k": 16,
+        "wave_size": 64,
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 8,
+        "vector_size_b": 8,
+        "vector_size_c": 1,
+        "lds_k_outer": 0,
+        "grouped": 0,
+        "async_dma": 0,
+        "unroll_k": 0,
+        "lds_k_pad": 4,
+        "lds_layout": "",
+        "group_merge": 1,
+        "ws_replicas": 8,
+        "prefetch_addr": 0,
+        "prefetch_global_regs": 0,
+        "kgroup": 0,
+        "acc_f64": 0,
+        "split_k": 2,
+        "two_stage": 1,
+        "instance_id": "wan3d-wgrad-t256x256x32-w2x4-a16x16x16-v8x8x1-mem-default-grp-kpad4-sk2-2stage-wsr8-pfr1-kp2-xcd8-sepa2-kpl8-wss1-wpl4-wave64-gfx942-llvm24",
+        "layout": "NHWC",
+        "kernel_family": 0,
+        "direct_variant": "none",
+        "filter_h": 0,
+        "filter_w": 0,
+        "stride_h": 0,
+        "stride_w": 0,
+        "pad_h": 0,
+        "pad_w": 0,
+        "dilation_h": 0,
+        "dilation_w": 0,
+        "cpg": 0,
+        "kpg": 0,
+        "ho_per_block": 0,
+        "mfma_k": 0,
+        "waves_c": 0,
+        "waves_k": 0,
+        "waves_q": 0,
+        "pingpong": 0,
+        "prefetch": 0,
+        "q_groups": 0,
+        "row_unroll": 0,
+        "rows_per_seg": 0,
+        "target_blocks": 0,
+        "unfold_n": 0,
+        "wave_c16": 0,
+        "wave_k16": 0,
+        "lanes_c": 0,
+        "lanes_w": 0,
+        "channels": 0,
+        "strip": 0,
+        "threads": 9008,
+        "q_tiles": 0,
+        "rows_per_chunk": 0,
+        "wave_q4": 0,
+        "taps": 0
+      },
+      "priority": 0
+    }
+  ]
+}
