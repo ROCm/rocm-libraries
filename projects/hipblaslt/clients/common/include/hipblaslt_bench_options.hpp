@@ -67,6 +67,8 @@ namespace hipblaslt_bench_options
                                             std::string legacy);
     int32_t&     uniform_summation_order();
     std::string& uniform_summation_order_str();
+    int32_t&     fast_accum();
+    std::string& fast_accum_str();
     bool&        verify_strict();
     int64_t&     verification_failures();
     int64_t&     extra_check_failures();

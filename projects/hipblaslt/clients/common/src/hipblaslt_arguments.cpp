@@ -49,6 +49,8 @@ void hipblaslt_bench_options::apply_to(Arguments& arg)
 {
     if(arg.uniform_summation_order < 0)
         arg.uniform_summation_order = uniform_summation_order();
+    if(arg.fast_accum < 0)
+        arg.fast_accum = fast_accum();
 
     if(verify_strict())
     {
@@ -194,6 +196,7 @@ void Arguments::init()
     use_gpu_timer            = false;
     skip_slow_solution_ratio = 0.0;
     uniform_summation_order  = -1;
+    fast_accum               = -1;
     uniform_check            = hipblaslt_uniform_check::none;
     uniform_check_inject     = 0;
 

@@ -73,6 +73,7 @@ namespace
             ATTRIBUTE_CASE(HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE,
                            bytesOf<int32_t>(HIP_R_16F)),
             ATTRIBUTE_CASE(HIPBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE, bytesOf<int32_t>(128)),
+            ATTRIBUTE_CASE(HIPBLASLT_MATMUL_DESC_FAST_ACCUM, bytesOf<int8_t>(0)),
             ATTRIBUTE_CASE(HIPBLASLT_MATMUL_DESC_A_SCALE_MODE,
                            bytesOf<uint32_t>(HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0)),
             ATTRIBUTE_CASE(HIPBLASLT_MATMUL_DESC_B_SCALE_MODE,
@@ -155,9 +156,10 @@ namespace
             const std::vector<uint8_t> untouched(size, 0xA5);
             std::vector<uint8_t>       out = untouched;
             sizeWritten                    = 0;
+            // One byte short of a 1-byte attribute is a size query, which succeeds.
             EXPECT_EQ(
                 hipblasLtMatmulDescGetAttribute(desc, c.attr, out.data(), size - 1, &sizeWritten),
-                HIPBLAS_STATUS_INVALID_VALUE);
+                size == 1 ? HIPBLAS_STATUS_SUCCESS : HIPBLAS_STATUS_INVALID_VALUE);
             EXPECT_EQ(sizeWritten, size);
             EXPECT_EQ(out, untouched);
 

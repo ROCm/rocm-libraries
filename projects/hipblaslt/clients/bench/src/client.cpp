@@ -789,6 +789,12 @@ try
          "A YAML case's explicit 0 or 1 overrides the command-line value. "
          "When neither specifies a value, the library default for the device applies.")
 
+        ("fast_accum",
+         value<std::string>(&hipblaslt_bench_options::fast_accum_str())->default_value(""),
+         "Set HIPBLASLT_MATMUL_DESC_FAST_ACCUM on every matmul descriptor. Accepts off|0, on|1. "
+         "On is the library default; off requests precise accumulation for FP8, BF8, MXFP8 and "
+         "MXBF8 on gfx1250. The C++ API has no equivalent, so --api_method cpp rejects off.")
+
         ("help,h", "produces this help message")
 
         ("version", "Prints the version number");
@@ -1061,6 +1067,15 @@ try
         if(resolved == -2)
             return 1;
         hipblaslt_bench_options::uniform_summation_order() = resolved;
+    }
+
+    {
+        const int32_t resolved = parseModeFlag(hipblaslt_bench_options::fast_accum_str(),
+                                               false,
+                                               "fast_accum must be one of off|0, on|1.");
+        if(resolved == -2)
+            return 1;
+        hipblaslt_bench_options::fast_accum() = resolved;
     }
 
     // transfer local variable state

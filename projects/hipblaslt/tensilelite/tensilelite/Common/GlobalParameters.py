@@ -433,6 +433,8 @@ globalParameters["EmitMainloopTraceMarker"] = False
 
 # Emit the CU-occupancy probe in StreamK hybrid-assignment kernels.
 globalParameters["EmitOccupancyProbe"] = False
+# Build the WmmaHiPrec FlipNegate and DoubleStep libraries that serve FAST_ACCUM 0 (create-library only)
+globalParameters["FastAccumVariants"] = True
 
 globalParameters["RocProfCounter"] = None # No rocprof counter
 

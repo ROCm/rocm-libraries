@@ -35,6 +35,7 @@ from .SolutionStructs.CompactSolution import hydrateSolution
 from .MatchingTable import MatchingTable, NotExactlyRepresentable
 from .Common.Utilities import printWarning
 from .SolutionStructs.Problem import isFusedA2A, splitFusedA2ARow
+from .WmmaHighPrecisionVariants import libraryValue, placeholderSuffix
 
 class SingleSolutionLibrary:
     Tag = "Single"
@@ -474,7 +475,8 @@ class MasterSolutionLibrary:
                           logicFile=None,
                           solutionClass=Contractions.Solution,
                           libraryOrder=None,
-                          placeholderName='TensileLibrary'):
+                          placeholderName='TensileLibrary',
+                          wmmaHighPrecisionVariant=None):
 
         # functions for creating each "level" of the library
         def hardware(d, problemType, solutions, library, placeholderName):
@@ -507,6 +509,9 @@ class MasterSolutionLibrary:
 
         def predicates(d, problemType, solutions, library, placeholderName):
             predicates = problemType.predicates(includeBatch=True, includeType=True)
+            if wmmaHighPrecisionVariant is not None:
+                predicates.append(Contractions.ProblemPredicate(
+                    "WmmaHighPrecisionVariantEqual", value=libraryValue(wmmaHighPrecisionVariant)))
             predicate = Contractions.ProblemPredicate.And(predicates)
 
             newLib = PredicateLibrary(tag="Problem")
@@ -625,6 +630,7 @@ class MasterSolutionLibrary:
                     placeholderName += '_UA'
                 if getattr(problemType, 'useGateResidual', False):
                     placeholderName += '_GateRes'
+                placeholderName += placeholderSuffix(wmmaHighPrecisionVariant)
             return library, placeholderName
 
         # end library creation functions
@@ -657,7 +663,8 @@ class MasterSolutionLibrary:
                                                         logicFile,
                                                         solutionClass,
                                                         libraryOrder[placeholderIndex:],
-                                                        placeholderName)
+                                                        placeholderName,
+                                                        wmmaHighPrecisionVariant)
             libraryOrder = libraryOrder[0:placeholderIndex]
             origSolutions = []
 
@@ -670,6 +677,9 @@ class MasterSolutionLibrary:
                             assembler,
                             isaInfoMap
                         ) for s in origSolutions]
+        if wmmaHighPrecisionVariant is not None:
+            for s in allSolutions:
+                s.restrictToWmmaHighPrecisionVariant(libraryValue(wmmaHighPrecisionVariant))
         cls.FixSolutionIndices(allSolutions)
 
         # library is constructed in reverse order i.e. bottom-up

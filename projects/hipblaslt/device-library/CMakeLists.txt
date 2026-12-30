@@ -12,6 +12,7 @@ set(TENSILELITE_EXPERIMENTAL "" CACHE STRING "Process experimental logic files."
 set(TENSILELITE_ENABLE_ASM_COMMENTS OFF CACHE STRING "Turn on asm comments when building gemm libraries.")
 set(TENSILELITE_OFFLOADBUNDLER "" CACHE STRING "Path to clang-offload-bundler.")
 set(TENSILELITE_EMIT_OCCUPANCY_PROBE OFF CACHE STRING "Emit the CU-occupancy probe in StreamK hybrid kernels.")
+set(TENSILELITE_FAST_ACCUM_VARIANTS ON CACHE STRING "Also build the gfx1250 8-bit float libraries that serve HIPBLASLT_MATMUL_DESC_FAST_ACCUM 0.")
 mark_as_advanced(
     TENSILELITE_BUILD_PARALLEL_LEVEL
     TENSILELITE_KEEP_BUILD_TMP
@@ -22,6 +23,7 @@ mark_as_advanced(
     TENSILELITE_ENABLE_ASM_COMMENTS
     TENSILELITE_OFFLOADBUNDLER
     TENSILELITE_EMIT_OCCUPANCY_PROBE
+    TENSILELITE_FAST_ACCUM_VARIANTS
 )
 
 set(HIPBLASLT_LIBLOGIC_PATH "" CACHE STRING "Path to library logic files (will use 'library' if unset).")

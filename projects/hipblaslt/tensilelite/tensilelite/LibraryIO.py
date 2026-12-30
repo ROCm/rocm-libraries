@@ -26,6 +26,7 @@ from .CustomKernels import getCustomKernelConfig, readCustomKernelConfig
 from .ExecutionPolicy import normalize_execution_policy_with_defaults
 from rocisa.enum import DataTypeEnum
 from . import SolutionLibrary
+from . import WmmaHighPrecisionVariants
 from .CustomYamlLoader import load_yaml_stream
 from . import __version__
 from .Common import printExit, printWarning, print2, \
@@ -34,6 +35,7 @@ from .Common.TimingInstrumentation import timing_context
 from .Common.Architectures import gfxToIsa
 from .SolutionStructs import Solution, ProblemSizes
 from .SolutionStructs.Solution import getTypeMismatchCollector, resetTypeMismatchCollector
+from .SolutionStructs.Naming import getKernelNameMin
 from .SolutionStructs.Problem import ProblemType, problemTypeToEnum
 from .Utilities import BinaryLibraryIO
 
@@ -592,6 +594,26 @@ def parseLibraryLogicFile(
            )
 
 
+def fastAccumVariant(data, srcFile="?") -> Optional[int]:
+    """The FAST_ACCUM variant of raw logic data, or None if its type has no variants."""
+    fileDefaults = None
+    if isinstance(data, list):
+        # Positions of parseLibraryLogicList.
+        architecture, problemTypeState, solutions = data[2], data[4], data[5]
+        if isinstance(architecture, dict):
+            architecture = architecture["Architecture"]
+    else:
+        architecture, problemTypeState = data["ArchitectureName"], data["ProblemType"]
+        solutions, fileDefaults = data["Solutions"], data.get("DefaultSolution")
+    problemTypeState = deepcopy(problemTypeState)
+    normalizeLogicProblemType(problemTypeState)
+    problemType = ProblemType(problemTypeState, False, raiseOnTypeMismatch=False)
+    if not WmmaHighPrecisionVariants.hasVariants(problemType, architecture):
+        WmmaHighPrecisionVariants.checkNoVariant(solutions, fileDefaults, srcFile)
+        return None
+    return WmmaHighPrecisionVariants.fileVariant(solutions, fileDefaults, srcFile)
+
+
 def _companionCsvXzPath(yamlPath):
     p = yamlPath + ".csv.xz"
     return p if os.path.isfile(p) else None
@@ -952,9 +974,15 @@ def parseLibraryLogicData(
         printSolutionRejectionReason: bool,
         printIndexAssignmentInfo: bool,
         isaInfoMap: Dict[str, IsaInfo],
-        lazyLibraryLoading: bool
+        lazyLibraryLoading: bool,
+        wmmaHighPrecisionVariant: Optional[WmmaHighPrecisionVariants.Variant] = None
     ):
-    """Parses the data of a library logic file."""
+    """Parses the data of a library logic file.
+
+    ``wmmaHighPrecisionVariant`` is the FAST_ACCUM variant the file holds (see
+    fastAccumVariant); its library then serves only requests for that variant. None
+    builds a library without that restriction.
+    """
     # Reset the type mismatch collector at the start to capture all type
     # mismatches from both ProblemType and Solution constructors
     resetTypeMismatchCollector()
@@ -1083,6 +1111,9 @@ def parseLibraryLogicData(
                              srcFile,
                              raiseProblemTypeOnTypeMismatch=False,
                          )
+        if wmmaHighPrecisionVariant and solutionObject["Valid"]:
+            WmmaHighPrecisionVariants.checkKernelName(
+                getKernelNameMin(solutionObject, splitGSU), wmmaHighPrecisionVariant, srcFile)
         return solutionObject
 
     resetTypeMismatchCollector()
@@ -1102,7 +1133,8 @@ def parseLibraryLogicData(
         assembler,
         isaInfoMap,
         lazyLibraryLoading,
-        logicFile=srcFile
+        logicFile=srcFile,
+        wmmaHighPrecisionVariant=wmmaHighPrecisionVariant
     )
 
     return LibraryLogic(data["ScheduleName"], data["ArchitectureName"], problemType, solutions, \

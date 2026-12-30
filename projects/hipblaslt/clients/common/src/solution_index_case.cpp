@@ -542,6 +542,13 @@ std::variant<Arguments, hipblaslt_client::UnsupportedSolution>
     // The requested solution must run even if it does not guarantee a
     // uniform summation order.
     arg.uniform_summation_order  = 0;
+    // A FAST_ACCUM variant runs only under the settings that select it.
+    if(solution.sizeMapping.wmmaHighPrecisionVariant > TensileLite::WmmaHiPrec::Default)
+    {
+        arg.fast_accum              = 0;
+        arg.uniform_summation_order = solution.sizeMapping.wmmaHighPrecisionVariant
+                                      != TensileLite::WmmaHiPrec::FlipNegate;
+    }
     arg.user_allocated_workspace = 128 * 1024 * 1024;
 
     // Explicit compute inputs: the client accepts narrow and FP32 types only;

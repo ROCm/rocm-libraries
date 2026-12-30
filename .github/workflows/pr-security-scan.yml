@@ -32,8 +32,11 @@ jobs:
       actions: read
       contents: read
       pull-requests: write
-    uses: ROCm/rocm-security-gh/.github/workflows/security-baseline.yml@f0c86af379ef2d3af647944fd669c102bbae432e # v1.0.9
+    # Integration test only: ROCm/rocm-security-gh#69. Do not merge this fork pin.
+    uses: Muzammiluddin-Syed-ECE/rocm-security-gh/.github/workflows/security-baseline.yml@7aec65d08d0c093d191d1e2e4ed30bd033fdb3d8
     with:
+      # Keep the existing PR coverage despite the newer workflow's changed default.
+      codeql_on_pull_request: true
       report_formats: human
       bandit_config_path: .github/scan_tools_configs/bandit.yml
       gitleaks_config_path: .github/scan_tools_configs/gitleaks.toml
