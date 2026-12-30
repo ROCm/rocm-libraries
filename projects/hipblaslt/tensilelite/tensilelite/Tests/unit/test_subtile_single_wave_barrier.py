@@ -65,7 +65,7 @@ _SINGLE_WAVE_CONFIG = "mxf8_subtile_single_wave.yaml"
 # pre-loop: each kernel gains three kernarg lgkmcnt waits and loses two vmcnt waits.
 _SINGLE_WAVE = {
     (_SINGLE_WAVE_CONFIG, 0): (4, 98, 144),
-    (_SINGLE_WAVE_CONFIG, 1): (4, 82, 272),
+    (_SINGLE_WAVE_CONFIG, 1): (4, 84, 274),  # 2 kernels issue their A loads before the kernarg wait: a drain and a wait each.
     (_SINGLE_WAVE_CONFIG, 2): (4, 150, 376),  # PGR 3 preloop: 1 wait became 3 in two kernels.
     (_SINGLE_WAVE_CONFIG, 3): (4, 162, 364),
 }

@@ -4624,6 +4624,31 @@ class KernelWriterAssembly(KernelWriter):
     module.add(keepLabel)
     return module
 
+  def alphaShortCircuit(self, kernel, labelName="AlphaNonZero"):
+    """Zero the summation sizes when Alpha == 0, so the tile skips its K loop.
+
+    Check alpha == 0 before the kernel body, so if alpha/beta=Half they haven't been converted
+    to f32. This means we can use ComputeDataType as AlphaType (even <h,h,h,h,"h,h"> +"HPA").
+    """
+    module = Module("alphaShortCircuit")
+    if not self.do["ApplyAlpha"]:
+      return module
+    if self.states.useBias == DataDirection.WRITE and (kernel["ProblemType"]["BiasSrc"] == "A" or kernel["ProblemType"]["BiasSrc"] == "B"):
+      # Temporarily turn off "Set summation dim=0 if Alpha == 0" cause reduction.
+      return module
+    module.addComment1("Short circuit condition if Alpha == 0, then sumDims=0")
+    endCheckLabel = Label(labelName, "")
+    module.add(BranchIfNotZero("Alpha", kernel["ProblemType"]["ComputeDataType"].toEnum(), endCheckLabel))
+
+    # Conditional set summation dimensions to 0 on SCC==1
+    for i in range(0, self.states.numSgprSizesSum):
+      module.add(SMovB32(dst=sgpr("SizesSum+%u"%(i)), src=0, comment="Set summation dim=0 if Alpha == 0"))
+    # Short circuit for stream-k is handled in the stream-k component by skipping partial tiles and setting loop counter to 0
+
+    # Jump here if alpha is non-zero
+    module.add(endCheckLabel)
+    return module
+
   @_logical_region_method("defineAndResources")
   def defineAndResources(self, kernel, tPA, tPB, tPM):
     module = Module("allocateResources")
@@ -5034,8 +5059,12 @@ class KernelWriterAssembly(KernelWriter):
           moduleWg.add(SWaitCnt(kmcnt=0, comment="wait for grouped gemm kern args"))
         elif kernel["ProblemType"]["SupportUserArgs"]:
           if preloadedArgs <= (self.sgprs["Alpha"] - self.sgprs["SizesFree"]):
-            moduleWg.add(SWaitCnt(kmcnt=0, comment="wait for %u/%u bytes of kern args over preload" % \
-                          (pendingBytes, self.externalArgLoader.getOffset())))
+            # Named so the inline ArgType 0/3 copy can drop it when the wait sinks into the loop.
+            kernArgWait = Module("kernArgWait")
+            kernArgWait.add(SWaitCnt(kmcnt=0, comment="wait for %u/%u bytes of kern args over preload" % \
+                            (pendingBytes, self.externalArgLoader.getOffset())))
+            moduleWg.add(kernArgWait)
+            self.kernArgWaitModule = kernArgWait
           else:
             # Only ArgType == 2 loads the external user args at runtime, so the wait
             # for kern args is only required in that case; skip it otherwise.
@@ -5158,7 +5187,11 @@ class KernelWriterAssembly(KernelWriter):
       else:
         module.add(SCBranchSCC0(labelName=labelMultiGemm.getLabelName()))
       module.add(ArgType3_Routed_To_ArgType0)
-      module.add(deepcopy(moduleWg))
+      moduleWgInline = deepcopy(moduleWg)
+      if self.states.earlyWeightLoads:
+        # The out-of-line grouped gemm copy keeps its wait.
+        moduleWgInline.removeItemsByName("kernArgWait")
+      module.add(moduleWgInline)
       module.add(self.occupancyProbe(kernel))
       module.add(self.a2aTailCopy(kernel, tPB))
       module.add(self.clusterPadEarlyExit(kernel))
@@ -5565,22 +5598,8 @@ class KernelWriterAssembly(KernelWriter):
     # Check alpha == 0, is done before kernel body
     # so if alpha/beta=Half, they haven't been converted to f32
     # This means we can use ComputeDataType as AlphaType (even <h,h,h,h,"h,h"> +"HPA")
-    if self.do["ApplyAlpha"]:
-      if self.states.useBias == DataDirection.WRITE and (kernel["ProblemType"]["BiasSrc"] == "A" or kernel["ProblemType"]["BiasSrc"] == "B"):
-        # Temporarily turn off "Set summation dim=0 if Alpha == 0" cause reduction.
-        pass
-      else:
-        module.addComment1("Short circuit condition if Alpha == 0, then sumDims=0")
-        endCheckLabel = Label("AlphaNonZero", "")
-        module.add(BranchIfNotZero("Alpha", kernel["ProblemType"]["ComputeDataType"].toEnum(), endCheckLabel))
-
-        # Conditional set summation dimensions to 0 on SCC==1
-        for i in range(0, self.states.numSgprSizesSum):
-          module.add(SMovB32(dst=sgpr("SizesSum+%u"%(i)), src=0, comment="Set summation dim=0 if Alpha == 0"))
-        # Short circuit for stream-k is handled in the stream-k component by skipping partial tiles and setting loop counter to 0
-
-        # Jump here if alpha is non-zero
-        module.add(endCheckLabel)
+    if not self.states.earlyWeightLoads:
+      module.add(self.alphaShortCircuit(kernel))
 
     if kernel["MagicDivAlg"]==2:
       for idxChar in sorted(set(kernel["PackedC0IdxChars"][:-1] + kernel["PackedC1IdxChars"][:-1])):
@@ -6941,7 +6960,13 @@ class KernelWriterAssembly(KernelWriter):
   # GRO are offset from the tile SRD and the first GRO will be 0
   # Only called for BufferLoad=1 (or eventually BufferStore=1)
   ##############################################################################
-  def computeLoadSrd(self, kernel, tP, tc, indices, bpe):
+  def computeLoadSrd(self, kernel, tP, tc, indices, bpe, singleBatch=False):
+    """Emit the SRD set-up of tensor tc.
+
+    singleBatch: the caller knows the launch is a plain strided gemm with one batch, so the
+    SRD is the tile base; the ArgType 3 pointer-array arm and the batch stride term, which
+    read kernel arguments that may still be in flight, are left out.
+    """
     module = Module("computeLoadSrd")
     moduleLoadGeneralBatch = Module("computeLoadSrd-GeneralBatch")
     moduleLoadStridedBatch = Module("computeLoadSrd-StridedBatch")
@@ -7315,6 +7340,10 @@ class KernelWriterAssembly(KernelWriter):
           stride = "Stride%s%s"%(tc,self.states.indexChars[tP['ia'][i]])
           stridedBatchedGemmLoad = Label(label=self.labels.getNameInc("StridedBatchedGemmLoad"+tc), comment="Computing the Batch Matrix's base address for Strided Batched GEMM")
           stridedBatchedGemmLoad_End = Label(label=self.labels.getNameInc("StridedBatchedGemmLoad"+tc+"_End"), comment="End Computing the Batch Matrix's base address for Strided Batched")
+          if singleBatch:
+            assert wroteTileStart, "the single batch SRD needs the tile start"
+            wg+=1
+            continue
           if kernel["ProblemType"]["SupportUserArgs"]:
             self.cmpNamedArgTypeEq(module, 3, "ArgType == 3 for General Batched GEMM")
             module.add(SCBranchSCC0(labelName=stridedBatchedGemmLoad.getLabelName()))
@@ -7366,9 +7395,13 @@ class KernelWriterAssembly(KernelWriter):
     moduleLoadGeneralBatch.add(SBranch(labelName = stridedBatchedGemmLoad_End.getLabelName()))
     moduleLoadGeneralBatch.add(stridedBatchedGemmLoad)
 
-    module.add(moduleLoadGeneralBatch) # Logic for General Batched GEMM comes first
-    module.add(moduleLoadStridedBatch) # Logic for Strided Batched GEMM comes second
-    module.add(stridedBatchedGemmLoad_End)
+    if singleBatch:
+      # The batch is 0: the strided arm without its batch term, and no arm labels.
+      module.add(moduleLoadStridedBatch)
+    else:
+      module.add(moduleLoadGeneralBatch) # Logic for General Batched GEMM comes first
+      module.add(moduleLoadStridedBatch) # Logic for Strided Batched GEMM comes second
+      module.add(stridedBatchedGemmLoad_End)
 
     # self.states.groOffsetInMacroTile == 1 case,  pre-pad is already subtracted from AddressA/B
     if prePad and self.states.groOffsetInMacroTile == 0:
@@ -7878,7 +7911,7 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # Global Read Addresses: Addresses A/B
   ##############################################################################
-  def graAddresses(self, kernel, tP):
+  def graAddresses(self, kernel, tP, singleBatch=False):
     module = Module("graAddresses")
     tc = tP["tensorChar"]
     graIdx = 0
@@ -7898,7 +7931,7 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["BufferLoad"]:
       # maxAddrSgpr = size[n] * stride[n-1]
       module.addComment0("max read offset = size[n] * stride[n-1]")
-      module.add(self.computeLoadSrd(kernel, tP, tc, kernel["ProblemType"]["IndexAssignments%s"%tc], tP["bpeGR"]))
+      module.add(self.computeLoadSrd(kernel, tP, tc, kernel["ProblemType"]["IndexAssignments%s"%tc], tP["bpeGR"], singleBatch))
 
       if kernel["ProblemType"]["Sparse"] and kernel["DirectToVgprSparseMetadata"]:
         if (kernel["ProblemType"]["Sparse"] == 2 and tP["isB"]) or (kernel["ProblemType"]["Sparse"] == 1 and tP["isA"]):
@@ -8067,8 +8100,8 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # Is a kernel argument live-in from the SGPR preload window?
   ##############################################################################
-  def isKernArgPreloaded(self, name):
-    """Return True if ``name`` arrives in an SGPR at kernel entry.
+  def isKernArgPreloaded(self, name, width=1):
+    """Return True if the ``width`` dwords from ``name`` arrive in SGPRs at kernel entry.
 
     The prologue defers its ``s_waitcnt lgkmcnt(0)`` for the kern-arg
     ``s_load`` burst until just before ``calculateWG`` (see
@@ -8080,7 +8113,7 @@ class KernelWriterAssembly(KernelWriter):
     if self.states.numSgprPreload <= 0:
       return False
     preloadedArgs = max(0, self.states.numSgprPreload - self.states.userArgsInfo.commonArgsNum)
-    return (self.sgprs[name] - self.sgprs["SizesFree"]) < preloadedArgs
+    return (self.sgprs[name] + width - 1 - self.sgprs["SizesFree"]) < preloadedArgs
 
   ##############################################################################
   # Local Write Addresses: Tile Assignment A/B

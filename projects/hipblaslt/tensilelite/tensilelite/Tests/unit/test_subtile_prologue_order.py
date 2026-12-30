@@ -96,8 +96,11 @@ def _positions(src):
     """Line numbers of the landmarks of the preloop, by operand."""
     lines = _lines(src)
     firstScale = _first(lines, _FIRST_SCALE_LOAD)
+    # An early-load kernel (test_subtile_early_weight_loads) also issues the A loads in its prologue, ahead of the B
+    # set-up by design; the order checked here is that of the preloop's own loads.
+    preloop = next((i for i, line in enumerate(lines) if line.startswith("label_PreloopGenericWeightLoads:")), 0)
     return lines, dict(
-        firstA=_loads(lines, "A", firstScale)[0],
+        firstA=next(i for i in _loads(lines, "A", firstScale) if i >= preloop),
         lastB=_loads(lines, "B", firstScale)[-1],
         firstScale=firstScale,
         block=_first(lines, _BLOCK),

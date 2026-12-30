@@ -688,6 +688,82 @@ def _grComputeAllOffsets(module, writer, tileInfo, colId, rowId, rowOffset):
 def graTileAssignment(writer, kernel, useSwizzling=True):
   return _graTileAssignment_legacy(writer, kernel, useSwizzling)
 
+
+def _grSharedIds(writer, kernel, module, tileInfoA, blockSize, tag):
+  """Check out the temporaries both GR offset emitters share and emit the lane, wave and A column ids.
+
+  Returns the temporaries' base and the register of each id: colIdA, colIdB, rowId,
+  rowOffsetA, rowOffsetB, waveId and laneId.
+  """
+  tmpVgpr = writer.vgprPool.checkOut(7, tag=tag)
+  colIdA = tmpVgpr
+  colIdB = tmpVgpr + 1
+  rowId = tmpVgpr + 2
+  rowOffsetA = tmpVgpr + 3
+  rowOffsetB = tmpVgpr + 4
+  waveId = tmpVgpr + 5
+  laneId = tmpVgpr + 6
+  wavesize = kernel["WavefrontSize"]
+  if isSingleWave(kernel):
+    # Serial is already below the wave size.
+    laneId = "Serial"
+  else:
+    module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
+    module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment=""))
+  module.add(VAndB32(dst=vgpr(colIdA), src0=vgpr("Serial"), src1=(blockSize-1),
+                     comment="get col_id in wave for %uB load" % tileInfoA.loadWidthGR))
+  return tmpVgpr, colIdA, colIdB, rowId, rowOffsetA, rowOffsetB, waveId, laneId
+
+
+def supportsGRTileAssignmentSplit(tileInfoA, tileInfoB):
+  """Whether graTileAssignmentSplit covers these operands: row-major, A pre-shuffled, no fp6."""
+  return bool(tileInfoA.isPreShuffled and not tileInfoA.isFp6 and not tileInfoB.isFp6
+              and not (_isGRTLU1(tileInfoA) or _isGRTLU1(tileInfoB) or tileInfoA.isDirectToVgpr))
+
+
+def supportsDeferredBGRTileAssignment(tileInfoA, tileInfoB):
+  """Whether graTileAssignment of a direct-to-VGPR A emits the GR offsets of a row-major, non-fp6, LDS-path B and nothing else."""
+  return bool(tileInfoA.isDirectToVgpr and not tileInfoB.isDirectToVgpr
+              and not tileInfoB.isFp6 and not _isGRTLU1(tileInfoB))
+
+
+def graTileAssignmentSplit(writer, kernel):
+  """The legacy A+B GR offset code as two modules: everything A's loads need, then B's part.
+
+  The B part reads only the lane, wave and row ids the A part leaves in the shared temporaries,
+  so it can be emitted behind code that waits for kernel arguments the A loads do not need.
+  """
+  tileInfoA = writer.states.a.tileInfo
+  tileInfoB = writer.states.b.tileInfo
+  assert supportsGRTileAssignmentSplit(tileInfoA, tileInfoB), \
+    "the split GR offset code needs row-major operands, a pre-shuffled A and no fp6"
+  moduleA = Module("graTileAssignmentA")
+  moduleB = Module("graTileAssignmentB")
+  moduleA.addComment0("GR Offset Calculation for Subtile Based Tiling: A")
+  moduleB.addComment0("GR Offset Calculation for Subtile Based Tiling: B")
+  blockSize, numRowsPerLDSBanks = _grRowTiling(writer, tileInfoA)
+  tmpVgpr, colIdA, colIdB, rowId, rowOffsetA, rowOffsetB, waveId, laneId = \
+    _grSharedIds(writer, kernel, moduleA, tileInfoA, blockSize, "graTileAssignmentSplit_tmpVgpr")
+  moduleA.add(VLShiftRightB32(dst=vgpr(rowId), shiftHex=hex(blockSize.bit_length()-1), src=vgpr(laneId), comment="row id within wave"))
+  _grComputeRowPartition_legacy(moduleA, kernel, writer, tileInfoA, waveId, rowOffsetA, forGlobal=True, emitZeroRow=False)
+  # A pre-shuffled and B is not, so B's swizzle follows B's own bpe.
+  swizzleBpe = tileInfoB.bpe
+  _grComputeAllOffsets_legacy(moduleA, writer, kernel, tileInfoA, colIdA, rowId, rowOffsetA, swizzleBpe)
+  _addPreShuffleCorrectionToGROffsets(moduleA, writer, kernel, tileInfoA, rowOffsetA)
+  _grComputeSubtileOffsets_legacy(writer, moduleA, tileInfoA)
+
+  moduleB.add(VAndB32(dst=vgpr(colIdB), src0=vgpr("Serial"), src1=(blockSize-1), comment="colIdB base"))
+  if not tileInfoB.isPreShuffled:
+    _grSwizzleColIds(moduleB, kernel, writer, [(tileInfoB, colIdB)],
+                     blockSize, numRowsPerLDSBanks, laneId, waveId, swizzleBpe)
+  _grComputeRowPartition_legacy(moduleB, kernel, writer, tileInfoB, waveId, rowOffsetB, forGlobal=True, emitZeroRow=False)
+  _grComputeAllOffsets_legacy(moduleB, writer, kernel, tileInfoB, colIdB, rowId, rowOffsetB, swizzleBpe)
+  if tileInfoB.isPreShuffled:
+    _addPreShuffleCorrectionToGROffsets(moduleB, writer, kernel, tileInfoB, rowOffsetB)
+  writer.vgprPool.checkIn(tmpVgpr)
+  _grComputeSubtileOffsets_legacy(writer, moduleB, tileInfoB)
+  return moduleA, moduleB
+
 # --- Legacy interleaved A+B GR offset (temporary, matches reference exactly) ---
 
 def _preShuffledKStepBytes(tileInfo, offsetK):
@@ -1141,24 +1217,9 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
         _graTileAssignment_rowMajorSingle(writer, kernel, module, ti)
         _grComputeSubtileOffsets_legacy(writer, module, ti)
     return module
-  wavesize = kernel["WavefrontSize"]
-  loadWidth = tileInfoA.loadWidthGR
   blockSize, numRowsPerLDSBanks = _grRowTiling(writer, tileInfoA)
-  tmpVgpr = writer.vgprPool.checkOut(7, tag="_graTileAssignment_legacy_tmpVgpr")
-  colIdA = tmpVgpr
-  colIdB = tmpVgpr + 1
-  rowId = tmpVgpr + 2
-  rowOffsetA = tmpVgpr + 3
-  rowOffsetB = tmpVgpr + 4
-  waveId = tmpVgpr + 5
-  laneId = tmpVgpr + 6
-  if isSingleWave(kernel):
-    # Serial is already below the wave size.
-    laneId = "Serial"
-  else:
-    module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
-    module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment=""))
-  module.add(VAndB32(dst=vgpr(colIdA), src0=vgpr("Serial"), src1=(blockSize-1), comment="get col_id in wave for %uB load"%loadWidth))
+  tmpVgpr, colIdA, colIdB, rowId, rowOffsetA, rowOffsetB, waveId, laneId = \
+    _grSharedIds(writer, kernel, module, tileInfoA, blockSize, "_graTileAssignment_legacy_tmpVgpr")
   # A pre-shuffled tensor already carries the host's layout, and fp6 keeps the
   # identity layout its LR assumes, so neither is swizzled.
   skipsSwizzle = lambda t: t.isPreShuffled or t.isFp6

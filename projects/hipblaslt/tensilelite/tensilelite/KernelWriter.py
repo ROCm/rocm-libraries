@@ -79,9 +79,12 @@ from .Components.Subtile.Kernel import (
     localReadDTLInitCommonSwapVgpr, lraTileAssignment, lraTileAssignmentScaleSwizzled)
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.Subtile.SubtileDTVEmit import initDtvOffsets
+from .Components.Subtile.SubtileGREmit import (graTileAssignmentSplit, supportsDeferredBGRTileAssignment,
+                                               supportsGRTileAssignmentSplit)
 from .Components.Subtile.SubtileLdsBuffers import rotatesLdsBuffers, rotationSgprNames
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction, lsuEnabled
-from .Components.Subtile.SubtileScaleEmit import globalReadScaleSwizzledDTLInitCommonSgpr, graTileAssignmentScaleSwizzled, isOddScaleDim, oddScaleSchemes
+from .Components.Subtile.SubtileScaleEmit import (globalReadScaleSwizzledDTLInitCommonSgpr, graTileAssignmentScaleSwizzled,
+                                                   isOddScaleDim, modTileDim, oddScaleSchemes)
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
@@ -438,6 +441,11 @@ class StateValues:
   # MXFP8 subtile: the scale prologue (see KernelWriter.deferScalePrologue) is emitted in the
   # preloop, so the prologue must not emit it and the static grid must not advance NextTile.
   deferScalePrologue: bool               = False
+  # MXFP8 subtile (see KernelWriter.earlyWeightLoads): the first A tile's loads issue before
+  # the kernarg wait, so the prologue sinks the wait and the alpha short circuit into the
+  # persistent loop. The module is filled by the preloop scheduler with those loads.
+  earlyWeightLoads: bool                 = False
+  earlyWeightLoadsModule: object         = None
   # Diagnostic carried alongside overflowedResources == 9.
   rapStoreNeutralityMsg: str             = ""
   # the loop model: {tensorChar: θ rotation width W} that GIR names.  Empty off that path.
@@ -5927,6 +5935,158 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       return False
     return isPersistentDataParallel(kernel) and hasStaticAssignment(kernel)
 
+  def earlyWeightLoadsEnabled(self, kernel):
+    """Whether the first A (weight) tile's loads issue before the kernarg wait.
+
+    The loads need only kernel arguments the preload delivers: the sizes, the A address, the
+    workgroup mapping. The wait then sinks to where the first other argument is read, so the
+    argument load latency overlaps the weight loads. The set-up is the one deferScalePrologue
+    already requires, plus a pre-shuffled A, DirectToLds or DirectToVgpr, whose address code,
+    offsets and loads read nothing else, and a prologue that reads no argument before the A
+    address code. Anything the checks below cannot place is left on the unchanged path.
+    """
+    pt = kernel["ProblemType"]
+    if not self.deferScalePrologue(kernel) or kernel["NoTailLoop"]:
+      return False
+    # The flag lives in the StaggerU register, which is dead once the stagger code is off.
+    if self.states.staggerUCode:
+      return False
+    # The early loads are the preloop's stage-0 A loads, which only a prefetching kernel issues.
+    if kernel["PrefetchGlobalRead"] < 1:
+      return False
+    dtvA = kernel["DirectToVgprA"]
+    if kernel["DirectToVgprB"] or not (dtvA or kernel["DirectToLdsA"]):
+      return False
+    if kernel["enableTDMA"] or kernel["enableTDMB"] or kernel["ExpertSchedulingMode"] != 0:
+      return False
+    if pt["GroupedGemm"] or not pt["SupportUserArgs"] or not pt["StridedBatched"] \
+        or scaleAlphaSupportsDeviceScalar(pt["UseScaleAlphaVec"]):
+      return False
+    # Packed dimensions read their magic numbers in the prologue.
+    if kernel["PackedC0IdxChars"][:-1] or kernel["PackedC1IdxChars"][:-1]:
+      return False
+    if self.states.preloadScaleA or self.states.preloadScaleB or self.states.probeKernArgOffset >= 0 \
+        or clusterEnabled(kernel["ClusterDim"]):
+      return False
+    if dtvA and not self.earlyDirectToVgprAEligible(kernel):
+      return False
+    if not dtvA and not supportsGRTileAssignmentSplit(self.states.a.tileInfo, self.states.b.tileInfo):
+      return False
+    # The plain wait of defineAndResources is the one that sinks.
+    preloadedArgs = max(0, self.states.numSgprPreload - self.states.userArgsInfo.commonArgsNum)
+    if preloadedArgs > self.sgprs["Alpha"] - self.sgprs["SizesFree"]:
+      return False
+    return self.isKernArgPreloaded("SizesFree", 3) and self.isKernArgPreloaded("SizesSum") \
+        and self.isKernArgPreloaded("AddressA", 2)
+
+  def earlyDirectToVgprAEligible(self, kernel):
+    """Whether a direct-to-VGPR A can issue its first loads early, decided from the kernel's parameters alone.
+
+    The scheduler moves B's GR offset code to the top of the preloop, out of reach of the VGPRs the
+    early loads write, so that code must be B's alone and must not feed state checked before the
+    preloop exists: the "modtile" ownership of either operand registers its global read at that
+    check. LocalSplitU moves the A SRD after the address code, and a direct-to-VGPR scale reads
+    its own registers early. Those kernels keep the unchanged prologue.
+    """
+    if lsuEnabled(kernel) or kernel["DirectToVgprMXSA"] or kernel["DirectToVgprMXSB"]:
+      return False
+    if modTileDim(self, 0) is not None or modTileDim(self, 1) is not None:
+      return False
+    return supportsDeferredBGRTileAssignment(self.states.a.tileInfo, self.states.b.tileInfo)
+
+  def kernArgInflightSgprs(self):
+    """The SGPRs the kernarg loads still write until the wait: every argument the preload does not deliver."""
+    preloadedArgs = max(0, self.states.numSgprPreload - self.states.userArgsInfo.commonArgsNum)
+    first = self.sgprs["SizesFree"] + preloadedArgs
+    return range(first, self.sgprs["SizesFree"] + self.argLoader.getOffset() // self.states.bpr)
+
+  def checkClearOfInflightKernArgs(self, module):
+    """Raise when module writes an SGPR the kernarg loads still target, which the wait would race."""
+    window = self.kernArgInflightSgprs()
+    for inst in module.flatitems():
+      dst = getattr(inst, "dst", None)
+      if dst is None or dst.regType != "s" or dst.regName is not None:
+        continue
+      if any(reg in window for reg in range(dst.regIdx, dst.regIdx + dst.regNum)):
+        raise RuntimeError("early weight loads: %s writes in-flight kernarg SGPR s%u" % (inst.name, dst.regIdx))
+
+  def earlyWeightGate(self, kernel):
+    """Set the persistent flag that is 0 while the first tile may issue its weight loads early.
+
+    A named ArgType other than 0, a batch other than 1 and K < DepthU all need arguments that
+    have not arrived, or have no loads to issue, so they take the generic path. So does a null
+    A address: hipBLASLt accepts one when alpha is 0, and the generic path waits and
+    short-circuits alpha 0 before any load, so it never reads A. The flag
+    lives in the register of sgprStaggerU, which is dead without stagger code (see
+    earlyWeightLoadsEnabled), under its own name. Only the first
+    tile of a persistent loop issues early: the next tile's prologue would otherwise have to
+    keep clear of the previous tile's epilogue, and the loop has already hidden the argument
+    latency by then.
+    """
+    module = Module("earlyWeightGate")
+    module.addComment1("weight loads before the kernarg wait: the flag is 0 for a plain, single batch, K >= DepthU launch with A set")
+    module.add(RegSet("s", "sgprEarlyWeightPending", "sgprStaggerU"))
+    flag = sgpr("EarlyWeightPending")
+    with self.allocTmpSgpr(1, tag="earlyWeightGate_tmpSgpr") as tmp:
+      module.add(SAndB32(dst=flag, src0=sgpr("ArgType"), src1=hex(0xFF), comment="named ArgType domain, 0 for a plain gemm"))
+      module.add(SSubU32(dst=sgpr(tmp.idx), src0=sgpr("SizesFree+2"), src1=1, comment="batch - 1"))
+      module.add(SOrB32(dst=flag, src0=flag, src1=sgpr(tmp.idx), comment="0 iff ArgType 0 and one batch"))
+    module.add(SCmpGeU32(src0=sgpr("SizesSum"), src1=kernel["DepthU"], comment="K >= DepthU?"))
+    module.add(SCSelectB32(dst=flag, src0=flag, src1=1, comment="K < DepthU: no early loads"))
+    module.add(SCmpEQU64(src0=sgpr("AddressA", 2), src1=0, comment="null A (alpha 0): no early loads"))
+    module.add(SCSelectB32(dst=flag, src0=1, src1=flag, comment="null A: generic path waits and short-circuits alpha 0"))
+    return module
+
+  def earlyWeightBlock(self, kernel, tensorParametersA):
+    """The first tile's A address code and offsets, with the A loads ahead of the kernarg wait.
+
+    Returns that block and the GR offset code of B, which follows the wait. A direct-to-VGPR
+    A has no GR offsets of its own: its block builds the lane offsets of the loads, and B's code
+    is None because the scheduler builds it at the top of the preloop (see earlyDirectToVgprAEligible).
+
+    The flag selects between the early arm and the generic arm. The early arm's address code
+    skips the ArgType 3 and batch terms the gate has ruled out, and keeps the A stride in a
+    scratch SGPR because sgprStrideA0I lives in the window the kernarg loads still write.
+    The generic arm waits for the arguments itself, which later tiles find already done.
+    """
+    module = Module("earlyWeightBlock")
+    genericLabel = Label(self.labels.getNameInc("EarlyWeightGeneric"), "")
+    mergeLabel = Label(self.labels.getNameInc("EarlyWeightMerge"), "")
+    flag = sgpr("EarlyWeightPending")
+    module.add(SCmpEQU32(src0=flag, src1=0, comment="early weight loads pending?"))
+    module.add(SCBranchSCC0(labelName=genericLabel.getLabelName(), comment="not pending: generic path"))
+
+    # Checked out before the offsets are built, so their scratch SGPRs keep clear of it.
+    strideSgpr = self.sgprPool.checkOut(1, tag="earlyWeightBlock_strideA", preventOverflow=False)
+    atileInfo = self.states.a.tileInfo
+    if atileInfo.isDirectToVgpr:
+      offsetsA, offsetsB = initDtvOffsets(self, kernel, atileInfo, atileInfo.dtvOffsets), None
+    else:
+      offsetsA, offsetsB = graTileAssignmentSplit(self, kernel)
+    module.add(RegSet("s", "sgprStrideA0I", strideSgpr))
+    addressesA = self.graAddresses(kernel, tensorParametersA, singleBatch=True)
+    self.checkClearOfInflightKernArgs(addressesA)
+    self.checkClearOfInflightKernArgs(offsetsA)
+    assert strideSgpr not in self.kernArgInflightSgprs(), "the scratch stride is in the kernarg window"
+    module.add(addressesA)
+    module.add(deepcopy(offsetsA))
+    self.sgprPool.checkIn(strideSgpr)
+    # The scheduler puts the stage-0 A global reads here.
+    self.states.earlyWeightLoadsModule = Module("earlyWeightLoads")
+    module.add(self.states.earlyWeightLoadsModule)
+    module.add(RegSet("s", "sgprStrideA0I", "sgprStridesA", 0))
+    module.add(deepcopy(self.kernArgWaitModule))
+    module.add(self.alphaShortCircuit(kernel, self.labels.getNameInc("AlphaNonZero")))
+    module.add(SBranch(labelName=mergeLabel.getLabelName(), comment="skip the generic A path"))
+
+    module.add(genericLabel)
+    module.add(deepcopy(self.kernArgWaitModule))
+    module.add(self.alphaShortCircuit(kernel, self.labels.getNameInc("AlphaNonZero")))
+    module.add(self.graAddresses(kernel, tensorParametersA))
+    module.add(offsetsA)
+    module.add(mergeLabel)
+    return module, offsetsB
+
   def scaleGroupSpan(self, kernel):
     module = Module("scaleGroupSpan")
     # The scale GR steps one group per 32 rows of the free dim, so Strides<tc>
@@ -6021,15 +6181,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     module = Module("body")
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
     module.add(self.scalarPrefetchEnable(kernel))
+    self.states.earlyWeightLoads = self.earlyWeightLoadsEnabled(kernel)
+    self.states.earlyWeightLoadsModule = None
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
 
     # Initialize stream-k loop
     module.add(Component.PersistentLoop.find(self).initialize(self, kernel))
     if self.isPrefetchAcrossPersistentEnabled(kernel):
       module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=0, comment="PrefetchAcrossPersistent: not primed at kernel entry"))
+    if self.states.earlyWeightLoads:
+      module.add(self.earlyWeightGate(kernel))
 
     self.states.deferScalePrologue = self.deferScalePrologue(kernel)
     self._buildDeferredScalePrologue = None
+    self._buildDeferredGrOffsetsB = None
     # Swizzled layouts only; Solution.py rejects NoSwizzle under UseSubtileImpl.
     # TODO: Move this calculation to host-side?
     if (kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]) and kernel["UseSubtileImpl"] \
@@ -6103,9 +6268,34 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
 
     hasTDM = kernel["enableTDMA"] and kernel["enableTDMB"]
+    earlyWeights = self.states.earlyWeightLoads
+    earlyDtvA = earlyWeights and atileInfo.isDirectToVgpr
+    gprOffsetsB = None
+
+    def printTileInfo():
+      for tileInfo in [atileInfo, btileInfo, mxsatileInfo, mxsbtileInfo, dtileInfo]:
+        if tileInfo != None:
+          module.addComment0(str(tileInfo))
+
+    def allocOffsetRegisters():
+      for tileInfo in [atileInfo, btileInfo, mxsatileInfo, mxsbtileInfo]:
+        if tileInfo is None:
+          continue
+        tileInfo.allocOffsetRegisters(self, kernel)
+        module.addComment("Allocating v%s for %s GR"%(str(tileInfo.sharedVgprGROffset), tileInfo.tc))
+        module.addComment("Allocating v%s for %s LR"%(str(tileInfo.sharedVgprLROffset), tileInfo.tc))
+        module.addComment("Allocating v%s for %s LR Swap"%(str(tileInfo.sharedVgprLROffsetSwap), tileInfo.tc))
+
     module.addComment1("global read addresses: addresses a")
+    if earlyWeights:
+      # The A offsets land in the shared GR offset registers, so those are allocated first.
+      printTileInfo()
+      allocOffsetRegisters()
+      earlyBlock, gprOffsetsB = self.earlyWeightBlock(kernel, tensorParametersA)
+      module.add(earlyBlock)
     if not hasTDM:
-      module.add(self.graAddresses(kernel, tensorParametersA))
+      if not earlyWeights:
+        module.add(self.graAddresses(kernel, tensorParametersA))
       if kernel["ProblemType"]["MXBlockA"] and not self.states.deferScalePrologue:
         module.addComment1("global read addresses: addresses mxsa")
         module.add(self.graAddresses(kernel, tensorParametersA["MX"]))
@@ -6120,19 +6310,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # List of tiles that need to be read form
     readtileInfoList = [atileInfo, btileInfo, mxsatileInfo, mxsbtileInfo]
 
-    # Printout tile info
-    for tileInfo in [atileInfo, btileInfo, mxsatileInfo, mxsbtileInfo, dtileInfo]:
-      if tileInfo != None:
-        module.addComment0(str(tileInfo))
-
-    # Allocate registers for GR/LR
-    for tileInfo in [atileInfo, btileInfo, mxsatileInfo, mxsbtileInfo]:
-      if tileInfo is None:
-        continue
-      tileInfo.allocOffsetRegisters(self, kernel)
-      module.addComment("Allocating v%s for %s GR"%(str(tileInfo.sharedVgprGROffset), tileInfo.tc))
-      module.addComment("Allocating v%s for %s LR"%(str(tileInfo.sharedVgprLROffset), tileInfo.tc))
-      module.addComment("Allocating v%s for %s LR Swap"%(str(tileInfo.sharedVgprLROffsetSwap), tileInfo.tc))
+    if not earlyWeights:
+      printTileInfo()
+      # Allocate registers for GR/LR
+      allocOffsetRegisters()
     if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       self.states.a2aRowB = self.vgprPool.checkOut(1, tag="a2aRowB")
       self.states.a2aRowAdjB = []
@@ -6151,9 +6332,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(tdmGlobalOffsetSubtile(self, kernel, tensorParametersB))
       module.add(initTDMDescriptorSubtile(self, kernel, tensorParametersB))
     if not hasTDM:
-      module.add(graTileAssignment(self, kernel))
+      if earlyDtvA:
+        # B's offsets are built behind the early A loads, whose destination registers they must not touch.
+        self._buildDeferredGrOffsetsB = lambda: graTileAssignment(self, kernel)
+      else:
+        module.add(gprOffsetsB if earlyWeights else graTileAssignment(self, kernel))
       module.add(emitLsuGroupKOffset(self, kernel))
-    if atileInfo.isDirectToVgpr:
+    if atileInfo.isDirectToVgpr and not earlyWeights:
       module.add(initDtvOffsets(self, kernel, atileInfo, atileInfo.dtvOffsets))
 
     # Pre-loop scheduling (Change A): the A/B and scale LDS read-address setup

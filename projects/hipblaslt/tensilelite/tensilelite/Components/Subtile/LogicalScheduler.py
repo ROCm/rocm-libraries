@@ -9484,6 +9484,28 @@ class LogicalScheduler:
                              comment="K < DepthU: skip scale GR, still run initC")]))
         em_list[scaleIdx:scaleIdx] = spliced
 
+    def _takeEarlyWeightLoads(self, em_list):
+        """Remove the stage-0 A global reads from the preloop and return their instructions.
+
+        They are the leading run of global reads: the prologue has already issued a copy ahead
+        of the kernarg wait, and the generic path issues the original behind the same checks
+        as before. Both leave the A reads ahead of the B reads in the queue, which the
+        vmcnt counts the later waits use rely on.
+        """
+        gr = [(i, em) for i, em in enumerate(em_list) if em.opType == 'gr']
+        stage0A = []
+        for i, em in gr:
+            if em.source.tensor != 'A' or em.source.mtIteration != 0:
+                break
+            stage0A.append(i)
+        assert stage0A and stage0A == list(range(stage0A[0], stage0A[-1] + 1)), \
+            "the stage-0 A global reads are not one run"
+        assert gr[len(stage0A)][1].source.tensor == 'B', \
+            "the stage-0 A global reads are not followed by the B global reads"
+        taken = em_list[stage0A[0]:stage0A[-1] + 1]
+        del em_list[stage0A[0]:stage0A[-1] + 1]
+        return [inst for em in taken for inst in em.instructions]
+
     def _preloopSpliceIndex(self, em_list, jumpedOverByNll=False) -> int:
         """Index before which state needed on every preloop path is spliced.
 
@@ -9530,12 +9552,22 @@ class LogicalScheduler:
             # Alpha-zero nonowners already wait and bypass this preloop entirely.
             module.add(subtileClusterBarrierWait(writer, kernel))
         _mxf4 = isMxf4SubtilePath(kernel)
+        # B's GR offsets, deferred by an early direct-to-VGPR A load. They come first so that every path
+        # has them, including K < DepthU, whose tail still reads B through them.
+        buildGrOffsetsB = getattr(writer, "_buildDeferredGrOffsetsB", None)
+        if buildGrOffsetsB is not None:
+            module.add(self._buildLraOnIdleTiles(writer, buildGrOffsetsB))
 
         skipGRLabel = Label("SkipPreloop" if _mxf4 else "SkipPreloopGR", "")
         scaleSetupLabel = Label("PreloopScaleSetup", "")
         buildScale = getattr(writer, "_buildDeferredScalePrologue", None)
         preloopEndLabel = Label("PreloopEnd", "")
         skipGRForTail = (not kernel["NoTailLoop"]) and self.config.pgr >= 1
+        earlyWeights = getattr(writer.states, "earlyWeightLoads", False)
+        assert not earlyWeights or (skipGRForTail and not _mxf4), \
+            "early weight loads need a preloop with a K < DepthU split"
+        genericWeightLabel = Label("PreloopGenericWeightLoads", "")
+        weightsDoneLabel = Label("PreloopWeightLoadsDone", "")
         if skipGRForTail:
             if _mxf4:
                 module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0,
@@ -9546,6 +9578,9 @@ class LogicalScheduler:
                 # The deferred scale prologue sits behind the stage-0 A/B loads and a K < DepthU
                 # launch still has to run it.
                 skipTarget = skipGRLabel if buildScale is None else scaleSetupLabel
+                if earlyWeights:
+                    assert buildScale is not None, "early weight loads need the deferred scale prologue"
+                    module.add(self._earlyWeightPreloopHead(scaleSetupLabel, genericWeightLabel, weightsDoneLabel))
                 module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0,
                                      comment="K < DepthU? skip prefetch GR to initC"))
                 module.add(SCBranchSCC1(labelName=skipTarget.getLabelName(),
@@ -9847,11 +9882,54 @@ class LogicalScheduler:
                 instructions=[writer.a2aPrefetchSegment(kernel, writer.tPA, writer.tPB, 1,
                                                         Label("SkipToNLL", ""))]))
 
+        if earlyWeights:
+            module.add(self._issueEarlyWeightLoads(writer, preloop_emitted[0][0], weightsDoneLabel))
         preloop = self._emitLoop(writer, kernel, "PRELOOP",
                                  preloop_emitted, schedule=False)
         self._preloopSchedule = preloop
         module.add(preloop)
         return module
+
+    def _earlyWeightPreloopHead(self, scaleSetupLabel, genericWeightLabel, weightsDoneLabel):
+        """Route the preloop by whether the prologue already issued the first A loads.
+
+        A launch with no loop to run (K < DepthU or Alpha == 0) drains them, so nothing lands
+        into LDS behind the code that follows. The flag then reads as spent, so later tiles
+        of a persistent loop take the generic path.
+        """
+        from rocisa.code import Module
+        from rocisa.instruction import SCmpEQU32, SCBranchSCC0, SBranch, SMovB32, SWaitCnt
+        from rocisa.container import sgpr
+        module = Module("EarlyWeightPreloopHead")
+        flag = sgpr("EarlyWeightPending")
+        module.add(SCmpEQU32(src0=flag, src1=0, comment="first A loads issued before the kernarg wait?"))
+        module.add(SCBranchSCC0(labelName=genericWeightLabel.getLabelName(), comment="no: issue them below"))
+        module.add(SMovB32(dst=flag, src=1, comment="spent: later tiles take the generic path"))
+        module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0, comment="no loop to run?"))
+        module.add(SCBranchSCC0(labelName=weightsDoneLabel.getLabelName(), comment="loop: go on with the B loads"))
+        module.add(SWaitCnt(vlcnt=0, dscnt=-1, vscnt=-1, comment="no loop: drain the early A loads"))
+        module.add(SBranch(labelName=scaleSetupLabel.getLabelName(), comment="K < DepthU or Alpha == 0: skip prefetch GR, still run initC"))
+        module.add(genericWeightLabel)
+        return module
+
+    def _issueEarlyWeightLoads(self, writer, em_list, weightsDoneLabel):
+        """Hand the stage-0 A loads to the prologue's early arm and keep them for the generic arm."""
+        from rocisa.code import Module
+        loads = self._takeEarlyWeightLoads(em_list)
+        early = writer.states.earlyWeightLoadsModule
+        assert early is not None and not early.items(), "the early weight load slot is missing or full"
+        for inst in loads:
+            early.add(copy.deepcopy(inst))
+        # Neither arm's loads are in the PRELOOP region the wait resolver walks.
+        self._earlyWeightLoadsModel = Module("EarlyWeightLoadsModel")
+        for inst in loads:
+            self._earlyWeightLoadsModel.add(copy.deepcopy(inst))
+        generic = Module("GenericWeightLoads")
+        generic.addComment0("generic path: first A loads")
+        for inst in loads:
+            generic.add(inst)
+        generic.add(weightsDoneLabel)
+        return generic
 
     def _emitMainloopPhase(self, writer, kernel, plsin, isGfx1250, exitLabels):
         """Emit the unrolled main loop: one body copy per unroll, each with its exit.
@@ -10309,6 +10387,7 @@ class LogicalScheduler:
             _BodySequence, checkDirectToVgprKeepsLiveA, checkDirectToVgprLoadsRetireBeforeUse,
             checkDirectToVgprReuseGap)
         regions = self._dtv_bodies(module)
+        regions = self._withEarlyWeightLoads(regions)
         flat = {name: flattenBody(region) for name, region in regions.items()}
         self._checkLoadSkippingOnlyInPreloop(flat)
         # Each route out of a preloop with guarded waits is walked as the run it takes.
@@ -10345,6 +10424,19 @@ class LogicalScheduler:
         tail = preloopTailSegment(flat["PRELOOP"])
         self._dtvTailEntryPaths += [[("PRELOOP@TAIL", _BodySequence("PRELOOP@TAIL", run))]
                                     for run in loadSkippingRuns(tail)]
+
+    def _withEarlyWeightLoads(self, regions):
+        """regions with the early A loads in front of the preloop, where both arms leave them in the queue.
+
+        The prologue's copy and the generic arm's copy both sit ahead of the PRELOOP region, and
+        no other load issues between them and it, so the loads that fill the A registers the
+        waits resolve are those of the head of the region on every path.
+        """
+        from .ScheduleChecks import _BodySequence
+        model = getattr(self, "_earlyWeightLoadsModel", None)
+        if model is None:
+            return regions
+        return {**regions, "PRELOOP": _BodySequence("PRELOOP", [model, regions["PRELOOP"]])}
 
     @staticmethod
     def _checkLoadSkippingOnlyInPreloop(flat):

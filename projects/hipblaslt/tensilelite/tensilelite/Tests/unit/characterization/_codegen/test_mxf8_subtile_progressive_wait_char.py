@@ -121,14 +121,22 @@ def _index(lines, predicate, start=0):
 
 
 def _prologue(asm):
-    """The pre-loop prefetch loads, the main loop's loads and the first wait after the prefetch."""
+    """The pre-loop prefetch loads, the main loop's loads and the first wait after the prefetch.
+
+    A kernel that issues its first A loads before the kernarg wait keeps the generic copy of them
+    ahead of the PRELOOP region, behind the label the early path skips.
+    """
     lines = asm.split("\n")
     pre = _index(lines, lambda line: "PRELOOP start" in line)
     skip = _index(lines, lambda line: line.startswith("label_SkipPreloopGR:"), pre)
     first_wait = _index(lines, lambda line: _VMCNT.match(line), skip)
     loop = _index(lines, lambda line: line.startswith("label_LoopBeginL:"), skip)
     loop_end = _index(lines, lambda line: "label_LoopBeginL" in line and "s_cbranch" in line, loop)
-    return lines, _loads(lines, pre, skip), _loads(lines, loop, loop_end), skip, first_wait
+    prefetch = _loads(lines, pre, skip)
+    generic = next((i for i in range(pre) if lines[i].startswith("label_PreloopGenericWeightLoads:")), None)
+    if generic is not None:
+        prefetch = _loads(lines, generic, pre) + prefetch
+    return lines, prefetch, _loads(lines, loop, loop_end), skip, first_wait
 
 
 def _guaranteed_hoisted_loads(lines, begin, end):
