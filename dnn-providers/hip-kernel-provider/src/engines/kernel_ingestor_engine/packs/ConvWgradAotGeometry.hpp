@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -408,6 +409,25 @@ inline bool castsFp32Dw(const DirectInstance& instance)
 {
     return instance.variant == DirectVariant::DIRECT_WGRAD_TILED && !instance.dw16
            && !instance.slab;
+}
+
+/// Whether @p instance sums each dW element of @p p in too few fp32 chains for the 16-bit
+/// tolerance: a one_split tile adds all N * Ho * Wo products into one partial sum per wave
+/// group (qGroups), whose worst error is about 1e-8 * terms / sqrt(chains) for zero-mean
+/// unit operands. The bound is conv3d_wgrad::accurate's: the error stays under 3/4 of the
+/// 1e-3 absolute tolerance. Instances that split the reduction have more chains and are not
+/// limited here.
+inline bool chainsTooLong(const DirectInstance& instance, const Problem& p, const Geometry& g)
+{
+    constexpr double MAX_TERMS = 75000.0;
+    if(instance.variant != DirectVariant::DIRECT_WGRAD_TILED || !instance.oneSplit)
+    {
+        return false;
+    }
+    const auto terms
+        = static_cast<double>(p.n) * static_cast<double>(g.ho) * static_cast<double>(g.wo);
+    const auto chains = static_cast<double>(std::max<int64_t>(1, instance.qGroups));
+    return terms / std::sqrt(chains) > MAX_TERMS;
 }
 
 /// The slab fold's slices for @p parts slabs (benchmarks/common/direct_kernel_sweep.py's

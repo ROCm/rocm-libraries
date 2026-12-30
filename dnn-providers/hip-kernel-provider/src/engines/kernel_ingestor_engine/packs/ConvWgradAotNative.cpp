@@ -701,6 +701,13 @@ std::optional<StagedPlan> aotKernelPlanAs(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
+    // A folded volume reduces over N * planes images, far past the 2-D batches the one-split
+    // instances are meant for. 2-D graphs keep their serving set.
+    if(matched.depth.planes != 1 && prepared.instance->direct
+       && wgrad::chainsTooLong(*prepared.instance->direct, matched.problem, matched.geometry))
+    {
+        return std::nullopt;
+    }
     auto plan = wgrad::instancePlan(matched.problem, *prepared.instance);
     // A batch past the i32 kernel ABI: the instance's plan on its batch slices.
     const auto sliceImages = wgrad::batchSliceImages(matched.problem);

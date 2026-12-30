@@ -1423,4 +1423,26 @@ TEST(TestGfx950ConvWgradGeometry, SingleStageSplitKAtDegreeOneStillZeroesDw)
     }
 }
 
+// A one_split tile sums N * Ho * Wo products per wave group: 1e-8 * terms / sqrt(groups) must
+// stay under the 16-bit tolerance.
+TEST(TestGfx950ConvWgradGeometry, OneSplitChainsAreBoundedByTheirLength)
+{
+    const wgrad::Problem volume{64, 56, 56, 64, 144, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const auto geometry = wgrad::deriveGeometry(volume);
+    ASSERT_TRUE(geometry.has_value());
+    wgrad::DirectInstance instance;
+    instance.variant = wgrad::DirectVariant::DIRECT_WGRAD_TILED;
+    instance.oneSplit = true;
+    EXPECT_TRUE(wgrad::chainsTooLong(instance, volume, *geometry));
+    instance.qGroups = 4;
+    EXPECT_TRUE(wgrad::chainsTooLong(instance, volume, *geometry));
+    auto shorter = volume;
+    shorter.n = 32;
+    EXPECT_FALSE(wgrad::chainsTooLong(instance, shorter, *geometry));
+    instance.qGroups = 1;
+    EXPECT_TRUE(wgrad::chainsTooLong(instance, shorter, *geometry));
+    instance.oneSplit = false;
+    EXPECT_FALSE(wgrad::chainsTooLong(instance, volume, *geometry));
+}
+
 } // namespace
