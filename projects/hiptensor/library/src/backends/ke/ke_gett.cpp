@@ -27,6 +27,7 @@
 // The direct contraction planner of the KE backend (see ke_gett.hpp).
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -439,6 +440,21 @@ namespace hiptensor
                 }
             }
 
+            // Launches a planned contraction with the arguments `args` (the plan's, with the
+            // buffers and scales of the run).
+            hiptensorStatus_t
+                launchPlanned(GettPlan const& plan, GettArgs const& args, hipStream_t stream)
+            {
+                if(plan.tiles == 0 || plan.batches == 0)
+                {
+                    return HIPTENSOR_STATUS_SUCCESS;
+                }
+                return launchGett(args, plan.variant, plan.tiles, plan.batches, stream)
+                               == hipSuccess
+                           ? HIPTENSOR_STATUS_SUCCESS
+                           : HIPTENSOR_STATUS_HIP_ERROR;
+            }
+
             class GettPrepared final : public IPrepared
             {
             public:
@@ -487,14 +503,7 @@ namespace hiptensor
                     {
                         return HIPTENSOR_STATUS_NOT_INITIALIZED;
                     }
-                    if(mPlan.tiles == 0 || mPlan.batches == 0)
-                    {
-                        return HIPTENSOR_STATUS_SUCCESS;
-                    }
-                    return launchGett(args, mPlan.variant, mPlan.tiles, mPlan.batches, cfg.stream)
-                                   == hipSuccess
-                               ? HIPTENSOR_STATUS_SUCCESS
-                               : HIPTENSOR_STATUS_HIP_ERROR;
+                    return launchPlanned(mPlan, args, cfg.stream);
                 }
 
             private:
@@ -545,6 +554,240 @@ namespace hiptensor
             private:
                 KernelId mId;
             };
+
+            // ------------------------------------------------------------ trinary contraction
+
+            constexpr uint64_t kWorkAlign = 256;
+
+            // The intermediate T = opA(A) * opB(B) of a trinary contraction as hipTensor defines
+            // it (hiptensor_contraction.cpp: computeTrinaryContractionIntermediateModes): the
+            // modes of A that the first step does not contract, in A's order, then the modes of B
+            // that A does not have; E's data type; packed strides. A mode of A and B that neither
+            // C nor E has is contracted by the first step.
+            TensorArg intermediateOf(Problem const& p)
+            {
+                auto const& A   = p.t[0];
+                auto const& B   = p.t[1];
+                auto const& C   = p.t[2];
+                auto const& E   = p.t[4];
+                auto        has = [](TensorArg const& t, int32_t m) {
+                    return std::find(t.modes.begin(), t.modes.end(), m) != t.modes.end();
+                };
+                auto contracted
+                    = [&](int32_t m) { return has(A, m) && has(B, m) && !has(C, m) && !has(E, m); };
+                TensorArg T;
+                T.present        = true;
+                T.type           = E.type;
+                T.alignmentBytes = static_cast<uint32_t>(kWorkAlign);
+                int64_t stride   = 1;
+                auto    add      = [&](int32_t mode, int64_t extent) {
+                    T.modes.push_back(mode);
+                    T.extents.push_back(extent);
+                    T.strides.push_back(stride);
+                    stride
+                        = extent > 0 && stride > INT64_MAX / extent ? INT64_MAX : stride * extent;
+                };
+                for(int i = 0; i < A.numModes(); i++)
+                {
+                    if(!contracted(A.modes[i]))
+                    {
+                        add(A.modes[i], A.extents[i]);
+                    }
+                }
+                for(int i = 0; i < B.numModes(); i++)
+                {
+                    if(!has(A, B.modes[i]) && !contracted(B.modes[i]))
+                    {
+                        add(B.modes[i], B.extents[i]);
+                    }
+                }
+                return T;
+            }
+
+            // A trinary contraction E = alpha * opA(A) * opB(B) * opC(C) + beta * opD(D) as two
+            // direct contractions: T = opA(A) * opB(B) at the start of the workspace, then
+            // E = alpha * T * opC(C) + beta * opD(D).
+            struct TrinaryPlan
+            {
+                GettPlan first;
+                GettPlan second;
+                uint64_t workspace = 0; // T's bytes, aligned
+            };
+
+            bool planTrinary(Problem const& p, TrinaryPlan& plan, std::string& reason)
+            {
+                if(p.kind != OpKind::ContractionTrinary)
+                {
+                    reason = "not a trinary contraction";
+                    return false;
+                }
+                auto const &A = p.t[0], &B = p.t[1], &C = p.t[2], &E = p.t[4];
+                if(!A.present || !B.present || !C.present || !E.present)
+                {
+                    reason = "trinary contraction tensors missing";
+                    return false;
+                }
+                auto const     T  = intermediateOf(p);
+                uint64_t const es = hiptensorDataTypeSize(E.type);
+                uint64_t       n  = 1;
+                for(auto e : T.extents)
+                {
+                    if(e > 1 && n > UINT64_MAX / 2 / es / uint64_t(e))
+                    {
+                        reason = "the intermediate T = A * B of the trinary contraction is too "
+                                 "large";
+                        return false;
+                    }
+                    n *= uint64_t(std::max<int64_t>(e, 0));
+                }
+
+                Problem first  = p;
+                first.kind     = OpKind::Contraction;
+                first.t        = {A, B, TensorArg{}, T, TensorArg{}};
+                Problem second = p;
+                second.kind    = OpKind::Contraction;
+                second.t       = {T, C, p.t[3], E, TensorArg{}};
+                std::string why;
+                if(!planGett(first, plan.first, why))
+                {
+                    reason = "step 1 (T = A * B) of the trinary contraction: " + why;
+                    return false;
+                }
+                if(!planGett(second, plan.second, why))
+                {
+                    reason = "step 2 (E = alpha * T * C + beta * D) of the trinary contraction: "
+                             + why;
+                    return false;
+                }
+                plan.workspace = (n * es + kWorkAlign - 1) / kWorkAlign * kWorkAlign;
+                return true;
+            }
+
+            class TrinaryPrepared final : public IPrepared
+            {
+            public:
+                explicit TrinaryPrepared(TrinaryPlan plan)
+                    : mPlan(std::move(plan))
+                    , mId(makeKernelId("ke-trinary[" + specKey(mPlan.first) + "]["
+                                       + specKey(mPlan.second) + "]"))
+                {
+                }
+
+                KernelId const& kernelId() const override
+                {
+                    return mId;
+                }
+
+                uint64_t workspaceSize() const override
+                {
+                    return mPlan.workspace;
+                }
+
+                hiptensorStatus_t run(PlanContext const&  context,
+                                      Scalars const&      scalars,
+                                      Buffers const&      buffers,
+                                      void*               workspace,
+                                      uint64_t            workspaceSize,
+                                      LaunchConfig const& cfg) const override
+                {
+                    bool const hasD = mPlan.second.hasC;
+                    if(scalars.alpha == nullptr || (hasD && scalars.beta == nullptr))
+                    {
+                        return HIPTENSOR_STATUS_INVALID_VALUE;
+                    }
+                    GettArgs second = mPlan.second.args;
+                    readScalar(scalars.alpha, mPlan.second.scalarType, second.alpha);
+                    if(hasD)
+                    {
+                        readScalar(scalars.beta, mPlan.second.scalarType, second.beta);
+                    }
+                    bool const alphaLive = second.alpha[0] != 0.0 || second.alpha[1] != 0.0;
+                    bool const betaLive  = second.beta[0] != 0.0 || second.beta[1] != 0.0;
+                    // the API's checks (as for the other backends): A, B, C and E; D when read
+                    if(buffers.A == nullptr || buffers.B == nullptr || buffers.C == nullptr
+                       || buffers.out == nullptr || (betaLive && buffers.D == nullptr))
+                    {
+                        return HIPTENSOR_STATUS_INVALID_VALUE;
+                    }
+                    if(workspaceSize < mPlan.workspace)
+                    {
+                        return HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE;
+                    }
+                    if(mPlan.workspace > 0 && workspace == nullptr)
+                    {
+                        return HIPTENSOR_STATUS_INVALID_VALUE;
+                    }
+                    // T is not read when alpha is zero
+                    if(alphaLive)
+                    {
+                        GettArgs first = mPlan.first.args;
+                        first.alpha[0] = 1.0;
+                        first.A        = buffers.A;
+                        first.B        = buffers.B;
+                        first.D        = workspace;
+                        if(auto status = launchPlanned(mPlan.first, first, cfg.stream);
+                           status != HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            return status;
+                        }
+                    }
+                    second.A = workspace;
+                    second.B = buffers.C;
+                    second.C = buffers.D;
+                    second.D = buffers.out;
+                    return launchPlanned(mPlan.second, second, cfg.stream);
+                }
+
+            private:
+                TrinaryPlan mPlan;
+                KernelId    mId;
+            };
+
+            class TrinarySolution final : public ISolution
+            {
+            public:
+                TrinarySolution()
+                    : mId(makeKernelId("ke-trinary"))
+                {
+                }
+
+                KernelId const& id() const override
+                {
+                    return mId;
+                }
+
+                Verdict admits(Problem const& problem) const override
+                {
+                    TrinaryPlan plan;
+                    Verdict     verdict;
+                    verdict.admits = planTrinary(problem, plan, verdict.reason);
+                    return verdict;
+                }
+
+                uint64_t workspaceSize(Problem const& problem) const override
+                {
+                    TrinaryPlan plan;
+                    std::string reason;
+                    return planTrinary(problem, plan, reason) ? plan.workspace : 0;
+                }
+
+                hiptensorStatus_t prepare(Problem const&              problem,
+                                          PlanContext const&          context,
+                                          std::unique_ptr<IPrepared>& out) const override
+                {
+                    TrinaryPlan plan;
+                    std::string reason;
+                    if(!planTrinary(problem, plan, reason))
+                    {
+                        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+                    }
+                    out = std::make_unique<TrinaryPrepared>(std::move(plan));
+                    return HIPTENSOR_STATUS_SUCCESS;
+                }
+
+            private:
+                KernelId mId;
+            };
         } // namespace
 
         char const* gettAtomFamily(std::string const& arch, GettKind kind)
@@ -569,6 +812,11 @@ namespace hiptensor
         std::unique_ptr<ISolution> makeGettSolution()
         {
             return std::make_unique<GettSolution>();
+        }
+
+        std::unique_ptr<ISolution> makeTrinarySolution()
+        {
+            return std::make_unique<TrinarySolution>();
         }
     } // namespace ke
 } // namespace hiptensor

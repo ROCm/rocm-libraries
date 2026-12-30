@@ -27,8 +27,7 @@
 // The KE backend: hipTensor's own kernel engine. Its kernels are HIP C++ templates compiled into
 // the library for every target of GPU_TARGETS (device/), selected and parametrized on the host at
 // plan creation. Select it with HIPTENSOR_BACKEND=ke. It serves permutations, elementwise
-// binary and trinary operations, reductions and contractions so far; it declines trinary
-// contractions, which the fallback backend then serves.
+// binary and trinary operations, reductions, contractions and trinary contractions.
 
 #ifndef HIPTENSOR_BACKENDS_KE_KE_BACKEND_HPP
 #define HIPTENSOR_BACKENDS_KE_KE_BACKEND_HPP
