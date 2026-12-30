@@ -1192,15 +1192,27 @@ class ORIGAMI_EXPORT hardware_t {
    */
   static constexpr size_t get_vector_fma_per_clk_per_cu(architecture_t arch,
                                                         data_type_t dtype) noexcept {
-    if (arch == architecture_t::gfx1250 || arch == architecture_t::gfx1251 ||
-        arch == architecture_t::Count)
-      return 0;
+    size_t f64_divisor = 0;
+    switch (arch) {
+      case architecture_t::gfx90a:
+      case architecture_t::gfx942:
+      case architecture_t::gfx950: f64_divisor = 1; break;
+      case architecture_t::gfx1200:
+      case architecture_t::gfx1201:
+      case architecture_t::gfx1170:
+      case architecture_t::gfx1171:
+      case architecture_t::gfx1100:
+      case architecture_t::gfx1101:
+      case architecture_t::gfx1150:
+      case architecture_t::gfx1151:
+      case architecture_t::gfx1152:
+      case architecture_t::gfx1153: f64_divisor = 16; break;
+      default: return 0;
+    }
     const size_t f32 = get_simds_per_cu(arch) * get_simd_lanes(arch);
-    const bool cdna  = arch == architecture_t::gfx90a || arch == architecture_t::gfx942 ||
-                      arch == architecture_t::gfx950;
     switch (dtype) {
       case data_type_t::Float: return f32;
-      case data_type_t::Double: return cdna ? f32 : f32 / 16;
+      case data_type_t::Double: return f32 / f64_divisor;
       default: return 0;
     }
   }

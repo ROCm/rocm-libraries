@@ -96,10 +96,14 @@ TEST_CASE("Vector FMA: per-CU rates", "[gemm][vector_fma]") {
   // RDNA: 2 SIMD32 per CU; f64 at 1/16 of f32.
   for (auto arch : {arch_t::gfx1100,
                     arch_t::gfx1101,
+                    arch_t::gfx1150,
                     arch_t::gfx1151,
+                    arch_t::gfx1152,
+                    arch_t::gfx1153,
+                    arch_t::gfx1170,
+                    arch_t::gfx1171,
                     arch_t::gfx1200,
-                    arch_t::gfx1201,
-                    arch_t::gfx1170}) {
+                    arch_t::gfx1201}) {
     REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch, data_type_t::Float) == 64);
     REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch, data_type_t::Double) == 4);
   }
@@ -110,6 +114,7 @@ TEST_CASE("Vector FMA: per-CU rates", "[gemm][vector_fma]") {
   }
   REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::gfx1250, data_type_t::Float) == 0);
   REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::gfx1251, data_type_t::Double) == 0);
+  REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::Count, data_type_t::Float) == 0);
   REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::gfx1201, data_type_t::Half) == 0);
   REQUIRE(hw::get_vector_fma_per_clk_per_cu(arch_t::gfx1201, data_type_t::BFloat16) == 0);
 }
