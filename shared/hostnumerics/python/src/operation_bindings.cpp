@@ -2,22 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 #include <nanobind/stl/optional.h>
-#include <nanobind/stl/set.h>
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
-#include <roc/hostnumerics/index_range.hpp>
 #include <roc/hostnumerics/validation.hpp>
 
 #include "bindings.hpp"
+#include "selected_indices.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -58,19 +56,6 @@ ActivationFunction activationFunction(Activation activation, double parameter0, 
     throw std::runtime_error("Unsupported Python activation.");
 }
 
-using EpilogueIndices = nb::typed<nb::iterable, size_t>;
-
-template <typename Operation>
-auto withEpilogueSelection(const EpilogueIndices& indices, Operation operation) {
-    if (nb::isinstance<IndexRange>(indices)) return operation(nb::cast<const IndexRange&>(indices));
-
-    // A variant caster can retry a conversion after consuming part of an iterator.
-    std::set<size_t> selected;
-    if (!nb::try_cast(indices, selected))
-        throw nb::type_error("Explicit indices must be nonnegative integers.");
-    return operation(selected);
-}
-
 EpilogueOptions epilogueOptions(ScalarType computeType, const std::optional<Tensor>& bias,
                                 Activation activation, ActivationApplication activationApplication,
                                 const std::optional<Tensor>& auxiliaryInput,
@@ -106,7 +91,7 @@ EpilogueOutputs referenceEpilogueOwned(
     std::optional<ScalarType> auxiliaryOutputType, const std::optional<Tensor>& gateResidual,
     nb::handle outputScale, nb::handle auxiliaryScale, nb::handle activationParameter0,
     nb::handle activationParameter1, OutputConversion outputConversion, bool includeRawOutput,
-    bool includeAmax, const EpilogueIndices& indices, const Order& order,
+    bool includeAmax, const SelectedIndices& indices, const Order& order,
     OutputConversion auxiliaryOutputConversion, std::vector<Tensor> inputScaleFactors,
     nb::handle inputScale, const std::optional<Tensor>& addend, nb::handle addendScale) {
     const auto options = epilogueOptions(
@@ -118,7 +103,7 @@ EpilogueOutputs referenceEpilogueOwned(
         .rawOutput = includeRawOutput ? std::optional(computeType) : std::nullopt,
         .auxiliaryOutput = auxiliaryOutputType,
         .amax = includeAmax ? std::optional(computeType) : std::nullopt};
-    return withEpilogueSelection(indices, [&](const auto& selected) {
+    return withSelectedIndices(indices, [&](const auto& selected) {
         return referenceEpilogue(input, types, options, selected, order);
     });
 }
@@ -131,7 +116,7 @@ void referenceEpilogueIntoBound(
     std::optional<Tensor> auxiliaryOutput, const std::optional<Tensor>& gateResidual,
     nb::handle outputScale, nb::handle auxiliaryScale, nb::handle activationParameter0,
     nb::handle activationParameter1, OutputConversion outputConversion, std::optional<Tensor> amax,
-    bool accumulateAmax, const EpilogueIndices& indices, const Order& order,
+    bool accumulateAmax, const SelectedIndices& indices, const Order& order,
     OutputConversion auxiliaryOutputConversion, std::vector<Tensor> inputScaleFactors,
     nb::handle inputScale, const std::optional<Tensor>& addend, nb::handle addendScale) {
     auto options = epilogueOptions(
@@ -143,7 +128,7 @@ void referenceEpilogueIntoBound(
                             .rawOutput = std::move(rawOutput),
                             .auxiliaryOutput = std::move(auxiliaryOutput),
                             .amax = std::move(amax)};
-    withEpilogueSelection(indices, [&](const auto& selected) {
+    withSelectedIndices(indices, [&](const auto& selected) {
         referenceEpilogueInto(input, std::move(outputs), options, selected, order);
     });
 }

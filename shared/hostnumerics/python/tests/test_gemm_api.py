@@ -23,6 +23,33 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
         with self.assertRaises(TypeError):
             native._MatmulOptions()
 
+    def test_sampled_matmul_consumes_indices_once_before_writing(self):
+        operand = hv.copy_from_numpy(np.ones((2, 2)), layout="compact")
+        output = hv.copy_from_numpy(np.full((2, 2), -99.0), layout="compact")
+
+        def run(indices):
+            hv.matmul_into(
+                operand,
+                operand,
+                output,
+                hv.ScalarType.Float64,
+                compute_type_a=None,
+                compute_type_b=None,
+                math_mode=hv.MathMode.Default,
+                accumulation_rounding=hv.AccumulationRounding.TypeDefault,
+                conjugate_a=False,
+                conjugate_b=False,
+                backend=hv.GemmBackend.Blocked,
+                indices=indices,
+                index_order=hv.LastDimensionFastest(),
+            )
+
+        run(iter([0, 2]))
+        self.assertEqual(output.values, [2, -99, 2, -99])
+        with self.assertRaisesRegex(TypeError, "nonnegative integers"):
+            run(iter([1, -1, 3]))
+        self.assertEqual(output.values, [2, -99, 2, -99])
+
     def test_gemm_accepts_owned_inputs_and_scaling_tensors(self):
         a_values = np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
         b_values = np.asarray([[5.0, 6.0], [7.0, 8.0]], dtype=np.float32)

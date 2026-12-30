@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 #include <nanobind/stl/optional.h>
-#include <nanobind/stl/set.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -15,6 +14,7 @@
 #include <roc/hostnumerics/permutation.hpp>
 
 #include "bindings.hpp"
+#include "selected_indices.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -142,29 +142,19 @@ void registerComparisonBindings(nb::module_& module) {
     module.def(
         "compare",
         [](const Tensor& observed, const Tensor& expected, const ComparisonOptions& options,
-           const IndexRange& indices, const Permutation& order) {
-            return compare(observed, expected, options, indices, order);
+           const SelectedIndices& indices, const Permutation& order) {
+            return withSelectedIndices(indices, [&](const auto& selected) {
+                return compare(observed, expected, options, selected, order);
+            });
         },
         "observed"_a, "expected"_a, "options"_a, "indices"_a, "index_order"_a);
     module.def(
         "compare",
         [](const Tensor& observed, const Tensor& expected, const ComparisonOptions& options,
-           const IndexRange& indices, const LastDimensionFastest& order) {
-            return compare(observed, expected, options, indices, order);
-        },
-        "observed"_a, "expected"_a, "options"_a, "indices"_a, "index_order"_a);
-    module.def(
-        "compare",
-        [](const Tensor& observed, const Tensor& expected, const ComparisonOptions& options,
-           const std::set<size_t>& indices, const Permutation& order) {
-            return compare(observed, expected, options, indices, order);
-        },
-        "observed"_a, "expected"_a, "options"_a, "indices"_a, "index_order"_a);
-    module.def(
-        "compare",
-        [](const Tensor& observed, const Tensor& expected, const ComparisonOptions& options,
-           const std::set<size_t>& indices, const LastDimensionFastest& order) {
-            return compare(observed, expected, options, indices, order);
+           const SelectedIndices& indices, LastDimensionFastest order) {
+            return withSelectedIndices(indices, [&](const auto& selected) {
+                return compare(observed, expected, options, selected, order);
+            });
         },
         "observed"_a, "expected"_a, "options"_a, "indices"_a, "index_order"_a);
     module.def("near_comparison_options", &nearComparisonOptions, "absolute_tolerance"_a);

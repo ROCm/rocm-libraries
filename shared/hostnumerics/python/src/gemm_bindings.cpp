@@ -3,7 +3,6 @@
 
 #include <nanobind/stl/complex.h>
 #include <nanobind/stl/optional.h>
-#include <nanobind/stl/set.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -18,6 +17,7 @@
 #include <roc/hostnumerics/permutation.hpp>
 
 #include "bindings.hpp"
+#include "selected_indices.hpp"
 namespace nb = nanobind;
 using namespace nb::literals;
 
@@ -35,11 +35,13 @@ Tensor matmulOwned(Tensor a, Tensor b, ScalarType outputType, MatmulOptions opti
                   backend);
 }
 
-template <typename Indices, typename Order>
+template <typename Order>
 void matmulIntoBound(Tensor a, Tensor b, Tensor output, MatmulOptions options,
-                     const Indices& indices, const Order& order, GemmBackend backend) {
+                     const SelectedIndices& indices, const Order& order, GemmBackend backend) {
     validatePythonGemmBackend(backend);
-    matmulInto(a, b, std::move(output), options, indices, order, backend);
+    withSelectedIndices(indices, [&](const auto& selected) {
+        matmulInto(a, b, std::move(output), options, selected, order, backend);
+    });
 }
 
 }  // namespace
@@ -71,13 +73,9 @@ void registerGemmBindings(nb::module_& module) {
 
     module.def("_matmul", &matmulOwned, "a"_a, "b"_a, "output_type"_a, "options"_a,
                "output_layout"_a, "backend"_a);
-    module.def("_matmul_into", &matmulIntoBound<IndexRange, Permutation>, "a"_a, "b"_a, "output"_a,
+    module.def("_matmul_into", &matmulIntoBound<Permutation>, "a"_a, "b"_a, "output"_a, "options"_a,
+               "indices"_a, "index_order"_a, "backend"_a);
+    module.def("_matmul_into", &matmulIntoBound<LastDimensionFastest>, "a"_a, "b"_a, "output"_a,
                "options"_a, "indices"_a, "index_order"_a, "backend"_a);
-    module.def("_matmul_into", &matmulIntoBound<IndexRange, LastDimensionFastest>, "a"_a, "b"_a,
-               "output"_a, "options"_a, "indices"_a, "index_order"_a, "backend"_a);
-    module.def("_matmul_into", &matmulIntoBound<std::set<size_t>, Permutation>, "a"_a, "b"_a,
-               "output"_a, "options"_a, "indices"_a, "index_order"_a, "backend"_a);
-    module.def("_matmul_into", &matmulIntoBound<std::set<size_t>, LastDimensionFastest>, "a"_a,
-               "b"_a, "output"_a, "options"_a, "indices"_a, "index_order"_a, "backend"_a);
 }
 }  // namespace roc::hostnumerics::python_bindings
