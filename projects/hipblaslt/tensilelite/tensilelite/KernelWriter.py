@@ -200,10 +200,11 @@ def moveIntoNoDsSpread(module):
 def subtileOverflowIsFatal(kernel):
   """Whether a register overflow of this kernel must be reported instead of dropping the kernel.
 
-  A subtile kernel with PostLoopStoreInNll must exit (library builds) or raise (tuning) on a
-  register overflow, not be emitted as an empty shell and silently dropped from a library.
+  A subtile kernel with PostLoopStoreInNll or PrefetchLocalRead >= 2 must exit (library builds) or
+  raise (tuning, the candidate is dropped) on a register overflow, not be emitted as an empty shell
+  and silently dropped from a library.
   """
-  return bool(kernel["UseSubtileImpl"] and kernel["PostLoopStoreInNll"])
+  return bool(kernel["UseSubtileImpl"] and (kernel["PostLoopStoreInNll"] or kernel["PrefetchLocalRead"] >= 2))
 
 
 def clusterBarrierSplitWaveLoop(kernel):

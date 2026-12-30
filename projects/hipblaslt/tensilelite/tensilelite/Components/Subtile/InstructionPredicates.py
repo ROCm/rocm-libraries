@@ -37,11 +37,16 @@ _isVALU = lambda x: isinstance(x, CommonInstruction) \
     and x.dst.regType == 'v'
 
 
-def _vgprIndices(register):
-    """Concrete VGPR indices one operand covers, or empty."""
+def vgprIndicesOrNone(register):
+    """Concrete VGPR indices one operand covers: empty for anything but a VGPR, None for a named VGPR (index unknown).
+
+    A VGPR named by a holder (a register allocated later) is a named VGPR too, so it returns None as well.
+    """
     span = _registerSpan(register)
-    if span is None or span[0] != "v" or not isinstance(span[1], int):
+    if span is None or span[0] != "v":
         return range(0)
+    if not isinstance(span[1], int) or getattr(register, "regName", None) is not None:
+        return None
     return range(span[1], span[1] + span[2])
 
 
@@ -57,7 +62,7 @@ def _instructionVgprs(inst):
         found.extend(inst.getParams())
     indices = set()
     for register in found:
-        indices.update(_vgprIndices(register))
+        indices.update(vgprIndicesOrNone(register) or ())
     return indices
 
 

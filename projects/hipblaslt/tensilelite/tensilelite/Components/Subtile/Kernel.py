@@ -1558,21 +1558,24 @@ def mainLoop(writer, kernel):
   grSBGran = ReadGranularity(mn=scaleTiB.localMMATileGrid[0], k=scaleTiB.localMMATileGrid[1]) if scaleTiB else None
 
   schedulerPgr = pgr
-  # PrefetchLocalRead selects operand VGPR double-buffering (plr=1) vs a single
-  # operand set (plr=0). plr=0 uses the single-partition LR placement, so it
-  # pins a single partition (like pgr=0). This enables PGR2+PLR0 (prefetch
-  # global reads two DUs deep into LDS with one operand set), matching the
-  # non-subtile F8 MT256x256 register profile so large MTs fit in 256 VGPRs.
+  # PrefetchGlobalRead decides the operand sets: the -1 path derives plr 0 (one set) for pgr == 0
+  # and plr 1 (two sets) for pgr >= 1, so PrefetchLocalRead 0 and 1 are ignored. Honouring an
+  # explicit PrefetchLocalRead=1 on a pgr=0 kernel would double-buffer operands that used
+  # to share one set, which overflows the VGPR budget on wide tiles
+  # (e.g. BBS MT496x64 MIWaveTile [31,1] needs 256). plr 0 uses the single-partition LR
+  # placement, so it pins a single partition (like pgr=0).
   #
-  # The dual-period path pins a plr=0 base and overlays its own partition-directed
+  # PrefetchLocalRead of two or more is honoured as the lookahead distance in chunks; Solution
+  # only lets it through for a kernel the deeper schedule is built for.
+  #
+  # The dual-period path pins plr=0 and overlays its own partition-directed
   # prefetch, so it never consults the solution's PrefetchLocalRead -- exactly as
   # ForceUnrollSubIter pins numItersPLR/numVgprBuffer in the non-subtile path.
-  # Every other subtile kernel keeps the legacy derivation
-  # (plr = 0 if pgr == 0 else 1, selected by plr=-1): honouring an explicit
-  # PrefetchLocalRead=1 on a pgr=0 kernel would double-buffer operands that used
-  # to share one set, which overflows the VGPR budget on wide tiles
-  # (e.g. BBS MT496x64 MIWaveTile [31,1] needs 256).
-  schedulerPlr = 0 if kernel.get("_DualPeriodMXFP8") else -1
+  solutionPlr = kernel["PrefetchLocalRead"]
+  if kernel.get("_DualPeriodMXFP8"):
+    schedulerPlr = 0
+  else:
+    schedulerPlr = solutionPlr if solutionPlr >= 2 else -1
 
   M = tiA.localMMATileGrid[0]
   N = tiB.localMMATileGrid[0]
@@ -1617,8 +1620,9 @@ def mainLoop(writer, kernel):
 
   vgprBudget = writer.states.regCaps["MaxVgpr"]
   vgprUsed = writer.vgprPool.size() - writer.vgprPool.available()
-  singlePartition = ((pgr == 0) or (schedulerPlr == 0)) \
-      and not schedulerPartitionPrefetch
+  # A PLR >= 2 schedule supports one partition only, so a tile that does not fit is reported as a
+  # register overflow instead of tripping the scheduler assertion.
+  singlePartition = (pgr == 0 or schedulerPlr in (0, 2, 3)) and not schedulerPartitionPrefetch
   if forcedPartition is not None:
       candidates = [forcedPartition]
   else:

@@ -356,14 +356,17 @@ def test_overflowed_resources_is_set_only_through_the_stopping_setter():
     assert _DIRECT_ASSIGNMENT_ALLOWLIST - found == set(), "stale allowlist entry"
 
 
-@pytest.mark.parametrize("subtile, plsin, fatal", [
-    (True, True, True),
-    (True, False, False),
-    (False, True, False),
-    (False, False, False),
+@pytest.mark.parametrize("subtile, plsin, plr, fatal", [
+    (True, True, 1, True),
+    (True, False, 2, True),
+    (True, False, 3, True),
+    (True, False, 0, False),
+    (True, False, 1, False),
+    (False, True, 1, False),
+    (False, False, 2, False),
 ])
-def test_only_a_subtile_plsin_kernel_overflow_is_fatal(subtile, plsin, fatal):
-    kernel = {"UseSubtileImpl": subtile, "PostLoopStoreInNll": plsin}
+def test_only_a_subtile_plsin_or_deep_plr_kernel_overflow_is_fatal(subtile, plsin, plr, fatal):
+    kernel = {"UseSubtileImpl": subtile, "PostLoopStoreInNll": plsin, "PrefetchLocalRead": plr}
     assert subtileOverflowIsFatal(kernel) is fatal
 
 

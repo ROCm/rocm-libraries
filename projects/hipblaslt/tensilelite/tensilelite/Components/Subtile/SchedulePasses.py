@@ -16,7 +16,7 @@ from .InstructionPredicates import (
     _isCodeModule, _isComment, _isControlFlow, _isDsRead, _isFullLgkmDrain, _isM0Update, _isMfma,
     _isPartialLgkmWait,
     _isScalarAlu, _isVALU, _isWaitCnt, _isWaitGr, _issuedCounts, _lgkmCount,
-    _mayReorder, _operandsVisible, _readsScc, _registerIndex, _vgprIndices,
+    _mayReorder, _operandsVisible, _readsScc, _registerIndex, vgprIndicesOrNone,
     _vmCount, _writesScc,
 )
 from .InstructionScheduler import (
@@ -484,11 +484,11 @@ def _swapsCrossLocalReadWaits(leaves, run) -> bool:
             return False
         if _isDsRead(inst):
             dst, addr = _dsReadDstAddr(inst)
-            returned.update(_vgprIndices(dst))
-            addresses.update(_vgprIndices(addr))
+            returned.update(vgprIndicesOrNone(dst) or ())
+            addresses.update(vgprIndicesOrNone(addr) or ())
     for index in run:
         inst = leaves[index][1]
-        written = set(_vgprIndices(getattr(inst, "dst", None)))
+        written = set(vgprIndicesOrNone(getattr(inst, "dst", None)) or ())
         if not written or not written <= addresses or _instructionVgprs(inst) & returned:
             return False
     return True

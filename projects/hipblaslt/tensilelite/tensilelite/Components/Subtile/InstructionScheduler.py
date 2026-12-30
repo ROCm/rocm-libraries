@@ -16,7 +16,7 @@ from rocisa.instruction import (
 from .InstructionPredicates import (
     _MAX_LGKM_WAIT, _dsReadDstAddr, _incrementsLgkm, _isBarrier, _isBufferLoad, _isDsRead,
     _isDtlLoad, _isFullLgkmDrain, _isM0Update, _isPartialLgkmWait, _isScalarAlu, _isVALU,
-    _isWaitCnt, _isWaitGr, _mayReorder, _operandsVisible, _readsScc, _vgprIndices, _writesScc,
+    _isWaitCnt, _isWaitGr, _mayReorder, _operandsVisible, _readsScc, vgprIndicesOrNone, _writesScc,
 )
 
 
@@ -736,7 +736,7 @@ def _isMx8Schedule(mfmas) -> bool:
 def _feedsCell(em, cellSources) -> bool:
     """A local read whose destination one of this cell's MFMAs reads."""
     return em.opType == "lr" and any(
-        set(_vgprIndices(_dsReadDstAddr(inst)[0])) & cellSources
+        set(vgprIndicesOrNone(_dsReadDstAddr(inst)[0]) or ()) & cellSources
         for inst in em.instructions if _isDsRead(inst))
 
 
@@ -769,7 +769,7 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     cellSources = set()
     for mfma in mfmas:
         for name in ("a", "b", "mxsa", "mxsb"):
-            cellSources.update(_vgprIndices(getattr(mfma, name, None)))
+            cellSources.update(vgprIndicesOrNone(getattr(mfma, name, None)) or ())
     # An odd-MIWaveTile scale fix-up (ScaleFixOp) rewrites a scale register in
     # front of its first consumer, which is an MFMA of this cell: it stays
     # ahead of MFMA 0 behind the cell's local-read wait, and so do the reads
@@ -1393,14 +1393,14 @@ def _crossCellReadFloors(readPath, mfmas, start, end, openGap, scaleModules=froz
     cell reads. Floors never decrease along the path.
     """
     operands = [
-        (set().union(*(_vgprIndices(getattr(m, name, None)) for name in ("a", "b"))),
-         set().union(*(_vgprIndices(getattr(m, name, None)) for name in ("mxsa", "mxsb"))))
+        (set().union(*(vgprIndicesOrNone(getattr(m, name, None)) or () for name in ("a", "b"))),
+         set().union(*(vgprIndicesOrNone(getattr(m, name, None)) or () for name in ("mxsa", "mxsb"))))
         for m in mfmas]
     scales = set().union(*(scale for _data, scale in operands))
     floor, floors = openGap, []
     for mid, inst in readPath:
         if _isDsRead(inst):
-            dest = set(_vgprIndices(_dsReadDstAddr(inst)[0]))
+            dest = set(vgprIndicesOrNone(_dsReadDstAddr(inst)[0]) or ())
             if (dest & scales or mid in scaleModules
                     or any(dest & (data | scale) for data, scale in operands[start:end])):
                 floor = max(floor, start)

@@ -9,6 +9,8 @@ KernelWriterAssembly drops as a per-kernel error (see
 test_subtile_mxfp8_odd_scale_modes.test_partition_candidate_that_does_not_converge).
 """
 
+from types import SimpleNamespace
+
 import pytest
 
 from tensilelite.Components.Subtile.LogicalScheduler import (
@@ -16,6 +18,7 @@ from tensilelite.Components.Subtile.LogicalScheduler import (
     ReadGranularity,
     ScheduleNotConverged,
     SchedulerConfig,
+    UnschedulableKernelError,
 )
 
 pytestmark = pytest.mark.unit
@@ -41,3 +44,16 @@ def test_non_converging_allocation_raises_not_converged():
 @pytest.mark.parametrize("partitionSizeN", [18, 6])
 def test_converging_neighbours_still_build(partitionSizeN):
     LogicalScheduler(_multiDuConfig(partitionSizeN)).build()
+
+
+def test_unschedulable_is_tolerated_by_get_source_file_string(monkeypatch):
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+
+    def raiseUnschedulable(kernel):
+        raise UnschedulableKernelError("assign_vgpr_tiles did not converge")
+
+    kwa = object.__new__(KernelWriterAssembly)
+    kwa.states = SimpleNamespace()
+    monkeypatch.setattr(kwa, "_getKernelSource", raiseUnschedulable, raising=False)
+    errcode, code = kwa.getSourceFileString({"KernelLanguage": "Assembly"})
+    assert (errcode, code) == (-2, "")

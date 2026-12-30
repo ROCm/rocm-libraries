@@ -50,6 +50,7 @@ from ...Common.GlobalParameters import globalParameters
 from ...Common import isMxf4SubtilePath, persistentSpatialCluster, plsinBlockSchedTile
 from ...Common.Utilities import storeCachelineAlignEnabled
 from .SubtileScaleEmit import SCALE_SUBTILES_PER_GROUP
+from .SubtileLgkmWait import assignCountedLgkmWaits
 
 
 # ds_load_b128 reads 4 contiguous VGPRs.
@@ -71,6 +72,22 @@ WEAVE_UNIT_BLOCK = 'block'
 # Every tuned solution that set the former PreloopGRClusterSize parameter used 6
 # with no variation, so it is a constant rather than a tuning axis.
 PRELOOP_GR_CLUSTER_SIZE = 6
+
+# Bound on the main-loop copies of every assignment path.  A copy is a full
+# loop body, so this is the code-size bound: the free-list search gives up
+# after this many unroll iterations and the deterministic lcm formula may not
+# exceed it.  Shipped kernels and the test corpus use at most 6.
+MAX_UNROLL = 8
+
+
+class UnschedulableKernelError(RuntimeError):
+    """The scheduler cannot fit this candidate kernel within its resources.
+
+    Raised for a valid solution whose schedule does not fit.  It derives from
+    RuntimeError so getSourceFileString drops the one kernel instead of
+    aborting the whole build or tuning run.
+    """
+
 
 def _checkout_tile(pool, numRegs, tag):
     """Check out one VGPR tile as a single contiguous block: 4-aligned when it is whole b128s, else even-aligned (or 1 for a single VGPR)."""
@@ -809,9 +826,12 @@ class SchedulerConfig:
     partitionSizeM: Union[int, List[int]] = 0  # partition size(s) in M dimension (0 = full dim)
     partitionSizeN: Union[int, List[int]] = 0  # partition size(s) in N dimension (0 = full dim)
     pgr: int = 2              # Prefetch Global Read
-    # Prefetch Local Read: number of operand (A/B/scale) VGPR sets.
+    # Prefetch Local Read: local-read lookahead distance, in chunk slots between
+    # issuing a read and its consumer; it sets the operand (A/B/scale) VGPR set count.
     #   plr=1 -> double-buffered local reads (two operand sets).
     #   plr=0 -> single operand set (no local-read prefetch).
+    #   plr=2, 3 -> a read is issued two or three chunks ahead of its consumer,
+    #   with plr + 1 operand sets (see lrLookaheadFor for the per-tensor cap).
     # -1 (default) auto-derives from pgr (0 when pgr==0, else 1) to preserve
     # legacy behavior.  plr is independent of pgr: a PGR2+PLR0 pipeline
     # prefetches global reads two DUs deep into LDS while keeping one operand
@@ -1054,7 +1074,7 @@ class SchedulerConfig:
         # plr=-1 auto-derives from pgr (legacy: 0 when pgr==0, else 1).
         if self.plr == -1:
             self.plr = 0 if self.pgr == 0 else 1
-        assert self.plr in (0, 1), f"plr must be 0 or 1, got {self.plr}"
+        assert self.plr in (0, 1, 2, 3), f"plr must be 0, 1, 2 or 3, got {self.plr}"
         self.offsetPartition = 1 if self.pgr >= 2 else 0
         if self.spanNgllMerge:
             # Block scheduling merges NGLL into NLL, so the tail is four
@@ -1068,7 +1088,7 @@ class SchedulerConfig:
             assert self.numPartitions == 1, "pgr=0 requires numPartitions=1"
         # A single operand set (plr=0) uses the single-partition LR placement
         # (_place_LRs_PLR0), so it requires one partition regardless of pgr.
-        if self.plr == 0 and not self.prefetchNextPartition:
+        if self.lrLookahead == 0:
             assert self.numPartitions == 1, "plr=0 requires numPartitions=1"
         if self.prefetchNextPartition:
             assert self.numPartitions > 1, \
@@ -1089,12 +1109,36 @@ class SchedulerConfig:
         if self.prefetchNextPartition:
             assert {'A', 'B'} <= set(self.doubleBufferTensors), \
                 "prefetchNextPartition requires double-buffered A and B"
+        if self.plr >= 2:
+            self._assertDeepLookaheadSupported()
+
+    def _assertDeepLookaheadSupported(self):
+        """Reject the schedule shapes a lookahead of two or more chunks has not been built for."""
+        assert self.pgr >= 1, "plr >= 2 requires pgr >= 1"
+        assert self.numPartitions == 1, "plr >= 2 requires numPartitions=1"
+        assert not self.prefetchNextPartition, "plr >= 2 is not supported with prefetchNextPartition"
+        assert not self.doubleBufferTensors, "plr >= 2 is not supported with doubleBufferTensors"
+        assert not self.tailOwnTiles, "plr >= 2 is not supported with tailOwnTiles"
+        assert not self.dualPeriodScale, "plr >= 2 is not supported with a dual-period scale"
+        assert not self._data_tensors_multi_du(self.numUnroll), "plr >= 2 requires a single DepthU"
+        assert not self.spanNgllMerge, "plr >= 2 is not supported with the NGLL/NLL merge"
+
+    @property
+    def lrLookahead(self) -> int:
+        """Slots ahead of its consumer that a local read is issued; 0 reads in the consumer's own slot."""
+        # Partition-directed prefetch with plr==0 still reads one chunk ahead.
+        return 0 if self.plr == 0 and not self.prefetchNextPartition else max(self.plr, 1)
+
+    def lrLookaheadFor(self, tensor: str) -> int:
+        """Lookahead d_t of one tensor: a tensor with fewer k chunks than d cannot read past the next DepthU."""
+        gran = {'A': self.lrA, 'B': self.lrB, 'SA': self.lrSA, 'SB': self.lrSB}[tensor]
+        return min(self.lrLookahead, self.numSubIterK // gran.k)
 
     def _num_operand_sets(self, tensor: str) -> int:
-        """Operand VGPR sets for a tensor: 2 when double-buffered, else plr-based."""
+        """Operand VGPR sets for a tensor: 2 when double-buffered, else d_t + 1."""
         if tensor in self.doubleBufferTensors:
             return 2
-        return 1 if self.plr == 0 else 2
+        return 1 if self.plr == 0 else self.lrLookaheadFor(tensor) + 1
 
     @property
     def spanNgllMerge(self) -> bool:
@@ -1392,6 +1436,12 @@ class WaitGROp(BaseOp):
 class WaitLROp(BaseOp):
     """Wait for local reads to complete. Optionally includes a sync barrier."""
     has_sync: bool = False
+    # An MFMA's wait at a lookahead of two or more: its lgkmcnt is counted on the
+    # final body (SubtileLgkmWait) instead of draining every read in flight.
+    counted: bool = False
+    # The local reads a global read's wait has to see retired (the LDS data the
+    # global read overwrites); an empty list keeps the full drain.
+    collisions: List['LRPlacement'] = field(default_factory=list)
 
     def __post_init__(self):
         self.kind = 'wait_lr'
@@ -1804,7 +1854,7 @@ class LogicalScheduler:
           placed so far across partitions. Skips redundant K-prefetch when
           the same data was already loaded by an earlier partition.
         """
-        if self.config.plr == 0 and not self.config.prefetchNextPartition:
+        if self.config.lrLookahead == 0:
             return self._place_LRs_PLR0()
 
         cfg = self.config
@@ -2220,8 +2270,10 @@ class LogicalScheduler:
         """Register sets per tile group for a tensor with num_k_groups chunks.
 
         Two sets is one per k chunk of a single unroll iteration, which is all
-        the mainloop ever needs: chunk c lands in set c % 2 and an iteration
-        never collides with itself.
+        the mainloop ever needs at plr<=1: chunk c lands in set c % 2 and an
+        iteration never collides with itself. A deeper lookahead d_t keeps
+        d_t + 1 chunks live at once, hence d_t + 1 sets. The set index repeats every
+        sets / gcd(num_k_groups, sets) unroll iterations.
 
         The merged tail breaks that assumption for a tensor every partition
         reads. It runs the NGLL's unroll iteration and the NLL's back to back
@@ -2232,7 +2284,7 @@ class LogicalScheduler:
         [0, nkg) and i+1 takes [nkg, 2*nkg).
 
         Scaling with nkg rather than pinning 4 keeps the set index's period in
-        unroll_iter at exactly 2 for every tensor. A flat 4 would give the
+        unroll_iter at exactly 2 for every tensor at plr=1. A flat 4 would give the
         nkg=1 scale tensors a period of 4 and force unroll_factor to 4, which
         emits four mainloop copies to buy separation they already had at 2.
 
@@ -2243,11 +2295,15 @@ class LogicalScheduler:
         """
         if self.config.pgr == 0:
             return 1
+        # plr=0 under pgr>0 still keeps two sets.
+        lookahead = (self.config.lrLookahead if tensor is None
+                     else self.config.lrLookaheadFor(tensor))
+        sets = max(lookahead, 1) + 1
         if not self._span_ngll_merge_enabled():
-            return 2
+            return sets
         if tensor is not None and self._varies_across_partitions(tensor):
-            return 2
-        return 2 * num_k_groups
+            return sets
+        return sets * num_k_groups
 
     def _varies_across_partitions(self, tensor: str) -> bool:
         """Does this tensor's slice change from one partition to the next?
@@ -2322,7 +2378,10 @@ class LogicalScheduler:
                                   current_pi: int,
                                   next_pi: int,
                                   retained: set = frozenset()) -> List[SubIterKSlot]:
-        """Place MFMAs and LRs for one partition."""
+        """Place MFMAs and LRs for one partition.
+
+        Each LR prefetches lrLookahead chunks ahead of its consumer.
+        """
         cfg = self.config
         numK = cfg.numSubIterK
         multi_part = cfg.numPartitions > 1
@@ -2342,9 +2401,13 @@ class LogicalScheduler:
         for k_gran in sorted(set(g.k for _, g in all_tensors)):
             group_all = [(t, g) for t, g in all_tensors if g.k == k_gran]
             num_chunks = numK // k_gran
+            # A tensor with fewer chunks than the distance reads the same chunk
+            # of the next iteration, as the single-chunk tensors always have.
+            lookahead = min(cfg.lrLookahead, num_chunks)
             for chunk_idx in range(num_chunks):
-                next_chunk = (chunk_idx + 1) % num_chunks
-                is_wrap = (next_chunk == 0)
+                target = chunk_idx + lookahead
+                next_chunk = target % num_chunks
+                is_wrap = target >= num_chunks
                 lr_mt = 1 if is_last and is_wrap else 0
                 lr_k_start = next_chunk * k_gran
                 lr_k_end = lr_k_start + k_gran
@@ -2475,7 +2538,6 @@ class LogicalScheduler:
 
         cfg = self.config
         numK = cfg.numSubIterK
-        MAX_UNROLL = 8
 
         lr_grans = {'A': cfg.lrA, 'B': cfg.lrB}
         if cfg.hasScale:
@@ -2754,17 +2816,13 @@ class LogicalScheduler:
             num_k_groups[tensor] = numK // lr_grans[tensor].k
 
         # Per-tensor operand-set count: a double-buffered tensor always gets 2
-        # sets; otherwise plr drives it (plr=0 -> 1 set, plr=1 -> 2 sets).
+        # sets; otherwise plr drives it (plr=0 -> 1 set, else lookahead + 1 sets).
         num_sets_for = {t: cfg._num_operand_sets(t) for t in self.tensors}
         plr0 = cfg.plr == 0
 
-        unroll_factor = 1
-        for tensor in self.tensors:
-            # Only double-buffered (2-set) tensors need loop unrolling to
-            # alternate their operand set across iterations.
-            if num_sets_for[tensor] == 2 and num_k_groups[tensor] % 2 != 0:
-                unroll_factor = 2
-                break
+        # Multi-set tensors need loop unrolling until their operand set
+        # assignment repeats across iterations.
+        unroll_factor = self._unroll_for_sets(num_sets_for, num_k_groups)
 
         if self._span_ngll_merge_enabled():
             # A merging tensor holds sets [0, nkg) for one unroll iteration and
@@ -2775,6 +2833,11 @@ class LogicalScheduler:
         pgr0 = cfg.pgr == 0
         if pgr0:
             unroll_factor = 1
+        if unroll_factor > MAX_UNROLL:
+            raise UnschedulableKernelError(
+                f"main loop needs {unroll_factor} copies, above the limit of {MAX_UNROLL} "
+                f"(MFMA tiles {cfg.numMFMATilesM}x{cfg.numMFMATilesN}, pgr {cfg.pgr}, "
+                f"plr {cfg.plr}, numSubIterK {numK})")
 
         # Partition-directed PLR keeps the operand-set count it was designed
         # against: 2 for the double-buffered data tensors, 1 for the
@@ -2866,6 +2929,14 @@ class LogicalScheduler:
         self.compact_b_overlay = False
         self.unroll_factor = unroll_factor
         self.needs_unrolling = unroll_factor > 1
+
+    @staticmethod
+    def _unroll_for_sets(num_sets, num_k_groups) -> int:
+        """Loop copies until every tensor's operand set assignment repeats."""
+        unroll_factor = 1
+        for tensor, sets in num_sets.items():
+            unroll_factor = math.lcm(unroll_factor, sets // math.gcd(num_k_groups[tensor], sets))
+        return unroll_factor
 
 
     # ── Place GRs ─────────────────────────────────────────
@@ -3954,7 +4025,7 @@ class LogicalScheduler:
                     has_lr_dep = any(
                         isinstance(d.ref, LRPlacement) for d in same + cross)
                     if has_lr_dep:
-                        slot.mfma.preOps.append(WaitLROp())
+                        slot.mfma.preOps.append(WaitLROp(counted=self.config.lrLookahead >= 2))
 
                 # ── LRs ──
                 for lr in slot.lrs:
@@ -4007,7 +4078,11 @@ class LogicalScheduler:
                     has_lr_dep = any(
                         isinstance(d.ref, LRPlacement)
                         for d in same + cross)
-                    gr.preOps = [WaitLROp(has_sync=True)] if has_lr_dep else []
+                    counted = self.config.lrLookahead >= 2
+                    collisions = ([d.ref for d in same + cross if isinstance(d.ref, LRPlacement)]
+                                  if counted else [])
+                    gr.preOps = ([WaitLROp(has_sync=True, counted=counted, collisions=collisions)]
+                                 if has_lr_dep else [])
 
         if self.halfDisjoint:
             self._apply_half_disjoint_sync()
@@ -4213,7 +4288,7 @@ class LogicalScheduler:
         # plr>=1 (double-buffered reads): the swap happens BEFORE the read
         #   (preOp on the first LR) so the read prefetches the next buffer while
         #   MFMA consumes the operands read in the previous iteration.
-        if self.config.plr == 0 and not self.config.prefetchNextPartition:
+        if self.config.lrLookahead == 0:
             for tensor in self._LR_GR_ORDER:
                 if tensor not in last_lr or tensor not in last_lr_mt:
                     continue
@@ -4437,15 +4512,18 @@ class LogicalScheduler:
                     any_deps = any(gr.deps for gr in ordered_grs)
 
                     # Remove redundant wait_lr_sync (keep only the first)
-                    seen_wait_lr_sync = False
+                    kept_wait = None
                     for gr in ordered_grs:
-                        if seen_wait_lr_sync:
-                            gr.preOps = [
-                                op for op in gr.preOps
-                                if not (isinstance(op, WaitLROp) and op.has_sync)]
-                        elif any(isinstance(op, WaitLROp) and op.has_sync
-                                 for op in gr.preOps):
-                            seen_wait_lr_sync = True
+                        waits = [op for op in gr.preOps if isinstance(op, WaitLROp) and op.has_sync]
+                        if not waits:
+                            continue
+                        if kept_wait is None:
+                            kept_wait = waits[0]
+                            continue
+                        # The kept wait stands for the dropped one too.
+                        known = {id(lr) for lr in kept_wait.collisions}
+                        kept_wait.collisions += [lr for lr in waits[0].collisions if id(lr) not in known]
+                        gr.preOps = [op for op in gr.preOps if op is not waits[0]]
 
                     # First GR: if any GR had deps, point to last LR
                     if any_deps and last_lr is not None:
@@ -4498,7 +4576,8 @@ class LogicalScheduler:
     @pipeline_pass(Pass.REMOVE_WAIT_LR_SYNC)
     def remove_unnecessary_wait_lr_sync(self):
         """Remove redundant wait_lr_sync from GRs after grouping.
-        Given that we always use wait_lr cnt=0, grouping can guarantee future wait_lr_sync.
+        A slot's MFMA wait covers the reads the slot consumes (all reads in flight below a
+        lookahead of two), so grouping can guarantee future wait_lr_sync.
 
         A GR's wait_lr_sync is unnecessary when:
           1. The GR has no same-subIterK deps (deps is empty after grouping)
@@ -4517,6 +4596,13 @@ class LogicalScheduler:
         slot issues.
         """
 
+        if self.config.lrLookahead >= 2:
+            # All three downgrades below (redundant sync, sync on a GR without LR
+            # deps, half opener) rely on the slot MFMA draining lgkm completely.
+            # At PLR >= 2 the MFMA waits are counted (WaitLROp counted), so a barrier
+            # without its own full wait could let another wave's direct-to-LDS
+            # write overtake an in-flight read.
+            return
         for pi, slots in enumerate(self._partitions):
             for si, slot in enumerate(slots):
                 if not slot.grs:
@@ -4721,7 +4807,7 @@ class LogicalScheduler:
                                 lastDepId = depId
                             continue
                         elif isinstance(preOp, WaitLROp) and preOp.has_sync:
-                            depId = add(WaitLROp())
+                            depId = add(WaitLROp(counted=preOp.counted, collisions=preOp.collisions))
                             setBefore(depId, prevId)
                             prevId = depId
                             lastDepId = depId
@@ -4818,7 +4904,7 @@ class LogicalScheduler:
         for pi, si in sorted(waitAt):
             mfma = self._partitions[pi][si].mfma
             if not any(isinstance(op, WaitLROp) for op in mfma.preOps):
-                mfma.preOps.append(WaitLROp())
+                mfma.preOps.append(WaitLROp(counted=cfg.lrLookahead >= 2))
         for (pi, si), tensorFixes in fixes.items():
             self._partitions[pi][si].mfma.preOps.append(ScaleFixOp(fixes=tensorFixes))
 
@@ -4876,6 +4962,7 @@ class LogicalScheduler:
         it (NGLL, NLL) keep them.
         """
         _, epi, eslot, mt, k0, k1 = event
+        # The plr==0 / plr==1 rule below is the lookahead d=0 / d=1 case.
         plr = self.config.plr
         consumers = []
         for pi, slots in enumerate(self._partitions):
@@ -4944,7 +5031,9 @@ class LogicalScheduler:
         #
         # No wait is added there.  Every read of the event is issued before the
         # wait of the event's first consumer (which has a WaitLROp or gets one,
-        # see waitAt) and that wait is for all local reads in flight, so from
+        # see waitAt).  That wait covers the slot's operands, the scale_fix sources
+        # included, whether it drains everything or is counted (lookahead >= 2,
+        # SubtileLgkmWait._slotOperands), so from
         # that MFMA on the dwords are in their registers; every other consumer
         # comes after it in the body.  (An event joined with its entry scales
         # is the exception; see `prefetched` below.)
@@ -5713,6 +5802,22 @@ class LogicalScheduler:
             seeds.append(seed)
         return seeds
 
+    def _make_preloop_lrs(self, lr_tiles: dict) -> List[LRPlacement]:
+        """The reads that prime the mainloop: chunk 0 of each tensor, or at a lookahead of two or more every chunk the loop reads ahead.
+
+        The loop's reads for the next iteration, in issue order, are exactly
+        the chunks its first iteration consumes without having read them, so
+        the preloop issues them in that order to leave the loop's counted
+        local-read waits the same number of reads behind each producer.
+        """
+        if self.config.lrLookahead < 2:
+            return self._make_lr_all_tensors(lr_tiles)
+        order = self._LR_GR_ORDER
+        return self._make_lr_placements(
+            [(lr.tensor, lr.tiles) for slot in self._partitions[0]
+             for lr in sorted(slot.lrs, key=lambda lr: order.index(lr.tensor))
+             if lr.mtIteration == 1])
+
     def _make_depops_all_tensors(self, cls, holdOnLastIter=False,
                                  skipScale=False) -> List[BaseOp]:
         """Create a BaseOp subclass instance for each tensor (and uid for GRIncOp)."""
@@ -6312,7 +6417,7 @@ class LogicalScheduler:
                     initC_op,
                     WaitGROp(wait_gr_counts=WaitGRCounts()),
                     SyncOp(),
-                    *self._make_lr_all_tensors(lr_tiles),
+                    *self._make_preloop_lrs(lr_tiles),
                     SkipOp(compare='LE', value=1, target='NLL'),
                 ])
             else:
@@ -6321,7 +6426,7 @@ class LogicalScheduler:
                     initC_op,
                     WaitGROp(wait_gr_counts=WaitGRCounts()),
                     SyncOp(),
-                    *self._make_lr_all_tensors(lr_tiles),
+                    *self._make_preloop_lrs(lr_tiles),
                     SkipOp(compare='LE', value=1, target='NLL'),
                 ])
         else:
@@ -6369,7 +6474,7 @@ class LogicalScheduler:
                         *mt1_ops,                              # ← moved before WaitGR
                         WaitGROp(wait_gr_counts=self._gr1_wait_counts(mt1_grs_only)),
                         SyncOp(),
-                        *self._make_lr_all_tensors(lr_tiles),
+                        *self._make_preloop_lrs(lr_tiles),
                         SkipOp(compare='LE', value=1, target='NLL'),
                         *gl2_preloop_ops,
                         SkipOp(compare='LE', value=2, target='NGLL'),
@@ -6396,7 +6501,7 @@ class LogicalScheduler:
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             self._make_internal_label_op(wait_done_label),
                             SyncOp(),
-                            *self._make_lr_all_tensors(lr_tiles),
+                            *self._make_preloop_lrs(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *gl2_preloop_ops,
                             SkipOp(compare='LE', value=2, target='NGLL'),
@@ -6408,7 +6513,7 @@ class LogicalScheduler:
                             initC_op,
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             SyncOp(),
-                            *self._make_lr_all_tensors(lr_tiles),
+                            *self._make_preloop_lrs(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *mt1_ops,
                             *gl2_preloop_ops,
@@ -6431,7 +6536,7 @@ class LogicalScheduler:
                         *mt1_grs,                              # ← moved before WaitGR
                         WaitGROp(wait_gr_counts=self._gr1_wait_counts(mt1_grs)),
                         SyncOp(),
-                        *self._make_lr_all_tensors(lr_tiles),
+                        *self._make_preloop_lrs(lr_tiles),
                         SkipOp(compare='LE', value=1, target='NLL'),
                         *gl2_preloop_ops,
                         SkipOp(compare='LE', value=2, target='NGLL'),
@@ -6469,7 +6574,7 @@ class LogicalScheduler:
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             self._make_internal_label_op(wait_done_label),
                             SyncOp(),
-                            *self._make_lr_all_tensors(lr_tiles),
+                            *self._make_preloop_lrs(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *gl2_preloop_ops,
                             SkipOp(compare='LE', value=2, target='NGLL'),
@@ -6485,7 +6590,7 @@ class LogicalScheduler:
                             initC_op,
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             SyncOp(),
-                            *self._make_lr_all_tensors(lr_tiles),
+                            *self._make_preloop_lrs(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *mt1_grs,
                             *gl2_preloop_ops,
@@ -10013,7 +10118,30 @@ class LogicalScheduler:
                 # four-deep config, exactly as the body's own reads do.
                 tailEmitter.populate([[self._tail_prime_emitted]], unroll_iter=0)
 
+        if self.config.lrLookahead >= 2:
+            self._assign_counted_lgkm_waits()
+
         self._emitter = emitter
+
+    def _assign_counted_lgkm_waits(self):
+        """Count the lgkm wait of every MFMA of each body against the bodies that can run before it.
+
+        The entry points follow emitMainAndExitLoops: the preloop falls into
+        copy 0 of the mainloop and may skip to the NGLL / NLL that follows
+        copy uf-1 (index 0 of either); copy ui exits to NGLL ui+1 (pgr 2) and
+        to NLL ui+1, entered from that NGLL or, at pgr 1, from the copy.
+        """
+        uf = self.unroll_factor
+        preloop = self._preloop_emitted
+        mains, nglls, nlls = self._emitted_per_unroll, self._ngll_per_unroll, self._nll_per_unroll
+        for ui in range(uf):
+            fromPreloop = [preloop] if ui == 0 else []
+            assignCountedLgkmWaits(mains[ui], [mains[(ui - 1) % uf]] + fromPreloop)
+            before = mains
+            if self.config.pgr == 2:
+                assignCountedLgkmWaits(nglls[ui], [mains[(ui - 1) % uf]] + fromPreloop)
+                before = nglls
+            assignCountedLgkmWaits(nlls[ui], [before[(ui - 1) % uf]] + fromPreloop)
 
     # ── Print helpers ───────────────────────────────────────
 
