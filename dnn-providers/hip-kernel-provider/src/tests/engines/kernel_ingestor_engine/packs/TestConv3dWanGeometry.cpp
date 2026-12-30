@@ -172,9 +172,11 @@ TEST(TestConv3dWanGeometry, PaddedTilesTakeAnySplitDegree)
     EXPECT_GE(argument(plan->arguments, "ks") * 3, 2 * 80 * 80);
     EXPECT_FALSE(plan->zeroWorkspace);
     // Its folds stop at eight slabs, whatever the problem.
-    const auto small = wan::makePlan(cell, problem(8, 4, 42, 42, 8, 16), COMPUTE_UNITS);
+    const auto small = wan::makePlan(cell, problem(8, 4, 42, 42, 8, 384), COMPUTE_UNITS);
     ASSERT_TRUE(small.has_value());
     EXPECT_LE(small->slabs, wan::ANY_SLABS.back());
+    // One tile of rows is left to the other instances.
+    EXPECT_FALSE(wan::makePlan(cell, problem(1, 1, 162, 162, 192, 192), COMPUTE_UNITS).has_value());
     // The same tile without the padding keeps to powers of two.
     const auto plain = wan::makePlan(instance("wgrad-t192x256x32-w2x4-v8x8x1-sk2-2stage-wsr8-wss1"),
                                      problem(1, 2, 82, 82, 384, 384),
@@ -200,6 +202,11 @@ TEST(TestConv3dWanGeometry, SplitForwardFoldsItsSlabs)
     EXPECT_EQ(argument(plan->foldArguments, "wg_M"), 1600);
     EXPECT_EQ(argument(plan->foldArguments, "wg_N"), 384);
     EXPECT_EQ(argument(plan->foldArguments, "dw_bytes"), plan->graphBytes[2]);
+    // Half the K loop, or tiles that fill the compute units: one launch is the better one.
+    const auto wide = instance("fwd-t256x128x64-w4x2-v8x8x8-sk2-skx8-sdet3");
+    EXPECT_TRUE(wan::makePlan(wide, problem(2, 1, 82, 82, 384, 384), COMPUTE_UNITS).has_value());
+    EXPECT_FALSE(wan::makePlan(wide, problem(2, 1, 82, 82, 192, 384), COMPUTE_UNITS).has_value());
+    EXPECT_FALSE(wan::makePlan(wide, problem(2, 2, 82, 82, 384, 384), COMPUTE_UNITS).has_value());
 }
 
 TEST(TestConv3dWanGeometry, BackwardDataSlotsFoldEverySplitTile)
@@ -272,6 +279,9 @@ TEST(TestConv3dWanGeometry, RefusesProblemsTheKernelsCannotRun)
     EXPECT_FALSE(serves("dgrad-t64x64x64-w2x2-v8x8x8", problem(1, 1, 42, 42, 96, 96)));
     // The transposed epilogue needs whole K tiles per tap.
     EXPECT_FALSE(serves("fwd-t64x64x32-w2x2-v8x8x8-eqx4", problem(1, 1, 42, 42, 16, 96)));
+    // The X-halo kernels stop at 256 output channels.
+    EXPECT_TRUE(serves("fwd-t64x64x32-w2x2-v8x8x8-eqx4", problem(1, 1, 42, 42, 192, 192)));
+    EXPECT_FALSE(serves("fwd-t64x64x32-w2x2-v8x8x8-eqx4", problem(1, 1, 42, 42, 192, 384)));
     // An X-window kernel walks whole output rows.
     const std::string window = "wgrad-t64x192x32-w2x2-v8x8x1-sk2-2stage-wsr2-xw3";
     EXPECT_TRUE(serves(window, problem(1, 1, 42, 66, 192, 96)));
