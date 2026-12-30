@@ -585,6 +585,8 @@ try
          "Apply scale for A buffer. 0 = None, 1 = scalar, 2 = vector, 3 = B32E8, 4 = B16E8, 5 = B32E4M3, 6 = B16E4M3, 7 = B32E5M3, 8 = B16E5M3, 1001 = block_preswizzled_32x8, "
          "1018 = B32E8 in 128x4 tiles (f6_r/bf6_r TN with --swizzleA and optionally --swizzleB, on A and B), "
          "1019 = B128E8 (K multiple of 128). "
+         "With fp8 and --swizzleA/--swizzleB, 1001 requires K a multiple of 128 and the swizzled "
+         "operand's M (--swizzleA) or N (--swizzleB) a multiple of 16. "
          "w4a16 group scales (require --a_type i4_r), numbered as hipblasLtMatmulMatrixScale_t: "
          "bf16 scales: 1006 = VEC32, 1007 = VEC64, 1008 = VEC128, 1009 = VEC32_ZP, "
          "1010 = VEC64_ZP, 1011 = VEC128_ZP; fp16 scales: 1012..1017 in the same "
@@ -600,7 +602,9 @@ try
          value<int>(&scaleBFormat)->default_value(0),
          "Apply scale for B buffer. 0 = None, 1 = scalar, 2 = vector, 3 = B32E8, 4 = B16E8, 5 = B32E4M3, 6 = B16E4M3, 7 = B32E5M3, 8 = B16E5M3, 1001 = block_preswizzled_32x8, "
          "1018 = B32E8 in 128x4 tiles (f6_r/bf6_r TN with --swizzleA and optionally --swizzleB, on A and B), "
-         "1019 = B128E8 (K multiple of 128).")
+         "1019 = B128E8 (K multiple of 128). "
+         "With fp8 and --swizzleA/--swizzleB, 1001 requires K a multiple of 128 and the swizzled "
+         "operand's M (--swizzleA) or N (--swizzleB) a multiple of 16.")
 
         ("scaleC",
          value<int>(&scaleCFormat)->default_value(0),

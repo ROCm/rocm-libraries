@@ -843,6 +843,14 @@ namespace
         EXPECT_EQ(uniform_check_inject_failures(hipblaslt_uniform_check::row, 0), 0);
     }
 
+    // The library accepts a pre-swizzled order for OCP E4M3 only, so the client must too.
+    TEST(SwizzleDatatype, smoke_OcpFp8SwizzlesE4M3Only)
+    {
+        EXPECT_TRUE(isSwizzleSupported(HIP_R_8F_E4M3));
+        EXPECT_EQ(orderForDatatype(HIP_R_8F_E4M3), HIPBLASLT_ORDER_COL16_4R16);
+        EXPECT_FALSE(isSwizzleSupported(HIP_R_8F_E5M2));
+    }
+
     TEST(PreswizzledScaleLayout, smoke_rejects_nontransposed_A)
     {
         Arguments arg{};

@@ -117,7 +117,7 @@ from .Validators.TDMSplit import duSplitQuantumRejection, fusedRegionRejection, 
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, SWIZZLE_BLOCK_ROWS
 
 
 def _splitVectorWidthCap(state, tc):
@@ -323,6 +323,31 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
       return False
 
   return True
+
+
+# A wave reads whole 128-K windows (the MFMA K) past the 64-element host K pad.
+SWIZZLE_K_MULTIPLE = 128
+
+
+def raiseSwizzledSubtileAsserts(state):
+  """Raise the size asserts a host-pre-swizzled MX fp8 subtile read needs.
+
+  fp4 is left alone: shipped fp4 swizzled logic carries ASEM 32, so raising it
+  would rename shipped solutions (pending a logic regeneration decision).
+  """
+  swizzleA = state["ProblemType"]["SwizzleTensorA"]
+  swizzleB = state["ProblemType"]["SwizzleTensorB"]
+  # isSubtileSwizzledTensor only classifies the dtype and layout; it does not read the swizzle flags.
+  if not (swizzleA or swizzleB) or not isSubtileSwizzledTensor(state):
+    return
+  if state["ProblemType"]["DataTypeA"].isFloat4():
+    return
+  state["AssertSummationElementMultiple"] = int(math.lcm(state["AssertSummationElementMultiple"], SWIZZLE_K_MULTIPLE))
+  # A wave reads whole pre-shuffled blocks of SWIZZLE_BLOCK_ROWS rows of the free dimension.
+  if swizzleA:
+    state["AssertFree0ElementMultiple"] = int(math.lcm(state["AssertFree0ElementMultiple"], SWIZZLE_BLOCK_ROWS))
+  if swizzleB:
+    state["AssertFree1ElementMultiple"] = int(math.lcm(state["AssertFree1ElementMultiple"], SWIZZLE_BLOCK_ROWS))
 
 
 def _validateMXBlock128Arch(state, asmCaps, printRejectionReason):
@@ -2481,6 +2506,11 @@ class Solution(collections.abc.Mapping):
         and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]) \
         and not isaInfoMap[isa].archCaps["SupportsSubtileSwizzleTensor"]:
         reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl is validated on gfx950 only")
+
+    if state["UseSubtileImpl"] \
+        and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]) \
+        and not isSubtileSwizzledTensor(state):
+        reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl requires TN, MX fp8 on both operands or fp4 on both operands (the pre-shuffled layout)")
 
     if state["UseSubtileImpl"]:
       state["VectorWidthA"] = 1
@@ -5573,6 +5603,7 @@ class Solution(collections.abc.Mapping):
 
     state["AssertSummationElementMultiple"] = max(state["ProblemType"]["MXBlockA"], state["AssertSummationElementMultiple"])
     state["AssertSummationElementMultiple"] = max(state["ProblemType"]["MXBlockB"], state["AssertSummationElementMultiple"])
+    raiseSwizzledSubtileAsserts(state)
 
     if state["ProblemType"]["FusedA2A"] == "A2AGemm":
       asem = state["AssertSummationElementMultiple"]
@@ -7498,12 +7529,6 @@ class Solution(collections.abc.Mapping):
             state["GlobalReadVectorWidthMXSB"] = min(state["GlobalReadVectorWidthMXSB"], state["_DepthUMXSB"])
           state["GlobalReadVectorWidthMXSB"] = min(state["GlobalReadVectorWidthMXSB"], 16)
 
-      # The DepthU ceiling belongs to the subtile pre-shuffled global read, whose K
-      # step rides in the MUBUF immediate. The classic swizzle path builds its step
-      # differently and ships above the ceiling -- gfx942 F8 swizzle-A logic carries
-      # DepthU 1024 -- so only ask on the subtile path.
-      subtileSwizzled = isSubtileSwizzledTensor(state)
-
       # One lane reads exactly one swizzle row per load, so GRVW is pinned to the lane size.
       for tc in ("A", "B",):
         swizzleTcIsTDM = swizzleAIsTDM if tc == "A" else swizzleBIsTDM
@@ -7511,12 +7536,6 @@ class Solution(collections.abc.Mapping):
           if not state["EnableMatrixInstruction"]:
             reject(state, printRejectionReason, f"Tensor {tc} swizzling supports MI only")
             continue
-          if subtileSwizzled:
-            rowsPerBlock = state["MatrixInstM"] if tc == "A" else state["MatrixInstN"]
-            maxDepthU = swizzleTensorMaxDepthU(rowsPerBlock, state["ProblemType"][f"DataType{tc}"].numBytes())
-            if state["DepthU"] > maxDepthU:
-              reject(state, printRejectionReason, f"SwizzleTensor{tc} doesn't support DepthU {state['DepthU']} > {maxDepthU}")
-              continue
           laneSize = swizzleGeometry(state, tc)["laneSize"]
           GRVW_TC = state[f"GlobalReadVectorWidth{tc}"]
           if GRVW_TC != laneSize:

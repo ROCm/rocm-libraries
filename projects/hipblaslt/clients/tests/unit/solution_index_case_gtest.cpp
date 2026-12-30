@@ -278,6 +278,26 @@ TEST(HostUnitSolutionIndexCase, smoke_MXScaleLayout)
     EXPECT_EQ(made(solution).scaleB, hipblaslt_scaling_format::Block_32_UE8M0);
 }
 
+// The client swizzles OCP E4M3 operands and deliberately does not expose E5M2 swizzle, so it
+// refuses a swizzled OCP E5M2 solution.
+TEST(HostUnitSolutionIndexCase, smoke_SwizzleOcpFp8)
+{
+    TensileLite::ContractionSolution solution;
+    makeHalfSolution(solution);
+    TensileLite::ContractionSolution::ProblemType& p = solution.problemType;
+    p.mxBlockA = p.mxBlockB = 32;
+    p.mxScaleFormat         = static_cast<int>(TensileLite::MXScaleFormat::HostPreSwizzle);
+    p.swizzleTensorA = p.swizzleTensorB = true;
+
+    p.aType = p.bType = p.computeInputTypeA = p.computeInputTypeB = rocisa::DataType::Float8;
+    Arguments arg                                                 = made(solution);
+    EXPECT_TRUE(arg.swizzle_a);
+    EXPECT_TRUE(arg.swizzle_b);
+
+    p.aType = p.bType = p.computeInputTypeA = p.computeInputTypeB = rocisa::DataType::BFloat8;
+    EXPECT_EQ(unsupported(solution), "swizzled storage type the client ignores");
+}
+
 TEST(HostUnitSolutionIndexCase, smoke_BatchedSizeConstraints)
 {
     namespace C = Predicates::Contraction;

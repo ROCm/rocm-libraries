@@ -190,6 +190,10 @@ inline bool isFp6Datatype(hipDataType datatype)
            || datatype == static_cast<hipDataType>(HIP_R_6F_E3M2);
 }
 
+// TensileLite's subtile swizzled read also accepts OCP E5M2 (isSubtileSwizzledTensor), but hipBLASLt
+// deliberately exposes pre-swizzled A/B for E4M3 only: this check enforces an order for E4M3 and none
+// for E5M2, and the test client's isSwizzleSupported / orderForDatatype list E4M3 only. Supporting E5M2
+// means extending all of them together.
 inline bool isValidOrderForDatatype(hipDataType datatype, hipblasLtOrder_t order)
 {
     if((datatype == HIP_R_16F && order != HIPBLASLT_ORDER_COL16_4R8)
@@ -298,6 +302,46 @@ inline rocblaslt_status
     return rocblaslt_status_continue;
 }
 
+/// Swizzled (HIPBLASLT_ORDER_COL16_4R16) MX FP8 E4M3 GEMM, scale mode 1001 on both A and B: K must
+/// be a multiple of 128 and the swizzled operand's free dimension (M for A, N for B) a multiple
+/// of 16. The kernels read whole 128-K windows and 16-row blocks past the host padding.
+/// It covers E4M3 x E4M3 only; hipBLASLt exposes pre-swizzled A/B for E4M3 only, so mixed or E5M2
+/// problems are not checked here. FP4 (HIPBLASLT_ORDER_COL16_4R32) is deliberately not checked.
+/// Returns rocblaslt_status_continue if the problem is not swizzled MX FP8 or is valid.
+inline rocblaslt_status
+    validateMxFp8SwizzleArgs(hipDataType                                typeA,
+                             hipDataType                                typeB,
+                             hipblasLtOrder_t                           orderA,
+                             hipblasLtOrder_t                           orderB,
+                             RocblasltContractionProblem::ScalingFormat scaleAType,
+                             RocblasltContractionProblem::ScalingFormat scaleBType,
+                             int64_t                                    m,
+                             int64_t                                    n,
+                             int64_t                                    k)
+{
+    using ScalingFormat  = RocblasltContractionProblem::ScalingFormat;
+    const bool swizzledA = orderA == HIPBLASLT_ORDER_COL16_4R16;
+    const bool swizzledB = orderB == HIPBLASLT_ORDER_COL16_4R16;
+    if(!swizzledA && !swizzledB)
+        return rocblaslt_status_continue;
+    if(typeA != HIP_R_8F_E4M3 || typeB != HIP_R_8F_E4M3)
+        return rocblaslt_status_continue;
+    if(scaleAType != ScalingFormat::Block_32_UE8M0_32_8_EXT
+       || scaleBType != ScalingFormat::Block_32_UE8M0_32_8_EXT)
+        return rocblaslt_status_continue;
+    if(k % 128 == 0 && !(swizzledA && m % 16 != 0) && !(swizzledB && n % 16 != 0))
+        return rocblaslt_status_continue;
+    log_error(__func__,
+              "swizzled MX FP8 requires k to be a multiple of 128 and the swizzled operand's "
+              "free dimension (m for A, n for B) to be a multiple of 16; got m=",
+              m,
+              " n=",
+              n,
+              " k=",
+              k);
+    return rocblaslt_status_invalid_value;
+}
+
 /*******************************************************************************
  * Validate Matmul Swizzle Arguments
  ******************************************************************************/
@@ -328,7 +372,10 @@ inline rocblaslt_status validateMatmulSwizzleArgs(const rocblaslt_matmul_desc   
         return rocblaslt_status_invalid_value;
     }
 
-    const bool transA = matmul_descr->op_A != HIPBLAS_OP_N;
+    const bool    transA = matmul_descr->op_A != HIPBLAS_OP_N;
+    const int64_t m      = transA ? matA->n : matA->m;
+    const int64_t n      = matmul_descr->op_B == HIPBLAS_OP_N ? matB->n : matB->m;
+    const int64_t k      = transA ? matA->m : matA->n;
     if(auto status = validateFp6Tile128x4Args(a_type,
                                               b_type,
                                               matmul_descr->op_A,
@@ -337,12 +384,23 @@ inline rocblaslt_status validateMatmulSwizzleArgs(const rocblaslt_matmul_desc   
                                               matB->order,
                                               matmul_descr->scaleAType,
                                               matmul_descr->scaleBType,
-                                              transA ? matA->n : matA->m,
-                                              matmul_descr->op_B == HIPBLAS_OP_N ? matB->n
-                                                                                 : matB->m,
-                                              transA ? matA->m : matA->n,
+                                              m,
+                                              n,
+                                              k,
                                               matA->ld,
                                               matB->ld);
+       status != rocblaslt_status_continue)
+        return status;
+
+    if(auto status = validateMxFp8SwizzleArgs(a_type,
+                                              b_type,
+                                              matA->order,
+                                              matB->order,
+                                              matmul_descr->scaleAType,
+                                              matmul_descr->scaleBType,
+                                              m,
+                                              n,
+                                              k);
        status != rocblaslt_status_continue)
         return status;
 

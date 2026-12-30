@@ -508,6 +508,10 @@ typedef enum {
    * The element offset within the tile is calculated as ``row%16+16*col+(row/16)*16*16``.
    * Note that for this order, the number of columns (rows) of the tensor has to be a multiple of 16(64) or
    * pre-padded to 16(64).
+   * On gfx950, for MX FP8 E4M3 with scale mode 1001 on both A and B, K must be a multiple of 128
+   * and the swizzled free dimension a multiple of 16. Otherwise matmul and ``setProblem`` return
+   * ``HIPBLAS_STATUS_INVALID_VALUE`` and the heuristic returns no algorithm. Only E4M3
+   * pre-swizzled A and B is exposed; mixed or E5M2 problems are not checked.
    */
   HIPBLASLT_ORDER_COL16_4R16 = 100,
   /**

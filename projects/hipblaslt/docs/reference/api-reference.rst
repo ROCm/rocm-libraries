@@ -191,6 +191,14 @@ To use special data ordering for ``HIPBLASLT_ORDER_COL16_4R8`` and ``HIPBLASLT_O
 |  BF16 | BF16  |  BF16 | BF16  |  T   |   N   |  HIPBLASLT_ORDER_COL        |  HIPBLASLT_ORDER_COL16_4R8  | HIPBLASLT_ORDER_COL | HIPBLASLT_ORDER_COL |
 +-------+-------+-------+-------+------+-------+-----------------------------+-----------------------------+---------------------+---------------------+
 
+On gfx950, a pre-swizzled MX FP8 E4M3 GEMM (``HIPBLASLT_ORDER_COL16_4R16`` with the scale mode
+``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT`` on both ``A`` and ``B``)
+requires ``K`` to be a multiple of ``128`` and the swizzled operand's ``M`` (``A``) or ``N`` (``B``) to be a
+multiple of ``16``. Otherwise ``hipblasLtMatmul``, ``hipblaslt_ext::Gemm::setProblem`` and
+``hipblaslt_ext::GroupedGemm::setProblem`` return ``HIPBLAS_STATUS_INVALID_VALUE``, and the heuristic
+returns no algorithm. Only E4M3 pre-swizzled ``A`` and ``B`` is exposed; E5M2 is not, so mixed or E5M2
+problems are not checked.
+
 There are restrictions on the supported problem sizes for the ``HIP_R_4F_E2M1``,
 ``HIP_R_8F_E4M3``, and ``HIP_R_8F_E5M2`` data types.
 When ``HIPBLASLT_MATMUL_DESC_A_SCALE_MODE`` and ``HIPBLASLT_MATMUL_DESC_B_SCALE_MODE`` are both set

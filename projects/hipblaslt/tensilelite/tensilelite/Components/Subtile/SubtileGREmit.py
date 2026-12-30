@@ -18,7 +18,7 @@
 
 import contextlib
 from ...ExecutionPolicy import isPersistentDataParallel
-from ...Common.Utilities import SWIZZLE_DTL_OFFSET12_MAX, swizzleTensorMaxDepthU
+from ...Common.Utilities import MUBUF_OFFSET12_MAX
 import math
 from functools import singledispatch
 
@@ -357,17 +357,20 @@ def _emitGR_TLU0(tag, tile, ti, writer, kernel):
       module.addComment0(f"GR load {tc} subtile [{i},{j}]")
 
       WriteBaseAddr = f"LocalWriteBaseAddr{tc}"
+      use_sgpr = rl.is_sgpr if len(rl) > 0 else True
+      rowSoffset = rl.ref(0) if len(rl) > 0 and use_sgpr else 0
+      offset12, soffset, kStepSgpr = _dtlKStepOperands(module, writer, tc, offsetK, rowSoffset)
 
       for gr_idx in range(legacyTi.numGRPerSubtile):
         m0Offset = legacyTi.ldsLoadOffset(gr_idx) + legacyTi.ldsSubtileOffset(i, j)
-        module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offsetK)))
-        mubuf = MUBUFModifiers(offen=True, offset12=offsetK, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
+        module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offset12)))
+        mubuf = MUBUFModifiers(offen=True, offset12=offset12, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
 
-        use_sgpr = rl.is_sgpr if len(rl) > 0 else True
-        soffset = rl.ref(0) if len(rl) > 0 and use_sgpr else 0
         voff = tile.sharedVgprGROffset[gr_idx] if use_sgpr or len(rl) == 0 else rl.indices[gr_idx]
         module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr(f"Srd{tc}", 4),
                    soffset=soffset, mubuf=mubuf, comment=f"GR{gr_idx} [{i},{j}]"))
+
+      _checkInKStepSoffset(writer, kStepSgpr)
 
   return module
 
@@ -688,30 +691,56 @@ def graTileAssignment(writer, kernel, useSwizzling=True):
 # --- Legacy interleaved A+B GR offset (temporary, matches reference exactly) ---
 
 def _preShuffledKStepBytes(tileInfo, offsetK):
-  """Scale a K-subtile step for pre-shuffled data, refusing steps that cannot be encoded.
+  """Scale a K-subtile step for pre-shuffled data.
 
   A K step consumes a K-extent on every row of the block, so the global step is
-  ``mmaTileShape[0]`` times the unit-stride byte count.  That product rides in the
-  DTL immediate, so it has a hard ceiling; past it the step has to move into
-  soffset the way the TLU=1 K-window path already does.
+  ``mmaTileShape[0]`` times the unit-stride byte count.
   """
-  rowsPerBlock = int(tileInfo.mmaTileShape[0])
-  depthU = int(tileInfo.depthUBytes / tileInfo.bpe)
-  maxDepthU = swizzleTensorMaxDepthU(rowsPerBlock, tileInfo.bpe)
-  if depthU > maxDepthU:
-    raise RuntimeError(
-        "SwizzleTensor%s with DepthU %u is not supported: the pre-shuffled global "
-        "read is only validated up to DepthU %u.  Emitting it would read the wrong "
-        "K positions instead of failing."
-        % (tileInfo.tc, depthU, maxDepthU))
-  scaled = offsetK * rowsPerBlock
-  if scaled > SWIZZLE_DTL_OFFSET12_MAX:
-    raise RuntimeError(
-        "SwizzleTensor%s: pre-shuffled K-window step is %u bytes (DepthU %u, %u "
-        "rows per block), which does not fit the %u byte DTL immediate.  Fold the "
-        "step into soffset instead."
-        % (tileInfo.tc, scaled, depthU, rowsPerBlock, SWIZZLE_DTL_OFFSET12_MAX))
-  return scaled
+  return offsetK * int(tileInfo.mmaTileShape[0])
+
+
+def _dtlKStepOperands(module, writer, tc, stepBytes, baseSoffset):
+  """Choose where a DTL load's global K step rides: offset12 or soffset.
+
+  A DTL immediate offsets both the global address and the LDS write, so the
+  caller subtracts the returned offset12 from m0 to leave the LDS target alone.
+  Past the 12-bit field the step moves into soffset, which shifts only the
+  global address, so offset12 is 0 and m0 is untouched.  soffset cannot be a
+  literal, so that case emits an s_mov into a checked-out SGPR (plus the
+  subtile row's own soffset when it has one); the caller checks it in with
+  _checkInKStepSoffset once the subtile's loads are emitted.
+
+  The soffset step still gets the zero fill of an out-of-range K window because
+  the gfx950 buffer range check counts soffset with the vgpr and instruction
+  offsets.  This is hardware behavior, not an architectural guarantee: LLVM's
+  raw buffer intrinsics document soffset as excluded from bounds checking.  It
+  was measured with a raw buffer load on gfx950 (soffset 0x1000, num_records 256
+  returns 0) and is pinned by subtile_mxfp8_swizzle{a,b}_depthu_soffset_range_bc3.yaml.
+
+  Returns (offset12, soffset, tempSgpr); tempSgpr is None when unused.
+  """
+  assert 0 <= stepBytes < (1 << 32), "k step does not fit a 32-bit soffset"
+  if stepBytes <= MUBUF_OFFSET12_MAX:
+    return stepBytes, baseSoffset, None
+  tag = "grKStepSoffset%s" % tc
+  tempSgpr = writer.sgprPool.checkOut(1, tag=tag, preventOverflow=False)
+  if tempSgpr + 1 > writer.states.regCaps["MaxSgpr"]:
+    writer._reportTmpSgprOverflow(1, tag)
+    if writer.db["AssertOnSgprOverflow"]:
+      writer.sgprPool.checkIn(tempSgpr)
+      raise RuntimeError("k step soffset SGPR overflow")
+    writer.stopOnOverflowedResources(writer.states.kernel)
+  module.add(SMovB32(dst=sgpr(tempSgpr), src=hex(stepBytes),
+                     comment="%s: K step %u bytes exceeds offset12" % (tc, stepBytes)))
+  if baseSoffset != 0:
+    module.add(SAddU32(dst=sgpr(tempSgpr), src0=sgpr(tempSgpr), src1=baseSoffset,
+                       comment="%s: + subtile-row M soffset" % tc))
+  return 0, sgpr(tempSgpr), tempSgpr
+
+
+def _checkInKStepSoffset(writer, tempSgpr):
+  if tempSgpr is not None:
+    writer.sgprPool.checkIn(tempSgpr)
 
 
 def _a2aRowAdjB(writer, tileInfo):
@@ -1835,6 +1864,9 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
   # carried by the (sId1 * globalSubtileGrid[0]) * stripStride term in m0Offset.
   baseSoffset = regList.ref(0) if len(regList) > 0 and useSgpr else 0
   kWindowSoffset = None
+  kOffset12, kSoffset, kStepSgpr = offsetK, baseSoffset, None
+  if not isTLU1:
+    kOffset12, kSoffset, kStepSgpr = _dtlKStepOperands(module, writer, tc, offsetK, baseSoffset)
   if isTLU1 and sId1 > 0:
     assert writer is not None, "TLU=1 K-window GR load needs writer for strideK"
     unrollIdx = kernel["ProblemType"]["IndexUnroll"]
@@ -1868,9 +1900,9 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
       mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
       soffset = sgpr(kWindowSoffset) if kWindowSoffset is not None else baseSoffset
     else:
-      module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offsetK)))
-      mubuf = MUBUFModifiers(offen=True, offset12=offsetK, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-      soffset = baseSoffset
+      module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - kOffset12)))
+      mubuf = MUBUFModifiers(offen=True, offset12=kOffset12, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
+      soffset = kSoffset
     voff = tileInfo.sharedVgprGROffset[i] if useSgpr or len(regList) == 0 else regList.indices[i]
     if mt is None:
       loadComment = "grBaseId = %u, i= %u" % (grBaseId, i)
@@ -1881,6 +1913,7 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
 
   if kWindowSoffset is not None:
     writer.sgprPool.checkIn(kWindowSoffset)
+  _checkInKStepSoffset(writer, kStepSgpr)
 
   return module
 
