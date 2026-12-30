@@ -57,6 +57,7 @@ Unit tests live in `test/00_unit/` and are built with the `add_hiptensor_unit_te
 | `yaml_test` | YAML config parsing and round-trip correctness |
 | `elementwise_op_test` | CPU-side elementwise operator type traits and identity/scale op correctness |
 | `util_test` | Utility helpers (type conversion, scalar reads and writes per compute type, including at unaligned addresses, index math, stride, element-space and contiguity calculation, and how log messages name a mode) |
+| `check_error_test` | The `CHECK_HIP_ERROR` and `CHECK_HIPTENSOR_ERROR` macros of the samples and tests (`test/hiptensor_check_error.h`): `hiptensor.h` doesn't define them; a failed status (also one held in a caller's variable named `status`) is printed with its name and code and exits with `EXIT_FAILURE`, a successful one continues; a check is a single statement (it can be an `if` branch followed by `else`). CPU only, no device work |
 | `hiptensor_options_test` | CLI/env option parsing (`--hot_runs`, `--cold_runs`, `-y`, `HIPTENSOR_*` env vars) |
 | `plan_lifetime_test` | Plan object lifetime: using a permutation plan after its descriptor or preference object is destroyed. Despite living in `00_unit/`, it allocates device memory and launches a real permute kernel, so it **requires a GPU** and is registered as a device tier test |
 | `plan_cache_lru_test` | Plan cache file round trip and LRU eviction: writing the cache to a file and then destroying the handle, a full cache evicting its least recently used line for a new problem, and updating an existing line without evicting. Also checks that the cache's internal priority queue is move-only. Launches a permute kernel to add a cache line, so it **requires a GPU** and is registered as a device tier test; skipped when `HIPTENSOR_DISABLE_PLAN_CACHE` is set |
@@ -329,6 +330,7 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 | `elementwise_op_test` | Trusted gate | CPU-only, reliable |
 | `util_test` | Trusted gate | CPU-only, reliable |
 | `hiptensor_options_test` | Trusted gate | CPU-only, reliable |
+| `check_error_test` | Trusted gate | CPU-only, reliable |
 | `elementwise_instance_selection_test` | Trusted gate | CPU-only, reliable |
 | `abi_exported_symbols` | Trusted gate | Host-only ABI allowlist check (Linux/ELF); no GPU |
 | `plan_lifetime_test` | Trusted gate | Device test (launches a permute kernel); runs on GPU runners |
