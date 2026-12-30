@@ -10,6 +10,7 @@ from __future__ import annotations
 from ..nodes import (
     AbsolutePhase,
     BlockRoleKind,
+    blocks_for_role,
     Mark,
     Move,
     RelativePhase,
@@ -87,6 +88,15 @@ def _requirements(prog, blk, hop, unit, ring):
 
  A RelativePhase delta is normalized by the block's structural role basis.
  An absolute peel Ref names its generation outright."""
+    if (
+        hop == "tensor_load"
+        and blk.block_role.kind is BlockRoleKind.PAP_PREFETCH
+        and blocks_for_role(prog, BlockRoleKind.RAP_REUSE_GUARD)
+    ):
+        # Under RAP, PAP_PREFETCH runs after all current-tile reads/compute
+        # finish, writes whichever LDS bank the TDM descriptor ended on, and
+        # carries that bank into the next tile via papTdmSaveLdsBank/Restore.
+        return []
     out = []
     for inst in blk.body:
         # A `buffer_pin` is a requirement with no access behind it: a conditionally-executed
@@ -195,7 +205,7 @@ def _tile_component_roots(prog, all_preds):
     for lab, blk in prog.blocks.items():
         if (
             lab not in roots
-            and blk.block_role.kind is BlockRoleKind.TILE_SETUP
+            and blk.block_role.kind in (BlockRoleKind.TILE_SETUP, BlockRoleKind.PAP_COLD_LOAD)
             and not all_preds.get(lab)
         ):
             roots.append(lab)

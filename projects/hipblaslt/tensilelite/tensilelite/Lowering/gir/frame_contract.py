@@ -132,27 +132,38 @@ def _generations(prog) -> dict:
     }
 
 
-def _anchor_actions(prog, plans, label, first, seen=()):
+def _anchor_actions(prog, plans, label, first, seen=(), within_tile=False):
     """The action ids that stand for `label` on an incoming (`first`) or outgoing edge.
 
     The FIRST action is a block's canonical identity: ST scheduling may reorder physical
     instructions, so an outgoing frame must never depend on whichever action is emitted last.
-    An empty block forwards the question to its neighbours.
+    An empty block forwards the question to its neighbours. When `within_tile` is true, forwarding
+    stops at `reset_edges` so intra-tile guards do not bleed across a persistent tile boundary.
     """
     if label in seen:
         return ()
     actions = plans.get(label, ())
     if actions:
         return (actions[0].action_id,)
-    neighbours = (
-        successors(prog).get(label, ())
-        if first
-        else predecessors(prog).get(label, ())
-    )
+    if within_tile:
+        if first:
+            neighbours = tile_successors(prog).get(label, ())
+        else:
+            resets = reset_edges(prog)
+            neighbours = tuple(
+                p for p in predecessors(prog).get(label, ()) if (p, label) not in resets)
+    else:
+        neighbours = (
+            successors(prog).get(label, ())
+            if first
+            else predecessors(prog).get(label, ())
+        )
     out = set()
     for neighbour in neighbours:
         if neighbour in prog.blocks:
-            out.update(_anchor_actions(prog, plans, neighbour, first, tuple(seen) + (label,)))
+            out.update(
+                _anchor_actions(prog, plans, neighbour, first, tuple(seen) + (label,),
+                                within_tile=within_tile))
     return tuple(sorted(out))
 
 
@@ -460,7 +471,7 @@ def _guards_of(prog, plans, domains, first_free_gen):
     that arm's trips cannot take it AND still finish the program, so a branch choice constrains
     every later edge, loop entry, back edge and exit alike, by the one rule.
     """
-    succ = successors(prog)
+    tile_succ = tile_successors(prog)
 
     # Frames are carried for consumers, so an edge reaching none consumes nothing and tells no
     # arm apart. Leaving the program is exactly that, and so is any other dead end.
@@ -473,12 +484,12 @@ def _guards_of(prog, plans, domains, first_free_gen):
 
     def arms_of(label):
         return [(target, domains.admits(label, target))
-                for target in dict.fromkeys(succ.get(label, ())) if serves(target)]
+                for target in dict.fromkeys(tile_succ.get(label, ())) if serves(target)]
 
     everywhere = [(lab, arms_of(lab)) for lab in prog.blocks]
     consuming = [(src, dst, domains.live(src, dst))
                  for src in prog.blocks
-                 for dst in dict.fromkeys(succ.get(src, ())) if serves(dst)]
+                 for dst in dict.fromkeys(tile_succ.get(src, ())) if serves(dst)]
 
     generations, incomings, requires = {}, [], []
     for label, arms in everywhere:
@@ -497,8 +508,8 @@ def _guards_of(prog, plans, domains, first_free_gen):
         gen_id = first_free_gen + len(generations)
         generations[label] = (gen_id, arms)
         for index, (target, _domain) in enumerate(arms, start=1):
-            for source in _anchor_actions(prog, plans, label, False):
-                for destination in _anchor_actions(prog, plans, target, True):
+            for source in _anchor_actions(prog, plans, label, False, within_tile=True):
+                for destination in _anchor_actions(prog, plans, target, True, within_tile=True):
                     incomings.append(Edge(int(destination), int(source), gen_id, index, False))
                     # The source is undecided before its first branch. If this edge is revisited
                     # after an arm value has propagated around the CFG, only that same arm may
@@ -513,8 +524,8 @@ def _guards_of(prog, plans, domains, first_free_gen):
             allowed = tuple(sorted(
                 ([GUARD_UNDECIDED] if src in bypass else [])
                 + [i for i, (_t, d) in enumerate(arms, start=1) if d & edge]))
-            for source in _anchor_actions(prog, plans, src, False):
-                for destination in _anchor_actions(prog, plans, dst, True):
+            for source in _anchor_actions(prog, plans, src, False, within_tile=True):
+                for destination in _anchor_actions(prog, plans, dst, True, within_tile=True):
                     requires.append(Requires(int(destination), int(source), gen_id, allowed))
     guard_gens = {gen_id: Generation(gen_id, len(arms) + 1, GUARD_UNDECIDED, 0)
                   for gen_id, arms in generations.values()}
@@ -605,6 +616,36 @@ def _pap_guard(prog, plans, gen_id):
     setup_blocks = blocks_for_role(prog, BlockRoleKind.TILE_SETUP)
     if not (pap_blocks and cold_blocks and guard_blocks and setup_blocks):
         return {}, [], []
+
+    if blocks_for_role(prog, BlockRoleKind.RAP_REUSE_GUARD):
+        # Under RAP + PAP there is no trailing DRAIN block after PAP_PREFETCH:
+        # PAP_PREFETCH is the last GIR action on a primed tile, and the
+        # PAP_GUARD predecessors are the last GIR actions on the final tile.
+        # Prune the three impossible outer-back-edge transitions:
+        #   - primed (PAP_PREFETCH) -> PAP_COLD_LOAD (usePrimedSkip jumps to TILE_SETUP)
+        #   - unprimed (guard_preds) -> TILE_SETUP / PAP_COLD_LOAD (final tile exits)
+        pap_anchors = set()
+        for blk in pap_blocks:
+            pap_anchors.update(_anchor_actions(prog, plans, blk.label, False))
+        guard_preds = set()
+        for blk in guard_blocks:
+            guard_preds.update(_anchor_actions(prog, plans, blk.label, False))
+        setup_anchors = set()
+        for blk in setup_blocks:
+            setup_anchors.update(_anchor_actions(prog, plans, blk.label, True))
+        cold_anchors = set()
+        for blk in cold_blocks:
+            cold_anchors.update(_anchor_actions(prog, plans, blk.label, True))
+        if not (pap_anchors and cold_anchors and setup_anchors):
+            return {}, [], []
+        requires = []
+        for src in sorted(pap_anchors):
+            for dst in sorted(cold_anchors):
+                requires.append(Requires(int(dst), int(src), gen_id, (1,)))
+        for src in sorted(guard_preds):
+            for dst in sorted(setup_anchors | cold_anchors):
+                requires.append(Requires(int(dst), int(src), gen_id, (1,)))
+        return {gen_id: Generation(gen_id, 2, GUARD_UNDECIDED, 0)}, [], requires
 
     pap_label = pap_blocks[0].label
     cold_label = cold_blocks[0].label

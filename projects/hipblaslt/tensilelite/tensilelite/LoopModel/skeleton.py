@@ -1535,9 +1535,42 @@ class PhaseBuilder:
                     output.append(node)
             return tuple(output)
 
-        def build_tile_body(*, drop_resident):
+        pap = bool(theta.prefetch_across_persistent)
+        chunk0_loads = ()
+        tile_prologue_nodes = prologue_nodes
+        if pap:
+            def is_chunk0_tensor_load(node):
+                if not self._is_tensor_load(node):
+                    return False
+                matched = False
+                for transfer in node.transfers:
+                    for axis, expr in zip(
+                        transfer.local_tile.operand.axes,
+                        transfer.local_tile.indices,
+                    ):
+                        if axis is iter_axis:
+                            if expr.constant_value != 0:
+                                return False
+                            matched = True
+                return matched
+
+            chunk0_loads = tuple(
+                node for node in prologue_nodes if is_chunk0_tensor_load(node)
+            )
+            if not chunk0_loads:
+                raise RuntimeError(
+                    "RapLoopShape with PrefetchAcrossPersistent expects "
+                    "chunk-0 TENSOR_LOADs in PROLOGUE"
+                )
+            tile_prologue_nodes = tuple(
+                node
+                for node in prologue_nodes
+                if not is_chunk0_tensor_load(node)
+            )
+
+        def build_tile_body(*, drop_resident, pap_nodes=()):
             prologue = filter_body(
-                prologue_nodes, k=None, drop_resident=drop_resident
+                tile_prologue_nodes, k=None, drop_resident=drop_resident
             )
             chain = ()
             for k in range(R - 1, -1, -1):
@@ -1552,16 +1585,114 @@ class PhaseBuilder:
                 *prologue,
                 Region(STEADY),
                 *chain,
+                *pap_nodes,
                 *stores,
             )
 
-        fill_body = build_tile_body(drop_resident=False)
-        reuse_body = build_tile_body(drop_resident=True)
-        replacement = (
-            Let(reuse_loop.axis, reuse_loop.lo, fill_body),
-            Loop(reuse_loop.axis, reuse_loop.lo + 1, reuse_loop.hi, reuse_body),
+        if not pap:
+            fill_body = build_tile_body(drop_resident=False)
+            reuse_body = build_tile_body(drop_resident=True)
+            replacement = (
+                Let(reuse_loop.axis, reuse_loop.lo, fill_body),
+                Loop(
+                    reuse_loop.axis,
+                    reuse_loop.lo + 1,
+                    reuse_loop.hi,
+                    reuse_body,
+                ),
+            )
+            return replace(program, reuse_loop, replacement)
+
+        cold_loads = tuple(
+            substitute_operation(
+                op,
+                {resident_axis: resident_loop.lo, reuse_axis: reuse_loop.lo},
+            )
+            for op in chunk0_loads
         )
-        return replace(program, reuse_loop, replacement)
+        fill_next_reuse = tuple(
+            substitute_operation(op, {reuse_axis: reuse_loop.lo + 1})
+            for op in chunk0_loads
+        )
+        reuse_next_reuse = tuple(
+            substitute_operation(op, {reuse_axis: reuse_axis + 1})
+            for op in chunk0_loads
+        )
+        next_fill = tuple(
+            substitute_operation(
+                op,
+                {
+                    resident_axis: resident_axis + 1,
+                    reuse_axis: reuse_loop.lo,
+                },
+            )
+            for op in chunk0_loads
+        )
+        fill_pap = (
+            Cond(
+                iter_axis.extent >= 1,
+                (
+                    Cond(
+                        reuse_loop.hi > reuse_loop.lo + 1,
+                        fill_next_reuse,
+                        (
+                            Cond(
+                                resident_axis + 1 < resident_loop.hi,
+                                next_fill,
+                                (),
+                            ),
+                        ),
+                    ),
+                ),
+                (),
+            ),
+        )
+        reuse_pap = (
+            Cond(
+                iter_axis.extent >= 1,
+                (
+                    Cond(
+                        reuse_axis + 1 < reuse_loop.hi,
+                        reuse_next_reuse,
+                        (
+                            Cond(
+                                resident_axis + 1 < resident_loop.hi,
+                                next_fill,
+                                (),
+                            ),
+                        ),
+                    ),
+                ),
+                (),
+            ),
+        )
+        fill_body = build_tile_body(drop_resident=False, pap_nodes=fill_pap)
+        reuse_body = build_tile_body(drop_resident=True, pap_nodes=reuse_pap)
+        nested = Loop(
+            resident_axis,
+            resident_loop.lo,
+            resident_loop.hi,
+            (
+                Let(reuse_axis, reuse_loop.lo, fill_body),
+                Loop(
+                    reuse_axis,
+                    reuse_loop.lo + 1,
+                    reuse_loop.hi,
+                    reuse_body,
+                ),
+            ),
+        )
+        replacement = Cond(
+            resident_loop.hi - resident_loop.lo >= 1,
+            (
+                Region(PROLOGUE),
+                Cond(iter_axis.extent >= 1, cold_loads, ()),
+                Region(STEADY),
+                nested,
+            ),
+            (Region(SHORT),),
+        )
+        return replace(program, resident_loop, (replacement,))
 
     def refill(self, program):
         """Refill ordering, owned by the shape and applied after its phases."""
@@ -2154,11 +2285,6 @@ class RapLoopShape(StandardPipelineShape):
         theta = context.bundle.theta
         if not theta.reuse_across_persistent:
             return None
-        if theta.prefetch_across_persistent:
-            raise RuntimeError(
-                "UseLoopModel LoopIR does not yet support combining "
-                "ReuseAcrossPersistent with PrefetchAcrossPersistent"
-            )
         return cls()
 
     def steady(self, program, phases):

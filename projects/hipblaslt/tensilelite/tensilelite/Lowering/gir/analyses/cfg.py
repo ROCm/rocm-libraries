@@ -25,7 +25,7 @@ def reset_edges(prog):
         for s in _succ_labels(blk)
         if s in prog.blocks
         and blk.block_role.kind in (BlockRoleKind.TILE_CLOSE, BlockRoleKind.RAP_REUSE_GUARD)
-        and prog.blocks[s].block_role.kind is BlockRoleKind.TILE_SETUP
+        and prog.blocks[s].block_role.kind in (BlockRoleKind.TILE_SETUP, BlockRoleKind.PAP_COLD_LOAD)
     }
 
 

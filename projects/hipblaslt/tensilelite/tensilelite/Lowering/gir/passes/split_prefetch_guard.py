@@ -7,6 +7,7 @@ own block, so the branch point is in the CFG rather than implied.
 
 from __future__ import annotations
 
+from ..analyses.cfg import predecessors
 from ..cfg_edit import CfgEdit
 from ..nodes import (AbsolutePhase, BlockRole, BlockRoleKind, Bound, Mark, Move,
                      Pred, RelativePhase, blocks_for_role, copy_unit, first_shared_ref,
@@ -146,8 +147,25 @@ class SplitPrefetchGuardPass(Pass):
             # them is the short arm's, which filled fewer buffers. Without a drain chain to absorb
             # it there is nowhere else for that demand to go, so give the short arm an edge of its
             # own again on the way in: a block only it reaches is where its drain belongs.
+            first_gen_copies = [i for i in head if peel_generation(i) is not None]
+            if not first_gen_copies:
+                # Under PAP, chunk-0 copies live in PAP_COLD_LOAD ahead of TILE_SETUP.
+                preds = predecessors(prog)
+                seen_b, stack_b = set(), list(preds.get(entry.label, ()))
+                while stack_b:
+                    lab = stack_b.pop()
+                    if lab in seen_b or lab not in prog.blocks:
+                        continue
+                    seen_b.add(lab)
+                    blk = prog.blocks[lab]
+                    if blk.block_role.kind is BlockRoleKind.PAP_COLD_LOAD:
+                        first_gen_copies.extend(
+                            i for i in blk.body if peel_generation(i) is not None
+                        )
+                    elif blk.block_role.kind is BlockRoleKind.TILE_SETUP:
+                        stack_b.extend(preds.get(lab, ()))
             if not _drain_chain(prog) and not _reads_whole_generation(
-                    [i for i in head if peel_generation(i) is not None], rest):
+                    first_gen_copies, rest):
                 cfg.diamond(
                     join.label, pred,
                     taken=dict(stem=_ENTRY_SKIP_BLOCK, body=[Mark("guard_anchor", {})],

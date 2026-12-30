@@ -4499,16 +4499,30 @@ def test_rap_parameter_plumbing_and_validation():
             "RAPNumResidentKTiles": 2,
         })
 
-    # PAP + RAP is not yet modeled in Stage 1.
-    pap_rap = theta({
-        **BF16_NT_KMN,
-        "Persistent": True,
-        "PrefetchAcrossPersistent": 1,
-        "ReuseAcrossPersistent": 1,
-        "RAPNumResidentKTiles": 3,
-    })
-    with pytest.raises(RuntimeError, match="ReuseAcrossPersistent.*PrefetchAcrossPersistent"):
-        decode_theta(pap_rap)
+    # Combined PAP + RAP decodes, validates, lowers, and builds a frame contract cleanly.
+    from tensilelite.Components.LoopModel.Program import exerciseLoopModelProgram
+    from tensilelite.LoopModel.checks import validate_loopir
+
+    for rap in (1, 2):
+        for pgr in (1, 2):
+            for plr in (0, 1):
+                pap_rap = theta({
+                    **BF16_NT_KMN,
+                    "Persistent": True,
+                    "PrefetchAcrossPersistent": 1,
+                    "ReuseAcrossPersistent": rap,
+                    "PrefetchGlobalRead": pgr,
+                    "PrefetchLocalRead": plr,
+                    "RAPNumResidentKTiles": 4,
+                })
+                dec = decode_theta(pap_rap)
+                validate_loopir(dec.program, dec.profile)
+                ex = exerciseLoopModelProgram(dec.program, dec.profile)
+                assert ex.contract.generations
+                assert ex.emit_plan["fill_pap_cold_load"]
+                assert ex.emit_plan["reuse_pap_cold_load"]
+                assert ex.emit_plan["fill_pap_prefetch"]
+                assert ex.emit_plan["reuse_pap_prefetch"]
 
 
 def test_hand_authored_program_gets_profile_without_shape_decoder():

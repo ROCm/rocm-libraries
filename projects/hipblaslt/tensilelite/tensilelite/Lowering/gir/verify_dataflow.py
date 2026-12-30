@@ -255,16 +255,21 @@ def _walk_acyclic_cfg(prog, start, plans, raise_wrong_source):
     viol = []
     budget = 64 * max(1, len(prog.blocks))
     work = [(start, _RegFile(), (), universe)]
+    seen = set()
     while work:
         if budget <= 0:
             raise RuntimeError(
                 "verify_dataflow: loop-free CFG has more feasible paths than %u walks"
                 % (64 * max(1, len(prog.blocks)))
             )
-        budget -= 1
         label, state, path, trips = work.pop()
         if label in path or label not in prog.blocks:
             continue
+        key = (label, frozenset(state.slots.items()), trips)
+        if key in seen:
+            continue
+        seen.add(key)
+        budget -= 1
         _walk(prog, label, state, viol, get(label), raise_wrong_source, track_chunk=True)
         if prog.blocks[label].block_role.kind is BlockRoleKind.TILE_CLOSE:
             state = _RegFile({

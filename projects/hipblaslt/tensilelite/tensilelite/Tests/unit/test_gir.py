@@ -3803,3 +3803,64 @@ def test_rap_gir_generic_dataflow_detects_resident_clobber():
     assert any(v.startswith("WRONG SOURCE") for v in violations)
 
 
+@pytest.mark.parametrize(
+    "rap,pgr,plr,fuse",
+    [
+        (1, 1, 1, 0),
+        (1, 2, 1, 0),
+        (1, 2, 0, 0),
+        (2, 1, 1, 0),
+        (2, 2, 1, 0),
+        (1, 2, 1, 1),
+    ],
+)
+def test_rap_pap_gir_and_frame_contract(rap, pgr, plr, fuse):
+    from collections import defaultdict
+    from tensilelite.Lowering.gir.emit_plan import plan_program
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "PrefetchAcrossPersistent": 1,
+        "ReuseAcrossPersistent": rap,
+        "RAPNumResidentKTiles": 4,
+        "NumWaves": 4,
+        "TDMFuse": fuse,
+        "PrefetchGlobalRead": pgr,
+        "PrefetchLocalRead": plr,
+    })
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+    assert check_plan(prog) == []
+
+    plans = plan_program(prog)
+    for blk in (
+        "fill_pap_cold_load",
+        "fill_setup",
+        "fill_pap_prefetch",
+        "reuse_pap_cold_load",
+        "reuse_setup",
+        "reuse_pap_prefetch",
+    ):
+        assert blk in prog.blocks
+        assert plans[blk], f"expected non-empty emit plan for {blk}"
+
+    # No intra-tile guard edge may collide with a tile-reset edge on (dst, src, gen).
+    contract = build_contract(prog)
+    by_key = defaultdict(set)
+    for edge in contract.edges:
+        by_key[(edge.dst, edge.src, edge.gen)].add((edge.value, edge.relative))
+    conflicts = {k: v for k, v in by_key.items() if len(v) > 1}
+    assert not conflicts, f"conflicting contract edges: {conflicts}"
+
+    # PAP guard must prune PAP_PREFETCH -> PAP_COLD_LOAD across the persistent back-edge.
+    fill_pap_anchor = plans["fill_pap_prefetch"][0].action_id
+    reuse_cold_anchor = plans["reuse_pap_cold_load"][0].action_id
+    assert any(
+        req.src == fill_pap_anchor and req.dst == reuse_cold_anchor
+        for req in contract.requires
+    )
+
+
+
