@@ -5238,6 +5238,39 @@ namespace TensileLite
                                           "setting the epilogue and inputs");
     }
 
+    [[noreturn]] static void rejectPlainLaunch(ContractionSolution const& solution,
+                                               std::string const&         launch)
+    {
+        throw LaunchInputsMismatchError(
+            "solution " + solution.KernelName()
+            + " assumes a strided single-batch launch but the launch uses " + launch
+            + "; select a solution for this launch");
+    }
+
+    // A PlainLaunch kernel compiles out the batch loop and the ArgType decode, so it can only run
+    // a strided single-batch launch.
+    static void checkPlainLaunch(ContractionSolution const&          solution,
+                                 ContractionSolution::Problem const& problem)
+    {
+        std::string launch;
+        if(problem.batchMode() != ContractionProblemGemm::BATCHMODE::STRIDED)
+            launch = "pointer arrays";
+        int32_t batchCount = static_cast<int32_t>(problem.batchIndices().size());
+        for(int32_t i = 0; launch.empty() && i < batchCount; i++)
+            if(problem.batchSize(static_cast<size_t>(i)) != 1)
+                launch = std::to_string(problem.batchSize(static_cast<size_t>(i))) + " batches";
+        if(launch.empty())
+            return;
+        rejectPlainLaunch(solution, launch);
+    }
+
+    // The grouped entry points skip checkLaunchInputs, and a grouped launch is never single-batch.
+    static void checkNotPlainLaunch(ContractionSolution const& solution)
+    {
+        if(solution.internalArgsSupport.plainLaunch)
+            rejectPlainLaunch(solution, "a grouped gemm");
+    }
+
     // The launch path does not re-check predicates, so inputs set after the solution was
     // selected would otherwise be silently ignored.
     static void checkLaunchInputs(ContractionSolution const&          solution,
@@ -5249,6 +5282,8 @@ namespace TensileLite
             return;
 
         ContractionSolution::ProblemType const& type = solution.problemType;
+        if(solution.internalArgsSupport.plainLaunch)
+            checkPlainLaunch(solution, problem);
 
         // The MX block scale pointers (mxsa/mxsb) are mandatory inputs and never checked.
         // w4a16 solutions carry their group scale in scaleA.
@@ -5560,6 +5595,7 @@ namespace TensileLite
         size_t                                           hipHostMemorySize,
         hipStream_t                                      stream) const
     {
+        checkNotPlainLaunch(*this);
         if(Debug::Instance().printWinningKernelName())
             std::cout << "Running kernel: " << this->KernelName()
                       << " [MatchingTag: " << this->matchingTag() << "]" << std::endl;
@@ -5711,6 +5747,7 @@ namespace TensileLite
                                                  const void*                 workspace,
                                                  hipStream_t                 stream) const
     {
+        checkNotPlainLaunch(*this);
         if(!problemType.supportDeviceUserArguments)
         {
             throw std::runtime_error("Currently this solution does not support user args.");

@@ -779,6 +779,22 @@ namespace
         EXPECT_TRUE(readSolution()->internalArgsSupport.occupancyProbe);
     }
 
+    TEST_F(PersistentExecutionPolicySerializationTest, PlainLaunchRoundTrips)
+    {
+        canonical(policies[4]);
+        ContractionSolution::InternalArgsSupport args;
+        args.plainLaunch = true;
+        internalArgs     = output(args);
+        EXPECT_TRUE(readSolution()->internalArgsSupport.plainLaunch);
+    }
+
+    TEST_F(PersistentExecutionPolicySerializationTest, MissingPlainLaunchDefaultsToFalse)
+    {
+        canonical(policies[4]);
+        internalArgs.erase("plainLaunch");
+        EXPECT_FALSE(readSolution()->internalArgsSupport.plainLaunch);
+    }
+
     TEST_F(PersistentExecutionPolicySerializationTest, MissingOccupancyProbeDefaultsToFalse)
     {
         canonical(policies[4]);

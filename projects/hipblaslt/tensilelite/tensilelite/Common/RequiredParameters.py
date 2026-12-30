@@ -125,6 +125,7 @@ def getRequiredParametersMin() -> set:
         'NumLoadsCoalescedA',
         'NumLoadsCoalescedB',
         'OptNoLoadLoop',
+        'PlainLaunch',
         'PostLoopStoreInNll',
         'PrefetchAcrossPersistent',
         'PrefetchGlobalRead',

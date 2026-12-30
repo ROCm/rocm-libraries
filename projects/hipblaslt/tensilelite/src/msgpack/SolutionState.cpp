@@ -1762,6 +1762,7 @@ namespace TensileLite
             rv.occupancyProbe            = isp.truthy("SupportOccupancyProbe", false);
             rv.pureGemmArgBit            = isp.truthy("SupportPureGemmArgBit", false);
             rv.groupedNativeArgs         = isp.truthy("SupportGroupedNativeArgs", false);
+            rv.plainLaunch               = d.truthy("PlainLaunch", false);
             rv.useUniversalArgs          = isp.truthy("UseUniversalArgs");
             rv.useSFC                    = useSFC;
             return rv;

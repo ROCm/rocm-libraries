@@ -3756,6 +3756,53 @@ class Solution(collections.abc.Mapping):
     return False
 
   ########################################
+  # PlainLaunch drops the code that only a grouped, user-argument or multi-batch launch runs, so the solution
+  # must be one the host can only launch as a plain one-batch strided gemm.
+  @staticmethod
+  def plainLaunchUnmet(state):
+    """What PlainLaunch needs that `state` does not meet (empty when it is allowed).
+
+    Read defensively, like directStoreEpilogueUnmet: this also runs on pre-tuned solutions loaded from logic files.
+    """
+    # Imported here: the Components package imports this module while it loads.
+    from ..Components.TileProcessingStrategy import DataParallel
+    pt = state["ProblemType"]
+    limits = (
+      (state.get("UseSubtileImpl", False), "UseSubtileImpl=True"),
+      (state.get("DirectStoreEpilogue", False), "DirectStoreEpilogue=True"),
+      (isPersistentDataParallel(state) and DataParallel().fusesTileMapWithWGM(state),
+       "a persistent DataParallel kernel whose tile map is fused with WGM"),
+      (state["GlobalSplitU"] == 0, "GlobalSplitU=0"),
+      (not pt.get("GroupedGemm", False), "GroupedGemm=False"),
+      (pt.get("StridedBatched", True), "StridedBatched=True"),
+      (not pt.get("UseBias", 0), "UseBias=0"),
+      (not pt.get("UseScaleAlphaVec", 0), "UseScaleAlphaVec=0"),
+      (not pt.get("UseScaleAB", ""), "UseScaleAB empty"),
+      (pt["ActivationType"].value == "none", "ActivationType none"),
+      (not pt.get("UseE", False), "UseE=False"),
+      (not pt.get("Gradient", False), "Gradient=False"),
+      (not pt.get("UseScaleCD", False), "UseScaleCD=False"),
+      (not pt.get("OutputAmaxD", False), "OutputAmaxD=False"),
+      (not pt.get("OutputPeerD", False), "OutputPeerD=False"),
+    )
+    return [need for met, need in limits if not met]
+
+  ########################################
+  # Called from both assignDerivedParameters paths, after assignDirectStoreEpilogue. The plain launch has a
+  # single batch, which the library must check, so it publishes BatchSizeEqual like OutputAmaxD does.
+  @staticmethod
+  def assignPlainLaunch(state, printRejectionReason):
+    if not state.get("PlainLaunch", False):
+      return True
+    unmet = Solution.plainLaunchUnmet(state)
+    if unmet:
+      reject(state, printRejectionReason,
+             "PlainLaunch needs %s; set PlainLaunch=False or change the solution" % ", ".join(unmet))
+      return False
+    state["BatchSizeEqual"] = 1
+    return True
+
+  ########################################
   # Called from both assignDerivedParameters paths, like assignPostLoopStoreInNll:
   # StreamK codegen asserts these, so already-derived solutions need them too.
   @staticmethod
@@ -3914,6 +3961,8 @@ class Solution(collections.abc.Mapping):
         # of the derivation is (correctly) skipped for already-derived solutions.
         Solution.assignPostLoopStoreInNll(state)
         if not Solution.assignDirectStoreEpilogue(state, printRejectionReason):
+          return
+        if not Solution.assignPlainLaunch(state, printRejectionReason):
           return
         Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
         return
@@ -8417,6 +8466,8 @@ class Solution(collections.abc.Mapping):
     # early-return path above (pre-tuned logic-file kernels that predate PLSIN).
     Solution.assignPostLoopStoreInNll(state)
     if not Solution.assignDirectStoreEpilogue(state, printRejectionReason):
+      return
+    if not Solution.assignPlainLaunch(state, printRejectionReason):
       return
 
     # Determine if we can load directly-to-Vgpr

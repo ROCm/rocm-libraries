@@ -128,24 +128,32 @@ class DataParallel(TileProcessingStrategy):
         # so nothing there may read it: GSU divides it at runtime, the space-filling walk and
         # ReuseAcrossPersistent need the plain tile coordinates, and cluster kernels never run the
         # work-group-unit WGM.
-        return (kernel["UseSubtileImpl"] and isPersistentDataParallel(kernel)
-                and not clusterEnabled(kernel["ClusterDim"]) and not kernel["SpaceFillingAlgo"]
-                and not kernel["ReuseAcrossPersistent"] and kernel["GlobalSplitU"] == 0)
+        # Read with the "off" defaults: Solution.plainLaunchUnmet also asks this of pre-tuned logic-loaded states.
+        return (kernel.get("UseSubtileImpl", False) and isPersistentDataParallel(kernel)
+                and not clusterEnabled(kernel.get("ClusterDim", [1, 1])) and not kernel.get("SpaceFillingAlgo")
+                and not kernel.get("ReuseAcrossPersistent") and kernel.get("GlobalSplitU", 0) == 0)
 
     def tileIndexToWorkGroup(self, writer, kernel, sTmp):
         if persistentSpatialCluster(kernel):
             return ClusterTileMapping.materialize(writer, kernel, sTmp)
         if self.fusesTileMapWithWGM(kernel):
-            return self.splitBatch(writer, sTmp)
+            # PlainLaunch publishes BatchSizeEqual == 1, so every tile is in batch 0.
+            return self.splitBatch(writer, sTmp, singleBatch=bool(kernel.get("PlainLaunch")))
         return super().tileIndexToWorkGroup(writer, kernel, sTmp)
 
-    def splitBatch(self, writer, sTmp):
+    def splitBatch(self, writer, sTmp, singleBatch=False):
         """WorkGroup2 = batch of the tile in sTmp, WorkGroup1 = its index within the batch.
 
-        Batch 0 is every tile of a single-batch problem, so it skips the divide.
+        Batch 0 is every tile of a single-batch problem, so it skips the divide. With singleBatch the
+        problem is known to have one batch, so the tile is also never compared with the tiles per batch.
         """
         module = Module('Persistent splitBatch')
         module.addComment0('Map persistent tile index to wg2 and the in-batch tile index in wg1')
+        if singleBatch:
+            module.add(SMovB32(dst=sgpr('WorkGroup1'), src=sgpr(sTmp), comment='In-batch tile index'))
+            module.add(SMovB32(dst=sgpr('WorkGroup2'), src=0, comment='Batch 0'))
+            module.addSpaceLine()
+            return module
         module.add(SMulI32(dst=sgpr(sTmp + 1), src0=sgpr('NumWorkGroups0'), src1=sgpr('NumWorkGroups1'), comment='Tiles per batch'))
         module.add(SCmpLtU32(src0=sgpr(sTmp), src1=sgpr(sTmp + 1), comment='Tile is in batch 0'))
         module.add(SMovB32(dst=sgpr('WorkGroup1'), src=sgpr(sTmp), comment='In-batch tile index'))

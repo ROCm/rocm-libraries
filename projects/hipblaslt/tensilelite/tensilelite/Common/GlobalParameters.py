@@ -769,6 +769,7 @@ defaultBenchmarkCommonParameters = [
     {"TailloopInNll": [False]},
     {"PostLoopStoreInNll": [True]},
     {"DirectStoreEpilogue": [False]},
+    {"PlainLaunch": [False]},
     {"SwapGlobalReadOrder": [0]},
     {"ScheduleGROverBarrier": [-1]},
     {"DtlPlusLdsBuf": [-1]},

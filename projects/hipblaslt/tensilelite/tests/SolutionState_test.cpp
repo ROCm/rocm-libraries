@@ -757,6 +757,18 @@ TEST(SolutionState, CustomKernelUniformSummationOrderFollowsTheState)
     EXPECT_FALSE(build(options)->customKernel.uniformSummationOrder);
 }
 
+TEST(SolutionState, PlainLaunchSetsTheInternalArgsFlag)
+{
+    StateOptions options;
+    EXPECT_FALSE(build(options)->internalArgsSupport.plainLaunch);
+
+    options.extraIntegers = {{"PlainLaunch", 0}};
+    EXPECT_FALSE(build(options)->internalArgsSupport.plainLaunch);
+
+    options.extraIntegers = {{"PlainLaunch", 1}};
+    EXPECT_TRUE(build(options)->internalArgsSupport.plainLaunch);
+}
+
 TEST(SolutionState, SizeMappingOptionalsFollowTheState)
 {
     StateOptions options;

@@ -287,6 +287,7 @@
       'PackedC1IdxChars',
       'PackedC1IndicesX',
       'PersistentXCCMapping',
+      'PlainLaunch',
       'PostLoopStoreInNll',
       'PrefetchAcrossPersistent',
       'PrefetchGL2',

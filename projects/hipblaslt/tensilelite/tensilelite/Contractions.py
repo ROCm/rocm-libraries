@@ -1232,6 +1232,7 @@ class InternalArgsSupport:
                    occupancyProbe = isp.get('SupportOccupancyProbe', False),
                    pureGemmArgBit = isp.get('SupportPureGemmArgBit', False),
                    groupedNativeArgs = isp.get('SupportGroupedNativeArgs', False),
+                   plainLaunch = bool(d.get('PlainLaunch', False)),
                    useUniversalArgs = isp['UseUniversalArgs'],
                    useSFC = useSFC)
 
@@ -1251,6 +1252,9 @@ class InternalArgsSupport:
             rv['dynamicParallel'] = True
         if getattr(self, 'groupedNativeArgs', False):
             rv['groupedNativeArgs'] = True
+        # The C++ solution rejects launches a PlainLaunch kernel cannot decode.
+        if getattr(self, 'plainLaunch', False):
+            rv['plainLaunch'] = True
         return rv
 
     def __init__(self, **kwargs):

@@ -459,9 +459,9 @@ namespace TensileLite
     };
 
     /**
-     * Thrown when a launch sets an input the selected solution was not generated
-     * for. A distinct type so the rocblaslt host maps it to
-     * rocblaslt_status_invalid_value.
+     * Thrown when a launch sets an input (or a batch mode) the selected
+     * solution was not generated for. A distinct type so the rocblaslt host
+     * maps it to rocblaslt_status_invalid_value.
      */
     class LaunchInputsMismatchError : public std::runtime_error
     {
@@ -1095,6 +1095,8 @@ namespace TensileLite
             bool pureGemmArgBit     = false;
             // Grouped kernel can read the native argument block instead of packed records.
             bool groupedNativeArgs  = false;
+            // Kernel assumes a strided single-batch launch (PlainLaunch, ArgType 0).
+            bool plainLaunch        = false;
             bool useUniversalArgs   = true;
             bool useSFC             = false;
         };

@@ -1394,6 +1394,7 @@
     'NumLoadsCoalescedB',
     'OptNoLoadLoop',
     'PersistentXCCMapping',
+    'PlainLaunch',
     'PostLoopStoreInNll',
     'PrefetchAcrossPersistent',
     'PrefetchGL2',
@@ -2543,6 +2544,14 @@
         3,
       ]),
       'len': 8,
+      'type': 'list',
+    }),
+    'PlainLaunch': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
       'type': 'list',
     }),
     'PostLoopStoreInNll': dict({

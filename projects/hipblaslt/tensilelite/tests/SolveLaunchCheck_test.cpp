@@ -1,8 +1,8 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// ContractionSolution::solve() rejects launches that set an input or an epilogue the selected
-// solution was not generated for. Host-only: no GPU or device library.
+// ContractionSolution::solve() rejects launches that set an input, an epilogue or a batch mode
+// the selected solution was not generated for. Host-only: no GPU or device library.
 
 #include <functional>
 #include <gtest/gtest.h>
@@ -122,10 +122,10 @@ static std::shared_ptr<ContractionSolution> makeSolutionWith(Feature const& feat
     return solution;
 }
 
-static ContractionProblemGemm makeProblem()
+static ContractionProblemGemm makeProblem(size_t batch = 1)
 {
-    ContractionProblemGemm problem
-        = ContractionProblemGemm::GEMM(false, false, 256, 256, 256, 256, 256, 256, 1.0, false, 1);
+    ContractionProblemGemm problem = ContractionProblemGemm::GEMM(
+        false, false, 256, 256, 256, 256, 256, 256, 1.0, false, batch);
     problem.setComputeInputTypeA(rocisa::DataType::Float);
     problem.setComputeInputTypeB(rocisa::DataType::Float);
     return problem;
@@ -240,6 +240,55 @@ TEST(SolveLaunchCheck, GroupScaledOperandSkipsTheScaleCheck)
     ContractionInputs inputs = makeInputs();
     inputs.scaleA            = fake;
     EXPECT_FALSE(rejectedByLaunchCheck(*makeNoFeatureSolution(), problem, inputs));
+}
+
+TEST(SolveLaunchCheck, PlainLaunchRejectsPointerArrayBatches)
+{
+    std::shared_ptr<ContractionSolution> solution = makeNoFeatureSolution();
+    solution->internalArgsSupport.plainLaunch     = true;
+    ContractionProblemGemm problem                = makeProblem();
+
+    EXPECT_NO_THROW(solveWith(*solution, problem, makeInputs()));
+
+    problem.setBatchMode(ContractionProblemGemm::BATCHMODE::POINTER_ARRAY);
+    EXPECT_THROW(solveWith(*solution, problem, makeInputs()), LaunchInputsMismatchError);
+
+    solution->internalArgsSupport.plainLaunch = false;
+    EXPECT_FALSE(rejectedByLaunchCheck(*solution, problem, makeInputs()));
+}
+
+TEST(SolveLaunchCheck, PlainLaunchRejectsMoreThanOneBatch)
+{
+    std::shared_ptr<ContractionSolution> solution = makeNoFeatureSolution();
+    solution->internalArgsSupport.plainLaunch     = true;
+    EXPECT_THROW(solveWith(*solution, makeProblem(2), makeInputs()), LaunchInputsMismatchError);
+    EXPECT_NO_THROW(solveWith(*solution, makeProblem(1), makeInputs()));
+
+    // Without PlainLaunch a batched launch is not this check's concern.
+    solution->internalArgsSupport.plainLaunch = false;
+    EXPECT_FALSE(rejectedByLaunchCheck(*solution, makeProblem(2), makeInputs()));
+}
+
+// The grouped entry points skip checkLaunchInputs, so they need their own PlainLaunch rejection.
+TEST(SolveLaunchCheck, PlainLaunchRejectsGroupedGemm)
+{
+    std::shared_ptr<ContractionSolution> solution    = makeNoFeatureSolution();
+    solution->problemType.supportDeviceUserArguments = true;
+    hip::HipAMDGPU                      device       = makeDevice();
+    std::vector<ContractionProblemGemm> problems     = {makeProblem(), makeProblem()};
+    ContractionGroupedInputs            inputs;
+    inputs.grouped.assign(problems.size(), makeInputs());
+
+    solution->internalArgsSupport.plainLaunch = true;
+    EXPECT_THROW(solution->solveGroupedGemm(problems, inputs, device, nullptr, 0, nullptr),
+                 LaunchInputsMismatchError);
+    EXPECT_THROW(solution->solveGroupedGemmGPU(problems, inputs, device, nullptr, nullptr, nullptr),
+                 LaunchInputsMismatchError);
+
+    // Without PlainLaunch the grouped entry points do not reject the launch.
+    solution->internalArgsSupport.plainLaunch = false;
+    EXPECT_NO_THROW(
+        solution->solveGroupedGemmGPU(problems, inputs, device, nullptr, nullptr, nullptr));
 }
 
 TEST(SolveLaunchCheck, HandwrittenKernelsAreNotChecked)

@@ -1357,6 +1357,10 @@ validParameters = { # we need to make sure this matches develop
     # A runtime guard (beta, bias, scaleAlphaVec, activation and scale pointers off, full tile) selects it;
     # any other launch takes the unchanged generic epilogue.
     "DirectStoreEpilogue": [False, True],
+    # Opt-in plain launch for DirectStoreEpilogue subtile kernels: the host only issues one-batch strided
+    # GEMMs with direct kernel arguments, so the generator drops the ArgType, grouped gemm and batch-map
+    # code that launch never runs. It publishes BatchSizeEqual=1 to the library.
+    "PlainLaunch": [False, True],
     # Schedule global read instructions over barrier sync.
     # Only for DirectToLdsA+B + PGR>=2.
     # -1: auto (enable this for PGR>=3)

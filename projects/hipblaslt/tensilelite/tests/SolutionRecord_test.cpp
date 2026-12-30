@@ -243,6 +243,8 @@ namespace
             add("internalArgsSupport.dynamicUnevenParts", jsonBool(args.dynamicUnevenParts));
         if(args.dynamicParallel)
             add("internalArgsSupport.dynamicParallel", jsonBool(args.dynamicParallel));
+        if(args.plainLaunch)
+            add("internalArgsSupport.plainLaunch", jsonBool(args.plainLaunch));
         add("internalArgsSupport.useUniversalArgs", jsonBool(args.useUniversalArgs));
         add("internalArgsSupport.useSFC", jsonBool(args.useSFC));
 

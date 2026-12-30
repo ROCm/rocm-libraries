@@ -4661,6 +4661,7 @@ class KernelWriterAssembly(KernelWriter):
     tPM = tPA["tpsMetadata"] if tPA["is_sparse"] else tPB["tpsMetadata"]
 
     sgprNumsOfGemm = None
+    plainLaunch = bool(kernel.get("PlainLaunch"))
 
     if self.do["PreLoop"]:
       # Need to guard again since some defined sgprs are added into sgprPool
@@ -4788,8 +4789,12 @@ class KernelWriterAssembly(KernelWriter):
         moduleArgs.add(Label("Preload_Offset_Start", ""))
         # Common args preload
         preloadSgprStartIdx = self.states.rpga
-        moduleArgs.add(SAndB32(dst=sgpr(sgprNumsOfGemm), src0=hex(0x3FFFFFFF), src1=sgpr(preloadSgprStartIdx), comment="Get nums of gemm"))
-        moduleArgs.add(SLShiftRightB32(dst=sgpr(sgprArgType), shiftHex=hex(30), src=sgpr(preloadSgprStartIdx), comment="Get arg type"))
+        if plainLaunch:
+          # The host launches a plain GEMM, so the gemm count is unused and ArgType is 0.
+          moduleArgs.add(SMovB32(dst=sgpr(sgprArgType), src=0, comment="ArgType 0 (PlainLaunch)"))
+        else:
+          moduleArgs.add(SAndB32(dst=sgpr(sgprNumsOfGemm), src0=hex(0x3FFFFFFF), src1=sgpr(preloadSgprStartIdx), comment="Get nums of gemm"))
+          moduleArgs.add(SLShiftRightB32(dst=sgpr(sgprArgType), shiftHex=hex(30), src=sgpr(preloadSgprStartIdx), comment="Get arg type"))
 
         if ((kernel["GlobalSplitU"] == -1 or kernel["GlobalSplitU"] > 0) and (kernel["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel" or kernel["AdaptiveGemmGSUA"] == 1)):
           extReadEpilogueLabeltmp    = Label(label=self.labels.getNameInc("LoadExternalEpilogueStruct"), comment="")
@@ -4806,12 +4811,13 @@ class KernelWriterAssembly(KernelWriter):
         moduleArgs.add(SMovB32(dst=sgpr(sgprPackedArgs), src=sgpr(preloadSgprStartIdx+1), comment="Preload internal args"))
         # Routing the General Batched GEMM to Strided Batched GEMM path
         Bypass_ArgType3_to_ArgType0_Instance2 = Label("Bypass_ArgType3_to_ArgType0_Instance2", comment="")
-        moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(3), comment="Is kernel argType == 3"))
-        moduleArgs.add(SCBranchSCC1(labelName=Bypass_ArgType3_to_ArgType0_Instance2.getLabelName()))
-        moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(0), comment="Is kernel args"))
         preloadLabelHBM = Label("Preload_HBMArgs", comment="")
         perloadLabelLoadEnd = Label("Preload_LoadArgsEnd", comment="")
-        moduleArgs.add(SCBranchSCC0(labelName=preloadLabelHBM.getLabelName()))
+        if not plainLaunch:
+          moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(3), comment="Is kernel argType == 3"))
+          moduleArgs.add(SCBranchSCC1(labelName=Bypass_ArgType3_to_ArgType0_Instance2.getLabelName()))
+          moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(0), comment="Is kernel args"))
+          moduleArgs.add(SCBranchSCC0(labelName=preloadLabelHBM.getLabelName()))
         moduleArgs.add(Bypass_ArgType3_to_ArgType0_Instance2)
         moduleArgs.add(SAddU32(dst=sgpr("KernArgAddress"), src0=sgpr("KernArgAddress"), src1=hex(self.states.userArgsInfo.commonArgsSize), comment="Shift common args"))
         moduleArgs.add(SAddCU32(dst=sgpr("KernArgAddress+1"), src0=sgpr("KernArgAddress+1"), src1=0))
@@ -5169,9 +5175,10 @@ class KernelWriterAssembly(KernelWriter):
       tmpSgprNumWorkGroups = None
       # General Batched GEMM Routed to Strided Batched GEMM path
       ArgType3_Routed_To_ArgType0 = Label(label="ArgType3_Routed_To_ArgType0", comment="")
-      module.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=3))
-      module.add(SCBranchSCC1(labelName=ArgType3_Routed_To_ArgType0.getLabelName()))
-      module.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=0))
+      if not plainLaunch:
+        module.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=3))
+        module.add(SCBranchSCC1(labelName=ArgType3_Routed_To_ArgType0.getLabelName()))
+        module.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=0))
       self.sgprPool.checkIn(sgprArgType)
       sgprArgType = None # Cannot be used after this point
       # The subtile kernels place the grouped gemm argument search after the kernel end so the
@@ -5180,11 +5187,13 @@ class KernelWriterAssembly(KernelWriter):
       # epilogue UNDEFs (AddressD, GSULog2BpeC under GSU>1) cannot occur for persistent kernels
       # because Solution.py forces GlobalSplitU=0 there; this gate relies on that invariant.
       outOfLineGroupedGemm = kernel["UseSubtileImpl"] and isPersistent(kernel)
-      if outOfLineGroupedGemm:
+      assert outOfLineGroupedGemm or not plainLaunch, "PlainLaunch needs the out-of-line grouped gemm layout"
+      # PlainLaunch never enters the grouped gemm search; it stays out of line and unreferenced.
+      if outOfLineGroupedGemm and not plainLaunch:
         module.add(SCBranchSCC1(labelName=ArgType3_Routed_To_ArgType0.getLabelName()))
         with self.allocTmpSgpr(3, tag="defineAndResources_groupedGemmEntry_tmpSgpr") as tmpSgprInfo:
           module.add(SLongBranchPositive(labelMultiGemm, tmpSgprInfo, comment="grouped gemm args (out of line)"))
-      else:
+      elif not outOfLineGroupedGemm:
         module.add(SCBranchSCC0(labelName=labelMultiGemm.getLabelName()))
       module.add(ArgType3_Routed_To_ArgType0)
       moduleWgInline = deepcopy(moduleWg)
@@ -6965,8 +6974,9 @@ class KernelWriterAssembly(KernelWriter):
 
     singleBatch: the caller knows the launch is a plain strided gemm with one batch, so the
     SRD is the tile base; the ArgType 3 pointer-array arm and the batch stride term, which
-    read kernel arguments that may still be in flight, are left out.
+    read kernel arguments that may still be in flight, are left out. PlainLaunch implies it.
     """
+    singleBatch = singleBatch or bool(kernel.get("PlainLaunch"))
     module = Module("computeLoadSrd")
     moduleLoadGeneralBatch = Module("computeLoadSrd-GeneralBatch")
     moduleLoadStridedBatch = Module("computeLoadSrd-StridedBatch")
