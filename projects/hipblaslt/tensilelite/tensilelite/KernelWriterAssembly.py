@@ -32,7 +32,7 @@ from rocisa.container import DSModifiers, SDWAModifiers, VOP3PModifiers, \
                       MUBUFModifiers, SMEMModifiers, EXEC, EXECLO, EXECHI, VCC, RegisterContainer, \
                       DPPModifiers, vgpr, sgpr, accvgpr, mgpr, ContinuousRegister, \
                       HWRegContainer, GLOBALModifiers, MemTokenData
-from .ir import SGetPositivePCOffset, SLongBranch, SLongBranchPositive, SCLongBranchScc0, SCLongBranchScc1, SCLongBranchVccnz, \
+from .ir import SGetPositivePCOffset, SLongBranch, SLongBranchPositive, SLongBranchNegative, SCLongBranchScc0, SCLongBranchScc1, SCLongBranchVccnz, \
                         SMulInt64to32, VCvtBF16toFP32, SBfeU32
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorUInt32CeilDivideAndRemainder, \
                         vectorStaticDivideAndRemainder, scalarStaticDivideAndRemainder, scalarStaticCeilDivide, \
@@ -5129,7 +5129,18 @@ class KernelWriterAssembly(KernelWriter):
       module.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=0))
       self.sgprPool.checkIn(sgprArgType)
       sgprArgType = None # Cannot be used after this point
-      module.add(SCBranchSCC0(labelName=labelMultiGemm.getLabelName()))
+      # The subtile kernels place the grouped gemm argument search after the kernel end so the
+      # plain path falls through; ArgType 0 and 3 hop over the far jump into it.  Non-persistent
+      # kernels UNDEF sgprAddressC in the epilogue while the moved block still names it.  The other
+      # epilogue UNDEFs (AddressD, GSULog2BpeC under GSU>1) cannot occur for persistent kernels
+      # because Solution.py forces GlobalSplitU=0 there; this gate relies on that invariant.
+      outOfLineGroupedGemm = kernel["UseSubtileImpl"] and isPersistent(kernel)
+      if outOfLineGroupedGemm:
+        module.add(SCBranchSCC1(labelName=ArgType3_Routed_To_ArgType0.getLabelName()))
+        with self.allocTmpSgpr(3, tag="defineAndResources_groupedGemmEntry_tmpSgpr") as tmpSgprInfo:
+          module.add(SLongBranchPositive(labelMultiGemm, tmpSgprInfo, comment="grouped gemm args (out of line)"))
+      else:
+        module.add(SCBranchSCC0(labelName=labelMultiGemm.getLabelName()))
       module.add(ArgType3_Routed_To_ArgType0)
       module.add(deepcopy(moduleWg))
       module.add(self.occupancyProbe(kernel))
@@ -5140,7 +5151,11 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SBranch(labelName=labelMultiGemmEnd.getLabelName(), comment="Already using 3D WorkGroups, skip remap"))
         module.add(self.remapWgSerial(kernel, earlyStop=False))
 
-      module.add(SBranch(labelName=labelMultiGemmEnd.getLabelName()))
+      if outOfLineGroupedGemm:
+        mainModule = module
+        module = Module("grouped gemm arguments (out of line)")
+      else:
+        module.add(SBranch(labelName=labelMultiGemmEnd.getLabelName()))
       module.add(labelMultiGemm)
 
       # Return the sgprs cause after this point preloads ends
@@ -5441,6 +5456,11 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SBranch(labelName=labelMultiGemmEnd.getLabelName(), comment="Already using 3D WorkGroups, skip remap"))
         module.add(self.remapWgSerial(kernel))
       module.addSpaceLine()
+      if outOfLineGroupedGemm:
+        with self.allocTmpSgpr(3, tag="defineAndResources_groupedGemmReturn_tmpSgpr") as tmpSgprInfo:
+          module.add(SLongBranchNegative(labelMultiGemmEnd, tmpSgprInfo, comment="return from out of line grouped gemm"))
+        self.states.deferredMultiGemmModule = module
+        module = mainModule
       module.add(labelMultiGemmEnd)
 
       # Both mutually exclusive workgroup-setup clones issue the device-alpha

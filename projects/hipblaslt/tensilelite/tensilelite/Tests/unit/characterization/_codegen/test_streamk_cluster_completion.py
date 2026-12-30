@@ -57,7 +57,8 @@ def _assert_phantom_completion(src):
         for label in deferred:
             entries = list(re.finditer(rf"^.*\b{label[1]}(?:,|$).*$", code, re.M))
             assert entries and all(after_gate <= entry.start() < close for entry in entries)
-        assert re.search(
+        # A kernel end that is a bare s_endpgm is taken in place instead of by a jump.
+        assert code[close:deferred[0].start()].endswith("\ns_endpgm\n") or re.search(
             r"s_getpc_b64 s\[(?P<lo>\d+):(?P<hi>\d+)\]\n"
             r"s_add_i32 (?P<offset>s\d+), label_KernelEnd, 4\n"
             r"s_add_u32 s(?P=lo), s(?P=lo), (?P=offset)\n"

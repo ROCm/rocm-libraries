@@ -659,6 +659,8 @@ class StateValues:
   # staging registers with absolute indices, so it pins the base for the block's
   # duration.  Set when that pin is emitted; cleared once the base is restored.
   deferredPartialsValuCPinned: bool       = False
+  # Grouped-gemm argument search emitted by defineAndResources, appended after the kernel end.
+  deferredMultiGemmModule: object        = None
   # 16bit-subtile store lane offsets materialized once per store by
   # emitSubtileStoreLaneMath instead of in every write batch's preamble.
   subtileHoistedLaneGroupDelta: bool     = False   # vgprLaneGroupDelta is live from the hoist
@@ -6352,8 +6354,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(loopComponent.closePersistentLoop(self, kernel))
       # After persistent loop exits, skip over all deferred blocks
       kernelEndLabel = Label("KernelEnd", "")
-      with self.allocTmpSgpr(3, tag="kernelBodySubtile_tmpSgprInfo") as tmpSgprInfo:
-        module.add(SLongBranchPositive(kernelEndLabel, tmpSgprInfo, comment="persistent loop done, skip deferred blocks"))
+      # Ending the program here instead of long-branching to a bare s_endpgm keeps the
+      # executed path contiguous.  kernelEnd must stay side-effect free because it is now
+      # evaluated before the deferred blocks are emitted.
+      kernelEndModule = None
+      if isPersistent(kernel):
+        kernelEndModule = Component.TileProcessingStrategy.find(self).kernelEnd(self, kernel)
+      kernelEndIsBare = not kernel["ProblemType"]["OutputAmaxD"] \
+        and kernel["ProblemType"]["FusedA2A"] != "A2AGemm" \
+        and (kernelEndModule is None or len(kernelEndModule.items()) == 0)
+      if kernelEndIsBare:
+        module.add(SEndpgm(comment="persistent loop done, skip deferred blocks"))
+      else:
+        with self.allocTmpSgpr(3, tag="kernelBodySubtile_tmpSgprInfo") as tmpSgprInfo:
+          module.add(SLongBranchPositive(kernelEndLabel, tmpSgprInfo, comment="persistent loop done, skip deferred blocks"))
       module.addComment0("#" * 60)
       module.addComment0("#" * 60)
       module.addComment0("##")
@@ -6393,8 +6407,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Single-hop next-neighbor work stealing self-resets its per-queue counters via the
       # atomic_inc auto-reset bounds, so kernelEnd emits no explicit reset.
       if isPersistent(kernel):
-        processingComponent = Component.TileProcessingStrategy.find(self)
-        module.add(processingComponent.kernelEnd(self, kernel))
+        module.add(kernelEndModule)
       module.add(self.a2aDrainSendWait(kernel))
       module.add(SEndpgm(comment="Kernel End"))
     else:
@@ -6404,6 +6417,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.appendModule(self.states.deferredActivationModules)
         self.states.deferredActivationModules = None
       module.add(self.functionEnd(kernel, addLabel=True))
+
+    # The grouped-gemm argument search runs once per launch of a grouped kernel, so it sits
+    # past the kernel end instead of between the plain path and the main loop.
+    if self.states.deferredMultiGemmModule is not None:
+      module.addComment1("Grouped gemm argument search (out of line)")
+      module.appendModule(self.states.deferredMultiGemmModule)
+      self.states.deferredMultiGemmModule = None
 
     # Add a label at the end of the asm for indexing.
     module.add(Label("ASM_End", "The end of the kernel"))

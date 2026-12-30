@@ -1416,14 +1416,15 @@ def _persistent_back_edge(src):
     """Code of the persistent loop close: (taken side, exit side).
 
     The taken side runs from the exit test's branch to the jump back to
-    label_PersistentLoopStart; the exit side from its target to the next jump."""
+    label_PersistentLoopStart; the exit side from its target to the next jump or to the
+    s_endpgm that ends the program."""
     code = [ln.split("//")[0].strip()
             for ln in src[src.index("label_PersistentLoopClose:"):].splitlines()]
     code = [c for c in code if c and not c.startswith("/*")]
     branch = next(i for i, c in enumerate(code)
                   if c.startswith("s_cbranch_scc1 label_StaticGrid_CloseDone"))
     exit_at = code.index(code[branch].split()[1] + ":")
-    exit_end = next(i for i in range(exit_at, len(code)) if code[i].startswith("s_setpc_b64"))
+    exit_end = next(i for i in range(exit_at, len(code)) if code[i].startswith(("s_setpc_b64", "s_endpgm")))
     return code[branch + 1:exit_at], code[exit_at + 1:exit_end + 1]
 
 
