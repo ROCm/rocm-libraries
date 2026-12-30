@@ -151,8 +151,12 @@ TEST(TestConvIg3dSpatialGeometry, RefusesWhatTheKernelsDoNotCover)
     EXPECT_FALSE(ig::plan(*wide, graph(Direction::DGRAD, {1, 64, 64, 8, 28, 28, 1})));
     EXPECT_TRUE(ig::plan(*cells, graph(Direction::DGRAD, {2, 256, 64, 8, 14, 14, 2})));
     EXPECT_FALSE(ig::plan(*cells, graph(Direction::DGRAD, {2, 256, 64, 8, 14, 13, 2})));
-    // Strided backward-data launches that leave half of the compute units idle.
-    EXPECT_FALSE(ig::plan(*cells, graph(Direction::DGRAD, {1, 128, 64, 8, 14, 14, 2})));
+    // Strided backward-data launches that leave half of the compute units idle, unless no
+    // other kernel of the engine could serve the graph.
+    auto idle = graph(Direction::DGRAD, {1, 128, 64, 8, 14, 14, 2});
+    EXPECT_FALSE(ig::plan(*cells, idle));
+    idle.packsOnly = true;
+    EXPECT_TRUE(ig::plan(*cells, idle));
     EXPECT_FALSE(ig::plan(*wide, graph(Direction::FWD, {64, 512, 64, 64, 64, 64, 1})));
 }
 

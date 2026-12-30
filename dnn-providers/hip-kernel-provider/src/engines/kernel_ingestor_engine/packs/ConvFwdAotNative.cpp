@@ -125,6 +125,9 @@ struct Engine
     /// launches "subsample" and "conv". Empty: the engine ships none.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string_view nativePwDispatchSymbol = {};
+    /// How the engine takes 3-D graphs.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    conv_aot::Conv3dSupport conv3d = {};
 };
 
 /// The size of problemToken's value (problemTokenValues()).
@@ -146,7 +149,8 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                "_gfx950_conv_fwd.problem",
                                &gfx950ConvFwdAotKpackModuleCache,
                                "hipkernel.gfx950_conv_fwd_aot.label_rr_dispatch",
-                               "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch"};
+                               "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch",
+                               {true, true}};
 constexpr Engine GFX942_ENGINE{"gfx942",
                                64,
                                "hipkernel:Gfx942ConvFwdAot",
@@ -161,7 +165,10 @@ constexpr Engine GFX942_ENGINE{"gfx942",
                                "gfx942_conv_fwd.w.uid",
                                "gfx942_conv_fwd.y.uid",
                                "_gfx942_conv_fwd.problem",
-                               &gfx942ConvFwdAotKpackModuleCache};
+                               &gfx942ConvFwdAotKpackModuleCache,
+                               "",
+                               "",
+                               {true, false}};
 /// gfx1250 ships no split-C kernel, so it registers no split-C dispatch.
 constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 32,
@@ -422,7 +429,7 @@ std::optional<MatchedProblem> matchFolded(const MatchContext& context)
 template <const Engine& E>
 std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 {
-    if constexpr(&E == &GFX950_ENGINE)
+    if constexpr(E.conv3d.folds)
     {
         if(auto folded = matchFolded<E>(context))
         {
@@ -612,15 +619,18 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
     const auto matched = matchProblem<E>(context);
     if(!matched)
     {
-        if constexpr(&E == &GFX950_ENGINE)
+        if constexpr(E.conv3d.packs)
         {
-            // A true 3-D graph: bound for the 3-D packs only (every 2-D kernel refuses it).
-            const auto match3d
+            // A true 3-D graph, or one whose 2-D problem the engine does not plan: bound for
+            // the 3-D packs only (every 2-D kernel refuses it).
+            auto match3d
                 = conv_aot::matchConv3d<data_objects::ConvolutionFwdAttributes,
                                         data_objects::NodeAttributes::ConvolutionFwdAttributes>(
                     context, E.arch, E.waveSize);
-            if(match3d && conv_aot::trueConv3dServed(*match3d))
+            const bool unfolded = match3d && !E.conv3d.folds && conv_ig3d::serves(*match3d);
+            if(match3d && (unfolded || conv_aot::trueConv3dServed(*match3d)))
             {
+                match3d->packsOnly = true;
                 return conv_aot::bindConv3d(*match3d, {E.xToken, E.wToken, E.yToken});
             }
         }
@@ -630,7 +640,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(E.wToken), matched->binding.w},
                        {std::string(E.yToken), matched->binding.y},
                        {std::string(E.problemToken), problemTokenValues(*matched)}};
-    if constexpr(&E == &GFX950_ENGINE)
+    if constexpr(E.conv3d.folds)
     {
         // A folded 3-D graph the native-NCDHW implicit-GEMM pack also serves: its kernels read
         // the 3-D problem, every other one the 2-D problem.
@@ -3384,6 +3394,7 @@ void resetGfx950ConvFwdAotModuleCache()
 void registerGfx942ConvFwdAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX942_ENGINE>(scope);
+    conv_ig3d::registerGfx942FwdSymbols(scope);
 }
 
 void resetGfx942ConvFwdAotModuleCache()

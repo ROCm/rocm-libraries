@@ -280,15 +280,14 @@ inline std::optional<Plan> makePlan(const NcdhwInstance& s, const Match3d& m)
 }
 
 /// The fallback rank of an instance that serves the graph, in (1, 3): above the instances that
-/// copy the activations (planScore), and first the largest workgroup that still gives every
-/// compute unit one.
-inline double planScore(const NcdhwInstance& s, const Plan& plan)
+/// copy the activations (planScore), and first the largest workgroup that still gives each
+/// of the @p computeUnits one.
+inline double planScore(const NcdhwInstance& s, const Plan& plan, int64_t computeUnits = 256)
 {
-    constexpr int64_t COMPUTE_UNITS = 256;
     const auto& grid = plan.conv.grid;
     const auto size = static_cast<double>(s.blockThreads())
                       / static_cast<double>(2 * conv_aot::MAX_BLOCK_THREADS);
-    return grid[0] * grid[1] * grid[2] >= COMPUTE_UNITS ? 2.0 + size : 2.0 - size;
+    return grid[0] * grid[1] * grid[2] >= computeUnits ? 2.0 + size : 2.0 - size;
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv3d_grouped

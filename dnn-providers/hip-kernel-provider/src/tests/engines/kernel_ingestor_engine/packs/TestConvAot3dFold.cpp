@@ -47,6 +47,25 @@ constexpr PackSymbols GFX950_DGRAD{"hipkernel:Gfx950ConvDgradAot",
                                    "gfx950_conv_dgrad.w.uid",
                                    "gfx950_conv_dgrad.dx.uid"};
 
+constexpr PackSymbols GFX942_FWD{"hipkernel:Gfx942ConvFwdAot",
+                                 "hipkernel.gfx942_conv_fwd_aot.graph_match",
+                                 "",
+                                 "hipkernel.gfx942_conv_fwd_aot.kernel_match",
+                                 "hipkernel.gfx942_conv_fwd_aot.score",
+                                 "hipkernel.gfx942_conv_fwd_aot.dispatch",
+                                 "gfx942_conv_fwd.x.uid",
+                                 "gfx942_conv_fwd.w.uid",
+                                 "gfx942_conv_fwd.y.uid"};
+constexpr PackSymbols GFX942_DGRAD{"hipkernel:Gfx942ConvDgradAot",
+                                   "hipkernel.gfx942_conv_dgrad_aot.graph_match",
+                                   "",
+                                   "hipkernel.gfx942_conv_dgrad_aot.kernel_match",
+                                   "hipkernel.gfx942_conv_dgrad_aot.score",
+                                   "hipkernel.gfx942_conv_dgrad_aot.dispatch",
+                                   "gfx942_conv_dgrad.dy.uid",
+                                   "gfx942_conv_dgrad.w.uid",
+                                   "gfx942_conv_dgrad.dx.uid"};
+
 struct Shape3d
 {
     std::array<int64_t, 3> in; ///< D, H, W of X
@@ -248,6 +267,32 @@ TEST(TestConvAot3dFold, RefusesTrueThreeDimensionalAndMalformedGraphs)
     EXPECT_TRUE(tokenOf(loose).empty());
 }
 
+// The gfx942 engines plan no 3-D graph as a 2-D problem: they bind what a 3-D pack covers, for
+// that pack alone, and refuse the rest.
+TEST(TestConvAot3dFold, Gfx942EnginesBindGraphsForThePacksOnly)
+{
+    const Shape3d served{{8, 14, 14}, {1, 3, 3}, {1, 1, 1}, {0, 1, 1}};
+    const Shape3d stem{{8, 14, 14}, {1, 7, 7}, {1, 2, 2}, {0, 3, 3}};
+    for(const bool forward : {true, false})
+    {
+        const auto& symbols = forward ? GFX942_FWD : GFX942_DGRAD;
+        const auto bind = [&](const Shape3d& shape) {
+            const GraphFixture fixture(buildGraph(spec3d(shape, forward, false)),
+                                       gfx950Properties("gfx942"));
+            return matchesGraph(symbols, fixture.context());
+        };
+        const auto bound = bind(served);
+        ASSERT_TRUE(bound);
+        EXPECT_EQ(bound->count(forward ? "_gfx942_conv_fwd.problem" : "_gfx942_conv_dgrad.problem"),
+                  0U);
+        const auto match = aot::match3dFromBound(*bound);
+        ASSERT_TRUE(match);
+        EXPECT_TRUE(match->packsOnly);
+        EXPECT_EQ(match->computeUnits, 304);
+        EXPECT_FALSE(bind(stem));
+    }
+}
+
 // The Match3d of a true 3-D graph survives its token.
 TEST(TestConvAot3dFold, AMatchReadsBackFromItsToken)
 {
@@ -256,11 +301,15 @@ TEST(TestConvAot3dFold, AMatchReadsBackFromItsToken)
         hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
         {3, 2, 1},
         {Layout::NHWC, Layout::NCHW, Layout::NHWC},
-        {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}};
+        {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22},
+        304,
+        true};
     const auto read = aot::match3dFromBound(aot::bindConv3d(match, {"x", "w", "y"}));
     ASSERT_TRUE(read);
     EXPECT_EQ(aot::match3dTokenValues(*read), aot::match3dTokenValues(match));
     EXPECT_EQ(read->problem.wo, 22);
+    EXPECT_EQ(read->computeUnits, 304);
+    EXPECT_TRUE(read->packsOnly);
     EXPECT_EQ(aot::match3dFromBound({}), std::nullopt);
 }
 

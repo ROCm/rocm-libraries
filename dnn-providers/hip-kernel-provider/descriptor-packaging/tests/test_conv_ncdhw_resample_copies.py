@@ -1,10 +1,10 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The depth-fold resample kernels ship once per gfx950 conv AOT bundle.
+"""The depth-fold resample kernels ship once per gfx950 and gfx942 conv AOT bundle.
 
 A 3-D convolution one axis of whose filter is trivial runs as a 2-D one on a folded
 view of its tensors. `ConvNcdhwResample.cpp` copies between the graph's NCDHW tensor
-and that view. Each gfx950 conv bundle carries its own copy of the source and its
+and that view. Each of those bundles carries its own copy of the source and its
 launch contract, and the native packs launch every copy against the same contract
 (packs/ConvNchwTranspose.hpp), so a drifted copy would read arguments the host does
 not compute.
@@ -31,9 +31,13 @@ _GATHER = {"gather3d": "ConvNcdhwGather16", "planes3d": "ConvNcdhwPlanes16"}
 _SCATTER = {"scatter3d": "ConvNcdhwScatter16", "planes3d": "ConvNcdhwPlanes16"}
 #: bundle -> pipeline -> entry point: only dgrad writes a strided image.
 _BUNDLES = {
-    "gfx950_conv_fwd_aot": _GATHER,
-    "gfx950_conv_dgrad_aot": _SCATTER,
-    "gfx950_conv_wgrad_aot": _GATHER,
+    f"{arch}_conv_{direction}_aot": kernels
+    for arch in ("gfx950", "gfx942")
+    for direction, kernels in (
+        ("fwd", _GATHER),
+        ("dgrad", _SCATTER),
+        ("wgrad", _GATHER),
+    )
 }
 
 

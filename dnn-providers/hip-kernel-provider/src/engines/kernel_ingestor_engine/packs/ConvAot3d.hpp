@@ -82,6 +82,22 @@ struct Problem3d
     int64_t wo;
 };
 
+/// How a conv AOT engine takes 3-D graphs.
+struct Conv3dSupport
+{
+    /// Whether it binds them for the 3-D packs.
+    bool packs = false;
+    /// Whether it also plans the ones a 2-D problem computes (foldTo2d) as that problem, for
+    /// its 2-D kernels.
+    bool folds = false;
+};
+
+/// The compute units the 3-D packs plan launches for: an MI300X's on gfx942, else an MI355X's.
+constexpr int64_t planComputeUnits(std::string_view arch)
+{
+    return arch == GFX942.arch ? 304 : 256;
+}
+
 /// A matched 3-D conv node: its problem and, by forward role (X or dX, W or dW, Y or dY),
 /// the tensors' uids and packed layouts (NHWC: channels last, NDHWC / KZYXC; NCHW: channels
 /// first, NCDHW / KCZYX).
@@ -92,6 +108,11 @@ struct Match3d
     std::array<int64_t, 3> uids;
     std::array<Layout, 3> layouts;
     Problem3d problem;
+    /// planComputeUnits() of the engine's architecture.
+    int64_t computeUnits = planComputeUnits({});
+    /// Whether only the 3-D packs can serve the graph on this engine: it does not plan the
+    /// 2-D problem of a foldable one (Conv3dSupport::folds).
+    bool packsOnly = false;
 };
 
 /// Whether @p tensor's rank-5 dims are stored packed in @p layout, its 16-bit elements
@@ -260,15 +281,16 @@ std::optional<Match3d> matchConv3d(const hipdnn_plugin_sdk::ingestor::MatchConte
                    Problem3d{x->Get(0), x->Get(1), w->Get(0), x->Get(2), x->Get(3), x->Get(4),
                              w->Get(2), w->Get(3), w->Get(4), s->Get(0), s->Get(1), s->Get(2),
                              p->Get(0), p->Get(1), p->Get(2), d->Get(0), d->Get(1), d->Get(2),
-                             *groups,   out[0],    out[1],    out[2]}};
+                             *groups,   out[0],    out[1],    out[2]},
+                   planComputeUnits(arch)};
 }
 
 /// The bound token holding a graph's Match3d (match3dTokenValues). Private (`_`): the graph
 /// features already describe the problem.
 constexpr std::string_view PROBLEM3D_TOKEN = "_conv3d.problem";
 
-/// PROBLEM3D_TOKEN's value: direction, dtype, the uids, the layouts, then Problem3d's fields
-/// in order.
+/// PROBLEM3D_TOKEN's value: direction, dtype, the uids, the layouts, Problem3d's fields in
+/// order, the compute units, then whether only the 3-D packs serve the graph.
 inline std::vector<int64_t> match3dTokenValues(const Match3d& m)
 {
     const auto& p = m.problem;
@@ -301,7 +323,9 @@ inline std::vector<int64_t> match3dTokenValues(const Match3d& m)
             p.groups,
             p.dout,
             p.ho,
-            p.wo};
+            p.wo,
+            m.computeUnits,
+            m.packsOnly ? 1 : 0};
 }
 
 /// The Match3d an engine's graph matcher bound, for the kernel matcher, score and dispatch
@@ -312,7 +336,7 @@ inline std::optional<Match3d>
     const auto it = bound.find(std::string(PROBLEM3D_TOKEN));
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
-    if(values == nullptr || values->size() != 30)
+    if(values == nullptr || values->size() != 32)
     {
         return std::nullopt;
     }
@@ -323,7 +347,9 @@ inline std::optional<Match3d>
                    {layoutOf(v[5]), layoutOf(v[6]), layoutOf(v[7])},
                    Problem3d{v[8],  v[9],  v[10], v[11], v[12], v[13], v[14], v[15],
                              v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23],
-                             v[24], v[25], v[26], v[27], v[28], v[29]}};
+                             v[24], v[25], v[26], v[27], v[28], v[29]},
+                   v[30],
+                   v[31] != 0};
 }
 
 /// The tokens an engine's graph matcher binds for a true 3-D graph: the tensors' uids under
@@ -381,7 +407,7 @@ inline bool servesGrouped3d(const Match3d& match)
            && p.strideW == p.strideD;
 }
 
-/// Whether a 3-D pack of the gfx950 engines serves @p match, a graph no 2-D fold covers.
+/// Whether a 3-D pack serves @p match, a graph no 2-D fold covers.
 /// A 3-D pack adds its own condition here, one line per pack.
 inline bool trueConv3dServed(const Match3d& match)
 {

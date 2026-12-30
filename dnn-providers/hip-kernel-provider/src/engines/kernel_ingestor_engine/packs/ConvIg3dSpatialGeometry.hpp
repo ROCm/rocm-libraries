@@ -176,9 +176,9 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
         return std::nullopt;
     }
     // The engine's choice, not the kernel's limit: with half of the compute units idle, the
-    // direct kernels are faster at stride 2 and the tuner's timings too close to tell.
-    constexpr int64_t COMPUTE_UNITS = 256;
-    if(cells && 2 * result.grid[0] * result.grid[1] <= COMPUTE_UNITS)
+    // direct kernels of the folded problem are faster at stride 2 and the tuner's timings too
+    // close to tell.
+    if(cells && !match.packsOnly && 2 * result.grid[0] * result.grid[1] <= match.computeUnits)
     {
         return std::nullopt;
     }
@@ -223,7 +223,7 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
     const auto cycles = ceilDiv(s.rows * s.columns, s.warpM * s.atomM)
                         * (s.tileN / (s.warpN * s.atomM)) * (TAPS * s.channels / atomK)
                         * (s.atomM == 32 ? 64 : 32);
-    result.cost = static_cast<double>(ceilDiv(result.grid[0] * result.grid[1], COMPUTE_UNITS))
+    result.cost = static_cast<double>(ceilDiv(result.grid[0] * result.grid[1], match.computeUnits))
                   * static_cast<double>(tiles * (cycles + 400) + 3000);
     return result;
 }

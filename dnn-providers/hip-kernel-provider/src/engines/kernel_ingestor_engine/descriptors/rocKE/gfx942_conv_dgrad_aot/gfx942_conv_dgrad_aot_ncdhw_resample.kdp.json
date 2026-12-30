@@ -1,0 +1,190 @@
+{
+  "version": "1.0",
+  "id": "6def01e6-7dbf-5fb3-9830-1380274db523",
+  "name": "hipkernel:gfx942_conv_dgrad_aot_ncdhw_resample",
+  "matchers": [
+    "362d92e7-acf7-40c0-8bf1-36b602a6895f"
+  ],
+  "engine": "45d985bb-5880-4ab3-996e-f72585e87506",
+  "dispatch": "b45e4948-7f6c-4ca3-808b-03b53ef42d2e",
+  "arch": [
+    "gfx942"
+  ],
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "45d985bb-5880-4ab3-996e-f72585e87506",
+          "kmd_id": "5c01167e-d8cb-43d2-a037-4871647d7301",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "dtype",
+            "tile_m",
+            "tile_n",
+            "tile_k",
+            "warp_m",
+            "warp_n",
+            "warp_tile_m",
+            "warp_tile_n",
+            "warp_tile_k",
+            "wave_size",
+            "pipeline",
+            "epilogue",
+            "vector_size_a",
+            "vector_size_b",
+            "vector_size_c",
+            "lds_k_outer",
+            "max_sub_gemms",
+            "grouped",
+            "dy_halo",
+            "dy_halo_setprio",
+            "dy_halo_kouter_pad",
+            "halo_max_wo",
+            "patch",
+            "tap_outer_k",
+            "uniform_k_decode",
+            "instance_id",
+            "layout",
+            "kernel_family",
+            "direct_variant",
+            "filter_h",
+            "filter_w",
+            "stride_h",
+            "stride_w",
+            "pad_h",
+            "pad_w",
+            "dilation_h",
+            "dilation_w",
+            "cpg",
+            "kpg",
+            "block_w",
+            "block_waves",
+            "block_h",
+            "block_q",
+            "block_groups",
+            "fold_k32",
+            "waves_k",
+            "waves_q",
+            "persistent_grid",
+            "runtime_k_loop",
+            "ch_per_lane",
+            "dot2",
+            "mfma",
+            "prefetch_rows",
+            "w_fold",
+            "k_atoms",
+            "m_tiles",
+            "dgrad_weights_lds",
+            "lds_only_sync",
+            "lds_pad",
+            "row_exit",
+            "stage_out",
+            "waves_per_eu",
+            "xcd_tiles",
+            "stage_rows",
+            "cpl"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "189cd7e6-f57b-5389-9499-7f5802b62085",
+      "name": "gfx942_conv_dgrad_aot_ncdhw_scatter3d",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNcdhwResample.cpp",
+        "entry": "ConvNcdhwScatter16",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 64,
+        "pipeline": "scatter3d",
+        "epilogue": "direct",
+        "vector_size_a": 8,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "ncdhw_scatter3d",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b3dc515d-3c34-562d-a1aa-aed2d2377328",
+      "name": "gfx942_conv_dgrad_aot_ncdhw_planes3d",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNcdhwResample.cpp",
+        "entry": "ConvNcdhwPlanes16",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 64,
+        "pipeline": "planes3d",
+        "epilogue": "direct",
+        "vector_size_a": 8,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "ncdhw_planes3d",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    }
+  ]
+}

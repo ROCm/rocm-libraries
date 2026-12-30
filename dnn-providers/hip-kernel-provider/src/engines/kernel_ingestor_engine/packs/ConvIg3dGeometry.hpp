@@ -15,8 +15,8 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 
 /// @file ConvIg3dGeometry.hpp
-/// Native-NCDHW implicit-GEMM 3x1x1 and 1x1x1 instances of hipkernel:Gfx950ConvFwdAot and
-/// hipkernel:Gfx950ConvDgradAot: rocKE's conv_ig_ncdhw.py, one launch on the graph's own
+/// Native-NCDHW implicit-GEMM 3x1x1 and 1x1x1 instances of the gfx950 and gfx942 conv AOT
+/// engines, forward and backward-data: rocKE's conv_ig_ncdhw.py, one launch on the graph's own
 /// tensors. This header restates its instance ids (builders/common/convolution3d_ncdhw_ig.py),
 /// ig_ncdhw_reason()'s rules on the problem, ig_ncdhw_arg_values() and grid().
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_ig3d
@@ -216,13 +216,12 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
                    i32(result.grid[0]),
                    i32(result.grid[1])};
     // Rounds of one workgroup per compute unit; each K tile costs its MFMAs and a fixed part.
-    constexpr int64_t COMPUTE_UNITS = 256;
     const auto loop = s.ahead * s.tileK;
     const auto tiles = ceilDiv(reduction * s.taps, loop) * s.ahead;
     const auto atomK = s.atomM == 32 ? 16 : 32;
     const auto cycles = (s.tileM / (s.warpM * s.atomM)) * (s.tileN / (s.warpN * s.atomM))
                         * (s.tileK / atomK) * (s.atomM == 32 ? 64 : 32);
-    result.cost = static_cast<double>(ceilDiv(result.grid[0] * result.grid[1], COMPUTE_UNITS))
+    result.cost = static_cast<double>(ceilDiv(result.grid[0] * result.grid[1], match.computeUnits))
                   * static_cast<double>(tiles * (cycles + 400) + 3000);
     return result;
 }

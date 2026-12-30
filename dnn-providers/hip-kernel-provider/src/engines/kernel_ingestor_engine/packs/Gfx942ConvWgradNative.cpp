@@ -38,8 +38,12 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/packs/Conv3dGroupedNative.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDw3d.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvIgw3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradDispatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp"
@@ -328,6 +332,16 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
     const auto matched = matchProblem(context);
     if(!matched)
     {
+        // A 3-D graph: bound for the 3-D packs only (every 2-D kernel refuses it).
+        auto match3d
+            = conv_aot::matchConv3d<data_objects::ConvolutionWrwAttributes,
+                                    data_objects::NodeAttributes::ConvolutionWrwAttributes>(
+                context, ARCH, wgrad::WAVE_SIZE);
+        if(match3d && (conv_igw3d::serves(*match3d) || conv_aot::trueConv3dServed(*match3d)))
+        {
+            match3d->packsOnly = true;
+            return conv_aot::bindConv3d(*match3d, {X_TOKEN, DW_TOKEN, DY_TOKEN});
+        }
         return std::nullopt;
     }
     return BoundTokens{{std::string(X_TOKEN), matched->binding.x},
@@ -441,6 +455,10 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
     try
     {
+        if(conv_dw3d::owns(kernel) || conv_igw3d::owns(kernel))
+        {
+            return std::make_shared<const AotPrepared>();
+        }
         auto prepared = std::make_shared<const AotPrepared>(decodeAot(kernel));
         const auto& instance = prepared->instance;
         if(instance && instance->family == wgrad::KernelFamily::HELPER && instance->direct)
@@ -575,6 +593,12 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
+    if(const auto admitted = std::max({conv_dw3d::admission(bound, kernel),
+                                       conv_igw3d::admission(bound, kernel),
+                                       conv3d_grouped::kernelMatches(bound, kernel)}))
+    {
+        return *admitted;
+    }
     const auto matched = matchedFromBound(context, bound);
     if(!matched)
     {
@@ -593,6 +617,12 @@ double
 {
     // Deterministic fallback only; a trained ranker or BenchmarkPlan replaces it. Only
     // kernels the matcher admitted are scored, so a refusal (and the fold) ranks last.
+    if(const auto score = std::max({conv_dw3d::fallbackScore(bound, kernel),
+                                    conv_igw3d::fallbackScore(bound, kernel),
+                                    conv3d_grouped::fallbackScore(bound, kernel)}))
+    {
+        return *score;
+    }
     const auto matched = matchedFromBound(context, bound);
     if(!matched)
     {

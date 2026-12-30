@@ -229,6 +229,16 @@ void registerDgradSymbols(SymbolScope<Handle>& scope)
     registerSymbols<&gfx950ConvDgradAotKpackModuleCache>(scope, "gfx950_conv_dgrad_aot");
 }
 
+void registerGfx942FwdSymbols(SymbolScope<Handle>& scope)
+{
+    registerSymbols<&gfx942ConvFwdAotKpackModuleCache>(scope, "gfx942_conv_fwd_aot");
+}
+
+void registerGfx942DgradSymbols(SymbolScope<Handle>& scope)
+{
+    registerSymbols<&gfx942ConvDgradAotKpackModuleCache>(scope, "gfx942_conv_dgrad_aot");
+}
+
 bool owns(const KernelDefinition& kernel)
 {
     return instanceOf(kernel).has_value();

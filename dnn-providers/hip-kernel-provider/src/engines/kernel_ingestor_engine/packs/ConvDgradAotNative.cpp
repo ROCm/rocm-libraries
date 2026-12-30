@@ -144,6 +144,9 @@ struct Engine
     /// "conv" and "scatter". Empty: the engine ships none.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string_view nativeDpwDispatchSymbol = {};
+    /// How the engine takes 3-D graphs.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    conv_aot::Conv3dSupport conv3d = {};
 };
 
 constexpr Engine GFX950_ENGINE{dgrad::GFX950,
@@ -162,7 +165,8 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "hipkernel.gfx950_conv_dgrad_aot.flex_rtc_dispatch",
                                "hipkernel.gfx950_conv_dgrad_aot.flex_split_c_dispatch",
                                "hipkernel.gfx950_conv_dgrad_aot.label_rr_dispatch",
-                               "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch"};
+                               "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch",
+                               {true, true}};
 constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "hipkernel:Gfx942ConvDgradAot",
                                true,
@@ -175,7 +179,12 @@ constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "gfx942_conv_dgrad.dx.uid",
                                "_gfx942_conv_dgrad.problem",
                                &gfx942ConvDgradAotKpackModuleCache,
-                               "hipkernel.gfx942_conv_dgrad_aot.nchw_split_c_dispatch"};
+                               "hipkernel.gfx942_conv_dgrad_aot.nchw_split_c_dispatch",
+                               "",
+                               "",
+                               "",
+                               "",
+                               {true, false}};
 constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "hipkernel:Gfx1250ConvDgradAot",
                                 false,
@@ -278,7 +287,7 @@ using conv_aot::packedLayout;
 /// define the problem: several Hi give one Ho under a stride).
 std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchContext& context)
 {
-    if(&engine == &GFX950_ENGINE)
+    if(engine.conv3d.folds)
     {
         if(auto folded = matchFolded(engine, context))
         {
@@ -447,15 +456,18 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
     const auto matched = matchProblem(E, context);
     if(!matched)
     {
-        if constexpr(&E == &GFX950_ENGINE)
+        if constexpr(E.conv3d.packs)
         {
-            // A true 3-D graph: bound for the 3-D packs only (every 2-D kernel refuses it).
-            const auto match3d
+            // A true 3-D graph, or one whose 2-D problem the engine does not plan: bound for
+            // the 3-D packs only (every 2-D kernel refuses it).
+            auto match3d
                 = conv_aot::matchConv3d<data_objects::ConvolutionBwdAttributes,
                                         data_objects::NodeAttributes::ConvolutionBwdAttributes>(
                     context, E.target.arch, E.target.waveSize);
-            if(match3d && conv_aot::trueConv3dServed(*match3d))
+            const bool unfolded = match3d && !E.conv3d.folds && conv_ig3d::serves(*match3d);
+            if(match3d && (unfolded || conv_aot::trueConv3dServed(*match3d)))
             {
+                match3d->packsOnly = true;
                 return conv_aot::bindConv3d(*match3d, {E.dxToken, E.wToken, E.dyToken});
             }
         }
@@ -465,7 +477,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(E.wToken), matched->binding.w},
                        {std::string(E.dxToken), matched->binding.dx},
                        {std::string(E.problemToken), problemTokenValues(*matched)}};
-    if constexpr(&E == &GFX950_ENGINE)
+    if constexpr(E.conv3d.folds)
     {
         // A folded 3-D graph the native-NCDHW implicit-GEMM pack also serves: its kernels read
         // the 3-D problem, every other one the 2-D problem.
@@ -2898,6 +2910,7 @@ void registerGfx950ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 void registerGfx942ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX942_ENGINE>(scope);
+    conv_ig3d::registerGfx942DgradSymbols(scope);
 }
 
 void registerGfx1250ConvDgradAotSymbols(SymbolScope<Handle>& scope)
