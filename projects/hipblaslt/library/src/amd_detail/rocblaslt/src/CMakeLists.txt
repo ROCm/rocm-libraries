@@ -69,6 +69,47 @@ target_link_libraries(hipblaslt-rocroller-selection PRIVATE
 target_link_libraries(hipblaslt PRIVATE hipblaslt-rocroller-selection roc::origami)
 
 add_subdirectory(fp_emulation)
+
+# Keep the host-only store independent of Python and of the device library build.
+block()
+    set(table "${PROJECT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/tunable_parameters.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${table}")
+    file(READ "${table}" document)
+    string(JSON schema GET "${document}" schema)
+    string(JSON parameter_count LENGTH "${document}" parameters)
+    if(NOT schema STREQUAL "kintsugi.tunable-parameters/1" OR parameter_count EQUAL 0)
+        message(FATAL_ERROR "Expected a non-empty kintsugi.tunable-parameters/1 table in ${table}")
+    endif()
+
+    math(EXPR last "${parameter_count} - 1")
+    set(columns "")
+    set(descriptors "")
+    set(support_fields "")
+    set(tuning_fields "")
+    set(problem_setters "")
+    foreach(index RANGE ${last})
+        string(JSON entry GET "${document}" parameters ${index})
+        string(JSON name GET "${entry}" name)
+        string(JSON column GET "${entry}" cache_column)
+        string(JSON minimum GET "${entry}" range 0)
+        string(JSON maximum GET "${entry}" range 1)
+        string(JSON field GET "${entry}" runtime tuning_field)
+        string(JSON setter GET "${entry}" runtime problem_setter)
+        string(JSON support GET "${entry}" runtime support_field)
+
+        if(column STREQUAL "" OR column IN_LIST columns OR minimum LESS 1 OR maximum LESS minimum)
+            message(FATAL_ERROR "Invalid cache column or override range for ${name} in ${table}")
+        endif()
+        list(APPEND columns "${column}")
+
+        string(APPEND descriptors "        {\"${name}\", \"${column}\", ${minimum}, ${maximum}},\n")
+        string(APPEND support_fields "            args.${support},\n")
+        string(APPEND tuning_fields "            tuning.${field} = valueFor(${index});\n")
+        string(APPEND problem_setters "            params.${setter}(valueFor(${index}));\n")
+    endforeach()
+    configure_file(include/TuningParameters.hpp.in include/TuningParameters.hpp @ONLY)
+endblock()
+
 # The tuning file's row format and store. A library of its own so the
 # host-only tests can link it without the rest of hipBLASLt or a device.
 add_library(hipblaslt-tuning-store STATIC)
@@ -89,6 +130,7 @@ target_compile_definitions(hipblaslt-tuning-store PRIVATE ROCM_USE_FLOAT16)
 target_include_directories(hipblaslt-tuning-store
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
         $<BUILD_INTERFACE:$<TARGET_PROPERTY:tensilelite-host,INTERFACE_INCLUDE_DIRECTORIES>>
     PRIVATE
         "${PROJECT_SOURCE_DIR}/library/src/amd_detail/include"

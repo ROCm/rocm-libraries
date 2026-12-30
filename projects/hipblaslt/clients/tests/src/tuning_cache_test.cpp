@@ -13,7 +13,10 @@
 // The tuning variables are read on first use and each file is loaded once per
 // process, so each case starts from hipblaslt_tuning_reset_for_test().
 
+#include "TuningCacheStore.hpp"
 #include "client_process.hpp"
+#include "device_vector.hpp"
+#include "tuning_overlay_test.hpp"
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
@@ -21,6 +24,7 @@
 
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocblaslt_adaptive_sm_count.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +32,8 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <streambuf>
@@ -122,6 +128,8 @@ namespace
     {
         int         index = -1;
         std::string kernelName;
+        uint64_t    uid       = 0;
+        size_t      workspace = 0;
     };
 
     /**
@@ -165,7 +173,11 @@ namespace
                     for(const auto& other : found)
                         seen = seen || other.index == id.index;
                     if(!seen)
+                    {
+                        id.uid       = hipblaslt_ext::getUidFromAlgo(handle, heuristic[i].algo);
+                        id.workspace = heuristic[i].workspaceSize;
                         found.push_back(id);
+                    }
                 }
             }
         }
@@ -411,13 +423,14 @@ namespace
     {
         uint64_t loaded = 0, hits = 0, misses = 0, invalidated = 0;
         uint64_t shapes = 0, matched = 0, fellback = 0;
+        uint64_t overlaysLoaded = 0, overlayLaunches = 0;
     };
 
     Counters counters()
     {
-        uint64_t     v[7]  = {};
-        const size_t known = hipblaslt_tuning_stats_for_test(v, 7);
-        EXPECT_GE(known, 7u) << "the library reports fewer tallies than this reads";
+        uint64_t     v[13] = {};
+        const size_t known = hipblaslt_tuning_stats_for_test(v, std::size(v));
+        EXPECT_GE(known, std::size(v)) << "the library reports fewer tallies than this reads";
 
         Counters c;
         c.loaded      = v[0];
@@ -427,6 +440,9 @@ namespace
         c.shapes      = v[4];
         c.matched     = v[5];
         c.fellback    = v[6];
+
+        c.overlaysLoaded  = v[11];
+        c.overlayLaunches = v[12];
         return c;
     }
 
@@ -744,13 +760,267 @@ namespace
 
         static constexpr const char* kTuningVariables[] = {"HIPBLASLT_TUNING_OVERRIDE_FILE",
                                                            "HIPBLASLT_TUNING_MODE",
-                                                           "HIPBLASLT_TUNING_CACHE_PATH"};
+                                                           "HIPBLASLT_TUNING_CACHE_PATH",
+                                                           "HIPBLASLT_TUNING_OVERLAY"};
 
         std::string                                                     m_path;
         std::string                                                     m_stamp;
         std::vector<Identity>                                           m_identities;
         std::vector<std::pair<std::string, std::optional<std::string>>> m_savedEnv;
     };
+
+    class OverlayTuningCache_pre_checkin : public TuningCache_pre_checkin
+    {
+    protected:
+        void SetUp() override
+        {
+            TuningCache_pre_checkin::SetUp();
+            if(IsSkipped())
+                return;
+            if(m_stamp.empty() || !haveSolutions(1) || !m_identities.front().uid)
+                GTEST_SKIP() << "Requires a stamped library and an incumbent with a solution UID";
+
+            int             device = 0;
+            hipDeviceProp_t properties{};
+            ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+            ASSERT_EQ(hipGetDeviceProperties(&properties, device), hipSuccess);
+            m_key.archName = properties.gcnArchName;
+            m_key.cuCount  = properties.multiProcessorCount;
+            m_key.m = m_key.colStrideA = m_key.colStrideC = m_key.colStrideD = kM;
+            m_key.k = m_key.colStrideB = kK;
+            m_key.n                    = kN;
+            m_key.batchSize            = 1;
+            m_key.inputTypeA = m_key.inputTypeB = m_key.outputTypeC = m_key.outputTypeD
+                = rocisa::DataType::Half;
+            m_key.computeType       = rocisa::DataType::Float;
+            m_key.computeInputTypeA = m_key.computeInputTypeB = static_cast<int>(m_key.inputTypeA);
+            m_key.epilogue                                    = HIPBLASLT_EPILOGUE_DEFAULT;
+            m_key.biasType = m_key.auxType = HIP_R_16F;
+
+            // The key records the handle's uniform summation order, and its default
+            // depends on the device.
+            int32_t           uniformSummationOrder = 0;
+            hipblasLtHandle_t handle                = nullptr;
+            ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+            std::unique_ptr<void, decltype(&hipblasLtDestroy)> owner(handle, hipblasLtDestroy);
+            ASSERT_EQ(hipblasLtGetUniformSummationOrder(handle, &uniformSummationOrder),
+                      HIPBLAS_STATUS_SUCCESS);
+            m_key.uniformSummationOrder = uniformSummationOrder != 0;
+
+            const auto& incumbent          = m_identities.front();
+            m_entry.solutionIndex          = incumbent.index;
+            m_entry.kernelName             = incumbent.kernelName;
+            m_entry.requiredWorkspaceBytes = incumbent.workspace;
+            m_edit.solutionUid             = incumbent.uid;
+            m_edit.setting                 = {0, TensileLite::kTunableParameters.front().minimum};
+
+            // The evidence of a win is made up, so replay is checked without timing the GPU.
+            m_edit.measurementSha256 = std::string(64, 'a');
+            m_edit.baselineMedianUs  = 10;
+            m_edit.editedMedianUs    = 9;
+            m_edit.noiseFloorPct     = 1;
+            m_edit.dispersionLog     = 0;
+        }
+
+        void writeOverlay(bool enabled = true)
+        {
+            const TensileLite::TuningRowTypes types{"f16_r", "f16_r", "f16_r", "f16_r", "f32_r"};
+            ASSERT_TRUE(m_edit.valid());
+            m_entry.overlay = std::make_shared<TensileLite::TuningOverlay>(m_edit);
+            ASSERT_TRUE(writeRawTuningFile(
+                m_path, {}, TensileLite::formatTuningRow(m_key, types, m_entry, m_stamp)));
+            if(enabled)
+                hipblaslt_clients::setEnv("HIPBLASLT_TUNING_OVERLAY", "1", 1);
+            useCache(m_path);
+        }
+
+        void checkExtension(bool allowEdit)
+        {
+            hipblasLtHandle_t handle = nullptr;
+            ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+            std::unique_ptr<void, decltype(&hipblasLtDestroy)> owner(handle, hipblasLtDestroy);
+
+            device_vector<uint16_t> left(kM * kK), right(kK * kN), output(kM * kN);
+            ASSERT_EQ(left.memcheck(), hipSuccess);
+            ASSERT_EQ(right.memcheck(), hipSuccess);
+            ASSERT_EQ(output.memcheck(), hipSuccess);
+            const std::vector<uint16_t> ones(std::max(kM * kK, kK * kN), halfBits(1));
+            ASSERT_EQ(
+                hipMemcpy(left, ones.data(), kM * kK * sizeof(uint16_t), hipMemcpyHostToDevice),
+                hipSuccess);
+            ASSERT_EQ(
+                hipMemcpy(right, ones.data(), kK * kN * sizeof(uint16_t), hipMemcpyHostToDevice),
+                hipSuccess);
+
+            const float alpha = 1, beta = 0;
+            const auto  makeGemm = [&] {
+                const auto type = HIP_R_16F;
+                return hipblaslt_ext::Gemm(handle,
+                                           HIPBLAS_OP_N,
+                                           HIPBLAS_OP_N,
+                                           type,
+                                           type,
+                                           type,
+                                           type,
+                                           HIPBLAS_COMPUTE_32F);
+            };
+            hipblaslt_ext::GemmInputs inputs;
+            inputs.setA(left);
+            inputs.setB(right);
+            inputs.setC(output);
+            inputs.setD(output);
+            inputs.setAlpha(&alpha);
+            inputs.setBeta(&beta);
+            hipblaslt_ext::GemmEpilogue epilogue;
+            auto                        gemm = makeGemm();
+            ASSERT_EQ(gemm.setProblem(kM, kN, kK, 1, epilogue, inputs), HIPBLAS_STATUS_SUCCESS);
+            hipblaslt_ext::GemmPreference pref;
+            pref.setMaxWorkspaceBytes(kWorkspaceBytes);
+            std::vector<hipblasLtMatmulHeuristicResult_t> results;
+            ASSERT_EQ(gemm.algoGetHeuristic(1, pref, results), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(results.size(), 1u);
+            ASSERT_EQ(hipblaslt_ext::getIndexFromAlgo(results.front().algo), m_entry.solutionIndex);
+
+            bool expectEdit = false;
+            if(allowEdit)
+            {
+                // The support query can modify both objects. Keep it independent of replay.
+                auto probe = makeGemm();
+                auto algo  = results.front().algo;
+                ASSERT_EQ(probe.setProblem(kM, kN, kK, 1, epilogue, inputs),
+                          HIPBLAS_STATUS_SUCCESS);
+                hipblaslt_ext::GemmTuning requested;
+                setExplicitTuning(requested, m_edit.setting.parameter, m_edit.setting.value);
+                size_t     required = 0;
+                const auto status   = probe.isAlgoSupported(algo, requested, required);
+                ASSERT_TRUE(status == HIPBLAS_STATUS_SUCCESS
+                            || status == HIPBLAS_STATUS_INVALID_VALUE)
+                    << status;
+                expectEdit = status == HIPBLAS_STATUS_SUCCESS && required <= kWorkspaceBytes;
+                m_hasSupportedEdit |= expectEdit;
+            }
+            checkLaunches(gemm, results.front(), output, expectEdit);
+        }
+
+        void checkLaunches(hipblaslt_ext::Gemm&                    gemm,
+                           const hipblasLtMatmulHeuristicResult_t& selected,
+                           uint16_t*                               output,
+                           bool                                    expectEdit)
+        {
+            device_vector<char> workspace(std::max<size_t>(1, selected.workspaceSize));
+            ASSERT_EQ(workspace.memcheck(), hipSuccess);
+            gemm.setMaxWorkspaceBytes(selected.workspaceSize);
+
+            // The two overloads must differ even when explicit tuning requests all defaults.
+            hipblaslt_ext::GemmTuning defaults;
+            ASSERT_EQ(gemm.initialize(selected.algo, defaults, workspace), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(gemm.run(nullptr), HIPBLAS_STATUS_SUCCESS);
+            std::vector<uint16_t> baseline(kM * kN), edited(kM * kN);
+            const auto            bytes = baseline.size() * sizeof(uint16_t);
+            ASSERT_EQ(hipMemcpy(baseline.data(), output, bytes, hipMemcpyDeviceToHost), hipSuccess);
+            EXPECT_EQ(counters().overlayLaunches, 0u);
+
+            ASSERT_EQ(hipMemset(output, 0, bytes), hipSuccess);
+            ASSERT_EQ(gemm.initialize(selected.algo, workspace), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(counters().overlayLaunches, 0u);
+            ASSERT_EQ(gemm.run(nullptr), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipMemcpy(edited.data(), output, bytes, hipMemcpyDeviceToHost), hipSuccess);
+            EXPECT_EQ(counters().overlayLaunches, expectEdit ? 1u : 0u);
+            // Every partial sum of ones is exactly representable for this problem.
+            EXPECT_EQ(baseline, std::vector<uint16_t>(kM * kN, halfBits(kK)));
+            EXPECT_EQ(edited, baseline);
+
+            if(expectEdit)
+            {
+                ASSERT_EQ(gemm.run(nullptr), HIPBLAS_STATUS_SUCCESS);
+                EXPECT_EQ(counters().overlayLaunches, 2u);
+                ASSERT_EQ(gemm.initialize(selected.algo, defaults, workspace),
+                          HIPBLAS_STATUS_SUCCESS);
+                ASSERT_EQ(gemm.run(nullptr), HIPBLAS_STATUS_SUCCESS);
+                ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+                EXPECT_EQ(counters().overlayLaunches, 2u);
+            }
+        }
+
+        TensileLite::ProblemOverride m_key;
+        TensileLite::TunedEntry      m_entry;
+        TensileLite::TuningOverlay   m_edit;
+        bool                         m_hasSupportedEdit = false;
+    };
+
+    TEST_F(OverlayTuningCache_pre_checkin, AppliesOnlyWithoutExplicitTuning)
+    {
+        for(size_t index = 0; index < TensileLite::kTunableParameters.size(); ++index)
+        {
+            const auto& parameter = TensileLite::kTunableParameters[index];
+            SCOPED_TRACE(parameter.name);
+            m_edit.setting = {index, parameter.minimum};
+            ASSERT_NO_FATAL_FAILURE(writeOverlay());
+            ASSERT_NO_FATAL_FAILURE(checkExtension(true));
+            EXPECT_EQ(counters().overlaysLoaded, 1u);
+            EXPECT_EQ(counters().hits, 1u);
+        }
+        if(!m_hasSupportedEdit && !HasFailure())
+            GTEST_SKIP() << "The incumbent supports no overrides; only fallback was exercised";
+    }
+
+    TEST_F(OverlayTuningCache_pre_checkin, UnsetOverlayReplaysOnlyTheIncumbent)
+    {
+        ASSERT_NO_FATAL_FAILURE(writeOverlay(false));
+        ASSERT_NO_FATAL_FAILURE(checkExtension(false));
+        EXPECT_EQ(counters().hits, 1u);
+        EXPECT_EQ(counters().overlaysLoaded, 0u);
+    }
+
+    TEST_F(OverlayTuningCache_pre_checkin, CApiReplaysOnlyTheIncumbent)
+    {
+        ASSERT_NO_FATAL_FAILURE(writeOverlay());
+        int selected = -1;
+        ASSERT_TRUE(runGemm(&selected));
+        EXPECT_EQ(selected, m_entry.solutionIndex);
+        EXPECT_EQ(hipblaslt_tuning_last_launch_for_test(), m_entry.solutionIndex);
+
+        int launched = -1;
+        ASSERT_TRUE(launchGemm(AlgoFrom::Null, -1, &launched, true));
+        EXPECT_EQ(launched, m_entry.solutionIndex);
+        EXPECT_EQ(counters().hits, 2u);
+        EXPECT_EQ(counters().overlaysLoaded, 1u);
+        EXPECT_EQ(counters().overlayLaunches, 0u);
+    }
+
+    TEST_F(OverlayTuningCache_pre_checkin, RejectsWrongBuild)
+    {
+        m_stamp += "-other";
+        ASSERT_NO_FATAL_FAILURE(writeOverlay());
+        ASSERT_NO_FATAL_FAILURE(checkExtension(false));
+        EXPECT_EQ(counters().hits, 1u);
+        EXPECT_EQ(counters().overlaysLoaded, 0u);
+    }
+
+    TEST_F(OverlayTuningCache_pre_checkin, RejectsWrongUid)
+    {
+        m_edit.solutionUid = m_edit.solutionUid == 1 ? 2 : 1;
+        ASSERT_NO_FATAL_FAILURE(writeOverlay());
+        ASSERT_NO_FATAL_FAILURE(checkExtension(false));
+        EXPECT_EQ(counters().hits, 1u);
+        EXPECT_EQ(counters().overlaysLoaded, 1u);
+    }
+
+    TEST_F(OverlayTuningCache_pre_checkin, RejectsWrongKernelName)
+    {
+        m_entry.kernelName = "another-kernel";
+        ASSERT_NO_FATAL_FAILURE(writeOverlay());
+        ASSERT_NO_FATAL_FAILURE(checkExtension(false));
+        EXPECT_EQ(counters().invalidated, 1u);
+    }
+
+    TEST_F(OverlayTuningCache_pre_checkin, RejectsWrongKey)
+    {
+        ++m_key.colStrideA;
+        ASSERT_NO_FATAL_FAILURE(writeOverlay());
+        ASSERT_NO_FATAL_FAILURE(checkExtension(false));
+        EXPECT_EQ(counters().misses, 1u);
+    }
 
     // A row whose recorded name still matches what its index resolves to is
     // replayed.

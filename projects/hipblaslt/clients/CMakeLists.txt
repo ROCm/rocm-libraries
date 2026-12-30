@@ -278,16 +278,7 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
     # binary with ctest: TheRock shards hipBLASLt by ctest entry and by gtest
     # case at once, and a second entry makes some cases of both binaries run
     # on no shard.
-    add_executable(hipblaslt-test-tuning-store
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/src/tuning_store_test.cpp")
-    target_include_directories(hipblaslt-test-tuning-store
-        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common/include")
-    target_link_libraries(hipblaslt-test-tuning-store
-        PRIVATE
-            hipblaslt-tuning-store
-            GTest::gtest
-            GTest::gtest_main
-    )
+    include("${PROJECT_SOURCE_DIR}/cmake/TuningStoreTests.cmake")
 
     # Fault injection for hipblasLtCreate and hipblasLtDestroy. The binary defines
     # its own hipMalloc, hipFree and other HIP functions, which a shared

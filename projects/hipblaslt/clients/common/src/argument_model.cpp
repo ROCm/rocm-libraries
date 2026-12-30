@@ -74,10 +74,8 @@ bool ArgumentModel_get_log_function_name()
     return log_function_name;
 }
 
-void ArgumentModel_log_efficiency(hipblaslt_internal_ostream& name_line,
-                                  hipblaslt_internal_ostream& val_line,
-                                  const Arguments&            arg,
-                                  const double                hipblaslt_gflops)
+template <typename Emit>
+static void visit_efficiency(const Arguments& arg, double hipblaslt_gflops, const Emit& emit)
 {
     auto efficiency_monitor = EfficiencyMonitor::create();
     if(!efficiency_monitor->efficiencyReport())
@@ -96,77 +94,76 @@ void ArgumentModel_log_efficiency(hipblaslt_internal_ostream& name_line,
     {
         double theoretical_gflops = flops_per_clock_per_cu * efficiency_monitor->getCuCount()
                                     * efficiency_monitor->getLowestAverageSYSCLK() * 0.001;
-        name_line << ",efficiency";
-        val_line << "," << (hipblaslt_gflops / theoretical_gflops) * 100;
+        emit("efficiency", (hipblaslt_gflops / theoretical_gflops) * 100);
     }
 }
 
-void ArgumentModel_log_performance(hipblaslt_internal_ostream& name_line,
-                                   hipblaslt_internal_ostream& val_line)
+template <typename Emit>
+static void visit_performance(const Emit& emit)
 {
-
     auto efficiency_monitor = EfficiencyMonitor::create();
     if(!efficiency_monitor->enabled())
         return;
 
     if(efficiency_monitor->efficiencyReport())
     {
-        name_line << ",num_cu";
-        val_line << "," << efficiency_monitor->getCUs();
-
-        name_line << ",tiles_per_cu";
-        val_line << "," << efficiency_monitor->getTilesPerCuValue();
-        
-        name_line << ",tile0_gran";
-        val_line << "," << efficiency_monitor->getTile0Granularity();
-
-        name_line << ",tile1_gran";
-        val_line << "," << efficiency_monitor->getTile1Granularity();
-      
-        name_line << ",cu_gran";
-        val_line << "," << efficiency_monitor->getCuGranularity();
-        
-        name_line << ",wave_gran";
-        val_line << "," << efficiency_monitor->getWaveGranularity();
-
-        name_line << ",total_gran";
-        val_line << "," << efficiency_monitor->getTotalGranularityValue();
-
-        name_line << ",mem_read_bytes";
-        val_line << "," << efficiency_monitor->getMemReadBytes();
-
-        name_line << ",mem_write_bytes";
-        val_line << "," << efficiency_monitor->getMemWriteBytesD();
+        emit("num_cu", efficiency_monitor->getCUs());
+        emit("tiles_per_cu", efficiency_monitor->getTilesPerCuValue());
+        emit("tile0_gran", efficiency_monitor->getTile0Granularity());
+        emit("tile1_gran", efficiency_monitor->getTile1Granularity());
+        emit("cu_gran", efficiency_monitor->getCuGranularity());
+        emit("wave_gran", efficiency_monitor->getWaveGranularity());
+        emit("total_gran", efficiency_monitor->getTotalGranularityValue());
+        emit("mem_read_bytes", efficiency_monitor->getMemReadBytes());
+        emit("mem_write_bytes", efficiency_monitor->getMemWriteBytesD());
     }
 
     if(!efficiency_monitor->detailedReport())
     {
-        name_line << ",lowest_avg_freq";
-        val_line << "," << efficiency_monitor->getLowestAverageSYSCLK();
-
-        name_line << ",lowest_median_freq";
-        val_line << "," << efficiency_monitor->getLowestMedianSYSCLK();
+        emit("lowest_avg_freq", efficiency_monitor->getLowestAverageSYSCLK());
+        emit("lowest_median_freq", efficiency_monitor->getLowestMedianSYSCLK());
     }
     else
     {
         auto allAvgSYSCLK = efficiency_monitor->getAllAverageSYSCLK();
-        for(int i = 0; i < allAvgSYSCLK.size(); i++)
-        {
-            name_line << ",avg_freq" << i;
-            val_line << "," << allAvgSYSCLK[i];
-        }
+        for(size_t index = 0; index < allAvgSYSCLK.size(); ++index)
+            emit("avg_freq" + std::to_string(index), allAvgSYSCLK[index]);
 
         auto allMedianSYSCLK = efficiency_monitor->getAllMedianSYSCLK();
-        for(int i = 0; i < allMedianSYSCLK.size(); i++)
-        {
-            name_line << ",median_freq" << i;
-            val_line << "," << allMedianSYSCLK[i];
-        }
+        for(size_t index = 0; index < allMedianSYSCLK.size(); ++index)
+            emit("median_freq" + std::to_string(index), allMedianSYSCLK[index]);
     }
 
-    name_line << ",avg_MCLK";
-    val_line << "," << efficiency_monitor->getAverageMEMCLK();
+    emit("avg_MCLK", efficiency_monitor->getAverageMEMCLK());
+    emit("median_MCLK", efficiency_monitor->getMedianMEMCLK());
+}
 
-    name_line << ",median_MCLK";
-    val_line << "," << efficiency_monitor->getMedianMEMCLK();
+static auto metric_columns(hipblaslt_internal_ostream& names, hipblaslt_internal_ostream& values)
+{
+    return [&](const std::string& name, auto value) {
+        names << "," << name;
+        values << "," << value;
+    };
+}
+
+void ArgumentModel_log_performance(hipblaslt_internal_ostream& names,
+                                   hipblaslt_internal_ostream& values)
+{
+    visit_performance(metric_columns(names, values));
+}
+
+void ArgumentModel_log_efficiency(hipblaslt_internal_ostream& names,
+                                  hipblaslt_internal_ostream& values,
+                                  const Arguments&            arg,
+                                  double                      gflops)
+{
+    visit_efficiency(arg, gflops, metric_columns(names, values));
+}
+
+void ArgumentLogging::visit_metrics(const Arguments&                                       arg,
+                                    double                                                 gflops,
+                                    const std::function<void(const std::string&, double)>& emit)
+{
+    visit_performance(emit);
+    visit_efficiency(arg, gflops, emit);
 }

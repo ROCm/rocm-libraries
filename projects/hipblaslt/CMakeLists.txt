@@ -79,6 +79,13 @@ if(HIPBLASLT_ENABLE_JIT AND NOT HIPBLASLT_ENABLE_HOST)
 endif()
 option(HIPBLASLT_VALIDATE_INSTALL "Run post-install per-base layout / .dat integrity checks on the install tree." OFF)
 
+# A client build compiles these tests into hipblaslt-test. This option builds
+# them alone, without a device, when the clients are off.
+option(HIPBLASLT_BUILD_TUNING_STORE_TESTS "Build the host-only tuning store tests in a build without clients." OFF)
+if(HIPBLASLT_BUILD_TUNING_STORE_TESTS AND NOT HIPBLASLT_ENABLE_HOST)
+    message(FATAL_ERROR "HIPBLASLT_BUILD_TUNING_STORE_TESTS requires HIPBLASLT_ENABLE_HOST=ON")
+endif()
+
 option(HIPBLASLT_ENABLE_LOCAL_KERNELS "Build experimental runtime local kernel registration." OFF)
 if(HIPBLASLT_ENABLE_LOCAL_KERNELS AND NOT HIPBLASLT_ENABLE_HOST)
     message(FATAL_ERROR "HIPBLASLT_ENABLE_LOCAL_KERNELS requires HIPBLASLT_ENABLE_HOST=ON")
@@ -639,6 +646,14 @@ endif()
 
 if(HIPBLASLT_ENABLE_CLIENT)
     add_subdirectory(clients)
+elseif(HIPBLASLT_BUILD_TUNING_STORE_TESTS)
+    find_package(GTest CONFIG REQUIRED)
+    include(cmake/TuningStoreTests.cmake)
+    enable_testing()
+    add_test(NAME hipblaslt.tuning-store
+        COMMAND hipblaslt-test-tuning-store --gtest_filter=TuningStore.*)
+    add_test(NAME hipblaslt.tuning-overlay
+        COMMAND hipblaslt-test-tuning-store --gtest_filter=OverlayTuningStore.*)
 endif()
 
 if(HIPBLASLT_ENABLE_HOST)

@@ -21,6 +21,8 @@ struct ClientBenchmarkHooks
 #ifdef GOOGLE_TEST
         [&] { GTEST_FAIL_AT(file, line) << expr << ": " << hipGetErrorString(status); }();
 #else
+        if(hipblaslt_bench::json_output)
+            hipblaslt_bench::json_output->error(hipGetErrorString(status));
         hipblaslt_cerr << "error: " << hipGetErrorString(status) << " (" << status << ") at "
                        << file << ":" << line << std::endl;
         exit(EXIT_FAILURE);

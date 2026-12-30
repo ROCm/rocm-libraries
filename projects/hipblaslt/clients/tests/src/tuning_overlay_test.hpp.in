@@ -1,0 +1,39 @@
+// Copyright Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace
+{
+    constexpr char kOverlayCsv[] = R"csv(@overlay_csv@)csv";
+
+    // A sentinel distinguishes clearing an unedited setting from leaving it untouched.
+    struct TestTuning
+    {
+@members@    };
+
+    struct TestSupport
+    {
+@flags@    };
+
+    struct TestBinding
+    {
+        int64_t TestTuning::*value;
+        bool TestSupport::*enabled;
+    };
+
+    constexpr TestBinding kBindings[] = {
+@bindings@    };
+
+    // The GPU test probes the public extension API, not the runtime's adapter.
+    template <typename Tuning>
+    void setExplicitTuning(Tuning& tuning, std::size_t parameter, int64_t value)
+    {
+        switch(parameter)
+        {
+@extension_setters@        }
+    }
+} // namespace
