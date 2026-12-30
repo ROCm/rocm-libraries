@@ -751,7 +751,8 @@ class ProblemPredicate(Properties.Predicate):
             rv += [cls('BufferLoadOffsetLimitCheck', value=subrv)]
 
         # When doing globol write, may need to load matrix C if beta !=0
-        if 'BufferLoad' in state and state['BufferLoad'] == True:
+        # That load is a buffer load through the store descriptor, so it follows BufferStore.
+        if 'BufferStore' in state and state['BufferStore'] == True:
             rv += [cls('BufferLoadOffsetLimitCheck_Beta', value=state['MacroTile1'])]
 
         # similiar check is applied for bufferstore,

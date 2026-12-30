@@ -19,6 +19,14 @@ gfx950-plain-gsu-thread-tile:
     ThreadTile: [4, 2]
     KernelLanguage: Source
 
+# Flat loads of A and B with buffer stores: no BufferLoadOffsetLimitCheck, and
+# BufferLoadOffsetLimitCheck_Beta stays, because the C read of the beta path is
+# a buffer load through the store descriptor.
+gfx950-plain-flat-load:
+  base: gfx950-plain
+  set:
+    BufferLoad: false
+
 # No beta, bias from A, E and a gate residual, and the default bias and
 # gate-residual type lists. The default bias list then holds DataType,
 # ComputeDataType and DestDataType.

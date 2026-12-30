@@ -233,6 +233,9 @@ def test_fixtures_cover_the_predicate_families():
         lambda s: not s["EnableMatrixInstruction"] and s.get("SynchronizerSizeCheck")
     ), "no SynchronizerSizeCheck without matrix instructions"
     assert some(lambda s: s["KernelLanguage"] == "Source"), "no source kernel"
+    assert some(
+        lambda s: not s["BufferLoad"] and s["BufferStore"]
+    ), "no kernel with flat loads and buffer stores"
 
     assert some(lambda s: not problem(s).get("UseBeta", True)), "no kernel without beta"
     assert some(
