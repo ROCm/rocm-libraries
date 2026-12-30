@@ -2826,3 +2826,131 @@ TEST(GirFrameAnalysisTest, RawMarkersKeepSameGapFusedProducerTogether) {
     EXPECT_FALSE(placements.markers.contains(readB))
         << "same-gap consumers of one fused producer instruction still share one RAW marker";
 }
+
+TEST(GirFrameAnalysisTest, SurvivingDisjointGapLoopMarkersKeepPerFrameOwnership) {
+    // Regression: in a ring=2 loop where BOTH disjoint-gap RAW markers survive wait retirement
+    // (gap=1 before gap=0 after a loop-head tensor_load), flattening placedFor across frames
+    // caused the earlier marker to steal the later marker's hazards in both frames, leaving the
+    // later barrier with empty ownership and tripping STINKY_UNREACHABLE.
+    Function function("surviving_disjoint_gap_loop_markers_gap1_gap0");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* prologue = function.createBasicBlock("prologue");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(prologue, loop);
+    function.addEdge(loop, loop);
+
+    StinkyInstruction* p0 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 0, 8);
+    p0->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 0, -1, true}}});
+
+    StinkyInstruction* loopCopy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
+    loopCopy->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+    StinkyInstruction* readPrev = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+    readPrev->addModifier<GirActionData>(
+        GirActionData{2, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* readCurr = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 4, 24);
+    readCurr->addModifier<GirActionData>(
+        GirActionData{3, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    createGirFencePlacementPass()->run(function, context, analyses);
+
+    const auto* coverage = function.getStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey);
+    ASSERT_NE(coverage, nullptr);
+
+    std::vector<const StinkyInstruction*> rawWaits;
+    for (IRBase& node : *loop) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst || !coverage->fences.count(inst)) continue;
+        bool hasRaw = false;
+        for (const auto& [frame, hz] : coverage->fences.at(inst))
+            for (const GirFrameHazard& h : hz)
+                if (h.kind == GirHazardKind::RAW) hasRaw = true;
+        if (hasRaw) rawWaits.push_back(inst);
+    }
+    ASSERT_EQ(rawWaits.size(), 2u)
+        << "both the gap=1 and gap=0 RAW fences must survive and own non-empty per-frame hazards";
+
+    const auto& earlyByFrame = coverage->fences.at(rawWaits[0]);
+    EXPECT_FALSE(earlyByFrame.empty());
+    for (const auto& [frame, hz] : earlyByFrame) {
+        std::set<int> rawStorages;
+        for (const GirFrameHazard& h : hz)
+            if (h.kind == GirHazardKind::RAW) rawStorages.insert(h.storage);
+        EXPECT_EQ(rawStorages.size(), 1u)
+            << "earlier marker must discharge only its own frame's storage, not steal the later "
+               "marker's slot";
+    }
+    EXPECT_EQ(coverage->fences.at(rawWaits[1]).size(), 2u);
+}
+
+TEST(GirFrameAnalysisTest, SurvivingDisjointGapLoopMarkersKeepGap2AndGap1Separate) {
+    // Regression: in a ring=2 PGR=2 loop where BOTH gap=2 and gap=1 RAW markers survive wait
+    // retirement before the loop-tail tensor_load, the earlier gap=2 marker must not discharge the
+    // later gap=1 hazard during ownership replay.
+    Function function("surviving_disjoint_gap_loop_markers_gap2_gap1");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* prologue = function.createBasicBlock("prologue");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(prologue, loop);
+    function.addEdge(loop, loop);
+
+    StinkyInstruction* p0 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 0, 8);
+    p0->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* p1 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 16, 24);
+    p1->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+
+    StinkyInstruction* readOld = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+    readOld->addModifier<GirActionData>(
+        GirActionData{2, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* readNew = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 4, 24);
+    readNew->addModifier<GirActionData>(
+        GirActionData{3, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
+    StinkyInstruction* loopCopy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
+    loopCopy->addModifier<GirActionData>(
+        GirActionData{4, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 2, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    createGirFencePlacementPass()->run(function, context, analyses);
+
+    const auto* coverage = function.getStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey);
+    ASSERT_NE(coverage, nullptr);
+
+    std::vector<const StinkyInstruction*> rawWaits;
+    for (IRBase& node : *loop) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst || !coverage->fences.count(inst)) continue;
+        bool hasRaw = false;
+        for (const auto& [frame, hz] : coverage->fences.at(inst))
+            for (const GirFrameHazard& h : hz)
+                if (h.kind == GirHazardKind::RAW) hasRaw = true;
+        if (hasRaw) rawWaits.push_back(inst);
+    }
+    ASSERT_EQ(rawWaits.size(), 2u)
+        << "both the gap=2 and gap=1 RAW fences must survive and own non-empty per-frame hazards";
+
+    const auto& earlyByFrame = coverage->fences.at(rawWaits[0]);
+    EXPECT_FALSE(earlyByFrame.empty());
+    for (const auto& [frame, hz] : earlyByFrame) {
+        std::set<int> rawStorages;
+        for (const GirFrameHazard& h : hz)
+            if (h.kind == GirHazardKind::RAW) rawStorages.insert(h.storage);
+        EXPECT_EQ(rawStorages.size(), 1u)
+            << "earlier gap=2 marker must discharge only its own frame's storage, not steal the "
+               "later gap=1 marker's slot";
+    }
+    EXPECT_EQ(coverage->fences.at(rawWaits[1]).size(), 2u);
+}

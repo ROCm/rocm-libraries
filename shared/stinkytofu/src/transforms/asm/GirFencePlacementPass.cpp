@@ -157,31 +157,44 @@ bool publishes(const StinkyInstruction& inst, const Markers& markers) {
 }
 
 /// \p onPublish sees every (fence, hazard) this walk discharges -- the ownership the plan implies.
-/// \p perFrame narrows the class to the consumer's frame: placement asks whether SOME generation
-/// of a storage is fenced here, ownership asks which one, and a fence that answers for a storage
-/// in one frame does not discharge another frame's reader of the same storage.
+/// When \p placedFor is non-null, the kill is gated on what this marker was placed for on \p frame
+/// and narrowed to the same producer occurrence with `covered->gap <= hazard.gap`: placement asks
+/// whether SOME generation of a storage is fenced here, ownership asks which one, and a fence that
+/// answers for a storage in one frame (or at a larger loop distance) does not discharge another
+/// frame's or newer generation's reader of the same storage.
 template <class OnPublish>
-void publishOwned(const StinkyInstruction& inst, Live& live,
+void publishOwned(const StinkyInstruction& inst, const GirFrame& frame, Live& live,
                   const GirFrameHazardAnalysis::Result& hazards, const Markers& markers,
-                  const MarkerCoverage& markerCoverage, bool perFrame, OnPublish onPublish) {
+                  const MarkerCoverage& markerCoverage, const FenceDischarge* placedFor,
+                  OnPublish onPublish) {
     if (isBarrier(inst)) {
         // Liveness moves on past a barrier; that is not a discharge, so nothing is killed here.
         live.clear();
         return;
     }
     if (!markers.count(&inst)) return;
-    auto owned = markerCoverage.find(&inst);
-    if (owned == markerCoverage.end()) return;
+    const HazardClasses* owned = nullptr;
+    if (placedFor) {
+        auto byFrame = placedFor->find(&inst);
+        if (byFrame == placedFor->end()) return;
+        auto onFrame = byFrame->second.find(frame);
+        if (onFrame == byFrame->second.end()) return;
+        owned = &onFrame->second;
+    } else {
+        auto found = markerCoverage.find(&inst);
+        if (found == markerCoverage.end()) return;
+        owned = &found->second;
+    }
     for (auto it = live.begin(); it != live.end();) {
         const GirFrameHazard& hazard = hazards.hazards[*it];
         const auto sameFrameClass = [&](const GirFrameHazard* covered) {
             return covered->kind == hazard.kind && covered->storage == hazard.storage &&
                    covered->producer == hazard.producer &&
-                   covered->producerFrame == hazard.producerFrame;
+                   covered->producerFrame == hazard.producerFrame && covered->gap <= hazard.gap;
         };
         // Kind alone is not ownership: publish only the storage class this marker protects.
-        if (perFrame ? std::any_of(owned->second.begin(), owned->second.end(), sameFrameClass)
-                     : coversHazard(owned->second, hazard)) {
+        if (placedFor ? std::any_of(owned->begin(), owned->end(), sameFrameClass)
+                      : coversHazard(*owned, hazard)) {
             onPublish(&inst, *it);
             it = live.erase(it);
         } else {
@@ -196,13 +209,14 @@ template <class Report, class OnPublish = decltype([](const StinkyInstruction*, 
 Live transfer(const Node& node, const std::vector<StinkyInstruction*>& body,
               const GirFrameHazardAnalysis::Result& hazards, const HazardIndex& index,
               const Live& in, const Markers& markers, const MarkerCoverage& markerCoverage,
-              bool perFrame, Report report, OnPublish onPublish = {}) {
+              const FenceDischarge* placedFor, Report report, OnPublish onPublish = {}) {
     Live live = in;
     for (size_t i = 0; i < body.size(); ++i) {
         StinkyInstruction* inst = body[i];
         // A marker names the instruction the fence is inserted BEFORE, so it kills here, exactly
         // where a materialized barrier at this slot would.
-        publishOwned(*inst, live, hazards, markers, markerCoverage, perFrame, onPublish);
+        publishOwned(*inst, node.frame, live, hazards, markers, markerCoverage, placedFor,
+                     onPublish);
         for (size_t h : index.consumedAt(inst))
             if (hazards.hazards[h].consumerFrame == node.frame && live.count(h)) report(i, h);
         for (size_t h : index.producedAt(inst))
@@ -275,7 +289,8 @@ FrameCFG buildFrameCFG(Function& function, const GirFrameAnalysis::Result& frame
 /// unfenced here.  Finite frames plus a monotone transfer bound the iteration.
 std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards,
                         const HazardIndex& index, const Markers& markers,
-                        const MarkerCoverage& markerCoverage, bool perFrame = false) {
+                        const MarkerCoverage& markerCoverage,
+                        const FenceDischarge* placedFor = nullptr) {
     std::vector<Live> in(cfg.nodes.size());
     std::vector<Live> out(cfg.nodes.size());
     std::deque<size_t> work;
@@ -289,7 +304,7 @@ std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Resul
         if (merged == in[n] && !out[n].empty()) continue;
         in[n] = merged;
         Live next = transfer(cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers,
-                             markerCoverage, perFrame, [](size_t, size_t) {});
+                             markerCoverage, placedFor, [](size_t, size_t) {});
         if (next == out[n]) continue;
         out[n] = std::move(next);
         for (size_t m = 0; m < cfg.nodes.size(); ++m)
@@ -307,7 +322,7 @@ bool firstViolation(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& h
     for (size_t n = 0; n < cfg.nodes.size(); ++n) {
         size_t found = cfg.body[n].size();
         std::vector<size_t> here;
-        transfer(cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers, markerCoverage, false,
+        transfer(cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers, markerCoverage, nullptr,
                  [&](size_t i, size_t h) {
                      if (i < found) {
                          found = i;
@@ -484,7 +499,7 @@ std::vector<Live> liveBefore(const Node& node, const std::vector<StinkyInstructi
     std::vector<Live> out(body.size() + 1);
     Live live = in;
     for (size_t i = 0; i < body.size(); ++i) {
-        publishOwned(*body[i], live, hazards, markers, markerCoverage, false,
+        publishOwned(*body[i], node.frame, live, hazards, markers, markerCoverage, nullptr,
                      [](const StinkyInstruction*, size_t) {});
         out[i] = live;
         for (size_t h : index.producedAt(body[i]))
@@ -933,6 +948,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     if (index++ == hazard.consumerIndex) {
                         markers.insert(inst);
                         markerCoverage[inst].insert(&hazard);
+                        finalOwnership[inst][hazard.consumerFrame].insert(&hazard);
                         break;
                     }
                 }
@@ -1116,13 +1132,29 @@ class GirFencePlacementPass final : public StinkyInstPass {
                                 earlierWait->second.tensorCount != waitcnt::WaitCountSpec::kUnused)
                                 heir = earlier;
                         }
-                        if (heir != nullptr)
+                        if (heir != nullptr) {
                             for (const GirFrameHazard* hazard : covered->second)
-                                if (hazard->kind == GirHazardKind::RAW) {
+                                if (hazard->kind == GirHazardKind::RAW)
                                     markerCoverage[heir].insert(hazard);
-                                    finalOwnership[heir][hazard->consumerFrame].insert(hazard);
-                                }
+                            if (auto moved = finalOwnership.find(candidate);
+                                moved != finalOwnership.end())
+                                for (const auto& [frame, owned] : moved->second)
+                                    for (const GirFrameHazard* hazard : owned)
+                                        if (hazard->kind == GirHazardKind::RAW)
+                                            finalOwnership[heir][frame].insert(hazard);
+                        }
                         eraseHazardKind(covered->second, GirHazardKind::RAW);
+                        if (auto owned = finalOwnership.find(candidate);
+                            owned != finalOwnership.end()) {
+                            for (auto it = owned->second.begin(); it != owned->second.end();) {
+                                eraseHazardKind(it->second, GirHazardKind::RAW);
+                                if (it->second.empty())
+                                    it = owned->second.erase(it);
+                                else
+                                    ++it;
+                            }
+                            if (owned->second.empty()) finalOwnership.erase(owned);
+                        }
                     }
                 }
                 const bool retiresUnwaitedRaw =
@@ -1143,8 +1175,19 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     auto covered = markerCoverage.find(retired);
                     if (covered == markerCoverage.end()) continue;
                     eraseHazardKind(covered->second, GirHazardKind::RAW);
+                    if (auto owned = finalOwnership.find(retired); owned != finalOwnership.end()) {
+                        for (auto it = owned->second.begin(); it != owned->second.end();) {
+                            eraseHazardKind(it->second, GirHazardKind::RAW);
+                            if (it->second.empty())
+                                it = owned->second.erase(it);
+                            else
+                                ++it;
+                        }
+                        if (owned->second.empty()) finalOwnership.erase(owned);
+                    }
                     if (covered->second.empty()) {
                         markerCoverage.erase(covered);
+                        finalOwnership.erase(retired);
                         markers.erase(retired);
                     }
                 }
@@ -1195,19 +1238,18 @@ class GirFencePlacementPass final : public StinkyInstPass {
         // set is final. Replay the materialization dataflow over it: a hazard is answered by the
         // first fence its liveness reaches that was placed for that same written generation.
         {
-            // Gate the kill on what each marker was PLACED for, not on `markerCoverage`: the
-            // phase-0 path-query seed widens that one, and it would discharge a hazard whose
-            // deadline lies at a later marker merely because the storage matches.
-            MarkerCoverage placedFor;
-            for (const auto& [fence, byFrame] : finalOwnership)
-                for (const auto& [frame, covered] : byFrame)
-                    placedFor[fence].insert(covered.begin(), covered.end());
-            const std::vector<Live> in = solve(cfg, hazards, index, markers, placedFor, true);
+            // Gate the kill on what each marker was PLACED for on the current frame, not on
+            // `markerCoverage` (widened by the phase-0 path-query seed) and not flattened across
+            // frames (which would let an earlier marker in a ring >= 2 loop borrow another frame's
+            // storage class and steal hazards from a later marker in the same block).
+            const FenceDischarge placedFor = finalOwnership;
+            const std::vector<Live> in =
+                solve(cfg, hazards, index, markers, markerCoverage, &placedFor);
             finalOwnership.clear();
             for (size_t n = 0; n < cfg.nodes.size(); ++n)
                 transfer(
-                    cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers, placedFor, true,
-                    [](size_t, size_t) {},
+                    cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers, markerCoverage,
+                    &placedFor, [](size_t, size_t) {},
                     [&](const StinkyInstruction* fence, size_t h) {
                         // Filed under the frame the CONSUMER reads in: that is the storage the
                         // query at the fence's block is asking about.
