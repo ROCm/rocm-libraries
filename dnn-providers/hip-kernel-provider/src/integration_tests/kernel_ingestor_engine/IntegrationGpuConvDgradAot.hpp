@@ -1286,6 +1286,14 @@ protected:
                 {
                     continue;
                 }
+                // The native-NCDHW kernels serve 3-D graphs only, and these graphs are 2-D.
+                // They are named one by one, so an unknown variant still counts; the pack
+                // census (Test<Arch>ConvDgradAotPacks.cpp) lists every one of them.
+                if(kernel.variant == "ncdhw_dw" || kernel.variant == "ncdhw_ig"
+                   || kernel.variant == "ncdhw_ig2")
+                {
+                    continue;
+                }
                 if(kernel.variant != "table_upload" && kernel.variant != "nchw_transpose")
                 {
                     ++helpers;
