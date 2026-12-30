@@ -28,8 +28,10 @@
 // NDEBUG, so every cooperative load and store checks that blockDim equals the
 // scheduler's (TBlockX, TBlockY, 1). Each scheduler kind copies a matrix_a and a
 // matrix_b tile through a cooperative fragment, launched with the right block
-// size. The check must not fire, and the data must be unchanged. This also keeps
-// the assert code building on every target, as the default build compiles it out.
+// size. The check must not fire, and the data must be unchanged. The slice
+// schedulers split the block into independent groups that each load and store
+// the whole tile, so every group stores its own output tile. This also keeps the
+// assert code building on every target, as the default build compiles it out.
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <rocwmma/rocwmma.hpp>
@@ -58,10 +60,59 @@ namespace
     constexpr uint32_t Ld       = FragK;
     constexpr uint32_t Elements = FragM * FragK;
 
+    // The independent cooperating groups of a scheduler: their count and the
+    // group of the calling wave. One group for all but the slice schedulers.
+    template <typename Scheduler>
+    struct Groups
+    {
+        static uint32_t count(uint32_t /*waveSize*/)
+        {
+            return 1u;
+        }
+        __device__ static uint32_t index()
+        {
+            return 0u;
+        }
+    };
+
+    // RowSlice2d::waveIndex() ignores the X wave coordinate: the waves with the
+    // same X wave coordinate form a group.
+    template <>
+    struct Groups<fragment_scheduler::coop_row_slice_2d<TBlockX, TBlockY>>
+    {
+        static uint32_t count(uint32_t waveSize)
+        {
+            return TBlockX / waveSize;
+        }
+        __device__ static uint32_t index()
+        {
+            return threadIdx.x / Constants::AMDGCN_WAVE_SIZE;
+        }
+    };
+
+    // ColSlice2d::waveIndex() ignores the Y wave coordinate: the waves with the
+    // same Y wave coordinate form a group.
+    template <>
+    struct Groups<fragment_scheduler::coop_col_slice_2d<TBlockX, TBlockY>>
+    {
+        static uint32_t count(uint32_t /*waveSize*/)
+        {
+            return TBlockY;
+        }
+        __device__ static uint32_t index()
+        {
+            return threadIdx.y;
+        }
+    };
+
     template <typename Scheduler>
     __global__ void
         coopCopy(float16_t const* a, float16_t* aOut, float16_t const* b, float16_t* bOut)
     {
+        // Each group stores its own output tile.
+        aOut += Groups<Scheduler>::index() * Elements;
+        bOut += Groups<Scheduler>::index() * Elements;
+
         fragment<matrix_a, FragM, FragN, FragK, float16_t, row_major, Scheduler> fragA;
         load_matrix_sync(fragA, a, Ld);
         store_matrix_sync(aOut, fragA, Ld);
@@ -84,6 +135,11 @@ namespace
         template <typename Scheduler>
         void run()
         {
+            int waveSize = 0;
+            ASSERT_EQ(hipDeviceGetAttribute(&waveSize, hipDeviceAttributeWarpSize, 0), hipSuccess);
+            uint32_t const groups = Groups<Scheduler>::count(static_cast<uint32_t>(waveSize));
+            ASSERT_GE(groups, 1u);
+
             // Small integers are exact in float16.
             std::vector<float16_t> a(Elements), b(Elements);
             for(uint32_t i = 0; i < Elements; ++i)
@@ -92,19 +148,20 @@ namespace
                 b[i] = static_cast<float16_t>(float((i * 7u) % 1024u));
             }
 
-            size_t const bytes = Elements * sizeof(float16_t);
-            float16_t*   devA  = nullptr;
-            float16_t*   devAO = nullptr;
-            float16_t*   devB  = nullptr;
-            float16_t*   devBO = nullptr;
+            size_t const bytes    = Elements * sizeof(float16_t);
+            size_t const outBytes = groups * bytes;
+            float16_t*   devA     = nullptr;
+            float16_t*   devAO    = nullptr;
+            float16_t*   devB     = nullptr;
+            float16_t*   devBO    = nullptr;
             ASSERT_EQ(hipMalloc(&devA, bytes), hipSuccess);
-            ASSERT_EQ(hipMalloc(&devAO, bytes), hipSuccess);
+            ASSERT_EQ(hipMalloc(&devAO, outBytes), hipSuccess);
             ASSERT_EQ(hipMalloc(&devB, bytes), hipSuccess);
-            ASSERT_EQ(hipMalloc(&devBO, bytes), hipSuccess);
+            ASSERT_EQ(hipMalloc(&devBO, outBytes), hipSuccess);
             ASSERT_EQ(hipMemcpy(devA, a.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
             ASSERT_EQ(hipMemcpy(devB, b.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
-            ASSERT_EQ(hipMemset(devAO, 0, bytes), hipSuccess);
-            ASSERT_EQ(hipMemset(devBO, 0, bytes), hipSuccess);
+            ASSERT_EQ(hipMemset(devAO, 0, outBytes), hipSuccess);
+            ASSERT_EQ(hipMemset(devBO, 0, outBytes), hipSuccess);
 
             hipLaunchKernelGGL((coopCopy<Scheduler>),
                                dim3(1),
@@ -118,17 +175,25 @@ namespace
             ASSERT_EQ(hipGetLastError(), hipSuccess);
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
 
-            std::vector<float16_t> aOut(Elements), bOut(Elements);
-            ASSERT_EQ(hipMemcpy(aOut.data(), devAO, bytes, hipMemcpyDeviceToHost), hipSuccess);
-            ASSERT_EQ(hipMemcpy(bOut.data(), devBO, bytes, hipMemcpyDeviceToHost), hipSuccess);
+            std::vector<float16_t> aOut(groups * Elements), bOut(groups * Elements);
+            ASSERT_EQ(hipMemcpy(aOut.data(), devAO, outBytes, hipMemcpyDeviceToHost), hipSuccess);
+            ASSERT_EQ(hipMemcpy(bOut.data(), devBO, outBytes, hipMemcpyDeviceToHost), hipSuccess);
 
+            // Every group must have copied the whole tile.
             uint32_t errors = 0u;
-            for(uint32_t i = 0; i < Elements; ++i)
+            for(uint32_t g = 0; g < groups; ++g)
             {
-                if(float(aOut[i]) != float(a[i]) && errors++ < 8u)
-                    ADD_FAILURE() << "A[" << i << "]: " << float(aOut[i]) << " != " << float(a[i]);
-                if(float(bOut[i]) != float(b[i]) && errors++ < 8u)
-                    ADD_FAILURE() << "B[" << i << "]: " << float(bOut[i]) << " != " << float(b[i]);
+                for(uint32_t i = 0; i < Elements; ++i)
+                {
+                    float const ao = float(aOut[g * Elements + i]);
+                    float const bo = float(bOut[g * Elements + i]);
+                    if(ao != float(a[i]) && errors++ < 8u)
+                        ADD_FAILURE()
+                            << "group " << g << " A[" << i << "]: " << ao << " != " << float(a[i]);
+                    if(bo != float(b[i]) && errors++ < 8u)
+                        ADD_FAILURE()
+                            << "group " << g << " B[" << i << "]: " << bo << " != " << float(b[i]);
+                }
             }
             EXPECT_EQ(errors, 0u);
 
