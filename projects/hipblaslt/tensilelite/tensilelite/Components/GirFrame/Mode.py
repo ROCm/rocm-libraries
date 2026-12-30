@@ -36,8 +36,8 @@ def forcedMode():
 
 
 #: The families whose contract describes their memory tokens, less the kernels `whyNot` refuses. The
-#: rest stay Off until the recorder describes them. None is open yet.
-LOWERED_FAMILIES = frozenset()
+#: rest stay Off until the recorder describes them.
+LOWERED_FAMILIES = frozenset({Families.TDM2_PGR1})
 
 
 def _isStinkyTofuO3(kernel):

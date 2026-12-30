@@ -5,7 +5,7 @@
 import pytest
 
 from tensilelite.Common.GlobalParameters import defaultGlobalParameters, globalParameters
-from tensilelite.Components.GirFrame import Families, Mode
+from tensilelite.Components.GirFrame import Mode
 from tensilelite.GirContract import girFrameSupports
 
 pytestmark = pytest.mark.unit
@@ -40,8 +40,6 @@ NOT_YET_RECORDED = [
 def defaults(monkeypatch):
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode",
                         defaultGlobalParameters["StinkyTofuGirFrameMode"])
-    # What Lower means before a family is open to it.
-    monkeypatch.setattr(Mode, "LOWERED_FAMILIES", frozenset({Families.TDM2_PGR1}))
 
 
 def _force(monkeypatch, value):
