@@ -135,19 +135,14 @@ void registerComparisonBindings(nb::module_& module) {
 
     module.def(
         "compare",
-        [](const Tensor& observed, const Tensor& expected, const ComparisonOptions& options) {
-            return compare(observed, expected, options);
-        },
-        "observed"_a, "expected"_a, "options"_a);
-    module.def(
-        "compare",
         [](const Tensor& observed, const Tensor& expected, const ComparisonOptions& options,
-           const SelectedIndices& indices, const Permutation& order) {
-            return withSelectedIndices(indices, [&](const auto& selected) {
-                return compare(observed, expected, options, selected, order);
+           const std::optional<SelectedIndices>& indices, const std::optional<Permutation>& order) {
+            return withSelectedIndices(indices, order, [&](const auto&... selection) {
+                return compare(observed, expected, options, selection...);
             });
         },
-        "observed"_a, "expected"_a, "options"_a, "indices"_a, "index_order"_a);
+        "observed"_a, "expected"_a, "options"_a, "indices"_a = nb::none(),
+        "index_order"_a = nb::none());
     module.def("near_comparison_options", &nearComparisonOptions, "absolute_tolerance"_a);
     module.def("allclose_comparison_options", &allCloseComparisonOptions, "absolute_tolerance"_a,
                "relative_tolerance"_a, "equal_nans"_a);

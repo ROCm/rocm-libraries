@@ -36,8 +36,6 @@ class GemmFinalizationOracleTests(unittest.TestCase):
                 include_raw_output=True,
                 indices=selection,
                 index_order=hv.Permutation.identity(2),
-                auxiliary_scale=complex(1.0, 0.0),
-                include_amax=False,
             )
 
         full = run(hv.IndexRange.all(inputs.size))

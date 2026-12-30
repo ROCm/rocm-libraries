@@ -122,9 +122,6 @@ def matmul_into(
     ``block_scale_a`` and ``block_scale_b`` are ``MatmulBlockScale`` values or ``None``.
     """
 
-    if (indices is None) != (index_order is None):
-        raise TypeError("indices and index_order must be supplied together")
-
     options = _matmul_options(
         accumulator_type,
         compute_type_a,
@@ -138,8 +135,6 @@ def matmul_into(
         conjugate_a,
         conjugate_b,
     )
-    if indices is None:
-        return _native._matmul_into(a, b, output, options, backend)
     return _native._matmul_into(a, b, output, options, indices, index_order, backend)
 
 

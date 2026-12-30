@@ -25,7 +25,7 @@ namespace roc::hostnumerics::python_bindings {
 namespace {
 void validatePythonGemmBackend(GemmBackend backend) {
     if (backend == GemmBackend::Blas)
-        throw std::runtime_error("Python reference_gemm exposes the Blocked backend.");
+        throw std::runtime_error("Python matmul exposes the Automatic and Blocked backends.");
 }
 
 Tensor matmulOwned(Tensor a, Tensor b, ScalarType outputType, MatmulOptions options,
@@ -36,11 +36,11 @@ Tensor matmulOwned(Tensor a, Tensor b, ScalarType outputType, MatmulOptions opti
 }
 
 void matmulIntoBound(Tensor a, Tensor b, Tensor output, MatmulOptions options,
-                     const SelectedIndices& indices, const Permutation& order,
-                     GemmBackend backend) {
+                     const std::optional<SelectedIndices>& indices,
+                     const std::optional<Permutation>& order, GemmBackend backend) {
     validatePythonGemmBackend(backend);
-    withSelectedIndices(indices, [&](const auto& selected) {
-        matmulInto(a, b, std::move(output), options, selected, order, backend);
+    withSelectedIndices(indices, order, [&](const auto&... selection) {
+        matmulInto(a, b, std::move(output), options, selection..., backend);
     });
 }
 
@@ -73,14 +73,6 @@ void registerGemmBindings(nb::module_& module) {
 
     module.def("_matmul", &matmulOwned, "a"_a, "b"_a, "output_type"_a, "options"_a,
                "output_layout"_a, "backend"_a);
-    module.def(
-        "_matmul_into",
-        [](const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
-           GemmBackend backend) {
-            validatePythonGemmBackend(backend);
-            matmulInto(a, b, std::move(output), options, backend);
-        },
-        "a"_a, "b"_a, "output"_a, "options"_a, "backend"_a);
     module.def("_matmul_into", &matmulIntoBound, "a"_a, "b"_a, "output"_a, "options"_a, "indices"_a,
                "index_order"_a, "backend"_a);
 }

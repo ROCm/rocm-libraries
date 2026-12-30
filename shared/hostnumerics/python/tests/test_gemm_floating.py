@@ -224,11 +224,6 @@ class GemmFloatingTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.Float32,
             activation=hv.Activation.relu(),
             output_scale=float(output_scale),
-            auxiliary_scale=complex(1.0, 0.0),
-            include_raw_output=False,
-            include_amax=False,
-            indices=hv.IndexRange.all(c.size),
-            index_order=hv.Permutation.identity(2),
         ).output
         np.testing.assert_array_equal(hv.decode_to_numpy(observed), expected)
 

@@ -9,25 +9,12 @@ import hostnumerics as hv
 from _hostnumerics_test_support import CAST
 
 
-def _identity_policy(tensor):
-    return dict(
-        activation=hv.Activation.identity(),
-        output_scale=1 + 0j,
-        auxiliary_scale=1 + 0j,
-        indices=hv.IndexRange.all(tensor.size),
-        index_order=hv.Permutation.identity(len(tensor.shape)),
-    )
-
-
-def _epilogue_from_numpy(values, output_type, compute_type, **overrides):
-    options = dict(
-        _identity_policy(values), include_raw_output=False, include_amax=False
-    )
+def _epilogue_from_numpy(values, output_type, compute_type, **options):
     return hv.reference_epilogue(
         hv.copy_from_numpy(values, layout="compact"),
         output_type,
         compute_type,
-        **(options | overrides),
+        **options,
     )
 
 
@@ -35,7 +22,6 @@ class ReferenceEpilogueTests(unittest.TestCase):
     def setUp(self):
         self.f32 = hv.ScalarType.Float32
         self.input = hv.Tensor.from_values(self.f32, [2, 3], [1, 2, 3, 4, 5, 6], CAST)
-        self.policy = _identity_policy(self.input)
 
     def test_tutorial_scaled_addend(self):
         """Combine row and column scales, then add an FP16 matrix in FP32."""
@@ -45,7 +31,6 @@ class ReferenceEpilogueTests(unittest.TestCase):
         # Rounding the coefficient or scaled addend to FP16 would lose delta.
         delta = 2**-12
         options = dict(
-            **self.policy,
             input_scale_factors=[rows, columns],
             input_scale=0.5,
             addend=addend,
@@ -55,17 +40,13 @@ class ReferenceEpilogueTests(unittest.TestCase):
             self.input,
             self.f32,
             self.f32,
-            include_raw_output=False,
-            include_amax=False,
             **options,
         )
         expected = np.array([[0, 0, -0.25], [7, 4, 2]]) - delta
         np.testing.assert_array_equal(hv.decode_to_numpy(result.output), expected)
 
         # The primary output can reuse the input storage.
-        hv.reference_epilogue_into(
-            self.input, self.input, self.f32, accumulate_amax=False, **options
-        )
+        hv.reference_epilogue_into(self.input, self.input, self.f32, **options)
         np.testing.assert_array_equal(hv.decode_to_numpy(self.input), expected)
 
     def test_tutorial_round_and_saturate_packed_output(self):
@@ -154,8 +135,7 @@ class ReferenceEpilogueTests(unittest.TestCase):
                     self.input,
                     output,
                     self.f32,
-                    accumulate_amax=False,
-                    **(self.policy | option),
+                    **option,
                 )
             self.assertEqual(output.values, [-1] * 6)
 
@@ -192,8 +172,7 @@ class ReferenceEpilogueTests(unittest.TestCase):
                     self.input,
                     out,
                     self.f32,
-                    accumulate_amax=False,
-                    **(self.policy | option),
+                    **option,
                 )
             self.assertEqual(out.values, [-9] * 6)
 
@@ -209,8 +188,6 @@ class ReferenceEpilogueTests(unittest.TestCase):
             complex_type,
             input_scale_factors=[self.input[0]],
             bias=bias,
-            accumulate_amax=False,
-            **self.policy,
         )
         values = hv.decode_to_numpy(self.input)
         expected = values * values[0] + np.array([1j, -2j, 3j])
@@ -223,8 +200,8 @@ class ReferenceEpilogueTests(unittest.TestCase):
                     out,
                     out,
                     complex_type,
-                    accumulate_amax=False,
-                    **(self.policy | {capture: self.input, "output_scale": 2}),
+                    output_scale=2,
+                    **{capture: self.input},
                 )
             np.testing.assert_array_equal(hv.decode_to_numpy(out), expected)
             np.testing.assert_array_equal(hv.decode_to_numpy(self.input), values)
@@ -234,10 +211,22 @@ class ReferenceEpilogueTests(unittest.TestCase):
         for invalid in (np.nan, np.inf, -np.inf):
             with self.subTest(invalid=invalid):
                 values = np.array([[invalid, -3.75, 2**32 + 1]], dtype=np.float64)
-                valid = _epilogue_from_numpy(values, integer, integer, indices={1, 2})
+                valid = _epilogue_from_numpy(
+                    values,
+                    integer,
+                    integer,
+                    indices={1, 2},
+                    index_order=hv.Permutation.identity(2),
+                )
                 self.assertEqual(valid.output.values, [0, -3, 1])
                 with self.assertRaisesRegex(RuntimeError, "NaN|infinity"):
-                    _epilogue_from_numpy(values, integer, integer, indices={0})
+                    _epilogue_from_numpy(
+                        values,
+                        integer,
+                        integer,
+                        indices={0},
+                        index_order=hv.Permutation.identity(2),
+                    )
                 with self.assertRaisesRegex(RuntimeError, "NaN|infinity"):
                     hv.reference_sum(
                         hv.copy_from_numpy(values, layout="compact"),
@@ -256,7 +245,6 @@ class ReferenceEpilogueTests(unittest.TestCase):
                 output.type,
                 amax=amax[1:],
                 accumulate_amax=True,
-                **self.policy,
             )
         self.assertEqual(output.values, [0] * 6)
 
@@ -297,7 +285,7 @@ class ReferenceEpilogueTests(unittest.TestCase):
         ):
             for indices in (hv.IndexRange(1, 6, 3), {1, 4}):
                 with self.subTest(order=order, indices=indices):
-                    options = dict(self.policy, indices=indices, index_order=order)
+                    options = dict(indices=indices, index_order=order)
                     result = hv.reference_epilogue(
                         self.input,
                         self.f32,
@@ -326,14 +314,34 @@ class ReferenceEpilogueTests(unittest.TestCase):
                     np.testing.assert_array_equal(output.values, expected)
                     self.assertEqual(amax.values, [max(4.5, max(expected))])
 
+    def test_full_and_empty_selections_are_distinct(self):
+        order = hv.Permutation.identity(2)
+        output = hv.Tensor.from_values(self.f32, [2, 3], [-9] * 6, CAST)
+        for selection in (dict(indices=[]), dict(index_order=order)):
+            with self.assertRaisesRegex(TypeError, "supplied together"):
+                hv.reference_epilogue(self.input, self.f32, self.f32, **selection)
+            with self.assertRaisesRegex(TypeError, "supplied together"):
+                hv.reference_epilogue_into(self.input, output, self.f32, **selection)
+        hv.reference_epilogue_into(
+            self.input, output, self.f32, indices=[], index_order=order
+        )
+        self.assertEqual(output.values, [-9] * 6)
+        hv.reference_epilogue_into(self.input, output, self.f32)
+        self.assertEqual(output.values, self.input.values)
+        result = hv.reference_epilogue(self.input, self.f32, self.f32)
+        self.assertEqual(result.output.values, self.input.values)
+        self.assertIsNone(result.raw_output)
+        self.assertIsNone(result.auxiliary_output)
+        self.assertIsNone(result.amax)
+
     def test_indices_are_consumed_once(self):
         def run(indices):
             hv.reference_epilogue_into(
                 self.input,
                 output,
                 self.f32,
-                accumulate_amax=False,
-                **dict(self.policy, indices=indices),
+                indices=indices,
+                index_order=hv.Permutation.identity(2),
             )
 
         output = hv.Tensor(self.f32, hv.Shape([2, 3]))
@@ -344,11 +352,12 @@ class ReferenceEpilogueTests(unittest.TestCase):
         self.assertEqual(output.values, [0, 2, 0, 0, 5, 0])
 
     def test_invalid_selection_and_scales(self):
+        order = hv.Permutation.identity(2)
         for overrides, message in (
-            (dict(index_order=hv.Permutation([])), "order rank"),
+            (dict(indices=set(), index_order=hv.Permutation([])), "order rank"),
             # The only selected index is valid, but the range itself is not.
-            (dict(indices=hv.IndexRange(0, 7, 8)), "range stop"),
-            (dict(indices={6}), "Explicit index"),
+            (dict(indices=hv.IndexRange(0, 7, 8), index_order=order), "range stop"),
+            (dict(indices={6}, index_order=order), "Explicit index"),
             (dict(input_scale=self.input), "rank-zero"),
             (dict(addend=self.input[:, :1]), "addend shape"),
             (dict(input_scale_factors=[self.input[:, :2]]), "broadcast-compatible"),
@@ -360,9 +369,7 @@ class ReferenceEpilogueTests(unittest.TestCase):
                     self.input,
                     self.f32,
                     self.f32,
-                    include_raw_output=False,
-                    include_amax=False,
-                    **dict(self.policy, **overrides),
+                    **overrides,
                 )
 
 
@@ -431,6 +438,7 @@ class ReferenceOperationsTests(unittest.TestCase):
             activation=hv.Activation.relu(),
             include_raw_output=True,
             indices={1, 2},
+            index_order=hv.Permutation.identity(2),
         )
         np.testing.assert_array_equal(
             hv.decode_to_numpy(selected.output),
@@ -510,9 +518,8 @@ class ReferenceOperationsTests(unittest.TestCase):
             matrix,
             vector.type,
             vector.type,
-            include_raw_output=False,
-            include_amax=False,
-            **dict(_identity_policy(matrix), activation=activation, output_scale=2.0),
+            activation=activation,
+            output_scale=2.0,
         )
         self.assertEqual(result.output.values, [-2.0, 0.0, 4.0])
 
@@ -529,8 +536,7 @@ class ReferenceOperationsTests(unittest.TestCase):
                         matrix,
                         output,
                         integer,
-                        accumulate_amax=False,
-                        **dict(_identity_policy(matrix), activation=activation),
+                        activation=activation,
                     )
                 self.assertEqual(output.values, [7, 8])
 

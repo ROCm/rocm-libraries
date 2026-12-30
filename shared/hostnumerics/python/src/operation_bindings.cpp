@@ -40,8 +40,8 @@ EpilogueOptions epilogueOptions(ScalarType computeType, const std::optional<Tens
     if (!addendScale.is_none()) options.addendScale = scalarFromPython(addendScale);
     options.outputTransform = outputTransform;
     options.bias = bias;
-    options.outputScale = scalarFromPython(outputScale);
-    options.auxiliaryScale = scalarFromPython(auxiliaryScale);
+    if (!outputScale.is_none()) options.outputScale = scalarFromPython(outputScale);
+    if (!auxiliaryScale.is_none()) options.auxiliaryScale = scalarFromPython(auxiliaryScale);
     options.outputConversion = outputConversion;
     options.auxiliaryOutputConversion = auxiliaryOutputConversion;
     options.activation = activation;
@@ -54,8 +54,9 @@ EpilogueOutputs referenceEpilogueOwned(
     std::optional<ScalarType> auxiliaryOutputType,
     const std::optional<AffineTransform>& outputTransform, nb::handle outputScale,
     nb::handle auxiliaryScale, std::optional<ScalarConversionOptions> outputConversion,
-    bool includeRawOutput, bool includeAmax, const SelectedIndices& indices,
-    const Permutation& order, std::optional<ScalarConversionOptions> auxiliaryOutputConversion,
+    bool includeRawOutput, bool includeAmax, const std::optional<SelectedIndices>& indices,
+    const std::optional<Permutation>& order,
+    std::optional<ScalarConversionOptions> auxiliaryOutputConversion,
     std::vector<Tensor> inputScaleFactors, nb::handle inputScale,
     const std::optional<Tensor>& addend, nb::handle addendScale) {
     const auto options =
@@ -67,8 +68,8 @@ EpilogueOutputs referenceEpilogueOwned(
         .rawOutput = includeRawOutput ? std::optional(computeType) : std::nullopt,
         .auxiliaryOutput = auxiliaryOutputType,
         .amax = includeAmax ? std::optional(computeType) : std::nullopt};
-    return withSelectedIndices(indices, [&](const auto& selected) {
-        return referenceEpilogue(input, types, options, selected, order);
+    return withSelectedIndices(indices, order, [&](const auto&... selection) {
+        return referenceEpilogue(input, types, options, selection...);
     });
 }
 
@@ -78,7 +79,8 @@ void referenceEpilogueIntoBound(
     std::optional<Tensor> auxiliaryOutput, const std::optional<AffineTransform>& outputTransform,
     nb::handle outputScale, nb::handle auxiliaryScale,
     std::optional<ScalarConversionOptions> outputConversion, std::optional<Tensor> amax,
-    bool accumulateAmax, const SelectedIndices& indices, const Permutation& order,
+    bool accumulateAmax, const std::optional<SelectedIndices>& indices,
+    const std::optional<Permutation>& order,
     std::optional<ScalarConversionOptions> auxiliaryOutputConversion,
     std::vector<Tensor> inputScaleFactors, nb::handle inputScale,
     const std::optional<Tensor>& addend, nb::handle addendScale) {
@@ -90,15 +92,17 @@ void referenceEpilogueIntoBound(
                             .rawOutput = std::move(rawOutput),
                             .auxiliaryOutput = std::move(auxiliaryOutput),
                             .amax = std::move(amax)};
-    withSelectedIndices(indices, [&](const auto& selected) {
-        referenceEpilogueInto(input, std::move(outputs), options, selected, order);
+    withSelectedIndices(indices, order, [&](const auto&... selection) {
+        referenceEpilogueInto(input, std::move(outputs), options, selection...);
     });
 }
 
 constexpr char epilogueDoc[] = R"doc(
-Select flat indices with an IndexRange or an iterable treated as a set.
-Use a full-rank Permutation for index_order. Unselected matrix elements are
-zero in returned tensors and unchanged in supplied tensors.
+By default, process the whole matrix with identity activation and unit scales.
+To select elements, supply both indices (an IndexRange or an iterable treated as
+a set) and index_order (a full-rank Permutation). An empty selection writes no
+matrix elements. Unselected elements are zero in returned matrices and keep
+their previous values in supplied matrices.
 
 Before bias and activation, multiply the broadcast input_scale_factors together
 in order, multiply the input by their product, then apply input_scale. Add the
@@ -282,22 +286,23 @@ void registerOperationBindings(nb::module_& module) {
                "output"_a, "accumulator_type"_a);
 
     module.def("reference_epilogue", &referenceEpilogueOwned, "input"_a, "output_type"_a,
-               "compute_type"_a, "bias"_a = std::optional<Tensor>{}, "activation"_a,
-               "auxiliary_output_type"_a = std::optional<ScalarType>{},
-               "output_transform"_a = std::optional<AffineTransform>{}, "output_scale"_a,
-               "auxiliary_scale"_a, "output_conversion"_a = nb::none(), "include_raw_output"_a,
-               "include_amax"_a, "indices"_a, "index_order"_a,
-               "auxiliary_output_conversion"_a = nb::none(), nb::kw_only(),
-               "input_scale_factors"_a = nb::tuple(), "input_scale"_a = nb::none(),
-               "addend"_a = nb::none(), "addend_scale"_a = nb::none(), epilogueDoc);
+               "compute_type"_a, nb::kw_only(), "bias"_a = nb::none(),
+               "activation"_a.sig("Activation.identity()") = ActivationFunction{},
+               "auxiliary_output_type"_a = nb::none(), "output_transform"_a = nb::none(),
+               "output_scale"_a = nb::none(), "auxiliary_scale"_a = nb::none(),
+               "output_conversion"_a = nb::none(), "include_raw_output"_a = false,
+               "include_amax"_a = false, "indices"_a = nb::none(), "index_order"_a = nb::none(),
+               "auxiliary_output_conversion"_a = nb::none(), "input_scale_factors"_a = nb::tuple(),
+               "input_scale"_a = nb::none(), "addend"_a = nb::none(), "addend_scale"_a = nb::none(),
+               epilogueDoc);
     module.def("reference_epilogue_into", &referenceEpilogueIntoBound, "input"_a, "output"_a,
-               "compute_type"_a, "bias"_a = std::optional<Tensor>{}, "activation"_a,
-               "raw_output"_a = std::optional<Tensor>{},
-               "auxiliary_output"_a = std::optional<Tensor>{},
-               "output_transform"_a = std::optional<AffineTransform>{}, "output_scale"_a,
-               "auxiliary_scale"_a, "output_conversion"_a = nb::none(),
-               "amax"_a = std::optional<Tensor>{}, "accumulate_amax"_a, "indices"_a,
-               "index_order"_a, "auxiliary_output_conversion"_a = nb::none(), nb::kw_only(),
+               "compute_type"_a, nb::kw_only(), "bias"_a = nb::none(),
+               "activation"_a.sig("Activation.identity()") = ActivationFunction{},
+               "raw_output"_a = nb::none(), "auxiliary_output"_a = nb::none(),
+               "output_transform"_a = nb::none(), "output_scale"_a = nb::none(),
+               "auxiliary_scale"_a = nb::none(), "output_conversion"_a = nb::none(),
+               "amax"_a = nb::none(), "accumulate_amax"_a = false, "indices"_a = nb::none(),
+               "index_order"_a = nb::none(), "auxiliary_output_conversion"_a = nb::none(),
                "input_scale_factors"_a = nb::tuple(), "input_scale"_a = nb::none(),
                "addend"_a = nb::none(), "addend_scale"_a = nb::none(), epilogueDoc);
 

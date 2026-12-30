@@ -4,30 +4,36 @@
 #pragma once
 
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/optional.h>
 
 #include <cstddef>
+#include <optional>
 #include <set>
 
 #include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/permutation.hpp>
 
 namespace roc::hostnumerics::python_bindings {
 using SelectedIndices = nanobind::typed<nanobind::iterable, size_t>;
 
-// Resolve the overload before reading a one-shot iterator. Converting a set
-// during overload resolution can consume indices even when a later argument
-// fails to match. Keep ranges compact and validate the whole set before use.
+// Resolve the full or selected call before reading a one-shot iterator.
+// Keep ranges compact and validate the whole set before any writes.
 template <typename Operation>
-auto withSelectedIndices(const SelectedIndices& indices, Operation operation) {
-    if (nanobind::isinstance<IndexRange>(indices))
-        return operation(nanobind::cast<const IndexRange&>(indices));
+auto withSelectedIndices(const std::optional<SelectedIndices>& indices,
+                         const std::optional<Permutation>& order, Operation operation) {
+    if (indices.has_value() != order.has_value())
+        throw nanobind::type_error("indices and index_order must be supplied together");
+    if (!indices) return operation();
+    if (nanobind::isinstance<IndexRange>(*indices))
+        return operation(nanobind::cast<const IndexRange&>(*indices), *order);
 
     std::set<size_t> selected;
-    for (nanobind::handle value : indices) {
+    for (nanobind::handle value : *indices) {
         size_t index;
         if (!nanobind::try_cast(value, index))
             throw nanobind::type_error("Explicit indices must be nonnegative integers.");
         selected.insert(index);
     }
-    return operation(selected);
+    return operation(selected, *order);
 }
 }  // namespace roc::hostnumerics::python_bindings
