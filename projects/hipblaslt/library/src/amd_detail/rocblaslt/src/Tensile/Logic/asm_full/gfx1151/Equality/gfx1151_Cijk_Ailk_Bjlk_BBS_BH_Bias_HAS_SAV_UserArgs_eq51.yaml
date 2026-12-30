@@ -1110,6 +1110,156 @@ Solutions:
   MatrixInstB: 1
   MatrixInstBM: 1
   MatrixInstBN: 1
+- ISA:
+  - 11
+  - 5
+  - 1
+  KernelLanguage: Assembly
+  WavefrontSize: 32
+  MatrixInstruction:
+  - 16
+  - 16
+  - 16
+  - 1
+  MFMA_BF16_1K: false
+  MIInputPerThread: 16
+  MIInputPerThreadA: 16
+  MIInputPerThreadB: 16
+  MIInputPerThreadMetadata: 16
+  MIOutputVectorWidth: 1
+  MIRegPerOut: 1
+  MIArchVgpr: true
+  MIBlock:
+  - 16
+  - 16
+  - 16
+  - 1
+  - 1
+  - 1
+  MIWaveGroup:
+  - 1
+  - 4
+  MIWaveTile:
+  - 3
+  - 1
+  WorkGroup:
+  - 16
+  - 8
+  - 1
+  ThreadTile:
+  - 1
+  - 1
+  DepthU: 32
+  ScheduleIterAlg: 3
+  ScheduleGlobalRead: 1
+  ScheduleLocalWrite: 1
+  LocalReadVectorWidth: 16
+  VectorWidthA: 1
+  VectorWidthB: 1
+  GlobalReadVectorWidthA: 4
+  GlobalReadVectorWidthB: 2
+  PrefetchGlobalRead: 2
+  PrefetchLocalRead: 1
+  WorkGroupMapping: 8
+  StaggerU: 32
+  StaggerUMapping: 1
+  LdsPadA: 16
+  LdsPadB: 16
+  LdsBlockSizePerPadA: 1536
+  LdsBlockSizePerPadB: 2048
+  EnableMatrixInstruction: true
+  AssertFree0ElementMultiple: 1
+  AssertFree1ElementMultiple: 1
+  AssertSummationElementMultiple: 1
+  SourceSwap: true
+  TransposeLDS: 0
+  1LDSBuffer: 0
+  Valid: true
+  SolutionIndex: 10
+  SolutionUID: 0uctBF8UPGyY
+  GlobalSplitU: 16
+  GlobalSplitUAlgorithm: MultipleBuffer
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstK: 16
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
+- ISA:
+  - 11
+  - 5
+  - 1
+  KernelLanguage: Assembly
+  WavefrontSize: 32
+  MatrixInstruction:
+  - 16
+  - 16
+  - 16
+  - 1
+  MFMA_BF16_1K: false
+  MIInputPerThread: 16
+  MIInputPerThreadA: 16
+  MIInputPerThreadB: 16
+  MIInputPerThreadMetadata: 16
+  MIOutputVectorWidth: 1
+  MIRegPerOut: 1
+  MIArchVgpr: true
+  MIBlock:
+  - 16
+  - 16
+  - 16
+  - 1
+  - 1
+  - 1
+  MIWaveGroup:
+  - 1
+  - 4
+  MIWaveTile:
+  - 3
+  - 1
+  WorkGroup:
+  - 16
+  - 8
+  - 1
+  ThreadTile:
+  - 1
+  - 1
+  DepthU: 32
+  ScheduleIterAlg: 3
+  ScheduleGlobalRead: 1
+  ScheduleLocalWrite: 1
+  LocalReadVectorWidth: 16
+  VectorWidthA: 1
+  VectorWidthB: 1
+  GlobalReadVectorWidthA: 4
+  GlobalReadVectorWidthB: 2
+  PrefetchGlobalRead: 2
+  PrefetchLocalRead: 1
+  WorkGroupMapping: 8
+  StaggerU: 32
+  StaggerUMapping: 1
+  LdsPadA: 16
+  LdsPadB: 16
+  LdsBlockSizePerPadA: 1536
+  LdsBlockSizePerPadB: 2048
+  EnableMatrixInstruction: true
+  AssertFree0ElementMultiple: 1
+  AssertFree1ElementMultiple: 1
+  AssertSummationElementMultiple: 1
+  SourceSwap: true
+  TransposeLDS: 0
+  1LDSBuffer: 0
+  Valid: true
+  SolutionIndex: 11
+  SolutionUID: 0uctBF8V6HGc
+  GlobalSplitU: 8
+  GlobalSplitUAlgorithm: MultipleBuffer
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstK: 16
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
 IndexOrder: [2, 3, 0, 1]
 ExactLogic:
 - - [768, 197, 1, 768]
@@ -1150,6 +1300,48 @@ ExactLogic:
     - 32768
   - - 9
     - 1883.9779
+- - - 128
+    - 128
+    - 1
+    - 16384
+  - - 10
+    - 10593.3591
+- - - 128
+    - 128
+    - 1
+    - 32768
+  - - 10
+    - 11174.4656
+- - - 128
+    - 128
+    - 1
+    - 65536
+  - - 10
+    - 12863.4585
+- - - 128
+    - 128
+    - 1
+    - 131072
+  - - 10
+    - 13297.4211
+- - - 128
+    - 128
+    - 1
+    - 262144
+  - - 10
+    - 13247.2966
+- - - 128
+    - 128
+    - 1
+    - 524288
+  - - 11
+    - 13013.7461
+- - - 128
+    - 128
+    - 1
+    - 1048576
+  - - 11
+    - 13029.7479
 RangeLogic: null
 TileSelectionIndices: null
 PerfMetric: DeviceEfficiency

@@ -1243,6 +1243,40 @@ Solutions:
   GlobalSplitU: 16
   KernelLanguage: Assembly
   GlobalSplitUAlgorithm: MultipleBuffer
+- EnableMatrixInstruction: false
+  WavefrontSize: 32
+  UseDualFMAC: true
+  ScheduleIterAlg: 1
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  VectorWidthA: 1
+  VectorWidthB: 1
+  LocalReadVectorWidth: 1
+  ThreadTile:
+  - 8
+  - 8
+  ISA:
+  - 11
+  - 5
+  - 1
+  SolutionIndex: 14
+  SolutionUID: 0uctBF836UBG
+  WorkGroup:
+  - 16
+  - 8
+  - 1
+  MatrixInstruction: []
+  Valid: true
+  StaggerU: 0
+  DepthU: 8
+  PrefetchGlobalRead: 1
+  LdsPadA: 1
+  LdsPadB: 0
+  WorkGroupMapping: 1
+  PrefetchLocalRead: 1
+  GlobalSplitU: 32
+  KernelLanguage: Assembly
+  GlobalSplitUAlgorithm: MultipleBuffer
 IndexOrder:
 - 2
 - 3
@@ -1333,6 +1367,48 @@ ExactLogic:
     - 32768
   - - 13
     - 982.6466
+- - - 128
+    - 128
+    - 1
+    - 16384
+  - - 14
+    - 6162.1384
+- - - 128
+    - 128
+    - 1
+    - 32768
+  - - 14
+    - 6542.3195
+- - - 128
+    - 128
+    - 1
+    - 65536
+  - - 14
+    - 6708.8633
+- - - 128
+    - 128
+    - 1
+    - 131072
+  - - 11
+    - 7079.7672
+- - - 128
+    - 128
+    - 1
+    - 262144
+  - - 14
+    - 7252.8071
+- - - 128
+    - 128
+    - 1
+    - 524288
+  - - 14
+    - 7297.858
+- - - 128
+    - 128
+    - 1
+    - 1048576
+  - - 11
+    - 7401.0965
 RangeLogic: null
 TileSelectionIndices: null
 PerfMetric: DeviceEfficiency
