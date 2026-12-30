@@ -563,15 +563,18 @@ def derive_gen(arch: str) -> str:
     """Derives the hardware generation from a given architecture."""
     arch_mapping = {
         "gfx803": "gcn3",
-        "gfx90[06]": "gcn5",
+        "gfx90[06c]": "gcn5",
         "gfx908": "cdna1",
         "gfx90a": "cdna2",
-        "gfx94.": "cdna3",
-        "gfx95.": "cdna4",
-        "gfx101.": "rdna1",
-        "gfx103.": "rdna2",
-        "gfx11..": "rdna3",
-        "gfx12..": "rdna4",
+        "gfx942": "cdna3",
+        "gfx950": "cdna4",
+        "gfx125[01]": "cdna5",
+        "gfx101[0-2]": "rdna1",
+        "gfx103[0-6]": "rdna2",
+        "gfx110[0-3]": "rdna3",
+        "gfx115[0-3]": "rdna3",
+        "gfx117[01]": "rdna3",
+        "gfx12[01]": "rdna4",
     }
     for pattern, gen in arch_mapping.items():
         if re.match(pattern, arch):
