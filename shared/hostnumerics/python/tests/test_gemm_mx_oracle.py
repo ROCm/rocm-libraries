@@ -32,23 +32,11 @@ class GemmMxOracleTests(unittest.TestCase):  # noqa: F405
         )
         options = dict(
             accumulator_type=hv.ScalarType.Float32,
-            compute_type_a=None,
-            compute_type_b=None,
-            math_mode=hv.MathMode.Default,
             block_scale_a=scale_a,
             block_scale_b=scale_b,
-            accumulation_rounding=hv.AccumulationRounding.TypeDefault,
-            conjugate_a=False,
-            conjugate_b=False,
             backend=hv.GemmBackend.Automatic,
         )
-        full = hv.matmul(
-            left_tensor,
-            right_tensor,
-            hv.ScalarType.Float32,
-            output_layout=None,
-            **options
-        )
+        full = hv.matmul(left_tensor, right_tensor, hv.ScalarType.Float32, **options)
         np.testing.assert_array_equal(hv.decode_to_numpy(full), expected)
 
         selected = [0, 7 * columns + 8, rows * columns - 1]
@@ -70,13 +58,7 @@ class GemmMxOracleTests(unittest.TestCase):  # noqa: F405
                 RuntimeError
             ):
                 scale_a.free_block_size = invalid_free_size
-                hv.matmul(
-                    left_tensor,
-                    right_tensor,
-                    hv.ScalarType.Float32,
-                    output_layout=None,
-                    **options
-                )
+                hv.matmul(left_tensor, right_tensor, hv.ScalarType.Float32, **options)
 
     def test_unequal_mx_blocks_and_k_tail_use_per_k_scale_oracle(self):
         left = np.asarray(

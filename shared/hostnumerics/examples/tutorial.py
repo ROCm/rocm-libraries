@@ -101,36 +101,38 @@ class HostNumericsTutorial(unittest.TestCase):
         )
 
     def test_04_multiply_matrices(self):
-        a_values = np.asarray([[1, 2, 3], [4, 5, 6]], dtype=np.float32)
-        b_values = np.asarray([[7, 8], [9, 10], [11, 12]], dtype=np.float32)
-        product = hn.matmul(
-            hn.copy_from_numpy(a_values, layout="compact"),
-            hn.copy_from_numpy(b_values, layout="compact"),
-            output_type=hn.ScalarType.Float32,
-            accumulator_type=hn.ScalarType.Float32,
-            compute_type_a=None,
-            compute_type_b=None,
-            math_mode=hn.MathMode.Default,
-            accumulation_rounding=hn.AccumulationRounding.TypeDefault,
-            conjugate_a=False,
-            conjugate_b=False,
-            output_layout=None,
-            backend=hn.GemmBackend.Automatic,
-        )
+        f32 = hn.ScalarType.Float32
+        a_values = np.array([[1, 2, -1], [3, 0, 4]], dtype=np.float32)
+        b_values = np.array([[2, -3], [0, 5], [1, 2]], dtype=np.float32)
+        a = hn.copy_from_numpy(a_values, layout="compact")
+        b = hn.copy_from_numpy(b_values, layout="compact")
+        product = hn.matmul(a, b, f32, f32, backend=hn.GemmBackend.Blocked)
         np.testing.assert_array_equal(hn.decode_to_numpy(product), a_values @ b_values)
+
+        # Two logical rows per column, followed by two padding elements.
+        layout = hn.Layout(hn.Shape([2, 2]), [1, 4], 0)
+        padded = hn.Tensor.from_storage(f32, layout, np.full(8, -99, dtype=np.float32))
+        hn.matmul_into(a, b, padded, f32, backend=hn.GemmBackend.Blocked)
+        storage = np.frombuffer(padded.storage, dtype=np.float32).copy()
+        np.testing.assert_array_equal(storage, [1, 10, -99, -99, 5, -1, -99, -99])
+        options = hn.ComparisonOptions()
+        self.assertTrue(hn.compare(padded, product, options).passed)
+
+        storage[4] = 6
+        damaged = hn.Tensor.from_storage(f32, layout, storage)
+        report = hn.compare(damaged, product, options)
+        self.assertFalse(report.passed)
+        self.assertEqual(report.mismatches, 1)
+        (mismatch,) = report.reported_mismatches
+        self.assertEqual(mismatch.coordinates, [0, 1])
+        self.assertEqual((mismatch.observed_offset, mismatch.expected_offset), (4, 1))
+        self.assertEqual((mismatch.observed, mismatch.expected), (6, 5))
 
         integer_product = hn.matmul(
             hn.copy_from_numpy(np.asarray([[2, 3]], dtype=np.int8), layout="compact"),
             hn.copy_from_numpy(np.asarray([[4], [5]], dtype=np.int8), layout="compact"),
             output_type=hn.ScalarType.Int32,
             accumulator_type=hn.ScalarType.Int32,
-            compute_type_a=None,
-            compute_type_b=None,
-            math_mode=hn.MathMode.Default,
-            accumulation_rounding=hn.AccumulationRounding.TypeDefault,
-            conjugate_a=False,
-            conjugate_b=False,
-            output_layout=None,
             backend=hn.GemmBackend.Automatic,
         )
         np.testing.assert_array_equal(
@@ -145,12 +147,6 @@ class HostNumericsTutorial(unittest.TestCase):
             output_type=hn.ScalarType.ComplexFloat32,
             accumulator_type=hn.ScalarType.ComplexFloat32,
             conjugate_a=True,
-            compute_type_a=None,
-            compute_type_b=None,
-            math_mode=hn.MathMode.Default,
-            accumulation_rounding=hn.AccumulationRounding.TypeDefault,
-            conjugate_b=False,
-            output_layout=None,
             backend=hn.GemmBackend.Automatic,
         )
         np.testing.assert_array_equal(
@@ -163,13 +159,6 @@ class HostNumericsTutorial(unittest.TestCase):
             hn.copy_from_numpy(np.empty((0, 3), dtype=np.float32), layout="compact"),
             output_type=hn.ScalarType.Float32,
             accumulator_type=hn.ScalarType.Float32,
-            compute_type_a=None,
-            compute_type_b=None,
-            math_mode=hn.MathMode.Default,
-            accumulation_rounding=hn.AccumulationRounding.TypeDefault,
-            conjugate_a=False,
-            conjugate_b=False,
-            output_layout=None,
             backend=hn.GemmBackend.Automatic,
         )
         np.testing.assert_array_equal(
@@ -288,13 +277,6 @@ class HostNumericsTutorial(unittest.TestCase):
             b,
             output_type=hn.ScalarType.ComplexFloat16,
             accumulator_type=hn.ScalarType.ComplexFloat32,
-            compute_type_a=None,
-            compute_type_b=None,
-            math_mode=hn.MathMode.Default,
-            accumulation_rounding=hn.AccumulationRounding.TypeDefault,
-            conjugate_a=False,
-            conjugate_b=False,
-            output_layout=None,
             backend=hn.GemmBackend.Automatic,
         )
         self.assertEqual(d.values, [2048 + 2048j])

@@ -63,14 +63,21 @@ struct MatmulOptions {
     bool conjugateB = false;
 };
 
-// NumPy-style matrix multiplication. The owning form allocates output; the
-// `Into` form writes selected coordinates of caller-owned output.
+// Multiply [M, K] by [K, N]. The owning form returns a compact [M, N]
+// tensor with the last dimension fastest unless a layout is supplied.
+Tensor matmul(const Tensor& a, const Tensor& b, ScalarType outputType, const MatmulOptions& options,
+              GemmBackend backend);
+Tensor matmul(const Tensor& a, const Tensor& b, ScalarType outputType, const MatmulOptions& options,
+              std::optional<Layout> outputLayout, GemmBackend backend);
+
+// Write the complete product into the supplied layout, preserving padding.
+// With an explicit selection and order, write only the selected coordinates.
+void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
+                GemmBackend backend);
 void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
                 const IndexRange& range, const Permutation& order, GemmBackend backend);
 void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
                 const std::set<size_t>& indices, const Permutation& order, GemmBackend backend);
-Tensor matmul(const Tensor& a, const Tensor& b, ScalarType outputType, const MatmulOptions& options,
-              std::optional<Layout> outputLayout, GemmBackend backend);
 
 template <typename Indices>
 void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,

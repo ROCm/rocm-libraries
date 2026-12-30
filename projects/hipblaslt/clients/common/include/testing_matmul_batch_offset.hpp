@@ -324,7 +324,6 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
                                                    b,
                                                    computeType,
                                                    MatmulOptions(computeType),
-                                                   std::nullopt,
                                                    roc::hostnumerics::GemmBackend::Automatic);
         Tensor           scaledProduct
             = multiply(product,

@@ -105,23 +105,39 @@ void tensorArithmetic() {
 // Step 4: matrix multiplication keeps storage and arithmetic types explicit.
 void matrixMultiplication() {
     const Tensor a =
-        Tensor::copyNativeValues<float>(Shape{2, 3}, std::array<float, 6>{1, 2, 3, 4, 5, 6});
+        Tensor::copyNativeValues<float>(Shape{2, 3}, std::array<float, 6>{1, 2, -1, 3, 0, 4});
     const Tensor b =
-        Tensor::copyNativeValues<float>(Shape{3, 2}, std::array<float, 6>{7, 8, 9, 10, 11, 12});
-    const Tensor product = matmul(a, b, ScalarType::Float32, MatmulOptions{ScalarType::Float32},
-                                  std::nullopt, GemmBackend::Automatic);
-    check(compare(
-              product,
-              Tensor::copyNativeValues<float>(Shape{2, 2}, std::array<float, 4>{58, 64, 139, 154}),
-              {})
-              .passed(),
-          "Float32 matmul mismatch.");
+        Tensor::copyNativeValues<float>(Shape{3, 2}, std::array<float, 6>{2, -3, 0, 5, 1, 2});
+    const MatmulOptions options(ScalarType::Float32);
+    const Tensor product = matmul(a, b, ScalarType::Float32, options, GemmBackend::Blocked);
+
+    // Each column starts four floats after the previous one. Only two are logical values.
+    std::array<float, 8> initial;
+    initial.fill(-99);
+    Tensor padded =
+        Tensor::copyNativeStorage<float>(Layout(Shape{2, 2}, {1, 4}, 0), std::span<float>(initial));
+    matmulInto(a, b, padded, options, GemmBackend::Blocked);
+    const std::array<float, 8> expected{1, 10, -99, -99, 5, -1, -99, -99};
+    check(std::ranges::equal(padded.rawEncodedBackingStorage(), std::as_bytes(std::span(expected))),
+          "Matrix product or padding mismatch.");
+    check(compare(padded, product, {}).passed(), "Padded and compact products differ.");
+
+    // The same logical coordinate has different offsets in the two layouts.
+    padded.storeFrom({0, 1}, 6.0f, conversion);
+    const auto report = compare(padded, product, {});
+    check(!report.passed() && report.mismatches == 1 && report.reportedMismatches.size() == 1,
+          "Expected one damaged element.");
+    const auto& mismatch = report.reportedMismatches.front();
+    check(std::ranges::equal(mismatch.coordinates, std::array<size_t, 2>{0, 1}) &&
+              mismatch.observedOffset == 4 && mismatch.expectedOffset == 1 &&
+              mismatch.observed == 6 && mismatch.expected == 5,
+          "Matrix mismatch location or value is incorrect.");
 
     MatmulOptions integerOptions(ScalarType::Int32);
     const Tensor integerProduct =
         matmul(Tensor::copyNativeValues<int8_t>(Shape{1, 2}, std::array<int8_t, 2>{2, 3}),
                Tensor::copyNativeValues<int8_t>(Shape{2, 1}, std::array<int8_t, 2>{4, 5}),
-               ScalarType::Int32, integerOptions, std::nullopt, GemmBackend::Automatic);
+               ScalarType::Int32, integerOptions, GemmBackend::Automatic);
     check(integerProduct.loadAs<int32_t>({0, 0}, conversion) == 23,
           "Int8-to-Int32 matmul mismatch.");
 
@@ -132,15 +148,14 @@ void matrixMultiplication() {
                    Shape{1, 2}, std::array{std::complex<float>{1, 1}, std::complex<float>{2, -1}}),
                Tensor::copyNativeValues<std::complex<float>>(
                    Shape{2, 1}, std::array{std::complex<float>{3, 0}, std::complex<float>{1, 2}}),
-               ScalarType::ComplexFloat32, complexOptions, std::nullopt, GemmBackend::Automatic);
+               ScalarType::ComplexFloat32, complexOptions, GemmBackend::Automatic);
     check(
         complexProduct.loadAs<std::complex<float>>({0, 0}, conversion) == std::complex<float>(3, 2),
         "Conjugated complex matmul mismatch.");
 
     const Tensor emptyProduct =
         matmul(Tensor(ScalarType::Float32, Shape{2, 0}), Tensor(ScalarType::Float32, Shape{0, 3}),
-               ScalarType::Float32, MatmulOptions{ScalarType::Float32}, std::nullopt,
-               GemmBackend::Automatic);
+               ScalarType::Float32, options, GemmBackend::Automatic);
     check(emptyProduct.shape() == Shape{2, 3} &&
               emptyProduct.loadAs<float>({1, 2}, conversion) == 0.0f,
           "Zero-reduction matmul is not the additive identity.");

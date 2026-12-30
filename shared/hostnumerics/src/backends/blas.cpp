@@ -230,6 +230,12 @@ detail::Expected<BlasPlan, const char*> planBlas(const GemmInvocation& problem) 
 }  // namespace
 
 void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,
+                               const MatmulOptions& options) {
+    const auto all = IndexRange::all(output.elementCount());
+    matmulIntoWithBlasBackend(a, b, std::move(output), options, all, LastDimensionFastest{});
+}
+
+void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,
                                const MatmulOptions& options, const IndexRange& indices,
                                const Permutation& order) {
     (void)detail::executeBlasGemm(GemmInvocation(a, b, std::move(output), options, indices, order),
@@ -245,8 +251,7 @@ void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,
 Tensor matmulWithBlasBackend(const Tensor& a, const Tensor& b, ScalarType outputType,
                              const MatmulOptions& options, std::optional<Layout> outputLayout) {
     Tensor output = detail::allocateMatmulOutput(a, b, outputType, outputLayout);
-    matmulIntoWithBlasBackend(a, b, output, options, IndexRange::all(output.elementCount()),
-                              Permutation::identity(output.shape().rank()));
+    matmulIntoWithBlasBackend(a, b, output, options);
     return output;
 }
 

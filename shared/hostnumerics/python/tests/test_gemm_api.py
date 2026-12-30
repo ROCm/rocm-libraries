@@ -23,6 +23,30 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
         with self.assertRaises(TypeError):
             native._MatmulOptions()
 
+    def test_dense_and_empty_selections_are_distinct(self):
+        operand = hv.copy_from_numpy(np.ones((2, 2)), layout="compact")
+        output = hv.copy_from_numpy(np.full((2, 2), -99.0), layout="compact")
+
+        def run(**selection):
+            hv.matmul_into(
+                operand,
+                operand,
+                output,
+                hv.ScalarType.Float64,
+                backend=hv.GemmBackend.Blocked,
+                **selection,
+            )
+
+        order = hv.LastDimensionFastest()
+        with self.assertRaisesRegex(TypeError, "supplied together"):
+            run(indices={0})
+        with self.assertRaisesRegex(TypeError, "supplied together"):
+            run(index_order=order)
+        run(indices=set(), index_order=order)
+        self.assertEqual(output.values, [-99] * 4)
+        run()
+        self.assertEqual(output.values, [2] * 4)
+
     def test_sampled_matmul_consumes_indices_once_before_writing(self):
         operand = hv.copy_from_numpy(np.ones((2, 2)), layout="compact")
         output = hv.copy_from_numpy(np.full((2, 2), -99.0), layout="compact")
@@ -33,12 +57,6 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
                 operand,
                 output,
                 hv.ScalarType.Float64,
-                compute_type_a=None,
-                compute_type_b=None,
-                math_mode=hv.MathMode.Default,
-                accumulation_rounding=hv.AccumulationRounding.TypeDefault,
-                conjugate_a=False,
-                conjugate_b=False,
                 backend=hv.GemmBackend.Blocked,
                 indices=indices,
                 index_order=hv.LastDimensionFastest(),

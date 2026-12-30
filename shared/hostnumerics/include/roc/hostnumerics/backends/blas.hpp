@@ -8,13 +8,16 @@
 
 namespace roc::hostnumerics {
 void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,
+                               const MatmulOptions& options);
+void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,
                                const MatmulOptions& options, const IndexRange& indices,
                                const Permutation& order);
 void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,
                                const MatmulOptions& options, const std::set<size_t>& indices,
                                const Permutation& order);
 Tensor matmulWithBlasBackend(const Tensor& a, const Tensor& b, ScalarType outputType,
-                             const MatmulOptions& options, std::optional<Layout> outputLayout);
+                             const MatmulOptions& options,
+                             std::optional<Layout> outputLayout = std::nullopt);
 
 template <typename Indices>
 void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,

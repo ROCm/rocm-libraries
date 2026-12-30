@@ -48,27 +48,15 @@ TEST(Package, Operations) {
 
     const std::array<float, 1> a{2};
     const std::array<float, 1> b{3};
-    Tensor d(ScalarType::Float32, Shape{1, 1});
-
-    const Tensor operandA = Tensor::copyNativeStorage<float>(
-        Layout::contiguousLastDimensionFastest(Shape{1, 1}), std::span<const float>(a));
-    const Tensor operandB = Tensor::copyNativeStorage<float>(
-        Layout::contiguousLastDimensionFastest(Shape{1, 1}), std::span<const float>(b));
-    matmulInto(operandA, operandB, d, MatmulOptions{ScalarType::Float32},
-               IndexRange::all(d.elementCount()), LastDimensionFastest{}, GemmBackend::Automatic);
-    ASSERT_FALSE((d.loadAs<float>({0, 0}, conversion) != 6));
-    matmulInto(operandA, operandB, d, MatmulOptions{ScalarType::Float32},
-               IndexRange::all(d.elementCount()), LastDimensionFastest{}, GemmBackend::Blocked);
-    ASSERT_FALSE((d.loadAs<float>({0, 0}, conversion) != 6));
-
+    const Tensor operandA = Tensor::copyNativeValues<float>(Shape{1, 1}, a);
+    const Tensor operandB = Tensor::copyNativeValues<float>(Shape{1, 1}, b);
+    const MatmulOptions options(ScalarType::Float32);
     const Tensor ownedGemm =
-        matmul(Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{1, 1}),
-                                                std::span<const float>(a)),
-               Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{1, 1}),
-                                                std::span<const float>(b)),
-               ScalarType::Float32, MatmulOptions{ScalarType::Float32}, std::nullopt,
-               GemmBackend::Automatic);
-    ASSERT_FALSE((ownedGemm.loadAs<float>({0, 0}, conversion) != 6));
+        matmul(operandA, operandB, ScalarType::Float32, options, GemmBackend::Automatic);
+    EXPECT_EQ(ownedGemm.loadAs<float>({0, 0}, conversion), 6);
+    Tensor d(ScalarType::Float32, Shape{1, 1});
+    matmulInto(operandA, operandB, d, options, GemmBackend::Blocked);
+    EXPECT_EQ(d.loadAs<float>({0, 0}, conversion), 6);
 
     EpilogueOptions epilogueOptions(ScalarType::Float32);
     epilogueOptions.activation = ReluActivation{};

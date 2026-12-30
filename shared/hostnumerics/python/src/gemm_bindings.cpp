@@ -73,6 +73,14 @@ void registerGemmBindings(nb::module_& module) {
 
     module.def("_matmul", &matmulOwned, "a"_a, "b"_a, "output_type"_a, "options"_a,
                "output_layout"_a, "backend"_a);
+    module.def(
+        "_matmul_into",
+        [](const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
+           GemmBackend backend) {
+            validatePythonGemmBackend(backend);
+            matmulInto(a, b, std::move(output), options, backend);
+        },
+        "a"_a, "b"_a, "output"_a, "options"_a, "backend"_a);
     module.def("_matmul_into", &matmulIntoBound<Permutation>, "a"_a, "b"_a, "output"_a, "options"_a,
                "indices"_a, "index_order"_a, "backend"_a);
     module.def("_matmul_into", &matmulIntoBound<LastDimensionFastest>, "a"_a, "b"_a, "output"_a,

@@ -108,6 +108,12 @@ std::array<size_t, 2> MatmulBlockScale::tileCounts(std::array<size_t, 2> operand
 }
 
 void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
+                GemmBackend backend) {
+    const auto all = IndexRange::all(output.elementCount());
+    matmulInto(a, b, std::move(output), options, all, LastDimensionFastest{}, backend);
+}
+
+void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
                 const IndexRange& range, const Permutation& order, GemmBackend backend) {
     (void)detail::executeGemm(GemmInvocation(a, b, std::move(output), options, range, order),
                               backend);
@@ -135,10 +141,14 @@ Tensor detail::allocateMatmulOutput(const Tensor& a, const Tensor& b, ScalarType
 }
 
 Tensor matmul(const Tensor& a, const Tensor& b, ScalarType outputType, const MatmulOptions& options,
+              GemmBackend backend) {
+    return matmul(a, b, outputType, options, std::nullopt, backend);
+}
+
+Tensor matmul(const Tensor& a, const Tensor& b, ScalarType outputType, const MatmulOptions& options,
               std::optional<Layout> outputLayout, GemmBackend backend) {
     Tensor output = detail::allocateMatmulOutput(a, b, outputType, outputLayout);
-    matmulInto(a, b, output, options, IndexRange::all(output.elementCount()),
-               Permutation::identity(output.shape().rank()), backend);
+    matmulInto(a, b, output, options, backend);
     return output;
 }
 

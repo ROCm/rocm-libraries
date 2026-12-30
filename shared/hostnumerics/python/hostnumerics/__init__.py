@@ -58,21 +58,24 @@ def matmul(
     output_type,
     accumulator_type,
     *,
-    compute_type_a,
-    compute_type_b,
-    math_mode,
+    backend,
+    compute_type_a=None,
+    compute_type_b=None,
+    math_mode=_native.MathMode.Default,
     block_scale_a=None,
     block_scale_b=None,
     pre_quantization_scales_a=None,
     pre_quantization_scales_b=None,
-    accumulation_rounding,
-    conjugate_a,
-    conjugate_b,
-    output_layout,
-    backend,
+    accumulation_rounding=_native.AccumulationRounding.TypeDefault,
+    conjugate_a=False,
+    conjugate_b=False,
+    output_layout=None,
 ):
     """Return the matrix product of two rank-two tensors.
 
+    The default output layout is compact with the last dimension fastest.
+    By default the operands retain their input types and the accumulator
+    type determines rounding.
     ``block_scale_a`` and ``block_scale_b`` are ``MatmulBlockScale`` values or ``None``.
     """
 
@@ -98,24 +101,29 @@ def matmul_into(
     output,
     accumulator_type,
     *,
-    compute_type_a,
-    compute_type_b,
-    math_mode,
-    indices,
-    index_order,
     backend,
+    compute_type_a=None,
+    compute_type_b=None,
+    math_mode=_native.MathMode.Default,
+    indices=None,
+    index_order=None,
     block_scale_a=None,
     block_scale_b=None,
     pre_quantization_scales_a=None,
     pre_quantization_scales_b=None,
-    accumulation_rounding,
-    conjugate_a,
-    conjugate_b,
+    accumulation_rounding=_native.AccumulationRounding.TypeDefault,
+    conjugate_a=False,
+    conjugate_b=False,
 ):
     """Write the matrix product of two rank-two tensors into output.
 
+    Omit both ``indices`` and ``index_order`` to write the complete product.
+    Supply both to write selected elements, leaving all other storage untouched.
     ``block_scale_a`` and ``block_scale_b`` are ``MatmulBlockScale`` values or ``None``.
     """
+
+    if (indices is None) != (index_order is None):
+        raise TypeError("indices and index_order must be supplied together")
 
     options = _matmul_options(
         accumulator_type,
@@ -130,6 +138,8 @@ def matmul_into(
         conjugate_a,
         conjugate_b,
     )
+    if indices is None:
+        return _native._matmul_into(a, b, output, options, backend)
     return _native._matmul_into(a, b, output, options, indices, index_order, backend)
 
 

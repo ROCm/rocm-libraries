@@ -1350,13 +1350,7 @@ namespace TensileLite::Client::hostnumerics
         if(detail::computesProduct(alpha, a.shape()[1]))
         {
             if(selectAllOutputs)
-                matmulInto(a,
-                           b,
-                           d,
-                           options,
-                           roc::hostnumerics::IndexRange::all(d.elementCount()),
-                           roc::hostnumerics::LastDimensionFastest{},
-                           backend);
+                matmulInto(a, b, d, options, backend);
             else
                 matmulInto(a,
                            b,

@@ -108,8 +108,6 @@ namespace rocRoller::hostnumerics
                              float                                              beta)
     {
         using roc::hostnumerics::EpilogueOptions;
-        using roc::hostnumerics::IndexRange;
-        using roc::hostnumerics::LastDimensionFastest;
         using roc::hostnumerics::MatmulOptions;
         using roc::hostnumerics::ScalarType;
 
@@ -137,12 +135,7 @@ namespace rocRoller::hostnumerics
             MatmulOptions options(ScalarType::Float32);
             options.blockScaleA = std::move(scaleA);
             options.blockScaleB = std::move(scaleB);
-            matmulIntoWithBlasBackend(a,
-                                      b,
-                                      result,
-                                      options,
-                                      IndexRange::all(result.elementCount()),
-                                      LastDimensionFastest{});
+            matmulIntoWithBlasBackend(a, b, result, options);
             if(alpha == 1.0f && beta == 0.0f)
                 return result;
         }

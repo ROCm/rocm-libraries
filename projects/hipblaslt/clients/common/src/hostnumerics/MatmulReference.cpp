@@ -133,17 +133,9 @@ namespace hipblaslt::hostnumerics
                    = scalars.scaleD && scalars.scaleD->item<std::complex<double>>(castConversion) != 1.0,
                    .scaleProduct = scalars.productScales.has_value(),
                    .epilogue     = epilogue.has_value()});
-        const auto productInto = [&](Tensor destination) {
-            matmulIntoWithBlasBackend(a,
-                                      b,
-                                      destination,
-                                      matmul,
-                                      IndexRange::all(destination.elementCount()),
-                                      LastDimensionFastest{});
-        };
         if(steps.direct && !epilogue)
         {
-            productInto(d);
+            matmulIntoWithBlasBackend(a, b, d, matmul);
             return;
         }
 
@@ -154,7 +146,7 @@ namespace hipblaslt::hostnumerics
         Tensor     product
             = steps.multiply ? Tensor::allocateUninitialized(type, layout) : Tensor(type, layout);
         if(steps.multiply)
-            productInto(product);
+            matmulIntoWithBlasBackend(a, b, product, matmul);
 
         EpilogueOptions options(type);
         if(!steps.direct)

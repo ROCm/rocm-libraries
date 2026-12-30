@@ -210,12 +210,33 @@ output type is supplied, it also determines the compute type. Passing
 For example, if `x` is an FP16 zero and `v = 1 + 2**-11 + 2**-30`, both
 `x + v` and `add(x, v, None, None)` round up to `1 + 2**-10`.
 
-`matmul` supports ordinary and complex arithmetic, explicit low-precision input
-quantization and accumulation behavior, block scales, and selected outputs. A
-built-in blocked CPU implementation accelerates common cases, and an optional
-CBLAS backend can accelerate compatible dense problems. Backend choice changes
-execution, not the numerical request. Scales, bias, activation, and output
-conversion are separate tensor or epilogue operations.
+For a complete matrix product, choose the output type, accumulator type and backend.
+The owning form returns a compact matrix with the last dimension fastest. Pass an
+output layout to change its storage, or use `matmulInto` to fill an existing matrix
+and preserve its padding.
+
+```cpp
+const MatmulOptions options(ScalarType::Float32);
+const Tensor product = matmul(a, b, ScalarType::Float32, options, GemmBackend::Blocked);
+matmulInto(a, b, padded, options, GemmBackend::Blocked);
+```
+
+```python
+f32 = hn.ScalarType.Float32
+product = hn.matmul(a, b, f32, f32, backend=hn.GemmBackend.Blocked)
+hn.matmul_into(a, b, padded, f32, backend=hn.GemmBackend.Blocked)
+```
+
+Both languages use the stored operand types by default, with no scaling or
+conjugation. FP16 and BF16 accumulators round after each product and sum.
+The other accumulators use full register precision. `MatmulOptions` and the
+corresponding Python keywords select input quantization, block scales,
+conjugation, math mode and rounding. The optional C++ BLAS component provides
+`matmulWithBlasBackend` and `matmulIntoWithBlasBackend`.
+
+For a sampled result, pass both a selection and its logical order to
+`matmulInto` (Python `matmul_into` with `indices` and `index_order`). Only
+selected coordinates are written. An empty selection writes nothing.
 
 ## Numerical comparison
 
@@ -264,10 +285,8 @@ of the tensor and reference-operation layers.
 
 ## Python use
 
-Numerical operations require explicit arithmetic types, traversal axes,
-comparison tolerances, generation seeds, execution policies, and selection or
-reporting limits. C++ callers pass option objects; Python callers supply the
-corresponding arguments. Optional input tensors can be omitted.
+Python callers pass arithmetic types, generation seeds and execution policies
+explicitly. Optional input tensors can be omitted.
 `copy_from_numpy(array, layout="compact")` copies exact encodings in C order. With `layout="preserve"` the copy keeps the NumPy element strides and zero-fills gaps. Use `Tensor.from_storage` to supply the entire encoded span, including padding or sentinels. `copy_from_numpy_converted` and `Tensor.to` convert to a named ScalarType with explicit conversion options. `Tensor.from_values` accepts a flat sequence of Python numbers, preserving signed and unsigned 64-bit integer sources. `decode_to_numpy` returns an independent array of decoded values and accepts an optional output dtype.
 
 Shape defines an ordered set of coordinates to visit from either an IndexRange or an explicit sequence of flat indices, with an axis order passed separately as a Permutation. A Permutation lists every axis once, from slowest to fastest; its constructors validate the entries and are explicit, so a list of indices or extents is never accepted as an order. `Permutation::identity(rank)` makes the last axis fastest and `Permutation::reverse(rank)` the first. IndexRange requires a start, exclusive stop and nonzero stride, in that order; `IndexRange::all(stop)` supplies the contiguous range `[0, stop)`. A range whose stop exceeds the shape's element count is rejected, as is an explicit index outside the shape. Explicit indices are visited in the order given, including repeats. Shape checks the order's rank and every bound before traversal, even for empty work. Range traversal streams coordinates without materializing an index list. Layout converts coordinates to storage offsets.

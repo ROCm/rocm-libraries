@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <optional>
 #include <vector>
 
 #include "_blocked_backend_test_support.hpp"
@@ -26,8 +25,7 @@ TEST(MatmulBlockScaleTutorial, SharesScalesAcrossRows) {
                                                           std::array<float, 6>{1, 2, 3, 4, 5, 6});
     MatmulOptions options(ScalarType::Float32);
     options.blockScaleA = MatmulBlockScale{.scales = scales, .blockSize = 3, .freeBlockSize = 2};
-    const Tensor result =
-        matmul(a, b, ScalarType::Float32, options, std::nullopt, GemmBackend::Blocked);
+    const Tensor result = matmul(a, b, ScalarType::Float32, options, GemmBackend::Blocked);
 
     // Each pair of rows gets three copies of its first scale and one of its second.
     const Tensor expected =
