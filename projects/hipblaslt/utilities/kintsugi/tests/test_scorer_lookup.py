@@ -11,6 +11,9 @@ The modules here are stand-ins, so no scorer is built or needed.
 """
 
 import ast
+import importlib.machinery
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -161,6 +164,49 @@ def test_only_the_forecast_loader_takes_a_pyd_and_both_take_an_so_first(executab
     assert sorted([so.name, pyd.name]) == [pyd.name, so.name]
     assert origami.locate() is other
     assert scoring.native_module() == (other, str(so))
+
+
+# The suffix of a build for this interpreter, which both loaders take.
+OWN = next((s for s in importlib.machinery.EXTENSION_SUFFIXES if s.endswith(".so")), None)
+
+
+@pytest.mark.skipif(OWN is None, reason="this interpreter loads no .so extension")
+def test_the_build_for_this_interpreter_comes_before_one_for_another(executable, monkeypatch):
+    """A directory with builds for two Python versions gives the one this interpreter loads,
+    although the other one comes first in name order."""
+    other = executable.parent / f"{native.MODULE}.cpython-30-x86_64-linux-gnu.so"
+    other.write_bytes(b"")
+    path, module = build(monkeypatch, executable, tag=OWN[1:])
+    assert sorted([other.name, path.name])[0] == other.name
+    assert native.extension_file(native.module_directory(executable)) == path
+    assert native.extension_file(executable.parent, (".so", ".pyd")) == path
+    assert scoring.native_module() == (module, str(path))
+    assert origami.locate() is module
+
+
+def test_threads_that_ask_for_one_file_together_execute_it_once(tmp_path, monkeypatch):
+    """The MCP server asks for the module on worker threads, and the module registers its
+    types when it is executed."""
+    path = tmp_path.resolve() / f"{native.MODULE}.so"
+    path.write_bytes(b"")
+    executed = []
+
+    class Loader:
+        def __init__(self, name, origin):
+            pass
+
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            executed.append(module)
+            time.sleep(0.2)  # so that the other threads ask before this one stores the module
+
+    monkeypatch.setattr(importlib.machinery, "ExtensionFileLoader", Loader)
+    monkeypatch.setattr(native, "_EXTENSIONS", {})
+    with ThreadPoolExecutor(4) as pool:
+        loaded = list(pool.map(lambda _: native.extension(path, native.MODULE), range(4)))
+    assert len(executed) == 1 and all(module is executed[0] for module in loaded)
 
 
 def test_without_the_executable_one_loader_has_no_scorer_and_one_says_why(tmp_path, monkeypatch):

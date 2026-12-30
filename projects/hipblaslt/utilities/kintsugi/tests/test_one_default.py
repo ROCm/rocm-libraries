@@ -328,13 +328,48 @@ def test_the_tuning_commands_are_the_ones_they_were():
         launch.problem({**PROBLEM_TYPE, "DataType": "C"}, SHAPE)
     assert graph.bench_arguments({**PROBLEM_TYPE, "DataType": "C"}, SHAPE) is None
     # the compute argument is the document's compute name where it has one, and for another
-    # supported type its storage name; TF32 (X) is refused
-    assert launch.compute_types() == {"S": "f32_r", "D": "f64_r", "I": "i32_r"}
+    # supported type its storage name. TF32 math on FP32 data is xf32_r, as a logic file states
+    # it (F32XdlMathOp X) and as a GPU-mode request does (ComputeDataType X).
+    assert launch.compute_types() == {"S": "f32_r", "D": "f64_r", "I": "i32_r", "X": "xf32_r"}
     for code, name in launch.bench_types().items():
         described = launch.problem({**PROBLEM_TYPE, "ComputeDataType": code}, SHAPE)
         assert described["compute_type"] == name, code
-    with pytest.raises(ValueError, match="unsupported TensileLite ComputeDataType: 'X'"):
-        launch.problem({**PROBLEM_TYPE, "ComputeDataType": "X"}, SHAPE)
+    for tf32 in ({"F32XdlMathOp": "X"}, {"ComputeDataType": "X"}):
+        described = launch.problem({**PROBLEM_TYPE, **tf32}, SHAPE)
+        assert [described[f"{name}_type"] for name in "abcd"] == ["f32_r"] * 4, tf32
+        assert described["compute_type"] == "xf32_r", tf32
+    assert launch.problem({**PROBLEM_TYPE, "F32XdlMathOp": "S"}, SHAPE)["compute_type"] == "f32_r"
+
+
+def test_a_tf32_sweep_times_xf32_compute(monkeypatch):
+    """GPU mode reads F32XdlMathOp from a logic file's problem type, as a type code or a type
+    character, and the sweep times TF32 math on FP32 data as a tuning run does."""
+    sweeps = _sweeps(monkeypatch)
+    for math in (10, "X"):
+        gpu.sweep("bench", {**PROBLEM_TYPE, "F32XdlMathOp": math}, None, SHAPE, arch="gfx942")
+        assert _value(sweeps[-1], "--compute_type") == "xf32_r", math
+        assert _value(sweeps[-1], "--a_type") == "f32_r", math
+
+
+def test_no_overlay_is_measured_for_double_or_integer_scalars():
+    """The runtime holds alpha and beta as double for FP64 compute and as int32_t for INT32
+    compute, and an overlay row matches float scalars only. A tuning run of such a plan is
+    refused before it measures anything."""
+    for code, name in (("D", "FP64"), ("I", "INT32")):
+        refused = {"problem_type": {**PROBLEM_TYPE, "ComputeDataType": code}}
+        with pytest.raises(ValueError, match=f"applies no overlay row to {name} compute"):
+            launch.check_overlay_compute(refused["problem_type"])
+        with pytest.raises(ValueError, match=f"applies no overlay row to {name} compute"):
+            bench_runner.run(_parser().parse_args([]), [], plan=refused)
+    for kept in ({}, {"F32XdlMathOp": "X"}, {"ComputeDataType": "X"}, {"DataType": "H"}):
+        launch.check_overlay_compute({**PROBLEM_TYPE, **kept})
+    host = PACKAGE.parents[1] / "library/src/amd_detail/rocblaslt/src/tensile_host.cpp"
+    if not host.is_file():
+        pytest.skip("the library sources are not checked out")
+    text = " ".join(host.read_text().split())
+    assert "std::get_if<float>(&data.inputs.alpha)" in text
+    held = ("{rocisa::DataType::Double, (double)0.0}", "{rocisa::DataType::Int32, (int32_t)0}")
+    assert all(entry in text for entry in held)
 
 
 def test_the_scalars_of_a_tuning_request_are_the_runtimes_overlay_profile():

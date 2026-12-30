@@ -136,13 +136,15 @@ def stop_all():
 
 def _bench_problem_type(problem_type):
     """The problem type with type characters, as the bench command builder reads it."""
+    from ..launch import TF32, is_tf32
+
     converted = dict(problem_type)
     for name in TYPE_FIELDS:
         value = converted.get(name)
         if type(value) is int:
             converted[name] = TYPE_CHARS.get(value, value)
-    if problem_type.get("F32XdlMathOp") not in (None, 0, "S", "Float"):
-        converted["ComputeDataType"] = "X"  # TF32 math (--compute_type xf32_r)
+    if is_tf32(problem_type):
+        converted["ComputeDataType"] = TF32  # TF32 math (--compute_type xf32_r)
     return converted
 
 
