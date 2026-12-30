@@ -13,6 +13,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <unordered_map>
@@ -60,7 +61,8 @@
 /// fused ConvNchwTail on a KCYX dW and the 16-byte transpose tiles, alone and inside the
 /// merged ConvNchwPrep launch. A filter covering its whole unpadded NCHW X runs as a 1x1
 /// conv on C * H * W channels. A batch past the i32 kernel ABI runs as batch slices into one
-/// accumulator, in each family that slices, checked on inputs whose dW is exact.
+/// accumulator, or into slabs of their own, in each family that slices, checked on inputs
+/// whose dW is exact.
 ///
 /// Every case runs its plan twice. The first run uses the harness's own buffers, with the
 /// workspace poisoned before the execute, so a plan that forgot to zero or fully overwrite
@@ -471,12 +473,14 @@ std::string dtypeName(const ::testing::TestParamInfo<DataType>& info)
     return info.param == DataType::BFLOAT16 ? "Bfp16" : "Fp16";
 }
 
-/// The rocKE label (instance_id) of the label-carried (c2b) main instance of @p dtype
-/// ("fp16" / "bf16") that catalog ordinal @p ordinal pins, read off the descriptors the
-/// engine serves; empty when no served kernel carries it.
-std::string c2bLabel(const std::string& dtype, int64_t ordinal)
+/// The lowest catalog ordinal of a label-carried (c2b) main instance of @p dtype whose rocKE
+/// label carries every one of @p tokens (e.g. "-slab=true-"), read off the descriptors the
+/// engine serves; nullopt when none does. The packs' tool renumbers the ordinals whenever
+/// the label lists change, so the tests look them up rather than state them.
+std::optional<int64_t> c2bOrdinal(const std::string& dtype,
+                                  std::initializer_list<const char*> tokens)
 {
-    std::string label;
+    std::optional<int64_t> lowest;
     detail::forEachServedKernel(ServedEngine{ENGINE_NAME, "gfx950"}, [&](const auto& kernel) {
         const auto field = [&](const char* name) {
             const auto it = kernel.metadata.find(name);
@@ -489,13 +493,24 @@ std::string c2bLabel(const std::string& dtype, int64_t ordinal)
         const auto* dtypeText
             = kernelDtype == nullptr ? nullptr : std::get_if<std::string>(kernelDtype);
         const auto* threadsValue = threads == nullptr ? nullptr : std::get_if<int64_t>(threads);
-        if(idText != nullptr && idText->rfind("wgrad-direct_wgrad_", 0) == 0 && dtypeText != nullptr
-           && *dtypeText == dtype && threadsValue != nullptr && *threadsValue == ordinal)
+        if(idText == nullptr || idText->rfind("wgrad-direct_wgrad_", 0) != 0 || dtypeText == nullptr
+           || *dtypeText != dtype || threadsValue == nullptr)
         {
-            label = *idText;
+            return;
+        }
+        for(const auto* token : tokens)
+        {
+            if(idText->find(token) == std::string::npos)
+            {
+                return;
+            }
+        }
+        if(!lowest || *threadsValue < *lowest)
+        {
+            lowest = *threadsValue;
         }
     });
-    return label;
+    return lowest;
 }
 
 } // namespace
@@ -681,18 +696,21 @@ protected:
 
     /// Runs @p problem (its n replaced) on a batch whose dY or X passes 2 GiB under @p knobs
     /// and checks dW exactly. The engine runs the compute steps once per batch slice over
-    /// windows of dY and X, adding into one zeroed workspace, and the helper steps once
-    /// (wgrad::batchSplitPlan). Too large for the CPU reference, so the inputs make dW
-    /// exact: X is all ones and dY is zero except a few marked images, which are all ones.
-    /// @p problem is unpadded and its output 8 x 8, so every dW element counts the marked
-    /// images' output pixels, 4 x 64 = 256: a sum fp32 holds exactly and both 16-bit types
-    /// store exactly. The marked images are the first and last of each slice: a slice
-    /// reading the wrong window, or a helper folding before every slice has added, changes
-    /// the count.
+    /// windows of dY and X, which add into one zeroed workspace or (a slab instance) store
+    /// into a window of the workspace per slice, and the helper steps once
+    /// (wgrad::batchSplitPlan). Too large for the CPU reference, so the inputs make dW exact:
+    /// dY is zero except four marked images, which are all ones, and X is all ones except the
+    /// same images, which hold 1, 1, 2 and 4. dW element (k, c, r, s) is then 8 times the
+    /// output pixels whose input pixel under tap (r, s) lies inside the image: at most 8 x 64
+    /// for the 8 x 8 output @p problem must have, a value of at most 6 significant bits, so
+    /// fp32 sums it and both 16-bit types store it exactly. The marked images are the first
+    /// and last of each slice: a slice reading the wrong window of dY or X, a helper folding
+    /// before every slice has added, a slab stored outside its slice's window or left out of
+    /// the fold changes the sum.
     void verifyBatchSlices(WgradProblem problem, const std::vector<KnobSetting>& knobs)
     {
-        ASSERT_EQ(problem.padH, 0);
-        ASSERT_EQ(problem.padW, 0);
+        ASSERT_EQ(problem.ho(), 8);
+        ASSERT_EQ(problem.wo(), 8);
         ASSERT_EQ(problem.groups, 1);
         const int64_t dyImageElements = problem.ho() * problem.wo() * problem.k;
         const int64_t xImageElements = problem.hi * problem.wi * problem.c;
@@ -704,7 +722,18 @@ protected:
         const int64_t slices = (problem.n + i32Images - 1) / i32Images;
         const int64_t sliceImages = (problem.n + slices - 1) / slices;
         ASSERT_EQ(slices, 2);
-        const std::vector<int64_t> marked{0, sliceImages - 1, sliceImages, problem.n - 1};
+        struct Marked
+        {
+            int64_t image;
+            float x;
+        };
+        const std::array<Marked, 4> marked{{
+            {0, 1.0f},
+            {sliceImages - 1, 1.0f},
+            {sliceImages, 2.0f},
+            {problem.n - 1, 4.0f},
+        }};
+        constexpr int64_t MARKED_X_SUM = 8;
 
         const auto graph = buildWgradGraph(dtype(), problem);
         ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
@@ -720,18 +749,23 @@ protected:
         const hipdnn_data_sdk::utilities::Workspace<> dy(dyBytes);
         const GuardedDeviceBuffer dw(dwElements * 2, _stream);
         const GuardedDeviceBuffer workspace(static_cast<size_t>(workspaceSize), _stream);
-        const uint16_t one = dtype() == DataType::BFLOAT16 ? 0x3F80 : 0x3C00;
-        ASSERT_EQ(hipMemsetD16Async(static_cast<hipDeviceptr_t>(x.get()), one, xBytes / 2, _stream),
-                  hipSuccess);
-        ASSERT_EQ(hipMemsetAsync(dy.get(), 0, dyBytes, _stream), hipSuccess);
-        for(const auto image : marked)
-        {
-            auto* at = static_cast<char*>(dy.get()) + image * dyImageElements * 2;
+        const auto fillImage = [&](void* tensor, int64_t image, int64_t elements, float value) {
+            auto* at = static_cast<char*>(tensor) + image * elements * 2;
             ASSERT_EQ(hipMemsetD16Async(static_cast<hipDeviceptr_t>(at),
-                                        one,
-                                        static_cast<size_t>(dyImageElements),
+                                        toBits(dtype(), value),
+                                        static_cast<size_t>(elements),
                                         _stream),
                       hipSuccess);
+        };
+        ASSERT_EQ(
+            hipMemsetD16Async(
+                static_cast<hipDeviceptr_t>(x.get()), toBits(dtype(), 1.0f), xBytes / 2, _stream),
+            hipSuccess);
+        ASSERT_EQ(hipMemsetAsync(dy.get(), 0, dyBytes, _stream), hipSuccess);
+        for(const auto& mark : marked)
+        {
+            ASSERT_NO_FATAL_FAILURE(fillImage(dy.get(), mark.image, dyImageElements, 1.0f));
+            ASSERT_NO_FATAL_FAILURE(fillImage(x.get(), mark.image, xImageElements, mark.x));
         }
         ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
 
@@ -743,18 +777,52 @@ protected:
         EXPECT_EQ(workspace.corruptedGuardBytes(), 0U);
         EXPECT_EQ(dw.corruptedGuardBytes(), 0U);
 
-        // 256: 0x5C00 in fp16, 0x4380 in bf16.
-        ASSERT_EQ(static_cast<int64_t>(marked.size()) * problem.ho() * problem.wo(), 256);
-        const uint16_t expected = dtype() == DataType::BFLOAT16 ? 0x4380 : 0x5C00;
+        // The output positions along one axis whose input position under tap @p tap is inside
+        // the image.
+        const auto inside = [](int64_t out,
+                               int64_t in,
+                               int64_t stride,
+                               int64_t pad,
+                               int64_t dilation,
+                               int64_t tap) {
+            int64_t count = 0;
+            for(int64_t o = 0; o < out; ++o)
+            {
+                const auto i = o * stride - pad + tap * dilation;
+                count += i >= 0 && i < in ? 1 : 0;
+            }
+            return count;
+        };
         std::vector<uint16_t> host(dwElements);
         ASSERT_EQ(hipMemcpy(host.data(), dw.get(), dwElements * 2, hipMemcpyDeviceToHost),
                   hipSuccess);
+        // dW is KYXC.
         size_t wrong = 0;
-        for(const auto bits : host)
+        size_t at = 0;
+        for(int64_t k = 0; k < problem.k; ++k)
         {
-            wrong += bits != expected ? 1 : 0;
+            for(int64_t r = 0; r < problem.y; ++r)
+            {
+                const auto rows = inside(
+                    problem.ho(), problem.hi, problem.strideH, problem.padH, problem.dilationH, r);
+                for(int64_t s = 0; s < problem.x; ++s)
+                {
+                    const auto columns = inside(problem.wo(),
+                                                problem.wi,
+                                                problem.strideW,
+                                                problem.padW,
+                                                problem.dilationW,
+                                                s);
+                    const auto expected
+                        = toBits(dtype(), static_cast<float>(MARKED_X_SUM * rows * columns));
+                    for(int64_t c = 0; c < problem.cpg(); ++c, ++at)
+                    {
+                        wrong += host[at] != expected ? 1 : 0;
+                    }
+                }
+            }
         }
-        EXPECT_EQ(wrong, 0U) << "dW elements other than 256";
+        EXPECT_EQ(wrong, 0U) << "of " << dwElements << " dW elements are not the exact sum";
     }
 
     /// Runs the built plan once directly (computing the CPU reference), then captures one
@@ -1250,11 +1318,14 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, AFullWindowNchwConvRunsAsAOneByOneConv)
     }
 }
 
-// batchSplitPlan slices only plans whose compute steps add into one zeroed workspace that
-// a helper then folds or casts into dW: the two-stage implicit GEMM (f32 scratch and the
-// reduce) and the wide-dW direct_wgrad_tiled with one_split 0 (fp32 workspace and the
-// cast). It refuses the rest (single-stage split-K, the one_split and dw16 tiled kernels,
-// the folded direct families), which TestGfx950ConvWgradGeometry checks on the host.
+// batchSplitPlan slices two kinds of plan. Those whose compute steps add into one zeroed
+// workspace that a helper then folds or casts into dW: the two-stage implicit GEMM (f32
+// scratch and the reduce) and the wide-dW direct_wgrad_tiled with one_split 0 (fp32 workspace
+// and the cast). And a label-carried slab direct_wgrad_tiled, whose compute steps store fp32
+// slabs: each slice stores its own into its own window of the workspace, and one fold sums
+// them all. It refuses the rest (single-stage split-K, the ws-store two-stage twins, the
+// one_split and dw16 tiled kernels, the folded direct families), which
+// TestGfx950ConvWgradGeometry and TestGfx950ConvWgradLabelPlans check on the host.
 TEST_P(IntegrationGpuGfx950ConvWgrad, ABatchPastTheI32AbiRunsTwoStageImplicitGemmAsSlices)
 {
     // 64 channels over an 8 x 8 image under a 1x1 filter.
@@ -1285,6 +1356,31 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, ABatchPastTheI32AbiRunsTheWideDwTiledCastA
                       {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
                        KnobSetting(DW16_KNOB, int64_t{0}),
                        KnobSetting(ONE_SPLIT_KNOB, int64_t{0})});
+}
+
+// The slab labels ship at 3x3 with padding 1 only: an 8 x 8 image keeps an 8 x 8 output, and
+// the outer taps skip the padding. Each dtype's lowest-ordinal slab kernel, plus the two bf16
+// ones the catalog keeps for reductions this long.
+TEST_P(IntegrationGpuGfx950ConvWgrad, ABatchPastTheI32AbiRunsSlabTiledInstancesAsSlices)
+{
+    auto problem = denseTiledProblem();
+    problem.hi = 8;
+    problem.wi = 8;
+    std::vector<const char*> labels{"-slab=true-"};
+    if(dtype() == DataType::BFLOAT16)
+    {
+        labels.push_back("-rows_per_seg=33-seg_tail=true-slab=true-");
+        labels.push_back("-rows_per_seg=192-sf_rot=3-slab=true-");
+    }
+    for(const auto* label : labels)
+    {
+        SCOPED_TRACE(label);
+        const auto slab = c2bOrdinal(dtype() == DataType::BFLOAT16 ? "bf16" : "fp16", {label});
+        ASSERT_TRUE(slab) << "no served c2b kernel carries these knobs";
+        ASSERT_NO_FATAL_FAILURE(verifyBatchSlices(
+            problem,
+            {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY), KnobSetting(ORDINAL_KNOB, *slab)}));
+    }
 }
 
 // The ws-store twins (two_stage 2): K-slice s plain-stores into workspace slab s, so the
@@ -1337,49 +1433,41 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, WsStoreTwoStageMatchesCpuReferenceOverAPoi
     }
 }
 
-// Label-carried (c2b) direct_wgrad_tiled instances, each pinned by its catalog ordinal: a
-// slab instance (each split stores its own fp32 slab of a poisoned workspace, which the
-// slab-fold helper sums into dW), on NHWC and on a KCYX dW; a seg_tail one (bf16 only) and
-// an ndy one (fp16 only), which reads an NKHW dY in place, its 8-row planes whole (ndyw 8).
+// Label-carried (c2b) direct_wgrad_tiled instances, each pinned by its catalog ordinal (the
+// lowest carrying the knob the case exercises, c2bOrdinal): a slab instance (each split
+// stores its own fp32 slab of a poisoned workspace, which the slab-fold helper sums into dW),
+// on NHWC and on a KCYX dW; a seg_tail one (bf16 only) and an ndy one (fp16 only), which reads
+// an NKHW dY in place, its 8-row planes whole (ndyw 8).
 TEST_P(IntegrationGpuGfx950ConvWgrad, LabelCarriedTiledInstancesMatchCpuReference)
 {
-    const bool bf16 = dtype() == DataType::BFLOAT16;
+    const std::string dtypeToken = dtype() == DataType::BFLOAT16 ? "bf16" : "fp16";
     const auto pinned = [](int64_t ordinal) {
         return std::vector<KnobSetting>{KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
                                         KnobSetting(ORDINAL_KNOB, ordinal)};
-    };
-    // The ordinals are the shipped c2b packs' own: each must still pin a label carrying the
-    // knob the case exercises.
-    const auto carries = [&](int64_t ordinal, std::initializer_list<const char*> tokens) {
-        const auto label = c2bLabel(bf16 ? "bf16" : "fp16", ordinal);
-        ASSERT_FALSE(label.empty()) << "no served c2b kernel has ordinal " << ordinal;
-        for(const auto* token : tokens)
-        {
-            EXPECT_NE(label.find(token), std::string::npos)
-                << "c2b ordinal " << ordinal << " (" << label << ") carries no " << token;
-        }
     };
     const WgradProblem dense{4, 64, 64, 56, 56, 3, 3, 1, 1, 1, 1, 1, 1, 1};
     unsigned int seed = 90;
     {
         SCOPED_TRACE("slab");
-        const int64_t slab = bf16 ? 74 : 23;
-        ASSERT_NO_FATAL_FAILURE(carries(slab, {"-slab=true-"}));
-        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++));
-        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++, {false, false, true}));
+        const auto slab = c2bOrdinal(dtypeToken, {"-slab=true-"});
+        ASSERT_TRUE(slab) << "no served " << dtypeToken << " c2b kernel carries slab";
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(*slab), seed++));
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(*slab), seed++, {false, false, true}));
     }
-    if(bf16)
+    if(dtype() == DataType::BFLOAT16)
     {
         SCOPED_TRACE("seg_tail");
-        ASSERT_NO_FATAL_FAILURE(carries(278, {"-seg_tail=true-"}));
-        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(278), seed++));
+        const auto segTail = c2bOrdinal(dtypeToken, {"-seg_tail=true-"});
+        ASSERT_TRUE(segTail) << "no served bf16 c2b kernel carries seg_tail";
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(*segTail), seed++));
     }
     else
     {
         SCOPED_TRACE("ndy");
-        ASSERT_NO_FATAL_FAILURE(carries(110, {"-ndy=true-", "-ndyw=8-"}));
+        const auto ndy = c2bOrdinal(dtypeToken, {"-ndy=true-", "-ndyw=8-"});
+        ASSERT_TRUE(ndy) << "no served fp16 c2b kernel carries ndy with ndyw 8";
         const WgradProblem planes{8, 64, 64, 8, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
-        ASSERT_NO_FATAL_FAILURE(verifyPinned(planes, pinned(110), seed++, {true, false, false}));
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(planes, pinned(*ndy), seed++, {true, false, false}));
     }
 }
 
