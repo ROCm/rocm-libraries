@@ -1295,6 +1295,11 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
         {
             continue; // EveryNativeNchwInstanceMatchesCpuReference
         }
+        if(kernel.name.find("_aot_3d_wan_") != std::string::npos)
+        {
+            // These kernels serve NDHWC 3x3x3 graphs only and wgradGraphs() is 2-D.
+            continue;
+        }
         if(kernel.family == HELPER_FAMILY)
         {
             ++helpers;

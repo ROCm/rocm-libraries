@@ -42,6 +42,7 @@
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/Conv3dDenseNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/Conv3dGroupedNative.hpp"
+#include "engines/kernel_ingestor_engine/packs/Conv3dWanNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3dFold.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
@@ -1618,6 +1619,7 @@ bool aotKernelMatches(const MatchContext& context,
                       const KernelDefinition& kernel)
 {
     if(const auto admitted = std::max({conv3d_dense::admission(bound, kernel),
+                                       conv3d_wan::admission(bound, kernel),
                                        conv_dw3d::admission(bound, kernel),
                                        conv_ig3d::admission(bound, kernel),
                                        conv3d_grouped::kernelMatches(bound, kernel)}))
@@ -1641,6 +1643,7 @@ double
     // Deterministic fallback only; a trained ranker or BenchmarkPlan replaces it. Only
     // kernels the matcher admitted are scored, so a refusal (and every helper) ranks last.
     if(const auto score = std::max({conv3d_dense::fallbackScore(bound, kernel),
+                                    conv3d_wan::fallbackScore(bound, kernel),
                                     conv_dw3d::fallbackScore(bound, kernel),
                                     conv_ig3d::fallbackScore(bound, kernel),
                                     conv3d_grouped::fallbackScore(bound, kernel)}))
@@ -2911,6 +2914,7 @@ void registerGfx942ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX942_ENGINE>(scope);
     conv_ig3d::registerGfx942DgradSymbols(scope);
+    conv3d_wan::registerDgradSymbols(scope);
 }
 
 void registerGfx1250ConvDgradAotSymbols(SymbolScope<Handle>& scope)
