@@ -156,7 +156,7 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
                      roc::hostnumerics::GenerationRecipe::realOnly(
                          roc::hostnumerics::GenerationRecipe::affineIndexRemainder(
                              {.dimensionCoefficients = {1, 1, 1}, .positiveDivisor = 7})
-                             .withAffineValueMapping({.offset = 1}),
+                             .affine({.offset = 1}),
                          0));
     generateMatrices(hostB,
                      bRows,
@@ -166,7 +166,7 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
                      roc::hostnumerics::GenerationRecipe::realOnly(
                          roc::hostnumerics::GenerationRecipe::affineIndexRemainder(
                              {.dimensionCoefficients = {1, -1, 1}, .positiveDivisor = 5})
-                             .withAffineValueMapping({.offset = 1}),
+                             .affine({.offset = 1}),
                          0));
     generateMatrices(hostC,
                      M,

@@ -9,7 +9,7 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
         tensor = hv.copy_from_numpy(np.arange(6, dtype=np.float32), layout="compact")
         cloned = tensor.clone()
         recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=-17.0)),
+            hv.GenerationRecipe.constant(-17.0),
             seed=0,
         )
         hv.generate_at(cloned, 5, recipe, hv.Permutation.identity(1))
@@ -23,7 +23,7 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
         tensor = hv.copy_from_numpy(values, layout="compact")
         view = tensor[:, ::2, -1, :]
         recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=-17.0)),
+            hv.GenerationRecipe.constant(-17.0),
             seed=0,
         )
         hv.generate_at(view, 5, recipe, hv.Permutation.identity(len(view.shape)))
@@ -58,9 +58,7 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
                     hv.decode_to_numpy(view), expected[:, ::2, -1, :]
                 )
                 recipe = hv.GenerationRecipe.real_only(
-                    hv.GenerationRecipe.constant(
-                        hv.ConstantGenerationParameters(value=2.0)
-                    ),
+                    hv.GenerationRecipe.constant(2.0),
                     seed=0,
                 )
                 hv.generate_at(
@@ -83,7 +81,7 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
         tensor = hv.copy_from_numpy(values, layout="preserve")
         first = next(iter(tensor))
         recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=-17.0)),
+            hv.GenerationRecipe.constant(-17.0),
             seed=0,
         )
         hv.generate_at(first, 0, recipe, hv.Permutation.identity(len(first.shape)))
@@ -93,7 +91,7 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
         values = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
         tensor = hv.copy_from_numpy(values, layout="preserve")
         recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=-17.0)),
+            hv.GenerationRecipe.constant(-17.0),
             seed=0,
         )
         expanded = tensor[None, ..., None]

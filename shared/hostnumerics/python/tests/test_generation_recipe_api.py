@@ -12,7 +12,7 @@ import hostnumerics as hv
 
 class GenerationRecipeApiTests(unittest.TestCase):
     def test_seed_and_execution_order_are_required(self):
-        component = hv.GenerationRecipe.zero()
+        component = hv.GenerationRecipe.constant(0)
         with self.assertRaises(TypeError):
             hv.GenerationRecipe.real_only(component)
         recipe = hv.GenerationRecipe.real_only(component, 37)
@@ -22,9 +22,7 @@ class GenerationRecipeApiTests(unittest.TestCase):
             hv.IndexRange(0, 2)
 
     def test_recipe_can_be_reused_across_ranks_and_orders(self):
-        component = hv.GenerationRecipe.uniform_integer(
-            hv.UniformIntegerGenerationParameters(lower=-7, upper=7)
-        )
+        component = hv.GenerationRecipe.uniform_integer(lower=-7, upper=7)
         for factory, components in (
             (hv.GenerationRecipe.real_only, [component]),
             (hv.GenerationRecipe.replicated, [component]),
@@ -69,17 +67,11 @@ class GenerationRecipeApiTests(unittest.TestCase):
                 hv.generate_tensor(hv.ScalarType.Float32, [2, 3, 4], recipe, source)
 
     def test_named_parameters_and_real_only_recipe(self):
-        component = hv.GenerationRecipe.uniform_integer(
-            hv.UniformIntegerGenerationParameters(lower=1, upper=1)
-        )
-        component = component.with_affine_value_mapping(
-            hv.GenerationAffineValueParameters(scale=2.0, offset=-1.0)
-        )
+        component = hv.GenerationRecipe.uniform_integer(lower=1, upper=1)
+        component = component.affine(scale=2.0, offset=-1.0)
         component = component.with_alternating_sign(
-            hv.AlternatingSignGenerationParameters(
-                dimensions=[0, 1],
-                negative_when_odd=True,
-            )
+            dimensions=[0, 1],
+            negative_when_odd=True,
         )
         recipe = hv.GenerationRecipe.real_only(component, seed=37)
 
@@ -95,10 +87,8 @@ class GenerationRecipeApiTests(unittest.TestCase):
         self.assertEqual(recipe.seed, 37)
 
     def test_explicit_complex_policy_factories(self):
-        real = hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=2.0))
-        imaginary = hv.GenerationRecipe.constant(
-            hv.ConstantGenerationParameters(value=-3.0)
-        )
+        real = hv.GenerationRecipe.constant(2.0)
+        imaginary = hv.GenerationRecipe.constant(-3.0)
 
         real_only = hv.generate_tensor(
             hv.ScalarType.ComplexFloat32,
@@ -153,7 +143,7 @@ class GenerationRecipeApiTests(unittest.TestCase):
         )
 
         replacement = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=9.0)),
+            hv.GenerationRecipe.constant(9.0),
             seed=0,
         )
         self.assertIs(
@@ -166,69 +156,43 @@ class GenerationRecipeApiTests(unittest.TestCase):
 
     def test_typed_factories_validate_named_parameters(self):
         with self.assertRaises(RuntimeError):
-            hv.GenerationRecipe.choice(hv.ChoiceGenerationParameters(values=[]))
+            hv.GenerationRecipe.choice([])
         with self.assertRaises(RuntimeError):
-            hv.GenerationRecipe.uniform_real(
-                hv.UniformRealGenerationParameters(lower=2.0, upper=-1.0)
-            )
+            hv.GenerationRecipe.uniform_real(lower=2.0, upper=-1.0)
         with self.assertRaises(RuntimeError):
             hv.GenerationRecipe.replicated(
-                hv.GenerationRecipe.raw_constant(
-                    hv.RawConstantGenerationParameters(bits=1)
-                ),
+                hv.GenerationRecipe.raw_constant(bits=1),
                 seed=0,
             )
 
     def test_all_named_parameter_factories_are_bound(self):
         components = [
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=1.0)),
-            hv.GenerationRecipe.choice(
-                hv.ChoiceGenerationParameters(values=[-1.0, 1.0])
-            ),
-            hv.GenerationRecipe.uniform_integer(
-                hv.UniformIntegerGenerationParameters(lower=-2, upper=2)
-            ),
-            hv.GenerationRecipe.absolute_uniform_integer(
-                hv.UniformIntegerGenerationParameters(lower=-2, upper=2)
-            ),
-            hv.GenerationRecipe.uniform_real(
-                hv.UniformRealGenerationParameters(lower=-1.0, upper=1.0)
-            ),
+            hv.GenerationRecipe.constant(1.0),
+            hv.GenerationRecipe.choice([-1.0, 1.0]),
+            hv.GenerationRecipe.uniform_integer(lower=-2, upper=2),
+            hv.GenerationRecipe.uniform_integer(lower=-2, upper=2).abs(),
+            hv.GenerationRecipe.uniform_real(lower=-1.0, upper=1.0),
             hv.GenerationRecipe.normal(
-                hv.NormalGenerationParameters(
-                    mean=0.25,
-                    standard_deviation=0.5,
-                )
+                mean=0.25,
+                standard_deviation=0.5,
             ),
-            hv.GenerationRecipe.serial_dimension(
-                hv.DimensionGenerationParameters(dimension=0)
-            ),
+            hv.GenerationRecipe.serial_dimension(dimension=0),
             hv.GenerationRecipe.affine_index_remainder(
-                hv.AffineIndexRemainderGenerationParameters(
-                    dimension_coefficients=[2],
-                    offset=1,
-                    positive_divisor=3,
-                )
+                dimension_coefficients=[2],
+                offset=1,
+                positive_divisor=3,
             ),
-            hv.GenerationRecipe.checkerboard_uniform_integer(
-                hv.UniformIntegerGenerationParameters(lower=1, upper=2)
+            hv.GenerationRecipe.uniform_integer(lower=1, upper=2).with_alternating_sign(
+                dimensions=[0], negative_when_odd=False
             ),
             hv.GenerationRecipe.random_encoded_exponent(
-                hv.RandomEncodedExponentGenerationParameters(
-                    lower_unbiased_exponent=-2,
-                    upper_unbiased_exponent=2,
-                    source_type=hv.ScalarType.Float32,
-                )
+                lower_unbiased_exponent=-2,
+                upper_unbiased_exponent=2,
+                source_type=hv.ScalarType.Float32,
             ),
-            hv.GenerationRecipe.raw_constant(
-                hv.RawConstantGenerationParameters(bits=1)
-            ),
-            hv.GenerationRecipe.uniform_raw_integer(
-                hv.UniformIntegerGenerationParameters(lower=0, upper=3)
-            ),
-            hv.GenerationRecipe.raw_serial_dimension(
-                hv.DimensionGenerationParameters(dimension=0)
-            ),
+            hv.GenerationRecipe.raw_constant(bits=1),
+            hv.GenerationRecipe.uniform_raw_integer(lower=0, upper=3),
+            hv.GenerationRecipe.raw_serial_dimension(dimension=0),
         ]
         self.assertTrue(
             all(

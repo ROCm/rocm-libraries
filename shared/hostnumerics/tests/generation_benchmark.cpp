@@ -71,23 +71,22 @@ Options parseOptions(int argc, char** argv) {
 GenerationRecipe generationRecipe(std::string_view name) {
     using Component = GenerationRecipe::Component;
     Component component = [&] {
-        if (name == "zero") return GenerationRecipe::zero();
-        if (name == "constant") return GenerationRecipe::constant({.value = 0.25});
-        if (name == "choice")
-            return GenerationRecipe::choice({.values = {-2.0, -0.5, 0.0, 1.0, 3.0}});
+        if (name == "zero") return GenerationRecipe::constant(0);
+        if (name == "constant") return GenerationRecipe::constant(0.25);
+        if (name == "choice") return GenerationRecipe::choice({-2.0, -0.5, 0.0, 1.0, 3.0});
         if (name == "uniform-integer")
             return GenerationRecipe::uniformInteger({.lower = -2, .upper = 2});
         if (name == "alternating-integer")
             return GenerationRecipe::uniformInteger({.lower = -2, .upper = 2})
                 .withAlternatingSign({.dimensions = {0, 1}, .negativeWhenOdd = false});
         if (name == "absolute-uniform-integer")
-            return GenerationRecipe::absoluteUniformInteger({.lower = -2, .upper = 2});
+            return GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}).abs();
         if (name == "uniform-real")
             return GenerationRecipe::uniformReal({.lower = -0.5, .upper = 0.5});
         if (name == "uniform-encoded") return GenerationRecipe::uniformFiniteEncodedValue();
         if (name == "normal")
             return GenerationRecipe::normal({.mean = 0.0, .standardDeviation = 1.0});
-        if (name == "sine") return GenerationRecipe::sine();
+        if (name == "sine") return GenerationRecipe::serialIndex().sin();
         if (name == "serial") return GenerationRecipe::serialIndex();
         throw std::runtime_error(
             "Recipe must be zero, constant, choice, uniform-integer, alternating-integer, "

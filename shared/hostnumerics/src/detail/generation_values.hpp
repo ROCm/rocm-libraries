@@ -9,8 +9,6 @@
 
 #include <roc/hostnumerics/generation.hpp>
 
-#include "generation_primitives.hpp"
-
 namespace roc::hostnumerics::detail {
 // Prepared once for a validated source encoding and exponent interval.
 struct PreparedEncodedExponent {
@@ -33,15 +31,10 @@ struct PreparedEncodedExponent {
 PreparedEncodedExponent prepareEncodedExponent(
     const RandomEncodedExponentGenerationParameters& parameters, ScalarType destinationType);
 std::span<const uint8_t> finiteEncodedValues(ScalarType type);
-double typeMaximum(ScalarType requestedType);
-double typeLowest(ScalarType requestedType);
-double typeDenormalMinimum(ScalarType requestedType);
-double typeDenormalMaximum(ScalarType requestedType);
-double typeNaN(ScalarType type);
-double typeInfinity(ScalarType type, bool negative);
-double randomEncodedExponentValue(const RandomEncodedExponentGenerationParameters& parameters,
-                                  uint64_t seed, uint64_t domain, size_t logicalIndex,
-                                  ScalarType destinationType);
-uint64_t uniformFiniteEncodedValue(ScalarType type, uint64_t seed, uint64_t domain,
-                                   size_t logicalIndex);
+GenerationRecipe::Value typeMaximum(ScalarType requestedType);
+GenerationRecipe::Value typeLowest(ScalarType requestedType);
+GenerationRecipe::Value typeDenormalMinimum(ScalarType requestedType);
+GenerationRecipe::Value typeDenormalMaximum(ScalarType requestedType);
+GenerationRecipe::Value typeNaN(ScalarType type);
+GenerationRecipe::Value typeInfinity(ScalarType type, bool negative);
 }  // namespace roc::hostnumerics::detail

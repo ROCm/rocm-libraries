@@ -41,9 +41,7 @@ class HostNumericsTutorial(unittest.TestCase):
 
     def test_02_generate_reproducible_tensors(self):
         real = hn.GenerationRecipe.real_only(
-            hn.GenerationRecipe.uniform_real(
-                hn.UniformRealGenerationParameters(lower=-1.0, upper=1.0)
-            ),
+            hn.GenerationRecipe.uniform_real(lower=-1.0, upper=1.0),
             seed=17,
         )
         vector_order = hn.Permutation.identity(1)
@@ -55,9 +53,7 @@ class HostNumericsTutorial(unittest.TestCase):
             hn.ScalarType.Int32,
             [8],
             hn.GenerationRecipe.real_only(
-                hn.GenerationRecipe.uniform_integer(
-                    hn.UniformIntegerGenerationParameters(lower=1, upper=4)
-                ),
+                hn.GenerationRecipe.uniform_integer(lower=1, upper=4),
                 seed=27,
             ),
             vector_order,
@@ -68,12 +64,8 @@ class HostNumericsTutorial(unittest.TestCase):
             hn.ScalarType.ComplexFloat32,
             [8],
             hn.GenerationRecipe.cartesian(
-                hn.GenerationRecipe.uniform_integer(
-                    hn.UniformIntegerGenerationParameters(lower=1, upper=4)
-                ),
-                hn.GenerationRecipe.uniform_integer(
-                    hn.UniformIntegerGenerationParameters(lower=-4, upper=-1)
-                ),
+                hn.GenerationRecipe.uniform_integer(lower=1, upper=4),
+                hn.GenerationRecipe.uniform_integer(lower=-4, upper=-1),
                 seed=37,
             ),
             vector_order,
@@ -164,9 +156,7 @@ class HostNumericsTutorial(unittest.TestCase):
 
     def test_05_generate_mxfp4_data_and_scales(self):
         recipe = hn.GenerationRecipe.real_only(
-            hn.GenerationRecipe.uniform_real(
-                hn.UniformRealGenerationParameters(lower=-1.0, upper=1.0)
-            ),
+            hn.GenerationRecipe.uniform_real(lower=-1.0, upper=1.0),
             seed=47,
         )
         data = hn.MxDataGeneration.preserve_range(

@@ -8,8 +8,7 @@
 
 #include <roc/hostnumerics/generation.hpp>
 
-#include "detail/generation_primitives.hpp"
-#include "detail/generation_recipe_access.hpp"
+#include "detail/generation_values.hpp"
 
 namespace roc::hostnumerics {
 namespace {
@@ -20,109 +19,74 @@ void validateIntegerInterval(const UniformIntegerGenerationParameters& parameter
 
 }  // namespace
 
-GenerationRecipe::Component::Component(Pattern pattern) : pattern_(std::move(pattern)) {}
+GenerationRecipe::Component::Component(Source source) : source_(std::move(source)) {}
 
 bool GenerationRecipe::Component::isRaw() const {
-    return detail::isRawGenerationComponent(*this);
+    return std::holds_alternative<RawSource>(source_);
 }
 
-GenerationRecipe::Component GenerationRecipe::Component::withAbsoluteTransform() const {
+GenerationRecipe::Component GenerationRecipe::Component::append(Transform transform) const {
     if (isRaw())
         throw std::runtime_error(
             "Numerical generation modifiers do not apply to raw storage recipes.");
     Component result = *this;
-    result.unaryTransform_ = UnaryTransform::Absolute;
+    result.transforms_.push_back(std::move(transform));
     return result;
 }
 
-GenerationRecipe::Component GenerationRecipe::Component::withSineTransform() const {
-    if (isRaw())
-        throw std::runtime_error(
-            "Numerical generation modifiers do not apply to raw storage recipes.");
-    Component result = *this;
-    result.unaryTransform_ = UnaryTransform::Sine;
-    return result;
+GenerationRecipe::Component GenerationRecipe::Component::abs() const {
+    return append(static_cast<Unary>(std::abs));
 }
 
-GenerationRecipe::Component GenerationRecipe::Component::withCosineTransform() const {
-    if (isRaw())
-        throw std::runtime_error(
-            "Numerical generation modifiers do not apply to raw storage recipes.");
-    Component result = *this;
-    result.unaryTransform_ = UnaryTransform::Cosine;
-    return result;
+GenerationRecipe::Component GenerationRecipe::Component::sin() const {
+    return append(static_cast<Unary>(std::sin));
 }
 
-GenerationRecipe::Component GenerationRecipe::Component::withExp2Transform() const {
-    if (isRaw())
-        throw std::runtime_error(
-            "Numerical generation modifiers do not apply to raw storage recipes.");
-    Component result = *this;
-    result.unaryTransform_ = UnaryTransform::Exp2;
-    return result;
+GenerationRecipe::Component GenerationRecipe::Component::cos() const {
+    return append(static_cast<Unary>(std::cos));
 }
 
-GenerationRecipe::Component GenerationRecipe::Component::withAffineValueMapping(
+GenerationRecipe::Component GenerationRecipe::Component::exp2() const {
+    return append(static_cast<Unary>(std::exp2));
+}
+
+GenerationRecipe::Component GenerationRecipe::Component::affine(
     GenerationAffineValueParameters parameters) const {
-    if (isRaw())
-        throw std::runtime_error(
-            "Numerical generation modifiers do not apply to raw storage recipes.");
-    Component result = *this;
-    result.affineValue_ = parameters;
-    return result;
+    return append(parameters);
 }
 
 GenerationRecipe::Component GenerationRecipe::Component::withAlternatingSign(
     AlternatingSignGenerationParameters parameters) const {
-    if (isRaw())
-        throw std::runtime_error(
-            "Numerical generation modifiers do not apply to raw storage recipes.");
     if (parameters.dimensions.empty())
         throw std::runtime_error("Alternating-sign generation requires at least one dimension.");
-    Component result = *this;
-    result.alternatingSign_ = std::move(parameters);
-    return result;
+    return append(std::move(parameters));
 }
 
-GenerationRecipe::Component GenerationRecipe::Component::withZeroOutsideMainDiagonal() const {
-    if (isRaw())
-        throw std::runtime_error("Diagonal masking does not apply to raw storage recipes.");
-    Component result = *this;
-    result.zeroOutsideMainDiagonal_ = true;
-    return result;
+GenerationRecipe::Component GenerationRecipe::Component::onDiagonal(size_t firstAxis,
+                                                                    size_t secondAxis) const {
+    return append(Diagonal{firstAxis, secondAxis});
 }
 
-GenerationRecipe::Component GenerationRecipe::zero() {
-    return Component(Component::ZeroPattern{});
+GenerationRecipe::Component GenerationRecipe::constant(Value value) {
+    return Component(value);
 }
 
-GenerationRecipe::Component GenerationRecipe::constant(ConstantGenerationParameters parameters) {
-    return Component(Component::ConstantPattern{parameters});
-}
-
-GenerationRecipe::Component GenerationRecipe::choice(ChoiceGenerationParameters parameters) {
-    if (parameters.values.empty())
-        throw std::runtime_error("Choice generation requires at least one value.");
-    return Component(Component::ChoicePattern{std::move(parameters)});
+GenerationRecipe::Component GenerationRecipe::choice(std::vector<Value> values) {
+    if (values.empty()) throw std::runtime_error("Choice generation requires at least one value.");
+    return Component(std::move(values));
 }
 
 GenerationRecipe::Component GenerationRecipe::uniformInteger(
     UniformIntegerGenerationParameters parameters) {
     validateIntegerInterval(parameters);
-    return Component(Component::UniformIntegerPattern{parameters});
-}
-
-GenerationRecipe::Component GenerationRecipe::absoluteUniformInteger(
-    UniformIntegerGenerationParameters parameters) {
-    validateIntegerInterval(parameters);
-    return Component(Component::AbsoluteUniformIntegerPattern{parameters});
+    return Component(parameters);
 }
 
 GenerationRecipe::Component GenerationRecipe::uniformReal(
     UniformRealGenerationParameters parameters) {
     if (!(parameters.lower <= parameters.upper))
         throw std::runtime_error("Uniform-real bounds must be ordered and must not be NaN.");
-    return Component(Component::UniformRealPattern{parameters});
+    return Component(parameters);
 }
 
 GenerationRecipe::Component GenerationRecipe::normal(NormalGenerationParameters parameters) {
@@ -130,92 +94,60 @@ GenerationRecipe::Component GenerationRecipe::normal(NormalGenerationParameters 
         parameters.standardDeviation < 0.0)
         throw std::runtime_error(
             "Normal generation requires a finite mean and nonnegative finite standard deviation.");
-    return Component(Component::NormalPattern{parameters});
+    return Component(parameters);
 }
 
-GenerationRecipe::Component GenerationRecipe::sine() {
-    return Component(Component::SinePattern{});
-}
-
-GenerationRecipe::Component GenerationRecipe::binomialHalf(
-    BinomialHalfGenerationParameters parameters) {
-    if (parameters.trials > 64)
+GenerationRecipe::Component GenerationRecipe::binomialHalf(uint32_t trials) {
+    if (trials > 64)
         throw std::runtime_error("Fair-binomial generation supports at most 64 trials.");
-    return Component(Component::BinomialHalfPattern{parameters});
-}
-
-GenerationRecipe::Component GenerationRecipe::cosine() {
-    return Component(Component::CosinePattern{});
-}
-
-GenerationRecipe::Component GenerationRecipe::absoluteSine() {
-    return Component(Component::AbsoluteSinePattern{});
-}
-
-GenerationRecipe::Component GenerationRecipe::absoluteCosine() {
-    return Component(Component::AbsoluteCosinePattern{});
+    return Component(Component::BinomialHalf{trials});
 }
 
 GenerationRecipe::Component GenerationRecipe::serialIndex() {
-    return Component(Component::SerialIndexPattern{});
+    return Component(Component::SerialIndex{});
 }
 
-GenerationRecipe::Component GenerationRecipe::serialDimension(
-    DimensionGenerationParameters parameters) {
-    return Component(Component::SerialDimensionPattern{parameters});
+GenerationRecipe::Component GenerationRecipe::serialDimension(size_t dimension) {
+    return Component(Component::SerialDimension{dimension});
 }
 
 GenerationRecipe::Component GenerationRecipe::affineIndexRemainder(
     AffineIndexRemainderGenerationParameters parameters) {
     if (parameters.positiveDivisor <= 0)
         throw std::runtime_error("Affine-index remainder divisor must be positive.");
-    return Component(Component::AffineIndexRemainderPattern{std::move(parameters)});
-}
-
-GenerationRecipe::Component GenerationRecipe::identity() {
-    return Component(Component::IdentityPattern{});
-}
-
-GenerationRecipe::Component GenerationRecipe::checkerboardUniformInteger(
-    UniformIntegerGenerationParameters parameters) {
-    validateIntegerInterval(parameters);
-    return Component(Component::CheckerboardUniformIntegerPattern{parameters});
+    return Component(std::move(parameters));
 }
 
 GenerationRecipe::Component GenerationRecipe::typeMaximum() {
-    return Component(Component::TypeMaximumPattern{});
+    return Component(detail::typeMaximum);
 }
 
 GenerationRecipe::Component GenerationRecipe::typeLowest() {
-    return Component(Component::TypeLowestPattern{});
+    return Component(detail::typeLowest);
 }
 
 GenerationRecipe::Component GenerationRecipe::typeDenormalMinimum() {
-    return Component(Component::TypeDenormalMinimumPattern{});
+    return Component(detail::typeDenormalMinimum);
 }
 
 GenerationRecipe::Component GenerationRecipe::typeDenormalMaximum() {
-    return Component(Component::TypeDenormalMaximumPattern{});
+    return Component(detail::typeDenormalMaximum);
 }
 
 GenerationRecipe::Component GenerationRecipe::typeNaN() {
-    return Component(Component::TypeNaNPattern{});
+    return Component(detail::typeNaN);
 }
 
 GenerationRecipe::Component GenerationRecipe::typeInfinity() {
-    return Component(Component::TypeInfinityPattern{});
+    return Component(+[](ScalarType type) { return detail::typeInfinity(type, false); });
 }
 
 GenerationRecipe::Component GenerationRecipe::typeNegativeInfinity() {
-    return Component(Component::TypeNegativeInfinityPattern{});
-}
-
-GenerationRecipe::Component GenerationRecipe::typeNegativeZero() {
-    return Component(Component::TypeNegativeZeroPattern{});
+    return Component(+[](ScalarType type) { return detail::typeInfinity(type, true); });
 }
 
 GenerationRecipe::Component GenerationRecipe::uniformTypeRange() {
-    return Component(Component::UniformTypeRangePattern{});
+    return Component(Component::UniformTypeRange{});
 }
 
 GenerationRecipe::Component GenerationRecipe::randomEncodedExponent(
@@ -228,73 +160,48 @@ GenerationRecipe::Component GenerationRecipe::randomEncodedExponent(
             throw std::runtime_error(
                 "Random encoded-exponent source type must have an exponent field.");
     }
-    return Component(Component::RandomEncodedExponentPattern{std::move(parameters)});
+    return Component(std::move(parameters));
 }
 
-GenerationRecipe::Component GenerationRecipe::rawConstant(
-    RawConstantGenerationParameters parameters) {
-    return Component(Component::RawConstantPattern{parameters});
+GenerationRecipe::Component GenerationRecipe::rawConstant(uint64_t bits) {
+    return Component(Component::RawSource{bits});
 }
 
 GenerationRecipe::Component GenerationRecipe::uniformRawInteger(
     UniformIntegerGenerationParameters parameters) {
     validateIntegerInterval(parameters);
-    return Component(Component::UniformRawIntegerPattern{parameters});
+    return Component(Component::RawSource{parameters});
 }
 
 GenerationRecipe::Component GenerationRecipe::uniformFiniteEncodedValue() {
-    return Component(Component::UniformFiniteEncodedValuePattern{});
+    return Component(Component::RawSource{Component::UniformFiniteEncodedValue{}});
 }
 
 GenerationRecipe::Component GenerationRecipe::randomRawBits() {
-    return Component(Component::RandomRawBitsPattern{});
+    return Component(Component::RawSource{Component::RandomRawBits{}});
 }
 
-GenerationRecipe::Component GenerationRecipe::rawSerialDimension(
-    DimensionGenerationParameters parameters) {
-    return Component(Component::RawSerialDimensionPattern{parameters});
+GenerationRecipe::Component GenerationRecipe::rawSerialDimension(size_t dimension) {
+    return Component(Component::RawSource{Component::SerialDimension{dimension}});
 }
 
-GenerationRecipe::GenerationRecipe(uint64_t seed, ComplexPolicy complexPolicy)
-    : seed_(seed), complexPolicy_(std::move(complexPolicy)) {}
+GenerationRecipe::GenerationRecipe(Component real, Imaginary imaginary, uint64_t seed)
+    : real_(std::move(real)), imaginary_(std::move(imaginary)), seed_(seed) {}
 
 GenerationRecipe GenerationRecipe::realOnly(Component component, uint64_t seed) {
-    return GenerationRecipe(
-        seed, RealOnlyPolicy{
-                  .real = {
-                      .component = std::move(component),
-                      .randomDomain = detail::generation_random_domain_version_1::realComponent,
-                  }});
+    return GenerationRecipe(std::move(component), ZeroImaginary{}, seed);
 }
 
 GenerationRecipe GenerationRecipe::replicated(Component component, uint64_t seed) {
     if (component.isRaw())
         throw std::runtime_error("Replicated complex generation requires a numerical component.");
-    return GenerationRecipe(
-        seed, ReplicatedPolicy{
-                  .value = {
-                      .component = std::move(component),
-                      .randomDomain = detail::generation_random_domain_version_1::realComponent,
-                  }});
+    return GenerationRecipe(std::move(component), ReplicateReal{}, seed);
 }
 
 GenerationRecipe GenerationRecipe::cartesian(Component real, Component imaginary, uint64_t seed) {
     if (real.isRaw() || imaginary.isRaw())
         throw std::runtime_error("Cartesian complex generation requires numerical components.");
-    return GenerationRecipe(
-        seed,
-        CartesianPolicy{
-            .real =
-                {
-                    .component = std::move(real),
-                    .randomDomain = detail::generation_random_domain_version_1::realComponent,
-                },
-            .imaginary =
-                {
-                    .component = std::move(imaginary),
-                    .randomDomain = detail::generation_random_domain_version_1::imaginaryComponent,
-                },
-        });
+    return GenerationRecipe(std::move(real), std::move(imaginary), seed);
 }
 
 uint64_t GenerationRecipe::seed() const noexcept {

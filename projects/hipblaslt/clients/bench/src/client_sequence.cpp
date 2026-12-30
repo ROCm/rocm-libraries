@@ -192,7 +192,7 @@ void initData(hipDataType type, void* data, int m, int n, int lda, int stride, i
         scalar,
         layout,
         roc::hostnumerics::GenerationRecipe::realOnly(
-            roc::hostnumerics::GenerationRecipe::cosine(),
+            roc::hostnumerics::GenerationRecipe::serialIndex().cos(),
             hipblaslt::hostnumerics::defaultInitializationSeed),
         roc::hostnumerics::Permutation::identity(layout.shape().rank()));
     const auto storage = generated.rawEncodedBackingStorage();

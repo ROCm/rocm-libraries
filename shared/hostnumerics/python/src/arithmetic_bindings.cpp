@@ -4,7 +4,6 @@
 #include <nanobind/stl/optional.h>
 
 #include <optional>
-#include <string_view>
 #include <utility>
 
 #include <roc/hostnumerics/tensor_operations.hpp>
@@ -16,14 +15,6 @@ using namespace nb::literals;
 
 namespace roc::hostnumerics::python_bindings {
 namespace {
-nb::object numpyScalarValue(nb::handle value) {
-    const nb::handle numpy(PyDict_GetItemString(PyImport_GetModuleDict(), "numpy"));
-    if (!numpy.is_valid() || !nb::isinstance(value, numpy.attr("generic"))) return {};
-    const auto kind = nb::cast<nb::str>(value.attr("dtype").attr("kind"));
-    if (std::string_view{"biufc"}.find(kind.c_str()) == std::string_view::npos) return {};
-    return value.attr("item")();
-}
-
 Tensor operand(ScalarType type, nb::handle value, bool allowArray = false) {
     if (nb::isinstance<Tensor>(value)) return nb::cast<Tensor>(value);
     nb::object scalar;

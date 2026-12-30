@@ -240,10 +240,9 @@ namespace
         for(auto type : {hn::ScalarType::Float32, hn::ScalarType::Float64, hn::ScalarType::Float16})
         {
             hn::Tensor scales(type, hn::Shape{7});
-            hn::generate(
-                scales,
-                hn::GenerationRecipe::realOnly(hn::GenerationRecipe::constant({.value = 0.5}), 0),
-                hn::Permutation::identity(1));
+            hn::generate(scales,
+                         hn::GenerationRecipe::realOnly(hn::GenerationRecipe::constant(0.5), 0),
+                         hn::Permutation::identity(1));
             for(size_t i = 0; i < 7; i++)
                 EXPECT_EQ(scales.loadAs<double>({i}, truncateAndWrap), 0.5)
                     << hn::scalarTypeName(type);

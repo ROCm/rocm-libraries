@@ -105,7 +105,7 @@ inline void testing_aux_check_numerics_gemm(const Arguments& arg)
         std::vector<float> A_clean(M * K);
         std::vector<float> B_h(K * N);
         const auto         ones = roc::hostnumerics::GenerationRecipe::realOnly(
-            roc::hostnumerics::GenerationRecipe::constant({.value = 1.0}), 0);
+            roc::hostnumerics::GenerationRecipe::constant(1.0), 0);
         const auto                order = roc::hostnumerics::Permutation::identity(1);
         roc::hostnumerics::Tensor cleanTensor
             = roc::hostnumerics::generate(roc::hostnumerics::ScalarType::Float32,

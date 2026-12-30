@@ -40,6 +40,7 @@ void requireEqualStorage(const Tensor& first, const Tensor& second, const std::s
     require(hasEqualStorage(first, second), message);
 }
 
+// Tutorial: reuse a source, transform its values, and restrict it to a diagonal.
 TEST(GenerationRecipe, ValueSemanticsAndExamples) {
     static_assert(std::is_copy_constructible_v<GenerationRecipe>);
     static_assert(std::is_copy_assignable_v<GenerationRecipe>);
@@ -49,9 +50,8 @@ TEST(GenerationRecipe, ValueSemanticsAndExamples) {
     static_assert(std::is_copy_assignable_v<GenerationRecipe::Component>);
 
     const auto vectorOrder = Permutation::identity(1);
-    const GenerationRecipe::Component constant = GenerationRecipe::constant({.value = 2.0});
-    const GenerationRecipe::Component mapped =
-        constant.withAffineValueMapping({.scale = 3.0, .offset = 1.0});
+    const GenerationRecipe::Component constant = GenerationRecipe::constant(2.0);
+    const GenerationRecipe::Component mapped = constant.affine({.scale = 3.0, .offset = 1.0});
     const Tensor constantValues = generate(ScalarType::Float64, Shape{6},
                                            GenerationRecipe::realOnly(constant, 0), vectorOrder);
     const Tensor mappedValues =
@@ -70,6 +70,13 @@ TEST(GenerationRecipe, ValueSemanticsAndExamples) {
         require(serial.loadAs<int32_t>({index}, truncateAndWrap) == static_cast<int32_t>(index),
                 "Serial-index generation did not produce [0, 1, 2, 3, 4, 5].");
 
+    const auto distance = GenerationRecipe::serialIndex().affine({.offset = -2}).abs();
+    const auto distances =
+        generate(ScalarType::Int32, Shape{6}, GenerationRecipe::realOnly(distance, 0), vectorOrder);
+    constexpr std::array<int32_t, 6> expectedDistances{2, 1, 0, 1, 2, 3};
+    for (size_t i = 0; i < expectedDistances.size(); ++i)
+        EXPECT_EQ(distances.loadAs<int32_t>({i}, truncateAndWrap), expectedDistances[i]);
+
     const Tensor affine =
         generate(ScalarType::Int32, Shape{6},
                  GenerationRecipe::realOnly(
@@ -82,13 +89,13 @@ TEST(GenerationRecipe, ValueSemanticsAndExamples) {
         require(affine.loadAs<int32_t>({index}, truncateAndWrap) == expected[index],
                 "Affine-index remainder generation produced an incorrect six-element sample.");
 
-    const Tensor diagonal = generate(
-        ScalarType::Int32, Shape{2, 3},
-        GenerationRecipe::realOnly(GenerationRecipe::serialDimension({.dimension = 0})
-                                       .withAffineValueMapping({.scale = 1.0, .offset = 1.0})
-                                       .withZeroOutsideMainDiagonal(),
-                                   0),
-        Permutation::identity(2));
+    const Tensor diagonal =
+        generate(ScalarType::Int32, Shape{2, 3},
+                 GenerationRecipe::realOnly(GenerationRecipe::serialDimension(0)
+                                                .affine({.scale = 1.0, .offset = 1.0})
+                                                .onDiagonal(0, 1),
+                                            0),
+                 Permutation::identity(2));
     constexpr std::array<int32_t, 6> expectedDiagonal{1, 0, 0, 0, 2, 0};
     for (size_t index = 0; index < expectedDiagonal.size(); ++index)
         require(diagonal.loadAs<int32_t>({index / 3, index % 3}, truncateAndWrap) ==
@@ -96,10 +103,9 @@ TEST(GenerationRecipe, ValueSemanticsAndExamples) {
                 "Main-diagonal generation modifier produced an incorrect value.");
 
     constexpr uint64_t rawBits = 0xfedcba9876543210ULL;
-    const Tensor rawTyped =
-        generate(ScalarType::UInt64, Shape{2},
-                 GenerationRecipe::realOnly(GenerationRecipe::rawConstant({.bits = rawBits}), 0),
-                 vectorOrder);
+    const Tensor rawTyped = generate(
+        ScalarType::UInt64, Shape{2},
+        GenerationRecipe::realOnly(GenerationRecipe::rawConstant(rawBits), 0), vectorOrder);
     for (size_t index = 0; index < 2; ++index)
         require(rawTyped.loadAs<uint64_t>({index}, truncateAndWrap) == rawBits,
                 "Typed raw-constant generation changed the requested bits.");
@@ -137,7 +143,7 @@ TEST(GenerationRecipe, ValueSemanticsAndExamples) {
 TEST(GenerationRecipe, UnsignedFloatingPointRecipes) {
     const auto vectorOrder = Permutation::identity(1);
     const std::array recipes{
-        GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}}), 19),
+        GenerationRecipe::realOnly(GenerationRecipe::choice({1.0, 2.0, 4.0}), 19),
         GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = 1, .upper = 4}), 19),
         GenerationRecipe::realOnly(GenerationRecipe::uniformReal({.lower = 1.0, .upper = 4.0}), 19),
     };
@@ -276,22 +282,19 @@ TEST(GenerationRecipe, ValidationFailures) {
         },
         "An encoded-exponent source without an exponent field was accepted.");
     requireThrows<std::runtime_error>(
-        [] { (void)GenerationRecipe::replicated(GenerationRecipe::rawConstant({.bits = 1}), 0); },
+        [] { (void)GenerationRecipe::replicated(GenerationRecipe::rawConstant(1), 0); },
         "A raw replicated component was accepted.");
     requireThrows<std::runtime_error>(
-        [] {
-            (void)GenerationRecipe::rawConstant({.bits = 1}).withAffineValueMapping({.scale = 2.0});
-        },
+        [] { (void)GenerationRecipe::rawConstant(1).affine({.scale = 2.0}); },
         "A numerical modifier was accepted for a raw component.");
     requireThrows<std::runtime_error>(
         [] {
-            (void)GenerationRecipe::constant({.value = 1.0})
-                .withAlternatingSign({.negativeWhenOdd = false});
+            (void)GenerationRecipe::constant(1.0).withAlternatingSign({.negativeWhenOdd = false});
         },
         "An empty alternating-sign dimension list was accepted.");
 
     const GenerationRecipe invalidDimension =
-        GenerationRecipe::realOnly(GenerationRecipe::serialDimension({.dimension = 1}), 0);
+        GenerationRecipe::realOnly(GenerationRecipe::serialDimension(1), 0);
     requireThrows<std::runtime_error>(
         [&] {
             Tensor destination(ScalarType::Float32, Shape{4});
@@ -313,7 +316,7 @@ TEST(GenerationRecipe, ValidationFailures) {
     requireThrows<std::runtime_error>(
         [] {
             Tensor destination(ScalarType::Float32, Shape{4});
-            generateAt(destination, 4, GenerationRecipe::realOnly(GenerationRecipe::zero(), 0),
+            generateAt(destination, 4, GenerationRecipe::realOnly(GenerationRecipe::constant(0), 0),
                        Permutation::identity(1));
         },
         "generateAt accepted a logical index equal to the element count.");
@@ -321,8 +324,7 @@ TEST(GenerationRecipe, ValidationFailures) {
     requireThrows<std::runtime_error>(
         [] {
             Tensor destination(ScalarType::ComplexFloat32, Shape{1});
-            generate(destination,
-                     GenerationRecipe::realOnly(GenerationRecipe::rawConstant({.bits = 1}), 0),
+            generate(destination, GenerationRecipe::realOnly(GenerationRecipe::rawConstant(1), 0),
                      Permutation::identity(1));
         },
         "Raw generation accepted a complex destination.");
@@ -339,8 +341,7 @@ TEST(GenerationRecipe, ValidationFailures) {
             Tensor destination(ScalarType::Float32, Shape{1});
             generate(
                 destination,
-                GenerationRecipe::realOnly(
-                    GenerationRecipe::constant({.value = 1.0}).withZeroOutsideMainDiagonal(), 0),
+                GenerationRecipe::realOnly(GenerationRecipe::constant(1.0).onDiagonal(0, 1), 0),
                 Permutation::identity(1));
         },
         "Main-diagonal generation accepted a rank-one destination.");
@@ -373,9 +374,9 @@ TEST(GenerationRecipe, PointwiseCartesianSampleUsesTheRecipeOffsetAndViewStrides
     using namespace roc::hostnumerics;
     Tensor storage(ScalarType::ComplexFloat64, Shape{5});
     const auto view = storage.shareStorageWithLayout(Layout(Shape{2, 2}, {-3, 1}, 3));
-    const auto recipe =
-        GenerationRecipe::cartesian(GenerationRecipe::sine(), GenerationRecipe::cosine(), 0)
-            .withIndexOffset(3);
+    const auto recipe = GenerationRecipe::cartesian(GenerationRecipe::serialIndex().sin(),
+                                                    GenerationRecipe::serialIndex().cos(), 0)
+                            .withIndexOffset(3);
     generateAt(view, 2, recipe, Permutation::identity(2));
 
     EXPECT_EQ(storage.loadAs<std::complex<double>>({0}, truncateAndWrap),
@@ -390,8 +391,7 @@ TEST(GenerationRecipe, PointwiseRawUInt64PreservesAllBitsAndAdjacentStorage) {
     Tensor storage(ScalarType::UInt64, Shape{3});
     const auto view = storage.shareStorageWithLayout(Layout(Shape{2}, {-2}, 2));
     constexpr uint64_t bits = 0xfedcba9876543210ULL;
-    generateAt(view, 0,
-               GenerationRecipe::realOnly(GenerationRecipe::rawConstant({.bits = bits}), 0),
+    generateAt(view, 0, GenerationRecipe::realOnly(GenerationRecipe::rawConstant(bits), 0),
                Permutation::identity(1));
 
     EXPECT_EQ(storage.loadAs<uint64_t>({0}, truncateAndWrap), 0u);
@@ -401,8 +401,7 @@ TEST(GenerationRecipe, PointwiseRawUInt64PreservesAllBitsAndAdjacentStorage) {
 
 TEST(GenerationRecipe, PreservesSignedZeroAcrossComponentsAndViews) {
     using namespace roc::hostnumerics;
-    const auto negative = GenerationRecipe::typeNegativeZero();
-    const auto constant = GenerationRecipe::constant({.value = -0.0});
+    const auto negative = GenerationRecipe::constant(-0.0);
     const Permutation order{1, 0};
     struct Example {
         GenerationRecipe recipe;
@@ -410,13 +409,11 @@ TEST(GenerationRecipe, PreservesSignedZeroAcrossComponentsAndViews) {
     };
     for (const auto& [recipe, expected] : {
              Example{GenerationRecipe::realOnly(negative, 0), {-0.0, 0.0}},
-             Example{GenerationRecipe::replicated(constant, 0), {-0.0, -0.0}},
-             Example{GenerationRecipe::cartesian(negative.withAbsoluteTransform(), constant, 0),
+             Example{GenerationRecipe::replicated(negative, 0), {-0.0, -0.0}},
+             Example{GenerationRecipe::cartesian(negative.abs(), negative, 0), {0.0, -0.0}},
+             Example{GenerationRecipe::cartesian(negative.affine({}),
+                                                 negative.affine({.offset = -0.0}), 0),
                      {0.0, -0.0}},
-             Example{
-                 GenerationRecipe::cartesian(negative.withAffineValueMapping({}),
-                                             constant.withAffineValueMapping({.offset = -0.0}), 0),
-                 {0.0, -0.0}},
          }) {
         for (const auto type :
              {ScalarType::Float4E2M1, ScalarType::Float6E2M3, ScalarType::Float8E4M3Fnuz,
@@ -515,7 +512,7 @@ TEST(GenerationRecipe, PackedIntegerGenerationHonorsTheConversionPolicy) {
     }
     const auto mapped = GenerationRecipe::realOnly(
                             GenerationRecipe::serialIndex()
-                                .withAffineValueMapping({.scale = 0.5, .offset = 0.25})
+                                .affine({.scale = 0.5, .offset = 0.25})
                                 .withAlternatingSign({.dimensions = {0}, .negativeWhenOdd = true}),
                             0)
                             .withIndexOffset(5);
@@ -538,8 +535,7 @@ TEST(GenerationRecipe, CoordinateIndicesAndAffineRemaindersKeepTheirIntegerPreci
     if constexpr (std::numeric_limits<size_t>::digits <= 53) GTEST_SKIP();
     constexpr int64_t wide = (int64_t{1} << 53) + 1;
     const auto coordinate =
-        GenerationRecipe::realOnly(GenerationRecipe::serialDimension({.dimension = 0}), 0)
-            .withIndexOffset(17);
+        GenerationRecipe::realOnly(GenerationRecipe::serialDimension(0), 0).withIndexOffset(17);
     Tensor broadcast(ScalarType::UInt64, Layout(Shape{static_cast<size_t>(wide) + 1}, {0}, 0));
     generateAt(broadcast, wide, coordinate, Permutation::identity(1));
     EXPECT_EQ(broadcast.loadAs<uint64_t>({0}, truncateAndWrap), static_cast<uint64_t>(wide));
@@ -576,21 +572,18 @@ TEST(GenerationRecipe, CoordinateIndicesAndAffineRemaindersKeepTheirIntegerPreci
 TEST(GenerationRecipe, FairBinomialAndSampleOffset) {
     using namespace roc::hostnumerics;
     const auto vectorOrder = Permutation::identity(1);
-    EXPECT_THROW((void)GenerationRecipe::binomialHalf({.trials = 65}), std::runtime_error);
+    EXPECT_THROW((void)GenerationRecipe::binomialHalf(65), std::runtime_error);
     for (uint32_t trials : {0U, 64U}) {
         const auto boundary = generate(
             ScalarType::Float64, Shape{1},
-            GenerationRecipe::realOnly(GenerationRecipe::binomialHalf({.trials = trials}), 19),
-            vectorOrder);
+            GenerationRecipe::realOnly(GenerationRecipe::binomialHalf(trials), 19), vectorOrder);
         const double value = boundary.loadAs<double>({0}, truncateAndWrap);
         EXPECT_GE(value, 0.0);
         EXPECT_LE(value, trials);
         if (trials != 0) EXPECT_GT(value, 0.0);
     }
-    const auto recipe = GenerationRecipe::realOnly(GenerationRecipe::binomialHalf({.trials = 21})
-                                                       .withExp2Transform()
-                                                       .withAffineValueMapping({.scale = 0x1p-11}),
-                                                   19);
+    const auto recipe = GenerationRecipe::realOnly(
+        GenerationRecipe::binomialHalf(21).exp2().affine({.scale = 0x1p-11}), 19);
     const auto whole = generate(ScalarType::Float64, Shape{32}, recipe, vectorOrder);
     const auto slice =
         generate(ScalarType::Float64, Shape{7}, recipe.withIndexOffset(9), vectorOrder);
@@ -602,6 +595,7 @@ TEST(GenerationRecipe, FairBinomialAndSampleOffset) {
                  std::runtime_error);
     const auto trig = generate(
         ScalarType::Float64, Shape{3},
-        GenerationRecipe::realOnly(GenerationRecipe::sine(), 0).withIndexOffset(12), vectorOrder);
+        GenerationRecipe::realOnly(GenerationRecipe::serialIndex().sin(), 0).withIndexOffset(12),
+        vectorOrder);
     EXPECT_EQ(trig.loadAs<double>({1}, truncateAndWrap), std::sin(13.0));
 }

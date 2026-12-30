@@ -4,59 +4,17 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <span>
 
 #include <roc/hostnumerics/generation.hpp>
 
-#include "generation_values.hpp"
-
 namespace roc::hostnumerics::detail {
-struct PreparedGenerationValues {
-    double constant = 0.0;
-    double maximum = 0.0;
-    std::span<const uint8_t> finiteEncodings;
-    PreparedEncodedExponent exponent;
-};
-struct PreparedNumericalGenerator {
-    const GenerationRecipe::Component* component;
-    const void* pattern;
-    uint64_t seed;
-    uint64_t domain;
-    ScalarType destinationType;
-    double (*value)(const GenerationRecipe::Component&, const void*, uint64_t, uint64_t,
-                    std::span<const size_t>, const Shape&, size_t, ScalarType,
-                    const PreparedGenerationValues&);
-    PreparedGenerationValues values;
-    bool usesCoordinates;
-    bool isConstant;
-    size_t indexOffset = 0;
+// Prepared once for a shape and destination encoding. Samplers borrow the
+// recipe and accept the original coordinates and the zero-based sampling index.
+using PreparedNumericalGenerator = std::function<double(std::span<const size_t>, size_t)>;
+using PreparedRawGenerator = std::function<uint64_t(std::span<const size_t>, size_t)>;
 
-    double operator()(std::span<const size_t> indices, const Shape& shape,
-                      size_t logicalIndex) const {
-        return value(*component, pattern, seed, domain, indices, shape, logicalIndex + indexOffset,
-                     destinationType, values);
-    }
-};
-
-struct PreparedRawGenerator {
-    const void* pattern;
-    uint64_t seed;
-    uint64_t domain;
-    ScalarType destinationType;
-    uint64_t (*value)(const void*, uint64_t, uint64_t, std::span<const size_t>, const Shape&,
-                      size_t, ScalarType, const PreparedGenerationValues&);
-    PreparedGenerationValues values;
-    bool usesCoordinates;
-    size_t indexOffset = 0;
-
-    uint64_t operator()(std::span<const size_t> indices, const Shape& shape,
-                        size_t logicalIndex) const {
-        return value(pattern, seed, domain, indices, shape, logicalIndex + indexOffset,
-                     destinationType, values);
-    }
-};
-
-bool isRawGenerationComponent(const GenerationRecipe::Component& component);
 PreparedNumericalGenerator prepareNumericalGenerator(const GenerationRecipe& recipe,
                                                      ScalarType destinationType,
                                                      const Shape& shape);

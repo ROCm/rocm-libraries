@@ -5,11 +5,15 @@
 
 #include <nanobind/nanobind.h>
 
+#include <cstdint>
 #include <span>
+#include <variant>
 
 #include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics::python_bindings {
+nanobind::object numpyScalarValue(nanobind::handle value);
+std::variant<int64_t, uint64_t, double> pythonRealNumber(nanobind::handle value);
 void storePythonNumber(const Tensor& tensor, std::span<const size_t> indices,
                        nanobind::handle value, const ScalarConversionOptions& options);
 Tensor scalarFromPython(nanobind::handle value);

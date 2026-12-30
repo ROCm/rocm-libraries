@@ -55,7 +55,8 @@ namespace hipblaslt::hostnumerics::maf
         using namespace roc::hostnumerics;
         return GenerationRecipe::realOnly(
                    mode == Mode::Maf1
-                       ? (operand == 0 ? GenerationRecipe::sine() : GenerationRecipe::cosine())
+                       ? (operand == 0 ? GenerationRecipe::serialIndex().sin()
+                                       : GenerationRecipe::serialIndex().cos())
                        : GenerationRecipe::normal({.mean = 0.0, .standardDeviation = 1.0}),
                    seed(operand, batch))
             .withIndexOffset(indexOffset);
@@ -173,19 +174,16 @@ namespace hipblaslt::hostnumerics::maf
                      Permutation{1, 0});
         else
             fill(generated.data, mode, operand, batch);
-        auto scaleComponent = GenerationRecipe::constant({.value = 1.0});
+        auto scaleComponent = GenerationRecipe::constant(1.0);
         if(mode == Mode::Maf1)
-            scaleComponent = GenerationRecipe::constant({.value = 0.5});
+            scaleComponent = GenerationRecipe::constant(0.5);
         else if(mode == Mode::Maf2)
             // E8M0 scales are 2^(k - 11), k ~ Binomial(21, 1/2), for every element type;
             // FP4 with E4M3 or E5M3 scales takes |N(0.34375, 0.08)| scales instead.
             scaleComponent
                 = scaleType != ScalarType::E8M0
-                      ? GenerationRecipe::normal({.mean = 0.34375, .standardDeviation = 0.08})
-                            .withAbsoluteTransform()
-                      : GenerationRecipe::binomialHalf({.trials = 21})
-                            .withExp2Transform()
-                            .withAffineValueMapping({.scale = 0x1p-11});
+                      ? GenerationRecipe::normal({.mean = 0.34375, .standardDeviation = 0.08}).abs()
+                      : GenerationRecipe::binomialHalf(21).exp2().affine({.scale = 0x1p-11});
         generate(generated.scales,
                  GenerationRecipe::realOnly(scaleComponent, seed(operand, batch, true)),
                  Permutation::identity(generated.scales.shape().rank()),

@@ -18,122 +18,84 @@ namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace roc::hostnumerics::python_bindings {
+namespace {
+GenerationRecipe::Value generationValue(nb::handle value) {
+    nb::object scalar;
+    if (!PyLong_Check(value.ptr()) && !PyFloat_Check(value.ptr())) {
+        scalar = numpyScalarValue(value);
+        if (!scalar.is_valid()) throw nb::type_error("Expected a real Python or NumPy number.");
+        value = scalar;
+    }
+    return std::visit([](auto number) { return GenerationRecipe::Value(number); },
+                      pythonRealNumber(value));
+}
+}  // namespace
+
 void registerGenerationBindings(nb::module_& module) {
-    nb::class_<BinomialHalfGenerationParameters>(module, "BinomialHalfGenerationParameters")
-        .def(nb::init<uint32_t>(), "trials"_a)
-        .def_rw("trials", &BinomialHalfGenerationParameters::trials);
-
-    nb::class_<ConstantGenerationParameters>(module, "ConstantGenerationParameters",
-                                             "One numerical value for constant generation.")
-        .def(nb::init<double>(), "value"_a)
-        .def_rw("value", &ConstantGenerationParameters::value);
-
-    nb::class_<ChoiceGenerationParameters>(
-        module, "ChoiceGenerationParameters",
-        "Candidate values; repeated entries increase selection frequency.")
-        .def(nb::init<std::vector<double>>(), "values"_a)
-        .def_rw("values", &ChoiceGenerationParameters::values);
-
-    nb::class_<UniformIntegerGenerationParameters>(module, "UniformIntegerGenerationParameters",
-                                                   "Inclusive integer generation bounds.")
-        .def(nb::init<int, int>(), "lower"_a, "upper"_a)
-        .def_rw("lower", &UniformIntegerGenerationParameters::lower)
-        .def_rw("upper", &UniformIntegerGenerationParameters::upper);
-
-    nb::class_<UniformRealGenerationParameters>(module, "UniformRealGenerationParameters",
-                                                "Numerical bounds for uniform real generation.")
-        .def(nb::init<double, double>(), "lower"_a, "upper"_a)
-        .def_rw("lower", &UniformRealGenerationParameters::lower)
-        .def_rw("upper", &UniformRealGenerationParameters::upper);
-
-    nb::class_<NormalGenerationParameters>(module, "NormalGenerationParameters",
-                                           "Mean and standard deviation for normal generation.")
-        .def(nb::init<double, double>(), "mean"_a, "standard_deviation"_a)
-        .def_rw("mean", &NormalGenerationParameters::mean)
-        .def_rw("standard_deviation", &NormalGenerationParameters::standardDeviation);
-
-    nb::class_<DimensionGenerationParameters>(module, "DimensionGenerationParameters",
-                                              "Zero-based tensor dimension.")
-        .def(nb::init<size_t>(), "dimension"_a)
-        .def_rw("dimension", &DimensionGenerationParameters::dimension);
-
-    nb::class_<AffineIndexRemainderGenerationParameters>(
-        module, "AffineIndexRemainderGenerationParameters",
-        "Signed affine coordinate expression and positive remainder divisor.")
-        .def(nb::init<std::vector<int64_t>, int64_t, int64_t>(), "dimension_coefficients"_a,
-             "offset"_a, "positive_divisor"_a)
-        .def_rw("dimension_coefficients",
-                &AffineIndexRemainderGenerationParameters::dimensionCoefficients)
-        .def_rw("offset", &AffineIndexRemainderGenerationParameters::offset)
-        .def_rw("positive_divisor", &AffineIndexRemainderGenerationParameters::positiveDivisor);
-
-    nb::class_<RandomEncodedExponentGenerationParameters>(
-        module, "RandomEncodedExponentGenerationParameters",
-        "Inclusive unbiased exponent bounds and optional source encoding.")
-        .def(nb::init<int, int, std::optional<ScalarType>>(), "lower_unbiased_exponent"_a,
-             "upper_unbiased_exponent"_a, "source_type"_a)
-        .def_rw("lower_unbiased_exponent",
-                &RandomEncodedExponentGenerationParameters::lowerUnbiasedExponent)
-        .def_rw("upper_unbiased_exponent",
-                &RandomEncodedExponentGenerationParameters::upperUnbiasedExponent)
-        .def_rw("source_type", &RandomEncodedExponentGenerationParameters::sourceType);
-
-    nb::class_<RawConstantGenerationParameters>(module, "RawConstantGenerationParameters",
-                                                "Low destination storage bits to write.")
-        .def(nb::init<uint64_t>(), "bits"_a)
-        .def_rw("bits", &RawConstantGenerationParameters::bits);
-
-    nb::class_<GenerationAffineValueParameters>(
-        module, "GenerationAffineValueParameters",
-        "Numerical postprocessing as generated_value * scale + offset.")
-        .def(nb::init<double, double>(), "scale"_a, "offset"_a)
-        .def_rw("scale", &GenerationAffineValueParameters::scale)
-        .def_rw("offset", &GenerationAffineValueParameters::offset);
-
-    nb::class_<AlternatingSignGenerationParameters>(
-        module, "AlternatingSignGenerationParameters",
-        "Dimensions whose coordinate parity controls the generated sign.")
-        .def(nb::init<std::vector<size_t>, bool>(), "dimensions"_a, "negative_when_odd"_a)
-        .def_rw("dimensions", &AlternatingSignGenerationParameters::dimensions)
-        .def_rw("negative_when_odd", &AlternatingSignGenerationParameters::negativeWhenOdd);
-
+    using Component = GenerationRecipe::Component;
     auto recipe = nb::class_<GenerationRecipe>(
         module, "GenerationRecipe",
         "Immutable typed recipe. Construct it with real_only, replicated, or cartesian.");
 
-    nb::class_<GenerationRecipe::Component>(
-        recipe, "Component", "Immutable scalar generator; modifiers return a new component.")
-        .def("with_absolute_transform", &GenerationRecipe::Component::withAbsoluteTransform)
-        .def("with_sine_transform", &GenerationRecipe::Component::withSineTransform)
-        .def("with_cosine_transform", &GenerationRecipe::Component::withCosineTransform)
-        .def("with_exp2_transform", &GenerationRecipe::Component::withExp2Transform)
-        .def("with_affine_value_mapping", &GenerationRecipe::Component::withAffineValueMapping,
-             "parameters"_a)
-        .def("with_alternating_sign", &GenerationRecipe::Component::withAlternatingSign,
-             "parameters"_a)
-        .def("with_zero_outside_main_diagonal",
-             &GenerationRecipe::Component::withZeroOutsideMainDiagonal);
+    nb::class_<Component>(recipe, "Component",
+                          "An immutable scalar generator. Transforms run in call order.")
+        .def("abs", &Component::abs)
+        .def("sin", &Component::sin)
+        .def("cos", &Component::cos)
+        .def("exp2", &Component::exp2)
+        .def(
+            "affine",
+            [](const Component& self, double scale, double offset) {
+                return self.affine({scale, offset});
+            },
+            "scale"_a = 1.0, "offset"_a = 0.0)
+        .def(
+            "with_alternating_sign",
+            [](const Component& self, std::vector<size_t> dimensions, bool negativeWhenOdd) {
+                return self.withAlternatingSign({std::move(dimensions), negativeWhenOdd});
+            },
+            "dimensions"_a, "negative_when_odd"_a)
+        .def("on_diagonal", &Component::onDiagonal, "first_axis"_a, "second_axis"_a);
 
-    recipe.def_static("zero", &GenerationRecipe::zero)
-        .def_static("constant", &GenerationRecipe::constant, "parameters"_a)
-        .def_static("choice", &GenerationRecipe::choice, "parameters"_a)
-        .def_static("uniform_integer", &GenerationRecipe::uniformInteger, "parameters"_a)
-        .def_static("absolute_uniform_integer", &GenerationRecipe::absoluteUniformInteger,
-                    "parameters"_a)
-        .def_static("uniform_real", &GenerationRecipe::uniformReal, "parameters"_a)
-        .def_static("normal", &GenerationRecipe::normal, "parameters"_a)
-        .def_static("binomial_half", &GenerationRecipe::binomialHalf, "parameters"_a)
-        .def_static("sine", &GenerationRecipe::sine)
-        .def_static("cosine", &GenerationRecipe::cosine)
-        .def_static("absolute_sine", &GenerationRecipe::absoluteSine)
-        .def_static("absolute_cosine", &GenerationRecipe::absoluteCosine)
+    recipe
+        .def_static(
+            "constant",
+            [](nb::handle value) { return GenerationRecipe::constant(generationValue(value)); },
+            "value"_a)
+        .def_static(
+            "choice",
+            [](nb::iterable values) {
+                std::vector<GenerationRecipe::Value> candidates;
+                for (nb::handle value : values) candidates.push_back(generationValue(value));
+                return GenerationRecipe::choice(std::move(candidates));
+            },
+            "values"_a, "Sample from the given values. Repeated entries increase their weight.")
+        .def_static(
+            "uniform_integer",
+            [](int lower, int upper) { return GenerationRecipe::uniformInteger({lower, upper}); },
+            "lower"_a, "upper"_a)
+        .def_static(
+            "uniform_real",
+            [](double lower, double upper) {
+                return GenerationRecipe::uniformReal({lower, upper});
+            },
+            "lower"_a, "upper"_a)
+        .def_static(
+            "normal",
+            [](double mean, double standardDeviation) {
+                return GenerationRecipe::normal({mean, standardDeviation});
+            },
+            "mean"_a, "standard_deviation"_a)
+        .def_static("binomial_half", &GenerationRecipe::binomialHalf, "trials"_a)
         .def_static("serial_index", &GenerationRecipe::serialIndex)
-        .def_static("serial_dimension", &GenerationRecipe::serialDimension, "parameters"_a)
-        .def_static("affine_index_remainder", &GenerationRecipe::affineIndexRemainder,
-                    "parameters"_a)
-        .def_static("identity", &GenerationRecipe::identity)
-        .def_static("checkerboard_uniform_integer", &GenerationRecipe::checkerboardUniformInteger,
-                    "parameters"_a)
+        .def_static("serial_dimension", &GenerationRecipe::serialDimension, "dimension"_a)
+        .def_static(
+            "affine_index_remainder",
+            [](std::vector<int64_t> coefficients, int64_t offset, int64_t divisor) {
+                return GenerationRecipe::affineIndexRemainder(
+                    {std::move(coefficients), offset, divisor});
+            },
+            "dimension_coefficients"_a, "offset"_a, "positive_divisor"_a)
         .def_static("type_maximum", &GenerationRecipe::typeMaximum)
         .def_static("type_lowest", &GenerationRecipe::typeLowest)
         .def_static("type_denormal_minimum", &GenerationRecipe::typeDenormalMinimum)
@@ -141,15 +103,23 @@ void registerGenerationBindings(nb::module_& module) {
         .def_static("type_nan", &GenerationRecipe::typeNaN)
         .def_static("type_infinity", &GenerationRecipe::typeInfinity)
         .def_static("type_negative_infinity", &GenerationRecipe::typeNegativeInfinity)
-        .def_static("type_negative_zero", &GenerationRecipe::typeNegativeZero)
         .def_static("uniform_type_range", &GenerationRecipe::uniformTypeRange)
-        .def_static("random_encoded_exponent", &GenerationRecipe::randomEncodedExponent,
-                    "parameters"_a)
-        .def_static("raw_constant", &GenerationRecipe::rawConstant, "parameters"_a)
-        .def_static("uniform_raw_integer", &GenerationRecipe::uniformRawInteger, "parameters"_a)
+        .def_static(
+            "random_encoded_exponent",
+            [](int lower, int upper, std::optional<ScalarType> source) {
+                return GenerationRecipe::randomEncodedExponent({lower, upper, source});
+            },
+            "lower_unbiased_exponent"_a, "upper_unbiased_exponent"_a, "source_type"_a = nb::none())
+        .def_static("raw_constant", &GenerationRecipe::rawConstant, "bits"_a)
+        .def_static(
+            "uniform_raw_integer",
+            [](int lower, int upper) {
+                return GenerationRecipe::uniformRawInteger({lower, upper});
+            },
+            "lower"_a, "upper"_a)
         .def_static("uniform_finite_encoded_value", &GenerationRecipe::uniformFiniteEncodedValue)
         .def_static("random_raw_bits", &GenerationRecipe::randomRawBits)
-        .def_static("raw_serial_dimension", &GenerationRecipe::rawSerialDimension, "parameters"_a)
+        .def_static("raw_serial_dimension", &GenerationRecipe::rawSerialDimension, "dimension"_a)
         .def_static("real_only", &GenerationRecipe::realOnly, "component"_a, "seed"_a)
         .def_static("replicated", &GenerationRecipe::replicated, "component"_a, "seed"_a)
         .def_static("cartesian", &GenerationRecipe::cartesian, "real"_a, "imaginary"_a, "seed"_a)

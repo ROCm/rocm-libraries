@@ -241,9 +241,8 @@ TEST(ReferenceMXGemm, ComputesScaledFP8Gemm)
     std::vector<E8>     mxsa(problem.mxsa().totalAllocatedElements());
     std::vector<E8>     mxsb(problem.mxsb().totalAllocatedElements());
 
-    const auto binaryValues = roc::hostnumerics::GenerationRecipe::choice({.values = {-1.0, 1.0}});
-    const auto scaleValues
-        = roc::hostnumerics::GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}});
+    const auto binaryValues = roc::hostnumerics::GenerationRecipe::choice({-1.0, 1.0});
+    const auto scaleValues  = roc::hostnumerics::GenerationRecipe::choice({1.0, 2.0, 4.0});
     generateValues(a, roc::hostnumerics::ScalarType::Float8E4M3, binaryValues, 12345, 0);
     generateValues(b, roc::hostnumerics::ScalarType::Float8E4M3, binaryValues, 12345, 1);
     generateValues(mxsa, roc::hostnumerics::ScalarType::E8M0Zero, scaleValues, 12345, 2);
@@ -290,11 +289,10 @@ TEST(ReferenceMXGemm, ComputesScaledFP8GemmWithBetaAndBias)
     std::vector<E8>     mxsa(problem.mxsa().totalAllocatedElements());
     std::vector<E8>     mxsb(problem.mxsb().totalAllocatedElements());
 
-    const auto binaryValues = roc::hostnumerics::GenerationRecipe::choice({.values = {-1.0, 1.0}});
-    const auto scaleValues
-        = roc::hostnumerics::GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}});
-    const auto cValues    = roc::hostnumerics::GenerationRecipe::constant({.value = 0.25});
-    const auto biasValues = roc::hostnumerics::GenerationRecipe::constant({.value = 0.5});
+    const auto binaryValues = roc::hostnumerics::GenerationRecipe::choice({-1.0, 1.0});
+    const auto scaleValues  = roc::hostnumerics::GenerationRecipe::choice({1.0, 2.0, 4.0});
+    const auto cValues      = roc::hostnumerics::GenerationRecipe::constant(0.25);
+    const auto biasValues   = roc::hostnumerics::GenerationRecipe::constant(0.5);
     generateValues(a, roc::hostnumerics::ScalarType::Float8E4M3, binaryValues, 54321, 0);
     generateValues(b, roc::hostnumerics::ScalarType::Float8E4M3, binaryValues, 54321, 1);
     generateValues(mxsa, roc::hostnumerics::ScalarType::E8M0Zero, scaleValues, 54321, 2);
@@ -351,9 +349,8 @@ TEST(ReferenceMXGemm, FreeTileScalesMatchReplicatedPerRowScales)
     std::vector<Float8> a(M * K);
     std::vector<Float8> b(K * N);
     std::vector<float>  c(M * N, 0.0f);
-    const auto binaryValues = roc::hostnumerics::GenerationRecipe::choice({.values = {-1.0, 1.0}});
-    const auto scaleValues
-        = roc::hostnumerics::GenerationRecipe::choice({.values = {1.0, 2.0, 4.0, 8.0}});
+    const auto          binaryValues = roc::hostnumerics::GenerationRecipe::choice({-1.0, 1.0});
+    const auto scaleValues = roc::hostnumerics::GenerationRecipe::choice({1.0, 2.0, 4.0, 8.0});
     generateValues(a, roc::hostnumerics::ScalarType::Float8E4M3, binaryValues, 2024, 0);
     generateValues(b, roc::hostnumerics::ScalarType::Float8E4M3, binaryValues, 2024, 1);
 
@@ -425,9 +422,8 @@ TEST(ReferenceMXGemm, Block128HandlesPartialFinalBlock)
     std::vector<float>  d(M * N, 0.0f);
     std::vector<E8>     mxsa(problem.mxsa().totalAllocatedElements());
     std::vector<E8>     mxsb(problem.mxsb().totalAllocatedElements());
-    const auto binaryValues = roc::hostnumerics::GenerationRecipe::choice({.values = {-1.0, 1.0}});
-    const auto scaleValues
-        = roc::hostnumerics::GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}});
+    const auto          binaryValues = roc::hostnumerics::GenerationRecipe::choice({-1.0, 1.0});
+    const auto          scaleValues  = roc::hostnumerics::GenerationRecipe::choice({1.0, 2.0, 4.0});
     generateValues(a, roc::hostnumerics::ScalarType::Float8E4M3, binaryValues, 77, 0);
     generateValues(b, roc::hostnumerics::ScalarType::Float8E4M3, binaryValues, 77, 1);
     generateValues(mxsa, roc::hostnumerics::ScalarType::E8M0Zero, scaleValues, 77, 2);

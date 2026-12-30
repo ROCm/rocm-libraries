@@ -193,7 +193,7 @@ TEST(PreparedIteration, SelectedRunsFoldOnlyAxesSharedByAllLayouts) {
 
 TEST(PreparedIteration, AffinePrefixOverflowFailsBeforeAnyOutputWrite) {
     Tensor tensor(ScalarType::Float32, Shape{2, 2});
-    generate(tensor, GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 7.0}), 0),
+    generate(tensor, GenerationRecipe::realOnly(GenerationRecipe::constant(7.0), 0),
              Permutation::identity(2));
     const auto recipe =
         GenerationRecipe::realOnly(GenerationRecipe::affineIndexRemainder({
@@ -239,7 +239,7 @@ TEST(PreparedIteration, ElementwiseSelectionUsesPermutationAndRejectsInvalidEmpt
     const Tensor one = Tensor::scalar(ScalarType::Float32, 1.0f, truncateAndWrap);
     const Permutation order{1, 0, 2};
     const auto check = [&](const auto& selection) {
-        generate(output, GenerationRecipe::realOnly(GenerationRecipe::constant({.value = -7}), 0),
+        generate(output, GenerationRecipe::realOnly(GenerationRecipe::constant(-7), 0),
                  Permutation::identity(shape.rank()));
         addInto(input, one, output, ScalarType::Float32, selection, order);
         std::set<size_t> selected;

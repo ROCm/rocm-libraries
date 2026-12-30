@@ -2793,7 +2793,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                        || sequence
                               == hipblaslt::hostnumerics::initialization::OperandSequence::ScaleB))
                     return roc::hostnumerics::GenerationRecipe::realOnly(
-                        roc::hostnumerics::GenerationRecipe::constant({.value = 0.5}), 0);
+                        roc::hostnumerics::GenerationRecipe::constant(0.5), 0);
                 const auto scalar = hipblaslt::hostnumerics::scalarType(type);
                 const auto seed   = initializationSeed(sequence);
                 if(small)
@@ -2801,7 +2801,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                     return roc::hostnumerics::GenerationRecipe::realOnly(
                         roc::hostnumerics::GenerationRecipe::uniformInteger(
                             {.lower = 1, .upper = 10})
-                            .withAffineValueMapping({.scale = 0.1}),
+                            .affine({.scale = 0.1}),
                         seed);
                 }
                 return hipblaslt::hostnumerics::initializationRecipe(
@@ -3418,7 +3418,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                                      Talpha,
                                      roc::hostnumerics::Layout::contiguousLastDimensionFastest({1}),
                                      roc::hostnumerics::GenerationRecipe::realOnly(
-                                         roc::hostnumerics::GenerationRecipe::zero(), 0));
+                                         roc::hostnumerics::GenerationRecipe::constant(0), 0));
 
             if(arg.scaleE)
                 initializeHostTensor(

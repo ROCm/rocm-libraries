@@ -765,7 +765,7 @@ TEST(HostNumericsDataInitializationBridge, RuntimeDispatchSupportsEveryFp8Encodi
         using namespace roc::hostnumerics;
         const Tensor value = generate(hipblaslt::hostnumerics::scalarType(type),
                                       Shape{1},
-                                      GenerationRecipe::realOnly(GenerationRecipe::zero(), 0),
+                                      GenerationRecipe::realOnly(GenerationRecipe::constant(0), 0),
                                       roc::hostnumerics::Permutation::identity(1));
         EXPECT_EQ(value.rawEncodedBackingStorage().front(), std::byte{0})
             << "hipDataType=" << static_cast<int>(type);
@@ -2199,7 +2199,7 @@ TEST(HostNumericsDataInitializationBridge, MatmulValidationAcceptsScalarVectorAn
         const Tensor expected
             = generate(ScalarType::Float32,
                        shape,
-                       GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}), 0),
+                       GenerationRecipe::realOnly(GenerationRecipe::constant(1.0), 0),
                        roc::hostnumerics::Permutation::identity(shape.rank()));
         MatmulValidationCase testCase;
         testCase.outputs.emplace_back(expected, expected.deepCopy());

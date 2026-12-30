@@ -477,10 +477,9 @@ namespace
     roc::hostnumerics::Tensor generateLargeE4m3Operand(size_t elementCount, uint64_t seed)
     {
         using namespace roc::hostnumerics;
-        const auto recipe
-            = GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = 8, .upper = 14})
-                                             .withAffineValueMapping({.scale = 32.0}),
-                                         seed);
+        const auto recipe = GenerationRecipe::realOnly(
+            GenerationRecipe::uniformInteger({.lower = 8, .upper = 14}).affine({.scale = 32.0}),
+            seed);
         return generate(ScalarType::Float8E4M3,
                         Shape{elementCount},
                         recipe,
@@ -733,7 +732,7 @@ namespace
                 // keeps the row-uniformity assertion meaningful.
                 using namespace roc::hostnumerics;
                 const auto recipe
-                    = GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 0.125}), 0);
+                    = GenerationRecipe::realOnly(GenerationRecipe::constant(0.125), 0);
                 const auto bias      = generate(hostnumericsOperandType(m_problem.biasType),
                                            Shape{static_cast<size_t>(m)},
                                            recipe,

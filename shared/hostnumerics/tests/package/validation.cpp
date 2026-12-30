@@ -75,14 +75,13 @@ TEST(Package, Operations) {
 
     Tensor generated =
         generate(ScalarType::Float32, Shape{4},
-                 GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {-2.0, 3.0}}), 17),
+                 GenerationRecipe::realOnly(GenerationRecipe::choice({-2.0, 3.0}), 17),
                  Permutation::identity(1));
     for (size_t index = 0; index < generated.elementCount(); ++index) {
         const float value = generated.loadAs<float>({index}, conversion);
         ASSERT_FALSE((value != -2.0f && value != 3.0f));
     }
-    generateAt(generated, 2,
-               GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 11.0}), 0),
+    generateAt(generated, 2, GenerationRecipe::realOnly(GenerationRecipe::constant(11.0), 0),
                Permutation::identity(1));
     ASSERT_FALSE((generated.loadAs<float>({2}, conversion) != 11.0f));
 

@@ -273,14 +273,12 @@ class ComplexLowPrecisionTests(unittest.TestCase):
 
     def test_generation_rounds_complex_fp32_generation(self):
         order = hv.Permutation.identity(2)
-        normal = hv.GenerationRecipe.normal(hv.NormalGenerationParameters(0.0, 2.0))
-        uniform = hv.GenerationRecipe.uniform_real(
-            hv.UniformRealGenerationParameters(-3.0, 3.0)
-        )
+        normal = hv.GenerationRecipe.normal(0.0, 2.0)
+        uniform = hv.GenerationRecipe.uniform_real(-3.0, 3.0)
         recipes = {
             "real only": hv.GenerationRecipe.real_only(normal, seed=3),
             "replicated": hv.GenerationRecipe.replicated(
-                hv.GenerationRecipe.sine(), seed=3
+                hv.GenerationRecipe.serial_index().sin(), seed=3
             ),
             "cartesian": hv.GenerationRecipe.cartesian(uniform, normal, seed=3),
         }

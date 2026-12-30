@@ -24,7 +24,7 @@ TEST(Operations, GenerationAndComparison) {
     using namespace roc::hostnumerics;
 
     const GenerationRecipe binaryGeneration =
-        GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {-1.0, 1.0}}), 42);
+        GenerationRecipe::realOnly(GenerationRecipe::choice({-1.0, 1.0}), 42);
     Tensor a(ScalarType::Float32, Shape{32});
     Tensor b(ScalarType::Float32, Shape{32});
     generate(a, binaryGeneration, Permutation::identity(1));

@@ -299,9 +299,9 @@ TEST(MxGeneration, Behavior) {
     }
 
     const std::array<GenerationRecipe::Component, 15> deterministicRecipes{
-        GenerationRecipe::identity(),
-        GenerationRecipe::constant({.value = 1.0}),
-        GenerationRecipe::zero(),
+        GenerationRecipe::constant(1).onDiagonal(0, 1),
+        GenerationRecipe::constant(1.0),
+        GenerationRecipe::constant(0),
         GenerationRecipe::affineIndexRemainder(
             {.dimensionCoefficients = {67, 1}, .positiveDivisor = 256}),
         GenerationRecipe::affineIndexRemainder(
@@ -310,16 +310,14 @@ TEST(MxGeneration, Behavior) {
             {.dimensionCoefficients = {0, 1}, .positiveDivisor = 256}),
         GenerationRecipe::affineIndexRemainder(
             {.dimensionCoefficients = {1, 1}, .positiveDivisor = 2})
-            .withAffineValueMapping({.scale = -1.0, .offset = 1.0}),
-        GenerationRecipe::serialDimension({.dimension = 0})
-            .withAffineValueMapping({.scale = 1.0, .offset = 1.0})
-            .withZeroOutsideMainDiagonal(),
-        GenerationRecipe::constant({.value = 2.0}),
-        GenerationRecipe::constant({.value = -1.0}),
+            .affine({.scale = -1.0, .offset = 1.0}),
+        GenerationRecipe::serialDimension(0).affine({.scale = 1.0, .offset = 1.0}).onDiagonal(0, 1),
+        GenerationRecipe::constant(2.0),
+        GenerationRecipe::constant(-1.0),
         GenerationRecipe::typeMaximum(),
         GenerationRecipe::typeDenormalMinimum(),
         GenerationRecipe::typeDenormalMaximum(),
-        GenerationRecipe::constant({.value = std::numeric_limits<double>::quiet_NaN()}),
+        GenerationRecipe::constant(std::numeric_limits<double>::quiet_NaN()),
         GenerationRecipe::uniformInteger({.lower = -4, .upper = 4}),
     };
     for (size_t recipeIndex = 0; recipeIndex < deterministicRecipes.size(); ++recipeIndex) {
@@ -354,8 +352,8 @@ TEST(MxGeneration, Behavior) {
                 "MX explicit unity-scale generation mismatch.");
     checkReference(explicitScale, explicitlyScaled);
 
-    MxCase zeroScale(Shape{8, 2}, MxDataGeneration::quantize(
-                                      GenerationRecipe::realOnly(GenerationRecipe::zero(), 0)));
+    MxCase zeroScale(Shape{8, 2}, MxDataGeneration::quantize(GenerationRecipe::realOnly(
+                                      GenerationRecipe::constant(0), 0)));
     zeroScale.dataType = ScalarType::Float4E2M1;
     zeroScale.scaleType = ScalarType::E8M0Zero;
     zeroScale.blockAxis = 0;
@@ -441,7 +439,7 @@ TEST(MxGeneration, Behavior) {
     stochasticCases.push_back(
         stochasticCase(GenerationRecipe::uniformReal(
                            {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
-                           .withCosineTransform(),
+                           .cos(),
                        MxDataQuantization::Nearest, std::nullopt, MxScaleGenerationMode::Derived));
     stochasticCases.push_back(
         stochasticCase(GenerationRecipe::normal({.mean = 0.0, .standardDeviation = 1.25}),
@@ -469,8 +467,7 @@ TEST(MxGeneration, Behavior) {
     auto refreshed = generateMx(stochasticCases.front());
     const Tensor original = refreshed.dequantize();
     const Tensor snapshot = original.deepCopy();
-    generate(refreshed.scales,
-             GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 2.0}), 0),
+    generate(refreshed.scales, GenerationRecipe::realOnly(GenerationRecipe::constant(2.0), 0),
              Permutation::identity(refreshed.scales.shape().rank()));
     const auto decoded = refreshed.dequantize();
     refreshed.data.shape().forEachCoordinateLastDimensionFastest(

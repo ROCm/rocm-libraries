@@ -16,9 +16,7 @@ class MxTests(unittest.TestCase):  # noqa: F405
         )
         data_generation = hv.MxDataGeneration.quantize(
             hv.GenerationRecipe.real_only(
-                hv.GenerationRecipe.uniform_real(
-                    hv.UniformRealGenerationParameters(-1, 1)
-                ),
+                hv.GenerationRecipe.uniform_real(-1, 1),
                 seed=0,
             )
         )
@@ -37,9 +35,7 @@ class MxTests(unittest.TestCase):  # noqa: F405
             with self.subTest(dimensions=dimensions, block_axis=block_axis):
                 data_generation = hv.MxDataGeneration.preserve_range(
                     hv.GenerationRecipe.real_only(
-                        hv.GenerationRecipe.uniform_real(
-                            hv.UniformRealGenerationParameters(-1, 1)
-                        ),
+                        hv.GenerationRecipe.uniform_real(-1, 1),
                         seed=0,
                     ),
                     hv.MxRepresentedValueRange(-1, 1),
@@ -91,9 +87,7 @@ class MxTests(unittest.TestCase):  # noqa: F405
                 seed = 12345
                 data_generation = hv.MxDataGeneration.preserve_range(
                     hv.GenerationRecipe.real_only(
-                        hv.GenerationRecipe.uniform_real(
-                            hv.UniformRealGenerationParameters(minimum, maximum)
-                        ),
+                        hv.GenerationRecipe.uniform_real(minimum, maximum),
                         seed=seed,
                     ),
                     hv.MxRepresentedValueRange(minimum, maximum),
@@ -130,9 +124,7 @@ class MxTests(unittest.TestCase):  # noqa: F405
     def test_mx_scale_policy_is_independent_of_data_generation(self):
         data_generation = hv.MxDataGeneration.preserve_range(
             hv.GenerationRecipe.real_only(
-                hv.GenerationRecipe.uniform_real(
-                    hv.UniformRealGenerationParameters(-1.0, 1.0)
-                ),
+                hv.GenerationRecipe.uniform_real(-1.0, 1.0),
                 seed=0,
             ),
             hv.MxRepresentedValueRange(-1.0, 1.0),

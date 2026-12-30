@@ -219,15 +219,15 @@ namespace rocRoller::hostnumerics
                                                              .sourceType            = type}));
             }
             case DataInitializationMode::Identity:
-                return realOnly(GenerationRecipe::identity());
+                return realOnly(GenerationRecipe::constant(1).onDiagonal(0, 1));
             case DataInitializationMode::Ones:
-                return realOnly(GenerationRecipe::constant({.value = 1.0}));
+                return realOnly(GenerationRecipe::constant(1.0));
             case DataInitializationMode::Zeros:
-                return realOnly(GenerationRecipe::zero());
+                return realOnly(GenerationRecipe::constant(0));
             case DataInitializationMode::TrigonometricFromFloat:
                 return realOnly(GenerationRecipe::uniformReal(
                                     {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
-                                    .withCosineTransform());
+                                    .cos());
             case DataInitializationMode::NormalFromFloat:
                 return realOnly(GenerationRecipe::normal(
                     {.mean              = initialization.normalMean,
@@ -268,17 +268,17 @@ namespace rocRoller::hostnumerics
                 return MxDataGeneration::preserveGeneratedEncoding(
                     recipe(GenerationRecipe::uniformFiniteEncodedValue()));
             case DataInitializationMode::Identity:
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::identity()));
-            case DataInitializationMode::Ones:
                 return MxDataGeneration::quantize(
-                    recipe(GenerationRecipe::constant({.value = 1.0})));
+                    recipe(GenerationRecipe::constant(1).onDiagonal(0, 1)));
+            case DataInitializationMode::Ones:
+                return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(1.0)));
             case DataInitializationMode::Zeros:
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::zero()));
+                return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(0)));
             case DataInitializationMode::TrigonometricFromFloat:
                 return MxDataGeneration::quantize(
                     recipe(GenerationRecipe::uniformReal(
                                {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
-                               .withCosineTransform()));
+                               .cos()));
             case DataInitializationMode::NormalFromFloat:
                 return MxDataGeneration::quantize(recipe(GenerationRecipe::normal(
                     {.mean              = initialization.normalMean,

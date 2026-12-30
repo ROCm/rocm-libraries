@@ -119,9 +119,9 @@ namespace hipblaslt::hostnumerics
                                                            bool                   absolute = false)
         {
             GenerationRecipe::Component result = component == TrigonometricComponent::Sine
-                                                     ? GenerationRecipe::sine()
-                                                     : GenerationRecipe::cosine();
-            return absolute ? result.withAbsoluteTransform() : result;
+                                                     ? GenerationRecipe::serialIndex().sin()
+                                                     : GenerationRecipe::serialIndex().cos();
+            return absolute ? result.abs() : result;
         }
 
         GenerationRecipe randomIntegerRecipe(ScalarType                       type,
@@ -135,7 +135,7 @@ namespace hipblaslt::hostnumerics
             GenerationRecipe::Component component = [&] {
                 if(configuration.small)
                     return GenerationRecipe::uniformInteger({.lower = 1, .upper = 10})
-                        .withAffineValueMapping({.scale = 0.1});
+                        .affine({.scale = 0.1});
 
                 switch(type)
                 {
@@ -202,9 +202,8 @@ namespace hipblaslt::hostnumerics
 
                 GenerationRecipe::Component uniform = GenerationRecipe::uniformReal(
                     {.lower = hplLowerBound, .upper = hplUpperBound});
-                return configuration.positiveOnly || type == ScalarType::E5M3
-                           ? uniform.withAbsoluteTransform()
-                           : uniform;
+                return configuration.positiveOnly || type == ScalarType::E5M3 ? uniform.abs()
+                                                                              : uniform;
             }();
 
             if(configuration.alternating)
@@ -228,7 +227,7 @@ namespace hipblaslt::hostnumerics
 
                 GenerationRecipe::Component uniform
                     = GenerationRecipe::uniformReal({.lower = -6.0, .upper = 6.0});
-                return type == ScalarType::E5M3 ? uniform.withAbsoluteTransform() : uniform;
+                return type == ScalarType::E5M3 ? uniform.abs() : uniform;
             }();
             return bindComponentRecipe(type, std::move(component), complexPolicy, seed);
         }
@@ -330,13 +329,13 @@ namespace hipblaslt::hostnumerics
                 return MxDataGeneration::quantize(
                     recipe(GenerationRecipe::uniformReal(
                                {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
-                               .withCosineTransform()));
+                               .cos()));
             case hipblaslt_initialization::uniform_01:
                 return MxDataGeneration::preserveRange(
                     recipe(GenerationRecipe::uniformReal({.lower = 0.0, .upper = 1.0})),
                     {.lower = 0.0, .upper = 1.0});
             case hipblaslt_initialization::zero:
-                return MxDataGeneration::quantize(recipe(GenerationRecipe::zero()));
+                return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(0)));
             case hipblaslt_initialization::norm_dist:
                 return MxDataGeneration::quantize(recipe(GenerationRecipe::normal(
                     {.mean              = 0.0,
@@ -420,15 +419,15 @@ namespace hipblaslt::hostnumerics
             {
                 if(role == MatrixRole::A)
                     return GenerationRecipe::realOnly(
-                        GenerationRecipe::constant({.value = specialInitializationAValue}), 0);
+                        GenerationRecipe::constant(specialInitializationAValue), 0);
                 if(role == MatrixRole::B)
                     return GenerationRecipe::realOnly(
-                        GenerationRecipe::constant({.value = specialInitializationBValue}), 0);
+                        GenerationRecipe::constant(specialInitializationBValue), 0);
                 return GenerationRecipe::realOnly(
                     GenerationRecipe::uniformInteger({.lower = 1, .upper = 10}), seed);
             }
             case hipblaslt_initialization::zero:
-                return GenerationRecipe::realOnly(GenerationRecipe::zero(), 0);
+                return GenerationRecipe::realOnly(GenerationRecipe::constant(0), 0);
             case hipblaslt_initialization::norm_dist:
                 return normalRecipe(type, ComplexGenerationPolicy::RealOnly, seed);
             case hipblaslt_initialization::norm_dist_one_special:
@@ -460,15 +459,15 @@ namespace hipblaslt::hostnumerics
                         "hipBLASLt FP16 accumulator probe requires Float16 storage.");
                 if(role == MatrixRole::A)
                     return GenerationRecipe::realOnly(
-                        GenerationRecipe::constant(
-                            {.value = maximumFiniteFloat16Value - fp16AccumulatorProbeStep}),
+                        GenerationRecipe::constant(maximumFiniteFloat16Value
+                                                   - fp16AccumulatorProbeStep),
                         0);
                 if(role == MatrixRole::B)
                     return GenerationRecipe::realOnly(
-                        GenerationRecipe::constant({.value = 2.0})
-                            .withAlternatingSign({.dimensions = {0}, .negativeWhenOdd = true}),
+                        GenerationRecipe::constant(2.0).withAlternatingSign(
+                            {.dimensions = {0}, .negativeWhenOdd = true}),
                         0);
-                return GenerationRecipe::realOnly(GenerationRecipe::zero(), 0);
+                return GenerationRecipe::realOnly(GenerationRecipe::constant(0), 0);
             }
             case hipblaslt_initialization::inf:
                 if(!supportsExplicitFloatingSentinel(type))
@@ -479,7 +478,7 @@ namespace hipblaslt::hostnumerics
                 if(!supportsExplicitFloatingSentinel(type))
                     throw std::runtime_error("hipBLASLt negative-zero initialization requires "
                                              "an ordinary floating type.");
-                return sentinelRecipe(GenerationRecipe::typeNegativeZero(), complexOutput);
+                return sentinelRecipe(GenerationRecipe::constant(-0.0), complexOutput);
             case hipblaslt_initialization::neg_inf:
                 if(!supportsExplicitFloatingSentinel(type))
                     throw std::runtime_error("hipBLASLt negative-infinity initialization "
@@ -512,7 +511,7 @@ namespace hipblaslt::hostnumerics
                     "Sparse-K initialization requires a matrix with an optional batch axis.");
 
             generate(destination,
-                     GenerationRecipe::realOnly(GenerationRecipe::zero(), 0),
+                     GenerationRecipe::realOnly(GenerationRecipe::constant(0), 0),
                      roc::hostnumerics::Permutation::identity(shape.rank()));
             const size_t kExtent = shape[reductionAxis];
             if(kExtent == 0)
@@ -557,7 +556,7 @@ namespace hipblaslt::hostnumerics
             if(role == MatrixRole::C)
             {
                 generate(destination,
-                         GenerationRecipe::realOnly(GenerationRecipe::zero(), 0),
+                         GenerationRecipe::realOnly(GenerationRecipe::constant(0), 0),
                          roc::hostnumerics::Permutation::identity(destination.shape().rank()));
                 return;
             }
@@ -579,7 +578,7 @@ namespace hipblaslt::hostnumerics
             if(role == MatrixRole::A)
             {
                 generate(destination,
-                         GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}), 0),
+                         GenerationRecipe::realOnly(GenerationRecipe::constant(1.0), 0),
                          roc::hostnumerics::Permutation::identity(destination.shape().rank()));
                 return;
             }
@@ -713,10 +712,10 @@ namespace hipblaslt::hostnumerics
         {
             const uint64_t scaleSeed = hipblaslt::hostnumerics::initialization::seedForSequence(
                 seed, role == MatrixRole::A ? 0x41 : 0x42);
-            generate(generated.scales,
-                     GenerationRecipe::realOnly(
-                         GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}}), scaleSeed),
-                     roc::hostnumerics::Permutation::identity(generated.scales.shape().rank()));
+            generate(
+                generated.scales,
+                GenerationRecipe::realOnly(GenerationRecipe::choice({1.0, 2.0, 4.0}), scaleSeed),
+                roc::hostnumerics::Permutation::identity(generated.scales.shape().rank()));
         }
         return generated;
     }
@@ -796,9 +795,9 @@ namespace hipblaslt::hostnumerics
             return lowPrecisionRecipe(type, ComplexGenerationPolicy::Cartesian, seed);
         case hipblaslt_initialization::special:
             return GenerationRecipe::realOnly(
-                GenerationRecipe::constant({.value = specialInitializationAValue}), seed);
+                GenerationRecipe::constant(specialInitializationAValue), seed);
         case hipblaslt_initialization::zero:
-            return GenerationRecipe::realOnly(GenerationRecipe::zero(), seed);
+            return GenerationRecipe::realOnly(GenerationRecipe::constant(0), seed);
         case hipblaslt_initialization::norm_dist:
             return normalRecipe(type, ComplexGenerationPolicy::Cartesian, seed);
         case hipblaslt_initialization::uniform_01:
@@ -811,7 +810,7 @@ namespace hipblaslt::hostnumerics
         case hipblaslt_initialization::inf:
             return GenerationRecipe::realOnly(GenerationRecipe::typeInfinity(), seed);
         case hipblaslt_initialization::neg_zero:
-            return GenerationRecipe::realOnly(GenerationRecipe::typeNegativeZero(), seed);
+            return GenerationRecipe::realOnly(GenerationRecipe::constant(-0.0), seed);
         case hipblaslt_initialization::neg_inf:
             return GenerationRecipe::realOnly(GenerationRecipe::typeNegativeInfinity(), seed);
         case hipblaslt_initialization::nan:
@@ -878,10 +877,10 @@ namespace hipblaslt::hostnumerics
         {
             if(operand == initialization::OperandSequence::MatrixA)
                 return GenerationRecipe::realOnly(
-                    GenerationRecipe::constant({.value = specialInitializationAValue}), seed);
+                    GenerationRecipe::constant(specialInitializationAValue), seed);
             if(operand == initialization::OperandSequence::MatrixB)
                 return GenerationRecipe::realOnly(
-                    GenerationRecipe::constant({.value = specialInitializationBValue}), seed);
+                    GenerationRecipe::constant(specialInitializationBValue), seed);
             return hplRecipe(type, {.seed = seed});
         }
 

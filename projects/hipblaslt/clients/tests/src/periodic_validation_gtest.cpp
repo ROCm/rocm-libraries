@@ -106,11 +106,11 @@ namespace
                       ptrdiff_t      columnStride,
                       size_t         batchStride)
     {
-        auto storage = hn::generate(
-            type,
-            hn::Shape{batches * batchStride},
-            hn::GenerationRecipe::realOnly(hn::GenerationRecipe::constant({.value = 40}), 0),
-            hn::Permutation::identity(1));
+        auto storage
+            = hn::generate(type,
+                           hn::Shape{batches * batchStride},
+                           hn::GenerationRecipe::realOnly(hn::GenerationRecipe::constant(40), 0),
+                           hn::Permutation::identity(1));
         return storage.shareStorageWithLayout(hn::Layout(
             hn::Shape{batches, rows, cols}, {ptrdiff_t(batchStride), rowStride, columnStride}, 0));
     }

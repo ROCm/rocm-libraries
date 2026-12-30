@@ -80,14 +80,14 @@ namespace TensileLite::Client
             {
             case InitMode::Zero:
                 if(dataType == rocisa::DataType::E8)
-                    return realOnly(GenerationRecipe::rawConstant({.bits = 0}));
-                return realOnly(GenerationRecipe::zero());
+                    return realOnly(GenerationRecipe::rawConstant(0));
+                return realOnly(GenerationRecipe::constant(0));
             case InitMode::One:
-                return realOnly(GenerationRecipe::constant({.value = 1}));
+                return realOnly(GenerationRecipe::constant(1));
             case InitMode::Two:
-                return realOnly(GenerationRecipe::constant({.value = 2}));
+                return realOnly(GenerationRecipe::constant(2));
             case InitMode::NegOne:
-                return realOnly(GenerationRecipe::constant({.value = -1}));
+                return realOnly(GenerationRecipe::constant(-1));
             case InitMode::Max:
                 if(dataType == rocisa::DataType::BFloat16
                    || dataType == rocisa::DataType::ComplexBFloat16)
@@ -100,19 +100,19 @@ namespace TensileLite::Client
                 {
                     // Tensile uses 7.5 for this mode even though E3M2 has a
                     // larger finite range.
-                    return replicated(GenerationRecipe::constant({.value = 7.5}));
+                    return replicated(GenerationRecipe::constant(7.5));
                 }
                 return replicated(GenerationRecipe::typeMaximum());
             case InitMode::DenormMin:
                 if(dataType == rocisa::DataType::BFloat6)
                 {
-                    return replicated(GenerationRecipe::constant({.value = 0.125}));
+                    return replicated(GenerationRecipe::constant(0.125));
                 }
                 return replicated(GenerationRecipe::typeDenormalMinimum());
             case InitMode::DenormMax:
                 if(dataType == rocisa::DataType::BFloat6)
                 {
-                    return replicated(GenerationRecipe::constant({.value = 0.875}));
+                    return replicated(GenerationRecipe::constant(0.875));
                 }
                 return replicated(GenerationRecipe::typeDenormalMaximum());
             case InitMode::NaN:
@@ -143,7 +143,7 @@ namespace TensileLite::Client
                 if(dataType == rocisa::DataType::E5M3)
                 {
                     return cartesian(
-                        GenerationRecipe::absoluteUniformInteger({.lower = -3, .upper = 3}));
+                        GenerationRecipe::uniformInteger({.lower = -3, .upper = 3}).abs());
                 }
                 if(dataType == rocisa::DataType::Float4)
                 {
@@ -182,7 +182,7 @@ namespace TensileLite::Client
                 if(dataType == rocisa::DataType::E5M3)
                 {
                     return cartesian(
-                        GenerationRecipe::absoluteUniformInteger({.lower = -128, .upper = 128}));
+                        GenerationRecipe::uniformInteger({.lower = -128, .upper = 128}).abs());
                 }
                 if(dataType == rocisa::DataType::Int8 || dataType == rocisa::DataType::Int32
                    || dataType == rocisa::DataType::Int64)
@@ -206,7 +206,7 @@ namespace TensileLite::Client
                 if(!freeValue)
                     throw std::runtime_error(
                         "Free initialization requires an explicit scalar value.");
-                return realOnly(GenerationRecipe::constant({.value = *freeValue}));
+                return realOnly(GenerationRecipe::constant(*freeValue));
             case InitMode::SerialIdx:
                 return replicated(GenerationRecipe::serialIndex());
             case InitMode::SerialDim0:
@@ -214,32 +214,32 @@ namespace TensileLite::Client
                     throw std::runtime_error(
                         "Serial-dimension initialization requires a tensor descriptor.");
                 if(dataType == rocisa::DataType::Half)
-                    return realOnly(GenerationRecipe::rawSerialDimension({.dimension = 0}));
-                return replicated(GenerationRecipe::serialDimension({.dimension = 0}));
+                    return realOnly(GenerationRecipe::rawSerialDimension(0));
+                return replicated(GenerationRecipe::serialDimension(0));
             case InitMode::SerialDim1:
                 if(!problemDependent)
                     throw std::runtime_error(
                         "Serial-dimension initialization requires a tensor descriptor.");
                 if(dataType == rocisa::DataType::Half)
-                    return realOnly(GenerationRecipe::rawSerialDimension({.dimension = 1}));
-                return replicated(GenerationRecipe::serialDimension({.dimension = 1}));
+                    return realOnly(GenerationRecipe::rawSerialDimension(1));
+                return replicated(GenerationRecipe::serialDimension(1));
             case InitMode::Identity:
                 if(!problemDependent)
                     throw std::runtime_error(
                         "Identity initialization requires a tensor descriptor.");
-                return replicated(GenerationRecipe::identity());
+                return replicated(GenerationRecipe::constant(1).onDiagonal(0, 1));
             case InitMode::TrigSin:
             case InitMode::TrigIndSin:
-                return replicated(GenerationRecipe::sine());
+                return replicated(GenerationRecipe::serialIndex().sin());
             case InitMode::TrigCos:
             case InitMode::TrigIndCos:
-                return replicated(GenerationRecipe::cosine());
+                return replicated(GenerationRecipe::serialIndex().cos());
             case InitMode::TrigAbsSin:
             case InitMode::TrigIndAbsSin:
-                return replicated(GenerationRecipe::absoluteSine());
+                return replicated(GenerationRecipe::serialIndex().sin().abs());
             case InitMode::TrigAbsCos:
             case InitMode::TrigIndAbsCos:
-                return replicated(GenerationRecipe::absoluteCosine());
+                return replicated(GenerationRecipe::serialIndex().cos().abs());
             default:
                 throw std::runtime_error("Unsupported TensileLite initialization mode.");
             }
@@ -346,11 +346,10 @@ namespace TensileLite::Client
                        || key.semanticStream == stableDataInitializationStream("scaleB")))
                 {
                     hipblaslt::hostnumerics::maf::validateType(type);
-                    generate(
-                        destination,
-                        GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 0.5}), 0),
-                        roc::hostnumerics::Permutation::identity(destination.shape().rank()),
-                        hipblaslt::hostnumerics::maf::conversion());
+                    generate(destination,
+                             GenerationRecipe::realOnly(GenerationRecipe::constant(0.5), 0),
+                             roc::hostnumerics::Permutation::identity(destination.shape().rank()),
+                             hipblaslt::hostnumerics::maf::conversion());
                     return;
                 }
                 const size_t operand

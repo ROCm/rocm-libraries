@@ -19,8 +19,8 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         )
 
         complex_recipe = hv.GenerationRecipe.cartesian(
-            hv.GenerationRecipe.sine(),
-            hv.GenerationRecipe.cosine(),
+            hv.GenerationRecipe.serial_index().sin(),
+            hv.GenerationRecipe.serial_index().cos(),
             seed=0,
         )
         complex_values = hv.generate_tensor(
@@ -40,7 +40,9 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         identity = hv.generate_tensor(
             hv.ScalarType.Float32,
             [3, 4],
-            hv.GenerationRecipe.real_only(hv.GenerationRecipe.identity(), seed=0),
+            hv.GenerationRecipe.real_only(
+                hv.GenerationRecipe.constant(1).on_diagonal(0, 1), seed=0
+            ),
             hv.Permutation.identity(2),
         )
         np.testing.assert_array_equal(
@@ -48,9 +50,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         )
 
         seed = 19
-        random_component = hv.GenerationRecipe.uniform_integer(
-            hv.UniformIntegerGenerationParameters(lower=-3, upper=3)
-        )
+        random_component = hv.GenerationRecipe.uniform_integer(lower=-3, upper=3)
         random_recipe = hv.GenerationRecipe.cartesian(
             random_component,
             random_component,
@@ -95,9 +95,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         candidates = np.asarray([-6.0, -1.5, 0.0, 4.0], dtype=np.float32)
         seed = 37
         candidate_recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.choice(
-                hv.ChoiceGenerationParameters(values=candidates.tolist())
-            ),
+            hv.GenerationRecipe.choice(candidates.tolist()),
             seed=seed,
         )
         selected = hv.decode_to_numpy(
@@ -119,11 +117,11 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         ).reshape((2, 4), order="C")
         np.testing.assert_array_equal(selected, expected)
         with self.assertRaises(RuntimeError):
-            hv.GenerationRecipe.choice(hv.ChoiceGenerationParameters(values=[]))
+            hv.GenerationRecipe.choice([])
 
         point = hv.Tensor(hv.ScalarType.Float32, hv.Shape([2, 3, 2]))
         first_point_recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=9.0)),
+            hv.GenerationRecipe.constant(9.0),
             seed=0,
         )
         hv.generate_at(point, 3, first_point_recipe, hv.Permutation.identity(3))
@@ -132,7 +130,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         np.testing.assert_array_equal(hv.decode_to_numpy(point), expected_point)
 
         second_point_recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=7.0)),
+            hv.GenerationRecipe.constant(7.0),
             seed=0,
         )
         hv.generate_at(point, 3, second_point_recipe, hv.Permutation([2, 1, 0]))
@@ -144,14 +142,10 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             )
 
         affine_component = hv.GenerationRecipe.affine_index_remainder(
-            hv.AffineIndexRemainderGenerationParameters(
-                dimension_coefficients=[1, -1, 2],
-                offset=-2,
-                positive_divisor=5,
-            )
-        ).with_affine_value_mapping(
-            hv.GenerationAffineValueParameters(scale=1.0, offset=1.0)
-        )
+            dimension_coefficients=[1, -1, 2],
+            offset=-2,
+            positive_divisor=5,
+        ).affine(scale=1.0, offset=1.0)
         affine = hv.decode_to_numpy(
             hv.generate_tensor(
                 hv.ScalarType.Float32,
@@ -165,6 +159,82 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             numerator = -2 + index[0] - index[1] + 2 * index[2]
             expected_affine[index] = cxx_remainder(numerator, 5) + 1
         np.testing.assert_array_equal(affine, expected_affine)
+
+    def test_composed_transforms_follow_call_order_and_tensor_axes(self):
+        shape = [2, 3, 4]
+        order = hv.Permutation([1, 2, 0])
+        i = np.arange(24).reshape(3, 4, 2).transpose(2, 0, 1)
+        row, _, column = np.indices(shape)
+        source = hv.GenerationRecipe.serial_index().sin().abs()
+        masked = source.on_diagonal(0, 2)
+        for component, expected in (
+            (source, np.abs(np.sin(i))),
+            (masked.cos(), np.cos(np.where(row == column, np.abs(np.sin(i)), 0))),
+            (
+                source.cos().on_diagonal(0, 2),
+                np.where(row == column, np.cos(np.abs(np.sin(i))), 0),
+            ),
+            (
+                source.affine(offset=-2).abs().affine(scale=3),
+                3 * np.abs(np.abs(np.sin(i)) - 2),
+            ),
+        ):
+            recipe = hv.GenerationRecipe.real_only(component, 0)
+            tensor = hv.generate_tensor(hv.ScalarType.Float64, shape, recipe, order)
+            np.testing.assert_allclose(
+                np.reshape(tensor.values, shape), expected, rtol=2e-15, atol=2e-15
+            )
+            points = hv.Tensor(tensor.type, hv.Shape(shape))
+            for index in range(tensor.size):
+                hv.generate_at(points, index, recipe, order)
+            self.assertEqual(points.storage, tensor.storage)
+
+        invalid = hv.GenerationRecipe.real_only(source.on_diagonal(0, 3), 0)
+        with self.assertRaises(RuntimeError):
+            hv.generate_tensor(hv.ScalarType.Float64, shape, invalid, order)
+
+    def test_integer_literals_retain_low_bits_until_conversion(self):
+        order = hv.Permutation.identity(2)
+        seed = 37
+        for kind, value in (
+            (hv.ScalarType.Int64, -(2**53 + 1)),
+            (hv.ScalarType.UInt64, 2**64 - 1),
+            (hv.ScalarType.Int64, np.int64(-(2**63) + 1)),
+            (hv.ScalarType.UInt64, np.uint64(2**63 + 1)),
+        ):
+            literal = hv.GenerationRecipe.constant(value)
+            filled = hv.generate_tensor(
+                kind, [2, 2], hv.GenerationRecipe.real_only(literal, seed), order
+            )
+            self.assertEqual(filled.values, [int(value)] * 4)
+            recipe = hv.GenerationRecipe.real_only(literal.on_diagonal(0, 1), seed)
+            tensor = hv.generate_tensor(kind, [2, 2], recipe, order)
+            self.assertEqual(tensor.values, [int(value), 0, 0, int(value)])
+
+        values = [np.uint64(2**64 - 1), 2**53 + 1, -3, np.float32(2.5)]
+        recipe = hv.GenerationRecipe.real_only(
+            hv.GenerationRecipe.choice(values), seed
+        ).with_index_offset(11)
+        expected = [
+            int(values[counter_random(seed, 0, i + 11) % len(values)]) % 2**64
+            for i in range(24)
+        ]
+        for layout in (
+            hv.Layout(hv.Shape([3, 8]), [8, 1], 0),
+            hv.Layout(hv.Shape([3, 8]), [-1, 5], 2),
+        ):
+            result = hv.generate_tensor(hv.ScalarType.UInt64, layout, recipe, order)
+            self.assertEqual(result.values, expected)
+            points = hv.Tensor(result.type, layout)
+            for index in range(result.size):
+                hv.generate_at(points, index, recipe, order, CAST)
+            self.assertEqual(points.storage, result.storage)
+
+        for out_of_range in (-(2**63) - 1, 2**64):
+            with self.assertRaises(OverflowError):
+                hv.GenerationRecipe.constant(out_of_range)
+            with self.assertRaises(OverflowError):
+                hv.GenerationRecipe.choice([0, out_of_range])
 
     def test_type_derived_generation(self):
         maximum_recipe = hv.GenerationRecipe.real_only(
@@ -195,6 +265,22 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 np.testing.assert_array_equal(
                     observed, np.full(3, expected, dtype=observed.dtype)
                 )
+
+        for kind, dtype in (
+            (hv.ScalarType.UInt64, np.uint64),
+            (hv.ScalarType.Int64, np.int64),
+        ):
+            for source, expected in (
+                (hv.GenerationRecipe.type_maximum(), np.iinfo(dtype).max),
+                (hv.GenerationRecipe.type_lowest(), np.iinfo(dtype).min),
+            ):
+                result = hv.generate_tensor(
+                    kind,
+                    [],
+                    hv.GenerationRecipe.real_only(source, 0),
+                    hv.Permutation.identity(0),
+                )
+                self.assertEqual(result.item(), expected)
 
         fp4_denormal = hv.decode_to_numpy(
             hv.generate_tensor(
@@ -261,9 +347,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         )
 
         absolute_integer_recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.absolute_uniform_integer(
-                hv.UniformIntegerGenerationParameters(lower=-3, upper=3)
-            ),
+            hv.GenerationRecipe.uniform_integer(lower=-3, upper=3).abs(),
             seed=23,
         )
         unsigned_scale_values = hv.decode_to_numpy(
@@ -280,11 +364,9 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
 
         encoded_exponent_recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.random_encoded_exponent(
-                hv.RandomEncodedExponentGenerationParameters(
-                    lower_unbiased_exponent=-3,
-                    upper_unbiased_exponent=-1,
-                    source_type=hv.ScalarType.Float32,
-                )
+                lower_unbiased_exponent=-3,
+                upper_unbiased_exponent=-1,
+                source_type=hv.ScalarType.Float32,
             ),
             seed=29,
         )
@@ -314,9 +396,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.Float16,
             [2, 3],
             hv.GenerationRecipe.real_only(
-                hv.GenerationRecipe.raw_serial_dimension(
-                    hv.DimensionGenerationParameters(dimension=1)
-                ),
+                hv.GenerationRecipe.raw_serial_dimension(dimension=1),
                 seed=0,
             ),
             hv.Permutation.identity(2),
@@ -330,9 +410,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.E8M0,
             [4],
             hv.GenerationRecipe.real_only(
-                hv.GenerationRecipe.raw_constant(
-                    hv.RawConstantGenerationParameters(bits=0)
-                ),
+                hv.GenerationRecipe.raw_constant(bits=0),
                 seed=0,
             ),
             hv.Permutation.identity(1),
@@ -346,9 +424,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.Float4E2M1,
             [65],
             hv.GenerationRecipe.real_only(
-                hv.GenerationRecipe.uniform_raw_integer(
-                    hv.UniformIntegerGenerationParameters(lower=0, upper=14)
-                ),
+                hv.GenerationRecipe.uniform_raw_integer(lower=0, upper=14),
                 seed=31,
             ),
             hv.Permutation.identity(1),
@@ -373,10 +449,8 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
 
     def test_generation_recipe_modifiers(self):
         scaled_component = hv.GenerationRecipe.uniform_integer(
-            hv.UniformIntegerGenerationParameters(lower=1, upper=10)
-        ).with_affine_value_mapping(
-            hv.GenerationAffineValueParameters(scale=0.1, offset=2.0)
-        )
+            lower=1, upper=10
+        ).affine(scale=0.1, offset=2.0)
         scaled = hv.decode_to_numpy(
             hv.generate_tensor(
                 hv.ScalarType.Float32,
@@ -392,8 +466,8 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         )
 
         positive_component = hv.GenerationRecipe.uniform_real(
-            hv.UniformRealGenerationParameters(lower=-0.5, upper=0.5)
-        ).with_absolute_transform()
+            lower=-0.5, upper=0.5
+        ).abs()
         positive = hv.decode_to_numpy(
             hv.generate_tensor(
                 hv.ScalarType.Float32,
@@ -404,14 +478,10 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         )
         self.assertTrue(np.all((0 <= positive) & (positive <= 0.5)))
 
-        constant_component = hv.GenerationRecipe.constant(
-            hv.ConstantGenerationParameters(value=2.0)
-        )
+        constant_component = hv.GenerationRecipe.constant(2.0)
         alternating_component = constant_component.with_alternating_sign(
-            hv.AlternatingSignGenerationParameters(
-                dimensions=[0, 1],
-                negative_when_odd=False,
-            )
+            dimensions=[0, 1],
+            negative_when_odd=False,
         )
         alternating = hv.decode_to_numpy(
             hv.generate_tensor(
@@ -426,10 +496,8 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
         np.testing.assert_array_equal(alternating[:, :, 1], expected_matrix)
 
         opposite_component = constant_component.with_alternating_sign(
-            hv.AlternatingSignGenerationParameters(
-                dimensions=[0, 1],
-                negative_when_odd=True,
-            )
+            dimensions=[0, 1],
+            negative_when_odd=True,
         )
         opposite = hv.decode_to_numpy(
             hv.generate_tensor(
@@ -559,16 +627,14 @@ class PermutationGenerationTests(unittest.TestCase):
             hv.GenerationRecipe.type_maximum(),
             hv.GenerationRecipe.uniform_type_range(),
             hv.GenerationRecipe.random_encoded_exponent(
-                hv.RandomEncodedExponentGenerationParameters(
-                    lower_unbiased_exponent=-3,
-                    upper_unbiased_exponent=1,
-                    source_type=None,
-                )
+                lower_unbiased_exponent=-3,
+                upper_unbiased_exponent=1,
+                source_type=None,
             ),
         )
         for component in components:
             recipe = hv.GenerationRecipe.real_only(
-                component.with_zero_outside_main_diagonal(),
+                component.on_diagonal(0, 1),
                 seed=0,
             )
             whole = hv.generate_tensor(

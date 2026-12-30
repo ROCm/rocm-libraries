@@ -25,7 +25,7 @@ def encode_values(kind, values, conversion):
     order = hv.Permutation.identity(1)
     for i, value in enumerate(values):
         recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value)),
+            hv.GenerationRecipe.constant(value),
             0,
         )
         hv.generate_at(tensor, i, recipe, order, conversion)
@@ -115,7 +115,7 @@ class GenerationPrecisionTests(unittest.TestCase):
                 )
 
     def test_binomial_distribution_and_sampling_offset(self):
-        trials = hv.BinomialHalfGenerationParameters(21)
+        trials = 21
         recipe = hv.GenerationRecipe.real_only(
             hv.GenerationRecipe.binomial_half(trials),
             31,
@@ -139,9 +139,7 @@ class GenerationPrecisionTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(shifted.values, values[11:54])
         powers = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.binomial_half(trials)
-            .with_exp2_transform()
-            .with_affine_value_mapping(hv.GenerationAffineValueParameters(2**-11, 0)),
+            hv.GenerationRecipe.binomial_half(trials).exp2().affine(2**-11, 0),
             31,
         )
         np.testing.assert_array_equal(
@@ -151,7 +149,7 @@ class GenerationPrecisionTests(unittest.TestCase):
             np.exp2(values[:43] - 11),
         )
         with self.assertRaises(RuntimeError):
-            hv.GenerationRecipe.binomial_half(hv.BinomialHalfGenerationParameters(65))
+            hv.GenerationRecipe.binomial_half(65)
         with self.assertRaises(RuntimeError):
             hv.generate_tensor(
                 hv.ScalarType.Float64,
@@ -162,7 +160,9 @@ class GenerationPrecisionTests(unittest.TestCase):
 
     def test_independent_mx_codes_and_scales(self):
         order = hv.Permutation([1, 0])
-        recipe = hv.GenerationRecipe.real_only(hv.GenerationRecipe.sine(), 0)
+        recipe = hv.GenerationRecipe.real_only(
+            hv.GenerationRecipe.serial_index().sin(), 0
+        )
         mx_options = hv.MxGenerationOptions(
             data_type=hv.ScalarType.Float4E2M1,
             scale_type=hv.ScalarType.E8M0,
@@ -171,14 +171,14 @@ class GenerationPrecisionTests(unittest.TestCase):
             block_size=32,
             scale=hv.MxScaleGenerationMode.One,
         )
-        zero = hv.GenerationRecipe.real_only(hv.GenerationRecipe.zero(), 0)
+        zero = hv.GenerationRecipe.real_only(hv.GenerationRecipe.constant(0), 0)
         tensor = hv.generate_mx(
             [40, 4], hv.MxDataGeneration.quantize(zero), order, mx_options
         )
         self.assertEqual(math.prod(tensor.scales.shape), 8)
         hv.generate_tensor(tensor.data, recipe, order, options())
         constant = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(0.5)),
+            hv.GenerationRecipe.constant(0.5),
             0,
         )
         hv.generate_tensor(
@@ -201,9 +201,7 @@ class GenerationPrecisionTests(unittest.TestCase):
 
     def test_absolute_normal_scale_code_probabilities(self):
         recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.normal(
-                hv.NormalGenerationParameters(0.34375, 0.08)
-            ).with_absolute_transform(),
+            hv.GenerationRecipe.normal(0.34375, 0.08).abs(),
             0x12345,
         )
         conversion = options()
@@ -265,8 +263,8 @@ class GenerationPrecisionTests(unittest.TestCase):
         )
         self.assertEqual(shifted.storage, full.storage[5:21])
         complex_recipe = hv.GenerationRecipe.cartesian(
-            hv.GenerationRecipe.sine(),
-            hv.GenerationRecipe.cosine(),
+            hv.GenerationRecipe.serial_index().sin(),
+            hv.GenerationRecipe.serial_index().cos(),
             19,
         )
         full = hv.generate_tensor(

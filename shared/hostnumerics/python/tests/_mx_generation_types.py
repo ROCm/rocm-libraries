@@ -76,30 +76,24 @@ class Recipe:
                 hv.MxScaleGenerationMode.RandomFinite,
             )
         if self.kind is RecipeKind.IDENTITY:
-            component = hv.GenerationRecipe.identity()
+            component = hv.GenerationRecipe.constant(1).on_diagonal(0, 1)
         elif self.kind is RecipeKind.SEQUENTIAL:
             component = hv.GenerationRecipe.affine_index_remainder(
-                hv.AffineIndexRemainderGenerationParameters([shape[1] % 256, 1], 0, 256)
+                [shape[1] % 256, 1], 0, 256
             )
         elif self.kind is RecipeKind.ROW_INDEX:
-            component = hv.GenerationRecipe.affine_index_remainder(
-                hv.AffineIndexRemainderGenerationParameters([1, 0], 0, 256)
-            )
+            component = hv.GenerationRecipe.affine_index_remainder([1, 0], 0, 256)
         elif self.kind is RecipeKind.COLUMN_INDEX:
-            component = hv.GenerationRecipe.affine_index_remainder(
-                hv.AffineIndexRemainderGenerationParameters([0, 1], 0, 256)
-            )
+            component = hv.GenerationRecipe.affine_index_remainder([0, 1], 0, 256)
         elif self.kind is RecipeKind.CHECKERBOARD:
-            component = hv.GenerationRecipe.affine_index_remainder(
-                hv.AffineIndexRemainderGenerationParameters([1, 1], 0, 2)
-            ).with_affine_value_mapping(hv.GenerationAffineValueParameters(-1.0, 1.0))
+            component = hv.GenerationRecipe.affine_index_remainder([1, 1], 0, 2).affine(
+                -1.0, 1.0
+            )
         elif self.kind is RecipeKind.SCALED_DIAGONAL:
             component = (
-                hv.GenerationRecipe.serial_dimension(
-                    hv.DimensionGenerationParameters(0)
-                )
-                .with_affine_value_mapping(hv.GenerationAffineValueParameters(1.0, 1.0))
-                .with_zero_outside_main_diagonal()
+                hv.GenerationRecipe.serial_dimension(0)
+                .affine(1.0, 1.0)
+                .on_diagonal(0, 1)
             )
         elif self.kind is RecipeKind.TYPE_MAXIMUM:
             component = hv.GenerationRecipe.type_maximum()
@@ -108,22 +102,14 @@ class Recipe:
         elif self.kind is RecipeKind.TYPE_DENORMAL_MAXIMUM:
             component = hv.GenerationRecipe.type_denormal_maximum()
         elif self.kind is RecipeKind.TYPE_NAN:
-            component = hv.GenerationRecipe.constant(
-                hv.ConstantGenerationParameters(math.nan)
-            )
+            component = hv.GenerationRecipe.constant(math.nan)
         elif self.kind is RecipeKind.TYPE_INFINITY:
             component = hv.GenerationRecipe.type_infinity()
         elif self.kind is RecipeKind.TRIGONOMETRIC:
-            component = hv.GenerationRecipe.uniform_real(
-                hv.UniformRealGenerationParameters(0.0, TWO_PI)
-            ).with_cosine_transform()
+            component = hv.GenerationRecipe.uniform_real(0.0, TWO_PI).cos()
         if self.kind is RecipeKind.BOUNDED:
             return (
-                recipe(
-                    hv.GenerationRecipe.uniform_real(
-                        hv.UniformRealGenerationParameters(self.lower, self.upper)
-                    )
-                ),
+                recipe(hv.GenerationRecipe.uniform_real(self.lower, self.upper)),
                 hv.MxDataQuantization.PreserveRange,
                 hv.MxRepresentedValueRange(self.lower, self.upper),
                 None,
@@ -131,10 +117,8 @@ class Recipe:
         if self.kind is RecipeKind.BOUNDED_ALTERNATING_SIGN:
             dimensions = [0] + ([1] if shape[0] % 2 else [])
             component = hv.GenerationRecipe.uniform_real(
-                hv.UniformRealGenerationParameters(0.0, self.maximum_magnitude)
-            ).with_alternating_sign(
-                hv.AlternatingSignGenerationParameters(dimensions, True)
-            )
+                0.0, self.maximum_magnitude
+            ).with_alternating_sign(dimensions, True)
             return (
                 recipe(component),
                 hv.MxDataQuantization.PreserveRange,
@@ -144,27 +128,17 @@ class Recipe:
                 None,
             )
         if self.kind is RecipeKind.CONSTANT:
-            component = hv.GenerationRecipe.constant(
-                hv.ConstantGenerationParameters(self.value)
-            )
+            component = hv.GenerationRecipe.constant(self.value)
         elif self.kind is RecipeKind.NORMAL:
             return (
-                recipe(
-                    hv.GenerationRecipe.normal(
-                        hv.NormalGenerationParameters(
-                            self.mean, self.standard_deviation
-                        )
-                    )
-                ),
+                recipe(hv.GenerationRecipe.normal(self.mean, self.standard_deviation)),
                 hv.MxDataQuantization.Nearest,
                 None,
                 None,
             )
         elif self.kind is RecipeKind.UNIFORM_INTEGER:
             component = hv.GenerationRecipe.uniform_integer(
-                hv.UniformIntegerGenerationParameters(
-                    self.integer_lower, self.integer_upper
-                )
+                self.integer_lower, self.integer_upper
             )
         elif self.kind not in {
             RecipeKind.IDENTITY,

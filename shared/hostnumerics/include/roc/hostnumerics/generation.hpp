@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -18,18 +19,6 @@ namespace roc::hostnumerics {
 namespace detail {
 struct GenerationRecipeAccess;
 }  // namespace detail
-
-struct ConstantGenerationParameters {
-    double value;
-};
-
-struct ChoiceGenerationParameters {
-    // Each logical tensor index makes a counter-based pseudorandom selection
-    // from this list. The seed and index determine the selection; values are
-    // not visited in round-robin order. Repeated entries weight that value
-    // more heavily.
-    std::vector<double> values;
-};
 
 struct UniformIntegerGenerationParameters {
     // Inclusive int bounds.
@@ -51,16 +40,6 @@ struct NormalGenerationParameters {
     double standardDeviation;
 };
 
-struct BinomialHalfGenerationParameters {
-    // Number of fair trials, from zero through 64. One counter word supplies the bits.
-    uint32_t trials;
-};
-
-struct DimensionGenerationParameters {
-    // Zero-based tensor dimension.
-    size_t dimension;
-};
-
 struct AffineIndexRemainderGenerationParameters {
     // Computes
     // (offset + sum(dimensionCoefficients[d] * index[d])) % positiveDivisor
@@ -80,11 +59,6 @@ struct RandomEncodedExponentGenerationParameters {
     std::optional<ScalarType> sourceType;
 };
 
-struct RawConstantGenerationParameters {
-    // Low destination storage bits are written without numerical conversion.
-    uint64_t bits;
-};
-
 struct GenerationAffineValueParameters {
     // When requested, the generated numerical value becomes value * scale + offset.
     double scale = 1.0;
@@ -98,187 +72,106 @@ struct AlternatingSignGenerationParameters {
     bool negativeWhenOdd;
 };
 
-// Immutable generation description. Components and recipes are copyable and
-// assignable values; all modifiers return a new Component.
+// A component starts with a scalar source and applies transforms in call order.
+// Each transform returns a new component. Sampling and conversion to the
+// destination type happen only when generating a tensor or one of its elements.
 //
 // For six elements, before destination scalar conversion:
-//   constant value 2: [2, 2, 2, 2, 2, 2]
 //   logical index i: [0, 1, 2, 3, 4, 5]
 //   remainder of (2 * i + 1) divided by 5: [1, 3, 0, 2, 4, 1]
+//   absolute value of (i - 2): [2, 1, 0, 1, 2, 3]
 // See GenerationRecipe.ValueSemanticsAndExamples for the C++ recipes.
-//
-// Candidate sets and alternating-sign dimension lists must be nonempty.
-// Interval bounds must be ordered and real bounds must not be NaN. A normal
-// standard deviation must be nonnegative and not NaN. An affine-index divisor
-// must be positive. Generation rejects dimensions outside the tensor rank,
-// affine coefficient counts different from the rank, affine Int64 overflow,
-// identity generation below rank two, NaN/infinity/denormal requests for
-// encodings without that value, 64-bit integer extrema represented through
-// double, encoded-exponent types without an exponent field, raw complex
-// output, and generateAt indices outside the tensor.
 class GenerationRecipe {
    public:
+    // Keep integer literals exact, including mixed lists of signed, unsigned
+    // and floating-point candidates. Arithmetic transforms compute in double.
+    struct Value {
+        Value(std::signed_integral auto value) : number(static_cast<int64_t>(value)) {}
+        Value(std::unsigned_integral auto value) : number(static_cast<uint64_t>(value)) {}
+        Value(double value) : number(value) {}
+
+        [[nodiscard]] double asDouble() const {
+            return std::visit([](auto value) { return static_cast<double>(value); }, number);
+        }
+
+        std::variant<int64_t, uint64_t, double> number;
+    };
+
     class Component {
        public:
-        Component(const Component&) = default;
-        Component(Component&&) noexcept = default;
-        Component& operator=(const Component&) = default;
-        Component& operator=(Component&&) noexcept = default;
-        ~Component() = default;
-
-        // The unary transform is applied to the base numerical value before
-        // the affine value mapping. Sine and cosine inputs are radians.
-        [[nodiscard]] Component withAbsoluteTransform() const;
-        [[nodiscard]] Component withSineTransform() const;
-        [[nodiscard]] Component withCosineTransform() const;
-        [[nodiscard]] Component withExp2Transform() const;
-
-        [[nodiscard]] Component withAffineValueMapping(
-            GenerationAffineValueParameters parameters) const;
-
-        // Sign alternation is applied after the unary transform and affine
-        // value mapping.
+        // Angles are in radians.
+        [[nodiscard]] Component abs() const;
+        [[nodiscard]] Component sin() const;
+        [[nodiscard]] Component cos() const;
+        [[nodiscard]] Component exp2() const;
+        [[nodiscard]] Component affine(GenerationAffineValueParameters parameters) const;
         [[nodiscard]] Component withAlternatingSign(
             AlternatingSignGenerationParameters parameters) const;
 
-        // Returns zero unless dimensions zero and one have the same
-        // coordinate. Evaluation requires a tensor rank of at least two.
-        [[nodiscard]] Component withZeroOutsideMainDiagonal() const;
+        // Keep the value where the two coordinates agree and use zero elsewhere.
+        // For example, masking a constant 1 along axes 0 and 1 gives an identity
+        // matrix on every slice of the other axes.
+        [[nodiscard]] Component onDiagonal(size_t firstAxis, size_t secondAxis) const;
 
        private:
-        enum class UnaryTransform {
-            None,
-            Absolute,
-            Sine,
-            Cosine,
-            Exp2,
+        struct SerialIndex {};
+        struct SerialDimension {
+            size_t dimension;
         };
+        struct BinomialHalf {
+            uint32_t trials;
+        };
+        using TypeConstant = Value (*)(ScalarType);
+        struct UniformTypeRange {};
+        struct UniformFiniteEncodedValue {};
+        struct RandomRawBits {};
+        using RawSource = std::variant<uint64_t, UniformIntegerGenerationParameters,
+                                       UniformFiniteEncodedValue, RandomRawBits, SerialDimension>;
+        using Source =
+            std::variant<Value, std::vector<Value>, UniformIntegerGenerationParameters,
+                         UniformRealGenerationParameters, NormalGenerationParameters, BinomialHalf,
+                         SerialIndex, SerialDimension, AffineIndexRemainderGenerationParameters,
+                         TypeConstant, UniformTypeRange, RandomEncodedExponentGenerationParameters,
+                         RawSource>;
 
-        struct ZeroPattern {};
-        struct ConstantPattern {
-            ConstantGenerationParameters parameters;
+        using Unary = double (*)(double);
+        struct Diagonal {
+            size_t firstAxis;
+            size_t secondAxis;
         };
-        struct ChoicePattern {
-            ChoiceGenerationParameters parameters;
-        };
-        struct UniformIntegerPattern {
-            UniformIntegerGenerationParameters parameters;
-        };
-        struct AbsoluteUniformIntegerPattern {
-            UniformIntegerGenerationParameters parameters;
-        };
-        struct UniformRealPattern {
-            UniformRealGenerationParameters parameters;
-        };
-        struct NormalPattern {
-            NormalGenerationParameters parameters;
-        };
-        struct BinomialHalfPattern {
-            BinomialHalfGenerationParameters parameters;
-        };
-        struct SinePattern {};
-        struct CosinePattern {};
-        struct AbsoluteSinePattern {};
-        struct AbsoluteCosinePattern {};
-        struct SerialIndexPattern {};
-        struct SerialDimensionPattern {
-            DimensionGenerationParameters parameters;
-        };
-        struct AffineIndexRemainderPattern {
-            AffineIndexRemainderGenerationParameters parameters;
-        };
-        struct IdentityPattern {};
-        struct CheckerboardUniformIntegerPattern {
-            UniformIntegerGenerationParameters parameters;
-        };
-        struct TypeMaximumPattern {};
-        struct TypeLowestPattern {};
-        struct TypeDenormalMinimumPattern {};
-        struct TypeDenormalMaximumPattern {};
-        struct TypeNaNPattern {};
-        struct TypeInfinityPattern {};
-        struct TypeNegativeInfinityPattern {};
-        struct TypeNegativeZeroPattern {};
-        struct UniformTypeRangePattern {};
-        struct RandomEncodedExponentPattern {
-            RandomEncodedExponentGenerationParameters parameters;
-        };
-        struct RawConstantPattern {
-            RawConstantGenerationParameters parameters;
-        };
-        struct UniformRawIntegerPattern {
-            UniformIntegerGenerationParameters parameters;
-        };
-        struct UniformFiniteEncodedValuePattern {};
-        struct RandomRawBitsPattern {};
-        struct RawSerialDimensionPattern {
-            DimensionGenerationParameters parameters;
-        };
+        using Transform = std::variant<Unary, GenerationAffineValueParameters,
+                                       AlternatingSignGenerationParameters, Diagonal>;
 
-        using Pattern =
-            std::variant<ZeroPattern, ConstantPattern, ChoicePattern, UniformIntegerPattern,
-                         AbsoluteUniformIntegerPattern, UniformRealPattern, NormalPattern,
-                         BinomialHalfPattern, SinePattern, CosinePattern, AbsoluteSinePattern,
-                         AbsoluteCosinePattern, SerialIndexPattern, SerialDimensionPattern,
-                         AffineIndexRemainderPattern, IdentityPattern,
-                         CheckerboardUniformIntegerPattern, TypeMaximumPattern, TypeLowestPattern,
-                         TypeDenormalMinimumPattern, TypeDenormalMaximumPattern, TypeNaNPattern,
-                         TypeInfinityPattern, TypeNegativeInfinityPattern, TypeNegativeZeroPattern,
-                         UniformTypeRangePattern, RandomEncodedExponentPattern, RawConstantPattern,
-                         UniformRawIntegerPattern, UniformFiniteEncodedValuePattern,
-                         RandomRawBitsPattern, RawSerialDimensionPattern>;
-
-        explicit Component(Pattern pattern);
+        explicit Component(Source source);
+        [[nodiscard]] Component append(Transform transform) const;
         [[nodiscard]] bool isRaw() const;
 
-        Pattern pattern_;
-        UnaryTransform unaryTransform_ = UnaryTransform::None;
-        std::optional<GenerationAffineValueParameters> affineValue_;
-        std::optional<AlternatingSignGenerationParameters> alternatingSign_;
-        bool zeroOutsideMainDiagonal_ = false;
+        Source source_;
+        std::vector<Transform> transforms_;
 
         friend class GenerationRecipe;
         friend struct detail::GenerationRecipeAccess;
     };
 
-    GenerationRecipe(const GenerationRecipe&) = default;
-    GenerationRecipe(GenerationRecipe&&) noexcept = default;
-    GenerationRecipe& operator=(const GenerationRecipe&) = default;
-    GenerationRecipe& operator=(GenerationRecipe&&) noexcept = default;
-    ~GenerationRecipe() = default;
-
-    [[nodiscard]] static Component zero();
-    [[nodiscard]] static Component constant(ConstantGenerationParameters parameters);
-    [[nodiscard]] static Component choice(ChoiceGenerationParameters parameters);
+    [[nodiscard]] static Component constant(Value value);
+    // Each sampling index selects a candidate using the seed and a counter.
+    // Repeated entries give that value more weight. Supply at least one value.
+    [[nodiscard]] static Component choice(std::vector<Value> values);
     [[nodiscard]] static Component uniformInteger(UniformIntegerGenerationParameters parameters);
-    [[nodiscard]] static Component absoluteUniformInteger(
-        UniformIntegerGenerationParameters parameters);
     [[nodiscard]] static Component uniformReal(UniformRealGenerationParameters parameters);
     [[nodiscard]] static Component normal(NormalGenerationParameters parameters);
-    [[nodiscard]] static Component binomialHalf(BinomialHalfGenerationParameters parameters);
-
-    // These evaluate sin(logicalIndex) and cos(logicalIndex), with the logical
-    // index interpreted in radians.
-    [[nodiscard]] static Component sine();
-    [[nodiscard]] static Component cosine();
-    [[nodiscard]] static Component absoluteSine();
-    [[nodiscard]] static Component absoluteCosine();
+    // Count successes in up to 64 independent fair trials.
+    [[nodiscard]] static Component binomialHalf(uint32_t trials);
 
     // serialIndex returns the sampling index. serialDimension returns one coordinate.
-    // These indices and the signed affine remainder retain their full width when
-    // stored in an integer type without modifiers. identity compares dimensions zero and one.
+    // Both and the signed affine remainder retain their full integer width.
     [[nodiscard]] static Component serialIndex();
-    [[nodiscard]] static Component serialDimension(DimensionGenerationParameters parameters);
+    [[nodiscard]] static Component serialDimension(size_t dimension);
     [[nodiscard]] static Component affineIndexRemainder(
         AffineIndexRemainderGenerationParameters parameters);
-    [[nodiscard]] static Component identity();
-
-    // Samples an inclusive integer interval, then negates values at even XOR
-    // parity across all tensor coordinates.
-    [[nodiscard]] static Component checkerboardUniformInteger(
-        UniformIntegerGenerationParameters parameters);
 
     // Type-derived factories use the destination's real component type.
+    // Generation rejects requests for unsupported special values or denormals.
     [[nodiscard]] static Component typeMaximum();
     [[nodiscard]] static Component typeLowest();
     [[nodiscard]] static Component typeDenormalMinimum();
@@ -286,18 +179,17 @@ class GenerationRecipe {
     [[nodiscard]] static Component typeNaN();
     [[nodiscard]] static Component typeInfinity();
     [[nodiscard]] static Component typeNegativeInfinity();
-    [[nodiscard]] static Component typeNegativeZero();
     [[nodiscard]] static Component uniformTypeRange();
     [[nodiscard]] static Component randomEncodedExponent(
         RandomEncodedExponentGenerationParameters parameters);
 
     // Raw factories write encoded storage bits and support only real
     // destinations with at most 64 storage bits.
-    [[nodiscard]] static Component rawConstant(RawConstantGenerationParameters parameters);
+    [[nodiscard]] static Component rawConstant(uint64_t bits);
     [[nodiscard]] static Component uniformRawInteger(UniformIntegerGenerationParameters parameters);
     [[nodiscard]] static Component uniformFiniteEncodedValue();
     [[nodiscard]] static Component randomRawBits();
-    [[nodiscard]] static Component rawSerialDimension(DimensionGenerationParameters parameters);
+    [[nodiscard]] static Component rawSerialDimension(size_t dimension);
 
     // For a complex destination, realOnly writes zero to the imaginary
     // component. For a non-complex destination, it evaluates component.
@@ -322,27 +214,16 @@ class GenerationRecipe {
     [[nodiscard]] GenerationRecipe withSeed(uint64_t seed) const;
 
    private:
-    struct BoundComponent {
-        Component component;
-        uint64_t randomDomain;
-    };
-    struct RealOnlyPolicy {
-        BoundComponent real;
-    };
-    struct ReplicatedPolicy {
-        BoundComponent value;
-    };
-    struct CartesianPolicy {
-        BoundComponent real;
-        BoundComponent imaginary;
-    };
-    using ComplexPolicy = std::variant<RealOnlyPolicy, ReplicatedPolicy, CartesianPolicy>;
+    struct ZeroImaginary {};
+    struct ReplicateReal {};
+    using Imaginary = std::variant<ZeroImaginary, ReplicateReal, Component>;
 
-    GenerationRecipe(uint64_t seed, ComplexPolicy complexPolicy);
+    GenerationRecipe(Component real, Imaginary imaginary, uint64_t seed);
 
+    Component real_;
+    Imaginary imaginary_;
     uint64_t seed_;
     size_t indexOffset_ = 0;
-    ComplexPolicy complexPolicy_;
 
     friend struct detail::GenerationRecipeAccess;
 };

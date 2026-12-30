@@ -130,9 +130,7 @@ class ComparisonCoreTests(unittest.TestCase):  # noqa: F405
     def test_generation_and_comparison(self):
         seed = 17
         recipe = hv.GenerationRecipe.real_only(
-            hv.GenerationRecipe.uniform_integer(
-                hv.UniformIntegerGenerationParameters(lower=-3, upper=3)
-            ),
+            hv.GenerationRecipe.uniform_integer(lower=-3, upper=3),
             seed=seed,
         )
         first = hv.generate_tensor(

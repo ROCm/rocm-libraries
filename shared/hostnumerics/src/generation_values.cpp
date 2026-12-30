@@ -17,11 +17,10 @@
 
 #include <roc/hostnumerics/generation.hpp>
 
-#include "detail/generation_primitives.hpp"
 #include "detail/small_float_dispatch.hpp"
 
 namespace roc::hostnumerics::detail {
-double typeMaximum(ScalarType requestedType) {
+GenerationRecipe::Value typeMaximum(ScalarType requestedType) {
     const ScalarType type = scalarComponentType(requestedType);
     switch (type) {
         case ScalarType::Boolean:
@@ -66,10 +65,9 @@ double typeMaximum(ScalarType requestedType) {
         case ScalarType::E8M0Zero:
             return decodeE8M0(0xfeU);
         case ScalarType::UInt64:
+            return std::numeric_limits<uint64_t>::max();
         case ScalarType::Int64:
-            throw std::runtime_error(
-                "Type-derived generation does not represent 64-bit integer extrema through "
-                "double.");
+            return std::numeric_limits<int64_t>::max();
         case ScalarType::ComplexFloat16:
         case ScalarType::ComplexBFloat16:
         case ScalarType::ComplexFloat32:
@@ -80,7 +78,7 @@ double typeMaximum(ScalarType requestedType) {
     throw std::runtime_error("Unsupported scalar type for maximum generation.");
 }
 
-double typeLowest(ScalarType requestedType) {
+GenerationRecipe::Value typeLowest(ScalarType requestedType) {
     const ScalarType type = scalarComponentType(requestedType);
     switch (type) {
         case ScalarType::Boolean:
@@ -113,10 +111,9 @@ double typeLowest(ScalarType requestedType) {
         case ScalarType::Float8E5M2:
         case ScalarType::Float8E4M3Fnuz:
         case ScalarType::Float8E5M2Fnuz:
-            return -typeMaximum(type);
+            return -typeMaximum(type).asDouble();
         case ScalarType::Int64:
-            throw std::runtime_error(
-                "Type-derived generation does not represent Int64 minimum through double.");
+            return std::numeric_limits<int64_t>::min();
         case ScalarType::ComplexFloat16:
         case ScalarType::ComplexBFloat16:
         case ScalarType::ComplexFloat32:
@@ -127,7 +124,7 @@ double typeLowest(ScalarType requestedType) {
     throw std::runtime_error("Unsupported scalar type for lowest-value generation.");
 }
 
-double typeDenormalMinimum(ScalarType requestedType) {
+GenerationRecipe::Value typeDenormalMinimum(ScalarType requestedType) {
     const ScalarType type = scalarComponentType(requestedType);
     switch (type) {
         case ScalarType::Float16:
@@ -153,7 +150,7 @@ double typeDenormalMinimum(ScalarType requestedType) {
     }
 }
 
-double typeDenormalMaximum(ScalarType requestedType) {
+GenerationRecipe::Value typeDenormalMaximum(ScalarType requestedType) {
     const ScalarType type = scalarComponentType(requestedType);
     switch (type) {
         case ScalarType::Float16:
@@ -181,14 +178,14 @@ double typeDenormalMaximum(ScalarType requestedType) {
     }
 }
 
-double typeNaN(ScalarType type) {
+GenerationRecipe::Value typeNaN(ScalarType type) {
     type = scalarComponentType(type);
     if (!scalarTypeInfo(type).supportsNaN)
         throw std::runtime_error("Requested scalar type has no NaN encoding.");
     return std::numeric_limits<double>::quiet_NaN();
 }
 
-double typeInfinity(ScalarType type, bool negative) {
+GenerationRecipe::Value typeInfinity(ScalarType type, bool negative) {
     type = scalarComponentType(type);
     if (!scalarTypeInfo(type).supportsInfinity)
         throw std::runtime_error("Requested scalar type has no infinity encoding.");
@@ -245,13 +242,6 @@ PreparedEncodedExponent prepareEncodedExponent(
     };
 }
 
-double randomEncodedExponentValue(const RandomEncodedExponentGenerationParameters& parameters,
-                                  uint64_t seed, uint64_t domain, size_t logicalIndex,
-                                  ScalarType destinationType) {
-    return prepareEncodedExponent(parameters,
-                                  destinationType)(counterRandom(seed, domain, logicalIndex));
-}
-
 std::span<const uint8_t> finiteEncodedValues(ScalarType type) {
     const ScalarTypeInfo& info = scalarTypeInfo(type);
     if (info.category != ScalarCategory::FloatingPoint || info.storageBits > 8)
@@ -286,9 +276,4 @@ std::span<const uint8_t> finiteEncodedValues(ScalarType type) {
     return candidates;
 }
 
-uint64_t uniformFiniteEncodedValue(ScalarType type, uint64_t seed, uint64_t domain,
-                                   size_t logicalIndex) {
-    const std::span<const uint8_t> candidates = finiteEncodedValues(type);
-    return candidates[counterRandom(seed, domain, logicalIndex) % candidates.size()];
-}
 }  // namespace roc::hostnumerics::detail

@@ -120,16 +120,13 @@ namespace TensileLite
                 switch(mode)
                 {
                 case InitMode::Zero:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::zero()));
+                    return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(0)));
                 case InitMode::One:
-                    return MxDataGeneration::quantize(
-                        recipe(GenerationRecipe::constant({.value = 1.0})));
+                    return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(1.0)));
                 case InitMode::Two:
-                    return MxDataGeneration::quantize(
-                        recipe(GenerationRecipe::constant({.value = 2.0})));
+                    return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(2.0)));
                 case InitMode::NegOne:
-                    return MxDataGeneration::quantize(
-                        recipe(GenerationRecipe::constant({.value = -1.0})));
+                    return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(-1.0)));
                 case InitMode::Max:
                     return MxDataGeneration::quantize(recipe(GenerationRecipe::typeMaximum()));
                 case InitMode::DenormMin:
@@ -140,13 +137,14 @@ namespace TensileLite
                         recipe(GenerationRecipe::typeDenormalMaximum()));
                 case InitMode::NaN:
                 case InitMode::BadInput:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::constant(
-                        {.value = std::numeric_limits<double>::quiet_NaN()})));
+                    return MxDataGeneration::quantize(recipe(
+                        GenerationRecipe::constant(std::numeric_limits<double>::quiet_NaN())));
                 case InitMode::Inf:
                 case InitMode::BadOutput:
                     return MxDataGeneration::quantize(recipe(GenerationRecipe::typeInfinity()));
                 case InitMode::Identity:
-                    return MxDataGeneration::quantize(recipe(GenerationRecipe::identity()));
+                    return MxDataGeneration::quantize(
+                        recipe(GenerationRecipe::constant(1).onDiagonal(0, 1)));
                 case InitMode::SerialIdx:
                 case InitMode::SerialDim0:
                 case InitMode::SerialDim1:
@@ -164,7 +162,7 @@ namespace TensileLite
                     return MxDataGeneration::quantize(
                         recipe(GenerationRecipe::uniformReal(
                                    {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
-                                   .withCosineTransform()));
+                                   .cos()));
                 case InitMode::Random:
                 {
                     std::pair<int, int> range{1, 10};

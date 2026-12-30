@@ -271,7 +271,7 @@ class MxGenerationOracleTests(unittest.TestCase):
                     hv.generate_mx(*make_problem(case))
 
         with self.assertRaises(TypeError):
-            hv.UniformIntegerGenerationParameters(0, 1 << 40)
+            hv.GenerationRecipe.uniform_integer(0, 1 << 40)
 
         no_infinity = MxCase(
             "fp4_infinity",

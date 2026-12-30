@@ -147,10 +147,10 @@ std::optional<uint8_t> explicitScaleRaw(const MxGenerationInvocation& problem) {
     throw std::runtime_error("Invalid MX scale generation mode.");
 }
 
-double generatedValue(const detail::PreparedNumericalGenerator& generator, const Shape& shape,
-                      size_t row, size_t column, size_t logicalIndex) {
+double generatedValue(const detail::PreparedNumericalGenerator& generator, size_t row,
+                      size_t column, size_t logicalIndex) {
     const std::array<size_t, 2> indices{row, column};
-    return generator(indices, shape, logicalIndex);
+    return generator(indices, logicalIndex);
 }
 
 // Calls function(first, pastLast) on contiguous ranges of scale indices, using
@@ -230,7 +230,7 @@ void generateUnbounded(const MxGenerationInvocation& problem, const ScaleBlockin
                 const size_t recipeIndex = problem.sampleIndex(row, column);
                 const size_t physicalIndex = row + column * leadingDimension;
                 const uint8_t dataRaw =
-                    static_cast<uint8_t>(generator(indices, problem.shape, recipeIndex)) & dataMask;
+                    static_cast<uint8_t>(generator(indices, recipeIndex)) & dataMask;
                 dataRawValues[physicalIndex] = dataRaw;
             }
         }
@@ -250,7 +250,7 @@ void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlockin
         problem.data.quantization() == MxDataQuantization::PreserveRange
             ? decodedDataValues(problem.dataType)
             : std::vector<double>{};
-    const double maximumDataValue = detail::typeMaximum(problem.dataType);
+    const double maximumDataValue = detail::typeMaximum(problem.dataType).asDouble();
     const detail::PreparedNumericalGenerator generator =
         detail::prepareNumericalGenerator(problem.data.recipe(), problem.dataType, problem.shape);
 
@@ -269,8 +269,7 @@ void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlockin
                     const auto [row, column] =
                         blocking.dataCoordinates(block, freeCoordinate, offset);
                     const size_t recipeIndex = problem.sampleIndex(row, column);
-                    const double value =
-                        generatedValue(generator, problem.shape, row, column, recipeIndex);
+                    const double value = generatedValue(generator, row, column, recipeIndex);
                     blockValues[offset] = value;
                     hasNaN = hasNaN || std::isnan(value);
                     if (std::isfinite(value))
@@ -304,8 +303,7 @@ void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlockin
                 double sourceValue;
                 if (fixedScale || problem.scale == MxScaleGenerationMode::RandomFinite) {
                     const size_t recipeIndex = problem.sampleIndex(row, column);
-                    sourceValue =
-                        generatedValue(generator, problem.shape, row, column, recipeIndex);
+                    sourceValue = generatedValue(generator, row, column, recipeIndex);
                 } else {
                     sourceValue = blockValues[offset];
                 }
