@@ -308,6 +308,7 @@ KernelDefinition
     {
         kernel.prepared = prepareFn(kernel);
         kernel.preparedBy = prepareFn;
+        retainPrepared(kernel.prepared);
     }
     return kernel;
 }

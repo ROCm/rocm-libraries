@@ -18,6 +18,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -40,6 +41,15 @@
 
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
+
+/// Holds @p prepared, a KernelPrepareFn's payload, for the rest of the test process, as an
+/// engine's shared state holds the payloads of the kernels it loaded: the helpers and NCHW
+/// transposes a prepare hook files (HelperRegistry.hpp) live only as long as theirs.
+inline void retainPrepared(std::shared_ptr<const void> prepared)
+{
+    static std::vector<std::shared_ptr<const void>> s_retained;
+    s_retained.push_back(std::move(prepared));
+}
 
 /// One pack's contract as the test side sees it: the strings its descriptors carry and
 /// its native file implements.

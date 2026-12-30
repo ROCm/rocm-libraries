@@ -458,7 +458,7 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         }
         else if(!instance && !prepared->native)
         {
-            conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel);
+            conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel, prepared);
         }
         return prepared;
     }
@@ -1107,8 +1107,41 @@ private:
     const compilation::KpackKernelLoader& _loader;
 };
 
-/// The candidate filter: the numerics refusal (gfx942_conv_wgrad_numerics_refusal) of the
-/// matched problem; every other serving instance is a candidate and the ranker chooses.
+/// Drops from @p keep the candidates the long-reduction numerics rule refuses on
+/// @p matched's problem: implicit-GEMM instances (wgrad::refusedOnLongReduction) and the
+/// native NCHW dense ones (wgrad::nativeRefusedOnLongReduction). A correctness refusal, as
+/// the numerics table: it drops the last candidate too, and another engine serves the
+/// problem.
+void dropRefusedOnLongReduction(const MatchedProblem& matched,
+                                const std::vector<const KernelDefinition*>& candidates,
+                                std::vector<bool>& keep)
+{
+    const auto reduction = matched.problem.n * matched.geometry.ho * matched.geometry.wo;
+    for(size_t i = 0; i < candidates.size() && i < keep.size(); ++i)
+    {
+        if(!keep[i])
+        {
+            continue;
+        }
+        AotPrepared scratch;
+        const auto& prepared = preparedOf(*candidates[i], scratch);
+        if(prepared.instance && prepared.instance->implicit
+           && wgrad::refusedOnLongReduction(*prepared.instance->implicit, reduction))
+        {
+            keep[i] = false;
+        }
+        else if(prepared.native && prepared.native->family == native::WgradFamily::DENSE
+                && wgrad::nativeRefusedOnLongReduction(
+                    prepared.native->twoStage, prepared.native->split, reduction))
+        {
+            keep[i] = false;
+        }
+    }
+}
+
+/// The candidate filter: the numerics refusals (gfx942_conv_wgrad_numerics_refusal and the
+/// long-reduction rule) of the matched problem; every other serving instance is a candidate
+/// and the ranker chooses.
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
@@ -1117,6 +1150,7 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     if(const auto matched = matchedFromBound(context, bound))
     {
         gfx942_conv_wgrad_numerics_refusal::apply(matched->problem, candidates, keep);
+        dropRefusedOnLongReduction(*matched, candidates, keep);
     }
     return keep;
 }

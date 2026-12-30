@@ -337,6 +337,47 @@ def test_no_registered_gfx950_dgrad_instance_is_a_kernel_llvm24_miscompiles():
     assert not registered & set(_LLVM24_MISCOMPILED_GFX950_DGRAD)
 
 
+# The gfx950 dgrad bundle's KDPs (DVC-tracked: present after ``dvc pull`` of its
+# artifacts.dvc).
+_GFX950_DGRAD_KDPS = (
+    Path(__file__).resolve().parents[4]
+    / "src/engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/artifacts"
+)
+
+
+def test_no_shipped_gfx950_dgrad_kernel_is_a_tiling_llvm24_miscompiles():
+    """Every kernel the gfx950 dgrad bundle ships, not only the dispatcher's
+    registered instances: its catalog shards and its label, implicit-label,
+    flex and native NCHW packs. LCOMPILER-3317 has hit different kernels with
+    different LLVM 24 builds, so an implicit-GEMM kernel of any pack with a
+    known miscompiled tiling fails here; the direct and native kernels carry no
+    implicit-GEMM tiling (tile_m 0)."""
+    kdps = sorted(_GFX950_DGRAD_KDPS.glob("*.kdp.json"))
+    if not kdps:
+        pytest.skip(
+            f"shipped KDPs not in this checkout (dvc pull): {_GFX950_DGRAD_KDPS}"
+        )
+    shipped = {}
+    for kdp in kdps:
+        for kernel in json.loads(kdp.read_text())["kernelDescriptors"]:
+            m = kernel["metadata"]
+            if not m.get("tile_m"):
+                continue
+            tiling = (
+                (m["tile_m"], m["tile_n"], m["tile_k"]),
+                (m["warp_m"], m["warp_n"]),
+                (m["warp_tile_m"], m["warp_tile_n"], m["warp_tile_k"]),
+                (m["vector_size_a"], m["vector_size_b"], m["vector_size_c"]),
+                m["pipeline"],
+                m["epilogue"],
+                bool(m["lds_k_outer"]),
+            )
+            shipped.setdefault(tiling, []).append(f"{kdp.name}:{kernel['name']}")
+    assert shipped, "no implicit-GEMM kernel in the gfx950 dgrad bundle"
+    hit = {t: shipped[t] for t in _LLVM24_MISCOMPILED_GFX950_DGRAD if t in shipped}
+    assert not hit, f"the gfx950 dgrad bundle ships LLVM 24 miscompiled tilings: {hit}"
+
+
 @pytest.mark.parametrize("direction", ["fwd", "dgrad", "wgrad"])
 def test_every_instance_is_a_canonical_name(direction):
     arches = {arch for arch, d in gc._INSTANCE_LISTS if d == direction}
@@ -1713,6 +1754,93 @@ def test_every_wgrad_plan_states_the_dtype_of_the_dw_it_writes():
             assert plan.zero_outputs == zero, ident.label()
             seen.add(kind)
     assert seen == {"implicit", "folded", "dw16", "tiled_fp32_dw"}
+
+
+#: dgrad problems on which an implicit-GEMM instance's records cover dX or
+#: leave rows or columns of it out: strides inside and past the filter, a
+#: strided dilation, and 2x2 patch embeddings that tile dX, stop short of an
+#: odd extent (a patch kernel skips the edge; a tilde kernel stores its zeros)
+#: or leave gaps between the patches.
+_DGRAD_DX_SHAPES = {
+    "dense3x3_stride2": dict(stride_h=2, stride_w=2),
+    "pointwise_stride2": dict(Y=1, X=1, pad_h=0, pad_w=0, stride_h=2, stride_w=2),
+    "pointwise_stride3": dict(
+        Hi=8, Wi=9, Y=1, X=1, pad_h=0, pad_w=0, stride_h=3, stride_w=3
+    ),
+    "dense3x3_stride2_dilated2": dict(
+        Hi=9,
+        Wi=10,
+        pad_h=2,
+        pad_w=2,
+        stride_h=2,
+        stride_w=2,
+        dilation_h=2,
+        dilation_w=2,
+    ),
+    "patch2_tiles": dict(
+        Hi=8, Wi=16, Y=2, X=2, pad_h=0, pad_w=0, stride_h=2, stride_w=2
+    ),
+    "patch2_odd_extent": dict(
+        Hi=9, Wi=17, Y=2, X=2, pad_h=0, pad_w=0, stride_h=2, stride_w=2
+    ),
+    "patch2_stride3": dict(
+        Hi=9, Wi=12, Y=2, X=2, pad_h=0, pad_w=0, stride_h=3, stride_w=3
+    ),
+}
+
+
+def _dx_pixels_stored(problem, sub_gemms, patch: bool) -> set:
+    """The dX pixels the records of an implicit-GEMM dgrad launch store, by
+    marking each: record rows ``d_h_offset + d_h_stride * t`` by columns
+    ``d_w_offset + d_w_stride * t``, a ``Y x X`` patch from each for a patch
+    kernel."""
+    height, width = (problem.Y, problem.X) if patch else (1, 1)
+    stored = set()
+    for sg in sub_gemms:
+        rows = {
+            sg.d_h_offset + sg.d_h_stride * t + y
+            for t in range(sg.h_tilde_slice)
+            for y in range(height)
+        }
+        cols = {
+            sg.d_w_offset + sg.d_w_stride * t + x
+            for t in range(sg.w_tilde_slice)
+            for x in range(width)
+        }
+        stored |= {(h, w) for h in rows for w in cols}
+    return stored
+
+
+@pytest.mark.parametrize("arch", _DGRAD_ARCHES)
+def test_a_dgrad_plan_has_dx_zeroed_where_its_records_leave_it_unwritten(arch):
+    """An implicit-GEMM dgrad kernel stores the dX rows and columns its
+    sub-GEMM records map to and no others: where they leave part of dX out
+    (its gradient is zero there), the plan names ``dx`` in ``zero_outputs``
+    for the caller to clear, as the packaged plan's ``zero_dx`` does. A plan
+    whose records cover dX, and every direct plan, has nothing cleared."""
+    from kernels.common.conv_implicit_gemm_dgrad import fold_width
+    from kernels.conv.kernel_identity import dgrad_sub_gemms
+
+    seen = set()
+    for kw in _DGRAD_DX_SHAPES.values():
+        req = _req(arch=arch, direction="dgrad", **kw)
+        problem = fold_width(_implicit_problem(req))
+        every = {(h, w) for h in range(problem.Hi) for w in range(problem.Wi)}
+        for result in gc.dispatch_conv_grouped_all(req):
+            ident = result.spec.identity
+            plan = gc.launch_plan_for(req, result.spec)
+            if ident.is_direct:
+                assert plan.zero_outputs == (), ident.label()
+                continue
+            stored = _dx_pixels_stored(
+                problem, dgrad_sub_gemms(ident, problem), ident.patch
+            )
+            whole = every <= stored
+            assert plan.zero_outputs == (() if whole else ("dx",)), ident.label()
+            seen.add(("patch" if ident.patch else "tilde", whole))
+    # Both answers for each form the arch ships (gfx1250 has no patch kernel).
+    forms = {"tilde"} | ({"patch"} if arch in ("gfx942", "gfx950") else set())
+    assert seen == {(form, whole) for form in forms for whole in (True, False)}
 
 
 def test_wgrad_request_can_refuse_the_16bit_atomic_split_k():

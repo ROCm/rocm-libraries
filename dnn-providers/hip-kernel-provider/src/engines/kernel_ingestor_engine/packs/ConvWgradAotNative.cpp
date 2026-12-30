@@ -461,16 +461,16 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
            && (instance->dtype == "fp16" || instance->dtype == "bf16"))
         {
             auto key = helperKey(kernel, instance->dtype, *instance->direct);
-            helperRegistry().add(key, kernel);
+            helperRegistry().add(key, kernel, prepared);
             // Also filed for any pack of the archive (packId unset): an instance packaged
             // in a pack of its own (make_conv_direct_kdp.py) finds the helper the engine's
             // catalog already ships instead of a duplicate descriptor.
             key.packId = DescriptorId{};
-            helperRegistry().add(std::move(key), kernel);
+            helperRegistry().add(std::move(key), kernel, prepared);
         }
         else if(!instance && !prepared->native)
         {
-            conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel);
+            conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel, prepared);
         }
         return prepared;
     }

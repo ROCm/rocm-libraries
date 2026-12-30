@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -447,7 +448,8 @@ TEST(TestConvNchwTranspose, APrepKernelIsFiledBesideTheTransposesAndIsNoTranspos
     EXPECT_TRUE(nchw::isPrepKernel(kernel, 64));
     EXPECT_FALSE(nchw::isPrepKernel(kernel, 32));
     EXPECT_EQ(nchw::transposeVariantOf(kernel, 64), std::nullopt);
-    EXPECT_TRUE(nchw::fileTranspose("test:Prep", 64, kernel));
+    const auto owner = std::make_shared<int>(0);
+    EXPECT_TRUE(nchw::fileTranspose("test:Prep", 64, kernel, owner));
     EXPECT_TRUE(nchw::prepRegistry().find(nchw::BundleKey{"test:Prep", nchw::archiveOf(kernel)}));
     EXPECT_FALSE(nchw::prepRegistry().find(nchw::BundleKey{"test:Other", nchw::archiveOf(kernel)}));
     // The 16-byte tiles are transposes of their own shapes.
@@ -511,7 +513,8 @@ TEST(TestConvNchwTranspose, ATailKernelIsFiledBesideTheTransposes)
     EXPECT_TRUE(nchw::isTailKernel(kernel, 64));
     EXPECT_FALSE(nchw::isPrepKernel(kernel, 64));
     EXPECT_EQ(nchw::transposeVariantOf(kernel, 64), std::nullopt);
-    EXPECT_TRUE(nchw::fileTranspose("test:Tail", 64, kernel));
+    const auto owner = std::make_shared<int>(0);
+    EXPECT_TRUE(nchw::fileTranspose("test:Tail", 64, kernel, owner));
     EXPECT_TRUE(nchw::tailRegistry().find(nchw::BundleKey{"test:Tail", nchw::archiveOf(kernel)}));
     EXPECT_FALSE(nchw::prepRegistry().find(nchw::BundleKey{"test:Tail", nchw::archiveOf(kernel)}));
 }
@@ -524,6 +527,7 @@ TEST(TestConvNchwTranspose, EachOperandGetsAVariantFromItsEnginesArchiveOrNone)
                                       nchw::Operand{Layout::NCHW, true, 64, 64, 9, 73728},
                                       nchw::Operand{Layout::NCHW, false, 2, 64, 196, 50176}});
     EXPECT_EQ(nchw::stagingVariants("test:Engine", archive, staging), std::nullopt);
+    const auto owner = std::make_shared<int>(0);
     uint8_t id = 0;
     for(const auto& [width, pipeline] :
         std::vector<std::pair<int64_t, std::string>>{{1, "tile"}, {4, "tile"}, {8, "narrow_cols"}})
@@ -531,7 +535,7 @@ TEST(TestConvNchwTranspose, EachOperandGetsAVariantFromItsEnginesArchiveOrNone)
         auto kernel = transposeKernel(width, 64, pipeline);
         kernel.source.library = archive;
         kernel.kernelId[0] = ++id;
-        ASSERT_TRUE(nchw::fileTranspose("test:Engine", 64, kernel));
+        ASSERT_TRUE(nchw::fileTranspose("test:Engine", 64, kernel, owner));
     }
     // The other engine and another archive see none.
     EXPECT_EQ(nchw::stagingVariants("test:Other", archive, staging), std::nullopt);
@@ -561,6 +565,33 @@ TEST(TestConvNchwTranspose, EachOperandGetsAVariantFromItsEnginesArchiveOrNone)
               (std::vector<nchw::Variant>{{Shape::TILE, 1}}));
 }
 
+// A transpose lives as long as the prepared state that filed it: an engine loaded again
+// from a rebuilt catalog files a transpose with another kernel id under the same key, and
+// once the first state is released the key is not ambiguous.
+TEST(TestConvNchwTranspose, AReloadedEnginesTransposeReplacesTheReleasedOne)
+{
+    const std::string archive = "test_conv_nchw_transpose_reload.kpack";
+    auto first = transposeKernel(4);
+    first.source.library = archive;
+    first.kernelId[0] = 0x81;
+    auto rebuilt = first;
+    rebuilt.kernelId[0] = 0x82;
+    const auto variant = nchw::transposeVariantOf(first, 64);
+    ASSERT_TRUE(variant);
+    const nchw::TransposeKey key{"test:Reload", archive, *variant};
+
+    auto firstOwner = std::make_shared<int>(0);
+    ASSERT_TRUE(nchw::fileTranspose("test:Reload", 64, first, firstOwner));
+    const auto secondOwner = std::make_shared<int>(0);
+    ASSERT_TRUE(nchw::fileTranspose("test:Reload", 64, rebuilt, secondOwner));
+    // Both states alive: two different kernels under one key serve nothing.
+    EXPECT_FALSE(nchw::transposeRegistry().find(key));
+    firstOwner.reset();
+    const auto found = nchw::transposeRegistry().find(key);
+    ASSERT_TRUE(found);
+    EXPECT_EQ(found->kernelId, rebuilt.kernelId);
+}
+
 // Preparing a plan's transposes: an operand with no transpose in the engine's archive is
 // refused by name; once one is filed, the choice succeeds and preparation fails only at
 // loading the code object from the (absent) archive.
@@ -588,7 +619,8 @@ TEST(TestConvNchwTranspose, PreparationRefusesAMissingTransposeAndLoadsAFiledOne
     };
     const auto missing = failureOf();
     EXPECT_NE(missing.find("has no NCHW transpose kernel"), std::string::npos) << missing;
-    ASSERT_TRUE(nchw::fileTranspose("test:Prepare", 64, kernel));
+    const auto owner = std::make_shared<int>(0);
+    ASSERT_TRUE(nchw::fileTranspose("test:Prepare", 64, kernel, owner));
     const auto loading = failureOf();
     EXPECT_FALSE(loading.empty()) << "a transpose was loaded from a missing archive";
     EXPECT_EQ(loading.find("NCHW transpose"), std::string::npos) << loading;

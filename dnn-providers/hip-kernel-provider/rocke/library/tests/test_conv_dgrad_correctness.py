@@ -29,7 +29,9 @@ Run, from rocke/library:
 
 from __future__ import annotations
 
+import dataclasses
 import multiprocessing
+import os
 import re
 import time
 import unittest
@@ -38,6 +40,7 @@ from concurrent.futures import (
     ProcessPoolExecutor,
     ThreadPoolExecutor,
 )
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -877,6 +880,71 @@ def _dgrad_reference(problem, dtype, seed=0, *, tf32=False):
     return conv_dgrad_reference(dy, w, problem)
 
 
+def _dgrad_run_dispatched(req, artifacts, seed=0):
+    """Dispatch the implicit-GEMM dgrad request ``req`` and launch its plan
+    (``launch_plan_for``) as a caller of the dispatcher does: the record
+    table uploaded, dX cleared where the plan names it in ``zero_outputs``
+    and 0xFF bytes (NaN in every stored dtype) otherwise, so an element that
+    neither the kernel nor the plan writes shows up as NaN. Returns ``(dX as
+    float32, the float64 reference, the plan)``. ``artifacts`` keeps each
+    instance's compiled kernel (one binary serves every shape)."""
+    from dispatch import grouped_convolution as gc
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.host_buffers import as_u8_buffer
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    result = gc.dispatch_conv_grouped(req)
+    plan = gc.launch_plan_for(req, result.spec)
+    (step,) = plan.steps
+    if result.spec.name not in artifacts:
+        # Built and lowered at the LLVM flavor the instance is registered for.
+        flavor = {"ROCKE_LLVM_FLAVOR": result.spec.identity.llvm_flavor}
+        with mock.patch.dict(os.environ, flavor):
+            artifacts[result.spec.name] = compile_kernel(result.build(), arch=ARCH)
+    artifact = artifacts[result.spec.name]
+    p = ConvProblem(
+        N=req.N,
+        Hi=req.Hi,
+        Wi=req.Wi,
+        C=req.C,
+        K=req.K,
+        Y=req.Y,
+        X=req.X,
+        sH=req.stride_h,
+        sW=req.stride_w,
+        pH=req.pad_h,
+        pW=req.pad_w,
+        dH=req.dilation_h,
+        dW=req.dilation_w,
+        groups=req.G,
+    )
+    dy, w = _dgrad_inputs(p, req.dtype, seed)
+    dX = np.zeros((p.N, p.Hi, p.Wi, p.C), dtype=dy.dtype)
+    table = np.asarray(plan.sub_gemm_table, dtype=np.int32)
+    sizes = {"dy": dy.nbytes, "w": w.nbytes, "dx": dX.nbytes}
+    sizes["sub_gemms"] = table.nbytes
+    rt = Runtime()
+    ptrs = {name: rt.alloc(nbytes) for name, nbytes in sizes.items()}
+    try:
+        rt.memcpy_h2d(ptrs["dy"], as_u8_buffer(dy), dy.nbytes)
+        rt.memcpy_h2d(ptrs["w"], as_u8_buffer(w), w.nbytes)
+        rt.memcpy_h2d(ptrs["sub_gemms"], table.ctypes.data, table.nbytes)
+        rt.memset(ptrs["dx"], 0 if "dx" in plan.zero_outputs else 0xFF, dX.nbytes)
+        KernelLauncher(
+            hsaco=artifact.hsaco,
+            kernel_name=artifact.kernel_name,
+            signature=list(step.signature),
+        )(
+            plan.values(step, ptrs, sizes),
+            config=LaunchConfig(grid=step.grid, block=step.block, fence=True),
+        )
+        rt.memcpy_d2h(as_u8_buffer(dX), ptrs["dx"], dX.nbytes)
+    finally:
+        for ptr in ptrs.values():
+            rt.free(ptr)
+    return storage.decode(dX, req.dtype), _dgrad_reference(p, req.dtype, seed), plan
+
+
 # ---------------------------------------------------------------------------
 # K-outer LDS (transpose-read) A/B
 # ---------------------------------------------------------------------------
@@ -1452,6 +1520,73 @@ class TestConvDgradPatch(unittest.TestCase):
             fold=True,
             vec_bc=2,
         )
+
+    def test_dispatched_plan_writes_the_pixels_the_records_skip(self):
+        # The cases above clear dX themselves (the kernel's contract). A
+        # caller of the dispatcher clears what the plan names and nothing
+        # else, so here dX starts as NaN unless the plan has it zeroed: a
+        # shipped patch instance on an odd extent (the last row and column
+        # lie past every patch) and on a stride past the filter (gaps), a
+        # shipped tilde instance on a 1x1 filter at stride 3 (two residues in
+        # three take no tap), and the patch instance where its patches tile
+        # dX, which no one may have to clear.
+        from dispatch import grouped_convolution as gc
+        from rocke.tests.gpu import current_device_arch_in
+
+        arch = current_device_arch_in(
+            ("gfx942", "gfx950"), subject="the registered patch dgrad instances"
+        )
+        patch2 = dict(Y=2, X=2, stride_h=2, stride_w=2)
+        cases = (
+            ("patch_odd_extent", True, True, dict(Hi=9, Wi=17, **patch2)),
+            ("patch_tiles", True, False, dict(Hi=8, Wi=16, **patch2)),
+            (
+                "patch_stride_gaps",
+                True,
+                True,
+                dict(Hi=9, Wi=12, Y=2, X=2, stride_h=3, stride_w=3),
+            ),
+            (
+                "pointwise_stride3",
+                False,
+                True,
+                dict(Hi=8, Wi=9, Y=1, X=1, stride_h=3, stride_w=3),
+            ),
+        )
+        artifacts = {}
+        for dtype in ("bf16", "fp16"):
+            for label, patch, cleared, geometry in cases:
+                with self.subTest(case=label, dtype=dtype):
+                    req = gc.ConvGroupedRequest(
+                        N=2,
+                        C=8,
+                        K=32,
+                        arch=arch,
+                        dtype=dtype,
+                        direction="dgrad",
+                        **geometry,
+                    )
+                    # The first instance of the form by label: one binary per
+                    # form and dtype serves every case here.
+                    name = min(
+                        r.spec.name
+                        for r in gc.dispatch_conv_grouped_all(req)
+                        if not r.spec.identity.is_direct
+                        and r.spec.identity.patch == patch
+                    )
+                    got, ref, plan = _dgrad_run_dispatched(
+                        dataclasses.replace(req, spec_id=name), artifacts
+                    )
+                    self.assertFalse(
+                        np.isnan(got).any(),
+                        f"{name} left {int(np.isnan(got).sum())} of {got.size} "
+                        "dX elements unwritten",
+                    )
+                    delta = float(np.abs(got - ref).max())
+                    self.assertLess(delta / float(np.abs(ref).max()), 2e-2, name)
+                    self.assertEqual(float(np.abs(got[ref == 0]).max(initial=0.0)), 0.0)
+                    # Cleared only where the records leave part of dX out.
+                    self.assertEqual(plan.zero_outputs, ("dx",) if cleared else ())
 
 
 # Stride-1 binaries (DgradConvSpec.folds_sub_gemm_record, and the tap-outer

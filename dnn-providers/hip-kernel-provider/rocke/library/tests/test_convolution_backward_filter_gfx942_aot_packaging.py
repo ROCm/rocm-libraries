@@ -1077,3 +1077,50 @@ def test_the_gfx942_two_stage_numerics_floor_counts_a_3d_depth():
     deep = replace(flat, Di=3, Z=1, sD=1, pD=0, dD=1)
     assert gc.gfx942_two_stage_numerics_floor(flat) == 1
     assert gc.gfx942_two_stage_numerics_floor(deep) == 3
+
+
+def test_the_gfx942_long_reduction_rule_refuses_single_stage_instances():
+    """``gfx942_wgrad_refused_on_long_reduction`` mirrors the C++ rule
+    (Gfx942ConvWgradGeometry.hpp's refusedOnLongReduction): a single-stage
+    implicit-GEMM instance is refused from GFX942_SINGLE_STAGE_NUMERICS_REDUCTION
+    terms of N * Ho * Wo on (every measured failure starts at 73728); a two-stage
+    one is left to the numerics floor."""
+    from kernels.common.conv_implicit_gemm import ConvProblem
+
+    base = dict(
+        arch="gfx942",
+        direction="wgrad",
+        algorithm="implicit_gemm",
+        dtype_a="bf16",
+        dtype_b="bf16",
+        dtype_d="bf16",
+        tile_m=128,
+        tile_n=128,
+        tile_k=64,
+        warp_m=2,
+        warp_n=4,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=16,
+        pipeline="mem",
+        epilogue="cshuffle",
+        wave_size=64,
+        vector_size_a=8,
+        vector_size_b=8,
+        vector_size_c=8,
+    )
+    single = KernelIdentity(**base)
+    two_stage = KernelIdentity(
+        **{**base, "epilogue": "default"}, two_stage=True, split_k=2, ws_replicas=8
+    )
+    assert gc.GFX942_SINGLE_STAGE_NUMERICS_REDUCTION < 73728
+
+    def problem(n, ho):
+        return ConvProblem(N=n, Hi=ho, Wi=ho, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+
+    short, long, huge = problem(8, 64), problem(8, 96), problem(8, 768)
+    assert not gc.gfx942_wgrad_refused_on_long_reduction(single, short)
+    assert gc.gfx942_wgrad_refused_on_long_reduction(single, long)
+    assert gc.gfx942_wgrad_refused_on_long_reduction(single, huge)
+    for p in (short, long, huge):
+        assert not gc.gfx942_wgrad_refused_on_long_reduction(two_stage, p)

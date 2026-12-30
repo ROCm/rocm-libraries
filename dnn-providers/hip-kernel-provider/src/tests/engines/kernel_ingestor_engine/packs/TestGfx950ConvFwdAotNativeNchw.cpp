@@ -108,6 +108,7 @@ void fileTransposes(const std::string& archive)
         auto transpose = aotNchwTransposeKernel(width, archive);
         transpose.prepared = prepare(transpose);
         transpose.preparedBy = prepare;
+        retainPrepared(transpose.prepared);
     }
 }
 

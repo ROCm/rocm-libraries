@@ -723,6 +723,73 @@ TEST(TestGfx942ConvWgradGeometry, TiledQGroupsDoubleTheBlockAndHalveTheSegmentSp
     EXPECT_FALSE(launch(small, 2, 2));
 }
 
+TEST(TestGfx942ConvWgradGeometry, TheKgroupKnobIsParsedAndDefaultsToZero)
+{
+    auto noKnob = implicitMetadata();
+    noKnob.fields.erase("kgroup");
+    const auto plain = wgrad::parseAotInstance(noKnob);
+    ASSERT_TRUE(plain && plain->implicit);
+    EXPECT_EQ(plain->implicit->kgroup, 0);
+    for(const int64_t kgroup : {0, 2, 4})
+    {
+        auto m = implicitMetadata();
+        m.fields["kgroup"] = kgroup;
+        const auto parsed = wgrad::parseAotInstance(m);
+        ASSERT_TRUE(parsed && parsed->implicit) << kgroup;
+        EXPECT_EQ(parsed->implicit->kgroup, kgroup);
+    }
+}
+
+TEST(TestGfx942ConvWgradGeometry, TheLongReductionRuleRefusesSingleStageAndTwoStageKgroup)
+{
+    wgrad::ImplicitInstance single{128, 128, 64, 2, 4};
+    wgrad::ImplicitInstance twoStage = single;
+    twoStage.twoStage = true;
+    twoStage.splitK = 2;
+    auto packed = twoStage;
+    packed.kgroup = 2;
+    auto packedSingle = single;
+    packedSingle.kgroup = 2;
+
+    const auto single_limit = wgrad::SINGLE_STAGE_NUMERICS_REDUCTION;
+    const auto kgroup_limit = wgrad::KGROUP_TWO_STAGE_NUMERICS_REDUCTION;
+    // The measured failures: every single-stage one starts at 73728 terms, the two-stage
+    // kgroup ones at 4718592; the limits sit below them.
+    EXPECT_LT(single_limit, 73728);
+    EXPECT_LT(kgroup_limit, 4718592);
+    for(const auto* instance : {&single, &packedSingle})
+    {
+        EXPECT_FALSE(wgrad::refusedOnLongReduction(*instance, single_limit - 1));
+        EXPECT_TRUE(wgrad::refusedOnLongReduction(*instance, single_limit));
+        EXPECT_TRUE(wgrad::refusedOnLongReduction(*instance, int64_t{4718592}));
+    }
+    // A two-stage instance without the packed store is the numerics floor's, never refused here.
+    EXPECT_FALSE(wgrad::refusedOnLongReduction(twoStage, int64_t{4718592}));
+    EXPECT_FALSE(wgrad::refusedOnLongReduction(packed, kgroup_limit - 1));
+    EXPECT_TRUE(wgrad::refusedOnLongReduction(packed, kgroup_limit));
+    EXPECT_TRUE(wgrad::refusedOnLongReduction(packed, int64_t{4718592}));
+}
+
+TEST(TestGfx942ConvWgradGeometry, TheLongReductionRuleRefusesNativeDenseKernelsOnLongChains)
+{
+    const auto twoStageLimit = wgrad::NATIVE_TWO_STAGE_NUMERICS_CHAIN;
+    const auto singleLimit = wgrad::SINGLE_STAGE_NUMERICS_REDUCTION;
+    // The measured failures of the two-stage kernels start at 16384 terms per split.
+    EXPECT_LT(twoStageLimit, 16384);
+    // A two-stage kernel: the chain is ceil(reduction / split).
+    EXPECT_FALSE(wgrad::nativeRefusedOnLongReduction(true, 64, 64 * twoStageLimit));
+    EXPECT_TRUE(wgrad::nativeRefusedOnLongReduction(true, 64, 64 * twoStageLimit + 1));
+    EXPECT_FALSE(wgrad::nativeRefusedOnLongReduction(true, 1, twoStageLimit));
+    EXPECT_TRUE(wgrad::nativeRefusedOnLongReduction(true, 1, twoStageLimit + 1));
+    // An unsplit kernel that stores its sums once takes the single-stage limit; split 0
+    // reads as unsplit.
+    for(const int64_t split : {int64_t{0}, int64_t{1}})
+    {
+        EXPECT_FALSE(wgrad::nativeRefusedOnLongReduction(false, split, singleLimit - 1));
+        EXPECT_TRUE(wgrad::nativeRefusedOnLongReduction(false, split, singleLimit));
+    }
+}
+
 TEST(TestGfx942ConvWgradGeometry, ParsesEachFamilyFromItsMetadata)
 {
     const auto implicit = wgrad::parseAotInstance(implicitMetadata());
@@ -786,6 +853,8 @@ TEST(TestGfx942ConvWgradGeometry, RefusesMalformedOrOutOfContractMetadata)
     auto prefetched = implicitMetadata();
     prefetched.fields["prefetch_global_regs"] = int64_t{1};
     EXPECT_TRUE(wgrad::parseAotInstance(prefetched)) << "prefetch_global_regs 1";
+    refuses(implicitMetadata(), "kgroup", int64_t{3});
+    refuses(implicitMetadata(), "kgroup", int64_t{-2});
     refuses(implicitMetadata(), "split_k", int64_t{0});
     refuses(implicitMetadata(), "group_merge", int64_t{0});
     refuses(implicitMetadata(), "epilogue", std::string("direct"));
@@ -1771,6 +1840,36 @@ TEST(TestGfx942ConvWgradNative, TheCandidateFilterDropsTheListedKernelsOfTheBoun
     ASSERT_TRUE(otherBound);
     EXPECT_EQ(filter(other.context(), *otherBound, allCandidates),
               std::vector<bool>(allCandidates.size(), true));
+}
+
+// The engine's candidate filter applies the long-reduction rule to the bound problem: a
+// single-stage instance goes from SINGLE_STAGE_NUMERICS_REDUCTION terms on, a two-stage
+// transpose-pack one from KGROUP_TWO_STAGE_NUMERICS_REDUCTION on, a plain two-stage one
+// stays (the numerics floor bounds its chains).
+TEST(TestGfx942ConvWgradNative, TheCandidateFilterAppliesTheLongReductionRule)
+{
+    auto packedTwoStage = twoStageMetadata();
+    packedTwoStage.fields["kgroup"] = int64_t{2};
+    std::vector<KernelDefinition> kernels{kernelOf(implicitMetadata(), 1, 95),
+                                          kernelOf(twoStageMetadata(), 2, 95),
+                                          kernelOf(packedTwoStage, 3, 95)};
+    prepareAll(kernels);
+    const std::vector<const KernelDefinition*> candidates{&kernels[0], &kernels[1], &kernels[2]};
+    const auto filter = hipdnn_plugin_sdk::ingestor::CandidateFilterRegistry::resolve(
+        std::string(GFX942_CONV_WGRAD_AOT.kernelMatcher));
+    const auto keepOn = [&](const Problem& p) {
+        const auto fixture = wgradFixture(p, false);
+        const auto bound = matchesGraph(GFX942_CONV_WGRAD_AOT, fixture.context());
+        EXPECT_TRUE(bound);
+        return bound ? filter(fixture.context(), *bound, candidates) : std::vector<bool>{};
+    };
+    // N * Ho * Wo: 2 * 28 * 28, 64 * 32 * 32 (>= 49152) and 2048 * 32 * 32 (>= 2097152).
+    EXPECT_EQ(keepOn(Problem{2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16}),
+              (std::vector<bool>{true, true, true}));
+    EXPECT_EQ(keepOn(Problem{64, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16}),
+              (std::vector<bool>{false, true, true}));
+    EXPECT_EQ(keepOn(Problem{2048, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16}),
+              (std::vector<bool>{false, true, false}));
 }
 
 /// NCHW operands run through NHWC copies in the caller's workspace, after the plan's own

@@ -116,7 +116,9 @@ order -- each one's identity, launch geometry, kernarg signature and buffers
 the MFMA direct dgrad first runs the weight transforms named in its spec's
 ``helpers``, a split-C direct forward instance runs the reduction named there
 after it (into ``y`` from an fp32 workspace), and implicit-GEMM dgrad reads a
-tilde sub-GEMM table the caller uploads. Implicit-GEMM instances run a
+tilde sub-GEMM table the caller uploads and, where its records leave dX rows
+or columns unwritten, has the caller zero dX first
+(:attr:`ConvLaunchPlan.zero_outputs`). Implicit-GEMM instances run a
 convolution whose width folds into its channels (a patch embedding) folded.
 """
 
@@ -1265,6 +1267,28 @@ def gfx942_two_stage_numerics_floor(problem: ConvProblem) -> int:
     return min(GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K, max(1, -(-reduction // chain)))
 
 
+#: The long-reduction numerics rule of the gfx942 wgrad engine
+#: (``wgrad::refusedOnLongReduction`` of its native pack). On a long reduction
+#: (N * Ho * Wo) a dW element near zero can land outside the strict 16-bit tolerance of a
+#: float64 reference whatever the accumulation order, and the (problem, kernel) pairs that do
+#: change with the input data, so beyond these lengths the engine does not offer the kernels
+#: that sum the reduction in one chain (single-stage instances; every measured failure starts
+#: at 73728 terms). Two-stage instances are bounded by the numerics floor instead.
+GFX942_SINGLE_STAGE_NUMERICS_REDUCTION = 49152
+
+
+def gfx942_wgrad_refused_on_long_reduction(
+    identity: KernelIdentity, problem: ConvProblem
+) -> bool:
+    """Whether the gfx942 wgrad engine refuses the implicit-GEMM ``identity`` on
+    ``problem``'s long reduction (see :data:`GFX942_SINGLE_STAGE_NUMERICS_REDUCTION`).
+    """
+    reduction = problem.N * (problem.Do or 1) * problem.Ho * problem.Wo
+    return (
+        not identity.two_stage and reduction >= GFX942_SINGLE_STAGE_NUMERICS_REDUCTION
+    )
+
+
 def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int:
     """The split-K degree a gfx942 implicit-GEMM wgrad instance runs
     ``problem`` at: the rule the packaged gfx942 wgrad engine
@@ -1528,12 +1552,16 @@ class ConvLaunchPlan:
     sub_gemm_table: tuple[int, ...] = ()
     num_sub_gemms: int = 0
     zero_workspaces: tuple[str, ...] = ()
-    #: The output buffers a plan accumulates into, which the caller must zero
-    #: before its first launch, like ``zero_workspaces``: ``dw`` of an
-    #: implicit-GEMM wgrad instance built with the atomic split-K epilogue
-    #: (catalog ``split_k > 1``) or launched at a degree above 1, and of an
-    #: unfolded direct wgrad kernel that adds fp32 into it. Every other plan
-    #: writes its outputs whole.
+    #: The output buffers a plan does not write whole, which the caller must
+    #: zero before its first launch, like ``zero_workspaces``. One it
+    #: accumulates into: ``dw`` of an implicit-GEMM wgrad instance built with
+    #: the atomic split-K epilogue (catalog ``split_k > 1``) or launched at a
+    #: degree above 1, and of an unfolded direct wgrad kernel that adds fp32
+    #: into it. One it stores only part of: ``dx`` of an implicit-GEMM dgrad
+    #: instance on a problem whose sub-GEMM records leave dX rows or columns
+    #: out (:func:`kernels.common.conv_implicit_gemm_dgrad.dgrad_dx_fully_written`:
+    #: a stride past the filter, a patch embedding with gaps or an edge),
+    #: where the gradient is zero. Every other plan writes its outputs whole.
     zero_outputs: tuple[str, ...] = ()
     #: The resolved split-K degree of an implicit-GEMM wgrad plan (a runtime
     #: value, never baked into an instance's binary identity, so it rides on
@@ -1687,15 +1715,25 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         )
         if spec.direction != "dgrad":
             return ConvLaunchPlan((step(args),))
-        from kernels.common.conv_implicit_gemm_dgrad import pack_sub_gemm_buffer
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            dgrad_dx_fully_written,
+            pack_sub_gemm_buffer,
+        )
 
         sub_gemms = list(_sub_gemms(ident, req))
+        # The records store the dX rows and columns they map to and no others:
+        # a strided problem whose filter misses a residue, or a patch kernel
+        # whose patches leave gaps or an edge, leaves the rest for the caller
+        # to zero -- the packaged plan's ``zero_dx``
+        # (builders.common.convolution_backward_data), decided by the same rule.
+        whole = dgrad_dx_fully_written(_gemm_problem(req), sub_gemms, ident.patch)
         return ConvLaunchPlan(
             (step(args),),
             sub_gemm_table=tuple(
                 pack_sub_gemm_buffer(sub_gemms, ident.tile_m, ident.tile_n)
             ),
             num_sub_gemms=len(sub_gemms),
+            zero_outputs=() if whole else ("dx",),
         )
     problem, _ = _direct_problem(req)
     if not spec.helpers:

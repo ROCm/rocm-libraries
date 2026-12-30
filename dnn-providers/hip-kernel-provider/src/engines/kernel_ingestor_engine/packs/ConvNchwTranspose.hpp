@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -558,24 +559,29 @@ inline bool isTailKernel(const KernelDefinition& kernel, int64_t waveSize)
 }
 
 /// Files @p kernel when it is a transpose kernel of @p engine (wave size @p waveSize), or
-/// its ConvNchwPrep or ConvNchwTail kernel; returns whether it was one.
-inline bool fileTranspose(std::string_view engine, int64_t waveSize, const KernelDefinition& kernel)
+/// its ConvNchwPrep or ConvNchwTail kernel; returns whether it was one. The entry lives as
+/// long as @p owner (the engine's prepared state of @p kernel), so an engine loaded again
+/// from a rebuilt catalog does not leave a stale twin that makes the key ambiguous.
+inline bool fileTranspose(std::string_view engine,
+                          int64_t waveSize,
+                          const KernelDefinition& kernel,
+                          const std::shared_ptr<const void>& owner)
 {
     if(isPrepKernel(kernel, waveSize))
     {
-        prepRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel);
+        prepRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel, owner);
         return true;
     }
     if(isTailKernel(kernel, waveSize))
     {
-        tailRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel);
+        tailRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel, owner);
         return true;
     }
     const auto variant = transposeVariantOf(kernel, waveSize);
     if(variant)
     {
-        transposeRegistry().add(TransposeKey{std::string(engine), archiveOf(kernel), *variant},
-                                kernel);
+        transposeRegistry().add(
+            TransposeKey{std::string(engine), archiveOf(kernel), *variant}, kernel, owner);
     }
     return variant.has_value();
 }
