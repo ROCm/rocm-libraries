@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 
@@ -95,6 +96,39 @@ TEST(TestConvKernelRefusal, ANumericsRefusalCanLeaveNoCandidate)
     std::vector<bool> some{true, true, true};
     EXPECT_TRUE(cold::clearRefused({idOf(all[1])}, candidates, some));
     EXPECT_EQ(some, (std::vector<bool>{true, false, true}));
+}
+
+TEST(TestConvKernelRefusal, AnAnyPaddingRowRefusesItsKernelAtEveryPadding)
+{
+    EXPECT_EQ(numerics::anyPaddingKey("2,64,128,56,28,3,3,1,1,1,2,1,1,1,bf16"),
+              "2,64,128,56,28,3,3,1,1,*,*,1,1,1,bf16");
+    // The first any-padding row of the shipped table, on paddings its sweeps ran and did not.
+    std::string shape;
+    std::string id;
+    for(const auto& [key, ids] : numerics::refused())
+    {
+        if(key.find('*') != std::string::npos && (shape.empty() || key < shape))
+        {
+            shape = key;
+            id = *ids.begin();
+        }
+    }
+    ASSERT_FALSE(shape.empty()) << "the table holds no any-padding row";
+    std::vector<KernelDefinition> all(2);
+    all[1].kernelId = hipdnn_flatbuffers_sdk::utilities::parseUuid(id);
+    for(const auto* padding : {"0,0", "1,1", "2,2", "0,1"})
+    {
+        auto key = shape;
+        key.replace(key.find("*,*"), 3, padding);
+        std::vector<bool> keep(2, true);
+        numerics::apply(key, pointers(all), keep);
+        EXPECT_EQ(keep, (std::vector<bool>{true, false})) << key;
+        // Another stride is another problem.
+        key.replace(key.find(",3,3,1,1,"), 9, ",3,3,2,2,");
+        keep.assign(2, true);
+        numerics::apply(key, pointers(all), keep);
+        EXPECT_EQ(keep, (std::vector<bool>{true, true})) << key;
+    }
 }
 
 TEST(TestConvKernelRefusal, TheShippedTablesAreWellFormed)
