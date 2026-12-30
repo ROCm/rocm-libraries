@@ -16,7 +16,7 @@ rotation and control-flow facts while instruction modifiers supply the accesses.
 | `GirFrameContractImportPass` | `src/transforms/asm/GirFrameContractImportPass.cpp` |
 | `GirLowerToMemTokenPass` | `src/transforms/asm/GirLowerToMemTokenPass.cpp` |
 | `GirFrameEdgeCheckPass` | `src/transforms/asm/GirFrameEdgeCheckPass.cpp` |
-| `GirFrameDumpPass` | `src/transforms/asm/GirFrameDumpPass.cpp` |
+| `GirFrameDumpPass`, `GirFrameCoverageDumpPass` | `src/transforms/asm/GirFrameDumpPass.cpp` |
 | `GirFrameAnalysis` | `src/analysis/asm/GirFrameAnalysis.cpp` |
 | `GirFrameHazardAnalysis` | same file, `GirFrameHazardAnalysis::run` |
 | Split-fence window constraints | same file, `buildGirFenceWindowConstraints` |
@@ -38,7 +38,8 @@ STINKYTOFU_EXPORT std::unique_ptr<Pass> createGirFencePlacementPass();
 flowchart TD
   imp["GirFrameContractImportPass"] --> dump["GirFrameDumpPass (with GirFrameDumpPath)"]
   dump --> edge["GirFrameEdgeCheckPass"]
-  edge -->|Lower| lower["GirLowerToMemTokenPass, then the same passes as Off"]
+  edge -->|Lower| cover["GirFrameCoverageDumpPass (with GirFrameDumpPath)"]
+  cover --> lower["GirLowerToMemTokenPass, then the same passes as Off"]
   edge -->|Own| region["addGfx1250RegionPasses (peepholes, wait removal, ...)"]
   region --> fence["GirFencePlacementPass"]
   fence --> dep["StinkyBuildImplicitDependencyPass (barrier memory tokens)"]
@@ -58,6 +59,27 @@ contract carries `edge` records, a physical anchor-to-anchor transition that is
 not one of them is fatal: a branch GIR has no edge for would otherwise leave the
 frame unchanged on that path. It runs after the dump so the dump is still
 written.
+
+`GirFrameCoverageDumpPass` runs under Lower only, after the edge check, when
+`GirFrameDumpPath` is set. It appends to the function's dump section what the
+GIR passes would synchronize next to what the code already does:
+
+- a `coverage` record for every cross-agent hazard, from
+  `buildGirPlanFenceCoverage` over the barriers the code holds: the barrier that
+  covers it on each path (`fences`, as `label:index`) and whether a path reaches
+  the consumer with none (`unfenced=1`);
+- a `raw-fence` record for every RAW publication point
+  `computeGirRawPlacementPlan` names (`tensor=1` when it would wait on the tensor
+  counter).
+
+```text
+coverage kind=RAW prod=10 cons=11 gap=1 storage=0 paths=1 unfenced=0 fences=loop:0
+raw-fence at=loop:2 tensor=1 action=11
+```
+
+It only reads the analyses and records no `GirFenceCoverage`, so it changes no
+code. An uncovered cross-agent hazard means the frame and the kernel's own
+barriers disagree.
 
 `GirLowerToMemTokenPass` turns the contract into memory tokens and removes it.
 A token names an LDS buffer by its index, shared by every operand, along the
@@ -101,8 +123,8 @@ The `GirFrameMode` module option (`ModuleOptions::girFrameMode()`) selects one
 of three modes:
 
 - **Off** (0): no contract is imported.
-- **Lower** (1): the contract is imported, dumped and its edges checked, then
-  `GirLowerToMemTokenPass` derives the memory tokens from
+- **Lower** (1): the contract is imported, dumped and its edges checked, its
+  coverage dumped, then `GirLowerToMemTokenPass` derives the memory tokens from
   it and removes it. A contract on the function changes scheduler region cuts,
   DAG edges, barrier pairing and waits by its presence alone, so nothing after
   that pass may see it. The kernel is then ordered by its tokens and comes out
