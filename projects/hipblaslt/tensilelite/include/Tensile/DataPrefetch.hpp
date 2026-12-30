@@ -23,9 +23,9 @@ namespace TensileLite::DataPrefetch
         Off = 0,
         // The rows as one contiguous range, in bursts of 512 KB.
         OneD = 1,
-        // Each matrix by itself: the same range if it takes up to kMaxWholeBytes, else one burst
-        // per row, holding only the K tiles that are read first. For a batch with gaps between its
-        // matrices, one burst per matrix.
+        // Each matrix by itself: the same range if it is loaded whole or its first rows fit into
+        // one burst, else one burst per row, holding only the K tiles that are read first. For a
+        // batch with gaps between its matrices, one burst per matrix.
         TwoD = 2
     };
     // HIP sends the stride between bursts in units of 256 bytes, as hsa/amd_launch_descriptor.h
@@ -46,16 +46,14 @@ namespace TensileLite::DataPrefetch
     constexpr size_t kMaxHeight = 65536;
     constexpr size_t kMaxStride = ((size_t(1) << 24) - 1) * kLine;
 
-    // A matrix of up to this many bytes, padding included, is loaded whole, in one burst, whatever
-    // the transposes are and whatever part of it the first work-groups read. TwoD does the same
-    // with the first rows of a larger one.
+    // A matrix of up to this many bytes, padding included, is loaded whole, whatever the transposes
+    // are and whatever part of it the first work-groups read. A and B are judged separately.
     //
-    // This is as far as it was measured, not an optimum. Two BF16 GEMMs with 320 to 512 KB in each
-    // matrix were 4 to 39 % faster when the command processor loaded all of A and B than when the
-    // kernel itself prefetched the first two K tiles of every row at its start and the later ones
-    // in its loop (PrefetchGL2). The former stood in for one burst per row, which current firmware
-    // cannot place. Measure it again, with longer ranges as well, once the stride is fixed.
-    constexpr size_t kMaxWholeBytes = kMaxWidth;
+    // Measured, but not an optimum: BF16 GEMMs of 7 to 24 us, 10 with GSU 1 and 4 with GSU > 1 or
+    // split Stream-K tiles, in the TwoD form with the stride fixed by a test shim. With 4 MB all 5
+    // that it changes were 0.7 to 2.6 % faster than with 512 KB. With 2 MB it was one of them, and
+    // with 8 MB 3 others were 1.3 to 2.0 % slower.
+    constexpr size_t kMaxWholeBytes = size_t(4) << 20;
 
     // Both regions together. The hardware does not allow more than the capacity of GL2, 96 MB
     // (hsa/amd_launch_descriptor.h). Each GL2 has that much and gets a full copy, as was measured

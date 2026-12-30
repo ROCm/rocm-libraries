@@ -175,20 +175,20 @@ The two can be combined. `--icache_rotate` sets the environment variable `HIPBLA
 
 ### Data prefetch at launch: `--launch_prefetch_AB`
 
-On gfx1250 the command processor (CP) can load memory into the GL2 cache when it reads a kernel launch, while the previous kernel still runs. With `--launch_prefetch_AB` every GEMM launch asks it for A and B. Of a matrix of more than 512 KB, padding included, it asks for the rows that the first work-groups read, as many work-groups as can run at once. The kernels and their selection stay the same. This loads data, not instructions.
+On gfx1250 the command processor (CP) can load memory into the GL2 cache when it reads a kernel launch, while the previous kernel still runs. With `--launch_prefetch_AB` every GEMM launch asks it for A and B. Of a matrix of more than 4 MB, padding included, it asks for the rows that the first work-groups read, as many work-groups as can run at once. The kernels and their selection stay the same. This loads data, not instructions.
 
 | Value | Prefetch of A and of B | Status |
 |---|---|---|
 | `0` | None | The default, the same as without the option and the variable |
-| `1` | 1-D: a matrix of up to 512 KB whole. Of a larger one the rows as one contiguous range, in bursts of up to 512 KB | Works for up to 512 KB of A and of B, more needs the stride fix below |
-| `2` | 2-D: a matrix of up to 512 KB whole. Of a larger one rows of up to 512 KB in total as one burst, else one burst per row, with the K tiles that are read first | The same as `1` up to 512 KB, more needs the stride fix below |
+| `1` | 1-D: a matrix of up to 4 MB whole. Of a larger one the rows as one contiguous range. Both in bursts of up to 512 KB, the most that a burst can hold | Works for up to 512 KB of A and of B, more needs the stride fix below |
+| `2` | 2-D: a matrix of up to 4 MB whole, as with `1`. Of a larger one rows of up to 512 KB in total as one burst, else one burst per row, with the K tiles that are read first | The same as `1` up to 512 KB, more needs the stride fix below |
 
 Stride fix: the launch descriptor defines the stride between bursts in units of 256 bytes, and HIP converts the bytes of its API to that. Current firmware reads the field as bytes, so all bursts of a region land on or right behind the first one. The unit has to be fixed in the firmware or in HIP. The library passes what the HIP API asks for.
 
 It is off by default for three reasons. Without the stride fix only small GEMMs become faster. A launch with a prefetch takes the CP 0.44 us longer with the runtime of ROCm 10.3.0rc1, which makes the shortest GEMMs slower. And HIP cannot report whether the firmware prefetches at all, so a value other than `0` does not prove that it did: current firmware ignores, without an error, what the runtime of ROCm 10.2 sends.
 
-- A matrix of more than 512 KB is prefetched only if K is contiguous in both A and B, as with `--transA T --transB N`.
-- For rows of more than 512 KB in total, `2` takes one contiguous range as well if the leading dimension is not a multiple of 256 bytes, or if the K tiles that are read first fill it.
+- A matrix of more than 4 MB is prefetched only if K is contiguous in both A and B, as with `--transA T --transB N`.
+- For first rows of more than 512 KB in total, `2` takes one contiguous range as well if the leading dimension is not a multiple of 256 bytes, or if the K tiles that are read first fill it.
 - A strided batch without gaps, as with `stride_a` = m * `lda`, is prefetched like one matrix with the rows of all. Of a batch with gaps, `1` prefetches the first matrix only, and `2` one burst per matrix if the matrix is not larger than 512 KB and the stride is a multiple of 256 bytes.
 - A and B together get at most 96 MB, the capacity of the GL2 cache.
 - An array of batch pointers gets no prefetch, nor does a grouped GEMM or a launch that is captured into a HIP graph.

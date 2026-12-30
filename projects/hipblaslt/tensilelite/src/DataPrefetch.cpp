@@ -69,8 +69,14 @@ namespace TensileLite::DataPrefetch
                     std::min(tiles.n, std::max(a.n, b.n) * cluster.n)};
         }
 
+        // Whether op is loaded whole, however little of it the first work-groups read.
+        bool isSmall(Operand const& op)
+        {
+            return op.batches == 1 && op.rows * op.stride <= kMaxWholeBytes;
+        }
+
         // op as one matrix: all of the batch if there is no gap inside it. Else the first matrix,
-        // of which all rows are read when a second one is. A small one is prefetched whole.
+        // of which all rows are read when a second one is.
         Operand asOneMatrix(Operand op)
         {
             if(op.batches > 1 && op.batchStride == op.rows * op.stride)
@@ -81,7 +87,7 @@ namespace TensileLite::DataPrefetch
             }
             else if(op.firstBatches > 1)
                 op.firstRows = op.rows;
-            if(op.batches == 1 && op.rows * op.stride <= kMaxWholeBytes)
+            if(isSmall(op))
                 op.firstRows = op.rows;
             return op;
         }
@@ -112,13 +118,14 @@ namespace TensileLite::DataPrefetch
         }
 
         // Bytes per burst if op gets one burst per row, of a long one its first kMaxWidth bytes.
-        // Else 0: the rows are few enough to load them whole, the bursts would touch each other
-        // (then the rows are one contiguous range anyway) or HIP could not express them.
+        // Else 0: op is loaded whole, its first rows fit into one burst, the bursts would touch
+        // each other (then the rows are one contiguous range anyway) or HIP could not express them.
         size_t burstPerRow(Mode mode, Operand const& op)
         {
             size_t const width = std::min(RoundUpToMultiple(op.firstBytes, kLine), kMaxWidth);
-            bool const   valid = op.firstRows * op.stride > kMaxWholeBytes && width < op.stride
-                               && op.stride % kLine == 0 && op.stride <= kMaxStride;
+            bool const   valid = !isSmall(op) && op.firstRows * op.stride > kMaxWidth
+                               && width < op.stride && op.stride % kLine == 0
+                               && op.stride <= kMaxStride;
             return mode == Mode::TwoD && valid ? width : 0;
         }
 
@@ -201,6 +208,9 @@ namespace TensileLite::DataPrefetch
 
         Region const regionA = region(mode, a, kBudget - std::min(needB, half));
         Region const regionB = region(mode, b, kBudget - std::min(needA, half));
-        return regionA.height > 0 ? Regions{regionA, regionB} : Regions{regionB, regionA};
+        // The command processor loads the first region to its end before it begins the second one.
+        // One that is not used has to be the second.
+        bool const aFirst = regionA.height > 0;
+        return aFirst ? Regions{regionA, regionB} : Regions{regionB, regionA};
     }
 } // namespace TensileLite::DataPrefetch

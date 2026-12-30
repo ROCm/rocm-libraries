@@ -295,7 +295,7 @@ GEMM in the process.
 
     * - | ``HIPBLASLT_LAUNCH_PREFETCH_AB``
         | On gfx1250, asks the command processor with every GEMM launch to load A and B into the GL2 cache
-          before the kernel starts, while the previous kernel still runs. Of a matrix of more than 512 KB, only
+          before the kernel starts, while the previous kernel still runs. Of a matrix of more than 4 MB, only
           the rows that the first work-groups read.
           ``hipblaslt-bench --launch_prefetch_AB`` sets it.
         | This loads data, not instructions.
@@ -319,12 +319,12 @@ GEMM in the process.
       - The default, the same as unset
 
     * - 1
-      - 1-D: a matrix of up to 512 KB whole, else its first rows as one contiguous range, in bursts of up to
-        512 KB
+      - 1-D: a matrix of up to 4 MB whole, else its first rows as one contiguous range, both in bursts of up
+        to 512 KB
       - Works for up to 512 KB of A and of B, more needs the stride fix
 
     * - 2
-      - 2-D: a matrix of up to 512 KB whole, else its first rows as one burst if they take up to 512 KB, else
+      - 2-D: a matrix of up to 4 MB whole, else its first rows as one burst if they take up to 512 KB, else
         one burst per row, with the K tiles that are read first
       - The same as 1 up to 512 KB, more needs the stride fix
 
