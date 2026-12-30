@@ -233,4 +233,11 @@ Supported data types:
     \*\* On CDNA architectures, matrix unit accumulation is performed in natively 32-bit precision and then converted to the target data type.
 
 .. note::
-    rocWMMA supports partial fragment sizes where ``FragMNK`` may be smaller than the ``BlockMNK`` sizes listed in the table above. These fragments are internally padded to nearest supported ``BlockMNK`` sizes.
+    rocWMMA supports partial fragment sizes, where ``FragMNK`` may be smaller than the ``BlockMNK`` sizes listed in the table above or not a power of 2. These fragments are internally padded:
+
+    - ``FragM`` and ``FragN`` round up to a power of 2 that is a multiple of 16. For example, sizes from 1 to 16 become 16, 24 becomes 32, and 48 becomes 64.
+    - ``FragK`` rounds up to a power of 2 that gives each thread at least one full register of the input type. For example, ``FragK`` 12 becomes 16.
+
+    ``load_matrix_sync`` fills the padding with zeros, and ``load_matrix_sync`` and ``store_matrix_sync`` only access memory inside the fragment size. Padding uses extra registers and adds bounds checks, so prefer the sizes in the table above. For a tile such as 48 x 16, three 16 x 16 fragments avoid padding 48 to 64.
+
+    Fragments of the wave size in both M and N (64 x 64 on gfx9, 32 x 32 on gfx11 and gfx12) are not padded, because ``to_register_file`` uses this size. They need a ``FragK`` of at least one register per thread in a 16 x 16 block, for example 8 for f16 on gfx9. Cooperative fragments are split across the waves after padding, and each wave needs at least one full register.
