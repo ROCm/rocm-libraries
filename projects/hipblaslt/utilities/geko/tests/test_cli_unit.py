@@ -696,6 +696,37 @@ def test_dispatch_tune_runs_configure_and_optimize(monkeypatch: pytest.MonkeyPat
         assert "adaptive_benchmark" not in kwargs
 
 
+def test_dispatch_tune_forwards_custom_lib_src_and_seed_logic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    workload = tmp_path / "wkld.yaml"
+    workload.write_text("[]\n")
+    optimize_kwargs = {}
+
+    monkeypatch.setattr(cli, "resolve_hipblaslt_path", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(cli, "run_configure", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, "run_optimize", lambda *_a, **kwargs: optimize_kwargs.update(kwargs))
+
+    args = cli.parse_cli_args(
+        [
+            "--tune", "--workload-log", str(workload), "--arch", "gfx950", "--devices", "0",
+            "--hipblaslt", str(tmp_path), "--workdir", str(tmp_path / "run"), "--skip-gpu-check",
+            "--custom-lib-src", "/tmp/shipped", "--seed-logic", "/tmp/seeds",
+        ]
+    )
+    assert (args.custom_lib_src, args.seed_logic) == ("/tmp/shipped", "/tmp/seeds")
+
+    assert cli.dispatch(args, anchor=str(tmp_path)) == 0
+    assert optimize_kwargs["custom_lib_src"] == "/tmp/shipped"
+    assert optimize_kwargs["seed_logic"] == "/tmp/seeds"
+
+
+def test_parse_cli_args_seed_logic_is_only_for_tune(tmp_path: Path) -> None:
+    workload = tmp_path / "wkld.yaml"
+    workload.write_text("[]\n")
+
+    with pytest.raises(SystemExit):
+        cli.parse_cli_args(["--search", "--workload-log", str(workload), "--seed-logic", "/tmp/seeds"])
+
+
 def test_main_maps_non_int_system_exit_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
     def _raise_non_int(_argv):
         raise SystemExit("bad")

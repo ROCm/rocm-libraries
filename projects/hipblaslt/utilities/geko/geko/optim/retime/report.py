@@ -10,7 +10,7 @@ from typing import Any, Sequence
 
 import pandas as pd
 
-from geko.optim.retime.decision import baseline
+from geko.optim.retime.decision import Decisions, baseline
 from geko.optim.retime.timing import TIMED, Measurement
 from geko.optim.retime.variants import Variant
 
@@ -26,17 +26,23 @@ RETIME_COLUMNS = (
     "solution_index",
     "ga_winner",
     "direct_store_sibling",
+    "plain_launch_sibling",
+    "seed",
     "status",
     "reason",
     "us",
     "rounds_us",
     "us_bias",
+    "us_beta",
     "gflops",
     "error",
     "ratio_vs_ga",
     "chosen",
     "decision",
     "decision_bias",
+    "decision_beta",
+    "decision_plain_launch",
+    "decision_seed_beta",
 )
 
 
@@ -48,7 +54,13 @@ def ratio(base: Measurement, measurement: Measurement) -> float | None:
 
 
 def _pair_name(variant: Variant) -> str:
-    suffix = " without DirectStoreEpilogue" if variant.sibling else ""
+    suffix = ""
+    if variant.sibling:
+        suffix = " without DirectStoreEpilogue"
+    if variant.plain_launch_sibling:
+        suffix = " without PlainLaunch"
+    if variant.seed:
+        suffix += f" (seed {variant.group})"
     return f"{variant.strategy}/XCC {variant.xcc}{suffix}"
 
 
@@ -59,8 +71,10 @@ def decision_text(
     base = baseline(measurements)
     if decision == "switched":
         return f"switched to {_pair_name(chosen.variant)} ({ratio(base, chosen):.3f}x)"
-    if decision == "switched_direct_store_off":
+    if decision in ("switched_direct_store_off", "switched_plain_launch_off"):
         return f"switched to {_pair_name(chosen.variant)}"
+    if decision == "switched_seed_beta":
+        return f"switched to {_pair_name(chosen.variant)} (beta 1 launch faster than the tuned kernel's)"
     if decision == "switched_baseline_unusable":
         return f"switched to {_pair_name(chosen.variant)} (baseline {base.status})"
     if decision == "kept_nothing_usable":
@@ -68,12 +82,26 @@ def decision_text(
     others = [
         m
         for m in measurements
-        if m.status == TIMED and not m.variant.baseline and not m.variant.sibling
+        if m.status == TIMED and not m.variant.baseline and not m.variant.is_sibling
     ]
     if not others or base.status != TIMED:
         return f"kept {_pair_name(base.variant)} (no other variant timed)"
     best = min(others, key=lambda m: m.us)
     return f"kept {_pair_name(base.variant)} (best {_pair_name(best.variant)} at {ratio(base, best):.3f}x < {min_gain})"
+
+
+def decision_log(decisions: Decisions) -> str:
+    """The notes of the sibling and seed decisions that applied, for the log line of a size."""
+    notes = [
+        f"{name}: {value}"
+        for name, value in (
+            ("direct store", decisions.bias or decisions.beta),
+            ("plain launch", decisions.plain_launch),
+            ("seed beta", decisions.seed_beta),
+        )
+        if value
+    ]
+    return f" ({', '.join(notes)})" if notes else ""
 
 
 def _report_row(build: str, lib_name: str, dims: Sequence[int | None], **fields: Any) -> dict:
@@ -99,12 +127,9 @@ def size_rows(
     dims: Sequence[int],
     measurements: Sequence[Measurement],
     chosen: Measurement,
-    decisions: tuple[str, str],
+    decisions: Decisions,
 ) -> list[dict]:
-    """One row per variant of a size, with the chosen one marked.
-
-    ``decisions`` is the selection outcome and the direct-store outcome (empty without a sibling).
-    """
+    """One row per variant of a size, with the chosen one marked and its decision outcomes."""
     base = baseline(measurements)
     rows = []
     for m in measurements:
@@ -119,17 +144,23 @@ def size_rows(
                 solution_index=m.variant.index if m.variant.state is not None else None,
                 ga_winner=m.variant.baseline,
                 direct_store_sibling=m.variant.sibling,
+                plain_launch_sibling=m.variant.plain_launch_sibling,
+                seed=m.variant.seed,
                 status=m.status,
                 reason=m.reason,
                 us=m.us,
                 rounds_us=";".join(f"{us:.4f}" for us in m.rounds_us),
                 us_bias=m.us_bias,
+                us_beta=m.us_beta,
                 gflops=m.gflops,
                 error=m.error,
                 ratio_vs_ga=ratio(base, m),
                 chosen=is_chosen,
-                decision=decisions[0] if is_chosen else "",
-                decision_bias=decisions[1] if is_chosen else "",
+                decision=decisions.main if is_chosen else "",
+                decision_bias=decisions.bias if is_chosen else "",
+                decision_beta=decisions.beta if is_chosen else "",
+                decision_plain_launch=decisions.plain_launch if is_chosen else "",
+                decision_seed_beta=decisions.seed_beta if is_chosen else "",
             )
         )
     return rows

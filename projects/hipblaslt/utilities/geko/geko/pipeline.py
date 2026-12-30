@@ -514,6 +514,22 @@ def run_configure(
     state.dump(state_path)
 
 
+def _validate_seed_logic(seed_logic: str | Path, state: RunState) -> None:
+    """Check that seed_logic is a directory and that the run can use it.
+
+    Raises:
+        FileNotFoundError: If seed_logic is not a directory.
+        ValueError: If the run has no final re-time or has epilogues, since the seeds
+            are timed only in the re-time and are plain solutions.
+    """
+    if not Path(seed_logic).is_dir():
+        raise FileNotFoundError(f"seed_logic not found: '{seed_logic}'")
+    if not state.retime:
+        raise ValueError("seed_logic needs the final re-time, which is off for this run")
+    if state.epilogues:
+        raise ValueError("seed_logic needs a plain problem type, but EPILOGUES is true")
+
+
 def run_optimize(
     hipblaslt_path: str,
     workdir: str = "workdir",
@@ -529,6 +545,7 @@ def run_optimize(
     abort_after_consecutive_failures: int = 8,
     max_shape_failures: int = 0,
     custom_lib_src: str | Path | None = None,
+    seed_logic: str | Path | None = None,
 ) -> None:
     """Run optim.run, merge 3_LibraryLogic YAMLs, analyze, and optionally write final_libs.
 
@@ -561,6 +578,9 @@ def run_optimize(
             library is built from it under workdir/ref_build, and its MatchTable
             is saved as workdir/ref_matchtable.yaml, so analyze benchmarks the
             reference on it and not on the installed device library.
+        seed_logic: Optional directory of shipped logic files whose winners are
+            converted to plain solutions and timed as extra candidates in the
+            final re-time. Needs the re-time and EPILOGUES false.
 
     ``merge_solutions`` makes SolutionUIDs unique in the merged library; the
     ``3_LibraryLogic`` files under ``optimizations/`` are not edited.
@@ -568,7 +588,8 @@ def run_optimize(
     Raises:
         FileNotFoundError: hipBLASLt, workdir, optimizations/, or state file missing, or
             custom_lib_src is not a directory (checked before tuning).
-        ValueError: configure not completed, no GEMM configs, or none completed after run.
+        ValueError: configure not completed, no GEMM configs, none completed after run,
+            or seed_logic without the final re-time or with EPILOGUES true.
         ImportError: If ``tensilelite`` is not installed. Checked before optim.run.
     """
     hipblaslt_path = Path(hipblaslt_path)
@@ -588,6 +609,9 @@ def run_optimize(
     if not input_dir.is_dir():
         raise FileNotFoundError(f"Optimizations directory not found: {input_dir}")
 
+    if seed_logic is not None:
+        _validate_seed_logic(seed_logic, state)
+
     require_solution_id_gen()
 
     _set_log_level(verbose)
@@ -596,16 +620,19 @@ def run_optimize(
     devices = parse_devices(devices)
     final_output_dir = workdir / "final_libs"
     full_output_dir = workdir / "full_libs"
-    match_table_path = hipblaslt_path / "build/release/device-library/MatchTable.yaml"
-    reference_kwargs: dict[str, Path] = {}
+    ref_custom_lib_dir = None
+    ref_match_table_path = None
+    if custom_lib_src is None and not state.epilogues:
+        logger.warning(
+            "no --custom-lib-src: the reference of this plain family is the installed hipBLASLt "
+            "library, which may lack kernels (a filtered device library has no code objects of the "
+            "shipped logic); analysis fails after tuning if no size has a reference, so pass "
+            "--custom-lib-src with the shipped logic"
+        )
     if custom_lib_src is not None:
-        ref_custom_lib_dir, match_table_path = _build_reference_library(
+        ref_custom_lib_dir, ref_match_table_path = _build_reference_library(
             hipblaslt_path, custom_lib_src, workdir
         )
-        reference_kwargs = {
-            "ref_custom_lib_dir": ref_custom_lib_dir,
-            "match_table_path": match_table_path,
-        }
 
     logger.info("Starting optimization phase...")
     logger.info(f"hipBLASLt path: '{hipblaslt_path}'")
@@ -671,7 +698,12 @@ def run_optimize(
     # Before process_duplicates so it measures the re-timed winners and its build_*/lib cache is current.
     if state.retime:
         optim.retime_winners(
-            hipblaslt_path, input_dir, devices=devices, err_thr=err_thr, report_path=workdir / "retime.csv"
+            hipblaslt_path,
+            input_dir,
+            devices=devices,
+            err_thr=err_thr,
+            report_path=workdir / "retime.csv",
+            seed_logic=seed_logic,
         )
 
     optim.process_duplicates(hipblaslt_path, input_dir, devices)
@@ -702,12 +734,15 @@ def run_optimize(
         results_dir,
         benchmark_dir=benchmarks_dir,
         custom_lib_dir=custom_lib_dir,
+        ref_custom_lib_dir=ref_custom_lib_dir,
+        match_table_path=ref_match_table_path,
         devices=devices,
         up_thr=up_thr,
         error_thr=err_thr,
         log_summary=log_summary if log_summary.is_file() else None,
         bench_freq=bench_freq,
-        **reference_kwargs,
+        require_reference=not state.epilogues,
+        beta_gate=not state.epilogues,
     )
     logger.debug(
         "Analyze outcome: no improving kernels found"
@@ -726,6 +761,7 @@ def run_optimize(
         logger.info(
             f"Epilogues are off: leaving out {n_left_out} sizes where the shipped kernel wins"
         )
+    match_table_path = ref_match_table_path or hipblaslt_path / "build/release/device-library/MatchTable.yaml"
     library.from_full_dataframe(
         full_df,
         lib_dir,

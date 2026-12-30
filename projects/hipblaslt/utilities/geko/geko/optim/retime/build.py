@@ -83,17 +83,24 @@ def build_variant_library(
     raise RetimeBuildError(f"TensileCreateLibrary kept rejecting variants:\n{_tail(output)}")
 
 
-def aux_library(lib: Library, groups: dict[int, list[Variant]]) -> Library:
-    """Library with every kept variant of every grouped winner, baseline first, and one row per size.
+def aux_library(
+    lib: Library,
+    groups: dict[int, list[Variant]],
+    seed_groups: dict[str, list[Variant]] | None = None,
+) -> Library:
+    """Library with every kept variant of every grouped winner, baseline first, then of every seed group.
 
     Only sizes whose winner is in ``groups`` are kept, with 4-dim ExactLogic rows like the merged
-    libraries. Reassigns ``Variant.index`` to the position in the new solution list.
+    libraries; they point at the baseline, as seed groups have none. Reassigns ``Variant.index`` to
+    the position in the new solution list.
     """
     data = copy.deepcopy(lib.data)
     solutions: list[dict] = []
     baseline_index: dict[int, int] = {}
-    for winner in sorted(groups):
-        kept = [v for v in groups[winner] if v.state is not None]
+    ordered = [(winner, groups[winner]) for winner in sorted(groups)]
+    ordered += [(None, variants) for _, variants in sorted((seed_groups or {}).items())]
+    for winner, variants in ordered:
+        kept = [v for v in variants if v.state is not None]
         for variant in sorted(kept, key=lambda v: not v.baseline):
             variant.index = len(solutions)
             solutions.append(copy.deepcopy(variant.state))

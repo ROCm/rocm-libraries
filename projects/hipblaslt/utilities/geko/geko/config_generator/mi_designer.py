@@ -799,6 +799,8 @@ class MIDesign:
         # and a DirectStoreEpilogue and a DirectToVgprA twin follow each group they apply to. The two twins are
         # independent: no group sets both, which keeps the space linear in the number of features.
         direct_store_twin = self._has_direct_store_group(mfma_cand)
+        # PlainLaunch rides on the DirectStoreEpilogue twin, so it adds no group.
+        plain_launch = bool(self.config.get("PLAIN_LAUNCH"))
         pinned = []
         for depthu, pin_pgr in depthu_to_emit:
             plr_pins = (self._deep_plr_values(mfma_cand, depthu, pin_pgr) if depthu is not None else None) or [None]
@@ -826,6 +828,8 @@ class MIDesign:
                 mfma_dict["PrefetchLocalRead"] = plr_values
             if direct_store:
                 mfma_dict["DirectStoreEpilogue"] = [True]
+                if plain_launch:
+                    mfma_dict["PlainLaunch"] = [True]
             if direct_to_vgpr_a:
                 mfma_dict["DirectToVgprA"] = [True]
 
@@ -844,6 +848,8 @@ class MIDesign:
                 log_output += f"#   PrefetchLocalRead: {plr_values}\n"
             if direct_store:
                 log_output += "#   DirectStoreEpilogue: [True]\n"
+                if plain_launch:
+                    log_output += "#   PlainLaunch: [True]\n"
             if direct_to_vgpr_a:
                 log_output += "#   DirectToVgprA: [True]\n"
 
@@ -866,6 +872,8 @@ class MIDesign:
                     meta["PrefetchLocalRead"] = plr_values
                 if direct_store:
                     meta["DirectStoreEpilogue"] = True
+                    if plain_launch:
+                        meta["PlainLaunch"] = True
                 if direct_to_vgpr_a:
                     meta["DirectToVgprA"] = True
                 metadata.append(meta)

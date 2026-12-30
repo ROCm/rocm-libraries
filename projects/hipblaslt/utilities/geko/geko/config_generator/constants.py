@@ -551,6 +551,10 @@ _CONFIG_OPTIONAL_COMMON = {
     # Add a DirectStoreEpilogue twin of every eligible gfx950 MXFP8 subtile MI group. Only
     # effective in the subtile search space; TensileLite still validates the other conditions.
     "DIRECT_STORE_EPILOGUE": False,
+    # Also set PlainLaunch on the DirectStoreEpilogue twins, for an additive family of plain
+    # (EPILOGUES false, batch 1) launches. Needs EPILOGUES false, DIRECT_STORE_EPILOGUE and
+    # batch 1 sizes; TensileLite still validates the other conditions.
+    "PLAIN_LAUNCH": False,
     # Add a DirectToVgprA twin of every eligible gfx950 swizzled-A MXFP8 subtile MI group. Only
     # effective in the subtile search space; TensileLite still validates the other conditions.
     "DIRECT_TO_VGPR_A": False,
@@ -592,6 +596,7 @@ LIST_FORWARDED_KEYS = (
     "FINAL_RETIME",
     "GSU_PER_MI",
     "DIRECT_STORE_EPILOGUE",
+    "PLAIN_LAUNCH",
     "DIRECT_TO_VGPR_A",
     "DATA_INIT",
     "ROTATING_BUFFER",

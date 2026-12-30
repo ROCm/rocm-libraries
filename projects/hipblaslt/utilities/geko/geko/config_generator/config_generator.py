@@ -16,6 +16,7 @@ from geko.config_generator.config_merger import do_merge
 from geko.config_generator.config_sections_generator import ConfigSectionGenerator
 from geko.config_generator.constants import library_logic_architecture
 from geko.config_generator.fork_param_generator import generate_fork_params
+from geko.config_generator.load_input_config import validate_plain_launch
 from geko.config_generator.mi_designer import MIDesign
 from geko.config_generator.output_writer import EntityOutputWriter
 from geko.config_generator.shared_utils import ConfigEntry
@@ -55,8 +56,13 @@ def run(
         output_path: Output directory for generated artifacts.
         write_shell_scripts: If false, emit only YAML and config log
             (no .sh or run-all script).
+
+    Raises:
+        ValueError: If the config sets PLAIN_LAUNCH without what it needs
+            (see validate_plain_launch).
     """
     hipblaslt_path, output_path = map(Path, (hipblaslt_path, output_path))
+    validate_plain_launch(config)
 
     sys.path.insert(0, str(hipblaslt_path / "tensilelite"))
 

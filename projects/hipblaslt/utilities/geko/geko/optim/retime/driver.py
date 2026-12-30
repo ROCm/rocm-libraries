@@ -6,7 +6,8 @@
 After the Ductile GA picked one winner per problem (``3_LibraryLogic``), each
 winner is re-timed at every (TileProcessingStrategy, WorkGroupMappingXCC) pair
 of ``RETIME_VARIANTS``, every other parameter unchanged, and the choice is
-written back into the logic (selection rule: see ``decision``).
+written back into the logic (selection rule: see ``decision``). With ``seed_logic`` the
+shipped solutions of the same sizes also compete as candidates (see ``seeds``).
 
 The variants are timed with hipblaslt-bench on one library built by
 TensileCreateLibrary from all variants (geko's own ranking metric), not with a
@@ -25,28 +26,24 @@ import pandas as pd
 
 import geko.library as library
 from geko.concurrency.runner import Runner, Worker
-from geko.library import Library
+from geko.library import Library, operations
 from geko.optim.retime.build import aux_library, build_variant_library
-from geko.optim.retime.decision import (
-    RETIME_BIAS_MAX_LOSS,
-    RETIME_MIN_GAIN,
-    apply_choice,
-    choose_direct_store,
-    choose_variant,
-)
+from geko.optim.retime.decision import RETIME_MIN_GAIN, apply_choice, decide
 from geko.optim.retime.report import (
     RETIME_COLUMNS,
+    decision_log,
     decision_text,
     persist,
     size_rows,
     skip_row,
 )
+from geko.optim.retime.seeds import seed_groups
 from geko.optim.retime.timing import (
     DROPPED,
     RETIME_ROUNDS,
     Measurement,
     TimingContext,
-    has_bias_launch,
+    gate_launch,
     time_variants,
 )
 from geko.optim.retime.variants import (
@@ -66,6 +63,7 @@ _NO_DIMS = (None,) * 4
 @dataclass
 class _Context(TimingContext):
     min_gain: float
+    seed_libs: Sequence[Library] = ()
 
 
 def _unsupported_reason(lib: Library) -> str:
@@ -92,35 +90,27 @@ def _decide_sizes(
     build: str,
     lib_name: str,
     lib: Library,
-    groups: dict[int, list[Variant]],
+    size_variants: list[list[Variant]],
     positions: list[int],
     measured: list[dict[int, Measurement]],
 ) -> tuple[list[dict], int]:
     """Choose a variant per measured size and apply it to ``lib``; return the report rows and the switch count."""
     rows: list[dict] = []
-    bias = has_bias_launch(lib.problem)
+    gate = gate_launch(lib.problem)
     appended: dict[tuple, int] = {}
     changed = 0
-    for position, by_index in zip(positions, measured):
+    for position, variants, by_index in zip(positions, size_variants, measured):
         size = lib.sizes[position]
-        winner = winner_index(size)
         measurements = [
             by_index[v.index] if v.state is not None else Measurement(v, DROPPED, reason=v.reason)
-            for v in groups[winner]
+            for v in variants
         ]
-        chosen, decision = choose_variant(measurements, ctx.min_gain)
-        final, decision_bias = choose_direct_store(
-            measurements, chosen, ctx.min_gain, RETIME_BIAS_MAX_LOSS, bias
-        )
-        if final is not chosen:
-            chosen, decision = final, "switched_direct_store_off"
+        chosen, decisions = decide(measurements, ctx.min_gain, gate)
         dims = size[0][:4]
-        text = decision_text(measurements, chosen, decision, ctx.min_gain)
-        if decision_bias:
-            text += f" (direct store: {decision_bias})"
-        logger.info(f"retime {'x'.join(str(d) for d in dims)}: {text}")
-        rows += size_rows(build, lib_name, dims, measurements, chosen, (decision, decision_bias))
-        changed += apply_choice(lib, position, chosen, winner, appended)
+        text = decision_text(measurements, chosen, decisions.main, ctx.min_gain)
+        logger.info(f"retime {'x'.join(str(d) for d in dims)}: {text}{decision_log(decisions)}")
+        rows += size_rows(build, lib_name, dims, measurements, chosen, decisions)
+        changed += apply_choice(lib, position, chosen, winner_index(size), appended)
     return rows, changed
 
 
@@ -138,18 +128,22 @@ def _retime_library(
         return rows
 
     positions = [p for p, size in enumerate(lib.sizes) if winner_index(size) in groups]
-    all_variants = [v for variants in groups.values() for v in variants]
+    seeds, seeds_by_position = seed_groups(lib, positions, ctx.seed_libs)
+    all_variants = [v for variants in (*groups.values(), *seeds.values()) for v in variants]
     lib_dir = build_variant_library(
-        ctx.hipblaslt_path, lambda: aux_library(lib, groups), all_variants, work_dir
+        ctx.hipblaslt_path, lambda: aux_library(lib, groups, seeds), all_variants, work_dir
     )
-    aux = aux_library(lib, groups)
-    kept_per_size = [
-        [v for v in groups[winner_index(lib.sizes[p])] if v.state is not None] for p in positions
+    aux = aux_library(lib, groups, seeds)
+    size_variants = [
+        groups[winner_index(lib.sizes[p])]
+        + [v for group in seeds_by_position.get(p, []) for v in seeds[group]]
+        for p in positions
     ]
-    measured = time_variants(ctx, aux, kept_per_size, lib_dir, work_dir)
+    kept_variants = [[v for v in variants if v.state is not None] for variants in size_variants]
+    measured = time_variants(ctx, aux, kept_variants, lib_dir, work_dir)
 
     decided, changed = _decide_sizes(
-        ctx, build_dir.name, lib_name, lib, groups, positions, measured
+        ctx, build_dir.name, lib_name, lib, size_variants, positions, measured
     )
     rows += decided
     if changed:
@@ -166,6 +160,11 @@ def _retime_file(ctx: _Context, build_dir: Path, yaml_path: Path) -> pd.DataFram
     report = work_dir / "retime.csv"
     if report.is_file():
         logger.info(f"retime '{yaml_path.name}': already re-timed, using '{report}'")
+        if ctx.seed_libs:
+            logger.warning(
+                f"retime '{yaml_path.name}': the cached result was produced without regard to the current seed "
+                f"logic; delete '{report}' to re-time with seeds"
+            )
         return pd.read_csv(report)
     lib = library.load_library(yaml_path)
     unsupported = _unsupported_reason(lib)
@@ -197,6 +196,7 @@ def retime_winners(
     min_gain: float | None = None,
     rounds: int | None = None,
     report_path: str | Path | None = None,
+    seed_logic: str | Path | None = None,
 ) -> pd.DataFrame:
     """Re-time every tuned winner at all strategy / XCC pairs and write the fastest back into the logic.
 
@@ -212,6 +212,8 @@ def retime_winners(
         min_gain: Gain a variant needs over the GA winner; None uses RETIME_MIN_GAIN.
         rounds: Interleaved timing rounds; None uses RETIME_ROUNDS.
         report_path: Where to write the report CSV, if given.
+        seed_logic: Directory of shipped logic files whose solutions of the same sizes compete as
+            PlainLaunch seed candidates (plain problems only); None adds no seeds.
 
     Returns:
         One row per (logic file, size, variant), plus skip rows, with the columns RETIME_COLUMNS.
@@ -219,6 +221,7 @@ def retime_winners(
     input_dir = Path(input_dir)
     min_gain = RETIME_MIN_GAIN if min_gain is None else min_gain
     rounds = RETIME_ROUNDS if rounds is None else rounds
+    seed_libs = list(operations.load_collection(seed_logic)) if seed_logic is not None else []
     frames: list[pd.DataFrame] = []
     lock = Lock()
 
@@ -229,7 +232,7 @@ def retime_winners(
             self.build_dir, self.yaml_path = self.item
 
         def run(self) -> bool:
-            ctx = _Context(Path(hipblaslt_path), self.device, err_thr, rounds, min_gain)
+            ctx = _Context(Path(hipblaslt_path), self.device, err_thr, rounds, min_gain, seed_libs)
             try:
                 frame = _retime_file(ctx, self.build_dir, self.yaml_path)
             except Exception as exc:

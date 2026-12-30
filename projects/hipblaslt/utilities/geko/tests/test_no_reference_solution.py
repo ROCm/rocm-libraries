@@ -275,3 +275,144 @@ def test_analyze_with_no_reference_for_any_size_does_not_crash(
     assert stats["uplift_kept"]["geomean_uplift_pct"] is None
     assert not stats["e2e"]
     assert stats["per_dtype_layout"]["f16_r_NN"]["max_uplift_pct"] is None
+
+
+def test_analyze_require_reference_leaves_out_winner_without_reference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    summary = _summary_csv(tmp_path, [16, 32])
+    monkeypatch.setattr(ocore, "parse_devices", lambda d: list(d))
+    monkeypatch.setattr(ocore.bench, "compare", lambda *_a, **_k: _compared_rows(True, True))
+    with caplog.at_level("WARNING", logger="GEKO"):
+        final, full = ocore.analyze(
+            tmp_path / "hip", tmp_path / "libs", tmp_path / "o", verify=False, log_summary=summary,
+            require_reference=True,
+        )
+
+    assert final["m"].tolist() == [16]
+    assert full.set_index("m")["winner"].to_dict() == {16: "tuned", 32: "reference"}
+    assert "fall through to the shipped library: 32x16x1x16" in caplog.text
+
+
+def test_analyze_require_reference_with_every_reference_missing_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    summary = _summary_csv(tmp_path, [32], with_pct=False)
+    monkeypatch.setattr(ocore, "parse_devices", lambda d: list(d))
+    monkeypatch.setattr(ocore.bench, "compare", lambda *_a, **_k: _compared_rows(False, True))
+    with pytest.raises(ValueError, match="no size has a reference solution; check the reference library"):
+        ocore.analyze(
+            tmp_path / "hip", tmp_path / "libs", tmp_path / "o", verify=False, log_summary=summary,
+            require_reference=True,
+        )
+
+
+def test_analyze_require_reference_still_applies_the_keep_rule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    df = _compared_rows(True, False)
+    df.loc[0, "ratio"] = 1.01  # Below the default up_thr of 1.03.
+    summary = _summary_csv(tmp_path, [16])
+    monkeypatch.setattr(ocore, "parse_devices", lambda d: list(d))
+    monkeypatch.setattr(ocore.bench, "compare", lambda *_a, **_k: df.copy())
+    final, full = ocore.analyze(
+        tmp_path / "hip", tmp_path / "libs", tmp_path / "o", verify=False, log_summary=summary,
+        require_reference=True,
+    )
+
+    assert final is None
+    assert full["winner"].tolist() == ["reference"]
+
+
+# optim.analyze with the beta 1 gate.
+
+
+def _two_sizes() -> pd.DataFrame:
+    """Two 1.25x winners with a reference, m 16 and m 32."""
+    first = _compared_rows(True, False)
+    second = first.copy()
+    second["m"] = 32
+    return pd.concat([first, second], ignore_index=True)
+
+
+def _beta_frame(us_reference: float, us_tuned: list[float]) -> pd.DataFrame:
+    df = _two_sizes()
+    df["us_reference"], df["us_tuned"] = us_reference, us_tuned
+    return df
+
+
+def _analyze_with_beta(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, beta_df: pd.DataFrame, **kwargs):
+    """Run analyze with a compare that returns the plain frame, or ``beta_df`` for the beta 1 pass."""
+    calls: list[dict] = []
+
+    def fake_compare(*_args, **kw):
+        calls.append(kw)
+        return (beta_df if kw["beta"] else _two_sizes()).copy()
+
+    monkeypatch.setattr(ocore, "parse_devices", lambda d: list(d))
+    monkeypatch.setattr(ocore.bench, "compare", fake_compare)
+    result = ocore.analyze(
+        tmp_path / "hip", tmp_path / "libs", tmp_path / "o", verify=False,
+        log_summary=_summary_csv(tmp_path, [16, 32]), **kwargs,
+    )
+    return result, calls
+
+
+def test_analyze_beta_gate_leaves_out_a_size_the_shipped_kernel_wins_at_beta_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    beta_df = _beta_frame(10.0, [10.2, 10.1])
+    with caplog.at_level("WARNING", logger="GEKO"):
+        (final, full), _ = _analyze_with_beta(monkeypatch, tmp_path, beta_df, beta_gate=True)
+
+    assert final["m"].tolist() == [32]
+    assert full.set_index("m")["winner"].to_dict() == {16: "reference", 32: "tuned"}
+    assert "leaving out 1 sizes where the shipped kernel wins at beta=1: 16x16x1x16" in caplog.text
+
+
+def test_analyze_beta_gate_keeps_a_size_within_the_margin_and_writes_the_beta_columns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    beta_df = _beta_frame(10.0, [10.1, 9.0])
+    with caplog.at_level("WARNING", logger="GEKO"):
+        (final, full), _ = _analyze_with_beta(monkeypatch, tmp_path, beta_df, beta_gate=True)
+
+    assert sorted(final["m"].tolist()) == [16, 32]
+    assert "leaving out" not in caplog.text
+    raw = pd.read_csv(tmp_path / "o/raw_results.csv").set_index("m")
+    assert raw["us_reference_beta"].tolist() == [10.0, 10.0]
+    assert raw["us_tuned_beta"].tolist() == [10.1, 9.0]
+    dashboard = pd.read_csv(tmp_path / "o/dashboard_data.csv")
+    assert not any("beta" in column for column in dashboard.columns)
+
+
+def test_analyze_beta_gate_leaves_out_a_size_without_a_beta_timing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    beta_df = _beta_frame(10.0, [np.nan, 9.0])
+    (final, full), _ = _analyze_with_beta(monkeypatch, tmp_path, beta_df, beta_gate=True)
+
+    assert final["m"].tolist() == [32]
+    assert full.set_index("m")["winner"].to_dict() == {16: "reference", 32: "tuned"}
+
+
+def test_analyze_beta_gate_times_the_beta_launch_in_its_own_directory_without_verification(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, calls = _analyze_with_beta(monkeypatch, tmp_path, _beta_frame(10.0, [9.0, 9.0]), beta_gate=True)
+
+    plain, beta = calls
+    assert plain["beta"] is False and Path(plain["benchmark_dir"]) == Path("benchmarks")
+    assert beta["beta"] is True and beta["verify"] is False and Path(beta["benchmark_dir"]) == Path("benchmarks/beta")
+    assert {k: v for k, v in plain.items() if k not in ("beta", "verify", "benchmark_dir")} == {
+        k: v for k, v in beta.items() if k not in ("beta", "verify", "benchmark_dir")
+    }
+
+
+def test_analyze_without_the_beta_gate_compares_once_and_adds_no_beta_columns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (final, _), calls = _analyze_with_beta(monkeypatch, tmp_path, _beta_frame(10.0, [99.0, 99.0]))
+
+    assert len(calls) == 1 and sorted(final["m"].tolist()) == [16, 32]
+    assert not any("beta" in c for c in pd.read_csv(tmp_path / "o/raw_results.csv").columns)

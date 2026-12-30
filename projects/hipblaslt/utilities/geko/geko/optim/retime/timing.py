@@ -31,6 +31,12 @@ FAILED_VALIDATION = "failed_validation"
 NO_SOLUTION = "no_solution"
 CRASHED = "crashed"
 
+# The launches that gate a direct-store or PlainLaunch choice besides the plain one, the Measurement
+# field that holds each one's time, and the column hipblaslt-bench echoes to tell its rows apart.
+GATE_BIAS, GATE_BETA = "bias", "beta"
+GATE_FIELDS = {GATE_BIAS: "us_bias", GATE_BETA: "us_beta"}
+_GATE_COLUMNS = {GATE_BIAS: "bias_vector", GATE_BETA: "beta"}
+
 
 @dataclass
 class Measurement:
@@ -46,6 +52,7 @@ class Measurement:
     reason: str = ""
     rounds_us: tuple[float, ...] = ()
     us_bias: float | None = None
+    us_beta: float | None = None
 
 
 @dataclass
@@ -93,19 +100,26 @@ def _bench_rows(ctx: TimingContext, rows: list[dict], path: Path, lib_dir: Path)
     )
 
 
+def _is_gate_row(row: dict) -> bool:
+    return bool(row.get("bias_vector")) or bool(row.get("beta"))
+
+
 def _run_rows(
     ctx: TimingContext, rows: list[dict], path: Path, lib_dir: Path
 ) -> tuple[pd.DataFrame, set[_Key]]:
-    """Run all rows at once; if the bench fails, run each (size, variant) alone and record the crashes."""
+    """Run all rows at once; if the bench fails, run each (size, variant, launch) alone and record the crashes.
+
+    A crashed gate launch only leaves its gate timing missing; the plain timing of the variant survives.
+    """
     try:
         return _bench_rows(ctx, rows, path, lib_dir), set()
     except ValueError as exc:
         logger.warning(f"re-timing bench failed ({exc}); running every variant alone")
-    by_key: dict[_Key, list[dict]] = {}
+    by_key: dict[tuple[_Key, bool], list[dict]] = {}
     for row in rows:
-        by_key.setdefault(_row_key(row), []).append(row)
+        by_key.setdefault((_row_key(row), _is_gate_row(row)), []).append(row)
     frames, crashed = [], set()
-    for number, (key, key_rows) in enumerate(by_key.items()):
+    for number, ((key, gated), key_rows) in enumerate(by_key.items()):
         try:
             frames.append(
                 _bench_rows(
@@ -113,6 +127,9 @@ def _run_rows(
                 )
             )
         except ValueError:
+            if gated:
+                logger.warning(f"re-timing gate launch of variant {key} crashed")
+                continue
             crashed.add(key)
     results = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     return results, crashed
@@ -127,9 +144,23 @@ def _expand_rows(rows: list[dict], size_variants: Sequence[Sequence[Variant]]) -
     ]
 
 
-def has_bias_launch(problem: dict) -> bool:
-    """Whether the tuned problem has a bias, so a direct-store choice is also judged on a bias launch."""
-    return bool(problem.get("UseBias"))
+def _is_plain_problem(problem: dict) -> bool:
+    """Whether the problem has no epilogue inputs: no bias, scale vector, scale A/B or activation."""
+    return not (
+        problem.get("UseBias")
+        or problem.get("UseScaleAlphaVec")
+        or problem.get("UseScaleAB")
+        or problem.get("Activation")
+        or str(problem.get("ActivationType", "none")) != "none"
+    )
+
+
+def gate_launch(problem: dict) -> str | None:
+    """The launch that gates a direct-store choice: the bias launch the GA tuned for, a beta 1 launch for a
+    plain problem, else none (the plain launch alone decides)."""
+    if problem.get("UseBias"):
+        return GATE_BIAS
+    return GATE_BETA if _is_plain_problem(problem) else None
 
 
 def _bias_row(row: dict, problem: dict) -> dict:
@@ -141,35 +172,45 @@ def _bias_row(row: dict, problem: dict) -> dict:
     return {**row, **extra}
 
 
-def _bias_launches(
-    rows: list[dict], size_variants: Sequence[Sequence[Variant]], problem: dict
+def _gate_row(row: dict, problem: dict, gate: str) -> dict:
+    if gate == GATE_BIAS:
+        return _bias_row(row, problem)
+    # The rows of a plain problem have beta 0, and hipblaslt-bench drops identical rows of one file.
+    if row.get("beta"):
+        raise ValueError(f"cannot time a beta 1 launch of a size row that has beta {row['beta']}")
+    return {**row, "beta": 1.0}
+
+
+def _gate_launches(
+    rows: list[dict], size_variants: Sequence[Sequence[Variant]], problem: dict, gate: str | None
 ) -> tuple[list[dict], list[Sequence[Variant]]]:
-    """Bias rows, with their variants, of the sizes whose winner has a direct-store sibling."""
-    if not has_bias_launch(problem):
+    """Gate-launch rows, with their variants, of the sizes that have a sibling variant."""
+    if gate is None:
         return [], []
     pairs = [
-        (_bias_row(row, problem), variants)
+        (_gate_row(row, problem, gate), variants)
         for row, variants in zip(rows, size_variants)
-        if any(v.sibling for v in variants)
+        if any(v.is_sibling for v in variants)
     ]
     return [row for row, _ in pairs], [variants for _, variants in pairs]
 
 
-def _split_bias(results: pd.DataFrame, bias_launched: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Split bench results into plain and bias launches by the bias_vector column hipblaslt-bench echoes.
+def _split_gate(results: pd.DataFrame, gate: str | None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split bench results into plain and gate launches by the column hipblaslt-bench echoes.
 
     Raises:
-        ValueError: If bias rows were run but the results lack the column, as they would merge into
+        ValueError: If gate rows were run but the results lack the column, as they would merge into
             the plain timings.
     """
-    if not bias_launched or results.empty:
+    if gate is None or results.empty:
         return results, results.iloc[0:0]
-    if "bias_vector" not in results:
+    column = _GATE_COLUMNS[gate]
+    if column not in results:
         raise ValueError(
-            "hipblaslt-bench output has no 'bias_vector' column to tell the bias launches apart"
+            f"hipblaslt-bench output has no '{column}' column to tell the gate launch rows apart"
         )
-    bias = pd.to_numeric(results["bias_vector"]).astype(bool)
-    return results[~bias], results[bias]
+    gated = pd.to_numeric(results[column]).astype(bool)
+    return results[~gated], results[gated]
 
 
 def _group_by_key(results: pd.DataFrame) -> dict[_Key, pd.DataFrame]:
@@ -231,10 +272,11 @@ def time_variants(
     bench_dir = work_dir / "bench"
     # One bench run per round: hipblaslt-bench drops identical rows of one file, so rounds cannot
     # share a file. Every run times all variants, which keeps the variants interleaved across rounds.
-    bias_rows, bias_variants = _bias_launches(size_rows, size_variants, aux.problem)
+    gate = gate_launch(aux.problem)
+    gate_rows, gate_variants = _gate_launches(size_rows, size_variants, aux.problem, gate)
     timing_frames, crashed = [], set()
     for number in range(ctx.rounds):
-        rows = _expand_rows(size_rows, size_variants) + _expand_rows(bias_rows, bias_variants)
+        rows = _expand_rows(size_rows, size_variants) + _expand_rows(gate_rows, gate_variants)
         frame, round_crashed = _run_rows(
             ctx, rows, bench_dir / f"retime_bench_r{number}.yaml", lib_dir
         )
@@ -246,8 +288,8 @@ def time_variants(
         ctx, verify_rows, bench_dir / "retime_verify.yaml", lib_dir
     )
     crashed |= verify_crashed
-    plain_results, bias_results = _split_bias(timing_results, bool(bias_rows))
-    timing, bias_timing = _group_by_key(plain_results), _group_by_key(bias_results)
+    plain_results, gate_results = _split_gate(timing_results, gate if gate_rows else None)
+    timing, gate_timing = _group_by_key(plain_results), _group_by_key(gate_results)
     verify = _group_by_key(verify_results)
 
     measured = []
@@ -256,9 +298,8 @@ def time_variants(
         for v in variants:
             key = _row_key({**row, "solution_index": v.index})
             by_index[v.index] = _measure(ctx, v, key, timing, verify, crashed)
-            if key in bias_timing:
-                by_index[v.index].us_bias = statistics.median(
-                    float(us) for us in bias_timing[key]["us"]
-                )
+            if key in gate_timing:
+                us_gate = statistics.median(float(us) for us in gate_timing[key]["us"])
+                setattr(by_index[v.index], GATE_FIELDS[gate], us_gate)
         measured.append(by_index)
     return measured

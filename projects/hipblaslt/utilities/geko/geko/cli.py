@@ -236,7 +236,19 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=(
             "Source library directory (.yaml logic files) used to build a "
-            "reference custom library. Used by --bench, --search and --tune."
+            "reference custom library. Used by --bench, --search and --tune; "
+            "with --tune it is the library the reference is timed on."
+        ),
+    )
+    parser.add_argument(
+        "--seed-logic",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Directory of shipped logic files whose winners are converted to plain "
+            "DirectStoreEpilogue+PlainLaunch solutions and timed as extra candidates "
+            "in the final re-time. Used by --tune only."
         ),
     )
     parser.add_argument(
@@ -310,6 +322,7 @@ class CliArgs:
     skip_gpu_check: bool = False
     search_profile: str = "thorough"
     adaptive_benchmark: bool = True
+    seed_logic: str | None = None
 
 
 def parse_cli_args(argv: Sequence[str] | None) -> CliArgs:
@@ -361,6 +374,9 @@ def parse_cli_args(argv: Sequence[str] | None) -> CliArgs:
     if ns.tune and ns.arch is None:
         parser.error("--arch is required with --tune")
 
+    if ns.seed_logic is not None and not ns.tune:
+        parser.error("--seed-logic is only used with --tune")
+
     try:
         devices = parse_devices(ns.devices)
     except ValueError as e:
@@ -393,6 +409,7 @@ def parse_cli_args(argv: Sequence[str] | None) -> CliArgs:
         bench_freq=ns.bench_freq,
         skip_gpu_check=ns.skip_gpu_check,
         adaptive_benchmark=ns.adaptive_benchmark,
+        seed_logic=ns.seed_logic,
     )
 
 
@@ -510,6 +527,7 @@ def dispatch(args: CliArgs, anchor: str | None = None) -> int:
             verbose=args.verbose,
             bench_freq=args.bench_freq,
             custom_lib_src=args.custom_lib_src,
+            seed_logic=args.seed_logic,
         )
         logger.info(f"Tuning outputs under '{run_root_str}'")
         return 0

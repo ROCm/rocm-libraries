@@ -14,6 +14,7 @@ __all__ = [
     "validate_input_config",
     "validate_mx_arch_support",
     "validate_swizzle_arch_support",
+    "validate_plain_launch",
     "resolve_mx_defaults",
     "apply_input_config_defaults",
     "get_gemm_problem",
@@ -470,14 +471,14 @@ _DATA_INIT_KEY = re.compile(r"DataInitType\w+|DataInitSeed")
 
 
 def _validate_gsu_and_data_init(config: Dict[str, Any]) -> None:
-    """Reject a non-boolean GSU_PER_MI, FINAL_RETIME, DIRECT_STORE_EPILOGUE or DIRECT_TO_VGPR_A.
+    """Reject a non-boolean GSU_PER_MI, FINAL_RETIME, DIRECT_STORE_EPILOGUE, PLAIN_LAUNCH or DIRECT_TO_VGPR_A.
 
     Also reject DATA_INIT entries that are not data-init settings.
 
     Raises:
         ValueError: If either key holds a value the generator cannot emit.
     """
-    for key in ("GSU_PER_MI", "FINAL_RETIME", "DIRECT_STORE_EPILOGUE", "DIRECT_TO_VGPR_A"):
+    for key in ("GSU_PER_MI", "FINAL_RETIME", "DIRECT_STORE_EPILOGUE", "PLAIN_LAUNCH", "DIRECT_TO_VGPR_A"):
         if not isinstance(config[key], bool):
             raise ValueError(f"{key} must be true or false, got {config[key]!r}")
     data_init = config["DATA_INIT"]
@@ -490,6 +491,30 @@ def _validate_gsu_and_data_init(config: Dict[str, Any]) -> None:
         if not _DATA_INIT_KEY.fullmatch(str(key)) or not is_int:
             raise ValueError(
                 f"DATA_INIT entry {key}: {value!r} is not a DataInitType* or DataInitSeed integer"
+            )
+
+
+def validate_plain_launch(config: Dict[str, Any]) -> None:
+    """Reject a PLAIN_LAUNCH config that TensileLite's PlainLaunch can never satisfy.
+
+    Needs the prepared config with GemmProblems. PlainLaunch derives BatchSizeEqual=1,
+    so a size with a batch above 1 cannot use it.
+
+    Raises:
+        ValueError: If PLAIN_LAUNCH is set without EPILOGUES false and DIRECT_STORE_EPILOGUE
+            true, or a size has a batch other than 1.
+    """
+    if not config.get("PLAIN_LAUNCH"):
+        return
+    if config["EPILOGUES"]:
+        raise ValueError("PLAIN_LAUNCH requires EPILOGUES to be false")
+    if not config["DIRECT_STORE_EPILOGUE"]:
+        raise ValueError("PLAIN_LAUNCH requires DIRECT_STORE_EPILOGUE to be true")
+    for gemm_config in config["GemmProblems"]:
+        batched = [size for size in gemm_config.sizes if size[2] != 1]
+        if batched:
+            raise ValueError(
+                f"PLAIN_LAUNCH requires batch 1 for every size, got {batched[0]} in {gemm_config.name}"
             )
 
 
@@ -619,5 +644,6 @@ def load_prepared_config_from_yaml(
 
     validate_mx_arch_support(config["GemmProblems"], config["ARCH"])
     validate_swizzle_arch_support(config["GemmProblems"], config["ARCH"])
+    validate_plain_launch(config)
 
     return config

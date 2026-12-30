@@ -54,7 +54,11 @@ from geko.optim.utils import *
 from geko.optim import _metrics
 
 
-__all__ = ["configure", "run", "analyze", "process_duplicates"]
+__all__ = ["configure", "run", "analyze", "process_duplicates", "BETA_MAX_LOSS"]
+
+# Noise margin consistent with the retime gates: a tuned kernel may be at most this much slower than the shipped one
+# at beta 1.
+BETA_MAX_LOSS = 1.01
 
 _THIS_FILE = Path(__file__).resolve()
 if len(_THIS_FILE.parents) < 4:
@@ -439,6 +443,47 @@ def _solution_changed(df: pd.DataFrame) -> pd.Series:
     return df[f"{column}_reference"] != df[f"{column}_tuned"]
 
 
+def _require_reference_mask(df: pd.DataFrame) -> pd.Series:
+    """Flag the rows of a strict analysis that have no reference solution, warning about them.
+
+    Raises:
+        ValueError: If every row lacks a reference solution.
+    """
+    missing = df["us_reference"].isna()
+    if missing.all():
+        raise ValueError(
+            "no size has a reference solution; check the reference library (--custom-lib-src)"
+        )
+    if missing.any():
+        sizes = _size_names(df.loc[missing])
+        logger.warning(
+            f"{len(sizes)} sizes have no reference solution and are left out, they fall through "
+            f"to the shipped library: {', '.join(sizes)}"
+        )
+    return missing
+
+
+def _size_names(df: pd.DataFrame) -> list[str]:
+    return [f"{row.m}x{row.n}x{row.batch_count}x{row.k}" for row in df.itertuples()]
+
+
+def _with_beta_timings(df: pd.DataFrame, beta_df: pd.DataFrame) -> pd.DataFrame:
+    """Add the beta 1 timings of reference and tuned as ``us_reference_beta`` and ``us_tuned_beta``."""
+    keys = ["lib", *(c for c in GEMM_FIELDS if c in df.columns and c in beta_df.columns)]
+    timings = beta_df[[*keys, "us_reference", "us_tuned"]].rename(
+        columns={"us_reference": "us_reference_beta", "us_tuned": "us_tuned_beta"}
+    )
+    return df.merge(timings, on=keys, how="left", validate="one_to_one")
+
+
+def _beta_ok_mask(df: pd.DataFrame) -> pd.Series:
+    """Whether the tuned kernel is at most ``BETA_MAX_LOSS`` slower than the shipped one at beta 1.
+
+    A size without a beta 1 timing is not ok, as NaN compares false.
+    """
+    return df["us_tuned_beta"] <= df["us_reference_beta"] * BETA_MAX_LOSS
+
+
 def analyze(
     hipblaslt_path: str | Path,
     lib_dir: str | Path,
@@ -456,6 +501,8 @@ def analyze(
     verify: bool = True,
     bench_freq: bool = False,
     device: int | None = None,
+    require_reference: bool = False,
+    beta_gate: bool = False,
 ) -> Tuple[pd.DataFrame | None, pd.DataFrame]:
     """Benchmark and analyze optimized kernels against reference libraries.
 
@@ -493,13 +540,30 @@ def analyze(
             HIPBLASLT_BENCH_FREQ). Defaults to False.
         device (int, optional): Backward-compatible single-device alias.
             If set, overrides devices.
+        require_reference (bool, optional): Drop the sizes that have no
+            reference solution instead of keeping their tuned winner (which
+            has an infinite ratio). They get the winner "reference" and fall
+            through to the shipped library. Used for an additive library, where
+            a size is kept only if it beats the shipped kernel. Defaults to False.
+        beta_gate (bool, optional): Also time the beta 1 launch of the reference
+            and the tuned kernel (in ``<benchmark_dir>/beta``, without verification)
+            and leave out the sizes where the tuned kernel is more than
+            ``BETA_MAX_LOSS`` slower at beta 1, or has no beta 1 timing. They get
+            the winner "reference". Used for a plain additive library, as the
+            heuristic does not know beta and a beta 1 launch runs the plain kernel
+            too. Adds the columns ``us_reference_beta`` and ``us_tuned_beta``.
+            Defaults to False.
 
     Returns:
         Tuple[pd.DataFrame | None, pd.DataFrame]: Tuple containing the final filtered DataFrame 
             and the full DataFrame with winner column.
 
+    Raises:
+        ValueError: If ``require_reference`` is set and no size has a reference
+            solution, which means the reference library is misconfigured.
+
     Note:
-        - Creates raw_results.csv with all benchmark data.
+        - Creates raw_results.csv with all benchmark data (and the beta 1 timings with ``beta_gate``).
         - Creates final_results.csv with filtered results.
         - Reports average and weighted GEMM uplift percentages.
     """
@@ -509,20 +573,24 @@ def analyze(
         devices = [0]  # Default to device 0 if not specified
     devices = parse_devices(devices)
 
-    df = bench.compare(
-        hipblaslt_path,
-        lib_dir,
+    compare_args = dict(
         custom_lib_dir=custom_lib_dir,
         ref_custom_lib_dir=ref_custom_lib_dir,
         match_table_path=match_table_path,
-        benchmark_dir=benchmark_dir,
-        verify=verify,
         cache=True,
         duration=duration,
-        beta=beta,
         devices=devices,
         bench_freq=bench_freq,
     )
+    df = bench.compare(
+        hipblaslt_path, lib_dir, benchmark_dir=benchmark_dir, verify=verify, beta=beta, **compare_args
+    )
+    if beta_gate:
+        # A separate directory, as the benchmark file names would collide with the plain ones.
+        beta_df = bench.compare(
+            hipblaslt_path, lib_dir, benchmark_dir=Path(benchmark_dir) / "beta", verify=False, beta=True, **compare_args
+        )
+        df = _with_beta_timings(df, beta_df)
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -548,6 +616,17 @@ def analyze(
 
     # TODO also minimum diff, e.g. half a us
     mask = _solution_changed(df) * (df["ratio"] >= up_thr) * df["valid"]
+    if require_reference:
+        mask &= ~_require_reference_mask(df)
+    if beta_gate:
+        beta_ok = _beta_ok_mask(df)
+        left_out = mask & ~beta_ok
+        if left_out.any():
+            logger.warning(
+                f"leaving out {int(left_out.sum())} sizes where the shipped kernel wins at beta=1: "
+                f"{', '.join(_size_names(df.loc[left_out]))}"
+            )
+        mask &= beta_ok
     final_df = df[mask]
     final_enriched = df_enriched[mask]
 
@@ -587,9 +666,11 @@ def analyze(
     )
     logger.info(f"FINAL benchmark results saved in '{output_dir}/final_results.csv'")
 
-    bench.utils.as_dashboard_format(final_df.drop("valid", axis=1, errors="ignore")).to_csv(
-        output_dir / "dashboard_data.csv", index=False
+    # as_dashboard_format already drops the *reference* columns, so only us_tuned_beta needs dropping.
+    dashboard = bench.utils.as_dashboard_format(
+        final_df.drop(["valid", "us_tuned_beta"], axis=1, errors="ignore")
     )
+    dashboard.to_csv(output_dir / "dashboard_data.csv", index=False)
 
     return final_df.drop("valid", axis=1, errors="ignore"), df
 

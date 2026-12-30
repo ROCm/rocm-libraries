@@ -915,10 +915,18 @@ def _fake_reference_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> di
 
 
 def _run_optimize_recording_reference(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **kwargs
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    epilogues: bool = True,
+    retime: bool = False,
+    **kwargs,
 ) -> tuple[Path, Path, dict, dict]:
-    """Run run_optimize with fakes; return (hip, workdir, analyze kwargs, full-library kwargs)."""
-    hip, workdir = _setup_optimize_run(monkeypatch, tmp_path)
+    """Run run_optimize with fakes; return (hip, workdir, analyze kwargs, full-library kwargs).
+
+    The re-time is faked too; its mock stays on ``pipeline.optim.retime_winners``.
+    """
+    hip, workdir = _setup_optimize_run(monkeypatch, tmp_path, epilogues, retime)
+    monkeypatch.setattr(pipeline.optim, "retime_winners", MagicMock())
     analyze = MagicMock(return_value=(None, pd.DataFrame([{"winner": "tuned"}])))
     full = MagicMock()
     monkeypatch.setattr(pipeline.optim, "process_duplicates", lambda *_a, **_k: None)
@@ -936,9 +944,93 @@ def test_run_optimize_without_custom_lib_src_keeps_the_installed_reference(
 ) -> None:
     hip, _, analyze_kwargs, full_call = _run_optimize_recording_reference(monkeypatch, tmp_path)
 
-    assert "ref_custom_lib_dir" not in analyze_kwargs
-    assert "match_table_path" not in analyze_kwargs
+    assert analyze_kwargs["ref_custom_lib_dir"] is None
+    assert analyze_kwargs["match_table_path"] is None
     assert full_call.args[2] == hip / "build/release/device-library/MatchTable.yaml"
+
+
+@pytest.mark.parametrize("epilogues", [True, False])
+def test_run_optimize_judges_a_plain_family_against_a_strict_reference_at_beta_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, epilogues: bool
+) -> None:
+    _, _, analyze_kwargs, _ = _run_optimize_recording_reference(
+        monkeypatch, tmp_path, epilogues=epilogues
+    )
+
+    assert analyze_kwargs["require_reference"] is (not epilogues)
+    assert analyze_kwargs["beta_gate"] is (not epilogues)
+
+
+@pytest.mark.parametrize("epilogues", [True, False])
+def test_run_optimize_warns_only_a_plain_family_about_a_missing_reference_library(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    epilogues: bool,
+) -> None:
+    with caplog.at_level("WARNING", logger="GEKO"):
+        _run_optimize_recording_reference(monkeypatch, tmp_path, epilogues=epilogues)
+
+    assert ("no --custom-lib-src" in caplog.text) is (not epilogues)
+    assert ("filtered device library" in caplog.text) is (not epilogues)
+
+
+def test_run_optimize_forwards_seed_logic_to_the_retime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+
+    _run_optimize_recording_reference(
+        monkeypatch, tmp_path, epilogues=False, retime=True, seed_logic=str(seeds)
+    )
+
+    assert pipeline.optim.retime_winners.call_args.kwargs["seed_logic"] == str(seeds)
+
+
+def test_run_optimize_without_seed_logic_adds_no_seeds_to_the_retime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _run_optimize_recording_reference(monkeypatch, tmp_path, epilogues=False, retime=True)
+
+    assert pipeline.optim.retime_winners.call_args.kwargs["seed_logic"] is None
+
+
+@pytest.mark.parametrize(
+    "setup,message",
+    [
+        ({"retime": False, "epilogues": False}, "seed_logic needs the final re-time"),
+        ({"retime": True, "epilogues": True}, "seed_logic needs a plain problem type"),
+    ],
+)
+def test_run_optimize_rejects_seed_logic_the_run_cannot_use(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, setup: dict, message: str
+) -> None:
+    hip, workdir = _setup_optimize_run(monkeypatch, tmp_path, **setup)
+    tuning = MagicMock()
+    monkeypatch.setattr(pipeline.optim, "run", tuning)
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+    install_codec(monkeypatch)
+
+    with pytest.raises(ValueError, match=message):
+        pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0], seed_logic=str(seeds))
+    tuning.assert_not_called()
+
+
+def test_run_optimize_requires_the_seed_logic_to_exist_before_tuning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hip, workdir = _setup_optimize_run(monkeypatch, tmp_path, epilogues=False, retime=True)
+    tuning = MagicMock()
+    monkeypatch.setattr(pipeline.optim, "run", tuning)
+    install_codec(monkeypatch)
+
+    with pytest.raises(FileNotFoundError, match="seed_logic"):
+        pipeline.run_optimize(
+            str(hip), workdir=str(workdir), devices=[0], seed_logic=str(tmp_path / "missing")
+        )
+    tuning.assert_not_called()
 
 
 def test_run_optimize_with_custom_lib_src_benchmarks_the_reference_on_the_shipped_logic(
