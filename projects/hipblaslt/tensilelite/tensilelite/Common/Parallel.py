@@ -308,7 +308,8 @@ def ProcessingPool(enable=True, maxTasksPerChild=None):
     if (not enable) or threadCount <= 1:
         return multiprocessing.dummy.Pool(1)
 
-    if multiprocessing.get_start_method() == "spawn":
+    # Any non-fork start method (spawn, forkserver) does not inherit the parent's globals.
+    if multiprocessing.get_start_method() != "fork":
         from . import GlobalParameters
 
         return multiprocessing.Pool(
