@@ -207,6 +207,11 @@ TEST(PeriodicMatmul, ExactBoundRejectsCancellationAndFractionalEpilogue) {
     observed.storeFrom({0, 0}, 0.5f, truncateAndWrap);
     EXPECT_EQ(zero.checkRegion(observed, std::array<size_t, 2>{0, 0}, e).status,
               VerificationStatus::Unsupported);
+    e.addend.reset();
+    observed.storeFrom({0, 0}, 0.0f, truncateAndWrap);
+    e.outputTransform = AffineTransform{Tensor(2.0f), Tensor(3.0f)};
+    EXPECT_EQ(zero.checkRegion(observed, std::array<size_t, 2>{0, 0}, e).status,
+              VerificationStatus::Unsupported);
 }
 
 TEST(PeriodicMatmul, EmptyOutputAndUnderflowRisk) {

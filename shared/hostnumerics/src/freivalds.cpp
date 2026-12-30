@@ -342,7 +342,7 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
         operation.mathMode != MathMode::Default || operation.blockScaleA || operation.blockScaleB ||
         (operation.accumulationRounding != AccumulationRounding::TypeDefault &&
          operation.accumulationRounding != AccumulationRounding::FullPrecision) ||
-        epilogue.gateResidual || epilogue.accumulateAmax || !epilogue.hasIdentityActivation() ||
+        epilogue.outputTransform || epilogue.accumulateAmax || !epilogue.hasIdentityActivation() ||
         !supportedConversion)
         return unsupported(
             "Freivalds requires supported exact-integer matmul and linear epilogue semantics.");

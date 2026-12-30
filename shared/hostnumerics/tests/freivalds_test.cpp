@@ -541,6 +541,10 @@ TEST(Freivalds, RejectsInexactNonlinearAndOverBudgetProblems) {
     e.activation = ActivationFactor{IdentityActivation{}, Tensor(ScalarType::Float32, Shape{1, 1})};
     EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
               VerificationStatus::Unsupported);
+    e.activation = IdentityActivation{};
+    e.outputTransform = AffineTransform{Tensor(2.0f), Tensor(3.0f)};
+    EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
+              VerificationStatus::Unsupported);
     // Zero-storage inputs can describe a huge output. Refuse its summaries
     // before attempting a shape-sized allocation.
     Tensor hugeA(ScalarType::Float32, Shape{size_t{1} << 32, 0});

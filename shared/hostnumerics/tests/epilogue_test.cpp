@@ -163,8 +163,8 @@ TEST(Operations, ReferenceEpilogue) {
     const std::array<float, 4> gate{0.5f, 2.0f, -1.0f, 0.25f};
     Tensor gatedOutput(ScalarType::Float32, Shape{2, 2});
     EpilogueOptions gatedOptions(ScalarType::Float32);
-    gatedOptions.gateResidual = Tensor::copyNativeStorage<float>(
-        Layout::contiguousLastDimensionFastest(Shape{2, 2}), std::span<const float>(gate));
+    const auto coefficients = Tensor::copyNativeValues<float>(Shape{2, 2}, gate);
+    gatedOptions.outputTransform = AffineTransform{coefficients, coefficients};
     gatedOptions.outputScale = Tensor(2.0);
     referenceEpilogueInto(inputTensor, {.output = gatedOutput}, gatedOptions);
     require(compare(gatedOutput,
@@ -172,7 +172,7 @@ TEST(Operations, ReferenceEpilogue) {
                         Shape{2, 2}, std::array<float, 4>{-1.5f, 6.0f, -7.0f, -1.75f}),
                     {})
                 .passed(),
-            "Reference gate-residual epilogue mismatch.");
+            "Reference affine transform with shared scale and offset mismatch.");
 
     const std::array<float, 4> int8Input{-200.0f, -128.5f, 126.5f, 300.0f};
     Tensor int8Output(ScalarType::Int8, Shape{2, 2});

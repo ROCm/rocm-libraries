@@ -109,18 +109,55 @@ class ReferenceEpilogueTests(unittest.TestCase):
             for tensor in (result.raw_output, result.output):
                 np.testing.assert_array_equal(hv.decode_to_numpy(tensor), 3 * product)
 
-    def test_activation_factor_cannot_alias_output(self):
+    def test_tutorial_affine_transform_after_raw_capture(self):
+        """Use row multipliers and column offsets without expanding either tensor."""
+        values = np.array([[1, 2], [3, 4]], dtype=np.float32)
+        scale = hv.Tensor.from_values(self.f32, [2, 1], [2, 3], CAST)
+        offset = hv.Tensor.from_values(self.f32, [2], [0, -1], CAST)
+        result = _epilogue_from_numpy(
+            values,
+            self.f32,
+            self.f32,
+            output_transform=hv.AffineTransform(scale, offset),
+            include_raw_output=True,
+            include_amax=True,
+        )
+        np.testing.assert_array_equal(hv.decode_to_numpy(result.raw_output), values)
+        np.testing.assert_array_equal(
+            hv.decode_to_numpy(result.output), [[2, 3], [9, 11]]
+        )
+        self.assertEqual(result.amax.values, [4])
+
+    def test_affine_product_rounds_before_offset(self):
+        # (1 + 2^-10)^2 rounds to 1 + 2^-9 in FP16. Fusing leaves 2^-20.
+        scale = hv.Tensor.from_values(self.f32, [], [1 + 2**-10], CAST)
+        offset = hv.Tensor.from_values(self.f32, [], [-1 - 2**-9], CAST)
+        result = _epilogue_from_numpy(
+            np.array([[1 + 2**-10]], dtype=np.float16),
+            self.f32,
+            hv.ScalarType.Float16,
+            output_transform=hv.AffineTransform(scale, offset),
+        )
+        self.assertEqual(result.output.values, [0])
+
+    def test_broadcast_inputs_cannot_alias_output(self):
         output = hv.Tensor.from_values(self.f32, [2, 3], [-1] * 6, CAST)
-        factor = hv.ActivationFactor(hv.Activation.relu(), output[0])
-        with self.assertRaisesRegex(RuntimeError, "overlaps"):
-            hv.reference_epilogue_into(
-                self.input,
-                output,
-                self.f32,
-                accumulate_amax=False,
-                **dict(self.policy, activation=factor),
-            )
-        self.assertEqual(output.values, [-1] * 6)
+        for option in (
+            dict(activation=hv.ActivationFactor(hv.Activation.relu(), output[0])),
+            dict(output_transform=hv.AffineTransform(output[0], self.input)),
+            dict(output_transform=hv.AffineTransform(self.input, output[0])),
+        ):
+            with self.subTest(option=option), self.assertRaisesRegex(
+                RuntimeError, "overlaps"
+            ):
+                hv.reference_epilogue_into(
+                    self.input,
+                    output,
+                    self.f32,
+                    accumulate_amax=False,
+                    **(self.policy | option),
+                )
+            self.assertEqual(output.values, [-1] * 6)
 
     def test_checked_integer_conversion_rejects_overflow(self):
         conversion = hv.ScalarConversionOptions(
@@ -272,11 +309,12 @@ class ReferenceOperationsTests(unittest.TestCase):
         )
 
         gate = np.asarray([[0.5, 2.0], [-1.0, 0.25]], dtype=np.float32)
+        coefficients = hv.copy_from_numpy(gate, layout="compact")
         gated = _epilogue_from_numpy(
             values,
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
-            gate_residual=hv.copy_from_numpy(gate, layout="compact"),
+            output_transform=hv.AffineTransform(coefficients, coefficients),
             output_scale=2.0,
             include_raw_output=True,
         )
@@ -284,6 +322,17 @@ class ReferenceOperationsTests(unittest.TestCase):
         np.testing.assert_array_equal(hv.decode_to_numpy(gated.raw_output), raw)
         np.testing.assert_array_equal(
             hv.decode_to_numpy(gated.output), gate * raw + gate
+        )
+
+        # Sharing storage alone does not make the coefficients interchangeable.
+        reversed_offset = _epilogue_from_numpy(
+            values,
+            hv.ScalarType.Float32,
+            hv.ScalarType.Float32,
+            output_transform=hv.AffineTransform(coefficients, coefficients[:, ::-1]),
+        )
+        np.testing.assert_array_equal(
+            hv.decode_to_numpy(reversed_offset.output), gate * values + gate[:, ::-1]
         )
 
         selected = _epilogue_from_numpy(

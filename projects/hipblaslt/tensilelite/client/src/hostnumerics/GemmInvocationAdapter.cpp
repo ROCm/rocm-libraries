@@ -1660,7 +1660,9 @@ namespace TensileLite::Client::hostnumerics
             }
             else
                 epilogue.options.activation = m_state->activation;
-            epilogue.options.gateResidual = source.gateResidual;
+            if(source.gateResidual)
+                epilogue.options.outputTransform = roc::hostnumerics::AffineTransform{
+                    *source.gateResidual, *source.gateResidual};
             if(m_state->amax)
             {
                 epilogue.outputs.amax           = m_state->amax;

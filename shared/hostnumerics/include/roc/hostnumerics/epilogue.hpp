@@ -22,6 +22,14 @@ struct ActivationFactor {
 };
 using EpilogueActivation = std::variant<ActivationFunction, ActivationFactor>;
 
+// Broadcast scale and offset independently. Round the product to the compute
+// type before adding the offset. For raw values [[1, 2], [3, 4]], scale
+// [[2], [3]] and offset [0, -1], the result is [[2, 3], [9, 11]].
+struct AffineTransform {
+    Tensor scale;
+    Tensor offset;
+};
+
 // Numerical policy and optional inputs for the standalone rank-two epilogue.
 struct EpilogueOptions {
     explicit EpilogueOptions(ScalarType compute);
@@ -33,17 +41,20 @@ struct EpilogueOptions {
     std::optional<Tensor> inputScale;
     std::optional<Tensor> addend;       // Optional matrix added before bias and activation.
     std::optional<Tensor> addendScale;  // Optional rank-zero factor applied to addend.
-    std::optional<Tensor> gateResidual;
-    std::optional<Tensor> bias;  // Any shape broadcast-compatible with input.
+    std::optional<Tensor> bias;         // Any shape broadcast-compatible with input.
+    EpilogueActivation activation;
     Tensor outputScale;
     Tensor auxiliaryScale;
+    // Capture auxiliaryScale * x before activation and amax after activation.
+    // rawOutput captures the result after outputScale. The optional transform
+    // then computes scale * raw + offset before the final store.
+    std::optional<AffineTransform> outputTransform;
     // Final stores use the same conversion options as Tensor. By default, integer
     // outputs truncate and wrap, except packed integers which saturate. For example,
     // nearest-even rounding with saturation stores [-9, 2.5, 7.5] as [-8, 2, 7]
     // in Int4. InfinityToNaN requires an output with NaN and no infinity.
     std::optional<ScalarConversionOptions> outputConversion;
     std::optional<ScalarConversionOptions> auxiliaryOutputConversion;
-    EpilogueActivation activation;
     bool accumulateAmax = false;
 
     [[nodiscard]] bool hasIdentityActivation() const noexcept {

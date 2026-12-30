@@ -93,7 +93,6 @@ void validateEpilogue(const Tensor& input, const EpilogueOutputs& outputs,
         validateOutput(*outputs.auxiliaryOutput, "auxiliary output",
                        options.auxiliaryOutputConversion);
     if (options.addend) validateMatrix(*options.addend, "addend");
-    if (options.gateResidual) validateMatrix(*options.gateResidual, "gate residual");
     if (outputs.amax) {
         validateEpilogueValueType(outputs.amax->type(), "AMax output");
         if (outputs.amax->elementCount() != 1)
@@ -122,6 +121,10 @@ void validateEpilogue(const Tensor& input, const EpilogueOutputs& outputs,
     if (options.bias) validateBroadcast(*options.bias, "bias");
     if (const auto* factor = std::get_if<ActivationFactor>(&options.activation))
         validateBroadcast(factor->input, "activation factor input");
+    if (options.outputTransform) {
+        validateBroadcast(options.outputTransform->scale, "output transform scale");
+        validateBroadcast(options.outputTransform->offset, "output transform offset");
+    }
     for (const Tensor& factor : options.inputScaleFactors) {
         validateBroadcast(factor, "input scale factor");
         if (complexCompute != isComplexScalarType(factor.type()))
@@ -138,11 +141,12 @@ void validateEpilogueStorage(const Tensor& source, const EpilogueOutputs& result
         results.amax ? &*results.amax : nullptr,
     };
     const auto* activationFactor = std::get_if<ActivationFactor>(&options.activation);
-    const std::array<const Tensor*, 5> inputs{
+    const std::array<const Tensor*, 6> inputs{
         &source,
         options.addend ? &*options.addend : nullptr,
         activationFactor ? &activationFactor->input : nullptr,
-        options.gateResidual ? &*options.gateResidual : nullptr,
+        options.outputTransform ? &options.outputTransform->scale : nullptr,
+        options.outputTransform ? &options.outputTransform->offset : nullptr,
         options.bias ? &*options.bias : nullptr,
     };
     for (const Tensor* output : outputs) {
@@ -179,19 +183,30 @@ void validateEpilogueStorage(const Tensor& source, const EpilogueOutputs& result
 template <typename Accumulator, bool QuantizeResult>
 void referenceEpilogueTyped(const Tensor& source, const EpilogueOutputs& results,
                             const EpilogueOptions& options, const IndexSelection& selection) {
-    const RuntimeMatrixReader<Accumulator> input(source);
+    using Reader = RuntimeMatrixReader<Accumulator>;
+    struct AffineReaders {
+        Reader scale;
+        Reader offset;
+        bool sharedCoefficients;
+    };
+    const Reader input(source);
     const RuntimeMatrixWriter<Accumulator> output(results.output, options.outputConversion);
     std::optional<RuntimeMatrixWriter<Accumulator>> rawOutput;
     std::optional<RuntimeMatrixWriter<Accumulator>> auxiliaryOutput;
-    std::optional<RuntimeMatrixReader<Accumulator>> factorInput;
-    std::optional<RuntimeMatrixReader<Accumulator>> gateResidual;
-    std::optional<RuntimeMatrixReader<Accumulator>> bias;
-    std::optional<RuntimeMatrixReader<Accumulator>> addend;
-    std::vector<RuntimeMatrixReader<Accumulator>> inputScaleFactors;
+    std::optional<Reader> factorInput;
+    std::optional<AffineReaders> transform;
+    std::optional<Reader> bias;
+    std::optional<Reader> addend;
+    std::vector<Reader> inputScaleFactors;
     if (results.rawOutput) rawOutput.emplace(*results.rawOutput);
     if (results.auxiliaryOutput)
         auxiliaryOutput.emplace(*results.auxiliaryOutput, options.auxiliaryOutputConversion);
-    if (options.gateResidual) gateResidual.emplace(*options.gateResidual);
+    if (options.outputTransform) {
+        const auto& [scale, offset] = *options.outputTransform;
+        transform.emplace(Reader(scale.broadcastTo(source.shape())),
+                          Reader(offset.broadcastTo(source.shape())),
+                          tensorsHaveIdenticalStorageMapping(scale, offset));
+    }
     if (options.bias) bias.emplace(options.bias->broadcastTo(source.shape()));
     if (options.addend) addend.emplace(*options.addend);
     inputScaleFactors.reserve(options.inputScaleFactors.size());
@@ -263,9 +278,12 @@ void referenceEpilogueTyped(const Tensor& source, const EpilogueOutputs& results
 
         value = quantize(wrappingMultiply(value, outputScale));
         if (rawOutput) rawOutput->store(row, column, value);
-        if (gateResidual) {
-            const Accumulator gate = (*gateResidual)(row, column);
-            value = quantize(wrappingAdd(quantize(wrappingMultiply(gate, value)), gate));
+        if (transform) {
+            const Accumulator scale = transform->scale(row, column);
+            const Accumulator offset =
+                transform->sharedCoefficients ? scale : transform->offset(row, column);
+            value = quantize(wrappingMultiply(scale, value));
+            value = quantize(wrappingAdd(value, offset));
         }
         output.store(row, column, value);
         return magnitude;
