@@ -263,8 +263,11 @@ try
 
     // GoogleTest leaves unknown options in argv. Do not silently ignore a
     // misspelled validation control and run a different test than requested.
+    // The rocjitsu sweep requests host-side initialization explicitly. This
+    // client already initializes matrices on the host.
     for(int i = 1; i < argc; ++i)
-        if(strcmp(argv[i], "--help") && strcmp(argv[i], "-h"))
+        if(strcmp(argv[i], "--help") && strcmp(argv[i], "-h")
+           && strcmp(argv[i], "--host_side_fill_kernel"))
         {
             hipblaslt_cerr << "Unknown option: " << argv[i] << std::endl;
             return 1;

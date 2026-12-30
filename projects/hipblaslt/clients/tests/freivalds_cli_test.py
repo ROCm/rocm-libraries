@@ -80,7 +80,7 @@ def main():
                 command = [client, option, path, "--freivalds", "--bounds-check",
                            "--validation-iters", "3"]
                 if client == args.test:
-                    command += ["--gtest_filter=*freivalds_cli*"]
+                    command += ["--host_side_fill_kernel", "--gtest_filter=*freivalds_cli*"]
                 run(client.name + option, command,
                     contains=("checked_launches=3, checked_elements=78993", "Bounds check:"),
                     absent=("norm_error", "[  SKIPPED ]", "Running 0 tests"))
