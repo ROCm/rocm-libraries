@@ -529,6 +529,7 @@ GirActionKind parseGirActionKind(const std::string& kind) {
     if (kind == "ds") return GirActionKind::Ds;
     if (kind == "tensor") return GirActionKind::Tensor;
     if (kind == "wmma") return GirActionKind::Wmma;
+    if (kind == "anchor") return GirActionKind::Anchor;
     return GirActionKind::Other;
 }
 
@@ -540,6 +541,8 @@ const char* girActionKindName(GirActionKind kind) {
             return "tensor";
         case GirActionKind::Wmma:
             return "wmma";
+        case GirActionKind::Anchor:
+            return "anchor";
         default:
             return "other";
     }

@@ -2043,6 +2043,8 @@ static GirActionData girActionOf(const rocisa::GirActionData& src) {
                   static_cast<uint8_t>(GirActionKind::Tensor));
     static_assert(static_cast<uint8_t>(rocisa::GirActionKind::Wmma) ==
                   static_cast<uint8_t>(GirActionKind::Wmma));
+    static_assert(static_cast<uint8_t>(rocisa::GirActionKind::Anchor) ==
+                  static_cast<uint8_t>(GirActionKind::Anchor));
     return GirActionData{src.actionId, src.anchorAction, static_cast<GirActionKind>(src.kind),
                          std::move(accesses)};
 }

@@ -99,6 +99,7 @@ OPERANDS = ("A", "B", "MXSA", "MXSB", "Metadata")
 #: Action record kinds.
 ACCESS = "access"  # an LDS access through ldsAccess, tdmIssue or tdmStore
 SWAP = "swap"      # the instructions of one LDS-address swap
+ANCHOR = "anchor"  # a scheduling fence that emits nothing, which keeps an empty block a block of the frame
 OTHER = "other"    # an LDS instruction StinkyTofu realizes no access for: tensor_store_from_lds
 
 

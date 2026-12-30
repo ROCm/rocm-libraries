@@ -27,8 +27,8 @@ does not record, and a kernel gets one of the two at most.
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from .Recorder import (OPERANDS, READ_STREAM, SWAP, TENSOR_STREAM, WRITE_STREAM,
-                       GirFrameCheckError, setMembers)
+from .Recorder import (ANCHOR, OPERANDS, READ_STREAM, SWAP, TENSOR_STREAM, WRITE_STREAM,
+                       ActionRecord, GirFrameCheckError, setMembers)
 
 #: Generation ids follow the operands, then these streams.
 STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
@@ -433,7 +433,8 @@ def _framed(access, record, generations, frame):
 
 def _kindOf(value):
     from rocisa.instruction import GirActionKind
-    for kind in (GirActionKind.Other, GirActionKind.Ds, GirActionKind.Tensor, GirActionKind.Wmma):
+    for kind in (GirActionKind.Other, GirActionKind.Ds, GirActionKind.Tensor, GirActionKind.Wmma,
+                 GirActionKind.Anchor):
         if kind.value == value:
             return kind
     raise GirFrameCheckError("GIR action kind %r is not a GirActionKind" % (value,))
@@ -513,11 +514,56 @@ def checkAddressWrites(span, records, kernel, kernelName=""):
                                     [_text(item) for item in unmarked[:3]]))
 
 
+def _labelParents(module):
+    """`(module holding it, index, label)` for every label under `module`, in program order."""
+    from rocisa.code import Label, Module
+    for index, item in enumerate(module.items()):
+        if isinstance(item, Module):
+            yield from _labelParents(item)
+        elif isinstance(item, Label):
+            yield module, index, item
+
+
+def anchorEmptyBlocks(writer, body):
+    """Give each empty block that a branch of the span reaches a scheduling fence, placed right
+    after its label, which emits nothing and carries an action of its own.
+
+    StinkyTofu drops a block with no instruction into the block before it, so a path through it
+    disappears from the frame analysis, and a guard arm may then name the wrong block. Such a block
+    is a branch target or the fall-through of one, and gets an `ANCHOR` action. The GIR frame
+    counter-flow refuses a kernel whose path reaches a consumer through it unfenced. Returns True
+    when it inserted a fence."""
+    from rocisa.instruction import GirActionKind, SSchedulingFence
+    span = [item for item, _ in spanWithModules(body)]
+    blocks = splitBlocks(span)
+    # Only what control reaches from the start: an empty block it never reaches has no path for
+    # StinkyTofu to lose, and an anchor there would be an action the frame cannot reach.
+    live = reachable(blocks)
+    reached = {successor.index for index in live for successor in blocks[index].successors}
+    empty = {block.label for block in blocks
+             if block.index in reached and block.label and not block.instructions}
+    if not empty:
+        return False
+    for module, _, label in list(_labelParents(body)):
+        if label.getLabelName() not in empty:
+            continue
+        # An earlier insertion in the same module moves the label, so find it again.
+        items = list(module.items())
+        index = next(position for position, item in enumerate(items) if item is label)
+        action = writer.girActions.add(ActionRecord(ANCHOR))
+        fence = SSchedulingFence(comment="GIR guard anchor")
+        fence.setGirActionData(action, action, GirActionKind.Anchor, [])
+        items.insert(index + 1, fence)
+        module.setItems(items)
+    return True
+
+
 def nameActions(writer, body):
     """Name the actions the recorder stamped in `body`, their anchors and their frames; returns
     the frame and its contract."""
     from ...ir import sched_is_instruction, sched_rocisa_view
     kernelName = writer.states.kernelName
+    anchorEmptyBlocks(writer, body)
     spanModules = spanWithModules(body)
     span = [item for item, _ in spanModules]
     inSpan = {id(item) for item in span}

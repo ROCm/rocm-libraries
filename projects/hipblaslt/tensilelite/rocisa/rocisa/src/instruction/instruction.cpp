@@ -89,7 +89,8 @@ void init_inst(nb::module_ m)
         .value("Other", rocisa::GirActionKind::Other)
         .value("Ds", rocisa::GirActionKind::Ds)
         .value("Tensor", rocisa::GirActionKind::Tensor)
-        .value("Wmma", rocisa::GirActionKind::Wmma);
+        .value("Wmma", rocisa::GirActionKind::Wmma)
+        .value("Anchor", rocisa::GirActionKind::Anchor);
 
     nb::class_<rocisa::Instruction, rocisa::Item, rocisa::PyInstruction>(m_inst, "Instruction")
         .def(nb::init<rocisa::InstType, const std::string&>())

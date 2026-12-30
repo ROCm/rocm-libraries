@@ -307,6 +307,30 @@ def test_a_generation_its_accesses_do_not_tie_to_the_rotating_loop_is_refused():
         Finalize.nameActions(_writer(rec.records), body)
 
 
+def test_an_empty_block_control_reaches_gets_an_anchor_of_its_own():
+    """The arm that skips the second fill holds nothing. StinkyTofu drops a block without an
+    instruction, and the path through it with it, so the block gets an action that emits nothing."""
+    from rocisa.instruction import GirActionKind, SSchedulingFence
+    rec = _Recording()
+    setup = _module("setupNewTile", rec.fill(0), SCBranchSCC1(labelName="label_Short", comment=""),
+                    rec.fill(0), SBranch(labelName="label_Join", comment=""),
+                    Label("Dead", ""), Label("Short", ""), Label("Join", ""), rec.read(0))
+    body = _module("body", setup, _module("loopBody", Label("LoopBeginL", ""), rec.read(0)))
+    writer = _writer(rec.records)
+    writer.girActions = Recorder.ActionLog()
+    writer.girActions.records = rec.records
+    frame = Finalize.nameActions(writer, body)
+    items = list(setup.items())
+    fences = [index for index, item in enumerate(items) if isinstance(item, SSchedulingFence)]
+    assert [items[index - 1].getLabelName() for index in fences] == ["label_Short"]
+    data = items[fences[0]].getGirActionData()
+    assert (data["kind"], data["accesses"]) == (GirActionKind.Anchor.value, [])
+    entry, arm, short, join, loop = [block.anchor for block in frame.blocks if block.anchor is not None]
+    assert short == data["anchor_action"]
+    assert frame.edges == sorted([(entry, arm, False), (entry, short, False), (arm, join, False),
+                                  (short, join, False), (join, loop, False)])
+
+
 def test_an_action_control_never_reaches_is_refused():
     rec = _Recording()
     body = _module("body",

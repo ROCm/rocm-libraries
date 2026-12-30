@@ -175,7 +175,8 @@ namespace rocisa
         Other,
         Ds,
         Tensor,
-        Wmma
+        Wmma,
+        Anchor // a scheduling fence that emits nothing and is no barrier: keeps an empty block
     };
 
     // One shared-memory touch this instruction makes.  It is a fact ABOUT THE INSTRUCTION, so it

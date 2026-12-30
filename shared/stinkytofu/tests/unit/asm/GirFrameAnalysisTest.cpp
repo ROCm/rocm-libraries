@@ -2326,6 +2326,41 @@ TEST(GirFrameAnalysisTest, PlanCoverageNamesTheFenceOwningACrossAgentHazard) {
     EXPECT_FALSE(marked.byHazard.front().hasUnfencedPath);
 }
 
+// An anchor keeps an empty GIR block a block of the frame. It orders no wave, so the hazard whose
+// path crosses it alone stays unfenced.
+TEST(GirFrameAnalysisTest, PlanCoverageDoesNotNameAnAnchorAsTheFence) {
+    Function function("plan_anchor");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* drain = function.createBasicBlock("drain");
+    function.addEdge(entry, drain);
+
+    StinkyInstruction* producer = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    producer->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 1, 2, -1, 0, 0, true}}});
+    AsmIRBuilder builder(*drain, GfxArchID::Gfx1250);
+    builder.createFence()->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Anchor, {}});
+    StinkyInstruction* consumer = createDsReadB128InBlock(drain, GfxArchID::Gfx1250, 0, 20);
+    consumer->addModifier<GirActionData>(
+        GirActionData{3, 2, GirActionKind::Ds, {GirAccessData{false, 1, 2, 0, -1, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey,
+                               "gir-frame-contract\n"
+                               "gen 0  ring=2 entry=0\n"
+                               "incoming  dst=2 src=0 gen=0 value=1\n");
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    ASSERT_EQ(hazards.hazards.size(), 1u);
+    const GirPlanFenceCoverage plan = buildGirPlanFenceCoverage(frames, hazards);
+    ASSERT_EQ(plan.byHazard.size(), 1u);
+    EXPECT_TRUE(plan.byHazard.front().hasUnfencedPath);
+    EXPECT_TRUE(plan.byHazard.front().owners.empty());
+}
+
 TEST(GirFrameAnalysisTest, PlanCoverageDoesNotUseAnIncompleteSplitPair) {
     Function function("incomplete_split_pair");
     setFunctionArch(function, GfxArchID::Gfx1250);

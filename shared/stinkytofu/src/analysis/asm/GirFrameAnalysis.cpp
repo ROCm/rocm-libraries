@@ -1162,6 +1162,15 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     return result;
 }
 
+/// A fence the plan coverage may name as the barrier that covers a hazard. A GIR anchor
+/// (GirActionKind::Anchor) is a scheduling fence that orders nothing across waves, so it covers
+/// no cross-agent hazard; every other fence does.
+static bool isCoveringFence(const StinkyInstruction& inst) {
+    if (!isFence(inst)) return false;
+    const auto* action = inst.getModifier<GirActionData>();
+    return !action || action->kind != GirActionKind::Anchor;
+}
+
 /// One hazard's cover. Internal: the walk is an implementation detail of the plan coverage, so
 /// nothing outside asks a per-hazard path question for itself.
 static GirHazardFenceCover coverOfHazard(
@@ -1240,7 +1249,8 @@ static GirHazardFenceCover coverOfHazard(
                 }
                 break;
             }
-            if (!(isFence(*inst) || isBarrier(*inst) || (alsoFences && alsoFences(*inst))))
+            if (!(isCoveringFence(*inst) || isBarrier(*inst) ||
+                  (alsoFences && alsoFences(*inst))))
                 continue;
             // A signal is only the name of a completed split fence. If this path reaches its
             // consumer before the matching wait, keep the preceding completed fence as owner.
