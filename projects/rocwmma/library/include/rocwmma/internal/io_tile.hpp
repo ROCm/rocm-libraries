@@ -44,8 +44,9 @@ namespace rocwmma
     private:
         // Note: ALL of the mma implementations have support for minimum 1 packed register for each input A and B.
         // The goal here is to pad out fragments to sizes that are conducive to mma.
-        // FragM and FragN should be multiples of base block sizes (hardware defined), and FragK needs to be
-        // a product of the lowest common multiple of the minimum registers required to fit the padded size.
+        // BlockM and BlockN are multiples of the base block size (hardware defined), and BlockK fills
+        // at least one packed register per thread. All three are powers of 2, so that the register
+        // count of every fragment is a power of 2. Dimensions that already meet these rules are kept.
         static constexpr uint32_t MinBlockDim          = 16u;
         static constexpr uint32_t MinElementsPerThread = ceil_div(sizeof(float), sizeof(DataT));
         static constexpr uint32_t MinElementsPerFrag
@@ -62,25 +63,25 @@ namespace rocwmma
         static constexpr uint32_t MinKDimBlock
             = IsRegisterFileDim ? MinElementsPerThread : MinElementsPerFrag / MinBlockDim;
 
+        // M and N are padded the same way for every DataT, so that matrix_a, matrix_b
+        // and the accumulator of one mma agree on the padded geometry.
+        // E.g., 12 pads to 16, 24 to 32 and 48 to 64.
+        static constexpr uint32_t PadBlockM = next_pow2(next_multiple(FragM, MinBlockDim));
+        static constexpr uint32_t PadBlockN = next_pow2(next_multiple(FragN, MinBlockDim));
+
         static constexpr uint32_t MinKDimM
-            = max(MinElementsPerThread, MinElementsPerFrag / next_multiple(FragM, MinBlockDim));
+            = max(MinElementsPerThread, MinElementsPerFrag / PadBlockM);
         static constexpr uint32_t MinKDimN
-            = max(MinElementsPerThread, MinElementsPerFrag / next_multiple(FragN, MinBlockDim));
+            = max(MinElementsPerThread, MinElementsPerFrag / PadBlockN);
         static constexpr uint32_t MinKDim = max(max(MinKDimM, MinKDimN), MinKDimBlock);
 
-        static constexpr uint32_t PadBlockM = next_multiple(FragM, MinBlockDim);
-        static constexpr uint32_t PadBlockN = next_multiple(FragN, MinBlockDim);
-        static constexpr uint32_t PadBlockK = next_multiple(FragK, MinKDim);
-
-        static constexpr bool doPadding
-            = (FragM * FragK % MinElementsPerFrag) || (FragN * FragK % MinElementsPerFrag)
-              || (FragM * FragN % MinElementsPerFrag) || (FragK % MinKDimBlock);
+        // E.g., f16 in wave64 has MinKDim 8 at 16 x 16, so K 4 pads to 8 and K 12 to 16.
+        static constexpr uint32_t PadBlockK = next_pow2(next_multiple(FragK, MinKDim));
 
     public:
-        // Apply padding if necessary
-        static constexpr uint32_t BlockM = doPadding ? PadBlockM : FragM;
-        static constexpr uint32_t BlockN = doPadding ? PadBlockN : FragN;
-        static constexpr uint32_t BlockK = doPadding ? PadBlockK : FragK;
+        static constexpr uint32_t BlockM = PadBlockM;
+        static constexpr uint32_t BlockN = PadBlockN;
+        static constexpr uint32_t BlockK = PadBlockK;
     };
 
 } // namespace rocwmma

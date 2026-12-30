@@ -85,8 +85,10 @@ namespace rocwmma
         using IOShape = IOShape<MatrixT, IOTile::BlockM, IOTile::BlockN, IOTile::BlockK>;
 
         // Bounds control is needed if the original frag size doesn't match block size quantizations.
+        // The accumulator holds FragM x FragN, so its K padding needs no bounds control.
         static constexpr bool IOBoundsCtrlRequired
-            = (FragM != IOTile::BlockM) || (FragN != IOTile::BlockN) || (FragK != IOTile::BlockK);
+            = (FragM != IOTile::BlockM) || (FragN != IOTile::BlockN)
+              || (!is_same_v<MatrixT, accumulator> && (FragK != IOTile::BlockK));
 
         // Using quantized block dimensions, determine the layout characteristics we will use with
         // this fragment.
