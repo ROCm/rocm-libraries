@@ -24,10 +24,11 @@
  *
  *******************************************************************************/
 
-// The compiled instances of the KE elementwise kernel (built for every target of GPU_TARGETS) and
+// The compiled instances of the KE elementwise kernels (built for every target of GPU_TARGETS) and
 // their host entry points.
 
 #include "device/ke_ew_kernel.hpp"
+#include "device/ke_ewt_kernel.hpp"
 #include "ke_ew.hpp"
 
 namespace hiptensor
@@ -57,6 +58,21 @@ namespace hiptensor
             else
             {
                 ewKernel<float, false><<<blocks, threads, 0, stream>>>(args);
+            }
+            return hipGetLastError();
+        }
+
+        hipError_t launchEwTiled(EwArgs const& args, bool f64, uint32_t grid, hipStream_t stream)
+        {
+            dim3 const blocks(grid);
+            dim3 const threads(kEwBlock);
+            if(f64)
+            {
+                ewTiledKernel<double, kEwTileF64><<<blocks, threads, 0, stream>>>(args);
+            }
+            else
+            {
+                ewTiledKernel<float, kEwTileF32><<<blocks, threads, 0, stream>>>(args);
             }
             return hipGetLastError();
         }

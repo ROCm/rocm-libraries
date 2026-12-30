@@ -24,9 +24,14 @@
  *
  *******************************************************************************/
 
-// The elementwise kernel of the KE backend (permutation, elementwise binary and trinary
-// operations): its argument block, shared by the host planner and the device code, and the host
+// The elementwise kernels of the KE backend (permutation, elementwise binary and trinary
+// operations): their argument block, shared by the host planner and the device code, and the host
 // entry points of the device translation unit (ke_ew_kernels.cpp).
+//
+// The generic kernel decodes every output element into coordinates. The tiled kernel serves
+// layouts where an input is contiguous along another dimension than the output (a transpose): each
+// workgroup moves one tile of the output's fastest dimension (A) by that input's (B) through LDS,
+// reading the input and writing D along their contiguous dimensions.
 //
 // D = opABC(opAB(alpha opA(A), beta opB(B)), gamma opC(C)) over the output's elements, with the
 // inputs read through their own strides (a stride of 0 broadcasts). An input whose scale is zero
@@ -49,6 +54,9 @@ namespace hiptensor
         inline constexpr int kEwMaxInputs = 3;
         // Threads per workgroup.
         inline constexpr int kEwBlock = 256;
+        // Tile edge of the tiled kernel, in elements, by compute type.
+        inline constexpr int kEwTileF32 = 64;
+        inline constexpr int kEwTileF64 = 32;
 
         // The kernel argument: one block passed by value. Dimension 0 is the output's fastest.
         struct EwArgs
@@ -75,6 +83,18 @@ namespace hiptensor
             int32_t unaryOp[kEwMaxInputs] = {};
             int32_t opAB                  = 0;
             int32_t opABC                 = 0;
+
+            // The tiled kernel only: the tile's dimensions (A: the output's fastest, B: the
+            // staged inputs' fastest), the inputs read through LDS (bit i: input i, contiguous
+            // along B), the tiles along A and B, and the other dimensions, which index the
+            // workgroups past the tiles of one plane.
+            int32_t dimA                 = 0;
+            int32_t dimB                 = 0;
+            int32_t stagedMask           = 0;
+            int32_t nbatch               = 0;
+            int32_t batchDim[kEwMaxDims] = {};
+            int64_t tilesA               = 0;
+            int64_t tilesB               = 0;
         };
 
         // The variants of the kernel: computing in f64, and 64-bit indexing (an element count or a
@@ -89,7 +109,11 @@ namespace hiptensor
         hipError_t
             launchEw(EwArgs const& args, EwVariant variant, uint32_t grid, hipStream_t stream);
 
-        // Whether the kernel has code for the current device.
+        // Launches the tiled kernel on `stream` with `grid` workgroups (tilesA * tilesB times the
+        // elements of the batch dimensions) of kEwBlock threads.
+        hipError_t launchEwTiled(EwArgs const& args, bool f64, uint32_t grid, hipStream_t stream);
+
+        // Whether the kernels have code for the current device.
         bool ewAvailable();
     } // namespace ke
 } // namespace hiptensor

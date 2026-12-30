@@ -54,6 +54,8 @@ namespace hiptensor
             using backend::Verdict;
 
             constexpr int64_t kIndex32Limit = int64_t(1) << 31;
+            // The tiled kernel serves tiles of at least this extent along A and B.
+            constexpr int64_t kTiledMinExtent = 16;
 
             bool isElementwise(OpKind kind)
             {
@@ -193,9 +195,73 @@ namespace hiptensor
             {
                 EwArgs           args;
                 EwVariant        variant;
-                uint32_t         grid = 1;
+                bool             tiled = false; // the tiled kernel, else the generic one
+                uint32_t         grid  = 1;
                 std::vector<int> slots; // the problem slot of each kernel input
             };
+
+            // Sets up the tiled kernel for the canonical dimensions of `plan` when an input is
+            // contiguous along another dimension than the output and the tile's dimensions are
+            // long enough; false otherwise (the generic kernel serves the problem).
+            bool planTiled(EwPlan& plan)
+            {
+                auto&     a    = plan.args;
+                int const rank = a.rank;
+                if(rank < 2 || a.stride[kEwMaxInputs][0] != 1)
+                {
+                    return false;
+                }
+                // B: the dimension other than A along which the most inputs are contiguous
+                int votes[kEwMaxDims] = {};
+                for(int i = 0; i < a.nin; i++)
+                {
+                    for(int d = 1; d < rank; d++)
+                    {
+                        if(a.stride[i][d] == 1 && a.stride[i][0] != 1)
+                        {
+                            votes[d]++;
+                        }
+                    }
+                }
+                int const dimB
+                    = static_cast<int>(std::max_element(votes + 1, votes + rank) - votes);
+                if(votes[dimB] == 0 || a.extent[0] < kTiledMinExtent
+                   || a.extent[dimB] < kTiledMinExtent)
+                {
+                    return false;
+                }
+                int64_t const tile   = plan.variant.f64 ? kEwTileF64 : kEwTileF32;
+                int64_t const tilesA = (a.extent[0] + tile - 1) / tile;
+                int64_t const tilesB = (a.extent[dimB] + tile - 1) / tile;
+                int64_t const batch  = a.n / (a.extent[0] * a.extent[dimB]);
+                if(tilesA * tilesB > (kIndex32Limit - 1) / batch)
+                {
+                    return false;
+                }
+                a.dimA       = 0;
+                a.dimB       = dimB;
+                a.stagedMask = 0;
+                for(int i = 0; i < a.nin; i++)
+                {
+                    if(a.stride[i][dimB] == 1 && a.stride[i][0] != 1)
+                    {
+                        a.stagedMask |= 1 << i;
+                    }
+                }
+                a.nbatch = 0;
+                for(int d = 1; d < rank; d++)
+                {
+                    if(d != dimB)
+                    {
+                        a.batchDim[a.nbatch++] = d;
+                    }
+                }
+                a.tilesA   = tilesA;
+                a.tilesB   = tilesB;
+                plan.tiled = true;
+                plan.grid  = static_cast<uint32_t>(tilesA * tilesB * batch);
+                return true;
+            }
 
             // Plans `problem` (an elementwise operation). False with `reason` set when KE declines
             // it.
@@ -383,6 +449,11 @@ namespace hiptensor
                 plan.variant.f64   = f64;
                 plan.variant.idx64 = idx64;
 
+                if(n > 0 && planTiled(plan))
+                {
+                    return true;
+                }
+
                 // One thread per element, a grid-stride loop past 64 workgroups per CU.
                 int64_t const cus    = std::max<int64_t>(problem.device.cuCount, 1);
                 int64_t const blocks = (n + kEwBlock - 1) / kEwBlock;
@@ -392,6 +463,10 @@ namespace hiptensor
 
             std::string specKey(EwPlan const& plan)
             {
+                if(plan.tiled)
+                {
+                    return std::string("ke-ewt|") + (plan.variant.f64 ? "f64" : "f32");
+                }
                 return std::string("ke-ew|") + (plan.variant.f64 ? "f64" : "f32") + "|"
                        + (plan.variant.idx64 ? "idx64" : "idx32");
             }
@@ -460,9 +535,12 @@ namespace hiptensor
                     {
                         return HIPTENSOR_STATUS_SUCCESS;
                     }
-                    return launchEw(args, mPlan.variant, mPlan.grid, cfg.stream) == hipSuccess
-                               ? HIPTENSOR_STATUS_SUCCESS
-                               : HIPTENSOR_STATUS_HIP_ERROR;
+                    auto const status
+                        = mPlan.tiled
+                              ? launchEwTiled(args, mPlan.variant.f64, mPlan.grid, cfg.stream)
+                              : launchEw(args, mPlan.variant, mPlan.grid, cfg.stream);
+                    return status == hipSuccess ? HIPTENSOR_STATUS_SUCCESS
+                                                : HIPTENSOR_STATUS_HIP_ERROR;
                 }
 
             private:
