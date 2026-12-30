@@ -4400,6 +4400,14 @@ struct FmhaFwdKernel
                     }
                     else
                         store_output(number<FmhaPipeline::kAlignmentOacc>{});
+
+                    // The next workgroup takes this LDS (see lds_flush); the async O store
+                    // flushes itself.
+                    if constexpr(kPipelineName == "qr_tdm_sched" && !kUseAsyncLdsOStore)
+                    {
+                        s_wait_tensorcnt<0>();
+                        lds_flush(o_lds_staging);
+                    }
                 }
             };
 
