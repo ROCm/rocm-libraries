@@ -11,6 +11,7 @@ import pytest
 
 from builders.common.convolution3d_ncdhw_igw import (
     INSTANCES,
+    INSTANCES_V2,
     Gfx950Conv3dIgwAotSpec,
     build_gfx950_conv3d_ncdhw_igw_aot,
     build_gfx950_conv3d_ncdhw_igw_aot_fold,
@@ -25,6 +26,7 @@ from kernels.common.conv_igw_ncdhw import (
     igw_arg_values,
     igw_fold_arg_names,
     igw_fold_arg_values,
+    igw_fold_reason,
     igw_pieces,
     igw_reason,
 )
@@ -85,6 +87,24 @@ LAUNCHES = (
         None,
         (),
     ),
+    (
+        "conv3d_igw-fp16-f3x7x7-s2x2-t9x64-k8x8-w2x2-a16-pg2-split-u16b256y4",
+        (2, 3, 65, 5, 55, 56, 3, 7, 7, 1, 2),
+        (2, 1, 128),
+        256,
+        (184800, 1019200, 14676480, 9, 65, 46200, 3080, 15400, 56, 254800, 784, 3920, 28, 2, 55, 28, 56, 28, 160, 5, 4, 4, 128, 2, 1, -1717986918, 3, 1, 2, 1, 2, 1, 7, 1, 1, 1, 1),
+        (56, 1, 1),
+        (28665, 128),
+    ),
+    (
+        "conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-split-u16b256y4",
+        (1, 45, 64, 16, 56, 56, 3, 1, 1, 1, 1),
+        (1, 2, 128),
+        512,
+        (4515840, 6422528, 4423680, 45, 64, 2257920, 0, 50176, 3136, 3211264, 0, 50176, 3136, 1, 16, 16, 3136, 3136, 196, 1, 4, 49, 128, 1, 2, 1, 0, 1, 2, 1314785907, 6, 1, 7, 1, 0, 1, 1),
+        (17, 1, 1),
+        (8640, 128),
+    ),
 )
 # fmt: on
 
@@ -103,14 +123,15 @@ def test_launch(label, extents, grid, threads, args, fold_grid, fold_args):
     assert tuple(values.values()) == args
     assert list(values) == [n for n, _ in igw_arg_names()[3:]]
     if spec.split:
-        elements = problem.K * problem.C * spec.taps
-        assert IgwFoldSpec().grid(elements) == fold_grid
+        elements = problem.K * problem.C * spec.tz * spec.taps
+        fold_spec = Gfx950Conv3dIgwAotSpec(label).fold_spec()
+        assert fold_spec.grid(elements) == fold_grid
         fold = igw_fold_arg_values(problem, pieces)
         assert tuple(fold.values()) == fold_args
         assert list(fold) == [n for n, _ in igw_fold_arg_names()[2:]]
 
 
-@pytest.mark.parametrize("label", INSTANCES)
+@pytest.mark.parametrize("label", INSTANCES + INSTANCES_V2)
 def test_builds(label):
     spec = Gfx950Conv3dIgwAotSpec(label)
     split = spec.kernel_spec().split
@@ -125,8 +146,9 @@ def test_builds(label):
 
 def test_catalog_is_the_descriptors():
     packed = {}
-    for kind in ("single", "split"):
+    for kind in ("single", "split", "single_v2", "split_v2"):
         path = _DESCRIPTORS / f"{_BUNDLE}_ncdhw_igw_{kind}_fp16.kdp.json"
+        kind = kind.removesuffix("_v2")
         for kernel in json.loads(path.read_text())["kernelDescriptors"]:
             launches = kernel.get("sources") or {"conv": kernel["kernel_source"]}
             assert len(launches) == (2 if kind == "split" else 1)
@@ -134,12 +156,64 @@ def test_catalog_is_the_descriptors():
                 spec = Gfx950Conv3dIgwAotSpec(**launch["spec"])
                 assert spec.kernel_spec().split == (kind == "split")
                 packed[spec.instance_id] = kernel["metadata"]["threads"]
-    assert tuple(sorted(packed, key=packed.get)) == INSTANCES
+    assert tuple(sorted(packed, key=packed.get)) == INSTANCES + INSTANCES_V2
     names = {
         build_gfx950_conv3d_ncdhw_igw_aot(Gfx950Conv3dIgwAotSpec(i)).name
-        for i in INSTANCES
+        for i in INSTANCES + INSTANCES_V2
     }
-    assert len(names) == len(INSTANCES)
+    # One of them is a shipped gradient launch with another fold.
+    assert len(names) == len(INSTANCES + INSTANCES_V2) - 1
+
+
+def test_refuses_rows_that_reach_past_an_odd_tensor():
+    """Every row before the last of X's tile must end inside X when its element count is
+    odd: the last dword holds an element that is not X's, and dY's zeros keep an Inf or a
+    NaN there alive."""
+    why = "a row's tiles reach past the end of an odd tensor"
+    short = IgwProblem(1, 3, 64, 9, 1, 9, 3, 1, 1)
+    for label in INSTANCES[:2]:
+        spec = Gfx950Conv3dIgwAotSpec(label).kernel_spec()
+        assert spec.ct == 64
+        assert igw_reason(spec, short) == why
+        assert igw_reason(spec, dataclasses.replace(short, Wi=31)) == why
+        # A second row still inside X, or an even count.
+        assert igw_reason(spec, dataclasses.replace(short, Wi=33)) is None
+        for even in ({"N": 2}, {"C": 2}, {"Di": 8}, {"Wi": 10}):
+            assert igw_reason(spec, dataclasses.replace(short, **even)) is None
+    # The other filters mask a row's end, or never use the element.
+    image = Gfx950Conv3dIgwAotSpec(INSTANCES[4]).kernel_spec()
+    assert igw_reason(image, IgwProblem(1, 3, 64, 9, 3, 3, 1, 3, 3)) is None
+    strided = Gfx950Conv3dIgwAotSpec(INSTANCES[6]).kernel_spec()
+    assert igw_reason(strided, IgwProblem(1, 3, 64, 9, 3, 3, sD=2, sH=2)) is None
+
+
+def test_filter_planes_and_folds():
+    planes = Gfx950Conv3dIgwAotSpec(INSTANCES_V2[1]).kernel_spec()
+    image = Gfx950Conv3dIgwAotSpec(INSTANCES_V2[0]).kernel_spec()
+    assert (planes.tz, planes.taps, image.tz, image.taps) == (3, 49, 1, 49)
+    stem = IgwProblem(2, 3, 64, 16, 112, 112, 3, 7, 7, 1, 2)
+    assert igw_reason(planes, stem) is None
+    assert igw_reason(planes, dataclasses.replace(stem, sD=2)) is None
+    assert igw_reason(planes, dataclasses.replace(stem, Z=1)) == "another filter"
+    assert igw_reason(image, stem) == "another filter"
+    assert igw_reason(image, dataclasses.replace(stem, Z=1)) is None
+    # Three planes of a single column, or one output row to a tile, are not built.
+    assert igw_reason(IgwSpec(tz=3)) == "filter planes"
+    assert "first input row" in igw_reason(IgwSpec(tr=7, tc=7, nc=3, rt=1, ct=64))
+    assert IgwFoldSpec().kernel_name() == "igw_fold_u8_b256"
+    assert IgwFoldSpec(16, 256, ways=4).grid(8640) == (17, 1, 1)
+    assert igw_fold_reason(IgwFoldSpec(16, 256, ways=4)) is None
+    for bad in (IgwFoldSpec(0), IgwFoldSpec(ways=3), IgwFoldSpec(threads=2048)):
+        assert igw_fold_reason(bad)
+    for label in (
+        INSTANCES_V2[5] + "-u16b256y4",
+        INSTANCES[1] + "-u16b256y3",
+        INSTANCES[1] + "-u64b256y4",
+        INSTANCES[1].replace("f3x1", "f3x3x1"),
+    ):
+        assert not supports_gfx950_conv3d_ncdhw_igw_aot(Gfx950Conv3dIgwAotSpec(label))[
+            0
+        ], label
 
 
 def test_refusals():
