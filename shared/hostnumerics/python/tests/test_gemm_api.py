@@ -68,6 +68,25 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             run(iter([1, -1, 3]))
         self.assertEqual(output.values, [2, -99, 2, -99])
 
+    def test_nonfinite_integer_inputs_and_results(self):
+        real = hv.ScalarType.Float32
+        integer = hv.ScalarType.Int32
+        one = hv.Tensor.from_values(real, [1, 1], [1], CAST)
+        for value in (np.nan, np.inf, -np.inf):
+            operand = hv.Tensor.from_values(real, [1, 1], [value], CAST)
+            # Integer accumulation converts on input. Floating accumulation
+            # defers the conversion until the result is stored.
+            for accumulator in (integer, real):
+                with self.subTest(value=value, accumulator=accumulator):
+                    with self.assertRaisesRegex(RuntimeError, "NaN|infinity"):
+                        hv.matmul(
+                            operand,
+                            one,
+                            integer,
+                            accumulator,
+                            backend=hv.GemmBackend.Blocked,
+                        )
+
     def test_int32_accumulation_checks_the_rounded_operand(self):
         integer = hv.ScalarType.Int32
         one = hv.Tensor.from_values(integer, [1, 1], [1], CAST)
