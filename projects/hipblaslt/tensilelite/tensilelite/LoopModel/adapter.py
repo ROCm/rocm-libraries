@@ -109,6 +109,8 @@ DEFAULTS = {
     "PerRegionCompletion": False,
     "Persistent": False,
     "PrefetchAcrossPersistent": False,
+    "ReuseAcrossPersistent": 0,
+    "RAPNumResidentKTiles": 0,
 }
 
 
@@ -221,10 +223,23 @@ def _build_ord(fanM, fanN, kernel, substeps, splits):
     })
     axes = {name: Axis(name, extents[name]) for name in AXIS_NAMES}
     outer = []
-    if bool(kernel.get("Persistent", False)):
-        persist_mode = Axis("persist", 0)
-        axes["persist"] = persist_mode
-        outer.append(persist_mode)
+    persistent = bool(kernel.get("Persistent", False))
+    rap = int(kernel.get("ReuseAcrossPersistent", 0) or 0) if persistent else 0
+    if rap not in (0, 1, 2):
+        raise ValueError(
+            "ReuseAcrossPersistent must be 0, 1, or 2, got %r" % (rap,)
+        )
+    if persistent:
+        if rap:
+            resident_mode = Axis("resident", 0)
+            reuse_mode = Axis("reuse", 0)
+            axes["resident"] = resident_mode
+            axes["reuse"] = reuse_mode
+            outer.extend((resident_mode, reuse_mode))
+        else:
+            persist_mode = Axis("persist", 0)
+            axes["persist"] = persist_mode
+            outer.append(persist_mode)
     iter_mode = Axis("iter", 0)
     axes["iter"] = iter_mode
     outer.append(iter_mode)
@@ -692,12 +707,34 @@ def _build_theta(
         assignment = _with_copy_shares(
             assignment, agent_inputs,
             _copy_wave_shares(view, groups, operands, waves, kernel))
+    persistent = bool(kernel.get("Persistent", False))
+    rap = int(kernel.get("ReuseAcrossPersistent", 0) or 0) if persistent else 0
+    if rap not in (0, 1, 2):
+        raise ValueError(
+            "ReuseAcrossPersistent must be 0, 1, or 2, got %r" % (rap,)
+        )
+    rap_ktiles = 0
+    if rap:
+        min_ktiles = max(1, int(copy_depth) + 1)
+        stated = int(kernel.get("RAPNumResidentKTiles", 0) or 0)
+        if stated and stated < min_ktiles:
+            raise ValueError(
+                "RAPNumResidentKTiles=%d must be >= %d (PrefetchGlobalRead + 1)"
+                % (stated, min_ktiles)
+            )
+        rap_ktiles = stated or min_ktiles
     theta = Theta(operands=operands, ord=tuple(nest.ord_), reg_bytes=REG_BYTES, lanes=WAVE32,
                   fused_copy_groups=groups, agent_assignment=assignment, wave_count=waves,
                   per_region_completion=bool(kernel["PerRegionCompletion"]),
-                  suppress_no_load_loop=bool(kernel.get("SuppressNoLoadLoop", False)),
-                  tail_loop=not bool(kernel.get("NoTailLoop", False)),
-                  prefetch_across_persistent=bool(kernel.get("PrefetchAcrossPersistent", False)))
+                  suppress_no_load_loop=(
+                      True if rap else bool(kernel.get("SuppressNoLoadLoop", False))
+                  ),
+                  tail_loop=(
+                      False if rap else not bool(kernel.get("NoTailLoop", False))
+                  ),
+                  prefetch_across_persistent=bool(kernel.get("PrefetchAcrossPersistent", False)),
+                  reuse_across_persistent=rap,
+                  rap_resident_ktiles=rap_ktiles)
     for operand in theta.operands:
         if operand.movements and operand.fragment:
             operand.fragment.grouping_mode = geometry.grouping_mode_name(theta, operand)

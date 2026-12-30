@@ -51,6 +51,7 @@ TIER0_INPUTS = frozenset((
     "PrefetchGlobalReadA", "PrefetchGlobalReadB", "PrefetchGlobalReadC", "PrefetchGlobalReadMXSA",
     "PrefetchGlobalReadMXSB", "PrefetchLocalRead", "PrefetchLocalReadA", "PrefetchLocalReadB",
     "PrefetchLocalReadC", "ReadAgentGroup", "ReadCoverage", "ReadCoverageStride", "ReadInstances", "ReadVectorElems",
+    "ReuseAcrossPersistent",
     "Sparse", "StinkyTofuRegisterAllocation", "StoreSwapAddr", "SuppressNoLoadLoop", "TDMFuse",
     "TDMInst", "TDMSplit", "TDMSplitA", "TDMSplitB", "TDMSplitWaveRegions",
     "TileProcessingStrategy", "UnrollMajorLDSA",
@@ -59,8 +60,8 @@ TIER0_INPUTS = frozenset((
     "VectorWidthMetadata", "VgprAllocA", "VgprAllocB", "VgprAllocExplicitA", "VgprAllocExplicitB",
     "VgprGroupA", "VgprGroupB", "WavePartitions", "WaveSeparateGlobalReadA",
     "WaveSeparateGlobalReadB", "WaveSeparated", "WavefrontSize", "WmmaFactorK", "WmmaFactorM",
-    "WmmaFactorN", "WmmaInnerOrder", "WmmaOuterOrder", "WorkAssignment", "_HalfPLR",
-    "_PersistentLoop", "_UseSgprForGRO", "enableTDMA",
+    "WmmaFactorN", "WmmaInnerOrder", "WmmaOuterOrder", "WorkAssignment",     "_HalfPLR",
+    "_PersistentLoop", "_RAPNumResidentKTiles", "_UseSgprForGRO", "enableTDMA",
     "enableTDMB", "enableTDMMetadata", "_LoopModelWriterFixedVgpr",
 ))
 

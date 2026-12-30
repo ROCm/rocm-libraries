@@ -4241,6 +4241,276 @@ def test_nested_pap_pipelines_first_chunk_across_tiles(pgr):
             assert loopir.expr_equivalent(tile_idx, persist)
 
 
+def _rap_section_lets(body, iter_axis):
+    """Unwind RAP's nested ``if T > k: at iter=k: ...`` chain into ``(k, Let)`` pairs."""
+    out = []
+    cur = body
+    while True:
+        conds = [node for node in cur if isinstance(node, loopir.Cond)]
+        if not conds:
+            break
+        (cond,) = conds
+        let = next(
+            node for node in cond.then_body
+            if isinstance(node, loopir.Let) and node.axis is iter_axis
+        )
+        out.append((cond.pred.render(), let.value.constant_value, let))
+        cur = cond.then_body
+    return out
+
+
+@pytest.mark.parametrize("rap,resident_name,other_name", [(1, "A", "B"), (2, "B", "A")])
+@pytest.mark.parametrize("pgr", [1, 2])
+def test_rap_loopir_models_two_level_persistent_nest_and_static_k_sections(
+    rap, resident_name, other_name, pgr
+):
+    from tensilelite.LoopModel.checks import validate_loopir
+    from tensilelite.LoopModel.loopir import dependences
+
+    k_tiles = 4
+    point = _RAW_PARAMS_TO_THETA(calculate_registers({
+        **mi_inputs(BF16_NT_KMN),
+        "Persistent": True,
+        "ReuseAcrossPersistent": rap,
+        "RAPNumResidentKTiles": k_tiles,
+        "PrefetchGlobalRead": pgr,
+    }))
+    assert [axis.name for axis in point.outer_axes()] == ["resident", "reuse", "iter"]
+    assert point.summation_chunk_name() == "iter"
+    assert point.suppress_no_load_loop is True
+    assert point.tail_loop is False
+    assert point.rap_resident_operands() == (resident_name,)
+
+    decoded = decode_theta(point)
+    program = decoded.program
+    assert program.shape == "RapLoopShape"
+    assert [param.name for param in program.params] == ["G", "U", "T"]
+    assert [axis.name for axis in program.axes[:3]] == ["resident", "reuse", "iter"]
+
+    by_name = {operand.name: operand for operand in program.operands}
+    # Resident operand is indexed by (resident, iter, ...) -- invariant across reuse.
+    assert tuple(axis.name for axis in by_name[resident_name].axes[:2]) == ("resident", "iter")
+    assert "reuse" not in {axis.name for axis in by_name[resident_name].axes}
+    # Non-resident operand and C vary across both resident and reuse.
+    assert tuple(axis.name for axis in by_name[other_name].axes[:3]) == ("resident", "reuse", "iter")
+    assert tuple(axis.name for axis in by_name["C"].axes[:2]) == ("resident", "reuse")
+    assert "iter" not in {axis.name for axis in by_name["C"].axes}
+
+    # Outer Loop(resident, 0, G) holds fill (at reuse=0) and reuse (for reuse in [1, U)).
+    (outer,) = program.body
+    assert isinstance(outer, loopir.Loop) and outer.axis.name == "resident"
+    assert outer.lo.constant_value == 0 and outer.hi.render() == "G"
+    fill, reuse = outer.body
+    assert isinstance(fill, loopir.Let) and fill.axis.name == "reuse"
+    assert fill.value.constant_value == 0
+    assert isinstance(reuse, loopir.Loop) and reuse.axis.name == "reuse"
+    assert reuse.lo.constant_value == 1 and reuse.hi.render() == "U"
+
+    iter_axis = next(axis for axis in program.axes if axis.name == "iter")
+    # Neither copy keeps a dynamic Loop over iter.
+    assert not any(
+        isinstance(node, loopir.Loop) and node.axis is iter_axis
+        for node in loopir.walk(program)
+    )
+
+    for copy_name, copy_body, expected_load_ops in (
+        ("fill", fill.body, {resident_name, other_name}),
+        ("reuse", reuse.body, {other_name}),
+    ):
+        tags = [node.tag for node in copy_body if isinstance(node, loopir.Region)]
+        assert tags == [loopir.PROLOGUE, loopir.STEADY], copy_name
+
+        # Reuse copy drops all resident operand loads (tensor_load and ds_load),
+        # while WMMA still reads the resident operand from registers.
+        load_operands = {
+            t.local_tile.operand.name
+            for node in loopir.walk(copy_body)
+            if isinstance(node, loopir.Movement)
+            and node.op in (loopir.TENSOR_LOAD, loopir.DS_LOAD)
+            for t in node.transfers
+        }
+        assert load_operands == expected_load_ops, copy_name
+        wmma_operands = {
+            tile.operand.name
+            for node in loopir.walk(copy_body)
+            if isinstance(node, loopir.Compute)
+            for tile in node.reads
+        }
+        assert wmma_operands == {resident_name, other_name}, copy_name
+
+        # R static sections with nested early-exit guards T > 0 .. T > R-1.
+        steady_idx = next(
+            i for i, node in enumerate(copy_body)
+            if isinstance(node, loopir.Region) and node.tag is loopir.STEADY
+        )
+        sections = _rap_section_lets(copy_body[steady_idx + 1:], iter_axis)
+        assert [(pred, k) for pred, k, _let in sections] == [
+            (f"T > {k}", k) for k in range(k_tiles)
+        ], copy_name
+
+        # Dead prefetches (k + PGR >= R) are dropped statically; live ones stay.
+        for _pred, k, let in sections:
+            sec_loads = [
+                node for node in loopir.walk(let.body)
+                if isinstance(node, loopir.Movement)
+                and node.op is loopir.TENSOR_LOAD
+            ]
+            if k + pgr >= k_tiles:
+                assert sec_loads == [], (copy_name, k, pgr)
+            else:
+                assert {
+                    t.local_tile.operand.name
+                    for op in sec_loads for t in op.transfers
+                } == expected_load_ops, (copy_name, k, pgr)
+
+        # Last section suppresses cross-k-tile lookahead ds_loads (all guarded by < span).
+        _last_pred, _last_k, last_let = sections[-1]
+        assert any(
+            isinstance(node, loopir.Cond) and "< 4" in node.pred.render()
+            for node in loopir.walk(last_let.body)
+        ), copy_name
+
+    assert validate_loopir(program, decoded.profile) == []
+    assert validate_loopir(program) == []
+
+    # Cross-tile RAW dependence from fill's ds_load of the resident operand to
+    # reuse's WMMA is derived automatically (no hand-written dependences).
+    cross_raw = [
+        dep for dep in dependences(program)
+        if dep.kind is loopir.RAW
+        and dep.complete.level is loopir.REGISTER
+        and dep.complete.tile.operand.name == resident_name
+        and any(ax.name == "reuse" for ax, _v in dep.complete.occurrence.bindings)
+        and any(ax.name == "reuse" for ax, _lo, _hi in dep.issue.occurrence.domains)
+    ]
+    assert cross_raw
+
+
+@pytest.mark.parametrize("rap,resident_pair,other_pair,fuse", [
+    (1, {"A", "MXSA"}, {"B", "MXSB"}, 0),
+    (1, {"A", "MXSA"}, {"B", "MXSB"}, 1),
+    (1, {"A", "MXSA"}, {"B", "MXSB"}, 2),
+    (2, {"B", "MXSB"}, {"A", "MXSA"}, 0),
+])
+def test_rap_loopir_filters_fused_multiwave_mx_loads_in_reuse_copy(
+    rap, resident_pair, other_pair, fuse
+):
+    from tensilelite.LoopModel.checks import validate_loopir
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "ReuseAcrossPersistent": rap,
+        "RAPNumResidentKTiles": 3,
+        "NumWaves": 4,
+        "MXBlockA": 32,
+        "MXBlockB": 32,
+        "TDMFuse": fuse,
+    })
+    assert set(point.rap_resident_operands()) == resident_pair
+
+    decoded = decode_theta(point)
+    program = decoded.program
+    assert program.shape == "RapLoopShape"
+    assert validate_loopir(program, decoded.profile) == []
+    assert validate_loopir(program) == []
+
+    (outer,) = program.body
+    fill, reuse = outer.body
+    reuse_load_ops = {
+        t.local_tile.operand.name
+        for node in loopir.walk(reuse.body)
+        if isinstance(node, loopir.Movement)
+        and node.op in (loopir.TENSOR_LOAD, loopir.DS_LOAD)
+        for t in node.transfers
+    }
+    assert reuse_load_ops == other_pair
+    fill_load_ops = {
+        t.local_tile.operand.name
+        for node in loopir.walk(fill.body)
+        if isinstance(node, loopir.Movement)
+        and node.op in (loopir.TENSOR_LOAD, loopir.DS_LOAD)
+        for t in node.transfers
+    }
+    assert fill_load_ops == resident_pair | other_pair
+
+
+@pytest.mark.parametrize("overrides", [
+    {"PrefetchLocalRead": 0, "RAPNumResidentKTiles": 3},
+    {"PrefetchLocalRead": 2, "DepthU": 128, "RAPNumResidentKTiles": 4},
+    {"PrefetchGlobalRead": 3, "NumLdsBlk": 3, "RAPNumResidentKTiles": 4},
+    {"LoopOrder": "MNK", "RAPNumResidentKTiles": 3},
+    # Omitting RAPNumResidentKTiles defaults to PrefetchGlobalRead + 1.
+    {"PrefetchGlobalRead": 2},
+])
+def test_rap_loopir_validates_across_plr_pgr_and_loop_order(overrides):
+    from tensilelite.LoopModel.checks import validate_loopir
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "ReuseAcrossPersistent": 1,
+        **overrides,
+    })
+    expected_r = overrides.get("RAPNumResidentKTiles", point.off_at("A", loopir.TENSOR_LOAD, "iter") + 1)
+    assert point.rap_resident_ktiles == expected_r
+    decoded = decode_theta(point)
+    assert decoded.program.shape == "RapLoopShape"
+    assert validate_loopir(decoded.program, decoded.profile) == []
+    assert validate_loopir(decoded.program) == []
+
+
+def test_rap_parameter_plumbing_and_validation():
+    from tensilelite.Components.LoopModel.Auto import expand
+    from tensilelite.Components.LoopModel.Theta import kernel_to_params
+
+    assert {"ReuseAcrossPersistent", "_RAPNumResidentKTiles"} <= expand.TIER0_INPUTS
+
+    base = {
+        "MatrixInstruction": [16, 16, 64, 1],
+        "DepthU": 128,
+        "MIWaveTile": [2, 2],
+        "LoopOrder": "KMN",
+        "ProblemType": {"DataType": SimpleNamespace(numBytes=lambda: 2)},
+        "TileProcessingStrategy": "DataParallel",
+        "WorkAssignment": "StaticGrid",
+        "ReuseAcrossPersistent": 1,
+        "_RAPNumResidentKTiles": 5,
+    }
+    params = kernel_to_params(base)
+    assert params["Persistent"] is True
+    assert params["ReuseAcrossPersistent"] == 1
+    assert params["RAPNumResidentKTiles"] == 5
+
+    # Non-persistent ignores ReuseAcrossPersistent.
+    non_persist = theta({**BF16_NT_KMN, "Persistent": False, "ReuseAcrossPersistent": 1})
+    assert non_persist.reuse_across_persistent == 0
+    assert non_persist.rap_resident_ktiles == 0
+
+    with pytest.raises(ValueError, match="ReuseAcrossPersistent"):
+        theta({**BF16_NT_KMN, "Persistent": True, "ReuseAcrossPersistent": 3})
+
+    with pytest.raises(ValueError, match="RAPNumResidentKTiles"):
+        theta({
+            **BF16_NT_KMN,
+            "Persistent": True,
+            "ReuseAcrossPersistent": 1,
+            "PrefetchGlobalRead": 2,
+            "RAPNumResidentKTiles": 2,
+        })
+
+    # PAP + RAP is not yet modeled in Stage 1.
+    pap_rap = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "PrefetchAcrossPersistent": 1,
+        "ReuseAcrossPersistent": 1,
+        "RAPNumResidentKTiles": 3,
+    })
+    with pytest.raises(RuntimeError, match="ReuseAcrossPersistent.*PrefetchAcrossPersistent"):
+        decode_theta(pap_rap)
+
+
 def test_hand_authored_program_gets_profile_without_shape_decoder():
     from tensilelite.LoopModel.decoder import profile_for_program
     from tensilelite.LoopModel.skeleton import decode_theta

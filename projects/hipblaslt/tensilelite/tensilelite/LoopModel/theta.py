@@ -508,6 +508,11 @@ class Theta:
     # Whether an enclosing runtime loop (persist) pipelines across trips (PAP).
     # False keeps the enclosing loop unpipelined around the inner pipeline.
     prefetch_across_persistent: bool = False
+    # ReuseAcrossPersistent (RAP): 0 = off, 1 = keep A (and MXSA) resident in
+    # VGPRs across persistent tiles, 2 = keep B (and MXSB) resident.
+    reuse_across_persistent: int = 0
+    # Number of resident k-tiles held across persistent tiles when RAP is on.
+    rap_resident_ktiles: int = 0
     _register_timeline_cache: dict = field(
         default_factory=dict,
         init=False,
@@ -522,6 +527,19 @@ class Theta:
         nest, which runs this again.
         """
         self.ord = tuple(self.ord)
+        if int(self.reuse_across_persistent) not in (0, 1, 2):
+            raise ValueError(
+                "reuse_across_persistent must be 0, 1, or 2, got %r"
+                % (self.reuse_across_persistent,)
+            )
+        self.reuse_across_persistent = int(self.reuse_across_persistent)
+        self.rap_resident_ktiles = int(self.rap_resident_ktiles)
+        if self.reuse_across_persistent:
+            if self.rap_resident_ktiles < 1:
+                raise ValueError(
+                    "rap_resident_ktiles must be >= 1 when reuse_across_persistent is enabled, "
+                    "got %r" % (self.rap_resident_ktiles,)
+                )
         for operand in self.operands:
             operand.validate_trajectory()
         self.inner = tuple(
@@ -581,6 +599,17 @@ class Theta:
                 return operand
         raise RuntimeError("no operand %r in theta (have %s)"
                          % (name, ", ".join(operand.name for operand in self.operands)))
+
+    def rap_resident_operands(self) -> tuple:
+        """Input operand names held resident in VGPRs across persistent tiles."""
+        if self.reuse_across_persistent == 1:
+            candidates = ("A", "MXSA")
+        elif self.reuse_across_persistent == 2:
+            candidates = ("B", "MXSB")
+        else:
+            return ()
+        present = {operand.name for operand in self.operands}
+        return tuple(name for name in candidates if name in present)
 
     def agent_distributed(self, opname) -> bool:
         if self.op(opname).trajectory.shared is None:

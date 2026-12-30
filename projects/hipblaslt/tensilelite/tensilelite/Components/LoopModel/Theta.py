@@ -248,6 +248,8 @@ def _shape_params(elem_bytes, kernel, mi, wt0, wt1):
         # Persistent workgroup execution policy (outer tile loop around K).
         "Persistent": bool(isPersistent(kernel)),
         "PrefetchAcrossPersistent": bool(kernel.get("PrefetchAcrossPersistent", False)),
+        "ReuseAcrossPersistent": int(kernel.get("ReuseAcrossPersistent", 0) or 0),
+        "RAPNumResidentKTiles": int(kernel.get("_RAPNumResidentKTiles", 0) or 0),
         "GlobalReadVectorWidthA": kernel.get("GlobalReadVectorWidthA", 8) or 8,
         "GlobalReadVectorWidthB": kernel.get("GlobalReadVectorWidthB", 8) or 8,
         "VectorWidthA": kernel.get("VectorWidthA", 2) or 2,

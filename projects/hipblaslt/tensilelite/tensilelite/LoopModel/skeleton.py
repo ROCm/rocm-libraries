@@ -1338,6 +1338,231 @@ class PhaseBuilder:
         )
         return replace(program, outer, (replacement,))
 
+    def rap_prepare_last_section(self, program):
+        """Attach the suppressed-read last-section body before ``refill``.
+
+        Under RAP, the last resident k-tile (``iter = R - 1``) drops lookahead
+        ``DS_LOAD``s that would cross past ``iter = R - 1`` and wrap into slot 0
+        of the resident VGPR block.  Building that body before ``refill`` lets
+        ``refill`` schedule both the normal sections and the final section with
+        identical register-hazard logic.
+        """
+
+        R = int(self.bundle.theta.rap_resident_ktiles)
+        if R < 1:
+            raise RuntimeError(
+                f"RapLoopShape requires rap_resident_ktiles >= 1, got {R}"
+            )
+        reduction = self.bundle.theta.reduction_chunk_mode()
+        iter_axis = self.bundle.axis_by_name[reduction.name]
+        steady_loop = find_loop(program, iter_axis).node
+        if self.bundle.suppressed_reads:
+            last_body = self._phase_body(
+                steady_loop.body,
+                lambda _identity: True,
+                dict(self.bundle.suppressed_reads),
+                collapse_identities=frozenset(self.bundle.suppressed_reads),
+            )
+        else:
+            last_body = steady_loop.body
+        return replace(
+            program,
+            steady_loop,
+            (
+                steady_loop,
+                Region(DRAIN),
+                Let(iter_axis, R - 1, last_body),
+            ),
+        )
+
+    def rap_pipeline(self, program):
+        """Unroll RAP's static-bounded K sections and split fill vs reuse tiles.
+
+        Produces the two-level persistent nest matching ULM0 RAP:
+
+        - Outer ``for resident in [0, G)`` (refill loop, ``PersistentLoopStart``):
+          - ``at reuse=0`` (fill tile): loads both resident and non-resident
+            operands across ``R`` static K sections ``iter = 0 .. R - 1`` with
+            nested early-exit guards ``T > k``, then stores ``C``.
+          - ``for reuse in [1, U)`` (reuse loop, ``RAP_IterN``): omits all
+            ``TENSOR_LOAD`` transfers and ``DS_LOAD``s of the resident
+            operand(s), reading ``A[resident, iter=k, ...]`` (or ``B``) directly
+            from registers across the same ``R`` static K sections.
+
+        In both copies, prefetches at ``k + d >= R`` are dropped statically and
+        section ``R - 1`` uses the suppressed-read body prepared before refill.
+        """
+
+        theta = self.bundle.theta
+        R = int(theta.rap_resident_ktiles)
+        resident_names = frozenset(theta.rap_resident_operands())
+        if not resident_names:
+            raise RuntimeError(
+                "RapLoopShape requires at least one resident operand"
+            )
+        resident_axis = self.bundle.axis_by_name["resident"]
+        reuse_axis = self.bundle.axis_by_name["reuse"]
+        reduction = theta.reduction_chunk_mode()
+        iter_axis = self.bundle.axis_by_name[reduction.name]
+
+        resident_loop = find_loop(program, resident_axis).node
+        reuse_loop = find_loop(program, reuse_axis).node
+
+        sections = []
+        current_tag = None
+        current_nodes = []
+        for node in reuse_loop.body:
+            if isinstance(node, Region):
+                if current_tag is not None or current_nodes:
+                    sections.append((current_tag, tuple(current_nodes)))
+                current_tag = node.tag
+                current_nodes = []
+            else:
+                current_nodes.append(node)
+        if current_tag is not None or current_nodes:
+            sections.append((current_tag, tuple(current_nodes)))
+
+        prologue_nodes = ()
+        steady_body = None
+        last_body = None
+        stores = []
+        for tag, nodes in sections:
+            if tag is PROLOGUE:
+                prologue_nodes = nodes
+            elif tag is STEADY:
+                for node in nodes:
+                    if isinstance(node, Loop) and node.axis is iter_axis:
+                        steady_body = node.body
+                    else:
+                        stores.append(node)
+            elif tag is DRAIN:
+                for node in nodes:
+                    if isinstance(node, Let) and node.axis is iter_axis and last_body is None:
+                        last_body = node.body
+                    else:
+                        stores.append(node)
+            else:
+                stores.extend(nodes)
+        if steady_body is None or last_body is None:
+            raise RuntimeError(
+                "RapLoopShape expects STEADY and prepared DRAIN sections for iter"
+            )
+        stores = tuple(stores)
+
+        def filter_body(nodes, *, k=None, drop_resident=False):
+            output = []
+            for node in nodes:
+                if isinstance(node, Movement):
+                    if node.op is DS_LOAD:
+                        if drop_resident and (
+                            node.transfers[0].local_tile.operand.name
+                            in resident_names
+                        ):
+                            continue
+                        output.append(node)
+                        continue
+                    if node.op is TENSOR_LOAD:
+                        if k is not None:
+                            offset = int(
+                                self.bundle.operation_offsets.get(
+                                    node._identity, {}
+                                ).get(iter_axis.name, 0)
+                                or 0
+                            )
+                            if k + offset >= R:
+                                continue
+                        if drop_resident:
+                            kept = tuple(
+                                transfer
+                                for transfer in node.transfers
+                                if transfer.local_tile.operand.name
+                                not in resident_names
+                            )
+                            if not kept:
+                                continue
+                            if len(kept) != len(node.transfers):
+                                node = Movement(
+                                    node.op,
+                                    kept,
+                                    node.completion,
+                                    effect=node.effect,
+                                    _identity=node._identity,
+                                )
+                        output.append(node)
+                        continue
+                    output.append(node)
+                elif isinstance(node, Compute):
+                    output.append(node)
+                elif isinstance(node, Loop):
+                    child = filter_body(
+                        node.body, k=k, drop_resident=drop_resident
+                    )
+                    if child:
+                        output.append(Loop(node.axis, node.lo, node.hi, child))
+                elif isinstance(node, Let):
+                    child = filter_body(
+                        node.body, k=k, drop_resident=drop_resident
+                    )
+                    if child:
+                        output.append(Let(node.axis, node.value, child))
+                elif isinstance(node, Cond):
+                    then_body = filter_body(
+                        node.then_body, k=k, drop_resident=drop_resident
+                    )
+                    else_body = filter_body(
+                        node.else_body, k=k, drop_resident=drop_resident
+                    )
+                    if then_body or else_body:
+                        output.append(Cond(node.pred, then_body, else_body))
+                elif isinstance(node, Switch):
+                    cases = tuple(
+                        (
+                            value,
+                            filter_body(
+                                case, k=k, drop_resident=drop_resident
+                            ),
+                        )
+                        for value, case in node.cases
+                    )
+                    otherwise = filter_body(
+                        node.otherwise, k=k, drop_resident=drop_resident
+                    )
+                    if any(case for _value, case in cases) or otherwise:
+                        output.append(
+                            Switch(node.expression, cases, otherwise)
+                        )
+                else:
+                    output.append(node)
+            return tuple(output)
+
+        def build_tile_body(*, drop_resident):
+            prologue = filter_body(
+                prologue_nodes, k=None, drop_resident=drop_resident
+            )
+            chain = ()
+            for k in range(R - 1, -1, -1):
+                raw_body = last_body if k == R - 1 else steady_body
+                sec_body = filter_body(
+                    raw_body, k=k, drop_resident=drop_resident
+                )
+                step = (Let(iter_axis, k, sec_body), *chain)
+                chain = (Cond(iter_axis.extent > k, step, ()),)
+            return (
+                Region(PROLOGUE),
+                *prologue,
+                Region(STEADY),
+                *chain,
+                *stores,
+            )
+
+        fill_body = build_tile_body(drop_resident=False)
+        reuse_body = build_tile_body(drop_resident=True)
+        replacement = (
+            Let(reuse_loop.axis, reuse_loop.lo, fill_body),
+            Loop(reuse_loop.axis, reuse_loop.lo + 1, reuse_loop.hi, reuse_body),
+        )
+        return replace(program, reuse_loop, replacement)
+
     def refill(self, program):
         """Refill ordering, owned by the shape and applied after its phases."""
 
@@ -1870,6 +2095,8 @@ class PersistentLoopShape(CopyLoopShape):
 
     @classmethod
     def from_context(cls, context):
+        if context.bundle.theta.reuse_across_persistent:
+            return None
         if context.bundle.theta.prefetch_across_persistent:
             return None
         body = context.bundle.body
@@ -1894,6 +2121,8 @@ class NestedPapShape(CopyLoopShape):
 
     @classmethod
     def from_context(cls, context):
+        if context.bundle.theta.reuse_across_persistent:
+            return None
         if not context.bundle.theta.prefetch_across_persistent:
             return None
         body = context.bundle.body
@@ -1910,6 +2139,40 @@ class NestedPapShape(CopyLoopShape):
         return phases.nested_pap(program)
 
 
+class RapLoopShape(StandardPipelineShape):
+    """ReuseAcrossPersistent: two-level persistent nest over static-bounded K.
+
+    The outer ``resident`` loop refills the resident operand (A+MXSA for RAP=1,
+    B+MXSB for RAP=2) on tile ``reuse=0`` and reuses it from registers on tiles
+    ``reuse in [1, U)``.  Inside each tile, ``iter`` is statically unrolled into
+    ``R = theta.rap_resident_ktiles`` sections with nested early exits ``T > k``
+    and no K back-edge.
+    """
+
+    @classmethod
+    def from_context(cls, context):
+        theta = context.bundle.theta
+        if not theta.reuse_across_persistent:
+            return None
+        if theta.prefetch_across_persistent:
+            raise RuntimeError(
+                "UseLoopModel LoopIR does not yet support combining "
+                "ReuseAcrossPersistent with PrefetchAcrossPersistent"
+            )
+        return cls()
+
+    def steady(self, program, phases):
+        program = super().steady(program, phases)
+        return phases.rap_prepare_last_section(program)
+
+    def nest(self, program, phases):
+        return phases.rap_pipeline(program)
+
+
+_RAP_SHAPE_REGISTRATION = LoopShape.register(
+    RapLoopShape,
+    priority=250,
+)
 _NESTED_SHAPE_REGISTRATION = LoopShape.register(
     NestedPapShape,
     priority=200,

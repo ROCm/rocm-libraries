@@ -946,6 +946,10 @@ class ThetaEmitter:
                     name = "T"
                 elif descriptor.name == "persist":
                     name = "P"
+                elif descriptor.name == "resident":
+                    name = "G"
+                elif descriptor.name == "reuse":
+                    name = "U"
                 else:
                     name = f"{descriptor.name}_extent"
                 extent = Param(name)
@@ -957,7 +961,10 @@ class ThetaEmitter:
     def _operand_axis_names(self, descriptor):
         names = []
         reduction = self.theta.reduction_chunk_mode()
+        resident_operands = set(self.theta.rap_resident_operands())
         for axis in self.theta.outer_axes():
+            if axis.name == "reuse" and descriptor.name in resident_operands:
+                continue
             if descriptor.is_input or axis is not reduction:
                 names.append(axis.name)
         names.extend(geometry.presence(self.theta, descriptor))
