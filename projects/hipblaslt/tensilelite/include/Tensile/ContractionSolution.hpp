@@ -694,6 +694,12 @@ namespace TensileLite
         // Always true for other kernels.
         bool                 clusterLaunchGridFits(Problem const&  problem,
                                                    Hardware const& hardware) const;
+        // False only when the launch guard (hip::SolutionAdapter::launchKernel) would
+        // refuse the grid that generateSingleCall builds for this problem. Always true
+        // for a persistent kernel (its grid is resolved at launch), a handwritten kernel
+        // (it builds its own grid), an A2AGemm staging-keep launch and a grid that
+        // cannot be computed. An automatic split counts as 1, its smallest value.
+        bool                 launchGridFits(Problem const& problem) const;
         origami::reduction_t getSKReduction(Problem const& problem, Hardware const& hardware) const;
         size_t               getSKGrid(Problem const&       problem,
                                        Hardware const&      hardware,

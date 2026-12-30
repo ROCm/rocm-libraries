@@ -312,6 +312,20 @@ namespace TensileLite
 #else
                 const bool match = matches(solution);
 #endif
+                // The launch guard refuses a grid above its limits, and the call fails, so
+                // a kernel with such a grid is passed over. This applies with uniform
+                // summation order off. With it on or unset, the filter holds the task
+                // predicate. The check is here and not in matches(), so the kernels
+                // offered to the re-rank do not depend on it.
+                if(match && problem.getParams().uniformSummationOrder() == 0
+                   && !solution->launchGridFits(problem))
+                {
+                    if(debug)
+                        std::cout << "Prediction: " << solution->name()
+                                  << " is passed over because its launch grid is above the limit"
+                                  << std::endl;
+                    return;
+                }
                 if(match)
                 {
                     rv.emplace_back(solution);

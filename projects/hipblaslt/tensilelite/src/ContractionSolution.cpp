@@ -2299,6 +2299,62 @@ namespace TensileLite
                && grid.z <= KernelInvocation::MaxClusterGridDimYZ;
     }
 
+    bool ContractionSolution::launchGridFits(Problem const& problem) const
+    try
+    {
+        // An A2AGemm staging-keep launch is validated and given its tail rows where it is built.
+        const bool staged = problem.a2aStagingKeep()
+                            && (problemType.fusedA2A == FusedA2A::A2AGemm
+                                || problem.fusedA2A() == FusedA2A::A2AGemm);
+        if(sizeMapping.isPersistent() || handwrittenCustomKernel() || staged)
+            return true;
+
+        // Mirrors the non-persistent branches of generateSingleCall.
+        dim3 workGroupSize, grid;
+        calculateGrid(workGroupSize, grid, problem);
+        // An automatic split is computed at launch and is at least 1, so 1 gives the
+        // smallest grid the launch can have.
+        uint32_t gsu = 1;
+        if(problem.getParams().gsu() > 0)
+            gsu = problem.getParams().gsu();
+        else if(sizeMapping.globalSplitU != -1)
+            gsu = sizeMapping.globalSplitU;
+        if(gsu > 0)
+            grid.y *= gsu;
+
+        constexpr size_t limit      = std::numeric_limits<unsigned int>::max();
+        const dim3&      clusterDim = sizeMapping.clusterDim;
+        if(clusterDim.x > 1 || clusterDim.y > 1)
+        {
+            // Rounding up to a zero cluster dimension would divide by zero.
+            if(clusterDim.x == 0 || clusterDim.y == 0)
+                return true;
+            grid.x = RoundUpToMultiple(grid.x, clusterDim.x);
+            grid.y = RoundUpToMultiple(grid.y, clusterDim.y);
+#ifdef HIP_HAS_CLUSTER_LAUNCH
+            // hipDrvLaunchKernelEx takes the grid in workgroups. Cluster ids in y and z
+            // are 16-bit.
+            return grid.x <= limit && grid.y <= limit && grid.z <= limit
+                   && grid.y / clusterDim.y <= KernelInvocation::MaxClusterGridDimYZ
+                   && grid.z <= KernelInvocation::MaxClusterGridDimYZ;
+#endif
+        }
+        else if(internalArgsSupport.version >= 1)
+        {
+            grid.x *= (grid.y * grid.z);
+            grid.y = 1;
+            grid.z = 1;
+        }
+        // hipExtModuleLaunchKernel takes work items.
+        return workGroupSize.x * grid.x <= limit && workGroupSize.y * grid.y <= limit
+               && workGroupSize.z * grid.z <= limit;
+    }
+    catch(std::exception const&)
+    {
+        // Leave grid construction errors to solve().
+        return true;
+    }
+
     namespace
     {
         struct SpatialClusterGeometry
