@@ -180,7 +180,7 @@ rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
 *  \f[
 *    spy(C)_{ij} = \left\{
 *    \begin{array}{ll}
-*        1, & \text{ if C_{ij} != 0} \\
+*        1, & \text{ if (i, j) is a stored entry of C} \\
 *        0, & \text{ otherwise} \\
 *    \end{array}
 *    \right.
@@ -229,6 +229,11 @@ rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
 *
 *  \note \p opA == \ref rocsparse_operation_conjugate_transpose is not supported.
 *  \note \p opB == \ref rocsparse_operation_conjugate_transpose is not supported.
+*
+*  \note
+*  If \f$\beta == 0\f$, the values of \f$C\f$ are not read and do not need to be initialized.
+*  Only the sparsity pattern of \f$C\f$ is used.
+*  If \f$\alpha == 0\f$, the values of \f$A\f$ and \f$B\f$ do not affect \f$C\f$.
 *
 *  \note
 *  This routine supports execution in a hipGraph context only when \p alg == \ref rocsparse_sddmm_alg_default.
