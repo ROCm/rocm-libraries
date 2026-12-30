@@ -342,6 +342,19 @@ static ConvGraphSpec aboveSizeLimitSpec()
             ConvDataType::HALF};
 }
 
+// The ROCM-37676 convolution: 2,949,120,000 output elements, most of them from the batch size.
+static ConvGraphSpec largeBatchSpec(bool channelsLastLayout)
+{
+    const std::vector<int64_t> inputDims = {8192, 40, 60, 50};
+    const std::vector<int64_t> filterDims = {120, 40, 1, 1};
+    const std::vector<int64_t> outputDims = {8192, 120, 60, 50};
+
+    return {{inputDims, packedStrides(inputDims, channelsLastLayout)},
+            {filterDims, packedStrides(filterDims, channelsLastLayout)},
+            {outputDims, packedStrides(outputDims, channelsLastLayout)},
+            ConvDataType::BFLOAT16};
+}
+
 static flatbuffers::FlatBufferBuilder createGraph(ConvKind kind, const ConvGraphSpec& spec)
 {
     const std::vector<int64_t> noPadding = {0, 0};
@@ -663,9 +676,23 @@ TEST_F(TestGpuMiopenConvPlanBuilder, IsApplicableReturnsFalseForMixedDataTypeBac
     }
 }
 
-// ALMIOPEN-3814 (forward: x and y) and ALMIOPEN-3306 (backward data: dy and dx) of 2,147,488,281
-// elements. MIOpen offers a solver that faults during Find or execution. Descriptor creation
-// allocates nothing, so the graph is cheap to build.
+// ROCM-37676: more than 2^31 - 1 elements, but a small slice per batch entry, which MIOpen computes
+// correctly.
+TEST_F(TestGpuMiopenConvPlanBuilder, IsApplicableReturnsTrueForForwardLargeBatchAboveSizeLimit)
+{
+    for(const bool channelsLastLayout : {false, true})
+    {
+        SCOPED_TRACE(channelsLastLayout ? "channels-last" : "channels-first");
+        expectApplicable(_planBuilder,
+                         *_handle,
+                         ConvKind::FORWARD,
+                         createGraph(ConvKind::FORWARD, largeBatchSpec(channelsLastLayout)));
+    }
+}
+
+// ALMIOPEN-3242 (forward: one slice of y) and ALMIOPEN-3306 (backward data: dy and dx) of
+// 2,147,488,281 elements. MIOpen offers a solver that faults during Find or execution. Descriptor
+// creation allocates nothing, so the graph is cheap to build.
 TEST_F(TestGpuMiopenConvPlanBuilder, IsApplicableReturnsFalseForForwardAboveSizeLimit)
 {
     expectDeclined(_planBuilder,

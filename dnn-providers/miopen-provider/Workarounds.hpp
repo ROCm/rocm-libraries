@@ -417,80 +417,61 @@ inline bool tileEstimateOverflows(size_t elementSize,
      > static_cast<int64_t>(::std::numeric_limits<int>::max()) - 127)
 
 // ----------------------------------------------------------------------------
-// ALMIOPEN-3776 — MIOpen's ConvDirectNaiveConvFwd (GetConv2DFWDSolution and
-// GetConv3DFWDSolution in src/solver/conv/conv_direct_naive_conv.cpp) enables
-// spatial tiling along gridDim.y whenever grid_size < 32, setting
-// g_wk[1] = ceil(thread_length / 256) with no upper bound. On gfx125* the
-// hardware grid-Y limit is 65535 (and on gfx120*, 65536 — matching
-// miopen::GetMaxWorkgroupsYZ in src/hipoc/hipoc_kernel.cpp). Exceeding 65535
-// workgroups in Y on gfx1250 returns miopenStatusSuccess while writing nothing
-// to the output buffer (silent zero output), even for tensors far below the
-// 2^31 - 1 element guard (as small as 16,777,216 elements = 64 MiB FP32).
-//
-// REJECT_IF_WORKAROUND_ALMIOPEN_3776(handle, x, w, y) must only be invoked from
-// a function returning bool after validateConvFwdIoTensors(x, w, y) succeeds.
-// It computes the exact naive-conv spatial tile count first and only queries
-// the device arch on the rare shapes that exceed 65535 tiles (zero HIP overhead
-// on normal convolutions, and no effect on gfx9* or gfx11* where
-// GetMaxWorkgroupsYZ is unbounded). Like ALMIOPEN-3449, this may also decline
-// a shape on gfx125*/gfx120* that a warm-cached fast solver could serve, the
-// cost of not modelling MIOpen's solver choice while Find 1.0 still executes
-// ConvDirectNaiveConvFwd on a cold cache.
-//
-// To remove after ALMIOPEN-3776 is fixed in MIOpen: delete this section, its
-// helper namespace and macro, the include and call site in
-// engines/plans/MiopenConvPlanBuilder.cpp, the ALMIOPEN-3776 tests in
-// tests/common/TestWorkarounds.cpp, and the gfx120*/gfx125* spatial-tiling
-// note under Size in docs/OperationSupport.md and
-// projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst.
-// `git grep WORKAROUND_ALMIOPEN_3776` finds the code sites.
+// Launch geometry of MIOpen's ConvDirectNaiveConvFwd, shared by the ALMIOPEN-3242
+// and ALMIOPEN-3776 workarounds below. Delete it with the last of the two.
 // ----------------------------------------------------------------------------
 
-namespace miopen_plugin::workaround_almiopen_3776
+namespace miopen_plugin::naive_conv_fwd
 {
 
-constexpr uint64_t NAIVE_CONV_BLOCK_SIZE = 256ULL;
+constexpr uint64_t BLOCK_SIZE = 256ULL;
 constexpr uint64_t SPATIAL_TILING_GRID_LIMIT = 32ULL;
-// Matches miopen::GetMaxWorkgroupsYZ (projects/miopen/src/hipoc/hipoc_kernel.cpp).
-constexpr uint64_t MAX_WORKGROUPS_YZ_GFX125X = (1ULL << 16U) - 1ULL; // 65535
-constexpr uint64_t MAX_WORKGROUPS_YZ_GFX120X = 1ULL << 16U; // 65536
 
-inline uint64_t maxWorkgroupsYZForArch(::std::string_view arch)
+struct LaunchGeometry
 {
-    if(::hipdnn_plugin_sdk::archMatches(
-           arch, "gfx125", ::hipdnn_plugin_sdk::ArchMatchMode::SUBSTRING))
+    // Output elements that the work groups of one gridDim.x slice compute (`thread_length`).
+    uint64_t threadLength = 0ULL;
+    // gridDim.y: the work groups that share one slice.
+    uint64_t spatialTiles = 1ULL;
+};
+
+// Product of factors >= 1 that saturates instead of wrapping.
+inline uint64_t saturatingProduct(::std::initializer_list<uint64_t> factors)
+{
+    uint64_t product = 1ULL;
+    for(const uint64_t factor : factors)
     {
-        return MAX_WORKGROUPS_YZ_GFX125X;
+        if(product > ::std::numeric_limits<uint64_t>::max() / factor)
+        {
+            return ::std::numeric_limits<uint64_t>::max();
+        }
+        product *= factor;
     }
-    if(::hipdnn_plugin_sdk::archMatches(
-           arch, "gfx120", ::hipdnn_plugin_sdk::ArchMatchMode::SUBSTRING))
-    {
-        return MAX_WORKGROUPS_YZ_GFX120X;
-    }
-    return ::std::numeric_limits<uint64_t>::max();
+    return product;
 }
 
-// Reproduces the 2D/3D spatial tiling decision of MIOpen's ConvDirectNaiveConvFwd.
-// Expects a valid forward conv output tensor (rank 3..5, positive dims and strides) and
-// group count (>= 1, dividing yDims[1]); returns 1 when spatial tiling is inactive.
-inline uint64_t naiveConvFwdSpatialTiles(const ::std::vector<int64_t>& yDims,
-                                         const ::std::vector<int64_t>& yStrides,
-                                         int64_t groups)
+// Reproduces GetConv2DFWDSolution and GetConv3DFWDSolution in MIOpen's
+// src/solver/conv/conv_direct_naive_conv.cpp. Expects the output tensor of a valid forward
+// convolution (rank 3..5) and its group count (>= 1, dividing yDims[1]); returns the default
+// geometry for anything else, an empty tensor included.
+inline LaunchGeometry launchGeometry(const ::std::vector<int64_t>& yDims,
+                                     const ::std::vector<int64_t>& yStrides,
+                                     int64_t groups)
 {
     if(yDims.size() != yStrides.size() || yDims.size() < 3 || yDims.size() > 5 || groups <= 0)
     {
-        return 1ULL;
+        return {};
     }
     for(const int64_t d : yDims)
     {
         if(d <= 0)
         {
-            return 1ULL;
+            return {};
         }
     }
     if(yDims[1] % groups != 0)
     {
-        return 1ULL;
+        return {};
     }
 
     // Pad 1D (rank 3) to 2D (rank 4) exactly as miopen_utils::createPaddedTensor does.
@@ -519,93 +500,158 @@ inline uint64_t naiveConvFwdSpatialTiles(const ::std::vector<int64_t>& yDims,
     const auto n = static_cast<uint64_t>(dims[0]);
     const auto k = static_cast<uint64_t>(dims[1]);
     const auto g = static_cast<uint64_t>(groups);
+    const bool is3d = dims.size() == 5;
+    const auto depth = is3d ? static_cast<uint64_t>(dims[2]) : 1ULL;
+    const auto height = static_cast<uint64_t>(dims[dims.size() - 2]);
+    const auto width = static_cast<uint64_t>(dims[dims.size() - 1]);
 
-    const auto productBelowLimit = [](::std::initializer_list<uint64_t> factors) {
-        uint64_t prod = 1ULL;
-        for(const uint64_t f : factors)
-        {
-            if(f >= SPATIAL_TILING_GRID_LIMIT || prod >= SPATIAL_TILING_GRID_LIMIT)
-            {
-                return false;
-            }
-            prod *= f;
-        }
-        return prod < SPATIAL_TILING_GRID_LIMIT;
-    };
-
-    uint64_t threadLength = 1ULL;
-    if(dims.size() == 4)
+    uint64_t gridSize = 0ULL;
+    LaunchGeometry geometry;
+    if(!isChannelsLast)
     {
-        const auto ho = static_cast<uint64_t>(dims[2]);
-        const auto wo = static_cast<uint64_t>(dims[3]);
-        if(isChannelsLast)
-        {
-            if(!productBelowLimit({n, ho}))
-            {
-                return 1ULL;
-            }
-            if(wo > ::std::numeric_limits<uint64_t>::max() / k)
-            {
-                return ::std::numeric_limits<uint64_t>::max();
-            }
-            threadLength = wo * k;
-        }
-        else
-        {
-            if(!productBelowLimit({n, k}))
-            {
-                return 1ULL;
-            }
-            if(ho > ::std::numeric_limits<uint64_t>::max() / wo)
-            {
-                return ::std::numeric_limits<uint64_t>::max();
-            }
-            threadLength = ho * wo;
-        }
+        gridSize = saturatingProduct({n, k});
+        geometry.threadLength = saturatingProduct({depth, height, width});
+    }
+    else if(is3d)
+    {
+        gridSize = saturatingProduct({n, g, depth});
+        geometry.threadLength = saturatingProduct({height, width, k / g});
     }
     else
     {
-        const auto doDim = static_cast<uint64_t>(dims[2]);
-        const auto ho = static_cast<uint64_t>(dims[3]);
-        const auto wo = static_cast<uint64_t>(dims[4]);
-        if(isChannelsLast)
-        {
-            if(!productBelowLimit({n, g, doDim}))
-            {
-                return 1ULL;
-            }
-            const uint64_t kPerGroup = k / g;
-            if(ho > ::std::numeric_limits<uint64_t>::max() / wo)
-            {
-                return ::std::numeric_limits<uint64_t>::max();
-            }
-            const uint64_t hw = ho * wo;
-            if(hw > ::std::numeric_limits<uint64_t>::max() / kPerGroup)
-            {
-                return ::std::numeric_limits<uint64_t>::max();
-            }
-            threadLength = hw * kPerGroup;
-        }
-        else
-        {
-            if(!productBelowLimit({n, k}))
-            {
-                return 1ULL;
-            }
-            if(doDim > ::std::numeric_limits<uint64_t>::max() / ho)
-            {
-                return ::std::numeric_limits<uint64_t>::max();
-            }
-            const uint64_t dh = doDim * ho;
-            if(dh > ::std::numeric_limits<uint64_t>::max() / wo)
-            {
-                return ::std::numeric_limits<uint64_t>::max();
-            }
-            threadLength = dh * wo;
-        }
+        gridSize = saturatingProduct({n, height});
+        geometry.threadLength = saturatingProduct({width, k});
     }
 
-    return (threadLength - 1ULL) / NAIVE_CONV_BLOCK_SIZE + 1ULL;
+    if(gridSize < SPATIAL_TILING_GRID_LIMIT)
+    {
+        geometry.spatialTiles = (geometry.threadLength - 1ULL) / BLOCK_SIZE + 1ULL;
+    }
+    return geometry;
+}
+
+} // namespace miopen_plugin::naive_conv_fwd
+
+// ----------------------------------------------------------------------------
+// ALMIOPEN-3242 — the kernels of MIOpen's ConvDirectNaiveConvFwd
+// (src/kernels/gpu_reference_kernel/naive_conv_fwd.cpp) walk one slice of the
+// output with a signed 32-bit index: `for(tid = start; tid < thread_length;
+// tid += 256 * gridDim.y)`. When thread_length, or the last index plus the step,
+// exceeds INT32_MAX the index wraps negative, the loop goes on and the kernel
+// accesses memory outside its tensors: a GPU memory fault that poisons the
+// process on CDNA and a launch error on RDNA. Find 1.0 runs this solver on a
+// cold cache, so the fault does not depend on the solver finally selected.
+//
+// The batch size is not part of thread_length, and tensors are addressed through
+// size_t strides, so the element count of x or y alone is not a reason to
+// decline (ROCM-37676).
+//
+// REJECT_IF_WORKAROUND_ALMIOPEN_3242(x, w, y) must only be invoked from a
+// function returning bool after validateConvFwdIoTensors(x, w, y) succeeds.
+//
+// To remove after ALMIOPEN-3242 is fixed in MIOpen: delete this section, its call
+// site in engines/plans/MiopenConvPlanBuilder.cpp, the ALMIOPEN-3242 tests in
+// tests/common/TestWorkarounds.cpp and
+// tests/engines/plans/TestMiopenConvPlanBuilder.cpp, and the plain forward size
+// rule in docs/OperationSupport.md and
+// projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst.
+// `git grep WORKAROUND_ALMIOPEN_3242` finds the code sites.
+// ----------------------------------------------------------------------------
+
+namespace miopen_plugin::workaround_almiopen_3242
+{
+
+inline bool threadIndexOverflows(const ::std::vector<int64_t>& yDims,
+                                 const ::std::vector<int64_t>& yStrides,
+                                 int64_t groups)
+{
+    constexpr auto MAX_INDEX = static_cast<uint64_t>(::std::numeric_limits<int32_t>::max());
+
+    const auto geometry = naive_conv_fwd::launchGeometry(yDims, yStrides, groups);
+    if(geometry.threadLength > MAX_INDEX)
+    {
+        return true;
+    }
+    // The index of the last element, threadLength - 1, still takes one step before the loop ends.
+    const uint64_t step = naive_conv_fwd::BLOCK_SIZE * geometry.spatialTiles;
+    return geometry.threadLength + step > MAX_INDEX + 1ULL;
+}
+
+} // namespace miopen_plugin::workaround_almiopen_3242
+
+#define REJECT_IF_WORKAROUND_ALMIOPEN_3242(xTensor, wTensor, yTensor)                              \
+    do                                                                                             \
+    {                                                                                              \
+        const int64_t almiopen_3242_wChannels = (*(wTensor).dims())[1];                            \
+        if(almiopen_3242_wChannels > 0                                                             \
+           && ::miopen_plugin::workaround_almiopen_3242::threadIndexOverflows(                     \
+               {(yTensor).dims()->begin(), (yTensor).dims()->end()},                               \
+               {(yTensor).strides()->begin(), (yTensor).strides()->end()},                         \
+               (*(xTensor).dims())[1] / almiopen_3242_wChannels))                                  \
+        {                                                                                          \
+            HIPDNN_PLUGIN_LOG_INFO("Convolution forward declined: ConvDirectNaiveConvFwd's index " \
+                                   "of one output slice exceeds INT32_MAX (ALMIOPEN-3242)");       \
+            return false;                                                                          \
+        }                                                                                          \
+    } while(0)
+
+// ----------------------------------------------------------------------------
+// ALMIOPEN-3776 — MIOpen's ConvDirectNaiveConvFwd (GetConv2DFWDSolution and
+// GetConv3DFWDSolution in src/solver/conv/conv_direct_naive_conv.cpp) enables
+// spatial tiling along gridDim.y whenever grid_size < 32, setting
+// g_wk[1] = ceil(thread_length / 256) with no upper bound. On gfx125* the
+// hardware grid-Y limit is 65535 (and on gfx120*, 65536 — matching
+// miopen::GetMaxWorkgroupsYZ in src/hipoc/hipoc_kernel.cpp). Exceeding 65535
+// workgroups in Y on gfx1250 returns miopenStatusSuccess while writing nothing
+// to the output buffer (silent zero output), even for tensors far below the
+// ALMIOPEN-3242 limit (as small as 16,777,216 elements = 64 MiB FP32).
+//
+// REJECT_IF_WORKAROUND_ALMIOPEN_3776(handle, x, w, y) must only be invoked from
+// a function returning bool after validateConvFwdIoTensors(x, w, y) succeeds.
+// It computes the exact naive-conv spatial tile count first and only queries
+// the device arch on the rare shapes that exceed 65535 tiles (zero HIP overhead
+// on normal convolutions, and no effect on gfx9* or gfx11* where
+// GetMaxWorkgroupsYZ is unbounded). Like ALMIOPEN-3449, this may also decline
+// a shape on gfx125*/gfx120* that a warm-cached fast solver could serve, the
+// cost of not modelling MIOpen's solver choice while Find 1.0 still executes
+// ConvDirectNaiveConvFwd on a cold cache.
+//
+// To remove after ALMIOPEN-3776 is fixed in MIOpen: delete this section, its
+// helper namespace and macro, the include and call site in
+// engines/plans/MiopenConvPlanBuilder.cpp, the ALMIOPEN-3776 tests in
+// tests/common/TestWorkarounds.cpp, and the gfx120*/gfx125* spatial-tiling
+// note under Size in docs/OperationSupport.md and
+// projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst.
+// `git grep WORKAROUND_ALMIOPEN_3776` finds the code sites.
+// ----------------------------------------------------------------------------
+
+namespace miopen_plugin::workaround_almiopen_3776
+{
+
+// Matches miopen::GetMaxWorkgroupsYZ (projects/miopen/src/hipoc/hipoc_kernel.cpp).
+constexpr uint64_t MAX_WORKGROUPS_YZ_GFX125X = (1ULL << 16U) - 1ULL; // 65535
+constexpr uint64_t MAX_WORKGROUPS_YZ_GFX120X = 1ULL << 16U; // 65536
+
+inline uint64_t maxWorkgroupsYZForArch(::std::string_view arch)
+{
+    if(::hipdnn_plugin_sdk::archMatches(
+           arch, "gfx125", ::hipdnn_plugin_sdk::ArchMatchMode::SUBSTRING))
+    {
+        return MAX_WORKGROUPS_YZ_GFX125X;
+    }
+    if(::hipdnn_plugin_sdk::archMatches(
+           arch, "gfx120", ::hipdnn_plugin_sdk::ArchMatchMode::SUBSTRING))
+    {
+        return MAX_WORKGROUPS_YZ_GFX120X;
+    }
+    return ::std::numeric_limits<uint64_t>::max();
+}
+
+inline uint64_t naiveConvFwdSpatialTiles(const ::std::vector<int64_t>& yDims,
+                                         const ::std::vector<int64_t>& yStrides,
+                                         int64_t groups)
+{
+    return naive_conv_fwd::launchGeometry(yDims, yStrides, groups).spatialTiles;
 }
 
 inline bool declinesForArch(const ::std::vector<int64_t>& yDims,
