@@ -18,4 +18,5 @@ to generate high-performance GEMM kernels.
 """
 
 from geko.optim.optim import *
+from geko.optim.retime import retime_winners  # noqa: F401
 from geko.optim import utils

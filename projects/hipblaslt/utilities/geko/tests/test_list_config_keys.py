@@ -66,6 +66,7 @@ def test_list_yaml_forwards_epilogue_and_library_keys(tmp_path: Path) -> None:
     assert overrides["GSU_PER_MI"] is False
     assert overrides["DATA_INIT"] is None
     assert overrides["ROTATING_BUFFER"] is None
+    assert overrides["FINAL_RETIME"] is True
 
 
 def test_list_yaml_forwards_tuning_shape_keys(tmp_path: Path) -> None:
@@ -126,6 +127,7 @@ def test_configure_applies_overrides_below_explicit_args(tmp_path: Path, monkeyp
         ("MX_BLOCK", "32", None),
         ("MX_SCALE_TYPE", "F8", None),
         ("EPILOGUES", "0", True),
+        ("FINAL_RETIME", "0", True),
         ("LIBRARY_TYPE", "Equality", "OOB"),
     ],
 )
@@ -134,3 +136,8 @@ def test_environment_does_not_override_input_config_keys(key: str, value: str, d
     cfg = {"ARCH": "gfx1250-strict"}
     apply_input_config_defaults(cfg)
     assert cfg[key] == default
+
+
+def test_final_retime_rejects_a_non_boolean() -> None:
+    with pytest.raises(ValueError, match="FINAL_RETIME"):
+        apply_input_config_defaults({"ARCH": "gfx950", "FINAL_RETIME": "yes"})

@@ -230,13 +230,8 @@ def test_run_configure_device_alias_overrides_devices(monkeypatch: pytest.Monkey
     assert called["adaptive"] is False
 
 
-@pytest.mark.parametrize(
-    "config, expected",
-    [({"EPILOGUES": False}, False), ({}, True)],
-)
-def test_run_configure_stores_epilogues_in_state(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: dict, expected: bool
-) -> None:
+def _configure_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: dict) -> RunState:
+    """Run run_configure with a fake optim.configure returning ``config``; return the saved state."""
     hip = tmp_path / "hip"
     hip.mkdir()
     workload = _make_workload(tmp_path / "wkld.yaml")
@@ -247,9 +242,39 @@ def test_run_configure_stores_epilogues_in_state(
     monkeypatch.setattr(pipeline.optim, "configure", lambda *_a, **_k: config)
 
     pipeline.run_configure(str(hip), str(workload), devices=[0], workdir=str(workdir))
-    state = RunState.load(workdir / "run_state.json")
+    return RunState.load(workdir / "run_state.json")
+
+
+@pytest.mark.parametrize(
+    "config, expected",
+    [({"EPILOGUES": False}, False), ({}, True)],
+)
+def test_run_configure_stores_epilogues_in_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: dict, expected: bool
+) -> None:
+    state = _configure_state(monkeypatch, tmp_path, config)
     assert state.configured
     assert state.epilogues is expected
+
+
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        ({"search_space": "subtile"}, True),
+        ({"search_space": "subtile", "FINAL_RETIME": False}, False),
+        ({"search_space": "generic", "FINAL_RETIME": True}, False),
+    ],
+)
+def test_run_configure_stores_retime_in_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: dict, expected: bool
+) -> None:
+    assert _configure_state(monkeypatch, tmp_path, config).retime is expected
+
+
+def test_run_state_without_retime_loads_as_false(tmp_path: Path) -> None:
+    path = tmp_path / "run_state.json"
+    path.write_text('{"input_sha256": "x", "input_path": "p", "created_at": "t", "last_modified": "t", "configured": true}')
+    assert RunState.load(path).retime is False
 
 
 def test_run_configure_rejects_mx_on_unsupported_arch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -786,7 +811,7 @@ def test_run_optimize_rejects_a_missing_codec_before_tuning(
 
 
 def _setup_optimize_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, epilogues: bool = True
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, epilogues: bool = True, retime: bool = False
 ) -> tuple[Path, Path]:
     """Create a configured workdir whose single GEMM has already been tuned; return (hip, workdir)."""
     hip = tmp_path / "hip"
@@ -797,6 +822,7 @@ def _setup_optimize_run(
     state = RunState.create(_make_workload(tmp_path / "wkld.yaml"))
     state.configured = True
     state.epilogues = epilogues
+    state.retime = retime
     state.dump(workdir / "run_state.json")
 
     monkeypatch.setattr(
@@ -849,6 +875,30 @@ def test_run_optimize_passes_epilogues_to_library_steps(
 
     assert merge.call_args.kwargs["epilogues"] is epilogues
     assert full.call_args.kwargs["epilogues"] is epilogues
+
+
+@pytest.mark.parametrize("retime", [True, False])
+def test_run_optimize_retimes_before_processing_duplicates_when_the_state_asks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, retime: bool
+) -> None:
+    hip, workdir = _setup_optimize_run(monkeypatch, tmp_path, retime=retime)
+    order: list[str] = []
+    retimer = MagicMock(side_effect=lambda *_a, **_k: order.append("retime"))
+    monkeypatch.setattr(pipeline.optim, "retime_winners", retimer)
+    monkeypatch.setattr(pipeline.optim, "process_duplicates", lambda *_a, **_k: order.append("duplicates"))
+    monkeypatch.setattr(pipeline.library, "merge_solutions", MagicMock())
+    monkeypatch.setattr(pipeline.library, "from_full_dataframe", MagicMock())
+    monkeypatch.setattr(
+        pipeline.optim, "analyze", lambda *_a, **_k: (None, pd.DataFrame([{"winner": "reference"}]))
+    )
+    install_codec(monkeypatch)
+
+    pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0], err_thr=0.07)
+
+    assert order == (["retime", "duplicates"] if retime else ["duplicates"])
+    if retime:
+        assert retimer.call_args.kwargs["err_thr"] == 0.07
+        assert retimer.call_args.kwargs["report_path"] == workdir / "retime.csv"
 
 
 def _fake_reference_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict:

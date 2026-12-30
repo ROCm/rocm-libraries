@@ -42,6 +42,15 @@ hipBLASLt Logs → Configure → Optimize   →    Benchmark → Filter → Merg
                  Configs  (Ductile or full)   Analysis   Library Integration
 ```
 
+### Final strategy / XCC re-timing (gfx950 subtile)
+
+For the gfx950 subtile search space, `geko --tune` re-times each tuned winner once more before the libraries are merged. The winner is built at all ten `(TileProcessingStrategy, WorkGroupMappingXCC)` pairs, `{StreamK, DataParallel} x {-1, 1, 2, 4, 8}`, in one library with TensileCreateLibrary. The pairs are timed with `hipblaslt-bench` (three interleaved rounds, median, rotating buffer 512, instruction-cache rotation) and validated with the `--err-thr` norm check. Variants TensileLite rejects are dropped and recorded. The GA winner is kept unless a variant is at least 2% faster, and the choice is written into the logic before `process_duplicates`, merge and analysis. The selection rule is documented in `geko/optim/retime/decision.py`.
+
+- `FINAL_RETIME` (a `--list` YAML key, default `True`) turns the pass off. It only runs in the subtile search space.
+- `workdir/retime.csv` has one row per (library file, size, variant) with the timing, the status and the decision. `build_*/retime/<library>/` holds the per-file report, the TensileCreateLibrary log, the variant logic and library, and the benchmark files.
+- A library file whose `retime/<library>/retime.csv` exists is not re-timed again, so a winner is never re-timed from an already changed baseline. A file that cannot be re-timed keeps its GA winners and gets an `error` row.
+- The shipped kernel is not re-timed; the keep rule against it stays in `analyze`.
+
 ### Search Workflow (Dense Benchmarking - Offline Tuning)
 Performs exhaustive search across existing solutions:
 
@@ -144,6 +153,7 @@ workdir/
 ├── hipblaslt-log-mask64.out       # hipblaslt-bench output 
 ├── summary.csv                    # GEMM contribution analysis
 ├── gemms.csv                      # Extracted unique GEMMs
+├── retime.csv                     # Final strategy / XCC re-timing report (gfx950 subtile only)
 ├── optimizations/                 # Phase 1: Configuration output
 │   ├── BBS_TN_0.yaml              # TensileLite config for GEMM type
 │   ├── BBS_TN_0.sh                # Execution script
@@ -153,6 +163,8 @@ workdir/
 │       ├── ...
 │       ├── 3_LibraryLogic/        # Optimized kernel libraries
 │       │   └── *.yaml             # Individual library files
+│       ├── retime/                # Re-timing work files per library file (gfx950 subtile only)
+│       │   └── <library>/         # retime.csv, tcl.log, logic/, lib/, bench/
 │       ├── *-tensilelite.log      # Detailed tuning logs
 │       └── *-optimization.log     # Optimization logs
 ├── libs/                          # Merged optimized libraries

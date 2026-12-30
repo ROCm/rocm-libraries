@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -204,3 +205,11 @@ def test_build_tensilelite_client_omits_gpu_targets_when_not_given(
     utils.build_tensilelite_client(hip, build_dir=build_dir)
 
     assert "--gpu-targets" not in captured["cmd"]
+
+
+def test_run_captured_command_returns_the_exit_code_and_both_streams() -> None:
+    code, output = utils.run_captured_command(
+        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"]
+    )
+    assert code == 3
+    assert "out" in output and "err" in output

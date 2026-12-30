@@ -70,6 +70,23 @@ def run_silent_command(cmd: List[str], cwd: str | Path = None, env: dict[str, st
         raise ValueError(err)
 
 
+def run_captured_command(
+    cmd: List[str], cwd: str | Path = None, env: dict[str, str] | None = None
+) -> tuple[int, str]:
+    """Run a command and return its exit code and combined stdout and stderr (never raises on a non-zero exit)."""
+    logger.debug(f"Running captured command: cmd={cmd} cwd={cwd}")
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        cwd=cwd,
+        text=True,
+        env=env if env is not None else _rocm_subprocess_env(),
+    )
+    logger.debug(f"Captured command completed: returncode={proc.returncode}")
+    return proc.returncode, proc.stdout
+
+
 def build_tensilelite_client(
     hipblaslt_path: str | Path,
     build_dir: str | Path = None,
