@@ -581,7 +581,11 @@ fatal error.
 `buildGirPlanFenceCoverage` runs that position query once for every cross-agent
 hazard and returns a `GirHazardFenceCover` per hazard: the fences covering it on
 each exact dynamic path, the frame each stands on, and whether any path is left
-unfenced. One walk, so every consumer reads the same answer. Note this is a
+unfenced. One walk, so every consumer reads the same answer. Placement asks it
+repeatedly while marks change, so it goes through `GirPlanFenceCoverageCache`,
+which rewalks a hazard only when a mark flipped in a block that walk entered.
+`GirFrameWaitCache` does the same for the wait flow's span walks against the
+waits decided in each block. Note this is a
 *different* question from Phase 3c's discharge record: this one asks **which
 fences stand on the path** (and may name several), while the discharge asks
 **which single fence answered for this hazard**. Both exist; do not substitute

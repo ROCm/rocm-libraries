@@ -88,10 +88,11 @@ using FenceDischarge = std::map<const StinkyInstruction*, std::map<GirFrame, Gir
 /// walk visits only the hazards of the instruction it stands at.
 class HazardIndex {
    public:
-    explicit HazardIndex(const GirFrameHazardAnalysis::Result& hazards) {
+    explicit HazardIndex(const GirFrameHazardAnalysis::Result& hazards,
+                         const HazardClasses* only = nullptr) {
         for (size_t h = 0; h < hazards.hazards.size(); ++h) {
             const GirFrameHazard& hazard = hazards.hazards[h];
-            if (!hazard.crossAgent) continue;
+            if (!hazard.crossAgent || (only && !coversHazard(*only, hazard))) continue;
             byProducer[hazard.producer].push_back(h);
             byConsumer[hazard.consumer].push_back(h);
         }
@@ -229,6 +230,7 @@ struct FrameCFG {
     std::vector<Node> nodes;
     std::map<Node, size_t> id;
     std::vector<std::vector<size_t>> preds;
+    std::vector<std::vector<size_t>> succs;  // ascending, each once
     std::vector<std::vector<StinkyInstruction*>> body;
 };
 
@@ -282,6 +284,11 @@ FrameCFG buildFrameCFG(Function& function, const GirFrameAnalysis::Result& frame
     }
     cfg.preds.resize(cfg.nodes.size());
     for (const auto& [source, sink] : edges) cfg.preds[sink].push_back(source);
+    cfg.succs.resize(cfg.nodes.size());
+    for (size_t m = 0; m < cfg.nodes.size(); ++m)
+        for (size_t source : cfg.preds[m])
+            if (cfg.succs[source].empty() || cfg.succs[source].back() != m)
+                cfg.succs[source].push_back(m);
     return cfg;
 }
 
@@ -307,9 +314,7 @@ std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Resul
                              markerCoverage, placedFor, [](size_t, size_t) {});
         if (next == out[n]) continue;
         out[n] = std::move(next);
-        for (size_t m = 0; m < cfg.nodes.size(); ++m)
-            if (std::find(cfg.preds[m].begin(), cfg.preds[m].end(), n) != cfg.preds[m].end())
-                work.push_back(m);
+        for (size_t m : cfg.succs[n]) work.push_back(m);
     }
     return in;
 }
@@ -860,7 +865,11 @@ class GirFencePlacementPass final : public StinkyInstPass {
         const auto marked = [&markers](const StinkyInstruction& inst) {
             return markers.count(&inst) != 0;
         };
-        const GirPlanFenceCoverage seedPlan = buildGirPlanFenceCoverage(frames, hazards, marked);
+        // Every query below is of `markers`, which changes by a few instructions at a time.
+        GirPlanFenceCoverageCache coverageCache(frames, hazards);
+        GirPlanFenceCoverageCache repCoverageCache(frames, reps);
+        waitcnt::GirFrameWaitCache waitCache;
+        const GirPlanFenceCoverage& seedPlan = coverageCache.update(markers);
         for (size_t h = 0; h < hazards.hazards.size(); ++h) {
             const GirFrameHazard& hazard = hazards.hazards[h];
             if (!hazard.crossAgent || hazard.kind != GirHazardKind::RAW) continue;
@@ -928,8 +937,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
             // Phase 2: the cut fixpoint answers LIVENESS; the wait pass asks POSITION -- does a
             // barrier stand before this consumer. Cover what the first question does not imply,
             // asking `lastBarrierBefore` about the plan so both phases speak of the same fences.
-            const GirPlanFenceCoverage positionPlan =
-                buildGirPlanFenceCoverage(frames, hazards, marked);
+            const GirPlanFenceCoverage& positionPlan = coverageCache.update(markers);
             for (size_t h = 0; h < hazards.hazards.size(); ++h) {
                 const GirFrameHazard& hazard = hazards.hazards[h];
                 if (!hazard.crossAgent) continue;
@@ -961,12 +969,15 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 shrinking = false;
                 for (const StinkyInstruction* candidate : inProgramOrder(markers)) {
                     if (mandatoryRawMarkers.count(candidate)) continue;
+                    // Nothing is violating here, and dropping a fence can expose only the
+                    // classes it publishes, so only those need solving again.
+                    const HazardIndex exposed(reps, &markerCoverage[candidate]);
                     markers.erase(candidate);
                     size_t n = 0, sl = 0;
                     std::vector<size_t> v;
-                    if (!firstViolation(cfg, reps, repIndex,
-                                        solve(cfg, reps, repIndex, markers, markerCoverage),
-                                        markers, markerCoverage, n, sl, v)) {
+                    if (!firstViolation(cfg, reps, exposed,
+                                        solve(cfg, reps, exposed, markers, markerCoverage), markers,
+                                        markerCoverage, n, sl, v)) {
                         markerCoverage.erase(candidate);
                         finalOwnership.erase(candidate);
                         shrinking = true;
@@ -991,8 +1002,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
             if (candidateCoverage == markerCoverage.end()) return false;
 
             std::vector<size_t> ownedHazards;
-            const GirPlanFenceCoverage shrinkPlan =
-                buildGirPlanFenceCoverage(frames, hazards, marked);
+            const GirPlanFenceCoverage& shrinkPlan = coverageCache.update(markers);
             for (size_t h = 0; h < hazards.hazards.size(); ++h) {
                 const GirFrameHazard& hazard = hazards.hazards[h];
                 if (!coversHazard(candidateCoverage->second, hazard)) continue;
@@ -1005,15 +1015,16 @@ class GirFencePlacementPass final : public StinkyInstPass {
             }
             if (ownedHazards.empty()) return false;
 
-            const int baselineDs = requireUnchangedDs
-                                       ? dsCountAt(waitcnt::buildGirFrameWaitPlan(
-                                                       function, frames, reps, covers, marked),
-                                                   first)
-                                       : waitcnt::WaitCountSpec::kUnused;
+            const auto plannedWaits = [&] {
+                return waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked,
+                                                      nullptr, &repCoverageCache.update(markers),
+                                                      &waitCache);
+            };
+            const int baselineDs = requireUnchangedDs ? dsCountAt(plannedWaits(), first)
+                                                      : waitcnt::WaitCountSpec::kUnused;
             markers.erase(candidate);
             // The plan just changed under us, so ask what the REMAINING fences cover.
-            const GirPlanFenceCoverage adoptPlan =
-                buildGirPlanFenceCoverage(frames, hazards, marked);
+            const GirPlanFenceCoverage& adoptPlan = coverageCache.update(markers);
             HazardClasses adopted;
             bool legal = true;
             for (size_t h : ownedHazards) {
@@ -1032,8 +1043,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 adopted.insert(&hazard);
             }
             if (legal && requireUnchangedDs) {
-                const waitcnt::WaitInsertionPlan trial =
-                    waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked);
+                const waitcnt::WaitInsertionPlan trial = plannedWaits();
                 legal = dsCountAt(trial, first) == baselineDs;
             }
             if (!legal) {
@@ -1101,7 +1111,8 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 return true;
             };
             waitcnt::WaitInsertionPlan virtualWaits =
-                waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked);
+                waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked, nullptr,
+                                               &repCoverageCache.update(markers), &waitCache);
 
             bool removed = false;
             for (const StinkyInstruction* candidate : inProgramOrder(markers)) {

@@ -2062,6 +2062,53 @@ TEST(GirFrameAnalysisTest, PlanCoverageNamesTheFenceOwningACrossAgentHazard) {
     EXPECT_FALSE(marked.byHazard.front().hasUnfencedPath);
 }
 
+// The cache may reuse a hazard's cover only while the marks its walk read are unchanged, so every
+// step of adding and taking back marks has to answer what a fresh walk answers.
+TEST(GirFrameAnalysisTest, PlanCoverageCacheFollowsMarksAsTheyChange) {
+    Function function("plan_coverage_cache");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* drain = function.createBasicBlock("drain");
+    function.addEdge(entry, drain);
+
+    StinkyInstruction* producer = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    producer->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 1, 2, -1, 0, 0, true}}});
+    AsmIRBuilder builder(*drain, GfxArchID::Gfx1250);
+    StinkyInstruction* consumer = createDsReadB128InBlock(drain, GfxArchID::Gfx1250, 0, 20);
+    consumer->addModifier<GirActionData>(
+        GirActionData{3, 3, GirActionKind::Ds, {GirAccessData{false, 1, 2, 0, -1, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey,
+                               "gir-frame-contract\n"
+                               "gen 0  ring=2 entry=0\n"
+                               "incoming  dst=3 src=0 gen=0 value=1\n");
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    ASSERT_EQ(hazards.hazards.size(), 1u);
+
+    GirPlanFenceCoverageCache cache(frames, hazards);
+    const std::vector<std::set<const StinkyInstruction*>> plans{
+        {}, {consumer}, {consumer, producer}, {producer}, {}, {consumer}};
+    for (const auto& plan : plans) {
+        const GirPlanFenceCoverage fresh = buildGirPlanFenceCoverage(
+            frames, hazards, [&](const StinkyInstruction& inst) { return plan.count(&inst) != 0; });
+        const GirPlanFenceCoverage& cached = cache.update(plan);
+        ASSERT_EQ(cached.byHazard.size(), 1u);
+        const GirHazardFenceCover& got = cached.byHazard.front();
+        const GirHazardFenceCover& want = fresh.byHazard.front();
+        EXPECT_EQ(got.hasHazardPath, want.hasHazardPath);
+        EXPECT_EQ(got.hasUnfencedPath, want.hasUnfencedPath);
+        EXPECT_EQ(got.hasUnfencedPath, plan.count(consumer) == 0);
+        ASSERT_EQ(got.owners.size(), want.owners.size());
+        for (size_t i = 0; i < got.owners.size(); ++i)
+            EXPECT_EQ(got.owners[i].anchor, want.owners[i].anchor);
+    }
+}
+
 TEST(GirFrameAnalysisTest, PlanCoverageDoesNotUseAnIncompleteSplitPair) {
     Function function("incomplete_split_pair");
     setFunctionArch(function, GfxArchID::Gfx1250);
