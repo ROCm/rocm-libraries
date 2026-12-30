@@ -9,15 +9,21 @@ from dataclasses import dataclass, field
 from .analysis import AnalysisManager
 from .analyses.frame_map import FrameMap
 from .analyses.lds_buffers import LdsBufferIds
-from .analyses.cfg import BackEdges, NaturalLoops, predecessors, reachable, reset_edges, successors, tile_successors
+from .analyses.cfg import (
+    BackEdges,
+    NaturalLoops,
+    outer_back_edges,
+    predecessors,
+    reachable,
+    successors,
+)
 from .analyses.trip_domains import TripDomains
 from .edge_state import Advance, Assign, Identity
 from .emit_plan import plan_program
 from .nodes import (
-    BlockRoleKind,
-    OUTER_LOOP_ROLES,
     AbsolutePhase,
-    blocks_for_role,
+    CondChain,
+    CondGoto,
     frame_contract_basis,
     Move,
     RelativePhase,
@@ -132,24 +138,58 @@ def _generations(prog) -> dict:
     }
 
 
-def _anchor_actions(prog, plans, label, first, seen=(), within_tile=False):
+def _term_preds(block):
+    """Predicates tested by `block.term`, derived solely from the terminator AST."""
+    term = block.term
+    if isinstance(term, CondGoto):
+        return (term.pred,)
+    if isinstance(term, CondChain):
+        return tuple(pred for pred, _target in term.arms)
+    return ()
+
+
+def _tile_reset_edges(prog, outer_edges):
+    """Edges that cross from the end of one tile into the start of the next tile."""
+    succ = successors(prog)
+    resets = set()
+    branching_latches = {
+        latch for latch, _header in outer_edges if len(succ.get(latch, ())) > 1
+    }
+    for latch in branching_latches:
+        for dst in succ.get(latch, ()):
+            if succ.get(dst):
+                resets.add((latch, dst))
+    for latch, header in outer_edges:
+        if latch not in branching_latches and header not in branching_latches:
+            resets.add((latch, header))
+    return resets
+
+
+def _tile_succ(prog, resets):
+    """`successors(prog)` with inter-tile `resets` removed."""
+    return {
+        lab: [s for s in ss if (lab, s) not in resets]
+        for lab, ss in successors(prog).items()
+    }
+
+
+def _anchor_actions(prog, plans, label, first, seen=(), resets=None):
     """The action ids that stand for `label` on an incoming (`first`) or outgoing edge.
 
     The FIRST action is a block's canonical identity: ST scheduling may reorder physical
     instructions, so an outgoing frame must never depend on whichever action is emitted last.
-    An empty block forwards the question to its neighbours. When `within_tile` is true, forwarding
-    stops at `reset_edges` so intra-tile guards do not bleed across a persistent tile boundary.
+    An empty block forwards the question to its neighbours. When `resets` is given, forwarding
+    stops at those inter-tile edges so intra-tile guards do not bleed across a tile boundary.
     """
     if label in seen:
         return ()
     actions = plans.get(label, ())
     if actions:
         return (actions[0].action_id,)
-    if within_tile:
+    if resets is not None:
         if first:
-            neighbours = tile_successors(prog).get(label, ())
+            neighbours = _tile_succ(prog, resets).get(label, ())
         else:
-            resets = reset_edges(prog)
             neighbours = tuple(
                 p for p in predecessors(prog).get(label, ()) if (p, label) not in resets)
     else:
@@ -163,7 +203,7 @@ def _anchor_actions(prog, plans, label, first, seen=(), within_tile=False):
         if neighbour in prog.blocks:
             out.update(
                 _anchor_actions(prog, plans, neighbour, first, tuple(seen) + (label,),
-                                within_tile=within_tile))
+                                resets=resets))
     return tuple(sorted(out))
 
 
@@ -462,7 +502,7 @@ def _reachable_without(prog, blocked):
     return seen
 
 
-def _guards_of(prog, plans, domains, first_free_gen):
+def _guards_of(prog, plans, domains, first_free_gen, resets):
     """Guard generations for the branches whose ARM CHOICE some later edge can refuse.
 
     A branch whose arms all reach every consumer carries no information, so it gets no generation;
@@ -471,12 +511,12 @@ def _guards_of(prog, plans, domains, first_free_gen):
     that arm's trips cannot take it AND still finish the program, so a branch choice constrains
     every later edge, loop entry, back edge and exit alike, by the one rule.
     """
-    tile_succ = tile_successors(prog)
+    tile_succ = _tile_succ(prog, resets)
 
     # Frames are carried for consumers, so an edge reaching none consumes nothing and tells no
     # arm apart. Leaving the program is exactly that, and so is any other dead end.
     # The end of a tile is one too: every arm choice is forgotten on the way into the next.
-    downstream = reachable(prog, tile_successors)
+    downstream = reachable(prog, lambda _p: tile_succ)
     acting = {lab for lab in prog.blocks if plans.get(lab)}
 
     def serves(label):
@@ -495,21 +535,25 @@ def _guards_of(prog, plans, domains, first_free_gen):
     for label, arms in everywhere:
         if len(arms) < 2 or all(d == domains.universe for _t, d in arms):
             continue
-        # Only worth a generation if some edge admits one arm and refuses another -- and only
-        # where the arm has already been taken, since an edge before the branch reads `undecided`
-        # and would carry a constraint it can never fail.
-        after = {t for t, _d in arms} | {r for t, _d in arms for r in downstream.get(t, ())}
-        refusers = [(src, dst, edge) for src, dst, edge in consuming
-                    if src in after
-                    and any(not (d & edge) for _t, d in arms) and any(d & edge for _t, d in arms)
-                    and (src, dst) not in {(label, t) for t, _d in arms}]
+        # Only worth a generation if some later edge can actually be reached by an arm it
+        # REFUSES and also by an arm (or bypass) it ADMITS. Checking per-arm reachability avoids
+        # allocating dead guards for arms whose CFG paths never converge at `src`.
+        arm_reach = {t: {t} | set(downstream.get(t, ())) for t, _d in arms}
+        bypass = _reachable_without(prog, label)
+        direct_edges = {(label, t) for t, _d in arms}
+        refusers = [
+            (src, dst, edge) for src, dst, edge in consuming
+            if (src, dst) not in direct_edges
+            and any(src in arm_reach[t] and not (d & edge) for t, d in arms)
+            and (src in bypass or any(src in arm_reach[t] and (d & edge) for t, d in arms))
+        ]
         if not refusers:
             continue
         gen_id = first_free_gen + len(generations)
         generations[label] = (gen_id, arms)
         for index, (target, _domain) in enumerate(arms, start=1):
-            for source in _anchor_actions(prog, plans, label, False, within_tile=True):
-                for destination in _anchor_actions(prog, plans, target, True, within_tile=True):
+            for source in _anchor_actions(prog, plans, label, False, resets=resets):
+                for destination in _anchor_actions(prog, plans, target, True, resets=resets):
                     incomings.append(Edge(int(destination), int(source), gen_id, index, False))
                     # The source is undecided before its first branch. If this edge is revisited
                     # after an arm value has propagated around the CFG, only that same arm may
@@ -519,37 +563,36 @@ def _guards_of(prog, plans, domains, first_free_gen):
                         (GUARD_UNDECIDED, index)))
         # `undecided` says the branch has not run yet, so a source reachable only THROUGH it
         # cannot be in that state; only one reachable around it keeps the value.
-        bypass = _reachable_without(prog, label)
         for src, dst, edge in refusers:
             allowed = tuple(sorted(
                 ([GUARD_UNDECIDED] if src in bypass else [])
                 + [i for i, (_t, d) in enumerate(arms, start=1) if d & edge]))
-            for source in _anchor_actions(prog, plans, src, False, within_tile=True):
-                for destination in _anchor_actions(prog, plans, dst, True, within_tile=True):
+            for source in _anchor_actions(prog, plans, src, False, resets=resets):
+                for destination in _anchor_actions(prog, plans, dst, True, resets=resets):
                     requires.append(Requires(int(destination), int(source), gen_id, allowed))
     guard_gens = {gen_id: Generation(gen_id, len(arms) + 1, GUARD_UNDECIDED, 0)
                   for gen_id, arms in generations.values()}
     return guard_gens, incomings, requires
 
 
-def _one_way_cycle(prog):
-    """The loop's block cycle, when the CFG makes it a straight line, header first.
+def _one_way_cycle(prog, outer_edges, analyses=None):
+    """The inner loop's block cycle, when the CFG makes it a straight line, header first.
 
     Read off the BRANCHING alone: a step is the only way out of its source and the only way into
     its destination, and the walk closes on the header.  Nothing asks what a block CONTAINS, so
     two blocks that merely resemble each other are still two states, and a body that branches
     part-way is not a chain -- its state space is not the one below.
     """
-    analyses = AnalysisManager()
-    back = analyses.get(BackEdges(), prog)
-    loops = analyses.get(NaturalLoops(), prog)
+    am = analyses if analyses is not None else AnalysisManager()
+    back = am.get(BackEdges(), prog)
+    loops = am.get(NaturalLoops(), prog)
     preds = predecessors(prog)
     succ = successors(prog)
     for edge in back:
         header, latch = edge.header, edge.src
         if header not in prog.blocks or latch not in prog.blocks:
             continue
-        if prog.blocks[header].block_role.kind in OUTER_LOOP_ROLES:
+        if (latch, header) in outer_edges:
             continue
         chain, label = [header], header
         members = loops.body(header)
@@ -567,14 +610,14 @@ def _one_way_cycle(prog):
     return []
 
 
-def _steady_copy_guard(prog, plans, gen_id):
+def _steady_copy_guard(prog, plans, gen_id, outer_edges, analyses=None):
     """One-way control state for an unrolled copy chain.
 
     State 0 is the ONE-TIME entry into the header; state 1 is the header reached by wrapping.
     The frame graph is finite, so without that distinction those two are one node, and a fence
     that has to tell them apart is placed against a state space missing a state.
     """
-    chain = _one_way_cycle(prog)
+    chain = _one_way_cycle(prog, outer_edges, analyses=analyses)
     if len(chain) <= 1:
         return {}, [], []
 
@@ -602,95 +645,118 @@ def _steady_copy_guard(prog, plans, gen_id):
     return {gen_id: Generation(gen_id, len(chain) + 1, 0, 0)}, incomings, requires
 
 
-def _pap_guard(prog, plans, gen_id):
-    """Correlate PAP's next-tile prefetch with the outer persistent back-edge.
+def _outer_prefetch_guard(prog, plans, resets, gen_id):
+    """Correlate an outer-loop prefetch branch with the outer loop's back-edge and preheaders.
 
-    State 0 is entry/undecided; state 1 records that ``PAP_PREFETCH`` ran
-    (so the tile is primed and may take the outer back-edge into ``PROLOGUE``,
-    never into ``PAP_COLD_LOAD``); state 2 records that ``PAP_PREFETCH`` was
-    skipped (last tile, which exits rather than taking the outer back-edge).
+    Derived purely from CFG structure and terminator predicates (no block roles or names):
+      - Preheaders: acting blocks with a non-reset edge into an outer-loop header.
+      - Outer prefetch guards: interior `CondGoto` blocks testing an outer-latch symbol whose
+        taken arm is an acting block leading directly to the fallthrough target.
+      - When the two arms reconverge at an acting block before the outer latch, emit a 3-state
+        guard (0=entry, 1=primed, 2=last-tile) correlating the taken arm with the back-edge and
+        keeping preheaders at entry state 0.
+      - When the two arms reconverge at an action-less close block directly into the outer latch,
+        prune impossible transitions back into preheaders (from primed arms) and into either
+        headers or preheaders (from unprimed fallthrough guards).
     """
-    pap_blocks = blocks_for_role(prog, BlockRoleKind.PAP_PREFETCH)
-    cold_blocks = blocks_for_role(prog, BlockRoleKind.PAP_COLD_LOAD)
-    guard_blocks = blocks_for_role(prog, BlockRoleKind.PAP_GUARD)
-    setup_blocks = blocks_for_role(prog, BlockRoleKind.TILE_SETUP)
-    if not (pap_blocks and cold_blocks and guard_blocks and setup_blocks):
+    if not resets:
+        return {}, [], []
+    succ = successors(prog)
+    preds = predecessors(prog)
+    outer_latches = {src for src, _dst in resets}
+    outer_headers = {dst for _src, dst in resets}
+
+    preheader_pairs = [
+        (cold, header)
+        for header in sorted(outer_headers)
+        for cold in preds.get(header, ())
+        if (cold, header) not in resets
+        and cold not in outer_latches
+        and plans.get(cold)
+    ]
+    if not preheader_pairs:
         return {}, [], []
 
-    if blocks_for_role(prog, BlockRoleKind.RAP_REUSE_GUARD):
-        # Under RAP + PAP there is no trailing DRAIN block after PAP_PREFETCH:
-        # PAP_PREFETCH is the last GIR action on a primed tile, and the
-        # PAP_GUARD predecessors are the last GIR actions on the final tile.
-        # Prune the three impossible outer-back-edge transitions:
-        #   - primed (PAP_PREFETCH) -> PAP_COLD_LOAD (usePrimedSkip jumps to TILE_SETUP)
-        #   - unprimed (guard_preds) -> TILE_SETUP / PAP_COLD_LOAD (final tile exits)
-        pap_anchors = set()
-        for blk in pap_blocks:
-            pap_anchors.update(_anchor_actions(prog, plans, blk.label, False))
-        guard_preds = set()
-        for blk in guard_blocks:
-            guard_preds.update(_anchor_actions(prog, plans, blk.label, False))
-        setup_anchors = set()
-        for blk in setup_blocks:
-            setup_anchors.update(_anchor_actions(prog, plans, blk.label, True))
-        cold_anchors = set()
-        for blk in cold_blocks:
-            cold_anchors.update(_anchor_actions(prog, plans, blk.label, True))
-        if not (pap_anchors and cold_anchors and setup_anchors):
+    outer_syms = {
+        pred.lhs
+        for latch in outer_latches
+        for pred in _term_preds(prog.blocks[latch])
+        if pred.lhs
+    }
+    guards = []
+    for label, blk in prog.blocks.items():
+        if label == prog.entry or label in outer_latches:
+            continue
+        term = blk.term
+        if not isinstance(term, CondGoto) or term.pred.lhs not in outer_syms:
+            continue
+        t_target, f_target = term.t_target, term.f_target
+        if (t_target in prog.blocks and f_target in prog.blocks
+                and plans.get(t_target) and f_target in succ.get(t_target, ())):
+            guards.append((label, t_target, f_target))
+    if not guards:
+        return {}, [], []
+
+    cold_anchors = set()
+    setup_anchors = set()
+    for cold, header in preheader_pairs:
+        cold_anchors.update(_anchor_actions(prog, plans, cold, True))
+        setup_anchors.update(_anchor_actions(prog, plans, header, True))
+    if not (cold_anchors and setup_anchors):
+        return {}, [], []
+
+    # Reconvergent acting join (e.g. a trailing drain after the prefetch diamond).
+    if len(guards) == 1 and plans.get(guards[0][2]):
+        guard_label, pref_label, join_label = guards[0]
+        pref_anchors = _anchor_actions(prog, plans, pref_label, False)
+        guard_anchors = _anchor_actions(prog, plans, guard_label, False)
+        join_in = _anchor_actions(prog, plans, join_label, True)
+        join_out = _anchor_actions(prog, plans, join_label, False)
+        if not (pref_anchors and guard_anchors and join_in and join_out):
             return {}, [], []
-        requires = []
-        for src in sorted(pap_anchors):
+        incomings, requires = [], []
+        for src in pref_anchors:
+            for dst in join_in:
+                incomings.append(Edge(int(dst), int(src), gen_id, 1, False))
+        for src in guard_anchors:
+            for dst in join_in:
+                incomings.append(Edge(int(dst), int(src), gen_id, 2, False))
+        for src in join_out:
+            for dst in sorted(setup_anchors):
+                requires.append(Requires(int(dst), int(src), gen_id, (1,)))
+                incomings.append(Edge(int(dst), int(src), gen_id, 0, False))
             for dst in sorted(cold_anchors):
-                requires.append(Requires(int(dst), int(src), gen_id, (1,)))
-        for src in sorted(guard_preds):
-            for dst in sorted(setup_anchors | cold_anchors):
-                requires.append(Requires(int(dst), int(src), gen_id, (1,)))
-        return {gen_id: Generation(gen_id, 2, GUARD_UNDECIDED, 0)}, [], requires
+                requires.append(Requires(int(dst), int(src), gen_id, (0,)))
+        return {gen_id: Generation(gen_id, 3, GUARD_UNDECIDED, 0)}, incomings, requires
 
-    pap_label = pap_blocks[0].label
-    cold_label = cold_blocks[0].label
-    guard_label = guard_blocks[0].label
-    setup_label = setup_blocks[0].label
-    drain_targets = successor_labels(prog.blocks[pap_label])
-    if not drain_targets:
+    # Direct latch exit (no acting block between the prefetch diamond and the outer latch).
+    pref_anchors = set()
+    guard_anchors = set()
+    for guard_label, pref_label, _join_label in guards:
+        pref_anchors.update(_anchor_actions(prog, plans, pref_label, False))
+        guard_anchors.update(_anchor_actions(prog, plans, guard_label, False))
+    if not (pref_anchors and guard_anchors):
         return {}, [], []
-    drain_label = drain_targets[0]
-
-    pap_anchors = _anchor_actions(prog, plans, pap_label, False)
-    cold_anchors = _anchor_actions(prog, plans, cold_label, True)
-    drain_in = _anchor_actions(prog, plans, drain_label, True)
-    drain_out = _anchor_actions(prog, plans, drain_label, False)
-    setup_anchors = _anchor_actions(prog, plans, setup_label, True)
-    guard_preds = _anchor_actions(prog, plans, guard_label, False)
-    if not (pap_anchors and cold_anchors and drain_in and drain_out and setup_anchors):
-        return {}, [], []
-
-    incomings, requires = [], []
-    for src in pap_anchors:
-        for dst in drain_in:
-            incomings.append(Edge(int(dst), int(src), gen_id, 1, False))
-    for src in guard_preds:
-        for dst in drain_in:
-            incomings.append(Edge(int(dst), int(src), gen_id, 2, False))
-    for src in drain_out:
-        for dst in setup_anchors:
+    requires = []
+    for src in sorted(pref_anchors):
+        for dst in sorted(cold_anchors):
             requires.append(Requires(int(dst), int(src), gen_id, (1,)))
-            incomings.append(Edge(int(dst), int(src), gen_id, 0, False))
-        for dst in cold_anchors:
-            requires.append(Requires(int(dst), int(src), gen_id, (0,)))
-    return {gen_id: Generation(gen_id, 3, GUARD_UNDECIDED, 0)}, incomings, requires
+    for src in sorted(guard_anchors):
+        for dst in sorted(setup_anchors | cold_anchors):
+            requires.append(Requires(int(dst), int(src), gen_id, (1,)))
+    return {gen_id: Generation(gen_id, 2, GUARD_UNDECIDED, 0)}, [], requires
 
 
-def _tile_resets(prog, plans, control_gens):
+def _tile_resets(prog, plans, control_gens, resets):
     """Every control state back to its entry value on the edge into the next tile.
 
     A control generation says which arm this tile took, or which copy it is in.  Left alone it
     would arrive in the next tile still decided, and refuse the paths that tile can take.
     """
-    if not control_gens:
+    if not control_gens or not resets:
         return []
     out = set()
-    for close, setup in reset_edges(prog):
+    for close, setup in resets:
         for source in _anchor_actions(prog, plans, close, False):
             for destination in _anchor_actions(prog, plans, setup, True):
                 out.update(
@@ -730,21 +796,24 @@ def build_contract(prog) -> Contract:
                     frame_contract_basis(prog, prog.blocks[label]),
                 ))
     live = _live_generations(prog, plans, contract.accesses)
-    contract.edges = _edges_of(prog, plans, live)
+    contract.edges = _edges_of(prog, plans, live, am=analyses)
     domains = analyses.get(TripDomains(), prog)
+    outer_edges = outer_back_edges(prog, analyses)
+    resets = _tile_reset_edges(prog, outer_edges)
     first_free = max(contract.generations, default=-1) + 1
-    guard_gens, guard_incomings, guard_requires = _guards_of(prog, plans, domains, first_free)
+    guard_gens, guard_incomings, guard_requires = _guards_of(
+        prog, plans, domains, first_free, resets)
     contract.generations.update(guard_gens)
     contract.edges = list(contract.edges) + guard_incomings
     contract.requires = guard_requires
     chain_gens, chain_incomings, chain_requires = _steady_copy_guard(
-        prog, plans, max(contract.generations, default=-1) + 1)
+        prog, plans, max(contract.generations, default=-1) + 1, outer_edges, analyses=analyses)
     contract.generations.update(chain_gens)
-    pap_gens, pap_incomings, pap_requires = _pap_guard(
-        prog, plans, max(contract.generations, default=-1) + 1)
+    pap_gens, pap_incomings, pap_requires = _outer_prefetch_guard(
+        prog, plans, resets, max(contract.generations, default=-1) + 1)
     contract.generations.update(pap_gens)
     contract.edges = (list(contract.edges) + chain_incomings + pap_incomings
-                      + _tile_resets(prog, plans, {**guard_gens, **chain_gens}))
+                      + _tile_resets(prog, plans, {**guard_gens, **chain_gens}, resets))
     contract.requires = list(contract.requires) + chain_requires + pap_requires
     return contract
 

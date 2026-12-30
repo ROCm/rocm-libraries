@@ -88,14 +88,20 @@ def loopModelHasRap(writer, kernel) -> bool:
   return _hasRole(writer, kernel, BlockRoleKind.RAP_REUSE_GUARD)
 
 
-def _activeProloguePhase(writer, kernel) -> str:
-  """Resolve the active PROLOGUE block (fill vs reuse copy under RAP)."""
+def _activeRolePhase(writer, kernel, kind, suffix) -> str:
+  """Resolve the active block for `kind` (fill vs reuse copy under RAP)."""
   if loopModelHasRap(writer, kernel):
-    target = "reuse_prologue" if writer.states.rapDropResidentLoads else "fill_prologue"
+    prefix = "reuse" if writer.states.rapDropResidentLoads else "fill"
+    target = f"{prefix}_{suffix}"
     prog = loopModelGirProgram(writer, kernel)
     if target in prog.blocks:
       return target
-  return _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE)
+  return _rolePhase(writer, kernel, kind)
+
+
+def _activeProloguePhase(writer, kernel) -> str:
+  """Resolve the active PROLOGUE block (fill vs reuse copy under RAP)."""
+  return _activeRolePhase(writer, kernel, BlockRoleKind.PROLOGUE, "prologue")
 
 
 def _roleCount(writer, kernel, kind) -> int:
@@ -212,7 +218,7 @@ def loopModelFirstLoad(writer, kernel, tensorParametersA, tensorParametersB):
   if loopModelHasPap(writer, kernel):
     module.add(girEmitStage(
         writer, kernel, tensorParametersA, tensorParametersB,
-        _rolePhase(writer, kernel, BlockRoleKind.PAP_COLD_LOAD)))
+        _activeRolePhase(writer, kernel, BlockRoleKind.PAP_COLD_LOAD, "pap_cold_load")))
   else:
     module.add(girEmitStage(
         writer, kernel, tensorParametersA, tensorParametersB,
@@ -233,7 +239,7 @@ def loopModelTileSetup(writer, kernel, tensorParametersA, tensorParametersB):
     return module
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _rolePhase(writer, kernel, BlockRoleKind.TILE_SETUP)))
+      _activeRolePhase(writer, kernel, BlockRoleKind.TILE_SETUP, "setup")))
   if not writer.states.doShadowInit:
     module.add(SSchedulingFence("LoopModel PAP tile setup"))
   return module
@@ -246,7 +252,7 @@ def loopModelPapGuard(writer, kernel, tensorParametersA, tensorParametersB):
     return module
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _rolePhase(writer, kernel, BlockRoleKind.PAP_GUARD)))
+      _activeRolePhase(writer, kernel, BlockRoleKind.PAP_GUARD, "pap_guard")))
   return module
 
 
@@ -255,7 +261,7 @@ def loopModelPapPrefetch(writer, kernel, tensorParametersA, tensorParametersB):
   module = Module("LoopModel PAP prefetch")
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _rolePhase(writer, kernel, BlockRoleKind.PAP_PREFETCH)))
+      _activeRolePhase(writer, kernel, BlockRoleKind.PAP_PREFETCH, "pap_prefetch")))
   return module
 
 

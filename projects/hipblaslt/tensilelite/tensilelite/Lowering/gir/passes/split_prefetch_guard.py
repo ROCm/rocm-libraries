@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from ..analyses.cfg import predecessors
 from ..cfg_edit import CfgEdit
-from ..nodes import (AbsolutePhase, BlockRole, BlockRoleKind, Bound, Mark, Move,
+from ..nodes import (AbsolutePhase, BlockRole, BlockRoleKind, Bound, Mark, Mma, Move,
                      Pred, RelativePhase, blocks_for_role, copy_unit, first_shared_ref,
                      read_operand)
 from .base import Pass
@@ -122,10 +122,17 @@ class SplitPrefetchGuardPass(Pass):
         with CfgEdit(prog) as cfg:
             # The join ends the prologue's LoopIR body: it takes over the terminator and the
             # prologue's handoff; the entry and both arms are interior to that body. When the
-            # prologue has no trailing reads (e.g. PLR == 0), anchor the join too so
-            # `_anchor_actions` does not forward across it and collapse arm->join and join->exit
-            # guard constraints onto the same `(dst, src, gen)` edge.
-            join = cfg.split(entry.label, keep=head, stem=_JOIN_BLOCK,
+            # prologue head or tail has no actions of its own (e.g. PAP moved chunk-0 loads into
+            # PAP_COLD_LOAD, or PLR == 0 left no trailing reads), anchor the empty block with a
+            # guard_anchor so it keeps its own physical GirActionData identity and edges do not
+            # collapse across it.
+            has_head_act = any(
+                isinstance(inst, (Move, Mma))
+                or (isinstance(inst, Mark) and inst.kind == "guard_anchor")
+                for inst in head
+            )
+            keep_head = head if has_head_act else [*head, Mark("guard_anchor", {})]
+            join = cfg.split(entry.label, keep=keep_head, stem=_JOIN_BLOCK,
                              tail_body=rest or [Mark("guard_anchor", {})],
                              block_role=BlockRole.join(gen))
             # `role` names WHICH AGENTS run the block, and this guard is the scalar trip count:

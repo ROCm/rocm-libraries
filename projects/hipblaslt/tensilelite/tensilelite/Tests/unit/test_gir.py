@@ -1035,9 +1035,7 @@ _WIDE_MI_FACTS = {
              ['steady2', 'steady', 1, 1, True],
              ['steady2', 'steady', 3, 1, False]],
         "requires":
-            [['prefetch_peel', 'prologue_join', 2, [2]],
-             ['prefetch_skip', 'prologue_join', 2, [1]],
-             ['prologue', 'prefetch_peel', 2, [0, 2]],
+            [['prologue', 'prefetch_peel', 2, [0, 2]],
              ['prologue', 'prefetch_skip', 2, [0, 1]],
              ['prologue_join', 'steady', 3, [0]],
              ['steady', 'steady1', 2, [2]],
@@ -1093,9 +1091,7 @@ _WIDE_MI_FACTS = {
              ['steady', 'steady', 2, 1, True],
              ['steady', 'steady', 3, 1, True]],
         "requires":
-            [['prefetch_peel', 'prologue_join', 4, [2]],
-             ['prefetch_skip', 'prologue_join', 4, [1]],
-             ['prologue', 'prefetch_peel', 4, [0, 2]],
+            [['prologue', 'prefetch_peel', 4, [0, 2]],
              ['prologue', 'prefetch_skip', 4, [0, 1]],
              ['steady', 'steady', 4, [2]]],
     },
@@ -1168,9 +1164,7 @@ _WIDE_MI_FACTS = {
              ['steady2', 'steady', 3, 1, True],
              ['steady2', 'steady', 5, 1, False]],
         "requires":
-            [['prefetch_peel', 'prologue_join', 4, [2]],
-             ['prefetch_skip', 'prologue_join', 4, [1]],
-             ['prologue', 'prefetch_peel', 4, [0, 2]],
+            [['prologue', 'prefetch_peel', 4, [0, 2]],
              ['prologue', 'prefetch_skip', 4, [0, 1]],
              ['prologue_join', 'steady', 5, [0]],
              ['steady', 'steady1', 4, [2]],
@@ -1913,10 +1907,9 @@ def test_frame_contract_drops_dead_buffer_edges_into_compute_only_drain():
         edge.dst == drain and edge.gen in buffer_gens
         for edge in contract.edges
     )
-    assert any(
-        edge.dst == drain and edge.gen not in buffer_gens
-        for edge in contract.edges
-    )
+    # Without any reconverging correlated branch downstream of `prologue -> steady | drain0`,
+    # no spurious guard generation is allocated either.
+    assert set(contract.generations) == buffer_gens
 
 
 def test_emit_plan_uses_the_frame_contract_basis_for_drain_generations():
@@ -2013,37 +2006,45 @@ def test_trip_domains_keep_every_copy_of_a_five_copy_loop_live():
 
 
 def test_frame_contract_keeps_three_folded_main_loop_exit_frames():
-    """Each scaffold exit gets a guard value; counted-loop edges accept only the steady arm."""
+    """All three folded main-loop exits keep their buffer edges and obey the peel guard.
+
+    `prologue_join`'s own three arms (`drain1`, `steady`, `drain0`) never reconverge before an edge
+    that refuses another arm, so `_guards_of` does not allocate a dead guard generation for it; the
+    peel guard from `prologue` already separates the T==1 (`drain1`) and T>=2 (`steady`/`drain0`)
+    paths.
+    """
     prog = _pgr2_program()
     plans = plan_program(prog)
     anchors = {label: actions[0].action_id for label, actions in plans.items() if actions}
     source = anchors["prologue_join"]
-    destinations = {
-        anchors["drain1"]: 1,
-        anchors["steady"]: 2,
-        anchors["drain0"]: 3,
-    }
+    destinations = {anchors["drain1"], anchors["steady"], anchors["drain0"]}
 
     contract = build_contract(prog)
+    buffer_gens = {gen.id for gen in prog.gens.values()}
     assignments = {}
     for edge in contract.edges:
         if edge.relative or edge.src != source or edge.dst not in destinations:
             continue
         assignments.setdefault(edge.gen, {})[edge.dst] = edge.value
-    guards = [(gen, values) for gen, values in assignments.items() if values == destinations]
 
-    assert len(guards) == 1, assignments
-    guard_gen = guards[0][0]
-    generation = contract.generations[guard_gen]
-    assert (generation.ring, generation.entry, generation.advance) == (4, 0, 0)
+    # Buffer generations cover all three folded exits; no spurious guard is allocated for
+    # `prologue_join` itself.
+    assert set(assignments) == buffer_gens
+    for gen in buffer_gens:
+        assert set(assignments[gen]) == destinations
+
+    peel_guards = [g for g in contract.generations if g not in buffer_gens]
+    assert len(peel_guards) == 1
+    peel_guard = peel_guards[0]
+    generation = contract.generations[peel_guard]
+    assert (generation.ring, generation.entry, generation.advance) == (3, 0, 0)
 
     required = {(need.dst, need.src, need.gen): need.values for need in contract.requires}
-    assert required[(anchors["drain1"], anchors["prologue_join"], guard_gen)] == (0, 1)
-    assert required[(anchors["steady"], anchors["prologue_join"], guard_gen)] == (0, 2)
-    assert required[(anchors["drain0"], anchors["prologue_join"], guard_gen)] == (0, 3)
-    # Past the branch `undecided` is not a state the program can be in, so these do not admit it.
-    assert required[(anchors["steady"], anchors["steady"], guard_gen)] == (2,)
-    assert required[(anchors["drain0"], anchors["steady"], guard_gen)] == (2,)
+    assert required[(anchors["drain1"], source, peel_guard)] == (1,)
+    assert required[(anchors["steady"], source, peel_guard)] == (2,)
+    assert required[(anchors["drain0"], source, peel_guard)] == (2,)
+    assert required[(anchors["steady"], anchors["steady"], peel_guard)] == (2,)
+    assert required[(anchors["drain0"], anchors["steady"], peel_guard)] == (2,)
 
 
 def test_split_prefetch_guard_anchors_empty_prologue_join():
@@ -2072,8 +2073,8 @@ def test_split_prefetch_guard_anchors_empty_prologue_join():
         and edge.dst == anchors["prefetch_peel"]
     )
     required = {(need.dst, need.src, need.gen): need.values for need in contract.requires}
-    assert required[(anchors["prologue_join"], anchors["prefetch_peel"], peel_guard)] == (2,)
-    assert required[(anchors["prologue_join"], anchors["prefetch_skip"], peel_guard)] == (1,)
+    assert (anchors["prologue_join"], anchors["prefetch_peel"], peel_guard) not in required
+    assert (anchors["prologue_join"], anchors["prefetch_skip"], peel_guard) not in required
     assert required[(anchors["drain1"], anchors["prologue_join"], peel_guard)] == (1,)
     assert required[(anchors["steady"], anchors["prologue_join"], peel_guard)] == (2,)
     assert required[(anchors["drain0"], anchors["prologue_join"], peel_guard)] == (2,)
@@ -3838,9 +3839,13 @@ def test_rap_pap_gir_and_frame_contract(rap, pgr, plr, fuse):
     for blk in (
         "fill_pap_cold_load",
         "fill_setup",
+        "fill_prologue",
+        "fill_pap_guard",
         "fill_pap_prefetch",
         "reuse_pap_cold_load",
         "reuse_setup",
+        "reuse_prologue",
+        "reuse_pap_guard",
         "reuse_pap_prefetch",
     ):
         assert blk in prog.blocks
@@ -3848,6 +3853,11 @@ def test_rap_pap_gir_and_frame_contract(rap, pgr, plr, fuse):
 
     # No intra-tile guard edge may collide with a tile-reset edge on (dst, src, gen).
     contract = build_contract(prog)
+    # Non-reconverging K-section branches must not allocate dead guard generations:
+    # at most 2 peel guards per branch (PGR=2/PLR=0 has an extra entry split) + 1 outer PAP guard,
+    # independent of R (never 2*(R-1) per-section guards).
+    max_control_gens = (5 if pgr == 2 and plr == 0 else 3)
+    assert len(contract.generations) <= len(prog.gens) + max_control_gens
     by_key = defaultdict(set)
     for edge in contract.edges:
         by_key[(edge.dst, edge.src, edge.gen)].add((edge.value, edge.relative))
@@ -3861,6 +3871,57 @@ def test_rap_pap_gir_and_frame_contract(rap, pgr, plr, fuse):
         req.src == fill_pap_anchor and req.dst == reuse_cold_anchor
         for req in contract.requires
     )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"Persistent": True, "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1},
+        {"Persistent": True, "PrefetchAcrossPersistent": 1,
+         "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1},
+        {"Persistent": True, "ReuseAcrossPersistent": 1, "RAPNumResidentKTiles": 4,
+         "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1},
+        {"Persistent": True, "PrefetchAcrossPersistent": 1,
+         "ReuseAcrossPersistent": 1, "RAPNumResidentKTiles": 4,
+         "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1},
+    ],
+)
+def test_frame_contract_ignores_block_roles(extra):
+    """Frame contract and TripDomains must derive topology purely from CFG/edge_attrs/plans.
+
+    Only `nodes.frame_contract_basis` consults `BlockRoleKind.DRAIN` (for drain coordinate
+    rebasing shared with `emit_plan`); scrubbing every other block role must leave `build_contract`
+    bit-identical, and neither `frame_contract.py` nor `trip_domains.py` may reference `BlockRole`.
+    """
+    import copy
+    import inspect
+    from tensilelite.Lowering.gir import frame_contract
+    from tensilelite.Lowering.gir.analyses import trip_domains
+    from tensilelite.Lowering.gir.nodes import BlockRole, BlockRoleKind
+
+    for mod in (frame_contract, trip_domains):
+        src = inspect.getsource(mod)
+        assert "BlockRoleKind" not in src
+        assert "blocks_for_role" not in src
+        assert "OUTER_LOOP_ROLES" not in src
+
+    prog = build_gir(theta({**BF16_NT_KMN, **extra}))
+    original = build_contract(prog)
+
+    scrubbed = copy.deepcopy(prog)
+    for blk in scrubbed.blocks.values():
+        if blk.block_role.kind is not BlockRoleKind.DRAIN:
+            blk.block_role = BlockRole()
+    derived = build_contract(scrubbed)
+
+    assert derived.generations == original.generations
+    assert sorted(derived.edges, key=lambda e: (e.dst, e.src, e.gen, e.value, e.relative)) == sorted(
+        original.edges, key=lambda e: (e.dst, e.src, e.gen, e.value, e.relative)
+    )
+    assert sorted(derived.requires, key=lambda r: (r.dst, r.src, r.gen, r.values)) == sorted(
+        original.requires, key=lambda r: (r.dst, r.src, r.gen, r.values)
+    )
+    assert derived.accesses == original.accesses
 
 
 

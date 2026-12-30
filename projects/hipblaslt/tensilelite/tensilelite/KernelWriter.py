@@ -7287,11 +7287,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Its window is "after the last k-tile's compute", which is exactly here. The
       # wait and sync mirror what noLoadLoop did for it, so skipBarrier holds.
       if self.isPrefetchAcrossPersistentEnabled(kernel):
-        module.add(self._wait(kernel, tensorParametersA, tensorParametersB, 0, -1, -1,
-                              "RAP: wait for tensor loads before the next-tile prefetch"))
-        module.add(self._syncThreads(kernel, "RAP: sync before next-tile prefetch"))
-        module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
-                                                 skipBarrier=True))
+        if kernel.get("UseLoopModel", False) and loopModelHasPap(self, kernel):
+          # RAP suppresses the NLL (which normally carries Module("noLoadLoopBody")), so wrap the
+          # post-loop PAP prefetch in noLoadLoopBody to keep the reuse copy's PAP inside the
+          # {loopWithPrefetch, noLoadLoopBody} StinkyTofu region where GIR fences and waits run.
+          papMod = Module("noLoadLoopBody")
+          papMod.add(loopModelPapGuard(self, kernel, tensorParametersA, tensorParametersB))
+          papMod.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
+                                                   skipBarrier=True))
+          module.add(papMod)
+        else:
+          module.add(self._wait(kernel, tensorParametersA, tensorParametersB, 0, -1, -1,
+                                "RAP: wait for tensor loads before the next-tile prefetch"))
+          module.add(self._syncThreads(kernel, "RAP: sync before next-tile prefetch"))
+          module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
+                                                   skipBarrier=True))
       # The NLL used to define this, after the prefetch, and the loop body branches
       # to it to skip that prefetch on its last iteration. Keep that order.
       module.add(Label(self.rapLabel("PrefetchGlobalLastIterEnd"), ""))

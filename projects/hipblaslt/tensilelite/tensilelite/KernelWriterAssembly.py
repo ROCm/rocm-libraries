@@ -1063,10 +1063,20 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SMovB32(dst=sgpr(groupSgprName), src=0,
                            comment="RAP: every wave carries A -> NULL descriptor, this load moves nothing"))
         return module
-      module.add(SCmpEQU32(src0=sgpr("WorkGroup2"), src1=sgpr("RAPResidentBatch"),
-                           comment="RAP: does the next tile stay in the resident batch?"))
+      with self.allocTmpSgpr(1, tag="rapPapKeepA") as keepRes:
+        keep = keepRes.idx
+        module.add(SCmpEQU32(src0=sgpr("WorkGroup2"), src1=sgpr("RAPResidentBatch"),
+                             comment="RAP: does the next tile stay in the resident batch?"))
+        module.add(SCSelectB32(dst=sgpr(keep), src0=0, src1=-1,
+                               comment="RAP: next tile changes batch -> it needs A prefetched"))
+        module.add(SCmpEQU32(src0=sgpr("WorkGroup0"), src1=sgpr("RAPResidentMTile"),
+                             comment="RAP: does the next tile stay on the resident M-tile?"))
+        module.add(SCSelectB32(dst=sgpr(keep), src0=sgpr(keep), src1=-1,
+                               comment="RAP: next tile changes M-tile -> it needs A prefetched"))
+        module.add(SCmpEQU32(src0=sgpr(keep), src1=0,
+                             comment="RAP: no reason to keep the descriptor"))
       module.add(SCSelectB32(dst=sgpr(groupSgprName), src0=0, src1=sgpr(groupSgprName),
-                             comment="RAP: next tile stays in the batch -> NULL descriptor, this load moves nothing"))
+                             comment="RAP: NULL descriptor, this load moves nothing"))
       return module
     with self.allocTmpSgpr(1, tag="rapTdmWaveParity") as tmpSgprRes:
       self._emitTdmWaveParitySCC(module, kernel, tmpSgprRes.idx,
@@ -30332,6 +30342,39 @@ class KernelWriterAssembly(KernelWriter):
       if isPersistent(kernel):
         for pairA, pairB in pairs:
           mod.add(self.tdmApplyTileKOffsetWaveSeparated(kernel, pairA, pairB))
+    # Under UseLoopModel + RAP + separate A/B descriptors (TDMFuse=1), the reuse copy
+    # drops the resident operand's dead loads and therefore never swaps its descriptor's
+    # LDS bank while the non-resident descriptor swaps across K-tiles. Align dormant
+    # resident descriptor banks to the active non-resident bank before PAP issues and
+    # before papTdmSaveLdsBank reads tdmAGroup0.
+    if (kernel.get("UseLoopModel", False) and self.states.rapDropResidentLoads
+            and tdmSeparateABDescriptors(kernel) and kernel["LdsOffsetA_Blk"] != 0):
+      nonResTc = "B" if kernel["ReuseAcrossPersistent"] == 1 else "A"
+      nonResOwner = self.tdmDescriptorSetOwner(kernel, nonResTc)
+      resTcs = set(self.rapResidentTcs(kernel))
+      resOwners = [o for o in self.papTdmDescriptorSetOwners(kernel)
+                   if o in resTcs and o != nonResOwner]
+      if resOwners:
+        comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
+        refLdsAddr = comp.getLdsAddrSgprName(f"tdm{nonResOwner}Group0")
+        blkOffset = kernel["LdsOffsetA_Blk"]
+        highBankVal = -1 if self._papPairedLds(kernel) else blkOffset
+        with self.allocTmpSgpr(1, tag="rapPapAlignBank") as bankRes:
+          bankSgpr = bankRes.idx
+          if self._papPairedLds(kernel):
+            mod.add(SXorB32(dst=sgpr(bankSgpr), src0=sgpr(refLdsAddr),
+                            src1=sgpr(self._papPairedSwapMask(kernel, refLdsAddr)),
+                            comment="RAP PAP: other paired buffer of active descriptor"))
+            mod.add(SCmpLtU32(src0=sgpr(bankSgpr), src1=sgpr(refLdsAddr),
+                              comment="RAP PAP: active descriptor in paired pong buffer?"))
+          else:
+            mod.add(SCmpGeU32(src0=sgpr(refLdsAddr), src1=blkOffset,
+                              comment=f"RAP PAP: active descriptor in high LDS bank ({blkOffset:#x})?"))
+          mod.add(SCSelectB32(dst=sgpr(bankSgpr), src0=highBankVal, src1=0,
+                              comment="RAP PAP: select active descriptor's LDS bank"))
+          for owner in resOwners:
+            mod.add(self.papTdmSetTailLdsBank(
+                kernel, comp.getLdsAddrSgprName(f"tdm{owner}Group0"), bankSgpr))
     return mod
 
   def papTdmSaveLdsBank(self, kernel: Mapping) -> Module:

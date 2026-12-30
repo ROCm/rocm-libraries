@@ -10496,20 +10496,19 @@ class Solution(collections.abc.Mapping):
       state["ExtraLatencyForLR"] = 0
 
     # The loop model covers DataParallel/StaticGrid persistent loops: plain, TDM NLL
-    # PrefetchAcrossPersistent, and ReuseAcrossPersistent (not yet combined with PAP).
+    # PrefetchAcrossPersistent, ReuseAcrossPersistent, and combined PAP + RAP.
     # StreamK splits a tile in K, and a cluster shares loads between workgroups; neither
     # has been validated with it.
     if isPersistent(state) and state.get("UseLoopModel"):
       _unsupported = \
-        "ReuseAcrossPersistent with PrefetchAcrossPersistent" \
-          if state["ReuseAcrossPersistent"] and state["PrefetchAcrossPersistent"] else \
         "a persistent kernel other than DataParallel/StaticGrid" \
           if not (isPersistentDataParallel(state) and hasStaticAssignment(state)) else \
         "a persistent kernel with ClusterDim" if clusterEnabled(state["ClusterDim"]) else \
         "PrefetchAcrossPersistent with TDMSplit" \
           if state["PrefetchAcrossPersistent"] and TDMSplit.any_split(state) else \
         "PrefetchAcrossPersistent with SuppressNoLoadLoop" \
-          if state["PrefetchAcrossPersistent"] and state["SuppressNoLoadLoop"] else None
+          if (state["PrefetchAcrossPersistent"] and state["SuppressNoLoadLoop"]
+              and not state["ReuseAcrossPersistent"]) else None
       if _unsupported:
         reject(state, printRejectionReason, f"UseLoopModel not supported with {_unsupported}")
         return

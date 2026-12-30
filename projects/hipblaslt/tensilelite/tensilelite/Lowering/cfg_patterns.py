@@ -932,7 +932,10 @@ class NestedPipeline(PipelinePhases):
                 )
                 pap_guard = cfg.add_block(
                     "pap_guard",
-                    body=[Mark("phase_boundary", {"phase": "pap_guard"})],
+                    body=[
+                        Mark("phase_boundary", {"phase": "pap_guard"}),
+                        Mark("guard_anchor", {}),
+                    ],
                     term=CondGoto(
                         Pred(variable, ">", Bound(const=int(sub))),
                         pap_prefetch.label,
@@ -1538,14 +1541,17 @@ class RapPipeline(CfgPattern):
                 ),
                 _BlockBinding(absolute=True, handoff=0),
             )
+            pro_block_body = [
+                Mark("phase_boundary", {"phase": pro_label}),
+                *pro_body,
+            ]
+            if not any(isinstance(inst, (Move, Mma)) for inst in pro_body):
+                pro_block_body.append(Mark("guard_anchor", {}))
             builder.add(
                 Block(
                     phase=pro_label,
                     block_role=BlockRole.prologue(peel_depth),
-                    body=[
-                        Mark("phase_boundary", {"phase": pro_label}),
-                        *pro_body,
-                    ],
+                    body=pro_block_body,
                     term=Goto(sec_labels[0]),
                 ),
                 _BlockBinding(absolute=True, handoff=0),
@@ -1576,7 +1582,10 @@ class RapPipeline(CfgPattern):
                     Block(
                         phase=pap_guard_label,
                         block_role=BlockRole.pap_guard(),
-                        body=[Mark("phase_boundary", {"phase": pap_guard_label})],
+                        body=[
+                            Mark("phase_boundary", {"phase": pap_guard_label}),
+                            Mark("guard_anchor", {}),
+                        ],
                         term=CondGoto(
                             Pred(g_var, ">", Bound(const=g_sub)),
                             pap_pref_label,

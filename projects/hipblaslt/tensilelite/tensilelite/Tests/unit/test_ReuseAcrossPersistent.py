@@ -680,12 +680,6 @@ def test_rap_checks_the_k_remainder_against_the_final_asem(
             id="with_subtile",
         ),
         pytest.param(
-            # Combined PAP + RAP under UseLoopModel is not yet enabled.
-            {"UseLoopModel": True, "PrefetchAcrossPersistent": 1},
-            "UseLoopModel not supported with ReuseAcrossPersistent with PrefetchAcrossPersistent",
-            id="with_loop_model_and_pap",
-        ),
-        pytest.param(
             {"UseLoopModel": True, "PrefetchGlobalRead": 1, "ExpandPointerSwap": True},
             "UseLoopModel not supported with ExpandPointerSwap",
             id="loop_model_with_expand_pointer_swap",
@@ -700,16 +694,17 @@ def test_rap_rejects_unsupported_combinations(
     assert reason in out, f"expected {reason!r} in reject output, got: {out!r}"
 
 
+@pytest.mark.parametrize("pap", [0, 1], ids=["pap0", "pap1"])
 @pytest.mark.parametrize("rap", [1, 2], ids=["rap1", "rap2"])
-def test_rap_accepts_use_loop_model_without_pap(
-    _gp_gfx1250, gfx1250_iim, assembler, capsys, rap
+def test_rap_accepts_use_loop_model(
+    _gp_gfx1250, gfx1250_iim, assembler, capsys, rap, pap
 ):
     sol0, out0 = _derive(
         gfx1250_iim,
         assembler,
         capsys,
         ReuseAcrossPersistent=rap,
-        PrefetchAcrossPersistent=0,
+        PrefetchAcrossPersistent=pap,
         UseLoopModel=False,
     )
     sol1, out1 = _derive(
@@ -717,12 +712,13 @@ def test_rap_accepts_use_loop_model_without_pap(
         assembler,
         capsys,
         ReuseAcrossPersistent=rap,
-        PrefetchAcrossPersistent=0,
+        PrefetchAcrossPersistent=pap,
         UseLoopModel=True,
     )
     assert sol0.get("Valid") is True, f"ULM0 control rejected: {out0!r}"
     assert sol1.get("Valid") is True, f"ULM1+RAP rejected: {out1!r}"
     assert sol1["ReuseAcrossPersistent"] == rap
+    assert sol1["PrefetchAcrossPersistent"] == pap
     assert sol1["_RAPNumResidentKTiles"] == sol0["_RAPNumResidentKTiles"]
 
 
