@@ -6,6 +6,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -24,8 +25,9 @@
 
 /// @file IntegrationGpuGfx950Conv3dFold.cpp
 /// The gfx950 conv AOT engines on the 3-D convolutions they run as 2-D ones (ConvAot3dFold.hpp):
-/// each fold in each direction and layout, pinned on its engine, against the CPU reference.
-/// Device suites for wave64 gfx950; they skip on every other GPU.
+/// each fold in each direction and layout, pinned on its engine, against the CPU reference; and
+/// the gfx942 engines on the NCDHW video stems.
+/// Device suites for wave64 gfx950 and gfx942; each skips on every other GPU.
 
 namespace
 {
@@ -120,19 +122,36 @@ std::string caseName(const ::testing::TestParamInfo<FoldCase>& info)
            + (info.param.ncdhw ? "Ncdhw" : "Ndhwc");
 }
 
-const char* engineName(Direction direction)
+/// The video stems, which the gfx942 engines run on native NCDHW kernels.
+std::vector<FoldCase> stemCases()
 {
-    static const std::array<const char*, 3> s_engines{"hipkernel:Gfx950ConvFwdAot",
-                                                      "hipkernel:Gfx950ConvDgradAot",
-                                                      "hipkernel:Gfx950ConvWgradAot"};
-    return s_engines[static_cast<size_t>(direction)];
+    std::vector<FoldCase> cases;
+    for(const auto& value : foldCases())
+    {
+        if(value.problem.name == "ImageStem" || value.problem.name == "VolumeStem")
+        {
+            cases.push_back(value);
+        }
+    }
+    return cases;
 }
 
-class IntegrationGpuGfx950Conv3dFold : public IntegrationGraphVerificationHarness<float, FoldCase>
+std::string engineName(Direction direction, const std::string& arch)
+{
+    static const std::array<const char*, 3> s_engines{"ConvFwdAot", "ConvDgradAot", "ConvWgradAot"};
+    return "hipkernel:G" + arch.substr(1) + s_engines[static_cast<size_t>(direction)];
+}
+
+class IntegrationGpuConv3dFold : public IntegrationGraphVerificationHarness<float, FoldCase>
 {
 protected:
     using Base = IntegrationGraphVerificationHarness<float, FoldCase>;
     static constexpr DataType DTYPE = DataType::HALF;
+
+    explicit IntegrationGpuConv3dFold(std::string arch)
+        : _arch(std::move(arch))
+    {
+    }
 
     void SetUp() override
     {
@@ -144,9 +163,9 @@ protected:
         hipDeviceProp_t properties{};
         ASSERT_EQ(hipGetDeviceProperties(&properties, _deviceId), hipSuccess);
         if(!hipdnn_plugin_sdk::archMatches(
-               properties.gcnArchName, "gfx950", hipdnn_plugin_sdk::ArchMatchMode::PREFIX))
+               properties.gcnArchName, _arch, hipdnn_plugin_sdk::ArchMatchMode::PREFIX))
         {
-            GTEST_SKIP() << "The packaged convolution family requires gfx950";
+            GTEST_SKIP() << "The packaged convolution family requires " << _arch;
         }
     }
 
@@ -192,21 +211,26 @@ protected:
             return std::vector<int64_t>(values.begin(), values.end());
         };
         Attributes attributes;
-        attributes.set_name("gfx950_conv3d_fold")
+        attributes.set_name("conv3d_fold")
             .set_padding(list(problem.pad))
             .set_stride(list(problem.stride))
             .set_dilation({1, 1, 1});
         return attributes;
     }
+
+    void matchesTheReference();
+
+private:
+    std::string _arch;
 };
 
-TEST_P(IntegrationGpuGfx950Conv3dFold, MatchesTheReference)
+void IntegrationGpuConv3dFold::matchesTheReference()
 {
     const auto direction = GetParam().direction;
     const auto& problem = GetParam().problem;
     const auto ncdhw = GetParam().ncdhw;
     Graph graph;
-    graph.set_name("gfx950_conv3d_fold")
+    graph.set_name("conv3d_fold")
         .set_io_data_type(DTYPE)
         .set_intermediate_data_type(DTYPE)
         .set_compute_data_type(DataType::FLOAT);
@@ -242,16 +266,49 @@ TEST_P(IntegrationGpuGfx950Conv3dFold, MatchesTheReference)
     output->set_output(true);
 
     ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(
-        graph, hipdnn_data_sdk::utilities::engineNameToId(engineName(direction)), {}));
+        graph, hipdnn_data_sdk::utilities::engineNameToId(engineName(direction, _arch)), {}));
     GraphVerificationContext context(graph);
     // FP32 accumulation, then one FP16 store.
     ASSERT_NO_FATAL_FAILURE(registerValidator(context, output, 0.01F, 0.002F));
     verifyBuiltGraph(context, 41);
 }
 
+class IntegrationGpuGfx950Conv3dFold : public IntegrationGpuConv3dFold
+{
+protected:
+    IntegrationGpuGfx950Conv3dFold()
+        : IntegrationGpuConv3dFold("gfx950")
+    {
+    }
+};
+
+TEST_P(IntegrationGpuGfx950Conv3dFold, MatchesTheReference)
+{
+    matchesTheReference();
+}
+
+class IntegrationGpuGfx942Conv3dFold : public IntegrationGpuConv3dFold
+{
+protected:
+    IntegrationGpuGfx942Conv3dFold()
+        : IntegrationGpuConv3dFold("gfx942")
+    {
+    }
+};
+
+TEST_P(IntegrationGpuGfx942Conv3dFold, MatchesTheReference)
+{
+    matchesTheReference();
+}
+
 INSTANTIATE_TEST_SUITE_P(,
                          IntegrationGpuGfx950Conv3dFold,
                          ::testing::ValuesIn(foldCases()),
+                         caseName);
+
+INSTANTIATE_TEST_SUITE_P(,
+                         IntegrationGpuGfx942Conv3dFold,
+                         ::testing::ValuesIn(stemCases()),
                          caseName);
 
 } // namespace

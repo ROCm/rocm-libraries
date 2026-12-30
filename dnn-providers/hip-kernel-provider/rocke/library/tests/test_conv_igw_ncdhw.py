@@ -12,6 +12,7 @@ import pytest
 from builders.common.convolution3d_ncdhw_igw import (
     INSTANCES,
     INSTANCES_GFX942,
+    INSTANCES_GFX942_V2,
     INSTANCES_V2,
     Gfx950Conv3dIgwAotSpec,
     build_gfx950_conv3d_ncdhw_igw_aot,
@@ -37,7 +38,7 @@ _DESCRIPTORS = (
     / "src/engines/kernel_ingestor_engine/descriptors/rocKE"
 )
 _CATALOG = [("gfx950", label) for label in INSTANCES + INSTANCES_V2] + [
-    ("gfx942", label) for label in INSTANCES_GFX942
+    ("gfx942", label) for label in INSTANCES_GFX942 + INSTANCES_GFX942_V2
 ]
 
 # (instance, (N, C, K, Di, Hi, Wi, Z, Y, X, sD, sH), grid, threads, int kernargs, the fold's
@@ -154,6 +155,15 @@ LAUNCHES_GFX942 = (
         (26, 1, 1),
         (6615, 152),
     ),
+    (
+        "conv3d_igw-fp16-f3x7x7-s2x2-t3x64-k8x8-w2x2-a16-pg2-split-u16b256y4",
+        (2, 3, 65, 5, 55, 56, 3, 7, 7, 1, 2),
+        (2, 3, 48),
+        256,
+        (184800, 1019200, 5503680, 9, 65, 46200, 3080, 15400, 56, 254800, 784, 3920, 28, 2, 55, 28, 56, 28, 160, 5, 4, 4, 48, 2, 3, -1717986918, 3, 1, 2, 1, 2, 1431655766, 6, 1, 1, 1431655766, 3),
+        (56, 1, 1),
+        (28665, 48),
+    ),
 )
 # fmt: on
 
@@ -203,7 +213,11 @@ def test_builds(arch, label):
             ("single", "split", "single_v2", "split_v2"),
             INSTANCES + INSTANCES_V2,
         ),
-        ("gfx942", ("single", "split"), INSTANCES_GFX942),
+        (
+            "gfx942",
+            ("single", "split", "split_v2"),
+            INSTANCES_GFX942 + INSTANCES_GFX942_V2,
+        ),
     ),
 )
 def test_catalog_is_the_descriptors(arch, kinds, instances):

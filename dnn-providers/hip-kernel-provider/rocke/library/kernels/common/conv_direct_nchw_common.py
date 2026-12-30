@@ -213,9 +213,9 @@ assert 0 < OOB_BASE <= I32_MAX
 def nchw_operand_bytes(spec, problem, eb: int = 2) -> Tuple[int, int]:
     """``(A, D)`` bytes of a forward or dgrad binary built from ``spec`` and
     launched on ``problem`` (the forward problem): forward ``X`` / ``Y``, dgrad
-    ``dY`` / ``dX``."""
+    ``dY`` / ``dX``. A ``depth_taps`` binary's X holds each channel once."""
     p = problem
-    x = eb * p.N * p.total_c * p.H * p.W
+    x = eb * p.N * p.total_c * p.H * p.W // getattr(spec, "depth_taps", 1)
     y = eb * p.N * p.total_k * p.Ho * p.Wo
     return (y, x) if spec.a_is_dy else (x, y)
 

@@ -4,8 +4,9 @@
 """Write the native-NCDHW implicit-GEMM descriptors of the gfx950 or the gfx942
 backward-weight AOT engine.
 
-The catalog is ``INSTANCES`` and ``INSTANCES_V2`` (gfx950) or ``INSTANCES_GFX942`` of
-rocKE's ``builders/common/convolution3d_ncdhw_igw.py``; the bundle's name picks it.
+The catalog is ``INSTANCES`` and ``INSTANCES_V2`` (gfx950) or ``INSTANCES_GFX942`` and
+``INSTANCES_GFX942_V2`` of rocKE's ``builders/common/convolution3d_ncdhw_igw.py``; the
+bundle's name picks it.
 ``<bundle>_ncdhw_igw_{single,split}[_v2]_fp16.kdp.json`` (one launch, or the gradient launch
 and its fold) and the two kinds' ``.udd.json`` go into the bundle's root (small, kept in git). The
 metadata fields the engine's matchers do not read are ranking features, at the depthwise
@@ -115,7 +116,7 @@ def main() -> None:
     spec_fields = [f.name for f in dataclasses.fields(igw.Gfx950Conv3dIgwAotSpec)]
     catalog = {
         "gfx950": {"": igw.INSTANCES, "_v2": igw.INSTANCES_V2},
-        "gfx942": {"": igw.INSTANCES_GFX942},
+        "gfx942": {"": igw.INSTANCES_GFX942, "_v2": igw.INSTANCES_GFX942_V2},
     }[arch]
     packs: dict[tuple, list] = {
         (kind, version): [] for version in catalog for kind in ("single", "split")
@@ -129,6 +130,8 @@ def main() -> None:
         kind = "split" if spec.kernel_spec().split else "single"
         packs[kind, version].append(_kernel(bundle.name, neutral, spec, ordinal))
     for (kind, version), kernels in packs.items():
+        if not kernels:
+            continue
         name = f"hipkernel:{bundle.name}_ncdhw_igw_{kind}{version}_fp16"
         udd = {
             "version": "1.0",

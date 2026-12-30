@@ -7,7 +7,8 @@ the planes of NCDHW volumes, read and written in place, with the plane count in 
 One ``c_mask`` / ``w_tail`` binary then serves every channel count and width, also
 with ``split_c``, whose fp32 slabs are volumes too. Host checks run everywhere; the
 GPU checks compare against the float64 references of
-:mod:`tests._direct_nchw_numeric` and skip without a gfx950 device.
+:mod:`tests._direct_nchw_numeric` and skip without a gfx950 device (``depth_taps``:
+a gfx942 or a gfx950 one).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
     dgrad_4c_transposed_problem,
 )
+from kernels.common.conv_direct_nchw_common import nchw_operand_bytes
 from kernels.common.conv_direct_nchw_dgrad import (
     DirectNchwDgradSpec,
     build_direct_conv_nchw_dgrad,
@@ -121,6 +123,68 @@ def test_refusals():
     assert "volume" in _reason(
         replace(_dgrad(s2, split_c=2), volume=False, c_mask=False, w_tail=False)
     )
+
+
+def _stem(images, c, k, h, w, **kw):
+    """The 3 x 7 x 7 stem on ``c`` channels, as 7 x 7 on its (channel, tap) pairs."""
+    p = replace(_problem(images, 3 * c, k, h, w, 2), KH=7, KW=7, PAD=3)
+    knobs = dict(atom="32x32x8", tile_i=8, tile_j=32, tile_k=32, ck=8, lds_pad=0)
+    knobs.update(waves_m=1, waves_n=4, stage_group=4, volume=True, c_mask=True)
+    knobs.update(w_kcyx=True, depth_taps=3)
+    return DirectNchwFwdSpec(problem=p, **{**knobs, **kw})
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_depth_taps_reads_each_channel_once(arch):
+    spec = _stem(8, 3, 64, 28, 32)
+    assert is_valid_direct_nchw_fwd_spec(spec, arch) == (True, "ok")
+    assert spec.kernel_name().endswith("vol_zt3")
+    assert "zt" not in replace(spec, depth_taps=1).kernel_name()
+    assert nchw_operand_bytes(spec, spec.problem)[0] == 2 * 8 * 3 * 28 * 32
+    for kw, why in (
+        (dict(volume=False), "volume"),
+        (dict(c_mask=False), "c_mask"),
+        (dict(w_tail=True), "w_tail"),
+        (dict(depth_taps=2), "odd"),
+        (dict(depth_taps=5), "multiple"),
+    ):
+        ok, reason = is_valid_direct_nchw_fwd_spec(_stem(8, 3, 64, 28, 32, **kw), arch)
+        assert not ok and why in reason
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    GPU_ARCH not in ("gfx942", "gfx950"),
+    reason=f"needs gfx942 or gfx950 (got {GPU_ARCH!r})",
+)
+@pytest.mark.parametrize(
+    "n, planes, c, k, h, w", [(2, 5, 3, 64, 28, 32), (1, 1, 1, 45, 27, 24)]
+)
+def test_depth_taps_against_the_reference(n, planes, c, k, h, w):
+    from rocke import compile_kernel
+
+    spec = _stem(n * planes, c, k, h, w)
+    p = spec.problem
+    rng = np.random.default_rng(0)
+    x = stored_uniform(rng, (n, c, planes, h, w), "fp16")
+    weights = stored_uniform(rng, (k, 3 * c, 7, 7), "fp16")
+    # Channel 3 * i + t of image (volume, d) is plane d + t - 1 of channel i.
+    padded = np.pad(storage.decode(x, "fp16"), ((0, 0), (0, 0), (1, 1), (0, 0), (0, 0)))
+    taps = np.stack([padded[:, :, t : t + planes] for t in range(3)], axis=2)
+    images = taps.transpose(0, 3, 1, 2, 4, 5).reshape(p.N, 3 * c, h, w)
+    ref = nchw_fwd_reference(p, images, storage.decode(weights, "fp16"))
+    ref = ref.reshape(n, planes, *ref.shape[1:]).transpose(0, 2, 1, 3, 4)
+    out = DeviceArray(poisoned(ref.shape, "fp16"), "fp16")
+    launch_direct_kernel(
+        compile_kernel(build_direct_conv_nchw_fwd(spec, GPU_ARCH), arch=GPU_ARCH),
+        p,
+        (DeviceArray(x, "fp16"), DeviceArray(weights, "fp16"), out),
+        grid=spec.grid(),
+        block=(spec.threads_per_block, 1, 1),
+        dtype="fp16",
+        planes=planes,
+    )
+    assert peak_error(out.read(), ref, "fp16") < 5e-3
 
 
 # forward (F) or dgrad (B), volumes, planes, C, K, H, W, stride, knobs

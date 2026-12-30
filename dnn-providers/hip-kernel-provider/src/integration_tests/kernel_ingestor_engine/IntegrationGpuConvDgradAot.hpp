@@ -1290,7 +1290,8 @@ protected:
                 // They are named one by one, so an unknown variant still counts; the pack
                 // census (Test<Arch>ConvDgradAotPacks.cpp) lists every one of them.
                 if(kernel.variant == "ncdhw_dw" || kernel.variant == "ncdhw_ig"
-                   || kernel.variant == "ncdhw_ig2")
+                   || kernel.variant == "ncdhw_ig2"
+                   || kernel.name.find("_ncdhw_stem_") != std::string::npos)
                 {
                     continue;
                 }

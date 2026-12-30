@@ -47,6 +47,10 @@ const std::string VOLUME = "fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0
                            "ck=64-lds_pad=8-split_c=4-stage_group=4-tile_i=8-tile_j=16-tile_k=32-"
                            "volume=true-w_kcyx=true-w_tail=true-waves_m=2-waves_n=2-wave64-gfx950-"
                            "llvm24";
+const std::string DEPTH_TAPS
+    = "fwd-direct_nchw_fwd-fp16-2d-f7x7-p3x3-s2x2-d1x1-c0k0-atom=32x32x8-c_mask=true-ck=8-"
+      "depth_taps=3-lds_pad=0-stage_group=4-tile_i=8-tile_j=32-tile_k=32-volume=true-w_kcyx=true-"
+      "waves_m=1-waves_n=4-wave64-gfx942-llvm24";
 const std::string DEPTHWISE
     = "fwd-direct_nchw_dw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-dot2=true-planes=16-rows=4-"
       "tile_h=16-tile_w=56-vec=8-wave64-gfx950-llvm24";
@@ -173,6 +177,34 @@ TEST(TestConvNchwNativeGeometry, VolumeBinariesServeEveryWidth)
     }
     // Without c_mask the channels still fill whole chunks of every split.
     EXPECT_FALSE(native::fwdPlan(instance, problem3x3(8, 128, 64, 14, 1, 1)));
+}
+
+// depth_taps: the plan of the stacked images, over an X that holds each channel once.
+TEST(TestConvNchwNativeGeometry, DepthTapsGatherTheChannelsOfOneX)
+{
+    const auto instance = parsed(DEPTH_TAPS);
+    EXPECT_EQ(instance.depthTaps, 3);
+    const native::Problem p{16, 9, 64, 112, 112, 7, 7, 2, 2, 3, 3, 1, 1, 1};
+    const auto plan = native::fwdPlan(instance, p);
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_EQ(plan->convArgs[6], 9);
+    EXPECT_EQ(plan->convBytes[0], 2 * 16 * 3 * 112 * 112);
+    EXPECT_EQ(plan->graphBytes[0], plan->convBytes[0]);
+    EXPECT_EQ(plan->graphBytes[1], 2 * 64 * 9 * 49);
+    EXPECT_EQ(plan->conv.grid[0], 7 * 2 * 16 * 2);
+    // Channels that are no whole (channel, tap) pairs, and W off the kernel's reads.
+    EXPECT_FALSE(native::fwdPlan(instance, {16, 8, 64, 112, 112, 7, 7, 2, 2, 3, 3, 1, 1, 1}));
+    EXPECT_FALSE(native::fwdPlan(instance, {16, 9, 64, 112, 111, 7, 7, 2, 2, 3, 3, 1, 1, 1}));
+    // Taps need an odd count and a c_mask volume kernel.
+    for(const auto& [knob, other] : {std::pair<std::string, std::string>{"taps=3", "taps=2"},
+                                     {"-volume=true", ""},
+                                     {"-c_mask=true", ""},
+                                     {"-volume=true", "-volume=true-w_tail=true"}})
+    {
+        auto label = DEPTH_TAPS;
+        label.replace(label.find(knob), knob.size(), other);
+        EXPECT_FALSE(native::parseFwdInstance(label)) << label;
+    }
 }
 
 TEST(TestConvNchwNativeGeometry, DepthwiseGrids)
