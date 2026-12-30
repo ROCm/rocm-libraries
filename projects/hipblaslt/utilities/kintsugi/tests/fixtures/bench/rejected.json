@@ -1,0 +1,60 @@
+{
+  "device": {
+    "CUs": 32,
+    "gcnArchName": "gfx1201"
+  },
+  "hipblas_status": "HIPBLAS_STATUS_INVALID_VALUE",
+  "message": "getAlgosFromIndex rejected solution index 2147483647",
+  "problem": {
+    "a_type": "f16_r",
+    "activation_type": "none",
+    "alpha": 1,
+    "amaxD": 0,
+    "aux_type": "f16_r",
+    "b_type": "f16_r",
+    "batch_count": 1,
+    "beta": 0,
+    "bias_type": "non-supported type",
+    "bias_vector": 0,
+    "c_equal_d": 1,
+    "c_type": "f16_r",
+    "compute_type": "f32_r",
+    "d_type": "f16_r",
+    "flush": 0,
+    "function": "matmul",
+    "grouped_gemm": 0,
+    "icache_rotate": 0,
+    "k": 768,
+    "lda": 768,
+    "ldb": 768,
+    "ldc": 768,
+    "ldd": 768,
+    "m": 768,
+    "n": 77,
+    "rotating_buffer": 0,
+    "scaleA": 0,
+    "scaleB": 0,
+    "scaleC": 0,
+    "scaleD": 0,
+    "stride_a": 589824,
+    "stride_b": 59136,
+    "stride_c": 59136,
+    "stride_d": 59136,
+    "swizzle_a": 0,
+    "swizzle_b": 0,
+    "transA": "N",
+    "transB": "N",
+    "uniform_summation_order": 0,
+    "workspace": 268435456
+  },
+  "requested": {
+    "splitk": [
+      0
+    ],
+    "wgm": [
+      0
+    ]
+  },
+  "schema": "hipblaslt-bench/1",
+  "status": "error"
+}

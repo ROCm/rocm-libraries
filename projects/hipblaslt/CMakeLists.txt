@@ -812,6 +812,53 @@ if(HIPBLASLT_ENABLE_CLIENT)
         COMPONENT benchmarks
     )
 
+    rocm_install(
+        PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/utilities/kintsugi/hipblaslt-kintsugi"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        COMPONENT benchmarks
+    )
+    rocm_install(
+        DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/utilities/kintsugi"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt"
+        COMPONENT benchmarks
+        FILES_MATCHING PATTERN "*.py" PATTERN "mock_timings.json" PATTERN "shipped_patterns.json"
+        PATTERN "default_methodology.json"
+        PATTERN "mx_api.json" PATTERN "runtime_policy.json"
+        PATTERN "graph.js" PATTERN "graph.css"
+        PATTERN "space.js" PATTERN "space.css"
+        PATTERN "tests" EXCLUDE
+        PATTERN "__pycache__" EXCLUDE
+        PATTERN "scripts" EXCLUDE
+        PATTERN "docs" EXCLUDE
+        PATTERN ".*" EXCLUDE
+    )
+    # The table loader, the edit identity and the UID codec let the stages that
+    # start from a saved plan or report run without the generator. Omit package
+    # initializers so a full TensileLite takes precedence.
+    rocm_install(
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/SolutionIdGen.py"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt/tensilelite"
+        COMPONENT benchmarks
+    )
+    rocm_install(
+        FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/parameters.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/schema.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/tunable_parameters.json"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt/tensilelite/Kintsugi"
+        COMPONENT benchmarks
+    )
+    # The kintsugi.space/1 contract and its evidence validator import only the standard
+    # library. The installed reader and page exporter need both to read and check a
+    # parameter-space document.
+    rocm_install(
+        FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/space/schema.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite/tensilelite/Kintsugi/space/evidence.py"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt/tensilelite/Kintsugi/space"
+        COMPONENT benchmarks
+    )
+
     # Race check run under CPU rocjitsu by TheRock's hipblaslt-rocjitsu-race
     # test; it locates the ROCm installation from this install location.
     # rocjitsu is Linux-only.

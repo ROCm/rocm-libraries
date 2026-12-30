@@ -1,0 +1,361 @@
+{
+  "arch": "gfx1201",
+  "backends": {
+    "origami-analytical": {
+      "kind": "analytical"
+    }
+  },
+  "candidates": [
+    {
+      "edit": {
+        "active_signature": "ab29bafe5237714fd1e77201fecbde3fed11b99741dd8f1ef5e779446a873346",
+        "code_object_sha256": null,
+        "derived_changes": {
+          "WorkspaceCheck": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ]
+        },
+        "direction": "removal",
+        "exact_index": 0,
+        "from": 2,
+        "id": "d9253c61522aa0e7cfde9fb2f49a5e70814587752a50f789e68ed2b6ff4a130c",
+        "kernel_name": "ExampleKernel0",
+        "legal": true,
+        "param": "GlobalSplitU",
+        "problem": {
+          "batch": 1,
+          "k": 4096,
+          "m": 256,
+          "n": 512
+        },
+        "reject_reasons": [],
+        "runtime_expressible": true,
+        "solution_id": "0u1",
+        "solution_index": 0,
+        "solution_name": "ExampleSolution0",
+        "to": 1
+      },
+      "excluded": null,
+      "expected_backend": "origami-analytical",
+      "expected_delta_pct": -6,
+      "predictions": [
+        {
+          "backend": "origami-analytical",
+          "base_us": 100,
+          "detail": "Synthetic example",
+          "edit_us": 94,
+          "predicted_delta_pct": -6,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "edit": {
+        "active_signature": "ab29bafe5237714fd1e77201fecbde3fed11b99741dd8f1ef5e779446a873346",
+        "code_object_sha256": null,
+        "derived_changes": {},
+        "direction": "change",
+        "exact_index": 0,
+        "from": 8,
+        "id": "735c6f9b3a879c79bdd5c4d2d3b40b975c2d9f4666902814956cab1e95e8e474",
+        "kernel_name": "ExampleKernel0",
+        "legal": true,
+        "param": "WorkGroupMapping",
+        "problem": {
+          "batch": 1,
+          "k": 4096,
+          "m": 256,
+          "n": 512
+        },
+        "reject_reasons": [],
+        "runtime_expressible": true,
+        "solution_id": "0u1",
+        "solution_index": 0,
+        "solution_name": "ExampleSolution0",
+        "to": 1
+      },
+      "excluded": null,
+      "expected_backend": "origami-analytical",
+      "expected_delta_pct": 4,
+      "predictions": [
+        {
+          "backend": "origami-analytical",
+          "base_us": 100,
+          "detail": "Synthetic example",
+          "edit_us": 104,
+          "predicted_delta_pct": 4,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "edit": {
+        "active_signature": "85971e3eed8eef186b8fde058ed61fede2e1c218b3aa53681e61c19731d79b52",
+        "code_object_sha256": null,
+        "derived_changes": {
+          "WorkspaceCheck": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ]
+        },
+        "direction": "removal",
+        "exact_index": 1,
+        "from": 2,
+        "id": "fda392e673f288cc1a65fdb991c713bd3bb361bc1908b5aabff2ed83bb35034b",
+        "kernel_name": "ExampleKernel1",
+        "legal": true,
+        "param": "GlobalSplitU",
+        "problem": {
+          "batch": 1,
+          "k": 4096,
+          "m": 512,
+          "n": 256
+        },
+        "reject_reasons": [],
+        "runtime_expressible": true,
+        "solution_id": "0u2",
+        "solution_index": 1,
+        "solution_name": "ExampleSolution1",
+        "to": 1
+      },
+      "excluded": null,
+      "expected_backend": "origami-analytical",
+      "expected_delta_pct": -2,
+      "predictions": [
+        {
+          "backend": "origami-analytical",
+          "base_us": 100,
+          "detail": "Synthetic example",
+          "edit_us": 98,
+          "predicted_delta_pct": -2,
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "edit": {
+        "active_signature": "85971e3eed8eef186b8fde058ed61fede2e1c218b3aa53681e61c19731d79b52",
+        "code_object_sha256": null,
+        "derived_changes": {},
+        "direction": "change",
+        "exact_index": 1,
+        "from": 8,
+        "id": "867a8f7dd87195c3bbbab3196387c288e643780e00489f58f47ec7a1d3cc9e84",
+        "kernel_name": "ExampleKernel1",
+        "legal": false,
+        "param": "WorkGroupMapping",
+        "problem": {
+          "batch": 1,
+          "k": 4096,
+          "m": 512,
+          "n": 256
+        },
+        "reject_reasons": [
+          "This example kernel does not support the requested mapping."
+        ],
+        "runtime_expressible": true,
+        "solution_id": "0u2",
+        "solution_index": 1,
+        "solution_name": "ExampleSolution1",
+        "to": 1
+      },
+      "excluded": "illegal",
+      "expected_backend": null,
+      "expected_delta_pct": null,
+      "predictions": [
+        {
+          "backend": "origami-analytical",
+          "base_us": null,
+          "detail": "Rejected edit",
+          "edit_us": null,
+          "predicted_delta_pct": null,
+          "status": "unsupported"
+        }
+      ]
+    }
+  ],
+  "compute_units": null,
+  "environment": null,
+  "equivalence": [],
+  "exit_code": 0,
+  "exported": [],
+  "include_additions": false,
+  "limit": null,
+  "measurements": [
+    {
+      "baseline_median_us": 100.0,
+      "bitwise_ok": null,
+      "decision": "win",
+      "detail": null,
+      "dispersion_log": 0.010870046831094509,
+      "edit_id": "d9253c61522aa0e7cfde9fb2f49a5e70814587752a50f789e68ed2b6ff4a130c",
+      "edited_median_us": 92.0,
+      "ln_ratio": -0.08338160893905101,
+      "max_spread_pct": 5.0,
+      "noise_floor_pct": 1.0,
+      "pairs_us": [
+        {
+          "baseline": 100.0,
+          "edited": 91.0
+        },
+        {
+          "baseline": 100.0,
+          "edited": 92.0
+        },
+        {
+          "baseline": 100.0,
+          "edited": 93.0
+        }
+      ],
+      "relaunches": 0,
+      "repeats": 3,
+      "schema": "kintsugi.measurement/1",
+      "sd_log": {
+        "baseline": 0.0,
+        "edited": 0.010870046831094509
+      },
+      "timing_status": {
+        "converged": 0,
+        "noisy": 0,
+        "stable": 0
+      },
+      "verifier": "fixture"
+    },
+    {
+      "baseline_median_us": 100.0,
+      "bitwise_ok": null,
+      "decision": "unresolved",
+      "detail": null,
+      "dispersion_log": 0.010020417362111216,
+      "edit_id": "fda392e673f288cc1a65fdb991c713bd3bb361bc1908b5aabff2ed83bb35034b",
+      "edited_median_us": 99.8,
+      "ln_ratio": -0.0020020026706730793,
+      "max_spread_pct": 5.0,
+      "noise_floor_pct": 1.0,
+      "pairs_us": [
+        {
+          "baseline": 100.0,
+          "edited": 98.8
+        },
+        {
+          "baseline": 100.0,
+          "edited": 99.8
+        },
+        {
+          "baseline": 100.0,
+          "edited": 100.8
+        }
+      ],
+      "relaunches": 0,
+      "repeats": 3,
+      "schema": "kintsugi.measurement/1",
+      "sd_log": {
+        "baseline": 0.0,
+        "edited": 0.010020417362111216
+      },
+      "timing_status": {
+        "converged": 0,
+        "noisy": 0,
+        "stable": 0
+      },
+      "verifier": "fixture"
+    },
+    {
+      "baseline_median_us": 100.0,
+      "bitwise_ok": null,
+      "decision": "loss",
+      "detail": null,
+      "dispersion_log": 0.018520900509542377,
+      "edit_id": "735c6f9b3a879c79bdd5c4d2d3b40b975c2d9f4666902814956cab1e95e8e474",
+      "edited_median_us": 108.0,
+      "ln_ratio": 0.0769610411361284,
+      "max_spread_pct": 5.0,
+      "noise_floor_pct": 1.0,
+      "pairs_us": [
+        {
+          "baseline": 100.0,
+          "edited": 106.0
+        },
+        {
+          "baseline": 100.0,
+          "edited": 108.0
+        },
+        {
+          "baseline": 100.0,
+          "edited": 110.0
+        }
+      ],
+      "relaunches": 0,
+      "repeats": 3,
+      "schema": "kintsugi.measurement/1",
+      "sd_log": {
+        "baseline": 0.0,
+        "edited": 0.018520900509542377
+      },
+      "timing_status": {
+        "converged": 0,
+        "noisy": 0,
+        "stable": 0
+      },
+      "verifier": "fixture"
+    }
+  ],
+  "noise_floor_pct": 1.0,
+  "plan_sha256": "d25b12decdd0b1ff310b08026920de959ce4b83e17185b3047bcbe1a7e6a8f70",
+  "prediction_provenance": {
+    "edit_id_scheme": "logic-row-v1",
+    "hardware": {
+      "arch": "gfx1201"
+    },
+    "input_sha256": "f3b7e55b2ce6c5eec168fea1451f0a22eac7cc7a786070881f44e7a719db5169",
+    "logic_sha256": "7d54d9547e605972eab1f5b41feb4aff4de94609a40a331b5d578180e622f88b",
+    "origami_source_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "requested_backends": [
+      "origami-analytical"
+    ],
+    "scorer_source_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tensilelite_git": "0000000000000000000000000000000000000000"
+  },
+  "problem_type": {
+    "ComputeDataType": "S",
+    "DataType": "H",
+    "DestDataType": "H",
+    "TransposeA": false,
+    "TransposeB": false
+  },
+  "queue": [
+    "d9253c61522aa0e7cfde9fb2f49a5e70814587752a50f789e68ed2b6ff4a130c",
+    "fda392e673f288cc1a65fdb991c713bd3bb361bc1908b5aabff2ed83bb35034b",
+    "735c6f9b3a879c79bdd5c4d2d3b40b975c2d9f4666902814956cab1e95e8e474"
+  ],
+  "report_sha256": "ca9030d84d7d8cd4a977e3ef996ea3bea516b694bb57a6b712768386bf2261a9",
+  "schema": "kintsugi.report/1",
+  "source": {
+    "edit_id_scheme": "logic-row-v1",
+    "legality_scope": "generator_only",
+    "library_type": "Equality",
+    "logic_file": "fixtures/Synthetic_Equality.yaml",
+    "logic_sha256": "7d54d9547e605972eab1f5b41feb4aff4de94609a40a331b5d578180e622f88b",
+    "tensilelite_dirty": false,
+    "tensilelite_git": "0000000000000000000000000000000000000000"
+  },
+  "unresolved": [],
+  "verifier": "fixture"
+}
