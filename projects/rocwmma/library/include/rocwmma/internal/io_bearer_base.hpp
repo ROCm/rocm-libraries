@@ -82,6 +82,7 @@ namespace rocwmma
         //! @tparam Coord2d The type of the given 2d coordinate object
         //! @tparam ExternDataPtrT The type of the pointer given by the user, or of a pointer-like
         //! data source (see OpaqueFill)
+        //! @param dataPtr Address of the element at baseOffset2d (not of the tile origin)
         //! @note This class is used for both load / store transactions, so the ExternDataPtrT
         //! is intended to be opaque on the const-ness.
         template <size_t Depth = 0, typename BufferT, typename Coord2d, typename ExternDataPtrT>

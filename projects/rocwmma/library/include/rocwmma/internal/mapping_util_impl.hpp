@@ -140,12 +140,15 @@ namespace rocwmma
         }
 
         template <typename DataOrientation>
-        ROCWMMA_DEVICE constexpr inline auto
+        ROCWMMA_DEVICE constexpr inline uint64_t
             DataSpace<DataOrientation>::fromMatrixCoord(MatrixCoordT const& matrixCoord,
                                                         uint32_t            leadingDim)
         {
-            // 1D data element offset transform
-            return get<MajorIndex>(matrixCoord) * leadingDim + get<MinorIndex>(matrixCoord);
+            // 1D data element offset transform.
+            // Widen before multiplying: the product wraps in 32 bits once
+            // major * leadingDim + minor >= 2^32.
+            return static_cast<uint64_t>(get<MajorIndex>(matrixCoord)) * leadingDim
+                   + get<MinorIndex>(matrixCoord);
         }
 
     } // namespace detail
@@ -255,7 +258,7 @@ namespace rocwmma
     }
 
     template <uint32_t BlockHeight, uint32_t BlockWidth, typename DataT, typename DataLayout>
-    ROCWMMA_DEVICE inline uint32_t
+    ROCWMMA_DEVICE inline uint64_t
         MappingUtil<BlockHeight, BlockWidth, DataT, DataLayout>::dataOffset(
             MatrixCoordT const& matrixCoord, uint32_t ldm)
     {

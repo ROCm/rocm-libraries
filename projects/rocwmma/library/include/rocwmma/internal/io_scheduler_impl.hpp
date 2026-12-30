@@ -43,8 +43,8 @@ namespace rocwmma
         template <uint32_t TBlockX, uint32_t TBlockY>
         constexpr /* static */ inline auto RowMajor2d<TBlockX, TBlockY>::waveIndex()
         {
-            return DataSpace::fromMatrixCoord(WaveSpace::localWaveCoord(),
-                                              get<1>(WaveSpace::workgroupDim()));
+            return static_cast<uint32_t>(DataSpace::fromMatrixCoord(
+                WaveSpace::localWaveCoord(), get<1>(WaveSpace::workgroupDim())));
         }
 
         template <uint32_t TBlockX, uint32_t TBlockY>
@@ -56,8 +56,8 @@ namespace rocwmma
         template <uint32_t TBlockX, uint32_t TBlockY>
         constexpr /* static */ inline auto ColMajor2d<TBlockX, TBlockY>::waveIndex()
         {
-            return DataSpace::fromMatrixCoord(WaveSpace::localWaveCoord(),
-                                              get<0>(WaveSpace::workgroupDim()));
+            return static_cast<uint32_t>(DataSpace::fromMatrixCoord(
+                WaveSpace::localWaveCoord(), get<0>(WaveSpace::workgroupDim())));
         }
 
         template <uint32_t TBlockX, uint32_t TBlockY>
@@ -93,12 +93,14 @@ namespace rocwmma
         template <uint32_t TBlockX, uint32_t TBlockY, uint32_t WaveIdx /*= 0u*/>
         constexpr /* static */ inline auto Single<TBlockX, TBlockY, WaveIdx>::waveIndex()
         {
-            // Default as row-major id
-            auto RIdx = DataSpace::fromMatrixCoord(WaveSpace::localWaveCoord(),
-                                                   get<1>(WaveSpace::workgroupDim()));
+            // Hardware wave order: x + y * WaveCountX, which is the flat thread id
+            // divided by the wave size. With DataSpace<col_major>, the leading
+            // dimension must be the wave count in X.
+            auto WIdx = static_cast<uint32_t>(DataSpace::fromMatrixCoord(
+                WaveSpace::localWaveCoord(), get<0>(WaveSpace::workgroupDim())));
 
             // Reset the WaveIdx to origin, any waves > 0 will be clipped
-            return static_cast<uint32_t>(RIdx - WaveIdx);
+            return WIdx - WaveIdx;
         }
 
         template <uint32_t TBlockX, uint32_t TBlockY, uint32_t WaveIdx /*= 0u*/>
