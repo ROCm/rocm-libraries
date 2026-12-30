@@ -11,6 +11,7 @@
 #include "ck_tile/ops/fmha/block/block_fmha_lse_max_logits.hpp"
 #include "ck_tile/ops/fmha/block/variants.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_fwd_kernel_path_markers.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_tdm_sched_config.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_output.hpp"
 #include "ck_tile/ops/fmha/pipeline/tile_fmha_traits.hpp"
 #include "ck_tile/ops/fmha/kernel/fmha_fwd_workgroup_mapping.hpp"
@@ -4412,7 +4413,7 @@ struct FmhaFwdKernel
                 constexpr bool kQScaleOnScores =
                     kTakesQuantScaleArgs &&
                     (kBlockQScale || (kMergeNumHeadGroupsSeqLenQ && kPerHeadQScale));
-                const float scale_s = [&]() {
+                const float folded_scale_s = [&]() {
                     if constexpr(kQScaleOnScores && kPerHeadQScale)
                         return kargs.scale_s * reinterpret_cast<const float*>(
                                                    kargs.k_descale_ptr)[descale_offset_k];
@@ -4420,6 +4421,12 @@ struct FmhaFwdKernel
                         return kargs.scale_s;
                     else
                         return GetSoftmaxScale(kargs, descale_offset_q, descale_offset_k, i_m0);
+                }();
+                const float scale_s = [&]() {
+                    if constexpr(sizeof(QDataType) == 1)
+                        return ck_tile::max(folded_scale_s, detail::kFmhaFp8MinScale);
+                    else
+                        return folded_scale_s;
                 }();
                 // Merged rows read their sinks per head in the pipeline; a finite value marks one.
                 const float sink_value =

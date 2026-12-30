@@ -2714,7 +2714,8 @@ struct DirectCase
     int bss_kv_value        = 32;  // keys per distinct K/V descale value
     int max_seqlen_q        = -1;
     int lse_head_pad        = 0;
-    std::vector<float> sink; // one logit per query head; empty for none
+    float scale_s           = -1.f; // negative: 1/sqrt(hdim_q)
+    std::vector<float> sink;        // one logit per query head; empty for none
 };
 
 struct DirectResult
@@ -2783,6 +2784,7 @@ DirectResult RunDirect(const DirectCase& c)
     lse_buf.SetZero();
 
     const mask_info mask = mask_info::decode(c.mask, sq, sk);
+    const float scale_s  = c.scale_s < 0.f ? 1.f / std::sqrt(static_cast<float>(dq)) : c.scale_s;
     DirectResult r;
     fmha_fwd_args a{};
     a.selected_kernel_name   = &r.kernel;
@@ -2804,7 +2806,7 @@ DirectResult RunDirect(const DirectCase& c)
     a.nhead_q                = h;
     a.nhead_k                = hk;
     a.num_head_q_total       = h;
-    a.scale_s                = 1.f / std::sqrt(static_cast<float>(dq));
+    a.scale_s                = scale_s;
     a.stride_q               = dq;
     a.stride_k               = dq;
     a.stride_v               = dv;
@@ -3101,6 +3103,59 @@ TEST_P(QuantScaleSinkNonFinite, DataTypeConfig)
             }
         }
     }
+}
+
+// A score scale of 0 makes every score 0, like one that is too small to matter: attention is
+// uniform over the unmasked keys, next to the sink logit when there is one.
+class QuantScaleZeroScale
+    : public TestWithParam<std::tuple<std::tuple<int, int>,
+                                      quant_scale_enum,
+                                      std::tuple<int, int, int, int, std::string>,
+                                      bool>>
+{
+};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(QuantScaleZeroScale);
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         QuantScaleZeroScale,
+                         Combine(ValuesIn(kDirectHdims),
+                                 Values(quant_scale_enum::no_scale,
+                                        quant_scale_enum::pertensor,
+                                        quant_scale_enum::perhead,
+                                        quant_scale_enum::blockscale),
+                                 // batch, nhead, nhead_k, seqlen_q, mask
+                                 Values(std::tuple{2, 2, 1, 200, "0"},        // tiled
+                                        std::tuple{2, 2, 1, 200, "b:128,30"}, // tiled, masked
+                                        std::tuple{2, 8, 2, 1, "0"},          // one-wavefront
+                                        std::tuple{1, 16, 2, 8, "0"}),        // merged-GQA
+                                 Bool()));                                    // sink logit
+
+TEST_P(QuantScaleZeroScale, DataTypeConfig)
+{
+    if(!ck_tile::is_gfx125_supported())
+        GTEST_SKIP() << "qr_tdm_fp8_sched is gfx125x only";
+    auto [hdims, qscale, dims, sink] = GetParam();
+    DirectCase c;
+    std::tie(c.hdim_q, c.hdim_v) = hdims;
+    SKIP_IF_HDIM_NOT_BUILT(c.hdim_q);
+    std::tie(c.batch, c.nhead, c.nhead_k, c.seqlen_q, c.mask) = dims;
+    c.seqlen_k                                                = 300;
+    c.qscale                                                  = qscale;
+    // logits near log(seqlen_k), so the sink and the keys share the row
+    for(int i = 0; sink && i < c.nhead; ++i)
+        c.sink.push_back(4.5f + 0.25f * static_cast<float>(i));
+    c.scale_s       = 0.f;
+    const auto zero = RunDirect(c);
+    c.scale_s       = 1e-12f;
+    const auto tiny = RunDirect(c);
+    ASSERT_GE(zero.rc, 0) << zero.kernel;
+    ExpectFp8Pipeline(c.hdim_q, zero.kernel, true);
+    EXPECT_EQ(zero.kernel, tiny.kernel);
+    const auto [max_abs, max_rel] = MaxDiff(zero.o, tiny.o);
+    EXPECT_TRUE(NearlyEqual(zero.o, tiny.o, 1e-2f, 1e-4f))
+        << "O[0] " << zero.o[0] << " vs " << tiny.o[0] << ", max_abs_diff " << max_abs << ": "
+        << zero.kernel;
+    EXPECT_TRUE(std::any_of(zero.o.begin(), zero.o.end(), [](float x) { return x != 0.f; }));
 }
 
 // MX dispatch on zero data: unfoldable Q scale strides and group mode without V scale starts.
