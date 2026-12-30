@@ -23,6 +23,7 @@
 
 #include <roc/hostnumerics/generation.hpp>
 
+#include "detail/generation_chunks.hpp"
 #include "detail/generation_primitives.hpp"
 #include "detail/generation_values.hpp"
 #include "detail/layout_analysis.hpp"
@@ -474,42 +475,15 @@ struct GenerationRecipeAccess {
                category == ScalarCategory::UnsignedInteger;
     }
 
-    template <typename EncodedValue>
-    static bool generateContiguousPacked(const Tensor& destination, EncodedValue&& encodedValue) {
-        const uint16_t bits = scalarTypeInfo(destination.type()).storageBits;
-        if (destination.layout().offset() != 0) return false;
-
-        const size_t elementsPerGroup = scalarElementGroupSize(destination.type());
-        const size_t bytesPerGroup = elementsPerGroup * bits / 8;
-        const size_t elementCount = destination.elementCount();
-        const size_t fullGroupCount = elementCount / elementsPerGroup;
-        const uint32_t valueMask = (uint32_t{1} << bits) - 1U;
-        const auto storage = destination.rawEncodedBackingStorage();
-
-        forEachParallelIndex(fullGroupCount, elementCount, true, 4096, [&](size_t groupIndex) {
-            uint32_t packed = 0;
-            const size_t firstElement = groupIndex * elementsPerGroup;
-            for (size_t element = 0; element < elementsPerGroup; ++element)
-                packed |= (static_cast<uint32_t>(encodedValue(firstElement + element)) & valueMask)
-                          << (element * bits);
-            for (size_t byte = 0; byte < bytesPerGroup; ++byte)
-                storage[groupIndex * bytesPerGroup + byte] =
-                    static_cast<std::byte>((packed >> (byte * 8)) & 0xffU);
-        });
-
-        for (size_t logicalIndex = fullGroupCount * elementsPerGroup; logicalIndex < elementCount;
-             ++logicalIndex)
-            preparedWritePackedBits(storage, logicalIndex * bits, bits,
-                                    static_cast<uint32_t>(encodedValue(logicalIndex)));
-        return true;
-    }
-
     template <typename Tag, typename EncodedValue>
     static bool generateContiguousEncodedValues(const Tensor& destination,
                                                 EncodedValue&& encodedValue) {
         using Storage = typename Tag::Storage;
         if constexpr (std::is_void_v<Storage>) {
-            return generateContiguousPacked(destination, std::forward<EncodedValue>(encodedValue));
+            if (destination.layout().offset() != 0) return false;
+            packCodes<Tag::type>(destination.rawEncodedBackingStorage(), destination.elementCount(),
+                                 encodedValue);
+            return true;
         } else {
             const auto storage = destination.rawEncodedBackingStorage();
             const size_t byteOffset =
@@ -683,8 +657,6 @@ struct GenerationRecipeAccess {
     template <typename Element>
     using ChunkEncoder = void (*)(std::span<std::byte>, size_t, std::span<const Element>);
 
-    static constexpr size_t generationChunkSize = 1024;
-
     // Encodes `values` as elements [firstElement, firstElement + values.size()) of storage
     // that starts at element zero. A chunk starts at a multiple of generationChunkSize, so only
     // the final chunk can end inside a packed group.
@@ -694,28 +666,9 @@ struct GenerationRecipeAccess {
         using Storage = typename Tag::Storage;
         const auto options = operationStoreOptions(Tag::type);
         if constexpr (std::is_void_v<Storage>) {
-            constexpr uint16_t bits = scalarTypeInfo(Tag::type).storageBits;
-            constexpr size_t elementsPerGroup = scalarElementGroupSize(Tag::type);
-            constexpr size_t bytesPerGroup = elementsPerGroup * bits / 8;
-            constexpr uint32_t valueMask = (uint32_t{1} << bits) - 1U;
-            static_assert(generationChunkSize % elementsPerGroup == 0);
-            const size_t fullGroupCount = values.size() / elementsPerGroup;
-            for (size_t group = 0; group < fullGroupCount; ++group) {
-                uint32_t packed = 0;
-                for (size_t element = 0; element < elementsPerGroup; ++element)
-                    packed |= (static_cast<uint32_t>(encodeTensorScalarCode<Tag>(
-                                   values[group * elementsPerGroup + element], options)) &
-                               valueMask)
-                              << (element * bits);
-                const size_t firstByte = (firstElement / elementsPerGroup + group) * bytesPerGroup;
-                for (size_t byte = 0; byte < bytesPerGroup; ++byte)
-                    elements[firstByte + byte] =
-                        static_cast<std::byte>((packed >> (byte * 8)) & 0xffU);
-            }
-            for (size_t index = fullGroupCount * elementsPerGroup; index < values.size(); ++index)
-                preparedWritePackedBits(
-                    elements, (firstElement + index) * bits, bits,
-                    static_cast<uint32_t>(encodeTensorScalarCode<Tag>(values[index], options)));
+            packGenerationChunk<Tag::type>(
+                elements, firstElement, values.size(),
+                [&](size_t index) { return encodeTensorScalarCode<Tag>(values[index], options); });
         } else {
             auto* output = reinterpret_cast<Storage*>(elements.data()) + firstElement;
             for (size_t index = 0; index < values.size(); ++index)
@@ -765,12 +718,8 @@ struct GenerationRecipeAccess {
         const auto elements = contiguousElementStorage(destination);
         if (!elements) return false;
         const ChunkEncoder<Element> encode = chunkEncoder<Element>(destination.type());
-        const size_t elementCount = destination.elementCount();
-        const size_t chunkCount = (elementCount + generationChunkSize - 1) / generationChunkSize;
-        forEachParallelIndex(chunkCount, elementCount, true, 4096, [&](size_t chunk) {
+        forEachGenerationChunk(destination.elementCount(), [&](size_t firstElement, size_t count) {
             std::array<Element, generationChunkSize> values;
-            const size_t firstElement = chunk * generationChunkSize;
-            const size_t count = std::min(generationChunkSize, elementCount - firstElement);
             for (size_t index = 0; index < count; ++index)
                 values[index] = valueAt(firstElement + index);
             encode(*elements, firstElement, std::span<const Element>(values.data(), count));

@@ -17,10 +17,10 @@
 #include <roc/hostnumerics/mx.hpp>
 
 #include "detail/checked_arithmetic.hpp"
+#include "detail/generation_chunks.hpp"
 #include "detail/generation_primitives.hpp"
 #include "detail/generation_recipe_access.hpp"
 #include "detail/generation_values.hpp"
-#include "detail/mx_packing.hpp"
 #include "detail/operation_conversion.hpp"
 #include "detail/scale_blocking.hpp"
 #include "detail/small_float_dispatch.hpp"
@@ -38,6 +38,11 @@ struct MxStorage {
     Layout dataLayout;
     size_t physicalElements;
     ScaleBlocking blocking;
+
+    Tensor allocateData(ScalarType type) const {
+        Tensor backing(type, Shape{physicalElements});
+        return backing.shareStorageWithLayout(dataLayout);
+    }
 };
 
 bool isSupportedDataType(ScalarType type) {
@@ -195,9 +200,9 @@ uint8_t constrainDataRawToInterval(ScalarType dataType, uint8_t raw, double scal
         "MX bounded interval contains no representable value at the selected block scale.");
 }
 
-std::vector<std::byte> generateQuantized(const MxStorage& storage, const GenerationRecipe& recipe,
-                                         const Permutation& order,
-                                         const MxGenerationOptions& options, Tensor& scales) {
+void generateQuantized(const MxStorage& storage, const GenerationRecipe& recipe,
+                       const Permutation& order, const MxGenerationOptions& options, Tensor& scales,
+                       std::span<std::byte> codes) {
     const auto& shape = storage.dataLayout.shape();
     const auto& blocking = storage.blocking;
     const size_t leadingDimension = static_cast<size_t>(storage.dataLayout.stride(1));
@@ -215,7 +220,6 @@ std::vector<std::byte> generateQuantized(const MxStorage& storage, const Generat
     const auto dataValues = range ? decodedDataValues(options.dataType) : std::vector<double>{};
     const double maximumDataValue = detail::typeMaximum(options.dataType).asDouble();
     const auto scaleRawValues = scales.rawEncodedBackingStorage();
-    std::vector<uint8_t> dataRawValues(storage.physicalElements, 0);
 
     auto generateRange = [&](size_t firstScaleIndex, size_t endScaleIndex) {
         std::vector<double> blockValues(
@@ -260,15 +264,13 @@ std::vector<std::byte> generateQuantized(const MxStorage& storage, const Generat
                 if (range)
                     dataRaw = constrainDataRawToInterval(options.dataType, dataRaw, scaleValue,
                                                          range->lower, range->upper, dataValues);
-                dataRawValues[physicalIndex] = dataRaw;
+                codes[physicalIndex] = static_cast<std::byte>(dataRaw);
             }
         }
     };
 
-    const int threadCount = detail::operationThreadCount(storage.physicalElements, 4096);
+    const int threadCount = detail::operationThreadCount(codes.size(), 4096);
     forEachScaleRange(blocking.scaleCount, threadCount, generateRange);
-    return detail::packRawValues(dataRawValues, scalarTypeInfo(options.dataType).storageBits,
-                                 threadCount);
 }
 
 MxStorage describeStorage(const Shape& shape, ScalarType dataType, ScalarType scaleType,
@@ -296,9 +298,8 @@ MxTensor MxTensor::allocate(Shape shape, ScalarType dataType, ScalarType scaleTy
                             size_t blockSize) {
     auto storage =
         describeStorage(shape, dataType, scaleType, leadingDimension, blockAxis, blockSize);
-    Tensor backing(dataType, Shape{storage.physicalElements});
-    return {backing.shareStorageWithLayout(std::move(storage.dataLayout)),
-            Tensor(scaleType, storage.blocking.mxScaleShape()), blockAxis, blockSize};
+    return {storage.allocateData(dataType), Tensor(scaleType, storage.blocking.mxScaleShape()),
+            blockAxis, blockSize};
 }
 
 MxTensor generateMx(const Shape& shape, const GenerationRecipe& recipe, const Permutation& order,
@@ -318,16 +319,23 @@ MxTensor generateMx(const Shape& shape, const GenerationRecipe& recipe, const Pe
         throw std::runtime_error("Cannot derive MX scales from raw storage codes.");
 
     Tensor scales = makeScales(options, storage.blocking.mxScaleShape(), recipe.seed());
+    Tensor data = storage.allocateData(options.dataType);
     if (recipe.isRaw()) {
-        Tensor backing(options.dataType, Shape{storage.physicalElements});
-        Tensor data = backing.shareStorageWithLayout(std::move(storage.dataLayout));
         generate(data, recipe, order);
-        return {std::move(data), std::move(scales), options.blockAxis, options.blockSize};
+    } else {
+        const auto output = data.rawEncodedBackingStorage();
+        detail::visitSmallFloatType(options.dataType, [&]<ScalarType Type>() {
+            if constexpr (scalarElementGroupSize(Type) == 1) {
+                generateQuantized(storage, recipe, order, options, scales, output);
+            } else {
+                // Blocks can share a packed byte. Generate one byte per element in
+                // parallel, then pack complete groups.
+                std::vector<std::byte> codes(storage.physicalElements);
+                generateQuantized(storage, recipe, order, options, scales, codes);
+                detail::packCodes<Type>(output, codes.size(), [&](size_t i) { return codes[i]; });
+            }
+        });
     }
-
-    auto codes = generateQuantized(storage, recipe, order, options, scales);
-    Tensor data = Tensor::takeOwnershipOfEncodedBackingStorage(
-        options.dataType, std::move(storage.dataLayout), std::move(codes));
     return {std::move(data), std::move(scales), options.blockAxis, options.blockSize};
 }
 

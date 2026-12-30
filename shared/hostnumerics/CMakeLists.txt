@@ -106,7 +106,6 @@ add_library(hostnumerics STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/generation_values.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/gemm.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mx_generation.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/mx_packing.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/periodic_matmul.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reference_validation.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime_tensor_io.cpp"
