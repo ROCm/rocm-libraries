@@ -30,8 +30,10 @@ _THIS_DIR = str(Path(__file__).resolve().parent)
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 from qr_tdm_asm_common import (  # noqa: E402
+    _BR_LOAD_BLOCKS,
     AsmEmitter,
     _audit_lds_flush_safety,
+    _br_vslot,
     _audit_wsm2_hazards,
     _format_macro_body,
     _parse_vregs_for_audit as _parse_vregs_for_audit,
@@ -82,7 +84,7 @@ BR_ML_M1_OFF = 64
 BR_ML_L0_OFF = 512
 BR_ML_L1_OFF = 576
 
-_BR_LOAD_BLOCKS = (
+assert (
     BR_K_TDM_G0,
     BR_K_TDM_G1,
     BR_K_TDM_G1 + 16,
@@ -93,17 +95,7 @@ _BR_LOAD_BLOCKS = (
     BR_K_START & ~15,
     BR_SEQLEN_K & ~15,
     BR_SCALE_LOG2E & ~15,
-)
-
-
-def _br_vslot(br_base: int, byte_off: int) -> int:
-    """Map a bridge byte offset to the loaded VGPR slot in br_base + [0..39]."""
-    assert (byte_off & 3) == 0
-    blk = byte_off & ~15
-    assert blk in _BR_LOAD_BLOCKS, (
-        f"Bridge offset {byte_off} not covered by _BR_LOAD_BLOCKS"
-    )
-    return br_base + _BR_LOAD_BLOCKS.index(blk) * 4 + ((byte_off & 15) >> 2)
+) == _BR_LOAD_BLOCKS
 
 
 def _bank_base(b: int) -> int:

@@ -13,6 +13,23 @@ import textwrap
 from typing import Dict, Tuple
 
 
+# Common 16-byte bridge parameter blocks loaded into VGPRs by both M128xN128 and M128xN256
+# inline-ASM mainloops (bytes 0..47 K TDM, 64..111 V TDM, 128..191 scalar args).
+_BR_LOAD_BLOCKS = (0, 16, 32, 64, 80, 96, 128, 144, 160, 176)
+
+
+def _br_vslot(
+    br_base: int, byte_off: int, load_blocks: tuple[int, ...] = _BR_LOAD_BLOCKS
+) -> int:
+    """Map a bridge byte offset to the loaded VGPR slot in br_base + [0..39]."""
+    assert (byte_off & 3) == 0
+    blk = byte_off & ~15
+    assert blk in load_blocks, (
+        f"Bridge offset {byte_off} not covered by _BR_LOAD_BLOCKS"
+    )
+    return br_base + load_blocks.index(blk) * 4 + ((byte_off & 15) >> 2)
+
+
 class AsmEmitter:
     """Emits gfx1250 assembly lines with automatic physical->8-bit VGPR bank tracking."""
 
@@ -47,10 +64,6 @@ class AsmEmitter:
         self.msb = [(val >> 6) & 3, (val >> 4) & 3, (val >> 2) & 3, val & 3]
 
     def set_msb_bank(self, b: int) -> None:
-        assert 0 <= b < self.num_banks, f"VGPR bank out of range: {b}"
-        self.set_msb(dst=b, src2=b, src1=b, src0=b)
-
-    def set_msb_quad(self, b: int) -> None:
         """Set all 4 operand banks to `b` (`b * 0x55`: 0x00, 0x55, 0xAA, 0xFF)."""
         assert 0 <= b < self.num_banks, f"VGPR bank out of range: {b}"
         self.set_msb(dst=b, src2=b, src1=b, src0=b)
@@ -287,11 +300,14 @@ def _parse_vregs_for_audit(tok: str, bank: int) -> list[int]:
 #   - Derived from gfx1250 16x16x32 b16 WMMA/TRANS/VALU/DS issue and pipeline latencies, AITER
 #     gfx1250 FMHA hand-written reference schedules, and empirical silicon stress validation -- these
 #     are schedule-regression audit floors, NOT architectural ISA guarantees across future targets.
-#   - Validated on gfx1250 silicon across 256-CU / 8-XCC and 96-CU / 3-XCC topologies (ROCm
-#     10.1-10.3 / clang 24) and shared with gfx1250-strict (same silicon microarchitecture; gfx1251+
-#     uses the C++ qr_tdm_sched pipeline until separately validated).
-#   - WAR:WMMA->DS floor is set to 32c (4 WMMAs; actual minimum across all 4 hc4/hc1 variants is
-#     40c = 5 WMMAs) so schedule edits cannot shrink DS-load overwrite spacing to 1-3 WMMAs.
+#   - Hardware-validated on gfx1250 (gfx_target_version 120500, PCI device_id 0x75c1, rev_id 0x00,
+#     chip_rev_id 0x11, external_rev_id 0x04) across 256-CU / 8-XCC and 96-CU / 3-XCC topologies
+#     (ROCm 10.1-10.3 / clang 24). gfx1250-strict shares the same silicon microarchitecture and is
+#     compile-enabled and gate-checked, though hardware runs were executed on gfx1250 (not
+#     separately run on gfx1250-strict); gfx1251+ uses the C++ qr_tdm_sched pipeline.
+#   - WAR:WMMA->DS floor is set to 40c (age includes the reading WMMA itself at 8c plus 4
+#     intervening WMMAs = 40c, matching M128xN256's actual minimum; M128xN128 keeps >= 6
+#     intervening WMMAs = 56c) so schedule edits cannot shrink spacing to 1-3 intervening WMMAs.
 #   - DS-load RAW/RAW_ACC dependencies are never waived by issue distance and must be explicitly
 #     retired by FIFO s_wait_dscnt.
 WSM2_MIN_RULES: dict[str, int] = {
@@ -307,7 +323,7 @@ WSM2_MIN_RULES: dict[str, int] = {
     "RAW_ACC:TRANS->WMMA": 16,
     "WAR:WMMA->VALU": 16,
     "WAR:WMMA->TRANS": 16,
-    "WAR:WMMA->DS": 32,
+    "WAR:WMMA->DS": 40,
     "WAR:WMMA->WMMA": 16,
     "WAR:VALU->VALU": 1,
     "WAR:VALU->TRANS": 1,
@@ -367,9 +383,11 @@ def format_wsm2_hazard_contract(rules: dict[str, int] = WSM2_MIN_RULES) -> str:
     lines.append(
         textwrap.fill(
             "schedule-audit floors anchored on gfx1250 WMMA/TRANS/VALU/DS latencies, AITER "
-            "gfx1250 FMHA reference spacing, and empirical validation on gfx1250 (256-CU/8-XCC "
-            "and 96-CU/3-XCC, ROCm 10.1-10.3 / clang 24; gfx1250-strict shares the same silicon); "
-            "not an architectural ISA guarantee for gfx1251+",
+            "gfx1250 FMHA reference spacing, and hardware validation on gfx1250 (0x75c1, "
+            "rev_id 0x00 / chip_rev_id 0x11 / external_rev_id 0x04; 256-CU/8-XCC and "
+            "96-CU/3-XCC, ROCm 10.1-10.3 / clang 24; gfx1250-strict shares the same silicon and "
+            "is compile/gate-checked but not separately run on hardware); not an architectural "
+            "ISA guarantee for gfx1251+",
             width=100,
             initial_indent="// - Scope: ",
             subsequent_indent="//   ",

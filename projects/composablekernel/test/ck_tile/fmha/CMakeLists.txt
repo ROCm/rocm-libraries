@@ -593,23 +593,44 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         endforeach()
     endforeach()
 
-    # Fast standalone SMOKE_TEST covering both gfx1250 qr_tdm_asm mainloops (M128xN128 occ=2
-    # and M128xN256 occ=1) plus their ELF VGPR/LDS/ISA gate without pulling REGRESSION_TESTS.
+    # Fast standalone SMOKE_TEST targets covering both gfx1250 qr_tdm_asm mainloops (M128xN128
+    # occ=2 and M128xN256 occ=1) plus their ELF VGPR/LDS/ISA gates without pulling REGRESSION_TESTS.
+    # Split per tile so compile flags match production (fmha_fwd_source_flags.cmake applies
+    # -structurizecfg-skip-uniform-regions only to b128x128, not b128x256).
     if(_num_sched_asm_gpu_targets GREATER 0)
-        set(asm_smoke_target test_ck_tile_fmha_qr_tdm_asm_smoke)
-        add_qr_tdm_sched_gtest(${asm_smoke_target} test_qr_tdm_asm_smoke.cpp)
-        if(TARGET ${asm_smoke_target})
-            set_property(TARGET ${asm_smoke_target} PROPERTY HIP_ARCHITECTURES
+        set(asm_smoke_n128_target test_ck_tile_fmha_qr_tdm_asm_m128n128_smoke)
+        add_qr_tdm_sched_gtest(${asm_smoke_n128_target} test_qr_tdm_asm_smoke.cpp)
+        if(TARGET ${asm_smoke_n128_target})
+            set_property(TARGET ${asm_smoke_n128_target} PROPERTY HIP_ARCHITECTURES
                 ${FMHA_QR_TDM_SCHED_ASM_GPU_TARGETS})
-            target_compile_options(${asm_smoke_target} PRIVATE -Wno-float-equal
+            target_compile_definitions(${asm_smoke_n128_target} PRIVATE
+                CK_TILE_TEST_QR_TDM_ASM_SMOKE_N=128)
+            target_compile_options(${asm_smoke_n128_target} PRIVATE -Wno-float-equal
                 "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
                 "SHELL:-mllvm -structurizecfg-skip-uniform-regions"
                 -fgpu-flush-denormals-to-zero)
-            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${asm_smoke_target})
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${asm_smoke_n128_target})
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 1)
+        endif()
+
+        set(asm_smoke_n256_target test_ck_tile_fmha_qr_tdm_asm_m128n256_smoke)
+        add_qr_tdm_sched_gtest(${asm_smoke_n256_target} test_qr_tdm_asm_smoke.cpp)
+        if(TARGET ${asm_smoke_n256_target})
+            set_property(TARGET ${asm_smoke_n256_target} PROPERTY HIP_ARCHITECTURES
+                ${FMHA_QR_TDM_SCHED_ASM_GPU_TARGETS})
+            target_compile_definitions(${asm_smoke_n256_target} PRIVATE
+                CK_TILE_TEST_QR_TDM_ASM_SMOKE_N=256)
+            target_compile_options(${asm_smoke_n256_target} PRIVATE -Wno-float-equal
+                "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                -fgpu-flush-denormals-to-zero)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${asm_smoke_n256_target})
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 0)
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 0)
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 1)
-            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 1)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 0)
         endif()
     endif()
 

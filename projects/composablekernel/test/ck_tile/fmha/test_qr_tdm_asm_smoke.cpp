@@ -185,8 +185,12 @@ class QrTdmAsmSmoke : public ck_tile::test::Gfx125FmhaTest
 {
 };
 
+#if !defined(CK_TILE_TEST_QR_TDM_ASM_SMOKE_N) || CK_TILE_TEST_QR_TDM_ASM_SMOKE_N == 128
 TEST_F(QrTdmAsmSmoke, Bf16M128N128Dense) { RunAsmSmoke<128, 2, false>(128, 300); }
+#endif
 
+#if !defined(CK_TILE_TEST_QR_TDM_ASM_SMOKE_N) || CK_TILE_TEST_QR_TDM_ASM_SMOKE_N == 256
 TEST_F(QrTdmAsmSmoke, Bf16M128N256Causal) { RunAsmSmoke<256, 1, true>(256, 515); }
+#endif
 
 } // namespace

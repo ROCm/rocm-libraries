@@ -746,7 +746,7 @@ endforeach()
             )
             if "-mllvm" in match.group(1)
         ]
-        self.assertEqual(len(blocks), 4)
+        self.assertEqual(len(blocks), 5)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             lines = [
@@ -774,15 +774,25 @@ endforeach()
                 )
             }
         self.assertEqual(len(commands), len(blocks))
-        for idx, cmd in enumerate(commands.values()):
+        skip_unif_count = 0
+        for idx, opts in enumerate(blocks):
+            cmd = commands[f"target_{idx}.cpp"]
             tokens = shlex.split(cmd)
+            expect_skip_unif = "-structurizecfg-skip-uniform-regions" in opts
+            skip_unif_count += int(expect_skip_unif)
             with self.subTest(block_index=idx, command=cmd):
                 self.assertIn("-mllvm -amdgpu-expert-scheduling-mode", cmd)
-                self.assertIn("-mllvm -structurizecfg-skip-uniform-regions", cmd)
+                self.assertEqual(
+                    "-mllvm -structurizecfg-skip-uniform-regions" in cmd,
+                    expect_skip_unif,
+                )
                 for pos, tok in enumerate(tokens):
                     if tok.startswith(("-amdgpu-", "-structurizecfg-")):
                         self.assertGreater(pos, 0)
                         self.assertEqual(tokens[pos - 1], "-mllvm")
+        # 4 blocks include -structurizecfg-skip-uniform-regions; M128xN256 smoke omits it to
+        # match production fmha_fwd_source_flags.cmake.
+        self.assertEqual(skip_unif_count, 4)
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_cmake_fp8_sched_rule_scope(self):
@@ -5537,28 +5547,29 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 name="M128xN256-store-after-flush",
             )
 
-        # Tightened WAR:WMMA->DS >= 32c (4 WMMAs): 3 WMMAs (24c) must fail closed, and a filler
-        # WMMA inside @NOCSYNC (or @CSYNC) must NOT mask a WAR:WMMA->DS violation in the opposite
-        # expanded variant when audited via _strip_asm_variant.
+        # Tightened WAR:WMMA->DS >= 40c (reading WMMA 8c + 4 intervening WMMAs = 40c):
+        # 3 intervening WMMAs (age=32c < 40c) must fail closed, and a filler WMMA inside @NOCSYNC
+        # (or @CSYNC) must NOT mask a WAR:WMMA->DS violation in the opposite expanded variant.
         war_nocsync_masked = "\n".join(
             [
                 "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
                 "v_wmma_f32_16x16x32_bf16 v[0:7], v[24:31], v[8:15], v[0:7]",
                 "v_wmma_f32_16x16x32_bf16 v[40:47], v[48:55], v[8:15], v[40:47]",
                 "v_wmma_f32_16x16x32_bf16 v[64:71], v[72:79], v[8:15], v[64:71]",
+                "v_wmma_f32_16x16x32_bf16 v[96:103], v[104:111], v[8:15], v[96:103]",
                 "// @NOCSYNC_BEGIN",
                 "v_wmma_f32_16x16x32_bf16 v[80:87], v[88:95], v[8:15], v[80:87]",
                 "// @NOCSYNC_END",
                 "ds_load_b128 v[24:27], v18 offset:16",
             ]
         )
-        # In hc1 (keeping @NOCSYNC, dropping @CSYNC) there are 4 WMMAs (32c) -> passes.
+        # In hc1 (keeping @NOCSYNC, dropping @CSYNC) there are 4 intervening WMMAs (40c) -> passes.
         m128n128_gen._audit_wsm2_hazards(
             m128n128_gen._strip_asm_variant(war_nocsync_masked, "CSYNC"),
             quiet=True,
             name="synthetic-hc1",
         )
-        # In hc4 (dropping @NOCSYNC) only 3 WMMAs (24c < 32c) remain -> must fail closed.
+        # In hc4 (dropping @NOCSYNC) only 3 intervening WMMAs (32c < 40c) remain -> fail closed.
         with self.assertRaises(AssertionError):
             m128n128_gen._audit_wsm2_hazards(
                 m128n128_gen._strip_asm_variant(war_nocsync_masked, "NOCSYNC"),

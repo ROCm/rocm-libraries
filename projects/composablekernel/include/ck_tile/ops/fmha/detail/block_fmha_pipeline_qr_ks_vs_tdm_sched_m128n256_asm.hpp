@@ -9,7 +9,7 @@
 // - RAW: WMMA->VALU>=24c, WMMA->TRANS>=24c, TRANS->VALU>=8c, VALU->TRANS>=1c, VALU->VALU>=1c,
 //   VALU->WMMA>=8c, VALU->DS>=8c
 // - RAW_ACC: VALU->WMMA>=16c, WMMA->WMMA>=16c, TRANS->WMMA>=16c
-// - WAR: WMMA->VALU>=16c, WMMA->TRANS>=16c, WMMA->DS>=32c, WMMA->WMMA>=16c, VALU->VALU>=1c,
+// - WAR: WMMA->VALU>=16c, WMMA->TRANS>=16c, WMMA->DS>=40c, WMMA->WMMA>=16c, VALU->VALU>=1c,
 //   VALU->TRANS>=1c, VALU->WMMA>=1c, VALU->DS>=1c, TRANS->VALU>=8c, TRANS->TRANS>=8c,
 //   TRANS->WMMA>=8c, DS->VALU>=8c, DS->WMMA>=8c, VMEM->WMMA>=16c
 // - WAW: WMMA->WMMA>=16c, WMMA->VALU>=16c, WMMA->TRANS>=16c, TRANS->VALU>=8c, TRANS->WMMA>=8c,
@@ -17,9 +17,10 @@
 // - DS_LOAD_RAW: any unwaited RAW/RAW_ACC from DS load fails closed regardless of issue distance
 //   (requires FIFO s_wait_dscnt)
 // - Scope: schedule-audit floors anchored on gfx1250 WMMA/TRANS/VALU/DS latencies, AITER gfx1250
-//   FMHA reference spacing, and empirical validation on gfx1250 (256-CU/8-XCC and 96-CU/3-XCC, ROCm
-//   10.1-10.3 / clang 24; gfx1250-strict shares the same silicon); not an architectural ISA
-//   guarantee for gfx1251+
+//   FMHA reference spacing, and hardware validation on gfx1250 (0x75c1, rev_id 0x00 / chip_rev_id
+//   0x11 / external_rev_id 0x04; 256-CU/8-XCC and 96-CU/3-XCC, ROCm 10.1-10.3 / clang 24;
+//   gfx1250-strict shares the same silicon and is compile/gate-checked but not separately run on
+//   hardware); not an architectural ISA guarantee for gfx1251+
 
 #pragma once
 

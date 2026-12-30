@@ -40,8 +40,10 @@ _THIS_DIR = str(Path(__file__).resolve().parent)
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 from qr_tdm_asm_common import (  # noqa: E402
+    _BR_LOAD_BLOCKS,
     AsmEmitter,
     _audit_lds_flush_safety,
+    _br_vslot,
     _audit_wsm2_hazards,
     _format_macro_body,
     _strip_asm_variant,
@@ -119,7 +121,7 @@ assert BR_P1_O_TDM + 48 <= BR_STEADY_RESTORE_K
 assert BR_STEADY_RESTORE_K + 48 <= BR_STEADY_RESTORE_V
 assert BR_STEADY_RESTORE_V + 48 <= (LDS_Q - LDS_BRIDGE)
 
-_BR_LOAD_BLOCKS = (
+assert (
     BR_K_G0,
     BR_K_G1,
     BR_K_G1 + 16,
@@ -130,17 +132,7 @@ _BR_LOAD_BLOCKS = (
     BR_K_START & ~15,
     BR_SEQLEN_K & ~15,
     BR_SCALE_LOG2E & ~15,
-)
-
-
-def _br_vslot(br_base: int, byte_off: int) -> int:
-    """Map a bridge byte offset to the loaded VGPR slot in br_base + [0..39]."""
-    assert (byte_off & 3) == 0
-    blk = byte_off & ~15
-    assert blk in _BR_LOAD_BLOCKS, (
-        f"Bridge offset {byte_off} not covered by _BR_LOAD_BLOCKS"
-    )
-    return br_base + _BR_LOAD_BLOCKS.index(blk) * 4 + ((byte_off & 15) >> 2)
+) == _BR_LOAD_BLOCKS
 
 
 # ---------------------------------------------------------------------------
@@ -494,7 +486,7 @@ def emit_setup_4wave_steady_tdm(e: AsmEmitter, lbl: str) -> None:
     e.comment(f"=== Setup 4-Wave Symmetric Steady TDM ({lbl}) ===")
     e.raw(f"s_mov_b32 s{S_STEADY_T0}, s{S_TILE_IDX}")
     e.raw(f"s_xor_b32 s{S_NOT_WAVE0}, s{S_IS_WAVE0}, 1")
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"v_readfirstlane_b32 s{S_TMP0}, v{V_WAVE_ID & 255}")
 
     # Split K waves (0,1) vs V waves (2,3); share descriptor copy, 2*step, and odd-wave +1*step!
@@ -545,7 +537,7 @@ def emit_restore_4wave_steady_tdm(e: AsmEmitter, lbl: str) -> None:
     (WSM=0, executed ONCE per WG). Also waits s_wait_tensorcnt 0x0 on ALL 4 waves!
     """
     e.comment(f"=== Restore 4-Wave TDM Descriptors to Uniform Cold State ({lbl}) ===")
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     tmp_v = V_KBUF(0, 0, 0)  # 32 dead VGPRs in Bank 0 after QK finishes
     e.raw(f"v_readfirstlane_b32 s{S_TMP0}, v{V_WAVE_ID & 255}")
     # Anchor steady-exit scratch at LDS_BRIDGE base (free 1728..1839 B in both Pass 0 & Pass 1)
@@ -573,7 +565,7 @@ def emit_restore_4wave_steady_tdm(e: AsmEmitter, lbl: str) -> None:
     e.raw("s_barrier_signal -1")
     e.raw("s_barrier_wait -1")
 
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.ds_load_b128(tmp_v + 0, V_TMP0, BR_STEADY_RESTORE_K)
     e.ds_load_b128(tmp_v + 4, V_TMP0, BR_STEADY_RESTORE_K + 16)
     e.ds_load_b128(tmp_v + 8, V_TMP0, BR_STEADY_RESTORE_K + 32)
@@ -654,7 +646,7 @@ def emit_rowmax_tile(e: AsmEmitter, m: int, n: int, first: bool) -> None:
     s = V_S(m, n)
     rm = V_RM_B(b)
     t0, t1, t2 = V_RTMP(b, 0), V_RTMP(b, 1), V_RTMP(b, 2)
-    e.set_msb_quad(b)
+    e.set_msb_bank(b)
     e.v_max3_num(t0, s + 0, s + 1, s + 2)
     e.v_max3_num(t1, s + 3, s + 4, s + 5)
     if first:
@@ -678,7 +670,7 @@ def emit_softmax_update_state_cold(e: AsmEmitter, is_first_tile: bool) -> None:
         (0, 0, V_RM_B(0), V_M0, V_L0, V_TMP0, V_TMP1),
         (1, 2, V_RM_B(2), V_M1, V_L1, V_B2_TMP0, V_B2_TMP1),
     ]:
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         rsc_lo = V_RSC_B(b)
         mscl_lo = V_MSCL_B(b)
 
@@ -714,7 +706,7 @@ def emit_softmax_update_state_cold(e: AsmEmitter, is_first_tile: bool) -> None:
 
 def emit_zero_all_lsum(e: AsmEmitter) -> None:
     for b in range(4):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         for r in (V_LSUM_A(b), V_LSUM_A(b) + 1, V_LSUM_B(b), V_LSUM_B(b) + 1):
             e.v_mov_imm(r, "0")
 
@@ -722,12 +714,12 @@ def emit_zero_all_lsum(e: AsmEmitter) -> None:
 def emit_rowsum_finalize_cold(e: AsmEmitter) -> None:
     """Fold all 4 banks' LSUM_A + LSUM_B + lane^16 into V_L0 (B0) / V_L1 (B2)."""
     for b in range(4):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         e.v_pk_add(V_LSUM_A(b), V_LSUM_A(b), V_LSUM_B(b))
     e.v_pk_add(V_LSUM_A(0), V_LSUM_A(0), V_LSUM_A(1))
     e.v_pk_add(V_LSUM_A(2), V_LSUM_A(2), V_LSUM_A(3))
     for b, vl, t0, t1 in [(0, V_L0, V_TMP0, V_TMP1), (2, V_L1, V_B2_TMP0, V_B2_TMP1)]:
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         e.raw(
             f"v_add_f32 v{t0 & 255}, v{V_LSUM_A(b) & 255}, v{(V_LSUM_A(b) + 1) & 255}"
         )
@@ -1038,13 +1030,13 @@ def emit_qk_phase_cold_dyn(e: AsmEmitter) -> None:
     e.raw(f"s_cmp_eq_u32 s{S_SUB_STAGE}, 0")
     e.raw("s_cbranch_scc0 .L_cqk_s1")
     for b in range(4):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         e.v_mov_v(V_RTMP(b, 3), V_K_ADDR_B(b, 0))
         e.v_mov_v(V_RTMP(b, 4), V_K_ADDR_B(b, 1))
     e.raw("s_branch .L_cqk_go")
     e.label(".L_cqk_s1")
     for b in range(4):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         e.v_mov_v(V_RTMP(b, 3), V_K_ADDR_B(b, 2))
         e.v_mov_v(V_RTMP(b, 4), V_K_ADDR_B(b, 3))
     e.label(".L_cqk_go")
@@ -1343,7 +1335,7 @@ def emit_pre_u0_qk_softmax0(
 
         tail_ops = fma_c + fma_e + fma_n + rem_exp + rem_aa + rem_ab + rem_cvt
         assert len(sched) + len(tail_ops) == len(b_ops)
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         for r in (V_LSUM_A(b), V_LSUM_A(b) + 1, V_LSUM_B(b), V_LSUM_B(b) + 1):
             e.v_mov_imm(r, "0")
         for _, _, op in sched:
@@ -1358,7 +1350,7 @@ def emit_pre_u0_qk_softmax0(
                 e.v_cvt_pk_bf16(args[0], args[1], args[2])
         if tail_ops:
             emit_wsm_set(e, 0)
-            e.set_msb_quad(b)
+            e.set_msb_bank(b)
             for op in tail_ops:
                 kind, args = op[2], op[3]
                 if kind == "fma":
@@ -1393,13 +1385,13 @@ def emit_pv_with_softmax_cold_dyn(
     e.raw(f"s_cmp_eq_u32 s{S_SUB_STAGE}, 0")
     e.raw(f"s_cbranch_scc0 {lbl}_s1")
     for b in range(4):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         e.v_mov_v(V_RTMP(b, 3), V_V_ADDR_B(b, 0))
         e.v_mov_v(V_RTMP(b, 4), V_V_ADDR_B(b, 1))
     e.raw(f"s_branch {lbl}_go")
     e.label(f"{lbl}_s1")
     for b in range(4):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         e.v_mov_v(V_RTMP(b, 3), V_V_ADDR_B(b, 2))
         e.v_mov_v(V_RTMP(b, 4), V_V_ADDR_B(b, 3))
     e.label(f"{lbl}_go")
@@ -1425,7 +1417,7 @@ def emit_pv_with_softmax_cold_dyn(
             base_off = (tpk % 4) * 32 * V_STRIDE_BYTES
             b_v = tbuf * 2 + half_idx
             v_addr = V_RTMP(b_v, 3 + nh)
-            e.set_msb_quad(b_v)
+            e.set_msb_bank(b_v)
             for d in d_std[half_idx * 4 : half_idx * 4 + 4]:
                 dst = V_VBUF(tbuf, d)
                 e.ds_load_tr16_b128(dst, v_addr, base_off + d * 32)
@@ -1445,7 +1437,7 @@ def emit_pv_with_softmax_cold_dyn(
         emit_wsm_set(e, 2)
         # Hide LSUM zeroing (16 v_mov) + g=0 FMAs (32 v_pk_fma_scale, 8/bank) under 24 prime DS loads!
         for b in range(4):
-            e.set_msb_quad(b)
+            e.set_msb_bank(b)
             for r in (V_LSUM_A(b), V_LSUM_A(b) + 1, V_LSUM_B(b), V_LSUM_B(b) + 1):
                 e.v_mov_imm(r, "0")
             sm, sh = b // 2, b & 1
@@ -1509,7 +1501,7 @@ def emit_pv_with_softmax_cold_dyn(
                 sm, sh = b // 2, b & 1
                 mscl = V_MSCL_B(b)
                 la = V_LSUM_A(b) if (k & 1) == 0 else V_LSUM_B(b)
-                e.set_msb_quad(b)
+                e.set_msb_bank(b)
                 dl = ds_slot[slot]
                 if dl is not None:
                     assert dl[0] == b
@@ -1538,7 +1530,7 @@ def emit_pv_with_softmax_cold_dyn(
         # Drain final g=3 (pk=3 for h=0, pk=7 for h=1): ZERO EXPs left!
         # Bank order (3, 0, 1, 2) guarantees >=36 VALUs (3 banks * 12) before touching Bank 2's slot-127 EXPs!
         for b in (3, 0, 1, 2):
-            e.set_msb_quad(b)
+            e.set_msb_bank(b)
             sm, sh = b // 2, b & 1
             pk3 = 4 * sh + 3
             la, lb = V_LSUM_A(b), V_LSUM_B(b)
@@ -1557,7 +1549,7 @@ def emit_pv_with_softmax_cold_dyn(
                 e.v_cvt_pk_bf16(p1 + j, s1 + 2 * j, s1 + 2 * j + 1)
         emit_wsm_set(e, 0)
         for b in (3, 0, 1, 2):
-            e.set_msb_quad(b)
+            e.set_msb_bank(b)
             sm, sh = b // 2, b & 1
             pk3 = 4 * sh + 3
             la, lb = V_LSUM_A(b), V_LSUM_B(b)
@@ -1596,7 +1588,7 @@ def emit_pv_with_softmax_cold_dyn(
     e.raw(f"s_cmp_eq_u32 s{S_SUB_RET}, 1")
     e.raw(f"s_cbranch_scc1 {lbl}_clear_swap")
     for b in range(4):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         e.v_mov_v(V_RTMP(b, 3), V_RTMP(b, 4))
     e.raw(f"s_mov_b32 s{S_SUB_RET}, 1")
     e.raw(f"s_branch {lbl}_no_hswap")
@@ -1614,7 +1606,7 @@ def emit_pv_with_softmax_cold_dyn(
     # w32 24-in-flight prime: also prime pk=1 H0 (d=0..3) into vbuf=1 (Bank 2)!
     base_off_pk1 = 32 * V_STRIDE_BYTES
     v_addr_b2 = V_RTMP(2, 3)
-    e.set_msb_quad(2)
+    e.set_msb_bank(2)
     for d in range(4):
         dst = V_VBUF(1, d)
         e.ds_load_tr16_b128(dst, v_addr_b2, base_off_pk1 + d * 32)
@@ -1625,7 +1617,7 @@ def emit_pv_with_softmax_cold_dyn(
         # Hide Bank 0 & Bank 2 O_rescale (32 v_pk_mul, 0 branches!) under 24 prime DS loads;
         # Bank 1 & Bank 3 O_rescale are hidden inside pk=0 i=0..7 WMMAs (8 WMMAs before use!).
         for b in (0, 2):
-            e.set_msb_quad(b)
+            e.set_msb_bank(b)
             m = b // 2
             rsc = V_RSC_B(b)
             for d_loc in range(4):
@@ -1701,12 +1693,12 @@ def emit_pv_with_softmax_cold_dyn(
                 if do_o_rescale:
                     # Hide Bank 1 (O(0,4..7)) in i=0..3 and Bank 3 (O(1,4..7)) in i=4..7 (8 WMMAs before use!)
                     if 0 <= i <= 3:
-                        e.set_msb_quad(1)
+                        e.set_msb_bank(1)
                         ob = V_O(0, 4 + i)
                         for p in range(0, 8, 2):
                             e.v_pk_mul(ob + p, ob + p, V_RSC_B(1))
                     elif 4 <= i <= 7:
-                        e.set_msb_quad(3)
+                        e.set_msb_bank(3)
                         ob = V_O(1, 4 + (i - 4))
                         for p in range(0, 8, 2):
                             e.v_pk_mul(ob + p, ob + p, V_RSC_B(3))
@@ -1994,7 +1986,7 @@ def _emit_v3_slot_ops(
             e.v_mov_imm(dst, imm)
         elif kind == "raw_b":
             b_raw, lines_raw = p
-            e.set_msb_quad(b_raw)
+            e.set_msb_bank(b_raw)
             for ln in lines_raw:
                 e.raw(ln)
         elif kind == "raw_x":
@@ -2008,7 +2000,7 @@ def _emit_v3_slot_ops(
 
     # Emit VGPR bank ops in AITER order; sprinkle any SALU TDM ops after the first bank's ds0/va0
     salu_done = False
-    # Exact per-kind operand bank lanes (dst, src2, src1, src0) to avoid blind set_msb_quad()
+    # Exact per-kind operand bank lanes (dst, src2, src1, src0) to avoid blind set_msb_bank()
     # clobbering don't-care lanes (e.g. src1 on ds_load / v_exp / v_pk_fma_scale)!
     _KIND_LANES = {
         "ds_k": (True, False, False, True),
@@ -3849,7 +3841,7 @@ def build_mainloop_asm() -> str:
     e.raw(f"s_cmp_ge_i32 s{S_STEADY_END}, s{S_MY_STEP2_HI}")
     e.raw(f"s_cselect_b32 s{S_STEADY_LIM}, s{S_MY_STEP2_HI}, s{S_STEADY_LIM}")
     e.label(".L_slim_done")
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
 
     e.raw(f"v_and_b32 v{V_TMP0}, 15, v{V_LANE}")  # row = lane & 15
     e.raw(f"v_lshrrev_b32 v{V_TMP1}, 4, v{V_LANE}")  # half = lane >> 4
@@ -3858,24 +3850,24 @@ def build_mainloop_asm() -> str:
     e.raw(f"v_add_nc_u32 v{V_TMP3}, s{S_TMP1}, v{V_TMP2}")  # q_row_0
     e.raw(f"v_add_nc_u32 v{V_TMP4}, 16, v{V_TMP3}")  # q_row_1
 
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"v_add_nc_u32 v{V_TMP5}, s{S_TMP2}, v{V_TMP3}")
     e.raw(f"v_max_i32 v{V_TMP5}, 0, v{V_TMP5}")
     e.v_mov_v(V_K_LO0, V_TMP5)
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"v_add_nc_u32 v{V_TMP5}, s{S_TMP2}, v{V_TMP4}")
     e.raw(f"v_max_i32 v{V_TMP5}, 0, v{V_TMP5}")
     e.v_mov_v(V_K_LO1, V_TMP5)
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"s_sub_co_i32 s{S_TMP0}, s{S_SEQLEN_K}, 1")
     e.raw(f"v_add_nc_u32 v{V_TMP5}, s{S_TMP3}, v{V_TMP3}")
     e.raw(f"v_min_i32 v{V_TMP5}, s{S_TMP0}, v{V_TMP5}")
     e.v_mov_v(V_K_HI0, V_TMP5)
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"v_add_nc_u32 v{V_TMP5}, s{S_TMP3}, v{V_TMP4}")
     e.raw(f"v_min_i32 v{V_TMP5}, s{S_TMP0}, v{V_TMP5}")
     e.v_mov_v(V_K_HI1, V_TMP5)
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
 
     # NOTE: Do NOT emit s_prefetch_inst / HW_REG_WAVE_MODE bit 24 here — rocprofv3 on gfx1250
     # proved the 24 KiB steady loop already runs at 0.0 SQC_ICACHE_MISSES without manual
@@ -3896,7 +3888,7 @@ def build_mainloop_asm() -> str:
     e.raw("s_cbranch_scc0 .L_skip_kv_addrs")
     e.raw(f"v_lshlrev_b32 v{V_TMP3}, 3, v{V_TMP1}")  # half * 8
     e.v_mov_v(V_HALF_BIT, V_TMP3)
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
 
     e.raw(f"v_mul_lo_u32 v{V_TMP3}, v{V_TMP0}, {K_STRIDE_BYTES}")
     e.raw(f"v_lshl_add_u32 v{V_TMP3}, v{V_TMP1}, 4, v{V_TMP3}")
@@ -3928,7 +3920,7 @@ def build_mainloop_asm() -> str:
         e.raw(f"v_mov_b32 v{a}, v{b}")
         e.raw(f"v_mov_b32 v{b}, v{V_TMP3}")
     e.label(".L_even_wave_lds")
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
 
     for b in (0, 1, 2, 3):
         for i in range(4):
@@ -3939,7 +3931,7 @@ def build_mainloop_asm() -> str:
     e.label(".L_skip_kv_addrs")
     e.msb = None
 
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"v_mul_lo_u32 v{V_TMP3}, v{V_TMP2}, {K_STRIDE_BYTES}")
     e.raw(f"v_lshl_add_u32 v{V_TMP3}, v{V_TMP1}, 4, v{V_TMP3}")
     e.raw(f"v_add_nc_u32 v{V_TMP3}, s{S_SMEM_BASE}, v{V_TMP3}")
@@ -3971,13 +3963,13 @@ def build_mainloop_asm() -> str:
         e.raw(f"s_cbranch_scc1 .L_ozero_b{b}")
     e.raw("s_branch .L_ozero_b3")
     e.label(".L_ozero_done")
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"v_mov_b32 v{V_M0 & 255}, s{S_NEG_INF}")
     e.raw(f"v_mov_b32 v{V_L0 & 255}, 0")
-    e.set_msb_quad(2)
+    e.set_msb_bank(2)
     e.raw(f"v_mov_b32 v{V_M1 & 255}, s{S_NEG_INF}")
     e.raw(f"v_mov_b32 v{V_L1 & 255}, 0")
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"s_mov_b32 s{S_TILE_IDX}, 0")
 
     # Waves 0 & 1 wait ONLY for Q + K0.h0/h1 TDMs; Waves 2 & 3 leave V0.h0/h1 and Pass-0 O0
@@ -3993,27 +3985,27 @@ def build_mainloop_asm() -> str:
     # Issue Q_reg ds_load_b128 from disjoint LDS_Q immediately before K(1) TDM descriptor setup
     # so LDS reads overlap with K(1) TDM issue, V_K_ADDR copy, and K(0, g=0) prime ds_loads!
     m1_off = 16 * K_STRIDE_BYTES
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     for kc in range(2):
         dst = V_Q(0, kc)
         e.ds_load_b128(dst, V_TMP3, kc * 64)
         e.ds_load_b128(dst + 4, V_TMP3, kc * 64 + 32)
-    e.set_msb_quad(2)
+    e.set_msb_bank(2)
     for kc in range(2):
         dst = V_Q(1, kc)
         e.ds_load_b128(dst, V_RTMP(2, 0), m1_off + kc * 64)
         e.ds_load_b128(dst + 4, V_RTMP(2, 0), m1_off + kc * 64 + 32)
-    e.set_msb_quad(1)
+    e.set_msb_bank(1)
     for kc in range(2, 4):
         dst = V_Q(0, kc)
         e.ds_load_b128(dst, V_RTMP(1, 0), kc * 64)
         e.ds_load_b128(dst + 4, V_RTMP(1, 0), kc * 64 + 32)
-    e.set_msb_quad(3)
+    e.set_msb_bank(3)
     for kc in range(2, 4):
         dst = V_Q(1, kc)
         e.ds_load_b128(dst, V_RTMP(3, 0), m1_off + kc * 64)
         e.ds_load_b128(dst + 4, V_RTMP(3, 0), m1_off + kc * 64 + 32)
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
 
     # Disjoint LDS_Q means LDS_K[2..3] and LDS_V[2..3] are unused by Prologue across the whole cluster:
     # issue 2-wave K(1) (W0=h0, W1=h1) (and 2-wave V(1) on slow path) IMMEDIATELY!
@@ -4170,7 +4162,7 @@ def build_mainloop_asm() -> str:
     e.label(".L_sub_cold_pv_nosoft")
     # Detect Pass 0 of 2-pass early (BEFORE VBUF(0) prime loads!) and fire Pass-1 Q1 TDM
     # (-> LDS_Q, 100% disjoint from LDS_V!) ~1,100 cycles earlier while keeping DQ_META in v36..v41!
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"s_mov_b32 s{S_LOOP_END}, 0")
     e.raw(f"s_add_co_u32 s{S_TMP0}, s{S_SMEM_BASE}, {LDS_BRIDGE}")
     e.raw(f"s_cmp_eq_u32 s{S_BR_ADDR}, s{S_TMP0}")
@@ -4268,14 +4260,14 @@ def build_mainloop_asm() -> str:
     )
     # Still in WSM=2 from .L_sub_cold_pv_nosoft!
     # 1. Normalize Bank 1 (finished >= 4 WMMAs ago!)
-    e.set_msb_quad(1)
+    e.set_msb_bank(1)
     for d_loc in range(4):
         ob = V_O(0, 4 + d_loc)
         for p in range(0, 8, 2):
             e.v_pk_mul(ob + p, ob + p, V_RSC_B(1))
     # 2. Pack Bank 0 & Bank 2 (normalized >= 4 WMMAs ago in pk=7!)
     for b in (0, 2):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         m = b // 2
         for d_loc in range(4):
             ob = V_O(m, d_loc)
@@ -4283,7 +4275,7 @@ def build_mainloop_asm() -> str:
             for j in range(4):
                 e.v_cvt_pk_bf16(pt + j, ob + 2 * j, ob + 2 * j + 1)
     # 3. Normalize Bank 3 (48 VALU ops after pk=7 i=15 -> 100% WMMA RAW-safe!)
-    e.set_msb_quad(3)
+    e.set_msb_bank(3)
     for d_loc in range(4):
         ob = V_O(1, 4 + d_loc)
         for p in range(0, 8, 2):
@@ -4299,12 +4291,12 @@ def build_mainloop_asm() -> str:
     e.raw("// @CSYNC_END")
     # 5. Store already-packed Banks 0 & 2 while Bank 1 & 3 v_pk_mul finish, then pack+store Banks 1 & 3!
     for b in (0, 2):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         m = b // 2
         for d_loc in range(4):
             e.ds_store_b128(V_RTMP(b, 0), V_P(m, d_loc), d_loc * 32)
     for b in (1, 3):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         m = b // 2
         for d_loc in range(4):
             ob = V_O(m, 4 + d_loc)
@@ -4313,12 +4305,12 @@ def build_mainloop_asm() -> str:
                 e.v_cvt_pk_bf16(pt + j, ob + 2 * j, ob + 2 * j + 1)
     e.raw("s_wait_alu depctr_va_vdst(0)")
     for b in (1, 3):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         m = b // 2
         for d_loc in range(4):
             e.ds_store_b128(V_RTMP(b, 0), V_P(m, 4 + d_loc), d_loc * 32)
 
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.ds_store_b32(V_TMP0, V_M0, BR_ML_M0_OFF)
     e.ds_store_b32(V_TMP0, V_M1, BR_ML_M1_OFF)
     e.ds_store_b32(V_TMP0, V_L0, BR_ML_L0_OFF)
@@ -4335,7 +4327,7 @@ def build_mainloop_asm() -> str:
     #   - Pass 0 (S_LOOP_END != 0): Wave 2 fires non-blocking O0 from LDS_V[2] (BR_P0_O_TDM = 1536)
     #     so Wave 0/1 never stall on O0 at Pass 1 .L_pro_wt_qk0_done; drained by 4-wave wait in
     #     .L_t0_soft / .L_epilogue_stage0 before Pass 1 V1(1) writes LDS_V[2].
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"s_add_co_u32 s{S_TMP0}, s{S_SMEM_BASE}, {LDS_BRIDGE}")
     e.raw(f"v_readfirstlane_b32 s{S_TMP1}, v{V_WAVE_ID}")
     e.raw(f"s_mov_b32 s{S_TMP2}, 0")
@@ -4371,7 +4363,7 @@ def build_mainloop_asm() -> str:
         f"tensor_store_from_lds s[{S_V_G0}:{S_V_G0 + 3}], s[{S_V_G1}:{S_V_G1 + 7}] th:TH_STORE_NT"
     )
     e.label(".L_p0_skip_ostore")
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"s_cmp_eq_u32 s{S_LOOP_END}, 0")
     e.raw("s_cbranch_scc1 .L_asm_exit")
 
@@ -4401,7 +4393,7 @@ def build_mainloop_asm() -> str:
     e.label(".L_p0_lse_restore")
     e.raw(f"s_mov_b32 exec_lo, s{S_MASK_M0}")
     e.label(".L_p0_skip_lse")
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
 
     e.raw("// @CSYNC_BEGIN")
     e.raw("s_barrier_wait -3")
@@ -4465,12 +4457,12 @@ def build_mainloop_asm() -> str:
     e.raw(f"s_cmp_eq_u32 s{S_SUB_STAGE}, 0")
     e.raw("s_cbranch_scc0 .L_br_addr_s1")
     for b in range(4):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         e.v_mov_v(V_RTMP(b, 2), V_V_ADDR_B(b, 3 if b < 2 else 2))
     e.raw("s_branch .L_br_addr_done")
     e.label(".L_br_addr_s1")
     for b in range(4):
-        e.set_msb_quad(b)
+        e.set_msb_bank(b)
         e.v_mov_v(V_RTMP(b, 2), V_V_ADDR_B(b, 1 if b < 2 else 0))
     e.label(".L_br_addr_done")
     # Initialize 4-wave steady TDM AFTER S_SUB_STAGE/S_SUB_RET (s84/s85) are dead!
@@ -4480,11 +4472,11 @@ def build_mainloop_asm() -> str:
     half16_off = 16 * V_STRIDE_BYTES
     for d in range(8):
         b_v = d // 4
-        e.set_msb_quad(b_v)
+        e.set_msb_bank(b_v)
         dst = V_VBUF(0, d)
         e.ds_load_tr16_b128(dst, V_RTMP(b_v, 2), d * 32)
         e.ds_load_tr16_b128(dst + 4, V_RTMP(b_v, 2), half16_off + d * 32)
-    e.set_msb_quad(2)
+    e.set_msb_bank(2)
     for d in range(4):
         dst = V_VBUF(1, d)
         e.ds_load_tr16_b128(dst, V_RTMP(2, 2), d * 32)
@@ -4551,7 +4543,7 @@ def build_mainloop_asm() -> str:
     e.raw(f"s_cmp_eq_u32 s{S_SUB_STAGE}, 0")
     e.raw(f"s_cselect_b32 s{S_TMP0}, s{S_TMP0}, {LDS_V[3]}")
     e.raw(f"s_add_co_u32 s{S_TMP0}, s{S_SMEM_BASE}, s{S_TMP0}")
-    e.set_msb_quad(0)
+    e.set_msb_bank(0)
     e.raw(f"v_lshl_add_u32 v{V_TMP0}, v{V_WAVE_ID}, 5, v{V_LANE}")
     e.raw(f"v_mul_lo_u32 v{V_TMP0}, v{V_TMP0}, {V_STRIDE_BYTES}")
     e.raw(f"v_add_nc_u32 v{V_TMP0}, s{S_TMP0}, v{V_TMP0}")
