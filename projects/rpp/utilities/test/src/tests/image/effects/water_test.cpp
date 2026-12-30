@@ -126,8 +126,9 @@ void run_water(const TestConfig& cfg, const WaterParams& op) {
 }
 
 // The standard grid, plus tight HOST U8/I8 cases for the packed-output loops: they store 32 bytes
-// per 8 pixels, so when the width is a multiple of 8 the last row writes past dst, or onto the next
-// image. The suite's padded rows hide it. One image keeps the overrun deterministic.
+// per 8 pixels, so when fewer than 3 pixels follow the last group (width % 8 is 0, 1 or 2) the last
+// row writes past dst, or onto the next image. The suite's padded rows hide it. One image keeps the
+// overrun deterministic.
 std::vector<WithParams<WaterParams>> water_cases() {
     auto cases = with_params<WaterParams>(
         concat_configs({
@@ -141,8 +142,10 @@ std::vector<WithParams<WaterParams>> water_cases() {
     // I8 Wave is left out: it compares out-of-image pixels against -128 while the kernel writes 0.
     for (DType dt : {DType::U8, DType::I8}) {
         std::vector<TestConfig> tight;
-        for (const TestConfig& c : make_configs({dt}, presets::kLayouts3ChConv, {Roi::Full},
-                                                {Size{1, 16, 16}, Size{1, 16, 40}}))
+        for (const TestConfig& c :
+             make_configs({dt}, presets::kLayouts3ChConv, {Roi::Full},
+                          {Size{1, 16, 9}, Size{1, 16, 10}, Size{1, 16, 16}, Size{1, 16, 17},
+                           Size{1, 16, 18}, Size{1, 16, 19}, Size{1, 16, 40}}))
             if (c.backend == RPP_HOST_BACKEND) tight.push_back(c);
         std::vector<WaterParams> params{WaterParams{WaterKind::Flat, true}};
         if (dt == DType::U8) params.push_back(WaterParams{WaterKind::Wave, true});

@@ -44,9 +44,9 @@ inline void compute_water_src_loc(Rpp32f dstY, Rpp32f dstX, Rpp32f& srcY, Rpp32f
     srcX = dstX + amplX * sinFactor;
 }
 
-// The packed-output stores write 32 bytes (28 from planar input) for the 24 a step produces. A
-// group that ends the row is staged so only its 24 valid bytes reach dst; otherwise the scalar tail
-// overwrites the spill.
+// The packed-output stores write 32 bytes (28 from planar input) for the 24 a step produces. When
+// at least 3 pixels follow the group, the scalar tail overwrites the spill. Otherwise the group is
+// staged so only its 24 valid bytes reach dst.
 template <typename T, typename StoreFn>
 inline void store_pkd_group(StoreFn store, T* dst, bool endsRow) {
     if (!endsRow) {
@@ -215,7 +215,7 @@ RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
                         [&](Rpp8u* d) {
                             rpp_simd_store(rpp_store24_u8pln3_to_u8pkd3_avx, d, pRow);
                         },
-                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel >= bufferLength);
+                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel + 3 > bufferLength);
                     dstPtrTemp += vectorIncrementPkd;
                 }
                 for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
@@ -266,7 +266,7 @@ RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
                                   invalidLoad, pRow);
                     store_pkd_group(
                         [&](Rpp8u* d) { rpp_simd_store(rpp_store24_u8_to_u8_avx, d, pRow); },
-                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel >= bufferLength);
+                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel + 3 > bufferLength);
                     dstPtrTemp += vectorIncrementPkd;
                 }
                 for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
@@ -931,7 +931,7 @@ RppStatus water_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* 
                         [&](Rpp8s* d) {
                             rpp_simd_store(rpp_store24_i8pln3_to_i8pkd3_avx, d, pRow);
                         },
-                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel >= bufferLength);
+                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel + 3 > bufferLength);
                     dstPtrTemp += vectorIncrementPkd;
                 }
                 for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
@@ -982,7 +982,7 @@ RppStatus water_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* 
                                   invalidLoad, pRow);
                     store_pkd_group(
                         [&](Rpp8s* d) { rpp_simd_store(rpp_store24_i8_to_i8_avx, d, pRow); },
-                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel >= bufferLength);
+                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel + 3 > bufferLength);
                     dstPtrTemp += vectorIncrementPkd;
                 }
                 for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
