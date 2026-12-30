@@ -48,6 +48,23 @@ class ComparisonToleranceTests(unittest.TestCase):  # noqa: F405
                         )
                         self.assertEqual(tolerance.absolute, delta)
 
+    def test_one_tolerance_must_cover_both_batches(self):
+        observed = hv.copy_from_numpy(np.array([0.0, 1000.0]), layout="compact")
+        expected = hv.copy_from_numpy(np.array([0.0005, 1005.0]), layout="compact")
+        tolerance = hv.find_allclose_tolerance(
+            observed, expected, [0.0, 0.001], [1e-6, 0.01], hv.ComparisonOptions()
+        )
+        self.assertEqual((tolerance.absolute, tolerance.relative), (0.001, 0.01))
+        options = hv.allclose_comparison_options(
+            tolerance.absolute, tolerance.relative, False
+        )
+        for batch in range(2):
+            report = hv.compare(
+                observed, expected, options, {batch}, hv.Permutation([0])
+            )
+            self.assertTrue(report.passed)
+            self.assertEqual(report.compared, 1)
+
     def test_tolerance_search_keeps_independent_norm_and_ulp_limits(self):
         observed = hv.Tensor.from_values(hv.ScalarType.Float64, [1], [1.5], CAST)
         expected = hv.Tensor.from_values(hv.ScalarType.Float64, [1], [1.0], CAST)

@@ -42,9 +42,8 @@ inline size_t saturatedProduct(size_t left, size_t right) {
     return left * right;
 }
 
-// Returns enough threads to give each at least `minimumWorkItemsPerThread`
-// items, or one inside an existing parallel region. Unless OMP_NUM_THREADS is
-// set, at most 8 threads are used.
+// Count partial chunks too. Use one thread inside a parallel region and at
+// most eight otherwise, unless the caller sets OMP_NUM_THREADS.
 inline int operationThreadCount(size_t workItemCount, size_t minimumWorkItemsPerThread) {
     constexpr int defaultMaximumThreadCount = 8;
     if (workItemCount == 0 || omp_in_parallel()) return 1;
