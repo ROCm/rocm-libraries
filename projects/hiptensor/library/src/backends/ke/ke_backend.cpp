@@ -579,6 +579,10 @@ namespace hiptensor
                     {
                         out.push_back(mGett.get());
                     }
+                    else if(problem.kind == OpKind::ContractionTrinary)
+                    {
+                        out.push_back(mTrinary.get());
+                    }
                     else if(problem.kind == OpKind::Reduction)
                     {
                         // split first; the direct solution serves smaller workspace limits
@@ -592,6 +596,7 @@ namespace hiptensor
                 std::unique_ptr<ISolution> const mReduceSplit = makeReduceSolution(true);
                 std::unique_ptr<ISolution> const mReduce      = makeReduceSolution(false);
                 std::unique_ptr<ISolution> const mGett        = makeGettSolution();
+                std::unique_ptr<ISolution> const mTrinary     = makeTrinarySolution();
             };
         } // namespace
 

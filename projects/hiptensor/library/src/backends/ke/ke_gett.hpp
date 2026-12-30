@@ -147,6 +147,10 @@ namespace hiptensor
 
         // The direct contraction solution of the backend.
         std::unique_ptr<backend::ISolution> makeGettSolution();
+
+        // The trinary contraction solution of the backend: two direct contractions through an
+        // intermediate T = opA(A) * opB(B) in the workspace.
+        std::unique_ptr<backend::ISolution> makeTrinarySolution();
     } // namespace ke
 } // namespace hiptensor
 
