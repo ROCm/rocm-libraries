@@ -166,7 +166,7 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "hipkernel.gfx950_conv_dgrad_aot.flex_split_c_dispatch",
                                "hipkernel.gfx950_conv_dgrad_aot.label_rr_dispatch",
                                "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch",
-                               {true, true}};
+                               {true, conv_aot::Folds::ALL}};
 constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "hipkernel:Gfx942ConvDgradAot",
                                true,
@@ -184,7 +184,7 @@ constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "",
                                "",
                                "",
-                               {true, false}};
+                               {true, conv_aot::Folds::UNCOVERED}};
 constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "hipkernel:Gfx1250ConvDgradAot",
                                 false,
@@ -229,15 +229,18 @@ struct MatchedProblem
     int64_t realC = 0;
 };
 
-/// The match of a 3-D graph that a 2-D problem computes (conv_aot::foldTo2d); nullopt for
-/// every other graph.
+/// The match of a 3-D graph the engine plans as the 2-D problem that computes it
+/// (conv_aot::foldTo2d, Conv3dSupport::folds); nullopt for every other graph.
 std::optional<MatchedProblem> matchFolded(const Engine& engine, const MatchContext& context)
 {
     const auto match3d
         = conv_aot::matchConv3d<data_objects::ConvolutionBwdAttributes,
                                 data_objects::NodeAttributes::ConvolutionBwdAttributes>(
             context, engine.target.arch, engine.target.waveSize);
-    const auto fold = match3d ? conv_aot::foldTo2d(*match3d) : std::nullopt;
+    // A graph left to the 3-D packs.
+    const bool covered = match3d && engine.conv3d.folds == conv_aot::Folds::UNCOVERED
+                         && conv_ig3d::serves(*match3d);
+    const auto fold = match3d && !covered ? conv_aot::foldTo2d(*match3d) : std::nullopt;
     if(!fold)
     {
         return std::nullopt;
@@ -287,7 +290,7 @@ using conv_aot::packedLayout;
 /// define the problem: several Hi give one Ho under a stride).
 std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchContext& context)
 {
-    if(engine.conv3d.folds)
+    if(engine.conv3d.folds != conv_aot::Folds::NONE)
     {
         if(auto folded = matchFolded(engine, context))
         {
@@ -458,13 +461,14 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
     {
         if constexpr(E.conv3d.packs)
         {
-            // A true 3-D graph, or one whose 2-D problem the engine does not plan: bound for
-            // the 3-D packs only (every 2-D kernel refuses it).
+            // A true 3-D graph, or one the engine leaves to the 3-D packs: bound for those only
+            // (every 2-D kernel refuses it).
             auto match3d
                 = conv_aot::matchConv3d<data_objects::ConvolutionBwdAttributes,
                                         data_objects::NodeAttributes::ConvolutionBwdAttributes>(
                     context, E.target.arch, E.target.waveSize);
-            const bool unfolded = match3d && !E.conv3d.folds && conv_ig3d::serves(*match3d);
+            const bool unfolded
+                = match3d && E.conv3d.folds != conv_aot::Folds::ALL && conv_ig3d::serves(*match3d);
             if(match3d && (unfolded || conv_aot::trueConv3dServed(*match3d)))
             {
                 match3d->packsOnly = true;
@@ -477,7 +481,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(E.wToken), matched->binding.w},
                        {std::string(E.dxToken), matched->binding.dx},
                        {std::string(E.problemToken), problemTokenValues(*matched)}};
-    if constexpr(E.conv3d.folds)
+    if constexpr(E.conv3d.folds == conv_aot::Folds::ALL)
     {
         // A folded 3-D graph the native-NCDHW implicit-GEMM pack also serves: its kernels read
         // the 3-D problem, every other one the 2-D problem.

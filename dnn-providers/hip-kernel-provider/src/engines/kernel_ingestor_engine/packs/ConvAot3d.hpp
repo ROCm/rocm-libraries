@@ -82,14 +82,22 @@ struct Problem3d
     int64_t wo;
 };
 
+/// The 3-D graphs a 2-D problem computes (foldTo2d) that a conv AOT engine plans as that
+/// problem, for its 2-D kernels.
+enum class Folds
+{
+    NONE,
+    /// Those no 3-D pack covers.
+    UNCOVERED,
+    ALL,
+};
+
 /// How a conv AOT engine takes 3-D graphs.
 struct Conv3dSupport
 {
     /// Whether it binds them for the 3-D packs.
     bool packs = false;
-    /// Whether it also plans the ones a 2-D problem computes (foldTo2d) as that problem, for
-    /// its 2-D kernels.
-    bool folds = false;
+    Folds folds = Folds::NONE;
 };
 
 /// The compute units the 3-D packs plan launches for: an MI300X's on gfx942, else an MI355X's.
@@ -111,7 +119,7 @@ struct Match3d
     /// planComputeUnits() of the engine's architecture.
     int64_t computeUnits = planComputeUnits({});
     /// Whether only the 3-D packs can serve the graph on this engine: it does not plan the
-    /// 2-D problem of a foldable one (Conv3dSupport::folds).
+    /// 2-D problem, if any, of the graph (Conv3dSupport::folds).
     bool packsOnly = false;
 };
 

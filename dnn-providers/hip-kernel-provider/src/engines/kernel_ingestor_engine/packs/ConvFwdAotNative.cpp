@@ -150,7 +150,7 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                &gfx950ConvFwdAotKpackModuleCache,
                                "hipkernel.gfx950_conv_fwd_aot.label_rr_dispatch",
                                "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch",
-                               {true, true}};
+                               {true, conv_aot::Folds::ALL}};
 constexpr Engine GFX942_ENGINE{"gfx942",
                                64,
                                "hipkernel:Gfx942ConvFwdAot",
@@ -168,7 +168,7 @@ constexpr Engine GFX942_ENGINE{"gfx942",
                                &gfx942ConvFwdAotKpackModuleCache,
                                "",
                                "",
-                               {true, false}};
+                               {true, conv_aot::Folds::UNCOVERED}};
 /// gfx1250 ships no split-C kernel, so it registers no split-C dispatch.
 constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 32,
@@ -391,8 +391,8 @@ std::optional<MatchedProblem> liftedOf(const MatchedProblem& matched)
         matched.binding, problem, matched.dtype, matched.layouts, matched.depth, matched.problem.c);
 }
 
-/// The match of a 3-D graph that a 2-D problem computes (conv_aot::foldTo2d); nullopt for
-/// every other graph.
+/// The match of a 3-D graph the engine plans as the 2-D problem that computes it
+/// (conv_aot::foldTo2d, Conv3dSupport::folds); nullopt for every other graph.
 template <const Engine& E>
 std::optional<MatchedProblem> matchFolded(const MatchContext& context)
 {
@@ -400,7 +400,10 @@ std::optional<MatchedProblem> matchFolded(const MatchContext& context)
         = conv_aot::matchConv3d<data_objects::ConvolutionFwdAttributes,
                                 data_objects::NodeAttributes::ConvolutionFwdAttributes>(
             context, E.arch, E.waveSize);
-    const auto fold = match3d ? conv_aot::foldTo2d(*match3d) : std::nullopt;
+    // A graph left to the 3-D packs.
+    const bool covered
+        = match3d && E.conv3d.folds == conv_aot::Folds::UNCOVERED && conv_ig3d::serves(*match3d);
+    const auto fold = match3d && !covered ? conv_aot::foldTo2d(*match3d) : std::nullopt;
     if(!fold)
     {
         return std::nullopt;
@@ -429,7 +432,7 @@ std::optional<MatchedProblem> matchFolded(const MatchContext& context)
 template <const Engine& E>
 std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 {
-    if constexpr(E.conv3d.folds)
+    if constexpr(E.conv3d.folds != conv_aot::Folds::NONE)
     {
         if(auto folded = matchFolded<E>(context))
         {
@@ -621,13 +624,14 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
     {
         if constexpr(E.conv3d.packs)
         {
-            // A true 3-D graph, or one whose 2-D problem the engine does not plan: bound for
-            // the 3-D packs only (every 2-D kernel refuses it).
+            // A true 3-D graph, or one the engine leaves to the 3-D packs: bound for those only
+            // (every 2-D kernel refuses it).
             auto match3d
                 = conv_aot::matchConv3d<data_objects::ConvolutionFwdAttributes,
                                         data_objects::NodeAttributes::ConvolutionFwdAttributes>(
                     context, E.arch, E.waveSize);
-            const bool unfolded = match3d && !E.conv3d.folds && conv_ig3d::serves(*match3d);
+            const bool unfolded
+                = match3d && E.conv3d.folds != conv_aot::Folds::ALL && conv_ig3d::serves(*match3d);
             if(match3d && (unfolded || conv_aot::trueConv3dServed(*match3d)))
             {
                 match3d->packsOnly = true;
@@ -640,7 +644,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(E.wToken), matched->binding.w},
                        {std::string(E.yToken), matched->binding.y},
                        {std::string(E.problemToken), problemTokenValues(*matched)}};
-    if constexpr(E.conv3d.folds)
+    if constexpr(E.conv3d.folds == conv_aot::Folds::ALL)
     {
         // A folded 3-D graph the native-NCDHW implicit-GEMM pack also serves: its kernels read
         // the 3-D problem, every other one the 2-D problem.

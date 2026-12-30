@@ -267,9 +267,9 @@ TEST(TestConvAot3dFold, RefusesTrueThreeDimensionalAndMalformedGraphs)
     EXPECT_TRUE(tokenOf(loose).empty());
 }
 
-// The gfx942 engines plan no 3-D graph as a 2-D problem: they bind what a 3-D pack covers, for
-// that pack alone, and refuse the rest.
-TEST(TestConvAot3dFold, Gfx942EnginesBindGraphsForThePacksOnly)
+// The gfx942 engines bind what a 3-D pack covers for that pack alone, and plan the 2-D problem
+// of the other foldable graphs.
+TEST(TestConvAot3dFold, Gfx942EnginesFoldOnlyWhatNoPackCovers)
 {
     const Shape3d served{{8, 14, 14}, {1, 3, 3}, {1, 1, 1}, {0, 1, 1}};
     const Shape3d stem{{8, 14, 14}, {1, 7, 7}, {1, 2, 2}, {0, 3, 3}};
@@ -283,13 +283,17 @@ TEST(TestConvAot3dFold, Gfx942EnginesBindGraphsForThePacksOnly)
         };
         const auto bound = bind(served);
         ASSERT_TRUE(bound);
-        EXPECT_EQ(bound->count(forward ? "_gfx942_conv_fwd.problem" : "_gfx942_conv_dgrad.problem"),
-                  0U);
+        const std::string problem
+            = forward ? "_gfx942_conv_fwd.problem" : "_gfx942_conv_dgrad.problem";
+        EXPECT_EQ(bound->count(problem), 0U);
         const auto match = aot::match3dFromBound(*bound);
         ASSERT_TRUE(match);
         EXPECT_TRUE(match->packsOnly);
         EXPECT_EQ(match->computeUnits, 304);
-        EXPECT_FALSE(bind(stem));
+        const auto folded = bind(stem);
+        ASSERT_TRUE(folded);
+        EXPECT_EQ(folded->count(problem), 1U);
+        EXPECT_FALSE(aot::match3dFromBound(*folded));
     }
 }
 
