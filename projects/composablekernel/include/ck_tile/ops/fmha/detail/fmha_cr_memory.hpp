@@ -21,11 +21,10 @@ using I8  = int32_t __attribute__((ext_vector_type(8)));
 template <int Width, int PadBytes>
 struct LdsLayout
 {
-    // Preserve the tuned D128 row layout; other widths pad each 64- or
-    // 32-element chunk so the WMMA fragments never straddle padding.
-    static constexpr int kChunk       = Width == 128 ? 128 : Width % 64 == 0 ? 64 : 32;
+    static_assert(Width == 128);
+    static constexpr int kChunk       = 128;
     static constexpr int kPitch       = Width + Width / kChunk * (PadBytes / 2);
-    static constexpr int kPadInterval = kChunk == 128 ? 5 : kChunk == 64 ? 4 : 3;
+    static constexpr int kPadInterval = 5;
 
     CK_TILE_HOST_DEVICE static constexpr int Column(int column)
     {
@@ -35,8 +34,6 @@ struct LdsLayout
 
 // Load a [sequence, Width] slice. Source row_stride is in 16-bit elements;
 // the LDS destination uses the WMMA row padding.
-// TDM zero-fills columns beyond valid_width. Q/K head tails rely on this even
-// when Q and K reuse LDS containing values from an earlier transfer.
 template <int Rows, int CacheHint = 0, int PadBytes = 16, int Width = 128, class T>
 __device__ __forceinline__ void
 load_strided(T* lds, const T* global, int remaining, uint32_t row_stride, int valid_width = Width)
@@ -82,14 +79,12 @@ __device__ __forceinline__ void store_strided(T* lds, T* global, int remaining, 
     static_assert(sizeof(T) == 2);
     static_assert(sizeof(TDM_GROUP0) == 16 && sizeof(TDM_GROUP1) == 32);
     static_assert(Rows > 0 && Rows <= 16);
-    static_assert(Width >= 32 && Width <= 160 && Width % 32 == 0);
+    static_assert(Width == 128);
     static_assert(LdsPitch >= Width);
     const int count = remaining < Rows ? remaining : Rows;
     TDM_GROUP0 address(reinterpret_cast<uintptr_t>(lds), reinterpret_cast<uintptr_t>(global), 0, 0);
     TDM_GROUP1 shape;
-    // A single 128-byte TDM row can corrupt D64; use two 64-byte subrows.
-    // D128 uses a 256-byte transfer.
-    constexpr int Chunk  = Width == 128 ? Width : 32;
+    constexpr int Chunk  = Width;
     shape.data_size      = 1; // 16-bit elements
     shape.iterate_enable = 1;
     shape.tensorDim0(Chunk);

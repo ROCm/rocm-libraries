@@ -17,7 +17,6 @@
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_output.hpp"
 #include "ck_tile/ops/fmha/pipeline/tile_fmha_traits.hpp"
 #include "ck_tile/ops/fmha/kernel/fmha_fwd_workgroup_mapping.hpp"
-#include "ck_tile/ops/fmha/detail/fmha_fwd_sequence.hpp"
 #if !defined(__HIPCC_RTC__)
 #include "ck_tile/host/device_prop.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_fwd_topology_override.hpp"
@@ -204,9 +203,8 @@ inline constexpr bool epilogue_uses_smem_v = epilogue_uses_smem<Epilogue>::value
 template <typename Pipeline, typename Epilogue, typename = void>
 struct FmhaFwdKernelLaunchPolicy
 {
-    static constexpr bool kUsesPreparedArguments  = false;
-    static constexpr bool kLoadsGroupLengthsFirst = kUsesPreparedArguments;
-    static constexpr bool kUsesCompactArguments   = false;
+    static constexpr bool kUsesPreparedArguments = false;
+    static constexpr bool kUsesCompactArguments  = false;
     template <typename DefaultArguments>
     using DeviceArguments = DefaultArguments;
 };
@@ -442,21 +440,21 @@ struct FmhaFwdKernel : FmhaFwdKernelLaunchPolicy<FmhaPipeline_, EpiloguePipeline
 
     struct FmhaFwdCommonBiasKargs
     {
-        const void* bias_ptr           = nullptr;
-        TensorStride stride_bias       = 0;
-        TensorStride nhead_stride_bias = 0;
+        const void* bias_ptr               = nullptr;
+        ck_tile::index_t stride_bias       = 0;
+        ck_tile::index_t nhead_stride_bias = 0;
     };
 
     struct FmhaFwdBatchModeBiasKargs : FmhaFwdCommonBiasKargs
     {
-        TensorStride batch_stride_bias = 0;
+        ck_tile::index_t batch_stride_bias = 0;
     };
 
     struct FmhaFwdAlibiKargs
     {
         // alibi is batch*nhead*1, no matter in batch/group mode, they are the same
         const void* alibi_slope_ptr;
-        TensorStride alibi_slope_stride; // stride in batch, or 0 for all batch share same slope
+        ck_tile::index_t alibi_slope_stride; // stride in batch, or 0 for all batch share same slope
     };
 
     struct FmhaFwdMaskKargs
@@ -532,9 +530,9 @@ struct FmhaFwdKernel : FmhaFwdKernelLaunchPolicy<FmhaPipeline_, EpiloguePipeline
 
     struct FmhaFwdCommonLSEKargs
     {
-        void* lse_ptr                 = nullptr;
-        TensorStride nhead_stride_lse = 0;
-        TensorStride batch_stride_lse = 0;
+        void* lse_ptr                     = nullptr;
+        ck_tile::index_t nhead_stride_lse = 0;
+        ck_tile::index_t batch_stride_lse = 0;
     };
 
     // optional fp32 per-row max logits, same layout and strides as the LSE
@@ -2403,12 +2401,20 @@ struct FmhaFwdKernel : FmhaFwdKernelLaunchPolicy<FmhaPipeline_, EpiloguePipeline
 
                 // real logical lengths (exclude PAD)
                 // Priority: seqlen_q_ptr > cu_seqlen_q_ptr > calculated from seqstart_q_ptr
-                kargs.seqlen_q = detail::fmha_fwd_sequence_length(true,
-                                                                  i_batch,
-                                                                  kargs.seqlen_q,
-                                                                  kargs.seqlen_q_ptr,
-                                                                  kargs.cu_seqlen_q_ptr,
-                                                                  kargs.seqstart_q_ptr);
+                if(kargs.seqlen_q_ptr != nullptr)
+                {
+                    kargs.seqlen_q = kargs.seqlen_q_ptr[i_batch];
+                }
+                else if(kargs.cu_seqlen_q_ptr != nullptr)
+                {
+                    kargs.seqlen_q =
+                        kargs.cu_seqlen_q_ptr[i_batch + 1] - kargs.cu_seqlen_q_ptr[i_batch];
+                }
+                else
+                {
+                    const auto adjusted_seqstart_q_ptr = kargs.seqstart_q_ptr + i_batch;
+                    kargs.seqlen_q = adjusted_seqstart_q_ptr[1] - adjusted_seqstart_q_ptr[0];
+                }
 
                 if constexpr(kSkipMinSeqlenQ)
                 {
@@ -2424,12 +2430,20 @@ struct FmhaFwdKernel : FmhaFwdKernelLaunchPolicy<FmhaPipeline_, EpiloguePipeline
                     return;
                 }
 
-                kargs.seqlen_k = detail::fmha_fwd_sequence_length(true,
-                                                                  i_batch,
-                                                                  kargs.seqlen_k,
-                                                                  kargs.seqlen_k_ptr,
-                                                                  kargs.cu_seqlen_k_ptr,
-                                                                  kargs.seqstart_k_ptr);
+                if(kargs.seqlen_k_ptr != nullptr)
+                {
+                    kargs.seqlen_k = kargs.seqlen_k_ptr[i_batch];
+                }
+                else if(kargs.cu_seqlen_k_ptr != nullptr)
+                {
+                    kargs.seqlen_k =
+                        kargs.cu_seqlen_k_ptr[i_batch + 1] - kargs.cu_seqlen_k_ptr[i_batch];
+                }
+                else
+                {
+                    const auto adjusted_seqstart_k_ptr = kargs.seqstart_k_ptr + i_batch;
+                    kargs.seqlen_k = adjusted_seqstart_k_ptr[1] - adjusted_seqstart_k_ptr[0];
+                }
             }
             else
             {
@@ -3197,46 +3211,10 @@ struct FmhaFwdKernel : FmhaFwdKernelLaunchPolicy<FmhaPipeline_, EpiloguePipeline
 
             if constexpr(kIsGroupMode)
             {
-                const index_t query_start_row = kargs.seqstart_q_ptr[i_batch];
-                const index_t key_start_row   = kargs.seqstart_k_ptr[i_batch];
-                auto query_length             = [&, batch_index = i_batch] {
-                    return detail::fmha_fwd_sequence_length(true,
-                                                            batch_index,
-                                                            kargs.seqlen_q,
-                                                            kargs.seqlen_q_ptr,
-                                                            kargs.cu_seqlen_q_ptr,
-                                                            kargs.seqstart_q_ptr);
-                };
-                auto key_length = [&, batch_index = i_batch] {
-                    return detail::fmha_fwd_sequence_length(true,
-                                                            batch_index,
-                                                            kargs.seqlen_k,
-                                                            kargs.seqlen_k_ptr,
-                                                            kargs.cu_seqlen_k_ptr,
-                                                            kargs.seqstart_k_ptr);
-                };
-                auto skip_tile = [&] {
-                    if constexpr(kSkipMinSeqlenQ)
-                        if(kargs.seqlen_q <= kargs.min_seqlen_q)
-                            return true;
-                    const index_t min_tile_m0 = [&]() {
-                        if constexpr(kAllowPersistentDoubleQ)
-                            return use_double_q ? i_m0_alt : i_m0_first;
-                        else
-                            return i_m0_first;
-                    }();
-                    return kargs.seqlen_q <= min_tile_m0;
-                };
-                if constexpr(LaunchPolicy::kLoadsGroupLengthsFirst)
-                {
-                    // Resolve group metadata together before forming wide tensor offsets.
-                    kargs.seqlen_q = query_length();
-                    kargs.seqlen_k = key_length();
-                    if(skip_tile())
-                        return;
-                }
-                const long_index_t query_start = query_start_row;
-                const long_index_t key_start   = key_start_row;
+                // get starting offset for each batch - use seqstart_q_ptr/seqstart_k_ptr for
+                // physical starts
+                const long_index_t query_start = kargs.seqstart_q_ptr[i_batch];
+                const long_index_t key_start   = kargs.seqstart_k_ptr[i_batch];
 
                 batch_offset_q = query_start * kargs.stride_q;
                 batch_offset_k = key_start * kargs.stride_k;
@@ -3258,12 +3236,54 @@ struct FmhaFwdKernel : FmhaFwdKernelLaunchPolicy<FmhaPipeline_, EpiloguePipeline
                 batch_offset_lse = query_start;
                 batch_offset_o   = query_start * kargs.stride_o;
 
-                if constexpr(!LaunchPolicy::kLoadsGroupLengthsFirst)
+                // get real # queries & # keys under group mode
+                if(kargs.seqlen_q_ptr != nullptr)
                 {
-                    kargs.seqlen_q = query_length();
-                    if(skip_tile())
+                    kargs.seqlen_q = kargs.seqlen_q_ptr[i_batch];
+                }
+                else if(kargs.cu_seqlen_q_ptr != nullptr)
+                {
+                    kargs.seqlen_q =
+                        kargs.cu_seqlen_q_ptr[i_batch + 1] - kargs.cu_seqlen_q_ptr[i_batch];
+                }
+                else
+                {
+                    kargs.seqlen_q =
+                        kargs.seqstart_q_ptr[i_batch + 1] - kargs.seqstart_q_ptr[i_batch];
+                }
+
+                if constexpr(kSkipMinSeqlenQ)
+                {
+                    if(kargs.seqlen_q <= kargs.min_seqlen_q)
                         return;
-                    kargs.seqlen_k = key_length();
+                }
+
+                // # of required blocks is different in each groups, terminate unnecessary blocks
+                // earlier
+                const index_t min_tile_m0 = [&]() {
+                    if constexpr(kAllowPersistentDoubleQ)
+                        return use_double_q ? i_m0_alt : i_m0_first;
+                    else
+                        return i_m0_first;
+                }();
+                if(kargs.seqlen_q <= min_tile_m0)
+                {
+                    return;
+                }
+
+                if(kargs.seqlen_k_ptr != nullptr)
+                {
+                    kargs.seqlen_k = kargs.seqlen_k_ptr[i_batch];
+                }
+                else if(kargs.cu_seqlen_k_ptr != nullptr)
+                {
+                    kargs.seqlen_k =
+                        kargs.cu_seqlen_k_ptr[i_batch + 1] - kargs.cu_seqlen_k_ptr[i_batch];
+                }
+                else
+                {
+                    kargs.seqlen_k =
+                        kargs.seqstart_k_ptr[i_batch + 1] - kargs.seqstart_k_ptr[i_batch];
                 }
             }
             else

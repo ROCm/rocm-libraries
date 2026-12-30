@@ -652,7 +652,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx1250")
         "nlogits_nbias_mask_nlse_ndropout_nskip_nqscale_ntrload_nsink_gfx125.cpp")
     ck_tile_fmha_fwd_get_source_compile_options("${cr_native_source}" cr_test_options)
     string(JOIN " " cr_test_options_string ${cr_test_options})
-    foreach(suffix IN ITEMS "" "_d64" "_long" "_head_dim" "_numerics" "_d64_numerics")
+    foreach(suffix IN ITEMS "" "_long" "_numerics")
         set(target "test_ck_tile_fmha_qr_tdm_cr_fwd${suffix}")
         list(APPEND REGRESSION_TESTS ${target})
         add_gtest_executable(${target} test_qr_tdm_cr_fwd.cpp)
@@ -663,16 +663,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx1250")
         if(suffix MATCHES "_numerics$")
             target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_NUMERICS=1)
         endif()
-        # D64 direct tests retain their packed register allocation independently
-        # of the BF16 D128 production inventory.
-        if(suffix MATCHES "^_d64")
-            target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_D64=1)
-            target_compile_options(${target} PRIVATE
-                "SHELL:-Xclang -target-feature -Xclang -real-true16")
-        endif()
-        if(suffix STREQUAL "_head_dim")
-            target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_HEAD_DIM=1)
-        elseif(suffix STREQUAL "_long")
+        if(suffix STREQUAL "_long")
             target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_LONG=1)
             set_tests_properties(${target} PROPERTIES TIMEOUT 300)
         endif()
@@ -705,17 +696,11 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx1250")
     endif()
     add_test(NAME test_ck_tile_fmha_qr_tdm_cr_argument_smoke
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_gtest_smoke.py
-            $<TARGET_FILE:test_ck_tile_fmha_qr_tdm_cr_fwd> "CrArgumentContract.*" 3)
-    add_test(NAME test_ck_tile_fmha_qr_tdm_cr_mask_smoke
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_gtest_smoke.py
-            $<TARGET_FILE:test_ck_tile_fmha_qr_tdm_cr_fwd_numerics>
-            CrRowRangeMask.MatchesElementPredicate 1)
-    set_tests_properties(test_ck_tile_fmha_qr_tdm_cr_argument_smoke
-        test_ck_tile_fmha_qr_tdm_cr_mask_smoke PROPERTIES
+            $<TARGET_FILE:test_ck_tile_fmha_qr_tdm_cr_fwd> "CrArgumentContract.*" 2)
+    set_tests_properties(test_ck_tile_fmha_qr_tdm_cr_argument_smoke PROPERTIES
         LABELS "SMOKE_TEST;${TEST_NAME};CK_TILE_FMHA_TESTS"
         SKIP_RETURN_CODE 77)
-    add_dependencies(smoke test_ck_tile_fmha_qr_tdm_cr_fwd
-        test_ck_tile_fmha_qr_tdm_cr_fwd_numerics)
+    add_dependencies(smoke test_ck_tile_fmha_qr_tdm_cr_fwd)
 endif()
 
 # The independent arithmetic reference is a host test on every FMHA architecture.

@@ -292,10 +292,11 @@ int main() {
         if(layout == 11) a.batch_stride_o += a.hdim_v;
     }
     a.o_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + o_offset);
+    a.mask_type = mask;
+    a.q_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + ((input_parts & 1) ? input_offset : 0));
+    a.k_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + ((input_parts & 2) ? input_offset : 0));
+    a.v_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + ((input_parts & 4) ? input_offset : 0));
     if(bshd) {
-        a.q_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + ((input_parts & 1) ? input_offset : 0));
-        a.k_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + ((input_parts & 2) ? input_offset : 0));
-        a.v_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + ((input_parts & 4) ? input_offset : 0));
         a.stride_q = a.nhead_q * a.hdim_q + ((input_parts & 1) ? input_padding : 0);
         a.stride_k = a.nhead_k * a.hdim_q + ((input_parts & 2) ? input_padding : 0);
         a.stride_v = a.nhead_k * a.hdim_v + ((input_parts & 4) ? input_padding : 0);
@@ -314,7 +315,6 @@ int main() {
         a.lse_ptr = t.has_lse ? reinterpret_cast<const void*>(std::uintptr_t{4096} + lse_offset) : nullptr;
         a.nhead_stride_lse = lse_head_stride < 0 ? a.seqlen_q : lse_head_stride;
         a.batch_stride_lse = lse_batch_stride < 0 ? a.nhead_q * a.seqlen_q : lse_batch_stride;
-        a.mask_type = mask;
     }
     ck_tile::stream_config sc{};
     const bool use_peer_stream = std::getenv("FMHA_TEST_USE_PEER_STREAM") != nullptr;
@@ -339,6 +339,8 @@ int main() {
 
 class _CompiledDispatcher:
     def __init__(self, test, pool, kernels, filter_fn=None, mutate=None):
+        if not _HOST_CXX:
+            test.skipTest("a C++17 host compiler is required")
         directory = tempfile.TemporaryDirectory(prefix="fmha-dispatch-host-")
         test.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -512,6 +514,7 @@ class _CompiledDispatcher:
 
 
 class TestGfx125TdmCrCodegen(unittest.TestCase):
+    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
     def test_dense_bhsd_head_folding_preserves_tensor_offsets(self):
         source = r"""
 #include "ck_tile/ops/fmha/detail/fmha_fwd_cr_args.hpp"
@@ -621,6 +624,99 @@ int main() {
         names = [
             {i: k.name for k, i in d.kernel_ids} for d in (default, original, cr_only)
         ]
+        # Guard the aligned high-head-count shapes that both CR and pingpong accept.
+        for mask in (0, 1):
+            for batch, length, pipeline in (
+                (64, 128, "qr_tdm_pingpong"),
+                (64, 256, "qr_tdm_pingpong"),
+                (64, 512, "qr_tdm_pingpong"),
+                (63, 512, "qr_tdm_cr"),
+                (64, 640, "qr_tdm_cr"),
+            ):
+                args = dict(
+                    dtype="bf16",
+                    hdim_q=128,
+                    hdim_v=128,
+                    batch=batch,
+                    nhead_q=8,
+                    nhead_k=8,
+                    seqlen_q=length,
+                    seqlen_k=length,
+                    num_cus=256,
+                    bshd=1,
+                    layout=0,
+                    mask=mask,
+                    window_size_right=0 if mask else -1,
+                )
+                with self.subTest(pingpong_boundary=args):
+                    actual = default.run(**args)[0]
+                    self.assertGreater(actual, 0)
+                    self.assertIn(f"_{pipeline}_", names[0][actual])
+
+        for mask, sq, sk in ((1, 128, 128),) + tuple(
+            (0, sq, sk)
+            for sq, sk in (
+                (128, 128),
+                (256, 256),
+                (512, 512),
+                (640, 640),
+                (1024, 1024),
+                (1024, 2048),
+                (2048, 1024),
+            )
+        ):
+            args = dict(
+                dtype="bf16",
+                hdim_q=128,
+                hdim_v=128,
+                batch=16,
+                nhead_q=8,
+                nhead_k=8,
+                seqlen_q=sq,
+                seqlen_k=sk,
+                num_cus=256,
+                bshd=1,
+                layout=0,
+                mask=mask,
+                window_size_right=0 if mask else -1,
+            )
+            with self.subTest(short_default=args):
+                actual = default.run(**args)[0]
+                self.assertGreater(actual, 0)
+                self.assertIn("_qr_tdm_cr_", names[0][actual])
+                self.assertIn("_b128x128", names[0][actual])
+
+        for cus, batch, wide in (
+            (256, 1, False),
+            (256, 2, True),
+            (256, 3, False),
+            (256, 4, True),
+            (256, 8, True),
+            (256, 16, True),
+            (256, 32, True),
+            (96, 1, False),
+            (96, 3, True),
+        ):
+            args = dict(
+                dtype="bf16",
+                hdim_q=128,
+                hdim_v=128,
+                batch=batch,
+                nhead_q=8,
+                nhead_k=8,
+                seqlen_q=4096,
+                seqlen_k=4096,
+                num_cus=cus,
+                bshd=1,
+                layout=0,
+                mask=0,
+            )
+            with self.subTest(grid_default=args):
+                actual = default.run(**args)[0]
+                self.assertGreater(actual, 0)
+                self.assertIn("_qr_tdm_cr_", names[0][actual])
+                self.assertIn("_b256x128" if wide else "_b128x128", names[0][actual])
+
         inference_cases = itertools.product(
             ("bf16", "fp16"),
             (
@@ -746,13 +842,25 @@ int main() {
                     actual = default.run(**case)[0]
                     explicit = cr_only.run(**case)[0]
                     self.assertGreater(actual, 0)
-                    self.assertIn("_qr_tdm_cr_", names[2][explicit])
+                    supported = not padding and (
+                        layout == 1
+                        or heads == kv_heads
+                        or (
+                            length >= 8192
+                            and length % 256 == 0
+                            and batch * heads * (length // 256) >= cus
+                        )
+                    )
+                    if supported:
+                        self.assertIn("_qr_tdm_cr_", names[2][explicit])
+                    else:
+                        self.assertEqual(explicit, -1)
                     folded = (
                         layout == 1
                         and 1024 <= length <= 4096
                         and batch * heads * (length // 128) >= cus
                     )
-                    if not padding and (
+                    if supported and (
                         folded
                         or (
                             use_cr
@@ -824,39 +932,55 @@ int main() {
                 nhead_stride_o=128,
                 batch_stride_o=length * 16 * 128,
             )
-            for changes, contiguous in (
-                ({}, True),
-                (dict(input_padding=64), False),
-                (dict(stride_o=128, nhead_stride_o=length * 128), False),
-                (
-                    dict(
-                        stride_o=16 * 192,
-                        nhead_stride_o=192,
-                        batch_stride_o=length * 16 * 192,
-                    ),
-                    False,
+            for changes in (
+                {},
+                dict(input_padding=64),
+                dict(stride_o=128, nhead_stride_o=length * 128),
+                dict(
+                    stride_o=16 * 192,
+                    nhead_stride_o=192,
+                    batch_stride_o=length * 16 * 192,
                 ),
-                (dict(batch_stride_o=length * 16 * 128 + 128), False),
+                dict(batch_stride_o=length * 16 * 128 + 128),
             ):
                 case = packed | changes
                 with self.subTest(**case):
                     actual = names[0][default.run(**case)[0]]
-                    explicit = names[2][cr_only.run(**case)[0]]
-                    self.assertIn("_qr_tdm_cr_", explicit)
-                    expected = (
-                        explicit if contiguous else names[1][original.run(**case)[0]]
-                    )
-                    self.assertEqual(actual, expected)
+                    self.assertEqual(cr_only.run(**case), [-1])
+                    self.assertEqual(actual, names[1][original.run(**case)[0]])
 
-    def test_bf16_masked_m128_priority_and_fallback(self):
-        pool, kernels = get_fwd_blobs(
-            ["gfx1250"], "*qr_tdm_[cs]*", 0, [64, 128], "simplified"
+    def test_bf16_masked_m128_admission_and_fallback(self):
+        _, generated = get_fwd_blobs(
+            ["gfx1250"], "fmha_fwd_d128_bf16_*qr_tdm*", 0, [128], "simplified"
         )
+        kernels = [
+            k
+            for k in generated
+            if k.F_pipeline.F_logits
+            == k.F_pipeline.F_sink
+            == k.F_pipeline.F_skip
+            == k.F_pipeline.F_lse
+            == k.F_pipeline.F_dropout
+            == "f"
+            and k.F_pipeline.F_bias == k.F_pipeline.F_qscale == "no"
+        ]
+        pool = FmhaFwdApiPool()
+        for kernel in kernels:
+            pool.register_traits(kernel.api_trait())
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+        fallback = _CompiledDispatcher(
+            self, pool, kernels, filter_fn=lambda t: t.pipeline_tag != "qr_tdm_cr"
+        )
+        cr_only = _CompiledDispatcher(
+            self, pool, kernels, filter_fn=lambda t: t.pipeline_tag == "qr_tdm_cr"
+        )
+        names = [
+            {i: k.name for k, i in d.kernel_ids} for d in (dispatch, fallback, cr_only)
+        ]
         base = dict(
             dtype="bf16",
             hdim_q=128,
             hdim_v=128,
-            group=0,
             batch=1,
             nhead_q=24,
             nhead_k=24,
@@ -869,131 +993,40 @@ int main() {
             bshd=2,
             layout=1,
             num_cus=256,
-            scale_s=0.125,
         )
-        for filter_fn in (None, lambda t: t.pipeline_tag == "qr_tdm_cr"):
-            dispatch = _CompiledDispatcher(self, pool, kernels, filter_fn=filter_fn)
-            with patch(
-                "codegen.ops.fmha_fwd.qr_tdm_cr_masked_m128_preference",
-                return_value=CppConstraint("false"),
-            ):
-                original = _CompiledDispatcher(self, pool, kernels, filter_fn=filter_fn)
-            names = {i: k.name for k, i in dispatch.kernel_ids}
-            original_names = {i: k.name for k, i in original.kernel_ids}
-            for layout, cus in itertools.product((0, 1), (96, 256)):
-                for length, heads, kv_heads in (
-                    (2048, 32, 32),
-                    (4096, 24, 24),
-                    (8192, 8, 8),
-                    (8192, 16, 8),
-                    (8192, 32, 8),
-                    (8192, 24, 24),
-                    (16384, 24, 24),
-                    (32768, 24, 24),
-                ):
-                    for mask, left in ((1, -1), (2, -1), (2, 2048), (3, 2048)):
-                        case = base | dict(
-                            bshd=layout + 1,
-                            layout=layout,
-                            num_cus=cus,
-                            seqlen_q=length,
-                            seqlen_k=length,
-                            max_seqlen_q=length,
-                            nhead_q=heads,
-                            nhead_k=kv_heads,
-                            mask=mask,
-                            window_size_left=left,
-                        )
-                        with self.subTest(cr_only=filter_fn is not None, **case):
-                            selected = dispatch.run(**case)[0]
-                            previous = original.run(**case)[0]
-                            self.assertIn(selected, names)
-                            self.assertIn(previous, original_names)
-                            if (
-                                length >= 4096
-                                and heads * (length // 256) >= 2 * cus
-                                and mask in (1, 2)
-                                and left < 0
-                            ):
-                                self.assertEqual(
-                                    names[selected], original_names[previous]
-                                )
-                                self.assertIn("_batch_b256x128x", names[selected])
-                                self.assertIn("_qr_tdm_cr_", names[selected])
-                                continue
-                            if filter_fn is None and (
-                                length <= 2048
-                                or (left < 0 and (heads <= 16 or length >= 32768))
-                            ):
-                                self.assertEqual(
-                                    names[selected], original_names[previous]
-                                )
-                                self.assertIn("_qr_tdm_sched_", names[selected])
-                                continue
-                            self.assertIn("_batch_b128x128x", names[selected])
-                            self.assertIn("_qr_tdm_cr_", names[selected])
-                            self.assertIn("_batch_b64x64x", original_names[previous])
-                            self.assertIn("_qr_tdm_cr_", original_names[previous])
-            for heads, length, mask, layout, expected_m in (
-                (8, 2048, 2, 1, 64),
-                (8, 4096, 2, 1, 128),
-                (16, 2048, 2, 1, 128),
-                (20, 2048, 2, 1, 128),
-                (24, 2048, 2, 1, 128),
-                (28, 2048, 2, 1, 128),
-                (16, 2048, 2, 0, 64),
-                (24, 2048, 2, 0, 64),
-                (24, 2048, 3, 0, 128),
+        for layout, cus, mask in itertools.product((0, 1), (96, 256), (1, 2, 3)):
+            for batch, heads, length, left, expected_cr in (
+                (1, 24, 4096, 2048, True),
+                (1, 24, 4096, 31, False),
+                (1, 8, 2048, 2048, False),
+                (1, 8, 3072, 2048, cus == 96),
+                (2, 24, 1024, 31, False),
+                (2, 24, 1024, 2048, True),
             ):
                 case = base | dict(
+                    batch=batch,
                     nhead_q=heads,
                     nhead_k=heads,
                     seqlen_q=length,
                     seqlen_k=length,
                     max_seqlen_q=length,
+                    window_size_left=left,
                     mask=mask,
-                    window_size_left=2048 if mask == 3 else -1,
-                    bshd=layout + 1,
                     layout=layout,
+                    bshd=layout + 1,
+                    num_cus=cus,
                 )
-                with self.subTest(cr_only=filter_fn is not None, **case):
-                    selected = names[dispatch.run(**case)[0]]
-                    if filter_fn is None:
-                        self.assertEqual(
-                            selected, original_names[original.run(**case)[0]]
-                        )
-                        self.assertIn("_qr_tdm_sched_", selected)
-                        continue
-                    self.assertIn(f"_batch_b{expected_m}x{expected_m}x", selected)
-                    self.assertIn("_qr_tdm_cr_", selected)
-
-            for changes in (
-                dict(batch=2),
-                dict(nhead_q=4, nhead_k=4),
-                dict(num_cus=1024),
-                dict(window_size_left=31),
-                dict(window_size_left=2047),
-                dict(window_size_left=2048, window_size_right=1),
-                dict(seqlen_k=8192),
-                dict(seqlen_q=1024, seqlen_k=1024, max_seqlen_q=1024),
-                dict(mask=0),
-                dict(dtype="fp16"),
-                dict(hdim_q=64, hdim_v=64),
-                dict(has_cu_sq=1),
-                dict(has_cu_sk=1),
-                dict(scale_s=0.0),
-                dict(scale_s=-0.125),
-                dict(has_sink_ptr=1),
-                dict(group=1, has_seqstart=1),
-            ):
-                case = base | changes
-                with self.subTest(cr_only=filter_fn is not None, **case):
+                with self.subTest(**case):
                     selected = dispatch.run(**case)[0]
-                    previous = original.run(**case)[0]
-                    self.assertEqual(
-                        names.get(selected, selected),
-                        original_names.get(previous, previous),
-                    )
+                    self.assertGreater(selected, 0)
+                    explicit = cr_only.run(**case)[0]
+                    self.assertIn("_batch_b128x128x", names[2][explicit])
+                    if expected_cr:
+                        self.assertEqual(names[0][selected], names[2][explicit])
+                    else:
+                        previous = fallback.run(**case)[0]
+                        self.assertGreater(previous, 0)
+                        self.assertEqual(names[0][selected], names[1][previous])
 
     def test_lse_keeps_original_dispatch_including_python_receipt(self):
         for receipt in (0, 5):
@@ -1101,16 +1134,18 @@ int main() {
             batch=2,
             nhead_q=24,
             nhead_k=24,
-            seqlen_q=512,
-            seqlen_k=512,
+            seqlen_q=4096,
+            seqlen_k=4096,
             bshd=2,
             layout=1,
             mask=2,
             window_size_right=0,
         )
+        control = default.run(**base)[0]
+        self.assertIn("_qr_tdm_cr_", names[0][control])
         for changes in (
-            dict(seqlen_q=513),
-            dict(seqlen_k=513),
+            dict(seqlen_q=4097),
+            dict(seqlen_k=4097),
             dict(group=1, has_seqstart=1),
             dict(logits=1),
             dict(bias=1),
@@ -1120,6 +1155,9 @@ int main() {
             dict(skip=1),
             dict(skip=1, group=1, has_seqstart=1),
             dict(has_sink_ptr=1),
+            dict(scale_s=0),
+            dict(scale_s=-0.125),
+            dict(o_offset=1),
             dict(lse=1),
             dict(lse=1, dropout=1),
         ):
@@ -1203,6 +1241,8 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
             layout=1,
             seqlen_q=512,
             seqlen_k=512,
+            mask=2,
+            window_size_right=0,
         )
         for pointers in (
             {},
@@ -1243,6 +1283,32 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
                 self.assertEqual(
                     dispatch.run(**(base | dict(seqlen_q=seq, seqlen_k=seq))), [wide]
                 )
+        for seq in (8192, 16384, 32768):
+            with self.subTest(batch=32, seq=seq):
+                self.assertEqual(
+                    dispatch.run(**(base | dict(batch=32, seqlen_q=seq, seqlen_k=seq))),
+                    [wide],
+                )
+        for cus, batch, expected_wide in (
+            (256, 1, False),
+            (256, 2, True),
+            (256, 3, False),
+            (256, 4, True),
+            (256, 8, True),
+            (256, 16, True),
+            (256, 32, True),
+            (96, 1, False),
+            (96, 3, True),
+        ):
+            with self.subTest(cus=cus, batch=batch):
+                actual = dispatch.run(
+                    **(
+                        base
+                        | dict(num_cus=cus, batch=batch, seqlen_q=4096, seqlen_k=4096)
+                    )
+                )
+                self.assertNotEqual(actual, [-1])
+                self.assertEqual(actual == [wide], expected_wide)
         for heads, kv_heads in ((16, 8), (32, 8), (64, 8), (128, 8)):
             gqa = base | dict(nhead_q=heads, nhead_k=kv_heads)
             with self.subTest(heads=heads, kv_heads=kv_heads):
@@ -1252,11 +1318,9 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
                     dispatch.run(**(gqa | dict(seqlen_q=4096, seqlen_k=4096))), [wide]
                 )
                 selected = dispatch.run(**(gqa | dict(input_padding=8, input_parts=6)))
-                self.assertNotEqual(selected, [-1])
-                self.assertNotEqual(selected, [wide])
+                self.assertEqual(selected, [-1])
         for changes in (
             dict(batch=1, nhead_q=1, nhead_k=1),
-            dict(batch=32),
             dict(seqlen_q=7936, seqlen_k=7936),
             dict(seqlen_q=8320, seqlen_k=8320),
             dict(seqlen_k=16384),
@@ -1266,7 +1330,10 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
         ):
             with self.subTest(**changes):
                 selected = dispatch.run(**(base | changes))
-                self.assertNotEqual(selected, [-1])
+                if changes.get("input_padding") or changes.get("scale_s", 1) <= 0:
+                    self.assertEqual(selected, [-1])
+                else:
+                    self.assertNotEqual(selected, [-1])
                 self.assertNotEqual(selected, [wide])
         self.assertEqual(dispatch.run(**(base | dict(batch=1))), [wide])
         self.assertEqual(dispatch.run(**(base | dict(bshd=2, layout=1))), [wide])
@@ -1324,10 +1391,10 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
 
     def test_inventory_and_filtered_dispatch(self):
         pool, kernels = get_fwd_blobs(["gfx1250"], "*qr_tdm_cr*", 0, [-1], "simplified")
-        self.assertEqual(len(kernels), 6)
+        self.assertEqual(len(kernels), 4)
         self.assertEqual(
             {(k.F_tile.F_bm0, k.F_tile.F_bn0, k.F_pipeline.F_mask) for k in kernels},
-            {(m, m, mask) for m in (64, 128) for mask in ("s_no", "s_mask")}
+            {(128, 128, "s_no"), (128, 128, "s_mask")}
             | {(256, 128, mask) for mask in ("s_no", "s_mask")},
         )
         for k in kernels:
@@ -1351,8 +1418,17 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
                 ("f",) * 9,
             )
             self.assertEqual((p.F_bias, p.F_qscale), ("no", "no"))
-        dispatch = _CompiledDispatcher(self, pool, kernels)
-        for heads, mask, m in ((2, 0, 64), (2, 1, 64), (24, 0, 128), (24, 1, 128)):
+        _, other = get_fwd_blobs(
+            ["gfx1250"], "fmha_fwd_d128_fp16_*qr_tdm_sched*", 0, [128], "simplified"
+        )
+        for kernel in other:
+            pool.register_traits(kernel.api_trait())
+        mixed = _CompiledDispatcher(self, pool, kernels + other)
+        dispatch = _CompiledDispatcher(
+            self, pool, kernels, filter_fn=lambda t: t.pipeline_tag == "qr_tdm_cr"
+        )
+        mixed_names = {i: k.name for k, i in mixed.kernel_ids}
+        for heads, mask, m in ((2, 0, 128), (2, 1, 128), (24, 0, 128), (24, 1, 128)):
             args = dict(
                 dtype="bf16",
                 hdim_q=128,
@@ -1369,6 +1445,7 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
             )
             selected = dispatch.run(**args)[0]
             kernel = next(k for k, i in dispatch.kernel_ids if i == selected)
+            self.assertEqual(mixed_names[mixed.run(**args)[0]], kernel.name)
             self.assertEqual((kernel.F_tile.F_bm0, kernel.F_tile.F_bn0), (m, m))
             manual_layout = args | dict(
                 layout=-1,
@@ -2070,6 +2147,11 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             optdim_list=[128, 192, 256] if optdims is None else optdims,
             mask_impl=mask_impl,
         )
+        selected = filter_fn
+
+        def filter_fn(t):
+            return t.pipeline_tag != "qr_tdm_cr" and (selected is None or selected(t))
+
         return _CompiledDispatcher(self, pool, kernels, filter_fn, mutate), kernels
 
     @staticmethod
@@ -4846,7 +4928,9 @@ int main() {
             [128],
             "simplified",
         )
-        dispatch = _CompiledDispatcher(self, pool, kernels)
+        dispatch = _CompiledDispatcher(
+            self, pool, kernels, filter_fn=lambda t: t.pipeline_tag != "qr_tdm_cr"
+        )
         for mode, group in (("batch", 0), ("group", 1)):
             for mask in (0, 1, 2, 3):
                 for lse in (0, 1):
@@ -5418,7 +5502,7 @@ class TestGfx125QrReplacement(unittest.TestCase):
         # counts (12180 / 16756, with the fp8 bm0=64 blockscale tiles) plus under 4% headroom; the
         # default optdim build is much smaller. They allow further pruning while catching growth.
         for mask, total, q64_count, cr_total in (
-            ("simplified", 12500, 160, 6),
+            ("simplified", 12500, 160, 4),
             ("generic", 17300, 192, 0),
         ):
             with self.subTest(mask=mask):
@@ -6211,7 +6295,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             optdim_list=[128],
             mask_impl="simplified",
         )
-        dispatch = _CompiledDispatcher(self, pool, kernels)
+        dispatch = _CompiledDispatcher(
+            self, pool, kernels, filter_fn=lambda t: t.pipeline_tag != "qr_tdm_cr"
+        )
         by_id = {idx: k for k, idx in dispatch.kernel_ids}
 
         def selected_tile(**kwargs):
@@ -6758,7 +6844,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         dispatcher_codegen = (
             _CK_ROOT / "dispatcher" / "codegen" / "fmha" / "codegen.py"
         ).read_text(encoding="utf-8")
-        self.assertIn("FmhaFwdLaunch<k_, {arch_tag}>::Run(s, a);", dispatcher_codegen)
+        self.assertIn(
+            '"fmha_fwd_create_kargs_and_grids"}<k_>(a, s);', dispatcher_codegen
+        )
         launch_header = (_FMHA_EXAMPLE_DIR / "fmha_fwd.hpp").read_text(encoding="utf-8")
         policy_start = launch_header.index(
             "template <typename Kernel, typename Arch>\nstruct FmhaFwdLaunch"

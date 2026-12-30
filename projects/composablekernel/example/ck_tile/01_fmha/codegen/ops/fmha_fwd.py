@@ -401,11 +401,17 @@ def qr_tdm_cr_default_range() -> CppConstraint:
         "!(a.max_seqlen_q <= 2048 && int64_t{a.batch} * a.nhead_q <= 32) && "
         "!(a.window_size_left < 0 && a.window_size_right == 0 && "
         "(int64_t{a.batch} * a.nhead_q <= 16 || "
-        "(a.max_seqlen_q < 2048 && int64_t{a.batch} * a.nhead_q < 128)))"
+        "(a.max_seqlen_q < 2048 && int64_t{a.batch} * a.nhead_q < 128))) && "
+        f"((int64_t{{a.batch}} * a.nhead_q <= 32 && ({qr_tdm_cr_masked_m128_preference()})) || "
+        "(int64_t{a.batch} * a.nhead_q > 32 && "
+        "!(a.max_seqlen_q <= 2048 && a.window_size_left >= 0 && "
+        "a.window_size_right >= 0 && "
+        "int64_t{a.window_size_left} + a.window_size_right <= 64)))"
     )
     return CppConstraint(
+        f"!({GFX125_QR_TDM_PINGPONG_RANGE}) && ("
         f"(a.mask_type == 0 && (({dense}) || ({qr_tdm_cr_folded_m128_range()}))) || "
-        f"(a.mask_type != 0 && (({qr_tdm_cr_causal_m256_range()}) || ({masked})))"
+        f"(a.mask_type != 0 && (({qr_tdm_cr_causal_m256_range()}) || ({masked}))))"
     )
 
 
@@ -420,14 +426,6 @@ def qr_tdm_cr_masked_m128_preference() -> CppConstraint:
         "a.sink_ptr == nullptr && a.scale_s > 0 && ck_tile::detail::fmha_fwd_cr_preferred_args(a) && "
         "get_num_blocks(128) >= "
         "((a.batch == 1 && !ck_tile::detail::fmha_fwd_cr_compact_args(a)) ? 1 : 2) * num_cus"
-    )
-
-
-def qr_tdm_cr_m64_preference() -> CppConstraint:
-    """Prefer M64 for short queries or sparse masked grids."""
-    return CppConstraint(
-        "(a.max_seqlen_q <= 2048 || a.mask_type != 0) && "
-        "int64_t{a.batch} * a.nhead_q <= 32"
     )
 
 
@@ -504,8 +502,6 @@ class FmhaFwdApiTrait:
             assert False
 
     def seqtune(self, max_bm0: int) -> str:
-        if self.pipeline_tag == "qr_tdm_cr" and self.bm0 == 256:
-            return "true"
         if (
             self.bm0 == max_bm0
             or self.bm0 == 64
@@ -858,13 +854,6 @@ class FmhaFwdApiPool:
 
             filter_fn = accept_all
 
-        cr_only = (
-            self.get_num_traits(
-                lambda trait: filter_fn(trait) and trait.pipeline_tag != "qr_tdm_cr"
-            )
-            == 0
-        )
-
         def has_traits(node) -> bool:
             """Recursively traverse nested OrderedDicts and lists to determine if any FmhaFwdApiTrait satisfies filter_fn()."""
             if isinstance(node, list):
@@ -885,6 +874,9 @@ class FmhaFwdApiPool:
                 for i_hdim, ((hdim, hdim_v), pool_by_hdim) in enumerate(
                     item for item in pool_by_dtype.items() if has_traits(item[1])
                 ):
+                    # First match wins: stable sorting keeps tile order within sched,
+                    # with constrained tiles ahead of its general fallbacks.
+                    # Qualified CR tiles precede sched, with M256 ahead of M128.
                     traits = sorted(
                         (trait for trait in pool_by_hdim if filter_fn(trait)),
                         key=lambda trait: (
@@ -894,6 +886,7 @@ class FmhaFwdApiPool:
                             and not trait.has_tile_constraint,
                         ),
                     )
+                    cr_only = all(trait.pipeline_tag == "qr_tdm_cr" for trait in traits)
                     if not cr_only:
                         default_cr = qr_tdm_cr_default_range()
                         traits = [
@@ -902,27 +895,12 @@ class FmhaFwdApiPool:
                             else trait
                             for trait in traits
                         ]
-                    preferred_cr = [
-                        replace(
-                            trait,
-                            constraint=trait.constraint
-                            & (
-                                qr_tdm_cr_folded_m128_range()
-                                if trait.mask in ("no", "s_no")
-                                else qr_tdm_cr_masked_m128_preference()
-                            ),
-                        )
-                        for trait in traits
-                        if trait.pipeline_tag == "qr_tdm_cr"
-                        and trait.bm0 == trait.bn0 == 128
-                    ]
                     traits = (
                         [
                             trait
                             for trait in traits
                             if trait.pipeline_tag == "qr_tdm_cr" and trait.bm0 == 256
                         ]
-                        + preferred_cr
                         + [
                             trait
                             for trait in traits
@@ -934,15 +912,7 @@ class FmhaFwdApiPool:
                             if trait.pipeline_tag != "qr_tdm_cr"
                         ]
                     )
-                    # The restricted wide CR tile does not replace the largest fallback tile.
-                    max_bm0 = max(
-                        (
-                            t.bm0
-                            for t in traits
-                            if t.pipeline_tag != "qr_tdm_cr" or t.bm0 != 256
-                        ),
-                        default=0,
-                    )
+                    max_bm0 = max((trait.bm0 for trait in traits), default=0)
                     inners = str()
                     for i_trait, trait in enumerate(traits):
                         fmt = api_trait_fmt_args(arch, dtype, hdim, trait, max_bm0)
@@ -997,14 +967,7 @@ class FmhaFwdApiPool:
                             t.bk0max,
                         )
                         by_tile.setdefault(key, t)
-                    max_bm0 = max(
-                        (
-                            t.bm0
-                            for t in pool_by_hdim
-                            if t.pipeline_tag != "qr_tdm_cr" or t.bm0 != 256
-                        ),
-                        default=0,
-                    )
+                    max_bm0 = max((t.bm0 for t in pool_by_hdim), default=0)
                     aligns = []
                     for t in by_tile.values():
                         fmt = api_trait_fmt_args(arch, dtype, hdim, t, max_bm0)
@@ -3029,22 +2992,11 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             if dtype == "bf16":
                 for dims, base_tile in cls._QR_TDM_CR_TILES.items():
                     tile = replace(base_tile, F_pipeline_tag="qr_tdm_cr")
-                    result[dims].append(tile)
-                    # Narrow windows can also use M64 when the head grid is large.
-                    window = (
-                        "a.max_seqlen_q <= 2048 && a.mask_type != 0 && "
-                        "a.window_size_left >= 0 && a.window_size_right >= 0 && "
-                        "int64_t{a.window_size_left} + a.window_size_right <= 64"
+                    dense_m128 = CppConstraint(
+                        "a.mask_type != 0 || ck_tile::detail::fmha_fwd_cr_dense_m128_args(a)"
                     )
                     result[dims].append(
-                        replace(
-                            tile,
-                            F_bm0=64,
-                            F_bn0=64,
-                            F_constraint=CppConstraint(
-                                f"({qr_tdm_cr_m64_preference()}) || ({window})"
-                            ),
-                        )
+                        replace(tile, F_constraint=tile.F_constraint & dense_m128)
                     )
                     result[dims].append(
                         replace(
@@ -3054,13 +3006,17 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                             F_rm1=8,
                             F_constraint=CppConstraint(
                                 f"({qr_tdm_cr_causal_m256_range()}) || "
-                                "(a.mask_type == 0 && a.seqlen_q >= 8192 && a.seqlen_k >= 8192 && "
+                                "(a.mask_type == 0 && "
+                                "((a.seqlen_q >= 8192 && a.seqlen_k >= 8192) || "
+                                "(a.nhead_q == 8 && a.nhead_k == 8 && "
+                                "a.seqlen_q == 4096 && a.seqlen_k == 4096 && "
+                                "get_num_blocks(256) % num_cus == 0 && "
+                                "ck_tile::detail::fmha_fwd_cr_compact_args(a))) && "
                                 "a.seqlen_q % 256 == 0 && "
                                 "int64_t{a.batch} * a.nhead_q * (a.seqlen_q / 256) >= num_cus && "
                                 "ck_tile::detail::fmha_fwd_cr_wide_args(a) && "
                                 "(!ck_tile::detail::fmha_fwd_cr_compact_args<true>(a) || "
-                                "(a.seqlen_q == a.seqlen_k && "
-                                "!ck_tile::detail::fmha_fwd_cr_has_static_tuning(a))))"
+                                "a.seqlen_q == a.seqlen_k))"
                             ),
                         )
                     )

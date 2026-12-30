@@ -21,7 +21,6 @@
 #include "ck_tile/ops/fmha/detail/fmha_fwd_cr_args.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_fwd_cr_launch_policy.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_fwd_kernel_path_markers.hpp"
-#include "ck_tile/ops/fmha/detail/fmha_fwd_sequence.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_fwd_topology_override.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_affine_k_read.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_affine_v_read.hpp"

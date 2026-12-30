@@ -47,13 +47,6 @@ There are 2 template parameters for this kernel template.
 ## codegen
 To speed up compile time, we instantiate the kernels into separate file. In this way we can benefit from parallel building from CMake/Make system. This is achieved by `generate.py` script. Besides, you can look into this script to learn how to instantiate a kernel instance step by step, which is described in `FMHA_FWD_KERNEL_BODY` variable.
 
-The generated API selects a compatible kernel based on the architecture, data
-type, dimensions, tensor layout, and requested features. Tile choices and
-dispatch priorities are defined in [`fmha_fwd.py`](codegen/ops/fmha_fwd.py) and
-covered by the
-[generated-dispatch tests](../../../test/ck_tile/fmha/test_fmha_fwd_codegen.py).
-Use `-kname=1` to inspect the selected kernel.
-
 ### Basic TDM forward feature coverage
 
 On gfx125, FP16/BF16 `qr_tdm` supports logits soft cap, dropout, group-mode
