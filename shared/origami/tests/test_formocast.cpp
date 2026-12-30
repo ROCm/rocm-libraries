@@ -475,6 +475,65 @@ TEST_CASE("Formocast: FIFO queue operations", "[formocast]") {
         REQUIRE(fifo.size() == 4);
     }
 
+    SECTION("Check local read FIFO full - 16 or more waves") {
+        // With 16 waves each wave has one of the 16 entries. 17 is the smallest wave count for
+        // which 16 / numWaves is zero, and 32 is the wave count of a 1024-thread workgroup of
+        // 32-lane waves.
+        for (int numWaves : {16, 17, 32}) {
+            INFO("numWaves " << numWaves);
+            std::queue<int> fifo;
+            int first = simulator.getLocalReadQueueFullStallCycles(
+                100, fifo, 8, numWaves, false, 1.0
+            );
+            REQUIRE(first == 100);
+            REQUIRE(fifo.size() == 1);
+            REQUIRE(fifo.front() == 101);
+            int second = simulator.getLocalReadQueueFullStallCycles(
+                100, fifo, 8, numWaves, false, 1.0
+            );
+            REQUIRE(second == 101);
+            REQUIRE(fifo.size() == 1);
+            REQUIRE(fifo.front() == 102);
+        }
+    }
+
+    SECTION("Check local read FIFO full - stall with 16 or more waves") {
+        for (int numWaves : {16, 17, 32}) {
+            INFO("numWaves " << numWaves);
+            std::queue<int> fifo;
+            fifo.push(101);
+            // The gfx950 latency of an 8-byte local read is 10 cycles. The read stalls for 10
+            // cycles and completes 10 cycles later.
+            int result = simulator.getLocalReadQueueFullStallCycles(
+                100, fifo, 8, numWaves, true, 1.0
+            );
+            REQUIRE(result == 110);
+            REQUIRE(fifo.size() == 1);
+            REQUIRE(fifo.front() == 120);
+        }
+    }
+
+    SECTION("Check local read FIFO full - wave count of one or less") {
+        // A wave count below one counts as one wave, which holds all 16 entries.
+        for (int numWaves : {-1, 0, 1}) {
+            INFO("numWaves " << numWaves);
+            std::queue<int> fifo;
+            for (int read = 0; read < 16; ++read) {
+                int result = simulator.getLocalReadQueueFullStallCycles(
+                    100, fifo, 8, numWaves, false, 1.0
+                );
+                REQUIRE(result == 100);
+            }
+            REQUIRE(fifo.size() == 16);
+            int result = simulator.getLocalReadQueueFullStallCycles(
+                100, fifo, 8, numWaves, false, 1.0
+            );
+            REQUIRE(result == 101);
+            REQUIRE(fifo.size() == 16);
+            REQUIRE(fifo.back() == 102);
+        }
+    }
+
     SECTION("Check local read completion - queue not full") {
         std::queue<int> fifo;
         fifo.push(50);
