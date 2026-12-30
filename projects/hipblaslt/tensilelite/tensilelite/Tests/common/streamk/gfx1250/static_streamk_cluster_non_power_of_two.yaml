@@ -4,7 +4,7 @@
 # StreamK cluster kernels with a cluster axis of 3 work-groups: the logical
 # worker, the peer, the block count and the tile of a block and peer are found
 # with multiplies and constant divides where a power-of-two cluster shifts and
-# masks. The sizes give 3x5, 5x3, 7x7 and 6x6 tiles, so blocks end inside a
+# masks. The sizes give 2x3, 3x2, 4x4 and 3x3 tiles, so blocks end inside a
 # cluster on either axis, on both and on neither.
 TestParameters:
   streamk_schedules: [{grid: 144, reduction: tree}, {grid: 144, reduction: parallel}]
@@ -19,7 +19,8 @@ GlobalParameters: {Architecture: gfx1250, SyncsPerBenchmark: 0, NumElementsToVal
 BenchmarkProblems:
   - - {OperationType: GEMM, DataType: b, DestDataType: s, ComputeDataType: s,
       HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true}
-    # Ragged peers, batches and a K tail on one-axis and two-axis clusters.
+    # Ragged peers, batches and a K tail on one-axis and two-axis clusters. Only K = 8199 has
+    # enough iterations per tile (at least 64) for the parallel reduction.
     - BenchmarkCommonParameters: &dense_defaults
         - KernelLanguage: [Assembly]
         - MatrixInstruction: [[16, 16, 32, 1, 1, 1, 1, 2, 2]]
@@ -43,7 +44,7 @@ BenchmarkProblems:
       ForkParameters:
         - ClusterDim: [[3, 1], [1, 3], [2, 3], [3, 2], [3, 3]]
       BenchmarkFinalParameters:
-        - ProblemSizes: [{Exact: [33, 65, 2, 1031]}, {Exact: [65, 33, 2, 1031]}, {Exact: [100, 100, 1, 257]}, {Exact: [96, 96, 3, 64]}]
+        - ProblemSizes: [{Exact: [33, 65, 2, 1031]}, {Exact: [65, 33, 2, 1031]}, {Exact: [100, 100, 1, 257]}, {Exact: [96, 96, 3, 64]}, {Exact: [33, 65, 2, 8199]}]
     # Double prefetch and the tree fixup. 1024 x 1024 has whole blocks ahead of the StreamK section.
     - BenchmarkCommonParameters: *dense_defaults
       ForkParameters:
@@ -51,4 +52,4 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]
         - StreamKFixupTreeReduction: [1]
       BenchmarkFinalParameters:
-        - ProblemSizes: [{Exact: [33, 65, 2, 1031]}, {Exact: [256, 256, 2, 8192]}, {Exact: [1024, 1024, 1, 1031]}]
+        - ProblemSizes: [{Exact: [33, 65, 2, 1031]}, {Exact: [256, 256, 2, 8192]}, {Exact: [1024, 1024, 1, 1031]}, {Exact: [33, 65, 2, 8199]}]

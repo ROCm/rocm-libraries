@@ -4,7 +4,7 @@
 # DataParallel cluster kernels with a cluster axis of 3 work-groups: the rank of
 # a work-group, the padded tile count and the tile of a rank are found with
 # multiplies and constant divides where a power-of-two cluster shifts and masks.
-# The sizes give 6x6, 3x5, 5x3, 7x7 and 66x20 tiles, so blocks end inside a
+# The sizes give 3x3, 2x3, 3x2, 4x4 and 33x10 tiles, so blocks end inside a
 # cluster on either axis, on both and on neither, with batches and an empty
 # summation. Boundary peers load but do not store.
 TestParameters:
