@@ -206,9 +206,9 @@ class LSUOn(LSU):
         If the kernel already allocates enough LDS to place the odd-port waves in segment 1, we
         separate the two ports:
           - "wave": numWaves == 2 (port == wave_id). wave_id 0 uses seg0, wave_id 1 uses seg1.
-          - "lsu4": numWaves == 1 and lsu == 4 (port == lsu_id & 1). Even writers use seg0 and
-            odd writers use seg1; odd readers XOR the segment bit so both ports read disjoint
-            segments on every load.
+          - "lsu4": numWaves == 1 and lsu == 4 (port == lsu_id & 1). The piece that writer w stores
+            for reader d goes to segment (w ^ d) & 1, so both ports use different segments at every
+            store and load step while each reader still loads, and sums, writers 0, 1, 2, 3 in order.
           - "default": lsu_id outer, wave_id inner (used when scratch already spans >1 segment or
             when separating would exceed ldsNumBytes).
         """
@@ -371,7 +371,9 @@ class LSUOn(LSU):
                     module.add(VAndB32(vgpr(tmpVgpr), 1, vgpr(lsu_id), \
                         comment="lsu_id & 1"))
                     module.add(VLShiftLeftAddU32(dst=vgpr(addr), shiftHex=log2(SEG), src0=vgpr(tmpVgpr), src1=vgpr(addr), \
-                        comment="addr += (lsu_id & 1) * 64K"))
+                        comment="addr+0 += (lsu_id & 1) * 64K, for even readers"))
+                    module.add(VXorB32(dst=vgpr(addr+1), src0=hex(SEG), src1=vgpr(addr), \
+                        comment="addr+1 = addr+0 ^ 64K, for odd readers"))
                 else:
                     module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(ldsStride), \
                         comment="ldsStride (%d)"%ldsStride))
@@ -405,7 +407,8 @@ class LSUOn(LSU):
                     continue
                 if waitStates > 0:
                     module.add(SNop(waitState=waitStates-1, comment="2 wait states required before reading vgpr"))
-                module.add(DSStoreBX(dstAddr=vgpr(addr), src=vgpr(buf, regsPerStore), \
+                storeAddr = addr + ((dstIdx // numStorePerLSU) & 1) if ldsMode == "lsu4" else addr
+                module.add(DSStoreBX(dstAddr=vgpr(storeAddr), src=vgpr(buf, regsPerStore), \
                         ds=DSModifiers(offset=(dstIdx * regsPerStore * (bpr * kernel["WavefrontSize"]))), \
                         comment="arch[%d]"%dstIdx))
 
@@ -460,8 +463,8 @@ class LSUOn(LSU):
                     for r in range(0, kernel["LocalSplitU"]):
                         regIdx = (i * numInstPerVW + v) * regsPerStore
                         if ldsMode == "lsu4":
-                            num = r >> 1
-                            offset = (r & 1) * dataPerWave + regIdx * (bpr * kernel["WavefrontSize"])
+                            num = r & 1
+                            offset = (r >> 1) * dataPerWave + regIdx * (bpr * kernel["WavefrontSize"])
                             srcvgpr = vgpr(addr+num)
                         else:
                             offset = r * ldsStride + regIdx * (bpr * kernel["WavefrontSize"])
