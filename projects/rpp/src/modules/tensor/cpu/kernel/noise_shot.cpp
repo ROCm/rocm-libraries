@@ -26,19 +26,10 @@ SOFTWARE.
 #include "rpp_cpu_random.hpp"
 #include "rpp_cpu_simd_math.hpp"
 
-inline Rpp32f rpp_host_math_exp_lim256approx(Rpp32f x) {
-    x = 1.0 + x * ONE_OVER_256;
-    x *= x;
-    x *= x;
-    x *= x;
-    x *= x;
-    x *= x;
-    x *= x;
-    x *= x;
-    x *= x;
-
-    return x;
-}
+// Knuth's product starts from e^lambda, which overflows a float from lambda = 88.7, and its cost
+// grows with lambda. From this lambda on, Poisson(lambda) is drawn as round(lambda + sqrt(lambda) *
+// N(0, 1)).
+#define SHOT_NOISE_NORMAL_APPROX_LAMBDA 30.0f
 
 inline void compute_shot_noise_params_initialize_4_host_sse(Rpp32f& shotNoiseFactor,
                                                             Rpp32f& shotNoiseFactorInv,
@@ -60,9 +51,12 @@ inline void compute_shot_noise_8_host(__m256* p, __m256i* pxXorwowStateX,
                                       __m256i* pxXorwowStateCounter, __m256* pShotNoiseFactorInv,
                                       __m256* pShotNoiseFactor) {
     __m256 pShotNoiseValue = avx_p0;  // Rpp32u shotNoiseValue = 0;
-    __m256 pFactValue =
-        fast_exp_avx(_mm256_mul_ps(*p, *pShotNoiseFactorInv));  // Rpp32f factValue = expf(lambda);
-    __m256 pFactValueMask = avx_p1;  // Set mask for pFactValue computation to 1
+    __m256 pLambda = _mm256_mul_ps(*p, *pShotNoiseFactorInv);
+    __m256 pNormalApproxMask =
+        _mm256_cmp_ps(pLambda, _mm256_set1_ps(SHOT_NOISE_NORMAL_APPROX_LAMBDA), _CMP_GE_OQ);
+    __m256 pFactValue = fast_exp_avx(_mm256_andnot_ps(
+        pNormalApproxMask, pLambda));  // Rpp32f factValue = expf(lambda), 1 where approximated
+    __m256 pFactValueMask = avx_p1;    // Set mask for pFactValue computation to 1
     do {
         pShotNoiseValue = _mm256_or_ps(
             _mm256_andnot_ps(pFactValueMask, pShotNoiseValue),
@@ -79,6 +73,15 @@ inline void compute_shot_noise_8_host(__m256* p, __m256i* pxXorwowStateX,
              0);  // while (factValue > 1.0f);
 
     pShotNoiseValue = _mm256_sub_ps(pShotNoiseValue, avx_p1);  // shotNoiseValue -= 1;
+    if (_mm256_movemask_ps(pNormalApproxMask)) {
+        __m256 pRngVals[2];
+        rpp_host_rng_16_gaussian_f32_avx(pRngVals, pxXorwowStateX, pxXorwowStateCounter);
+        __m256 pNormalApprox = _mm256_fmadd_ps(_mm256_sqrt_ps(pLambda), pRngVals[0],
+                                               pLambda);  // lambda + sqrt(lambda) * N(0, 1)
+        pNormalApprox = _mm256_max_ps(
+            _mm256_round_ps(pNormalApprox, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC), avx_p0);
+        pShotNoiseValue = _mm256_blendv_ps(pShotNoiseValue, pNormalApprox, pNormalApproxMask);
+    }
     *p = _mm256_mul_ps(pShotNoiseValue,
                        *pShotNoiseFactor);  // dst = pShotNoiseValue * shotNoiseFactor;
 }
@@ -87,9 +90,11 @@ inline void compute_shot_noise_4_host(__m128* p, __m128i* pxXorwowStateX,
                                       __m128i* pxXorwowStateCounter, __m128* pShotNoiseFactorInv,
                                       __m128* pShotNoiseFactor) {
     __m128 pShotNoiseValue = xmm_p0;  // Rpp32u shotNoiseValue = 0;
-    __m128 pFactValue =
-        fast_exp_sse(_mm_mul_ps(*p, *pShotNoiseFactorInv));  // Rpp32f factValue = expf(lambda);
-    __m128 pFactValueMask = xmm_p1;  // Set mask for pFactValue computation to 1
+    __m128 pLambda = _mm_mul_ps(*p, *pShotNoiseFactorInv);
+    __m128 pNormalApproxMask = _mm_cmpge_ps(pLambda, _mm_set1_ps(SHOT_NOISE_NORMAL_APPROX_LAMBDA));
+    __m128 pFactValue = fast_exp_sse(_mm_andnot_ps(
+        pNormalApproxMask, pLambda));  // Rpp32f factValue = expf(lambda), 1 where approximated
+    __m128 pFactValueMask = xmm_p1;    // Set mask for pFactValue computation to 1
     do {
         pShotNoiseValue = _mm_or_ps(
             _mm_andnot_ps(pFactValueMask, pShotNoiseValue),
@@ -104,6 +109,15 @@ inline void compute_shot_noise_4_host(__m128* p, __m128i* pxXorwowStateX,
     } while (_mm_movemask_epi8(_mm_cvtps_epi32(pFactValueMask)) != 0);  // while (factValue > 1.0f);
 
     pShotNoiseValue = _mm_sub_ps(pShotNoiseValue, xmm_p1);  // shotNoiseValue -= 1;
+    if (_mm_movemask_ps(pNormalApproxMask)) {
+        __m128 pRngVals[2];
+        rpp_host_rng_8_gaussian_f32_sse(pRngVals, pxXorwowStateX, pxXorwowStateCounter);
+        __m128 pNormalApprox = _mm_fmadd_ps(_mm_sqrt_ps(pLambda), pRngVals[0],
+                                            pLambda);  // lambda + sqrt(lambda) * N(0, 1)
+        pNormalApprox = _mm_max_ps(
+            _mm_round_ps(pNormalApprox, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC), xmm_p0);
+        pShotNoiseValue = _mm_blendv_ps(pShotNoiseValue, pNormalApprox, pNormalApproxMask);
+    }
     *p =
         _mm_mul_ps(pShotNoiseValue, *pShotNoiseFactor);  // dst = pShotNoiseValue * shotNoiseFactor;
 }
@@ -198,9 +212,17 @@ inline void compute_shot_noise_12_host(__m128* p, __m128i* pxXorwowStateX,
                               pShotNoiseFactor);
 }
 
-inline Rpp32u compute_shot_noise_1_host(RpptXorwowState* xorwowStatePtr, Rpp32f lambda) {
-    Rpp32u shotNoiseValue = 0;                                  // initialize shotNoiseValue to 0
-    Rpp32f factValue = rpp_host_math_exp_lim256approx(lambda);  // initialize factValue to e^lambda
+inline Rpp32f compute_shot_noise_1_host(RpptXorwowState* xorwowStatePtr, Rpp32f lambda) {
+    if (lambda >= SHOT_NOISE_NORMAL_APPROX_LAMBDA) {
+        Rpp32f u =
+            (Rpp32f)rpp_host_rng_xorwow_u32(xorwowStatePtr) * RPP_2POW32_INV + RPP_2POW32_INV_DIV_2;
+        Rpp32f v = (Rpp32f)rpp_host_rng_xorwow_u32(xorwowStatePtr) * RPP_2POW32_INV_MUL_2PI +
+                   RPP_2POW32_INV_MUL_2PI_DIV_2;
+        Rpp32f normal = std::sqrt(-2.0f * std::log(u)) * std::sin(v);  // N(0, 1)
+        return std::fmax(std::round(lambda + std::sqrt(lambda) * normal), 0.0f);
+    }
+    Rpp32u shotNoiseValue = 0;            // initialize shotNoiseValue to 0
+    Rpp32f factValue = std::exp(lambda);  // initialize factValue to e^lambda
     do {
         shotNoiseValue++;  // additively cumulate shotNoiseValue by 1 until exit condition
         factValue *= rpp_host_rng_xorwow_f32(
@@ -208,7 +230,7 @@ inline Rpp32u compute_shot_noise_1_host(RpptXorwowState* xorwowStatePtr, Rpp32f 
                               // number until exit condition
     } while (factValue > 1.0f);  // loop while factValue >= 1.0f
 
-    return shotNoiseValue - 1;
+    return (Rpp32f)(shotNoiseValue - 1);
 }
 
 inline void shot_noise_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDescPtr,
