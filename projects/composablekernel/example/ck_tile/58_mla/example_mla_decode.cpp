@@ -93,7 +93,8 @@ int main(int argc, char* argv[])
         config,
         o_host,
         lse_host);
-    if(run.time_ms < 0)
+    bool pass = run.time_ms >= 0;
+    if(!pass)
         std::cout << "not supported yet: " << run.reason << std::endl;
     else
     {
@@ -110,15 +111,14 @@ int main(int argc, char* argv[])
     }
 
     if(arg_parser.get_int("v") == 0)
-        return 0;
+        return pass ? 0 : -2;
 
     auto o_ref   = problem.make_o();
     auto lse_ref = problem.make_lse();
     problem.run_reference(o_ref, lse_ref);
 
-    bool pass = true;
-    if(run.time_ms >= 0)
-        pass &= check_mla_decode(o_host, lse_host, has_lse, o_ref, lse_ref, problem.data_type);
+    if(pass)
+        pass = check_mla_decode(o_host, lse_host, has_lse, o_ref, lse_ref, problem.data_type);
 
     const std::string data_dir = arg_parser.get_str("data_dir");
     if(!data_dir.empty())

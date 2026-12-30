@@ -35,17 +35,24 @@ layout: `qo_indptr`, `kv_indptr`, `kv_indices` and `kv_last_page_lens` describe 
 * `max_seqlen_k` lets the library choose how to cut the KV. Without it a batch of several sequences is
   taken for uneven.
 * `workspace_ptr` needs at least `mla_decode_get_workspace_size` bytes, set to zero once ahead of the
-  first launch. Launches of any shapes can then share it, one after the other.
+  first launch. Launches of any shapes can then share it, one after the other, if it has the size of the
+  one that needs most. Take the maximum over all shapes: a larger batch is cut into fewer splits and can
+  need less than a smaller one, or nothing. The library cannot check the size.
 * `mla_decode_unsupported_reason` tells whether a call can run: up to 128 heads, and up to 64 query
   tokens per sequence. Pages can have any size; those of a multiple of 16 tokens are faster.
 
-## Compiler option
+## Compiler options
 
 The kernels are built with `-mllvm -amdgpu-expert-scheduling-mode`. Otherwise every LDS read waits for the
 WMMAs before it. In that mode the hardware does not check some register dependencies, and clang 23 leaves
 out some of the waits this needs, which gives wrong results now and then. The kernels issue those waits
 themselves (`wait_valu`, `wait_vmem_sources`), and the test `test_ck_tile_mla_expert_mode_waits` looks for
 gaps in the assembly: run it after every change to a kernel and with every new compiler.
+
+Compilers with llvm/llvm-project#250834 (clang 24) flush the LDS ahead of every transfer on their own. The
+kernels do that themselves, and the flush of the compiler goes through LDS address 0, which transfers of
+other waves write. `CMakeLists.txt` switches it off from clang 24 on, and whoever builds the kernels from the
+headers has to do the same: `-Xclang -target-feature -Xclang -needs-lds-flush-for-async-lds-access`.
 
 ## How a call is cut
 

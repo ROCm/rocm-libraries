@@ -67,7 +67,9 @@ struct mla_decode_args
     bool causal;
 
     // At least mla_decode_get_workspace_size bytes, zeroed ahead of the first launch. Launches of
-    // any shapes can share it one after the other. Null if that size is 0.
+    // any shapes can share it one after the other if it has the size of the one that needs most:
+    // that need not be the largest batch, which may need none. The size is not checked, and a
+    // launch writes past the end of a smaller workspace. Null if the size is 0.
     void* workspace_ptr;
 };
 
