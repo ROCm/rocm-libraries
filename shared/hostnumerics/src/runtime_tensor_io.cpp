@@ -31,7 +31,7 @@ auto RuntimeQuantizer<Accumulator>::roundFunction(ScalarType type) -> Round {
     return visitScalarType(type, []<typename Tag>() -> Round {
         return [](Accumulator value) {
             const auto code = encodeOperationScalar<Tag>(value);
-            return decodeScalarCode<Tag, Accumulator>(code, operationLoadOptions());
+            return decodeOperationScalar<Tag, Accumulator>(code);
         };
     });
 }

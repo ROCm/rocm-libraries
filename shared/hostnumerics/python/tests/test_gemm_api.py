@@ -68,6 +68,24 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             run(iter([1, -1, 3]))
         self.assertEqual(output.values, [2, -99, 2, -99])
 
+    def test_int32_accumulation_checks_the_rounded_operand(self):
+        integer = hv.ScalarType.Int32
+        one = hv.Tensor.from_values(integer, [1, 1], [1], CAST)
+
+        def product(value):
+            return hv.matmul(
+                hv.Tensor.from_values(integer, [1, 1], [value], CAST),
+                one,
+                integer,
+                integer,
+                compute_type_a=hv.ScalarType.Float16,
+                backend=hv.GemmBackend.Blocked,
+            )
+
+        self.assertEqual(product(65505).values, [65504])
+        with self.assertRaisesRegex(RuntimeError, "infinity"):
+            product(65520)
+
     def test_complex_scale_requires_complex_compute_type(self):
         real = hv.ScalarType.Float64
         cplx = hv.ScalarType.ComplexFloat64

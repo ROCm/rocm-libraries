@@ -357,6 +357,10 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
     request.fastMagnitudeLimit = detail::exactObservationLimit(outputType);
     if (count == 0) return FreivaldsPlan(std::move(data));
 
+    if ((epilogue.inputScale && !detail::isRealScalar(*epilogue.inputScale)) ||
+        (epilogue.addend && epilogue.addendScale && !detail::isRealScalar(*epilogue.addendScale)) ||
+        !detail::isRealScalar(epilogue.outputScale))
+        return unsupported("Freivalds requires real scalar coefficients.");
     const double alpha =
         epilogue.inputScale ? epilogue.inputScale->item<double>(detail::operationLoadOptions()) : 1;
     const double beta = epilogue.addend && epilogue.addendScale

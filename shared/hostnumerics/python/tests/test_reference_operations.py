@@ -171,6 +171,95 @@ class ReferenceEpilogueTests(unittest.TestCase):
                 output_conversion=conversion,
             )
 
+    def test_real_computation_rejects_complex_operands_before_writing(self):
+        z = hv.Tensor.from_values(
+            hv.ScalarType.ComplexFloat32, [2, 3], [1 + 2j] * 6, CAST
+        )
+        out = hv.Tensor.from_values(self.f32, [2, 3], [-9] * 6, CAST)
+        for option in (
+            dict(addend=z),
+            dict(bias=z[0]),
+            dict(input_scale_factors=[z]),
+            dict(activation=hv.ActivationFactor(hv.Activation.relu(), z)),
+            dict(output_transform=hv.AffineTransform(z, self.input)),
+            dict(output_transform=hv.AffineTransform(self.input, z)),
+            dict(amax=z[:1, :1]),
+        ):
+            with self.subTest(option=option), self.assertRaisesRegex(
+                RuntimeError, "complex"
+            ):
+                hv.reference_epilogue_into(
+                    self.input,
+                    out,
+                    self.f32,
+                    accumulate_amax=False,
+                    **(self.policy | option),
+                )
+            self.assertEqual(out.values, [-9] * 6)
+
+    def test_complex_computation_promotes_real_operands_and_preserves_both_components(
+        self,
+    ):
+        complex_type = hv.ScalarType.ComplexFloat32
+        bias = hv.Tensor.from_values(complex_type, [3], [1j, -2j, 3j], CAST)
+        out = hv.Tensor(complex_type, hv.Shape([2, 3]))
+        hv.reference_epilogue_into(
+            self.input,
+            out,
+            complex_type,
+            input_scale_factors=[self.input[0]],
+            bias=bias,
+            accumulate_amax=False,
+            **self.policy,
+        )
+        values = hv.decode_to_numpy(self.input)
+        expected = values * values[0] + np.array([1j, -2j, 3j])
+        np.testing.assert_array_equal(hv.decode_to_numpy(out), expected)
+        for capture in ("raw_output", "auxiliary_output"):
+            with self.subTest(capture=capture), self.assertRaisesRegex(
+                RuntimeError, "complex"
+            ):
+                hv.reference_epilogue_into(
+                    out,
+                    out,
+                    complex_type,
+                    accumulate_amax=False,
+                    **(self.policy | {capture: self.input, "output_scale": 2}),
+                )
+            np.testing.assert_array_equal(hv.decode_to_numpy(out), expected)
+            np.testing.assert_array_equal(hv.decode_to_numpy(self.input), values)
+
+    def test_integer_computation_checks_only_selected_floating_values(self):
+        integer = hv.ScalarType.Int32
+        for invalid in (np.nan, np.inf, -np.inf):
+            with self.subTest(invalid=invalid):
+                values = np.array([[invalid, -3.75, 2**32 + 1]], dtype=np.float64)
+                valid = _epilogue_from_numpy(values, integer, integer, indices={1, 2})
+                self.assertEqual(valid.output.values, [0, -3, 1])
+                with self.assertRaisesRegex(RuntimeError, "NaN|infinity"):
+                    _epilogue_from_numpy(values, integer, integer, indices={0})
+                with self.assertRaisesRegex(RuntimeError, "NaN|infinity"):
+                    hv.reference_sum(
+                        hv.copy_from_numpy(values, layout="compact"),
+                        integer,
+                        integer,
+                        [1],
+                    )
+
+    def test_integer_amax_rejects_nonfinite_initial_value_before_writing(self):
+        output = hv.Tensor(hv.ScalarType.Int32, hv.Shape([2, 3]))
+        amax = hv.Tensor.from_values(self.f32, [2], [0, np.nan], CAST)
+        with self.assertRaisesRegex(RuntimeError, "NaN"):
+            hv.reference_epilogue_into(
+                self.input,
+                output,
+                output.type,
+                amax=amax[1:],
+                accumulate_amax=True,
+                **self.policy,
+            )
+        self.assertEqual(output.values, [0] * 6)
+
     def test_output_and_auxiliary_infinity_conversion_are_independent(self):
         values = np.array([[np.inf, -np.inf, 1.5, 1000]], dtype=np.float32)
         fp8 = hv.ScalarType.Float8E4M3

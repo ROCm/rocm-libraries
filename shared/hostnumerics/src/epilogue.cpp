@@ -58,29 +58,40 @@ T runtimeScalar(const Tensor& value, const char* name) {
     return value.item<T>(options);
 }
 
-void validateEpilogueValueType(ScalarType type, const char* name) {
-    if (!isConcreteScalarType(type))
-        throw std::runtime_error(std::string("Reference epilogue ") + name + " type is invalid.");
-    if (type == ScalarType::E4M3 || type == ScalarType::E5M3 || type == ScalarType::E8M0 ||
-        type == ScalarType::E8M0Zero)
-        throw std::runtime_error(std::string("Reference epilogue ") + name +
-                                 " has an unsupported scalar type.");
-}
-
 void validateEpilogue(const Tensor& input, const EpilogueOutputs& outputs,
                       const EpilogueOptions& options) {
+    if (!isConcreteScalarType(options.computeType))
+        throw std::runtime_error("Invalid reference epilogue compute type.");
+    const bool complexCompute = isComplexScalarType(options.computeType);
+    if (complexCompute && !options.hasIdentityActivation())
+        throw std::runtime_error("Complex reference epilogue does not support activation.");
+    if (complexCompute && outputs.amax)
+        throw std::runtime_error("Complex reference epilogue does not support AMax.");
+
+    const auto validateType = [complexCompute](ScalarType type, const char* name) {
+        if (!isConcreteScalarType(type) || type == ScalarType::E4M3 || type == ScalarType::E5M3 ||
+            type == ScalarType::E8M0 || type == ScalarType::E8M0Zero)
+            throw std::runtime_error(std::string("Reference epilogue ") + name +
+                                     " has an unsupported scalar type.");
+        if (!complexCompute && isComplexScalarType(type))
+            throw std::runtime_error(std::string("Real reference epilogue cannot use complex ") +
+                                     name + ".");
+    };
     requireRank(input.shape(), 2, "Reference epilogue", "input");
-    validateEpilogueValueType(input.type(), "input");
+    validateType(input.type(), "input");
     auto validateMatrix = [&](const Tensor& matrix, const char* name) {
         requireRank(matrix.shape(), 2, "Reference epilogue", name);
         if (matrix.shape() != input.shape())
             throw std::runtime_error(std::string("Reference epilogue ") + name +
                                      " shape mismatch.");
-        validateEpilogueValueType(matrix.type(), name);
+        validateType(matrix.type(), name);
     };
     const auto validateOutput = [&](const Tensor& tensor, const char* name,
                                     const std::optional<ScalarConversionOptions>& conversion) {
         validateMatrix(tensor, name);
+        if (complexCompute && !isComplexScalarType(tensor.type()))
+            throw std::runtime_error(std::string("Complex reference epilogue requires complex ") +
+                                     name + ".");
         const auto& info = scalarTypeInfo(tensor.type());
         if (conversion && conversion->floatingOverflow == FloatingOverflow::InfinityToNaN &&
             (!info.supportsNaN || info.supportsInfinity))
@@ -88,35 +99,24 @@ void validateEpilogue(const Tensor& input, const EpilogueOutputs& outputs,
                 "Infinity-to-NaN output conversion requires a format with NaN and no infinity.");
     };
     validateOutput(outputs.output, "output", options.outputConversion);
-    if (outputs.rawOutput) validateMatrix(*outputs.rawOutput, "raw output");
+    if (outputs.rawOutput) validateOutput(*outputs.rawOutput, "raw output", std::nullopt);
     if (outputs.auxiliaryOutput)
         validateOutput(*outputs.auxiliaryOutput, "auxiliary output",
                        options.auxiliaryOutputConversion);
     if (options.addend) validateMatrix(*options.addend, "addend");
     if (outputs.amax) {
-        validateEpilogueValueType(outputs.amax->type(), "AMax output");
+        validateType(outputs.amax->type(), "AMax output");
         if (outputs.amax->elementCount() != 1)
             throw std::runtime_error("Reference epilogue AMax output must contain one element.");
     } else if (options.accumulateAmax) {
         throw std::runtime_error("Reference epilogue cannot accumulate an absent AMax output.");
     }
 
-    if (!isConcreteScalarType(options.computeType))
-        throw std::runtime_error("Invalid reference epilogue compute type.");
-    const bool complexCompute = isComplexScalarType(options.computeType);
-    if (complexCompute != isComplexScalarType(input.type()) ||
-        complexCompute != isComplexScalarType(outputs.output.type()))
-        throw std::runtime_error("Reference epilogue input/output complexity mismatch.");
-    if (complexCompute && !options.hasIdentityActivation())
-        throw std::runtime_error("Complex reference epilogue does not support activation.");
-    if (complexCompute && outputs.amax)
-        throw std::runtime_error("Complex reference epilogue does not support AMax.");
-
     auto validateBroadcast = [&](const Tensor& tensor, const char* name) {
         if (!canBroadcastTo(tensor.shape().dimensions(), input.shape().dimensions()))
             throw std::runtime_error(std::string("Reference epilogue ") + name +
                                      " is not broadcast-compatible with the input.");
-        validateEpilogueValueType(tensor.type(), name);
+        validateType(tensor.type(), name);
     };
     if (options.bias) validateBroadcast(*options.bias, "bias");
     if (const auto* factor = std::get_if<ActivationFactor>(&options.activation))
@@ -125,11 +125,8 @@ void validateEpilogue(const Tensor& input, const EpilogueOutputs& outputs,
         validateBroadcast(options.outputTransform->scale, "output transform scale");
         validateBroadcast(options.outputTransform->offset, "output transform offset");
     }
-    for (const Tensor& factor : options.inputScaleFactors) {
+    for (const Tensor& factor : options.inputScaleFactors)
         validateBroadcast(factor, "input scale factor");
-        if (complexCompute != isComplexScalarType(factor.type()))
-            throw std::runtime_error("Reference epilogue input scale factor complexity mismatch.");
-    }
 }
 
 void validateEpilogueStorage(const Tensor& source, const EpilogueOutputs& results,
@@ -239,8 +236,10 @@ void referenceEpilogueTyped(const Tensor& source, const EpilogueOutputs& results
         std::conditional_t<std::is_same_v<Accumulator, int32_t>, int64_t, Accumulator>;
     Magnitude maximum{};
     const std::vector<size_t> amaxIndex(results.amax ? results.amax->shape().rank() : 0, 0);
-    if (results.amax && options.accumulateAmax)
-        maximum = results.amax->loadAs<Magnitude>(amaxIndex, detail::operationLoadOptions());
+    if (results.amax && options.accumulateAmax) {
+        const auto load = runtimeLoadFunction<Magnitude>(results.amax->type());
+        maximum = load(results.amax->rawEncodedBackingStorage(), results.amax->layout().offset());
+    }
 
     const size_t rows = results.output.shape()[0];
     const size_t columns = results.output.shape()[1];

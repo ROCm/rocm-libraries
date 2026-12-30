@@ -31,6 +31,9 @@ struct AffineTransform {
 };
 
 // Numerical policy and optional inputs for the standalone rank-two epilogue.
+// Real computation requires real matrix operands. Complex computation accepts
+// real or complex operands, uses the identity activation and omits amax. Each
+// matrix output must be complex exactly when the computation is complex.
 struct EpilogueOptions {
     explicit EpilogueOptions(ScalarType compute);
 

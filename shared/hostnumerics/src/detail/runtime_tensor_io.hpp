@@ -20,6 +20,10 @@ inline bool isComplexScalarType(ScalarType type) {
     return scalarTypeInfo(type).category == ScalarCategory::Complex;
 }
 
+inline bool isRealScalar(const Tensor& tensor) {
+    return tensor.shape().rank() == 0 && !isComplexScalarType(tensor.type());
+}
+
 template <typename Accumulator>
 using RuntimeLoadFunction = Accumulator (*)(std::span<const std::byte>, ptrdiff_t);
 

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cmath>
+#include <complex>
 #include <vector>
 
 #include <roc/hostnumerics/freivalds.hpp>
@@ -532,6 +533,10 @@ TEST(Freivalds, RejectsInexactNonlinearAndOverBudgetProblems) {
                                 {});
     };
     ASSERT_TRUE(std::holds_alternative<FreivaldsPlan>(prepare()));
+    e.inputScale = Tensor(std::complex<float>{1, 2});
+    EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
+              VerificationStatus::Unsupported);
+    e.inputScale.reset();
     e.activation = ReluActivation{};
     EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
               VerificationStatus::Unsupported);

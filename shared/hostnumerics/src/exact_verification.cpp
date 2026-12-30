@@ -12,8 +12,7 @@
 namespace roc::hostnumerics {
 namespace {
 double realScalar(const Tensor& scalar) {
-    if (scalar.shape().rank() != 0 ||
-        scalarTypeInfo(scalar.type()).category == ScalarCategory::Complex)
+    if (!detail::isRealScalar(scalar))
         throw std::runtime_error("Exact verification scales must be real rank-zero tensors.");
     return scalar.item<double>(detail::operationLoadOptions());
 }

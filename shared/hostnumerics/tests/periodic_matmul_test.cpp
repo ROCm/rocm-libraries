@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cmath>
+#include <complex>
 
 #include <roc/hostnumerics/generation.hpp>
 #include <roc/hostnumerics/periodic_matmul.hpp>
@@ -209,6 +210,10 @@ TEST(PeriodicMatmul, ExactBoundRejectsCancellationAndFractionalEpilogue) {
               VerificationStatus::Unsupported);
     e.addend.reset();
     observed.storeFrom({0, 0}, 0.0f, truncateAndWrap);
+    e.outputScale = Tensor(std::complex<float>{1, 2});
+    EXPECT_EQ(zero.checkRegion(observed, std::array<size_t, 2>{0, 0}, e).status,
+              VerificationStatus::Unsupported);
+    e.outputScale = Tensor(1.0f);
     e.outputTransform = AffineTransform{Tensor(2.0f), Tensor(3.0f)};
     EXPECT_EQ(zero.checkRegion(observed, std::array<size_t, 2>{0, 0}, e).status,
               VerificationStatus::Unsupported);

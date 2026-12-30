@@ -281,9 +281,11 @@ PeriodicMatmulCheck PeriodicMatmulPlan::checkRegion(const Tensor& observed,
         (epilogue.outputConversion &&
          *epilogue.outputConversion != detail::operationStoreOptions(observed.type())) ||
         !epilogue.hasIdentityActivation() || epilogue.accumulateAmax ||
-        epilogue.outputScale.shape().rank() != 0 ||
+        (epilogue.inputScale && !detail::isRealScalar(*epilogue.inputScale)) ||
+        (epilogue.addendScale && !detail::isRealScalar(*epilogue.addendScale)) ||
+        !detail::isRealScalar(epilogue.outputScale) ||
         epilogue.outputScale.item<double>(detail::operationLoadOptions()) != 1 ||
-        epilogue.auxiliaryScale.shape().rank() != 0 ||
+        !detail::isRealScalar(epilogue.auxiliaryScale) ||
         epilogue.auxiliaryScale.item<double>(detail::operationLoadOptions()) != 1)
         return fail(VerificationStatus::Unsupported,
                     "Periodic comparison requires a linear F32 epilogue and output.");
