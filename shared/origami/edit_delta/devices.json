@@ -1,0 +1,113 @@
+{
+  "schema": "origami.devices/1",
+  "note":
+      "Device records that the scorer builds an Origami hardware from when a caller names only an architecture. A record of kind 'properties' holds what HIP reports for a device and goes through hardware_t::get_hardware_for_properties, as in the hipBLASLt runtime. Its fields are those of hipDeviceProp_t, with multiProcessorCount as hipDeviceAttributePhysicalMultiProcessorCount where HIP has it. numXccs and pciChipId hold what hipDeviceAttributeNumberOfXccs and hipDeviceAttributePciChipId report, or null where HIP reports none. A record of kind 'nominal' goes through hardware_t::get_hardware_for_arch and claims no parity with the runtime. Every record states uniformSummationOrder, which is what a hipBLASLt handle starts with on the device (hipblasLtGetUniformSummationOrder). A caller can score any architecture Origami names with a record of its own. This file lists only devices whose values are on record.",
+  "devices": [
+    {
+      "name": "Radeon RX 9070 XT",
+      "arch": "gfx1201",
+      "kind": "properties",
+      "multiProcessorCount": 32,
+      "sharedMemPerBlock": 65536,
+      "regsPerBlock": 131072,
+      "l2CacheSize": 8388608,
+      "clockRate": 2400000,
+      "memoryClockRate": 1258000,
+      "numXccs": null,
+      "pciChipId": null,
+      "uniformSummationOrder": 0,
+      "source":
+          "device properties read on the device (32 WGPs or 64 CUs, 64 KiB LDS per workgroup, 8 MiB L2, 2400 MHz core clock, 1258 MHz memory clock)"
+    },
+    {
+      "name": "gfx942, 304 CUs",
+      "arch": "gfx942",
+      "kind": "nominal",
+      "compute_units": 304,
+      "lds_capacity": 65536,
+      "rf_capacity": 524288,
+      "l2_capacity": 4194304,
+      "compute_clock_khz": 2100000,
+      "uniformSummationOrder": 0,
+      "source": "Origami's analytical-modeling values (tests/test_edit_delta.cpp)"
+    },
+    {
+      "name": "gfx950, 256 CUs",
+      "arch": "gfx950",
+      "kind": "nominal",
+      "compute_units": 256,
+      "lds_capacity": 163840,
+      "rf_capacity": 524288,
+      "l2_capacity": 4194304,
+      "compute_clock_khz": 2400000,
+      "uniformSummationOrder": 1,
+      "source":
+          "Origami's analytical-modeling values (src/nn/olc/library_stamp.cpp nominal_hardware)"
+    },
+    {
+      "name": "gfx1201, 64 CUs",
+      "arch": "gfx1201",
+      "kind": "nominal",
+      "compute_units": 64,
+      "lds_capacity": 131072,
+      "rf_capacity": 524288,
+      "l2_capacity": 8388608,
+      "compute_clock_khz": 2970000,
+      "uniformSummationOrder": 0,
+      "source":
+          "Origami's analytical-modeling values for the edit scorer (64 CUs, 128 KiB LDS, 2.97 GHz)"
+    },
+    {
+      "name": "gfx1250, 256 WGPs (8-XCD part)",
+      "arch": "gfx1250",
+      "kind": "nominal",
+      "compute_units": 256,
+      "lds_capacity": 327680,
+      "rf_capacity": 524288,
+      "l2_capacity": 4194304,
+      "compute_clock_khz": 2400000,
+      "uniformSummationOrder": 1,
+      "source":
+          "Origami's analytical-modeling values (tests/test_edit_delta.cpp, tests/test_origami.cpp)"
+    },
+    {
+      "name": "gfx1150, 16 CUs",
+      "arch": "gfx1150",
+      "kind": "nominal",
+      "compute_units": 16,
+      "lds_capacity": 65536,
+      "rf_capacity": 262144,
+      "l2_capacity": 2097152,
+      "compute_clock_khz": 2900000,
+      "uniformSummationOrder": 0,
+      "source":
+          "Origami's analytical-modeling values in tests/test_gemm.cpp (16 CUs, 2 MiB L2, 2.9 GHz)"
+    },
+    {
+      "name": "gfx1151, 40 CUs",
+      "arch": "gfx1151",
+      "kind": "nominal",
+      "compute_units": 40,
+      "lds_capacity": 65536,
+      "rf_capacity": 786432,
+      "l2_capacity": 2097152,
+      "compute_clock_khz": 2900000,
+      "uniformSummationOrder": 0,
+      "source":
+          "Origami's analytical-modeling values in tests/test_gemm.cpp (40 CUs, 2 MiB L2, 2.9 GHz)"
+    },
+    {
+      "name": "gfx1170, 8 CUs",
+      "arch": "gfx1170",
+      "kind": "nominal",
+      "compute_units": 8,
+      "lds_capacity": 65536,
+      "rf_capacity": 524288,
+      "l2_capacity": 1048576,
+      "compute_clock_khz": 3193000,
+      "uniformSummationOrder": 0,
+      "source":
+          "Origami's analytical-modeling values in tests/test_origami.cpp (8 CUs, 1 MiB L2, 3.193 GHz)"
+    }
+  ]
+}

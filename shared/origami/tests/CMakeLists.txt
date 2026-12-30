@@ -27,6 +27,17 @@ target_sources(
                           "${CMAKE_CURRENT_SOURCE_DIR}/test_nn.cpp"
 )
 
+if(ORIGAMI_ENABLE_EDIT_DELTA)
+    target_sources(origami-tests PRIVATE test_edit_delta.cpp)
+endif()
+if(ORIGAMI_BUILD_EDIT_DELTA_CLI)
+    add_test(NAME origami-edit-delta-json
+             COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_edit_delta_cli.py"
+                     "${PROJECT_BINARY_DIR}/origami-score")
+    set_tests_properties(origami-edit-delta-json PROPERTIES
+        ENVIRONMENT "HIP_VISIBLE_DEVICES=-1;ROCR_VISIBLE_DEVICES=-1;CUDA_VISIBLE_DEVICES=-1")
+endif()
+
 if(ORIGAMI_ENABLE_NN)
     # The library hides its internal symbols, so the decoder and the manifest validation under
     # test are compiled in directly.
