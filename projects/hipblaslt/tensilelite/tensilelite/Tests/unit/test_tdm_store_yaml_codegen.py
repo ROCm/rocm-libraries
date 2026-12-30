@@ -42,16 +42,16 @@ def test_every_tdm_store_configuration_generates(config, index):
     step = process[0]
     solutions = []
     for fork in constructForkPermutations(step.forkParams, step.paramGroups):
-      # The loop model covers only the plain DataParallel persistent loop, so StreamK and RAP are
+      # The loop model covers DataParallel persistent loops (including RAP), while StreamK is
       # rejected with it by design (Solution.assignDerivedParameters). Pin the reject rather
       # than skip it, so the pairing cannot start generating again unnoticed.
       settings = dict(step.constantParams)
       settings.update(fork)
-      persistent = bool(settings.get("StreamK") or settings.get("ReuseAcrossPersistent"))
+      non_dp_streamk = bool(settings.get("StreamK")) and not settings.get("StreamKForceDPOnly")
       stages = _candidateSolutionStages(process.problemType, step.constantParams, [fork], assembler, debugConfig, iim)
       forked = runBuildStages([stages], 1)[0].result()
-      if settings.get("UseLoopModel") and persistent:
-        assert not forked, (config, index, fork, "loop model + persistent must reject")
+      if settings.get("UseLoopModel") and non_dp_streamk:
+        assert not forked, (config, index, fork, "loop model + StreamK must reject")
         continue
       assert len(forked) == 1 and forked[0]["TDMStoreInst"], (config, index, fork)
       solutions += forked

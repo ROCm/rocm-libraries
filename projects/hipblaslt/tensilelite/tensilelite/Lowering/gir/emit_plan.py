@@ -305,7 +305,8 @@ def _descriptor_absent(prog, unit) -> tuple:
 
 def _annotate_l3(prog, phase, actions) -> None:
     """State the four facts emit used to re-decide, on the acts that carry them."""
-    steady = prog.blocks[phase].block_role.kind is BlockRoleKind.STEADY_COPY
+    steady = prog.blocks[phase].block_role.kind in (
+        BlockRoleKind.STEADY_COPY, BlockRoleKind.RAP_SECTION)
     claimed = set()
     for act in actions:
         if act.kind == "gl2_prefetch":

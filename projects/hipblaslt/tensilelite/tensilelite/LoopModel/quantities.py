@@ -1196,6 +1196,7 @@ def solution_dials(kernel, shape):
     read_axes = {"A": frozenset(("M", "K")), "B": frozenset(("N", "K"))}
     requested_plr = max(0, value("PrefetchLocalRead", 0))
     scalar_clr = max(0, value("ClusterLocalRead", 0))
+    rap_side = {1: "A", 2: "B"}.get(value("ReuseAcrossPersistent", 0))
     values = {}
 
     for side in ("A", "B"):
@@ -1249,6 +1250,13 @@ def solution_dials(kernel, shape):
         if auto_clr:
             clr = 0 if explicit_va else scalar_clr
         if reloads and auto_clr and not explicit_va:
+            clr = 1
+        if side == rap_side:
+            # ReuseAcrossPersistent holds the full K, which is what CLR=1 states.
+            if not auto_clr and clr != 1:
+                raise RuntimeError(
+                    "ReuseAcrossPersistent holds all of %s, which is %s=1; got %d"
+                    % (side, clr_name, clr))
             clr = 1
 
         va = value(va_name)

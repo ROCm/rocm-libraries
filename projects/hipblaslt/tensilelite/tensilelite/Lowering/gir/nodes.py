@@ -864,33 +864,61 @@ def peel_unit_skew(prog):
     }
 
 
-def prefetch_guard(prog):
-    """Derive the split prefetch ladder from block roles."""
-    peel = next(
-        (
-            block for block in prog.blocks.values()
-            if block.block_role.kind is BlockRoleKind.PREFETCH_PEEL
-        ),
-        None,
-    )
-    if peel is None:
-        return None
-    skip = next(
-        (
-            block for block in prog.blocks.values()
-            if block.block_role.kind is BlockRoleKind.PREFETCH_SKIP
-            and block.block_role.index == peel.block_role.index
-        ),
-        None,
-    )
-    join = next(
-        (
-            block for block in prog.blocks.values()
-            if block.block_role.kind is BlockRoleKind.JOIN
-            and block.block_role.index == peel.block_role.index
-        ),
-        None,
-    )
+def prefetch_guard(prog, prologue_label=None):
+    """Derive the split prefetch ladder from block roles.
+
+    When `prologue_label` is given, resolve the diamond rooted at that specific
+    `PROLOGUE` block (needed when multiple prologues exist, e.g. RAP fill and
+    reuse copies).
+    """
+    if prologue_label is not None:
+        entry = prog.blocks.get(prologue_label)
+        if entry is None or not isinstance(entry.term, CondGoto):
+            return None
+        targets = (prog.blocks.get(entry.term.f_target),
+                   prog.blocks.get(entry.term.t_target))
+        peel = next(
+            (b for b in targets
+             if b is not None and b.block_role.kind is BlockRoleKind.PREFETCH_PEEL),
+            None,
+        )
+        if peel is None:
+            return None
+        skip = next(
+            (b for b in targets
+             if b is not None and b.block_role.kind is BlockRoleKind.PREFETCH_SKIP),
+            None,
+        )
+        join = (prog.blocks.get(peel.term.target)
+                if isinstance(peel.term, Goto) else None)
+        if join is not None and join.block_role.kind is not BlockRoleKind.JOIN:
+            join = None
+    else:
+        peel = next(
+            (
+                block for block in prog.blocks.values()
+                if block.block_role.kind is BlockRoleKind.PREFETCH_PEEL
+            ),
+            None,
+        )
+        if peel is None:
+            return None
+        skip = next(
+            (
+                block for block in prog.blocks.values()
+                if block.block_role.kind is BlockRoleKind.PREFETCH_SKIP
+                and block.block_role.index == peel.block_role.index
+            ),
+            None,
+        )
+        join = next(
+            (
+                block for block in prog.blocks.values()
+                if block.block_role.kind is BlockRoleKind.JOIN
+                and block.block_role.index == peel.block_role.index
+            ),
+            None,
+        )
     # The entry guard is a second diamond on the join's own edge, so its two arms are simply
     # where the join's terminator goes -- taken is the short trip's, the other the long trip's.
     entry_skip = entry_long = None

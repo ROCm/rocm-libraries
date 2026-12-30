@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
+from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
 from ..ExecutionPolicy import isPersistent
 from ..Components.LoopModel.Program import loop_end_label
 from math import ceil, log2
@@ -182,9 +182,11 @@ class PersistentKernelState:
 
       rapResidentBufferIdx numbers a resident operand's sets k-tile * LoopIters + u,
       so the block holds one set per iteration of every resident k-tile, whatever
-      the prefetch slots. A tensor that is not resident keeps the default count.
+      the prefetch slots. A tensor that is not resident keeps the default count,
+      and so does UseLoopModel: its ring already spans every resident k-tile, in
+      buffers VgprGroup may have cut.
       """
-      if tc not in self.rapResidentTcs(kernel):
+      if tc not in self.rapResidentTcs(kernel) or kernel.get("UseLoopModel", False):
         return default
       return kernel["LoopIters"] * self.rapResidentKTiles(kernel)
 
@@ -527,21 +529,26 @@ class PersistentLoop(Component):
           # because tile activation advances the cursor past this tile and PAP goes on
           # to overwrite WorkGroup* with the next tile's, so neither survives the section.
           module.add(peek("RAPResidentBatch", residentTile))
+          cursor = Component.TileProcessingStrategy.find(writer).staticPartition().cursor
+          iterNLabel = Label("RAP_IterN", "")
           snapshot = writer.rapSnapshotEmitterState(kernel, tensorParametersA, tensorParametersB)
           writer.states.rapDeferSgprUndef = True
           pack = writer._persistentComputeSection(kernel, tensorParametersA, tensorParametersB, module, expand, tPM)
 
           storeJoin = Label("RAP_StoreJoin", "")
-          # Conditional, not s_branch: the CFG builder gives an unconditional branch no
-          # fall-through edge, so iterN would have no predecessor, the backend would
-          # skip it, and it would come out with no waitcnts and no barriers at all --
-          # which a functional simulator still reports as PASSED.
-          cursor = Component.TileProcessingStrategy.find(writer).staticPartition().cursor
-          module.add(SCmpEQU32(src0=sgpr(cursor), src1=sgpr(cursor),
-                               comment="RAP: always true; keeps a CFG edge into iterN"))
-          module.add(SCBranchSCC1(labelName=storeJoin.getLabelName(),
-                                  comment="RAP: first tile skips the reuse copy"))
-          module.add(Label("RAP_IterN", ""))
+          if kernel.get("UseLoopModel", False):
+            module.add(SBranch(labelName=storeJoin.getLabelName(),
+                               comment="RAP: first tile skips the reuse copy"))
+          else:
+            # Conditional, not s_branch: the CFG builder gives an unconditional branch no
+            # fall-through edge, so iterN would have no predecessor, the backend would
+            # skip it, and it would come out with no waitcnts and no barriers at all --
+            # which a functional simulator still reports as PASSED.
+            module.add(SCmpEQU32(src0=sgpr(cursor), src1=sgpr(cursor),
+                                 comment="RAP: always true; keeps a CFG edge into iterN"))
+            module.add(SCBranchSCC1(labelName=storeJoin.getLabelName(),
+                                    comment="RAP: first tile skips the reuse copy"))
+          module.add(iterNLabel)
           # A is indexed by M and by the batch, B by N and the batch, so the resident
           # copy only serves tiles sharing both with the one it was filled from. This
           # copy has no loads of the resident operand to supply any other, so send a

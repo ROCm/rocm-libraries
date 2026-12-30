@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .analysis import AnalysisManager
+from .analyses.frame_map import FrameMap
 from .analyses.lds_buffers import LdsBufferIds
 from .analyses.cfg import BackEdges, NaturalLoops, predecessors, reachable, reset_edges, successors, tile_successors
 from .analyses.trip_domains import TripDomains
@@ -284,7 +285,47 @@ def _compose_transfer(prev, step):
     return prev
 
 
-def _edges_of(prog, plans, live):
+def _loop_carried_gens(prog, succ):
+    """Gens that rotate across a cycle without being reset by an Assign.
+
+    A Gen whose Advance edges lie only on acyclic paths (every cycle is cut by
+    an Assign reset, as in a statically unrolled RAP section chain) has a
+    unique static phase at every destination block and does not belong to an
+    inner loop in StinkyTofu's CFG.
+    """
+    rotating = set()
+    for gen in prog.gens.values():
+        adv_edges = []
+        adj = {}
+        for src, dsts in succ.items():
+            for dst in dsts:
+                if dst not in prog.blocks:
+                    continue
+                attrs = prog.edge_attrs.get((src, dst))
+                tr = attrs.transfers.get(gen, Identity()) if attrs is not None else Identity()
+                if isinstance(tr, Assign):
+                    continue
+                adj.setdefault(src, []).append(dst)
+                if isinstance(tr, Advance) and int(tr.delta) != 0:
+                    adv_edges.append((src, dst))
+        for src, dst in adv_edges:
+            seen = set()
+            stack = [dst]
+            while stack:
+                node = stack.pop()
+                if node == src:
+                    rotating.add(int(gen.id))
+                    break
+                if node in seen:
+                    continue
+                seen.add(node)
+                stack.extend(adj.get(node, ()))
+            if int(gen.id) in rotating:
+                break
+    return rotating
+
+
+def _edges_of(prog, plans, live, am=None):
     """Project live canonical per-Gen edge transfers onto physical anchors.
 
     Walks across action-less forwarding blocks (such as ``tile_close``,
@@ -294,6 +335,8 @@ def _edges_of(prog, plans, live):
     out = set()
     succ = successors(prog)
     all_gens = tuple(prog.gens.values())
+    loop_carried = _loop_carried_gens(prog, succ)
+    frame_map = (am if am is not None else AnalysisManager()).get(FrameMap(), prog)
     for source_label, source_actions in plans.items():
         if not source_actions:
             continue
@@ -327,17 +370,51 @@ def _edges_of(prog, plans, live):
                                 False,
                             )
                         elif isinstance(transfer, Advance):
-                            value, relative = (
-                                int(transfer.delta)
-                                + source_basis
-                                - destination_basis,
-                                True,
-                            )
+                            if int(gen.id) not in loop_carried:
+                                dst_phases = {
+                                    f.of(int(gen.id))
+                                    for f in frame_map.frames(nxt)
+                                }
+                                if len(dst_phases) == 1:
+                                    value, relative = (
+                                        next(iter(dst_phases)) - destination_basis,
+                                        False,
+                                    )
+                                else:
+                                    value, relative = (
+                                        int(transfer.delta)
+                                        + source_basis
+                                        - destination_basis,
+                                        True,
+                                    )
+                            else:
+                                value, relative = (
+                                    int(transfer.delta)
+                                    + source_basis
+                                    - destination_basis,
+                                    True,
+                                )
                         elif source_basis != destination_basis:
-                            value, relative = (
-                                source_basis - destination_basis,
-                                True,
-                            )
+                            if int(gen.id) not in loop_carried:
+                                dst_phases = {
+                                    f.of(int(gen.id))
+                                    for f in frame_map.frames(nxt)
+                                }
+                                if len(dst_phases) == 1:
+                                    value, relative = (
+                                        next(iter(dst_phases)) - destination_basis,
+                                        False,
+                                    )
+                                else:
+                                    value, relative = (
+                                        source_basis - destination_basis,
+                                        True,
+                                    )
+                            else:
+                                value, relative = (
+                                    source_basis - destination_basis,
+                                    True,
+                                )
                         else:
                             continue
                         out.add(Edge(

@@ -5968,21 +5968,17 @@ class Solution(collections.abc.Mapping):
     # which flooring the product would price at none. The MX TileSpan halving is
     # deliberately not modelled: leaving it out overstates R, which understates
     # k, and only the understating direction is safe here.
-    # Under UseLoopModel, Registers.py already calculated each operand's VA from CLR/PLR/VG, and
-    # re-deriving it here would be a second owner that could price a different ring.  Only
-    # Registers.py resolves the sentinel, so off that path the legacy rule is the one that holds.
     tc = "A" if state["ReuseAcrossPersistent"] == 1 else "B"
-    def _localReadBuffers(operand):
-      return int(state["VgprAlloc" + operand])
-    numVgprBuffer = (max(_localReadBuffers("A"), _localReadBuffers("B"))
-                     if state.get("UseLoopModel") else state["LoopIters"])
+    numVgprBuffer = state["LoopIters"]
     mac = problemType.get("MacDataType%s" % tc) or problemType["DataType"]
     bpe = bpr * mac.numRegisters()
     mxsPerBlock = 0
     if problemType["MXBlock%s" % tc]:
       mxsWaveTiles = state["MIWaveTileMXS%s" % tc]
-      if problemType.get("MXBlockFree%s" % tc, 1) > 1:
-        # A 2D tile gives VectorWidth WaveTiles one shared SSSS VGPR.
+      if problemType.get("MXBlockFree%s" % tc, 1) > 1 and not state.get("UseLoopModel", False):
+        # A 2D tile gives VectorWidth WaveTiles one shared SSSS VGPR on the
+        # classic allocator; UseLoopModel allocates one slot position per
+        # MIWaveTileMXS without dividing by VectorWidthMXS.
         mxsWaveTiles = max(1, mxsWaveTiles // max(1, int(state["VectorWidthMXS%s" % tc])))
       mxsPerBlock = mxsWaveTiles * int(math.ceil(state["MIInputPerThreadMXS%s" % tc] / bpr))
     residentPerKTile = numVgprBuffer * (
@@ -10499,13 +10495,14 @@ class Solution(collections.abc.Mapping):
     if state["ExtraLatencyForLR"] < 0 and not (state["DirectToVgprA"] or state["DirectToVgprB"]):
       state["ExtraLatencyForLR"] = 0
 
-    # The loop model covers DataParallel/StaticGrid persistent loops, both plain and with
-    # TDM NLL PrefetchAcrossPersistent. RAP carries A operands across tiles in VGPRs, which
-    # it does not model; StreamK splits a tile in K, and a cluster shares loads between
-    # workgroups; neither has been validated with it.
+    # The loop model covers DataParallel/StaticGrid persistent loops: plain, TDM NLL
+    # PrefetchAcrossPersistent, and ReuseAcrossPersistent (not yet combined with PAP).
+    # StreamK splits a tile in K, and a cluster shares loads between workgroups; neither
+    # has been validated with it.
     if isPersistent(state) and state.get("UseLoopModel"):
       _unsupported = \
-        "ReuseAcrossPersistent" if state["ReuseAcrossPersistent"] else \
+        "ReuseAcrossPersistent with PrefetchAcrossPersistent" \
+          if state["ReuseAcrossPersistent"] and state["PrefetchAcrossPersistent"] else \
         "a persistent kernel other than DataParallel/StaticGrid" \
           if not (isPersistentDataParallel(state) and hasStaticAssignment(state)) else \
         "a persistent kernel with ClusterDim" if clusterEnabled(state["ClusterDim"]) else \
@@ -10591,9 +10588,9 @@ class Solution(collections.abc.Mapping):
       if state.get("UseSubtileImpl", False):
         reject(state, printRejectionReason, "ReuseAcrossPersistent is not implemented for the subtile path")
         return
-      # HalfPLR sizes the value buffers at 1.5 blocks, which overrides the
-      # resident k-tile growth, and the kernel then aborts in the backend instead
-      # of being refused here.
+      # HalfPLR shrinks the streamed ring, and the resident ring holds every k-tile, so
+      # there is nothing to halve on that side. Off the loop model it also overrides the
+      # resident growth and aborts in the backend. Rejected on both paths.
       if state["HalfPLR"]:
         reject(state, printRejectionReason, "ReuseAcrossPersistent does not support HalfPLR")
         return
@@ -10657,6 +10654,34 @@ class Solution(collections.abc.Mapping):
       kMax = Solution.rapMaxResidentKTiles(
           state, problemType, isa, isaInfoMap, packedC0, packedC1)
       state["_RAPNumResidentKTiles"] = max(state["PrefetchGlobalRead"] + 1, kMax or 0)
+      # Under UseLoopModel the resident operand's VGPR ring holds every resident
+      # k-tile (ring_period * R buffers under VgprGroup and WmmaFactor). Derive
+      # VgprAlloc{tc} as that count, and reject a stated one that disagrees.
+      if state.get("UseLoopModel", False):
+        from ..Components.LocalRead import LocalReadMFMA
+        from ..Components.LoopModel.Theta import thetaFromState
+        asmCaps = isaInfoMap[isa].asmCaps
+        spans = {
+            mxs: LocalReadMFMA.getMxsTileSpanInfo(state, mxs, tile01, asmCaps)
+            for mxs, tile01 in (("MXSA", 0), ("MXSB", 1))
+            if state["ProblemType"]["MXBlock" + mxs[-1]]
+        }
+        try:
+          theta, depths = thetaFromState(state, {"asmCaps": asmCaps}, mxsSpans=spans)
+        except (RuntimeError, ValueError) as error:
+          reject(state, printRejectionReason, str(error))
+          return
+        operand = theta.op(tc)
+        reuseSize = max(
+            (depths.register_buffers(tc, group) for group in operand.fragment.groups()),
+            default=1,
+        )
+        if state["VgprAllocExplicit" + tc] and state["VgprAlloc" + tc] != reuseSize:
+          reject(state, printRejectionReason,
+                 "ReuseAcrossPersistent=%u holds all of %s in VgprAlloc%s=%d; got %d. Use -1 to derive it"
+                 % (state["ReuseAcrossPersistent"], tc, tc, reuseSize, state["VgprAlloc" + tc]))
+          return
+        state["VgprAlloc" + tc] = reuseSize
 
     # MXScaleVgprInterleaveExtraVgpr only changes the scale layout when the conflict-free layout does not
     # fit the default VGPR span. Elsewhere True builds the same kernel as False under another name, so fold

@@ -31921,8 +31921,13 @@ class KernelWriterAssembly(KernelWriter):
     A silenced load must not advance: `_HalfPLR` is the legacy arm's proxy for that and masks the
     last iteration only, so the loop model needs the silence's own gate and width. The tail reads
     the increments this zeroes, so it asks here too.
+
+    Under ReuseAcrossPersistent there is no K-tail loop and the increment SGPRs (`tdmABIncs` /
+    `GlobalReadIncs*`) are computed once before the persistent loop and reused across every tile,
+    so zeroing them in place on tile 0 would leave every subsequent persistent tile stuck at K=0.
     """
     return bool(kernel.get("UseLoopModel", False)) and not kernel["_HalfPLR"] \
+        and not kernel["ReuseAcrossPersistent"] \
         and self.graPrefetchSilenceIsLive(kernel)
 
   def graIncrementMask(self, kernel, tPA, tPB) -> Module:

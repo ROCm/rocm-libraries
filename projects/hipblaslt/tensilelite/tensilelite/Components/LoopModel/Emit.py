@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Emit the LoopModel prologue, steady body, and drain stages."""
 
-from rocisa.code import Module
-from rocisa.instruction import SSchedulingFence
+from rocisa.code import Label, Module
+from rocisa.container import sgpr
+from rocisa.instruction import SCBranchSCC0, SCmpEQU32, SSchedulingFence
 
 from ...Lowering.gir.nodes import (
     BlockRoleKind, block_for_role, blocks_for_role, prefetch_guard)
@@ -48,12 +49,18 @@ def girEmitStage(writer, kernel, tPA, tPB, phase, *, internalPointerSwap=False, 
 
 def loopModelSteadyBlocks(writer, kernel) -> list:
   """GIR's steady chain for this kernel, in program order."""
+  prog = loopModelGirProgram(writer, kernel)
+  if loopModelHasRap(writer, kernel):
+    prefix = "reuse_k" if writer.states.rapDropResidentLoads else "fill_k"
+    sections = [
+        block for block in blocks_for_role(prog, BlockRoleKind.RAP_SECTION)
+        if block.label.startswith(prefix)
+    ]
+    sections.sort(key=lambda block: int(block.block_role.index))
+    return [block.label for block in sections]
   return [
       block.label
-      for block in blocks_for_role(
-          loopModelGirProgram(writer, kernel),
-          BlockRoleKind.STEADY_COPY,
-      )
+      for block in blocks_for_role(prog, BlockRoleKind.STEADY_COPY)
   ]
 
 
@@ -74,6 +81,21 @@ def _hasRole(writer, kernel, kind) -> bool:
 def loopModelHasPap(writer, kernel) -> bool:
   """True when GIR lowered a PrefetchAcrossPersistent (NestedPapShape) pipeline."""
   return _hasRole(writer, kernel, BlockRoleKind.PAP_COLD_LOAD)
+
+
+def loopModelHasRap(writer, kernel) -> bool:
+  """True when GIR lowered a ReuseAcrossPersistent (RapLoopShape) pipeline."""
+  return _hasRole(writer, kernel, BlockRoleKind.RAP_REUSE_GUARD)
+
+
+def _activeProloguePhase(writer, kernel) -> str:
+  """Resolve the active PROLOGUE block (fill vs reuse copy under RAP)."""
+  if loopModelHasRap(writer, kernel):
+    target = "reuse_prologue" if writer.states.rapDropResidentLoads else "fill_prologue"
+    prog = loopModelGirProgram(writer, kernel)
+    if target in prog.blocks:
+      return target
+  return _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE)
 
 
 def _roleCount(writer, kernel, kind) -> int:
@@ -125,21 +147,26 @@ def _prologueEntryGuard(writer, kernel, tensorParametersA, tensorParametersB, mo
 
 
 def _prologueGuardLadder(writer, kernel, tensorParametersA, tensorParametersB, module,
-                        open_prefetch, close_prefetch):
+                        open_prefetch, close_prefetch, prologue_label=None):
   """The single-trip skipPGR ladder; it brackets the COPIES, so it follows them to their site.
 
   ``open_prefetch`` and ``close_prefetch`` are the writer's bracket calls. This function
   places the GIR stages; it does not look up the writer methods.
   """
-  guard = prefetch_guard(loopModelGirProgram(writer, kernel))
+  prog = loopModelGirProgram(writer, kernel)
+  guard = prefetch_guard(prog, prologue_label=prologue_label)
   if not guard:
     return
+  peel_depth = (
+      int(prog.blocks[prologue_label].block_role.count)
+      if prologue_label is not None
+      else _roleCount(writer, kernel, BlockRoleKind.PROLOGUE)
+  )
   module.add(open_prefetch(
       kernel, tensorParametersA, tensorParametersB, guard["gen"]))
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB, guard["block"]))
-  for idxPgr in range(
-      0, _roleCount(writer, kernel, BlockRoleKind.PROLOGUE) + 1):
+  for idxPgr in range(0, peel_depth + 1):
     module.add(close_prefetch(
         kernel, tensorParametersA, tensorParametersB, idxPgr))
     if idxPgr == 1 and guard.get("skip"):
@@ -170,6 +197,18 @@ def loopModelFirstLoad(writer, kernel, tensorParametersA, tensorParametersB):
   emitted by `loopModelTileSetup` after `SK_PrefetchPrimedMerge` so primed tiles run them too.
   """
   module = Module("LoopModel first load")
+  if loopModelHasRap(writer, kernel) and not writer.states.rapDropResidentLoads:
+    # Never-taken CFG edge into RAP_IterN inside the loopWithPrefetch scope
+    # before any fill-copy LDS access: PersistentLoopClose enters RAP_IterN
+    # indirectly via s_setpc_b64 after draining LDS and barriering, so placing
+    # the synthetic reachability edge at the end of the fill copy makes GIR
+    # fence analysis see un-fenced fill LDS ops reaching the reuse prologue
+    # and inject redundant barriers into every reuse tile.
+    iterNLabel = Label("RAP_IterN", "")
+    module.add(SCmpEQU32(src0=sgpr(0), src1=sgpr(0),
+                         comment="RAP: always true; keeps a clean CFG edge into iterN"))
+    module.add(SCBranchSCC0(labelName=iterNLabel.getLabelName(),
+                            comment="RAP: never taken; reaches iterN with no prior LDS ops"))
   if loopModelHasPap(writer, kernel):
     module.add(girEmitStage(
         writer, kernel, tensorParametersA, tensorParametersB,
@@ -177,7 +216,7 @@ def loopModelFirstLoad(writer, kernel, tensorParametersA, tensorParametersB):
   else:
     module.add(girEmitStage(
         writer, kernel, tensorParametersA, tensorParametersB,
-        _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE), kinds=_FIRST_LOAD_KINDS))
+        _activeProloguePhase(writer, kernel), kinds=_FIRST_LOAD_KINDS))
     if not writer.states.doShadowInit:
       module.add(SSchedulingFence("LoopModel first load set"))
   return module
@@ -232,11 +271,13 @@ def loopModelPrologue(writer, kernel, tensorParametersA, tensorParametersB, modu
   for plrIdx in range(0, num_iters_plr):
     packPre[plrIdx] = Module()
     pack[plrIdx] = Module()
+  prologue_phase = _activeProloguePhase(writer, kernel)
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE), kinds=_PROLOGUE_FILL_KINDS))
+      prologue_phase, kinds=_PROLOGUE_FILL_KINDS))
   _prologueGuardLadder(writer, kernel, tensorParametersA, tensorParametersB, module,
-                       open_prefetch, close_prefetch)
+                       open_prefetch, close_prefetch,
+                       prologue_label=(prologue_phase if loopModelHasRap(writer, kernel) else None))
 
 
 def loopModelSteadyIter(writer, kernel, tensorParametersA, tensorParametersB, module,
