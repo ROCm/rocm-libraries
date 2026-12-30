@@ -107,6 +107,10 @@ add_rocwmma_compile_fail_test(apply_fragment_context_mismatch_fails
                               ${ROCWMMA_APPLY_FRAGMENT_SOURCE}
                               "${ROCWMMA_APPLY_FRAGMENT_GEOMETRY_MESSAGE}"
                               ROCWMMA_TEST_CONTEXT_MISMATCH)
+add_rocwmma_compile_fail_test(apply_fragment_padded_size_mismatch_fails
+                              ${ROCWMMA_APPLY_FRAGMENT_SOURCE}
+                              "${ROCWMMA_APPLY_FRAGMENT_GEOMETRY_MESSAGE}"
+                              ROCWMMA_TEST_PADDED_SIZE_MISMATCH)
 add_rocwmma_compile_fail_test(apply_fragment_scheduler_mismatch_fails
                               ${ROCWMMA_APPLY_FRAGMENT_SOURCE}
                               "apply_fragment: the source and destination fragments must have the same scheduler"

@@ -76,7 +76,9 @@ namespace rocwmma
     //! The source and destination fragments must hold the same data. They must have:
     //! - the same data type
     //! - the same BlockDim and KDim. BlockDim is BlockM for matrix_a and BlockN for matrix_b and
-    //!   accumulator. KDim is BlockK for matrix_a and matrix_b, and BlockM for accumulator.
+    //!   accumulator. KDim is BlockK for matrix_a and matrix_b, and BlockM for accumulator. These are the
+    //!   fragment template sizes, which must match before and after padding. E.g., a 15x16 accumulator
+    //!   is padded to 16x16, but does not match a 16x16 accumulator.
     //! - the same scheduler
     //! - the same size
     //!

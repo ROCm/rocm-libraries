@@ -29,6 +29,8 @@
 // - ROCWMMA_TEST_SIZE_MISMATCH: accumulator 16x16 to accumulator 32x32
 // - ROCWMMA_TEST_CONTEXT_MISMATCH: matrix_a 16x16x32 to accumulator 16x32
 // - ROCWMMA_TEST_SCHEDULER_MISMATCH: cooperative row-major to cooperative col-major waves
+// - ROCWMMA_TEST_PADDED_SIZE_MISMATCH: accumulator 15x16 to accumulator 16x16. Both are padded
+//   to the same 16x16 tile, with the same register layout and size.
 #include <rocwmma/rocwmma.hpp>
 #include <rocwmma/rocwmma_transforms.hpp>
 
@@ -55,6 +57,9 @@ namespace rocwmma
                               float32_t,
                               row_major,
                               fragment_scheduler::coop_col_major_2d<128u, 1u>>;
+#elif defined(ROCWMMA_TEST_PADDED_SIZE_MISMATCH)
+    using SrcFragT = fragment<accumulator, 15u, 16u, 16u, float32_t, row_major>;
+    using DstFragT = fragment<accumulator, 16u, 16u, 16u, float32_t, row_major>;
 #else
 #error "Select a test case"
 #endif
