@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "c824c16d-6a93-57ef-904f-5f7e67c28fcf",
+  "name": "Gfx942ConvWgradAot native-NCDHW implicit-GEMM split dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv_wgrad_aot.ncdhw_igw_split_dispatch"
+}
