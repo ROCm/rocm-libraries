@@ -221,16 +221,36 @@ private:
     bool _folds;
 };
 
+/// The handlers of an engine's two KDPs. The registries retain non-owning pointers: an
+/// engine's object lives for the process.
+struct Handlers
+{
+    compilation::KpackKernelLoader loader;
+    ConvIgw3dDispatchHandler single{loader, false};
+    ConvIgw3dDispatchHandler split{loader, true};
+
+    explicit Handlers(compilation::KpackModuleCache& cache)
+        : loader(cache)
+    {
+    }
+    Handlers(const Handlers&) = delete;
+    Handlers& operator=(const Handlers&) = delete;
+};
+
 } // namespace
 
 void registerSymbols(SymbolScope<Handle>& scope)
 {
-    // The registries retain non-owning pointers: all three live for the process.
-    static const compilation::KpackKernelLoader s_loader(gfx950ConvWgradAotKpackModuleCache());
-    static const ConvIgw3dDispatchHandler s_single(s_loader, false);
-    static const ConvIgw3dDispatchHandler s_split(s_loader, true);
-    scope.add("hipkernel.gfx950_conv_wgrad_aot.ncdhw_igw_single_dispatch", &s_single);
-    scope.add("hipkernel.gfx950_conv_wgrad_aot.ncdhw_igw_split_dispatch", &s_split);
+    static const Handlers s_handlers(gfx950ConvWgradAotKpackModuleCache());
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.ncdhw_igw_single_dispatch", &s_handlers.single);
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.ncdhw_igw_split_dispatch", &s_handlers.split);
+}
+
+void registerGfx942Symbols(SymbolScope<Handle>& scope)
+{
+    static const Handlers s_handlers(gfx942ConvWgradAotKpackModuleCache());
+    scope.add("hipkernel.gfx942_conv_wgrad_aot.ncdhw_igw_single_dispatch", &s_handlers.single);
+    scope.add("hipkernel.gfx942_conv_wgrad_aot.ncdhw_igw_split_dispatch", &s_handlers.split);
 }
 
 bool serves(const conv_aot::Match3d& match)

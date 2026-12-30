@@ -55,6 +55,14 @@ conv_aot::Match3d graph(const std::array<int64_t, 11>& v)
     return match;
 }
 
+/// The same graph on the gfx942 engine.
+conv_aot::Match3d mi300x(const std::array<int64_t, 11>& v)
+{
+    auto match = graph(v);
+    match.computeUnits = conv_aot::planComputeUnits("gfx942");
+    return match;
+}
+
 struct Launch
 {
     std::string id;
@@ -136,6 +144,55 @@ TEST(TestConvIgw3dGeometry, PlansTheLaunchesOfTheBuilders)
           6,       1,       7,       1,  0,  1,       1},
          {17, 1, 1},
          {8640, 128}},
+        {"conv3d_igw-fp16-f3x1-s1x1-t21x32-k4x112-w2x2-a16-pg1-single",
+         mi300x({2, 460, 256, 8, 14, 14, 3, 1, 1, 1, 1}),
+         {8, 22, 1},
+         256,
+         {2885120, 1605632, 706560, 460, 256, 721280, 0, 1568, 196, 401408,     0, 1568, 196,
+          2,       8,       8,      196, 196, 8,      1, 2,    2,   1,          8, 22,   1,
+          0,       1,       1,      1,   1,   1,      0, 1,    3,   1952257862, 8},
+         {1, 1, 1},
+         {}},
+        {"conv3d_igw-fp16-f3x1-s1x1-t32x64-k4x32-w2x2-a16-pg2-split-u8b256y8",
+         mi300x({2, 230, 128, 16, 28, 28, 3, 1, 1, 1, 1}),
+         {2, 8, 16},
+         256,
+         {11540480, 6422528, 5652480, 230, 128, 2885120, 0,   12544, 784, 1605632,
+          0,        12544,   784,     2,   16,  16,      784, 784,   200, 1,
+          4,        25,      16,      2,   8,   1,       0,   1,     2,   1202590843,
+          5,        1,       4,       1,   1,   1,       4},
+         {345, 1, 1},
+         {88320, 16}},
+        {"conv3d_igw-fp16-f3x3-s1x1-t7x64-k4x32-w2x2-a32-pg1-split",
+         mi300x({2, 128, 230, 16, 28, 28, 1, 3, 3, 1, 1}),
+         {4, 19, 8},
+         256,
+         {6422528, 11540480, 8478720, 128, 230, 1605632,     784, 12544,     28,  2885120,
+          784,     12544,    28,      2,   28,  28,          28,  28,        224, 16,
+          7,       1,        8,       4,   19,  1,           4,   613566757, 3,   1,
+          0,       1,        3,       1,   2,   -1356305461, 7},
+         {130, 1, 1},
+         {264960, 8}},
+        {"conv3d_igw-fp16-f3x3-s2x2-t7x128-k8x8-w2x2-a16-pg2-split",
+         mi300x({3, 128, 460, 9, 27, 28, 1, 3, 3, 2, 2}),
+         {4, 19, 8},
+         256,
+         {5225472, 2704800, 16957440, 128, 460, 870912,      1512, 6804, 28, 450800,
+          196,     980,     14,       3,   27,  14,          28,   14,   60, 5,
+          2,       2,       8,        4,   19,  -1717986918, 3,    1,    1,  1,
+          1,       1,       3,        1,   2,   -1356305461, 7},
+         {259, 1, 1},
+         {529920, 8}},
+        {"conv3d_igw-fp16-f7x7-s2x2-t3x32-k8x16-w2x2-a16-pg2-split-u8b256y8",
+         mi300x({1, 3, 45, 16, 111, 112, 1, 7, 7, 1, 2}),
+         {2, 1, 152},
+         256,
+         {1193472, 4515840,     4021920, 3, 45,  596736, 12432, 198912,    112, 2257920,
+          3136,    50176,       56,      1, 111, 56,     112,   56,        448, 16,
+          7,       4,           152,     2, 1,   1,      4,     613566757, 3,   1,
+          2,       -1356305461, 8,       1, 1,   1,      1},
+         {26, 1, 1},
+         {6615, 152}},
     };
     for(const auto& expected : launches)
     {
@@ -262,7 +319,28 @@ TEST(TestConvIgw3dGeometry, KeepsWideSingleLaunchesToShortReductions)
     EXPECT_TRUE(igw::plan(*wide, four));
     EXPECT_FALSE(igw::plan(*wide, eight));
     EXPECT_TRUE(igw::plan(*narrow, eight));
+    EXPECT_TRUE(igw::plan(*wide, mi300x({2, 576, 256, 8, 14, 14, 3, 1, 1, 1, 1})));
     EXPECT_TRUE(igw::plan(*split, eight));
+}
+
+// test_gfx942_fills_one_round.
+TEST(TestConvIgw3dGeometry, FillsOneRoundOfGfx942)
+{
+    const std::array<int64_t, 3> expected[] = {{1, 38, 32},
+                                               {8, 4, 4},
+                                               {12, 3, 3},
+                                               {13, 2, 2},
+                                               {15, 2, 2},
+                                               {20, 2, 2},
+                                               {24, 2, 1},
+                                               {25, 2, 1},
+                                               {26, 1, 1},
+                                               {40, 1, 1}};
+    for(const auto& [outputs, gfx942, gfx950] : expected)
+    {
+        EXPECT_EQ(igw::piecesPerChiplet(outputs, 304), gfx942) << outputs;
+        EXPECT_EQ(igw::piecesPerChiplet(outputs, 256), gfx950) << outputs;
+    }
 }
 
 // test_refuses_rows_that_reach_past_an_odd_tensor.

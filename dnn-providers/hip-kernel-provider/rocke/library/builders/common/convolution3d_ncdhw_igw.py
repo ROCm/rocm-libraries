@@ -1,6 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Native-NCDHW implicit-GEMM backward-weight instances of the gfx950 conv AOT engine.
+"""Native-NCDHW implicit-GEMM backward-weight instances of the gfx950 and gfx942 conv AOT
+engines.
 
 One instance is one :class:`~kernels.common.conv_igw_ncdhw.IgwSpec`, launched on the
 graph's own tensors. Its ``instance_id`` holds everything the build and the engine's
@@ -15,7 +16,8 @@ launches: ``conv`` writes one partial per piece of the reduction into a workspac
 adds them up. The last field is the fold's :class:`~kernels.common.conv_igw_ncdhw.IgwFoldSpec`
 where it is not the default: ``ways`` threads share the partials of an element, for a small
 filter with many pieces. ``ConvIgw3dGeometry.hpp`` parses the same string. :data:`INSTANCES`
-and :data:`INSTANCES_V2` are the shipped catalog; the descriptors are written by
+and :data:`INSTANCES_V2` are the shipped gfx950 catalog, :data:`INSTANCES_GFX942` is the
+gfx942 one; the descriptors are written by
 ``projects/hipdnn/tools/IngestorGenerator/tools/make_conv3d_igw_kdp.py``.
 """
 
@@ -60,6 +62,31 @@ INSTANCES_V2 = (
     "conv3d_igw-fp16-f1x1-s2x2-t32x96-k8x16-w2x2-a16-pg2-split-u16b256y4",
     "conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-split-u16b256y4",
     "conv3d_igw-fp16-f3x1-s1x1-t32x32-k4x112-w2x2-a16-pg1-single",
+)
+# The gfx942 engine's: tiles for its 64 KiB of LDS.
+INSTANCES_GFX942 = (
+    "conv3d_igw-fp16-f3x1-s1x1-t21x32-k4x112-w2x2-a16-pg1-single",
+    "conv3d_igw-fp16-f3x1-s1x1-t32x64-k2x64-w2x2-a16-pg1-single",
+    "conv3d_igw-fp16-f3x1-s1x1-t32x64-k4x32-w2x2-a16-pg2-split-u8b256y8",
+    "conv3d_igw-fp16-f3x1-s1x1-t32x32-k4x64-w2x2-a16-pg1-split-u8b256y8",
+    "conv3d_igw-fp16-f3x1-s2x1-t32x64-k2x64-w2x2-a16-pg1-single",
+    "conv3d_igw-fp16-f3x1-s2x1-t21x32-k2x112-w2x2-a16-pg2-single",
+    "conv3d_igw-fp16-f3x1-s2x1-t16x64-k2x112-w1x4-a16-pg1-split",
+    "conv3d_igw-fp16-f3x1-s2x1-t21x128-k1x64-w2x4-a32-pg2-split",
+    "conv3d_igw-fp16-f1x1-s2x2-t32x32-k8x8-w1x2-a16-pg2-single",
+    "conv3d_igw-fp16-f1x1-s2x2-t64x128-k8x8-w2x2-a32-pg2-single",
+    "conv3d_igw-fp16-f1x1-s2x2-t64x64-k8x16-w2x2-a16-pg2-split",
+    "conv3d_igw-fp16-f1x1-s2x2-t32x64-k4x32-w1x4-a16-pg2-split-u8b256y8",
+    "conv3d_igw-fp16-f3x3-s1x1-t16x64-k8x8-w2x2-a16-pg1-single",
+    "conv3d_igw-fp16-f3x3-s1x1-t16x32-k16x16-w2x2-a16-pg1-single",
+    "conv3d_igw-fp16-f3x3-s1x1-t16x48-k8x8-w2x1-a16-pg2-split",
+    "conv3d_igw-fp16-f3x3-s1x1-t7x64-k4x32-w2x2-a32-pg1-split",
+    "conv3d_igw-fp16-f3x3-s2x2-t14x64-k8x8-w2x2-a32-pg2-single",
+    "conv3d_igw-fp16-f3x3-s2x2-t7x32-k16x8-w4x1-a16-pg2-single",
+    "conv3d_igw-fp16-f3x3-s2x2-t16x64-k8x8-w1x4-a16-pg2-split",
+    "conv3d_igw-fp16-f3x3-s2x2-t7x128-k8x8-w2x2-a16-pg2-split",
+    "conv3d_igw-fp16-f7x7-s2x2-t3x32-k8x8-w2x2-a16-pg2-split-u8b256y8",
+    "conv3d_igw-fp16-f7x7-s2x2-t3x32-k8x16-w2x2-a16-pg2-split-u8b256y8",
 )
 
 

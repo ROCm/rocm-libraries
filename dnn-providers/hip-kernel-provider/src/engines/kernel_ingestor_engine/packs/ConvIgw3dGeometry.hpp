@@ -15,9 +15,9 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 
 /// @file ConvIgw3dGeometry.hpp
-/// Native-NCDHW implicit-GEMM backward-weight instances of hipkernel:Gfx950ConvWgradAot:
-/// rocKE's conv_igw_ncdhw.py on the graph's own tensors, one launch or a launch per piece of
-/// the reduction and a fold. This header restates its instance ids
+/// Native-NCDHW implicit-GEMM backward-weight instances of hipkernel:Gfx950ConvWgradAot and
+/// hipkernel:Gfx942ConvWgradAot: rocKE's conv_igw_ncdhw.py on the graph's own tensors, one
+/// launch or a launch per piece of the reduction and a fold. This header restates its instance ids
 /// (builders/common/convolution3d_ncdhw_igw.py), igw_reason()'s rules on the problem,
 /// igw_pieces(), igw_arg_values() and grid(), and the fold's.
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_igw3d
@@ -25,7 +25,6 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_igw3d
 
 constexpr int64_t WAVE_SIZE = 64;
 constexpr int64_t CHIPLETS = 8;
-constexpr int64_t COMPUTE_UNITS = 256;
 constexpr std::string_view INSTANCE_PREFIX = "conv3d_igw-";
 /// The launches of a split instance's `sources`.
 constexpr const char* CONV_LAUNCH = "conv";
@@ -34,8 +33,9 @@ constexpr const char* FOLD_LAUNCH = "fold";
 constexpr int64_t FOLD_UNROLL = 8;
 constexpr int64_t FOLD_THREADS = 256;
 constexpr int64_t FOLD_RUN = 8;
-/// A single depth-filter launch with a larger K tile serves short reductions only.
+/// On gfx950 a single depth-filter launch with a larger K tile serves short reductions only.
 constexpr int64_t SINGLE_TILE_K = 256;
+constexpr int64_t GFX942_COMPUTE_UNITS = conv_aot::planComputeUnits(conv_aot::GFX942.arch);
 
 /// One packaged instance (IgwSpec), read off its instance_id.
 struct Instance
@@ -195,6 +195,20 @@ struct Plan
     double cost = 0.0;
 };
 
+/// igw_pieces()'s choice, the K tiles aside: the pieces a chiplet reduces @p outputs output
+/// tiles in, about a workgroup per compute unit. On gfx942 one round of workgroups, and a
+/// second one only where the first leaves over a third of the units idle.
+constexpr int64_t piecesPerChiplet(int64_t outputs, int64_t computeUnits)
+{
+    const auto units = computeUnits / CHIPLETS;
+    if(computeUnits == GFX942_COMPUTE_UNITS)
+    {
+        const auto round = units / outputs;
+        return 3 * round * outputs < 2 * units ? round + 1 : round;
+    }
+    return std::max<int64_t>(1, (units + outputs / 2) / outputs);
+}
+
 /// The launches of @p s on @p match; nullopt when the instance does not serve it.
 inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& match)
 {
@@ -246,7 +260,8 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
     const auto tiles = p.n * images * rowTiles * columnTiles;
     // A choice, not a limit of the kernel: from a tile per chiplet on, a split instance spreads
     // the reduction and is the faster one.
-    if(!s.split && s.depth() && s.rows * s.pixels > SINGLE_TILE_K && tiles >= CHIPLETS)
+    if(match.computeUnits != GFX942_COMPUTE_UNITS && !s.split && s.depth()
+       && s.rows * s.pixels > SINGLE_TILE_K && tiles >= CHIPLETS)
     {
         return std::nullopt;
     }
@@ -256,13 +271,12 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
     int64_t pieces = 1;
     if(s.split)
     {
-        // igw_pieces(): whole output tiles per chiplet, about a workgroup per compute unit.
         if(tiles < CHIPLETS)
         {
             return std::nullopt;
         }
-        const auto each = std::max<int64_t>(1, (COMPUTE_UNITS / CHIPLETS + outputs / 2) / outputs);
-        pieces = CHIPLETS * std::min(each, tiles / CHIPLETS);
+        pieces
+            = CHIPLETS * std::min(piecesPerChiplet(outputs, match.computeUnits), tiles / CHIPLETS);
     }
     Plan result;
     result.conv = {{gridN, gridM, pieces}, s.blockThreads()};
@@ -330,7 +344,7 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
     const auto rowsM = ceilDiv(s.channels * s.taps(), s.warpM * s.atomM);
     const auto cycles = rowsM * (s.tileN / (s.warpN * s.atomM)) * (s.rows * s.pixels / atomK)
                         * (s.atomM == 32 ? 64 : 32);
-    result.cost = static_cast<double>(ceilDiv(outputs * pieces, COMPUTE_UNITS))
+    result.cost = static_cast<double>(ceilDiv(outputs * pieces, match.computeUnits))
                       * static_cast<double>(ceilDiv(tiles, pieces) * (cycles + 400) + 3000)
                   + (s.split ? 9000.0 : 0.0);
     return result;
