@@ -57,6 +57,36 @@ namespace hiptensor
                               hipStream_t     stream)
         {
             dim3 const blocks(tiles, batches);
+            if(!variant.complex)
+            {
+                auto launchKind = [&](auto kind) {
+                    constexpr int K = decltype(kind)::value;
+                    if(variant.idx64)
+                    {
+                        gettMmaKernel<K, true><<<blocks, dim3(kGettBlock), 0, stream>>>(args);
+                    }
+                    else
+                    {
+                        gettMmaKernel<K, false><<<blocks, dim3(kGettBlock), 0, stream>>>(args);
+                    }
+                };
+                switch(variant.kind)
+                {
+                case GettKind::F16:
+                    launchKind(std::integral_constant<int, mma::F16>{});
+                    break;
+                case GettKind::BF16:
+                    launchKind(std::integral_constant<int, mma::BF16>{});
+                    break;
+                case GettKind::F32:
+                    launchKind(std::integral_constant<int, mma::F32>{});
+                    break;
+                case GettKind::F64:
+                    launchKind(std::integral_constant<int, mma::F64>{});
+                    break;
+                }
+                return hipGetLastError();
+            }
             if(variant.f64)
             {
                 variant.complex ? launch<double, true>(args, variant.idx64, blocks, stream)

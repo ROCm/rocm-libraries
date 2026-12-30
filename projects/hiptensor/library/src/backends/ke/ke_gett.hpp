@@ -42,6 +42,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #include <hip/hip_runtime_api.h>
 
@@ -112,13 +113,30 @@ namespace hiptensor
             int32_t aAlongM = 0, bAlongN = 0;
         };
 
-        // The variants of the kernel: accumulating in f64, complex data, 64-bit indexing.
+        // The operand kinds of real contractions (device/ke_mma.hpp): the matrix-core atom of
+        // the target for that kind, or FMAs where it has none.
+        enum class GettKind : int32_t
+        {
+            F16  = 0, // f16 operands (f16 data, or f32 data with a 16F compute type)
+            BF16 = 1, // bf16 operands (bf16 data, or f32 data with a 16BF compute type)
+            F32  = 2, // f32 operands (f32 data with a 32F compute type)
+            F64  = 3, // f64 operands (f64 data)
+        };
+
+        // The variants of the kernel: accumulating in f64, complex data, 64-bit indexing, and
+        // for real data the operand kind.
         struct GettVariant
         {
-            bool f64     = false;
-            bool complex = false;
-            bool idx64   = false;
+            bool     f64     = false;
+            bool     complex = false;
+            bool     idx64   = false;
+            GettKind kind    = GettKind::F32;
         };
+
+        // The matrix-core family of a target (base name) for an operand kind: "mfma", "wmma",
+        // or "fma" where the kernels have no atom (they then use FMAs). Matches the atoms of
+        // device/ke_mma.hpp.
+        char const* gettAtomFamily(std::string const& arch, GettKind kind);
 
         // Launches the kernel on `stream`: tilesM * tilesN x nL workgroups.
         hipError_t launchGett(GettArgs const& args,
