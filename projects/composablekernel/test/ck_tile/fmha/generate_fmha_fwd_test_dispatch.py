@@ -46,6 +46,7 @@ def main():
         source += f"""
 float fmha_fwd_{name}_for_test(fmha_fwd_traits t, fmha_fwd_args a,
                              const ck_tile::stream_config& s) {{
+    ScopedStreamDevice stream_device_guard(s.stream_id_);
     return {name}_only(t, a, s);
 }}
 """
