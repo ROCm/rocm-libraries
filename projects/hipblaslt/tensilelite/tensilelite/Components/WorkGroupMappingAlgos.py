@@ -21,7 +21,7 @@
 ################################################################################
 
 
-from ..ExecutionPolicy import isPersistent, isPersistentDataParallel
+from ..ExecutionPolicy import isPersistent
 from rocisa.code import Module, Label, ValueSet
 from rocisa.instruction import SSendMsgRtnB32
 from rocisa.container import vgpr, sgpr, SMEMModifiers, replaceHolder, EXEC,\
@@ -52,14 +52,16 @@ def clusterRemapEnabled(kernel):
             and not cs & (cs - 1) and not ck & (ck - 1))
 
 def persistentClusterAIDRemap(kernel):
-    """True when a persistent DataParallel kernel runs ClusterAIDRemap on every tile.
+    """True when a persistent StaticGrid kernel runs ClusterAIDRemap on every tile.
 
-    Covers spatial clusters with power-of-two ClusterDim, as clusterRemapEnabled does
-    for dispatched clusters. StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels
-    keep their own tile order and are not remapped.
+    Covers DataParallel and StreamK spatial clusters with power-of-two ClusterDim, as
+    clusterRemapEnabled does for dispatched clusters. StreamK remaps the coordinates of
+    each cluster block, not its K ranges: every worker sharing a split tile derives the
+    same coordinates from its block index. ReuseAcrossPersistent and SpaceFillingAlgo
+    kernels keep their own tile order and are not remapped.
     """
     cs, ck = kernel["ClusterDim"]
-    return (kernel["ClusterAIDMapping"] == -2 and isPersistentDataParallel(kernel)
+    return (kernel["ClusterAIDMapping"] == -2
             and persistentSpatialCluster(kernel) and not kernel["ReuseAcrossPersistent"]
             and not len(kernel["SpaceFillingAlgo"])
             and kernel["ProblemType"]["FusedA2A"] != "GemmA2A"
