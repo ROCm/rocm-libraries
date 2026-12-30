@@ -1306,6 +1306,12 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
             ++helpers;
             continue;
         }
+        if(kernel.name.find("_3d_few_channels_") != std::string::npos)
+        {
+            // These kernels serve 3x3x3 graphs only and wgradGraphs() is 2-D; the pack census
+            // lists every one of them.
+            continue;
+        }
         selectable.push_back(&kernel);
     }
     ASSERT_FALSE(selectable.empty());

@@ -919,6 +919,7 @@ TEST(TestGfx942ConvFwdCatalog, EveryPackDispatchesThroughOneOfTheEnginesHandlers
                                         bundle.dispatchSymbols.end());
     EXPECT_EQ(symbols,
               (std::set<std::string>{std::string(GFX942_CONV_FWD_AOT.dispatch),
+                                     "hipkernel.gfx942_conv3d_few_channels_fwd.dispatch",
                                      std::string(SPLIT_C_DISPATCH),
                                      "hipkernel.gfx942_conv_fwd_aot.ncdhw_dw_dispatch",
                                      "hipkernel.gfx942_conv3d_grouped_fwd.dispatch",

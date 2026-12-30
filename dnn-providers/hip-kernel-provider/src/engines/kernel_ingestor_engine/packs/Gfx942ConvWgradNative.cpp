@@ -38,6 +38,7 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/packs/Conv3dFewChannelsNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/Conv3dGroupedNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
@@ -599,6 +600,10 @@ bool aotKernelMatches(const MatchContext& context,
     {
         return *admitted;
     }
+    if(const auto admitted = conv3d_few_channels::admission(bound, kernel))
+    {
+        return *admitted;
+    }
     const auto matched = matchedFromBound(context, bound);
     if(!matched)
     {
@@ -620,6 +625,10 @@ double
     if(const auto score = std::max({conv_dw3d::fallbackScore(bound, kernel),
                                     conv_igw3d::fallbackScore(bound, kernel),
                                     conv3d_grouped::fallbackScore(bound, kernel)}))
+    {
+        return *score;
+    }
+    if(const auto score = conv3d_few_channels::fallbackScore(bound, kernel))
     {
         return *score;
     }
@@ -1220,6 +1229,7 @@ compilation::KpackModuleCache& gfx942ConvWgradAotKpackModuleCache()
 
 void registerGfx942ConvWgradAotSymbols(SymbolScope<Handle>& scope)
 {
+    conv3d_few_channels::registerWgradSymbols(scope);
     scope.add(std::string(GRAPH_MATCHER_SYMBOL), &graphMatches);
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &aotKernelMatches);
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &aotCandidateFilter);

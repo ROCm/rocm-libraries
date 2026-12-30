@@ -38,6 +38,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/Conv3dDenseNative.hpp"
+#include "engines/kernel_ingestor_engine/packs/Conv3dFewChannelsNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/Conv3dGroupedNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/Conv3dIgNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
@@ -1945,6 +1946,11 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
+    // First: another 3-D pack answers for every kernel of a graph it serves.
+    if(const auto admitted = conv3d_few_channels::admission(bound, kernel))
+    {
+        return *admitted;
+    }
     if(const auto admitted = std::max({conv3d_dense::admission(bound, kernel),
                                        conv3d_ig::admission(bound, kernel),
                                        conv_dw3d::admission(bound, kernel),
@@ -1965,6 +1971,10 @@ template <const Engine& E>
 double
     aotScore(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
 {
+    if(const auto score = conv3d_few_channels::fallbackScore(bound, kernel))
+    {
+        return *score;
+    }
     if(const auto score = std::max({conv3d_dense::fallbackScore(bound, kernel),
                                     conv3d_ig::fallbackScore(bound, kernel),
                                     conv_dw3d::fallbackScore(bound, kernel),
@@ -3397,6 +3407,7 @@ void resetGfx950ConvFwdAotModuleCache()
 
 void registerGfx942ConvFwdAotSymbols(SymbolScope<Handle>& scope)
 {
+    conv3d_few_channels::registerFwdSymbols(scope);
     registerSymbols<GFX942_ENGINE>(scope);
     conv_ig3d::registerGfx942FwdSymbols(scope);
     conv_dw3d::registerGfx942FwdSymbols(scope);

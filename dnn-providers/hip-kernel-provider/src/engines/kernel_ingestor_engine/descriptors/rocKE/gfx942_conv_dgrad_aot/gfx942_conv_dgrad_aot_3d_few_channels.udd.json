@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "d1006dee-8b2b-5026-bca6-246c7549d4c6",
+  "name": "Gfx942ConvDgradAot three-channel NDHWC 3x3x3 dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv3d_few_channels_dgrad.dispatch"
+}
