@@ -59,6 +59,8 @@ extern "C" {
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size the size of \p x does not match the number of columns of
+*          \f$op(A)\f$, or the size of \p y does not match the number of rows of \f$op(A)\f$.
 *  \retval rocsparse_status_invalid_value the \p stage value is invalid.
 *  \retval rocsparse_status_invalid_pointer \p mat, \p x, \p y, \p descr, or \p buffer_size_in_bytes pointer is invalid.
 */
@@ -221,6 +223,9 @@ rocsparse_status rocsparse_v2_spmv_buffer_size(rocsparse_handle            handl
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context \p handle was not initialized.
+*  \retval      rocsparse_status_invalid_size the size of \p x does not match the number of columns
+*               of \f$op(A)\f$, the size of \p y or the extra vectors does not match the number of
+*               rows of \f$op(A)\f$, or \p buffer_size_in_bytes is zero and \p buffer is not null.
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p mat, \p x, \p beta, \p y, or
 *               \p buffer pointer is invalid.
 *  \retval      rocsparse_status_invalid_value the value of \p stage is invalid.

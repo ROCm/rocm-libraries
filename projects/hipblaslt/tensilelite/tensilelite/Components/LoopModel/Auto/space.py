@@ -237,6 +237,10 @@ def registerShapes(kernel):
   each parameter's domain, so they are restated here, term for term; a unit test derives the
   dials from these shapes on every order of the tuned kernel and holds them to
   `solution_dials`'s (`test_register_shapes_give_the_dials_solution_derives`).
+
+  AN OPERAND THE NEST NEVER STEPS (one tile, one K iteration: MIWaveTile M=1 with LoopIters=1
+  leaves A none) varies over no axis.  It holds one tile, read once a trip, so it has no outer
+  role to reload and every product below is the empty one, 1.
   """
   shape = Order.axes(kernel)
   axes = shape["axes"]
@@ -253,7 +257,7 @@ def registerShapes(kernel):
   all_regions = set(factor_axes["A"]) | set(factor_axes["B"])
   global_outer = next(
       (name[:1] for name, _extent in walked if name not in all_regions),
-      walked[0][0][:1],
+      walked[0][0][:1] if walked else "",
   )
   read_instances = kernel.get("ReadInstances") or {}
   shapes = {}
@@ -263,9 +267,9 @@ def registerShapes(kernel):
     regions = set(factor_axes[side])
     varying = tuple((name, extent) for name, extent in walked if name[:1] in roles)
     role_modes = tuple(item for item in varying if item[0] not in regions) or varying
-    outer_role = role_modes[0][0][:1]
-    inner_role = role_modes[-1][0][:1]
-    reloads = outer_role != global_outer
+    outer_role = role_modes[0][0][:1] if role_modes else ""
+    inner_role = role_modes[-1][0][:1] if role_modes else ""
+    reloads = bool(outer_role) and outer_role != global_outer
     original_unit = tuple(item for item in varying if item[0][:1] == inner_role)
     unit_modes = tuple(item for item in original_unit if item[0] not in regions)
     unit = _geometry.product(extent for _name, extent in unit_modes)

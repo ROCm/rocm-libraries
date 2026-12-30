@@ -9,7 +9,7 @@ from geko import logger
 from geko.paths import resolve_hipblaslt_path
 from geko.pipeline import run_search
 from geko.search import SEARCH_PROFILES
-from geko.utils import parse_devices
+from geko.utils import ensure_tensile_importable, parse_devices
 
 
 def main() -> None:
@@ -138,6 +138,7 @@ def main() -> None:
     hipblaslt_path = resolve_hipblaslt_path(
         explicit=args.hipblaslt, anchor=__file__, require_built=True
     )
+    ensure_tensile_importable(hipblaslt_path)
 
     run_search(
         hipblaslt_path,

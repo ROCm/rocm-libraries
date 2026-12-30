@@ -34,6 +34,7 @@
 #endif
 #include <TestUtils.hpp>
 
+#include "DeviceTestUtils.hpp"
 #include "TestData.hpp"
 
 using namespace TensileLite;
@@ -55,6 +56,11 @@ struct RangeLibraryTest
 
         if(hardware.processor == AMDGPU::Processor::gfx1010 && !hasNavi)
             GTEST_SKIP();
+
+        // For gfx950 (MI350), findBestSolution queries the HIP device (HipHardware's
+        // hipGetDevice), so this case needs a device; the other cases run host-only.
+        if(hardware.processor == AMDGPU::Processor::gfx950)
+            SKIP_IF_NO_DEVICE();
 
         library = loadLibrary();
 

@@ -58,6 +58,10 @@
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_key_test.cpp
      )
+ add_hiptensor_unit_test(bench_perf_model_test
+     ${HIPTENSOR_COMMON_TEST_SOURCES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/bench_perf_model_test.cpp
+     )
  add_hiptensor_unit_test(plan_cache_collision_test
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_collision_test.cpp
