@@ -923,7 +923,8 @@ TEST(TestGfx942ConvFwdCatalog, EveryPackDispatchesThroughOneOfTheEnginesHandlers
                                      std::string(SPLIT_C_DISPATCH),
                                      "hipkernel.gfx942_conv_fwd_aot.ncdhw_dw_dispatch",
                                      "hipkernel.gfx942_conv3d_grouped_fwd.dispatch",
-                                     "hipkernel.gfx942_conv_fwd_aot.ncdhw_ig_dispatch"}));
+                                     "hipkernel.gfx942_conv_fwd_aot.ncdhw_ig_dispatch",
+                                     "hipkernel.gfx942_conv3d_wan_fwd.dispatch"}));
 }
 
 TEST(TestGfx942ConvFwdCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)

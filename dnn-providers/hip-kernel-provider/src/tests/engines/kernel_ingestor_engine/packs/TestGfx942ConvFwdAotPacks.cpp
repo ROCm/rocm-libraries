@@ -71,8 +71,11 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx942"
-constexpr std::array<const char*, 28> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 31> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_fwd_aot_3d_few_channels",
+    "hipkernel:gfx942_conv_fwd_aot_3d_wan",
+    "hipkernel:gfx942_conv_fwd_aot_3d_wan_dense",
+    "hipkernel:gfx942_conv_fwd_aot_3d_wan_dense_fold",
     "hipkernel:gfx942_conv_fwd_aot_bf16_compv3_plain",
     "hipkernel:gfx942_conv_fwd_aot_bf16_compv3_unroll",
     "hipkernel:gfx942_conv_fwd_aot_bf16_compv4_plain",
@@ -101,8 +104,23 @@ constexpr std::array<const char*, 28> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_fwd_aot_nchw_tail",
     "hipkernel:gfx942_conv_fwd_aot_nchw_transpose",
 };
-constexpr std::array<const char*, 438> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 453> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_fwd_aot_3d_few_channels_abfa2c7f026c5083b106",
+    "gfx942_conv_fwd_aot_3d_wan_6d6766ce99b55c56bc8d",
+    "gfx942_conv_fwd_aot_3d_wan_90d1c34298d156e8b891",
+    "gfx942_conv_fwd_aot_3d_wan_931f2b3eec725bc19a57",
+    "gfx942_conv_fwd_aot_3d_wan_9f82dc36e014562ca2ef",
+    "gfx942_conv_fwd_aot_3d_wan_bd32c29eb24254fe846d",
+    "gfx942_conv_fwd_aot_3d_wan_cc53a97b28c15027ab76",
+    "gfx942_conv_fwd_aot_3d_wan_dense_0253e9b38c6750d180ed",
+    "gfx942_conv_fwd_aot_3d_wan_dense_34290555a4165be9874e",
+    "gfx942_conv_fwd_aot_3d_wan_dense_45730bf7870b50308618",
+    "gfx942_conv_fwd_aot_3d_wan_dense_4d577e2d37715d9b80a0",
+    "gfx942_conv_fwd_aot_3d_wan_dense_aaf0b784465652268e34",
+    "gfx942_conv_fwd_aot_3d_wan_dense_e27ee16b155c5e8c9159",
+    "gfx942_conv_fwd_aot_3d_wan_dense_e735ff9fb81b5d859cb1",
+    "gfx942_conv_fwd_aot_3d_wan_e15fa6dd6748555dae56",
+    "gfx942_conv_fwd_aot_3d_wan_e31f08a0f97058158085",
     "gfx942_conv_fwd_aot_bf16_09826e2653d66f704f394d035606fc742f4e366b",
     "gfx942_conv_fwd_aot_bf16_0a93561c5c6be9530673879196b6d53b909c7085",
     "gfx942_conv_fwd_aot_bf16_0d148f861e64c7fd820f9b9224c796739b60c349",

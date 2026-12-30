@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "14e2e9e5-55bb-5a7b-aa81-10db9fffbf71",
+  "name": "Gfx942ConvDgradAot NDHWC 3x3x3 dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv3d_wan_dgrad.dispatch"
+}

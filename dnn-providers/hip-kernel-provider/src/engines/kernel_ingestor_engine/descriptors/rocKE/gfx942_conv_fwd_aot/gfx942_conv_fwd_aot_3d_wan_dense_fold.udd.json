@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "f253ffb2-a9c8-5b97-9724-57fc87e46426",
+  "name": "Gfx942ConvFwdAot NDHWC 3x3x3 split-K slab dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv3d_wan_fwd_fold_any.dispatch"
+}

@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "4406e9cb-75e9-5839-8710-6a83a1a8f026",
+  "name": "Gfx942ConvDgradAot NDHWC 3x3x3 split-K slot dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv3d_wan_dgrad_fold.dispatch"
+}
