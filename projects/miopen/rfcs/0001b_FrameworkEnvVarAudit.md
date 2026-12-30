@@ -13,7 +13,7 @@ Companion to RFC 0001 (`0001_HipdnnForwardingWrapper.md`). This is Phase 3, task
 
 1. **Fix the env-override bug.** Make the wrapper use MIOpen's effective `DETERMINISTIC` / `FP16_ALT_IMPL` value, not the raw attribute (§3).
 2. **Honor the tuning policy on forwarded conv and BatchNorm.** Map `FIND_MODE` / `FIND_ENFORCE` to the hipDNN tuning policy, with the API winning over env (§3, §6).
-3. **Map the simple vars.** `MIOPEN_LOG_LEVEL` → `HIPDNN_LOG_LEVEL` (the level scales need a translation table); `MIOPEN_CUSTOM_CACHE_DIR` → `HIPDNN_CACHE_DIR`. Decide what `MIOPEN_USER_DB_PATH` maps to, since hipDNN has no perf DB (§6).
+3. **Map the simple vars.** `MIOPEN_LOG_LEVEL` → `HIPDNN_LOG_LEVEL` (the level scales need a translation table); `MIOPEN_CUSTOM_CACHE_DIR` → `HIPDNN_CACHE_DIR`. Decide what `MIOPEN_USER_DB_PATH` maps to, since hipDNN has no perf DB (§6). These apply to every forwarded family, and they are the only vars pooling needs (§4).
 4. **Decline or warn on the long tail.** If a per-solver `MIOPEN_DEBUG_*` var is set, keep the call on native MIOpen (§6, §7).
 5. **Close the PyTorch Find gap.** The forwarded conv should run the algorithm Find chose (§4).
 6. **Document and report.** Write the user-facing mapping doc and note `MIOPEN_NAIVE_DISABLE_IF_ALT` there as not existing. File against MIGraphX for the non-existent `MIOPEN_FIND_DB_PATH` (§5).
@@ -43,7 +43,7 @@ The rest of this document is the evidence behind these steps.
 - **Most framework conv calls are not forwarded, so they stay on native MIOpen even with forwarding on.**
   - XLA/TF/JAX use `miopenConvolution*Immediate`.
   - MIGraphX (and so ONNX Runtime) uses Find 2.0, Immediate, and fusion plans.
-  - Only PyTorch's default conv path and BatchNorm (PyTorch and XLA) hit `kForwardingEntries`.
+  - Only PyTorch's default conv path, BatchNorm (PyTorch and XLA), and pooling (TensorFlow ops, and MIGraphX when opted in) hit `kForwardingEntries`. Pooling is forwarded once #16945 merges.
   - Find/tuning vars therefore matter today mainly for PyTorch conv (§4).
 - **Two vars set by AMD artifacts do not exist in MIOpen:**
   - `MIOPEN_FIND_DB_PATH`, set in the MIGraphX Dockerfiles.
@@ -83,6 +83,7 @@ API-driven behavior (no env involved):
   - `miopenFind*Algorithm(exhaustiveSearch = benchmark)`, then takes `perfResults[0]`.
   - When deterministic and not benchmark, the default is the GEMM algorithm.
 - `numerical_accuracy.md`: PyTorch relies on MIOpen's default FP16 alt-impl behavior, which uses the alternate implementation for backward only.
+- PyTorch never calls `miopenPooling*`.
 
 Framework-level vars that change which MIOpen calls are made: `PYTORCH_MIOPEN_SUGGEST_NHWC` (`ConvUtils.h`) and `PYTORCH_MIOPEN_SUGGEST_NHWC_BATCHNORM` (`Normalization.cpp`). They select layouts and are out of scope for the mapping.
 
@@ -103,6 +104,7 @@ API-driven behavior:
 - Execution:
   - Conv uses `miopenConvolution{Forward,BackwardData,BackwardWeights}Immediate` only (`:2876–2893`; TF fork `:2889–2906`).
   - BN uses `miopenBatchNormalization{ForwardTraining,ForwardInference,Backward}` (`:3582, :3590, :3683`).
+  - Pooling uses `miopenPooling{Forward,Backward}` (`:3725, :3820`; TF fork `:3766, :3861`). Backward first reruns the forward with `do_backward=true` to fill the index workspace (`:3807`). Only TensorFlow's own pooling kernels call it (`tensorflow/core/kernels/pooling_ops_common.cc:427,835`); XLA and JAX never do.
   - Fusion plans are also used.
 
 There are no `MIOPEN_*` env reads or writes in XLA, JAX, or TF library code. `TF_USE_ROCM_NHWC` (`:4218`) and `TF_ROCM_*` are framework vars.
@@ -123,7 +125,7 @@ API-driven behavior:
 
 - Find 2.0: `miopenFindSolutions`, `miopenRunSolution`, `miopenSetFindOptionTuning`, `PreallocatedTensor`, `PreallocatedWorkspace` (`gpu/include/migraphx/gpu/miopen.hpp`).
 - Legacy `GetSolution`, `CompileSolution`, and `ConvolutionForwardImmediate` (`convolution.hpp`).
-- Fusion plans (`fuse_ops.cpp`), gated by `MIGRAPHX_DISABLE_MIOPEN_FUSION`. Pooling is opt-in via `MIGRAPHX_ENABLE_MIOPEN_POOLING`.
+- Fusion plans (`fuse_ops.cpp`), gated by `MIGRAPHX_DISABLE_MIOPEN_FUSION`. Pooling is opt-in via `MIGRAPHX_ENABLE_MIOPEN_POOLING` (`src/targets/gpu/lowering.cpp:358`) and then calls `miopenPoolingForward` only (`src/targets/gpu/pooling.cpp:67`).
 
 ### Internal AMD build/CI (TheRock) and ROCm docs
 
@@ -189,6 +191,7 @@ What this means for the wrapper (`hipdnn_conv.cpp`):
 
 - Conv: `miopenConvolution{Forward,BackwardData,BackwardWeights}` and `miopenConvolutionBiasActivationForward`.
 - BatchNorm: every forward-training, inference, and backward variant.
+- Pooling: `miopenPooling{Forward,Backward}`, added by #16945 (pending merge).
 
 It does **not** cover Immediate, Find (legacy or 2.0), or fusion plans.
 
@@ -199,11 +202,19 @@ It does **not** cover Immediate, Find (legacy or 2.0), or fusion plans.
 | TF / JAX / XLA | `GetSolution` + `*Immediate` | No | `miopenBatchNormalization*`, plus fusion plans | **Yes** (non-fused) |
 | MIGraphX / ORT | Find 2.0, `GetSolution` + `ForwardImmediate`, fusion plans | No | via fusion | No |
 
+| Framework | Pooling path | Forwarded? |
+|---|---|---|
+| PyTorch | none | — |
+| TensorFlow | `miopenPooling{Forward,Backward}` from TF's pooling kernels | **Yes** |
+| JAX / XLA | none | — |
+| MIGraphX / ORT | `miopenPoolingForward`, only with `MIGRAPHX_ENABLE_MIOPEN_POOLING` | **Yes** (opt-in) |
+
 What this means:
 
-- **Find/tuning and DB vars matter to the forwarding mapping only for PyTorch conv.** For PyTorch, the Find call still runs in MIOpen and the forwarded execution bypasses the tuning DB (§4.8). The 0001 §4.8 gap is real for PyTorch `benchmark=True` and for the PyTorch CI `FIND_MODE=FAST` jobs.
+- **For conv, find/tuning and DB vars matter to the forwarding mapping only on PyTorch.** For PyTorch, the Find call still runs in MIOpen and the forwarded execution bypasses the tuning DB (§4.8). The 0001 §4.8 gap is real for PyTorch `benchmark=True` and for the PyTorch CI `FIND_MODE=FAST` jobs.
 - **For TF/JAX/MIGraphX, these vars keep their current MIOpen meaning.** They will only need mapping once Immediate or Find 2.0 is forwarded.
 - **BN-relevant vars are logging and `FIND_ENFORCE`.** `hipdnn_batchnorm.cpp` `FindEnforcePolicy()` already reads `FIND_ENFORCE`. BN is reached by PyTorch and XLA today.
+- **Pooling-relevant vars are logging and `CUSTOM_CACHE_DIR` only.** MIOpen pooling declares no env var of its own and has no find or tuning step: it runs the first applicable solver (`ExecutePrimitive`, `src/pooling.cpp:378`). It has no deterministic or FP16-alt attribute, and `hipdnn_pooling.cpp` (#16945) reads no env var. So next step 3 covers pooling. Step 4 reaches it only through generic long-tail knobs (cache, compiler) that affect every kernel. Steps 1, 2, and 5 do not apply.
 
 ## 5. Dead / misleading vars in AMD artifacts
 
