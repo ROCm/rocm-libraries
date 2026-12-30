@@ -39,10 +39,19 @@ def config_document(args, permutations: list[int]) -> dict:
     )
 
 
+def same_file(first: Path, second: Path) -> bool:
+    """Whether ``first`` and ``second`` name one existing file, through a symbolic or a hard
+    link too."""
+    try:
+        return first.samefile(second)
+    except OSError:  # one of them does not exist
+        return False
+
+
 def check_source(parser: argparse.ArgumentParser, args) -> None:
     """Require exactly one of ``--logic`` and ``--config``, with the options each needs.
 
-    Also refuse an ``--output`` that would overwrite the input.
+    Also refuse an ``--output`` that would overwrite the input (``same_file``).
     """
     logic, config = getattr(args, "logic", None), getattr(args, "config", None)
     if (logic is None) == (config is None):
@@ -58,7 +67,7 @@ def check_source(parser: argparse.ArgumentParser, args) -> None:
                 parser.error(f"--{name} reads a --config, not a --logic file")
     for name in ("logic", "config"):
         source = getattr(args, name, None)
-        if args.output and source and args.output.resolve() == source.resolve():
+        if args.output and source and same_file(args.output, source):
             parser.error(f"cannot overwrite --{name} input {source}")
 
 
@@ -266,7 +275,7 @@ def main(argv: list[str] | None = None) -> None:
     inputs = [("logic", path) for path in (logic if isinstance(logic, list) else [logic])]
     inputs += [("evidence", path) for path in getattr(args, "evidence", [])]
     for name, path in inputs:
-        if args.output and path and args.output.resolve() == path.resolve():
+        if args.output and path and same_file(args.output, path):
             parser.error(f"cannot overwrite --{name} input {path}")
     try:
         saved = [item for path in getattr(args, "evidence", []) for item in _saved(path)]
