@@ -87,6 +87,7 @@ extern "C" {
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval     rocsparse_status_invalid_size \p x and \p y have different sizes.
 *  \retval     rocsparse_status_invalid_pointer \p c, \p s, \p x, or \p y pointer is
 *              invalid.
 *  \par Example

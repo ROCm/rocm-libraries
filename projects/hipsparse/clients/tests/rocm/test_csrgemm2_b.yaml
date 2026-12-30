@@ -26,11 +26,6 @@ include: hipsparse_common.yaml
 
 
 Tests:
-- name: csrgemm2_b_bad_arg
-  category: pre_checkin
-  function: csrgemm2_b_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrgemm2_b
   category: quick
   function: csrgemm2_b

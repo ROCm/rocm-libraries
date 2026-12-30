@@ -59,6 +59,7 @@ extern "C" {
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size \p mat_A, \p mat_B and, if it is not null, \p mat_C have different shapes.
 *  \retval rocsparse_status_invalid_pointer \p mat_A, \p mat_B, \p descr, or \p buffer_size pointer is invalid.
 *  \retval rocsparse_status_not_implemented a batched matrix is passed, the formats of \p mat_A,
 *          \p mat_B and \p mat_C differ, the format is not \ref rocsparse_format_csr at an
@@ -200,6 +201,7 @@ rocsparse_status rocsparse_spgeam_buffer_size(rocsparse_handle            handle
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size \p mat_A, \p mat_B and, if it is not null, \p mat_C have different shapes.
 *  \retval rocsparse_status_invalid_pointer \p mat_A, \p mat_B, \p mat_C, \p descr, or \p buffer_size pointer is invalid.
 *  \retval rocsparse_status_not_implemented a batched matrix is passed, the formats of \p mat_A,
 *          \p mat_B and \p mat_C differ, the format is not \ref rocsparse_format_csr, the data

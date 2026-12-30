@@ -2046,6 +2046,39 @@ def test_frame_contract_keeps_three_folded_main_loop_exit_frames():
     assert required[(anchors["drain0"], anchors["steady"], guard_gen)] == (2,)
 
 
+def test_split_prefetch_guard_anchors_empty_prologue_join():
+    """An empty `prologue_join` (PLR=0) still carries a guard_anchor so edges do not collapse."""
+    from tensilelite.Lowering.gir.nodes import Mark
+
+    prog = build_gir(theta({
+        **BF16_NT_KMN,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 0,
+    }))
+    body = prog.blocks["prologue_join"].body
+    assert len(body) == 1 and isinstance(body[0], Mark) and body[0].kind == "guard_anchor"
+
+    plans = plan_program(prog)
+    anchors = {label: actions[0].action_id for label, actions in plans.items() if actions}
+    assert "prologue_join" in anchors
+
+    contract = build_contract(prog)
+    keys = [(need.dst, need.src, need.gen) for need in contract.requires]
+    assert len(keys) == len(set(keys)), "forwarding across prologue_join produced duplicate requires"
+
+    peel_guard = next(
+        edge.gen for edge in contract.edges
+        if not edge.relative and edge.src == anchors["prologue"]
+        and edge.dst == anchors["prefetch_peel"]
+    )
+    required = {(need.dst, need.src, need.gen): need.values for need in contract.requires}
+    assert required[(anchors["prologue_join"], anchors["prefetch_peel"], peel_guard)] == (2,)
+    assert required[(anchors["prologue_join"], anchors["prefetch_skip"], peel_guard)] == (1,)
+    assert required[(anchors["drain1"], anchors["prologue_join"], peel_guard)] == (1,)
+    assert required[(anchors["steady"], anchors["prologue_join"], peel_guard)] == (2,)
+    assert required[(anchors["drain0"], anchors["prologue_join"], peel_guard)] == (2,)
+
+
 def test_lds_read_folds_on_the_read_stride(_gp_gfx1250, gfx1250_iim, assembler):
     """The component fold is a READ displacement, so it owes `readStrideBytes<tc>`.
 

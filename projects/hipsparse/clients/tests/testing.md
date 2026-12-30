@@ -3,7 +3,7 @@
 **Status:** Draft
 **Owner:** @doctorcolinsmith
 **Technical Lead:** @ntrost57
-**Last Updated:** 2026-09-10
+**Last Updated:** 2026-12-29
 
 This document describes how hipSPARSE is tested today, which signals actually gate a merge, and where
 the gaps are. It follows the ROCm-wide TESTING.md template and is written as a description of the
@@ -98,31 +98,31 @@ Jenkins lane (`*checkin*csrmv*`), not part of TheRock.
 
 ### Unit Testing Strategy
 
-**Purpose:** validate hardware-independent logic that can be checked without dispatching a compute kernel, e.g., descriptor/handle construction, enum/type
-marshalling, and argument validation.
+**Purpose:** verify descriptor and handle construction, enum and data type translation, argument
+validation, and the status codes returned by the hipSPARSE API.
 
-hipSPARSE does not maintain a separate host-only unit-test binary (`clients/unittests/` is a
-rocSPARSE-only layout). Kernel and internal-primitive coverage belongs in rocSPARSE's
-`rocsparse-unit-test` / `rocsparse-unit-test-device`; hipSPARSE should not copy that compile-in
-pattern. Hardware-independent checks live inside the single `hipsparse-test` GoogleTest binary as:
+**Location / structure:** `clients/tests/CMakeLists.txt` builds the GoogleTest unit tests and
+integration tests into the same `hipsparse-test` binary. Unit tests register directly in C++:
 
-* **Descriptor / bad-argument tests** — plain `TEST()` cases such as
-  `clients/tests/test_dnmat_descr.cpp` (`dnmat_descr_bad_arg.*`) validate descriptor create/destroy
-  and argument handling without a kernel.
-* **`<routine>_bad_arg` cases** — YAML `function: <routine>_bad_arg` dispatches to
-  `testing_<routine>_bad_arg`, checking status-code marshalling for invalid inputs.
+* `clients/unittests/` contains standalone tests for version queries, allocation, error handling,
+  status codes, enums, and data types.
+* `clients/unittests/bad_args/` contains the `*InvalidArgs` suites, built only with
+  `HIPSPARSE_ENABLE_HIP`. For example, `test_generic_descr_bad_arg.cpp` checks dense and sparse
+  descriptors. The suites use shared helpers from `clients/include/simple_test_helpers.hpp`.
+  Some fixtures allocate device memory even when the invalid call returns before a kernel launch.
 
-**Framework:** GoogleTest (`find_package(GTest REQUIRED)`); `main` at
-`clients/tests/hipsparse_gtest_main.cpp`, which defines `GOOGLE_TEST`.
+Use `TEST_P` with `INSTANTIATE_TEST_SUITE_P(pre_checkin, ...)` or the typed equivalent so the
+registered name matches the `pre_checkin/*` pattern in `clients/tests/test_categories.yaml`.
+A plain `TEST()` with `pre_checkin_` in its name does not match that pattern.
 
-**Location / structure:** per-routine `clients/tests/test_<routine>.cpp` (registration via
-`TEST_ROUTINE` / `TEST_ROUTINE_WITH_CONFIG` in `clients/tests/test.hpp`) +
-`clients/include/testing_<routine>.hpp` (implementation) + backend-specific YAML under
-`clients/tests/rocm/` or `clients/tests/cuda/<ver>/`. At build time
-`clients/common/hipsparse_gentest.py` expands the backend's `hipsparse_test.yaml` into
-`hipsparse_test.data`, consumed at runtime.
+**How to run** (HIP backend, from `build/release/clients/staging`):
 
-**How to run:** `./hipsparse-test --gtest_filter='*bad_arg*'` runs the argument-validation surface.
+```bash
+# Bad-argument tests, excluding known bugs as in CI:
+./hipsparse-test --gtest_filter='*InvalidArgs*-*known_bug*'
+# Only the bad-argument cases marked as known bugs:
+./hipsparse-test --gtest_filter='*InvalidArgs*known_bug*'
+```
 
 **What is NOT covered by unit tests:** numerical correctness of marshalled routines (requires the
 backend on a GPU) and anything below the hipSPARSE API in rocSPARSE/cuSPARSE (those libraries own
@@ -141,8 +141,9 @@ integration tests. Repo Codecov target is 80% (`codecov.yml`, flag `hipSPARSE`).
 results for ~110 routines across sparse level 1/2/3, conversions, preconditioners, reordering, and
 the generic API, by running on a GPU and comparing against a host reference.
 
-Integration tests are overwhelmingly `TEST_P` / `INSTANTIATE_TEST_SUITE_P`, parameterized from the
-binary `hipsparse_test.data`. Type dispatch uses `TEST_ROUTINE_WITH_CONFIG`. A few suites use other
+Most integration tests use `TEST_P` / `INSTANTIATE_TEST_SUITE_P`, parameterized from
+`hipsparse_test.data`. At build time, `clients/common/hipsparse_gentest.py` generates this file
+from the backend's `hipsparse_test.yaml`. Type dispatch uses `TEST_ROUTINE_WITH_CONFIG`. A few suites use other
 GoogleTest styles: a matrix-file `TestWithParam` in `test_csrilusv.cpp`, and a typed suite
 `test_spmv_csr_pytorch_compat.cpp` (**HIP backend only**).
 
@@ -193,8 +194,8 @@ executable directory, and matrices via `--matrices-dir` or `HIPSPARSE_CLIENTS_MA
 
 **What requires GPU hardware:** all numerical-correctness cases.
 
-**What runs without a compute
-kernel:** descriptor and `*bad_arg*` cases.
+**Argument validation:** see [Unit Testing Strategy](#unit-testing-strategy) for the HIP-only
+`*InvalidArgs*` suites and their filters.
 
 **What runs on PRs:** the CTest `standard` category (`quick` + `pre_checkin`, excluding `*known_bug*`)
 on the HIP backend, via TheRock CI (default `test_type: standard`); a reduced `*checkin*csrmv*` on the
@@ -246,8 +247,8 @@ hipSPARSE owns almost no compute — it marshals to rocSPARSE or cuSPARSE. The f
 matter are marshalling mistakes: wrong enum/type translation, mishandled descriptors, incorrect
 status propagation, and API-compatibility drift from cuSPARSE. Those are best caught by running the
 real backend routine on a GPU and comparing against a host reference, which is why the strategy is
-integration-dominant and the hardware-independent surface is validated by descriptor and `*bad_arg*`
-cases inside the same binary.
+integration-dominant. The same binary also checks descriptor handling and, on the HIP backend,
+invalid arguments through the `*InvalidArgs*` suites.
 
 The backend split is deliberate: the HIP and CUDA backends expose different routine sets, so the YAML
 suites are maintained per backend (and per CUDA toolkit version). This keeps each lane honest about
@@ -301,11 +302,11 @@ runs the narrow `*checkin*csrmv*`, `extended.groovy` runs `*nightly*`, and `code
 | Informational | Coverage upload (Codecov); nightly `*nightly*` / comprehensive results; legacy Jenkins CUDA `*checkin*csrmv*` lane |
 | Unstable / flaky | `known_bug`-tagged cases (excluded from gating) |
 
-**Flaky / known-bug policy:** hipSPARSE has no `known_bugs.yaml`. A known bug is declared in the
-`Known bugs:` section inside a routine's YAML — a small number of routines carry such rules — and
-`hipsparse_gentest.py` moves matching cases into the `known_bug` category. Every gating run excludes
-`*known_bug*`. A known-bug tag is not an acceptable permanent state; the absence of per-case ownership and ticket tracking is a process
-gap.
+**Flaky / known-bug policy:** For integration tests, `hipsparse_gentest.py` moves cases matching
+a routine's YAML `Known bugs:` rules into the `known_bug` category. For bad-argument unit tests,
+append `_known_bug` to the GoogleTest case name, for example `IncompatibleDimensions_known_bug`.
+The CTest categories exclude both forms with `*known_bug*`. A known-bug tag is not an acceptable
+permanent state; the absence of per-case ownership and ticket tracking is a process gap.
 
 ---
 
@@ -396,10 +397,10 @@ a build/compile check of the Fortran bindings rather than a correctness test sui
 
 | Scenario | What to add |
 |---|---|
-| New descriptor/enum/type marshalling or status path | A descriptor `TEST()` or `<routine>_bad_arg` case (host-side, no kernel) |
+| New descriptor/enum/type marshalling or status path | Extend the relevant suite in `clients/unittests/` or, for invalid arguments on HIP, `clients/unittests/bad_args/` |
 | New or changed marshalled routine | A YAML case in the appropriate backend directory (`rocm/` and/or `cuda/<ver>/`), validated against the host reference |
 | cuSPARSE API-compatibility change | Ensure the CUDA-backend YAML covers it; keep parity with the HIP set where the routine exists on both |
-| Bug fix | A regression case that fails before the fix; if the defect stays open, add a YAML `Known bugs:` rule |
+| Bug fix | A regression case that fails before the fix; for an open defect, use a YAML `Known bugs:` rule or the `_known_bug` unit-test suffix |
 | New data type / index base / transpose combination | Extend the routine's YAML / config; the parameterized suite picks it up |
 | Performance-sensitive change | Run `hipsparse-bench` before/after; note the delta in the PR (backend perf is owned upstream) |
 
