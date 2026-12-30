@@ -1227,6 +1227,7 @@ void registerGfx942ConvWgradAotSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(SCORE_SYMBOL), &aotScore);
     scope.add(std::string(DISPATCH_SYMBOL), &dispatchHandler());
     registerNativeWgradSymbols(scope);
+    conv_igw3d::registerGfx942Symbols(scope);
 }
 
 void resetGfx942ConvWgradAotModuleCache()
