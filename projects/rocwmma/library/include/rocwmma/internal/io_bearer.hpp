@@ -59,12 +59,13 @@ namespace rocwmma
 
         //! @brief Interface driver for loop-unroll to cover all transactions described by MatrixLayout strides
         //! @tparam BufferT The buffer full buffer segment for all transactions
-        //! @tparam ExternDataT The type of the pointer given by the user
-        //! @note This class is used for both load / store transactions, so the ExternDataT
+        //! @tparam ExternDataPtrT The type of the pointer given by the user, or of a pointer-like
+        //! data source (see OpaqueFill)
+        //! @note This class is used for both load / store transactions, so the ExternDataPtrT
         //! is intended to be opaque on the const-ness.
-        template <typename BufferT, typename ExternDataT>
+        template <typename BufferT, typename ExternDataPtrT>
         ROCWMMA_DEVICE static inline void
-            exec(BufferT&& buffer, ExternDataT* dataPtr, uint32_t ldm);
+            exec(BufferT&& buffer, ExternDataPtrT dataPtr, uint32_t ldm);
     };
 
 } // namespace rocwmma

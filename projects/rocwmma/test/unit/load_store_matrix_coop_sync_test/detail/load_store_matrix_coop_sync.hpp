@@ -236,6 +236,83 @@ namespace rocwmma
         }
     };
 
+    template <uint32_t BlockM, uint32_t BlockN, typename DataT, typename Layout, uint32_t Scheduler>
+    struct LoadStoreMatrixCoopSyncKernelAcc final
+        : public LoadStoreMatrixSyncKernel<BlockM, BlockN, DataT, Layout>
+    {
+    private:
+        using Base = LoadStoreMatrixSyncKernel<BlockM, BlockN, DataT, Layout>;
+
+    protected:
+        typename Base::KernelFunc kernelImpl() const final
+        {
+
+            // Generate a nested switch case
+            // TBlockY = [1, 2, 4, 8]
+            // TBlockX = [32, 64, 128, 256, 512]
+#define CASE_IMPL_ASSIGN2(TBLOCK_X, TBLOCK_Y) \
+    return typename Base::KernelFunc(         \
+        LoadStoreMatrixCoopSyncAcc<           \
+            BlockM,                           \
+            BlockN,                           \
+            DataT,                            \
+            Layout,                           \
+            SchedulerSelector_t<TBLOCK_X, TBLOCK_Y, (IOScheduler_t)Scheduler>>);
+
+#define SWITCH_BODY_TBLOCK_X(TBLOCK_Y) \
+    ROCWMMA_SWITCH_BODY5_ARG2(         \
+        Base::mTBlockX, CASE_IMPL_ASSIGN2, 32u, 64u, 128u, 256u, 512u, TBLOCK_Y)
+
+#define DISPATCH_BODY \
+    ROCWMMA_SWITCH_BODY4_ARG1(Base::mTBlockY, SWITCH_BODY_TBLOCK_X, 1u, 2u, 4u, 8u)
+
+            // Invoke dispatch
+            DISPATCH_BODY
+
+            // Silence warnings
+            return typename Base::KernelFunc(nullptr);
+
+// Clean up macro space
+#undef CASE_IMPL_ASSIGN2
+#undef SWITCH_BODY_TBLOCK_X
+#undef DISPATCH_BODY
+        }
+
+    public:
+        bool checkQuirks() const final
+        {
+            // Generate a nested switch case
+            // TBlockY = [1, 2, 4, 8]
+            // TBlockX = [32, 64, 128, 256, 512]
+#define CASE_IMPL_ASSIGN2(TBLOCK_X, TBLOCK_Y) \
+    return Base::checkQuirks()                \
+           && CooperativePredicates<          \
+               accumulator,                   \
+               BlockM,                        \
+               BlockN,                        \
+               DataT,                         \
+               SchedulerSelector_t<TBLOCK_X, TBLOCK_Y, (IOScheduler_t)Scheduler>>::enable();
+
+#define SWITCH_BODY_TBLOCK_X(TBLOCK_Y) \
+    ROCWMMA_SWITCH_BODY5_ARG2(         \
+        Base::mTBlockX, CASE_IMPL_ASSIGN2, 32u, 64u, 128u, 256u, 512u, TBLOCK_Y)
+
+#define DISPATCH_BODY \
+    ROCWMMA_SWITCH_BODY4_ARG1(Base::mTBlockY, SWITCH_BODY_TBLOCK_X, 1u, 2u, 4u, 8u)
+
+            // Invoke dispatch
+            DISPATCH_BODY
+
+            // Silence warnings
+            return false;
+
+// Clean up macro space
+#undef CASE_IMPL_ASSIGN2
+#undef SWITCH_BODY_TBLOCK_X
+#undef DISPATCH_BODY
+        }
+    };
+
     template <template <uint32_t, uint32_t, typename, typename, uint32_t> class KernelClass>
     struct LoadStoreMatrixCoopSyncGenerator
     {
@@ -272,6 +349,8 @@ namespace rocwmma
         = LoadStoreMatrixCoopSyncGenerator<LoadStoreMatrixCoopSyncKernelA>;
     using LoadStoreMatrixCoopSyncGeneratorB
         = LoadStoreMatrixCoopSyncGenerator<LoadStoreMatrixCoopSyncKernelB>;
+    using LoadStoreMatrixCoopSyncGeneratorAcc
+        = LoadStoreMatrixCoopSyncGenerator<LoadStoreMatrixCoopSyncKernelAcc>;
 
 } // namespace rocwmma
 

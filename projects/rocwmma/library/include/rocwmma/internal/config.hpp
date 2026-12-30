@@ -235,6 +235,16 @@ static_assert(0, "Unsupported architecture");
 #define ROCWMMA_NO_HALF 0
 #endif // HIP_NO_HALF
 
+// A register layout transform without a transform path fails to compile. Defining
+// ROCWMMA_ALLOW_UNSUPPORTED_LAYOUT_TRANSFORM restores the previous behavior of returning the
+// input unchanged, e.g., for kernels that are compiled for every target but only run on
+// targets that support them.
+#if defined(ROCWMMA_ALLOW_UNSUPPORTED_LAYOUT_TRANSFORM)
+#define ROCWMMA_UNSUPPORTED_LAYOUT_TRANSFORM_PASSTHROUGH 1
+#else
+#define ROCWMMA_UNSUPPORTED_LAYOUT_TRANSFORM_PASSTHROUGH 0
+#endif // ROCWMMA_ALLOW_UNSUPPORTED_LAYOUT_TRANSFORM
+
 // mma_sync fails to compile if the target supports the operand types but has no mma
 // instruction for the fragment size. Defining ROCWMMA_ALLOW_UNSUPPORTED_MMA restores the
 // previous behavior of leaving the accumulator unchanged, e.g., for kernels that are compiled

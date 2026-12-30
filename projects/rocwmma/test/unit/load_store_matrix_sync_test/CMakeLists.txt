@@ -43,6 +43,12 @@ set(LoadStoreMatrixSyncTestSources ${UnitCommonSources}
                        ${CMAKE_CURRENT_SOURCE_DIR}/test/load_store_matrix_sync_b_64.cpp
                        ${CMAKE_CURRENT_SOURCE_DIR}/test/load_store_matrix_sync_b_128.cpp
                        ${CMAKE_CURRENT_SOURCE_DIR}/test/load_store_matrix_sync_b_256.cpp
+                       ${CMAKE_CURRENT_SOURCE_DIR}/test/load_store_matrix_sync_runtime_a_16.cpp
+                       ${CMAKE_CURRENT_SOURCE_DIR}/test/load_store_matrix_sync_runtime_a_32.cpp
+                       ${CMAKE_CURRENT_SOURCE_DIR}/test/load_store_matrix_sync_runtime_a_64.cpp
+                       ${CMAKE_CURRENT_SOURCE_DIR}/test/load_store_matrix_sync_runtime_b_16.cpp
+                       ${CMAKE_CURRENT_SOURCE_DIR}/test/load_store_matrix_sync_runtime_b_32.cpp
+                       ${CMAKE_CURRENT_SOURCE_DIR}/test/load_store_matrix_sync_runtime_b_64.cpp
                        # Emulation Smoke
                        ${CMAKE_CURRENT_SOURCE_DIR}/test/emulation/smoketest-load_store_matrix_sync_a_16.cpp
                        ${CMAKE_CURRENT_SOURCE_DIR}/test/emulation/smoketest-load_store_matrix_sync_b_16.cpp

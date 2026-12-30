@@ -35,7 +35,12 @@ namespace rocwmma
 {
 
     // Wrapper into the actual device function
-    template <uint32_t BlockM, uint32_t BlockN, typename DataT, typename Layout>
+    // The output is expected to be the same matrix as the input, stored in LayoutOut.
+    template <uint32_t BlockM,
+              uint32_t BlockN,
+              typename DataT,
+              typename Layout,
+              typename LayoutOut = Layout>
     struct LoadStoreMatrixSyncKernel : public UnitKernelBase<BlockM, BlockN, DataT, Layout>
     {
     private:
@@ -74,7 +79,7 @@ namespace rocwmma
             double errorTolerance = 10.0;
 
             std::tie(Base::mValidationResult, Base::mMaxRelativeError)
-                = compareEqualLaunchKernel<DataT, DataT, Layout, Layout>(
+                = compareEqualLaunchKernel<DataT, DataT, Layout, LayoutOut>(
                     dataInstance->deviceIn().get(),
                     dataInstance->deviceOut().get(),
                     Base::mM,
@@ -157,6 +162,46 @@ namespace rocwmma
         }
     };
 
+    template <uint32_t BlockM, uint32_t BlockN, typename DataT, typename Layout>
+    struct LoadStoreMatrixSyncKernelRuntimeA final
+        : public LoadStoreMatrixSyncKernel<BlockM,
+                                           BlockN,
+                                           DataT,
+                                           Layout,
+                                           orthogonal_layout_t<Layout>>
+    {
+    private:
+        using Base
+            = LoadStoreMatrixSyncKernel<BlockM, BlockN, DataT, Layout, orthogonal_layout_t<Layout>>;
+
+    protected:
+        typename Base::KernelFunc kernelImpl() const final
+        {
+            return typename Base::KernelFunc(
+                LoadStoreMatrixSyncRuntimeA<BlockM, BlockN, DataT, Layout>);
+        }
+    };
+
+    template <uint32_t BlockM, uint32_t BlockN, typename DataT, typename Layout>
+    struct LoadStoreMatrixSyncKernelRuntimeB final
+        : public LoadStoreMatrixSyncKernel<BlockM,
+                                           BlockN,
+                                           DataT,
+                                           Layout,
+                                           orthogonal_layout_t<Layout>>
+    {
+    private:
+        using Base
+            = LoadStoreMatrixSyncKernel<BlockM, BlockN, DataT, Layout, orthogonal_layout_t<Layout>>;
+
+    protected:
+        typename Base::KernelFunc kernelImpl() const final
+        {
+            return typename Base::KernelFunc(
+                LoadStoreMatrixSyncRuntimeB<BlockM, BlockN, DataT, Layout>);
+        }
+    };
+
     template <template <uint32_t, uint32_t, typename, typename> class KernelClass>
     struct LoadStoreMatrixSyncGenerator
     {
@@ -190,6 +235,10 @@ namespace rocwmma
     using LoadStoreMatrixSyncGeneratorB = LoadStoreMatrixSyncGenerator<LoadStoreMatrixSyncKernelB>;
     using LoadStoreMatrixSyncGeneratorAcc
         = LoadStoreMatrixSyncGenerator<LoadStoreMatrixSyncKernelAcc>;
+    using LoadStoreMatrixSyncGeneratorRuntimeA
+        = LoadStoreMatrixSyncGenerator<LoadStoreMatrixSyncKernelRuntimeA>;
+    using LoadStoreMatrixSyncGeneratorRuntimeB
+        = LoadStoreMatrixSyncGenerator<LoadStoreMatrixSyncKernelRuntimeB>;
 
 } // namespace rocwmma
 

@@ -162,7 +162,36 @@ namespace rocwmma
             is_same_v<typename Broadcaster::Traits::BroadcastT, typename FragTraits::AccessT>,
             "Broadcast input and fragment access types do not match");
 
-        Broadcaster::exec(frag.mAccess, static_cast<typename FragTraits::DataT>(value));
+        // Padding of matrix_a and matrix_b must stay 0, as after a load. Otherwise, mma_sync
+        // adds the products of the padding to the result.
+        if constexpr(IOConfig::IOBoundsCtrlFillRequired)
+        {
+            if constexpr(is_same_v<typename FragTraits::DataLayoutT, void>)
+            {
+                // Without a data layout, fill as row_major (matrix_a) or col_major (matrix_b),
+                // then apply the fragment's layout, like a load with a run-time layout.
+                using FillDataLayoutT
+                    = conditional_t<FragTraits::is_matrix_a, row_major, col_major>;
+                auto tmp = apply_data_layout_t<decay_t<FragT>, FillDataLayoutT>{};
+                fill_fragment(tmp, value);
+                frag = apply_data_layout<void>(tmp);
+            }
+            else
+            {
+                using Filler        = typename IOConfig::Filler;
+                using PostLoadXForm = typename IOConfig::PostLoadXForm;
+
+                static_assert(is_same_v<typename Filler::BufferT, typename FragTraits::AccessT>,
+                              "Fill buffer and fragment access types do not match");
+
+                Filler::exec(frag.mAccess, static_cast<typename FragTraits::DataT>(value));
+                frag.mAccess = PostLoadXForm::exec(frag.mAccess);
+            }
+        }
+        else
+        {
+            Broadcaster::exec(frag.mAccess, static_cast<typename FragTraits::DataT>(value));
+        }
     }
 
     template <typename FragT, typename DataT>
