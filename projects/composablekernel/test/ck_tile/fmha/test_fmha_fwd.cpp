@@ -769,7 +769,8 @@ fwd_result RunMaskedFwd(mode_enum mode,
                         bool perm,
                         float scale_s,
                         const std::string& mask_str,
-                        std::string& selected_kernel)
+                        std::string& selected_kernel,
+                        bool lse = false)
 {
     return fmha_fwd_run<DataTypeConfig>(mode,
                                         batch,
@@ -790,14 +791,14 @@ fwd_result RunMaskedFwd(mode_enum mode,
                                         scale_s, // scale_s
                                         0,       // logits_soft_cap
                                         true,    // is_v_rowmajor
-                                        false,   // lse
-                                        0,       // page_block_size
-                                        false,   // use_cache_batch_idx
-                                        "n",     // bias_str
-                                        0.0f,    // p_drop
-                                        0,       // drop_seed
-                                        0,       // drop_offset
-                                        false,   // drop_prefs
+                                        lse,
+                                        0,     // page_block_size
+                                        false, // use_cache_batch_idx
+                                        "n",   // bias_str
+                                        0.0f,  // p_drop
+                                        0,     // drop_seed
+                                        0,     // drop_offset
+                                        false, // drop_prefs
                                         mask_str,
                                         qscale_str,
                                         true, // is_rotary_interleaved
@@ -853,6 +854,58 @@ TEST_P(QrTdmPingPongPersistent, DataTypeConfig)
                                          0,
                                          "0",
                                          selected_kernel);
+        ASSERT_EQ(result, fwd_result::success) << selected_kernel;
+        EXPECT_NE(selected_kernel.find("_ps_qr_tdm_pingpong_"), std::string::npos)
+            << selected_kernel;
+    }
+}
+
+// The persistent option's uneven runs, which the host asks for on devices of up to 96 CUs only:
+// batches from the most keys to the fewest, so runs of equal counts would be far from equal cost.
+// A batch count the runs do not divide has no launch generations to weight.
+class QrTdmPingPongPersistentUnevenRuns : public TestWithParam<std::tuple<int, bool>>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         QrTdmPingPongPersistentUnevenRuns,
+                         // batches past a multiple of the runs, lse
+                         Values(std::tuple{0, true}, std::tuple{5, false}));
+
+TEST_P(QrTdmPingPongPersistentUnevenRuns, DataTypeConfig)
+{
+    if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
+    {
+        if(!ck_tile::is_gfx125_supported())
+            GTEST_SKIP() << "qr_tdm_pingpong is only supported on gfx1250";
+
+        const auto [more_batches, lse] = GetParam();
+        // few CUs, so few batches for the reference
+        constexpr int num_cus = 32;
+        constexpr int nhead   = 4;
+        const ck_tile::ScopedFmhaFwdTestTopologyOverride topology(num_cus, 1);
+        const int batch = 8 * (4 * num_cus / nhead) + more_batches;
+        std::vector<ck_tile::index_t> seqlen_qs(batch, 128);
+        std::vector<ck_tile::index_t> seqlen_ks(batch);
+        for(int i = 0; i < batch; ++i)
+            seqlen_ks[i] = 1 + 320 * (batch - 1 - i) / batch;
+        seqlen_qs[batch / 3] = 0;
+        seqlen_ks[batch / 3] = 0;
+        seqlen_ks[batch / 2] = 0;
+
+        std::string selected_kernel;
+        const auto result = RunMaskedFwd(mode_enum::group,
+                                         batch,
+                                         nhead,
+                                         -1,
+                                         seqlen_qs,
+                                         seqlen_ks,
+                                         64,
+                                         false,
+                                         0,
+                                         "0",
+                                         selected_kernel,
+                                         lse);
         ASSERT_EQ(result, fwd_result::success) << selected_kernel;
         EXPECT_NE(selected_kernel.find("_ps_qr_tdm_pingpong_"), std::string::npos)
             << selected_kernel;

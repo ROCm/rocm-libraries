@@ -605,8 +605,8 @@ struct FmhaFwdKernel
     {
         bool uniform_seqlens       = false;
         ck_tile::index_t num_batch = 0;
-        // The persistent option's one-round grid (PersistentGridSize): the workgroups a
-        // generation, the device's CUs (the host sets it, see run_persistent_); 0: none
+        // The persistent option's one-round grid: the workgroups a launch generation
+        // (PersistentGeneration, set by the host, see run_persistent_); 0: none
         ck_tile::index_t persistent_generation = 0;
         // The persistent option's runs may take batches of about equal cost (PersistentBalance,
         // set by the host, see run_persistent_)
@@ -2140,9 +2140,11 @@ struct FmhaFwdKernel
         return true;
     }
 
-    // the device's CUs, asked once
+    // the device's CUs, asked once (a test's topology override comes first)
     CK_TILE_HOST static ck_tile::index_t NumCus()
     {
+        if(HasFmhaFwdTestTopologyOverride())
+            return static_cast<ck_tile::index_t>(GetFmhaFwdCuXccTopology().first);
         static const ck_tile::index_t num_cus = static_cast<ck_tile::index_t>(get_num_cus());
         return num_cus;
     }
@@ -2157,12 +2159,26 @@ struct FmhaFwdKernel
     }
     // Whether a persistent pipeline's runs may take batches of about equal cost
     // (kargs.persistent_balance, FmhaPipeline::PersistentBalance) from the batches' average key
-    // count and the caller's uniform-length hint.
-    CK_TILE_HOST static constexpr bool PersistentBalance(ck_tile::index_t keys_per_batch_,
-                                                         bool uniform_lengths_)
+    // count and the caller's uniform-length hint, on the devices Policy::kUnevenRunsMaxCus names.
+    CK_TILE_HOST static bool PersistentBalance(ck_tile::index_t keys_per_batch_,
+                                               bool uniform_lengths_)
     {
         static_assert(kIsPersistent, "PersistentBalance: a persistent pipeline's runs");
-        return FmhaPipeline::PersistentBalance(keys_per_batch_, uniform_lengths_);
+        return NumCus() <= FmhaPipeline::Policy::kUnevenRunsMaxCus &&
+               FmhaPipeline::PersistentBalance(keys_per_batch_, uniform_lengths_);
+    }
+    // A persistent grid's workgroups a launch generation (kargs.persistent_generation): the CUs
+    // on a one-round grid of four workgroups a CU, on the devices Policy::kUnevenRunsMaxCus
+    // names; 0: none.
+    CK_TILE_HOST static ck_tile::index_t PersistentGeneration(const dim3& grids_)
+    {
+        static_assert(kIsPersistent, "PersistentGeneration: a persistent pipeline's grid");
+        const ck_tile::index_t num_cus = NumCus();
+        return FmhaPipeline::kBlockPerCu == 4 &&
+                       num_cus <= FmhaPipeline::Policy::kUnevenRunsMaxCus &&
+                       static_cast<ck_tile::index_t>(grids_.x) == 4 * num_cus
+                   ? num_cus
+                   : 0;
     }
 
     CK_TILE_HOST static constexpr auto GridSize(ck_tile::index_t batch_size_,
@@ -2576,9 +2592,9 @@ struct FmhaFwdKernel
             index_t run_begin       = run * per_run + min(run, more_runs);
             index_t run_end         = run_begin + per_run + (run < more_runs ? 1 : 0);
             // A one-round grid of four workgroups a CU (kargs.persistent_generation, set by the
-            // host): on MI450X (gfx1250) the grid's quarters were measured to launch one after
-            // another, a workgroup a CU each, with a SIMD favoring its older workgroups, so equal
-            // runs left the last quarter the tail. A heuristic on that observation: the first
+            // host): on a 96-CU gfx1250 partition the grid's quarters launch one after another, a
+            // workgroup a CU each, with a SIMD favoring its older workgroups, so equal runs leave
+            // the last quarter the tail. A heuristic on that observation: the first
             // quarter's runs take per_run / 6 (at least 1) more batches and the last quarter's as
             // many fewer; the batches stay covered once.
             const index_t gen_wgs = kargs.persistent_generation;

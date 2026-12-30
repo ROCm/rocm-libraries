@@ -928,12 +928,8 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_c
             // (group mode's seqlen_k is the batches' total)
             kargs.persistent_balance = FmhaKernel::PersistentBalance(
                 args.seqlen_k / ck_tile::max(args.batch, 1), args.uniform_seqlens);
-            dim3 grids = FmhaKernel::PersistentGridSize(args.batch, args.nhead_q);
-            // a one-round grid of four workgroups a CU: its quarters taken as the launch
-            // generations, as measured on gfx1250 (see run_persistent_)
-            if(FmhaKernel::FmhaPipeline::kBlockPerCu == 4 &&
-               static_cast<ck_tile::index_t>(grids.x) == 4 * FmhaKernel::NumCus())
-                kargs.persistent_generation = FmhaKernel::NumCus();
+            dim3 grids                  = FmhaKernel::PersistentGridSize(args.batch, args.nhead_q);
+            kargs.persistent_generation = FmhaKernel::PersistentGeneration(grids);
             return ck_tile::make_tuple(kargs, grids);
         }
         else
