@@ -136,8 +136,8 @@ _LSU_CONFIGS = {
 _MX_CONFIGS = sorted(name for name in _LSU_CONFIGS if name.startswith("mx_"))
 
 
-def _derive_lsu(derive, mode, name):
-    params = dict(_LSU_CONFIGS[name])
+def _derive_lsu(derive, mode, name, **overrides):
+    params = dict(_LSU_CONFIGS[name], **overrides)
     return derive(mode, HalfPLR=0, ProblemType=params.pop("ProblemType", _BF16), **params)
 
 
@@ -183,6 +183,29 @@ def test_lsu_waves_reach_stinkytofu(derive, assembler, monkeypatch, name):
     assert options["LocalSplitU"] == sol["LocalSplitU"]
     waves = options["WaveGroup0"] * options["WaveGroup1"] * max(1, options["LocalSplitU"])
     assert waves == sol["NumWaves"] == 4
+
+
+@pytest.mark.parametrize("name,fold_tail", [("mx_1x2_lsu2", True), ("mx_2x1_lsu2", True), ("1x2_lsu2", False)])
+def test_streamk_lsu_kernels_fit_the_sgpr_budget(derive, assembler, monkeypatch, name, fold_tail):
+    """The tail-folded MXFP8 kernels fit only without LSUTailLoopOffset and the stagger-only registers;
+    a kernel that keeps its tail loop still has to define the offset, or it does not assemble."""
+    import importlib
+    from codegen_harness import emit_one_kernel
+    from config_harness import assert_assembles
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+
+    if not fold_tail:
+        monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"),
+                            "tailFoldable", lambda state: False)
+    sol, out = _derive_lsu(derive, 0, name, StreamK=3, GlobalSplitU=0)
+    assert sol["Valid"], out
+    assert sol["TileProcessingStrategy"] == "StreamK" and bool(sol["NoTailLoop"]) is fold_tail
+    kernel, = generateKernelObjectsFromSolutions([sol])
+    base, source, error = emit_one_kernel(KernelWriterAssembly(assembler, DebugConfig()), kernel, canonical=False)
+    assert error == 0, base
+    assert_assembles(source, base)
 
 
 @pytest.mark.parametrize("mi,lsu", [([16, 16, 32, 1, 1, 4, 4, 2, 2], 2),
