@@ -121,6 +121,7 @@ extern "C" {
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval      rocsparse_status_invalid_size \p x and \p y have different sizes.
 *  \retval      rocsparse_status_invalid_pointer \p x, \p y, \p result, or \p buffer_size
 *               pointer is invalid.
 *  \retval      rocsparse_status_not_implemented the combination of \p compute_type and the data
