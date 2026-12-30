@@ -208,6 +208,8 @@ inline std::optional<Plan> makePlan(const Instance& instance, const conv_aot::Pr
     constexpr int64_t MAX_GRID = 256;
     constexpr int64_t CONV_BLOCK = 512;
     constexpr int64_t BLOCK = 256;
+    // 16-byte granules per lane of Rr3dWfmtSpec.
+    const int64_t fmtPer = instance.zs ? 1 : 4;
     constexpr int64_t ALIGNMENT = 256;
     const bool dgrad = instance.direction == conv_aot::Direction::DGRAD;
     // The forward-equivalent problem.
@@ -270,7 +272,7 @@ inline std::optional<Plan> makePlan(const Instance& instance, const conv_aot::Pr
     const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
     Plan plan{};
     plan.graphBytes = {*inBytes, *filterBytes, *outBytes};
-    plan.fmt = {{ceilDiv(*fmtBytes / 16, BLOCK), 1, 1},
+    plan.fmt = {{ceilDiv(*fmtBytes / 16, BLOCK * fmtPer), 1, 1},
                 BLOCK,
                 {i32(*filterBytes), i32(*fmtBytes), i32(inC), i32(outK)}};
     if(instance.zs)
@@ -341,6 +343,21 @@ inline std::optional<Plan> makePlan(const Instance& instance, const conv_aot::Pr
         }
     }
     return plan;
+}
+
+/// Whether another shipped instance is faster than @p instance on @p p, whose plan is
+/// @p plan. Of the unsplit forward tiles, one of 192 output channels loses to those of 128, and
+/// one of 64 to that of 192, unless it is the shortest and all its tiles run in one round of the
+/// compute units. The tuner's warm samples do not tell them apart.
+inline bool outclassed(const Instance& instance, const conv_aot::Problem3d& p, const Plan& plan)
+{
+    constexpr int64_t MAX_GRID = 256;
+    if(instance.direction != conv_aot::Direction::FWD || instance.split > 1 || p.k % 192 != 0)
+    {
+        return false;
+    }
+    const bool oneRound = instance.wp == 5 && plan.conv.grid[0] < MAX_GRID;
+    return (instance.tileK() == 64 && !oneRound) || (instance.tileK() == 192 && p.k % 128 == 0);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv3d_dense
