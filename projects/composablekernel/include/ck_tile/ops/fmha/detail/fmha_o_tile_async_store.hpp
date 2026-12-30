@@ -17,10 +17,10 @@ inline constexpr index_t kFmhaOTileAsyncStoreBytes = 16;
 // stores: see lds_flush). The stores have no bounds check: the tile's N columns all
 // exist, rows past num_valid_rows are clamped to the wave's last valid row (a wave without a
 // valid row stores nothing), and a row's byte offset from o_tile_ptr is an unsigned 32-bit
-// one (stride_o >= 0, the tile spanning at most 4 GiB). The callers' kernel refuses other O
-// tensors on the host (FmhaFwdKernel::OTileFitsAsyncLdsStore); o_tile_ptr and stride_o need
-// no alignment. The copies are in flight on return: amd_async_global_store_from_lds_wait()
-// comes before the LDS is written again or released.
+// one (stride_o >= 0, the tile spanning at most 4 GiB). o_tile_ptr and the rows are 16-byte
+// aligned, as the stores are. The callers' kernel refuses other O tensors on the host
+// (FmhaFwdKernel::OTileFitsAsyncLdsStore). The copies are in flight on return:
+// amd_async_global_store_from_lds_wait() comes before the LDS is written again or released.
 template <index_t M,
           index_t N,
           index_t LdsRowElems,

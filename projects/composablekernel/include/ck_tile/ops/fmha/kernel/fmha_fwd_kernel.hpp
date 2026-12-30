@@ -1821,12 +1821,20 @@ struct FmhaFwdKernel
     }
 
     // What fmha_store_o_tile_async_from_lds requires of the O tensor: every tile column
-    // exists (hdim_v is the tile's kN1) and a tile's rows lie at non-negative 32-bit byte
-    // offsets from its first row.
+    // exists (hdim_v is the tile's kN1), every tile row starts at a multiple of the store's
+    // bytes, and a tile's rows lie at non-negative 32-bit byte offsets from its first row.
     CK_TILE_HOST static bool OTileFitsAsyncLdsStore(const Kargs& kargs)
     {
         if(kargs.hdim_v != FmhaPipeline::kN1 || kargs.stride_o < 0)
             return false;
+        if(reinterpret_cast<uintptr_t>(kargs.o_ptr) % kAsyncOStoreBytes != 0 ||
+           kargs.stride_o % kAsyncOStoreVec != 0 || kargs.nhead_stride_o % kAsyncOStoreVec != 0)
+            return false;
+        if constexpr(!kIsGroupMode)
+        {
+            if(kargs.batch_stride_o % kAsyncOStoreVec != 0)
+                return false;
+        }
         const uint64_t tile_span_bytes =
             (FmhaPipeline::kM0 - 1) * static_cast<uint64_t>(kargs.stride_o) * sizeof(ODataType) +
             FmhaPipeline::kN1 * sizeof(ODataType);
@@ -1921,8 +1929,8 @@ struct FmhaFwdKernel
             if(!OTileFitsAsyncLdsStore(kargs))
             {
                 if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
-                    CK_TILE_ERROR("FMHA fwd persistent: O rows are not whole tiles of hdim_v "
-                                  "columns within 4 GiB.");
+                    CK_TILE_ERROR("FMHA fwd persistent: O rows are not whole, 16-byte aligned "
+                                  "tiles of hdim_v columns within 4 GiB.");
                 return false;
             }
             // the items are num_batch x num_head_q (MakeKargs' batch): without batches no
@@ -1958,17 +1966,6 @@ struct FmhaFwdKernel
             {
                 if(!OTileFitsAsyncLdsStore(kargs))
                     return false;
-                if(reinterpret_cast<uintptr_t>(kargs.o_ptr) % kAsyncOStoreBytes != 0 ||
-                   kargs.stride_o % kAsyncOStoreVec != 0 ||
-                   kargs.nhead_stride_o % kAsyncOStoreVec != 0)
-                {
-                    return false;
-                }
-                if constexpr(!kIsGroupMode)
-                {
-                    if(kargs.batch_stride_o % kAsyncOStoreVec != 0)
-                        return false;
-                }
             }
         }
 
@@ -4941,6 +4938,11 @@ struct FmhaFwdKernel
                     else
                         store_output(number<FmhaPipeline::kAlignmentOacc>{}, bool_constant<true>{});
                 }
+                // qr_tdm_pingpong and its epilogue write LDS with DS stores: none may stay
+                // queued when the next workgroup takes this LDS (see lds_flush). (The persistent
+                // kernel's last DS stores are flushed ahead of the O copy.)
+                if constexpr(kPipelineName == "qr_tdm_pingpong")
+                    lds_flush(smem_ptr);
             };
 
             if constexpr(kAllowPersistentDoubleQ)
