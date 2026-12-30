@@ -42,8 +42,8 @@ bool fillContiguous(const Tensor& destination, std::span<const size_t> order,
     if ((groupSize > 1 && start != 0) || !hasContiguousStrides(destination.layout(), order))
         return false;
 
-    // Encode one byte-aligned group, double the initialized prefix, then
-    // write any partial packed group element by element to preserve padding.
+    // Repeat a byte-aligned group. Write any partial packed group element
+    // by element to preserve padding.
     const auto storage = destination.rawEncodedBackingStorage();
     const size_t count = destination.elementCount();
     const size_t groups = count / groupSize;
@@ -53,10 +53,15 @@ bool fillContiguous(const Tensor& destination, std::span<const size_t> order,
         const size_t groupBytes = groupSize * bits / 8;
         auto* first = storage.data() + static_cast<size_t>(start) * (bits / 8);
         const size_t size = groups * groupBytes;
-        for (size_t filled = groupBytes; filled < size;) {
-            const size_t next = std::min(filled, size - filled);
-            std::memcpy(first + filled, first, next);
-            filled += next;
+        const std::byte byte = *first;
+        if (std::all_of(first + 1, first + groupBytes, [byte](auto b) { return b == byte; })) {
+            std::fill_n(first, size, byte);
+        } else {
+            for (size_t filled = groupBytes; filled < size;) {
+                const size_t next = std::min(filled, size - filled);
+                std::memcpy(first + filled, first, next);
+                filled += next;
+            }
         }
     }
     for (size_t i = groups * groupSize; i < count; ++i)
@@ -336,8 +341,7 @@ struct GenerationRecipeAccess {
                     });
                 } else if constexpr (std::is_same_v<Source, UniformRealGenerationParameters>) {
                     consume([seed, domain, source](Coordinates, size_t index) {
-                        return uniformRealFromMantissa(counterRandom(seed, domain, index) >> 11,
-                                                       source.lower, source.upper);
+                        return uniformRealValue(source, counterRandom(seed, domain, index) >> 11);
                     });
                 } else if constexpr (std::is_same_v<Source, Component::BinomialHalf>) {
                     const auto mask =
@@ -606,6 +610,11 @@ struct GenerationRecipeAccess {
 
     static double uniformRealValue(const UniformRealGenerationParameters& bounds,
                                    uint64_t randomMantissa) {
+        // Preserve the counter stream's arithmetic unless the interval width
+        // overflows. Opposite finite endpoints can still be interpolated.
+        if (!std::isfinite(bounds.upper - bounds.lower) && std::isfinite(bounds.lower) &&
+            std::isfinite(bounds.upper))
+            return std::lerp(bounds.lower, bounds.upper, uniformUnitFromMantissa(randomMantissa));
         return uniformRealFromMantissa(randomMantissa, bounds.lower, bounds.upper);
     }
 
@@ -629,8 +638,25 @@ struct GenerationRecipeAccess {
         return values;
     }
 
-    static bool generateUniformRealLookup(const Tensor& destination, const GenerationRecipe& recipe,
-                                          const UniformRealGenerationParameters& bounds) {
+    static bool generateContiguousUniformReal(const Tensor& destination,
+                                              const GenerationRecipe& recipe,
+                                              const UniformRealGenerationParameters& bounds) {
+        const auto mantissaAt = [seed = recipe.seed_, offset = recipe.indexOffset_](size_t index) {
+            return counterRandom(seed, realDomain, index + offset) >> 11;
+        };
+        if (destination.type() == ScalarType::Float32) {
+            // The sample is monotone in the mantissa. Check the actual rounded
+            // endpoints once, then write directly without a temporary chunk.
+            constexpr auto maximum = std::numeric_limits<float>::max();
+            constexpr auto lastMantissa = (uint64_t{1} << uniformRandomMantissaBits) - 1;
+            if (!(std::abs(uniformRealValue(bounds, 0)) <= maximum &&
+                  std::abs(uniformRealValue(bounds, lastMantissa)) <= maximum))
+                return false;
+            return generateContiguousEncodedValues<ScalarTag<ScalarType::Float32>>(
+                destination, [&](size_t index) {
+                    return static_cast<float>(uniformRealValue(bounds, mantissaAt(index)));
+                });
+        }
         constexpr size_t minimumLookupElementCount = 16384;
         if (destination.elementCount() < minimumLookupElementCount ||
             !std::isfinite(bounds.lower) || !std::isfinite(bounds.upper - bounds.lower))
@@ -640,10 +666,8 @@ struct GenerationRecipeAccess {
             if constexpr (info.category == ScalarCategory::FloatingPoint && info.isSigned &&
                           info.storageBits <= 8) {
                 const auto encodedValues = prepareEncodedUniformRealLookup<Tag>(bounds);
-                const auto seed = recipe.seed_;
-                const auto offset = recipe.indexOffset_;
                 return generateContiguousEncodedValues<Tag>(destination, [&](size_t index) {
-                    const uint64_t mantissa = counterRandom(seed, realDomain, index + offset) >> 11;
+                    const uint64_t mantissa = mantissaAt(index);
                     const uint16_t encoded = encodedValues[mantissa >> uniformRealLookupShift];
                     return encoded == ambiguousUniformRealLookupValue
                                ? encodeTensorScalarCode<Tag>(uniformRealValue(bounds, mantissa),
@@ -865,7 +889,7 @@ struct GenerationRecipeAccess {
         const Transforms steps = component.transforms_;
         if (fastChunks && steps.empty()) {
             const auto* bounds = std::get_if<UniformRealGenerationParameters>(&component.source_);
-            if (bounds && generateUniformRealLookup(destination, recipe, *bounds)) return;
+            if (bounds && generateContiguousUniformReal(destination, recipe, *bounds)) return;
         }
 
         withNumericalSource(component, type, recipe.seed_, realDomain, [&](auto sample) {

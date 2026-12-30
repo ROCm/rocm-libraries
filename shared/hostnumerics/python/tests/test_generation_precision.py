@@ -7,6 +7,7 @@ import unittest
 import numpy as np
 import hostnumerics as hv
 import _scalar_oracle as oracle
+from _numeric_oracle_support import indexed_uniform_unit
 
 
 def options():
@@ -114,12 +115,39 @@ class GenerationPrecisionTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_uniform_sampling_across_the_finite_range(self):
+        g = hv.GenerationRecipe
+        order = hv.Permutation.identity(1)
+        seed = 13
+        units = np.array([indexed_uniform_unit(seed, 0, i) for i in range(32)])
+        for kind, dtype in (
+            (hv.ScalarType.Float32, np.float32),
+            (hv.ScalarType.Float64, np.float64),
+        ):
+            limit = float(np.finfo(dtype).max)
+            recipe = g.real_only(g.uniform_real(-limit, limit), seed)
+            tensor = hv.generate_tensor(kind, [len(units)], recipe, order)
+            # Normalize before comparing so 2 * limit never has to fit in double.
+            values = hv.decode_to_numpy(tensor).astype(np.float64) / limit
+            np.testing.assert_allclose(
+                values, 2 * units - 1, rtol=0, atol=2 * np.finfo(dtype).eps
+            )
+            points = hv.Tensor(kind, hv.Shape([len(units)]))
+            for i in range(len(units)):
+                hv.generate_at(points, i, recipe, order)
+            self.assertEqual(points.storage, tensor.storage)
+
     def test_conversion_errors_agree_for_whole_strided_and_point_writes(self):
         g = hv.GenerationRecipe
         order = hv.Permutation.identity(1)
         large = g.serial_index().affine(scale=1e50)
         for kind, recipe, error in (
             (hv.ScalarType.Float32, g.real_only(large, 0), "Float32 range"),
+            (
+                hv.ScalarType.Float32,
+                g.real_only(g.uniform_real(1e50, 2e50), 0),
+                "Float32 range",
+            ),
             (
                 hv.ScalarType.ComplexFloat32,
                 g.cartesian(g.constant(0), large, 0),

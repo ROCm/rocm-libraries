@@ -27,8 +27,8 @@ struct UniformIntegerGenerationParameters {
 };
 
 struct UniformRealGenerationParameters {
-    // Double bounds in generated numerical units. For unequal finite bounds,
-    // generated values are strictly between lower and upper.
+    // Bounds in generated numerical units. Rounding in double can produce
+    // an endpoint, for example when the bounds are consecutive doubles.
     double lower;
     double upper;
 };
