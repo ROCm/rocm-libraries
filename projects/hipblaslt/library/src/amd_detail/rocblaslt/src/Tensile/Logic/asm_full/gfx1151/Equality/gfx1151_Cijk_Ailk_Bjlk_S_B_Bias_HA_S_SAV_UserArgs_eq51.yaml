@@ -1141,6 +1141,108 @@ Solutions:
   GlobalReadVectorWidthB: 2
   VectorWidthA: 2
   VectorWidthB: 2
+- EnableMatrixInstruction: false
+  WavefrontSize: 32
+  UseDualFMAC: true
+  ScheduleIterAlg: 1
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  VectorWidthA: 1
+  VectorWidthB: 1
+  LocalReadVectorWidth: 1
+  ThreadTile:
+  - 8
+  - 8
+  ISA:
+  - 11
+  - 5
+  - 1
+  SolutionIndex: 11
+  SolutionUID: 0ucst3n3ohTO
+  WorkGroup:
+  - 8
+  - 16
+  - 1
+  MatrixInstruction: []
+  Valid: true
+  StaggerU: 0
+  DepthU: 8
+  PrefetchGlobalRead: 1
+  LdsPadA: 1
+  LdsPadB: 0
+  WorkGroupMapping: 1
+  PrefetchLocalRead: 1
+  GlobalSplitU: 32
+  KernelLanguage: Assembly
+  GlobalSplitUAlgorithm: MultipleBuffer
+- EnableMatrixInstruction: false
+  WavefrontSize: 32
+  UseDualFMAC: true
+  ScheduleIterAlg: 1
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  VectorWidthA: 1
+  VectorWidthB: 1
+  LocalReadVectorWidth: 1
+  ThreadTile:
+  - 8
+  - 4
+  ISA:
+  - 11
+  - 5
+  - 1
+  SolutionIndex: 12
+  SolutionUID: 0ucst3n5qXYI
+  WorkGroup:
+  - 16
+  - 8
+  - 1
+  MatrixInstruction: []
+  Valid: true
+  StaggerU: 0
+  DepthU: 16
+  PrefetchGlobalRead: 1
+  LdsPadA: 1
+  LdsPadB: 0
+  WorkGroupMapping: 1
+  PrefetchLocalRead: 1
+  GlobalSplitU: 32
+  KernelLanguage: Assembly
+  GlobalSplitUAlgorithm: MultipleBuffer
+- EnableMatrixInstruction: false
+  WavefrontSize: 32
+  UseDualFMAC: true
+  ScheduleIterAlg: 1
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  VectorWidthA: 1
+  VectorWidthB: 1
+  LocalReadVectorWidth: 1
+  ThreadTile:
+  - 2
+  - 8
+  ISA:
+  - 11
+  - 5
+  - 1
+  SolutionIndex: 13
+  SolutionUID: 0ucst3n5uoxD
+  WorkGroup:
+  - 8
+  - 16
+  - 1
+  MatrixInstruction: []
+  Valid: true
+  StaggerU: 0
+  DepthU: 16
+  PrefetchGlobalRead: 1
+  LdsPadA: 1
+  LdsPadB: 0
+  WorkGroupMapping: 1
+  PrefetchLocalRead: 1
+  GlobalSplitU: 16
+  KernelLanguage: Assembly
+  GlobalSplitUAlgorithm: MultipleBuffer
 IndexOrder:
 - 2
 - 3
@@ -1213,6 +1315,24 @@ ExactLogic:
     - 4096
   - - 10
     - 12804.3744
+- - - 128
+    - 128
+    - 1
+    - 360672
+  - - 11
+    - 7314.8202
+- - - 128
+    - 32
+    - 1
+    - 131072
+  - - 12
+    - 2819.082
+- - - 9
+    - 512
+    - 1
+    - 32768
+  - - 13
+    - 982.6466
 RangeLogic: null
 TileSelectionIndices: null
 PerfMetric: DeviceEfficiency
