@@ -1783,6 +1783,11 @@ std::vector<StinkyInstruction*> collectOuterRule3LoopHeads(BasicBlock& bb) {
     return outer;
 }
 
+struct SplitLabel {
+    StinkyInstruction* wave0;
+    StinkyInstruction* copy;
+};
+
 /// Duplicate \p loopHead's body and select a copy from the wave id.
 ///
 ///     label_Loop:
@@ -1798,8 +1803,7 @@ std::vector<StinkyInstruction*> collectOuterRule3LoopHeads(BasicBlock& bb) {
 /// SCC live at the entrance keeps the original single loop: the compare would
 /// clobber it. A head this function already produced is left alone.
 void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID archId,
-                         LabelCounter& counter,
-                         std::unordered_map<StinkyInstruction*, StinkyInstruction*>& wave0ForCopy) {
+                         LabelCounter& counter, std::vector<SplitLabel>& splitLabels) {
     const auto* headData = loopHead->getModifier<LabelData>();
     if (headData == nullptr || isSplitWaveLoopHeadName(headData->label)) return;
     StinkyInstruction* latch = findLatchBranchFor(loopHead);
@@ -1907,11 +1911,11 @@ void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID 
     StinkyInstruction* nzLbl =
         (succ != nullptr) ? irBuilder.create(&labelMCID, succ) : irBuilder.create(&labelMCID);
     nzLbl->addModifier<LabelData>(LabelData{waveNzName, /*alignment=*/1});
-    wave0ForCopy.emplace(nzLbl, wave0Lbl);
+    splitLabels.push_back({wave0Lbl, nzLbl});
     for (size_t i = 0; i < copies.size(); ++i) {
         // An inner loop keeps its own group of reduction candidates.
         auto* inst = dyn_cast<StinkyInstruction>(copies[i]);
-        if (inst && isLabel(*inst)) wave0ForCopy.emplace(inst, cast<StinkyInstruction>(body[i]));
+        if (inst && isLabel(*inst)) splitLabels.push_back({cast<StinkyInstruction>(body[i]), inst});
         insertBeforeSucc(copies[i]);
     }
     if (emitJoin) {
@@ -2230,10 +2234,10 @@ class InsertClusterBarrierPassImpl : public Pass {
         for (BasicBlock& bb : func) {
             // Duplicate first, so the scan below sees a wave-0 body and a copy.
             // Only wave 0 signals, but every wave must wait at the same triggers.
-            std::unordered_map<StinkyInstruction*, StinkyInstruction*> wave0ForCopy;
+            std::vector<SplitLabel> splitLabels;
             if (splitWaveLoop_) {
                 for (StinkyInstruction* head : collectOuterRule3LoopHeads(bb))
-                    splitLoopBodyByWave(head, bb, archId, counter, wave0ForCopy);
+                    splitLoopBodyByWave(head, bb, archId, counter, splitLabels);
             }
 
             // Collect every trigger in the block before any search runs. A scan that
@@ -2354,11 +2358,13 @@ class InsertClusterBarrierPassImpl : public Pass {
                 const int reduceMaxHops = cluster_barrier::kRule3CrossLoop ? kMaxSegmentHops : 0;
                 std::vector<StinkyInstruction*> heads;
                 std::unordered_map<StinkyInstruction*, std::vector<size_t>> byHead;
+                // Seed the copies so only original heads enter the reduction order.
+                for (const auto& label : splitLabels) byHead.try_emplace(label.copy);
                 for (size_t i = 0; i < reduceCandidates.size(); ++i) {
                     auto* head = reduceCandidates[i].head;
-                    auto& group = byHead[head];
-                    if (group.empty() && !wave0ForCopy.contains(head)) heads.push_back(head);
-                    group.push_back(i);
+                    auto [group, inserted] = byHead.try_emplace(head);
+                    if (inserted) heads.push_back(head);
+                    group->second.push_back(i);
                 }
 
                 // Wave-divergent phase clones (e.g. WmmaHiPrecPhase) execute concurrently
@@ -2447,7 +2453,7 @@ class InsertClusterBarrierPassImpl : public Pass {
 
                 // The copy was made after cycle estimation. Its triggers are in the same
                 // order as wave 0's, so reuse the positions chosen for wave 0.
-                for (const auto& [copy, wave0] : wave0ForCopy) {
+                for (const auto& [wave0, copy] : splitLabels) {
                     const auto& original = byHead[wave0];
                     const auto& peers = byHead[copy];
                     if (original.size() != peers.size())
