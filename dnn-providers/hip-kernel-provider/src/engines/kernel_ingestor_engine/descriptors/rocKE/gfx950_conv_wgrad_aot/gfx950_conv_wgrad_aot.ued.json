@@ -78,5 +78,10 @@
   ],
   "behavior_notes": [
     "supports_graph_capture"
-  ]
+  ],
+  "predict_engine": {
+    "gfx950": [
+      "a51b7cf3-1124-4a7a-94ae-520db208b978"
+    ]
+  }
 }
