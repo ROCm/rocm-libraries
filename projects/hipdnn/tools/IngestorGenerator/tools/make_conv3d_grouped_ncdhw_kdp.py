@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Write the native-NCDHW grouped 3x3x3 descriptors of the gfx950 conv AOT engines.
+"""Write the native-NCDHW grouped 3x3x3 descriptors of the gfx950 and gfx942 conv AOT
+engines.
 
-The catalog is ``INSTANCES`` of rocKE's ``builders/common/convolution_grouped_3d_ncdhw.py``.
+The catalogs are ``INSTANCES`` and ``INSTANCES_GFX942`` of rocKE's
+``builders/common/convolution_grouped_3d_ncdhw.py``.
 ``<bundle>_ncdhw_grouped_fp16.kdp.json`` goes into each bundle's root (small, kept in git);
 the packs share the matcher of their engine and the dispatch of the bundle's 3-D grouped
 pack. The engines read the instance from its label; every other metadata field is a ranking
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import itertools
 import json
 import sys
 import uuid
@@ -32,13 +35,17 @@ VARIANTS = {
 #: Each engine's field that holds the instances' ordinals, past every one the bundle uses.
 ORDINAL_FIELD = {"fwd": "block_q", "dgrad": "block_q", "wgrad": "threads"}
 ORDINAL_BASE = 4200
+#: The gfx950 ids are the bare instance names; both engines may ship one instance.
+KERNEL_ID_PREFIX = {"gfx950": "", "gfx942": "gfx942/"}
 
 
 def _uuid(name: str) -> str:
     return str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, name))
 
 
-def _kernel(bundle: str, direction: str, kmd: dict, spec, ordinal: int) -> dict:
+def _kernel(
+    arch: str, bundle: str, direction: str, kmd: dict, spec, ordinal: int
+) -> dict:
     fields = dataclasses.asdict(spec)
     k = spec.kernel_spec()
     values = {
@@ -68,7 +75,7 @@ def _kernel(bundle: str, direction: str, kmd: dict, spec, ordinal: int) -> dict:
     metadata[ORDINAL_FIELD[direction]] = ORDINAL_BASE + ordinal
     return {
         "version": "1.0",
-        "id": _uuid(spec.instance_id),
+        "id": _uuid(KERNEL_ID_PREFIX[arch] + spec.instance_id),
         "name": f"{bundle}_{spec.instance_id.replace('-', '_')}",
         "kernel_source": {
             "kind": "rocke",
@@ -93,8 +100,11 @@ def main() -> None:
     sys.path[:0] = [f"{a.rocke}/library", f"{a.rocke}/platform/python"]
     import builders.common.convolution_grouped_3d_ncdhw as g3
 
-    for direction in ORDINAL_FIELD:
-        bundle = Path(a.descriptors) / f"gfx950_conv_{direction}_aot"
+    catalogs = {"gfx950": g3.INSTANCES, "gfx942": g3.INSTANCES_GFX942}
+    for (arch, catalog), direction in itertools.product(
+        catalogs.items(), ORDINAL_FIELD
+    ):
+        bundle = Path(a.descriptors) / f"{arch}_conv_{direction}_aot"
         load = lambda name: json.loads((bundle / name).read_text())  # noqa: E731
         kmd = load(f"{bundle.name}.kmd.json")
         engine = load(f"{bundle.name}.ued.json")["id"]
@@ -103,14 +113,16 @@ def main() -> None:
             f.name for f in dataclasses.fields(g3.Gfx950Conv3dGroupedNcdhwAotSpec)
         ]
         kernels = []
-        for label in g3.INSTANCES:
+        for label in catalog:
             spec = g3.Gfx950Conv3dGroupedNcdhwAotSpec(label)
             if g3.direction_of(label) != direction:
                 continue
-            ok, why = g3.supports_gfx950_conv3d_grouped_ncdhw_aot(spec)
+            ok, why = g3.supports_gfx950_conv3d_grouped_ncdhw_aot(spec, arch=arch)
             if not ok:
                 sys.exit(f"refused: {label}: {why}")
-            kernels.append(_kernel(bundle.name, direction, kmd, spec, len(kernels) + 1))
+            kernels.append(
+                _kernel(arch, bundle.name, direction, kmd, spec, len(kernels) + 1)
+            )
         name = f"hipkernel:{bundle.name}_ncdhw_grouped_fp16"
         kdp = {
             "version": "1.0",
@@ -119,7 +131,7 @@ def main() -> None:
             "matchers": [load("kernel_dtype_matches_graph.umd.json")["id"]],
             "engine": engine,
             "dispatch": load(f"{bundle.name}_3d_grouped.udd.json")["id"],
-            "arch": ["gfx950"],
+            "arch": [arch],
             "provenance": {
                 "specialization_contract": {
                     "schema_version": 1,

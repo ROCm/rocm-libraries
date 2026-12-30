@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -40,25 +41,41 @@ using hipdnn_plugin_sdk::ingestor::PreparedDispatch;
 
 constexpr uintptr_t ALIGNMENT = 16;
 
-std::string_view engineName(Direction direction)
+/// The engines that ship these packs, one per direction on each architecture.
+enum class Arch
 {
+    GFX950,
+    GFX942,
+};
+
+std::string_view engineName(Arch arch, Direction direction)
+{
+    const bool gfx942 = arch == Arch::GFX942;
     switch(direction)
     {
     case Direction::DGRAD:
-        return "hipkernel:Gfx950ConvDgradAot";
+        return gfx942 ? "hipkernel:Gfx942ConvDgradAot" : "hipkernel:Gfx950ConvDgradAot";
     case Direction::WGRAD:
-        return "hipkernel:Gfx950ConvWgradAot";
+        return gfx942 ? "hipkernel:Gfx942ConvWgradAot" : "hipkernel:Gfx950ConvWgradAot";
     case Direction::FWD:
     default:
-        return "hipkernel:Gfx950ConvFwdAot";
+        return gfx942 ? "hipkernel:Gfx942ConvFwdAot" : "hipkernel:Gfx950ConvFwdAot";
     }
 }
 
-[[noreturn]] void refuse(Direction direction, std::string_view message)
+/// The architecture @p kernel's descriptor names.
+Arch archOf(const KernelDefinition& kernel)
 {
-    throw hipdnn_plugin_sdk::HipdnnPluginException(
-        HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-        std::string(engineName(direction)) + " 3-D grouped dispatch " + std::string(message));
+    return std::find(kernel.arch.begin(), kernel.arch.end(), "gfx942") != kernel.arch.end()
+               ? Arch::GFX942
+               : Arch::GFX950;
+}
+
+[[noreturn]] void refuse(std::string_view engine, std::string_view message)
+{
+    throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                                                   std::string(engine) + " 3-D grouped dispatch "
+                                                       + std::string(message));
 }
 
 /// The 3-D problem @p bound holds when it is one of these packs'.
@@ -100,7 +117,7 @@ std::optional<Plan> kernelPlan(const Match3d& match, const KernelDefinition& ker
     {
         return plan;
     }
-    const auto engine = engineName(match.direction);
+    const auto engine = engineName(archOf(kernel), match.direction);
     const auto archive = conv_aot::archiveOf(kernel);
     const bool copies
         = plan->tail ? conv_nchw::findTail(engine, archive, plan->staging, *plan->tail).has_value()
@@ -183,8 +200,9 @@ class DispatchHandler : public hipdnn_plugin_sdk::ingestor::IKernelDispatchHandl
 {
 public:
     /// @p loader must outlive the handler.
-    DispatchHandler(const compilation::KpackKernelLoader& loader, Direction direction)
+    DispatchHandler(const compilation::KpackKernelLoader& loader, Arch arch, Direction direction)
         : _loader(loader)
+        , _engine(engineName(arch, direction))
         , _direction(direction)
     {
     }
@@ -206,7 +224,7 @@ public:
         auto plan = match ? kernelPlan(*match, kernel) : std::nullopt;
         if(!plan || match->direction != _direction)
         {
-            refuse(_direction, "got a graph or kernel outside its contract");
+            refuse(_engine, "got a graph or kernel outside its contract");
         }
         const bool wgrad = _direction == Direction::WGRAD;
         const auto instance = instanceOf(kernel);
@@ -221,15 +239,14 @@ public:
             _loader, context, kernel, plan->conv, signatureOf(*instance, wgrad));
         auto prepared = std::make_unique<Prepared>(_direction, std::move(*plan), std::move(conv));
         const auto& staging = prepared->plan.staging;
-        const auto engine = engineName(_direction);
         const auto archive = conv_aot::archiveOf(kernel);
         if(prepared->plan.tail)
         {
             prepared->tail = conv_nchw::prepareTail(
-                _loader, context, engine, archive, staging, *prepared->plan.tail);
+                _loader, context, _engine, archive, staging, *prepared->plan.tail);
             if(!prepared->tail)
             {
-                refuse(_direction, "has no fold kernel for the slabs");
+                refuse(_engine, "has no fold kernel for the slabs");
             }
             return prepared;
         }
@@ -238,8 +255,8 @@ public:
             return prepared;
         }
         prepared->transposes
-            = conv_nchw::prepareTransposes(_loader, context, engine, archive, staging);
-        prepared->prep = conv_nchw::preparePrep(_loader, context, engine, archive, staging, 0, {});
+            = conv_nchw::prepareTransposes(_loader, context, _engine, archive, staging);
+        prepared->prep = conv_nchw::preparePrep(_loader, context, _engine, archive, staging, 0, {});
         return prepared;
     }
 
@@ -253,7 +270,7 @@ public:
         const auto& plan = prepared.plan;
         if(deviceBuffers == nullptr)
         {
-            refuse(_direction, "requires device buffers");
+            refuse(_engine, "requires device buffers");
         }
         std::array<void*, 3> tensors{};
         std::array<uintptr_t, 3> addresses{};
@@ -265,7 +282,7 @@ public:
             addresses[i] = reinterpret_cast<uintptr_t>(tensors[i]);
             if(addresses[i] == 0 || addresses[i] % ALIGNMENT != 0)
             {
-                refuse(_direction, "requires non-null device pointers aligned to 16 bytes");
+                refuse(_engine, "requires non-null device pointers aligned to 16 bytes");
             }
         }
         const auto scratch = reinterpret_cast<uintptr_t>(workspace);
@@ -276,7 +293,7 @@ public:
                    || !conv_aot::workspaceOverlapsNoTensor(
                        addresses, plan.bytes, scratch, plan.staging.workspaceBytes))))
         {
-            refuse(_direction, "requires nonoverlapping tensors and an aligned workspace");
+            refuse(_engine, "requires nonoverlapping tensors and an aligned workspace");
         }
         const auto stream = handle.getStream();
         if(prepared.prep)
@@ -311,36 +328,66 @@ public:
 
 private:
     const compilation::KpackKernelLoader& _loader;
+    std::string_view _engine;
     Direction _direction;
 };
 
-/// The handler of @p DIRECTION's pack over its engine's module cache.
-template <Direction DIRECTION>
+/// The handler of @p DIRECTION's pack on @p ARCH over its engine's module cache.
+template <Arch ARCH, Direction DIRECTION>
 const DispatchHandler& dispatchHandler(compilation::KpackModuleCache& cache)
 {
     static const compilation::KpackKernelLoader s_loader(cache);
-    static const DispatchHandler s_handler(s_loader, DIRECTION);
+    static const DispatchHandler s_handler(s_loader, ARCH, DIRECTION);
     return s_handler;
+}
+
+template <Arch ARCH, Direction DIRECTION>
+void add(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope,
+         const std::string& name,
+         compilation::KpackModuleCache& cache)
+{
+    scope.add("hipkernel." + name + ".dispatch", &dispatchHandler<ARCH, DIRECTION>(cache));
 }
 
 } // namespace
 
 void registerSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope, Direction direction)
 {
-    const auto add = [&scope](std::string_view name, const DispatchHandler& handler) {
-        scope.add("hipkernel.gfx950_conv3d_grouped_" + std::string(name) + ".dispatch", &handler);
-    };
     switch(direction)
     {
     case Direction::FWD:
-        add("fwd", dispatchHandler<Direction::FWD>(gfx950ConvFwdAotKpackModuleCache()));
+        add<Arch::GFX950, Direction::FWD>(
+            scope, "gfx950_conv3d_grouped_fwd", gfx950ConvFwdAotKpackModuleCache());
         break;
     case Direction::DGRAD:
-        add("dgrad", dispatchHandler<Direction::DGRAD>(gfx950ConvDgradAotKpackModuleCache()));
+        add<Arch::GFX950, Direction::DGRAD>(
+            scope, "gfx950_conv3d_grouped_dgrad", gfx950ConvDgradAotKpackModuleCache());
         break;
     case Direction::WGRAD:
     default:
-        add("wgrad", dispatchHandler<Direction::WGRAD>(gfx950ConvWgradAotKpackModuleCache()));
+        add<Arch::GFX950, Direction::WGRAD>(
+            scope, "gfx950_conv3d_grouped_wgrad", gfx950ConvWgradAotKpackModuleCache());
+        break;
+    }
+}
+
+void registerGfx942Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope,
+                           Direction direction)
+{
+    switch(direction)
+    {
+    case Direction::FWD:
+        add<Arch::GFX942, Direction::FWD>(
+            scope, "gfx942_conv3d_grouped_fwd", gfx942ConvFwdAotKpackModuleCache());
+        break;
+    case Direction::DGRAD:
+        add<Arch::GFX942, Direction::DGRAD>(
+            scope, "gfx942_conv3d_grouped_dgrad", gfx942ConvDgradAotKpackModuleCache());
+        break;
+    case Direction::WGRAD:
+    default:
+        add<Arch::GFX942, Direction::WGRAD>(
+            scope, "gfx942_conv3d_grouped_wgrad", gfx942ConvWgradAotKpackModuleCache());
         break;
     }
 }
@@ -369,7 +416,8 @@ std::optional<double> fallbackScore(const BoundTokens& bound, const KernelDefini
         return -1.0;
     }
     const auto* ncdhw = std::get_if<NcdhwInstance>(&*instance);
-    return ncdhw != nullptr ? planScore(*ncdhw, *plan) : planScore(std::get<Instance>(*instance));
+    return ncdhw != nullptr ? planScore(*ncdhw, *plan, match->computeUnits)
+                            : planScore(std::get<Instance>(*instance));
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv3d_grouped

@@ -913,13 +913,15 @@ TEST(TestGfx942ConvFwdCatalog, EveryPackDispatchesThroughOneOfTheEnginesHandlers
     {
         GTEST_SKIP() << NOT_STAGED;
     }
-    // The single-launch handler, the split-C one the direct_split packs name, and the
-    // native-NCDHW one.
+    // The single-launch handler, the split-C one the direct_split packs name, and those of
+    // the 3-D packs.
     const std::set<std::string> symbols(bundle.dispatchSymbols.begin(),
                                         bundle.dispatchSymbols.end());
     EXPECT_EQ(symbols,
               (std::set<std::string>{std::string(GFX942_CONV_FWD_AOT.dispatch),
                                      std::string(SPLIT_C_DISPATCH),
+                                     "hipkernel.gfx942_conv_fwd_aot.ncdhw_dw_dispatch",
+                                     "hipkernel.gfx942_conv3d_grouped_fwd.dispatch",
                                      "hipkernel.gfx942_conv_fwd_aot.ncdhw_ig_dispatch"}));
 }
 

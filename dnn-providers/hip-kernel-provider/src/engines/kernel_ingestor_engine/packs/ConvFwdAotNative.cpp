@@ -3399,6 +3399,8 @@ void registerGfx942ConvFwdAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX942_ENGINE>(scope);
     conv_ig3d::registerGfx942FwdSymbols(scope);
+    conv_dw3d::registerGfx942FwdSymbols(scope);
+    conv3d_grouped::registerGfx942Symbols(scope, conv_aot::Direction::FWD);
 }
 
 void resetGfx942ConvFwdAotModuleCache()

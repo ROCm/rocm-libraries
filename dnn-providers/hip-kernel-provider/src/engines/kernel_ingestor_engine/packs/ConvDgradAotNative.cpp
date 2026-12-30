@@ -2915,6 +2915,8 @@ void registerGfx942ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX942_ENGINE>(scope);
     conv_ig3d::registerGfx942DgradSymbols(scope);
+    conv_dw3d::registerGfx942DgradSymbols(scope);
+    conv3d_grouped::registerGfx942Symbols(scope, conv_aot::Direction::DGRAD);
 }
 
 void registerGfx1250ConvDgradAotSymbols(SymbolScope<Handle>& scope)

@@ -12,7 +12,7 @@
 #include "core/Handle.hpp"
 
 /// @file ConvDw3d.hpp
-/// The native-NCDHW depthwise 3-D pack of the gfx950 conv AOT engines (ConvDw3dNative.cpp).
+/// The native-NCDHW depthwise 3-D pack of the gfx950 and gfx942 conv AOT engines (ConvDw3dNative.cpp).
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_dw3d
 {
 
@@ -22,6 +22,9 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_dw3d
 void registerFwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void registerDgradSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void registerWgradSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void registerGfx942FwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void registerGfx942DgradSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void registerGfx942WgradSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 
 /// Whether @p kernel is one of the pack's instances. The engine's own decoder skips it.
 bool owns(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);

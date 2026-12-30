@@ -14,7 +14,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 
 /// @file ConvDw3dGeometry.hpp
-/// Native-NCDHW depthwise 3-D conv instances of the gfx950 conv AOT engines: rocKE's
+/// Native-NCDHW depthwise 3-D conv instances of the gfx950 and gfx942 conv AOT engines: rocKE's
 /// conv3d_direct_ncdhw_dw.py, one launch on the graph's own tensors in every direction.
 /// This header restates its instance ids (builders/common/convolution3d_ncdhw_dw.py),
 /// validate() rules on the problem and grid().
