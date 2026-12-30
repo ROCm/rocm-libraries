@@ -92,6 +92,10 @@ Supported data types:
 
     f8(bf8) represents any one of mixed  Matrix A / B input type: f8 / f8, f8 / bf8, bf8 / f8, bf8 / bf8.
 
+    Mixed f8 / bf8 inputs must use the same f8 format: ``float8_fnuz_t`` with ``bfloat8_fnuz_t`` on gfx942, and ``float8_t`` with ``bfloat8_t`` on gfx950, gfx1200, gfx1201, gfx1250 and gfx1251.
+
+    xf32 is an input type only. Use an f32 accumulator with xf32 inputs; ``mma_sync`` with an xf32 accumulator fails to compile.
+
 .. tabularcolumns::
    |C|C|C|C|C|C|
 
@@ -136,16 +140,20 @@ Supported data types:
 |                              |            |           | 32+           |           gfx950           |        \-          |
 +------------------------------+------------+-----------+---------------+----------------------------+--------------------+
 |                              |            |           | 16            |      gfx1250, gfx1251      |        \-          |
-|     f8(bf8) / f16 / f16      |     16     |    16     +---------------+----------------------------+--------------------+
+|     f8(bf8) / f16 / f16**    |     16     |    16     +---------------+----------------------------+--------------------+
 |                              |            |           | 32            |      gfx1250, gfx1251      |        \-          |
 |                              |            |           +---------------+----------------------------+--------------------+
 |                              |            |           | 64            |      gfx1250, gfx1251      |        \-          |
 +------------------------------+------------+-----------+---------------+----------------------------+--------------------+
 |                              |            |           | 16            |      gfx1250, gfx1251      |  gfx1200, gfx1201  |
-|     f8(bf8) / f32 / f32      |     16     |    16     +---------------+----------------------------+--------------------+
-|                              |            |           | 32            |      gfx1250, gfx1251      |        \-          |
 |                              |            |           +---------------+----------------------------+--------------------+
-|                              |            |           | 64            |      gfx1250, gfx1251      |        \-          |
+|                              |     16     |    16     | 32            |      gfx942, gfx950,       |        \-          |
+|                              |            |           |               |      gfx1250, gfx1251      |                    |
+|     f8(bf8) / f32 / f32      |            |           +---------------+----------------------------+--------------------+
+|                              |            |           | 64            |      gfx942, gfx950,       |        \-          |
+|                              |            |           |               |      gfx1250, gfx1251      |                    |
+|                              +------------+-----------+---------------+----------------------------+--------------------+
+|                              |     32     |    32     | 16+           |       gfx942, gfx950       |        \-          |
 +------------------------------+------------+-----------+---------------+----------------------------+--------------------+
 |                              |            |           | 16            |       gfx9, gfx1251        |  gfx11, gfx1200,   |
 |                              |            |           |               |                            |  gfx1201           |
@@ -218,7 +226,7 @@ Supported data types:
 |                              |32          |32         | 2+            |           gfx9             |        \-          |
 +------------------------------+------------+-----------+---------------+----------------------------+--------------------+
 |                              |16          |16         | 8+            |                            |                    |
-|     xf32 / xf32 / xf32       +------------+-----------+---------------+          gfx942            |        \-          |
+|      xf32 / f32 / f32        +------------+-----------+---------------+          gfx942            |        \-          |
 |                              |32          |32         | 4+            |                            |                    |
 +------------------------------+------------+-----------+---------------+----------------------------+--------------------+
 |      f64 / f64 / f64         |16          |16         | 4+            |  gfx90a, gfx942, gfx950,   |        \-          |
@@ -230,7 +238,7 @@ Supported data types:
 
     \* BlockK range specifies the minimum recommended value. Below this value padding is used which may impact performance. Above this value powers of 2 are acceptable. In practice, BlockK values are typically 32 or less.
 
-    \*\* On CDNA architectures, matrix unit accumulation is performed in natively 32-bit precision and then converted to the target data type.
+    \*\* A 16-bit compute (accumulator) type is rounded to its data type after every MMA block, not once per ``mma_sync`` call. On CDNA architectures, each MFMA block converts the accumulator to 32-bit precision, accumulates in 32-bit precision and converts the result back to the 16-bit type. On RDNA architectures, the native WMMA instructions with a 16-bit accumulator round each block result in the same way. A fragment whose K is larger than the block K of the target is computed as several blocks, so its result depends on the block K of the target (for example, K=16 for f16 on gfx942 and K=32 on gfx950) and on how K is split across ``mma_sync`` calls. Use an f32 accumulator, for example f16 / f32 / f32 or f16 / f16 / f32, when this precision matters.
 
 .. note::
     rocWMMA supports partial fragment sizes where ``FragMNK`` may be smaller than the ``BlockMNK`` sizes listed in the table above. These fragments are internally padded to nearest supported ``BlockMNK`` sizes.

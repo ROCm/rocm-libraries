@@ -120,6 +120,8 @@ namespace rocwmma
         // Since we cannot natively accumulate in the desired type,
         // we must convert to native accum type, perform mfma and convert
         // the accum result back to the desired type.
+        // The accum is rounded to the desired type after every mfma block,
+        // so results depend on BlockK and on how K is split.
         // Warning: This can be very slow!
         template <typename InputTA,
                   typename InputTB,
@@ -171,10 +173,9 @@ namespace rocwmma
                 template VecT<AccumDataT, AccumTraitsB32::size() / PackTraits::PackRatio>;
 
         public:
-            constexpr static uint32_t      KPerMma = MfmaB32::KPerMma;
-            constexpr static MfmaCtrlFlags Cbsz    = MfmaB32::Cbsz;
-            constexpr static MfmaCtrlFlags Abid    = MfmaB32::Abid;
-            constexpr static MfmaCtrlFlags Blgp    = MfmaB32::Blgp;
+            constexpr static MfmaCtrlFlags Cbsz = MfmaB32::Cbsz;
+            constexpr static MfmaCtrlFlags Abid = MfmaB32::Abid;
+            constexpr static MfmaCtrlFlags Blgp = MfmaB32::Blgp;
 
             // Packed register types
             using ARegsT = typename MfmaB32::ARegsT;

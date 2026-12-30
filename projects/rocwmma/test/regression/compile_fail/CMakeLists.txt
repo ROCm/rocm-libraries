@@ -88,6 +88,10 @@ add_test(NAME mma_unsupported_block_k_allowed
                  --config $<CONFIG>)
 set_tests_properties(mma_unsupported_block_k_allowed PROPERTIES RESOURCE_LOCK rocwmma_build_tree)
 
+add_rocwmma_compile_fail_test(mma_xfloat32_accumulator_fails
+                              ${CMAKE_CURRENT_SOURCE_DIR}/mma_xfloat32_accumulator.cpp
+                              "rocWMMA: xfloat32_t is not supported as an accumulator type")
+
 # A missing builtin is diagnosed in the device pass of a target that uses it.
 if(GPU_TARGETS MATCHES "gfx11|gfx12")
     add_rocwmma_compile_fail_test(wmma_builtin_unavailable_fails

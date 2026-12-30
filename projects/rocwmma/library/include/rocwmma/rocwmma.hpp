@@ -353,6 +353,9 @@ namespace rocwmma
     //! @tparam FragAccumIn Opaque fragment type for input accumulation data
     //! @tparam FragAccumOut Opaque fragment type for output accumulation data
     //! @note Frag c = d is valid
+    //! @note A 16-bit accumulator (e.g., float16_t or bfloat16_t) is rounded after every mma block
+    //! of the target, not once per call. Results depend on the block K of the target and on how K
+    //! is split across calls. Use a float32_t accumulator for full precision.
     template <typename FragA, typename FragB, typename FragAccumIn, typename FragAccumOut>
     ROCWMMA_DEVICE void mma_sync(FragAccumOut& d, FragA const& a, FragB const& b, FragAccumIn& c);
 
