@@ -2773,7 +2773,7 @@ void lowerLoop(Function& function, const LoweredLoop& with, const char* contract
 }  // namespace
 
 // Lower hands the region on as a kernel written with tokens: after the import, the dump, the edge
-// check and the lowering, no later pass can tell the function from one that
+// check, the coverage dump and the lowering, no later pass can tell the function from one that
 // never had a contract, whether or not its producer still wrote the tokens. Without the lowering a
 // function its producer left the tokens off comes out another way, so the comparison is not
 // vacuous.
@@ -2797,6 +2797,7 @@ TEST(GirFrameAnalysisTest, LowerHandsTheRegionOnAsOneWrittenWithTokens) {
             pm.addPass(createGirFrameContractImportPass(module));
             pm.addPass(createGirFrameDumpPass(dumpPath));
             pm.addPass(createGirFrameEdgeCheckPass());
+            pm.addPass(createGirFrameCoverageDumpPass(dumpPath));
             if (lower) pm.addPass(createGirLowerToMemTokenPass());
         }
         pm.addPass(createStinkyBuildImplicitDependencyPass());
@@ -2865,6 +2866,49 @@ TEST(GirFrameAnalysisDeathTest, AnUndeclaredAnchorTransitionIsFatal) {
     registerAllAnalyses(analyses);
     EXPECT_DEATH(createGirFrameEdgeCheckPass()->run(function, context, analyses),
                  "does not declare: 1->1 \\(back edge\\)");
+}
+
+// The coverage dump only reads the frame analysis: it writes an uncovered cross-agent hazard
+// down, keeps every instruction, and records no fence coverage for a later pass to trust.
+TEST(GirFrameAnalysisTest, CoverageDumpStatesAnUncoveredHazardAndChangesNothing) {
+    Function function("coverage");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(entry, loop);
+    function.addEdge(loop, loop);
+    createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8)
+        ->addModifier<GirActionData>(GirActionData{
+            0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, true}}});
+    createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20)
+        ->addModifier<GirActionData>(
+            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kEnteredLoopFrames);
+    const auto instructions = [&function] {
+        size_t count = 0;
+        for (BasicBlock& block : function) count += block.size();
+        return count;
+    };
+    const size_t before = instructions();
+
+    const std::string path = ::testing::TempDir() + "gir_frame_coverage_dump.gfd";
+    std::remove(path.c_str());
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createGirFrameCoverageDumpPass(path)->run(function, context, analyses);
+
+    std::ifstream dump(path);
+    const std::string text((std::istreambuf_iterator<char>(dump)),
+                           std::istreambuf_iterator<char>());
+    EXPECT_NE(text.find("coverage kind=RAW prod=0 cons=1 gap=1 storage=0 paths=1 unfenced=1 "
+                        "fences=-"),
+              std::string::npos)
+        << text;
+    EXPECT_NE(text.find("raw-fence at=loop:0 tensor=1 action=1"), std::string::npos) << text;
+    EXPECT_EQ(instructions(), before);
+    EXPECT_EQ(function.getStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey), nullptr);
 }
 
 // Lowering may split ONE GIR block across several asm blocks -- a conditionally-issued movement

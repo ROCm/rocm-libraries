@@ -130,7 +130,12 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
         // Under Lower the contract becomes memory tokens here. Scheduling, dependencies, barrier
         // pairing and waits all change once a contract is present, so it is gone before any of
         // them runs, and they see what they see for a kernel written with tokens.
-        if (girFrameMode == GirFrameMode::Lower) pm.addPass(createGirLowerToMemTokenPass());
+        if (girFrameMode == GirFrameMode::Lower) {
+            // What the GIR passes would synchronize, next to the barriers the code already has.
+            if (!module.getModuleOptions().GirFrameDumpPath.empty())
+                pm.addPass(createGirFrameCoverageDumpPass(module));
+            pm.addPass(createGirLowerToMemTokenPass());
+        }
     }
     // Removal and insertion are separable: keeping the incoming waits lets a producer that already
     // derived them hand them over, and insertion CREDITS them (`observedWaitDrains`) rather than
