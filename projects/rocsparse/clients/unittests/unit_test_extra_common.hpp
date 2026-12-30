@@ -213,6 +213,21 @@ namespace extra_ut
         return csr_with_row_lengths<T>(m, n, len, rng);
     }
 
+    // Stores the entry (m - 1, n - 1) with a random value unless it is already there, so the
+    // pattern samples the last row and the last column.
+    template <typename T>
+    inline void add_last_entry(Csr& A, Rng& rng)
+    {
+        if(A.m == 0 || A.n == 0)
+            return;
+        const bool row_empty = A.ptr[static_cast<size_t>(A.m) - 1] == A.ptr.back();
+        if(!row_empty && A.col.back() == A.n - 1)
+            return;
+        A.col.push_back(A.n - 1);
+        A.val.push_back(round_to<T>(rand_val<T>(rng)));
+        ++A.ptr.back();
+    }
+
     inline Csr transpose(const Csr& A)
     {
         Csr T;

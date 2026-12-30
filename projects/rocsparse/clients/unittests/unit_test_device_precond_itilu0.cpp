@@ -584,7 +584,7 @@ namespace
                                                buffer.ptr);
             if(verbose)
                 out.log = testing::internal::GetCapturedStdout();
-            (void)hipDeviceSynchronize();
+            EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
             out.nmaxiter = nmaxiter;
             return out;
         }
@@ -1185,16 +1185,55 @@ TEST_F(PrecondItilu0, stopping_criterion_with_unreachable_tolerance)
             for(const bool verbose : {false, true})
             {
                 itilu0_run<T> r;
-                r.prepare(handle,
-                          alg,
-                          a,
-                          stopping | nrm_residual | nrm_correction | (verbose ? verbose_opt : 0),
-                          200);
+                ASSERT_NO_FATAL_FAILURE(r.prepare(handle,
+                                                  alg,
+                                                  a,
+                                                  stopping | nrm_residual | nrm_correction
+                                                      | (verbose ? verbose_opt : 0),
+                                                  200));
                 const auto out = r.compute(handle, real_of<T>(1.0e-30));
                 ASSERT_EQ(out.compute_status, rocsparse_status_success);
                 EXPECT_GE(out.nmaxiter, 1);
                 EXPECT_LE(out.nmaxiter, 200);
                 expect_close(to_host(r.dilu), host_ilu0(a), iterative_tolerance<T>(true, 5));
+            }
+        });
+    }
+}
+
+// A diverging iteration is reported. The residual indicator of a sweep is the residual
+// norm divided by ||A||_inf; with every stored value of A zero that norm is 0, and the
+// residual of a sweep that starts from a finite, non-zero iterate is finite and non-zero,
+// so the indicator of the first sweep is +inf (not NaN: nothing in the input is NaN).
+// With the stopping criteria on, every driver must return rocsparse_status_zero_pivot
+// after that sweep and report nmaxiter == 1, rather than run every sweep and return
+// success. The starting iterate is set before each compute: the library reads L_0 and
+// U_0 from `ilu0`, and from a zero start the all-zero input would converge at once.
+TEST_F(PrecondItilu0, all_zero_matrix_reports_divergence_after_one_sweep)
+{
+    for(const auto alg : algorithms)
+    {
+        for_all_types([&](auto tag) {
+            using T = decltype(tag);
+            SCOPED_TRACE("alg " + std::to_string(alg));
+            const auto    start = make_band_matrix<T>(6, 1); // tridiagonal, finite, non-zero
+            csr_matrix<T> zero  = start;
+            std::fill(zero.val.begin(), zero.val.end(), make_value<T>(0.0));
+            for(const rocsparse_int options :
+                {stopping | nrm_residual, stopping | nrm_residual | nrm_correction})
+            {
+                SCOPED_TRACE("options " + std::to_string(options));
+                itilu0_run<T> r;
+                ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, zero, options, 10));
+                ASSERT_EQ(r.dilu.n, start.val.size());
+                ASSERT_EQ(hipMemcpy(r.dilu.ptr,
+                                    start.val.data(),
+                                    start.val.size() * sizeof(T),
+                                    hipMemcpyHostToDevice),
+                          hipSuccess);
+                const auto out = r.compute(handle, real_of<T>(1.0e-8));
+                EXPECT_EQ(out.compute_status, rocsparse_status_zero_pivot);
+                EXPECT_EQ(out.nmaxiter, 1);
             }
         });
     }
@@ -1209,7 +1248,7 @@ TEST_F(PrecondItilu0, history_without_the_history_option)
         SCOPED_TRACE("alg " + std::to_string(alg));
         const auto         a = make_band_matrix<double>(16, 2);
         itilu0_run<double> r;
-        r.prepare(handle, alg, a, nrm_residual, 10);
+        ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, nrm_residual, 10));
         const auto out = r.compute(handle, 1.0e-12);
         ASSERT_EQ(out.compute_status, rocsparse_status_success);
 
@@ -1393,7 +1432,7 @@ TEST_F(PrecondItilu0, temporary_storage_when_the_handle_buffer_is_small)
             SCOPED_TRACE("alg " + std::to_string(alg));
             const auto    a = make_band_matrix<T>(40, 4);
             itilu0_run<T> r;
-            r.prepare(handle, alg, a, nrm_residual, 40);
+            ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, nrm_residual, 40));
             const auto out = r.compute(handle, default_tol<T>());
             ASSERT_EQ(out.compute_status, rocsparse_status_success);
             expect_close(to_host(r.dilu), host_ilu0(a), iterative_tolerance<T>(false, 9));
@@ -1411,8 +1450,8 @@ TEST_F(PrecondItilu0, public_interface_sweep_kernels)
                      + std::to_string(w));
         const auto         a = make_band_matrix<double>(m, w);
         itilu0_run<double> r;
-        r.prepare(
-            handle, alg, a, stopping | nrm_residual | nrm_correction | history_opt | extra, 80);
+        ASSERT_NO_FATAL_FAILURE(r.prepare(
+            handle, alg, a, stopping | nrm_residual | nrm_correction | history_opt | extra, 80));
         const auto out = r.compute(handle, default_tol<double>(), 1);
         ASSERT_EQ(out.compute_status, rocsparse_status_success);
         // The log holds the correction norms, then the residual norms, of every sweep.
