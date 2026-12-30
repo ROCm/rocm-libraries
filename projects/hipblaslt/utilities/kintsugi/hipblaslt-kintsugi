@@ -7,9 +7,14 @@
 import sys
 from pathlib import Path
 
+# The directory of the installed package, relative to the directory of this file. hipBLASLt's
+# CMakeLists.txt writes the path between the install directories of the two in place of this
+# placeholder, which names no directory in the source tree.
+PACKAGE = "@HIPBLASLT_KINTSUGI_PACKAGE@"
+
 if __name__ == "__main__":
     directory = Path(__file__).resolve().parent
-    installed = directory.parent / "share" / "hipblaslt"
+    installed = directory / PACKAGE
     if (installed / "kintsugi").is_dir():
         sys.path.insert(0, str(installed))
     else:

@@ -35,6 +35,7 @@ from .space_cases import (
     requires_generator,
     shipped,
 )
+from .test_launcher import PLACEHOLDER
 
 DATA = re.compile(
     r'<script type="([^"]+)" id="space-data" data-encoding="([^"]+)">(.*?)</script>', re.S
@@ -408,7 +409,10 @@ def test_installed_launcher_reports_a_missing_generator(tmp_path):
         shutil.copyfile(helpers / name, target)
     launcher = tmp_path / "bin" / "hipblaslt-kintsugi"
     launcher.parent.mkdir()
-    shutil.copy(package / launcher.name, launcher)
+    # As the install configures it, with the path from its directory to the package's.
+    text = (package / launcher.name).read_text(encoding="utf-8")
+    assert text.count(PLACEHOLDER) == 1
+    launcher.write_text(text.replace(PLACEHOLDER, "../share/hipblaslt"), encoding="utf-8")
     assert not (share / "tensilelite" / "Kintsugi" / "space").exists()
     for args in (
         ("space", "catalog", "--arch", "gfx942"),

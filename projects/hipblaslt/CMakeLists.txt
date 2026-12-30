@@ -827,8 +827,17 @@ if(HIPBLASLT_ENABLE_CLIENT)
         COMPONENT benchmarks
     )
 
+    # The launcher finds the package by the path from its install directory to the data
+    # directory, so that any CMAKE_INSTALL_BINDIR and CMAKE_INSTALL_DATADIR work.
+    file(RELATIVE_PATH HIPBLASLT_KINTSUGI_PACKAGE
+        "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}/hipblaslt")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/utilities/kintsugi/hipblaslt-kintsugi"
+        "${CMAKE_CURRENT_BINARY_DIR}/utilities/kintsugi/hipblaslt-kintsugi"
+        @ONLY
+    )
     rocm_install(
-        PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/utilities/kintsugi/hipblaslt-kintsugi"
+        PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/utilities/kintsugi/hipblaslt-kintsugi"
         DESTINATION "${CMAKE_INSTALL_BINDIR}"
         COMPONENT benchmarks
     )
