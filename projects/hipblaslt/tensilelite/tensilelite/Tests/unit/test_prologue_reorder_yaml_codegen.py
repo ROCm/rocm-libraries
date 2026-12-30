@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Codegen check of the gfx1250 TDM prologue on existing test configs: the first tensor load is issued ahead of the
 PrefetchGL2 and LDS address setup it does not read, and cluster kernels carry no WG-unit WGM / WGMXCC block.
-Persistent kernels without PrefetchAcrossPersistent do the same in every compute section (tile)."""
+Persistent kernels without PrefetchAcrossPersistent do the same in every compute section (tile). Without a shadow init,
+a LoopModel kernel's first load set stays back to back."""
 import re
 from pathlib import Path
 
@@ -52,10 +53,6 @@ def _check_prologue(kernel, name, source):
   # RAP_IterN for ReuseAcrossPersistent's second copy).
   entries = [i for i, line in enumerate(lines) if re.match(r"^label_(PersistentLoopStart|RAP_IterN):", line)]
   assert len(shadowInits) == (2 if kernel["ReuseAcrossPersistent"] else 1), name
-  if kernel.get("UseLoopModel", False):
-    # The GIR prologue issues the first loads after ShadowInitStart, so the setup stays in front of it.
-    assert any(re.search(r"vgprLocal(Read|Write)Addr", lines[i]) for i in range(start, shadowInits[0])), name
-    shadowInits = []
   for shadowInit in shadowInits:
     entry = max([i for i in entries if i < shadowInit], default=start)
     sectionStart = start if shadowInit == shadowInits[0] else entry
@@ -82,8 +79,7 @@ def _check_prologue(kernel, name, source):
   assert ("label_skip_WGMXCC" in source) == (not clustered), name
 
 
-@pytest.mark.parametrize("config,index,group", _CASES, ids=["%s:%u:%u" % case for case in _CASES])
-def test_prologue_reorder_configuration_generates(config, index, group):
+def _generate(config, index, group):
   from tensilelite.BenchmarkBuild import runBuildStages
   from tensilelite.BenchmarkProblems import _candidateSolutionStages
   from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
@@ -106,6 +102,28 @@ def test_prologue_reorder_configuration_generates(config, index, group):
     results = config_harness._ch.emit_prepared_kernels(KernelWriterAssembly(assembler, DebugConfig()), kernels,
                                                        splitGSU=False, canonical=False)
   assert kernels and len(results) == len(kernels)
-  for kernel, (name, source, error) in zip(kernels, results):
+  for name, _source, error in results:
     assert error == 0, (config, index, name, error)
+  return [(kernel, name, source) for kernel, (name, source, _error) in zip(kernels, results)]
+
+
+@pytest.mark.parametrize("config,index,group", _CASES, ids=["%s:%u:%u" % case for case in _CASES])
+def test_prologue_reorder_configuration_generates(config, index, group):
+  for kernel, name, source in _generate(config, index, group):
     _check_prologue(kernel, name, source)
+
+
+def test_first_load_set_stays_together_without_shadow_init():
+  """No label ends the set without a shadow init: nothing may wait on or read the first load before the last is issued."""
+  checked = 0
+  for kernel, name, source in _generate("gemm/gfx12/segment_interleave_gfx1250.yaml", 0, 0):
+    # A split tile has one load per half; the config's other kernels start with a single load.
+    if not (kernel["UseLoopModel"] and kernel["PrefetchGlobalRead"] == 1 and kernel["ForceDisableShadowInit"]
+            and kernel["TDMSplitA"] and kernel["TDMSplitB"]):
+      continue
+    lines = _instructions(source)
+    firstLoad = _first(lines, r"^tensor_load_to_lds")
+    firstUse = _first(lines, r"^(s_wait_tensorcnt|s_barrier|ds_load)", firstLoad)
+    assert sum(line.startswith("tensor_load_to_lds") for line in lines[firstLoad:firstUse]) == 2, name
+    checked += 1
+  assert checked

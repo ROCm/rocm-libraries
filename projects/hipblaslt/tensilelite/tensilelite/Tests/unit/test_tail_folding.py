@@ -19,13 +19,13 @@ at zero.
 """
 
 import re
-import shutil
 import subprocess
 
 import pytest
 import yaml
 
 from config_harness import emit_kernels_from_config
+from toolchain_test_helpers import cxx_compiler_or_skip
 
 
 pytestmark = pytest.mark.unit
@@ -101,9 +101,7 @@ def _emit_one(tmp_path, config, name):
 
 def _assemble(tmp_path, asm, name="tf_asm"):
     # the gfx1250 assembler accepts the kernel (SGPR pair alignment, operand types); skipped without amdclang++
-    cxx = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
-    if not shutil.which(cxx):
-        pytest.skip("amdclang++ unavailable")
+    cxx = cxx_compiler_or_skip()
     src = tmp_path / (name + ".s")
     src.write_text(asm)
     res = subprocess.run([cxx, "-x", "assembler", "--target=amdgcn-amd-amdhsa", "-mcode-object-version=4", "-c", "-Xclangas",
