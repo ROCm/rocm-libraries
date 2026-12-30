@@ -24,9 +24,23 @@
 
 from ...Common.Utilities import elineno
 from ...Common.ValidParameters import makeValidWorkGroups
+from ..Utilities import reject
 
 def validateWorkGroup(solution: dict):
     assert "WorkGroup" in solution, elineno()
     validWorkGroups = makeValidWorkGroups()
     assert solution["WorkGroup"] in validWorkGroups, elineno()
     return True
+
+def rejectUnlistedWorkGroup(workGroup: list, solution, printSolutionRejectionReason: bool = True) -> bool:
+    """
+    Reject a solution whose WorkGroup is not in the validParameters registry.
+
+    The WorkGroup is passed on its own. The solution is read only if the WorkGroup is not
+    listed. Returns True if the solution is rejected, False otherwise.
+    """
+    if workGroup in makeValidWorkGroups():
+        return False
+    return reject(solution.getAttributes(), printSolutionRejectionReason,
+                  "WorkGroup %s (%u threads) is not a valid WorkGroup"
+                  % (workGroup, workGroup[0] * workGroup[1] * workGroup[2]))
