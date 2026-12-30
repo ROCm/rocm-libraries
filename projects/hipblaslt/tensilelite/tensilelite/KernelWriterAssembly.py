@@ -23588,6 +23588,11 @@ class KernelWriterAssembly(KernelWriter):
     module.add(noBit)
     return module
 
+  @_logical_region_method("epilogueScaleLoad")
+  def _epilogueScaleLoad(self, kernel, dst, tensor):
+    return maybe_logical_leaf(_rocisaInstr.SLoadB32(
+      dst=sgpr(dst), base=sgpr(f"AddressScale{tensor}", 2), soffset=0, comment=f"load scale{tensor}"))
+
   def globalWriteElements(self, kernel, tPA, tPB, vectorWidths_2, vectorWidths_1, elements_2, elements_1,
                           noGSUBranch=False,
                           applyAlpha=True, # defaults to generating *=alpha codes
@@ -23856,14 +23861,14 @@ class KernelWriterAssembly(KernelWriter):
         label  = Label(self.labels.getNameInc("ScaleDValid"), "")
         module.add(BranchIfZero("AddressScaleD", DataType('int64').toEnum(), -1, int(kernel["WavefrontSize"]/32), label, kernel["WavefrontSize"]))
         # load scale data
-        module.add(SLoadB32(dst=sgpr("ScaleD"), base=sgpr("AddressScaleD",2), soffset=0, comment="load scaleD"))
+        module.add(self._epilogueScaleLoad(kernel, "ScaleD", "D"))
         module.add(label)
         sgprScaleC = self.sgprPool.checkOut(1, tag="globalWriteElements_sgprScaleC", preventOverflow=False)
         module.add(SMovB32(dst=sgpr(sgprScaleC), src=1.0 , comment="init as 1" ))
         label  = Label(self.labels.getNameInc("ScaleCValid"), "")
         module.add(BranchIfZero("AddressScaleC", DataType('int64').toEnum(), -1, int(kernel["WavefrontSize"]/32), label, kernel["WavefrontSize"]))
         # load scale data
-        module.add(SLoadB32(dst=sgpr(sgprScaleC), base=sgpr("AddressScaleC",2), soffset=0, comment="load scaleC"))
+        module.add(self._epilogueScaleLoad(kernel, sgprScaleC, "C"))
         module.add(label)
 
       factorDims = [0]
