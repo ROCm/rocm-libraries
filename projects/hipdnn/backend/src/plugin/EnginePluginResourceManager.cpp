@@ -174,28 +174,35 @@ std::optional<std::string> EnginePluginResourceManager::findEngineNameById(int64
 
 const std::vector<EngineInfo>& EnginePluginResourceManager::buildEngineIndex() const
 {
-    // Public entry points reach this concurrently, so the fill is
-    // serialized. Neither memo is invalidated afterwards, which is what lets
-    // callers hold the returned reference past the lock; a future reset path
-    // would have to return copies instead.
-    const std::lock_guard<std::mutex> lock(_engineIndexMutex);
-
-    // Both memos are filled together on every path, so requiring both here keeps
-    // findEngineIdByName() from ever seeing a half-built index.
-    if(_cachedEngineInfos.has_value() && _cachedEngineIdsByName.has_value())
+    // Public entry points can reach this concurrently, although sharing a handle
+    // without external locking is not supported. Once stored, neither memo is
+    // replaced or invalidated, which is what lets callers hold the returned
+    // reference past the lock; a future reset path would have to return copies
+    // instead.
     {
-        return *_cachedEngineInfos;
+        const std::lock_guard<std::mutex> lock(_engineIndexMutex);
+
+        // Both memos are stored together, so requiring both here keeps
+        // findEngineIdByName() from ever seeing a half-built index.
+        if(_cachedEngineInfos.has_value() && _cachedEngineIdsByName.has_value())
+        {
+            return *_cachedEngineInfos;
+        }
+
+        // Without a plugin manager no plugin code runs, so the empty index is
+        // stored here, both memos together.
+        if(!_pm)
+        {
+            _cachedEngineIdsByName.emplace();
+            return _cachedEngineInfos.emplace();
+        }
     }
 
+    // Built without the lock: the plugin getters below can log, and a synchronous
+    // log callback that queries this handle again would otherwise lock the mutex
+    // twice on one thread.
     std::vector<EngineInfo> infos;
-    if(!_pm)
-    {
-        _cachedEngineIdsByName.emplace();
-        return _cachedEngineInfos.emplace(std::move(infos));
-    }
-
-    const auto& plugins = _pm->getPlugins();
-    for(const auto& plugin : plugins)
+    for(const auto& plugin : _pm->getPlugins())
     {
         const auto pluginVersion = std::string(plugin->version());
         const auto pluginType = std::string(::toString(plugin->type()));
@@ -231,14 +238,23 @@ const std::vector<EngineInfo>& EnginePluginResourceManager::buildEngineIndex() c
     // resolveEngineName() replaces a declared name that reads as another ID, and
     // a registry name or hexadecimal rendering stands for the ID it came from.
     // IDs are unique, so names cannot collide here.
-    auto& idsByName = _cachedEngineIdsByName.emplace();
+    std::unordered_map<std::string, int64_t> idsByName;
     idsByName.reserve(infos.size());
     for(const auto& info : infos)
     {
         idsByName.emplace(info.engineName, info.engineId);
     }
 
-    return _cachedEngineInfos.emplace(std::move(infos));
+    // A concurrent or re-entrant call may have stored its index first. Keep that
+    // one, since callers may already hold references to it; both builds read the
+    // same loaded plugins, so they agree.
+    const std::lock_guard<std::mutex> lock(_engineIndexMutex);
+    if(!_cachedEngineInfos.has_value())
+    {
+        _cachedEngineIdsByName = std::move(idsByName);
+        _cachedEngineInfos = std::move(infos);
+    }
+    return *_cachedEngineInfos;
 }
 
 std::string EnginePluginResourceManager::resolveEngineName(

@@ -10,10 +10,13 @@
  */
 
 #include "HipdnnException.hpp"
+#include "heuristics/prediction/PredictionBuiltIn.hpp"
 #include "plugin/HeuristicPluginManager.hpp"
 #include "plugin/HeuristicPluginResourceManager.hpp"
 
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <memory>
@@ -191,6 +194,89 @@ TEST_F(TestHeuristicPluginResourceManager, ConcurrentFirstPolicyInfosQueriesAgre
                 EXPECT_EQ(infos[j].policyName, results[0][j].policyName);
             }
         }
+    }
+}
+
+namespace
+{
+
+/// Runs a query on its own thread and reports whether it returned within the limit. On timeout
+/// the thread stays blocked; it is detached with the state it shares, so the suite goes on.
+template <class Query>
+bool finishesWithin(std::chrono::seconds limit, Query query)
+{
+    const auto done = std::make_shared<std::promise<void>>();
+    const auto finished = done->get_future();
+    std::thread worker([done, query = std::move(query)]() mutable {
+        query();
+        done->set_value();
+    });
+    if(finished.wait_for(limit) != std::future_status::ready)
+    {
+        worker.detach();
+        return false;
+    }
+    worker.join();
+    return true;
+}
+
+std::atomic<const HeuristicPluginResourceManager*> gReentryTarget{nullptr};
+std::vector<HeuristicPolicyInfo> gNestedPolicyInfos;
+
+/// Returns only the plugins it is given, in place of the ones the manager loaded.
+class FixedHeuristicPluginManager : public HeuristicPluginManager
+{
+public:
+    explicit FixedHeuristicPluginManager(std::vector<std::shared_ptr<HeuristicPlugin>> plugins)
+        : _fixedPlugins(std::move(plugins))
+    {
+    }
+
+    const std::vector<std::shared_ptr<HeuristicPlugin>>& getPlugins() const override
+    {
+        return _fixedPlugins;
+    }
+
+private:
+    std::vector<std::shared_ptr<HeuristicPlugin>> _fixedPlugins;
+};
+
+} // namespace
+
+// A plugin getter that logs can reach a synchronous log callback that queries the same handle
+// while the first query is still building the policy list.
+TEST_F(TestHeuristicPluginResourceManager, PolicyInfosQueryFromPluginGetterDoesNotDeadlock)
+{
+    auto functions = hipdnn_backend::heuristics::prediction::populateFunctionTable();
+    functions.getVersion = [](const char** version) {
+        if(const auto* manager = gReentryTarget.exchange(nullptr))
+        {
+            gNestedPolicyInfos = manager->getHeuristicPolicyInfos();
+        }
+        *version = "1.0.0";
+        return HIPDNN_PLUGIN_STATUS_SUCCESS;
+    };
+    const auto plugin = HeuristicPlugin::createBuiltIn(functions, "reentrant-test");
+    const auto expected = plugin->getAllPolicyIds().size();
+    ASSERT_GT(expected, 0u);
+
+    const auto pm = std::make_shared<FixedHeuristicPluginManager>(
+        std::vector<std::shared_ptr<HeuristicPlugin>>{plugin});
+    const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
+    gNestedPolicyInfos.clear();
+    gReentryTarget.store(rm.get());
+
+    const auto outer = std::make_shared<std::vector<HeuristicPolicyInfo>>();
+    ASSERT_TRUE(finishesWithin(std::chrono::seconds(30), [rm, pm, outer]() {
+        *outer = rm->getHeuristicPolicyInfos();
+    })) << "getHeuristicPolicyInfos() deadlocked when a plugin getter queried it again";
+
+    EXPECT_EQ(gReentryTarget.load(), nullptr);
+    ASSERT_EQ(gNestedPolicyInfos.size(), expected);
+    ASSERT_EQ(outer->size(), expected);
+    for(size_t i = 0; i < expected; ++i)
+    {
+        EXPECT_EQ((*outer)[i].policyId, gNestedPolicyInfos[i].policyId);
     }
 }
 

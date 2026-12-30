@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -2406,6 +2408,82 @@ TEST(TestEnginePluginResourceManager, GetEngineInfosNoPlugins)
 
         EXPECT_TRUE(infos.empty());
     }
+}
+
+namespace
+{
+
+/// Runs a query on its own thread and reports whether it returned within the limit. On timeout
+/// the thread stays blocked; it is detached with the state it shares, so the suite goes on.
+template <class Query>
+bool finishesWithin(std::chrono::seconds limit, Query query)
+{
+    const auto done = std::make_shared<std::promise<void>>();
+    const auto finished = done->get_future();
+    std::thread worker([done, query = std::move(query)]() mutable {
+        query();
+        done->set_value();
+    });
+    if(finished.wait_for(limit) != std::future_status::ready)
+    {
+        worker.detach();
+        return false;
+    }
+    worker.join();
+    return true;
+}
+
+} // namespace
+
+// A plugin getter that logs can reach a synchronous log callback that queries the same handle
+// while the first query is still building the engine index.
+TEST(TestEnginePluginResourceManager, EngineInfosQueryFromPluginGetterDoesNotDeadlock)
+{
+    const auto plugin = std::make_shared<NiceMock<MockEnginePlugin>>();
+    const auto plugins = std::make_shared<std::vector<std::shared_ptr<EnginePlugin>>>(
+        std::vector<std::shared_ptr<EnginePlugin>>{plugin});
+    const auto pluginManager = std::make_shared<NiceMock<MockEnginePluginManager>>();
+    ON_CALL(*pluginManager, getPlugins()).WillByDefault(ReturnRef(*plugins));
+    ON_CALL(*plugin, createHandle()).WillByDefault(Return(hipdnnEnginePluginHandle_t(0xdeadbeef)));
+    ON_CALL(*plugin, getAllEngineIds()).WillByDefault(Return(std::vector<int64_t>{100, 101}));
+    ON_CALL(*plugin, name()).WillByDefault(Return("reentrant-plugin"));
+    ON_CALL(*plugin, type()).WillByDefault(Return(HIPDNN_PLUGIN_TYPE_ENGINE));
+
+    const auto resourceManager = std::make_shared<EnginePluginResourceManager>(pluginManager);
+
+    const auto armed = std::make_shared<std::atomic<bool>>(true);
+    const auto nested = std::make_shared<std::vector<EngineInfo>>();
+    const EnginePluginResourceManager* const target = resourceManager.get();
+    ON_CALL(*plugin, version()).WillByDefault([armed, nested, target]() -> std::string_view {
+        if(armed->exchange(false))
+        {
+            *nested = target->getEngineInfos();
+        }
+        return "1.0";
+    });
+
+    const auto outer = std::make_shared<std::vector<EngineInfo>>();
+    const bool finished = finishesWithin(
+        std::chrono::seconds(30), [resourceManager, pluginManager, plugins, plugin, outer]() {
+            *outer = resourceManager->getEngineInfos();
+        });
+    if(!finished)
+    {
+        // The blocked thread keeps both mocks alive.
+        Mock::AllowLeak(plugin.get());
+        Mock::AllowLeak(pluginManager.get());
+    }
+    ASSERT_TRUE(finished) << "getEngineInfos() deadlocked when a plugin getter queried it again";
+
+    EXPECT_FALSE(armed->load());
+    ASSERT_EQ(nested->size(), 2u);
+    ASSERT_EQ(outer->size(), 2u);
+    for(size_t i = 0; i < outer->size(); ++i)
+    {
+        EXPECT_EQ((*outer)[i].engineId, (*nested)[i].engineId);
+        EXPECT_EQ((*outer)[i].engineName, (*nested)[i].engineName);
+    }
+    EXPECT_EQ(resourceManager->findEngineIdByName((*outer)[0].engineName), (*outer)[0].engineId);
 }
 
 // Test subclass to access the protected default constructor
