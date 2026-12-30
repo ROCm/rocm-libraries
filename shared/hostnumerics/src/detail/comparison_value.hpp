@@ -12,7 +12,7 @@
 #include <roc/hostnumerics/scalar_storage.hpp>
 #include <roc/hostnumerics/scalar_type.hpp>
 
-#include "prepared_scalar_storage.hpp"
+#include "operation_conversion.hpp"
 
 namespace roc::hostnumerics::detail {
 template <typename T>
@@ -28,16 +28,16 @@ auto loadComparisonScalar(std::span<const std::byte> storage, ptrdiff_t offset) 
     constexpr auto type = Tag::type;
     constexpr auto category = scalarTypeInfo(type).category;
     if constexpr (type == ScalarType::Boolean)
-        return preparedDecodeScalarKnown<Tag, bool>(storage, offset);
+        return loadOperationScalar<Tag, bool>(storage, offset);
     else if constexpr (type == ScalarType::Int4)
-        return preparedDecodeScalarKnown<Tag, int64_t>(storage, offset);
+        return loadOperationScalar<Tag, int64_t>(storage, offset);
     else if constexpr (category == ScalarCategory::SignedInteger ||
                        category == ScalarCategory::UnsignedInteger || type == ScalarType::Float32)
-        return preparedDecodeScalarKnown<Tag, ScalarCode<Tag>>(storage, offset);
+        return loadOperationScalar<Tag, ScalarCode<Tag>>(storage, offset);
     else if constexpr (category == ScalarCategory::Complex)
-        return preparedDecodeScalarKnown<Tag, std::complex<double>>(storage, offset);
+        return loadOperationScalar<Tag, std::complex<double>>(storage, offset);
     else
-        return preparedDecodeScalarKnown<Tag, double>(storage, offset);
+        return loadOperationScalar<Tag, double>(storage, offset);
 }
 
 template <typename Tag>

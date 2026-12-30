@@ -20,6 +20,7 @@
 
 #include <roc/hostnumerics/operation_types.hpp>
 
+#include "operation_conversion.hpp"
 #include "reference_arithmetic.hpp"
 #include "runtime_tensor_io.hpp"
 

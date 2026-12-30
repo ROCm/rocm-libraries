@@ -6,7 +6,7 @@
 #include <complex>
 #include <cstdint>
 
-#include "detail/prepared_scalar_storage.hpp"
+#include "detail/operation_conversion.hpp"
 
 namespace roc::hostnumerics::detail {
 // Compile the storage encodings once per arithmetic type. Readers and writers
@@ -14,14 +14,14 @@ namespace roc::hostnumerics::detail {
 template <typename Accumulator>
 RuntimeLoadFunction<Accumulator> runtimeLoadFunction(ScalarType type) {
     return visitScalarType(type, []<typename Tag>() -> RuntimeLoadFunction<Accumulator> {
-        return &preparedDecodeScalarKnown<Tag, Accumulator>;
+        return &loadOperationScalar<Tag, Accumulator>;
     });
 }
 
 template <typename Accumulator>
 RuntimeStoreFunction<Accumulator> runtimeStoreFunction(ScalarType type) {
     return visitScalarType(type, []<typename Tag>() -> RuntimeStoreFunction<Accumulator> {
-        return &preparedEncodeScalarKnown<Tag, Accumulator>;
+        return &storeOperationScalar<Tag, Accumulator>;
     });
 }
 
@@ -30,7 +30,7 @@ auto RuntimeQuantizer<Accumulator>::roundFunction(ScalarType type) -> Round {
     // The encoded value is already a complete scalar code, including for packed formats.
     return visitScalarType(type, []<typename Tag>() -> Round {
         return [](Accumulator value) {
-            const auto code = encodeCheckedScalarCode<Tag>(value, operationStoreOptions(Tag::type));
+            const auto code = encodeOperationScalar<Tag>(value);
             return decodeScalarCode<Tag, Accumulator>(code, operationLoadOptions());
         };
     });

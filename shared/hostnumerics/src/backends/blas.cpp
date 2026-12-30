@@ -22,6 +22,7 @@
 #include "detail/checked_arithmetic.hpp"
 #include "detail/gemm_invocation.hpp"
 #include "detail/gemm_operand.hpp"
+#include "detail/operation_conversion.hpp"
 #include "detail/tensor_conversion.hpp"
 #include "detail/threading.hpp"
 

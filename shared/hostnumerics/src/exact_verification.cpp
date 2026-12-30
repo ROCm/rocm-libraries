@@ -6,6 +6,7 @@
 #include <roc/hostnumerics/tensor_operations.hpp>
 
 #include "detail/exact_integer.hpp"
+#include "detail/operation_conversion.hpp"
 #include "detail/runtime_tensor_io.hpp"
 
 namespace roc::hostnumerics {

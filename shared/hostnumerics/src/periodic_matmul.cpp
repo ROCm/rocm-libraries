@@ -11,6 +11,7 @@
 #include <roc/hostnumerics/periodic_matmul.hpp>
 
 #include "detail/checked_arithmetic.hpp"
+#include "detail/operation_conversion.hpp"
 #include "detail/runtime_tensor_io.hpp"
 
 namespace roc::hostnumerics {

@@ -3,12 +3,9 @@
 
 #pragma once
 
-#include <array>
 #include <cmath>
 
 #include <roc/hostnumerics/scalar_storage.hpp>
-
-#include "prepared_scalar_storage.hpp"
 
 namespace roc::hostnumerics::detail {
 inline bool isExactInteger(double value) {
@@ -49,9 +46,7 @@ inline double exactObservationLimit(ScalarType type) {
 }
 
 inline ScalarConversionOptions exactOutputConversion() {
-    return {IntegerRounding::NearestEven,    IntegerOverflow::Saturate,
-            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
-            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+    return {IntegerRounding::NearestEven, IntegerOverflow::Saturate};
 }
 
 class PreparedExactOutput {
@@ -59,9 +54,8 @@ class PreparedExactOutput {
     explicit PreparedExactOutput(ScalarType type)
         : m_convert(visitScalarType(type, []<typename Tag>() -> double (*)(double) {
               return +[](double value) {
-                  std::array<std::byte, 16> bytes{};
-                  preparedEncodeScalarKnown<Tag>(bytes, 0, value, exactOutputConversion());
-                  return preparedDecodeScalarKnown<Tag, double>(bytes, 0);
+                  const auto code = encodeScalarCode<Tag>(value, exactOutputConversion());
+                  return decodeScalarCode<Tag, double>(code, exactOutputConversion());
               };
           })) {}
     double operator()(double value) const {
@@ -73,8 +67,6 @@ class PreparedExactOutput {
 };
 
 inline double roundExactOutput(double value, ScalarType type) {
-    std::array<std::byte, 16> bytes{};
-    encodeScalar(type, bytes, 0, value, exactOutputConversion());
-    return decodeScalar<double>(type, bytes, 0, exactOutputConversion());
+    return PreparedExactOutput(type)(value);
 }
 }  // namespace roc::hostnumerics::detail

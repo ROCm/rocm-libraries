@@ -18,7 +18,7 @@
 #include <roc/hostnumerics/tensor.hpp>
 
 #include "index_selection.hpp"
-#include "prepared_scalar_storage.hpp"
+#include "operation_conversion.hpp"
 #include "reference_validation.hpp"
 #include "runtime_tensor_io.hpp"
 
@@ -74,7 +74,7 @@ void transformKnown(const IndexSelection& selection, const Tensor& output, Scala
     using Tag = ScalarTag<Type>;
     const auto read = [](const Tensor& input) {
         return [data = input.rawEncodedBackingStorage()](ptrdiff_t i) {
-            return preparedDecodeScalarKnown<Tag, T>(data, i);
+            return loadOperationScalar<Tag, T>(data, i);
         };
     };
     const auto write = [data = output.rawEncodedBackingStorage(), compute](ptrdiff_t i, T value) {
@@ -84,7 +84,7 @@ void transformKnown(const IndexSelection& selection, const Tensor& output, Scala
             if (compute == Type && std::isnan(value))
                 value = std::numeric_limits<float>::quiet_NaN();
         }
-        preparedEncodeScalarKnown<Tag>(data, i, value);
+        storeOperationScalar<Tag>(data, i, value);
     };
     transformRuns(selection, std::array{&output.layout(), &inputs.layout()...}, function, write,
                   read(inputs)...);

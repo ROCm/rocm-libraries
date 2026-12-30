@@ -21,6 +21,7 @@
 #include "detail/generation_recipe_access.hpp"
 #include "detail/generation_values.hpp"
 #include "detail/mx_packing.hpp"
+#include "detail/operation_conversion.hpp"
 #include "detail/scale_blocking.hpp"
 #include "detail/small_float_dispatch.hpp"
 #include "detail/tensor_conversion.hpp"

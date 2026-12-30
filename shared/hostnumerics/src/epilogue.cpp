@@ -5,9 +5,15 @@
 #include <stdexcept>
 #include <utility>
 
+#include "detail/operation_conversion.hpp"
 #include "detail/reference_epilogue.hpp"
 
 namespace roc::hostnumerics {
+EpilogueOptions::EpilogueOptions(ScalarType compute)
+    : computeType(compute),
+      outputScale(Tensor::scalar(compute, 1, detail::operationStoreOptions(compute))),
+      auxiliaryScale(Tensor::scalar(compute, 1, detail::operationStoreOptions(compute))) {}
+
 template <typename Indices>
 static void epilogueInto(const Tensor& input, EpilogueOutputs outputs,
                          const EpilogueOptions& options, const Indices& indices,

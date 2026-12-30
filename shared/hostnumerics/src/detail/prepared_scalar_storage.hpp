@@ -11,13 +11,11 @@
 #include <type_traits>
 
 #include <roc/hostnumerics/scalar_storage.hpp>
-#include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics::detail {
 // Internal codecs for offsets in a Tensor whose constructor has validated the
-// full layout and backing storage, or a fixed scalar scratch buffer. These omit
-// structural checks; numerical conversions follow decodeScalar's and
-// encodeScalar's caller preconditions.
+// full layout and backing storage, or a fixed scalar scratch buffer. The caller checks
+// offsets and handles numerical conversion.
 inline void preparedCopyBitRange(std::span<const std::byte> source, uint64_t sourceBitOffset,
                                  std::span<std::byte> destination, uint64_t destinationBitOffset,
                                  uint16_t bitCount) {
@@ -72,24 +70,5 @@ void preparedWriteCode(std::span<std::byte> storage, ptrdiff_t offset, ScalarCod
     else
         std::memcpy(storage.data() + static_cast<size_t>(offset) * sizeof(code), &code,
                     sizeof(code));
-}
-
-template <typename Tag, typename Target>
-Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset,
-                                 const ScalarConversionOptions& options) {
-    return decodeScalarCode<Tag, Target>(preparedReadCode<Tag>(storage, offset), options);
-}
-template <typename Tag, typename Target>
-Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset) {
-    return preparedDecodeScalarKnown<Tag, Target>(storage, offset, operationLoadOptions());
-}
-template <typename Tag, typename Source>
-void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value,
-                               const ScalarConversionOptions& options) {
-    preparedWriteCode<Tag>(storage, offset, encodeCheckedScalarCode<Tag>(value, options));
-}
-template <typename Tag, typename Source>
-void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value) {
-    preparedEncodeScalarKnown<Tag>(storage, offset, value, operationStoreOptions(Tag::type));
 }
 }  // namespace roc::hostnumerics::detail

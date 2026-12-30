@@ -17,6 +17,7 @@
 
 #include "index_selection.hpp"
 #include "layout_analysis.hpp"
+#include "operation_conversion.hpp"
 #include "prepared_scalar_storage.hpp"
 #include "reference_common.hpp"
 #include "threading.hpp"
@@ -294,7 +295,7 @@ void storeInfinityAsNaN(std::span<std::byte> storage, ptrdiff_t offset, Accumula
         if (std::isinf(value))
             value = std::copysign(std::numeric_limits<Accumulator>::quiet_NaN(), value);
     }
-    preparedEncodeScalarKnown<Tag>(storage, offset, value);
+    storeOperationScalar<Tag>(storage, offset, value);
 }
 
 template <typename Accumulator>
@@ -307,9 +308,10 @@ RuntimeMatrixWriter<Accumulator> epilogueWriter(const Tensor& view, OutputConver
                 throw std::runtime_error(
                     "Saturating output conversion requires an Int8 output tensor.");
             return {view, [](std::span<std::byte> storage, ptrdiff_t offset, Accumulator value) {
-                        preparedEncodeScalarKnown<ScalarTag<ScalarType::Int8>>(
-                            storage, offset, value,
-                            {IntegerRounding::NearestEven, IntegerOverflow::Saturate});
+                        using Tag = ScalarTag<ScalarType::Int8>;
+                        const auto code = encodeScalarCode<Tag>(
+                            value, {IntegerRounding::NearestEven, IntegerOverflow::Saturate});
+                        preparedWriteCode<Tag>(storage, offset, code);
                     }};
         case OutputConversion::InfinityToNaN:
             return visitScalarType(

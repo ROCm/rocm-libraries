@@ -17,7 +17,7 @@
 #include "detail/gemm_invocation.hpp"
 #include "detail/gemm_operand.hpp"
 #include "detail/layout_analysis.hpp"
-#include "detail/prepared_scalar_storage.hpp"
+#include "detail/operation_conversion.hpp"
 #include "detail/reference_validation.hpp"
 #include "detail/runtime_tensor_io.hpp"
 
@@ -46,7 +46,7 @@ void decodeMatrixBlock(const Tensor& operand, size_t rowBase, size_t columnBase,
     const auto rowStride = operand.layout().strides()[0];
     const auto columnStride = operand.layout().strides()[1];
     const auto decode = [&](ptrdiff_t logicalOffset) {
-        return detail::preparedDecodeScalarKnown<Tag, Accumulator>(storage, logicalOffset);
+        return detail::loadOperationScalar<Tag, Accumulator>(storage, logicalOffset);
     };
     // A sampled dot product reads one row of A and one column of B.
     // Keep the varying dimension in the inner loop even when it has the larger stride.

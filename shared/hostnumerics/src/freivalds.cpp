@@ -15,6 +15,7 @@
 #include "detail/checked_arithmetic.hpp"
 #include "detail/exact_integer.hpp"
 #include "detail/gemm_operand.hpp"
+#include "detail/operation_conversion.hpp"
 #include "detail/runtime_tensor_io.hpp"
 #include "detail/threading.hpp"
 
