@@ -145,7 +145,14 @@ _TRAINED_CATALOG_SHA256 = {
 #: reason names the pending retrain. Their catalog check is a strict xfail, so it turns
 #: red the moment the retrain lands (drop the entry then, recording the new fingerprint
 #: above).
-_PENDING_RETRAIN: dict[str, str] = {}
+_PENDING_RETRAIN = {
+    "gfx942": (
+        "the hipkernel:Gfx942ConvFwdAot ranker was trained before the bf16 kernels "
+        "with narrower swizzle groups (9 direct, 5 implicit GEMM) joined the catalog; it "
+        "is retrained on the catalog with them, and its fingerprint re-recorded, in a "
+        "follow-up"
+    ),
+}
 #: Worker processes that convert a catalog.
 _JOBS = min(32, os.cpu_count() or 1)
 

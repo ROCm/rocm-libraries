@@ -52,6 +52,8 @@ engine:
     - split_k
     - prefetch_addr
     - prefetch_global_regs
+    - kgroup
+    - acc_f64
     - ho_per_block
     - mfma_k
     - waves_c
@@ -123,6 +125,8 @@ kmd_fields:
   - {name: ws_replicas, type: int}
   - {name: prefetch_addr, type: int}
   - {name: prefetch_global_regs, type: int}
+  - {name: kgroup, type: int}
+  - {name: acc_f64, type: int}
   - {name: split_k, type: int}
   - {name: two_stage, type: int}
   - {name: instance_id, type: string}
@@ -180,7 +184,7 @@ launch_surface:
   - name: instance_contract
     python_source: builders/common/convolution_backward_filter_gfx942.py:supports_gfx942_conv_wgrad_aot
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp:parseAotInstance
-    kmd_fields: [dtype, layout, kernel_family, direct_variant, tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_m, warp_tile_n, warp_tile_k, wave_size, pipeline, epilogue, vector_size_a, vector_size_b, vector_size_c, lds_k_outer, grouped, async_dma, unroll_k, lds_k_pad, lds_layout, group_merge, ws_replicas, prefetch_addr, prefetch_global_regs, split_k, two_stage, filter_h, filter_w, stride_h, stride_w, pad_h, pad_w, dilation_h, dilation_w, cpg, kpg, instance_id]
+    kmd_fields: [dtype, layout, kernel_family, direct_variant, tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_m, warp_tile_n, warp_tile_k, wave_size, pipeline, epilogue, vector_size_a, vector_size_b, vector_size_c, lds_k_outer, grouped, async_dma, unroll_k, lds_k_pad, lds_layout, group_merge, ws_replicas, prefetch_addr, prefetch_global_regs, kgroup, acc_f64, split_k, two_stage, filter_h, filter_w, stride_h, stride_w, pad_h, pad_w, dilation_h, dilation_w, cpg, kpg, instance_id]
     guard: >-
       parseAotInstance reads kernel_family first. Implicit GEMM (0) needs NHWC, wave64, a
       mem/compv3/compv4 pipeline, a default or cshuffle epilogue, positive tile/warp fields,

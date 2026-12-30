@@ -153,6 +153,13 @@ class KernelIdentity:
     # WgradConvSpec.prefetch_global_regs): the register-prefetch K loop. Left
     # out of the hash while False, like prefetch_addr.
     prefetch_global_regs: bool = False
+    # wgrad only (WgradConvSpec.kgroup): the M-outer LDS store's transpose-pack
+    # width (0 = the scatter store). Left out of the hash while 0, like
+    # prefetch_addr.
+    kgroup: int = 0
+    # wgrad only (WgradConvSpec.acc_f64): the K loop carries its sums in f64.
+    # Left out of the hash while False, like prefetch_addr.
+    acc_f64: bool = False
     # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
     # decode K loop. Left out of the hash while False, like prefetch_addr.
     uniform_k_decode: bool = False
@@ -279,6 +286,10 @@ class KernelIdentity:
             del fields["prefetch_addr"]
         if not fields["prefetch_global_regs"]:
             del fields["prefetch_global_regs"]
+        if not fields["kgroup"]:
+            del fields["kgroup"]
+        if not fields["acc_f64"]:
+            del fields["acc_f64"]
         if not fields["uniform_k_decode"]:
             del fields["uniform_k_decode"]
         if not fields["patch"]:

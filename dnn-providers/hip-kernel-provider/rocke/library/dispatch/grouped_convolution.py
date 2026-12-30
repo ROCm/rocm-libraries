@@ -40,7 +40,8 @@ gfx942's wgrad list is the catalog of the packaged ``hipkernel:Gfx942ConvWgradAo
 engine, and its instances launch as that engine's adapter
 (:mod:`builders.common.convolution_backward_filter_gfx942`) plans them, a test
 pinning the two together: admission adds the bounds of the engine's 32-bit
-launch (:func:`gfx942_wgrad_launch_reason`); the split-K degree comes from
+launch (:func:`gfx942_wgrad_launch_reason`) and its long-reduction numerics rule
+(:func:`gfx942_wgrad_refused_on_long_reduction`); the split-K degree comes from
 :func:`resolve_wgrad_split_k`, under which gfx942's CK formula can resolve a
 two-stage instance to degree 1, still launched through its scratch; Stage 2 is
 ``direct_wgrad_ws_reduce``
@@ -222,6 +223,7 @@ __all__ = [
     "dispatch_conv_grouped_all",
     "format_instance_list",
     "gfx942_wgrad_launch_reason",
+    "gfx942_wgrad_refused_on_long_reduction",
     "implicit_wgrad_grid",
     "instance_list_is_set",
     "iter_dispatch_conv_grouped_all",
@@ -767,6 +769,15 @@ def _offers(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
                 if _is_gfx942_wgrad(identity):
                     return False, f"two-stage wgrad: {e}"
                 return False, str(e)
+            # The packaged engine's candidate filter drops these on numerics
+            # grounds: the binary runs, its dW can miss the 16-bit tolerance.
+            if _is_gfx942_wgrad(identity) and gfx942_wgrad_refused_on_long_reduction(
+                identity, _conv_problem(req)
+            ):
+                return False, (
+                    "the gfx942 long-reduction numerics rule offers another "
+                    "accumulator form at this N * Ho * Wo"
+                )
             grid_why = grid_reason(
                 _wgrad_implicit_grid(identity, req),
                 math.prod(_instance_block(identity)),
@@ -1249,7 +1260,8 @@ def _sub_gemms(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple:
 #: (N * Ho * Wo) in fp32 before adding it into the workspace. On a long reduction a dW
 #: element near zero is the difference of running sums far larger than itself, and a long
 #: slice rounds them past the 16-bit tolerance of a float64 reference. Measured on gfx942:
-#: slices of at most this many reduction rows keep every such element in tolerance ...
+#: slices of at most this many reduction rows leave a passing candidate on every validated
+#: problem (not every kernel passes; the packaged engine refuses the rest per problem) ...
 GFX942_TWO_STAGE_NUMERICS_CHAIN = 2048
 #: ... up to this many slices (more slices add their own rounding in the workspace).
 GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K = 1024
@@ -1270,23 +1282,38 @@ def gfx942_two_stage_numerics_floor(problem: ConvProblem) -> int:
 #: The long-reduction numerics rule of the gfx942 wgrad engine
 #: (``wgrad::refusedOnLongReduction`` of its native pack). On a long reduction
 #: (N * Ho * Wo) a dW element near zero can land outside the strict 16-bit tolerance of a
-#: float64 reference whatever the accumulation order, and the (problem, kernel) pairs that do
-#: change with the input data, so beyond these lengths the engine does not offer the kernels
-#: that sum the reduction in one chain (single-stage instances; every measured failure starts
-#: at 73728 terms). Two-stage instances are bounded by the numerics floor instead.
+#: float64 reference, and the (problem, kernel) pairs that do change with the input data,
+#: so beyond these lengths the engine does not offer the kernels that sum the reduction in
+#: one f32 chain (single-stage instances; every measured failure starts at 73728 terms)
+#: nor, from :data:`GFX942_ACC_F64_REDUCTION` on, any two-stage instance whose slices sum
+#: in f32 (measured failures on every such kernel of the 4718592-term reductions, and
+#: kernels within a few percent of the tolerance on 4194304 and 7372800). From that length
+#: on only the f64-accumulator instances (``acc_f64``) serve, and, slower, they are
+#: offered nowhere else.
+#:
+#: Only the implicit-GEMM half of the engine's rule is mirrored. Its other half
+#: (``wgrad::nativeRefusedOnLongReduction``) covers the native NCHW dense kernels, which
+#: this dispatcher neither registers nor offers (``ConvGroupedRequest`` is NHWC only), so
+#: it has no Python counterpart.
 GFX942_SINGLE_STAGE_NUMERICS_REDUCTION = 49152
+GFX942_ACC_F64_REDUCTION = 2097152
 
 
 def gfx942_wgrad_refused_on_long_reduction(
     identity: KernelIdentity, problem: ConvProblem
 ) -> bool:
     """Whether the gfx942 wgrad engine refuses the implicit-GEMM ``identity`` on
-    ``problem``'s long reduction (see :data:`GFX942_SINGLE_STAGE_NUMERICS_REDUCTION`).
+    ``problem``'s reduction (see :data:`GFX942_SINGLE_STAGE_NUMERICS_REDUCTION`): an
+    f64-accumulator instance below :data:`GFX942_ACC_F64_REDUCTION`, a single-stage one
+    from the single-stage limit, and a two-stage one with f32 slice sums from the f64
+    limit.
     """
     reduction = problem.N * (problem.Do or 1) * problem.Ho * problem.Wo
-    return (
-        not identity.two_stage and reduction >= GFX942_SINGLE_STAGE_NUMERICS_REDUCTION
-    )
+    if identity.acc_f64:
+        return reduction < GFX942_ACC_F64_REDUCTION
+    if not identity.two_stage:
+        return reduction >= GFX942_SINGLE_STAGE_NUMERICS_REDUCTION
+    return reduction >= GFX942_ACC_F64_REDUCTION
 
 
 def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int:
@@ -1334,7 +1361,9 @@ def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int
         epilogue=None if identity.two_stage else identity.epilogue,
         allow_unsplit=not identity.two_stage,
     )
-    if not identity.two_stage:
+    if not identity.two_stage or identity.acc_f64:
+        # An f64-accumulator instance rounds each slice's sum to f32 once, so the
+        # length of a slice does not bound its error: no numerics floor.
         return resolved.split_k
     # A long reduction runs at least at the numerics floor, within the grid's z budget.
     from kernels.common.conv_split_k import MAX_GRID_DIM_Z

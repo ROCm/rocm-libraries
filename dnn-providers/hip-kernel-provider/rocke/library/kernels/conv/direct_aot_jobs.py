@@ -6502,6 +6502,21 @@ def _knob_grid(
 FWD_FLEX_WT_XT8 = True
 
 
+# Per-(arch, dtype) widening of the dense forward kernel's scheduling knobs
+# (workgroup swizzle group, iglp_opt level, waves_per_eu hint) beyond the
+# default ``nongrouped_knobs`` axes (8, 0, None / 3). gfx942 bf16 (eight XCDs
+# of 38 CUs) favours narrower workgroup groups than the default of eight on the
+# dense 3x3 layers; fp16 gains nothing there, so its grid stays the default.
+# The values are knobs of the existing emitter, not new code.
+NONGROUPED_ARCH_KNOB_AXES: Dict[Tuple[str, str], Dict[str, tuple]] = {
+    ("gfx942", "bf16"): {
+        "swizzle_wgm": (8, 2, 4),
+        "iglp": (0, 2),
+        "waves_per_eu": (None, 3, 2),
+    },
+}
+
+
 def _knob_grid_base(
     variant: str, arch: str, dtype: str, caps: Optional[DirectCaps] = None
 ) -> Iterator[dict]:
@@ -6512,7 +6527,9 @@ def _knob_grid_base(
         )
 
         # Every width (no Wo to pick from): plan_for keeps those that fit.
-        yield from nongrouped_knobs(arch, dtype)
+        yield from nongrouped_knobs(
+            arch, dtype, **NONGROUPED_ARCH_KNOB_AXES.get((arch, dtype), {})
+        )
         # The split-C rows serve small images with many channels; the dilated
         # rows (DeepLab-style, large maps) never need them.
         if caps is None or (caps.dil_h, caps.dil_w) == (1, 1):

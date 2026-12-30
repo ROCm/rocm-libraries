@@ -557,7 +557,13 @@ _GENERATED_SELECTIONS = ["make_gfx942_conv_wgrad_aot_config"]
 #: trained on, keyed by tool: the reason names the pending retrain. The catalog check
 #: is a strict xfail for these, so it turns red again the moment the retrain lands
 #: (drop the entry then) and the ranker is never silently taken as current.
-_PENDING_RETRAIN: dict[str, str] = {}
+_PENDING_RETRAIN = {
+    "make_gfx942_conv_wgrad_aot_config": (
+        "the gfx942 wgrad ranker was trained before the transpose-pack (kgroup) and the "
+        "f64-accumulator (acc_f64) kernels joined the catalog; it is retrained on the "
+        "catalog with them, and TRAINED_CATALOG_SHA256 re-recorded, in a follow-up"
+    ),
+}
 
 
 @pytest.mark.parametrize("tool_name", _GENERATED_SELECTIONS)

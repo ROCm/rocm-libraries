@@ -447,6 +447,8 @@ class TestTapOuterKIdentity(unittest.TestCase):
             "halo_max_wo",
             "split_k_cluster",
             "out_nchw",
+            "kgroup",
+            "acc_f64",
         ):
             del fields[name]
         del fields["streamk"], fields["streamk_reduction"]

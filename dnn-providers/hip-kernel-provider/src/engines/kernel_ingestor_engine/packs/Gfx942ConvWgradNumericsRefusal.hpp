@@ -18,10 +18,12 @@
 namespace hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad_numerics_refusal
 {
 
-/// Correctness refusal of the gfx942 16-bit wgrad pack. Every instance accumulates dW in
-/// fp32, but on a long reduction (N * Ho * Wo) the running sums of a dW element near zero
-/// grow far past its value, so the rounding of any fp32 accumulation order can land that
-/// element outside the 16-bit tolerance of a float64 reference. Which kernels miss it
+/// Correctness refusal of the gfx942 16-bit wgrad pack. Every instance sums its share of
+/// the reduction (N * Ho * Wo) in fp32 (a single-stage split-K instance then adds each
+/// split's partial sums into the 16-bit dW, see usesPacked16BitAtomic), but on a long
+/// reduction the running sums of a dW element near zero grow far past its value, so the
+/// rounding of any accumulation order can land that element outside the 16-bit tolerance
+/// of a float64 reference. Which kernels miss it
 /// depends on their accumulation order, so the refusal is per problem and kernel:
 /// Gfx942ConvWgradNumericsRefusalIds.inc lists {"problem key", "kernel id"} pairs measured
 /// to miss that tolerance, or to pass it with too small a margin, on the validation input.

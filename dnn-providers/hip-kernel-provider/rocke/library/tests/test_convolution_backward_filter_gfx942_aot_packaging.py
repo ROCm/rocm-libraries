@@ -236,6 +236,16 @@ _SHAPES = {
 _SHAPES_BF16 = {f"{name}_bf16": replace(p, dtype="bf16") for name, p in _SHAPES.items()}
 
 
+def _offered(ident, plan, problem: Gfx942ConvWgradProblem) -> bool:
+    """Whether the engine offers the instance ``plan`` launches: the plan is what
+    the native pack's instancePlan resolves, and the pack's candidate filter then
+    drops what the long-reduction numerics rule refuses."""
+    return plan is not None and (
+        ident.is_direct
+        or not gc.gfx942_wgrad_refused_on_long_reduction(ident, problem.to_problem())
+    )
+
+
 def _req(problem: Gfx942ConvWgradProblem) -> ConvGroupedRequest:
     return ConvGroupedRequest(
         N=problem.N,
@@ -269,7 +279,7 @@ _PAST_I32_SHAPES = {
 )
 def test_the_plan_serves_exactly_rockes_offer(catalog, shape):
     """The dispatcher's own offer (``_admits``) is the ground truth, two-stage
-    instances and the 32-bit launch bounds included."""
+    instances, the 32-bit launch bounds and the long-reduction rule included."""
     problem = {**_SHAPES, **_SHAPES_BF16, **_PAST_I32_SHAPES}[shape]
     req = _req(problem)
     served_families = set()
@@ -278,7 +288,11 @@ def test_the_plan_serves_exactly_rockes_offer(catalog, shape):
             continue
         admits, why_admits = gc._admits(ident, req)
         plan, why_plan = gfx942_conv_wgrad_aot_plan(spec, problem)
-        assert (plan is not None) == admits, (ident.label(), why_admits, why_plan)
+        assert _offered(ident, plan, problem) == admits, (
+            ident.label(),
+            why_admits,
+            why_plan,
+        )
         if plan is not None:
             served_families.add(ident.algorithm)
     # Not every family necessarily reaches every shape; the parametrized set
@@ -670,8 +684,12 @@ def test_two_stage_plans_match_the_dispatcher(shape):
         spec = _spec(ident)
         plan, why = gfx942_conv_wgrad_aot_plan(spec, problem)
         admits, why_admits = gc._admits(ident, req)
-        assert (plan is not None) == admits, (ident.label(), why, why_admits)
-        if plan is None:
+        assert _offered(ident, plan, problem) == admits, (
+            ident.label(),
+            why,
+            why_admits,
+        )
+        if not admits:
             continue
         theirs = gc.launch_plan_for(req, inst)
         assert plan.split_k == theirs.split_k >= 2
@@ -715,7 +733,11 @@ def test_two_stage_follows_the_dispatcher_where_k_is_one_tile(catalog):
             continue
         admits, why_admits = gc._admits(ident, req)
         plan, why = gfx942_conv_wgrad_aot_plan(spec, problem)
-        assert (plan is not None) == admits, (ident.label(), why_admits, why)
+        assert _offered(ident, plan, problem) == admits, (
+            ident.label(),
+            why_admits,
+            why,
+        )
         if plan is not None:
             assert plan.split_k == gc._wgrad_split_k(ident, req), ident.label()
         assert gfx942_conv_wgrad_aot_serves(spec, problem) == (
@@ -1079,12 +1101,13 @@ def test_the_gfx942_two_stage_numerics_floor_counts_a_3d_depth():
     assert gc.gfx942_two_stage_numerics_floor(deep) == 3
 
 
-def test_the_gfx942_long_reduction_rule_refuses_single_stage_instances():
+def test_the_gfx942_long_reduction_rule_refuses_single_stage_then_f32_two_stage():
     """``gfx942_wgrad_refused_on_long_reduction`` mirrors the C++ rule
     (Gfx942ConvWgradGeometry.hpp's refusedOnLongReduction): a single-stage
     implicit-GEMM instance is refused from GFX942_SINGLE_STAGE_NUMERICS_REDUCTION
-    terms of N * Ho * Wo on (every measured failure starts at 73728); a two-stage
-    one is left to the numerics floor."""
+    terms of N * Ho * Wo on (every measured failure starts at 73728), a two-stage
+    one with f32 slice sums from GFX942_ACC_F64_REDUCTION on; below that the
+    numerics floor bounds it."""
     from kernels.common.conv_implicit_gemm import ConvProblem
 
     base = dict(
@@ -1122,5 +1145,6 @@ def test_the_gfx942_long_reduction_rule_refuses_single_stage_instances():
     assert not gc.gfx942_wgrad_refused_on_long_reduction(single, short)
     assert gc.gfx942_wgrad_refused_on_long_reduction(single, long)
     assert gc.gfx942_wgrad_refused_on_long_reduction(single, huge)
-    for p in (short, long, huge):
+    for p in (short, long):
         assert not gc.gfx942_wgrad_refused_on_long_reduction(two_stage, p)
+    assert gc.gfx942_wgrad_refused_on_long_reduction(two_stage, huge)
