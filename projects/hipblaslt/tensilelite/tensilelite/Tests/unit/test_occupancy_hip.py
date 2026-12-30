@@ -10,7 +10,6 @@ Requires hip-python and a GPU (skip otherwise).
 """
 
 import os
-import shutil
 import subprocess
 import tempfile
 from math import ceil
@@ -30,6 +29,7 @@ from occupancy_hip_testutil import _hip, _hip_check
 from rocisa import rocIsa
 from tensilelite.Common.Architectures import gfxToIsa
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+from toolchain_test_helpers import cxx_compiler
 
 
 # ── rocisa helpers ──────────────────────────────────────────────────────────────
@@ -38,12 +38,7 @@ def _init_rocisa(gfx: str):
     """Initialise the rocisa singleton for *gfx* and return the instance."""
     ri = rocIsa.getInstance()
     isa = gfxToIsa(gfx)
-    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
-    search_path = os.pathsep.join([
-        os.path.join(rocm_path, "bin"),
-        os.path.join(rocm_path, "lib", "llvm", "bin"),
-    ])
-    asmpath = shutil.which("amdclang++", path=search_path) or "/usr/bin/amdclang++"
+    asmpath = cxx_compiler()
     ri.init(isa, asmpath)
     ri.setKernel(isa, 64)
     return ri
@@ -153,12 +148,7 @@ amdhsa.kernels:
 
 def _assemble_to_co(gfx: str, asm_source: str, output_path: str) -> None:
     """Assemble *asm_source* to a code object at *output_path*."""
-    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
-    search_path = os.pathsep.join([
-        os.path.join(rocm_path, "bin"),
-        os.path.join(rocm_path, "lib", "llvm", "bin"),
-    ])
-    amdclang = shutil.which("amdclang++", path=search_path) or "/usr/bin/amdclang++"
+    amdclang = cxx_compiler()
 
     with tempfile.NamedTemporaryFile(suffix=".s", mode="w", delete=False) as f:
         f.write(asm_source)

@@ -14,7 +14,6 @@
 ################################################################################
 
 import os
-import shutil
 import sys
 
 import pytest
@@ -30,9 +29,10 @@ WAVESIZE_32 = 32
 def _init_rocisa_gfx1250():
     from rocisa import rocIsa
     from tensilelite.Common.Architectures import gfxToIsa
+    from toolchain_test_helpers import cxx_compiler
     ri = rocIsa.getInstance()
     isa = gfxToIsa("gfx1250")
-    asmpath = shutil.which('amdclang++') or '/usr/bin/amdclang++'
+    asmpath = cxx_compiler()
     ri.init(isa, asmpath)
     ri.setKernel(isa, WAVESIZE_32)
 

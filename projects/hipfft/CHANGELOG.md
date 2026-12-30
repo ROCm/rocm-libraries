@@ -5,6 +5,11 @@ Documentation for hipFFT is available at
 
 ## (Unreleased) hipFFT 1.0.29
 
+### Changed
+
+* `hipfftXtSetWorkArea` is now declared in `hipfftXt.h`, where it belongs. The declaration remains in `hipfft.h` for compatibility, is hidden from the documentation, and will be removed in a future release. Code that uses it must include 
+  `hipfftXt.h`.
+
 ### Resolved issues
 
 * `hipfftCreate` no longer leaks the plan it allocates when it fails.

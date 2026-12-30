@@ -292,6 +292,47 @@ TEST_F(RemoveDscntPassTest, RemoveCommentIncludesKeepValueWhenNoTightenNeeded) {
     EXPECT_TRUE(hasTextblockContaining("remove dscnt: keep=2 dscnt is removed"));
 }
 
+// A branch in the coin 1 copy of a WmmaHiPrecPhase loop jumps over the block with the full wait.
+// The scan follows program order and would credit that wait to the join, so it leaves the copy
+// alone. The original loop behind it is still scanned.
+TEST_F(RemoveDscntPassTest, KeepsWaitsOfThePhaseCloneJoin) {
+    auto branch = [&](const char* target) {
+        AsmIRBuilder builder(*bb, kArch);
+        StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::s_cbranch_scc1, kArch));
+        inst->addSrcReg(StinkyRegister(std::string(target)));
+        inst->addModifier<LabelData>(LabelData{target});
+    };
+    bb = func->createBasicBlock("label_WmmaHiPrecPhase_0_dispatch");
+    branch("label_LoopBeginL");
+
+    BasicBlock* head = func->createBasicBlock("label_WmmaHiPrecPhase_0_label_LoopBeginL");
+    bb = head;
+    addDsLoad(/*destReg=*/8);
+    addWmmaWithSrcV8();
+    addDsLoad(/*destReg=*/20);
+    branch("label_WmmaHiPrecPhase_0_label_join");
+    bb = func->createBasicBlock("skipped");
+    addWaitDscnt(/*keep=*/0);
+    BasicBlock* join = func->createBasicBlock("label_WmmaHiPrecPhase_0_label_join");
+    bb = join;
+    addWaitDscnt(/*keep=*/0);
+
+    BasicBlock* original = func->createBasicBlock("label_LoopBeginL");
+    bb = original;
+    addDsLoad(/*destReg=*/8);
+    addWmmaWithSrcV8();
+    addWaitDscnt(/*keep=*/1);
+    addDsLoad(/*destReg=*/20);
+    addWaitDscnt(/*keep=*/2);
+
+    runPass();
+
+    bb = join;
+    EXPECT_EQ(countOpcode(GFX::s_wait_dscnt), 1) << "the skip path needs this wait";
+    bb = original;
+    EXPECT_EQ(countOpcode(GFX::s_wait_dscnt), 1) << "the original loop is still pruned";
+}
+
 TEST_F(RemoveDscntPassTest, bigBlockPattern100) {
     expectBigBlockPatternTransitions(/*dsProximityThreshold=*/100,
                                      {"3->3", "2->2", "1->1", "0->0"});

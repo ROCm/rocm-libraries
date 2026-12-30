@@ -326,19 +326,6 @@ inline int wmmaDstVgprs(const StinkyInstruction& inst) {
     return 0;
 }
 
-// EXEC writes invalidate any non-zero VA_VDST wait (skipped VALUs don't bump
-// the HW counter). Covers explicit destination and implicit destination via
-// HW flag.
-inline bool writesExec(const StinkyInstruction& inst) {
-    if (inst.is(InstFlag::IF_ImplicitWriteEXEC)) return true;
-    for (const auto& d : inst.getDestRegs()) {
-        if (d.dataType != StinkyRegister::Type::Register) continue;
-        RegType t = d.reg.type;
-        if (t == RegType::EXEC || t == RegType::EXEC_LO || t == RegType::EXEC_HI) return true;
-    }
-    return false;
-}
-
 inline bool isWaitAluInst(const StinkyInstruction& inst) {
     return inst.getUnifiedOpcode() == GFX::s_wait_alu;
 }

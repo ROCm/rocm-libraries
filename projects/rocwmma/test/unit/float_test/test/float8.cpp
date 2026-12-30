@@ -998,6 +998,75 @@ TEST_F(Float8Test, ComparisonGreaterThanOrEqualE5M2Fnuz)
     EXPECT_TRUE(a >= c);
 }
 
+// --- Comparison truth tables ---
+// Every operator must give the same result as comparing the float values,
+// for every pair of encodings. This covers NaN (never equal, not even to
+// itself) and +0 == -0.
+template <typename T, typename MakeT>
+void checkComparisonTruthTable(MakeT make)
+{
+    int failures = 0;
+    for(int i = 0; i < 256; ++i)
+    {
+        for(int j = 0; j < 256; ++j)
+        {
+            T     a  = make(static_cast<__hip_fp8_storage_t>(i));
+            T     b  = make(static_cast<__hip_fp8_storage_t>(j));
+            float fa = static_cast<float>(a);
+            float fb = static_cast<float>(b);
+
+            bool ok = ((a == b) == (fa == fb)) && ((a != b) == (fa != fb)) && ((a < b) == (fa < fb))
+                      && ((a <= b) == (fa <= fb)) && ((a > b) == (fa > fb))
+                      && ((a >= b) == (fa >= fb));
+            if(!ok && failures++ < 8)
+            {
+                ADD_FAILURE() << std::hex << "a=0x" << i << " b=0x" << j << " (" << fa << ", " << fb
+                              << ")";
+            }
+        }
+    }
+    EXPECT_EQ(failures, 0);
+}
+
+TEST_F(Float8Test, ComparisonTruthTableE4M3)
+{
+    checkComparisonTruthTable<hip_fp8_e4m3>(make_hip_fp8_e4m3_from_bits);
+
+    // NaN is not equal to itself, and +0 == -0
+    auto nan = make_hip_fp8_e4m3_from_bits(0x7F);
+    EXPECT_FALSE(nan == nan);
+    EXPECT_TRUE(nan != nan);
+    EXPECT_TRUE(make_hip_fp8_e4m3_from_bits(0x00) == make_hip_fp8_e4m3_from_bits(0x80));
+}
+
+TEST_F(Float8Test, ComparisonTruthTableE5M2)
+{
+    checkComparisonTruthTable<hip_fp8_e5m2>(make_hip_fp8_e5m2_from_bits);
+
+    auto nan = make_hip_fp8_e5m2_from_bits(0x7E);
+    EXPECT_FALSE(nan == nan);
+    EXPECT_TRUE(nan != nan);
+    EXPECT_TRUE(make_hip_fp8_e5m2_from_bits(0x00) == make_hip_fp8_e5m2_from_bits(0x80));
+}
+
+TEST_F(Float8Test, ComparisonTruthTableE4M3Fnuz)
+{
+    checkComparisonTruthTable<hip_fp8_e4m3_fnuz>(make_hip_fp8_e4m3_fnuz_from_bits);
+
+    auto nan = make_hip_fp8_e4m3_fnuz_from_bits(0x80);
+    EXPECT_FALSE(nan == nan);
+    EXPECT_TRUE(nan != nan);
+}
+
+TEST_F(Float8Test, ComparisonTruthTableE5M2Fnuz)
+{
+    checkComparisonTruthTable<hip_fp8_e5m2_fnuz>(make_hip_fp8_e5m2_fnuz_from_bits);
+
+    auto nan = make_hip_fp8_e5m2_fnuz_from_bits(0x80);
+    EXPECT_FALSE(nan == nan);
+    EXPECT_TRUE(nan != nan);
+}
+
 // --- Tests for Numeric Limits (hip_fp8_e4m3) ---
 TEST_F(Float8Test, NumericLimitsE4M3)
 {
@@ -1007,8 +1076,8 @@ TEST_F(Float8Test, NumericLimitsE4M3)
     EXPECT_FALSE(NL::is_integer);
     EXPECT_FALSE(NL::has_infinity);
     EXPECT_TRUE(NL::has_quiet_NaN);
-    EXPECT_TRUE(NL::has_signaling_NaN);
-    EXPECT_TRUE(NL::has_denorm);
+    EXPECT_FALSE(NL::has_signaling_NaN);
+    EXPECT_EQ(NL::has_denorm, ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE::denorm_present);
     EXPECT_TRUE(NL::has_denorm_loss);
     EXPECT_EQ(NL::round_style, ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE::round_to_nearest);
     EXPECT_FALSE(NL::is_iec559);
@@ -1020,7 +1089,7 @@ TEST_F(Float8Test, NumericLimitsE4M3)
     EXPECT_EQ(NL::radix, 2);
     EXPECT_EQ(NL::min_exponent, -5);
     EXPECT_EQ(NL::min_exponent10, -1);
-    EXPECT_EQ(NL::max_exponent, 8);
+    EXPECT_EQ(NL::max_exponent, 9);
     EXPECT_EQ(NL::max_exponent10, 2);
     EXPECT_FALSE(NL::traps);
     EXPECT_FALSE(NL::tinyness_before);
@@ -1031,6 +1100,7 @@ TEST_F(Float8Test, NumericLimitsE4M3)
     EXPECT_EQ(NL::max().__x, 0x7E);
     EXPECT_EQ(NL::epsilon().__x, 0x20);
     EXPECT_EQ(NL::round_error().__x, 0x30);
+    EXPECT_EQ(NL::infinity().__x, 0x00); // No infinity: T()
     EXPECT_EQ(NL::quiet_NaN().__x, 0x7F);
     EXPECT_EQ(NL::signaling_NaN().__x, 0x7F);
     EXPECT_EQ(NL::denorm_min().__x, 0x01);
@@ -1046,7 +1116,7 @@ TEST_F(Float8Test, NumericLimitsE5M2)
     EXPECT_TRUE(NL::has_infinity);
     EXPECT_TRUE(NL::has_quiet_NaN);
     EXPECT_TRUE(NL::has_signaling_NaN);
-    EXPECT_TRUE(NL::has_denorm);
+    EXPECT_EQ(NL::has_denorm, ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE::denorm_present);
     EXPECT_TRUE(NL::has_denorm_loss);
     EXPECT_EQ(NL::round_style, ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE::round_to_nearest);
     EXPECT_FALSE(NL::is_iec559);
@@ -1071,7 +1141,7 @@ TEST_F(Float8Test, NumericLimitsE5M2)
     EXPECT_EQ(NL::round_error().__x, 0x38);
     EXPECT_EQ(NL::infinity().__x, 0x7C);
     EXPECT_EQ(NL::quiet_NaN().__x, 0x7F);
-    EXPECT_EQ(NL::signaling_NaN().__x, 0x7F);
+    EXPECT_EQ(NL::signaling_NaN().__x, 0x7D);
     EXPECT_EQ(NL::denorm_min().__x, 0x01);
 }
 
@@ -1082,11 +1152,14 @@ TEST_F(Float8Test, NumericLimitsE4M3Fnuz)
 
     // Test specific values using their bit representations
     EXPECT_EQ(NL::epsilon().__x, static_cast<uint8_t>(0x28));
-    // FNUZ types might have infinity/NaN represented differently (often 0x80 for NaN/Inf)
-    EXPECT_EQ(NL::infinity().__x, static_cast<uint8_t>(0x80));
+    // FNUZ types have no infinity: infinity() returns T()
+    EXPECT_FALSE(NL::has_infinity);
+    EXPECT_FALSE(NL::has_signaling_NaN);
+    EXPECT_EQ(NL::infinity().__x, static_cast<uint8_t>(0x00));
     EXPECT_EQ(NL::lowest().__x, static_cast<uint8_t>(0xFF));
     EXPECT_EQ(NL::max().__x, static_cast<uint8_t>(0x7F));
-    EXPECT_EQ(NL::min().__x, static_cast<uint8_t>(0x01));
+    EXPECT_EQ(NL::min().__x, static_cast<uint8_t>(0x08));
+    EXPECT_EQ(NL::denorm_min().__x, static_cast<uint8_t>(0x01));
     EXPECT_EQ(NL::quiet_NaN().__x, static_cast<uint8_t>(0x80));
     EXPECT_EQ(NL::signaling_NaN().__x, static_cast<uint8_t>(0x80));
 }
@@ -1098,10 +1171,13 @@ TEST_F(Float8Test, NumericLimitsE5M2Fnuz)
 
     // Test specific values using their bit representations
     EXPECT_EQ(NL::epsilon().__x, static_cast<uint8_t>(0x38));
-    EXPECT_EQ(NL::infinity().__x, static_cast<uint8_t>(0x80));
+    EXPECT_FALSE(NL::has_infinity);
+    EXPECT_FALSE(NL::has_signaling_NaN);
+    EXPECT_EQ(NL::infinity().__x, static_cast<uint8_t>(0x00));
     EXPECT_EQ(NL::lowest().__x, static_cast<uint8_t>(0xFF));
     EXPECT_EQ(NL::max().__x, static_cast<uint8_t>(0x7F));
-    EXPECT_EQ(NL::min().__x, static_cast<uint8_t>(0x01));
+    EXPECT_EQ(NL::min().__x, static_cast<uint8_t>(0x04));
+    EXPECT_EQ(NL::denorm_min().__x, static_cast<uint8_t>(0x01));
     EXPECT_EQ(NL::quiet_NaN().__x, static_cast<uint8_t>(0x80));
     EXPECT_EQ(NL::signaling_NaN().__x, static_cast<uint8_t>(0x80));
 }

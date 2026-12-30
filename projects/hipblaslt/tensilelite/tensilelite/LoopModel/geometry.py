@@ -34,10 +34,12 @@ class TransferCoverage:
         return self._tile_axis
 
     def carrier_of(self, term: int, env=None) -> int:
-        return self.carrier.evaluate({**dict(env or {}), self._tile_axis: term})
+        bound = {self._tile_axis: term} if not env else {**dict(env), self._tile_axis: term}
+        return self.carrier.evaluate(bound)
 
     def slot_of(self, term: int, env=None) -> int:
-        return self.slot.evaluate({**dict(env or {}), self._tile_axis: term})
+        bound = {self._tile_axis: term} if not env else {**dict(env), self._tile_axis: term}
+        return self.slot.evaluate(bound)
 
     def group(self, term: int, extent: int, env=None) -> tuple:
         base = dict(env or {})
@@ -86,13 +88,7 @@ def broadcast_axes(theta, operand) -> set:
 
 
 def coverage_candidate_axes(theta, operand):
-    bcast = broadcast_axes(theta, operand)
-    summation = {axis.name for axis in summation_axes(theta)}
-    return [
-        (axis.name, max(1, int(axis.extent.constant_value)))
-        for axis in theta.inner_axes()
-        if axis.name not in bcast and axis.name not in summation
-    ]
+    return list(theta.geometry(operand).coverage_candidates)
 
 
 def derive_transfer_coverage(movement):
@@ -393,8 +389,14 @@ def read_merge(theta, operand) -> int:
     coverage = getattr(hop, "coverage", None) if hop is not None else None
     if coverage is None:
         return 1
+    key = (operand.name, coverage)
+    cached = theta._read_merge.get(key)
+    if cached is not None:
+        return cached
     total = product(extent for _name, extent in coverage_candidate_axes(theta, operand))
-    return max(1, len(coverage.group(0, max(1, total))))
+    value = max(1, len(coverage.group(0, max(1, total))))
+    theta._read_merge[key] = value
+    return value
 
 
 def carrier_of_tile(theta, operand, flat) -> int:
@@ -1028,12 +1030,7 @@ def recast_count(elems: int, scale: int) -> int:
 
 def summation_axes(theta):
     """The axes the output is not present on: the summation (K) axes."""
-    on_output = set()
-    for operand in theta.output_operands():
-        on_output.update(axis.name for axis in presence_axes(theta, operand))
-    served_by_waves = theta.wave_served_axes()
-    return [axis for axis in theta.inner_axes()
-            if axis.name not in on_output and axis.name not in served_by_waves]
+    return list(theta._summation_axes)
 
 
 def summation_names(theta):

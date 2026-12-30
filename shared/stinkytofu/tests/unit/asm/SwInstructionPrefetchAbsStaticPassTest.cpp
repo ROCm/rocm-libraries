@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "TestHelpers.hpp"
+#include "stinkytofu/Config/Config.h"
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
@@ -456,6 +457,38 @@ TEST_F(SwInstructionPrefetchAbsStaticPassTest, AboveP0_BurstFollowsEntryPrologue
     EXPECT_EQ(head[3], GFX::LABEL) << "burst site label must follow the prologue";
     EXPECT_TRUE(hasLabel(*bb, kSwPrefetchAbsSiteLabel));
 }
+
+// getGfxArchID(12, 5, 1) asserts in a build without Gfx1251.
+#ifdef STINKYTOFU_ARCH_GFX1251
+// gfx1251 shares the gfx1250 pipeline, so it gets the same prologue and the burst follows it.
+TEST_F(SwInstructionPrefetchAbsStaticPassTest, AboveP0_BurstFollowsEntryPrologue_Gfx1251) {
+    arch = getGfxArchID(12, 5, 1);
+    setFunctionArch(*func, arch);
+    gemmConfig.arch = {12, 5, 1};
+    buildAboveP0Kernel(bb, arch);
+
+    PassManager pm;
+    registerAllAnalyses(pm.getAnalysisManager());
+    pm.setGemmTileConfig(gemmConfig);
+    pm.addPass(createInsertInitialUnclausedVmemPass());
+    pm.addPass(createSwInstructionPrefetchAbsStaticPass(64));
+    pm.run(*func);
+
+    ASSERT_EQ(countSPrefetchInst(*func), 1);
+
+    std::vector<uint16_t> head;
+    for (auto it = bb->begin(); it != bb->end() && head.size() < 4; ++it) {
+        const IRBase* n = it.getNodePtr();
+        if (n->getType() != IRBase::IRType::StinkyTofu) continue;
+        head.push_back(cast<StinkyInstruction>(n)->getUnifiedOpcode());
+    }
+    ASSERT_EQ(head.size(), 4u);
+    EXPECT_EQ(head[0], GFX::s_mov_b64);
+    EXPECT_EQ(head[1], GFX::v_nop);
+    EXPECT_EQ(head[2], GFX::global_prefetch_b8);
+    EXPECT_EQ(head[3], GFX::LABEL) << "burst site label must follow the prologue";
+}
+#endif  // STINKYTOFU_ARCH_GFX1251
 
 // ---------------------------------------------------------------------------
 // Debug output
