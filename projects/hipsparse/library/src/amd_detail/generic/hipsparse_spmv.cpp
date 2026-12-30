@@ -226,6 +226,12 @@ hipsparseStatus_t hipsparseSpMV_preprocess(hipsparseHandle_t           handle,
         return HIPSPARSE_STATUS_SUCCESS;
     }
 
+    // The analysis buffer size is only known after hipsparseSpMV_bufferSize
+    if(!entry->is_buffer_size_called)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     // rocsparse_v2_spmv rejects a non-null buffer with a zero size
     void* analysis_buffer = (entry->buffer_size_stage_analysis > 0) ? externalBuffer : nullptr;
 
@@ -322,12 +328,6 @@ hipsparseStatus_t hipsparseSpMV(hipsparseHandle_t           handle,
         // entry that already exists or creating a fresh one if not.
         RETURN_IF_HIPSPARSE_ERROR(hipsparseSpMV_get_or_add_entry(
             handle, hip_spmv_descr, operation, spmv_alg, datatype, &entry));
-    }
-
-    if(entry->is_buffer_size_called && (entry->buffer_size_stage_analysis == 0)
-       && (externalBuffer != nullptr))
-    {
-        return HIPSPARSE_STATUS_INVALID_VALUE;
     }
 
     if(entry->is_stage_analysis_called == false)
