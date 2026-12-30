@@ -1485,6 +1485,9 @@ def _run_scalar(module, registers, max_steps=1_000_000):
         elif name == "SSExtI16toI32":
             low = value(params[1]) & 0xFFFF
             regs[params[0]] = (low - 0x10000 if low & 0x8000 else low) & _MASK
+        elif name == "SFf1B32":
+            source = value(params[1])
+            regs[params[0]] = ((source & -source).bit_length() - 1) & _MASK if source else _MASK
         else:
             a, b = value(params[1]), value(params[2])
             if name == "SAddU32":
@@ -1503,6 +1506,11 @@ def _run_scalar(module, registers, max_steps=1_000_000):
             elif name in ("SLShiftLeftB32", "SLShiftRightB32"):
                 result = (a << (b & 31) if name == "SLShiftLeftB32" else a >> (b & 31)) & _MASK
                 scc = int(result != 0)
+            elif name == "SAShiftRightI32":
+                result = (_signed(a) >> (b & 31)) & _MASK
+                scc = int(result != 0)
+            elif name == "SBfmB32":
+                result = (((1 << (a & 31)) - 1) << (b & 31)) & _MASK
             elif name in ("SMinU32", "SMaxU32"):
                 result = min(a, b) if name == "SMinU32" else max(a, b)
                 scc = int(result == a)
@@ -1559,6 +1567,7 @@ class _PeekWriter(PersistentKernelState):
 def _peekKernel(wgmxcc, rap=1):
     return {
         "ReuseAcrossPersistent": rap,
+        "UseSubtileImpl": False,
         "WorkGroupMappingXCC": wgmxcc,
         "ClusterDim": [1, 1],
         "WavefrontSize": 32,

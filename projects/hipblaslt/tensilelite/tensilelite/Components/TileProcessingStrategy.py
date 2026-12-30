@@ -7,10 +7,11 @@ from dataclasses import dataclass
 from typing import Optional
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import VMovB32, SBranch, SAndB32, SCSelectB32, SCBranchSCC0, SCmpEQU32, SMaxI32, SMovB32, SMulI32, SSubU32
+from rocisa.instruction import VMovB32, SBranch, SAndB32, SCSelectB32, SCBranchSCC0, SCBranchSCC1, SCmpEQU32, SCmpLtU32, SMaxI32, SMovB32, SMulI32, SSubU32
 from rocisa.functions import scalarStaticDivideAndRemainder, BranchIfNotZero
-from ..Common import persistentSpatialCluster
+from ..Common import clusterEnabled, persistentSpatialCluster
 from ..Component import Component
+from ..ExecutionPolicy import isPersistentDataParallel
 import abc
 from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 from .WorkAssignment import StaticPartition
@@ -76,6 +77,11 @@ class TileProcessingStrategy(Component):
             module.add(SMulI32(dst=sgpr(dstSgpr), src0=sgpr(dstSgpr), src1=sgpr('SizesFree+%u' % batchIdx), comment='totalTiles *= batch dim %u' % i))
         return module
 
+    def fusesTileMapWithWGM(self, kernel):
+        """True when tileIndexToWorkGroup only splits off the batch and leaves the in-batch tile index in
+        WorkGroup1 for DefaultWGM(tileInWg1=True), which then finishes the tile map together with WGM."""
+        return False
+
     def tileIndexToWorkGroup(self, writer, kernel, sTmp):
         module = Module('Persistent tileIndexToWorkGroup')
         module.addComment0('Map persistent tile index to wg0/1/2')
@@ -117,10 +123,41 @@ class DataParallel(TileProcessingStrategy):
             return ClusterTileMapping.blockCount(writer, kernel, dstSgpr, paddedPeers=True)
         return super().computeTotalTiles(writer, kernel, dstSgpr)
 
+    def fusesTileMapWithWGM(self, kernel):
+        # Between materializeTile and DefaultWGM, WorkGroup1 holds the in-batch tile index, not an N-tile,
+        # so nothing there may read it: GSU divides it at runtime, the space-filling walk and
+        # ReuseAcrossPersistent need the plain tile coordinates, and cluster kernels never run the
+        # work-group-unit WGM.
+        return (kernel["UseSubtileImpl"] and isPersistentDataParallel(kernel)
+                and not clusterEnabled(kernel["ClusterDim"]) and not kernel["SpaceFillingAlgo"]
+                and not kernel["ReuseAcrossPersistent"] and kernel["GlobalSplitU"] == 0)
+
     def tileIndexToWorkGroup(self, writer, kernel, sTmp):
         if persistentSpatialCluster(kernel):
             return ClusterTileMapping.materialize(writer, kernel, sTmp)
+        if self.fusesTileMapWithWGM(kernel):
+            return self.splitBatch(writer, sTmp)
         return super().tileIndexToWorkGroup(writer, kernel, sTmp)
+
+    def splitBatch(self, writer, sTmp):
+        """WorkGroup2 = batch of the tile in sTmp, WorkGroup1 = its index within the batch.
+
+        Batch 0 is every tile of a single-batch problem, so it skips the divide.
+        """
+        module = Module('Persistent splitBatch')
+        module.addComment0('Map persistent tile index to wg2 and the in-batch tile index in wg1')
+        module.add(SMulI32(dst=sgpr(sTmp + 1), src0=sgpr('NumWorkGroups0'), src1=sgpr('NumWorkGroups1'), comment='Tiles per batch'))
+        module.add(SCmpLtU32(src0=sgpr(sTmp), src1=sgpr(sTmp + 1), comment='Tile is in batch 0'))
+        module.add(SMovB32(dst=sgpr('WorkGroup1'), src=sgpr(sTmp), comment='In-batch tile index'))
+        module.add(SMovB32(dst=sgpr('WorkGroup2'), src=0, comment='Batch 0'))
+        inBatch0 = Label(writer.labels.getNameInc('PersistentBatch0'), '')
+        module.add(SCBranchSCC1(labelName=inBatch0.getLabelName()))
+        vTmp = writer.vgprPool.checkOut(2, 'udiv32')
+        module.add(udiv32('WorkGroup2', 'WorkGroup1', sTmp, sTmp + 1, vTmp, sTmp + 2, comment='TileID // tilesPerBatch'))
+        writer.vgprPool.checkIn(vTmp)
+        module.add(inBatch0)
+        module.addSpaceLine()
+        return module
 
     def skipPhantomTileStore(self, writer, kernel):
         return ClusterTileMapping.skipPhantomCompletion(writer, kernel)
@@ -158,7 +195,7 @@ class DataParallel(TileProcessingStrategy):
             writer.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
             module.add(SpaceFillingCurveWalk(writer, kernel, "WGM"))
         else:
-            module.add(DefaultWGM(writer, kernel, "WGM"))
+            module.add(DefaultWGM(writer, kernel, "WGM", tileInWg1=self.fusesTileMapWithWGM(kernel)))
         return module
 
     def calculateLoopNumIter(self, writer, kernel, loopCounterName, loopIdx, tmpSgprInfo):

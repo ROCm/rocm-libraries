@@ -5695,7 +5695,9 @@ class KernelWriterAssembly(KernelWriter):
       self.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
       module.add(SpaceFillingCurveWalk(self, kernel, sgprWGM))
     else:
-      module.add(DefaultWGM(self, kernel, sgprWGM))
+      # Ordinary (non-persistent) kernels have no tile-processing strategy.
+      fusedTileMap = isPersistent(kernel) and Component.TileProcessingStrategy.find(self).fusesTileMapWithWGM(kernel)
+      module.add(DefaultWGM(self, kernel, sgprWGM, tileInWg1=fusedTileMap))
 
     # Resolving &counter3 here makes the per-work-group tally in the epilogue a bare
     # atomic on a register pair rather than a kernarg load it has to wait on.

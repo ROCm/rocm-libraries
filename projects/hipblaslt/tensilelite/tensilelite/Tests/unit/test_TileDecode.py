@@ -113,7 +113,7 @@ class _Writer:
 
 def _kernel(persistent=True):
     return {"TileProcessingStrategy": "DataParallel" if persistent else "None",
-            "WorkAssignment": "StaticGrid", "WorkGroupMappingXCC": -1, "ClusterDim": [1, 1],
+            "WorkAssignment": "StaticGrid", "UseSubtileImpl": False, "WorkGroupMappingXCC": -1, "ClusterDim": [1, 1],
             "WavefrontSize": 32, "SpaceFillingAlgo": [], "PrefetchAcrossPersistent": 0}
 
 

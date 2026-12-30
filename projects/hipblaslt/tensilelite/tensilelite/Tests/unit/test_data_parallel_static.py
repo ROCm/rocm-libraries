@@ -672,6 +672,7 @@ def test_rap_tile_a_identity_reads_the_pending_tile_without_claiming_it(monkeypa
     kernel = _sk_common_kernel(dp_only=True)
     kernel.update({
         "WavefrontSize": 32,
+        "UseSubtileImpl": False,
         "WorkGroupMappingXCC": 1,
         "ClusterDim": [1, 1],
     })

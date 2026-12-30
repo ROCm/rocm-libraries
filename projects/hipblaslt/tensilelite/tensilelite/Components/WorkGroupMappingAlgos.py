@@ -26,7 +26,7 @@ from rocisa.code import Module, Label, ValueSet
 from rocisa.instruction import SSendMsgRtnB32
 from rocisa.container import vgpr, sgpr, SMEMModifiers, replaceHolder, EXEC,\
     VOP3PModifiers, ContinuousRegister
-from rocisa.instruction import SAbsI32, SAddCU32, SAddI32, SAddU32, SAndB32, SBarrier, SBfeU32, \
+from rocisa.instruction import SAbsI32, SAddCU32, SAddI32, SAddU32, SAndB32, SAShiftRightI32, SBarrier, SBfeU32, \
     SBranch, SBfmB32, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCSelectB64, SCmpEQU32, SCmpEQU64, SCmpLgU32, \
     SCmpGeI32, SCmpGeU32, SCmpGtI32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SEndpgm, SFf1B32, SFlbitI32B32, \
     SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SLoadB32, \
@@ -283,21 +283,34 @@ def wgmXCC(writer, kernel, tmpSgprNumWorkGroups):
             tmpSgpr = SgprWGMXCC
             group   = SgprQ
 
-            tmpVgpr     = writer.vgprPool.checkOutAligned(4,2, tag="wgmXCC_tmpVgpr")
-            tmpVgprRes  = ContinuousRegister(tmpVgpr, 4)
+            if kernel["UseSubtileImpl"]:
+                # One pair divide yields both divmods: new = x + g*q + min(g, r), which equals the
+                # g < r (x + g*(q+1)) and g >= r (x + r + g*q) cases above.
+                tmpVgpr    = writer.vgprPool.checkOutAligned(6, 2, tag="wgmXCC_tmpVgpr")
+                tmpVgprRes = ContinuousRegister(tmpVgpr, 6)
+                module.addComment0("divmod([old_wg, numWGs], WGMXCC) -- numWGs is the preloaded tmpSgprNumWorkGroups (== skGrid)")
+                module.add(scalarUInt24DivideAndRemainderPair(qReg=[SgprX, SgprQ], dReg=["WorkGroup0", tmpSgprNumWorkGroups], divReg=[SgprWGMXCC, SgprWGMXCC], rReg=[SgprG, SgprR], tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True))
+                writer.vgprPool.checkIn(tmpVgpr)
+                module.add(SMinU32(dst=sgpr(SgprO), src0=sgpr(SgprG), src1=sgpr(SgprR), comment="min(g, r)"))
+                module.add(SMulI32(dst=sgpr(SgprG), src0=sgpr(SgprG), src1=sgpr(SgprQ), comment="g * q"))
+                module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr(SgprX), src1=sgpr(SgprO)))
+                module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(SgprG)))
+            else:
+                tmpVgpr     = writer.vgprPool.checkOutAligned(4,2, tag="wgmXCC_tmpVgpr")
+                tmpVgprRes  = ContinuousRegister(tmpVgpr, 4)
 
-            module.addComment0("divmod(old_wg, WGMXCC)")
-            module.add(scalarUInt24DivideAndRemainder(qReg=SgprX, rReg=SgprG, dReg="WorkGroup0", divReg=SgprWGMXCC, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True))
-            module.addComment0("divmod(numWGs, WGMXCC) -- preloaded tmpSgprNumWorkGroups (== skGrid)")
-            module.add(scalarUInt24DivideAndRemainder(qReg=SgprQ, rReg=SgprR, dReg=tmpSgprNumWorkGroups, divReg=SgprWGMXCC, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True))
-            writer.vgprPool.checkIn(tmpVgpr)
-            module.add(SCmpLtU32(src0=sgpr(SgprG), src1=sgpr(SgprR)))
-            module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=hex(1), src1=hex(0), comment="Select multiplier"))
-            module.add(SCSelectB32(dst=sgpr(SgprO), src0=hex(0), src1=sgpr(SgprR), comment="Select remainder"))
-            module.add(SAddU32(dst=sgpr(group), src0=sgpr(SgprQ), src1=sgpr(tmpSgpr), comment="Adjust multiplier"))
-            module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr(SgprX), src1=sgpr(SgprO)))
-            module.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr(SgprG), src1=sgpr(group)))
-            module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr)))
+                module.addComment0("divmod(old_wg, WGMXCC)")
+                module.add(scalarUInt24DivideAndRemainder(qReg=SgprX, rReg=SgprG, dReg="WorkGroup0", divReg=SgprWGMXCC, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True))
+                module.addComment0("divmod(numWGs, WGMXCC) -- preloaded tmpSgprNumWorkGroups (== skGrid)")
+                module.add(scalarUInt24DivideAndRemainder(qReg=SgprQ, rReg=SgprR, dReg=tmpSgprNumWorkGroups, divReg=SgprWGMXCC, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True))
+                writer.vgprPool.checkIn(tmpVgpr)
+                module.add(SCmpLtU32(src0=sgpr(SgprG), src1=sgpr(SgprR)))
+                module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=hex(1), src1=hex(0), comment="Select multiplier"))
+                module.add(SCSelectB32(dst=sgpr(SgprO), src0=hex(0), src1=sgpr(SgprR), comment="Select remainder"))
+                module.add(SAddU32(dst=sgpr(group), src0=sgpr(SgprQ), src1=sgpr(tmpSgpr), comment="Adjust multiplier"))
+                module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr(SgprX), src1=sgpr(SgprO)))
+                module.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr(SgprG), src1=sgpr(group)))
+                module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr)))
 
         writer.sgprPool.checkIn(SgprWGMXCC)
         writer.sgprPool.checkIn(SgprChunkSize)
@@ -346,17 +359,30 @@ def wgmXCC(writer, kernel, tmpSgprNumWorkGroups):
             module.addComment0("temp0 = (wg//CU_Count)*CU_Count")
             module.add(scalarUInt24DivideAndRemainder(qReg=tmpSgpr0, dReg="WorkGroup0", divReg=CU_CountSgpr, rReg=tmpSgpr1, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True))
             module.add(SMulI32(dst=sgpr(tmpSgpr0), src0=sgpr(tmpSgpr0), src1=sgpr(CU_CountSgpr)))
+            if kernel["UseSubtileImpl"]:
+                # The group size without the second divide: wg is in the last, short group only when
+                # it is past the last full group, and a wg on that boundary still counts a full group.
+                module.addComment0("temp2 = CU_Count if (wg%CU_Count) == 0 else min(CU_Count, WGs - temp0)")
+                module.add(SSubU32(dst=sgpr(tmpSgpr2), src0=sgpr(tmpSgprNumWorkGroups), src1=sgpr(tmpSgpr0)))
+                module.add(SMinU32(dst=sgpr(tmpSgpr2), src0=sgpr(tmpSgpr2), src1=sgpr(CU_CountSgpr)))
+                module.add(SCmpEQU32(src0=sgpr(tmpSgpr1), src1=0))
+                module.add(SCSelectB32(dst=sgpr(tmpSgpr2), src0=sgpr(CU_CountSgpr), src1=sgpr(tmpSgpr2)))
             module.addComment0("temp1 = (wg%CU_Count)//WGMXCC")
             module.add(SLShiftRightB32(dst=sgpr(tmpSgpr1), shiftHex=sgpr(WGMXCCSgpr), src=sgpr(tmpSgpr1)))
             module.addComment0("temp0 = temp0 + temp1")
             module.add(SAddU32(dst=sgpr(tmpSgpr0), src0=sgpr(tmpSgpr0), src1=sgpr(tmpSgpr1)))
-            module.addComment0("temp1 = (wg%WGMXCC) * ((WGs - (WGs//CU_Count) * CU_Count) if (wg > (WGs//CU_Count) * CU_Count) else CU_Count)//WGMXCC")
-            module.add(scalarUInt24DivideAndRemainder(qReg=tmpSgpr1, dReg=tmpSgprNumWorkGroups, divReg=CU_CountSgpr, rReg=-1, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
-            module.add(SMulI32(dst=sgpr(tmpSgpr1), src0=sgpr(tmpSgpr1), src1=sgpr(CU_CountSgpr)))
-            module.add(SSubU32(dst=sgpr(tmpSgpr2), src0=sgpr(tmpSgprNumWorkGroups), src1=sgpr(tmpSgpr1)))
-            module.add(SCmpGtU32(src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr1)))
-            module.add(SCSelectB32(dst=sgpr(tmpSgpr1), src0=sgpr(tmpSgpr2), src1=sgpr(CU_CountSgpr)))
-            module.add(SLShiftRightB32(dst=sgpr(tmpSgpr1), shiftHex=sgpr(WGMXCCSgpr), src=sgpr(tmpSgpr1)))
+            if kernel["UseSubtileImpl"]:
+                groupSize = tmpSgpr2
+                module.addComment0("temp1 = (wg%WGMXCC) * temp2//WGMXCC")
+            else:
+                groupSize = tmpSgpr1
+                module.addComment0("temp1 = (wg%WGMXCC) * ((WGs - (WGs//CU_Count) * CU_Count) if (wg > (WGs//CU_Count) * CU_Count) else CU_Count)//WGMXCC")
+                module.add(scalarUInt24DivideAndRemainder(qReg=tmpSgpr1, dReg=tmpSgprNumWorkGroups, divReg=CU_CountSgpr, rReg=-1, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
+                module.add(SMulI32(dst=sgpr(tmpSgpr1), src0=sgpr(tmpSgpr1), src1=sgpr(CU_CountSgpr)))
+                module.add(SSubU32(dst=sgpr(tmpSgpr2), src0=sgpr(tmpSgprNumWorkGroups), src1=sgpr(tmpSgpr1)))
+                module.add(SCmpGtU32(src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr1)))
+                module.add(SCSelectB32(dst=sgpr(tmpSgpr1), src0=sgpr(tmpSgpr2), src1=sgpr(CU_CountSgpr)))
+            module.add(SLShiftRightB32(dst=sgpr(tmpSgpr1), shiftHex=sgpr(WGMXCCSgpr), src=sgpr(groupSize)))
             module.add(SBfmB32(dst=sgpr(tmpSgpr2), src0=sgpr(WGMXCCSgpr), src1=0))
             module.add(SAndB32(dst=sgpr(tmpSgpr2), src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr2)))
             writer.vgprPool.checkIn(tmpVgpr)
@@ -371,6 +397,14 @@ def wgmXCC(writer, kernel, tmpSgprNumWorkGroups):
 def decodeWGM(kernel, dst, sgprWGM):
     """The signed WorkGroupMapping value packed into the runtime field sgprWGM."""
     module = Module("decodeWGM")
+    if kernel["UseSubtileImpl"]:
+        # Decode straight from sgprWGM, which saves the copy and the mask/flip/subtract.
+        if kernel["WorkGroupMappingXCC"] == -1:
+            module.add(SLShiftLeftB32(dst=sgpr(dst), shiftHex=hex(22), src=sgpr(sgprWGM), comment="WGM bits [9:0] to the top"))
+            module.add(SAShiftRightI32(dst=sgpr(dst), shiftHex=hex(22), src=sgpr(dst), comment="sign-extend 10-bit WGM"))
+        else:
+            module.add(SSExtI16toI32(dst=sgpr(dst), src=sgpr(sgprWGM), comment="Restore WGM"))
+        return module
     module.add(SMovB32(dst=sgpr(dst), src=sgpr(sgprWGM), comment="Restore WGM"))
     if(kernel["WorkGroupMappingXCC"] == -1):
         # New bit layout: WGM is in bits [9:0] (10-bit signed, range -511..511).
@@ -382,11 +416,37 @@ def decodeWGM(kernel, dst, sgprWGM):
         module.add(SSExtI16toI32(dst=sgpr(dst), src=sgpr(dst), comment="Restore WGM"))
     return module
 
-def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
+def splitTileIndexByWGM(wg0, wg1, wgm, scratchPair, blockId, band, tmpVgpr):
+    """Split the in-batch tile index in wg1 into wg0/wg1 for WGM > 1; clobbers wgm, band and the scratch.
+
+    Tiles are walked in bands of WGM wg1 rows, a band column by column:
+      blockId, serial = divmod(tile, nWG0 * WGM)
+      wg0, row        = divmod(serial, rows)     rows = min(WGM, nWG1 - blockId * WGM)
+      wg1             = row + blockId * WGM
+    which is the unfused remap with the last, short band picked by a min instead of by the divide of
+    nWG1 by WGM. WGM is clamped to nWG1 first, as the unfused remap treats it, so nWG0 * WGM
+    stays within 32 bits.
+    """
+    module = Module("splitTileIndexByWGM")
+    wgSerial, rows = scratchPair, scratchPair + 1
+    module.add(SMinU32(dst=sgpr(wgm), src0=sgpr(wgm), src1=sgpr("NumWorkGroups1"), comment="WGM > nWG1 is nWG1"))
+    module.add(SMulI32(dst=sgpr(band), src0=sgpr("NumWorkGroups0"), src1=sgpr(wgm), comment="tiles per band"))
+    module.add(udiv32(blockId, wgSerial, wg1, band, tmpVgpr, rows, comment="blockId = tile / (nWG0*WGM)"))
+    module.add(SMulI32(dst=sgpr(band), src0=sgpr(blockId), src1=sgpr(wgm), comment="blockId * WGM"))
+    module.add(SSubU32(dst=sgpr(rows), src0=sgpr("NumWorkGroups1"), src1=sgpr(band), comment="rows left from the band start"))
+    module.add(SMinU32(dst=sgpr(rows), src0=sgpr(rows), src1=sgpr(wgm), comment="rows of this band"))
+    module.add(udiv32(wg0, wg1, wgSerial, rows, tmpVgpr, blockId, comment="%s = serial / rows" % wg0))
+    module.add(SAddU32(dst=sgpr(wg1), src0=sgpr(wg1), src1=sgpr(band), comment="wg1 += blockId * WGM"))
+    return module
+
+def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1", tileInWg1=False):
     """Remap the tile coordinates in wg0/wg1 in place.
 
     ReuseAcrossPersistent passes scratch registers to learn which M-tile a tile
     it has not claimed yet will read; everyone else remaps WorkGroup0/1.
+
+    With tileInWg1 the persistent tile map is fused in (see fusesTileMapWithWGM): wg1 holds the tile
+    index within its batch rather than the N-tile, and this remap also splits it into wg0 and wg1.
     """
     module = Module("graWGMCalc")
     module.addComment0("WGM Calculation")
@@ -414,6 +474,7 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
     # Persistent kernels decode a tile every iteration: use the EXEC-free divide
     # (TileDecode.udiv32), which also returns the remainder directly.
     exact = isPersistent(kernel)
+    assert exact or not tileInWg1, "the fused tile map is persistent only"
     with writer.allocTmpSgprList(nums=[2,1,1], tag="DefaultWGM_tmpSgprInfoList") as tmpSgprInfoList:
         wgmDivisor = tmpSgprInfoList[0].idx
         wgmDivisor2 = tmpSgprInfoList[0].idx + 1
@@ -423,6 +484,11 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
         wgmAbs = tmpWGM
         tmpVgpr = writer.vgprPool.checkOut(2, "udiv32") if exact else writer.vgprPool.checkOutAligned(4, 2, "div")
         tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
+
+        if tileInWg1:
+            # WGM <= 1 is the plain tile map, split by nWG0; the negative WGM remap below then takes over.
+            module.add(SMovB32(dst=sgpr(blockId2), src=sgpr(wg1), comment="In-batch tile index"))
+            module.add(udiv32(wg1, wg0, blockId2, "NumWorkGroups0", tmpVgpr, wgSerial2, comment="TileID // nWG0"))
 
         # TODO: Unify this when sgpr is enough
         for wgmType in [True, False]: # Negative/Positive
@@ -439,6 +505,9 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
 
             if not wgmType:
                 module.add(wgmLabelPositive)
+                if tileInWg1:
+                    module.add(splitTileIndexByWGM(wg0, wg1, wgmAbs, wgmDivisor, blockId2, wgSerial2, tmpVgpr))
+                    continue
                 module.add(SMovB32(dst=sgpr(wgmAbs), src=sgpr(tmpWGM), comment="WGM"))
             else:
                 module.add(SCmpGeI32(src0=sgpr(tmpWGM), src1=0, comment="WGM >= 0 ?"))
