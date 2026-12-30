@@ -213,14 +213,49 @@ def test_an_unresolved_cluster_grid_is_counted_and_fails_the_certificate():
     assert "1 kernel-size pairs" in launch.unresolved_reason(record)
     off = _record(False)
     selectable, launchable = launch.apply(admitted, [automatic], [SMALL, HUGE], off)
-    assert selectable.all() and launchable.all()
-    assert off["kernel_sizes"] == _counts(selected_above_limit=1)
+    # HUGE has 167,471,200 batches, which are as many clusters in z. The launch guard refuses
+    # a cluster launch above the cluster limit, whatever its work items are.
+    assert selectable.all() and launchable.tolist() == [[True, False]]
+    assert off["kernel_sizes"] == _counts(launch_refused=1)
     assert launch.unresolved_reason(off) is None
     # The cluster limit is the launch guard's too.
     fixed = dict(automatic, GlobalSplitU=1)
     selectable, launchable = launch.apply(admitted, [fixed], [SMALL, dict(SMALL, batch=65536)], off)
     assert selectable.all() and launchable.tolist() == [[True, False]]
-    assert off["kernel_sizes"] == _counts(selected_above_limit=1, launch_refused=1)
+    assert off["kernel_sizes"] == _counts(launch_refused=2)
+
+
+@needs_generator
+def test_a_cluster_launch_above_the_cluster_limit_is_refused_whatever_its_work_items():
+    """The launch guard of a cluster launch counts its clusters, not its work items. A batch
+    count above the cluster limit is refused at launch also where the work items are above
+    their limit, and is never left to an unknown outcome."""
+    cluster = dict(PLAIN, ClusterDim=[2, 2], GlobalSplitU=1)
+    automatic = dict(cluster, GlobalSplitU=-1)
+    # At HUGE both limits are exceeded: 64 work items for each of 167,471,200 batches, and as
+    # many clusters in z as batches.
+    assert launch.work_items(cluster, 2, 1, HUGE["batch"]) > launch.WORK_ITEMS_MAX
+    assert HUGE["batch"] > launch.CLUSTER_GRID_MAX
+    assert launch.reason(cluster, HUGE) == launch.reason(automatic, HUGE) == "cluster grid"
+    # 2^20 tiles in x for each of 100 batches are above the work-item limit alone.
+    wide = {"m": 16 << 20, "n": 1, "k": 8, "batch": 100}
+    assert launch.work_items(cluster, wide["m"], 1, 100) > launch.WORK_ITEMS_MAX
+    assert launch.reason(cluster, wide) == launch.reason(automatic, wide) == "work items"
+    # A kernel without a cluster launch has no cluster grid, so its work items are its reason.
+    assert launch.reason(PLAIN, HUGE) == "work items"
+    shapes, admitted = [SMALL, wide, HUGE], np.ones((2, 3), dtype=bool)
+    # With the order off the host selects either kernel everywhere. Its launch guard refuses
+    # HUGE, and the outcome of the wide grid is the host's.
+    off = _record(False)
+    selectable, launchable = launch.apply(admitted, [cluster, automatic], shapes, off)
+    assert selectable.all() and launchable.tolist() == [[True, True, False]] * 2
+    assert off["kernel_sizes"] == _counts(selected_above_limit=2, launch_refused=2)
+    # With the order on the host passes over both kernels at both sizes, by either reason.
+    on = _record(True)
+    selectable, launchable = launch.apply(admitted, [cluster, automatic], shapes, on)
+    assert (selectable == launchable).all()
+    assert selectable.tolist() == [[True, False, False], [False, False, False]]
+    assert on["kernel_sizes"] == _counts(refused=4, unresolved=1)
 
 
 @pytest.mark.parametrize("order", [True, False])

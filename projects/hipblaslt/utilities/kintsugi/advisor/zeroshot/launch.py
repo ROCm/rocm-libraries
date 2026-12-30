@@ -86,20 +86,23 @@ def work_items(solution, m, n, batch):
 def reason(solution, problem):
     """Why ``LaunchLimits`` rejects a kernel that carries it at a size, or None.
 
-    A cluster launch also limits its cluster counts in y and z. With an automatic split the y
-    count is the host's to compute, so the answer is ``unresolved`` unless a split of one
-    already exceeds it.
+    A cluster launch also limits its cluster counts in y and z. Counts above that limit are
+    the reason of a cluster launch whatever its work items are, because its launch guard
+    refuses on them, so a batch count above the limit is never left to an unknown outcome.
+    With an automatic split the y count is the host's to compute, so the answer is
+    ``unresolved`` unless a split of one already exceeds it.
     """
     m, n, batch = problem["m"], problem["n"], problem["batch"]
-    if work_items(solution, m, n, batch) > WORK_ITEMS_MAX:
-        return "work items"
+    over = work_items(solution, m, n, batch) > WORK_ITEMS_MAX
     cluster = solution.get("ClusterDim") or [1, 1]
     if max(cluster[:2]) <= 1:
-        return None
+        return "work items" if over else None
     split = solution.get("GlobalSplitU", 1)
     rows = -(-n // solution["MacroTile1"]) * max(split, 1)
     if batch > CLUSTER_GRID_MAX or -(-rows // cluster[1]) > CLUSTER_GRID_MAX:
         return "cluster grid"
+    if over:
+        return "work items"
     return "unresolved" if split == -1 else None
 
 
