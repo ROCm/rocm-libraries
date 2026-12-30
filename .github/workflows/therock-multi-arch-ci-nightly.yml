@@ -115,7 +115,7 @@ jobs:
     # Run once linux_build_and_test finishes regardless of pass/fail (tests can
     # fail), but skip if that job was skipped or the run was cancelled.
     if: ${{ !cancelled() && needs.linux_build_and_test.result != 'skipped' }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_coverage_linux.yml@20113992f25b3fdf0cdffc98cdbfdd22faf2a88e
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_coverage_linux.yml@18a27b2117ad48a1759142d2ea5a582edcedad73
     secrets: inherit
     with:
       baseline_run_id: ${{ github.run_id }}
@@ -134,7 +134,7 @@ jobs:
       # Cross-repo call: pin the reusable workflow's own repo/ref so its
       # checkout finds TheRock scripts (defaults to the caller otherwise).
       repository: ROCm/TheRock
-      ref: 20113992f25b3fdf0cdffc98cdbfdd22faf2a88e
+      ref: 18a27b2117ad48a1759142d2ea5a582edcedad73
     permissions:
       contents: read
       id-token: write
