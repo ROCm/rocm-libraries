@@ -1699,15 +1699,16 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
     {
         const char* dd = s->dtype_d ? s->dtype_d : "fp16";
         const char* epi = s->epilogue ? s->epilogue : "default";
-        if(s->split_k == 1 || s->two_stage || wgrad_streamk_on(s) || s->wave_size != 32
-           || strcmp(epi, "default") != 0 || (strcmp(dd, "fp16") != 0 && strcmp(dd, "bf16") != 0))
+        if(s->split_k == 1 || s->split_k == -1 || s->two_stage || wgrad_streamk_on(s)
+           || s->wave_size != 32 || strcmp(epi, "default") != 0
+           || (strcmp(dd, "fp16") != 0 && strcmp(dd, "bf16") != 0))
         {
             if(reason && reason_cap)
                 snprintf(reason,
                          reason_cap,
                          "wmma_atomic_pair is the 16-bit WMMA split-K atomic epilogue: it needs "
-                         "split_k > 1 (not two-stage, not stream-K), wave32, the default epilogue "
-                         "and an fp16 / bf16 dW");
+                         "an explicit split_k > 1 (auto, -1, may resolve to 1; not two-stage, not "
+                         "stream-K), wave32, the default epilogue and an fp16 / bf16 dW");
             return false;
         }
     }

@@ -986,7 +986,20 @@ rocke_status_t rocke_reg_transpose_tile_loader_plan(int tile_rows,
     const int units = (tile_rows / vec) * (tile_cols / ROCKE_REGT_K_RUN);
     int active = 0;
     if(block_size > 0 && units % block_size == 0)
+    {
+        /* Mirrors Python RegTransposeTileLoader.plan: the per-thread micro-tile
+         * cap is part of the plan, so choose_vec / is_valid refuse it too. */
+        if(units / block_size > ROCKE_REGT_MAX_UNITS)
+        {
+            regt_why(why,
+                     why_cap,
+                     "RegTransposeTileLoader: %d micro-tiles per thread > REGT_MAX_UNITS %d",
+                     units / block_size,
+                     ROCKE_REGT_MAX_UNITS);
+            return ROCKE_ERR_VALUE;
+        }
         active = block_size;
+    }
     else if(units < block_size && wave_size > 0 && units % wave_size == 0)
         active = units;
     else

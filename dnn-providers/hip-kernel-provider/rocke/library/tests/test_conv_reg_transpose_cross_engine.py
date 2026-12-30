@@ -130,6 +130,55 @@ class TestRegTransposeCrossEngine(_CrossEngine):
         )
 
 
+class TestRegtUnitsCapCrossEngine(_CrossEngine):
+    """The per-thread micro-tile cap (REGT_MAX_UNITS) is part of the loader
+    plan in both engines, so both is_valid predicates refuse the spec."""
+
+    def assert_valid_alike(self, cases, expect_ok, arch="gfx1201"):
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        for kw in cases:
+            with self.subTest(**{k: str(v) for k, v in kw.items()}):
+                spec = _wgrad(**kw)
+                py_ok, py_why = is_valid_wgrad_spec(spec, arch=arch)
+                cc_ok, cc_why = self.eng.conv_wgrad_is_valid_spec(
+                    self._dict(spec), arch
+                )
+                self.assertEqual(
+                    (py_ok, cc_ok), (expect_ok, expect_ok), (py_why, cc_why)
+                )
+                if not expect_ok:
+                    self.assertIn(py_why.split(": ", 1)[-1], cc_why)
+
+    def test_units_cap(self):
+        from rocke.helpers.loads import REGT_MAX_UNITS, REGT_K_RUN
+
+        # One wave, width 1: rows * (tile_k / 8) / 32 micro-tiles per thread.
+        big = dict(
+            tile_m=1024,
+            tile_n=64,
+            tile_k=128,
+            warp_m=1,
+            warp_n=1,
+            vector_size_a=1,
+            vector_size_b=1,
+        )
+        self.assertGreater(
+            (big["tile_m"] // 1) * (big["tile_k"] // REGT_K_RUN) // 32, REGT_MAX_UNITS
+        )
+        self.assert_valid_alike((big,), expect_ok=False)
+
+    def test_below_cap_is_accepted_alike(self):
+        self.assert_valid_alike(
+            (dict(), dict(vector_size_a=2, vector_size_b=2)), expect_ok=True
+        )
+
+    def test_apr_auto_is_refused_alike(self):
+        self.assert_valid_alike(
+            (dict(split_k=-1, wmma_atomic_pair=True),), expect_ok=False
+        )
+
+
 class TestRegtPrefetchCrossEngine(_CrossEngine):
     def test_identical_ir(self):
         from kernels.common._conv_implicit_gemm_common import ConvDataSpec
@@ -201,6 +250,8 @@ class TestWmmaAtomicPairCrossEngine(_CrossEngine):
         self.assert_rejected_alike(
             (
                 dict(wmma_atomic_pair=True),
+                # Auto may resolve to degree 1, so apr needs an explicit degree.
+                dict(split_k=-1, wmma_atomic_pair=True),
                 dict(split_k=2, two_stage=True, wmma_atomic_pair=True),
                 dict(
                     split_k=2,

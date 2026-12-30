@@ -506,6 +506,28 @@ def wgrad_launch_grid(
     return (gx, gy, groups // group_merge * split_k)
 
 
+# Refusal text of the wmma_atomic_pair gate (mirrored by the C++ is_valid).
+_APR_REFUSAL = (
+    "wmma_atomic_pair is the 16-bit WMMA split-K atomic epilogue: it "
+    "needs an explicit split_k > 1 (auto, -1, may resolve to 1; not "
+    "two-stage, not stream-K), wave32, the default epilogue and an "
+    "fp16 / bf16 dW"
+)
+
+
+def _apr_conflict(spec) -> bool:
+    """Whether ``wmma_atomic_pair`` cannot be honoured: validate() and
+    is_valid_wgrad_spec() share this gate (C++ mirrors it)."""
+    return bool(spec.wmma_atomic_pair) and (
+        spec.split_k in (1, -1)
+        or spec.two_stage
+        or spec.streamk != "off"
+        or spec.wave_size != 32
+        or spec.epilogue != "default"
+        or spec.data.dtype_d not in ("fp16", "bf16")
+    )
+
+
 @dataclass(frozen=True)
 class WgradConvSpec:
     """One concrete implicit-GEMM backward-weight convolution configuration.
@@ -694,12 +716,14 @@ class WgradConvSpec:
     #        in their own branch (RegTransposeTileLoader guard).
     # (Modes 1 / 2 / 4 are not built; mode 3 keeps its number so the tag
     # stays stable.)
-    # The prefetch issued on the last step of the FINAL slice lies at or past
-    # the total K end; it is masked to the buffer resource's out-of-range
-    # sentinel and reads zero. For non-final slices the last prefetch lands
-    # on the next slice's first tile, which is still below total K and is
-    # therefore in-bounds; it is never stored (the loop exits), so no dW
-    # corruption results.
+    # The prefetch issued on the last step of EVERY slice is masked. The
+    # per-tile guard is ``k_tile < _k_upper`` where ``_k_upper`` is the slice
+    # end (``k_hi`` under split-K, the total K otherwise; the C++ builder uses
+    # the same bound, ``c_K_gemm = k_hi``), so a non-final slice's last
+    # prefetch, which would land on the next slice's first tile, is also
+    # redirected to the buffer resource's out-of-range sentinel and reads
+    # zero. (An earlier reply on this PR said such a prefetch was in-bounds
+    # and unmasked; that was wrong.) It is never stored (the loop exits).
     #
     # Not ``register_prefetch`` (tag "rpf": the compv3 + prefetch_addr loop
     # with carried offsets on the CoalescedTileLoader slots) and not
@@ -1220,19 +1244,8 @@ class WgradConvSpec:
         _regt_why = _reg_transpose_conflict(self)
         if _regt_why:
             raise ValueError(_regt_why)
-        if self.wmma_atomic_pair and (
-            self.split_k == 1
-            or self.two_stage
-            or self.streamk != "off"
-            or self.wave_size != 32
-            or self.epilogue != "default"
-            or self.data.dtype_d not in ("fp16", "bf16")
-        ):
-            raise ValueError(
-                "wmma_atomic_pair is the 16-bit WMMA split-K atomic epilogue: it "
-                "needs split_k > 1 (not two-stage, not stream-K), wave32, the "
-                "default epilogue and an fp16 / bf16 dW"
-            )
+        if _apr_conflict(self):
+            raise ValueError(_APR_REFUSAL)
         _why = _x_run_conflict(self)
         if _why:
             raise ValueError(_why)
@@ -2445,6 +2458,10 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     if not _gm_ok:
         return False, _gm_why
 
+    # Mirror of the wmma_atomic_pair gate in WgradConvSpec.validate().
+    if _apr_conflict(spec):
+        return False, _APR_REFUSAL
+
     if spec.tile_m % (spec.warp_m * spec.warp_tile_m):
         return False, "tile_m not divisible by warp_m * warp_tile_m"
     if spec.tile_n % (spec.warp_n * spec.warp_tile_n):
@@ -2860,6 +2877,11 @@ def build_implicit_gemm_conv_wgrad(
     """
     # Resolve split_k=-1 (auto) before validate() so validation sees the real value.
     if spec.split_k == -1:
+        if spec.wmma_atomic_pair:
+            # Auto may resolve to degree 1, where the paired atomic epilogue
+            # has nothing to reduce; refuse up front (validate() only ever
+            # sees the resolved degree here).
+            raise ValueError(_APR_REFUSAL)
         from kernels.common.conv_split_k import resolve_conv_split_k
 
         resolved = resolve_conv_split_k(

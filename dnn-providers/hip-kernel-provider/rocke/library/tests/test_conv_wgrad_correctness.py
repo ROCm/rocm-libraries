@@ -43,6 +43,7 @@ Requires a ROCm GPU. Run:
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import unittest
@@ -3581,21 +3582,54 @@ class TestWgradRegTransposeKnobNumerics(unittest.TestCase):
                     self._run(dtype, regt_prefetch=3, split_k=split_k)
 
     def test_ras(self):
-        # Wo = 16 (a multiple of REGT_K_RUN = 8) so the stepped run path
-        # (Wo % 8 == 0) runs; the default shape's Wo of 14 never takes it.
+        # The stepped run path runs only when Wo % REGT_K_RUN == 0 AND the
+        # slice start k_lo % REGT_K_RUN == 0 (wave-uniform guard); otherwise
+        # every unit takes the per-column fallback. k_lo = slice * ks, with ks a
+        # whole number of tile_k tiles (ConvArgs; tile_k is a multiple of 8 on
+        # the register-transpose loader), so a launch the ABI allows has
+        # k_lo % 8 == 0 always and the fallback is reached through Wo % 8 != 0.
         from kernels.common._conv_implicit_gemm_common import ConvProblem
 
         stepped = ConvProblem(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+        ragged = ConvProblem(N=2, Hi=14, Wi=14, C=64, K=64, Y=3, X=3, pH=1, pW=1)
         self.assertEqual(stepped.Wo % 8, 0)
+        self.assertNotEqual(ragged.Wo % 8, 0)
         for dtype in _DTYPES:
             for prefetch in (0, 3):
-                with self.subTest(dtype=dtype, regt_prefetch=prefetch):
-                    self._run(
-                        dtype,
-                        problem=stepped,
-                        regt_addr_step=True,
+                # split_k > 1 gives the stepped decode a nonzero slice start
+                # (k_lo = 256 for two slices, 192 / 384 for three); the ragged
+                # row width takes the per-column fallback at every slice.
+                for name, problem, split_k in (
+                    ("stepped", stepped, 1),
+                    ("stepped", stepped, 2),
+                    ("stepped", stepped, 3),
+                    ("per-column", ragged, 1),
+                    ("per-column", ragged, 2),
+                ):
+                    with self.subTest(
+                        dtype=dtype,
                         regt_prefetch=prefetch,
-                    )
+                        path=name,
+                        split_k=split_k,
+                    ):
+                        spec = _regt_spec(dtype, problem=problem, split_k=split_k)
+                        if split_k > 1:
+                            # The launch's slice width and starts (ConvArgs):
+                            # a nonzero start inside K, a multiple of 8.
+                            gemm_k = problem.N * problem.Ho * problem.Wo
+                            ks = (
+                                math.ceil(gemm_k / (spec.tile_k * split_k))
+                                * spec.tile_k
+                            )
+                            self.assertLess(ks, gemm_k)
+                            self.assertEqual(ks % 8, 0)
+                        self._run(
+                            dtype,
+                            problem=problem,
+                            regt_addr_step=True,
+                            regt_prefetch=prefetch,
+                            split_k=split_k,
+                        )
 
     def test_apr(self):
         for dtype in _DTYPES:
