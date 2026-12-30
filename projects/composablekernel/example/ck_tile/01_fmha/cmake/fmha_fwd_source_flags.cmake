@@ -44,6 +44,24 @@ function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
     # keeps the same features and still inlines.
     list(APPEND compile_options -Xclang -target-feature -Xclang -packed-fp32-single-sgpr-ops)
   endif()
+  # gfx1250 batch-prefill page-tile instances require expert scheduling mode and its contract
+  # define; verified clang >= 24 builds also state compiler WMMA operand-WAR protection explicitly.
+  if(fwd_blob_name MATCHES "^fmha_batch_prefill_d(64|128)_(fp16|bf16|fp8bf16)_.*_qr_tdm_(sched|fp8_sched)_.*\\.cpp$")
+    list(APPEND compile_options -mllvm -amdgpu-expert-scheduling-mode
+      -DCK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING=1)
+    if(DEFINED CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS)
+      list(APPEND compile_options
+        "-DCK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=${CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS}")
+    elseif(DEFINED CMAKE_HIP_COMPILER_VERSION AND NOT CMAKE_HIP_COMPILER_VERSION VERSION_LESS 24)
+      list(APPEND compile_options -DCK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=1)
+    endif()
+  endif()
+  # D128 16-bit batch-prefill page-tile instances keep wave-uniform branches (ballot O-rescale
+  # skip, 256-CU WGP-L2 dispatch, and 8-wave M256 LO/HI specialization) free of StructurizeCFG
+  # flow blocks so ROCm 10.2/10.3 stay within the 512-VGPR 2-waves/SIMD budget with zero spills.
+  if(fwd_blob_name MATCHES "^fmha_batch_prefill_d128_(fp16|bf16)_.*_qr_tdm_sched_.*\\.cpp$")
+    list(APPEND compile_options -mllvm -structurizecfg-skip-uniform-regions)
+  endif()
   set(${out_var} "${compile_options}" PARENT_SCOPE)
 endfunction()
 

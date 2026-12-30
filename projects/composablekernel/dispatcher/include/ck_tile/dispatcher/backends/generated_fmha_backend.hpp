@@ -76,7 +76,9 @@ inline bool fmha_signature_matches(const FmhaKernelKey& key, const FmhaProblem& 
 
     if(is_batch_prefill)
     {
-        if(sig.kv_memory_layout != problem.kv_memory_layout ||
+        // Generated dispatcher registry keys currently model unsplit batch_prefill traits only:
+        // reject split requests visibly instead of matching an unsplit kernel.
+        if(problem.num_splits != 1 || sig.kv_memory_layout != problem.kv_memory_layout ||
            sig.kv_lookup_table != problem.kv_lookup_table)
         {
             return false;
@@ -95,6 +97,11 @@ inline bool fmha_signature_matches(const FmhaKernelKey& key, const FmhaProblem& 
 inline bool fmha_algorithm_supports(const FmhaKernelKey& key, const FmhaProblem& problem)
 {
     const auto& alg = key.algorithm;
+
+    if(problem.nhead_q <= 0 || problem.nhead_k <= 0 || (problem.nhead_q % problem.nhead_k != 0))
+    {
+        return false;
+    }
 
     if(problem.is_group_mode && problem.max_seqlen_q <= 0)
     {

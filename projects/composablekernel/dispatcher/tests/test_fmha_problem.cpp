@@ -142,3 +142,75 @@ TEST(FmhaProblemTest, TracksSplitKvAndPagedKvFlags)
     EXPECT_EQ(problem.num_splits, 4);
     EXPECT_EQ(problem.page_size, 16);
 }
+
+TEST(FmhaProblemTest, ValidatesBatchPrefillQPrescaledAndGuardedMax)
+{
+    fmha_batch_prefill_traits traits{};
+    traits.hdim_q              = 64;
+    traits.hdim_v              = 64;
+    traits.data_type           = "bf16";
+    traits.is_group_mode       = true;
+    traits.is_v_rowmajor       = true;
+    traits.has_logits_soft_cap = false;
+    traits.mask_type           = mask_enum::no_mask;
+    traits.bias_type           = bias_enum::no_bias;
+    traits.has_lse             = false;
+    traits.has_dropout         = false;
+    traits.qscale_type         = quant_scale_enum::no_scale;
+    traits.has_sink            = false;
+    traits.page_size           = 64;
+
+    fmha_batch_prefill_args args{};
+    args.batch           = 1;
+    args.max_seqlen_q    = 256;
+    args.seqlen_q        = 256;
+    args.seqlen_k        = 256;
+    args.hdim_q          = 64;
+    args.hdim_v          = 64;
+    args.nhead_q         = 8;
+    args.nhead_k         = 2;
+    args.page_block_size = 64;
+
+    const auto base = FmhaProblem::from_invocation(FmhaInvocation::make(traits, args), "gfx942");
+    EXPECT_TRUE(base.is_valid());
+
+    // Mutually exclusive flags must be rejected during planning.
+    auto both_args        = args;
+    both_args.q_prescaled = true;
+    both_args.guarded_max = true;
+    EXPECT_FALSE(
+        FmhaProblem::from_invocation(FmhaInvocation::make(traits, both_args), "gfx942").is_valid());
+
+    // q_prescaled alone on plain traits is valid and has a distinct canonical key.
+    auto qpre_args        = args;
+    qpre_args.q_prescaled = true;
+    const auto qpre_prob =
+        FmhaProblem::from_invocation(FmhaInvocation::make(traits, qpre_args), "gfx942");
+    EXPECT_TRUE(qpre_prob.is_valid());
+    EXPECT_NE(qpre_prob.canonical_key(), base.canonical_key());
+
+    // q_prescaled with soft cap, bias, sink, or descales must be rejected during planning.
+    auto cap_traits                = traits;
+    cap_traits.has_logits_soft_cap = true;
+    EXPECT_FALSE(
+        FmhaProblem::from_invocation(FmhaInvocation::make(cap_traits, qpre_args), "gfx942")
+            .is_valid());
+
+    auto bias_traits      = traits;
+    bias_traits.bias_type = bias_enum::alibi;
+    EXPECT_FALSE(
+        FmhaProblem::from_invocation(FmhaInvocation::make(bias_traits, qpre_args), "gfx942")
+            .is_valid());
+
+    auto sink_traits     = traits;
+    sink_traits.has_sink = true;
+    EXPECT_FALSE(
+        FmhaProblem::from_invocation(FmhaInvocation::make(sink_traits, qpre_args), "gfx942")
+            .is_valid());
+
+    auto qscale_traits        = traits;
+    qscale_traits.qscale_type = quant_scale_enum::pertensor;
+    EXPECT_FALSE(
+        FmhaProblem::from_invocation(FmhaInvocation::make(qscale_traits, qpre_args), "gfx942")
+            .is_valid());
+}

@@ -22,6 +22,35 @@
 namespace ck_tile {
 
 namespace detail {
+
+template <typename Policy, typename Problem, typename = void>
+struct fmha_tdm_sched_use_combined_pv_qk_k_base : std::false_type
+{
+};
+
+template <typename Policy, typename Problem>
+struct fmha_tdm_sched_use_combined_pv_qk_k_base<
+    Policy,
+    Problem,
+    std::void_t<decltype(Policy::template UseCombinedPvQkKBase<Problem>())>>
+    : std::integral_constant<bool, Policy::template UseCombinedPvQkKBase<Problem>()>
+{
+};
+
+template <typename Policy, typename Problem, typename = void>
+struct fmha_tdm_sched_use_prepared_qk_stage_bases : std::false_type
+{
+};
+
+template <typename Policy, typename Problem>
+struct fmha_tdm_sched_use_prepared_qk_stage_bases<
+    Policy,
+    Problem,
+    std::void_t<decltype(Policy::template UsePreparedQkStageBases<Problem>())>>
+    : std::integral_constant<bool, Policy::template UsePreparedQkStageBases<Problem>()>
+{
+};
+
 template <bool HasVHi>
 struct FmhaTdmPreparedLdsReadContext
 {
@@ -48,6 +77,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     using BasePolicy = BlockFmhaPipelineQRKSVSTdmDefaultPolicy;
     using Geometry   = Geometry_;
     using Tuning     = Tuning_;
+    using Options    = typename FmhaTdmSchedTuningOptionsOf<Tuning>::type;
     using Schedule   = TileSchedule_;
     using Layout     = FmhaTdmSchedLayout<Geometry>;
     using KLoad      = FmhaTdmSchedLoad<Geometry::kKSuLoadCount>;
@@ -57,6 +87,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                   Schedule::kQkWmmasPerStage == Geometry::kQkWmmasPerStage &&
                   Schedule::kPvWmmasPerStage == Geometry::kPvWmmasPerStage);
     static constexpr index_t kBlockPerCu = Tuning::kBlockPerCu;
+    // sched_barrier mask: allow VALU (0x0002) and MFMA/WMMA (0x0400) across the barrier.
+    static constexpr int kSchedBarrierValuWmma = 0x0002 | 0x0400;
 
     static constexpr index_t kLdsRows            = Geometry::kN;
     static constexpr index_t kKValidWidth        = Geometry::kHeadDimQK;
@@ -93,6 +125,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                                                                                          : 3;
 
     public:
+    static constexpr index_t kWmmaSourceKeepDepth = kDefaultWmmaSourceKeepDepth;
+
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetWmmaSourceKeepDepth()
     {
@@ -133,9 +167,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     static constexpr short kQkWavePriority    = kUseAsymmetricWavePriority ? 2 : 0;
     static constexpr short kScoreWavePriority = 0;
     static constexpr short kPvWavePriority    = kUseAsymmetricWavePriority ? 1 : 0;
-    static constexpr bool kLeadFirstLoad      = Geometry::kHeadDimQK == 128;
+    static constexpr bool kLeadFirstLoad = Geometry::kHeadDimQK == 128;
+    static constexpr bool kUseUnsignedCausalMask =
+        Geometry::kHeadDimQK == 128 || Geometry::kHeadDimQK == 192;
     static constexpr bool kTrackRescaleSkip =
         Geometry::kHeadDimQK == 128 && (Geometry::kM == 128 || Geometry::kM == 256);
+    static constexpr bool kDrainLdsBeforeTdmIssue = Options::kDrainLdsBeforeTdmIssue;
     static constexpr index_t kKPrefetchTensorCount = Tuning::kKWait;
     static constexpr index_t kVPrefetchTensorCount = Tuning::kVWait;
     static constexpr bool kPrefetchTailDrain       = Tuning::kTailDrain;
@@ -520,7 +557,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         s_wait_dscnt<GetPvTailDsCount<Stage>()>();
     }
 
-    static constexpr index_t kNumKvLdsSlots = Geometry::kM == 256 ? 3 : 2;
+    static constexpr index_t kNumKvLdsSlots =
+        (Geometry::kM == 256 && Geometry::kHeadDimQK == 128) ? 3 : 2;
     static constexpr index_t kLdsOffsetK0   = 0;
     static constexpr index_t kLdsOffsetK1   = kLdsOffsetK0 + kKFootprintBytes;
     static constexpr index_t kLdsOffsetK2 =
@@ -539,13 +577,17 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     // The split-softmax score mapping and the PV output fragments are hand-written for one
     // decomposition; tie them to the derived geometry.
     static_assert(FmhaTdmSchedSupportedGeometry<Geometry>::value);
-    using ScoreSoftmax = FmhaTdmSchedSplitSoftmaxFor<Geometry::kQkStages, Geometry::kQkMIter>;
+    static constexpr index_t kScoreGroupColumns = 32;
+    using ScoreSoftmax = FmhaTdmSchedSplitSoftmaxFor<Geometry::kN / kScoreGroupColumns,
+                                                     Geometry::kQkMIter,
+                                                     Options::kRowMaxMaximum>;
     using ScoreMapping = typename ScoreSoftmax::Mapping;
     static_assert(ScoreMapping::kNumMIter == Geometry::kQkMIter &&
                       ScoreMapping::kNumNIter == Geometry::kN / Geometry::kQkWmmaN &&
-                      ScoreMapping::kNumSu == Geometry::kQkStages &&
-                      ScoreMapping::kNIterPerSu == Geometry::kQkSuNIter &&
-                      ScoreMapping::kNumMsb == Geometry::kQkMIter * Geometry::kQkSuNIter &&
+                      ScoreMapping::kNumSu == Geometry::kN / kScoreGroupColumns &&
+                      ScoreMapping::kNIterPerSu == kScoreGroupColumns / Geometry::kQkWmmaN &&
+                      ScoreMapping::kNumMsb ==
+                          Geometry::kQkMIter * (kScoreGroupColumns / Geometry::kQkWmmaN) &&
                       ScoreMapping::kElementsPerWmma ==
                           Geometry::QkWmma::kCM0PerLane * Geometry::QkWmma::kCM1PerLane,
                   "split-softmax score mapping does not match the QK geometry");
@@ -557,8 +599,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
 
     // Q is used only during the prologue. Its descriptor may span both K buffers
     // when the KV tile is 64 rows; the LDS barrier precedes the K loads that overwrite it.
-    static_assert(Geometry::kM * Geometry::kHeadDimQK * sizeof(typename Geometry::QDataType) <=
-                  2 * kKFootprintBytes);
+    static_assert((Geometry::kM == 256 && Geometry::kN == 64 && Geometry::kHeadDimQK == 64 &&
+                   Geometry::kWaves == 4) ||
+                  Geometry::kM * Geometry::kHeadDimQK * sizeof(typename Geometry::QDataType) <=
+                      2 * kKFootprintBytes);
     static_assert(kLdsOffsetK0 % 16 == 0 && kLdsOffsetK1 % 16 == 0 && kLdsOffsetV0 % 16 == 0 &&
                   kLdsOffsetV1 % 16 == 0 && kLdsOffsetK2 % 16 == 0 && kLdsOffsetV2 % 16 == 0);
     static_assert(kLdsArenaSize <= kGfx125PerCuLdsBytes,
@@ -670,6 +714,54 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
 #endif
     }
 
+    // RAW fence: waits until the WMMA that produced c has completed, and so has read its A/B
+    // operands (the WAR hazard is described at the top of this file). Reading the
+    // result makes the compiler insert the WMMA result wait before the instruction that follows.
+    template <typename CWarpTensor>
+    CK_TILE_DEVICE static void WaitWmmaOperandsRead(CWarpTensor& c)
+    {
+        auto x = c.get_thread_buffer()[number<0>{}];
+        asm volatile("v_mov_b32 %0, %0" : "+v"(x)::"memory");
+        c.get_thread_buffer()(number<0>{}) = x;
+    }
+
+    // Access index of the J-th K read of a stage: in order, or k-major with Options::kKReadKMajor
+    // (n = (J / 2) % 2, k = J / 4, h = J % 2: the slices the k-outer QK order needs first).
+    template <index_t J>
+    CK_TILE_HOST_DEVICE static constexpr index_t KReadAccess()
+    {
+        constexpr index_t kNumAccess = Geometry::kKSuLoadCount;
+        if constexpr(Options::kKReadKMajor)
+        {
+            static_assert(kNumAccess % 4 == 0 && J >= 0 && J < kNumAccess);
+            constexpr index_t kAccess = ((J / 2) % 2) * (kNumAccess / 2) + (J / 4) * 2 + (J % 2);
+            static_assert(J != 0 || kAccess == 0, "access 0 must stay first (kLeadFirstLoad)");
+            return kAccess;
+        }
+        else
+            return J;
+    }
+
+    // Iterations of the QK WMMA with this ordinal: order (n, k, m), or (k, n, m) with
+    // Options::kQkKOuter.
+    struct QkWmmaCoords
+    {
+        index_t n;
+        index_t k;
+        index_t m;
+    };
+    template <typename BlockGemm>
+    CK_TILE_HOST_DEVICE static constexpr QkWmmaCoords GetQkWmmaCoords(index_t ordinal)
+    {
+        constexpr index_t kN = BlockGemm::NIterPerWarp;
+        constexpr index_t kK = BlockGemm::KIterPerWarp;
+        constexpr index_t kM = BlockGemm::MIterPerWarp;
+        if constexpr(Options::kQkKOuter)
+            return {(ordinal / kM) % kN, ordinal / (kN * kM), ordinal % kM};
+        else
+            return {ordinal / (kK * kM), (ordinal / kM) % kK, ordinal % kM};
+    }
+
     // The B (K) slice that RunQkSuWmma<WmmaOrdinal> passes to the warp GEMM. RunQkSuWmma takes its
     // B operand from here, so the keep-alive below holds exactly the slice the WMMA reads.
     template <index_t WmmaOrdinal, typename BlockGemm, typename BBlockTensor>
@@ -680,23 +772,24 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         constexpr auto b_warp_y_lengths =
             to_sequence(BWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
         constexpr auto b_warp_y_index_zeros = uniform_sequence_gen_t<BWarpDstr::NDimY, 0>{};
-        constexpr index_t n_iter =
-            WmmaOrdinal / (BlockGemm::KIterPerWarp * BlockGemm::MIterPerWarp);
-        constexpr index_t k_iter =
-            (WmmaOrdinal / BlockGemm::MIterPerWarp) % BlockGemm::KIterPerWarp;
+        constexpr auto kCoords              = GetQkWmmaCoords<BlockGemm>(WmmaOrdinal);
         return b_block_tensor.get_y_sliced_thread_data(
-            merge_sequences(sequence<n_iter, k_iter>{}, b_warp_y_index_zeros),
+            merge_sequences(sequence<kCoords.n, kCoords.k>{}, b_warp_y_index_zeros),
             merge_sequences(sequence<1, 1>{}, b_warp_y_lengths));
     }
 
+    // FenceLastMIter: wait for the last M iteration's WMMA of each (n, k), the last reader of
+    // the shared K operand registers that the next K read refills (see WaitWmmaOperandsRead).
     template <index_t WmmaOrdinal,
               typename BlockGemm,
               typename CBlockTensor,
               typename ABlockTensor,
-              typename BBlockTensor>
+              typename BBlockTensor,
+              bool FenceLastMIter = false>
     CK_TILE_DEVICE static void RunQkSuWmma(CBlockTensor& c_block_tensor,
                                            const ABlockTensor& a_block_tensor,
-                                           const BBlockTensor& b_block_tensor)
+                                           const BBlockTensor& b_block_tensor,
+                                           bool_constant<FenceLastMIter> = {})
     {
         using WarpGemm    = typename BlockGemm::WarpGemm;
         using AWarpDstr   = typename WarpGemm::AWarpDstr;
@@ -715,11 +808,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         static_assert(WmmaOrdinal >= 0 && WmmaOrdinal < BlockGemm::NIterPerWarp *
                                                             BlockGemm::KIterPerWarp *
                                                             BlockGemm::MIterPerWarp);
-        constexpr index_t n_iter =
-            WmmaOrdinal / (BlockGemm::KIterPerWarp * BlockGemm::MIterPerWarp);
-        constexpr index_t k_iter =
-            (WmmaOrdinal / BlockGemm::MIterPerWarp) % BlockGemm::KIterPerWarp;
-        constexpr index_t m_iter = WmmaOrdinal % BlockGemm::MIterPerWarp;
+        constexpr auto kCoords   = GetQkWmmaCoords<BlockGemm>(WmmaOrdinal);
+        constexpr index_t n_iter = kCoords.n;
+        constexpr index_t k_iter = kCoords.k;
+        constexpr index_t m_iter = kCoords.m;
 
         AWarpTensor a_warp_tensor;
         a_warp_tensor.get_thread_buffer() = a_block_tensor.get_y_sliced_thread_data(
@@ -735,6 +827,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
             merge_sequences(sequence<1, 1>{}, c_warp_y_lengths));
 
         WarpGemm{}(c_warp_tensor, a_warp_tensor, b_warp_tensor);
+        if constexpr(FenceLastMIter && m_iter == BlockGemm::MIterPerWarp - 1)
+            WaitWmmaOperandsRead(c_warp_tensor);
         c_block_tensor.set_y_sliced_thread_data(
             merge_sequences(sequence<m_iter, n_iter>{}, c_warp_y_index_zeros),
             merge_sequences(sequence<1, 1>{}, c_warp_y_lengths),
@@ -1027,6 +1121,448 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         WaitPvStageTail<Stage>();
     }
 
+    template <index_t Stage,
+              typename Mode,
+              typename BlockGemm,
+              typename CBlockTensor,
+              typename ABlockTensor,
+              typename BBlockTensor,
+              typename NextBBlockTensor,
+              typename BTileWindow,
+              bool UsePreparedTailBase = false>
+    CK_TILE_DEVICE static void
+    RunQkScheduledStage(const BlockGemm&,
+                        CBlockTensor& c_block_tensor,
+                        const ABlockTensor& a_block_tensor,
+                        const BBlockTensor& b_block_tensor,
+                        NextBBlockTensor& next_b_block_tensor,
+                        const BTileWindow& b_lds_window,
+                        const FmhaTdmPreparedKRead::Address* prepared_stage0 = nullptr,
+                        bool_constant<UsePreparedTailBase>                   = {})
+    {
+        // UsePreparedTailBase: the caller formed the tail stage's V access-0 address before the
+        // WMMA stream and passes it in prepared_stage0 (see the paged D64/N128 pipeline).
+        static_assert(!UsePreparedTailBase || Stage == Geometry::kQkStages - 1);
+        using SelectedSchedule = typename Mode::SelectedPolicy::Schedule;
+        using Executor         = FmhaTdmSchedPlacementExecutor<SelectedSchedule, Mode>;
+        using Kind             = FmhaTdmSchedLoadKind;
+        static_assert(Stage >= 0 && Stage < SelectedSchedule::kNumQkStages);
+        static_assert((Stage < SelectedSchedule::kNumQkStages - 1 &&
+                       BTileWindow::NumAccessPerCoord == Geometry::kKSuLoadCount) ||
+                      (Stage == SelectedSchedule::kNumQkStages - 1 &&
+                       BTileWindow::NumAccessPerCoord == Geometry::kVStageLoadCount));
+        constexpr bool kUseAffineKRead = Stage < Geometry::kQkStages - 1;
+        constexpr bool kReusePvK0Base = detail::fmha_tdm_sched_use_combined_pv_qk_k_base<
+            typename Mode::SelectedPolicy,
+            typename Mode::SelectedProblem>::value;
+        constexpr bool kUsePreparedQkStageBases =
+            detail::fmha_tdm_sched_use_prepared_qk_stage_bases<
+                typename Mode::SelectedPolicy,
+                typename Mode::SelectedProblem>::value;
+        static_assert(!(kReusePvK0Base && kUsePreparedQkStageBases));
+        constexpr index_t kExtraKRowOrigin =
+            kUseAffineKRead
+                ? (kReusePvK0Base ? (Stage + 1) * Geometry::kQkSuColumns
+                                  : (kUsePreparedQkStageBases ? Stage * Geometry::kQkSuColumns : 0))
+                : 0;
+        constexpr index_t kBaseKRowOrigin =
+            (kUseAffineKRead && kUsePreparedQkStageBases) ? Geometry::kQkSuColumns : 0;
+        constexpr index_t kExtraKByteOffset = [&]() constexpr -> index_t {
+            if constexpr(kUseAffineKRead && (kReusePvK0Base || kUsePreparedQkStageBases))
+            {
+                using View =
+                    remove_cvref_t<decltype(std::declval<BTileWindow>().get_bottom_tensor_view())>;
+                using Desc = remove_cvref_t<typename View::TensorDesc>;
+                return (Desc{}.calculate_offset(
+                            make_multi_index(kBaseKRowOrigin + kExtraKRowOrigin, 0)) -
+                        Desc{}.calculate_offset(make_multi_index(kBaseKRowOrigin, 0))) *
+                       static_cast<index_t>(sizeof(typename Geometry::KDataType));
+            }
+            else
+                return 0;
+        }();
+
+        const auto affine_k0 = [&]() {
+            if constexpr(kUseAffineKRead)
+            {
+                if constexpr(Stage == 0 || kReusePvK0Base || kUsePreparedQkStageBases)
+                {
+                    if(prepared_stage0 != nullptr)
+                        return *prepared_stage0;
+                }
+                return FmhaTdmPreparedKRead::Prepare<0>(b_lds_window);
+            }
+            else
+                return FmhaTdmPreparedKRead::Address{};
+        }();
+        const auto affine_v0 = [&]() {
+            if constexpr(UsePreparedTailBase)
+                return *prepared_stage0;
+            else if constexpr(Stage == Geometry::kQkStages - 1)
+                return FmhaTdmPreparedKRead::Prepare<0>(b_lds_window);
+            else
+                return FmhaTdmPreparedKRead::Address{};
+        }();
+        constexpr bool kLeadFirstLoadThisStage =
+            Mode::SelectedPolicy::kLeadFirstLoad &&
+            (Stage == 0 || (Stage == Geometry::kQkStages - 1 &&
+                            kFmhaTdmSchedQkTailReads<typename SelectedSchedule::LocalPlacement>));
+        if constexpr(kLeadFirstLoadThisStage)
+        {
+            SelectedSchedule::template RunQkReadPrelude<Mode, Stage>([&](auto event) {
+                static_assert(decltype(event)::value == 0);
+                if constexpr(Stage == 0)
+                    FmhaTdmAffineKRead::
+                        Load<Stage, 0, kKPhysicalStride, kExtraKByteOffset, kExtraKRowOrigin>(
+                            next_b_block_tensor, b_lds_window, affine_k0);
+                else
+                    FmhaTdmAffineVRead::Load<0, kVPhysicalStride>(
+                        next_b_block_tensor, b_lds_window, affine_v0);
+            });
+            __builtin_amdgcn_sched_barrier(0);
+        }
+        auto emit_token = [&](auto kind, auto access) {
+            if constexpr(decltype(kind)::value == Kind::KRead)
+            {
+                static_assert(Stage < Geometry::kQkStages - 1);
+                if constexpr(kLeadFirstLoadThisStage && decltype(access)::value == 0)
+                {
+                    // Access0 was issued before WMMA0; do not issue it twice.
+                }
+                else
+                    FmhaTdmAffineKRead::Load<Stage,
+                                             KReadAccess<decltype(access)::value>(),
+                                             kKPhysicalStride,
+                                             kExtraKByteOffset,
+                                             kExtraKRowOrigin>(
+                        next_b_block_tensor, b_lds_window, affine_k0);
+            }
+            else if constexpr(decltype(kind)::value == Kind::VRead)
+            {
+                static_assert(Stage == Geometry::kQkStages - 1);
+                if constexpr(kLeadFirstLoadThisStage && decltype(access)::value == 0)
+                {
+                    // Access0 was issued before WMMA0; do not issue it twice.
+                }
+                else
+                    FmhaTdmAffineVRead::Load<decltype(access)::value, kVPhysicalStride>(
+                        next_b_block_tensor, b_lds_window, affine_v0);
+            }
+        };
+        // Grouped drains (FmhaTdmSchedGroupedDrainPlacement): the K slice of a pair's last-M WMMA
+        // stays allocated (an empty asm use) until after the drain that covers it, so the reads
+        // issued in between cannot be allocated onto it while that WMMA is in flight.
+        auto keep_k_of_pair = [&](auto pair) {
+            constexpr index_t kMIter = BlockGemm::MIterPerWarp;
+            using KWarpDstr          = typename BlockGemm::WarpGemm::BWarpDstr;
+            constexpr auto k_lengths =
+                to_sequence(KWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
+            constexpr auto k_zeros = uniform_sequence_gen_t<KWarpDstr::NDimY, 0>{};
+            constexpr index_t kO   = kMIter * decltype(pair)::value + kMIter - 1; // last M reader
+            constexpr auto kCoords = GetQkWmmaCoords<BlockGemm>(kO);
+            typename BlockGemm::WarpGemm::BWarpTensor kept;
+            kept.get_thread_buffer() = b_block_tensor.get_y_sliced_thread_data(
+                merge_sequences(sequence<kCoords.n, kCoords.k>{}, k_zeros),
+                merge_sequences(sequence<1, 1>{}, k_lengths));
+            KeepOperandLive(kept);
+        };
+        auto emit_point = [&](auto, auto row, auto point) {
+            using Point            = FmhaTdmSchedSchedulePoint;
+            constexpr Point kPoint = decltype(point)::value;
+            if constexpr(kPoint == Point::AfterTokens)
+                __builtin_amdgcn_sched_barrier(0);
+            else if constexpr(kPoint == Point::Drain || kPoint == Point::KeepPending)
+                EmitQkGroupedDrain<typename SelectedSchedule::LocalPlacement,
+                                   BlockGemm,
+                                   decltype(row)::value,
+                                   kPoint == Point::Drain>(keep_k_of_pair);
+            else
+                __builtin_amdgcn_sched_barrier(kSchedBarrierValuWmma);
+        };
+
+        // With the WMMA operand guard's waits, the last M iteration's WMMAs keep the RAW fence:
+        // with grouped waits only on the stage's last row, otherwise on every m1.
+        constexpr bool kSlidingKeep = Geometry::kM == 256 && Geometry::kHeadDimQK == 128 &&
+                                      !kWmmaOperandGuard && kWmmaSourceKeepDepth > 0;
+        using KeepSlice = remove_cvref_t<decltype(GetQkBSlice<0, BlockGemm>(b_block_tensor))>;
+        [[maybe_unused]] KeepSlice keep_b;
+        [[maybe_unused]] KeepSlice keep_b2;
+        [[maybe_unused]] KeepSlice keep_b3;
+        auto emit_wmma = [&](auto, auto wmma) {
+            constexpr index_t kOrd  = decltype(wmma)::value;
+            constexpr bool kLastRow = kOrd == Geometry::kQkWmmasPerStage - 1;
+            if constexpr(kSlidingKeep)
+            {
+                if constexpr(kWmmaSourceKeepDepth >= 1 && kOrd > 0)
+                    KeepFragmentAlive(keep_b);
+                if constexpr(kWmmaSourceKeepDepth >= 2 && kOrd > 1)
+                    KeepFragmentAlive(keep_b2);
+                if constexpr(kWmmaSourceKeepDepth >= 3 && kOrd > 2)
+                    KeepFragmentAlive(keep_b3);
+            }
+            RunQkSuWmma<kOrd, BlockGemm>(c_block_tensor,
+                                         a_block_tensor,
+                                         b_block_tensor,
+                                         bool_constant < kGuardWaits &&
+                                             (kLastRow || !GroupedWait<Mode>()) > {});
+            if constexpr(kSlidingKeep)
+            {
+                if constexpr(kWmmaSourceKeepDepth >= 3 && kOrd > 1)
+                    keep_b3 = keep_b2;
+                if constexpr(kWmmaSourceKeepDepth >= 2 && kOrd > 0)
+                    keep_b2 = keep_b;
+                keep_b = GetQkBSlice<kOrd, BlockGemm>(b_block_tensor);
+            }
+        };
+        Executor::template ExecuteQkStage<Stage>(emit_wmma, emit_token, emit_point);
+        if constexpr(kSlidingKeep)
+        {
+            constexpr index_t kQkW = SelectedSchedule::kQkWmmasPerStage;
+            if constexpr(kWmmaSourceKeepDepth >= 1)
+                KeepFragmentAlive(keep_b);
+            if constexpr(kWmmaSourceKeepDepth >= 2 && kQkW > 1)
+                KeepFragmentAlive(keep_b2);
+            if constexpr(kWmmaSourceKeepDepth >= 3 && kQkW > 2)
+                KeepFragmentAlive(keep_b3);
+        }
+        WaitQkStageTail<Stage>();
+    }
+
+    template <index_t Stage,
+              typename Mode,
+              typename NextBBlockTensor,
+              typename BTileWindow,
+              typename WmmaEmitter,
+              typename RescaleEmitter,
+              bool UsePreparedBase = false>
+    CK_TILE_DEVICE static void
+    RunPvScheduledStageWithWmma(NextBBlockTensor& next_b_block_tensor,
+                                const BTileWindow& b_lds_window,
+                                WmmaEmitter& emit_wmma,
+                                RescaleEmitter& emit_rescale,
+                                const FmhaTdmPreparedKRead::Address* prepared = nullptr,
+                                bool_constant<UsePreparedBase>                = {})
+    {
+        // UsePreparedBase: *prepared is this stage's access-0 LDS address, formed by the
+        // caller before the WMMA stream (V for the V stages, the next K tile for the last
+        // stage). Every read of the stage is then a constant offset of that one register, so
+        // no fresh VALU address write sits between a WMMA and the reads that follow it; with
+        // kLeadFirstLoad the prelude's access 0 reads from it too.
+        using SelectedSchedule = typename Mode::SelectedPolicy::Schedule;
+        using Executor         = FmhaTdmSchedPlacementExecutor<SelectedSchedule, Mode>;
+        using Kind             = FmhaTdmSchedLoadKind;
+        static_assert(Stage >= 0 && Stage < SelectedSchedule::kNumPvStages);
+        static_assert((Stage < SelectedSchedule::kNumPvStages - 1 &&
+                       BTileWindow::NumAccessPerCoord == Geometry::kVStageLoadCount) ||
+                      (Stage == SelectedSchedule::kNumPvStages - 1 &&
+                       BTileWindow::NumAccessPerCoord == Geometry::kKSuLoadCount));
+
+        FmhaTdmPreparedKRead::Address affine_k0{};
+        FmhaTdmPreparedKRead::Address prepared_v1{};
+        constexpr bool kLeadFirstLoadThisStage = Mode::SelectedPolicy::kLeadFirstLoad &&
+                                                 (Stage == 0 || Stage == Geometry::kPvStages - 1);
+        if constexpr(kLeadFirstLoadThisStage)
+        {
+            SelectedSchedule::template RunPvReadPrelude<Mode, Stage>([&](auto event) {
+                static_assert(decltype(event)::value == 0);
+                if constexpr(Stage == 0 && UsePreparedBase)
+                    FmhaTdmAffineVRead::Load<0, kVPhysicalStride>(
+                        next_b_block_tensor, b_lds_window, *prepared);
+                else if constexpr(Stage == 0)
+                {
+                    prepared_v1 = FmhaTdmPreparedKRead::Prepare<1>(b_lds_window);
+                    __builtin_amdgcn_sched_barrier(0);
+                    VLoad::template LoadAccess<0>(next_b_block_tensor, b_lds_window);
+                }
+                else
+                {
+                    if constexpr(UsePreparedBase)
+                        affine_k0 = *prepared;
+                    else
+                        affine_k0 = FmhaTdmPreparedKRead::Prepare<0>(b_lds_window);
+                    FmhaTdmAffineKRead::Load<Stage, 0, kKPhysicalStride>(
+                        next_b_block_tensor, b_lds_window, affine_k0);
+                }
+            });
+            __builtin_amdgcn_sched_barrier(0);
+        }
+        auto emit_prepared_wmma = [&](auto stage, auto wmma) {
+            if constexpr(!UsePreparedBase && !kLeadFirstLoadThisStage && Stage == 0 &&
+                         decltype(wmma)::value == 0)
+            {
+                prepared_v1 = FmhaTdmPreparedKRead::Prepare<1>(b_lds_window);
+                __builtin_amdgcn_sched_barrier(0);
+            }
+            if constexpr(!kLeadFirstLoadThisStage && Stage == Geometry::kPvStages - 1 &&
+                         decltype(wmma)::value == 0)
+            {
+                if constexpr(UsePreparedBase)
+                    affine_k0 = *prepared;
+                else
+                    affine_k0 = FmhaTdmPreparedKRead::Prepare<0>(b_lds_window);
+            }
+            emit_wmma(stage, wmma);
+        };
+        auto emit_token = [&](auto kind, auto access) {
+            if constexpr(decltype(kind)::value == Kind::KRead)
+            {
+                static_assert(Stage == Geometry::kPvStages - 1);
+                if constexpr(Geometry::kN == 64)
+                    KLoad::template LoadInstruction<decltype(access)::value>(next_b_block_tensor,
+                                                                             b_lds_window);
+                else
+                    FmhaTdmAffineKRead::
+                        Load<Stage, KReadAccess<decltype(access)::value>(), kKPhysicalStride>(
+                            next_b_block_tensor, b_lds_window, affine_k0);
+            }
+            else if constexpr(decltype(kind)::value == Kind::VRead)
+            {
+                static_assert(Stage < Geometry::kPvStages - 1);
+                if constexpr(UsePreparedBase)
+                    FmhaTdmAffineVRead::Load<decltype(access)::value, kVPhysicalStride>(
+                        next_b_block_tensor, b_lds_window, *prepared);
+                else
+                    VLoad::template LoadAccess<decltype(access)::value>(next_b_block_tensor,
+                                                                        b_lds_window);
+            }
+        };
+        auto emit_point = [](auto, auto, auto point) {
+            using Point            = FmhaTdmSchedSchedulePoint;
+            constexpr Point kPoint = decltype(point)::value;
+            if constexpr(kPoint == Point::AfterTokens)
+                __builtin_amdgcn_sched_barrier(0);
+            else if constexpr(kPoint == Point::Drain)
+            {
+                // Grouped drains (FmhaTdmSchedGroupedDrainPlacement): the WMMA emitter keeps the
+                // operands of the drained rows allocated until the next row (PvKeptRows).
+                __builtin_amdgcn_sched_barrier(0);
+                // Full drain only (kGuardWaits): a counted va_vdst(k >= 1) does not cover the WAR.
+                if constexpr(kGuardWaits)
+                    asm volatile("s_wait_alu depctr_va_vdst(0)" ::: "memory");
+                __builtin_amdgcn_sched_barrier(0);
+            }
+            else
+                __builtin_amdgcn_sched_barrier(kSchedBarrierValuWmma);
+        };
+
+        auto emit_prepared_token = [&](auto kind, auto access) {
+            if constexpr(kLeadFirstLoadThisStage && decltype(access)::value == 0)
+            {
+                // Access0 was issued before WMMA0; do not issue it twice.
+            }
+            else if constexpr(!UsePreparedBase && Stage == 0 &&
+                              decltype(kind)::value == Kind::VRead && decltype(access)::value == 1)
+                FmhaTdmPreparedVRead::Load<1>(next_b_block_tensor, b_lds_window, prepared_v1);
+            else
+                emit_token(kind, access);
+        };
+
+        Executor::template ExecutePvStage<Stage>(
+            emit_prepared_wmma, emit_prepared_token, emit_point, emit_rescale);
+        WaitPvStageTail<Stage>();
+    }
+
+    // WMMA operand guard (the hazard note at the top of this file): set by Options per problem
+    // (vectorized-KV and selected tuned linear-KV page tiles; false for forward and unguarded
+    // linear page tiles; see the scope paragraph above).
+    static constexpr bool kWmmaOperandGuard = Options::kWmmaOperandGuard;
+    // The guard's own full drains and RAW fences (Options::kWmmaOperandGuardWaits, see the hazard
+    // note); without them it keeps only its register allocation.
+    static constexpr bool kGuardWaits = kWmmaOperandGuard && Options::kWmmaOperandGuardWaits;
+
+    // Empty use: keeps an operand's registers live so no later load is allocated onto them. The
+    // asm operand is allocated in v0-v255.
+    template <typename Tensor>
+    CK_TILE_DEVICE static void KeepOperandLive(const Tensor& t)
+    {
+        using Buffer            = remove_cvref_t<decltype(t.get_thread_buffer())>;
+        constexpr index_t kSize = sizeof(Buffer);
+        static_assert(kSize % 16 == 0);
+        const auto chunks = t.get_thread_buffer().template get_as<int32x4_t>();
+#pragma unroll
+        for(index_t i = 0; i < kSize / 16; ++i)
+            asm volatile("" ::"v"(chunks[i]) : "memory");
+    }
+
+    // The Drain or KeepPending point of QK row Row of a grouped-drain schedule: the full drain
+    // (Drain only, kGuardWaits), then the keep-alive of the last-M K slices of the pairs it covers.
+    // A function of its own, so only grouped-drain schedules instantiate it.
+    template <typename Placement, typename BlockGemm, index_t Row, bool Drain, typename KeepPair>
+    CK_TILE_DEVICE static void EmitQkGroupedDrain(KeepPair& keep_k_of_pair)
+    {
+        static_assert(Placement::kQkMIter == BlockGemm::MIterPerWarp);
+        constexpr auto kPairs = Placement::QkKeptPairs(Row, Drain);
+        __builtin_amdgcn_sched_barrier(0);
+        if constexpr(Drain && kGuardWaits)
+            // Full drain only: a counted va_vdst(k >= 1) does not cover the WAR.
+            asm volatile("s_wait_alu depctr_va_vdst(0)" ::: "memory");
+        static_for<kPairs.begin, kPairs.end, 1>{}([&](auto q) { keep_k_of_pair(q); });
+        __builtin_amdgcn_sched_barrier(0);
+    }
+
+    // Grouped waits: the schedule runs FmhaTdmSchedGroupedDrainPlacement, which the page tile
+    // selects for its guarded WMMA-first problems. The other placements keep a RAW fence after
+    // every last reader.
+    template <typename Mode>
+    CK_TILE_HOST_DEVICE static constexpr bool GroupedWait()
+    {
+        constexpr bool kGrouped =
+            kIsFmhaTdmSchedGroupedDrain<typename Mode::SelectedPolicy::Schedule::LocalPlacement>;
+        static_assert(!kGrouped || kWmmaOperandGuard,
+                      "the grouped drains belong to the WMMA operand guard");
+        return kGrouped;
+    }
+
+    // PV rows [kPvLastMRow, kPvWmmasPerStage) of a stage are its last M iteration.
+    static constexpr index_t kPvLastMRow = kFmhaTdmSchedPvLastMRow<Geometry>;
+
+    // The PV WMMAs are issued by the pipeline's WMMA emitter, which guards PV row r as follows.
+    // RAW fence after its WMMA (kGuardWaits): with grouped waits only the stage's last row;
+    // otherwise every last-M-iteration row (final V slice reader) plus the last N column of each
+    // (k_iter, m_iter) P chunk (final A-operand slice reader).
+    template <typename Mode>
+    CK_TILE_HOST_DEVICE static constexpr bool PvRawFence(index_t r)
+    {
+        if constexpr(!kGuardWaits)
+            return false;
+        else if constexpr(GroupedWait<Mode>())
+            return r == Geometry::kPvWmmasPerStage - 1;
+        else
+            return r >= kPvLastMRow || (r + 1) % Geometry::kPvNIter == 0;
+    }
+    // Rows [begin, end) whose operands stay allocated (KeepOperandLive) at row r: with grouped
+    // waits, the placement's PvKeptRows; otherwise none.
+    // M iterations [0, n) whose P chunk (the PV A operand) the PV WMMA emitter keeps allocated
+    // after the RAW fence of row r: with one K step per stage and the whole-stage drain groups of a
+    // schedule whose QK tail stage reads nothing (the D128 page tiles), every M iteration but the
+    // last at the stage's last row. A chunk is last read by its M iteration's rows, and there the
+    // register allocator placed the deferred reads of later rows, issued before that fence, onto it
+    // (WMMA operand WAR sites in a static scan). The four-row groups leave the chunks to the
+    // allocator, which places no read there.
+    template <typename Mode>
+    CK_TILE_HOST_DEVICE static constexpr index_t PvKeptPIters(index_t r)
+    {
+        if constexpr(GroupedWait<Mode>() && Geometry::kPvStageKIter == 1 &&
+                     !kFmhaTdmSchedQkTailReads<
+                         typename Mode::SelectedPolicy::Schedule::LocalPlacement>)
+            return r == Geometry::kPvWmmasPerStage - 1 ? Geometry::kPvMIter - 1 : 0;
+        else
+            return 0;
+    }
+
+    template <typename Mode>
+    CK_TILE_HOST_DEVICE static constexpr FmhaTdmSchedRowRange PvKeptRows(index_t r,
+                                                                         bool after_fence)
+    {
+        if constexpr(GroupedWait<Mode>())
+        {
+            using Placement = typename Mode::SelectedPolicy::Schedule::LocalPlacement;
+            return Placement::PvKeptRows(r, after_fence);
+        }
+        else
+            return {r, r};
+    }
+
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool UseCountdownLoop()
     {
@@ -1083,6 +1619,17 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         static_for<0, Mapping::kPairsPerMsb, 1>{}(
             [&](auto p) { pairs(p) = Mapping::template LoadPair<Msb, decltype(p)::value>(score); });
         return PairTreeMax(pairs);
+    }
+
+    // Local max of MSB Msb for RunPart1 (lane max, its lane-half partner and the old max), with
+    // the lane max formed on the score pairs (c, c + 1) as two-wide vectors.
+    template <index_t Msb, typename ScoreTensor>
+    CK_TILE_DEVICE static float PairLocalMax(const ScoreTensor& score, float old_max)
+    {
+        using Softmax        = ScoreSoftmax;
+        const auto pair_max  = MsbPairMax<Msb>(score);
+        const float lane_max = max(pair_max[0], pair_max[1]);
+        return Softmax::Max3(lane_max, Softmax::PermuteLaneX16(lane_max), old_max);
     }
 
     template <index_t Msb0, index_t Msb1, typename ScoreTensor>
@@ -1200,6 +1747,43 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                 need_rescale_m1 = true;
                 delta_m1 = __builtin_fmaf(-exp_max_m1, log2e_scale, old_max_m1 * log2e_scale);
             }
+        }
+    }
+
+    template <typename Problem, typename ScoreTensor, typename RowTensor>
+    CK_TILE_DEVICE static void RunSplitSoftmaxPart01(
+        ScoreTensor& score, RowTensor& row_max, float log2e_scale, float& delta_m0, float& delta_m1)
+    {
+        using Softmax = ScoreSoftmax;
+        using Mapping = typename Softmax::Mapping;
+
+        static_assert(Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS);
+        static_assert(!Problem::kHasLogitsSoftCap);
+        static_assert(ScoreTensor::get_thread_buffer_size() == Mapping::kThreadBufferSize);
+        static_assert(RowTensor::get_thread_buffer_size() == Geometry::kQkMIter);
+
+        constexpr bool kValidateMax = Problem::FmhaMask::IsMasking;
+        const float old_max_m0      = row_max.get_thread_buffer()[number<0>{}];
+        const float local_m0        = PairLocalMax<0>(score, old_max_m0);
+        const float local_m1        = PairLocalMax<1>(score, old_max_m0);
+        const auto p1_m0            = Softmax::template RunPart1<kValidateMax>(
+            local_m0, local_m1, old_max_m0 * log2e_scale, log2e_scale);
+        row_max.get_thread_buffer()[number<0>{}] = p1_m0.row_max;
+        delta_m0                                 = p1_m0.delta;
+        if constexpr(Geometry::kQkMIter == 1)
+        {
+            // M64: each lane owns one row (Msb 0/1); there is no second row group.
+            delta_m1 = 0.0f;
+        }
+        else
+        {
+            const float old_max_m1 = row_max.get_thread_buffer()[number<1>{}];
+            const float local_m2   = PairLocalMax<2>(score, old_max_m1);
+            const float local_m3   = PairLocalMax<3>(score, old_max_m1);
+            const auto p1_m1       = Softmax::template RunPart1<kValidateMax>(
+                local_m2, local_m3, old_max_m1 * log2e_scale, log2e_scale);
+            row_max.get_thread_buffer()[number<1>{}] = p1_m1.row_max;
+            delta_m1                                 = p1_m1.delta;
         }
     }
 
@@ -1391,8 +1975,17 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         }
     }
 
+    // Problems of the forward pipeline: this policy's geometry, without a bias (the forward
+    // pipeline applies none). A policy derived for another pipeline widens the feature set.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool IsSupportedProblem()
+    {
+        return Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+               IsSupportedGeometryProblem<Problem>();
+    }
+
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool IsSupportedGeometryProblem()
     {
         using Shape = remove_cvref_t<typename Problem::BlockFmhaShape>;
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
@@ -1403,8 +1996,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         // The problem must describe exactly this policy's geometry (dtypes, block tile, wave
         // layout, WMMA tiles). Both GEMMs share one wave layout: P stays in the lanes that
         // produced S.
-        return Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
-               std::is_same_v<FmhaTdmSchedGeometryFor<Problem, Geometry::kQkSuColumns>, Geometry> &&
+        return std::is_same_v<FmhaTdmSchedGeometryFor<Problem, Geometry::kQkSuColumns>, Geometry> &&
                Shape::Gemm1BlockWarps::at(number<0>{}) == Shape::Gemm0BlockWarps::at(number<0>{}) &&
                Shape::Gemm1BlockWarps::at(number<1>{}) == Shape::Gemm0BlockWarps::at(number<1>{}) &&
                Shape::Gemm1BlockWarps::at(number<2>{}) == Shape::Gemm0BlockWarps::at(number<2>{}) &&
@@ -1425,7 +2017,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem, bool LoadOnce = true>
     CK_TILE_HOST_DEVICE static constexpr auto MakeKDramTileDistribution()
     {
-        static_assert(IsSupportedProblem<Problem>(),
+        static_assert(IsSupportedGeometryProblem<Problem>(),
                       "qr_tdm_sched policy geometry does not match the problem");
         static_assert(LoadOnce, "qr_tdm_sched requires a full-head K TDM load");
         constexpr index_t warp_num = Problem::kBlockSize / get_warp_size();
@@ -1448,7 +2040,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeHalfGroupKDramTileDistribution()
     {
-        static_assert(IsSupportedProblem<Problem>() && Geometry::kWaves == 8,
+        static_assert(IsSupportedGeometryProblem<Problem>() && Geometry::kWaves == 8,
                       "Half-group K TDM distribution requires an 8-wave qr_tdm_sched problem");
         constexpr index_t kHalfWarps = Geometry::kWaves / 2;
         static_assert(kLdsRows % kHalfWarps == 0);
@@ -1467,7 +2059,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeHalfGroupVDramTileDistribution()
     {
-        static_assert(IsSupportedProblem<Problem>() && Geometry::kWaves == 8,
+        static_assert(IsSupportedGeometryProblem<Problem>() && Geometry::kWaves == 8,
                       "Half-group V TDM distribution requires an 8-wave qr_tdm_sched problem");
         constexpr index_t kHalfWarps = Geometry::kWaves / 2;
         static_assert(kLdsRows % kHalfWarps == 0);
@@ -1486,7 +2078,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeKLdsWriteBlockDescriptor()
     {
-        static_assert(IsSupportedProblem<Problem>(),
+        static_assert(IsSupportedGeometryProblem<Problem>(),
                       "qr_tdm_sched policy geometry does not match the problem");
         constexpr index_t kKPack = BasePolicy::template GetSmemKPackK<Problem>();
         return make_naive_tensor_descriptor(
@@ -1506,7 +2098,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeVLdsWriteBlockDescriptor()
     {
-        static_assert(IsSupportedProblem<Problem>(),
+        static_assert(IsSupportedGeometryProblem<Problem>(),
                       "qr_tdm_sched policy geometry does not match the problem");
         constexpr index_t kKPack = BasePolicy::template GetSmemKPackV<Problem>();
         return make_naive_tensor_descriptor(
@@ -1532,7 +2124,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeVRegTileDistribution()
     {
-        static_assert(IsSupportedProblem<Problem>(),
+        static_assert(IsSupportedGeometryProblem<Problem>(),
                       "qr_tdm_sched policy geometry does not match the problem");
         using BlockGemm = remove_cvref_t<decltype(BasePolicy::template GetPVBlockGemm<Problem>())>;
         using WarpGemm  = typename BlockGemm::WarpGemm;
@@ -1563,7 +2155,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem, bool LoadOnce = true>
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSizeK()
     {
-        static_assert(IsSupportedProblem<Problem>(),
+        static_assert(IsSupportedGeometryProblem<Problem>(),
                       "qr_tdm_sched policy geometry does not match the problem");
         static_assert(LoadOnce, "qr_tdm_sched requires a full-head K LDS allocation");
         return kKFootprintBytes;
@@ -1572,7 +2164,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSizeV()
     {
-        static_assert(IsSupportedProblem<Problem>(),
+        static_assert(IsSupportedGeometryProblem<Problem>(),
                       "qr_tdm_sched policy geometry does not match the problem");
         return kVFootprintBytes;
     }
@@ -1580,7 +2172,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
     {
-        static_assert(IsSupportedProblem<Problem>(),
+        static_assert(IsSupportedGeometryProblem<Problem>(),
                       "qr_tdm_sched policy geometry does not match the problem");
         return GetLdsArenaSize();
     }
@@ -1599,7 +2191,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeQLdsBlockDescriptor()
     {
-        static_assert(IsSupportedProblem<Problem>(), "V128 policy received an invalid problem");
+        static_assert(IsSupportedGeometryProblem<Problem>(), "V128 policy received an invalid problem");
         if constexpr(kUsePaddedQ<Problem>)
         {
             using Padding = LdsPaddingConfigQ<Problem>;
@@ -1633,7 +2225,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto GetLdsPaddingConfigQ()
     {
-        static_assert(IsSupportedProblem<Problem>(), "V128 policy received an invalid problem");
+        static_assert(IsSupportedGeometryProblem<Problem>(), "V128 policy received an invalid problem");
         using Padding = detail::EncodedTdmPadding<LdsPaddingConfigQ<Problem>>;
         return make_tuple(number<Padding::kEnabled>{},
                           number<Padding::kPadAmount>{},
@@ -1643,7 +2235,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto GetLdsPaddingConfigK()
     {
-        static_assert(IsSupportedProblem<Problem>(),
+        static_assert(IsSupportedGeometryProblem<Problem>(),
                       "qr_tdm_sched policy geometry does not match the problem");
         return make_tuple(number<false>{}, number<0>{}, number<0>{});
     }
@@ -1651,7 +2243,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto GetLdsPaddingConfigV()
     {
-        static_assert(IsSupportedProblem<Problem>(),
+        static_assert(IsSupportedGeometryProblem<Problem>(),
                       "qr_tdm_sched policy geometry does not match the problem");
         return make_tuple(number<true>{}, number<kVPadAmount>{}, number<kVPadInterval>{});
     }

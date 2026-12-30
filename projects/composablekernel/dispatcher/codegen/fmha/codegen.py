@@ -854,11 +854,22 @@ using trait = fmha_fwd_batch_prefill_traits_<{sig["hdim_q"]},
 template <>
 inline float fmha_batch_prefill_<{ns}::trait>(const ck_tile::stream_config& s, fmha_batch_prefill_args a)
 {{
-    using k_ = {ns}::fmha_kernel;
-    auto [kargs, grids] = fmha_batch_prefill_create_kargs_and_grids<k_>(a);
-    const dim3 blocks = k_::BlockSize();
-    constexpr ck_tile::index_t kBlockPerCu = k_::kBlockPerCu;
-    return ck_tile::launch_kernel(s, ck_tile::make_kernel<kBlockPerCu>(k_{{}}, grids, blocks, 0, kargs));
+    if(a.batch <= 0 || a.max_seqlen_q <= 0 || a.seqlen_k < 0 ||
+       a.nhead_q <= 0 || a.nhead_k <= 0 || a.nhead_q % a.nhead_k != 0)
+        return -1.0f;
+    try
+    {{
+        using k_ = {ns}::fmha_kernel;
+        auto [kargs, grids] = fmha_batch_prefill_create_kargs_and_grids<k_>(a);
+        const dim3 blocks = k_::BlockSize();
+        constexpr ck_tile::index_t kBlockPerCu = k_::kBlockPerCu;
+        return ck_tile::launch_kernel(s, ck_tile::make_kernel<kBlockPerCu>(k_{{}}, grids, blocks, 0, kargs));
+    }}
+    catch(const std::invalid_argument& e)
+    {{
+        ck_tile::CK_TILE_ERROR(e.what());
+        return -1.0f;
+    }}
 }}
 
 namespace {ns} {{

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_tdm_vectorized_v_read.hpp"
 
 namespace ck_tile {
 
@@ -17,6 +18,20 @@ struct FmhaTdmPreparedKRead
 
     template <index_t IAccess, typename TileWindow>
     CK_TILE_DEVICE static Address Prepare(const TileWindow& window)
+    {
+        // Token-contiguous (vectorized KV) V tile: the plain-load address of the same access.
+        if constexpr(detail::fmha_tdm_is_token_contiguous_lds<TileWindow>())
+        {
+            const auto raw = FmhaTdmVecVRead::Prepare<IAccess>(window);
+            return {raw.byte_address, raw.valid};
+        }
+        else
+            return PrepareRowMajor<IAccess>(window);
+    }
+
+    private:
+    template <index_t IAccess, typename TileWindow>
+    CK_TILE_DEVICE static Address PrepareRowMajor(const TileWindow& window)
     {
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
         using Base     = typename TileWindow::Base;
@@ -54,6 +69,7 @@ struct FmhaTdmPreparedKRead
 #endif
     }
 
+    public:
     template <index_t IAccess, typename DistributedTensor, typename TileWindow>
     CK_TILE_DEVICE static void
     Load(DistributedTensor& dst, const TileWindow& window, const Address& address)

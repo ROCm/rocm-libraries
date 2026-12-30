@@ -223,21 +223,7 @@ FMHA_FWD_API_HEADER = """
 #include "fmha_fwd.hpp"
 
 namespace {
-struct ScopedStreamDevice {
-    int previous = -1;
-    bool changed = false;
-    explicit ScopedStreamDevice(hipStream_t stream) {
-        if(ck_tile::detail::is_default_stream(stream))
-            return;
-        const int target = ck_tile::detail::resolve_device_id(stream);
-        if(target >= 0 && hipGetDevice(&previous) == hipSuccess && previous != target)
-            changed = (hipSetDevice(target) == hipSuccess);
-    }
-    ~ScopedStreamDevice() {
-        if(changed)
-            (void)hipSetDevice(previous);
-    }
-};
+using ck_tile::detail::ScopedStreamDevice;
 
 bool get_num_cus(const ck_tile::stream_config& s, unsigned& num_cus) {
     const auto [cus, xccs] = ck_tile::GetFmhaFwdCuXccTopology(s.stream_id_);

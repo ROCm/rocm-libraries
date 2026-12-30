@@ -175,11 +175,24 @@ struct FmhaProblem
     bool has_cache_batch_idx = false;
     bool is_gappy            = false;
     bool has_rotary_cos_sin  = false;
+    bool q_prescaled         = false;
+    bool guarded_max         = false;
 
     [[nodiscard]] bool is_valid() const
     {
-        return !data_type.empty() && batch > 0 && hdim_q > 0 && hdim_v > 0 && nhead_q > 0 &&
-               nhead_k > 0;
+        if(data_type.empty() || batch <= 0 || hdim_q <= 0 || hdim_v <= 0 || nhead_q <= 0 ||
+           nhead_k <= 0 || (nhead_q % nhead_k != 0))
+            return false;
+        if(api_family == FmhaApiFamily::BatchPrefill ||
+           requested_family == FmhaKernelFamily::BatchPrefill)
+        {
+            if(q_prescaled && guarded_max)
+                return false;
+            if(q_prescaled &&
+               (has_logits_soft_cap || bias_type != 0 || has_sink || qscale_type != 0))
+                return false;
+        }
+        return true;
     }
 
     [[nodiscard]] std::int64_t effective_max_seqlen_q() const
@@ -280,6 +293,11 @@ struct FmhaProblem
         k += std::to_string(kv_lookup_table);
         k += ',';
         k += std::to_string(page_size);
+        k += ',';
+        k += std::to_string(num_splits);
+        k += ',';
+        k += q_prescaled ? '1' : '0';
+        k += guarded_max ? '1' : '0';
         return k;
     }
 
@@ -518,9 +536,12 @@ struct FmhaProblem
                     p.window_size_left   = args.window_size_left;
                     p.window_size_right  = args.window_size_right;
                     p.sink_size          = args.sink_size;
+                    p.num_splits         = args.num_splits;
                     p.has_seqstart_q_ptr = args.seqstart_q_ptr != nullptr;
                     p.has_seqlen_k_ptr   = args.seqlen_k_ptr != nullptr;
                     p.use_paged_kv       = true;
+                    p.q_prescaled        = args.q_prescaled;
+                    p.guarded_max        = args.guarded_max;
                 }
                 else if constexpr(std::is_same_v<T, fmha_bwd_args>)
                 {

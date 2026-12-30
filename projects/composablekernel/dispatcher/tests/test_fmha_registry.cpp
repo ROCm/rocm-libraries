@@ -150,6 +150,17 @@ TEST(FmhaRegistryTest, DispatcherSelectsExactBatchPrefillPageSize)
         ASSERT_EQ(plan.stages.size(), 1u);
         EXPECT_EQ(plan.stages[0].kernel_id, make_batch_prefill_key(page_size).encode_identifier());
     }
+
+    auto split_problem       = make_batch_prefill_problem(16);
+    split_problem.num_splits = 2;
+    EXPECT_NE(split_problem.canonical_key(), make_batch_prefill_problem(16).canonical_key());
+    EXPECT_FALSE(dispatcher.plan(split_problem).is_valid());
+
+    auto bad_gqa_problem    = make_batch_prefill_problem(16);
+    bad_gqa_problem.nhead_q = 6;
+    bad_gqa_problem.nhead_k = 4;
+    EXPECT_FALSE(bad_gqa_problem.is_valid());
+    EXPECT_FALSE(dispatcher.plan(bad_gqa_problem).is_valid());
 }
 
 TEST(FmhaRegistryTest, FilterByArch)

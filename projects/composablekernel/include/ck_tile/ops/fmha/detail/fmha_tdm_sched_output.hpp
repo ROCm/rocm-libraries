@@ -104,19 +104,18 @@ CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
                                                                ODataType* o_tile_ptr,
                                                                index_t stride_o,
                                                                index_t num_valid_rows,
-                                                               const OAccTile& o_acc_tile)
+                                                               const OAccTile& o_acc_tile,
+                                                               index_t nhead_stride_o = 0,
+                                                               index_t pack_shift     = 0)
 {
-    constexpr index_t kM              = FmhaPipeline::kM0;
-    constexpr index_t kN              = FmhaPipeline::kN1;
-    constexpr index_t kVec            = AsyncStoreBytes / sizeof(ODataType);
-    constexpr index_t kLdsRowElems    = kN + kVec;
-    constexpr index_t kStoresPerBurst = 8;
-    static_assert(FmhaPipeline::Policy::kLdsOffsetK1 ==
-                      FmhaPipeline::Policy::kLdsOffsetK0 + FmhaPipeline::Policy::kKFootprintBytes,
-                  "K1 must immediately follow K0 in LDS for contiguous O staging");
+    constexpr index_t kM           = FmhaPipeline::kM0;
+    constexpr index_t kN           = FmhaPipeline::kN1;
+    constexpr index_t kVec         = AsyncStoreBytes / sizeof(ODataType);
+    constexpr index_t kLdsRowElems = kN + kVec;
     static_assert(kM * kLdsRowElems * sizeof(ODataType) <=
-                      2 * FmhaPipeline::Policy::kKFootprintBytes,
-                  "O staging must fit in the dead K0+K1 LDS slots");
+                      FmhaPipeline::Policy::GetLdsArenaSize() -
+                          FmhaPipeline::Policy::GetLdsOffsetK0(),
+                  "O staging must fit in the dead LDS arena starting at K0");
     static_assert(kLdsRowElems * sizeof(ODataType) % AsyncStoreBytes == 0);
     static_assert(FmhaPipeline::Policy::GetLdsOffsetK0() % AsyncStoreBytes == 0);
 
@@ -164,8 +163,10 @@ CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
     });
     if(last_row >= 0)
     {
-        constexpr index_t kStores = kMIter * kWarpM / kRowsPerStore;
+        constexpr index_t kStores         = kMIter * kWarpM / kRowsPerStore;
+        constexpr index_t kStoresPerBurst = kStores == 4 ? 4 : 8;
         static_assert(kStores % kStoresPerBurst == 0);
+        const index_t pack_mask = (index_t{1} << pack_shift) - 1;
         const index_t lane_row  = i_wave * kWarpM + i_lane / kChunks;
         const index_t col       = i_lane % kChunks * kVec;
         const uint32_t lds_base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(o_lds));
@@ -178,14 +179,21 @@ CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
                     kRowsPerStore;
                 constexpr index_t tile_row =
                     wave_row / kWarpM * kMWarp * kWarpM + wave_row % kWarpM;
-                const index_t row      = min(tile_row + lane_row, last_row);
-                global_offset[i_store] = static_cast<uint32_t>(row) *
-                                             static_cast<uint32_t>(stride_o * sizeof(ODataType)) +
-                                         static_cast<uint32_t>(col * sizeof(ODataType));
+                const index_t row   = min(tile_row + lane_row, last_row);
+                const index_t q_row = row >> pack_shift;
+                const index_t g_idx = row & pack_mask;
+                global_offset[i_store] =
+                    (static_cast<uint32_t>(q_row) * static_cast<uint32_t>(stride_o) +
+                     static_cast<uint32_t>(g_idx) * static_cast<uint32_t>(nhead_stride_o) +
+                     static_cast<uint32_t>(col)) *
+                    static_cast<uint32_t>(sizeof(ODataType));
                 lds_addr[i_store] = lds_base + static_cast<uint32_t>((row * kLdsRowElems + col) *
                                                                      sizeof(ODataType));
             });
-            amd_async_global_store_from_lds_b128_x8(o_tile_ptr, global_offset, lds_addr);
+            if constexpr(kStoresPerBurst == 4)
+                amd_async_global_store_from_lds_b128_x4(o_tile_ptr, global_offset, lds_addr);
+            else
+                amd_async_global_store_from_lds_b128_x8(o_tile_ptr, global_offset, lds_addr);
         });
     }
     // The workgroup's LDS must not be released while the stores still read it.

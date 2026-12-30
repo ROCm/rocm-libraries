@@ -247,6 +247,17 @@ struct FmhaTdmSchedSupportedGeometry
                       std::is_same_v<typename Geometry::VDataType, Q> &&
                       std::is_same_v<typename Geometry::PDataType, Q>,
                   "qr_tdm_sched requires homogeneous native BF16 or FP16 Q/K/V/P");
+    static constexpr bool kD64M64 = Geometry::kM == 64 && Geometry::kN == 128 &&
+                                    Geometry::kHeadDimQK == 64 && Geometry::kDv == 64;
+    static constexpr bool kD64M256W8 = Geometry::kM == 256 && Geometry::kN == 128 &&
+                                       Geometry::kHeadDimQK == 64 && Geometry::kDv == 64 &&
+                                       Geometry::kWaves == 8;
+    static constexpr bool kD64M256N64W4 = Geometry::kM == 256 && Geometry::kN == 64 &&
+                                          Geometry::kHeadDimQK == 64 && Geometry::kDv == 64 &&
+                                          Geometry::kWaves == 4 && std::is_same_v<Q, bf16_t>;
+    static constexpr bool kD128M256W8 = Geometry::kM == 256 && Geometry::kN == 128 &&
+                                        Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 &&
+                                        Geometry::kWaves == 8;
     static_assert((Geometry::kM == 128 &&
                    ((Geometry::kHeadDimQK == 64 && Geometry::kDv == 64 &&
                      (Geometry::kN == 64 || Geometry::kN == 128)) ||
@@ -260,19 +271,23 @@ struct FmhaTdmSchedSupportedGeometry
                          Geometry::kHeadDimQK == 128 && Geometry::kDv == 128) ||
                         (Geometry::kHeadDimQK == 192 && Geometry::kDv == 128 &&
                          (Geometry::kN == 64 || Geometry::kN == 128)))) ||
-                      (Geometry::kM == 256 && Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 &&
-                       Geometry::kN == 128),
+                      kD64M256W8 || kD64M256N64W4 || kD128M256W8,
                   "qr_tdm_sched supports M128 D64/V64 N64/N128, D128/V128 N128, D192/V128 "
                   "N64/N96/N128, M64 D64/V64 N128/N256, D128/V128 N128/N256, D192/V128 N64/N128, "
-                  "or M256 D128/V128 N128");
-    static_assert(Geometry::kWaveSize == 32 && ((Geometry::kM <= 128 && Geometry::kWaves == 4) ||
-                                                (Geometry::kM == 256 && Geometry::kWaves == 8)),
-                  "qr_tdm_sched requires four wave32 waves (or eight wave32 waves on M256)");
+                  "M256 8-wave D64/D128 N128, or M256 4-wave BF16 D64/V64 N64");
+    static_assert(Geometry::kWaveSize == 32 &&
+                      ((Geometry::kM <= 128 && Geometry::kWaves == 4) || kD64M256W8 ||
+                       kD64M256N64W4 || kD128M256W8),
+                  "qr_tdm_sched requires four wave32 waves (or eight wave32 waves on M256 N128)");
     static_assert(Geometry::kQkWmmaK == 32 && Geometry::kPvWmmaK == 32,
                   "qr_tdm_sched supports only native K32 WMMA geometry");
-    static_assert(Geometry::kQkStages == Geometry::kN / 32 &&
-                      Geometry::kPvStages == Geometry::kN / 32,
-                  "qr_tdm_sched requires one QK and PV stage per 32 KV rows");
+    // One QK and one PV stage per 32 KV rows. D64 M64 N128 tiles may instead walk QK in 64-column
+    // groups and PV in K64 slices: half the stages, waits and barriers per KV tile for a wave that
+    // has only one 16-row WMMA tile to issue per column tile.
+    static_assert((Geometry::kQkStages == Geometry::kN / 32 &&
+                   Geometry::kPvStages == Geometry::kN / 32) ||
+                      (Geometry::kQkSuColumns == 64 && Geometry::kPvStageK == 64 && kD64M64),
+                  "qr_tdm_sched requires 32-row QK/PV stages, or 64-row stages for D64 M64 N128");
     static_assert(Geometry::PRepackLayout::kInThread,
                   "gemm_0 C^T and gemm_1 A lane layouts differ; P cannot be re-packed in-thread");
     static constexpr bool value = true;
@@ -289,6 +304,40 @@ struct FmhaTdmSchedLayout
     // bytes, so intervals 4/5 insert 32 bytes at each row boundary (16 elements).
     static constexpr index_t kVPadAmount   = 7;
     static constexpr index_t kVPadInterval = integer_log2_floor(Geometry::kDv / 2) - 1;
+};
+
+// Code-generation options of one kernel family. All off by default except WmmaOperandGuardWaits
+// (which only matters with WmmaOperandGuard), so a tuning that does not name them keeps its code.
+template <bool QkKOuter               = false,
+          bool KReadKMajor            = false,
+          bool RowMaxMaximum          = false,
+          index_t ScalarRowClamp      = 0,
+          bool WmmaOperandGuard       = false,
+          bool DrainLdsBeforeTdmIssue = false,
+          bool WmmaOperandGuardWaits  = true>
+struct FmhaTdmSchedTuningOptions
+{
+    static_assert(ScalarRowClamp >= 0 && ScalarRowClamp <= 2);
+    static constexpr bool kQkKOuter               = QkKOuter;
+    static constexpr bool kKReadKMajor            = KReadKMajor;
+    static constexpr bool kRowMaxMaximum          = RowMaxMaximum;
+    static constexpr index_t kScalarRowClamp      = ScalarRowClamp;
+    static constexpr bool kWmmaOperandGuard       = WmmaOperandGuard;
+    static constexpr bool kDrainLdsBeforeTdmIssue = DrainLdsBeforeTdmIssue;
+    static constexpr bool kWmmaOperandGuardWaits  = WmmaOperandGuardWaits;
+};
+
+// Code-generation options of a tuning: its Options when it names them (a tuning derived for one
+// kernel family, such as the batch-prefill page tile), else the defaults.
+template <typename Tuning, typename = void>
+struct FmhaTdmSchedTuningOptionsOf
+{
+    using type = FmhaTdmSchedTuningOptions<>;
+};
+template <typename Tuning>
+struct FmhaTdmSchedTuningOptionsOf<Tuning, std::void_t<typename Tuning::Options>>
+{
+    using type = typename Tuning::Options;
 };
 
 template <index_t KWait,

@@ -22,6 +22,7 @@
 #pragma once
 
 #include "ck_tile/core/config.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_gfx1250_asm_common.hpp"
 
 #include <cstdint>
 
@@ -5234,49 +5235,7 @@ CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std
 #undef CK_TILE_QR_TDM_M128N128_CSYNC_OFF
 #undef CK_TILE_QR_TDM_M128N128_CSYNC_ON
 
-using f32x4_t = float __attribute__((ext_vector_type(4)));
-
-// Cold pure-C++ block placed after the hot s_endpgm path to force ELF .vgpr_count in [508, 512]
-// (occ=2, Banks 0..1 required for manual s_set_vgpr_msb inside run_m128n128_asm_mainloop).
-// Zero scratch spills and zero compiler high-VGPR leaks outside ASM are verified by
-// check_qr_tdm_sched_resources.cmake.
-CK_TILE_DEVICE void
-reserve_512_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_flag)
-{
-#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__))
-    if(__builtin_expect(cold_flag == 0xFFFFFFFFu, 0))
-    {
-        // Unique cold-entry marker surviving into disassembly so check_qr_tdm_sched_resources.cmake
-        // stops hot post-ASM leak scanning here even if LLVM tail-merges the hot s_endpgm earlier.
-        // Pin tid through the marker so LLVM does not hoist cold-block address prep before it.
-        asm volatile("s_mov_b32 s82, 0x7654322e" : "+v"(tid)::"s82", "memory");
-        // 125 * 4 + 3 = 503 live float VGPRs plus address/accumulator regs land ELF .vgpr_count in
-        // [508, 512] across ROCm 10.1-10.3 (occ=2 without crossing the 512-VGPR spill cliff).
-        constexpr int NV  = 125;
-        const f32x4_t* p4 = reinterpret_cast<const f32x4_t*>(sink_ptr + tid * 4u);
-        f32x4_t r[NV];
-#pragma unroll
-        for(int i = 0; i < NV; ++i)
-        {
-            r[i] = p4[i * 128];
-        }
-        const float r_extra0 = sink_ptr[tid + NV * 512u];
-        const float r_extra1 = sink_ptr[tid + NV * 512u + 128u];
-        const float r_extra2 = sink_ptr[tid + NV * 512u + 256u];
-        f32x4_t acc          = r[0];
-#pragma unroll
-        for(int i = 0; i < NV; ++i)
-        {
-            acc += r[i] * r[NV - 1 - i];
-        }
-        sink_ptr[tid] = acc[0] + acc[1] + acc[2] + acc[3] + r_extra0 * r_extra1 + r_extra2;
-    }
-#else
-    (void)sink_ptr;
-    (void)tid;
-    (void)cold_flag;
-#endif
-}
+using ::ck_tile::detail::gfx1250_asm::reserve_512_vgprs_cold;
 
 } // namespace qr_tdm_m128n128_asm
 } // namespace detail

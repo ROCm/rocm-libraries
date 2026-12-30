@@ -148,6 +148,23 @@ inline bool is_default_stream(hipStream_t stream) {
 inline int resolve_device_id(hipStream_t stream = nullptr) {
     return !is_default_stream(stream) ? 1 : stub_current_device();
 }
+struct ScopedStreamDevice {
+    int previous = -1;
+    bool changed = false;
+    explicit ScopedStreamDevice(hipStream_t stream) {
+        if(is_default_stream(stream))
+            return;
+        const int target = resolve_device_id(stream);
+        if(target >= 0 && hipGetDevice(&previous) == hipSuccess && previous != target)
+            changed = (hipSetDevice(target) == hipSuccess);
+    }
+    ~ScopedStreamDevice() {
+        if(changed)
+            (void)hipSetDevice(previous);
+    }
+    ScopedStreamDevice(const ScopedStreamDevice&) = delete;
+    ScopedStreamDevice& operator=(const ScopedStreamDevice&) = delete;
+};
 }
 inline std::string get_device_name(hipStream_t stream = nullptr) {
     if(!detail::is_default_stream(stream)) {
@@ -747,18 +764,59 @@ endforeach()
             if "-mllvm" in match.group(1)
         ]
         self.assertEqual(len(blocks), 3)
+        helper_match = re.search(
+            r"(function\(_ck_tile_page_tile_shell_compile_options\b.*?endfunction\(\))",
+            cmake_text,
+            re.S,
+        )
+        self.assertIsNotNone(helper_match)
+        self.assertEqual(
+            cmake_text.count("_ck_tile_page_tile_shell_compile_options("), 3
+        )
+        bp_blobs = [
+            (
+                "bp_d64",
+                "fmha_batch_prefill_d64_bf16_group_ps64_qr_tdm_sched_gfx125.cpp",
+                False,
+            ),
+            (
+                "bp_d128",
+                "fmha_batch_prefill_d128_bf16_group_ps128_qr_tdm_sched_gfx125.cpp",
+                True,
+            ),
+            (
+                "bp_fp8",
+                "fmha_batch_prefill_d64_fp8bf16_group_ps64_qr_tdm_fp8_sched_gfx125.cpp",
+                False,
+            ),
+        ]
+        source_flags_cmake = (
+            _FMHA_EXAMPLE_DIR / "cmake" / "fmha_fwd_source_flags.cmake"
+        ).as_posix()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             lines = [
                 "cmake_minimum_required(VERSION 3.20)",
                 "project(fmha_target_mllvm_flags LANGUAGES CXX)",
                 "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)",
+                f'include("{source_flags_cmake}")',
+                helper_match.group(1),
             ]
             for idx, opts in enumerate(blocks):
                 src = f"target_{idx}.cpp"
                 (root / src).write_text("int x;\n")
                 lines.append(f"add_library(target_{idx} OBJECT {src})")
                 lines.append(f"target_compile_options(target_{idx} PRIVATE {opts})")
+            for label, blob, _ in bp_blobs:
+                src = f"{label}.cpp"
+                (root / src).write_text("int x;\n")
+                lines.append(f"add_library({label} OBJECT {src})")
+                lines.append(
+                    f'_ck_tile_page_tile_shell_compile_options("{blob}" _{label}_opts)'
+                )
+                lines.append(
+                    f"target_compile_options({label} PRIVATE -Wno-float-equal ${{_{label}_opts}} -fgpu-flush-denormals-to-zero)"
+                )
             (root / "CMakeLists.txt").write_text("\n".join(lines) + "\n")
             subprocess.run(
                 ["cmake", "-S", str(root), "-B", str(root / "build")],
@@ -773,12 +831,26 @@ endforeach()
                     (root / "build" / "compile_commands.json").read_text()
                 )
             }
-        self.assertEqual(len(commands), len(blocks))
-        for idx, cmd in enumerate(commands.values()):
+        self.assertEqual(len(commands), len(blocks) + len(bp_blobs))
+        for idx, opts in enumerate(blocks):
+            cmd = commands[f"target_{idx}.cpp"]
             tokens = shlex.split(cmd)
             with self.subTest(block_index=idx, command=cmd):
                 self.assertIn("-mllvm -amdgpu-expert-scheduling-mode", cmd)
                 self.assertIn("-mllvm -structurizecfg-skip-uniform-regions", cmd)
+                for pos, tok in enumerate(tokens):
+                    if tok.startswith(("-amdgpu-", "-structurizecfg-")):
+                        self.assertGreater(pos, 0)
+                        self.assertEqual(tokens[pos - 1], "-mllvm")
+        for label, blob, expect_skip_unif in bp_blobs:
+            cmd = commands[f"{label}.cpp"]
+            tokens = shlex.split(cmd)
+            with self.subTest(bp_target=label, blob=blob, command=cmd):
+                self.assertIn("-mllvm -amdgpu-expert-scheduling-mode", cmd)
+                self.assertEqual(
+                    "-mllvm -structurizecfg-skip-uniform-regions" in cmd,
+                    expect_skip_unif,
+                )
                 for pos, tok in enumerate(tokens):
                     if tok.startswith(("-amdgpu-", "-structurizecfg-")):
                         self.assertGreater(pos, 0)
@@ -5612,6 +5684,267 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 timeout=30,
             )
             self.assertNotEqual(res.returncode, 0, bad_args)
+
+        # Direct shared fmha_gfx1250_asm_audit module: custom kernel_tag & min_rules_override.
+        import fmha_gfx1250_asm_audit as shared_audit
+
+        # Python 3.8 compatibility on the extracted shared audit module itself.
+        audit_py = asm_detail_dir / "fmha_gfx1250_asm_audit.py"
+        audit_tree = ast.parse(
+            audit_py.read_text(encoding="utf-8"), filename=audit_py.name
+        )
+        audit_ann_nodes = set()
+        for node in ast.walk(audit_tree):
+            if isinstance(node, ast.FunctionDef):
+                if node.returns:
+                    audit_ann_nodes.update(id(s) for s in ast.walk(node.returns))
+                for arg in (
+                    node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+                ):
+                    if arg.annotation:
+                        audit_ann_nodes.update(id(s) for s in ast.walk(arg.annotation))
+            elif isinstance(node, ast.AnnAssign):
+                audit_ann_nodes.update(id(s) for s in ast.walk(node.annotation))
+        audit_runtime_pep585 = [
+            (node.lineno, node.value.id)
+            for node in ast.walk(audit_tree)
+            if isinstance(node, ast.Subscript)
+            and id(node) not in audit_ann_nodes
+            and isinstance(node.value, ast.Name)
+            and node.value.id in ("dict", "list", "tuple", "set", "frozenset", "type")
+        ]
+        self.assertEqual(
+            audit_runtime_pep585,
+            [],
+            "fmha_gfx1250_asm_audit.py runtime PEP 585 breaks Python 3.8",
+        )
+
+        self.assertIs(
+            m128n128_gen._parse_vregs_for_audit, shared_audit.parse_vregs_for_audit
+        )
+        with self.assertRaisesRegex(
+            AssertionError, "CustomKernel WSM=2 hazard violation"
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_exp_f32 v10, v11",
+                    "v_mov_b32 v11, 0",
+                ]),
+                quiet=True,
+                kernel_tag="CustomKernel",
+            )
+        # Allow-list override raises required distance cleanly when caller tightens a rule.
+        with self.assertRaisesRegex(
+            AssertionError, "CustomKernel WSM=2 hazard violation RAW:VALU->VALU"
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_mov_b32 v10, 0",
+                    "v_add_f32 v11, v10, v12",
+                ]),
+                quiet=True,
+                kernel_tag="CustomKernel",
+                min_rules_override={"RAW:VALU->VALU": 4},
+            )
+        # Sound context-sensitive pure dispatch tag tracking: shared out-of-line helper returning
+        # via s81 avoids spurious cross-caller unwaited-DS edges, while still failing closed on
+        # real same-caller unwaited DS loads or when s81 is aliased by a 64-bit s[80:81] write.
+        pure_helper_asm = [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+            "s_cbranch_scc1 .L_caller1",
+            "ds_load_b32 v40, v0",
+            "s_mov_b32 s81, 0",
+            "s_branch .L_helper",
+            ".L_ret0:",
+            "s_wait_dscnt 0x0",
+            "v_add_f32 v41, v40, v42",
+            "s_branch .L_done",
+            ".L_caller1:",
+            "s_mov_b32 s81, 1",
+            "s_branch .L_helper",
+            ".L_ret1:",
+            "v_add_f32 v43, v40, v42",
+            "s_branch .L_done",
+            ".L_helper:",
+            "v_mov_b32 v50, 0",
+            "s_cmp_eq_u32 s81, 0",
+            "s_cbranch_scc1 .L_ret0",
+            "s_branch .L_ret1",
+            ".L_done:",
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 0",
+        ]
+        shared_audit.audit_wsm2_hazards(
+            "\n".join(pure_helper_asm),
+            quiet=True,
+            kernel_tag="PureTagOK",
+        )
+        # Real same-caller unwaited DS load at .L_ret0 must still fail closed.
+        bad_same_caller = [ln for ln in pure_helper_asm if ln != "s_wait_dscnt 0x0"]
+        with self.assertRaisesRegex(
+            AssertionError,
+            "PureTagRealHazard WSM=2 unwaited DS load RAW:DS->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join(bad_same_caller),
+                quiet=True,
+                kernel_tag="PureTagRealHazard",
+            )
+        # Any 64-bit SGPR range alias writing s[80:81] disqualifies s81 as a pure tag -> fail closed.
+        aliased_tag = list(pure_helper_asm)
+        aliased_tag.insert(
+            aliased_tag.index(".L_helper:") + 1, "s_mov_b64 s[80:81], 0"
+        )
+        with self.assertRaisesRegex(
+            AssertionError,
+            "AliasedTagReject WSM=2 unwaited DS load RAW:DS->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join(aliased_tag),
+                quiet=True,
+                kernel_tag="AliasedTagReject",
+            )
+        # VOPD (::) second-half destination & source operands must be audited fail-closed.
+        with self.assertRaisesRegex(
+            AssertionError,
+            "VopdSecondHalfDstWaw WSM=2 hazard violation WAW:WMMA->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_wmma_f32_16x16x32_bf16 v[12:19], v[4:11], v[20:27], v[28:35]",
+                    "v_dual_mov_b32 v40, 0 :: v_dual_mov_b32 v13, 0",
+                ]),
+                quiet=True,
+                kernel_tag="VopdSecondHalfDstWaw",
+            )
+        with self.assertRaisesRegex(
+            AssertionError,
+            "VopdSecondHalfSrcRaw WSM=2 hazard violation RAW:WMMA->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_wmma_f32_16x16x32_bf16 v[12:19], v[4:11], v[20:27], v[12:19]",
+                    "v_dual_add_f32 v30, v32, v34 :: v_dual_add_f32 v31, v33, v13",
+                ]),
+                quiet=True,
+                kernel_tag="VopdSecondHalfSrcRaw",
+            )
+        with self.assertRaisesRegex(
+            AssertionError,
+            "VopdSecondHalfWar WSM=2 hazard violation WAR:WMMA->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_wmma_f32_16x16x32_bf16 v[12:19], v[4:11], v[20:27], v[12:19]",
+                    "v_dual_mov_b32 v30, 0 :: v_dual_mov_b32 v5, 0",
+                ]),
+                quiet=True,
+                kernel_tag="VopdSecondHalfWar",
+            )
+        with self.assertRaisesRegex(
+            AssertionError,
+            "VopdNonUniformMsb WSM=2 audit VOPD requires uniform bank MSB",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "s_set_vgpr_msb 0x40",
+                    "v_dual_mov_b32 v30, v32 :: v_dual_mov_b32 v31, v33",
+                ]),
+                quiet=True,
+                kernel_tag="VopdNonUniformMsb",
+            )
+        # Unrecognized opcodes (including unlisted v_* and v_dual_* ops) must fail closed.
+        for bad_insn in (
+            "global_load_b32 v10, v[2:3], off",
+            "buffer_load_b32 v10, v0, s[4:7], 0",
+            "ds_swizzle_b32 v10, v11",
+            "unknown_op v10, v11",
+            "v_unknown_f32 v10, v11",
+            "v_rcp_iflag_f32 v10, v11",
+            "v_dual_unknown_f32 v10, v11 :: v_dual_mov_b32 v12, 0",
+            # v_dual_fmac_f32 reads its destination accumulator; unlisted until RMW dst-read tracking is added.
+            "v_dual_fmac_f32 v10, v11, v12 :: v_dual_mov_b32 v14, 0",
+        ):
+            with self.assertRaisesRegex(
+                AssertionError,
+                "UnknownOpReject WSM=2 audit unrecognized",
+            ):
+                shared_audit.audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        bad_insn,
+                    ]),
+                    quiet=True,
+                    kernel_tag="UnknownOpReject",
+                )
+        # All TRANS encodings (including _e32/_e64 suffixes and v_sqrt_f32) must classify as TRANS
+        # rather than silently falling through to 1-cycle VALU.
+        for trans_insn in (
+            "v_exp_f32_e32 v10, v11",
+            "v_rcp_f32_e32 v10, v11",
+            "v_sqrt_f32 v10, v11",
+            "v_rsq_f32_e64 v10, v11",
+        ):
+            with self.assertRaisesRegex(
+                AssertionError,
+                "TransClassify WSM=2 hazard violation RAW:TRANS->VALU",
+            ):
+                shared_audit.audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        trans_insn,
+                        "v_add_f32 v12, v10, v11",
+                    ]),
+                    quiet=True,
+                    kernel_tag="TransClassify",
+                )
+        # WAR:WMMA->VALU when no second WMMA intervened (wc < 16) must measure intervening
+        # non-WMMA cycles (oc), rejecting 0c and 1c hazards even under relaxed BP floor >= 4c
+        # while passing at >= 4c intervening or after a second intervening WMMA (wc = 16).
+        for bad_nops, exp_min in (([], 0), (["v_nop"], 1)):
+            with self.assertRaisesRegex(
+                AssertionError,
+                f"WarWmmaValuOc WSM=2 hazard violation WAR:WMMA->VALU: min={exp_min} < 4",
+            ):
+                shared_audit.audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0",
+                        *bad_nops,
+                        "v_mov_b32 v47, 0",
+                    ]),
+                    quiet=True,
+                    kernel_tag="WarWmmaValuOc",
+                    min_rules_override={"WAR:WMMA->VALU": 4},
+                )
+        mins_4c = shared_audit.audit_wsm2_hazards(
+            "\n".join([
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0",
+                "v_exp_f32 v60, v61",
+                "v_mov_b32 v47, 0",
+            ]),
+            quiet=True,
+            kernel_tag="WarWmmaValuOc",
+            min_rules_override={"WAR:WMMA->VALU": 4},
+        )
+        self.assertEqual(mins_4c["WAR:WMMA->VALU"], 4)
+        mins_2wmma = shared_audit.audit_wsm2_hazards(
+            "\n".join([
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0",
+                "v_wmma_f32_16x16x32_bf16 v[56:63], v[48:55], v[48:55], 0",
+                "v_mov_b32 v47, 0",
+            ]),
+            quiet=True,
+            kernel_tag="WarWmmaValuOc",
+        )
+        self.assertEqual(mins_2wmma["WAR:WMMA->VALU"], 16)
 
     def test_d192_m64_n64_emits_only_satisfiable_causal_mask_traits(self):
         for mask_impl, expected_mask in (

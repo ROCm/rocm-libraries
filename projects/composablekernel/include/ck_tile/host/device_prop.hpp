@@ -79,6 +79,33 @@ inline int resolve_device_id(hipStream_t stream = nullptr)
     return dev;
 }
 
+// Temporarily switches the calling thread's current HIP device to match a non-default stream's
+// owning device, restoring the previous device on scope exit so kernel launches and gpu_timer
+// events run on the stream's device.
+struct ScopedStreamDevice
+{
+    int previous = -1;
+    bool changed = false;
+
+    explicit ScopedStreamDevice(hipStream_t stream)
+    {
+        if(is_default_stream(stream))
+            return;
+        const int target = resolve_device_id(stream);
+        if(target >= 0 && hipGetDevice(&previous) == hipSuccess && previous != target)
+            changed = (hipSetDevice(target) == hipSuccess);
+    }
+
+    ~ScopedStreamDevice()
+    {
+        if(changed)
+            (void)hipSetDevice(previous);
+    }
+
+    ScopedStreamDevice(const ScopedStreamDevice&)            = delete;
+    ScopedStreamDevice& operator=(const ScopedStreamDevice&) = delete;
+};
+
 inline constexpr int kFastDeviceCacheSize = 256;
 
 struct DeviceInfo

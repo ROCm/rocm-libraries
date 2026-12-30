@@ -135,6 +135,24 @@ class Gfx125FmhaTest : public ::testing::Test
     }
 };
 
+class Gfx1250FmhaTest : public Gfx125FmhaTest
+{
+    protected:
+    void SetUp() override
+    {
+        Gfx125FmhaTest::SetUp();
+        if(IsSkipped())
+            return;
+        int device = 0;
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        hipDeviceProp_t properties{};
+        ASSERT_EQ(hipGetDeviceProperties(&properties, device), hipSuccess);
+        const std::string_view arch{properties.gcnArchName};
+        if(arch.substr(0, arch.find(':')) != "gfx1250")
+            GTEST_SKIP() << "page-tile binary is compiled for gfx1250 only";
+    }
+};
+
 template <typename Problem>
 using Policy = ck_tile::FmhaTdmSchedPolicyFor<Problem>;
 
