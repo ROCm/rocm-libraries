@@ -74,6 +74,20 @@ const vector<int> large_n_size_range = {64, 98, 130, 220, 400};
 const static vector<gelqf_tuple> very_large_problem_range = {
     {{16384, 16384}, 220},
 };
+// large batch: small matrices only
+const vector<vector<int>> large_batch_matrix_size_range = {
+    {15, 15},
+};
+
+const vector<int> large_batch_n_size_range = {15};
+
+// medium batch: matrices that are not small
+const vector<vector<int>> medium_batch_matrix_size_range = {
+    {129, 129},
+    {259, 259},
+};
+
+const vector<int> medium_batch_n_size_range = {129, 259};
 
 Arguments gelqf_setup_arguments(gelqf_tuple tup)
 {
@@ -93,7 +107,7 @@ Arguments gelqf_setup_arguments(gelqf_tuple tup)
     return arg;
 }
 
-template <bool BLOCKED>
+template <bool BLOCKED, int BATCH_COUNT = 3>
 class GELQ2_GELQF : public ::TestWithParam<gelqf_tuple>
 {
 protected:
@@ -110,7 +124,7 @@ protected:
         if(arg.peek<rocblas_int>("m") == 0 && arg.peek<rocblas_int>("n") == 0)
             testing_gelq2_gelqf_bad_arg<BATCHED, STRIDED, BLOCKED, T>();
 
-        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        arg.batch_count = (BATCHED || STRIDED ? BATCH_COUNT : 1);
         testing_gelq2_gelqf<BATCHED, STRIDED, BLOCKED, T>(arg);
     }
 };
@@ -120,6 +134,28 @@ class GELQ2 : public GELQ2_GELQF<false>
 };
 
 class GELQF : public GELQ2_GELQF<true>
+{
+};
+
+int constexpr BATCH_COUNT_LARGE = (64 * 1024 + 1);
+
+class GELQ2_LARGE_BATCH : public GELQ2_GELQF<false, BATCH_COUNT_LARGE>
+{
+};
+
+class GELQF_LARGE_BATCH : public GELQ2_GELQF<true, BATCH_COUNT_LARGE>
+{
+};
+
+// medium batch
+
+int constexpr BATCH_COUNT_MEDIUM = (6 * 1024 + 1);
+
+class GELQ2_MEDIUM_BATCH : public GELQ2_GELQF<false, BATCH_COUNT_MEDIUM>
+{
+};
+
+class GELQF_MEDIUM_BATCH : public GELQ2_GELQF<true, BATCH_COUNT_MEDIUM>
 {
 };
 
@@ -207,6 +243,48 @@ TEST_P(GELQF, batched__double_complex)
     run_tests<true, true, rocblas_double_complex>();
 }
 
+// large batch
+
+TEST_P(GELQ2_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GELQ2_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GELQ2_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GELQ2_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GELQF_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GELQF_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GELQF_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GELQF_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
 // strided_batched cases
 
 TEST_P(GELQ2, strided_batched__float)
@@ -249,6 +327,47 @@ TEST_P(GELQF, strided_batched__double_complex)
     run_tests<false, true, rocblas_double_complex>();
 }
 
+// large batch
+
+TEST_P(GELQ2_LARGE_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GELQ2_LARGE_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GELQ2_LARGE_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GELQ2_LARGE_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GELQF_LARGE_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GELQF_LARGE_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GELQF_LARGE_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GELQF_LARGE_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
 // INSTANTIATE_TEST_SUITE_P(weekly_lapack,
 //                          GELQ2,
 //                          ValuesIn(very_large_problem_range));
@@ -270,3 +389,107 @@ INSTANTIATE_TEST_SUITE_P(daily_lapack,
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          GELQF,
                          Combine(ValuesIn(matrix_size_range), ValuesIn(n_size_range)));
+
+// large batch
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         GELQ2_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range),
+                                 ValuesIn(large_batch_n_size_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         GELQF_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range),
+                                 ValuesIn(large_batch_n_size_range)));
+
+// medium batch tests
+
+TEST_P(GELQ2_MEDIUM_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GELQ2_MEDIUM_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GELQ2_MEDIUM_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GELQ2_MEDIUM_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GELQ2_MEDIUM_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GELQ2_MEDIUM_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GELQ2_MEDIUM_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GELQ2_MEDIUM_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GELQF_MEDIUM_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GELQF_MEDIUM_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GELQF_MEDIUM_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GELQF_MEDIUM_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GELQF_MEDIUM_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GELQF_MEDIUM_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GELQF_MEDIUM_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GELQF_MEDIUM_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         GELQ2_MEDIUM_BATCH,
+                         Combine(ValuesIn(medium_batch_matrix_size_range),
+                                 ValuesIn(medium_batch_n_size_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         GELQF_MEDIUM_BATCH,
+                         Combine(ValuesIn(medium_batch_matrix_size_range),
+                                 ValuesIn(medium_batch_n_size_range)));

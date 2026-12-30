@@ -10,6 +10,8 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Removed
 ### Optimized
 ### Resolved issues
+* Fixed failure of large batch count > 64 * 1024 for solving linear least squares problems, GELS, GEQRF, GEQR2, GELQF, GELQ2.
+
 ### Known issues
 ### Upcoming changes
 
