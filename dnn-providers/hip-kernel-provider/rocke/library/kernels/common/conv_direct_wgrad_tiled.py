@@ -88,6 +88,13 @@ def cell_walk_splits(tiles: int, seg_iters: int, dw_elems: int, slots: int) -> i
     return best
 
 
+def _row_chunks(block: int) -> int:
+    """16-byte chunks an LDS row holds for a ``block``-channel tile: a power of
+    two (the swizzle XORs chunk indices); a 48-channel wave tile leaves the
+    chunks past the block unused."""
+    return 1 << (ceil_div(block, _VEC) - 1).bit_length()
+
+
 @dataclass(frozen=True)
 class DirectWgradTiledSpec:
     problem: DirectConvProblem
@@ -256,6 +263,10 @@ class DirectWgradTiledSpec:
     # element by element. Needs Wo % 8 == 0 (whole 16-byte chunks per 8
     # columns), which the launch planner checks.
     kpk: bool = False
+    # One wave per SIMD: the wave has the whole register file, so its tile can
+    # hold up to 81 accumulator quads (a 48 x 48 tile at 3x3), whose MFMAs per
+    # fragment read are the most of any tile here.
+    solo: bool = False
 
     def __post_init__(self) -> None:
         # Every flag is refused unless it is exactly a bool: read by
@@ -322,9 +333,10 @@ class DirectWgradTiledSpec:
     def dma_instrs(self) -> Tuple[int, int]:
         """1 KiB DMA instructions per wave and row: (dY, X)."""
         seg = self.strip_w + self.problem.KW - 1
-        ik = ceil_div(ceil_div(_WO * self.block_k // _VEC, _WAVE), self.n_waves)
+        ik = ceil_div(ceil_div(_WO * _row_chunks(self.block_k), _WAVE), self.n_waves)
         ic = ceil_div(
-            ceil_div(self.unfold_n * seg * self.block_c // _VEC, _WAVE), self.n_waves
+            ceil_div(self.unfold_n * seg * _row_chunks(self.block_c), _WAVE),
+            self.n_waves,
         )
         return ik, ic
 
@@ -432,6 +444,8 @@ class DirectWgradTiledSpec:
             flags[f"kd{self.kd}"] = True
         if self.kpk:
             flags["kpk"] = True
+        if self.solo:
+            flags["so"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -514,8 +528,16 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
     )
     if why is not None:
         return False, why
-    if spec.wave_k16 not in (1, 2, 4) or spec.wave_c16 not in (1, 2, 4):
-        return False, "wave_k16 / wave_c16 must be 1, 2 or 4"
+    if spec.wave_k16 not in (1, 2, 3, 4) or spec.wave_c16 not in (1, 2, 3, 4):
+        return False, "wave_k16 / wave_c16 must be 1, 2, 3 or 4"
+    if 3 in (spec.wave_k16, spec.wave_c16) and (spec.gpack or spec.ndy):
+        return False, "a 48-channel wave tile: not with gpack / ndy"
+    if 3 in (spec.wave_k16, spec.wave_c16) and (
+        spec.q_groups == 4 or spec.q2t or spec.lds_acc
+    ):
+        # There a group sums runs of 4 floats of a tap, which must not
+        # straddle two atoms.
+        return False, "a 48-channel wave tile: q_groups 1 or 2, not q2t / lds_acc"
     for n, v in (("waves_k", spec.waves_k), ("waves_c", spec.waves_c)):
         if v < 1 or v & (v - 1):
             return False, f"{n} must be a power of two"
@@ -570,8 +592,9 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "wave tile wider than the group's channels"
     if spec.pk16 and spec.n_splits() > _PK16_MAX_SPLITS:
         return False, f"pk16 sums its splits in fp16: at most {_PK16_MAX_SPLITS}"
-    if spec.acc_vgprs() > 192:
-        return False, f"accumulators need {spec.acc_vgprs()} VGPRs (> 192)"
+    acc_max = 324 if spec.solo else 192
+    if spec.acc_vgprs() > acc_max:
+        return False, f"accumulators need {spec.acc_vgprs()} VGPRs (> {acc_max})"
     if spec.slab and (spec.one_split or spec.dw16 or spec.pk16):
         return False, "slab stores fp32 partials: not with one_split / dw16 / pk16"
     if spec.cw and not spec.slab:
@@ -753,7 +776,7 @@ def build_direct_wgrad_tiled(
     NW = spec.n_waves
     WK16, WC16 = spec.wave_k16, spec.wave_c16
     BK, BC = spec.block_k, spec.block_c
-    CHK, CHC = BK // _VEC, BC // _VEC
+    CHK, CHC = _row_chunks(BK), _row_chunks(BC)
     UN = spec.unfold_n
     WU = spec.strip_w
     SEG = WU + KW - 1  # X tile rows (columns of the image) per packed image
@@ -802,7 +825,7 @@ def build_direct_wgrad_tiled(
     # Separate scopes per row buffer, or the waitcnt pass drains the DMA ring.
     b.kernel.attrs["lds_alias_scopes"] = True
     # Two waves per SIMD: the register budget the 32x32 tile is sized for.
-    b.kernel.attrs["waves_per_eu"] = (2, 8)
+    b.kernel.attrs["waves_per_eu"] = (1, 1) if spec.solo else (2, 8)
     params = emit_direct_params(
         b, direction="wgrad", io_type=io_type, d16=spec.dw16, d16_atomic=spec.pk16
     )
@@ -988,7 +1011,7 @@ def build_direct_wgrad_tiled(
     # Slot L = (wave * I + i) * 64 + lane of a 16-byte chunk; tile row = L / CH,
     # physical chunk = L % CH, logical chunk = physical ^ swizzle(row). A tile
     # row is (packed image, column) = divmod(row, rows per image).
-    def dma_lanes(n_instr: int, chunks: int, rows: int, per_img: int, bits):
+    def dma_lanes(n_instr: int, chunks: int, rows: int, per_img: int, bits, used: int):
         out = []
         for i in range(n_instr):
             slot = b.add(b.mul(b.add(b.mul(wave, ci(n_instr)), ci(i)), ci(_WAVE)), lane)
@@ -998,7 +1021,11 @@ def build_direct_wgrad_tiled(
             log = phys if sw is None else b.xor(phys, sw)
             img = b.div(row, ci(per_img)) if UN > 1 else c0
             col = b.mod(row, ci(per_img)) if UN > 1 else row
-            out.append((img, col, b.mul(log, ci(_VEC)), b.cmp_lt(row, ci(rows))))
+            ch = b.mul(log, ci(_VEC))
+            ok = b.cmp_lt(row, ci(rows))
+            if used < chunks:
+                ok = b.land(ok, b.cmp_lt(log, ci(used)))
+            out.append((img, col, ch, ok))
         return out
 
     NDY = spec.ndy
@@ -1030,8 +1057,8 @@ def build_direct_wgrad_tiled(
                 (img, b.div(el, c_kpg), b.mod(el, c_kpg), b.cmp_lt(img, ci(UN)))
             )
     else:
-        dy_lanes = dma_lanes(IK, CHK, _WO, WU, swz_k)
-    x_lanes = dma_lanes(IC, CHC, STRIP, SEG, swz_c)
+        dy_lanes = dma_lanes(IK, CHK, _WO, WU, swz_k, BK // _VEC)
+    x_lanes = dma_lanes(IC, CHC, STRIP, SEG, swz_c, BC // _VEC)
 
     sdy_n = params["p_dY_stride_n"]
     sdy_h = params["p_dY_stride_ho"]
