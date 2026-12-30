@@ -204,7 +204,8 @@ def list_files_from_api(repo, pr, expected=None):
         "gh",
         "api",
         "--paginate",
-        f"repos/{repo}/pulls/{pr}/files",
+        # Keep pages small to avoid HTTP 422 on large generated diffs.
+        f"repos/{repo}/pulls/{pr}/files?per_page=25",
         "--jq",
         # One line per changed file: its path, then a renamed file's old path, so a
         # TensileLite file moved into library/ still runs the TensileLite tests and a
