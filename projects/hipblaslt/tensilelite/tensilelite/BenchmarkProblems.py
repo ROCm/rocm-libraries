@@ -713,7 +713,7 @@ def _poolSolutionStages(poolEntries, assembler, debugConfig, isaInfoMap):
     """Yield the derivation work for one problem type's nonempty list of (file, logic) pairs.
 
     A worker constructs each solution from a copy of its saved state so the parsed
-    logic can be reused. Return successfully constructed solutions in file and entry order.
+    logic can be reused. Return the constructed, valid solutions in file and entry order.
     Duplicate entries remain separate until the kernel builder groups them.
     """
     problemType = ProblemType(poolEntries[0][1]["ProblemType"], debugConfig.printIndexAssignmentInfo)
@@ -728,7 +728,8 @@ def _poolSolutionStages(poolEntries, assembler, debugConfig, isaInfoMap):
                                            debugConfig.printIndexAssignmentInfo, assembler, isaInfoMap, srcFile)
     raw = yield BuildStage(Phase.DERIVE, construct, inputs, batchLimit=32,
                            timingCategory="python_solution_pool_construction")
-    return [s for s in raw if s is not None]
+    # The helper and kernel builders cannot take a refused solution. Its state can be partly derived.
+    return [s for s in raw if s is not None and s["Valid"]]
 
 def _parsePoolFile(poolFile):
     """Read a logic file and return (problem type string, file path, parsed logic)."""

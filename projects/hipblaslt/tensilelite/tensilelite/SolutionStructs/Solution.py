@@ -153,6 +153,26 @@ def _oneSidedMXHead(state):
           % (problemType.get("MXBlockA", 0), problemType.get("MXBlockB", 0)))
 
 
+def _refuseMXWithoutMatrixInstruction(state, printRejectionReason):
+  """Refuse MX scales on a kernel without a matrix instruction. Return True for a refused state.
+
+  The scales are operands of the matrix instruction, and the scale tensors take their tiles
+  and read widths from it. A kernel without one cannot apply them, so the solution is
+  invalid even where NoReject silences the rejection. A state without an
+  EnableMatrixInstruction entry is not refused.
+  """
+  problemType = state["ProblemType"]
+  if state.get("EnableMatrixInstruction", True) \
+      or not (problemType["MXBlockA"] or problemType["MXBlockB"]):
+    return False
+  reject(state, printRejectionReason,
+         "MX scales (MXBlockA=%d, MXBlockB=%d) are implemented only for kernels with a matrix "
+         "instruction. The scales are operands of that instruction, which this kernel does not "
+         "have. Set a MatrixInstruction" % (problemType["MXBlockA"], problemType["MXBlockB"]))
+  state["Valid"] = False
+  return True
+
+
 def _lowPrecisionComplexUnsupportedReason(state):
   """Keep new complex storage types on the paths with a defined epilogue."""
   problem = state["ProblemType"]
@@ -1836,6 +1856,10 @@ class Solution(collections.abc.Mapping):
     else:
       # Pre-derived states skip assignDerivedParameters' own check.
       if not validateHostPreSwizzle128x4(self._state, False, printSolutionRejectionReason):
+        # With NoReject that refusal leaves the state valid, and this return skips the check
+        # after the derivation.
+        if self["Valid"]:
+          _refuseMXWithoutMatrixInstruction(self._state, printSolutionRejectionReason)
         return
       savedCustomKernel = self._state.pop("CustomKernel", None) if "CustomKernel" in self._state else None
       Solution.assignDerivedParameters(
@@ -1846,6 +1870,11 @@ class Solution(collections.abc.Mapping):
         isaInfoMap,
         assembler.rocm_version
       )
+      # The derivation refuses MX scales without a matrix instruction where it first reads the
+      # instruction. It returns before that point when the state is already derived or when
+      # NoReject silenced an earlier refusal.
+      if self["Valid"]:
+        _refuseMXWithoutMatrixInstruction(self._state, printSolutionRejectionReason)
       if savedCustomKernel:
         self._state["CustomKernel"] = savedCustomKernel
       self._name = None
@@ -2415,6 +2444,10 @@ class Solution(collections.abc.Mapping):
         and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]) \
         and not isaInfoMap[isa].archCaps["SupportsSubtileSwizzleTensor"]:
         reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl is validated on gfx950 only")
+
+    # The subtile derivation below reads the matrix instruction.
+    if state["UseSubtileImpl"] and _refuseMXWithoutMatrixInstruction(state, printRejectionReason):
+      return
 
     if state["UseSubtileImpl"]:
       state["VectorWidthA"] = 1
@@ -5032,6 +5065,10 @@ class Solution(collections.abc.Mapping):
       # not supported with multiple summations, bug is maybe something with
       # how stagger iteration is wrapped when unroll loop exits
       state["StaggerU"] = 0
+
+    # The scale tensors below take their tiles and read widths from the matrix instruction.
+    if _refuseMXWithoutMatrixInstruction(state, printRejectionReason):
+      return
 
     if state["ProblemType"]["MXBlockA"]:
       state["DirectToVgprMXSA"] = state["DirectToVgprA"]
