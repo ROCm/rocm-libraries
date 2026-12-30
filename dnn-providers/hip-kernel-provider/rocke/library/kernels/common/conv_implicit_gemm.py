@@ -1066,14 +1066,15 @@ def is_valid_spec_for_problem(
             return False, _why
 
     # caps gridDim.y (and .x/.z) at 65535. The M-tile axis maps
-    # to gridDim.y so reject specs whose grid would silently truncate and
-    # leave output tiles unwritten.
+    # to gridDim.y (gridDim.z under group_fast_raster) so reject specs whose
+    # grid would silently truncate and leave output tiles unwritten.
     _MAX_GRID_DIM = HIP_GRID_YZ_MAX  # the y/z cap, applied to x too
     _grid_m = (problem.M + spec.tile_m - 1) // spec.tile_m
     _grid_n = (problem.N_gemm + spec.tile_n - 1) // spec.tile_n
     if _grid_m > _MAX_GRID_DIM:
         return False, (
-            f"grid_m {_grid_m} > {_MAX_GRID_DIM} (hardware gridDim.y cap): "
+            f"grid_m {_grid_m} > {_MAX_GRID_DIM} (hardware gridDim."
+            f"{'z' if spec.group_fast_raster else 'y'} cap): "
             f"M={problem.M} tile_m={spec.tile_m}"
         )
     if _grid_n > _MAX_GRID_DIM:
@@ -1145,7 +1146,9 @@ def fwd_group_fast_raster_reason(spec: ImplicitGemmConvSpec) -> Optional[str]:
     """Why ``spec.group_fast_raster`` cannot be built, or ``None``. (Its M
     tiles ride on gridDim.z, under the same 65535 cap
     :func:`is_valid_spec_for_problem` and the cache's ``_grid_fits`` apply to
-    every grid axis.)"""
+    every grid axis. An ungrouped, unmerged problem has no group axis to move:
+    the binary would only swap grid axes, and ``identity_supports_problem``
+    never serves it.)"""
     if not spec.group_fast_raster:
         return None
     for flag, label in (
@@ -1154,6 +1157,8 @@ def fwd_group_fast_raster_reason(spec: ImplicitGemmConvSpec) -> Optional[str]:
     ):
         if flag:
             return f"group_fast_raster does not support {label}"
+    if spec.problem.groups == 1 and spec.group_merge == 1:
+        return "group_fast_raster serves grouped or group-merged problems only"
     return None
 
 

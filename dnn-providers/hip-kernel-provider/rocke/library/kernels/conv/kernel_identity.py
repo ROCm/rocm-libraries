@@ -455,10 +455,12 @@ def _grid_fits(identity: KernelIdentity, problem: object) -> tuple[bool, str]:
         gm = max(1, identity.group_merge)
         gy = -(-int(getattr(problem, "M", 0)) // tm)
         gx = -(-(kpg * gm) // tn)
+        # group_fast_raster: the M tiles ride on z and the groups on y.
+        m_axis, g_axis = ("z", "y") if identity.group_fast_raster else ("y", "z")
         axes = (
-            ("y", gy, f"M={getattr(problem, 'M', 0)} tile_m={tm}"),
+            (m_axis, gy, f"M={getattr(problem, 'M', 0)} tile_m={tm}"),
             ("x", gx, f"kpg*Gm={kpg * gm} tile_n={tn}"),
-            ("z", groups // gm, f"groups/Gm={groups // gm}"),
+            (g_axis, groups // gm, f"groups/Gm={groups // gm}"),
         )
     elif identity.direction == "wgrad":
         gm = max(1, identity.group_merge)

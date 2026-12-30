@@ -37,7 +37,6 @@ _KNOBS = (
     ("lxs", dict(lds_swizzle=True), ("lxs",)),
     ("lxs_tk128", dict(lds_swizzle=True, tile_k=128), ("lxs",)),
     ("gfr", dict(group_fast_raster=True, groups=2), ("gfr",)),
-    ("gfr_ungrouped", dict(group_fast_raster=True), ("gfr",)),
     (
         "all",
         dict(
@@ -155,6 +154,14 @@ _REFUSED = (
         dict(group_fast_raster=True, pipeline="wavelet"),
         _ARCH,
         "group_fast_raster does not support the wavelet pipeline",
+    ),
+    (
+        # No group axis to move: the binary would only swap grid axes and the
+        # dispatcher never serves it.
+        "gfr_ungrouped",
+        dict(group_fast_raster=True),
+        _ARCH,
+        "group_fast_raster serves grouped or group-merged problems only",
     ),
     (
         "gfr_split_k",

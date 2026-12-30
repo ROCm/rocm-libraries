@@ -1248,7 +1248,7 @@ static int make_cfg_rdna4(int idx, rocke_implicit_gemm_conv_spec_t* spec, const 
         spec->regt_prefetch = 1;
         rdna4_bf16(spec);
         return 0;
-    case 139: /* ungrouped */
+    case 139: /* ungrouped: rejected */
         spec->group_fast_raster = true;
         return 0;
     case 140: /* split-K: rejected */

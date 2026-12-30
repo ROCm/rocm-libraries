@@ -1211,7 +1211,8 @@ def _out_nchw_spec(idx: int):
 #  137: group_fast_raster, grouped, fp16 (the group on y, the M tile on z)
 #  138: group_fast_raster + uniform_k_decode + lds_swizzle + regt_prefetch 1,
 #       grouped, bf16
-#  139: group_fast_raster on an ungrouped problem, fp16 (only the M tile moves)
+#  139: group_fast_raster on an ungrouped problem: rejected by both engines
+#       (no group axis to move)
 #  140: group_fast_raster on the gfx1250 split-K binary (config 41): rejected by
 #       both engines
 _RDNA4 = dict(N=2, Hi=14, Wi=14, C=64, K=128, fy=3, fx=3, pH=1, pW=1)

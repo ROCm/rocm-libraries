@@ -328,10 +328,11 @@ int main()
         {108,
          "patch serves width-folded patch embeddings only (2-D, ungrouped, X == 1, no padding "
          "or dilation, sH >= Y)"},
-        /* 126, 130, 135, 140: the RDNA4 forward knobs' rejected parity configs */
+        /* 126, 130, 135, 139, 140: the RDNA4 forward knobs' rejected parity configs */
         {126, "uniform_k_decode does not support the pointwise fast path"},
         {130, "regt_prefetch (fwd) is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},
         {135, "lds_swizzle sets the LDS layout itself (no lds_layout / lds_k_pad)"},
+        {139, "group_fast_raster serves grouped or group-merged problems only"},
         {140, "group_fast_raster is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},
     };
     for(const Case& c : cases)

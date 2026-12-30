@@ -1845,6 +1845,12 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
                                 gfr_flags[i].label);
             }
         }
+        if(s->problem.groups == 1 && s->group_merge == 1)
+        {
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "group_fast_raster serves grouped or group-merged problems only");
+        }
     }
 
     if(s->split_k != 1 || s->split_k_cluster)

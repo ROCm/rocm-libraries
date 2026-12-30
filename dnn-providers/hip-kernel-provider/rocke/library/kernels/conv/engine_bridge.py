@@ -114,7 +114,7 @@ def conv_implicit_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
         and getattr(spec, "lds_layout", None) is not None
     ):
         raise ValueError(
-            f"lds_swizzle (lxs) cannot be used with an explicit lds_layout: "
+            "lds_swizzle (lxs) cannot be used with an explicit lds_layout: "
             f"the bridge does not forward lds_layout to the C++ engine"
         )
     d = dict(
