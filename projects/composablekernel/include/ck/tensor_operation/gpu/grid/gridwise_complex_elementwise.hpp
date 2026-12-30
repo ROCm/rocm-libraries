@@ -19,14 +19,14 @@ namespace device {
 // with one input and outputs that all have the same strides. The modes are ordered outermost
 // first, so mode nd - 1 is the innermost one, the one with the smallest output stride.
 //
-// Fill it with make_complex_prepare_plan. The kernel checks nothing itself and relies on what
-// that function guarantees (complex_prepare_plan_is_runnable is the same list as code):
+// Fill it with make_complex_elementwise_plan. The kernel checks nothing itself and relies on what
+// that function guarantees (complex_elementwise_plan_is_runnable is the same list as code):
 //
 //   1 <= nd <= kMaxDims
 //   len[d] >= 1, in[d] >= 1 and out[d] >= 1 for every mode d < nd
 //   total is the product of the lengths, or 0 for a tensor without elements
-//   total <= kComplexPrepareMaxTotal, and the offset of the last element fits into index_t
-struct ComplexPreparePlan
+//   total <= kComplexElementwiseMaxTotal, and the offset of the last element fits into index_t
+struct ComplexElementwisePlan
 {
     // Enough for B of a contraction with 6 N modes and 6 K modes.
     static constexpr int kMaxDims = 12;
@@ -40,16 +40,17 @@ struct ComplexPreparePlan
 
 // The most complex numbers a plan holds. The kernel's loop counter goes up to the number of
 // elements plus one step of at most 2^20, so the number stays 2^21 below the largest index_t.
-inline constexpr std::int64_t kComplexPrepareMaxTotal =
+inline constexpr std::int64_t kComplexElementwiseMaxTotal =
     std::int64_t{std::numeric_limits<index_t>::max()} - (std::int64_t{1} << 21);
 
 // The divisors of the kernel's index code, prepared once on the host. The lengths are only known at
 // run time, and such a division takes tens of instructions on the device; MDiv2 makes it a
 // multiplication and a shift. It is exact for numbers below 2^31, and an item is always below
-// kComplexPrepareMaxTotal.
-struct ComplexPrepareDivisors
+// kComplexElementwiseMaxTotal.
+struct ComplexElementwiseDivisors
 {
-    MDiv2 by[ComplexPreparePlan::kMaxDims]; // the length of each mode; innermost: items in a line
+    MDiv2
+        by[ComplexElementwisePlan::kMaxDims]; // the length of each mode; innermost: items in a line
 
     __host__ __device__ index_t divide(index_t n, int d) const
     {
@@ -58,7 +59,7 @@ struct ComplexPrepareDivisors
 };
 // The complex numbers the kernel loads and stores at once: 32 bytes, as two 16-byte loads.
 template <typename R>
-inline constexpr int kComplexPrepareWidth = sizeof(R) == 4 ? 4 : 2;
+inline constexpr int kComplexElementwiseWidth = sizeof(R) == 4 ? 4 : 2;
 
 // V complex numbers that are neighbours in memory.
 template <typename C, int V>
@@ -69,8 +70,8 @@ struct alignas(16) ComplexPack
 
 // y0, y1 = op(x) for every complex number of the plan's tensor. op is called as
 // op(y0, y1, x), like the operators of DeviceElementwise with one input and two outputs.
-// V is what complex_prepare_store_width allows; it divides the innermost length. WideLoad says that
-// complex_prepare_load_width allows V as well.
+// V is what complex_elementwise_store_width allows; it divides the innermost length. WideLoad says
+// that complex_elementwise_load_width allows V as well.
 //
 // DeviceElementwiseImpl can do the same step. This kernel is used because it pads nothing, so
 // short modes cost no idle threads, and because it takes up to 12 modes. It only takes complex_t,
@@ -94,12 +95,12 @@ __global__ void
 #if CK_USE_LAUNCH_BOUNDS
 __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
 #endif
-    kernel_complex_prepare(const complex_t<R>* p_x,
-                           complex_t<R>* p_y0,
-                           complex_t<R>* p_y1,
-                           const ComplexPreparePlan plan,
-                           const ComplexPrepareDivisors divisors,
-                           const Op op)
+    kernel_complex_elementwise(const complex_t<R>* p_x,
+                               complex_t<R>* p_y0,
+                               complex_t<R>* p_y1,
+                               const ComplexElementwisePlan plan,
+                               const ComplexElementwiseDivisors divisors,
+                               const Op op)
 {
     using C                      = complex_t<R>;
     const int last               = plan.nd - 1; // the innermost mode

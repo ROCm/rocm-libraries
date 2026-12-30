@@ -3,17 +3,20 @@
 
 #pragma once
 
-// Writes a complex tensor B as the rows of real 2 x 2 blocks, so that a complex contraction can
-// run on a real contraction kernel.
+// The host part of the elementwise step over complex numbers: y0, y1 = op(x) for every number
+// of a tensor, in any layout. With ComplexExpand as op it writes a complex tensor B as the rows
+// of real 2 x 2 blocks, so that a complex contraction can run on a real contraction kernel.
 //
 // The parts, in the order a call goes through them:
 //
-//   ComplexExpand               what is computed for one number of B: its two rows
-//   make_complex_prepare_plan   where every number is read and written: the layout   (host)
-//   launch_complex_prepare      checks the plan, picks the load width and the grid   (host)
-//   kernel_complex_prepare      the loop over all numbers                            (device)
+//   ComplexExpand                    what is computed for one number of B: its two rows
+//                                    (element/complex_element_wise_operation.hpp)
+//   make_complex_elementwise_plan    where every number is read and written: the layout
+//   launch_complex_elementwise       checks the plan, picks the load width and the grid
+//   kernel_complex_elementwise       the loop over all numbers
+//                                    (grid/gridwise_complex_elementwise.hpp)
 //
-// Words used in this file:
+// Words used in these files:
 //
 //   mode    one index of the tensor, with a length and a stride; strides count complex numbers
 //   line    one pass along the innermost mode, with all other indices fixed
@@ -51,10 +54,10 @@ namespace device {
 // of the next mode inside it. With such a stride two elements of the output can be at one
 // place, and two threads would write it. (A few layouts where every element has its own place
 // are refused too, such as lengths 2 and 2 with output strides 3 and 2.)
-inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
-                                      const std::vector<std::int64_t>& in_strides,
-                                      const std::vector<std::int64_t>& out_strides,
-                                      ComplexPreparePlan& plan)
+inline bool make_complex_elementwise_plan(const std::vector<std::int64_t>& lengths,
+                                          const std::vector<std::int64_t>& in_strides,
+                                          const std::vector<std::int64_t>& out_strides,
+                                          ComplexElementwisePlan& plan)
 {
     struct Mode
     {
@@ -62,7 +65,7 @@ inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
     };
 
     const std::int64_t max_index = std::numeric_limits<index_t>::max();
-    const std::int64_t max_total = kComplexPrepareMaxTotal;
+    const std::int64_t max_total = kComplexElementwiseMaxTotal;
 
     if(in_strides.size() != lengths.size() || out_strides.size() != lengths.size())
     {
@@ -102,7 +105,7 @@ inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
         modes.push_back(m);
     }
 
-    ComplexPreparePlan result;
+    ComplexElementwisePlan result;
     result.total = static_cast<index_t>(total);
     if(total == 0)
     {
@@ -145,7 +148,7 @@ inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
         }
         merged.push_back(inner);
     }
-    if(merged.size() > static_cast<std::size_t>(ComplexPreparePlan::kMaxDims))
+    if(merged.size() > static_cast<std::size_t>(ComplexElementwisePlan::kMaxDims))
     {
         return false;
     }
@@ -163,12 +166,12 @@ inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
     return true;
 }
 
-// Whether the kernel can run this plan: the list above ComplexPreparePlan. A plan filled by
+// Whether the kernel can run this plan: the list above ComplexElementwisePlan. A plan filled by
 // hand that fails it would make the kernel write only a part of the output and report no error.
-inline bool complex_prepare_plan_is_runnable(const ComplexPreparePlan& plan)
+inline bool complex_elementwise_plan_is_runnable(const ComplexElementwisePlan& plan)
 {
     const std::int64_t max_index = std::numeric_limits<index_t>::max();
-    if(plan.total < 0 || plan.nd < 1 || plan.nd > ComplexPreparePlan::kMaxDims)
+    if(plan.total < 0 || plan.nd < 1 || plan.nd > ComplexElementwisePlan::kMaxDims)
     {
         return false;
     }
@@ -182,7 +185,7 @@ inline bool complex_prepare_plan_is_runnable(const ComplexPreparePlan& plan)
         count *= plan.len[d];
         in_span += std::int64_t{plan.len[d] - 1} * plan.in[d];
         out_span += std::int64_t{plan.len[d] - 1} * plan.out[d];
-        if(count > kComplexPrepareMaxTotal || in_span > max_index || out_span > max_index)
+        if(count > kComplexElementwiseMaxTotal || in_span > max_index || out_span > max_index)
         {
             return false;
         }
@@ -192,9 +195,9 @@ inline bool complex_prepare_plan_is_runnable(const ComplexPreparePlan& plan)
 
 // Whether a pack of V numbers may start at p.
 template <typename R>
-bool complex_prepare_is_aligned(const complex_t<R>* p)
+bool complex_elementwise_is_aligned(const complex_t<R>* p)
 {
-    constexpr std::size_t kAlign = alignof(ComplexPack<complex_t<R>, kComplexPrepareWidth<R>>);
+    constexpr std::size_t kAlign = alignof(ComplexPack<complex_t<R>, kComplexElementwiseWidth<R>>);
     return reinterpret_cast<std::uintptr_t>(p) % kAlign == 0;
 }
 
@@ -204,14 +207,14 @@ bool complex_prepare_is_aligned(const complex_t<R>* p)
 // at a multiple of the width and is aligned. Otherwise 1, which gives the same numbers and is only
 // slower. Nothing is asked of the input: B is often transposed, its rows are always written packed.
 template <typename R>
-int complex_prepare_store_width(const ComplexPreparePlan& plan,
-                                const complex_t<R>* p_y0,
-                                const complex_t<R>* p_y1)
+int complex_elementwise_store_width(const ComplexElementwisePlan& plan,
+                                    const complex_t<R>* p_y0,
+                                    const complex_t<R>* p_y1)
 {
-    constexpr int V = kComplexPrepareWidth<R>;
+    constexpr int V = kComplexElementwiseWidth<R>;
     const int last  = plan.nd - 1;
     bool wide       = plan.out[last] == 1 && plan.len[last] % V == 0 &&
-                complex_prepare_is_aligned(p_y0) && complex_prepare_is_aligned(p_y1);
+                complex_elementwise_is_aligned(p_y0) && complex_elementwise_is_aligned(p_y1);
     for(int d = 0; d < last; ++d)
     {
         wide = wide && plan.out[d] % V == 0;
@@ -222,15 +225,15 @@ int complex_prepare_store_width(const ComplexPreparePlan& plan,
 // How many complex numbers the kernel can load at once: the full width when it can store the full
 // width and the same holds for the input. Otherwise 1.
 template <typename R>
-int complex_prepare_load_width(const ComplexPreparePlan& plan,
-                               const complex_t<R>* p_x,
-                               const complex_t<R>* p_y0,
-                               const complex_t<R>* p_y1)
+int complex_elementwise_load_width(const ComplexElementwisePlan& plan,
+                                   const complex_t<R>* p_x,
+                                   const complex_t<R>* p_y0,
+                                   const complex_t<R>* p_y1)
 {
-    constexpr int V = kComplexPrepareWidth<R>;
+    constexpr int V = kComplexElementwiseWidth<R>;
     const int last  = plan.nd - 1;
-    bool wide       = complex_prepare_store_width(plan, p_y0, p_y1) == V && plan.in[last] == 1 &&
-                complex_prepare_is_aligned(p_x);
+    bool wide = complex_elementwise_store_width(plan, p_y0, p_y1) == V && plan.in[last] == 1 &&
+                complex_elementwise_is_aligned(p_x);
     for(int d = 0; d < last; ++d)
     {
         wide = wide && plan.in[d] % V == 0;
@@ -245,20 +248,20 @@ int complex_prepare_load_width(const ComplexPreparePlan& plan,
 // the outputs must not overlap each other or the input. The buffers must hold everything the
 // plan reaches: the launch doesn't know their sizes.
 //
-// Throws std::runtime_error, before anything runs, for a plan that make_complex_prepare_plan
+// Throws std::runtime_error, before anything runs, for a plan that make_complex_elementwise_plan
 // would not have filled and for a null pointer. A plan without elements does nothing.
 template <typename R, typename Op>
-void launch_complex_prepare(const StreamConfig& stream_config,
-                            const ComplexPreparePlan& plan,
-                            const complex_t<R>* p_x,
-                            complex_t<R>* p_y0,
-                            complex_t<R>* p_y1,
-                            const Op& op)
+void launch_complex_elementwise(const StreamConfig& stream_config,
+                                const ComplexElementwisePlan& plan,
+                                const complex_t<R>* p_x,
+                                complex_t<R>* p_y0,
+                                complex_t<R>* p_y1,
+                                const Op& op)
 {
-    if(!complex_prepare_plan_is_runnable(plan))
+    if(!complex_elementwise_plan_is_runnable(plan))
     {
         throw std::runtime_error(
-            "launch_complex_prepare: the plan was not filled by make_complex_prepare_plan");
+            "launch_complex_elementwise: the plan was not filled by make_complex_elementwise_plan");
     }
     if(plan.total == 0)
     {
@@ -267,23 +270,23 @@ void launch_complex_prepare(const StreamConfig& stream_config,
     // A null pointer would stop the program with a memory fault on the device.
     if(p_x == nullptr || p_y0 == nullptr || p_y1 == nullptr)
     {
-        throw std::runtime_error("launch_complex_prepare: a null pointer");
+        throw std::runtime_error("launch_complex_elementwise: a null pointer");
     }
 
-    constexpr int V            = kComplexPrepareWidth<R>;
+    constexpr int V            = kComplexElementwiseWidth<R>;
     constexpr index_t kBlock   = CK_MAX_THREAD_PER_BLOCK;
     constexpr index_t kMaxGrid = 4096;
     static_assert(kMaxGrid * kBlock <= (index_t{1} << 20),
-                  "kComplexPrepareMaxTotal leaves room for one step of 2^20 threads");
+                  "kComplexElementwiseMaxTotal leaves room for one step of 2^20 threads");
 
     // The widest store and load the layout and the pointers allow: V or 1 each.
-    const index_t width  = complex_prepare_store_width(plan, p_y0, p_y1);
-    const bool wide_load = complex_prepare_load_width(plan, p_x, p_y0, p_y1) == V;
+    const index_t width  = complex_elementwise_store_width(plan, p_y0, p_y1);
+    const bool wide_load = complex_elementwise_load_width(plan, p_x, p_y0, p_y1) == V;
 
     // One thread for each work item, in up to kMaxGrid blocks; with more items than that,
     // every thread takes several.
     const index_t num_items = plan.total / width;
-    ComplexPrepareDivisors divisors;
+    ComplexElementwiseDivisors divisors;
     for(int d = 0; d < plan.nd; ++d)
     {
         const index_t length = d == plan.nd - 1 ? plan.len[d] / width : plan.len[d];
@@ -293,9 +296,9 @@ void launch_complex_prepare(const StreamConfig& stream_config,
     const dim3 block(static_cast<unsigned>(kBlock));
 
     launch_and_time_kernel(stream_config,
-                           wide_load    ? kernel_complex_prepare<R, Op, V, true>
-                           : width == V ? kernel_complex_prepare<R, Op, V, false>
-                                        : kernel_complex_prepare<R, Op, 1, false>,
+                           wide_load    ? kernel_complex_elementwise<R, Op, V, true>
+                           : width == V ? kernel_complex_elementwise<R, Op, V, false>
+                                        : kernel_complex_elementwise<R, Op, 1, false>,
                            grid,
                            block,
                            0,

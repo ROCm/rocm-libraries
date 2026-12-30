@@ -19,11 +19,11 @@
 namespace {
 
 using ck::complex_t;
-using ck::tensor_operation::device::complex_prepare_load_width;
-using ck::tensor_operation::device::complex_prepare_store_width;
-using ck::tensor_operation::device::ComplexPreparePlan;
-using ck::tensor_operation::device::launch_complex_prepare;
-using ck::tensor_operation::device::make_complex_prepare_plan;
+using ck::tensor_operation::device::complex_elementwise_load_width;
+using ck::tensor_operation::device::complex_elementwise_store_width;
+using ck::tensor_operation::device::ComplexElementwisePlan;
+using ck::tensor_operation::device::launch_complex_elementwise;
+using ck::tensor_operation::device::make_complex_elementwise_plan;
 using ck::tensor_operation::element_wise::ComplexExpand;
 using ck_complex_test::same_bits;
 using ck_complex_test::same_part;
@@ -114,7 +114,7 @@ struct PlanLists
     bool operator==(const PlanLists&) const = default;
 };
 
-PlanLists lists(const ComplexPreparePlan& p)
+PlanLists lists(const ComplexElementwisePlan& p)
 {
     PlanLists l;
     for(int d = 0; d < p.nd; ++d)
@@ -126,71 +126,71 @@ PlanLists lists(const ComplexPreparePlan& p)
     return l;
 }
 
-TEST(ComplexPreparePlanTest, ContiguousTensorIsOneMode)
+TEST(ComplexElementwisePlanTest, ContiguousTensorIsOneMode)
 {
-    ComplexPreparePlan p;
-    ASSERT_TRUE(make_complex_prepare_plan({4, 5, 6}, {30, 6, 1}, {30, 6, 1}, p));
+    ComplexElementwisePlan p;
+    ASSERT_TRUE(make_complex_elementwise_plan({4, 5, 6}, {30, 6, 1}, {30, 6, 1}, p));
     EXPECT_EQ(lists(p), (PlanLists{{120}, {1}, {1}}));
     EXPECT_EQ(p.total, 120);
 }
 
 // Column-major input, row-major output: the two modes are neighbours in the output only.
-TEST(ComplexPreparePlanTest, TransposeKeepsBothModes)
+TEST(ComplexElementwisePlanTest, TransposeKeepsBothModes)
 {
-    ComplexPreparePlan p;
-    ASSERT_TRUE(make_complex_prepare_plan({4, 6}, {1, 4}, {6, 1}, p));
+    ComplexElementwisePlan p;
+    ASSERT_TRUE(make_complex_elementwise_plan({4, 6}, {1, 4}, {6, 1}, p));
     EXPECT_EQ(lists(p), (PlanLists{{4, 6}, {1, 4}, {6, 1}}));
     EXPECT_EQ(p.total, 24);
 }
 
 // Rows of 6 numbers that are 8 apart in the input: a row doesn't continue into the next one.
-TEST(ComplexPreparePlanTest, PaddedInputKeepsBothModes)
+TEST(ComplexElementwisePlanTest, PaddedInputKeepsBothModes)
 {
-    ComplexPreparePlan p;
-    ASSERT_TRUE(make_complex_prepare_plan({4, 6}, {8, 1}, {6, 1}, p));
+    ComplexElementwisePlan p;
+    ASSERT_TRUE(make_complex_elementwise_plan({4, 6}, {8, 1}, {6, 1}, p));
     EXPECT_EQ(lists(p), (PlanLists{{4, 6}, {8, 1}, {6, 1}}));
 }
 
 // The two inner modes merge (4 * 3 numbers, contiguous in both); the outer one has padding in
 // the output (stride 24 for 12 numbers) and stays.
-TEST(ComplexPreparePlanTest, MergesOnlyModesThatContinue)
+TEST(ComplexElementwisePlanTest, MergesOnlyModesThatContinue)
 {
-    ComplexPreparePlan p;
-    ASSERT_TRUE(make_complex_prepare_plan({2, 3, 4}, {12, 4, 1}, {24, 4, 1}, p));
+    ComplexElementwisePlan p;
+    ASSERT_TRUE(make_complex_elementwise_plan({2, 3, 4}, {12, 4, 1}, {24, 4, 1}, p));
     EXPECT_EQ(lists(p), (PlanLists{{2, 12}, {12, 1}, {24, 1}}));
     EXPECT_EQ(p.total, 24);
 
     // The same modes given in another order.
-    ComplexPreparePlan q;
-    ASSERT_TRUE(make_complex_prepare_plan({4, 2, 3}, {1, 12, 4}, {1, 24, 4}, q));
+    ComplexElementwisePlan q;
+    ASSERT_TRUE(make_complex_elementwise_plan({4, 2, 3}, {1, 12, 4}, {1, 24, 4}, q));
     EXPECT_EQ(lists(q), lists(p));
 }
 
-TEST(ComplexPreparePlanTest, DropsModesOfLengthOne)
+TEST(ComplexElementwisePlanTest, DropsModesOfLengthOne)
 {
-    ComplexPreparePlan p;
-    ASSERT_TRUE(make_complex_prepare_plan({1, 5, 1}, {7, 1, 9}, {3, 1, 2}, p));
+    ComplexElementwisePlan p;
+    ASSERT_TRUE(make_complex_elementwise_plan({1, 5, 1}, {7, 1, 9}, {3, 1, 2}, p));
     EXPECT_EQ(lists(p), (PlanLists{{5}, {1}, {1}}));
 
     // Strides of such modes are not looked at.
-    ASSERT_TRUE(make_complex_prepare_plan({1, 1}, {0, -3}, {0, 0}, p));
+    ASSERT_TRUE(make_complex_elementwise_plan({1, 1}, {0, -3}, {0, 0}, p));
     EXPECT_EQ(lists(p), (PlanLists{{1}, {1}, {1}}));
     EXPECT_EQ(p.total, 1);
 
-    ASSERT_TRUE(make_complex_prepare_plan({}, {}, {}, p));
+    ASSERT_TRUE(make_complex_elementwise_plan({}, {}, {}, p));
     EXPECT_EQ(p.total, 1);
 }
 
-TEST(ComplexPreparePlanTest, EmptyTensor)
+TEST(ComplexElementwisePlanTest, EmptyTensor)
 {
-    ComplexPreparePlan p;
-    ASSERT_TRUE(make_complex_prepare_plan({3, 0}, {1, 3}, {1, 3}, p));
+    ComplexElementwisePlan p;
+    ASSERT_TRUE(make_complex_elementwise_plan({3, 0}, {1, 3}, {1, 3}, p));
     EXPECT_EQ(p.total, 0);
 }
 
 // Modes of length 2, row-major in the output and column-major in the input: no two of them
 // merge. 12 are the most the plan holds.
-TEST(ComplexPreparePlanTest, TwelveModesAtMost)
+TEST(ComplexElementwisePlanTest, TwelveModesAtMost)
 {
     for(const int n : {12, 13})
     {
@@ -200,8 +200,8 @@ TEST(ComplexPreparePlanTest, TwelveModesAtMost)
             in[d]  = std::int64_t{1} << d;
             out[d] = std::int64_t{1} << (n - 1 - d);
         }
-        ComplexPreparePlan p;
-        EXPECT_EQ(make_complex_prepare_plan(len, in, out, p), n == 12);
+        ComplexElementwisePlan p;
+        EXPECT_EQ(make_complex_elementwise_plan(len, in, out, p), n == 12);
         if(n == 12)
         {
             EXPECT_EQ(p.nd, 12);
@@ -210,50 +210,50 @@ TEST(ComplexPreparePlanTest, TwelveModesAtMost)
     }
 }
 
-TEST(ComplexPreparePlanTest, RefusesWhatTheKernelCantRun)
+TEST(ComplexElementwisePlanTest, RefusesWhatTheKernelCantRun)
 {
     const std::int64_t k = std::int64_t{1} << 15;
-    ComplexPreparePlan p;
+    ComplexElementwisePlan p;
     p.total = 77; // a refused layout leaves the plan as it was
 
     // 2^30 numbers fit, 2^31 don't.
-    ComplexPreparePlan big;
-    EXPECT_TRUE(make_complex_prepare_plan({k, k}, {k, 1}, {k, 1}, big));
-    EXPECT_FALSE(make_complex_prepare_plan({2 * k, k}, {k, 1}, {k, 1}, p));
+    ComplexElementwisePlan big;
+    EXPECT_TRUE(make_complex_elementwise_plan({k, k}, {k, 1}, {k, 1}, big));
+    EXPECT_FALSE(make_complex_elementwise_plan({2 * k, k}, {k, 1}, {k, 1}, p));
     // The last number of the input is at 3 * 2^30 + 1, above the largest index.
-    EXPECT_FALSE(make_complex_prepare_plan({4, 2}, {k * k, 1}, {2, 1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({4, 2}, {k * k, 1}, {2, 1}, p));
     // The same in the output.
-    EXPECT_FALSE(make_complex_prepare_plan({4, 2}, {2, 1}, {k * k, 1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({4, 2}, {2, 1}, {k * k, 1}, p));
     // A stride that is no index at all.
-    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {4 * k * k, 1}, {2, 1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({2, 2}, {4 * k * k, 1}, {2, 1}, p));
     // Strides below 1.
-    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {0, 1}, {2, 1}, p));
-    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2, 1}, {2, -1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({2, 2}, {0, 1}, {2, 1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({2, 2}, {2, 1}, {2, -1}, p));
     // A negative length, and lists of different lengths.
-    EXPECT_FALSE(make_complex_prepare_plan({2, -2}, {2, 1}, {2, 1}, p));
-    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2}, {2, 1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({2, -2}, {2, 1}, {2, 1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({2, 2}, {2}, {2, 1}, p));
     EXPECT_EQ(p.total, 77);
 }
 
 // Output strides with which two elements can be at one place: two threads would write it.
-TEST(ComplexPreparePlanTest, RefusesOutputsAtOnePlace)
+TEST(ComplexElementwisePlanTest, RefusesOutputsAtOnePlace)
 {
-    ComplexPreparePlan p;
+    ComplexElementwisePlan p;
     p.total = 77; // a refused layout leaves the plan as it was
 
     // Both modes step by 1: elements (0, 1) and (1, 0) are at place 1.
-    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2, 1}, {1, 1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({2, 2}, {2, 1}, {1, 1}, p));
     // Rows of 4 numbers that are 3 apart: the last of a row is the first of the next.
-    EXPECT_FALSE(make_complex_prepare_plan({3, 4}, {4, 1}, {3, 1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({3, 4}, {4, 1}, {3, 1}, p));
     // The same inside a mode that has room.
-    EXPECT_FALSE(make_complex_prepare_plan({2, 3, 4}, {12, 4, 1}, {100, 3, 1}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({2, 3, 4}, {12, 4, 1}, {100, 3, 1}, p));
     // Refused too, though the four elements are at 0, 2, 3 and 5: the rule is that a stride
     // is at least the length times the stride of the next mode inside it, and 3 < 2 * 2.
-    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2, 1}, {3, 2}, p));
+    EXPECT_FALSE(make_complex_elementwise_plan({2, 2}, {2, 1}, {3, 2}, p));
     EXPECT_EQ(p.total, 77);
 
     // The input is only read, so there it is allowed.
-    EXPECT_TRUE(make_complex_prepare_plan({2, 2}, {1, 1}, {2, 1}, p));
+    EXPECT_TRUE(make_complex_elementwise_plan({2, 2}, {1, 1}, {2, 1}, p));
     EXPECT_EQ(p.total, 4);
 }
 
@@ -321,8 +321,8 @@ void check_expand(const ExpandCase& t,
         }
     }
 
-    ComplexPreparePlan plan;
-    ASSERT_TRUE(make_complex_prepare_plan(t.len, t.in, t.out, plan));
+    ComplexElementwisePlan plan;
+    ASSERT_TRUE(make_complex_elementwise_plan(t.len, t.in, t.out, plan));
 
     ck::DeviceMem b_dev(sizeof(C) * b.size());
     ck::DeviceMem y0_dev(sizeof(C) * static_cast<std::size_t>(out_size));
@@ -334,7 +334,7 @@ void check_expand(const ExpandCase& t,
 
     if(const int width = sizeof(T) == 4 ? t.width_f32 : t.width_f64; width != 0)
     {
-        EXPECT_EQ(complex_prepare_load_width(plan, x_ptr, y0_ptr, y1_ptr), width);
+        EXPECT_EQ(complex_elementwise_load_width(plan, x_ptr, y0_ptr, y1_ptr), width);
     }
 
     for(int conj = 0; conj < t.conj_cases; ++conj)
@@ -375,7 +375,7 @@ void check_expand(const ExpandCase& t,
         std::vector<C> y0(e0.size(), untouched), y1 = y0;
         y0_dev.ToDevice(y0.data());
         y1_dev.ToDevice(y1.data());
-        launch_complex_prepare(StreamConfig{nullptr, false}, plan, x_ptr, y0_ptr, y1_ptr, op);
+        launch_complex_elementwise(StreamConfig{nullptr, false}, plan, x_ptr, y0_ptr, y1_ptr, op);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         y0_dev.FromDevice(y0.data());
         y1_dev.FromDevice(y1.data());
@@ -410,9 +410,9 @@ TYPED_TEST(ComplexExpandOperator, LoadWidth)
                            std::uintptr_t x  = 0x1000,
                            std::uintptr_t y0 = 0x2000,
                            std::uintptr_t y1 = 0x3000) {
-        ComplexPreparePlan p;
-        EXPECT_TRUE(make_complex_prepare_plan(len, in, out, p));
-        return complex_prepare_load_width(p, at(x), at(y0), at(y1));
+        ComplexElementwisePlan p;
+        EXPECT_TRUE(make_complex_elementwise_plan(len, in, out, p));
+        return complex_elementwise_load_width(p, at(x), at(y0), at(y1));
     };
     EXPECT_EQ(width({6, 8}, {8, 1}, {8, 1}), V);   // contiguous
     EXPECT_EQ(width({6, 8}, {12, 1}, {16, 1}), V); // padded by multiples of the width
@@ -441,9 +441,9 @@ TYPED_TEST(ComplexExpandOperator, StoreWidth)
                            const Modes& out,
                            std::uintptr_t y0 = 0x2000,
                            std::uintptr_t y1 = 0x3000) {
-        ComplexPreparePlan p;
-        EXPECT_TRUE(make_complex_prepare_plan(len, in, out, p));
-        return complex_prepare_store_width(p, at(y0), at(y1));
+        ComplexElementwisePlan p;
+        EXPECT_TRUE(make_complex_elementwise_plan(len, in, out, p));
+        return complex_elementwise_store_width(p, at(y0), at(y1));
     };
     EXPECT_EQ(width({6, 8}, {8, 1}, {8, 1}), V);  // contiguous
     EXPECT_EQ(width({6, 8}, {1, 6}, {8, 1}), V);  // B column-major
@@ -676,12 +676,12 @@ TYPED_TEST(ComplexExpandDevice, OperatorWithoutBatch)
     C* y0_ptr      = static_cast<C*>(y0_dev.GetDeviceBuffer());
     C* y1_ptr      = static_cast<C*>(y1_dev.GetDeviceBuffer());
 
-    ComplexPreparePlan plan;
-    ASSERT_TRUE(make_complex_prepare_plan({64}, {1}, {1}, plan));
-    ASSERT_EQ(complex_prepare_load_width(plan, x_ptr, y0_ptr, y1_ptr), sizeof(T) == 4 ? 4 : 2);
+    ComplexElementwisePlan plan;
+    ASSERT_TRUE(make_complex_elementwise_plan({64}, {1}, {1}, plan));
+    ASSERT_EQ(complex_elementwise_load_width(plan, x_ptr, y0_ptr, y1_ptr), sizeof(T) == 4 ? 4 : 2);
 
     const ExpandOneByOne<T> op{ComplexExpand<T>{C{T{2}, T{-3}}, true, false}};
-    launch_complex_prepare(StreamConfig{nullptr, false}, plan, x_ptr, y0_ptr, y1_ptr, op);
+    launch_complex_elementwise(StreamConfig{nullptr, false}, plan, x_ptr, y0_ptr, y1_ptr, op);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     y0_dev.FromDevice(y0.data());
     y1_dev.FromDevice(y1.data());
@@ -696,7 +696,7 @@ TYPED_TEST(ComplexExpandDevice, OperatorWithoutBatch)
     EXPECT_EQ(bad, 0);
 }
 
-// The launch refuses a plan that make_complex_prepare_plan would not have filled, and null
+// The launch refuses a plan that make_complex_elementwise_plan would not have filled, and null
 // pointers, before anything runs: with such a plan the kernel writes only a part of the output
 // and reports no error. The outputs stay as they were.
 TYPED_TEST(ComplexExpandDevice, LaunchRefusesBadPlansAndNullPointers)
@@ -718,18 +718,18 @@ TYPED_TEST(ComplexExpandDevice, LaunchRefusesBadPlansAndNullPointers)
 
     const ComplexExpand<T> op{C{T{2}, T{-3}}, false, false};
     const StreamConfig stream{nullptr, false};
-    const auto refused = [&](const ComplexPreparePlan& p) {
-        EXPECT_THROW(launch_complex_prepare(stream, p, x_ptr, y0_ptr, y1_ptr, op),
+    const auto refused = [&](const ComplexElementwisePlan& p) {
+        EXPECT_THROW(launch_complex_elementwise(stream, p, x_ptr, y0_ptr, y1_ptr, op),
                      std::runtime_error);
     };
 
-    ComplexPreparePlan good;
-    ASSERT_TRUE(make_complex_prepare_plan({8}, {1}, {1}, good));
-    ComplexPreparePlan p = good;
-    p.nd                 = 0;
+    ComplexElementwisePlan good;
+    ASSERT_TRUE(make_complex_elementwise_plan({8}, {1}, {1}, good));
+    ComplexElementwisePlan p = good;
+    p.nd                     = 0;
     refused(p);
     p    = good;
-    p.nd = ComplexPreparePlan::kMaxDims + 1;
+    p.nd = ComplexElementwisePlan::kMaxDims + 1;
     refused(p);
     p        = good;
     p.len[0] = 0; // 8 elements in a mode of length 0
@@ -747,17 +747,17 @@ TYPED_TEST(ComplexExpandDevice, LaunchRefusesBadPlansAndNullPointers)
     p.out[0] = -1;
     refused(p);
 
-    EXPECT_THROW(launch_complex_prepare(stream, good, no_in, y0_ptr, y1_ptr, op),
+    EXPECT_THROW(launch_complex_elementwise(stream, good, no_in, y0_ptr, y1_ptr, op),
                  std::runtime_error);
-    EXPECT_THROW(launch_complex_prepare(stream, good, x_ptr, no_out, y1_ptr, op),
+    EXPECT_THROW(launch_complex_elementwise(stream, good, x_ptr, no_out, y1_ptr, op),
                  std::runtime_error);
-    EXPECT_THROW(launch_complex_prepare(stream, good, x_ptr, y0_ptr, no_out, op),
+    EXPECT_THROW(launch_complex_elementwise(stream, good, x_ptr, y0_ptr, no_out, op),
                  std::runtime_error);
 
     // A tensor without elements has no buffers.
-    ComplexPreparePlan empty;
-    ASSERT_TRUE(make_complex_prepare_plan({3, 0}, {1, 3}, {1, 3}, empty));
-    EXPECT_NO_THROW(launch_complex_prepare(stream, empty, no_in, no_out, no_out, op));
+    ComplexElementwisePlan empty;
+    ASSERT_TRUE(make_complex_elementwise_plan({3, 0}, {1, 3}, {1, 3}, empty));
+    EXPECT_NO_THROW(launch_complex_elementwise(stream, empty, no_in, no_out, no_out, op));
 
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     y0_dev.FromDevice(y0.data());
@@ -791,8 +791,8 @@ TYPED_TEST(ComplexExpandDevice, OnTheCallersStream)
     y0_dev.ToDevice(zeros.data());
     y1_dev.ToDevice(zeros.data());
 
-    ComplexPreparePlan plan;
-    ASSERT_TRUE(make_complex_prepare_plan({64}, {1}, {1}, plan));
+    ComplexElementwisePlan plan;
+    ASSERT_TRUE(make_complex_elementwise_plan({64}, {1}, {1}, plan));
     const ComplexExpand<T> op{C{T{2}, T{-3}}, false, true};
 
     hipStream_t stream = nullptr;
@@ -809,12 +809,12 @@ TYPED_TEST(ComplexExpandDevice, OnTheCallersStream)
                              hipMemcpyDeviceToDevice,
                              stream),
               hipSuccess);
-    launch_complex_prepare(StreamConfig{stream, false},
-                           plan,
-                           static_cast<const C*>(b_dev.GetDeviceBuffer()),
-                           static_cast<C*>(y0_dev.GetDeviceBuffer()),
-                           static_cast<C*>(y1_dev.GetDeviceBuffer()),
-                           op);
+    launch_complex_elementwise(StreamConfig{stream, false},
+                               plan,
+                               static_cast<const C*>(b_dev.GetDeviceBuffer()),
+                               static_cast<C*>(y0_dev.GetDeviceBuffer()),
+                               static_cast<C*>(y1_dev.GetDeviceBuffer()),
+                               op);
     ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
     EXPECT_EQ(hipStreamDestroy(stream), hipSuccess);
     y0_dev.FromDevice(y0.data());
