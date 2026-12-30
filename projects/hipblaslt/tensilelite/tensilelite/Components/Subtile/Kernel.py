@@ -13,7 +13,7 @@ from .LogicalScheduler import (
       ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
-  INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
+  INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath, isMxf8SubtilePath
 from ...Common.MxScaleLayout import splatFirst
 
 
@@ -1737,6 +1737,7 @@ def mainLoop(writer, kernel):
                     if kernel.get("_DualPeriodMXFP8") else 1),
         blockSched=blockSched,
         isMxf4Subtile=isMxf4SubtilePath(kernel),
+        progressiveFirstWait=isMxf8SubtilePath(kernel) and pgr == 1,
         tailOwnTiles=tailOwnTiles,
         tailPartitionSizeN=tailPartitionSizeN,
         tailPartitionSizeM=tailPartitionSizeM,

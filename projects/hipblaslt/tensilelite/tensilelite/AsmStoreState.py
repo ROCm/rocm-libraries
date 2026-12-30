@@ -85,6 +85,9 @@ class EpilogueHoist:
   hasScaleAB: bool
   kernargOffset: int
   released: bool = False
+  # Vector memory loads that issue on every run-time path through the block, including the bias fall-through
+  # when no BiasType matches; filled in as the stages are emitted.
+  numVmemLoads: int = 0
 
   @property
   def numVectors(self):
