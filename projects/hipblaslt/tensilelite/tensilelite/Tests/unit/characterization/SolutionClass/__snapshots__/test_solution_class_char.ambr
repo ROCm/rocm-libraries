@@ -97,6 +97,7 @@
       'DepthU',
       'DepthULdsDivisor',
       'DeviceNames',
+      'DirectStoreEpilogue',
       'DirectToLds',
       'DirectToLdsA',
       'DirectToLdsB',

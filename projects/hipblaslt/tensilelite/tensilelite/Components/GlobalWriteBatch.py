@@ -3331,9 +3331,9 @@ class GlobalWriteBatchWriter:
     The paired store aliases cvtVgprStruct.vgprBf16Temp..vgprBf16Inc as its 4-dword
     pack buffer (vPack+0..+3, see _emit16bitSubtilePairedStore) and packs with the
     native v_cvt_pk, which needs no mask/NaN/rounding-bias operand.  On the
-    branch-free full-tile fused arm there is no beta C-convert, no E-convert and no
-    edge/orphan fallback, so the three constants are written once per batch and never
-    read.  Every other arm keeps them: the beta and loadE paths feed vgprBf16Mask to
+    branch-free full-tile fused arm (and the DirectStoreEpilogue arm) there is no beta
+    C-convert, no E-convert and no edge/orphan fallback, so the three constants are
+    written once per batch and never read.  Every other arm keeps them: the beta and loadE paths feed vgprBf16Mask to
     VCvtBF16toFP32, and the software pack path in PackData reads all three.
     """
     return (self._fusedFullTileNoGuards()
@@ -3376,9 +3376,9 @@ class GlobalWriteBatchWriter:
     return module
 
   def _fusedFullTileNoGuards(self):
-    """True inside the branch-free FULL-TILE fused NLL store: every per-store bounds
-    check (OOB skip branches, paired-store both-blocks-valid test, align8 exec mask)
-    is provably dead here and is not emitted. See
+    """True inside the branch-free FULL-TILE fused NLL store and the DirectStoreEpilogue
+    arm: every per-store bounds check (OOB skip branches, paired-store both-blocks-valid
+    test, align8 exec mask) is provably dead here and is not emitted. See
     KernelWriterAssembly._plsinFusedNoGuards for the full-tile argument.
     """
     return self.parentWriter._plsinFusedNoGuards()

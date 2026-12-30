@@ -25,6 +25,7 @@
 from rocisa.enum import DataTypeEnum
 from collections import OrderedDict
 from collections.abc import Mapping
+from copy import copy
 
 from typing import List
 
@@ -1643,6 +1644,11 @@ class ProblemType(Mapping):
     return self.__str__()
   def getAttributes(self):
     return self.state
+  def copyWithOwnState(self):
+    """Shallow copy whose state dict is its own, so setting a key leaves the original untouched."""
+    problemType = copy(self)
+    problemType.state = dict(self.state)
+    return problemType
   def __hash__(self):
     return hash(str(self))
   def __eq__(self, other):

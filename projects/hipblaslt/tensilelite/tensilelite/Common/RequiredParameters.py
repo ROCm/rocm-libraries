@@ -52,6 +52,7 @@ def getRequiredParametersMin() -> set:
         'VgprAllocB',
         'ConvertAfterDS',
         'CompactLoopStore',
+        'DirectStoreEpilogue',
         'DirectToVgprA',
         'DirectToVgprB',
         'DirectToVgprSparseMetadata',

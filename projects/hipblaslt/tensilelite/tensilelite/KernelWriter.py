@@ -658,6 +658,7 @@ class StateValues:
   # a non-PLSIN kernel is unaffected.
   subtileFusedWeave: bool                = False   # inside the fused-NLL weave store
   subtileFusedFullTileStore: bool        = False   # fused store is the full-tile (no-edge) arm
+  subtileDirectFullTileStore: bool       = False   # DirectStoreEpilogue arm: full-tile guard, bounds checks dead
   subtileWeaveLookahead: int             = 4       # store-pairs ahead a pair's MFMAs are issued
   subtileWeavePairCounter: int           = 0       # next store-pair index being emitted
   subtileMBlockSize: int                 = 0       # OOB-guard M block size (MatrixInstM)
@@ -6258,6 +6259,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if isPersistent(kernel):
         module.add(Component.TileProcessingStrategy.find(self).skipPhantomTileStore(self, kernel))
 
+      # Opt-in lean D store: a runtime guard falls through to it, or branches over it to the generic
+      # epilogue below, which is emitted as if the direct arm did not exist.
+      directStoreEnd = None
+      if self.directStoreEpilogueActive(kernel):
+        directStoreEnd = Label("DirectStoreEnd", "")
+        module.add(self.directStoreEpilogue(kernel, tensorParametersA, tensorParametersB, directStoreEnd))
+
       ####################################
       # NOT LocalSplitU
       ####################################
@@ -6335,6 +6343,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       #module.addComment1("not-LocalSplitU: global write")
       storeModule, deferredGSU0 = self.notLocalSplitUGlobalWrite(kernel, tensorParametersA, tensorParametersB)
       module.add(storeModule)
+      if directStoreEnd is not None:
+        module.add(directStoreEnd)
       if postLoopStoreDedupLabel is not None:
         module.add(postLoopStoreDedupLabel)
         # module now ends at the branch target, so the placeholder-to-end

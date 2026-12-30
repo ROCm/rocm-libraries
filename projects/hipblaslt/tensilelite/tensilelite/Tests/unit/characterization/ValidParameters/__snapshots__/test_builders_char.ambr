@@ -1308,6 +1308,7 @@
     'DebugPersistentKernelLoopForever',
     'DebugStreamK',
     'DepthU',
+    'DirectStoreEpilogue',
     'DirectToLds',
     'DirectToLdsMetadata',
     'DirectToVgprA',
@@ -1780,6 +1781,14 @@
         3,
       ]),
       'len': 1024,
+      'type': 'list',
+    }),
+    'DirectStoreEpilogue': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
       'type': 'list',
     }),
     'DirectToLds': dict({
