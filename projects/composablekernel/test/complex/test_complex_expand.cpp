@@ -13,7 +13,7 @@
 #include "ck/ck.hpp"
 #include "ck/utility/dtype_complex.hpp"
 #include "ck/library/utility/device_memory.hpp"
-#include "ck/tensor_operation/gpu/device/complex_prepare.hpp"
+#include "ck/tensor_operation/gpu/device/impl/device_complex_elementwise_utils.hpp"
 #include "complex_test_data.hpp"
 
 namespace {
