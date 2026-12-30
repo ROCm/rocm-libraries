@@ -1,0 +1,9 @@
+// Copyright Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+// edit_delta/devices.json, embedded at configure time.
+namespace origami::edit_delta {
+inline constexpr const char* reference_devices_json = R"devices(@ORIGAMI_REFERENCE_DEVICES@)devices";
+}  // namespace origami::edit_delta

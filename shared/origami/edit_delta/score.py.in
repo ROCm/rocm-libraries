@@ -1,0 +1,418 @@
+#!@Python_EXECUTABLE@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Score edits of tuned TensileLite GEMM kernels with Origami's edit_delta scorer.
+
+The input is an optgraph.edits/1 document. Its "source" names a TensileLite logic file under
+the repository root and the SHA-256 of that file. Each entry of "edits" names an exact row of
+the file, the solution that wins it and one parameter change. An edit of GlobalSplitU or
+WorkGroupMapping is scored as two launches of the stored kernel. An edit with "tier":
+"compile_time" is a structural edit. It carries the stored fields that the edit rewrites in
+"state" and the fields that it drops in "removed", and the stored kernel is scored against
+the rewritten one.
+
+The output is an optgraph.scores/1 document with one row per edit and backend, in input order.
+A row has the status "ok" with base_us, edit_us and predicted_delta_pct, or the status
+"unsupported" or "error" with the reason in "detail" and null numbers. "provenance" records
+the digests of the input, of the logic file and of the scorer sources, and the hardware
+profile.
+
+An edit id is the SHA-256 of the edit without its id, written as JSON with sorted keys, an
+indent of two and a final newline. With "edit_id_scheme": "logic-row-v1" in "source" the id
+covers only the logic digest and the edit fields exact_index, solution_index, param, from and
+to. A score therefore belongs to the input digest in "provenance" and not to an id alone.
+
+The scorer takes the "legal" field of an edit as given. It does not rank or select kernels.
+The tests in tests/test_edit_delta_cli.py build complete documents.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+import yaml
+
+import _origami_edit_delta as native
+
+
+ACCUMULATION = {
+    None: 0,
+    "SingleBuffer": 1,
+    "MultipleBuffer": 2,
+    "MultipleBufferSingleKernel": 3,
+    "PartialsBuffer": 4,
+}
+
+
+def encode(document):
+    text = json.dumps(document, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False)
+    return (text + "\n").encode("utf-8")
+
+
+def edit_digest(edit, source):
+    if "edit_id_scheme" in source:
+        fields = ("exact_index", "solution_index", "param", "from", "to")
+        payload = {"logic_sha256": source["logic_sha256"], **{key: edit[key] for key in fields}}
+    else:
+        payload = {key: value for key, value in edit.items() if key != "id"}
+    return hashlib.sha256(encode(payload)).hexdigest()
+
+
+def unique_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
+def reject_nonfinite(value):
+    raise ValueError(f"non-finite JSON number: {value}")
+
+
+def parse_logic(data):
+    logic = yaml.load(data, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if not isinstance(logic, list):
+        return logic
+    if len(logic) < 9:
+        raise ValueError("incomplete list-format logic")
+    target = logic[2] if isinstance(logic[2], dict) else {"Architecture": logic[2]}
+    return {
+        "ArchitectureName": target["Architecture"],
+        "CUCount": target.get("CUCount"),
+        "ProblemType": logic[4],
+        "Solutions": logic[5],
+        "IndexOrder": logic[6],
+        "ExactLogic": logic[7],
+        "DefaultSolution": logic[12] if len(logic) > 12 and logic[12] else {},
+    }
+
+
+def load_logic(source, root, arch):
+    if not re.fullmatch(r"[0-9a-f]{40}", source["tensilelite_git"]):
+        raise ValueError("invalid tensilelite_git")
+    relative = Path(source["logic_file"])
+    path = (root / relative).resolve()
+    if (
+        relative.is_absolute()
+        or ".." in relative.parts
+        or not path.is_relative_to(root)
+        or path.suffix not in (".yaml", ".yml")
+    ):
+        raise ValueError("expected a repository-relative logic YAML")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != source["logic_sha256"]:
+        raise ValueError("logic_sha256 mismatch")
+    logic = parse_logic(data)
+    if logic["ArchitectureName"].split(":")[0] != arch:
+        raise ValueError("architecture mismatch")
+    rows = logic.get("ExactLogic") or []
+    if rows and logic["IndexOrder"] != [2, 3, 0, 1]:
+        raise ValueError("expected M, N, batch, K exact logic")
+    defaults = logic.get("DefaultSolution", {})
+    solutions = []
+    for slot, entry in enumerate(logic["Solutions"]):
+        solution = {**defaults, **entry, "SolutionIndex": slot}
+        solution["CUCount"] = solution.get("CUCount") or logic.get("CUCount")
+        solutions.append(solution)
+    exact = {}
+    for ordinal, (size, winner) in enumerate(rows):
+        exact.setdefault((*size[:4], winner[0]), set()).add(ordinal)
+    return logic["ProblemType"], solutions, exact, source["logic_sha256"]
+
+
+def check_derived_changes(edit):
+    """Check the launch changes that a GlobalSplitU edit says follow from it.
+
+    WorkspaceCheck may change only its split factor. An AutoGSU record says that the stored
+    split is -1 and that the runtime (ContractionSolution::calculateAutoGSU) resolves it to the
+    edit's "from". The record is checked for consistency. The split is not computed here.
+    """
+    changes = edit["derived_changes"]
+    if not isinstance(changes, dict):
+        raise ValueError("expected a derived_changes object")
+    if not changes:
+        return
+    if "_GlobalAccumulation" in changes:
+        raise ValueError("changing _GlobalAccumulation requires a different reduction descriptor")
+    if edit["param"] != "GlobalSplitU" or set(changes) not in (
+        {"WorkspaceCheck"},
+        {"WorkspaceCheck", "AutoGSU"},
+    ):
+        raise ValueError("unsupported derived launch changes")
+    before, after = changes["WorkspaceCheck"]
+    if (
+        not all(isinstance(row, list) and len(row) == 3 for row in (before, after))
+        or not all(type(value) is int for value in before + after)
+        or before[:2] != after[:2]
+        or (before[2], after[2]) != (edit["from"], edit["to"])
+    ):
+        raise ValueError("WorkspaceCheck must change only the requested split")
+    if "AutoGSU" in changes:
+        marker = changes["AutoGSU"]
+        if (
+            marker != [-1, edit["from"]]
+            or not all(type(value) is int for value in marker)
+            or edit["from"] <= 0
+            or edit["to"] <= 0
+        ):
+            raise ValueError("AutoGSU must resolve -1 to the positive incumbent split")
+
+
+def stored(edit, logic, integers=()):
+    """The stored solution of an edit's exact row, checked against the edit's identity."""
+    _, solutions, exact, digest = logic
+    index = edit["solution_index"]
+    shape = tuple(edit["problem"][axis] for axis in ("m", "n", "batch", "k"))
+    if not all(type(value) is int for value in (*shape, index, *integers)):
+        raise ValueError("expected integer shape, index and edit values")
+    ordinals = exact.get((*shape, index))
+    if not ordinals or not 0 <= index < len(solutions):
+        raise ValueError("not the ExactLogic incumbent")
+    if "exact_index" in edit and (
+        type(edit["exact_index"]) is not int or edit["exact_index"] not in ordinals
+    ):
+        raise ValueError("exact row mismatch")
+    solution = solutions[index].copy()
+    expected_id = str(solution.get("SolutionUID") or f"{digest}:{index}")
+    if "solution_id" in edit and edit["solution_id"] != expected_id:
+        raise ValueError("solution id mismatch")
+    return solution
+
+
+def check_grid(problem_type, solution):
+    if (
+        problem_type.get("OperationType", "GEMM") != "GEMM"
+        or problem_type.get("FusedA2A", "Disabled") != "Disabled"
+        or problem_type.get("Sparse")
+        or problem_type.get("GroupedGemm")
+        or solution.get("WaveSplitK")
+        or solution.get("SpaceFillingAlgo")
+        or solution.get("ClusterDim", [1, 1]) != [1, 1]
+        or solution.get("TileProcessingStrategy") not in (None, "None")
+    ):
+        raise ValueError("expected a dense unclustered grid kernel")
+
+
+def check_names(edit, solution):
+    """Check the solution and kernel names an edit states against the stored ones.
+
+    A name the edit leaves out or empty is not compared. Neither is a kernel name the solution
+    does not store.
+    """
+    if edit.get("solution_name") and edit["solution_name"] != solution.get("SolutionNameMin"):
+        raise ValueError("incumbent solution name mismatch")
+    if (
+        solution.get("KernelNameMin")
+        and edit.get("kernel_name")
+        and edit["kernel_name"] != solution["KernelNameMin"]
+    ):
+        raise ValueError("incumbent kernel name mismatch")
+
+
+def incumbent(edit, logic):
+    problem_type = logic[0]
+    if edit["legal"] is not True or edit["reject_reasons"] != []:
+        raise ValueError("edit rejected by the legality oracle")
+    param = edit["param"]
+    if param not in ("GlobalSplitU", "WorkGroupMapping"):
+        raise ValueError("unsupported parameter")
+    check_derived_changes(edit)
+    solution = stored(edit, logic, (edit["from"], edit["to"]))
+    if "AutoGSU" in edit["derived_changes"]:
+        if type(solution[param]) is not int or solution[param] != -1:
+            raise ValueError("AutoGSU requires an incumbent GlobalSplitU of -1")
+        solution[param] = edit["from"]
+    if edit["from"] != solution[param] or edit["to"] == edit["from"]:
+        raise ValueError("edit does not start at the incumbent value")
+    if param == "WorkGroupMapping" and not 1 <= edit["to"] <= 255:
+        raise ValueError("expected a WGM override in 1..255")
+    check_names(edit, solution)
+    if not solution.get("KernelNameMin") and not (
+        solution.get("SolutionUID")
+        and edit.get("solution_id")
+        and edit.get("solution_name")
+        and "exact_index" in edit
+    ):
+        raise ValueError("missing kernel name and insufficient incumbent identity")
+    check_grid(problem_type, solution)
+    solution["_GlobalAccumulation"] = ACCUMULATION[solution["_GlobalAccumulation"]]
+    return solution
+
+
+def structural(edit, logic):
+    """The stored solution, and the same solution with the stored fields a structural edit rewrites.
+
+    The caller derives those fields with TensileLite's generator. The scorer has no generator,
+    so it lays them over the solution it reads from the logic file and scores both kernels.
+    """
+    if edit["legal"] is not True or edit["reject_reasons"] != []:
+        raise ValueError("edit rejected by the legality oracle")
+    param, state, removed = edit["param"], edit["state"], edit["removed"]
+    if param in ("GlobalSplitU", "WorkGroupMapping"):
+        raise ValueError("a launch parameter is scored as a launch edit")
+    if (
+        not isinstance(state, dict)
+        or not isinstance(removed, list)
+        or param not in state
+        or state[param] != edit["to"]
+        or any(key in state for key in removed)
+    ):
+        raise ValueError("expected the stored fields that the edit rewrites")
+    if any(key in state or key in removed for key in ("SolutionIndex", "SolutionUID", "CUCount")):
+        raise ValueError("a structural edit cannot change the identity of its solution")
+    solution = stored(edit, logic)
+    check_names(edit, solution)
+    if edit["from"] != solution.get(param) or edit["to"] == edit["from"]:
+        raise ValueError("edit does not start at the incumbent value")
+    edited = {**solution, **state}
+    for key in removed:
+        edited.pop(key, None)
+    for kernel in (solution, edited):
+        check_grid(logic[0], kernel)
+        kernel["_GlobalAccumulation"] = ACCUMULATION[kernel["_GlobalAccumulation"]]
+    return solution, edited
+
+
+def scores(document, root, backend, input_sha256):
+    arch = document["arch"]
+    edits = document["edits"]
+    source = document["source"]
+    if not isinstance(edits, list) or not isinstance(arch, str) or not isinstance(source, dict):
+        raise ValueError("invalid edits document")
+    if "edit_id_scheme" in source and source["edit_id_scheme"] != "logic-row-v1":
+        raise ValueError("unknown edit ID scheme")
+    metadata = native.backends()
+    names = sorted(metadata) if backend == "all" else [backend]
+    logic = load_logic(source, root, arch)
+    try:
+        hardware = native.hardware_profile(arch)
+    except ValueError as error:
+        hardware = {"arch": arch, "supported": False, "detail": str(error)}
+    provenance = {
+        "input_sha256": input_sha256,
+        "logic_sha256": source["logic_sha256"],
+        "tensilelite_git": source["tensilelite_git"],
+        "origami_source_hash": "@ORIGAMI_SOURCE_HASH@",
+        "scorer_source_hash": "sha256:@_edit_delta_hash@",
+        "hardware": hardware,
+        "requested_backends": names,
+    }
+    if "edit_id_scheme" in source:
+        provenance["edit_id_scheme"] = source["edit_id_scheme"]
+    results, seen = [], set()
+    for edit in edits:
+        identity = edit["id"]
+        if identity != edit_digest(edit, source) or identity in seen:
+            raise ValueError("invalid or duplicate edit id")
+        seen.add(identity)
+        for name in names:
+            try:
+                if edit.get("tier") == "compile_time":
+                    solution, edited = structural(edit, logic)
+                    result = native.score_kernels(
+                        name, arch, logic[0], solution, edited, edit["problem"]
+                    )
+                else:
+                    solution = incumbent(edit, logic)
+                    result = native.score(name, arch, logic[0], solution, edit)
+                    if result["status"] == "ok" and not solution.get("KernelNameMin"):
+                        detail = "No stored kernel name: matched exact row, solution UID and name."
+                        result["detail"] = (result["detail"] + " " + detail).strip()
+            except (
+                KeyError,
+                TypeError,
+                IndexError,
+                ValueError,
+                RuntimeError,
+                OverflowError,
+            ) as error:
+                detail = (
+                    str(error)
+                    if isinstance(error, ValueError)
+                    else "invalid or incomplete launch fields"
+                )
+                result = dict(
+                    status="unsupported",
+                    detail=detail,
+                    base_us=None,
+                    edit_us=None,
+                    predicted_delta_pct=None,
+                )
+            results.append(dict(edit_id=identity, backend=name, **result))
+    return {
+        "schema": "optgraph.scores/1",
+        "backends": metadata,
+        "provenance": provenance,
+        "scores": results,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Exit status 0 means the scores were written. 2 means an invalid input, logic source\n"
+            "or output file. 5 means a document of another schema. ANALYTICAL_GEMM_* environment\n"
+            "overrides must be unset."
+        ),
+    )
+    parser.add_argument(
+        "--backend",
+        choices=["all", *native.backends()],
+        default="all",
+        help="latency model to score with (default: all)",
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=Path.cwd(),
+        help="directory the logic file of the document is relative to (default: current directory)",
+    )
+    parser.add_argument("-i", "--input", type=Path, help="edits document (default: standard input)")
+    parser.add_argument(
+        "-o", "--output", type=Path, help="scores document (default: standard output)"
+    )
+    args = parser.parse_args()
+    try:
+        data = args.input.read_bytes() if args.input else sys.stdin.buffer.read()
+        document = json.loads(
+            data.decode("utf-8"), object_pairs_hook=unique_keys, parse_constant=reject_nonfinite
+        )
+        if not isinstance(document, dict) or document.get("schema") != "optgraph.edits/1":
+            print("expected optgraph.edits/1", file=sys.stderr)
+            return 5
+        if any(key.startswith("ANALYTICAL_GEMM_") for key in os.environ):
+            raise ValueError("remove ANALYTICAL_GEMM_* overrides before scoring")
+        result = scores(
+            document, args.repo_root.resolve(), args.backend, hashlib.sha256(data).hexdigest()
+        )
+        output = encode(result)
+        if args.output:
+            args.output.write_bytes(output)
+        else:
+            sys.stdout.buffer.write(output)
+    except (
+        OSError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        ValueError,
+        RuntimeError,
+        yaml.YAMLError,
+    ) as error:
+        print(
+            str(error) if isinstance(error, ValueError) else "invalid input or logic source",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
