@@ -803,6 +803,25 @@ static bool
             snprintf(reason, reason_cap, "tapk_xhalo needs a filter with X > 1");
             return false;
         }
+        if(s->problem.X > 8)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "tapk_xhalo serves a filter of at most 8 taps in x (its row maps "
+                     "and fragment tables are that wide); got X=%d",
+                     s->problem.X);
+            return false;
+        }
+        if(s->problem.X * rocke_dgrad_conv_spec_k_atoms_per_tile_k(s) > 64)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "tapk_xhalo holds at most 64 fragment steps (X x k atoms per "
+                     "tile_k); got %d x %d",
+                     s->problem.X,
+                     rocke_dgrad_conv_spec_k_atoms_per_tile_k(s));
+            return false;
+        }
     }
     if(s->tapk_prefetch < 0 || s->tapk_prefetch > 3)
     {

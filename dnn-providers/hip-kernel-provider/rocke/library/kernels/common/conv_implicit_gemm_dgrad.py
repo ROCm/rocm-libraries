@@ -3193,6 +3193,16 @@ def _tapk_prefetch_conflict(spec: DgradConvSpec) -> str:
             )
         if spec.problem.X < 2:
             return "tapk_xhalo needs a filter with X > 1"
+        if spec.problem.X > 8:
+            return (
+                "tapk_xhalo serves a filter of at most 8 taps in x (its row maps "
+                f"and fragment tables are that wide); got X={spec.problem.X}"
+            )
+        if spec.problem.X * spec.k_atoms_per_tile_k > 64:
+            return (
+                "tapk_xhalo holds at most 64 fragment steps (X x k atoms per "
+                f"tile_k); got {spec.problem.X} x {spec.k_atoms_per_tile_k}"
+            )
     if spec.tapk_prefetch not in (0, 1, 2, 3):
         return f"tapk_prefetch must be 0, 1, 2 or 3; got {spec.tapk_prefetch}"
     if spec.tapk_prefetch == 0:

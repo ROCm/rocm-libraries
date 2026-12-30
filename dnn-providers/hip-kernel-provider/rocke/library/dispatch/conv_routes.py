@@ -449,6 +449,7 @@ def _pin_dispatch(routes: ConvRoutes, req, label: str, case: str):
             source=f"{routes.source}:{case}",
             arch=routes.arch or str(req.arch),
             mode=routes.mode or "routes",
+            llvm_flavor=routes.llvm_flavor,
         )
         pins.pins[key[0]] = ConvPin(
             case=case,

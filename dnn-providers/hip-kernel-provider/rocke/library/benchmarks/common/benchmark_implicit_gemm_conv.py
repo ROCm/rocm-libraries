@@ -4820,9 +4820,7 @@ def _run_dgrad_sweep(
     dY_t = storage.encode(
         _sweep_values((p.N, *d_o, p.Ho, p.Wo, p.K), args, rng), _storage
     )
-    W_t = storage.encode(
-        _sweep_values((p.K, *z, p.Y, p.X, p.cpg), args, rng), _storage
-    )
+    W_t = storage.encode(_sweep_values((p.K, *z, p.Y, p.X, p.cpg), args, rng), _storage)
     dX_t = np.empty((p.N, *d_i, p.Hi, p.Wi, p.C), dtype=dY_t.dtype)
     # --dump-fail saves the input values the kernel read beside a failure.
     _inputs = (
@@ -6372,12 +6370,15 @@ def _ws_slabs_used(problem, ident, split_k) -> int:
     Zeroing and folding just the first ``min(R, split_k)`` slabs gives the
     same dW bit for bit (the skipped slabs only ever add +0.0) and saves
     ``(R - split_k)`` dW-sized f32 clears and reads. Grouped /
-    group-merged launches index slabs by group too and keep all ``R``.
-    ``ROCKE_WGRAD_WS_ALL_SLABS=1`` restores the full clear and fold.
+    group-merged launches index slabs by group too and keep all ``R``, and so
+    does every 2-D launch (the dispatch launch plan allocates and folds all
+    ``R`` for it). ``ROCKE_WGRAD_WS_ALL_SLABS=1`` restores the full clear and
+    fold.
     """
     reps = _ws_replicas_of(ident)
     if (
         os.environ.get("ROCKE_WGRAD_WS_ALL_SLABS", "0") not in ("", "0")
+        or not problem.is_3d
         or max(1, problem.groups) > 1
         or max(1, getattr(ident, "group_merge", 1) or 1) > 1
         or getattr(ident, "streamk", "off") != "off"

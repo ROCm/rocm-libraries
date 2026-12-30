@@ -557,9 +557,16 @@ def pinned_conv_candidate(pins: ConvPins, direction: str):
                 f"{name}: pinned {pin.instance} is a {spec.identity.direction} "
                 f"{spec.identity.dtype_a} kernel, not {want[0]} {want[1]}"
             )
-        ok, why = identity_supports_problem(
-            spec.identity, p, req.resolved_llvm_flavor()
+        # Admission is against the request's flavor, never the process's. A
+        # request that names none is read as the pinned binary's own flavor: a
+        # pin names one binary, so the arch's default list flavor (which a
+        # direction may build at another one) does not apply to it.
+        flavor = (
+            req.llvm_flavor
+            if req.llvm_flavor is not None
+            else spec.identity.llvm_flavor
         )
+        ok, why = identity_supports_problem(spec.identity, p, flavor)
         if not ok:
             return None, f"{name}: pinned {pin.instance} cannot run it: {why}"
         return spec, "ok"

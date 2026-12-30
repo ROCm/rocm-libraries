@@ -250,10 +250,17 @@ class TestWgradXwinGroupsPingPong(unittest.TestCase):
         from benchmarks.common.benchmark_implicit_gemm_conv import _ws_slabs_used
 
         ident = _ident(ws_replicas=8)
-        p = _problem()
+        p = _problem(Di=10, Z=3, sD=1, pD=0, dD=1)
         self.assertEqual(_ws_slabs_used(p, ident, 2), 2)
         self.assertEqual(_ws_slabs_used(p, ident, 760), 8)
-        self.assertEqual(_ws_slabs_used(_problem(C=128, K=128, groups=2), ident, 2), 8)
+        self.assertEqual(
+            _ws_slabs_used(
+                _problem(Di=10, Z=3, sD=1, pD=0, dD=1, C=128, K=128, groups=2), ident, 2
+            ),
+            8,
+        )
+        # A 2-D launch keeps all slabs: the dispatch plan allocates them.
+        self.assertEqual(_ws_slabs_used(_problem(), ident, 2), 8)
 
     def test_stage2_vec_fold(self):
         from kernels.common.conv_wgrad_workspace_reduce import (

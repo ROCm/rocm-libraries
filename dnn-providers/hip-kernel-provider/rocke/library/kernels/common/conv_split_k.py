@@ -23,7 +23,8 @@ only fitted one, so a gfx950 auto degree never takes the CK-formula fallback
 below: its 16-bit atomic cap of :data:`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` for
 wgrad is applied as the cost model's packed-atomic reduction limit, and on
 the override path) -- and, for wgrad on gfx942, from a provisional conv-local
-model (``_WGRAD_COST_MODELS``) the GEMM planner does not share. This module
+model (``_WGRAD_COST_MODELS``) the GEMM planner does not share; it serves 3-D
+problems only, a 2-D gfx942 wgrad keeps the CK formula. This module
 contributes what is conv-specific:
 
 * the GEMM each direction launches: ``kpg x Z*Y*X*cpg x N*[Do*]Ho*Wo`` for
@@ -363,9 +364,10 @@ FWD_SPLIT_K_MIN_GEMM_K = TARGET_SLICE_K
 # only (the GEMM planner keeps gfx942 unfitted): the gfx950 fit with the
 # per-CU MFMA rate halved -- gfx942 issues half the 16-bit MFMA FLOPs per CU
 # per clock. num_cus / num_xcds are the arch-default fallback counts; a
-# caller that knows the device passes its CU count. Checked against
-# split-K degree sweeps of 3-D wgrad shapes on gfx942; replace with a
-# split_k_cost_fit.py fit when a gfx942 wgrad corpus is swept.
+# caller that knows the device passes its CU count (a part with another CU
+# count is planned for 304 otherwise). Checked against split-K degree sweeps
+# of 3-D wgrad shapes on gfx942 only, hence used for 3-D problems only;
+# replace with a split_k_cost_fit.py fit when a gfx942 wgrad corpus is swept.
 _WGRAD_COST_MODELS = {
     "gfx942": replace(
         split_k_cost_model("gfx950"),
@@ -376,10 +378,13 @@ _WGRAD_COST_MODELS = {
 }
 
 
-def _wgrad_cost_model(arch: str, num_cus: int | None, num_xcds: int | None):
-    """The planner's model for ``arch``, else the provisional wgrad one."""
+def _wgrad_cost_model(
+    arch: str, num_cus: int | None, num_xcds: int | None, is_3d: bool = False
+):
+    """The planner's model for ``arch``; for a 3-D problem, else the provisional
+    wgrad one. A 2-D problem on an arch without a model keeps the CK formula."""
     cost = split_k_cost_model(arch, num_cus, num_xcds)
-    if cost is not None:
+    if cost is not None or not is_3d:
         return cost
     cost = _WGRAD_COST_MODELS.get(arch.split(":", 1)[0])
     if cost is None:
@@ -814,7 +819,7 @@ def _resolve_wgrad(
 
     # The launched GEMM: a merged tile covers gm groups' channels at once.
     m, n, k = _wg_M(p) * gm, _wg_N(p) * gm, _wg_K(p)
-    cost = _wgrad_cost_model(arch, num_cus, num_xcds)
+    cost = _wgrad_cost_model(arch, num_cus, num_xcds, p.is_3d)
     if cost is None:
         legacy = select_split_k_wgrad(
             wg_M=m,

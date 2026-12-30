@@ -8,7 +8,8 @@
 #
 # Three columns per row:
 #   develop  -- the rule before this change: no CU count (the arch default) and
-#               the CK formula for gfx942 wgrad (no conv-local cost model).
+#               the CK formula for gfx942 wgrad (no conv-local cost model;
+#               the model now serves 3-D problems only).
 #               Computed here by clearing _WGRAD_COST_MODELS; over the full
 #               domain below widened to tile_m / tile_n 16..256, tile_k 16..64,
 #               block sizes 64..1024, bf16 / fp16 / fp32 and 54 problems
@@ -159,17 +160,17 @@ ROWS_PER_DEVICE_LEG = len(PROBLEMS) * len(DTYPES) * len(TILES)
 # Diverging rows per (arch, device CUs, reduction, allow_unsplit), out of
 # ROWS_PER_DEVICE_LEG each. Any (device, leg) not listed has none.
 DEVICE_DIVERGING = {  # default vs device: the benchmark's new CU-count input
-    ("gfx942", 228, "atomic", True): 146,
-    ("gfx942", 228, "atomic", False): 160,
-    ("gfx942", 228, "workspace", False): 162,
+    ("gfx942", 228, "atomic", True): 94,
+    ("gfx942", 228, "atomic", False): 108,
+    ("gfx942", 228, "workspace", False): 112,
 }
-MODEL_DIVERGING = {  # develop vs default: the gfx942 wgrad cost model
-    ("gfx942", 304, "atomic", True): 323,
-    ("gfx942", 304, "atomic", False): 415,
-    ("gfx942", 304, "workspace", False): 430,
-    ("gfx942", 228, "atomic", True): 323,
-    ("gfx942", 228, "atomic", False): 415,
-    ("gfx942", 228, "workspace", False): 430,
+MODEL_DIVERGING = {  # develop vs default: the gfx942 3-D wgrad cost model
+    ("gfx942", 304, "atomic", True): 266,
+    ("gfx942", 304, "atomic", False): 358,
+    ("gfx942", 304, "workspace", False): 360,
+    ("gfx942", 228, "atomic", True): 266,
+    ("gfx942", 228, "atomic", False): 358,
+    ("gfx942", 228, "workspace", False): 360,
 }
 
 _S2 = PROBLEMS[1]  # 3-D UNet shape 2, halo form
@@ -180,7 +181,7 @@ _T = (128, 128, 32)
 PINNED = [
     (("gfx942", 228, "bf16", ("atomic", True), _T, _S2), 22, 90, 64),
     (("gfx942", 228, "bf16", ("workspace", False), _T, _S2), 22, 256, 512),
-    (("gfx942", 228, "bf16", ("atomic", True), _T, _R50), 121, 121, 128),
+    (("gfx942", 228, "bf16", ("atomic", True), _T, _R50), 121, 121, 121),
     (("gfx942", 304, "bf16", ("workspace", False), _T, _S3), 11, 128, 128),
     (("gfx950", 256, "bf16", ("atomic", True), _T, _S3), 32, 32, 32),
 ]
@@ -200,9 +201,17 @@ def test_device_cu_count_diverging_rows(table):
 
 
 def test_develop_rule_diverging_rows(table):
-    # gfx950 resolves as before. gfx942 wgrad moved from the CK formula to the
-    # provisional conv-local cost model, on every part.
+    # gfx950 resolves as before. gfx942 3-D wgrad moved from the CK formula to
+    # the provisional conv-local cost model, on every part.
     assert _diverging(table, DEVELOP, DEFAULT) == MODEL_DIVERGING
+
+
+def test_two_dimensional_rows_resolve_as_before(table):
+    # The provisional model is fitted on 3-D sweeps only: no 2-D problem, on
+    # any part, diverges from the CK-formula rule or from the device count.
+    for (_arch, _cus, _dtype, _leg, _tile, t), row in table.items():
+        if t[1] is None:
+            assert row[DEVELOP] == row[DEFAULT] == row[DEVICE]
 
 
 @pytest.mark.parametrize("key, develop, default, device", PINNED)

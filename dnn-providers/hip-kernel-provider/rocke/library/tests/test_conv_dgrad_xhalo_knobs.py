@@ -131,6 +131,15 @@ class TestXHaloKnobs(unittest.TestCase):
             with self.subTest(name=s.kernel_name()):
                 self.assertFalse(is_valid_dgrad_spec(s, _ARCH)[0])
 
+    def test_filter_width_is_capped_by_the_fixed_tables(self):
+        # The C++ builder holds the row maps in a fixed array of 8, so both engines
+        # refuse a wider filter by name.
+        ok, why = is_valid_dgrad_spec(_xh(_problem(X=8, Wi=40)), _ARCH)
+        self.assertTrue(ok, why)
+        ok, why = is_valid_dgrad_spec(_xh(_problem(X=9, Wi=40)), _ARCH)
+        self.assertFalse(ok)
+        self.assertIn("at most 8 taps", why)
+
     def test_ztrim_xhalo(self):
         for zt in (1, 2):
             for kw in (

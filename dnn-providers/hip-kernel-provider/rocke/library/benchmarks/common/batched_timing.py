@@ -117,11 +117,9 @@ def apply_hip_device_flags(flags: Optional[int]) -> None:
     """
     if flags is None:
         return
-    import ctypes
+    from rocke.runtime.hip_module import set_device_flags
 
-    from rocke.runtime import hip_module
-
-    rc = hip_module._resolve_hip().hipSetDeviceFlags(ctypes.c_uint(flags))
+    rc = set_device_flags(flags)
     print(f"[timing] hipSetDeviceFlags({flags}) -> {rc}", flush=True)
 
 

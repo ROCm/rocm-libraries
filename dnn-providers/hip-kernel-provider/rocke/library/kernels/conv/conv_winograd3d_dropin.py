@@ -19,9 +19,10 @@ auxiliary launch is the weight transform. The fill's 16-byte lane loads then tou
 128-byte line each (TA-bound), so the selector never produces them; they are built from an
 explicit spec.
 
-Everything is deterministic (plain stores, ordered split-K reduction). Tensors are torch
-tensors on the device (the launcher takes their data pointers); the halo of the c8 workspace
-is zeroed once, when the workspace is allocated. Usage::
+Everything is deterministic (plain stores, ordered split-K reduction). Tensors are
+:class:`~rocke.runtime.device_array.DeviceArray` buffers on the current device (the launcher
+takes their data pointers); the halo of the c8 workspace is zeroed once, when the workspace
+is allocated. Usage::
 
     plan = select_winograd3d(problem, "fwd", mode="dropin")
     if plan.kind == "yx":
@@ -45,20 +46,19 @@ class Winograd3dDropin:
         plan,
         *,
         arch: str = "gfx942",
-        device: str = "cuda",
     ):
-        import torch
-
         from kernels.conv import conv_winograd3d as cw
         from kernels.conv import conv_winograd3d_select as sel
         from rocke.helpers import compile_kernel
         from rocke.helpers.spec import SignatureBuilder
+        from rocke.runtime.device_array import DeviceArray
         from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
         if plan.kind != "yx" or plan.mode != "dropin":
             raise ValueError(f"needs a yx drop-in plan, got {plan.kind} / {plan.mode}")
         if direction != plan.direction:
             raise ValueError(f"plan is for {plan.direction}, not {direction}")
+
         self.direction = direction
         hz, h = sel._relayout_halos(problem, direction)
         Di, Hi, Wi, C, K = sel._winograd_problem(problem, direction)
@@ -181,41 +181,35 @@ class Winograd3dDropin:
         # workspaces: c8 input with a zero halo (zeroed once; the relayout writes the interior),
         # transformed weights, amax map, split-K partials
         self.X8 = (
-            None
-            if self.ndhwc
-            else torch.zeros(C // 8, Di, Hi, Wi, 8, device=device, dtype=torch.bfloat16)
+            None if self.ndhwc else DeviceArray.zeros((C // 8, Di, Hi, Wi, 8), "bf16")
         )
-        udt = torch.float16 if odt == "f16" else torch.bfloat16
-        self.U = torch.empty(3 * spec.nbp * 4 * C * K, device=device, dtype=udt)
+        self.U = DeviceArray.zeros(
+            (3 * spec.nbp * 4 * C * K,), "fp16" if odt == "f16" else "bf16"
+        )
         self.E = (
-            torch.zeros(
-                cw.x_to_c8_lds_grid(*self.src)[0], device=device, dtype=torch.int32
-            )
+            DeviceArray.zeros((cw.x_to_c8_lds_grid(*self.src)[0],), "i32")
             if self.bps == 1
             else None
         )
-        self.P = (
-            torch.empty(self.ks * nel, device=device, dtype=torch.float32)
-            if self.ks > 1
-            else None
-        )
+        self.P = DeviceArray.zeros((self.ks * nel,), "fp32") if self.ks > 1 else None
 
     def __call__(self, x, w, y: Optional[object] = None):
         """x: [D, H, W, C] (or [1, D, H, W, C]) bf16 -- X for FWD, dY for BWD-data; w: the
         forward filter [K, 3, 3, 3, C] bf16 (both directions); y: optional output
-        [Do, Ho, Wo, K] bf16 (Y / dX), allocated when None. Returns y."""
-        import torch
+        [Do, Ho, Wo, K] bf16 (Y / dX), allocated when None. All are contiguous
+        ``DeviceArray`` buffers. Returns y."""
+        from rocke.runtime.device_array import DeviceArray
 
-        # the kernels' buffer ranges come from the problem, not from the tensors: refuse
-        # any tensor that is not exactly the one they address (shape, dtype, layout,
+        # the kernels' buffer ranges come from the problem, not from the buffers: refuse
+        # any buffer that is not exactly the one they address (shape, dtype, layout,
         # the workspaces' device)
-        x = x.reshape(self.src) if x.dim() == 5 else x
+        x = x.view(self.src) if x.ndim == 5 and x.is_contiguous() else x
         for nm, t, shape in (("x", x, self.src), ("w", w, self.wshape)) + (
             (("y", y, self.out),) if y is not None else ()
         ):
             if (
                 tuple(t.shape) != shape
-                or t.dtype != torch.bfloat16
+                or t.dtype != "bf16"
                 or not t.is_contiguous()
                 or t.device != self.U.device
             ):
@@ -225,7 +219,7 @@ class Winograd3dDropin:
                     f"{'' if t.is_contiguous() else ' (strided)'}"
                 )
         if y is None:
-            y = torch.empty(self.out, device=x.device, dtype=torch.bfloat16)
+            y = DeviceArray.zeros(self.out, "bf16")
         ea = {"E": self.E} if self.bps == 1 else {}
         if self.ndhwc:
             self._aux({"W": w, "U": self.U}, config=self._caux)

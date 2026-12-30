@@ -88,6 +88,63 @@ def test_other_problems_and_arches_are_refused():
         cp.dispatch_conv_pinned(dataclasses.replace(req, llvm_flavor="llvm20"), pins)
 
 
+def test_request_key_applies_the_3d_defaults_of_the_command_line():
+    from dispatch.grouped_convolution import ConvGroupedRequest
+
+    # A command line with a depth and no --fil_d / stride / pad / dilation
+    # keys with the 3-D defaults; the request must key the same.
+    cmd = "MIOpenDriver convbfp16 -n 1 -c 16 -k 16 --in_d 8 -H 8 -W 8 -y 1 -x 1 -F 1"
+    req = ConvGroupedRequest(
+        arch="gfx942", dtype="bf16", direction="fwd", N=1, C=16, K=16,
+        Hi=8, Wi=8, Y=1, X=1, Di=8,
+    )  # fmt: skip
+    assert cp.request_key(req) == cp.parse_miopen_cmd(cmd)
+
+
+def test_a_pin_table_is_not_looked_up_for_another_llvm_flavor():
+    path = TABLES["gfx942_unet3d_bf16"]
+    pins = cp.load_conv_pins(path, "deterministic")
+    row = next(
+        iter(json.loads(path.read_text())["modes"]["deterministic"]["cases"].values())
+    )
+    req = cp.request_from_miopen_cmd(row["cmd"], "gfx942")
+    assert pins.lookup(req) is not None
+    assert pins.lookup(dataclasses.replace(req, llvm_flavor=pins.llvm_flavor))
+    other = "llvm20" if pins.llvm_flavor != "llvm20" else "llvm23"
+    assert pins.lookup(dataclasses.replace(req, llvm_flavor=other)) is None
+
+
+def test_a_fwd_split_k_binary_needs_a_launch_degree_above_one():
+    path = TABLES["gfx942_unet3d_bf16"]
+    doc = json.loads(path.read_text())
+    cases = doc["modes"]["fastest"]["cases"]
+    case = next(
+        c
+        for c, r in cases.items()
+        if c.startswith("fwd") and "@split_k=" in r["kernel"]
+    )
+    row = dict(cases[case])
+    for bad in (re.sub(r" @split_k=\d+(/full\d+)?", "", row["kernel"]),
+                re.sub(r"@split_k=\d+", "@split_k=1", row["kernel"])):  # fmt: skip
+        with pytest.raises(ValueError, match="launch degree"):
+            cp.pins_from_mapping({"cases": {case: dict(row, kernel=bad)}})
+    assert cp.pins_from_mapping({"cases": {case: row}})
+
+
+def test_tables_of_one_mode_for_another_arch_register_side_by_side():
+    pins = cp.load_conv_pins(TABLES["gfx942_unet3d_bf16"], "fastest")
+    other = dataclasses.replace(pins, arch="gfx950", _registries={})
+    a, b = cp.pinned_candidate_name(pins), cp.pinned_candidate_name(other)
+    assert a != b and "gfx942" in a and "gfx950" in b
+    assert cp.register_conv_pin_table(other)  # not skipped as already registered
+
+
+def test_the_pin_registry_lives_on_the_table():
+    pins = cp.load_conv_pins(TABLES["gfx942_unet3d_bf16"], "fastest")
+    assert cp._pin_registry(pins, "fwd") is cp._pin_registry(pins, "fwd")
+    assert set(pins._registries) == {"fwd"}
+
+
 def test_a_table_needs_its_mode_named():
     with pytest.raises(ValueError, match="name one"):
         cp.load_conv_pins(TABLES["gfx942_unet3d_bf16"])

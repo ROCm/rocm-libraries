@@ -151,6 +151,7 @@ K-outer one, since that layout takes its stride from the builder.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import re
 from dataclasses import dataclass, replace as _dc_replace
@@ -4834,6 +4835,17 @@ def rebuild_job_for_identity(identity: KernelIdentity) -> BuildJob:
     Raises ``LookupError`` for an identity no job produces (a field no spec
     has, or a configuration its spec validator refuses).
     """
+    # The grid walk of an identity it does not contain costs a full pass over
+    # the direction's generators, so the answer is kept per identity. The grid
+    # follows the ``ROCKE_AOT_*`` scoping variables, so they key the entry.
+    env = tuple(
+        sorted((k, v) for k, v in _os.environ.items() if k.startswith("ROCKE_AOT_"))
+    )
+    return _rebuild_job_cached(identity, env)
+
+
+@functools.lru_cache(maxsize=4096)
+def _rebuild_job_cached(identity: KernelIdentity, env: tuple) -> BuildJob:
     try:
         return _grid_job_for_identity(identity)
     except LookupError as grid_miss:

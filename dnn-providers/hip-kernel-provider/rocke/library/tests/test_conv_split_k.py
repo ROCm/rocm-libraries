@@ -498,11 +498,14 @@ def test_dgrad_fallback_does_not_clamp_fp32():
 
 
 # 1x1, small channels, long N*H*W reduction: the CK formula asks for 512 on
-# gfx90a, far past the 16-bit atomic limit. gfx942 wgrad does not take the CK
-# formula: it resolves through its provisional cost model
-# (conv_split_k._WGRAD_COST_MODELS), so every fallback test below runs on
-# gfx90a and the gfx942 cost-model tests pin what gfx942 does instead.
+# gfx90a, far past the 16-bit atomic limit. A 3-D gfx942 wgrad does not take
+# the CK formula: it resolves through its provisional cost model
+# (conv_split_k._WGRAD_COST_MODELS), so the 3-D gfx942 cost-model tests below
+# pin what it does instead; a 2-D gfx942 wgrad keeps the CK formula.
 FALLBACK_WGRAD = ConvProblem(N=256, Hi=28, Wi=28, C=32, K=32, Y=1, X=1)
+FALLBACK_WGRAD_3D = ConvProblem(
+    N=8, Di=28, Hi=28, Wi=28, C=32, K=32, Y=1, X=1, Z=1, sD=1, pD=0, dD=1
+)
 
 
 @pytest.mark.parametrize("arch", ["gfx90a"])
@@ -525,7 +528,7 @@ def test_wgrad_fallback_holds_a_fixed_16bit_atomic_to_its_limit(arch, dtype):
 
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 def test_wgrad_gfx942_cost_model_holds_a_fixed_16bit_atomic_to_its_limit(dtype):
-    r = _wgrad(FALLBACK_WGRAD, "gfx942", dtype, reduction="atomic")
+    r = _wgrad(FALLBACK_WGRAD_3D, "gfx942", dtype, reduction="atomic")
     assert r.reason.startswith("cost model")
     assert r.split_k <= ATOMIC_16BIT_MAX_SPLIT_K and not r.two_stage
 
@@ -548,17 +551,40 @@ def test_wgrad_fallback_does_not_clamp_fp32():
 
 @pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp32"])
 def test_wgrad_gfx942_auto_resolves_through_its_cost_model(dtype):
-    # gfx942 wgrad takes the provisional cost model, not the CK formula; a
-    # 16-bit atomic it picks stays within the atomic's limit.
-    r = _wgrad(FALLBACK_WGRAD, "gfx942", dtype, reduction="auto")
+    # A 3-D gfx942 wgrad takes the provisional cost model, not the CK formula;
+    # a 16-bit atomic it picks stays within the atomic's limit.
+    r = _wgrad(FALLBACK_WGRAD_3D, "gfx942", dtype, reduction="auto")
     assert r.reason.startswith("cost model")
     assert r.two_stage or dtype == "fp32" or r.split_k <= ATOMIC_16BIT_MAX_SPLIT_K
 
 
 def test_wgrad_gfx942_cost_model_does_not_clamp_fp32():
-    r = _wgrad(FALLBACK_WGRAD, "gfx942", "fp32", reduction="atomic")
+    r = _wgrad(FALLBACK_WGRAD_3D, "gfx942", "fp32", reduction="atomic")
     assert r.reason.startswith("cost model")
     assert r.split_k == r.requested > ATOMIC_16BIT_MAX_SPLIT_K
+
+
+@pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp32"])
+@pytest.mark.parametrize("reduction", ["auto", "atomic"])
+def test_wgrad_gfx942_2d_keeps_the_ck_formula(dtype, reduction):
+    # The provisional model is fitted on 3-D sweeps only: a 2-D gfx942 wgrad
+    # resolves through the CK formula, as it did before the model existed.
+    r = _wgrad(FALLBACK_WGRAD, "gfx942", dtype, reduction=reduction)
+    assert r.reason.startswith("CK formula")
+    tile = (64, 32, 64, 512)
+    assert (
+        r.requested
+        == select_split_k_wgrad(
+            wg_M=_wg_M(FALLBACK_WGRAD),
+            wg_N=_wg_N(FALLBACK_WGRAD),
+            wg_K=_wg_K(FALLBACK_WGRAD),
+            tile_m=tile[0],
+            tile_n=tile[1],
+            tile_k=tile[2],
+            arch="gfx942",
+            block_size=tile[3],
+        ).split_k
+    )
 
 
 def test_benchmark_workers_skip_combos_the_resolver_cannot_serve():

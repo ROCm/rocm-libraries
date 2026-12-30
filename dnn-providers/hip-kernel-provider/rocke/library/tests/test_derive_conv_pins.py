@@ -84,3 +84,17 @@ def test_shape_calls_follow_the_step_order():
     fwd = [s for d, s in step_sequence() if d == "fwd"]
     assert SHAPE_CALLS == {s: fwd.count(s) for s in set(fwd)}
     assert SHAPE_CALLS == {1: 2, 2: 1, 3: 1, 4: 2, 5: 1, 6: 2, 7: 2, 8: 1, 9: 1, 10: 2}
+
+
+def test_runs_without_times_or_logs_still_derive_a_pin(tmp_path):
+    # Two runs, no .log files and no times: no finalist reaches the run count
+    # and the fallback has no time to round.
+    dirs = []
+    for name in ("a", "b"):
+        d = tmp_path / name
+        d.mkdir()
+        row = {"implicit_kernel": "k1", "miopen_cmd": CMD}
+        (d / "fwd_s1.jsonl").write_text(json.dumps(row) + "\n")
+        dirs.append(d)
+    pins = _derive(tmp_path, *dirs)
+    assert pins["fwd_s1"]["kernel"] == "k1" and pins["fwd_s1"]["ms"] is None
