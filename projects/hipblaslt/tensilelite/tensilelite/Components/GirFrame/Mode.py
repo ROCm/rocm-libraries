@@ -14,6 +14,7 @@ mode it cannot have, and stores the mode of the rest in `_GirFrameMode`, which `
 
 from ...Common.GlobalParameters import globalParameters
 from ...Common.Utilities import printWarning
+from ..DecouplePGR import pgrLevelsForTensors
 from . import Families
 
 OFF, LOWER, OWN = 0, 1, 2
@@ -80,7 +81,6 @@ def whyNot(state, mode):
     if not _isStinkyTofuO3(state):
         return "only StinkyTofu's O3 pipeline reads a GIR frame contract"
     if threeBuffers:
-        # GirContract.py states the contract of these kernels, not the recorder.
         return None if mode == OWN else "no memory token can order three LDS buffers"
     family = Families.classify(state)
     if mode == OWN:
@@ -111,10 +111,48 @@ def girFrameMode(kernel):
     return selectMode(kernel) if settled is None else settled
 
 
-def asksForTokens(state):
-    """Whether `state` is to be written with memory tokens, by a forced mode or because its solution
-    asks for Off or Lower. They cannot order three LDS buffers, so TDMPlusLdsBuf falls back to two."""
-    return forcedMode() is not None or requestedMode(state) in (OFF, LOWER)
+def ownsLegacyLds(kernel):
+    """Whether GIR owns the LDS ordering of `kernel` although it is written without the loop model:
+    between its first and last action GIR places the fences and the storage waits, and the
+    writer's barriers there go."""
+    return not kernel.get("UseLoopModel") and girFrameMode(kernel) == OWN
+
+
+def _girOrdersThreeBuffers(state):
+    """Whether GIR can order three rotating LDS buffers in `state`, a solution or kernel written
+    without the loop model, as far as its family does not already say.
+
+    GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) at PGR2 on gfx1250,
+    and they order more than one wave. The frame analysis counts the waves LocalSplitU adds along K
+    (`ModuleOptions::numWaves`), so they get cross-wave fences too. It does not count those of
+    WaveSplitK, which stays out. The ring turns once per trip only with one loop body, which
+    HalfPLR, ExpandPointerSwap, UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr each double or
+    triple, and decoupled PGR, TDMSplit and PrefetchAcrossPersistent rotate their buffers
+    otherwise.
+
+    What the recorder does not describe (`notYetRecorded`) GIR cannot order either. TDMStoreInst is
+    tested by the parameter, not by `_TDMStoreLdsOffset`: Solution settles that offset only after
+    `keepsLegacyTripleBuffer` has decided the third buffer."""
+    return _isStinkyTofuO3(state) and not notYetRecorded(state) \
+        and state["PrefetchGlobalRead"] == 2 \
+        and state["NumThreads"] > state["WavefrontSize"] \
+        and not state.get("WaveSplitK") \
+        and not state["HalfPLR"] and not state["ExpandPointerSwap"] \
+        and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
+        and not state["DirectToVgprA"] and not state["DirectToVgprB"] \
+        and not pgrLevelsForTensors(state)[0] and not state["TDMSplit"] \
+        and not state["PrefetchAcrossPersistent"]
+
+
+def keepsLegacyTripleBuffer(state):
+    """Whether `state`, a solution written without the loop model, may keep TDMPlusLdsBuf's third
+    LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
+    no tensor fill, and a wave reads a buffer before the fill lands. GIR's waits can, so the buffer
+    stays when `state` would be a tdm3 kernel GIR can order. A kernel written with tokens, by a
+    forced mode or because its solution asks for Off or Lower, falls back to two buffers."""
+    return forcedMode() is None and requestedMode(state) in (None, OWN) \
+        and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3 \
+        and _girOrdersThreeBuffers(state)
 
 
 _warnedForcedLoopModel = False

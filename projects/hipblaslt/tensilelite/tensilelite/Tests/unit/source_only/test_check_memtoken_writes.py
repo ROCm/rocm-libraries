@@ -10,12 +10,12 @@ one module that puts a token on an instruction. Outside it, no package module ma
   `MemTokenData`, under any name;
 - write an instruction's `memToken` field, which rocisa binds read-write, by assignment, `del` or
   `setattr`;
-- write a TDM component's `mem_token`, which `girTagTensorLoads` also reads, or the tagger
-  callbacks `_tagLoad` and `_tagStore` that `tdmIssue` and `tdmStore` bind with it;
+- write a TDM component's `mem_token`, which its `sync LDS` comment prints, or the tagger callbacks
+  `_tagLoad` and `_tagStore` that `tdmIssue` and `tdmStore` bind with it;
 - write `ldsTokens` or anything reached through it, by assignment, augmented assignment, `del`,
   `setattr` or a mutating method, also through a local name bound to it;
 - import or call the recorder's token helpers `_attachTokens` and `_stamp`, or `dropTokens`
-  outside the two modules that strip tokens.
+  outside the modules that strip tokens.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ pytestmark = pytest.mark.unit
 
 _PACKAGE_DIR = Path(__file__).resolve().parents[3]
 _RECORDER = "Components/GirFrame/Recorder.py"
-_DROP_CALLERS = frozenset({"GirContract.py", "Lowering/gir_to_rocisa.py"})
+_DROP_CALLERS = frozenset({"Components/GirFrame/Finalize.py", "Lowering/gir_to_rocisa.py"})
 _PRIVATE_HELPERS = frozenset({"_attachTokens", "_stamp"})
 _TDM_TOKEN_FIELDS = frozenset({"mem_token", "_tagLoad", "_tagStore"})
 _MUTATORS = frozenset({"append", "extend", "insert", "pop", "popitem", "remove", "clear", "update",
@@ -204,12 +204,12 @@ def test_detects_token_writes(snippet, kind):
     ("memToken = inst.getMemToken()\n", "KernelWriter.py"),
     ("render(memToken=inst.getMemToken())\n", "KernelWriter.py"),
     ("class Load:\n    mem_token = None\n    _tagLoad = None\n", "Components/TensorDataMover.py"),
-    ("girTagTensorLoads(writer, load, tiles, comp.mem_token)\n", "KernelWriterAssembly.py"),
+    ("comment = 'sync LDS %s' % self.mem_token\n", "Components/TensorDataMover.py"),
     ("def f(states):\n    t = states.ldsTokens\n    return t.split[t.readIdx]\n", "Component.py"),
     ("def f(writer):\n    t = writer.thing\n    t.readIdx = 1\n", "Component.py"),
     ("def f(states):\n    t = states.ldsTokens\ndef g(t):\n    t.readIdx = 1\n", "Component.py"),
     ("recorderOf(writer).ldsAccess(inst, operand('A'), READ, [0])\n", "KernelWriter.py"),
-    ("from .Components.GirFrame.Recorder import dropTokens\ndropTokens([item])\n", "GirContract.py"),
+    ("from ..Components.GirFrame.Recorder import dropTokens\ndropTokens(out)\n", "Lowering/gir_to_rocisa.py"),
 ])
 def test_ignores_non_writes(snippet, rel):
     assert _find_token_writes(snippet, rel) == []
