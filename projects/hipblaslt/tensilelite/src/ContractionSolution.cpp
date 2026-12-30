@@ -2349,34 +2349,34 @@ namespace TensileLite
            || problemType.fusedA2A != FusedA2A::Disabled || sizeMapping.depthU == 0)
             return {};
 
-        // K has to be contiguous in both: A[K, M, batch], B[K, N, batch].
+        // One index each for M, N, K and the batch, the batch last.
         auto const& bound = problem.boundIndices();
-        auto const& freeA = problem.freeIndicesA();
-        auto const& freeB = problem.freeIndicesB();
         auto const& batch = problem.batchIndices();
-        if(bound.size() != 1 || freeA.size() != 1 || freeB.size() != 1 || batch.size() != 1
-           || bound[0].a != 0 || bound[0].b != 0 || bound[0].aMirror || bound[0].bMirror
-           || freeA[0].i != 1 || freeB[0].i != 1 || batch[0].a != 2 || batch[0].b != 2
+        if(bound.size() != 1 || problem.freeIndicesA().size() != 1
+           || problem.freeIndicesB().size() != 1 || batch.size() != 1 || bound[0].aMirror
+           || bound[0].bMirror || batch[0].a != 2 || batch[0].b != 2
            || problem.a().strides()[0] != 1 || problem.b().strides()[0] != 1
            || problem.transposeC01())
             return {};
+        // The rows of a large matrix are prefetched if K is contiguous in both: A[K, M, batch],
+        // B[K, N, batch].
+        bool const rowsOfK = bound[0].a == 0 && bound[0].b == 0;
 
         // The kernel reads neither matrix if K or alpha is 0; they may even be null then.
-        size_t const M = problem.freeSizeA(0);
-        size_t const N = problem.freeSizeB(0);
         size_t const K = problem.boundSize(0);
-        if(M == 0 || N == 0 || K == 0
+        if(problem.freeSizeA(0) == 0 || problem.freeSizeB(0) == 0 || K == 0
            || (!problem.getParams().deviceScalarAlpha() && CompareValue(inputs.alpha, (double)0)))
             return {};
 
-        // The work-groups that run at once. A persistent launch has no more of them than that, and
-        // each goes on with other tiles.
+        // The work-groups that run at once. Those of a persistent launch go on with other tiles.
         size_t const fitting = static_cast<size_t>(gpu.computeUnitCount)
                                * static_cast<size_t>(std::max(sizeMapping.CUOccupancy, 1));
         size_t       count   = std::min(fitting, order.workGroups);
-        // With fewer than two tiles per work-group, Stream-K splits all of them from the start.
+        // With fewer than two tiles per work-group, Stream-K splits all of them from the start. It
+        // hands out whole clusters, also at the edges of the matrix.
         size_t const batches = order.tiles.z;
-        size_t const tiles   = order.tiles.x * order.tiles.y * batches;
+        size_t const tiles   = RoundUpToMultiple(order.tiles.x, sizeMapping.clusterDim.x)
+                             * RoundUpToMultiple(order.tiles.y, sizeMapping.clusterDim.y) * batches;
         bool const   splits  = sizeMapping.isStreamK() && tiles < 2 * order.workGroups
                              && tiles != order.workGroups;
         if(splits)
@@ -2401,26 +2401,24 @@ namespace TensileLite
             firstK = std::min(K, tilesK * sizeMapping.depthU);
         }
 
-        auto operand = [&](TensorDescriptor const& t,
-                           void const*             base,
-                           size_t                  rows,
-                           size_t                  firstRows) {
+        auto operand = [&](TensorDescriptor const& t, void const* base, size_t firstRows) {
             auto const bytes
                 = [&](size_t elements) { return multiplyElementSize(elements, t.elementBytes()); };
+            size_t const rows = t.sizes()[1];
             return DataPrefetch::Operand{.base         = base,
                                          .rows         = rows,
-                                         .rowBytes     = bytes(K),
+                                         .rowBytes     = bytes(t.sizes()[0]),
                                          .stride       = bytes(t.strides()[1]),
-                                         .firstRows    = std::min(rows, firstRows),
+                                         .firstRows    = rowsOfK ? std::min(rows, firstRows) : 0,
                                          .firstBytes   = bytes(firstK),
                                          .batches      = batches,
                                          .batchStride  = batches > 1 ? bytes(t.strides()[2]) : 0,
-                                         .firstBatches = first.batches};
+                                         .firstBatches = rowsOfK ? first.batches : 1};
         };
         return DataPrefetch::regions(
             mode,
-            operand(problem.a(), inputs.a, M, first.last.m * sizeMapping.macroTile.x),
-            operand(problem.b(), inputs.b, N, first.last.n * sizeMapping.macroTile.y));
+            operand(problem.a(), inputs.a, first.last.m * sizeMapping.macroTile.x),
+            operand(problem.b(), inputs.b, first.last.n * sizeMapping.macroTile.y));
     }
 
     // Temporary: restored from develop. Builds the kernarg buffer via the

@@ -263,6 +263,38 @@ TEST(DataPrefetch, LongerKSeparatesTheForms)
     expectRegion(regionOf(Mode::TwoD, op), 1280, 1024, 1000);
 }
 
+// Small matrices are loaded whole, whatever the first work-groups read of them.
+TEST(DataPrefetch, WholeMatrixUpTo512KB)
+{
+    for(Mode mode : {Mode::OneD, Mode::TwoD})
+    {
+        // 512 rows of 1 KB, of which 10 are read first. No row at all for the other transposes.
+        for(size_t firstRows : {10, 0})
+        {
+            Operand op   = bf16(512, 512, 512, 128);
+            op.firstRows = firstRows;
+            expectRegion(regionOf(mode, op), 512 * KB, 512 * KB, 1);
+        }
+
+        // One line more: 683 rows of 768 bytes.
+        Operand line = bf16(683, 384, 384, 128);
+        EXPECT_EQ(line.rows * line.stride, 512 * KB + kLine);
+        line.firstRows = 10;
+        expectRegion(regionOf(mode, line), 7680, 7680, 1);
+        line.firstRows = 0;
+        EXPECT_EQ(regionOf(mode, line).height, 0u);
+
+        // All of A, 320 KB, and the first 64 rows of 8 MB of B.
+        Operand a       = bf16(160, 1024, 1024, 512);
+        Operand b       = bf16(4096, 1024, 1024, 512);
+        a.firstRows     = 32;
+        b.firstRows     = 64;
+        Regions const r = regions(mode, a, b);
+        expectRegion(r[0], 320 * KB, 320 * KB, 1);
+        expectRegion(r[1], 128 * KB, 128 * KB, 1);
+    }
+}
+
 // Rows of up to 512 KB are one burst in the 2-D form as well, however little of them two tiles are.
 TEST(DataPrefetch, UpTo512KBIsOneBurstInBothForms)
 {
@@ -368,7 +400,7 @@ TEST(DataPrefetch, LessThanALineIsSkipped)
         EXPECT_EQ(regionOf(mode, bf16(1, 128, 128, 512)).height, 1u);
         EXPECT_EQ(regionOf(mode, bf16(1, 128, 128, 512, matrix + 2)).height, 0u);
 
-        Operand none   = bf16(8, 2048, 2048, 512);
+        Operand none   = bf16(200, 2048, 2048, 512);
         none.firstRows = 0;
         EXPECT_EQ(regionOf(mode, none).height, 0u);
 
@@ -380,7 +412,7 @@ TEST(DataPrefetch, LessThanALineIsSkipped)
     }
 }
 
-// Current firmware loads only the first burst, so it has to be a long one.
+// Current firmware puts all bursts on top of the first one, so it has to be a long one.
 TEST(DataPrefetch, OneDUsesBurstsOf512KB)
 {
     // 540 KB: a second burst would pass the end.
@@ -493,6 +525,16 @@ TEST(DataPrefetch, BatchWithoutGaps)
     padded.firstBatches = 9;
     expectRegion(regionOf(Mode::TwoD, padded), KB, 256, 8 * 64 + 10);
 
+    // Up to 512 KB the whole batch, although the first work-groups read 10 rows of one matrix.
+    padded.firstBatches = 1;
+    for(Mode mode : {Mode::OneD, Mode::TwoD})
+    {
+        padded.batches = 8;
+        expectRegion(regionOf(mode, padded), 2047 * kLine, 2047 * kLine, 1);
+        padded.batches = 9;
+        expectRegion(regionOf(mode, padded), 10 * KB, 10 * KB, 1);
+    }
+
     // Not padded: 1000 bytes from row to row, so 640000 bytes are one range in both forms.
     Operand const unpadded = batchOf(bf16(64, 500, 500, 128), 100, 64000, 10);
     for(Mode mode : {Mode::OneD, Mode::TwoD})
@@ -521,15 +563,11 @@ TEST(DataPrefetch, BatchWithGaps)
     expectRegion(regionOf(Mode::TwoD, batchOf(op, 100, stride, 7)), stride, 255 * kLine, 7);
     expectRegion(regionOf(Mode::OneD, batchOf(op, 100, stride, 7)), 255 * kLine, 255 * kLine, 1);
 
-    // The first work-groups read a part of the first matrix only: as without a batch.
+    // The first work-groups read a part of the first matrix only.
     Operand part   = op;
     part.firstRows = 10;
     for(Mode mode : {Mode::OneD, Mode::TwoD})
-    {
-        Region const alone = regionOf(mode, part);
-        expectRegion(
-            regionOf(mode, batchOf(part, 100, stride, 1)), alone.stride, alone.width, alone.height);
-    }
+        expectRegion(regionOf(mode, batchOf(part, 100, stride, 1)), 10 * KB, 10 * KB, 1);
 
     // From an address that is not a multiple of 256: the whole lines behind it.
     Operand skewed = batchOf(op, 100, stride, 7);
@@ -718,7 +756,8 @@ namespace
             for(size_t i = 0; i < r.size(); ++i)
                 if(r[i].height > 0)
                 {
-                    EXPECT_EQ(regionError(r[i], operandOf(i == 0)), "") << "region " << i;
+                    bool const isA = r[i].address < inputs.b;
+                    EXPECT_EQ(regionError(r[i], operandOf(isA)), "") << "region " << i;
                 }
             return r;
         }
@@ -774,6 +813,62 @@ TEST(DataPrefetchGate, AllOfAAndBWhenTheyFit)
     Regions const r = launch.prefetch(Mode::TwoD);
     expectRegion(r[0], 320 * KB, 320 * KB, 1);
     expectRegion(r[1], 2 * KB, 512, 257);
+}
+
+// NN, NT and TT: K is not contiguous in one of the matrices. All of a small matrix, or nothing.
+TEST(DataPrefetchGate, OtherTransposes)
+{
+    struct Case
+    {
+        bool   transA, transB;
+        size_t M, N, K;
+    };
+    // 512 KB of A and 128 KB of B, or the other way round.
+    for(auto [transA, transB, M, N, K] : {Case{false, false, 512, 128, 256},
+                                          Case{false, true, 512, 128, 256},
+                                          Case{true, true, 512, 128, 256},
+                                          Case{false, false, 128, 512, 256}})
+        for(Mode mode : {Mode::OneD, Mode::TwoD})
+        {
+            SCOPED_TRACE(::testing::Message() << transA << transB << " " << M << "x" << N);
+            Launch     launch;
+            auto const set = [&](size_t m, size_t n, size_t k) {
+                launch.problem = ContractionProblemGemm::GEMM(
+                    transA, transB, m, n, k, transA ? k : m, transB ? n : k, m, 0.0, false, 1);
+                launch.setOrder();
+            };
+            set(M, N, K);
+            Regions r = launch.prefetch(mode);
+            expectRegion(r[0], M * K * 4, M * K * 4, 1);
+            expectRegion(r[1], N * K * 4, N * K * 4, 1);
+
+            // The larger matrix with one more row or column: only the other one is left.
+            bool const largeA = M > N;
+            set(M + largeA, N + !largeA, K);
+            r = launch.prefetch(mode);
+            EXPECT_EQ(r[0].address, largeA ? launch.inputs.b : launch.inputs.a);
+            expectRegion(r[0], 128 * KB, 128 * KB, 1);
+            EXPECT_EQ(r[1].height, 0u);
+        }
+}
+
+// With ClusterAIDMapping -2, which the library does not know, the work-groups of the second GL2
+// start in the middle of the longer side. That part is prefetched of a small matrix only.
+TEST(DataPrefetchGate, SecondHalfOfClusterAIDMapping2)
+{
+    Launch launch;
+    launch.solution.sizeMapping.macroTile  = {64, 64, 1};
+    launch.solution.sizeMapping.clusterDim = {4, 2, 1};
+    launch.solution.sizeMapping.depthU     = 128;
+    launch.order.wgm                       = 4;
+    for(Mode mode : {Mode::OneD, Mode::TwoD})
+        for(size_t N : {2048, 4096})
+        {
+            launch.setBF16Problem(2048, N, 128, 128, 128); // rows of 256 bytes, 512 KB of A
+            Regions const r = launch.prefetch(mode);
+            expectRegion(r[0], 512 * KB, 512 * KB, 1);
+            EXPECT_EQ(r[1].width * r[1].height > N / 2 * 256, N == 2048) << N;
+        }
 }
 
 // K does not gate the prefetch. In the 2-D form it only adds a gap between the bursts.
@@ -900,6 +995,11 @@ TEST(DataPrefetchGate, PersistentLaunches)
     EXPECT_FALSE(burstPerRow(Strategy::StreamK, 36));
     EXPECT_TRUE(burstPerRow(Strategy::StreamK, 35)); // two tiles each
     EXPECT_TRUE(burstPerRow(Strategy::DataParallel, 36));
+
+    // A tile each, and work-groups that fill up the clusters at the edge.
+    launch.solution.sizeMapping.clusterDim = {2, 1, 1};
+    EXPECT_TRUE(burstPerRow(Strategy::StreamK, 6 * 14));
+    EXPECT_FALSE(burstPerRow(Strategy::StreamK, 2 * 6 * 14));
 }
 
 // The host cannot read a scalar alpha in device memory, so it counts as nonzero.
@@ -929,8 +1029,8 @@ TEST(DataPrefetchGate, NoPrefetch)
         {"runtime without the attribute",
          [](Launch& l) { l.device = Device(AMDGPU::Processor::gfx1250, 0); }},
         {"one region", [](Launch& l) { l.device = Device(AMDGPU::Processor::gfx1250, 1); }},
-        {"A not K-contiguous", layout(false, false)},
-        {"B not K-contiguous", layout(true, true)},
+        {"NN, more than 512 KB each", layout(false, false)},
+        {"TT, more than 512 KB each", layout(true, true)},
         {"M = 0", [](Launch& l) { l.setProblem(0, 224, 512, 512); }},
         {"N = 0", [](Launch& l) { l.setProblem(160, 0, 512, 512); }},
         {"K = 0", [](Launch& l) { l.setProblem(160, 224, 0, 512); }},

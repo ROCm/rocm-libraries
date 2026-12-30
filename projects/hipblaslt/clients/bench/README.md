@@ -89,7 +89,7 @@ cd hipBLASLt; cd build/release
 --wgm <value>              [Tuning parameter] Set workgroup mapping for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
 --flush                    Flush icache
 --icache_rotate <value>    Load every code object N more times and run each kernel launch from the next copy, so no launch finds its code in the instruction cache. Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 leaves the value as it is. (Default value is: 0)
---launch_prefetch_AB <value> With every GEMM launch, ask the command processor to load the first rows of A and B into GL2 before the kernel starts (gfx1250). Options: 0, 1, 2; see below. Sets HIPBLASLT_LAUNCH_PREFETCH_AB; without the option it keeps its value.
+--launch_prefetch_AB <value> With every GEMM launch, ask the command processor to load A and B, or the first rows of large ones, into GL2 before the kernel starts (gfx1250). Options: 0, 1, 2; see below. Sets HIPBLASLT_LAUNCH_PREFETCH_AB; without the option it keeps its value.
 --sm_count_target <value>  Target compute-unit (CU) count for the matmul kernel selection and persistent-grid sizing. 0 (default) means use all CUs the device exposes. Negative values are rejected. (Default value is: 0)
 --hybrid_assignment_policy <value>  Select the assignment policy for a Hybrid kernel: Default, DynamicWorkQueue, or Auto (case-sensitive). (Default value is: unset)
 --streamk_tile_scheduling <value>  Legacy alias for hybrid_assignment_policy: off|0, on|1, or auto|2 (case-insensitive). (Default value is: unset)
@@ -175,16 +175,19 @@ The two can be combined. `--icache_rotate` sets the environment variable `HIPBLA
 
 ### Data prefetch at launch: `--launch_prefetch_AB`
 
-On gfx1250 the command processor (CP) can load memory into the GL2 cache when it reads a kernel launch, while the previous kernel still runs. With `--launch_prefetch_AB` every GEMM launch asks it for the rows of A and B that the first work-groups read, as many work-groups as can run at once. The kernels and their selection stay the same. This loads data, not instructions.
+On gfx1250 the command processor (CP) can load memory into the GL2 cache when it reads a kernel launch, while the previous kernel still runs. With `--launch_prefetch_AB` every GEMM launch asks it for A and B. Of a matrix of more than 512 KB, padding included, it asks for the rows that the first work-groups read, as many work-groups as can run at once. The kernels and their selection stay the same. This loads data, not instructions.
 
 | Value | Prefetch of A and of B | Status |
 |---|---|---|
 | `0` | None | The default, the same as without the option and the variable |
-| `1` | 1-D: the rows as one contiguous range, in bursts of up to 512 KB | Works with current firmware, which loads the first burst: up to 512 KB of A and of B |
-| `2` | 2-D: rows of up to 512 KB in total, padding included, as one burst. Else one burst per row, with its first two K tiles | For firmware that loads every burst. With current firmware the same as `1` up to 512 KB, and no gain above |
+| `1` | 1-D: a matrix of up to 512 KB whole. Of a larger one the rows as one contiguous range, in bursts of up to 512 KB | Works for up to 512 KB of A and of B, more needs the stride fix below |
+| `2` | 2-D: a matrix of up to 512 KB whole. Of a larger one rows of up to 512 KB in total as one burst, else one burst per row, with its first two K tiles | The same as `1` up to 512 KB, more needs the stride fix below |
 
-It is off by default for three reasons. Current firmware loads only the first burst of a matrix, so only small GEMMs become faster. A launch with a prefetch takes the CP 0.44 us longer with the runtime of ROCm 10.3.0rc1, which makes the shortest GEMMs slower. And HIP cannot report whether the firmware prefetches at all, so a value other than `0` does not prove that it did: current firmware ignores, without an error, what the runtime of ROCm 10.2 sends.
+Stride fix: the launch descriptor defines the stride between bursts in units of 256 bytes, and HIP converts the bytes of its API to that. Current firmware reads the field as bytes, so all bursts of a region land on or right behind the first one. The unit has to be fixed in the firmware or in HIP. The library passes what the HIP API asks for.
 
+It is off by default for three reasons. Without the stride fix only small GEMMs become faster. A launch with a prefetch takes the CP 0.44 us longer with the runtime of ROCm 10.3.0rc1, which makes the shortest GEMMs slower. And HIP cannot report whether the firmware prefetches at all, so a value other than `0` does not prove that it did: current firmware ignores, without an error, what the runtime of ROCm 10.2 sends.
+
+- A matrix of more than 512 KB is prefetched only if K is contiguous in both A and B, as with `--transA T --transB N`.
 - For rows of more than 512 KB in total, `2` takes one contiguous range as well if the leading dimension is not a multiple of 256 bytes, or if the first two K tiles fill it. Where the first work-groups start all along K (GSU above 1, or Stream-K tiles that are split from the start), it takes whole rows, of a row longer than 512 KB the first 512 KB.
 - A strided batch without gaps, as with `stride_a` = m * `lda`, is prefetched like one matrix with the rows of all. Of a batch with gaps, `1` prefetches the first matrix only, and `2` one burst per matrix if the matrix is not larger than 512 KB and the stride is a multiple of 256 bytes.
 - A and B together get at most 96 MB, the capacity of the GL2 cache.

@@ -294,8 +294,9 @@ GEMM in the process.
       - **Value**
 
     * - | ``HIPBLASLT_LAUNCH_PREFETCH_AB``
-        | On gfx1250, asks the command processor with every GEMM launch to load the first rows of A and B into
-          the GL2 cache before the kernel starts, while the previous kernel still runs.
+        | On gfx1250, asks the command processor with every GEMM launch to load A and B into the GL2 cache
+          before the kernel starts, while the previous kernel still runs. Of a matrix of more than 512 KB, only
+          the rows that the first work-groups read.
           ``hipblaslt-bench --launch_prefetch_AB`` sets it.
         | This loads data, not instructions.
         | A grouped GEMM gets no prefetch, nor does one with an array of batch pointers or one that is captured
@@ -318,16 +319,22 @@ GEMM in the process.
       - The default, the same as unset
 
     * - 1
-      - 1-D: the rows as one contiguous range, in bursts of up to 512 KB
-      - Works with current firmware, which loads the first burst: up to 512 KB of A and of B
+      - 1-D: a matrix of up to 512 KB whole, else its first rows as one contiguous range, in bursts of up to
+        512 KB
+      - Works for up to 512 KB of A and of B, more needs the stride fix
 
     * - 2
-      - 2-D: rows of up to 512 KB in total as one burst, else one burst per row, with its first two K tiles
-      - For firmware that loads every burst. With current firmware the same as 1 up to 512 KB, and no gain above
+      - 2-D: a matrix of up to 512 KB whole, else its first rows as one burst if they take up to 512 KB, else
+        one burst per row, with its first two K tiles
+      - The same as 1 up to 512 KB, more needs the stride fix
 
-The prefetch is off by default because current firmware loads only the first burst, so only small GEMMs become
-faster, and because a launch with a prefetch takes the command processor longer, which makes the shortest GEMMs
-slower. HIP cannot report whether the firmware supports ``hipLaunchAttributeExtDynDataPrefetch``.
+Stride fix: HIP passes the stride between bursts in units of 256 bytes, as the launch descriptor defines it, and
+current firmware reads bytes. All bursts of a region land on or right behind the first one then. The unit has to
+be fixed in the firmware or in HIP.
+
+The prefetch is off by default because without the stride fix only small GEMMs become faster, and because a launch
+with a prefetch takes the command processor longer, which makes the shortest GEMMs slower. HIP cannot report
+whether the firmware supports ``hipLaunchAttributeExtDynDataPrefetch``.
 
 Origami with Stream-K configuration
 ===================================

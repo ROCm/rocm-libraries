@@ -70,7 +70,7 @@ namespace TensileLite::DataPrefetch
         }
 
         // op as one matrix: all of the batch if there is no gap inside it. Else the first matrix,
-        // of which all rows are read when a second one is.
+        // of which all rows are read when a second one is. A small one is prefetched whole.
         Operand asOneMatrix(Operand op)
         {
             if(op.batches > 1 && op.batchStride == op.rows * op.stride)
@@ -80,6 +80,8 @@ namespace TensileLite::DataPrefetch
                 op.batches = op.firstBatches = 1;
             }
             else if(op.firstBatches > 1)
+                op.firstRows = op.rows;
+            if(op.batches == 1 && op.rows * op.stride <= kMaxWholeBytes)
                 op.firstRows = op.rows;
             return op;
         }
@@ -163,7 +165,7 @@ namespace TensileLite::DataPrefetch
 
             // The last burst may pass the end of the matrix. Shorten every burst then. In the OneD
             // form drop the last one instead if that takes more than a little: the first burst has
-            // to stay long there, as the only one that current firmware loads.
+            // to stay long there, as current firmware puts the others on top of it.
             size_t const room = (end - skip) / kLine * kLine;
             size_t height = std::min({CeilDivide(bytes, kMaxWidth), limit / kMaxWidth, kMaxHeight});
             size_t width  = kMaxWidth;

@@ -753,12 +753,12 @@ try
 
         ("launch_prefetch_AB",
          value<std::string>(&hipblaslt_bench_options::launch_prefetch_AB())->default_value(""),
-         "With every GEMM launch, ask the command processor to load the first rows of A and B into "
-         "GL2 before the kernel starts (gfx1250). This loads data, not instructions, and the "
-         "kernel is the same. "
-         "0: off. 1: one contiguous range per matrix (1-D), the form that has an effect with "
-         "current firmware. 2: one burst per row if the rows take more than 512 KB (2-D), for "
-         "firmware that loads every burst. "
+         "With every GEMM launch, ask the command processor to load A and B, or the first rows of "
+         "large ones, into GL2 before the kernel starts (gfx1250). This loads data, not "
+         "instructions, and the kernel is the same. "
+         "0: off. 1: matrices of up to 512 KB whole, of larger ones the first rows as one "
+         "contiguous range (1-D). 2: the same, but one burst per row if these rows take more than "
+         "512 KB (2-D). With current firmware only up to 512 KB of A and of B have an effect. "
          "Sets HIPBLASLT_LAUNCH_PREFETCH_AB; without the option it keeps its value (unset is off).")
 
         ("dump_matrix",
