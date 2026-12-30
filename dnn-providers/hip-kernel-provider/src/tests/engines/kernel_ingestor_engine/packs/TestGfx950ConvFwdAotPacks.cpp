@@ -71,7 +71,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx950"
-constexpr std::array<const char*, 59> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 60> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_fwd_aot_bf16_compv3_plain",
     "hipkernel:gfx950_conv_fwd_aot_bf16_compv4_plain",
     "hipkernel:gfx950_conv_fwd_aot_bf16_direct",
@@ -131,8 +131,9 @@ constexpr std::array<const char*, 59> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_fwd_aot_3d_dense_plain_k1w",
     "hipkernel:gfx950_conv_fwd_aot_ncdhw_grouped_fp16",
     "hipkernel:gfx950_conv_fwd_aot_ncdhw_dw_v2_fp16",
+    "hipkernel:gfx950_conv_fwd_aot_ncdhw_ig2_fp16",
 };
-constexpr std::array<const char*, 625> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 633> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_fwd_aot_bf16_005b3ee28a8ebf9fb5b142e3235adbeecc088b86",
     "gfx950_conv_fwd_aot_bf16_041bbc5439b2be172a1169dff3980fad8e1268b0",
     "gfx950_conv_fwd_aot_bf16_1672ed19fb978fae7960e75c863d86559708239b",
@@ -758,6 +759,14 @@ constexpr std::array<const char*, 625> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_fwd_aot_conv3d_dw_fwd_fp16_f3x3x3_s1x1x1_p1x1x1_t2x16x8_b1x1x4_pl1",
     "gfx950_conv_fwd_aot_conv3d_dw_fwd_fp16_f3x3x3_s1x1x1_p1x1x1_t2x8x16_b1x1x4_pl2",
     "gfx950_conv_fwd_aot_conv3d_dw_fwd_fp16_f3x3x3_s1x1x1_p1x1x1_t4x8x8_b1x1x4_pl1",
+    "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s1_t4x7x16x64_w2x1_a16_q1_p1_pg1",
+    "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s1_t8x28x32x32_w4x1_a16_q4_p1_pg1",
+    "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s1_t8x7x16x64_w2x1_a16_q1_p1_pg1",
+    "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s1_t9x14x32x64_w4x1_a32_q2_p1_pg1",
+    "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s2_t4x7x32x32_w2x1_a16_q2_p1_pg2",
+    "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s2_t7x14x64x32_w1x4_a16_q4_p1_pg1",
+    "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s2_t7x28x128x32_w2x4_a16_q8_p1_pg1",
+    "gfx950_conv_fwd_aot_conv3d_ig2_fwd_fp16_s2_t8x7x32x64_w4x1_a16_q2_p1_pg1",
 };
 // clang-format on
 

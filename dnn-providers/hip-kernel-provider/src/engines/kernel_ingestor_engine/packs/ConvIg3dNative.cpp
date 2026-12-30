@@ -9,8 +9,10 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
@@ -24,6 +26,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvIg3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvIg3dGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvIg3dSpatialGeometry.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_ig3d
 {
@@ -39,8 +42,11 @@ namespace
                                                    "conv3d_ig " + what);
 }
 
+/// The pack's two kernels: depth filters, and 1x3x3 ones.
+using AnyInstance = std::variant<Instance, spatial::Instance>;
+
 /// The instance @p kernel packages; nullopt for a kernel of another pack.
-std::optional<Instance> instanceOf(const KernelDefinition& kernel)
+std::optional<AnyInstance> instanceOf(const KernelDefinition& kernel)
 {
     const conv_aot::KernelMetadata metadata{kernel};
     const auto* id = metadata.stringField("instance_id");
@@ -49,14 +55,23 @@ std::optional<Instance> instanceOf(const KernelDefinition& kernel)
     {
         return std::nullopt;
     }
-    return parseInstance(*id);
+    if(const auto depth = parseInstance(*id))
+    {
+        return *depth;
+    }
+    if(const auto inPlane = spatial::parseInstance(*id))
+    {
+        return *inPlane;
+    }
+    return std::nullopt;
 }
 
-/// The kernel's arguments: A, B, D, then KERNARG_NAMES.
-std::vector<conv_aot::ArgumentSpec> arguments()
+/// The kernel's arguments: A, B, D, then @p names.
+std::vector<conv_aot::ArgumentSpec>
+    arguments(const std::array<std::string_view, KERNARG_NAMES.size()>& names)
 {
     std::vector<conv_aot::ArgumentSpec> specs{{"A", true}, {"B", true}, {"D", true}};
-    for(const auto name : KERNARG_NAMES)
+    for(const auto name : names)
     {
         specs.push_back({name, false});
     }
@@ -68,7 +83,8 @@ std::optional<Plan> planOf(const BoundTokens& bound, const KernelDefinition& ker
 {
     const auto match = conv_aot::match3dFromBound(bound);
     const auto instance = match ? instanceOf(kernel) : std::nullopt;
-    return instance ? plan(*instance, *match) : std::nullopt;
+    return instance ? std::visit([&](const auto& s) { return plan(s, *match); }, *instance)
+                    : std::nullopt;
 }
 
 class PreparedConvIg3d : public PreparedDispatch
@@ -125,16 +141,19 @@ public:
         {
             refuse("graph or packaged kernel does not satisfy the convolution contract");
         }
-        static const auto s_signature = conv_aot::kernelSignature(arguments());
+        static const auto s_depth = conv_aot::kernelSignature(arguments(KERNARG_NAMES));
+        static const auto s_inPlane
+            = conv_aot::kernelSignature(arguments(spatial::SPATIAL_KERNARG_NAMES));
+        const auto instance = instanceOf(kernel);
+        const auto& signature
+            = std::holds_alternative<spatial::Instance>(*instance) ? s_inPlane : s_depth;
         const auto match = conv_aot::match3dFromBound(bound);
         const auto [x, w, y] = match->uids;
         const auto uids = match->direction == conv_aot::Direction::DGRAD
                               ? std::array<int64_t, 3>{y, w, x}
                               : std::array<int64_t, 3>{x, w, y};
         return std::make_unique<PreparedConvIg3d>(
-            conv_aot::loadStepKernel(_loader, context, kernel, *launch, s_signature),
-            uids,
-            *launch);
+            conv_aot::loadStepKernel(_loader, context, kernel, *launch, signature), uids, *launch);
     }
 
     void launch(const Handle& handle,
@@ -197,7 +216,7 @@ void registerSymbols(SymbolScope<Handle>& scope, const std::string& engine)
 
 bool serves(const conv_aot::Match3d& match)
 {
-    return covers(match);
+    return covers(match) || spatial::covers(match);
 }
 
 void registerFwdSymbols(SymbolScope<Handle>& scope)
