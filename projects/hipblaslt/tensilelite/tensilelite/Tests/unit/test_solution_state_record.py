@@ -453,10 +453,10 @@ def test_bad_solution_uid_names_the_logic_file(stored: object) -> None:
 @pytest.mark.parametrize(
     "name, edit",
     [
-        ("gfx1250-streamk-cluster-rap-probe", lambda s: s.update(ClusterDim=[1, 3])),
+        ("gfx1250-streamk-cluster-rap-probe", lambda s: s.update(ClusterDim=[1, 16])),
         ("gfx1151-int4", lambda s: s["ProblemType"].update(Int4EncodingA="Unsigned")),
     ],
-    ids=["cluster-1x3", "int4-unsigned"],
+    ids=["cluster-1x16", "int4-unsigned"],
 )
 def test_builds_records_solution_from_state_rejects(name, edit):
     """SolutionState.hpp lists the states solutionFromState rejects and this builder accepts."""

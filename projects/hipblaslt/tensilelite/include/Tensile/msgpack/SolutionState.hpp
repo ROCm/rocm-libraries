@@ -48,8 +48,8 @@ namespace TensileLite
      * It also throws for states Solution.FromOriginalState accepts, because
      * the library cannot load or launch them:
      *  - with PersistentLoopArgsVersion 2 (StreamK with a cluster): a
-     *    ClusterDim that is not x by y by 1 with x and y powers of two up to 8
-     *    and 2 to 16 CUs in all, StreamKAtomic or PrefetchAcrossPersistent set,
+     *    ClusterDim that is not x by y by 1 with x below 16, y at most 8 and
+     *    2 to 16 CUs in all, StreamKAtomic or PrefetchAcrossPersistent set,
      *    OutputAmaxD, a bias gradient, or a hand-written custom kernel
      *    (ContractionSolution::validatePersistentLoopArgs);
      *  - a custom kernel with a PersistentGrid argument at

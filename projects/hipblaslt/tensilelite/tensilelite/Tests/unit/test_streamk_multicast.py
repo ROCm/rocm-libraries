@@ -13,7 +13,7 @@
 # These tests pin (CPU-only, no GPU):
 #   * internalization (the multicast is derived from ClusterDim, never a
 #     user-settable StreamKMulticast parameter);
-#   * the validation matrix (accepted only for SK3 + a pow2 [Cs, Ck] with
+#   * the validation matrix (accepted only for SK3 + a [Cs, Ck] with
 #     Cs*Ck in 2..16 + gfx1250 HasTDM/TDMInst + XCC=0 + not atomic); and
 #   * the mask arithmetic on a Ck == 1 cluster: B carries the (1<<Cs)-1
 #     broadcast mask while A collapses to the self-only bit.
