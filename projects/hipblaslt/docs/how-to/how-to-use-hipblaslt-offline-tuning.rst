@@ -132,6 +132,8 @@ you ask for it, with two environment variables:
 matmul, and appends the winner to the cache file. ``cache`` only replays what the file already
 contains, validating each entry as described above. ``off`` is the default and changes nothing.
 Either mode can also read a file written by ``hipblaslt-bench``.
+To apply the parameter edits that Kintsugi measured,
+:ref:`replay a Kintsugi overlay <kintsugi-overlay>` in ``cache`` mode.
 
 Which kernel a matmul launches depends on whether it passes an algorithm. A call to
 ``hipblasLtMatmul`` with an explicit ``algo`` always launches that algorithm: the cache serves such a
@@ -340,6 +342,62 @@ log, and adds per-problem cache hit, miss and invalidation lines, the scratch an
 a progress heartbeat every ten seconds during a long search, and the winner's measured time against
 the baseline. At that level nothing is collapsed, so every attempt is reported. See
 :ref:`environment-variables` for where each of these is written.
+
+.. _kintsugi-overlay:
+
+Replaying a Kintsugi overlay
+----------------------------
+
+A Kintsugi overlay is a runtime tuning cache file in which each row records one measured edit, a
+change to a kernel launch parameter such as GSU or WGM. Kintsugi times the kernel with and without
+the change and writes a row only if the change reduces the measured execution time. The Kintsugi
+documentation in
+`projects/hipblaslt/utilities/kintsugi <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipblaslt/utilities/kintsugi>`_
+explains how to measure edits and write an overlay. In ``cache`` mode, hipBLASLt replays the overlay
+as a regular tuning cache and applies the edits only when ``HIPBLASLT_TUNING_OVERLAY`` is ``1``.
+
+Use the same hipBLASLt build and device class that Kintsugi used for the measurements. Set these
+environment variables before your first hipBLASLt call.
+
+.. code-block:: bash
+
+   export HIPBLASLT_TUNING_MODE=cache
+   export HIPBLASLT_TUNING_CACHE_PATH="$PWD/wins.csv"
+   export HIPBLASLT_TUNING_OVERLAY=1
+   ./your_application
+
+See :ref:`environment-variables` for the supported values of each variable.
+
+hipBLASLt applies edits only to single GEMMs submitted through the
+:ref:`C++ extension API <ext-reference>`, so grouped GEMMs and all C API calls run without edits.
+``algoGetHeuristic`` approves an edit for one GEMM instance, problem, and solution. When you call
+``initialize`` on that instance for the same problem and solution, the launch uses the edit, even if
+another call returned the algorithm. If you pass a ``GemmTuning`` object to ``initialize``, hipBLASLt
+uses your settings and skips the edit.
+
+``algoGetHeuristic`` returns a ``workspaceSize`` large enough for the kernel with or without the edit.
+Allocate a buffer of that size, pass the size to ``setMaxWorkspaceBytes``, and pass the buffer to
+``initialize``.
+
+Before applying an edit, hipBLASLt checks the problem key, build stamp, solution index, kernel name,
+and solution UID against the overlay row. The call must also reproduce the measured configuration, so
+use the same buffer for ``C`` and ``D`` and select real FP32 or FP16 as the compute type. Pass
+``alpha = 1`` and ``beta = 0`` as host scalars of that type. hipBLASLt also verifies the row's checksum
+and measured gain, and it checks that the solution supports the parameter and that the workspace is
+large enough. If any check fails, hipBLASLt continues normal cache replay without the edit. To use the
+same file without the edits, unset ``HIPBLASLT_TUNING_OVERLAY``.
+
+When you enable the overlay, hipBLASLt prints ``overlay_loaded`` on the mode line and in the summary
+(see `Reading the tuning output`_). Each cache entry with a valid edit counts once toward
+``overlay_loaded``. A nonzero value for ``overlay_launches`` in the summary confirms that your
+application used an edit. The counter increases for each successful GEMM submission that uses an edit,
+including repeated launches of the same kernel. A cache hit alone leaves the counter unchanged.
+
+``hipblaslt-bench`` normally passes explicit tuning settings for every GEMM it initializes, so overlay
+edits are suppressed even when every setting is zero. With ``--partitions N`` and the default
+``--algo_method heuristic``, it omits explicit tuning settings for every partition. It queries the
+heuristic only for the first partition, so that partition can launch with an edit and the others
+cannot.
 
 Limitations
 -----------
