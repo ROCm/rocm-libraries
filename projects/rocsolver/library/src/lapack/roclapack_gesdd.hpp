@@ -37,6 +37,7 @@
 #include "rocblas.hpp"
 #include "roclapack_gelqf.hpp"
 #include "roclapack_geqrf.hpp"
+#include "roclapack_gram_svd.hpp"
 #include "roclapack_syevd_heevd.hpp"
 #include "roclapack_syevj_heevj.hpp"
 #include "rocsolver/rocsolver.h"
@@ -54,7 +55,8 @@ ROCSOLVER_KERNEL void gesdd_flip_signs(const rocblas_int n,
                                        T* Q,
                                        const rocblas_int ldq,
                                        const rocblas_stride strideQ,
-                                       const rocblas_int batch_count)
+                                       const rocblas_int batch_count,
+                                       const S* scale)
 {
     rocblas_int tid = blockIdx.x * blockDim.x + threadIdx.x;
     rocblas_int bid = blockIdx.y;
@@ -69,6 +71,7 @@ ROCSOLVER_KERNEL void gesdd_flip_signs(const rocblas_int n,
         S* Sigma = SS + b * strideS;
         T* D = R + b * strideR;
         T* U = Q + b * strideQ;
+        const S scl = scale[b];
 
         for(j = tid; j < n; j += gridDim.x * blockDim.x)
         {
@@ -82,7 +85,7 @@ ROCSOLVER_KERNEL void gesdd_flip_signs(const rocblas_int n,
 
                 if(j == 0)
                 {
-                    Sigma[k] = std::abs(sigma);
+                    Sigma[k] = std::abs(sigma) / scl;
                 }
             }
         }
@@ -220,7 +223,8 @@ void rocsolver_gesdd_getMemorySize(rocblas_handle handle,
                                    size_t* size_tmptau_W,
                                    size_t* size_tau,
                                    size_t* size_workArr,
-                                   size_t* size_workArr2)
+                                   size_t* size_workArr2,
+                                   size_t* size_scale)
 {
     // Make sure workspace is initialized
     *size_scalars = 0;
@@ -236,6 +240,7 @@ void rocsolver_gesdd_getMemorySize(rocblas_handle handle,
     *size_tau = 0;
     *size_workArr = 0;
     *size_workArr2 = 0;
+    *size_scale = 0;
 
     // Quick return
     if(n == 0 || m == 0 || batch_count == 0)
@@ -325,6 +330,7 @@ void rocsolver_gesdd_getMemorySize(rocblas_handle handle,
     *size_tau = std::max({h1});
     *size_workArr = sizeof(T) * std::min({m, n}) * std::max({stride, 1}) * batch_count;
     *size_workArr = std::max({*size_workArr, f2, f3, f4});
+    *size_scale = gram_svd_scale_size<SS>(m, n, batch_count);
 }
 
 template <bool BATCHED, bool STRIDED, typename T, typename SS, typename W>
@@ -359,7 +365,8 @@ rocblas_status rocsolver_gesdd_template(rocblas_handle handle,
                                         void* tmptau_W,
                                         void* tau,
                                         void* workArr,
-                                        void* workArr2)
+                                        void* workArr2,
+                                        SS* scale)
 {
     ROCSOLVER_ENTER("gesdd", "leftsv:", left_svect, "rightsv:", right_svect, "m:", m, "n:", n,
                     "shiftA:", shiftA, "lda:", lda, "ldu:", ldu, "ldv:", ldv, "bc:", batch_count);
@@ -395,6 +402,10 @@ rocblas_status rocsolver_gesdd_template(rocblas_handle handle,
     T zero = T(0);
 
     const hipDeviceProp_t* props = rocblas_internal_get_device_prop(handle);
+
+    // scale max(|re|, |im|) to [0.5, 1), as far as a normal power of two allows: SYEVD loses
+    // accuracy on small-norm input
+    gram_svd_scale_launch<T>(handle, m, n, A, shiftA, lda, strideA, scale, batch_count, true);
 
     // The general idea is as follows: Given a m by n (m >= n) matrix A, we
     // compute the eigendecomposition of A^*A with Divide-and-Conquer to obtain
@@ -462,7 +473,7 @@ rocblas_status rocsolver_gesdd_template(rocblas_handle handle,
         auto bc = std::min(batch_count, props->maxGridSize[1]);
         ROCSOLVER_LAUNCH_KERNEL(gesdd_flip_signs<T>, dim3(blocks, bc, 1), dim3(BS1, 1, 1), 0,
                                 stream, n, S, strideS, U_gemm, ldu_gemm, strideU_gemm, V_gemm,
-                                ldv_gemm, strideV_gemm, batch_count);
+                                ldv_gemm, strideV_gemm, batch_count, scale);
 
         if(leftv)
             rocsolver_orgqr_ungqr_template<false, STRIDED, T>(
@@ -528,13 +539,18 @@ rocblas_status rocsolver_gesdd_template(rocblas_handle handle,
         auto bc = std::min(batch_count, props->maxGridSize[1]);
         ROCSOLVER_LAUNCH_KERNEL(gesdd_flip_signs<T>, dim3(blocks, bc, 1), dim3(BS1, 1, 1), 0,
                                 stream, m, S, strideS, V_gemm, ldv_gemm, strideV_gemm, U_gemm,
-                                ldu_gemm, strideU_gemm, batch_count);
+                                ldu_gemm, strideU_gemm, batch_count, scale);
 
         if(rightv)
             rocsolver_orglq_unglq_template<false, STRIDED, T>(
                 handle, (right_full ? n : m), n, m, V_gemm, 0, ldv_gemm, strideV_gemm, (T*)work5_ipiv,
                 m, batch_count, scalars, (T*)work2, (T*)work3, (T*)work4, (T**)workArr);
     }
+
+    // sort S descending with U and V^H, with work5_ipiv as the map
+    gram_svd_sort_launch(handle, m, n, S, strideS, (rocblas_int*)work5_ipiv, leftv ? U : nullptr,
+                         ldu, strideU, rightv ? V : nullptr, ldv, strideV, false, (SS*)nullptr,
+                         scale, batch_count);
 
     return rocblas_status_success;
 }
