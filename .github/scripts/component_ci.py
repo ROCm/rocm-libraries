@@ -66,8 +66,9 @@ COMPONENTS = {
     # and part of its suite compares stored results with what the generator
     # answers, so the generator's Python sources and the rocisa package
     # select the lane. So do the headers and sources of TensileLite's host
-    # library, which the suites read. The suites also read Origami, the
-    # shipped logic and hipBLASLt's client and library sources, and a change
+    # library, which the suites read, Origami, which Kintsugi runs, and the
+    # client and library sources that Kintsugi parses. The suites also read
+    # the shipped logic and other client and library sources, and a change
     # confined to those does not select it.
     "kintsugi": [
         "projects/hipblaslt/utilities/kintsugi/**",
@@ -82,6 +83,35 @@ COMPONENTS = {
         # The host library, whose headers and sources the suites read.
         "projects/hipblaslt/tensilelite/include/Tensile/**",
         "projects/hipblaslt/tensilelite/src/**",
+        # Origami, whose Python package the planner imports and whose
+        # edit_delta scorer the advisor runs. The lane builds both.
+        "shared/origami/**",
+        "bindings/python/rocm-origami/**",
+        # The hipBLASLt files that Kintsugi parses and the patterns above miss,
+        # as SOURCES and HOST_SOURCE in advisor/zeroshot/conditions.py and
+        # SOURCES in advisor/zeroshot/mx.py name them. Kintsugi's
+        # test_conditions.py checks that each of those selects the lane.
+        "projects/hipblaslt/clients/bench/include/program_options.hpp",
+        "projects/hipblaslt/clients/bench/src/client.cpp",
+        "projects/hipblaslt/clients/common/include/hipblaslt_datatype2string.hpp",
+        "projects/hipblaslt/clients/common/include/testing_matmul.hpp",
+        "projects/hipblaslt/clients/common/src/hipblaslt_arguments.cpp",
+        "projects/hipblaslt/library/include/hipblaslt/hipblaslt.h",
+        "projects/hipblaslt/library/src/amd_detail/include/hipblaslt_type_strings.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/handle.cpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/"
+        "rocblaslt_auxiliary.cpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/rocblaslt_mat.cpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/tensile_host.cpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/"
+        "mx_scale_format.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/"
+        "mx_scale_setup.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/"
+        "rocblaslt_mat_utils.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/"
+        "tensile_type_map.hpp",
+        "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/include/utility.hpp",
         ".github/workflows/component-ci-kintsugi.yml",
         ".github/actions/setup-rocm-linux/**",
     ],

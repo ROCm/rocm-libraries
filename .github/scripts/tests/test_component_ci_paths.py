@@ -178,9 +178,22 @@ class KintsugiSelectionTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(detect_changed_components({path})["kintsugi"])
 
-    def test_other_trees_the_suites_read_skip_kintsugi(self):
+    def test_origami_and_the_sources_kintsugi_parses_run_kintsugi(self):
+        # Kintsugi runs Origami, and parses these client and library files.
+        # Its test_conditions.py checks every file that it parses.
         for path in (
             "shared/origami/src/origami/gemm.cpp",
+            "shared/origami/edit_delta/edit_delta.cpp",
+            "bindings/python/rocm-origami/pyproject.toml",
+            "projects/hipblaslt/clients/bench/src/client.cpp",
+            "projects/hipblaslt/clients/bench/include/program_options.hpp",
+            "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/tensile_host.cpp",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(detect_changed_components({path})["kintsugi"])
+
+    def test_other_trees_the_suites_read_skip_kintsugi(self):
+        for path in (
             "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic/"
             "asm_full/gfx1201/Equality/gfx1201_Cijk_Ailk_Bjlk_D_B_UserArgs.yaml",
             "projects/hipblaslt/clients/common/src/hipblaslt_bench_options.cpp",
