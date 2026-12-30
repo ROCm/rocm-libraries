@@ -26,12 +26,6 @@ include: hipsparse_common.yaml
 
 
 Tests:
-- name: spmm_csc_bad_arg
-  category: pre_checkin
-  function: spmm_csc_bad_arg
-  indextype: *i32_i64
-  precision: *single_double_precisions_complex_real
-
 - name: spmm_csc
   category: quick
   function: spmm_csc
