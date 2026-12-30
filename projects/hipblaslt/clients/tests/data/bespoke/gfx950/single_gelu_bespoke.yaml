@@ -53,6 +53,7 @@ ProblemType:
   NumIndicesC: 3
   NumIndicesFree: 2
   NumIndicesSummation: 1
+  Sparse: 0
   SupportUserArgs: true
   TLUA: false
   TLUB: false
@@ -71,11 +72,13 @@ Solutions:
   DirectToLds: 1
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 1
+  EnableF32XdlMathOp: false
   EnableMatrixInstruction: true
   ExpandPointerSwap: false
   GlobalReadVectorWidthA: 8
   GlobalReadVectorWidthB: 8
   GlobalSplitU: 1
+  ISA: [9, 5, 0]
   InitCIterWmma: 0
   InternalSupportParams:
     SupportCustomStaggerU: false
@@ -105,6 +108,11 @@ Solutions:
   MXScaleFormat: NoSwizzle
   MacroTile0: 32
   MacroTile1: 64
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstK: 32
+  MatrixInstM: 16
+  MatrixInstN: 16
   MatrixInstruction: [16, 16, 32, 1]
   MaxLDS: 163840
   MbskPrefetchMethod: 0
@@ -126,6 +134,7 @@ Solutions:
   UnrollLoopSwapGlobalReadOrder: 1
   UseCustomMainLoopSchedule: 0
   UseSgprForGRO: 0
+  Valid: true
   VectorWidthA: 2
   VectorWidthB: 1
   WavefrontSize: 64

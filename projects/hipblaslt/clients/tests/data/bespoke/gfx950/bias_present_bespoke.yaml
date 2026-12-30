@@ -30,7 +30,14 @@ ProblemType:
 Solutions:
 - SolutionIndex: 0
   MatrixInstruction: [16, 16, 16, 1]
+  ISA: [9, 5, 0]
+  Valid: true
   EnableMatrixInstruction: true
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstK: 16
+  MatrixInstB: 1
+  MatrixInstBM: 1
   WavefrontSize: 64
   ThreadTile: [1, 1]
   MFMA_BF16_1K: true

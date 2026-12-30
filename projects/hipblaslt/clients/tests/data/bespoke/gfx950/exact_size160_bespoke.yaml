@@ -41,6 +41,7 @@ ProblemType:
   NumIndicesC: 3
   NumIndicesFree: 2
   NumIndicesSummation: 1
+  Sparse: 0
   SupportUserArgs: true
   TLUA: false
   TLUB: false
@@ -59,11 +60,13 @@ Solutions:
   ClusterLocalRead: 0
   DepthU: 32
   DtlPlusLdsBuf: 0
+  EnableF32XdlMathOp: false
   EnableMatrixInstruction: true
   ExpandPointerSwap: false
   GlobalReadVectorWidthA: 8
   GlobalReadVectorWidthB: 4
   GlobalSplitU: 1
+  ISA: [9, 5, 0]
   InternalSupportParams:
     SupportCustomStaggerU: false
     SupportCustomWGM: true
@@ -85,6 +88,11 @@ Solutions:
   MIWaveTile: [10, 1]
   MacroTile0: 160
   MacroTile1: 32
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstK: 32
+  MatrixInstM: 16
+  MatrixInstN: 16
   MatrixInstruction: [16, 16, 32, 1]
   MaxLDS: 163840
   MbskPrefetchMethod: 0
@@ -102,6 +110,7 @@ Solutions:
   UnrollLoopSwapGlobalReadOrder: 1
   UseCustomMainLoopSchedule: 0
   UseSgprForGRO: 0
+  Valid: true
   VectorWidthA: 2
   VectorWidthB: 1
   WaveSeparateGlobalReadA: 2
