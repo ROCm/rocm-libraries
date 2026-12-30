@@ -297,6 +297,45 @@ TEST(TestConvAot3dFold, Gfx942EnginesFoldOnlyWhatNoPackCovers)
     }
 }
 
+// A forward kernel with depth taps serves the stem of those taps on the graph's own bytes: one
+// that keeps the depth, in 3-D only. A volume kernel without them serves no stacked images.
+TEST(TestConvAot3dFold, DepthTapKernelsServeTheStemsThatKeepTheDepth)
+{
+    const std::string head
+        = "fwd-direct_nchw_fwd-fp16-2d-f7x7-p3x3-s2x2-d1x1-c0k0-atom=32x32x8-c_mask=true-ck=8-";
+    const std::string tail = "lds_pad=0-stage_group=4-tile_i=8-tile_j=32-tile_k=32-volume=true-"
+                             "w_kcyx=true-waves_m=1-waves_n=4-wave64-gfx942-llvm24";
+    KernelDefinition taps;
+    taps.source.kind = KernelSourceKind::KPACK;
+    taps.source.library = "test_conv_depth_taps.kpack";
+    taps.metadata["dtype"] = std::string("fp16");
+    taps.metadata["wave_size"] = int64_t{64};
+    taps.metadata["layout"] = std::string("NCHW");
+    taps.metadata["kernel_family"] = int64_t{2};
+    taps.metadata["direct_variant"] = std::string("none");
+    taps.metadata["instance_id"] = head + "depth_taps=3-" + tail;
+    auto planes = taps;
+    taps.kernelId[0] = 0x73;
+    planes.kernelId[0] = 0x74;
+    planes.metadata["instance_id"] = head + tail;
+    const auto serves = [](const GraphSpec& spec, const KernelDefinition& kernel) {
+        const GraphFixture fixture(buildGraph(spec), gfx950Properties("gfx942"));
+        return matchesKernel(GFX942_FWD, fixture.context(), kernel);
+    };
+    const Shape3d stem{{8, 56, 56}, {3, 7, 7}, {1, 2, 2}, {1, 3, 3}, 2, 3, 64, 3};
+    EXPECT_TRUE(serves(spec3d(stem, true, false), taps));
+    EXPECT_FALSE(serves(spec3d(stem, true, false), planes));
+    auto shrinking = stem;
+    shrinking.pad[0] = 0;
+    EXPECT_FALSE(serves(spec3d(shrinking, true, false), taps));
+    auto image = stem;
+    image.taps[0] = 1;
+    image.pad[0] = 0;
+    EXPECT_FALSE(serves(spec3d(image, true, false), taps));
+    EXPECT_TRUE(serves(spec3d(image, true, false), planes));
+    EXPECT_FALSE(serves(graphSpec({16, 9, 64, 1, 56, 56, 7, 7, 2, 2, 3, 3}), taps));
+}
+
 // The Match3d of a true 3-D graph survives its token.
 TEST(TestConvAot3dFold, AMatchReadsBackFromItsToken)
 {

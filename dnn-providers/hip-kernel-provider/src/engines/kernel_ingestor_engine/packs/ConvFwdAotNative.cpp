@@ -1639,9 +1639,14 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    // A volume kernel addresses the planes of the graph's own NCDHW X and Y.
+    // A volume kernel addresses the planes of the graph's own NCDHW X and Y; one with depth taps
+    // gathers the planes of a stacked X itself, for the padding that keeps the depth.
+    const auto& depth = matched.depth;
+    const bool planesInPlace = instance.depthTaps == 1 ? depth.planesOnly()
+                                                       : depth.taps == instance.depthTaps
+                                                             && depth.lead == depth.taps / 2;
     if(instance.volume
-       && (!matched.depth.planesOnly() || matched.layouts[0] != conv_aot::Layout::NCHW
+       && (!planesInPlace || matched.layouts[0] != conv_aot::Layout::NCHW
            || matched.layouts[2] != conv_aot::Layout::NCHW))
     {
         return std::nullopt;

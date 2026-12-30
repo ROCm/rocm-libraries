@@ -254,6 +254,12 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
     # W and c_mask every C, also with split_c (ceil(chunks / split_c) chunks per
     # split, the ones past C reading zero) and with w_flip + w_kcyx.
     volume: bool = False
+    # volume, for a depth-filtered stem Z x KH x KW run as KH x KW (stride 1 and
+    # padding Z // 2 along the depth, so X has Y's planes): the image problem's C
+    # counts (channel, depth tap) pairs, channel c * Z + t being plane d + t - Z // 2
+    # of X's channel c (zero outside the volume), read in place. A is the graph's X,
+    # C / Z channels. Needs c_mask; not with w_tail / split_c / w_flip.
+    depth_taps: int = 1
 
     # ---- derived ----------------------------------------------------------
 
@@ -509,6 +515,7 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
             "wf" if self.w_flip else "",
             "wk" if self.w_kcyx else "",
             "vol" if self.volume else "",
+            f"zt{self.depth_taps}" if self.depth_taps > 1 else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -525,6 +532,17 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
             raise ValueError("w_kcyx: no smallk")
         if self.volume and (self.smallk or self.grouped or self.persist):
             raise ValueError("volume: no smallk / grouped / persist")
+        if self.depth_taps != 1:
+            if self.depth_taps < 1 or not self.depth_taps % 2:
+                raise ValueError("depth_taps must be odd")
+            if not (self.volume and self.c_mask) or (
+                self.w_tail or self.w_flip or self.split_c > 1
+            ):
+                raise ValueError(
+                    "depth_taps: volume with c_mask, no w_tail / w_flip / split_c"
+                )
+            if p.cpg % self.depth_taps:
+                raise ValueError(f"C {p.cpg} is no multiple of the depth taps")
         if self.w_kcyx and self.c_mask and self.w_flip and not self.volume:
             raise ValueError("w_kcyx with c_mask: no w_flip")
         if self.w_kcyx and self.w_flip:
@@ -743,6 +761,7 @@ def build_direct_conv_nchw_fwd(
     # w_kcyx + w_flip: W rows of this pass's C' channels ([C'][K'][taps]).
     WK_ROWS = WK and WF
     VOL = spec.volume
+    ZT = spec.depth_taps
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -829,7 +848,8 @@ def build_direct_conv_nchw_fwd(
         w_rsrc=w_rsrc,
         X_smem=X_smem,
         W_smem=W_smem,
-        x_stride=x_c_stride,
+        # depth_taps: a unit's channel is added load by load (load_thunks).
+        x_stride=c0 if ZT > 1 else x_c_stride,
     )
 
     def decode(wgid: Value):
@@ -883,7 +903,14 @@ def build_direct_conv_nchw_fwd(
         j0 = b.mul(j_tile, b.const_i32(TJ))
         k_base = b.mul(k_tile, b.const_i32(TK))
 
-        if VOL:
+        x_plane_left = None
+        if ZT > 1:
+            # Plane d of the volume's first channel; the taps read planes
+            # d - ZT // 2 .. d + ZT // 2.
+            vol_stride = b.mul(b.div(C_img, b.const_i32(ZT)), x_plane)
+            x_img = volume_image(b, n_img, n_planes, vol_stride, x_plane)
+            x_plane_left = b.sub(b.mod(n_img, n_planes), b.const_i32(ZT // 2))
+        elif VOL:
             x_img = volume_image(b, n_img, n_planes, x_n_stride, x_plane)
         else:
             x_img = b.mul(n_img, x_n_stride)
@@ -899,6 +926,7 @@ def build_direct_conv_nchw_fwd(
             j0=j0,
             k_base=k_base,
             x_img=x_img,
+            x_plane_left=x_plane_left,
             row0=row0,
             xcol0=xcol0,
             g_k0=g_k0,
@@ -1090,6 +1118,19 @@ def build_direct_conv_nchw_fwd(
 
     x_chunk_bytes, w_chunk_bytes = stage.x_chunk_bytes, stage.w_chunk_bytes
 
+    def tap_offset(ch: Value, cg: Value, e: int):
+        """depth_taps: ``(in range, byte offset)`` of channel ``cg * G + e`` of chunk
+        ``ch`` relative to plane d of X's first channel."""
+        zt = b.const_i32(ZT)
+        cc = b.add(b.mul(ch, b.const_i32(CK)), b.mul(cg, b.const_i32(G)))
+        cc = b.add(cc, b.const_i32(e)) if e else cc
+        c = b.div(cc, zt)
+        t = b.sub(cc, b.mul(c, zt))
+        plane = b.add(T0["x_plane_left"], t)
+        ok = b.land(b.cmp_ge(plane, c0), b.cmp_lt(plane, n_planes))
+        planes = b.add(b.mul(c, n_planes), b.sub(t, b.const_i32(ZT // 2)))
+        return ok, b.mul(b.mul(planes, x_plane), c_eb)
+
     def load_thunks(cx: Value, cw: Value, x_offs=None, w_offs=None, ch=None):
         """(x loads, w loads) as deferred emitters, in issue order. ``ch``:
         the chunk index of (cx, cw) (``c_tail`` masks)."""
@@ -1126,6 +1167,16 @@ def build_direct_conv_nchw_fwd(
         for ui, (u_off, (_o, _elems, _dsts, width)) in enumerate(zip(x_offs, x_units)):
             for e in range(G):
                 off = u_off
+                if ZT > 1:
+                    ok, d_off = tap_offset(ch, x_cg[ui], e)
+                    ok = b.land(b.land(x_keep[ui][e], ok), b.cmp_lt(u_off, oob))
+                    a = b.select(ok, b.add(u_off, d_off), oob)
+                    xs.append(
+                        lambda a=a, width=width: _buf_load_vN(
+                            b, dtype, x_rsrc, a, c0, width // 2
+                        )
+                    )
+                    continue
                 if x_keep is not None:
                     off = b.select(x_keep[ui][e], u_off, oob)
 

@@ -67,7 +67,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx942"
-constexpr std::array<const char*, 27> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 28> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_wgrad_aot_3d_few_channels",
     "hipkernel:gfx942_conv_wgrad_aot_bf16_direct_wgrad_dw_cols",
     "hipkernel:gfx942_conv_wgrad_aot_bf16_direct_wgrad_fold",
@@ -79,6 +79,7 @@ constexpr std::array<const char*, 27> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_wgrad_aot_ncdhw_grouped_fp16",
     "hipkernel:gfx942_conv_wgrad_aot_ncdhw_igw_single_fp16",
     "hipkernel:gfx942_conv_wgrad_aot_ncdhw_igw_split_fp16",
+    "hipkernel:gfx942_conv_wgrad_aot_ncdhw_igw_split_v2_fp16",
     "hipkernel:gfx942_conv_wgrad_aot_ncdhw_resample",
     "hipkernel:gfx942_conv_wgrad_aot_nchw_native_bf16",
     "hipkernel:gfx942_conv_wgrad_aot_nchw_native_fold_bf16",
@@ -96,7 +97,7 @@ constexpr std::array<const char*, 27> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_wgrad_aot_nchw_tail",
     "hipkernel:gfx942_conv_wgrad_aot_nchw_transpose",
 };
-constexpr std::array<const char*, 454> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 455> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_wgrad_aot_3d_few_channels_36c567af6cf259108aba",
     "gfx942_conv_wgrad_aot_bf16_024f843298cfa132c4ac2c48c8359f3f74daa542",
     "gfx942_conv_wgrad_aot_bf16_04172e9ac76727640d406776f7bcc919ece68638",
@@ -178,6 +179,7 @@ constexpr std::array<const char*, 454> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_wgrad_aot_conv3d_igw_fp16_f3x3_s2x2_t16x64_k8x8_w1x4_a16_pg2_split",
     "gfx942_conv_wgrad_aot_conv3d_igw_fp16_f3x3_s2x2_t7x128_k8x8_w2x2_a16_pg2_split",
     "gfx942_conv_wgrad_aot_conv3d_igw_fp16_f3x3_s2x2_t7x32_k16x8_w4x1_a16_pg2_single",
+    "gfx942_conv_wgrad_aot_conv3d_igw_fp16_f3x7x7_s2x2_t3x64_k8x8_w2x2_a16_pg2_split_u16b256y4",
     "gfx942_conv_wgrad_aot_conv3d_igw_fp16_f7x7_s2x2_t3x32_k8x16_w2x2_a16_pg2_split_u8b256y8",
     "gfx942_conv_wgrad_aot_conv3d_igw_fp16_f7x7_s2x2_t3x32_k8x8_w2x2_a16_pg2_split_u8b256y8",
     "gfx942_conv_wgrad_aot_dwcols_bf16_9692dc5298512d1db9e937dce7663b5ee7f456a7",

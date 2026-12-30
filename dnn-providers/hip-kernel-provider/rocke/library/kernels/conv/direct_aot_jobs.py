@@ -8637,6 +8637,9 @@ def probe_problem(
             # multiple of 8 (even, so every wgrad epilogue takes it): 252. One
             # over volumes serves every count.
             channels = 252
+        if knobs and knobs.get("depth_taps", 1) > 1:
+            # A native-NCHW depth_taps binary's channels are (channel, tap) pairs.
+            channels -= channels % knobs["depth_taps"]
         groups = 1
         if knobs and knobs.get("grouped"):
             # A native-NCHW grouped binary serves groups > 1: 4 groups of 64

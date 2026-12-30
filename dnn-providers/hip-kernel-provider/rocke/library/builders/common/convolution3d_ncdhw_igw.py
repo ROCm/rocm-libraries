@@ -16,8 +16,8 @@ launches: ``conv`` writes one partial per piece of the reduction into a workspac
 adds them up. The last field is the fold's :class:`~kernels.common.conv_igw_ncdhw.IgwFoldSpec`
 where it is not the default: ``ways`` threads share the partials of an element, for a small
 filter with many pieces. ``ConvIgw3dGeometry.hpp`` parses the same string. :data:`INSTANCES`
-and :data:`INSTANCES_V2` are the shipped gfx950 catalog, :data:`INSTANCES_GFX942` is the
-gfx942 one; the descriptors are written by
+and :data:`INSTANCES_V2` are the shipped gfx950 catalog, :data:`INSTANCES_GFX942` and
+:data:`INSTANCES_GFX942_V2` the gfx942 one; the descriptors are written by
 ``projects/hipdnn/tools/IngestorGenerator/tools/make_conv3d_igw_kdp.py``.
 """
 
@@ -87,6 +87,10 @@ INSTANCES_GFX942 = (
     "conv3d_igw-fp16-f3x3-s2x2-t7x128-k8x8-w2x2-a16-pg2-split",
     "conv3d_igw-fp16-f7x7-s2x2-t3x32-k8x8-w2x2-a16-pg2-split-u8b256y8",
     "conv3d_igw-fp16-f7x7-s2x2-t3x32-k8x16-w2x2-a16-pg2-split-u8b256y8",
+)
+# The 3x7x7 stem, folded for the many pieces of its small filter.
+INSTANCES_GFX942_V2 = (
+    "conv3d_igw-fp16-f3x7x7-s2x2-t3x64-k8x8-w2x2-a16-pg2-split-u16b256y4",
 )
 
 

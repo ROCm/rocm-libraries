@@ -71,7 +71,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx942"
-constexpr std::array<const char*, 20> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 21> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_dgrad_aot_3d_few_channels",
     "hipkernel:gfx942_conv_dgrad_aot_3d_wan",
     "hipkernel:gfx942_conv_dgrad_aot_bf16_compv3",
@@ -87,13 +87,14 @@ constexpr std::array<const char*, 20> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_dgrad_aot_ncdhw_ig2_fp16",
     "hipkernel:gfx942_conv_dgrad_aot_ncdhw_ig_fp16",
     "hipkernel:gfx942_conv_dgrad_aot_ncdhw_resample",
+    "hipkernel:gfx942_conv_dgrad_aot_ncdhw_stem_fp16",
     "hipkernel:gfx942_conv_dgrad_aot_nchw_native_fp16",
     "hipkernel:gfx942_conv_dgrad_aot_nchw_native_split_c_fp16",
     "hipkernel:gfx942_conv_dgrad_aot_nchw_prep",
     "hipkernel:gfx942_conv_dgrad_aot_nchw_transpose",
     "hipkernel:gfx942_conv_dgrad_aot_table_upload",
 };
-constexpr std::array<const char*, 249> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 252> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_dgrad_aot_3d_few_channels_d9420635ba3c579698e8",
     "gfx942_conv_dgrad_aot_3d_wan_10ecda34843e5f1f8517",
     "gfx942_conv_dgrad_aot_3d_wan_3016da10c85155e39f35",
@@ -259,6 +260,9 @@ constexpr std::array<const char*, 249> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_dgrad_aot_mfma_rtc_fp16_a6efd7a5feb9f97f36be02efe7258effa21de20b",
     "gfx942_conv_dgrad_aot_ncdhw_planes3d",
     "gfx942_conv_dgrad_aot_ncdhw_scatter3d",
+    "gfx942_conv_dgrad_aot_ncdhw_stem_fp16_83fad1d3286a51d9b870",
+    "gfx942_conv_dgrad_aot_ncdhw_stem_fp16_c09705c07ea45fe583df",
+    "gfx942_conv_dgrad_aot_ncdhw_stem_fp16_fb084a78ec07573a9bfb",
     "gfx942_conv_dgrad_aot_nchw_native_fp16_00f7054edc7b75105c40",
     "gfx942_conv_dgrad_aot_nchw_native_fp16_03f8bba182ace64d404f",
     "gfx942_conv_dgrad_aot_nchw_native_fp16_0abce94d3fa3c81ff9b9",

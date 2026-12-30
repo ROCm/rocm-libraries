@@ -90,6 +90,10 @@ struct FwdInstance
     /// volume: the images are the planes of NCDHW volumes, addressed in place; the plane count
     /// is the groups kernarg (volumeKernargs). Its c_mask / w_tail binaries serve every C / W.
     bool volume = false;
+    /// depth_taps (a volume kernel's): the problem's C counts (channel, depth tap) pairs, which
+    /// the kernel gathers from the planes of the graph's X of C / depthTaps channels. The depth
+    /// is unstrided and padded by depthTaps / 2, so X has Y's planes.
+    int64_t depthTaps = 1;
     // DirectNchwDwFwdSpec
     int64_t tileH = 16;
     int64_t tileW = 32;
@@ -181,6 +185,7 @@ inline std::optional<FwdInstance> parseFwdInstance(std::string_view instanceId)
         read.flag("smallk", instance.smallk);
         read.flag("w_kcyx", instance.wKcyx);
         read.flag("volume", instance.volume);
+        read.integer("depth_taps", instance.depthTaps);
         for(const auto* name : {"atom",
                                 "lds_pad",
                                 "lds_wpad",
@@ -200,6 +205,13 @@ inline std::optional<FwdInstance> parseFwdInstance(std::string_view instanceId)
             read.compileOnly(name);
         }
         if(!detail::atomShape(read.text("atom", "32x32x16")))
+        {
+            return std::nullopt;
+        }
+        // DirectNchwFwdSpec.validate()'s depth_taps rules.
+        if(instance.depthTaps != 1
+           && (instance.depthTaps % 2 == 0 || !instance.volume || !instance.cMask || instance.wTail
+               || instance.splitC > 1))
         {
             return std::nullopt;
         }
@@ -343,6 +355,10 @@ inline bool denseServes(const FwdInstance& s, const Problem& p, int64_t ho, int6
         }
     }
     else if(p.groups != 1)
+    {
+        return false;
+    }
+    if(cpg % s.depthTaps != 0)
     {
         return false;
     }
@@ -510,7 +526,7 @@ inline std::optional<FwdPlan> directFwdPlan(const FwdInstance& instance, const P
     plan.weightCAlign = instance.weightCAlign();
     const auto paddedCpg = ceilDiv(p.cpg(), plan.weightCAlign) * plan.weightCAlign;
     plan.weightBytes = ELEMENT_BYTES * p.k * p.kh * p.kw * paddedCpg;
-    const auto xBytes = ELEMENT_BYTES * p.n * p.c * p.h * p.w;
+    const auto xBytes = ELEMENT_BYTES * p.n * p.c * p.h * p.w / instance.depthTaps;
     const auto yBytes = ELEMENT_BYTES * p.n * p.k * ho * wo;
     switch(instance.family)
     {
