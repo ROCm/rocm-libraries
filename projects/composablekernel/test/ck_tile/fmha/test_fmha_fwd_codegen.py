@@ -5278,6 +5278,48 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                         expected,
                     )
 
+    def test_custom_tune_constraint_of_m64_tiles(self):
+        # The batch rule replaces the constraint of the built-in M64 tiles only.
+        condition = "a.max_seqlen_q < 704"
+        m64_tiles = [
+            (hdim, hdim_v, tile)
+            for (hdim, hdim_v), tiles in (
+                KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES.items()
+            )
+            for tile in tiles
+            if tile.F_bm0 == 64
+        ]
+        self.assertEqual({hdim for hdim, *_ in m64_tiles}, {64, 128, 192, 256})
+        for hdim, hdim_v, tile in m64_tiles:
+            entry = {
+                f.name: getattr(tile, f.name)
+                for f in fields(tile)
+                if isinstance(getattr(tile, f.name), int)
+            }
+            entry["cpp_constraint"] = condition
+            config = dict(
+                schema_version=1,
+                target="gfx1250",
+                dtypes=["bf16"],
+                tiles={"bf16": {f"{hdim},{hdim_v}": [entry]}},
+            )
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "tune.json"
+                path.write_text(json.dumps(config))
+                variable = "CK_TILE_FMHA_FWD_CUSTOM_TUNE_CONFIG_FILE"
+                with patch.dict(os.environ, {variable: str(path)}):
+                    _, kernels = get_fwd_blobs(
+                        targets=["gfx1250"],
+                        kernel_filter="*_qr_tdm_sched_*",
+                        receipt=0,
+                        optdim_list=[hdim],
+                        mask_impl="simplified",
+                    )
+            self.assertEqual({k.F_mode for k in kernels}, {"batch", "group"}, tile.name)
+            for k in kernels:
+                with self.subTest(hdim=hdim, kernel=k.name):
+                    self.assertIn(condition, str(k.api_trait().constraint))
+
     def test_async_o_span_uses_tile_bm0_minus_one(self):
         # The last row holds hdim_v 2-byte elements.
         for hdim, row_bytes in ((128, 256), (192, 256), (256, 512)):

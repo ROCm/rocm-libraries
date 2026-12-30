@@ -1142,7 +1142,11 @@ class FmhaFwdKernel:
         )
 
     def _tile_constraint(self) -> CppConstraint:
-        if self._is_batch_sched_m64:
+        built_in_tiles = KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES.get(
+            (int(self.F_hdim), self.F_tile.F_bn1), ()
+        )
+        # A tile of a custom tune file keeps its own constraint.
+        if self._is_batch_sched_m64 and self.F_tile in built_in_tiles:
             # Head dims without an M128 tile to choose from have no entry.
             return GFX125_SCHED_M64_BATCH_CONSTRAINTS.get(
                 (int(self.F_hdim), self.F_tile.F_bn0), self.F_tile.F_constraint
