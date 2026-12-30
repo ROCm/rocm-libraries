@@ -139,6 +139,7 @@ struct Arguments
 
     uint32_t algo;
     int32_t  solution_index;
+    uint64_t solution_uid; // 0 selects every solution when algo_method is 3
     int32_t  requested_solution_num;
 
     hipDataType          a_type;
@@ -240,7 +241,7 @@ struct Arguments
     // API related
     bool    use_ext;
     bool    use_ext_setproblem;
-    int     algo_method; // 0 for getheuristic, 1 for get all algos, 2 for algo index
+    int algo_method; // 0 for getheuristic, 1 for get all algos, 2 for algo index, 3 for algo uid
     int     api_method; // 0 for c, 1 for mix, 2 for cpp, 3 for the grouped C API
     bool    use_user_args;
     int32_t rotating;
@@ -324,6 +325,7 @@ struct Arguments
     OPER(adaptive) SEP               \
     OPER(algo) SEP                   \
     OPER(solution_index) SEP         \
+    OPER(solution_uid) SEP           \
     OPER(requested_solution_num) SEP \
     OPER(a_type) SEP                 \
     OPER(b_type) SEP                 \

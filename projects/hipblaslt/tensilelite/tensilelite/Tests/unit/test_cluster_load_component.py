@@ -14,13 +14,13 @@
 #   pytest test_cluster_load_component.py -v
 ################################################################################
 
-import shutil
 import sys
 
 import pytest
 from contextlib import contextmanager
 from types import SimpleNamespace
 from rocisa_test_state import preserve_rocisa_kernel_state
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -32,7 +32,7 @@ def _init_rocisa_gfx1250():
     from tensilelite.Common.Architectures import gfxToIsa
     ri = rocIsa.getInstance()
     isa = gfxToIsa("gfx1250")
-    asmpath = shutil.which('amdclang++') or '/usr/bin/amdclang++'
+    asmpath = cxx_compiler()
     ri.init(isa, asmpath)
     ri.setKernel(isa, WAVESIZE_32)
 

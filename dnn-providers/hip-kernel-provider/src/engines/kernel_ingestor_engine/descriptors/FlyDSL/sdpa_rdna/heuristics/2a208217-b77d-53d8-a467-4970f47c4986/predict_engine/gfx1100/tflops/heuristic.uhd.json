@@ -1,15 +1,21 @@
 {
-  "version": "1.0",
-  "id": "8c5be896-58d4-4be5-acb9-1ae01f1f5e79",
-  "name": "hipkernel:flydsl_sdpa_rdna (gfx1100, 217 contribution(s))",
+  "version": "1.2",
+  "id": "b2b01c54-b3eb-4831-a931-9225ff14f636",
+  "name": "hipkernel:flydsl_sdpa_rdna (gfx1100, 13 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
     "$flydsl_sdpa_rdna.align_bottom_right",
     "$flydsl_sdpa_rdna.causal",
     "$flydsl_sdpa_rdna.dropout_p",
     "$flydsl_sdpa_rdna.left_bound",
+    "$flydsl_sdpa_rdna.ragged_mul_k",
+    "$flydsl_sdpa_rdna.ragged_mul_o",
+    "$flydsl_sdpa_rdna.ragged_mul_q",
+    "$flydsl_sdpa_rdna.ragged_mul_stats",
+    "$flydsl_sdpa_rdna.ragged_mul_v",
     "$flydsl_sdpa_rdna.right_bound",
     "$flydsl_sdpa_rdna.scale_source",
+    "$flydsl_sdpa_rdna.sink.float",
     "$flydsl_sdpa_rdna.sink.stride",
     "$graph.arithmetic_intensity",
     "$graph.flops",
@@ -632,7 +638,25 @@
     },
     {
       "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_o.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
         "$flydsl_sdpa_rdna.ragged_offset_q.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_stats.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_v.uid",
         -1
       ]
     },
@@ -661,7 +685,7 @@
       ]
     }
   ],
-  "features_hash": "sha256:7a2c8052c4d6ba4b",
+  "features_hash": "sha256:eff499ce688ff42d",
   "trained_against": {
     "ued": {
       "id": "2a208217-b77d-53d8-a467-4970f47c4986",
@@ -678,25 +702,8 @@
       }
     ],
     "selector_revision": "generic-untuned-v1/785b8127017e902e7274e29fb1ae3f4cebcf53f07a31f0316a328d3e39a5bf44",
-    "feature_semantics_revision": 2,
-    "x-restamps": [
-      {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
-        "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
-        ]
-      }
-    ]
+    "codegen_revision": "generic-codegen-v1/aad67ae7f50aa310f7d6407229ca5a906a9550d2648eeffe348845e4b37fe74a",
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
@@ -706,6 +713,6 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "c28f7b7d6aaef8d4af97ba90999a6f9f55258b1e318de40b7e05aa69d08c363f"
+    "hash": "07c28e53ce45c694a123c2188ada79be9b3de77cecd0f8574403dcbd1b4b6673"
   }
 }

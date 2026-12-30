@@ -58,6 +58,10 @@ else() # Workaround
   add_library(testframework STATIC unittest/testframework.cu)
 endif()
 target_compile_options(testframework PRIVATE ${COMPILE_OPTIONS})
+# testframework.cu runs the XNACK / GPU target / address sanitizer startup
+# check shared with ../test (see ../test/xnack_config_check.hpp).
+target_include_directories(testframework PRIVATE ${PROJECT_SOURCE_DIR}/test)
+target_compile_definitions(testframework PRIVATE ${ROCTHRUST_XNACK_CONFIG_CHECK_DEFINITIONS})
 
 if(HIP_COMPILER STREQUAL "nvcc")
   set_source_files_properties(unittest/cuda/testframework.cu

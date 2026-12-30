@@ -13,7 +13,6 @@ instead of hashing all compiler-dependent instructions.
 """
 
 import os
-import shutil
 
 import pytest
 
@@ -33,6 +32,7 @@ from config_harness import (
 )
 from tensilelite.Common.Architectures import gfxToIsa
 from rocisa_test_state import preserve_rocisa_kernel_state
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -62,7 +62,7 @@ def _pin_rocisa(arch, wavefront):
     isa = gfxToIsa(arch)
     assert isa is not None, f"unrecognized test architecture: {arch}"
     ri = rocIsa.getInstance()
-    ri.init(isa, shutil.which("amdclang++") or "/usr/bin/amdclang++")
+    ri.init(isa, cxx_compiler())
     ri.setKernel(isa, wavefront)
     return ri
 

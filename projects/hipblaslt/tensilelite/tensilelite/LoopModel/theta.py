@@ -484,6 +484,7 @@ class OperandGeometry:
     unit_enumerator: tuple          #: factors of the axis that enumerates successive units
     summation_modes: tuple          #: `varying` restricted to the reduction axes
     reduction_ring: tuple           #: the reduction ring when a free prefetch factor is packed
+    coverage_candidates: tuple = () #: `varying` minus the reduction axes (tile-coverage axes)
 
 
 @dataclass
@@ -544,10 +545,13 @@ class Theta:
         base = {operand.name: self._derive_presence(operand) for operand in self.operands}
         self._summation_names = self._derive_summation_names(
             {name: presence for name, (_b, presence, _v) in base.items()})
+        self._summation_axes = tuple(axis for axis in self._inner_axes
+                                     if axis.name in self._summation_names)
         #: the per-operand traversal, keyed by name because `replace(theta, ord=...)` reuses the
         #: SAME Operand objects -- a field on the operand would be the second theta's, not this one's
         self._geometry = {operand.name: self._derive_geometry(operand, base[operand.name])
                           for operand in self.operands}
+        self._read_merge = {}
         from .geometry import derive_coverage_factors
         self._coverage_factors = {
             (operand.name, movement.coverage):
@@ -714,13 +718,16 @@ class Theta:
                           if name in self._summation_names) \
             if (level and level[0] in self._summation_names and unpacked > 1) else ()
 
+        coverage_candidates = tuple((name, extent) for name, extent in varying
+                                    if name not in self._summation_names)
         return OperandGeometry(broadcast=broadcast, presence=presence, varying=varying,
                                role_modes=role_modes, outer_role=outer_role,
                                inner_role=inner_role, reloads_whole_set=reloads,
                                rotation=rotation, grouping=grouping,
                                original_prefetch=original, prefetch_unit=prefetch,
                                unit_enumerator=enumerator, summation_modes=summation,
-                               reduction_ring=reduction)
+                               reduction_ring=reduction,
+                               coverage_candidates=coverage_candidates)
 
     def off_at(self, opname, operation, level_name) -> int:
         operand = self.op(opname) if isinstance(opname, str) else opname

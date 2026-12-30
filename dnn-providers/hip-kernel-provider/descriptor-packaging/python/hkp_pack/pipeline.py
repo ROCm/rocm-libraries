@@ -22,6 +22,7 @@ from .rocke_compile import (
 )
 from .descriptors import (
     KPACK_DIR_NAME,
+    UHD_SHORT_DIR_PREFIX,
     canonical_id,
     _selected_entries,
     kdp_arch_matches,
@@ -1607,22 +1608,31 @@ def compile_intermediate(
             )
         )
 
+    uhd_rel_dirs = _assign_uhd_packed_rel_dirs(flat.generics())
     for generic in flat.generics():
+        dest_rel_dir = uhd_rel_dirs.get(canonical_id(generic.id), generic.rel_dir)
         _write_bytes_at(
             inter_arch_dir,
-            generic.rel_dir,
+            dest_rel_dir,
             generic.path.name,
             generic.path.read_bytes(),
         )
 
     # Sidecars are copied unpruned like their generics; pruning happens in pack_arch.
-    for sidecar in flat.sidecars_for(flat.generics()):
-        _write_bytes_at(
-            inter_arch_dir,
-            sidecar.rel_dir,
-            sidecar.name,
-            sidecar.source.read_bytes(),
-        )
+    for generic in flat.generics():
+        dest_rel_dir = uhd_rel_dirs.get(canonical_id(generic.id), generic.rel_dir)
+        for sidecar in generic.sidecars:
+            subpath = (
+                sidecar.rel_dir.relative_to(generic.rel_dir)
+                if generic.rel_dir != Path(".")
+                else sidecar.rel_dir
+            )
+            _write_bytes_at(
+                inter_arch_dir,
+                dest_rel_dir / subpath,
+                sidecar.name,
+                sidecar.source.read_bytes(),
+            )
 
     origins.stable()
     return IntermediateArch(
@@ -1931,6 +1941,77 @@ def _check_launch_sets(flat, inter):
             )
 
 
+_UHD_SHORT_ID_LEN = 8
+_UHD_FLATTEN_MIN_REL_PATH_LEN = 48
+
+
+def _uhd_short_id_digest(uhd_id: str) -> str:
+    return hashlib.sha256(canonical_id(uhd_id).encode("utf-8")).hexdigest()
+
+
+def _uhd_max_packed_rel_path_len(generic) -> int:
+    lengths = [len((generic.rel_dir / generic.path.name).as_posix())]
+    for sidecar in getattr(generic, "sidecars", ()):
+        lengths.append(len((sidecar.rel_dir / sidecar.name).as_posix()))
+    return max(lengths)
+
+
+def _needs_uhd_short_dir(generic) -> bool:
+    return (
+        generic.type == "uhd"
+        and _uhd_max_packed_rel_path_len(generic) > _UHD_FLATTEN_MIN_REL_PATH_LEN
+    )
+
+
+def _assign_uhd_packed_rel_dirs(generics) -> dict[str, Path]:
+    """Map long-path UHD canonical IDs to short `h/<short_id>` dirs.
+
+    Shallow UHDs (`_uhd_max_packed_rel_path_len(g) <= _UHD_FLATTEN_MIN_REL_PATH_LEN`,
+    including root-level UHDs) keep their authored relative directory. UHDs whose
+    descriptor or sidecar relative path exceeds the threshold move side-by-side under
+    `h/<short_id>/` so packed paths stay well below Windows MAX_PATH without rewriting
+    `modelArtifactPath`.
+    """
+    generics = list(generics)
+    nested_uhds = sorted(
+        (g for g in generics if _needs_uhd_short_dir(g)),
+        key=lambda g: (canonical_id(g.id), g.rel_dir.as_posix(), g.path.name),
+    )
+    used_dirs: set[Path] = set()
+    for g in generics:
+        if not _needs_uhd_short_dir(g):
+            reserved_paths = [g.rel_dir, g.rel_dir / g.path.name]
+            for sidecar in getattr(g, "sidecars", ()):
+                reserved_paths.append(sidecar.rel_dir)
+                reserved_paths.append(sidecar.rel_dir / sidecar.name)
+            for reserved in reserved_paths:
+                used_dirs.add(reserved)
+                for parent in reserved.parents:
+                    if parent != Path("."):
+                        used_dirs.add(parent)
+    mapping: dict[str, Path] = {}
+    for generic in nested_uhds:
+        cid = canonical_id(generic.id)
+        digest = _uhd_short_id_digest(cid)
+        candidate = None
+        for length in range(_UHD_SHORT_ID_LEN, len(digest) + 1):
+            rel = Path(UHD_SHORT_DIR_PREFIX) / digest[:length]
+            if rel not in used_dirs:
+                candidate = rel
+                break
+        if candidate is None:
+            suffix = 2
+            while True:
+                rel = Path(UHD_SHORT_DIR_PREFIX) / f"{digest}_{suffix}"
+                if rel not in used_dirs:
+                    candidate = rel
+                    break
+                suffix += 1
+        used_dirs.add(candidate)
+        mapping[cid] = candidate
+    return mapping
+
+
 def pack_arch(
     flat,
     inter,
@@ -2179,23 +2260,32 @@ def pack_arch(
         for generic in flat.generics()
         if canonical_id(generic.id) in prune_result.reachable_generic_ids
     ]
+    uhd_rel_dirs = _assign_uhd_packed_rel_dirs(flat.generics())
     for generic in surviving_generics:
+        dest_rel_dir = uhd_rel_dirs.get(canonical_id(generic.id), generic.rel_dir)
         _write_bytes_at(
             out_arch_dir,
-            generic.rel_dir,
+            dest_rel_dir,
             generic.path.name,
             generic.path.read_bytes(),
         )
 
     # Derived from the surviving descriptors: reachable_generic_ids holds ids only, so a
     # sidecar's fate is exactly its descriptor's.
-    for sidecar in flat.sidecars_for(surviving_generics):
-        _write_bytes_at(
-            out_arch_dir,
-            sidecar.rel_dir,
-            sidecar.name,
-            sidecar.source.read_bytes(),
-        )
+    for generic in surviving_generics:
+        dest_rel_dir = uhd_rel_dirs.get(canonical_id(generic.id), generic.rel_dir)
+        for sidecar in generic.sidecars:
+            subpath = (
+                sidecar.rel_dir.relative_to(generic.rel_dir)
+                if generic.rel_dir != Path(".")
+                else sidecar.rel_dir
+            )
+            _write_bytes_at(
+                out_arch_dir,
+                dest_rel_dir / subpath,
+                sidecar.name,
+                sidecar.source.read_bytes(),
+            )
 
     return ArchResult(arch=arch, out_dir=out_arch_dir, kpack_path=kpack_path)
 

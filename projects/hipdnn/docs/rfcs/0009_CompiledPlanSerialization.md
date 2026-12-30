@@ -215,17 +215,24 @@ are in `dnn-providers/hip-kernel-provider/src/core/PluginSerialization.cpp`.
 ### Supported Engines
 
 An ingestor engine supports serialization when each launch of each kernel in its descriptor set is a
-kpack code object. Each dispatch handler of the set must also report `supportsSaving()`. A set with a
-multi-launch kernel (RFC 0017 §15.1) also needs a handler that reports `supportsSavingAllLaunches()`
-(see [Save Rules](#save-rules)). The provider calculates this from the descriptor set and its dispatch
-handlers. A supported engine reports the behavior note
-`HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION`. The other engines of the provider do not
-report this note.
+kpack code object and either:
 
-The rule is the same for an engine that declares slots (RFC 0021): it applies to the kernels and
-handlers of every slot. The plan of a slotted engine is a slot program, and the save hook saves it as a
-multi-kernel plan (see [Multi-Kernel Plans](#multi-kernel-plans)). A benchmarking slot program saves
-after its first execute and holds the program that execute served.
+1. Each dispatch handler of the set reports `supportsSaving()`, and any multi-launch kernel
+   (RFC 0017 §15.1) has a handler that reports `supportsSavingAllLaunches()` (see
+   [Save Rules](#save-rules)); or
+2. For a slotted engine (RFC 0021), every slot's dispatch handler implements
+   `ISlottedDispatchSerialization` (see [Graph-Aware Slot Programs](#graph-aware-slot-programs)).
+
+The provider calculates this from the descriptor set and its dispatch handlers. A supported engine
+reports the behavior note `HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION`. The other
+engines of the provider do not report this note.
+
+The plan of a slotted engine is a slot program, and the save hook saves it as a multi-kernel plan
+(see [Multi-Kernel Plans](#multi-kernel-plans)), or as a graph-aware slot program (see
+[Graph-Aware Slot Programs](#graph-aware-slot-programs)) when all stages implement
+`ISlottedDispatchSerialization` and at least one stage cannot use the standalone multi-kernel launch
+contract. A benchmarking slot program saves after its first execute and holds the program that
+execute served.
 
 The save hook refuses a plan that no ingestor engine built. Such a plan has no ingestor plan to save.
 
@@ -238,14 +245,14 @@ offset  size  field
 0       4     marker: "HKIP"
 4       2     format_major: uint16
 6       2     format_minor: uint16
-8       2     kind: uint16 (1 = single-kernel plan, 2 = multi-kernel plan)
+8       2     kind: uint16 (1 = single-kernel plan, 2 = multi-kernel plan, 3 = graph-aware slot program)
 10      2     header_size: uint16
 12      4     reserved: zero
 16      32    body_sha256: SHA-256 of the body
 ```
 
 The body starts at `header_size`. The body is a FlatBuffer. The file identifier is `HKSP` for a kind 1
-body and `HKMP` for a kind 2 body, and each kind has its own root table. The schema is
+body, `HKMP` for a kind 2 body, and `HKSL` for a kind 3 body, and each kind has its own root table. The schema is
 `dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/serialization/ingestor_plan.fbs`.
 The body of a kind 1 plan contains this data:
 
@@ -322,17 +329,51 @@ A re-save describes the kernel of the loaded plan, with its original provider ve
 versions. A newer kernel in an upgraded provider never enters a re-save. `from_binary(bytes)`
 without a handle loads only the graph. Build the plan from that graph, then save it.
 
+### Graph-Aware Slot Programs
+
+A slot program whose stages all implement `ISlottedDispatchSerialization` is saved as kind 3
+(`SLOT_PROGRAM`) when at least one stage cannot be represented by the standalone kind 2 launch
+contract (either `saveLaunchInputs` returns empty, or the kernel defines `sources` and the handler
+does not report `supportsSavingAllLaunches()`). Standard slotted programs whose stages all support
+the standalone contract stay kind 2 (`HKMP`).
+
+The body of a kind 3 plan has its own root table, `SlotProgram`, with the file identifier `HKSL`. It
+contains this data:
+
+- `graph`: the embedded, verified serialized hipDNN FlatBuffer operation graph (`[ubyte]`,
+  `force_align: 8`). The graph supplies tensor layouts, tensor UIDs, and runtime pass-by-value
+  metadata when the slot handlers rebuild their prepared dispatches; selected kernel images are
+  restored directly and are not reranked.
+- `aligned_shared_bytes` and `workspace_bytes`: the aligned shared workspace region and the total
+  workspace size of the plan, both required, with `aligned_shared_bytes <= workspace_bytes`. As with
+  kind 2, `workspace_bytes` is the workspace size of the served `SlotProgramPlan`, not an enclosing
+  benchmark.
+- `stages`: the ordered `SlotStage` entries. Each stage holds its non-empty unique slot `name`,
+  `kernel_descriptor_id`, `dispatch_data`, `scratch_bytes` (required, at most
+  `workspace_bytes - aligned_shared_bytes`), and non-empty `launches`. Each `SlotLaunch` holds a
+  unique launch `name` (empty only when the stage launches one kernel, non-empty when the stage
+  launches several) and a `KernelImage`.
+- `provider_version`: for diagnostics only.
+
+`SlotProgram` has no `runtime_pass_by_value_uids` field and does not run load check 10. Because
+each stage's `ISlottedDispatchSerialization::restoreSlot()` receives a `MatchContext` constructed
+from the embedded verified `graph`, the dispatch handler re-derives every tensor UID and
+pass-by-value binding directly from that graph rather than reconciling a separate UID list after
+restore. During restore, each handler also computes `alignedSharedBytes(context)` from the embedded
+graph and refuses the load (`NOT_APPLICABLE`) if it disagrees with the saved `aligned_shared_bytes`.
+
 ### Versioning
 
-The current format version is 1.1. The minor version of a payload depends on its kind. A kind 1
-payload carries 1.0, and a kind 2 payload carries 1.1. A reader reads a payload when these conditions
-are true:
+The current format version is 1.2. The minor version of a payload depends on its kind. A kind 1
+payload carries 1.0, a kind 2 payload carries 1.1, and a kind 3 payload carries 1.2. A reader reads a
+payload when these conditions are true:
 
 - The major version of the payload is equal to the major version of the reader.
 - The minor version of the payload is not more than the minor version of the reader.
 
-Thus a 1.0 reader refuses a 1.1 payload, which is a kind 2 payload, and a 1.1 reader reads a 1.0
-payload. A 1.0 reader keeps loading the kind 1 payloads that a newer provider saves.
+Thus a 1.0 reader refuses 1.1 and 1.2 payloads, a 1.1 reader refuses a 1.2 payload (kind 3), and a
+1.2 reader reads 1.0, 1.1, and 1.2 payloads. Older readers keep loading the lower-kind payloads that
+a newer provider saves.
 
 A new minor version can make only these changes to the schema:
 
@@ -393,12 +434,13 @@ first check that fails stops the load.
 1. The payload holds the fixed header fields (`INVALID_VALUE`).
 2. The marker is `HKIP` (`INVALID_VALUE`).
 3. The provider reads the format version (`NOT_APPLICABLE`).
-4. The plan kind is known: 1 or 2 (`NOT_APPLICABLE`).
+4. The plan kind is known: 1, 2, or 3, and for kind 3 the header minor version is at least `2`
+   (`NOT_APPLICABLE`).
 5. The header size is valid for the payload (`INVALID_VALUE`).
 6. The body size is in the FlatBuffers limits (`INVALID_VALUE`).
 7. The SHA-256 of the body is equal to the header value (`INVALID_VALUE`).
 8. The FlatBuffers verifier accepts the body, and the body has the identifier of its kind: `HKSP`
-   for kind 1, `HKMP` for kind 2 (`INVALID_VALUE`).
+   for kind 1, `HKMP` for kind 2, `HKSL` for kind 3 (`INVALID_VALUE`).
 9. The workspace size and the source kind are valid. The kernel SHA-256 text is valid and matches
    the code object. The launch values are valid. Each of these refusals is `INVALID_VALUE`.
 10. The user-supplied runtime pass-by-value UIDs that the payload lists are exactly the UIDs that
@@ -423,6 +465,17 @@ refuses a stage with no kernel, a launch name that occurs twice in a stage, a co
 is out of range, a missing workspace size, and a shared size above the total (`INVALID_VALUE`). Check
 10 compares against the handlers of all stages. The provider makes check 10 after it restores the
 handlers, because the restored dispatches report the UIDs that they bind.
+
+For a kind 3 (`SLOT_PROGRAM`) plan, check 9 (`INVALID_VALUE`) verifies `aligned_shared_bytes`,
+`workspace_bytes` (`aligned_shared_bytes <= workspace_bytes`), non-empty `graph` and `stages`,
+validity of the embedded FlatBuffer `graph`, non-empty unique stage names, `scratch_bytes`
+(`scratch_bytes <= workspace_bytes - aligned_shared_bytes`), non-empty `launches` per stage, unique
+launch names (and non-empty whenever a stage has more than one launch), valid launch values, and each
+launch's `KernelImage` source kind and SHA-256 digest. Check 10 does not apply to kind 3 because the
+embedded graph replaces `runtime_pass_by_value_uids`. Structural checks (check 9) run before GPU
+target compatibility (check 11, `NOT_APPLICABLE`) across all stages and launches, which runs before
+`DispatchRegistry` resolution, `ISlottedDispatchSerialization` checks, `alignedSharedBytes(context)`
+agreement, and `restoreSlot()` (checks 12–16, `NOT_APPLICABLE`).
 
 A load trusts the payload to be the output of a live plan. The launch value readers range-check the
 saved values, but they do not apply again the per-operand layout rules (for example the 32-bit slab
@@ -461,6 +514,11 @@ this order:
 4. A kernel with sources whose dispatch handler does not report its launches.
 5. A kernel with a source kind other than kpack.
 6. A plan whose dispatch handler does not support save.
+
+Kind 3 (`SLOT_PROGRAM`) capture additionally requires that the slot program has a saved graph,
+enforces Save Rule 5 (serializable source kind) on every captured launch, requires each stage's saved
+`dispatchSymbol` to resolve to its handler in `DispatchRegistry` (`NOT_APPLICABLE`), and rejects
+empty launch names in multi-launch stages (`HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR`).
 
 A dispatch handler opts in to saving all launches with three parts:
 
@@ -577,7 +635,8 @@ first version could include plugin name, plugin version, and engine ID compatibi
 
 ## Non-Goals
 
-- Serialize the hipDNN operation graph as part of compiled-plan serialization.
+- Serialize the hipDNN operation graph as a generic envelope requirement across all compiled-plan
+  formats (only kind 3 `SLOT_PROGRAM` embeds the graph inside its plugin payload).
 - Require graph-executor semantics from all backends.
 - Define a common plugin payload schema.
 - Rebuild from a source graph when direct compiled-plan deserialization fails.

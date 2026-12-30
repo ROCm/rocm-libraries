@@ -109,20 +109,22 @@ def _codegen_kernel(plr=1, mx=True, mi=_MI_8X4, extra=None, debug=None, dual=Non
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
     from tensilelite.Common.Types import DebugConfig
     import rocisa
+    from rocisa_test_state import preserve_rocisa_kernel_state
 
     kernels = generateKernelObjectsFromSolutions([sol])
     kwa = KernelWriterAssembly(asm, DebugConfig(**(debug or {})))
-    for kernel in kernels:
-        ri = rocisa.rocIsa.getInstance()
-        ri.init(tuple(kernel["ISA"]), shutil.which(cxx))
-        ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
-        kernel["BaseName"] = "dual_period_probe"
-        try:
-            kernel.duplicate = False
-        except Exception:
-            pass
-        return processKernelSource(
-            kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
+    with preserve_rocisa_kernel_state():
+        for kernel in kernels:
+            ri = rocisa.rocIsa.getInstance()
+            ri.init(tuple(kernel["ISA"]), shutil.which(cxx))
+            ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
+            kernel["BaseName"] = "dual_period_probe"
+            try:
+                kernel.duplicate = False
+            except Exception:
+                pass
+            return processKernelSource(
+                kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
     pytest.skip("no kernel object generated")
 
 

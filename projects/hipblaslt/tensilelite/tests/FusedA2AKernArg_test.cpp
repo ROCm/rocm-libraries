@@ -80,3 +80,17 @@ TEST(FusedA2AKernArg, ScalarsFollowCounterInLayoutOrder)
         EXPECT_TRUE(it == KernelArguments::const_iterator(args, name)) << name;
     }
 }
+
+TEST(FusedA2AKernArg, AmTilesShiftsByLog2OfMt0)
+{
+    EXPECT_EQ(fusedA2AAmTiles(2048, 256), 8u);
+    EXPECT_EQ(fusedA2AAmTiles(255, 256), 0u);
+    EXPECT_EQ(fusedA2AAmTiles(256, 256), 1u);
+    EXPECT_EQ(fusedA2AAmTiles(7, 1), 7u);
+}
+
+TEST(FusedA2AKernArg, AmTilesRejectsMt0ThatIsNotAPowerOfTwo)
+{
+    EXPECT_THROW(fusedA2AAmTiles(2048, 0), std::runtime_error);
+    EXPECT_THROW(fusedA2AAmTiles(2048, 192), std::runtime_error);
+}

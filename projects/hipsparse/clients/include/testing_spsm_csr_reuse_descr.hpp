@@ -45,11 +45,6 @@
 
 using namespace hipsparse_test;
 
-template <typename I, typename J, typename T>
-void testing_spsm_csr_reuse_descr_bad_arg(const Arguments& argus)
-{
-}
-
 // Exercises the per-call bufferSize / per-call buffer-allocation pattern for a
 // single (transA, fill mode, diagonal type, algorithm) configuration: set the
 // fill-mode / diagonal-type attributes on the shared sparse-matrix descriptor,

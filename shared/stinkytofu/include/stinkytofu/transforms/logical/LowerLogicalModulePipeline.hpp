@@ -24,6 +24,7 @@
 
 #include <array>
 #include <memory>
+#include <string>
 
 #include "stinkytofu/Export.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
@@ -61,8 +62,24 @@ struct GemmTileConfig;
  *               in another VGPR MSB bank needs its own encoding offset. Leaving
  *               this defaulted keeps the pre-MSB behaviour (no re-encoding).
  */
+/// @param removeDupAssign When true (rocisa's default; false only for
+///        ActivationType=="all"), run the Step-B logical-IR-migration dedup of
+///        duplicate s_mov_b32 assignments carried in by logical leaves. Mirrors
+///        rocIsaPassOption::removeDupAssign so the logical path matches the
+///        native rocisa path kernel-for-kernel.
+/// @param mxScaleInterleavePlan Serialized MXScaleVgprInterleave plan
+///        ("<base>=<pieceSize>;..." per interleaved MXS scale block, from
+///        KernelWriter._mxsInterleavePlan). Empty = not an interleave kernel; the
+///        remap pass is a no-op. On an interleave kernel it rewrites every MXS
+///        scale operand that an eager logical leaf carried in (symbolic name
+///        "vgprValuMXS<tc>_X*_I*+<off>") to its piece symbol "..._P<k>+<local>",
+///        reproducing KernelWriter.remapMXScaleInterleave for the leaf path (the
+///        non-leaf / lazy rocisa path is still remapped in Python before
+///        conversion, so those operands already read "..._P<k>" and are skipped).
 STINKYTOFU_EXPORT void runLogicalLoweringPipeline(Function& func, const GemmTileConfig& config,
-                                                  const AsmCapsConfig& caps = {});
+                                                  const AsmCapsConfig& caps = {},
+                                                  bool removeDupAssign = true,
+                                                  const std::string& mxScaleInterleavePlan = "");
 
 /**
  * @brief One-shot helper: build a StinkyAsmModule from a Python-side
@@ -76,15 +93,11 @@ STINKYTOFU_EXPORT void runLogicalLoweringPipeline(Function& func, const GemmTile
  *
  * Steps performed internally:
  *  1. Construct a fresh StinkyAsmModule (which already owns an "entry" block).
- *  2. Append entry instructions to the entry block and callable ranges to
- *     separate callable Functions, leaving placement markers in the entry.
+ *  2. Copy instructions into the entry block or separate callable Functions,
+ *     leaving callable placement markers in the entry.
  *  3. Run @c runLogicalLoweringPipeline() on every Function.
- *  4. Detach any LogicalInstruction nodes whose lifetime is owned by Python
- *     (so the C++ IRList does not delete them when the StinkyAsmModule dies).
  *
- * The caller must keep @p module alive for as long as the returned
- * StinkyAsmModule is in use, mirroring the lifetime contract of
- * @c PyLogicalFunction.
+ * The source module is not modified and need not outlive the returned module.
  *
  * @param module        Source PyLogicalModule (Python-side high-level IR).
  * @param arch          Target GPU architecture [major, minor, stepping].

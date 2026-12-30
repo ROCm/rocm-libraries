@@ -9,8 +9,6 @@ for ArchAccUnifiedRegs ISAs (gfx90a/gfx942/gfx950).
 
 import ast
 import inspect
-import os
-import shutil
 import textwrap
 from math import ceil
 from types import SimpleNamespace
@@ -24,6 +22,7 @@ pytestmark = pytest.mark.unit
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 from tensilelite.SolutionStructs import Solution
 from rocisa import rocIsa
+from toolchain_test_helpers import cxx_compiler
 
 
 # ---------------------------------------------------------------------------
@@ -33,13 +32,7 @@ from rocisa import rocIsa
 def _init_rocisa(isa):
     """Initialize rocisa singleton for the given ISA tuple."""
     ri = rocIsa.getInstance()
-    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
-    search_path = os.pathsep.join([
-        os.path.join(rocm_path, "bin"),
-        os.path.join(rocm_path, "lib", "llvm", "bin"),
-    ])
-    asmpath = shutil.which("amdclang++", path=search_path) or "/usr/bin/amdclang++"
-    ri.init(isa, asmpath)
+    ri.init(isa, cxx_compiler())
     ri.setKernel(isa, 64)
     return ri
 

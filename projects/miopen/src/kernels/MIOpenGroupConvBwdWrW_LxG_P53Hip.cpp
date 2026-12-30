@@ -216,7 +216,16 @@ using uint = unsigned int;
 #define MLO_IN_LCL_WIDTH (MLO_N_IN_HORIZ_READS * MLO_READ_UNIT + 2 * MLO_FILTER_PAD0)
 #define MLO_IN_LCL_HEIGHT MLO_IN_VERT_READS
 #define MLO_IN_LCL_SZ (MLO_IN_LCL_WIDTH * MLO_IN_LCL_HEIGHT)
-#define MLO_TOTAL_IN_LCL_SZ (MLO_N_LCL_BATCHS * MLO_N_LCL_IN_MAPS * MLO_IN_LCL_SZ)
+// The last span of a row can read past its end. Those values are multiplied by zero, so they
+// must be finite: reserve and zero them too.
+#define MLO_IN_LCL_ROW_READS (MLO_N_OUT_HORIZ_PIX_READS + MLO_FILTER_SIZE0 - 1)
+#if MLO_IN_LCL_ROW_READS > MLO_IN_LCL_WIDTH
+#define MLO_IN_LCL_TAIL (MLO_IN_LCL_ROW_READS - MLO_IN_LCL_WIDTH)
+#else
+#define MLO_IN_LCL_TAIL 0
+#endif
+
+#define MLO_TOTAL_IN_LCL_SZ (MLO_N_LCL_BATCHS * MLO_N_LCL_IN_MAPS * MLO_IN_LCL_SZ + MLO_IN_LCL_TAIL)
 
 #define MLO_WEI_LCL_SZ (MLO_GRP_SZ * MLO_FILTER_SIZE0)
 #if MLO_TOTAL_IN_LCL_SZ > MLO_WEI_LCL_SZ
@@ -226,7 +235,7 @@ using uint = unsigned int;
 #endif
 
 // if to read all of the number of MLO_N_LCL_IN_MAPS input channel or not
-#define MLO_READ_PARTIAL_N_LCL_IN_MAPS (MLO_N_INPUTS % MLO_N_LCL_IN_MAPS != 0)
+#define MLO_READ_PARTIAL_N_LCL_IN_MAPS (MLO_N_INPUTS_PER_GROUP % MLO_N_LCL_IN_MAPS != 0)
 
 /*
         group cooperative read
@@ -406,13 +415,15 @@ __device__ static inline void spanReadingOutput(int spn,
 {
     int pvt_off           = k * MLO_IN_TILE0 * MLO_FILTER_SIZE1 + j * MLO_IN_TILE0;
     const FLOAT* top_df_p = &top_df[top_df_off];
+    // Select instead of multiplying by the mask: in fp16 on gfx10 the product can abort the
+    // compiler with "LLVM ERROR: Cannot select: f32 = Constant<-1>".
 #if MLO_OUT_N_PIXS_OFF > 0
     if(spn == MLO_N_SPANS_PER_SCAN - 1)
     {
         uint i = 0;
         for(; i < MLO_OUT_N_PIXS_OFF; ++i)
         {
-            top_dat[pvt_off + i] = top_df_p[i] * mask;
+            top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
         }
         for(; i < MLO_IN_TILE0; ++i)
         {
@@ -426,7 +437,7 @@ __device__ static inline void spanReadingOutput(int spn,
     {
         for(uint i = 0; i < MLO_IN_TILE0; ++i)
         {
-            top_dat[pvt_off + i] = top_df_p[i] * mask;
+            top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
         }
     }
 }
@@ -492,9 +503,10 @@ extern "C" __global__ void __launch_bounds__((MLO_GRP_SZ0) * (MLO_GRP_SZ1) * (ML
     uint wc_idx = c_idx_base * MLO_N_LCL_IN_MAPS;
 
 #if MLO_READ_PARTIAL_N_LCL_IN_MAPS
-    uint n_in_map_reads = MLO_N_INPUTS >= c_idx + MLO_N_LCL_IN_MAPS
+    // The last tile of each group stops at the end of its group.
+    uint n_in_map_reads = MLO_N_INPUTS_PER_GROUP >= wc_idx + MLO_N_LCL_IN_MAPS
                               ? MLO_N_LCL_IN_MAPS
-                              : (MLO_N_INPUTS >= c_idx ? MLO_N_INPUTS - c_idx : 0);
+                              : MLO_N_INPUTS_PER_GROUP - wc_idx;
 #else
     uint n_in_map_reads = MLO_N_LCL_IN_MAPS;
 #endif
@@ -616,7 +628,8 @@ extern "C" __global__ void __launch_bounds__((MLO_GRP_SZ0) * (MLO_GRP_SZ1) * (ML
                 uint top_df_off = gbl_out_scan_off + k * MLO_OUT_STACKS * MLO_OUT_CHANNEL_STRIDE;
                 FLOAT mask      = 1;
 
-#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT || MLO_FILTER_SIZE1 - 1 > MLO_OUT_HEIGHT
+#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT || MLO_FILTER_SIZE1 - 1 > MLO_OUT_HEIGHT || \
+    MLO_IN_N_VERT_LOOPS > 1
                 top_df_off = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? top_df_off : 0;
                 mask       = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? 1 : 0;
 #endif
@@ -654,7 +667,7 @@ extern "C" __global__ void __launch_bounds__((MLO_GRP_SZ0) * (MLO_GRP_SZ1) * (ML
                         gbl_out_scan_off + k * MLO_OUT_STACKS * MLO_OUT_CHANNEL_STRIDE;
                     FLOAT mask = 1;
 
-#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT
+#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT || MLO_IN_N_VERT_LOOPS > 1
                     top_df_off = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? top_df_off : 0;
                     mask       = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? 1 : 0;
 #endif

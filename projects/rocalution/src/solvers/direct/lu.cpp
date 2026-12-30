@@ -87,6 +87,13 @@ namespace rocalution
         assert(this->op_->GetM() == this->op_->GetN());
         assert(this->op_->GetM() > 0);
 
+        // LocalMatrix::LUFactorize() skips matrices without stored entries.
+        if(this->op_->GetNnz() == 0)
+        {
+            LOG_INFO("LU factorization without pivoting: zero pivot in column 0");
+            FATAL_ERROR(__FILE__, __LINE__);
+        }
+
         this->lu_.CloneFrom(*this->op_);
         this->lu_.LUFactorize();
         DISPATCH_OPERATOR_ANALYSE_STRATEGY(this->solver_descr_, this->lu_, LUAnalyse);
