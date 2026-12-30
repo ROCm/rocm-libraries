@@ -2424,6 +2424,36 @@ namespace rocisa
         }
     };
 
+    // Non-returning global_atomic_add_u32 vaddr, vdata, saddr: it completes on STOREcnt, so StinkyTofu
+    // handles it as a global store. No temporal hint: an atomic reads TH_NT as TH_ATOMIC_RETURN.
+    struct GlobalAtomicAddU32SaddrNoRet : public GLOBALStoreInstruction
+    {
+        GlobalAtomicAddU32SaddrNoRet(const std::shared_ptr<RegisterContainer>& vaddr,
+                                     const std::shared_ptr<RegisterContainer>& data,
+                                     const std::shared_ptr<RegisterContainer>& saddr,
+                                     std::optional<GLOBALModifiers> modifier = std::nullopt,
+                                     const std::string&             comment  = "")
+            : GLOBALStoreInstruction(InstType::INST_B32, vaddr, data, saddr, modifier, comment)
+        {
+            setInst("global_atomic_add_u32");
+        }
+
+        GlobalAtomicAddU32SaddrNoRet(const GlobalAtomicAddU32SaddrNoRet& other)
+            : GLOBALStoreInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<GlobalAtomicAddU32SaddrNoRet>(*this);
+        }
+
+        std::string typeConvert() const override
+        {
+            return "";
+        }
+    };
+
     struct GlobalStoreB8 : public GLOBALStoreInstruction
     {
         GlobalStoreB8(const std::shared_ptr<RegisterContainer>& vaddr,

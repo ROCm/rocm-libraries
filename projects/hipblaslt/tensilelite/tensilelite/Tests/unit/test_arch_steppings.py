@@ -684,8 +684,9 @@ def test_sk_multicast_loads_forced_off_on_gfx1250_strict(
 def test_kernel_names_identical_across_steppings(
     _gp_gfx1250, gfx1250_iim, gfx1250_strict_iim, capsys
 ):
-    v1, _ = _derive(gfx1250_iim, capsys, MULTICAST_MI, ClusterDim=[2, 1])
-    v0, _ = _derive(gfx1250_strict_iim, capsys, MULTICAST_MI, ClusterDim=[2, 1])
+    # PrefetchGL2Write names the kernels it changes, and its auto is off on gfx1250-strict.
+    v1, _ = _derive(gfx1250_iim, capsys, MULTICAST_MI, ClusterDim=[2, 1], PrefetchGL2Write=0)
+    v0, _ = _derive(gfx1250_strict_iim, capsys, MULTICAST_MI, ClusterDim=[2, 1], PrefetchGL2Write=0)
     assert v1.get("Valid") is True and v0.get("Valid") is True
     # Derived state genuinely differs, so this is not a vacuous comparison.
     assert v1["Multicast"] != v0["Multicast"]

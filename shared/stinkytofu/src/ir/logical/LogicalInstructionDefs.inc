@@ -2630,6 +2630,16 @@
              false,
              "IF_GLOBALStore"},
 
+                                    {"GlobalAtomicAddU32SaddrNoRet",
+             "GlobalAtomicAddU32SaddrNoRet",
+             3,
+             false,
+             "Memory Arithmetic",
+             false,
+             false,
+             false,
+             "IF_GLOBALStore"},
+
                                     {"FlatAtomicDecU32",
              "FlatAtomicDecU32",
              2,

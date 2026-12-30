@@ -292,6 +292,7 @@
       'PrefetchGL2Entry',
       'PrefetchGL2Inc64Bit',
       'PrefetchGL2SAddr',
+      'PrefetchGL2Write',
       'PrefetchGlobalRead',
       'PrefetchLocalRead',
       'PrefetchLocalReadA',

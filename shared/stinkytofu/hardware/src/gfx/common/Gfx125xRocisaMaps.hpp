@@ -165,6 +165,7 @@ inline void setRocisaToArchMap(GpuArch& registry) {
         {"GlobalAtomicIncU32Saddr", "global_atomic_inc_u32"},
         {"GlobalAtomicCmpswapB64Saddr", "global_atomic_cmpswap_b64"},
         {"GlobalAtomicMaxU64Saddr", "global_atomic_max_u64"},
+        {"GlobalAtomicAddU32SaddrNoRet", "global_atomic_add_u32"},
         {"DSLoadU8", "ds_load_u8"},
         {"DSLoadU16", "ds_load_u16"},
         {"DSLoadD16HIU8", "ds_load_u8_d16_hi"},

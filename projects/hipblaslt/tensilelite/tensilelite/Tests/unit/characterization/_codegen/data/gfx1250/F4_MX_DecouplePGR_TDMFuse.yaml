@@ -304,6 +304,7 @@
     PackedC0IndicesX: [0]
     PackedC1IdxChars: [J]
     PackedC1IndicesX: [1]
+    PrefetchGL2Write: 0
     PrefetchGlobalRead: 1
     PrefetchGlobalReadA: 2
     PrefetchGlobalReadB: 1
