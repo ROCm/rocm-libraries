@@ -744,7 +744,11 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
             "h0": asm_s(
                 b.select(ctx["valid"], b.sub(ctx["h0"], ci(PAD)), ci(-(1 << 20)))
             ),
-            "off": asm_s(b.add(b.mul(b.add(ctx["dp"], z), pln_a), cb)),
+            # wave-uniform, but LLVM 24 may compute it in a VGPR, which the "s"
+            # operand of asm_s rejects
+            "off": asm_s(
+                b.readfirstlane(b.add(b.mul(b.add(ctx["dp"], z), pln_a), cb))
+            ),
             "lds": asm_s(b.add(lds_base, buf)),
         }
         if C32:
