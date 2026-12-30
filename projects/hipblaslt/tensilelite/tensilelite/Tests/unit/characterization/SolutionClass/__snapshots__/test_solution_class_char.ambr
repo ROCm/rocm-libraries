@@ -394,6 +394,7 @@
       'WmmaFactorK',
       'WmmaFactorM',
       'WmmaFactorN',
+      'WmmaHiPrec',
       'WmmaInnerOrder',
       'WmmaOuterOrder',
       'WorkAssignment',

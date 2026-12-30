@@ -1,0 +1,51 @@
+---
+# Contractions that flatten to one GEMM with transposes: K stride-1 in A, in B or in both, or N
+# stride-1 in D (canonical: A[M, K] B[N, K] D[M, N], first mode stride-1).
+# Each Lengths entry is paired with the Modes entry at the same position (A, B, C/D; first
+# mode stride-1). Comments give each problem as C-A-B index strings.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+Algorithm Types:
+  - HIPTENSOR_ALGO_DEFAULT
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY]
+Worksize Prefs:
+  - HIPTENSOR_WORKSPACE_DEFAULT
+Alphas:
+  - [1]
+Betas:
+  - [1]
+Lengths:
+  # A k-fastest: ab-ca-bc
+  - [[2048, 2048], [2048, 2048], [2048, 2048]]
+  # B k-fastest: ab-ac-cb
+  - [[2048, 2048], [2048, 2048], [2048, 2048]]
+  # A and B k-fastest: ab-ca-cb
+  - [[2048, 2048], [2048, 2048], [2048, 2048]]
+  # D n-fastest: ba-ac-bc
+  - [[2048, 2048], [2048, 2048], [2048, 2048]]
+  # A k-fastest, 2 modes each: abcd-efab-cdef
+  - [[64, 32, 64, 32], [64, 32, 64, 32], [64, 32, 64, 32]]
+  # B k-fastest, 2 modes each: abcd-abef-efcd
+  - [[64, 32, 64, 32], [64, 32, 64, 32], [64, 32, 64, 32]]
+  # A and B k-fastest, D n-fastest, 2 modes each: cdab-efab-efcd
+  - [[64, 32, 64, 32], [64, 32, 64, 32], [64, 32, 64, 32]]
+  # D n-fastest, 2 modes each: cdab-abef-cdef
+  - [[64, 32, 64, 32], [64, 32, 64, 32], [64, 32, 64, 32]]
+Strides:
+  - []
+Modes:
+  - [[2, 0], [1, 2], [0, 1]]
+  - [[0, 2], [2, 1], [0, 1]]
+  - [[2, 0], [2, 1], [0, 1]]
+  - [[1, 2], [0, 2], [0, 1]]
+  - [[4, 5, 0, 1], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[0, 1, 4, 5], [4, 5, 2, 3], [0, 1, 2, 3]]
+  - [[4, 5, 2, 3], [4, 5, 0, 1], [0, 1, 2, 3]]
+  - [[2, 3, 4, 5], [0, 1, 4, 5], [0, 1, 2, 3]]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...
