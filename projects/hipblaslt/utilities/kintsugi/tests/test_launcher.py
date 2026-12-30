@@ -18,6 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from ..schema import decode, encode
 from .cases import candidates, edit, predictions
 
@@ -38,6 +40,10 @@ NOT_INSTALLED = (
 # Third-party packages a module may need at import; the launcher itself needs none.
 OPTIONAL = {"numpy", "scipy", "yaml"}
 PLACES = {"${CMAKE_INSTALL_BINDIR}": "bin", "${CMAKE_INSTALL_DATADIR}": "share"}
+# A source in the build tree is a copy that configure_file writes, with the path from its
+# install directory to the package's in place of PLACEHOLDER.
+CONFIGURED = "${CMAKE_CURRENT_BINARY_DIR}/"
+PLACEHOLDER = "@HIPBLASLT_KINTSUGI_PACKAGE@"
 
 
 def install_rules():
@@ -54,12 +60,14 @@ def install_rules():
         words = [word.strip('"') for word in re.findall(r'"[^"]*"|\S+', block)]
         rule = {"kind": words.pop(0), "sources": [], "patterns": [], "excluded": []}
         assert rule["kind"] in ("PROGRAMS", "DIRECTORY", "FILES"), block
+        rule["configured"] = False
         while words[0] != "DESTINATION":
             source = words.pop(0)
-            assert source.startswith("${CMAKE_CURRENT_SOURCE_DIR}/"), block
+            assert source.startswith(("${CMAKE_CURRENT_SOURCE_DIR}/", CONFIGURED)), block
+            rule["configured"] |= source.startswith(CONFIGURED)
             rule["sources"].append(HIPBLASLT / source.partition("/")[2])
-        place, _, below = words[1].partition("/")
-        rule["destination"] = Path(PLACES[place]) / below
+        rule["place"], _, rule["below"] = words[1].partition("/")
+        assert rule["place"] in PLACES, block
         assert words[2] == "COMPONENT", block
         rule["component"] = words[3]
         words = words[4:]
@@ -77,17 +85,28 @@ def install_rules():
     return rules
 
 
-def install(prefix):
-    """Stage what ``cmake --install`` of the benchmarks component puts under ``prefix``."""
+def install(prefix, places=PLACES):
+    """Stage what ``cmake --install`` of the benchmarks component puts under ``prefix``.
+
+    ``places`` maps the install directories of programs and data to directories below
+    ``prefix``, bin and share by default. A configured source holds the path from its install
+    directory to the package's, as the configure step in the CMake source writes it.
+    """
     rules = install_rules()
     assert {rule["component"] for rule in rules} == {"benchmarks"}
     assert [rule["kind"] for rule in rules].count("PROGRAMS") == 1
+    package = prefix / places["${CMAKE_INSTALL_DATADIR}"] / "hipblaslt"
     for rule in rules:
-        target = prefix / rule["destination"]
+        target = prefix / places[rule["place"]] / rule["below"]
         target.mkdir(parents=True, exist_ok=True)
         for source in rule["sources"]:
             if rule["kind"] != "DIRECTORY":
                 shutil.copy(source, target / source.name)
+                if rule["configured"]:
+                    text = source.read_text(encoding="utf-8")
+                    assert text.count(PLACEHOLDER) == 1, source
+                    path = Path(os.path.relpath(package, target)).as_posix()
+                    (target / source.name).write_text(text.replace(PLACEHOLDER, path))
                 continue
             for path in source.rglob("*"):
                 parts = path.relative_to(source).parts
@@ -99,7 +118,7 @@ def install(prefix):
                     copy = target / source.name / path.relative_to(source)
                     copy.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(path, copy)
-    return prefix / "bin" / "hipblaslt-kintsugi"
+    return prefix / places["${CMAKE_INSTALL_BINDIR}"] / "hipblaslt-kintsugi"
 
 
 def test_installed_launcher_without_generator(tmp_path):
@@ -122,6 +141,67 @@ def test_installed_launcher_without_generator(tmp_path):
     result = run("structure", "--logic", "logic.yaml")
     assert result.returncode == 2
     assert "requires the TensileLite generator" in decode(result.stdout)["error"]
+
+
+def test_installed_launcher_in_other_install_directories(tmp_path):
+    """With CMAKE_INSTALL_BINDIR=libexec/hipblaslt and CMAKE_INSTALL_DATADIR=data, the
+    launcher finds the package that the same install puts in the data directory."""
+    places = {"${CMAKE_INSTALL_BINDIR}": "libexec/hipblaslt", "${CMAKE_INSTALL_DATADIR}": "data"}
+    launcher = install(tmp_path, places)
+    assert launcher == tmp_path / "libexec" / "hipblaslt" / "hipblaslt-kintsugi"
+    assert (tmp_path / "data" / "hipblaslt" / "kintsugi" / "cli.py").is_file()
+    plan = candidates(edit())
+    (tmp_path / "plan.json").write_bytes(encode(plan))
+    (tmp_path / "predictions.json").write_bytes(encode(predictions(plan)))
+    result = subprocess.run(
+        [sys.executable, "-ISB", launcher, "prioritize", "--candidates", "plan.json"]
+        + ["--predictions", "predictions.json", "--json"],
+        cwd=tmp_path,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert decode(result.stdout)["queue"] == [plan["edits"][0]["id"]]
+
+
+# Runs the configure step of the launcher in hipBLASLt's CMake source as a script, for one
+# pair of install directories, so that no project is configured.
+CONFIGURE = """
+set(CMAKE_CURRENT_SOURCE_DIR "{source}")
+set(CMAKE_CURRENT_BINARY_DIR "{binary}")
+set(CMAKE_INSTALL_FULL_BINDIR "/opt/rocm/{bindir}")
+set(CMAKE_INSTALL_FULL_DATADIR "/opt/rocm/{datadir}")
+{steps}
+"""
+
+
+@pytest.mark.parametrize("bindir, datadir", [("bin", "share"), ("libexec/hipblaslt", "data")])
+def test_cmake_writes_the_path_from_the_launcher_to_the_package(tmp_path, bindir, datadir):
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        pytest.skip("requires cmake")
+    text = re.sub(r"#[^\n]*", "", (HIPBLASLT / "CMakeLists.txt").read_text(encoding="utf-8"))
+    steps = re.findall(
+        r"file\(RELATIVE_PATH HIPBLASLT_KINTSUGI_PACKAGE[^)]*\)"
+        r"|configure_file\([^)]*/hipblaslt-kintsugi\"[^)]*\)",
+        text,
+    )
+    assert len(steps) == 2, steps
+    script = tmp_path / "configure.cmake"
+    build = tmp_path / "build"
+    script.write_text(
+        CONFIGURE.format(
+            source=HIPBLASLT.as_posix(),
+            binary=build.as_posix(),
+            bindir=bindir,
+            datadir=datadir,
+            steps="\n".join(steps),
+        )
+    )
+    process = subprocess.run([cmake, "-P", script], capture_output=True, timeout=300)
+    assert process.returncode == 0, process.stderr
+    written = (build / "utilities" / "kintsugi" / "hipblaslt-kintsugi").read_text(encoding="utf-8")
+    path = os.path.relpath(f"/opt/rocm/{datadir}/hipblaslt", f"/opt/rocm/{bindir}")
+    assert f'PACKAGE = "{path}"' in written and PLACEHOLDER not in written
 
 
 def test_launcher_in_a_checkout_finds_the_package_beside_it(tmp_path):
