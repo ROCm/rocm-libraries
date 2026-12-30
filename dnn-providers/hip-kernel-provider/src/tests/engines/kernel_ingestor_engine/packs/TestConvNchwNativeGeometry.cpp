@@ -43,6 +43,10 @@ const std::string SMALLK
     = "fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k3-atom=16x16x32-chiplet_chunk=16-"
       "chiplet_swizzle=true-ck=32-lds_pad=0-smallk=true-stage_group=4-tile_i=4-tile_j=64-"
       "tile_k=16-waves_m=1-waves_n=8-waves_per_eu=0-wave64-gfx950-llvm24";
+const std::string VOLUME = "fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-"
+                           "ck=64-lds_pad=8-split_c=4-stage_group=4-tile_i=8-tile_j=16-tile_k=32-"
+                           "volume=true-w_kcyx=true-w_tail=true-waves_m=2-waves_n=2-wave64-gfx950-"
+                           "llvm24";
 const std::string DEPTHWISE
     = "fwd-direct_nchw_dw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-dot2=true-planes=16-rows=4-"
       "tile_h=16-tile_w=56-vec=8-wave64-gfx950-llvm24";
@@ -144,6 +148,31 @@ TEST(TestConvNchwNativeGeometry, KcyxBinariesReadTheGraphsFilter)
     const auto staging = native::weightStaging(*plan, p);
     EXPECT_FALSE(staging.staged);
     EXPECT_EQ(staging.workspaceBytes, 0);
+}
+
+// volume: the packed-image plan of the planes, for every W, with the plane count in the
+// groups kernarg; a split-C one folds the slabs of the whole volume.
+TEST(TestConvNchwNativeGeometry, VolumeBinariesServeEveryWidth)
+{
+    const auto instance = parsed(VOLUME);
+    EXPECT_TRUE(instance.volume);
+    for(const int64_t hw : {14, 16})
+    {
+        SCOPED_TRACE(hw);
+        const auto p = problem3x3(8, 256, 64, hw, 1, 1);
+        const auto plan = native::fwdPlan(instance, p);
+        ASSERT_TRUE(plan.has_value() && plan->reduce.has_value());
+        EXPECT_FALSE(native::weightStaging(*plan, p).staged);
+        EXPECT_EQ(plan->splitWorkspaceBytes, 4 * 4 * 8 * 64 * hw * hw);
+        const auto args = native::volumeKernargs(plan->convArgs, 4);
+        EXPECT_EQ(plan->convArgs[5], 1);
+        EXPECT_EQ(args[5], 4);
+        auto packed = args;
+        packed[5] = 1;
+        EXPECT_EQ(packed, plan->convArgs);
+    }
+    // Without c_mask the channels still fill whole chunks of every split.
+    EXPECT_FALSE(native::fwdPlan(instance, problem3x3(8, 128, 64, 14, 1, 1)));
 }
 
 TEST(TestConvNchwNativeGeometry, DepthwiseGrids)

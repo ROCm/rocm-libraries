@@ -51,6 +51,15 @@ const std::string GROUPED_FPROP
 const std::string DEPTHWISE
     = "dgrad-direct_nchw_dw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-planes=1-rows=2-tile_h=32-"
       "tile_w=128-vec=8-wave64-gfx950-llvm24";
+const std::string VOLUME
+    = "dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-atom=16x16x32-c_mask=true-ck=32-"
+      "lds_pad=8-split_c=4-stage_group=4-tile_c=32-tile_i=8-tile_j=16-volume=true-w_kcyx=true-"
+      "w_tail=true-waves_m=1-waves_n=4-wave64-gfx950-llvm24";
+const std::string VOLUME_FPROP
+    = "dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-c_mask=true-"
+      "ck=64-lds_pad=8-split_c=4-stage_group=4-tile_i=8-tile_j=16-tile_k=64-volume=true-"
+      "w_kcyx=true-w_tail=true-waves_m=2-waves_n=2-wave64-gfx950-llvm24";
+
 native::Problem problem3x3(int64_t n, int64_t c, int64_t k, int64_t hw, int64_t stride, int64_t g)
 {
     return native::Problem{n, c, k, hw, hw, 3, 3, stride, stride, 1, 1, 1, 1, g};
@@ -151,6 +160,30 @@ TEST(TestConvNchwNativeDgradGeometry, FpropRunsTheForwardOverTheTransposedProble
     EXPECT_EQ(native::dgradWeightStaging(*grouped, g).batch, 32);
     // Stride 2 is not the fprop's.
     EXPECT_FALSE(native::dgradPlan(parsed(SPLIT_C), problem3x3(2, 64, 64, 256, 2, 1)));
+}
+
+// A volume c_mask binary splits a K off every chunk, at either stride, and reads the graph's
+// filter; at stride 2 the split is the dgrad kernel's own.
+TEST(TestConvNchwNativeDgradGeometry, VolumeBinariesSplitAnyChannelCount)
+{
+    for(const int64_t stride : {1, 2})
+    {
+        SCOPED_TRACE(stride);
+        const auto instance = parsed(stride == 1 ? VOLUME_FPROP : VOLUME);
+        EXPECT_TRUE(instance.addressesVolumes());
+        for(const int64_t k : {256, 921})
+        {
+            const auto p = problem3x3(4, 512, k, 14, stride, 1);
+            const auto plan = native::dgradPlan(instance, p);
+            ASSERT_TRUE(plan.has_value() && plan->reduce.has_value()) << k;
+            EXPECT_EQ(plan->splitWorkspaceBytes, 4 * 4 * 4 * 512 * 14 * 14);
+            // Splits x images x (image tiles x channel tiles): a stride-2 tile covers 2 x 2
+            // times its extents of dX.
+            EXPECT_EQ(plan->conv.grid[0], 4 * 4 * (stride == 1 ? 2 * (512 / 64) : 512 / 32));
+            EXPECT_FALSE(native::dgradWeightStaging(*plan, p).staged);
+        }
+    }
+    EXPECT_FALSE(parsed(KCYX).addressesVolumes());
 }
 
 TEST(TestConvNchwNativeDgradGeometry, TapGemmServesTheBakedChannels)

@@ -47,6 +47,12 @@ struct DepthFold
     {
         return planes == 1 && !samples && taps == 1;
     }
+    /// Whether the 2-D problem's images are the planes of the graph's NCDHW volumes, which a
+    /// native-NCHW kernel that takes the plane count reads and writes in place.
+    bool planesOnly() const
+    {
+        return planes != 1 && !samples && taps == 1;
+    }
 };
 
 /// A 3-D convolution as a 2-D one, in the forward problem's terms.

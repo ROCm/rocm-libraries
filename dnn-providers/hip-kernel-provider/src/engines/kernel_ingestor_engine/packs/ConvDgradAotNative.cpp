@@ -1482,6 +1482,15 @@ std::optional<NativeStagedPlan> nativeKernelPlanAs(const MatchedProblem& matched
     {
         return std::nullopt;
     }
+    // A volume kernel addresses the planes of the graph's own NCDHW dY and dX, whatever K.
+    const bool volume = prepared.native->addressesVolumes();
+    if(volume
+       && (!matched.depth.planesOnly() || matched.realK > 0
+           || matched.layouts[0] != conv_aot::Layout::NCHW
+           || matched.layouts[2] != conv_aot::Layout::NCHW))
+    {
+        return std::nullopt;
+    }
     const auto problem = native::problemOf(p);
     auto plan = native::dgradPlan(*prepared.native, problem);
     // The plan's launches must be the ones the kernel packages: a split-C plan runs its
@@ -1490,6 +1499,10 @@ std::optional<NativeStagedPlan> nativeKernelPlanAs(const MatchedProblem& matched
     if(!plan || nativeLaunchNames(*plan) != packagedLaunchNames(kernel))
     {
         return std::nullopt;
+    }
+    if(volume)
+    {
+        plan->convArgs = native::volumeKernargs(plan->convArgs, matched.depth.planes);
     }
     NativeStagedPlan staged{std::move(*plan), {}, {}};
     staged.weights = native::dgradWeightStaging(staged.plan, problem);
@@ -1532,17 +1545,20 @@ std::optional<NativeStagedPlan> nativeKernelPlanAs(const MatchedProblem& matched
     }
     staged.staging.workspaceBytes = weights.workspaceBytes;
     // A folded 3-D graph's planes, as the packed images the kernel addresses.
-    conv_aot::stagePlaneCopy(staged.staging,
-                             matched.depth,
-                             matched.layouts[0],
-                             0,
-                             true,
-                             p.n,
-                             p.k,
-                             g.ho * g.wo,
-                             matched.realK);
-    conv_aot::stageImageCopy(
-        staged.staging, matched.depth, matched.layouts[2], 2, false, p.n, p.c, p.hi * p.wi);
+    if(!volume)
+    {
+        conv_aot::stagePlaneCopy(staged.staging,
+                                 matched.depth,
+                                 matched.layouts[0],
+                                 0,
+                                 true,
+                                 p.n,
+                                 p.k,
+                                 g.ho * g.wo,
+                                 matched.realK);
+        conv_aot::stageImageCopy(
+            staged.staging, matched.depth, matched.layouts[2], 2, false, p.n, p.c, p.hi * p.wi);
+    }
     staged.plan.graphBytes = conv_nchw::graphBytes(staged.staging, staged.plan.graphBytes);
     if(!conv_nchw::stagingVariants(E.name, archiveOf(kernel), staged.staging))
     {
