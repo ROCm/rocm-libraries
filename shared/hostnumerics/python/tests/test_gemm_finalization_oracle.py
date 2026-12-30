@@ -30,7 +30,9 @@ class GemmFinalizationOracleTests(unittest.TestCase):
                 bias=hv.copy_from_numpy(bias, layout="compact"),
                 activation=hv.Activation.leaky_relu(negative_slope=0.25),
                 output_scale=2.0,
-                output_conversion=hv.OutputConversion.SaturatingInt8,
+                output_conversion=hv.ScalarConversionOptions(
+                    hv.IntegerRounding.NearestEven, hv.IntegerOverflow.Saturate
+                ),
                 include_raw_output=True,
                 indices=selection,
                 index_order=hv.Permutation.identity(2),
@@ -87,7 +89,9 @@ class GemmFinalizationOracleTests(unittest.TestCase):
             alpha=alpha,
             beta=1,
             output_scale=output_scale,
-            output_conversion=hv.OutputConversion.SaturatingInt8,
+            output_conversion=hv.ScalarConversionOptions(
+                hv.IntegerRounding.NearestEven, hv.IntegerOverflow.Saturate
+            ),
             compute_type_a=None,
             compute_type_b=None,
             math_mode=hv.MathMode.Default,
@@ -144,7 +148,6 @@ class GemmFinalizationOracleTests(unittest.TestCase):
                 math_mode=hv.MathMode.Default,
                 indices=hv.IndexRange.all(initial.size),
                 index_order=hv.Permutation.identity(2),
-                output_conversion=hv.OutputConversion.Default,
                 accumulation_rounding=hv.AccumulationRounding.TypeDefault,
                 conjugate_a=False,
                 conjugate_b=False,
@@ -164,7 +167,6 @@ class GemmFinalizationOracleTests(unittest.TestCase):
                 compute_type_a=None,
                 compute_type_b=None,
                 math_mode=hv.MathMode.Default,
-                output_conversion=hv.OutputConversion.Default,
                 accumulation_rounding=hv.AccumulationRounding.TypeDefault,
                 conjugate_a=False,
                 conjugate_b=False,

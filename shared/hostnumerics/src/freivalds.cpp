@@ -332,6 +332,11 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
     // Supported limits are zero or positive powers of two no greater than 2^53.
     const auto accLimit =
         static_cast<uint64_t>(detail::exactIntegerLimit(operation.accumulatorType));
+    const auto defaultConversion = detail::operationStoreOptions(outputType);
+    const auto conversion = epilogue.outputConversion.value_or(defaultConversion);
+    const bool supportedConversion =
+        conversion == defaultConversion ||
+        (outputType == ScalarType::Int8 && conversion == detail::exactOutputConversion());
     if (accLimit == 0 || detail::exactIntegerLimit(outputType) == 0 ||
         epilogue.computeType != operation.accumulatorType ||
         operation.mathMode != MathMode::Default || operation.blockScaleA || operation.blockScaleB ||
@@ -339,10 +344,7 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
          operation.accumulationRounding != AccumulationRounding::FullPrecision) ||
         epilogue.auxiliaryInput || epilogue.gateResidual || epilogue.accumulateAmax ||
         !std::holds_alternative<IdentityActivation>(epilogue.activation) ||
-        epilogue.activationApplication != ActivationApplication::Forward ||
-        (epilogue.outputConversion != OutputConversion::Default &&
-         !(epilogue.outputConversion == OutputConversion::SaturatingInt8 &&
-           outputType == ScalarType::Int8)))
+        epilogue.activationApplication != ActivationApplication::Forward || !supportedConversion)
         return unsupported(
             "Freivalds requires supported exact-integer matmul and linear epilogue semantics.");
     auto data = std::make_shared<FreivaldsPlan::Data>();

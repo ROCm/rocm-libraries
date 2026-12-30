@@ -86,7 +86,8 @@ void registerCoreBindings(nb::module_& module) {
         .value("Direct", FloatingSourcePrecision::Direct);
     nb::enum_<FloatingOverflow>(module, "FloatingOverflow")
         .value("FormatDefault", FloatingOverflow::FormatDefault)
-        .value("SaturateFinite", FloatingOverflow::SaturateFinite);
+        .value("SaturateFinite", FloatingOverflow::SaturateFinite)
+        .value("InfinityToNaN", FloatingOverflow::InfinityToNaN);
     nb::enum_<E8M0Underflow>(module, "E8M0Underflow")
         .value("Nearest", E8M0Underflow::Nearest)
         .value("FlushBelowFloat32Normal", E8M0Underflow::FlushBelowFloat32Normal);

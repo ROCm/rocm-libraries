@@ -1460,7 +1460,10 @@ namespace TensileLite::Client::hostnumerics
         using detail::failure;
         using roc::hostnumerics::ActivationApplication;
 
-        using roc::hostnumerics::OutputConversion;
+        using roc::hostnumerics::FloatingOverflow;
+        using roc::hostnumerics::IntegerOverflow;
+        using roc::hostnumerics::IntegerRounding;
+        using roc::hostnumerics::ScalarConversionOptions;
         using roc::hostnumerics::ScalarType;
         using roc::hostnumerics::Shape;
         using roc::hostnumerics::Tensor;
@@ -1617,13 +1620,18 @@ namespace TensileLite::Client::hostnumerics
                 epilogue.options.activation);
             epilogue.options.outputScale
                 = Tensor::scalar(accumulatorType, m_state->outputScale, castConversion);
-            auto outputConversion = [](ScalarType type) {
+            auto outputConversion = [](ScalarType type) -> std::optional<ScalarConversionOptions> {
                 if(type == ScalarType::Int8)
-                    return OutputConversion::SaturatingInt8;
+                    return ScalarConversionOptions{IntegerRounding::NearestEven,
+                                                   IntegerOverflow::Saturate};
                 const auto& info = scalarTypeInfo(type);
                 if(info.supportsNaN && !info.supportsInfinity)
-                    return OutputConversion::InfinityToNaN;
-                return OutputConversion::Default;
+                {
+                    auto options             = castConversion;
+                    options.floatingOverflow = FloatingOverflow::InfinityToNaN;
+                    return options;
+                }
+                return std::nullopt;
             };
             epilogue.options.outputConversion = outputConversion(m_state->typeD);
             if(source.auxiliaryOutput)

@@ -45,6 +45,11 @@ enum class FloatingOverflow : uint8_t {
     FormatDefault,
     // Clamp finite and infinite values to the largest finite value of the same sign.
     SaturateFinite,
+    // If the destination has NaN but no infinity, encode an infinite input as
+    // NaN. Finite overflow still uses the format default, even when the value
+    // first rounds to infinity in Float32. For example, in Float8E4M3,
+    // +infinity becomes NaN and 1e100 becomes 448.
+    InfinityToNaN,
 };
 
 // Encoding of E8M0 values below 2^-126, the smallest normal float.
@@ -82,6 +87,8 @@ struct ScalarConversionOptions {
     FloatingSourcePrecision floatingSourcePrecision;
     FloatingOverflow floatingOverflow;
     E8M0Underflow e8m0Underflow;
+
+    constexpr bool operator==(const ScalarConversionOptions&) const noexcept = default;
 };
 
 namespace detail {
@@ -184,7 +191,7 @@ ScalarCode<Tag> encodeScalarCode(Source value, const ScalarConversionOptions& op
             // low bit, rounds to nearest even and carries into the exponent as needed.
             if (options.floatingSourcePrecision == FloatingSourcePrecision::Float32 &&
                 options.bfloat16Rounding == FloatingRounding::NearestEven &&
-                options.floatingOverflow == FloatingOverflow::FormatDefault) {
+                options.floatingOverflow != FloatingOverflow::SaturateFinite) {
                 const float source = convertNativeScalar<float>(value, options);
                 if (!std::isnan(source)) {
                     const auto bits = std::bit_cast<uint32_t>(source);
@@ -192,9 +199,15 @@ ScalarCode<Tag> encodeScalarCode(Source value, const ScalarConversionOptions& op
                 }
             }
         }
-        const double source = options.floatingSourcePrecision == FloatingSourcePrecision::Direct
-                                  ? directFloatingSource(value, options)
-                                  : static_cast<double>(convertNativeScalar<float>(value, options));
+        double source = options.floatingSourcePrecision == FloatingSourcePrecision::Direct
+                            ? directFloatingSource(value, options)
+                            : static_cast<double>(convertNativeScalar<float>(value, options));
+        constexpr auto info = scalarTypeInfo(type);
+        if constexpr (info.supportsNaN && !info.supportsInfinity && !std::is_integral_v<Source>) {
+            if (options.floatingOverflow == FloatingOverflow::InfinityToNaN &&
+                std::isinf(std::real(value)))
+                source = std::copysign(std::numeric_limits<double>::quiet_NaN(), source);
+        }
         if constexpr (type == ScalarType::E8M0) {
             return encodeE8M0(source,
                               options.e8m0Underflow == E8M0Underflow::FlushBelowFloat32Normal);

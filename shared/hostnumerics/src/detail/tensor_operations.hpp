@@ -117,8 +117,7 @@ void transformElementwise(const IndexSelection& selection, const Tensor& output,
         return [data = input.rawEncodedBackingStorage(),
                 load = runtimeLoadFunction<T>(input.type())](ptrdiff_t i) { return load(data, i); };
     };
-    const auto write = [data = output.rawEncodedBackingStorage(),
-                        store = runtimeStoreFunction<T>(type),
+    const auto write = [data = output.rawEncodedBackingStorage(), store = RuntimeStore<T>(type),
                         quantize = RuntimeQuantizer<T>(compute)](ptrdiff_t i, T value) {
         store(data, i, quantize(value));
     };

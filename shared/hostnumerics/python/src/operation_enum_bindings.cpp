@@ -27,11 +27,6 @@ void registerOperationEnumBindings(nb::module_& module) {
         .value("Automatic", GemmBackend::Automatic)
         .value("Blocked", GemmBackend::Blocked);
 
-    nb::enum_<OutputConversion>(module, "OutputConversion")
-        .value("Default", OutputConversion::Default)
-        .value("SaturatingInt8", OutputConversion::SaturatingInt8)
-        .value("InfinityToNaN", OutputConversion::InfinityToNaN);
-
     nb::enum_<ActivationApplication>(module, "ActivationApplication")
         .value("Forward", ActivationApplication::Forward)
         .value("Gradient", ActivationApplication::Gradient)

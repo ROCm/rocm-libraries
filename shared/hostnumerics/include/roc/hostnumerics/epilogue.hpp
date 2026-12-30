@@ -12,13 +12,6 @@
 #include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics {
-// Selects the final conversion performed before writing an output tensor.
-enum class OutputConversion {
-    Default,
-    SaturatingInt8,  // Round to nearest even and clamp to [-128, 127].
-    InfinityToNaN,   // Preserve nonfinite results in a format with NaN but no infinity.
-};
-
 enum class ActivationApplication {
     Forward,                       // Writes activation(value).
     Gradient,                      // Multiplies input by activation'(auxiliaryInput).
@@ -41,8 +34,12 @@ struct EpilogueOptions {
     std::optional<Tensor> bias;  // Any shape broadcast-compatible with input.
     Tensor outputScale;
     Tensor auxiliaryScale;
-    OutputConversion outputConversion = OutputConversion::Default;
-    OutputConversion auxiliaryOutputConversion = OutputConversion::Default;
+    // Final stores use the same conversion options as Tensor. By default, integer
+    // outputs truncate and wrap, except packed integers which saturate. For example,
+    // nearest-even rounding with saturation stores [-9, 2.5, 7.5] as [-8, 2, 7]
+    // in Int4. InfinityToNaN requires an output with NaN and no infinity.
+    std::optional<ScalarConversionOptions> outputConversion;
+    std::optional<ScalarConversionOptions> auxiliaryOutputConversion;
     ActivationFunction activation;
     ActivationApplication activationApplication = ActivationApplication::Forward;
     bool accumulateAmax = false;

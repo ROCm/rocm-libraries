@@ -15,7 +15,6 @@ def _identity_policy(tensor):
         activation_application=hv.ActivationApplication.Forward,
         output_scale=1 + 0j,
         auxiliary_scale=1 + 0j,
-        output_conversion=hv.OutputConversion.Default,
         indices=hv.IndexRange.all(tensor.size),
         index_order=hv.Permutation.identity(len(tensor.shape)),
     )
@@ -70,11 +69,43 @@ class ReferenceEpilogueTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(hv.decode_to_numpy(self.input), expected)
 
+    def test_tutorial_round_and_saturate_packed_output(self):
+        """Round ties to even and clamp each Int4 value after activation."""
+        conversion = hv.ScalarConversionOptions(
+            hv.IntegerRounding.NearestEven, hv.IntegerOverflow.Saturate
+        )
+        result = _epilogue_from_numpy(
+            np.array([[-9, 2.5, 7.5]], dtype=np.float32),
+            hv.ScalarType.Int4,
+            self.f32,
+            output_conversion=conversion,
+            auxiliary_output_type=hv.ScalarType.UInt4,
+            auxiliary_output_conversion=CAST,
+        )
+        self.assertEqual(result.output.values, [-8, 2, 7])
+        self.assertEqual(result.auxiliary_output.values, [7, 2, 7])
+
+    def test_checked_integer_conversion_rejects_overflow(self):
+        conversion = hv.ScalarConversionOptions(
+            hv.IntegerRounding.NearestEven, hv.IntegerOverflow.Identity
+        )
+        with self.assertRaisesRegex(RuntimeError, "fit the destination"):
+            _epilogue_from_numpy(
+                np.array([[255.5]], dtype=np.float32),
+                hv.ScalarType.UInt8,
+                self.f32,
+                output_conversion=conversion,
+            )
+
     def test_output_and_auxiliary_infinity_conversion_are_independent(self):
         values = np.array([[np.inf, -np.inf, 1.5, 1000]], dtype=np.float32)
         fp8 = hv.ScalarType.Float8E4M3
-        convert = hv.OutputConversion.InfinityToNaN
-        default = hv.OutputConversion.Default
+        convert = hv.ScalarConversionOptions(
+            hv.IntegerRounding.TowardZero,
+            hv.IntegerOverflow.ModuloWrap,
+            floating_overflow=hv.FloatingOverflow.InfinityToNaN,
+        )
+        default = None
         for primary, auxiliary in ((convert, default), (default, convert)):
             with self.subTest(primary=primary):
                 result = _epilogue_from_numpy(
@@ -239,7 +270,9 @@ class ReferenceOperationsTests(unittest.TestCase):
             int8_values,
             hv.ScalarType.Int8,
             hv.ScalarType.Float32,
-            output_conversion=hv.OutputConversion.SaturatingInt8,
+            output_conversion=hv.ScalarConversionOptions(
+                hv.IntegerRounding.NearestEven, hv.IntegerOverflow.Saturate
+            ),
         )
         np.testing.assert_array_equal(
             hv.decode_to_numpy(saturated.output),

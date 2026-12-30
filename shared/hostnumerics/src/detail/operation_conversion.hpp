@@ -24,12 +24,14 @@ inline constexpr ScalarConversionOptions operationStoreOptions(ScalarType destin
 }
 
 template <typename Tag, NativeScalar Source>
-ScalarCode<Tag> encodeOperationScalar(Source value) {
-    constexpr auto options = operationStoreOptions(Tag::type);
-    // Unsigned scales require a sign check before rounding. Arithmetic stores
-    // allow floating-point overflow, including finite Float64 to Float32.
-    if constexpr (Tag::type == ScalarType::E4M3 || Tag::type == ScalarType::E5M3 ||
-                  Tag::type == ScalarType::E8M0)
+ScalarCode<Tag> encodeOperationScalar(
+    Source value, const ScalarConversionOptions& options = operationStoreOptions(Tag::type)) {
+    // Check integer domains and the sign of unsigned scales. Arithmetic
+    // permits floating-point overflow, including finite Float64 to Float32.
+    constexpr auto info = scalarTypeInfo(Tag::type);
+    if constexpr (info.category == ScalarCategory::SignedInteger ||
+                  info.category == ScalarCategory::UnsignedInteger ||
+                  (info.category == ScalarCategory::FloatingPoint && !info.isSigned))
         return encodeTensorScalarCode<Tag>(value, options);
     else
         return encodeScalarCode<Tag>(value, options);
@@ -42,7 +44,9 @@ Target loadOperationScalar(std::span<const std::byte> storage, ptrdiff_t offset)
 }
 
 template <typename Tag, NativeScalar Source>
-void storeOperationScalar(std::span<std::byte> storage, ptrdiff_t offset, Source value) {
-    preparedWriteCode<Tag>(storage, offset, encodeOperationScalar<Tag>(value));
+void storeOperationScalar(
+    std::span<std::byte> storage, ptrdiff_t offset, Source value,
+    const ScalarConversionOptions& options = operationStoreOptions(Tag::type)) {
+    preparedWriteCode<Tag>(storage, offset, encodeOperationScalar<Tag>(value, options));
 }
 }  // namespace roc::hostnumerics::detail

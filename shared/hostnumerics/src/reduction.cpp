@@ -31,7 +31,7 @@ void reduce(const ReductionPlan& plan, const Tensor& output) {
     const bool native = input.type() == Tag::type;
     const auto load = detail::runtimeLoadFunction<T>(input.type());
     const auto target = output.rawEncodedBackingStorage();
-    const auto store = detail::runtimeStoreFunction<T>(output.type());
+    const detail::RuntimeStore<T> store(output.type());
     plan.forEachSlice(output.layout(), [&](ptrdiff_t base, ptrdiff_t destination) {
         T result{};
         plan.forEachRun(base, [&](detail::StridedOffsets offsets, size_t count) {

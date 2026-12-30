@@ -374,7 +374,8 @@ TEST(HostNumericsEpilogue, SaturatesInt8Output)
     const Tensor         inputTensor = Tensor::copyNativeStorage<float>(layout, input);
     Tensor               output(ScalarType::Int8, layout);
     EpilogueOptions      options(ScalarType::Float32);
-    options.outputConversion = OutputConversion::SaturatingInt8;
+    options.outputConversion
+        = ScalarConversionOptions{IntegerRounding::NearestEven, IntegerOverflow::Saturate};
     referenceEpilogueInto(inputTensor, {.output = output}, options);
 
     const std::array<int8_t, 4> expected{-128, -128, 126, 127};

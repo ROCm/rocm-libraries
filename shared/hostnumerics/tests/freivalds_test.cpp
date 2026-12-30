@@ -489,6 +489,23 @@ TEST(Freivalds, ReportsRoundedMismatchesInObservationOrder) {
     EXPECT_EQ(corrupt.badElements[1].column, n / 2 - 1);
 }
 
+TEST(Freivalds, ChecksExplicitIntegerOutputConversion) {
+    const Tensor input(ScalarType::Float32, Shape{1, 1});
+    EpilogueOptions e(ScalarType::Float32);
+    e.outputConversion = truncateAndWrap;
+    auto prepare = [&] {
+        return prepareFreivalds(input, input, MatmulOptions{ScalarType::Float32}, e,
+                                ScalarType::Int8, 0, {});
+    };
+    EXPECT_TRUE(std::holds_alternative<FreivaldsPlan>(prepare()));
+    e.outputConversion =
+        ScalarConversionOptions{IntegerRounding::NearestEven, IntegerOverflow::Saturate};
+    EXPECT_TRUE(std::holds_alternative<FreivaldsPlan>(prepare()));
+    e.outputConversion->integerRounding = IntegerRounding::TowardZero;
+    EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
+              VerificationStatus::Unsupported);
+}
+
 TEST(Freivalds, RejectsInexactNonlinearAndOverBudgetProblems) {
     Tensor a(ScalarType::Float32, Shape{1, 2}), b(ScalarType::Float32, Shape{2, 1});
     a.storeFrom({0, 0}, 0x1p24f, truncateAndWrap);

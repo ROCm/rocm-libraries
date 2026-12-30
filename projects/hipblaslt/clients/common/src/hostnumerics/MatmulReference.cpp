@@ -187,7 +187,8 @@ namespace hipblaslt::hostnumerics
         if(scalars.scaleD)
             options.outputScale = *scalars.scaleD;
         if(d.type() == ScalarType::Int8)
-            options.outputConversion = OutputConversion::SaturatingInt8;
+            options.outputConversion
+                = ScalarConversionOptions{IntegerRounding::NearestEven, IntegerOverflow::Saturate};
         if(epilogue)
         {
             options.activation = epilogue->activation;

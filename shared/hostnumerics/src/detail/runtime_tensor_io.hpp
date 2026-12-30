@@ -24,13 +24,24 @@ template <typename Accumulator>
 using RuntimeLoadFunction = Accumulator (*)(std::span<const std::byte>, ptrdiff_t);
 
 template <typename Accumulator>
-using RuntimeStoreFunction = void (*)(std::span<std::byte>, ptrdiff_t, Accumulator);
-
-template <typename Accumulator>
 RuntimeLoadFunction<Accumulator> runtimeLoadFunction(ScalarType type);
 
 template <typename Accumulator>
-RuntimeStoreFunction<Accumulator> runtimeStoreFunction(ScalarType type);
+class RuntimeStore {
+   public:
+    explicit RuntimeStore(ScalarType type,
+                          std::optional<ScalarConversionOptions> conversion = std::nullopt);
+
+    void operator()(std::span<std::byte> storage, ptrdiff_t offset, Accumulator value) const {
+        m_store(storage, offset, value, m_options);
+    }
+
+   private:
+    using Store = void (*)(std::span<std::byte>, ptrdiff_t, Accumulator,
+                           const ScalarConversionOptions&);
+    ScalarConversionOptions m_options;
+    Store m_store;
+};
 
 template <typename Accumulator>
 class RuntimeMatrixReader {
@@ -58,15 +69,13 @@ class RuntimeMatrixReader {
 template <typename Accumulator>
 class RuntimeMatrixWriter {
    public:
-    explicit RuntimeMatrixWriter(const Tensor& view)
-        : RuntimeMatrixWriter(view, runtimeStoreFunction<Accumulator>(view.type())) {}
-
-    RuntimeMatrixWriter(const Tensor& view, RuntimeStoreFunction<Accumulator> store)
+    explicit RuntimeMatrixWriter(const Tensor& view,
+                                 std::optional<ScalarConversionOptions> conversion = std::nullopt)
         : m_storage(view.rawEncodedBackingStorage()),
           m_offset(view.layout().offset()),
           m_rowStride(view.layout().strides()[0]),
           m_columnStride(view.layout().strides()[1]),
-          m_store(store) {}
+          m_store(view.type(), conversion) {}
 
     void store(size_t row, size_t column, Accumulator value) const {
         m_store(m_storage,
@@ -80,7 +89,7 @@ class RuntimeMatrixWriter {
     ptrdiff_t m_offset;
     ptrdiff_t m_rowStride;
     ptrdiff_t m_columnStride;
-    RuntimeStoreFunction<Accumulator> m_store;
+    RuntimeStore<Accumulator> m_store;
 };
 
 template <typename Accumulator>
@@ -129,7 +138,7 @@ class RuntimeTensorWriter {
     explicit RuntimeTensorWriter(const Tensor& view)
         : m_storage(view.rawEncodedBackingStorage()),
           m_layout(view.layout()),
-          m_store(runtimeStoreFunction<Accumulator>(view.type())) {}
+          m_store(view.type()) {}
 
     void store(std::initializer_list<size_t> indices, Accumulator value) const {
         store(std::span<const size_t>(indices.begin(), indices.size()), value);
@@ -142,7 +151,7 @@ class RuntimeTensorWriter {
    private:
     std::span<std::byte> m_storage;
     Layout m_layout;
-    RuntimeStoreFunction<Accumulator> m_store;
+    RuntimeStore<Accumulator> m_store;
 };
 
 template <typename Accumulator>

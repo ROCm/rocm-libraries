@@ -19,11 +19,11 @@ RuntimeLoadFunction<Accumulator> runtimeLoadFunction(ScalarType type) {
 }
 
 template <typename Accumulator>
-RuntimeStoreFunction<Accumulator> runtimeStoreFunction(ScalarType type) {
-    return visitScalarType(type, []<typename Tag>() -> RuntimeStoreFunction<Accumulator> {
-        return &storeOperationScalar<Tag, Accumulator>;
-    });
-}
+RuntimeStore<Accumulator>::RuntimeStore(ScalarType type,
+                                        std::optional<ScalarConversionOptions> conversion)
+    : m_options(conversion.value_or(operationStoreOptions(type))),
+      m_store(visitScalarType(
+          type, []<typename Tag>() -> Store { return &storeOperationScalar<Tag, Accumulator>; })) {}
 
 template <typename Accumulator>
 auto RuntimeQuantizer<Accumulator>::roundFunction(ScalarType type) -> Round {
@@ -44,12 +44,12 @@ template RuntimeLoadFunction<int32_t> runtimeLoadFunction(ScalarType);
 template RuntimeLoadFunction<int64_t> runtimeLoadFunction(ScalarType);
 template RuntimeLoadFunction<uint64_t> runtimeLoadFunction(ScalarType);
 
-template RuntimeStoreFunction<float> runtimeStoreFunction(ScalarType);
-template RuntimeStoreFunction<double> runtimeStoreFunction(ScalarType);
-template RuntimeStoreFunction<std::complex<float>> runtimeStoreFunction(ScalarType);
-template RuntimeStoreFunction<std::complex<double>> runtimeStoreFunction(ScalarType);
-template RuntimeStoreFunction<int32_t> runtimeStoreFunction(ScalarType);
-template RuntimeStoreFunction<uint64_t> runtimeStoreFunction(ScalarType);
+template class RuntimeStore<float>;
+template class RuntimeStore<double>;
+template class RuntimeStore<std::complex<float>>;
+template class RuntimeStore<std::complex<double>>;
+template class RuntimeStore<int32_t>;
+template class RuntimeStore<uint64_t>;
 
 template class RuntimeQuantizer<float>;
 template class RuntimeQuantizer<double>;

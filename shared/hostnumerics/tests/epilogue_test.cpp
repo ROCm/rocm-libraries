@@ -179,7 +179,8 @@ TEST(Operations, ReferenceEpilogue) {
     const std::array<float, 4> int8Input{-200.0f, -128.5f, 126.5f, 300.0f};
     Tensor int8Output(ScalarType::Int8, Shape{2, 2});
     EpilogueOptions int8Options(ScalarType::Float32);
-    int8Options.outputConversion = OutputConversion::SaturatingInt8;
+    int8Options.outputConversion =
+        ScalarConversionOptions{IntegerRounding::NearestEven, IntegerOverflow::Saturate};
     referenceEpilogueInto(
         Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{2, 2}),
                                          std::span<const float>(int8Input)),

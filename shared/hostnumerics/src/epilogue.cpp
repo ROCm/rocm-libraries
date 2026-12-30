@@ -6,7 +6,6 @@
 #include <complex>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -20,7 +19,6 @@
 #include "detail/index_selection.hpp"
 #include "detail/layout_analysis.hpp"
 #include "detail/operation_conversion.hpp"
-#include "detail/prepared_scalar_storage.hpp"
 #include "detail/reference_validation.hpp"
 #include "detail/runtime_activation.hpp"
 #include "detail/runtime_tensor_io.hpp"
@@ -80,9 +78,20 @@ void validateEpilogue(const Tensor& input, const EpilogueOutputs& outputs,
                                      " shape mismatch.");
         validateEpilogueValueType(matrix.type(), name);
     };
-    validateMatrix(outputs.output, "output");
+    const auto validateOutput = [&](const Tensor& tensor, const char* name,
+                                    const std::optional<ScalarConversionOptions>& conversion) {
+        validateMatrix(tensor, name);
+        const auto& info = scalarTypeInfo(tensor.type());
+        if (conversion && conversion->floatingOverflow == FloatingOverflow::InfinityToNaN &&
+            (!info.supportsNaN || info.supportsInfinity))
+            throw std::runtime_error(
+                "Infinity-to-NaN output conversion requires a format with NaN and no infinity.");
+    };
+    validateOutput(outputs.output, "output", options.outputConversion);
     if (outputs.rawOutput) validateMatrix(*outputs.rawOutput, "raw output");
-    if (outputs.auxiliaryOutput) validateMatrix(*outputs.auxiliaryOutput, "auxiliary output");
+    if (outputs.auxiliaryOutput)
+        validateOutput(*outputs.auxiliaryOutput, "auxiliary output",
+                       options.auxiliaryOutputConversion);
     if (options.addend) validateMatrix(*options.addend, "addend");
     if (options.auxiliaryInput) validateMatrix(*options.auxiliaryInput, "auxiliary input");
     if (options.gateResidual) validateMatrix(*options.gateResidual, "gate residual");
@@ -178,51 +187,11 @@ void validateEpilogueStorage(const Tensor& source, const EpilogueOutputs& result
     }
 }
 
-template <typename Tag, typename Accumulator>
-void storeInfinityAsNaN(std::span<std::byte> storage, ptrdiff_t offset, Accumulator value) {
-    if constexpr (std::is_floating_point_v<Accumulator>) {
-        if (std::isinf(value))
-            value = std::copysign(std::numeric_limits<Accumulator>::quiet_NaN(), value);
-    }
-    storeOperationScalar<Tag>(storage, offset, value);
-}
-
-template <typename Accumulator>
-RuntimeMatrixWriter<Accumulator> epilogueWriter(const Tensor& view, OutputConversion conversion) {
-    switch (conversion) {
-        case OutputConversion::Default:
-            return RuntimeMatrixWriter<Accumulator>(view);
-        case OutputConversion::SaturatingInt8:
-            if (view.type() != ScalarType::Int8)
-                throw std::runtime_error(
-                    "Saturating output conversion requires an Int8 output tensor.");
-            return {view, [](std::span<std::byte> storage, ptrdiff_t offset, Accumulator value) {
-                        using Tag = ScalarTag<ScalarType::Int8>;
-                        const auto code = encodeScalarCode<Tag>(
-                            value, {IntegerRounding::NearestEven, IntegerOverflow::Saturate});
-                        preparedWriteCode<Tag>(storage, offset, code);
-                    }};
-        case OutputConversion::InfinityToNaN:
-            return visitScalarType(
-                view.type(), [&]<typename Tag>() -> RuntimeMatrixWriter<Accumulator> {
-                    constexpr auto info = scalarTypeInfo(Tag::type);
-                    if constexpr (!info.supportsNaN || info.supportsInfinity) {
-                        throw std::runtime_error(
-                            "Infinity-to-NaN output conversion requires a format with NaN and no "
-                            "infinity.");
-                    } else {
-                        return {view, storeInfinityAsNaN<Tag, Accumulator>};
-                    }
-                });
-    }
-    throw std::runtime_error("Invalid epilogue output conversion.");
-}
-
 template <typename Accumulator, bool QuantizeResult>
 void referenceEpilogueTyped(const Tensor& source, const EpilogueOutputs& results,
                             const EpilogueOptions& options, const IndexSelection& selection) {
     const RuntimeMatrixReader<Accumulator> input(source);
-    const auto output = epilogueWriter<Accumulator>(results.output, options.outputConversion);
+    const RuntimeMatrixWriter<Accumulator> output(results.output, options.outputConversion);
     std::optional<RuntimeMatrixWriter<Accumulator>> rawOutput;
     std::optional<RuntimeMatrixWriter<Accumulator>> auxiliaryOutput;
     std::optional<RuntimeMatrixReader<Accumulator>> auxiliaryInput;
@@ -232,8 +201,7 @@ void referenceEpilogueTyped(const Tensor& source, const EpilogueOutputs& results
     std::vector<RuntimeMatrixReader<Accumulator>> inputScaleFactors;
     if (results.rawOutput) rawOutput.emplace(*results.rawOutput);
     if (results.auxiliaryOutput)
-        auxiliaryOutput = epilogueWriter<Accumulator>(*results.auxiliaryOutput,
-                                                      options.auxiliaryOutputConversion);
+        auxiliaryOutput.emplace(*results.auxiliaryOutput, options.auxiliaryOutputConversion);
     if (options.auxiliaryInput) auxiliaryInput.emplace(*options.auxiliaryInput);
     if (options.gateResidual) gateResidual.emplace(*options.gateResidual);
     if (options.bias) bias.emplace(options.bias->broadcastTo(source.shape()));

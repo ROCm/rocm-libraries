@@ -278,7 +278,8 @@ PeriodicMatmulCheck PeriodicMatmulPlan::checkRegion(const Tensor& observed,
                     "Periodic comparison exceeds its block budget.");
     if (observed.type() != ScalarType::Float32 || epilogue.computeType != ScalarType::Float32 ||
         !epilogue.inputScaleFactors.empty() || epilogue.auxiliaryInput || epilogue.gateResidual ||
-        epilogue.outputConversion != OutputConversion::Default ||
+        (epilogue.outputConversion &&
+         *epilogue.outputConversion != detail::operationStoreOptions(observed.type())) ||
         !std::holds_alternative<IdentityActivation>(epilogue.activation) ||
         epilogue.activationApplication != ActivationApplication::Forward ||
         epilogue.accumulateAmax || epilogue.outputScale.shape().rank() != 0 ||

@@ -32,8 +32,9 @@ EpilogueOptions epilogueOptions(ScalarType computeType, const std::optional<Tens
                                 ActivationApplication activationApplication,
                                 const std::optional<Tensor>& auxiliaryInput,
                                 const std::optional<Tensor>& gateResidual, nb::handle outputScale,
-                                nb::handle auxiliaryScale, OutputConversion outputConversion,
-                                OutputConversion auxiliaryOutputConversion,
+                                nb::handle auxiliaryScale,
+                                std::optional<ScalarConversionOptions> outputConversion,
+                                std::optional<ScalarConversionOptions> auxiliaryOutputConversion,
                                 std::vector<Tensor> inputScaleFactors, nb::handle inputScale,
                                 const std::optional<Tensor>& addend, nb::handle addendScale) {
     EpilogueOptions options(computeType);
@@ -58,9 +59,10 @@ EpilogueOutputs referenceEpilogueOwned(
     const std::optional<Tensor>& bias, const ActivationFunction& activation,
     ActivationApplication activationApplication, const std::optional<Tensor>& auxiliaryInput,
     std::optional<ScalarType> auxiliaryOutputType, const std::optional<Tensor>& gateResidual,
-    nb::handle outputScale, nb::handle auxiliaryScale, OutputConversion outputConversion,
-    bool includeRawOutput, bool includeAmax, const SelectedIndices& indices,
-    const Permutation& order, OutputConversion auxiliaryOutputConversion,
+    nb::handle outputScale, nb::handle auxiliaryScale,
+    std::optional<ScalarConversionOptions> outputConversion, bool includeRawOutput,
+    bool includeAmax, const SelectedIndices& indices, const Permutation& order,
+    std::optional<ScalarConversionOptions> auxiliaryOutputConversion,
     std::vector<Tensor> inputScaleFactors, nb::handle inputScale,
     const std::optional<Tensor>& addend, nb::handle addendScale) {
     const auto options = epilogueOptions(
@@ -82,9 +84,10 @@ void referenceEpilogueIntoBound(
     const ActivationFunction& activation, ActivationApplication activationApplication,
     const std::optional<Tensor>& auxiliaryInput, std::optional<Tensor> rawOutput,
     std::optional<Tensor> auxiliaryOutput, const std::optional<Tensor>& gateResidual,
-    nb::handle outputScale, nb::handle auxiliaryScale, OutputConversion outputConversion,
-    std::optional<Tensor> amax, bool accumulateAmax, const SelectedIndices& indices,
-    const Permutation& order, OutputConversion auxiliaryOutputConversion,
+    nb::handle outputScale, nb::handle auxiliaryScale,
+    std::optional<ScalarConversionOptions> outputConversion, std::optional<Tensor> amax,
+    bool accumulateAmax, const SelectedIndices& indices, const Permutation& order,
+    std::optional<ScalarConversionOptions> auxiliaryOutputConversion,
     std::vector<Tensor> inputScaleFactors, nb::handle inputScale,
     const std::optional<Tensor>& addend, nb::handle addendScale) {
     auto options = epilogueOptions(computeType, bias, activation, activationApplication,
@@ -111,6 +114,9 @@ in order, multiply the input by their product, then apply input_scale. Add the
 matching entry of addend times addend_scale, if addend is present. Scalar scales
 accept numbers or rank-zero tensors. Omit addend to avoid reading it: a zero
 addend_scale still multiplies each selected value, including NaNs.
+output_conversion and auxiliary_output_conversion independently accept
+ScalarConversionOptions. By default, integer stores truncate and wrap,
+except packed integer stores which saturate.
 )doc";
 
 Tensor referenceSumOwned(const Tensor& input, ScalarType outputType, ScalarType accumulatorType,
@@ -280,8 +286,8 @@ void registerOperationBindings(nb::module_& module) {
                "activation_application"_a, "auxiliary_input"_a = std::optional<Tensor>{},
                "auxiliary_output_type"_a = std::optional<ScalarType>{},
                "gate_residual"_a = std::optional<Tensor>{}, "output_scale"_a, "auxiliary_scale"_a,
-               "output_conversion"_a, "include_raw_output"_a, "include_amax"_a, "indices"_a,
-               "index_order"_a, "auxiliary_output_conversion"_a = OutputConversion::Default,
+               "output_conversion"_a = nb::none(), "include_raw_output"_a, "include_amax"_a,
+               "indices"_a, "index_order"_a, "auxiliary_output_conversion"_a = nb::none(),
                nb::kw_only(), "input_scale_factors"_a = nb::tuple(), "input_scale"_a = nb::none(),
                "addend"_a = nb::none(), "addend_scale"_a = nb::none(), epilogueDoc);
     module.def(
@@ -290,8 +296,8 @@ void registerOperationBindings(nb::module_& module) {
         "activation_application"_a, "auxiliary_input"_a = std::optional<Tensor>{},
         "raw_output"_a = std::optional<Tensor>{}, "auxiliary_output"_a = std::optional<Tensor>{},
         "gate_residual"_a = std::optional<Tensor>{}, "output_scale"_a, "auxiliary_scale"_a,
-        "output_conversion"_a, "amax"_a = std::optional<Tensor>{}, "accumulate_amax"_a, "indices"_a,
-        "index_order"_a, "auxiliary_output_conversion"_a = OutputConversion::Default, nb::kw_only(),
+        "output_conversion"_a = nb::none(), "amax"_a = std::optional<Tensor>{}, "accumulate_amax"_a,
+        "indices"_a, "index_order"_a, "auxiliary_output_conversion"_a = nb::none(), nb::kw_only(),
         "input_scale_factors"_a = nb::tuple(), "input_scale"_a = nb::none(),
         "addend"_a = nb::none(), "addend_scale"_a = nb::none(), epilogueDoc);
 
