@@ -71,7 +71,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx950"
-constexpr std::array<const char*, 54> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 55> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_dgrad_aot_bf16_compv3",
     "hipkernel:gfx950_conv_dgrad_aot_bf16_compv4",
     "hipkernel:gfx950_conv_dgrad_aot_bf16_direct",
@@ -126,8 +126,9 @@ constexpr std::array<const char*, 54> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_dgrad_aot_nchw_native_volume_split_c_fp16",
     "hipkernel:gfx950_conv_dgrad_aot_ncdhw_ig_fp16",
     "hipkernel:gfx950_conv_dgrad_aot_ncdhw_grouped_fp16",
+    "hipkernel:gfx950_conv_dgrad_aot_ncdhw_ig2_fp16",
 };
-constexpr std::array<const char*, 450> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 458> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_4c_bf16_a124d947a78624688ea5e5fc7ebc47eb3d7bb2c6",
     "gfx950_conv_dgrad_aot_4c_fp16_ccfe2a3bb438d953919fcaee0bb44a3957ede11a",
     "gfx950_conv_dgrad_aot_bf16_20e77afd13a6161a6816af1289aed3b7ee2ae09a",
@@ -578,6 +579,14 @@ constexpr std::array<const char*, 450> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_conv3d_grp_dgrad_fp16_c4_s1_t8x7x14_w8x1_np1",
     "gfx950_conv_dgrad_aot_conv3d_grp_dgrad_fp16_c8_s1_t4x7x14_w4x1_np1",
     "gfx950_conv_dgrad_aot_conv3d_grp_dgrad_fp16_c8_s2_t4x7x14_w4x1_np1",
+    "gfx950_conv_dgrad_aot_conv3d_ig2_dgrad_fp16_s1_t16x7x16x96_w4x1_a16_q1_p2_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig2_dgrad_fp16_s1_t16x7x32x96_w4x1_a16_q1_p2_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig2_dgrad_fp16_s1_t8x28x32x32_w4x1_a16_q4_p1_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig2_dgrad_fp16_s1_t8x7x16x96_w4x1_a16_q1_p1_pg2",
+    "gfx950_conv_dgrad_aot_conv3d_ig2_dgrad_fp16_s2_t16x7x16x96_w4x1_a16_q1_p2_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig2_dgrad_fp16_s2_t4x7x16x160_w2x1_a16_q1_p1_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig2_dgrad_fp16_s2_t7x28x32x32_w2x2_a16_q4_p1_pg1",
+    "gfx950_conv_dgrad_aot_conv3d_ig2_dgrad_fp16_s2_t8x7x16x192_w4x1_a16_q1_p1_pg1",
 };
 // clang-format on
 

@@ -13,7 +13,8 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 
 /// @file ConvIg3d.hpp
-/// The native-NCDHW implicit-GEMM 3x1x1 and 1x1x1 pack of the gfx950 conv AOT engines (ConvIg3dNative.cpp).
+/// The native-NCDHW implicit-GEMM 3x1x1, 1x1x1 and 1x3x3 pack of the gfx950 conv AOT engines
+/// (ConvIg3dNative.cpp).
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_ig3d
 {
 
