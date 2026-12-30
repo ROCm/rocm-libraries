@@ -36,6 +36,10 @@ hipRTC support
 The HIP runtime compilation (hipRTC) environment enables on-the-fly runtime compilation, loading, and execution of device code on AMD GPUs. The rocWMMA library is compatible with hipRTC, so it can be used for runtime-generated kernels.
 A simple GEMM sample is included to demonstrate compatibility.
 
+Under hipRTC, which has no ``<limits>``, ``rocwmma::numeric_limits`` is rocWMMA's own replacement for ``std::numeric_limits``. It is only
+specialized for the rocWMMA number types (the float16, bfloat16, float8, bfloat8 and xfloat32 types). Using it with a built-in type such as
+``float`` or ``int`` is a compilation error. Use ``std::numeric_limits`` for the built-in types where the hipRTC environment provides ``<limits>``.
+
 For more information, refer to the `HIP API Reference  <https://rocm.docs.amd.com/projects/HIP/en/latest/index.html>`_
 
 --------------------------------

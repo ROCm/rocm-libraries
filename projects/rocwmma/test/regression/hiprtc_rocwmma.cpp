@@ -214,6 +214,57 @@ __global__ void ocpFp8Operators(float8_t const* a, bfloat8_t const* b, float32_t
 )";
 
 
+// numeric_limits under hipRTC. rocwmma::numeric_limits is rocWMMA's own
+// replacement for std::numeric_limits there, specialized only for the rocWMMA
+// number types. A built-in type such as float must be a compile error (a
+// deleted function), not an undefined symbol at link time.
+static const char* numericLimitsRocwmmaTypesSource = R"(
+
+// FIXME: Remove once ROCM-864 is resolved.
+typedef signed char int8_t;
+typedef unsigned char uint8_t;
+typedef unsigned short uint16_t;
+typedef unsigned int uint32_t;
+// FIXME
+
+#include <rocwmma/rocwmma.hpp>
+
+using rocwmma::float16_t;
+using rocwmma::bfloat16_t;
+using rocwmma::xfloat32_t;
+
+static_assert(rocwmma::numeric_limits<xfloat32_t>::is_specialized, "");
+static_assert(rocwmma::numeric_limits<float16_t>::is_specialized, "");
+static_assert(rocwmma::numeric_limits<bfloat16_t>::is_specialized, "");
+static_assert(!rocwmma::numeric_limits<float>::is_specialized, "");
+
+extern "C"
+__global__ void numericLimitsRocwmmaTypes(xfloat32_t* outX, float16_t* outH, bfloat16_t* outB)
+{
+    outX[0] = rocwmma::numeric_limits<xfloat32_t>::max();
+    outH[0] = rocwmma::numeric_limits<float16_t>::max();
+    outB[0] = rocwmma::numeric_limits<bfloat16_t>::max();
+}
+)";
+
+static const char* numericLimitsFloatSource = R"(
+
+// FIXME: Remove once ROCM-864 is resolved.
+typedef signed char int8_t;
+typedef unsigned char uint8_t;
+typedef unsigned short uint16_t;
+typedef unsigned int uint32_t;
+// FIXME
+
+#include <rocwmma/rocwmma.hpp>
+
+extern "C"
+__global__ void numericLimitsFloat(float* out)
+{
+    out[0] = rocwmma::numeric_limits<float>::max();
+}
+)";
+
 // ============================================================================
 // Test Suite
 // ============================================================================
@@ -619,6 +670,43 @@ TEST(HipRTC_rocWMMA_Fp8, OcpOperatorsAndLimits)
         EXPECT_HIPRTC_SUCCESS_COMPILE(
             prog, hiprtcCompileProgram(prog, static_cast<int>(options.size()), options.data()));
 
+        ASSERT_HIPRTC_SUCCESS(hiprtcDestroyProgram(&prog));
+    }
+}
+
+// ============================================================================
+// Test 4: numeric_limits of rocWMMA and built-in types
+// ============================================================================
+// Only the compiler is needed, so this test does not require a device.
+
+TEST(HipRTC_rocWMMA_NumericLimits, RocwmmaTypesOnly)
+{
+    for(auto const* arch : {"gfx942", "gfx1201"})
+    {
+        SCOPED_TRACE(arch);
+        auto archArg = std::string("--offload-arch=") + arch;
+        auto options = buildCompileOptions();
+        options.push_back(archArg.c_str());
+
+        // The rocWMMA number types are specialized.
+        hiprtcProgram prog;
+        ASSERT_HIPRTC_SUCCESS(hiprtcCreateProgram(
+            &prog, numericLimitsRocwmmaTypesSource, "numeric_limits.cpp", 0, nullptr, nullptr));
+        EXPECT_HIPRTC_SUCCESS_COMPILE(
+            prog, hiprtcCompileProgram(prog, static_cast<int>(options.size()), options.data()));
+        ASSERT_HIPRTC_SUCCESS(hiprtcDestroyProgram(&prog));
+
+        // A built-in type is a compile error that names the deleted function.
+        ASSERT_HIPRTC_SUCCESS(hiprtcCreateProgram(
+            &prog, numericLimitsFloatSource, "numeric_limits_float.cpp", 0, nullptr, nullptr));
+        EXPECT_EQ(hiprtcCompileProgram(prog, static_cast<int>(options.size()), options.data()),
+                  HIPRTC_ERROR_COMPILATION);
+        std::size_t logSize = 0;
+        ASSERT_HIPRTC_SUCCESS(hiprtcGetProgramLogSize(prog, &logSize));
+        std::string log(logSize, '\0');
+        ASSERT_HIPRTC_SUCCESS(hiprtcGetProgramLog(prog, &log[0]));
+        EXPECT_NE(log.find("deleted function"), std::string::npos) << log;
+        EXPECT_EQ(log.find("undefined"), std::string::npos) << log;
         ASSERT_HIPRTC_SUCCESS(hiprtcDestroyProgram(&prog));
     }
 }
