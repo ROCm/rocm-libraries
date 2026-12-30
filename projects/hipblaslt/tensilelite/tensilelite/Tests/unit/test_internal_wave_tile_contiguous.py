@@ -198,15 +198,9 @@ def test_contiguous_a_emits_iterate_descriptor(derive, assembler, iterate, sourc
     assert sol["AssertFree0ElementMultiple"] % 8 == 0
 
 
-@pytest.mark.parametrize("keeps_unpaired", [False, True])
 @pytest.mark.parametrize("shadow_init", [False, True])
 @pytest.mark.parametrize("pap", [0, 1])
-def test_persistent_pairing_failures_are_rejected_or_fully_fallback(derive, monkeypatch, pap, shadow_init,
-                                                                   keeps_unpaired):
-    if keeps_unpaired:
-        import importlib
-        monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"),
-                            "segPersistentKeepsUnpaired", lambda state: "kept unpaired")
+def test_persistent_pairing_failures_are_rejected_or_fully_fallback(derive, pap, shadow_init):
     params = dict(StreamK=3, GlobalSplitU=0, PrefetchAcrossPersistent=pap,
                   ForceDisableShadowInit=not shadow_init,
                   ProblemType={"MXBlockA": 32, "MXBlockB": 32})
@@ -215,9 +209,8 @@ def test_persistent_pairing_failures_are_rejected_or_fully_fallback(derive, monk
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
     forced, out = derive(1, **params)
-    # A persistent MX kernel pairs with PAP or with shadow init, not with both; one that
-    # skips pairing (persistent_keeps_unpaired) cannot keep contiguous A.
-    if keeps_unpaired or (pap and shadow_init):
+    # A persistent MX kernel pairs with PAP or with shadow init, not with both.
+    if pap and shadow_init:
         assert not forced["Valid"]
         assert "requires paired LDS buffers" in out
         assert auto._state == off._state
