@@ -43,6 +43,7 @@ Requires a ROCm GPU. Run:
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import unittest
@@ -2297,9 +2298,10 @@ class TestWgradTwoStageOnWmma(unittest.TestCase):
             wgrad_two_stage_available,
         )
 
-        for arch in ("gfx942", "gfx950", "gfx1250"):
+        # gfx12 RDNA (gfx1200 / gfx1201) has the float global atomics too.
+        for arch in ("gfx942", "gfx950", "gfx1250", "gfx1201", "gfx1200"):
             self.assertTrue(wgrad_two_stage_available(arch), arch)
-        for arch in ("gfx1151", "gfx1201"):
+        for arch in ("gfx1151", "gfx11-generic"):
             self.assertFalse(wgrad_two_stage_available(arch), arch)
 
     def test_16bit_split_k_atomic_arch_scope(self):
@@ -2312,8 +2314,10 @@ class TestWgradTwoStageOnWmma(unittest.TestCase):
         )
         from rocke.core.arch import ArchTarget
 
-        self.assertTrue(wgrad_wmma_split_k_available("gfx1250"))
-        for arch in ("gfx1151", "gfx1201"):
+        # gfx12 RDNA (gfx1200 / gfx1201) has the packed 16-bit forms too.
+        for arch in ("gfx1250", "gfx1201", "gfx1200", "gfx12-generic"):
+            self.assertTrue(wgrad_wmma_split_k_available(arch), arch)
+        for arch in ("gfx1151", "gfx11-generic"):
             self.assertFalse(wgrad_wmma_split_k_available(arch), arch)
             self.assertFalse(
                 ArchTarget.from_gfx(arch).memory.has_global_float_atomic_add, arch
@@ -2324,8 +2328,8 @@ class TestWgradTwoStageOnWmma(unittest.TestCase):
             spec.validate()
             ok, why = is_valid_wgrad_spec(spec, "gfx1250")
             self.assertTrue(ok, f"{dtype} split-K on gfx1250 must be valid: {why}")
-            # Other wave32 arches: split-K stays off for every dW dtype.
-            for arch in ("gfx1151", "gfx1201"):
+            # gfx11 RDNA: split-K stays off for every dW dtype.
+            for arch in ("gfx1151", "gfx11-generic"):
                 other = self._gfx1250_spec(data=data, split_k=4, warp_tile_k=16)
                 ok, why = is_valid_wgrad_spec(other, arch)
                 self.assertFalse(ok, f"{dtype} split-K on {arch} must stay rejected")
@@ -3464,6 +3468,204 @@ class TestConvWgradTf32(unittest.TestCase):
                 p, f"3d/sk_{red}", streamk="dp_sk", streamk_ctas=6,
                 streamk_reduction=red,
             )  # fmt: skip
+
+
+# ---------------------------------------------------------------------------
+# gfx120X (RDNA4) register-transpose knobs
+# ---------------------------------------------------------------------------
+
+_RDNA4_ARCHES = ("gfx1200", "gfx1201")
+
+
+def _rdna4_skip_reason() -> str:
+    if not GPU_ARCH:
+        return "no ROCm GPU detected"
+    if GPU_ARCH not in _RDNA4_ARCHES:
+        return arch_skip_reason(
+            _RDNA4_ARCHES,
+            f"needs a gfx120X GPU ({'/'.join(_RDNA4_ARCHES)}); got {GPU_ARCH}",
+        )
+    return ""
+
+
+def _regt_spec(dtype: str, problem=None, **kw):
+    """A WgradConvSpec on the wgrad register-transpose loader (wave32 WMMA)."""
+    from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
+    from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+    base = dict(
+        problem=problem
+        or ConvProblem(N=2, Hi=14, Wi=14, C=64, K=64, Y=3, X=3, pH=1, pW=1),
+        data=ConvDataSpec(dtype_a=dtype, dtype_b=dtype, dtype_d=dtype),
+        tile_m=64,
+        tile_n=64,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=16,
+        wave_size=32,
+        vector_size_a=4,
+        vector_size_b=4,
+        vector_size_c=1,
+        reg_transpose=True,
+    )
+    base.update(kw)
+    return WgradConvSpec(**base)
+
+
+@unittest.skipIf(_rdna4_skip_reason(), _rdna4_skip_reason() or "")
+class TestWgradRegTransposeKnobNumerics(unittest.TestCase):
+    """GPU numerics for the gfx120X register-transpose knobs (``regt``,
+    ``rtp3``, ``ras``, ``apr``, ``xrun``) against the CPU reference.
+
+    Skipped without a gfx120X GPU, so they do not run in CI; they guard the
+    kernels on any gfx1200 / gfx1201 run. Each case goes through ``_run_one``
+    with the exact spec (``spec_override``). Several ``_SHAPES`` reductions are
+    not a multiple of tile_k, so the masked tail of the register loads is
+    covered too.
+    """
+
+    def _run(self, dtype, **kw):
+        spec = _regt_spec(dtype, **kw)
+        assert_case_ran(
+            self,
+            *_run_one(
+                GPU_ARCH,
+                _SHAPES[0],
+                dtype,
+                spec.pipeline,
+                spec.epilogue,
+                spec_override=spec,
+            ),
+        )
+
+    def _run_two_stage(self, dtype, **kw):
+        """A two-stage spec through the stage-1 + stage-2 pipeline
+        (``_run_two_stage_ts``: stage 1 needs its workspace, which ``_run_one``
+        does not allocate), against the CPU reference."""
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+        from rocke.runtime.hip_module import Runtime
+
+        spec = _regt_spec(dtype, two_stage=True, **kw)
+        ok, why = is_valid_wgrad_spec(spec, arch=GPU_ARCH)
+        self.assertTrue(ok, f"two_stage spec invalid: {why}")
+        p = spec.problem
+        X_t, dY_t = _wgrad_inputs(p, dtype)
+        dW = _run_two_stage_ts(spec, GPU_ARCH, Runtime(), dY_t, X_t)
+        ref = _wgrad_reference(X_t, dY_t, dtype, p)
+        self.assertGreater(
+            np.abs(ref).max(), 1e-6, "reference is zero: nothing was compared"
+        )
+        # Two-stage folds the slices in fp32 and rounds to dtype once.
+        excess = _wgrad_excess(dW, ref, X_t, dY_t, dtype, p, split_k=1)
+        self.assertLessEqual(excess, 1.0, f"error / bound = {excess:.3g}")
+
+    def test_regt(self):
+        for dtype in _DTYPES:
+            for split_k in (1, 2):
+                two_stage_axis = (False, True) if split_k > 1 else (False,)
+                for two_stage in two_stage_axis:
+                    with self.subTest(
+                        dtype=dtype, split_k=split_k, two_stage=two_stage
+                    ):
+                        if two_stage:
+                            self._run_two_stage(dtype, split_k=split_k)
+                        else:
+                            self._run(dtype, split_k=split_k)
+
+    def test_rtp3(self):
+        for dtype in _DTYPES:
+            for split_k in (1, 2):
+                with self.subTest(dtype=dtype, split_k=split_k):
+                    self._run(dtype, regt_prefetch=3, split_k=split_k)
+
+    def test_ras(self):
+        # The stepped run path runs only when Wo % REGT_K_RUN == 0 AND the
+        # slice start k_lo % REGT_K_RUN == 0 (wave-uniform guard); otherwise
+        # every unit takes the per-column fallback. k_lo = slice * ks, with ks a
+        # whole number of tile_k tiles (ConvArgs; tile_k is a multiple of 8 on
+        # the register-transpose loader), so a launch the ABI allows has
+        # k_lo % 8 == 0 always and the fallback is reached through Wo % 8 != 0.
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        stepped = ConvProblem(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+        ragged = ConvProblem(N=2, Hi=14, Wi=14, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+        self.assertEqual(stepped.Wo % 8, 0)
+        self.assertNotEqual(ragged.Wo % 8, 0)
+        for dtype in _DTYPES:
+            for prefetch in (0, 3):
+                # split_k > 1 gives the stepped decode a nonzero slice start
+                # (k_lo = 256 for two slices, 192 / 384 for three); the ragged
+                # row width takes the per-column fallback at every slice.
+                for name, problem, split_k in (
+                    ("stepped", stepped, 1),
+                    ("stepped", stepped, 2),
+                    ("stepped", stepped, 3),
+                    ("per-column", ragged, 1),
+                    ("per-column", ragged, 2),
+                ):
+                    with self.subTest(
+                        dtype=dtype,
+                        regt_prefetch=prefetch,
+                        path=name,
+                        split_k=split_k,
+                    ):
+                        spec = _regt_spec(dtype, problem=problem, split_k=split_k)
+                        if split_k > 1:
+                            # The launch's slice width and starts (ConvArgs):
+                            # a nonzero start inside K, a multiple of 8.
+                            gemm_k = problem.N * problem.Ho * problem.Wo
+                            ks = (
+                                math.ceil(gemm_k / (spec.tile_k * split_k))
+                                * spec.tile_k
+                            )
+                            self.assertLess(ks, gemm_k)
+                            self.assertEqual(ks % 8, 0)
+                        self._run(
+                            dtype,
+                            problem=problem,
+                            regt_addr_step=True,
+                            regt_prefetch=prefetch,
+                            split_k=split_k,
+                        )
+
+    def test_apr(self):
+        for dtype in _DTYPES:
+            for prefetch in (0, 3):
+                with self.subTest(dtype=dtype, regt_prefetch=prefetch):
+                    self._run(
+                        dtype,
+                        split_k=2,
+                        wmma_atomic_pair=True,
+                        regt_prefetch=prefetch,
+                    )
+
+    def test_xrun(self):
+        # The strided patch-stem problem (stride == filter, no padding) whose
+        # per-channel run otherwise forces scalar X loads.
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        stem = ConvProblem(N=2, Hi=64, Wi=64, C=3, K=64, Y=16, X=16, sH=16, sW=16)
+        for dtype in _DTYPES:
+            for split_k, apr in ((1, False), (2, True)):
+                for prefetch in (0, 3):
+                    with self.subTest(
+                        dtype=dtype, split_k=split_k, regt_prefetch=prefetch
+                    ):
+                        self._run(
+                            dtype,
+                            problem=stem,
+                            tile_m=128,
+                            tile_n=128,
+                            vector_size_a=8,
+                            vector_size_b=8,
+                            x_run=True,
+                            split_k=split_k,
+                            wmma_atomic_pair=apr,
+                            regt_prefetch=prefetch,
+                        )
 
 
 if __name__ == "__main__":

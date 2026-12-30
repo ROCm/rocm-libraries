@@ -2352,6 +2352,12 @@ rocke_implicit_gemm_conv_wgrad_spec_t conv_wgrad_build_spec(const py::dict& d,
     s.prefetch_global_regs
         = dict_spec_flag(d, WGRAD_CONV_OWNER, "prefetch_global_regs", s.prefetch_global_regs);
     s.ws_store = dict_spec_flag(d, WGRAD_CONV_OWNER, "ws_store", s.ws_store);
+    s.reg_transpose = dict_spec_flag(d, WGRAD_CONV_OWNER, "reg_transpose", s.reg_transpose);
+    s.regt_prefetch = dict_int(d, "regt_prefetch", s.regt_prefetch);
+    s.regt_addr_step = dict_spec_flag(d, WGRAD_CONV_OWNER, "regt_addr_step", s.regt_addr_step);
+    s.wmma_atomic_pair
+        = dict_spec_flag(d, WGRAD_CONV_OWNER, "wmma_atomic_pair", s.wmma_atomic_pair);
+    s.x_run = dict_spec_flag(d, WGRAD_CONV_OWNER, "x_run", s.x_run);
     s.streamk_ctas = dict_int(d, "streamk_ctas", s.streamk_ctas);
     s.group_merge = dict_int(d, "group_merge", s.group_merge);
     s.async_dma = dict_spec_flag(d, WGRAD_CONV_OWNER, "async_dma", s.async_dma);
