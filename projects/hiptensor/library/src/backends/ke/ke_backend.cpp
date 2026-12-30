@@ -32,7 +32,9 @@
 #include "../kpack/magic.hpp"
 #include "data_types.hpp"
 #include "ke_backend.hpp"
+#include "ke_common.hpp"
 #include "ke_ew.hpp"
+#include "ke_reduce.hpp"
 
 namespace hiptensor
 {
@@ -61,52 +63,6 @@ namespace hiptensor
             {
                 return kind == OpKind::Permute || kind == OpKind::ElementwiseBinary
                        || kind == OpKind::ElementwiseTrinary;
-            }
-
-            bool isUnaryOperator(hiptensorOperator_t op)
-            {
-                switch(op)
-                {
-                case HIPTENSOR_OP_IDENTITY:
-                case HIPTENSOR_OP_SQRT:
-                case HIPTENSOR_OP_RELU:
-                case HIPTENSOR_OP_CONJ:
-                case HIPTENSOR_OP_RCP:
-                case HIPTENSOR_OP_SIGMOID:
-                case HIPTENSOR_OP_TANH:
-                case HIPTENSOR_OP_EXP:
-                case HIPTENSOR_OP_LOG:
-                case HIPTENSOR_OP_ABS:
-                case HIPTENSOR_OP_NEG:
-                case HIPTENSOR_OP_SIN:
-                case HIPTENSOR_OP_COS:
-                case HIPTENSOR_OP_TAN:
-                case HIPTENSOR_OP_SINH:
-                case HIPTENSOR_OP_COSH:
-                case HIPTENSOR_OP_ASIN:
-                case HIPTENSOR_OP_ACOS:
-                case HIPTENSOR_OP_ATAN:
-                case HIPTENSOR_OP_ASINH:
-                case HIPTENSOR_OP_ACOSH:
-                case HIPTENSOR_OP_ATANH:
-                case HIPTENSOR_OP_CEIL:
-                case HIPTENSOR_OP_FLOOR:
-                    return true;
-                default:
-                    return false;
-                }
-            }
-
-            bool isBinaryOperator(hiptensorOperator_t op)
-            {
-                return op == HIPTENSOR_OP_ADD || op == HIPTENSOR_OP_MUL || op == HIPTENSOR_OP_MAX
-                       || op == HIPTENSOR_OP_MIN;
-            }
-
-            bool isRealType(hiptensorDataType_t type)
-            {
-                return type == HIPTENSOR_R_16F || type == HIPTENSOR_R_16BF
-                       || type == HIPTENSOR_R_32F || type == HIPTENSOR_R_64F;
             }
 
             // The data type rows of the API's elementwise operations that KE serves: those of
@@ -471,16 +427,6 @@ namespace hiptensor
                        + (plan.variant.idx64 ? "idx64" : "idx32");
             }
 
-            KernelId makeKernelId(std::string const& spec)
-            {
-                KernelId id;
-                id.backend   = backend::kKeBackendName;
-                id.specKey   = spec;
-                id.kernelAbi = kKernelAbi;
-                id.uid       = backend::kernelUid(id.backend, id.specKey, id.kernelAbi);
-                return id;
-            }
-
             class EwPrepared final : public IPrepared
             {
             public:
@@ -628,10 +574,18 @@ namespace hiptensor
                     {
                         out.push_back(&mEw);
                     }
+                    else if(problem.kind == OpKind::Reduction)
+                    {
+                        // split first; the direct solution serves smaller workspace limits
+                        out.push_back(mReduceSplit.get());
+                        out.push_back(mReduce.get());
+                    }
                 }
 
             private:
-                EwSolution mEw;
+                EwSolution                       mEw;
+                std::unique_ptr<ISolution> const mReduceSplit = makeReduceSolution(true);
+                std::unique_ptr<ISolution> const mReduce      = makeReduceSolution(false);
             };
         } // namespace
 

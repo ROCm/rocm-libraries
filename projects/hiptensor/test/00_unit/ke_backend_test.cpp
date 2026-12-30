@@ -24,11 +24,15 @@
  *
  *******************************************************************************/
 
-// The KE backend through the public API (HIPTENSOR_BACKEND=ke, no fallback): permutations and
-// elementwise binary and trinary operations of every data type row, every unary and binary
-// operator, ranks 1 to 8, inputs in their own mode orders, broadcast inputs and padded strides,
-// checked against loops in f64 over the stored inputs. An input whose scale is zero is not read
-// (its buffer holds NaN), and the operations KE does not serve yet are declined.
+// The KE backend through the public API (HIPTENSOR_BACKEND=ke, no fallback), checked against loops
+// in f64 over the stored inputs:
+//  - permutations and elementwise binary and trinary operations of every data type row, every
+//    unary and binary operator, ranks 1 to 8, inputs in their own mode orders, broadcast inputs and
+//    padded strides, on the generic and the tiled kernel;
+//  - reductions of every data type row and compute type, every reduction and unary operator,
+//    every split of kept and reduced modes, split over workgroups or not;
+// an input whose scale is zero is not read (its buffer holds NaN), and the operations KE does not
+// serve yet are declined.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -977,28 +981,35 @@ TEST(KeElementwise, TooManyDimensionsDeclined)
     EXPECT_EQ(outcome.planStatus, HIPTENSOR_STATUS_NOT_SUPPORTED);
 }
 
-// Contractions and reductions are not served by KE yet: declined, and served by the fallback
-// backend when it is on.
-TEST(KeElementwise, ReductionsDeclinedAndFallBack)
+// Contractions are not served by KE yet: declined, and served by the fallback backend when it is
+// on.
+TEST(KeElementwise, ContractionsDeclinedAndFallBack)
 {
     ApiObjects                     api;
-    int32_t const                  modeA[] = {'a', 'b'}, modeD[] = {'a'};
-    auto                           dA = api.tensor({8, 4}, {}, HIPTENSOR_R_32F);
-    auto                           dD = api.tensor({8}, {}, HIPTENSOR_R_32F);
-    hiptensorOperationDescriptor_t op = nullptr;
-    ASSERT_EQ(hiptensorCreateReduction(api.handle,
-                                       &op,
-                                       dA,
-                                       modeA,
-                                       HIPTENSOR_OP_IDENTITY,
-                                       dD,
-                                       modeD,
-                                       HIPTENSOR_OP_IDENTITY,
-                                       dD,
-                                       modeD,
-                                       HIPTENSOR_OP_ADD,
-                                       HIPTENSOR_COMPUTE_DESC_32F),
-              HIPTENSOR_STATUS_SUCCESS);
+    int32_t const                  modeA[] = {'m', 'k'}, modeB[] = {'n', 'k'}, modeD[] = {'m', 'n'};
+    auto                           dA      = api.tensor({8, 4}, {}, HIPTENSOR_R_32F);
+    auto                           dB      = api.tensor({6, 4}, {}, HIPTENSOR_R_32F);
+    auto                           dD      = api.tensor({8, 6}, {}, HIPTENSOR_R_32F);
+    hiptensorOperationDescriptor_t op      = nullptr;
+    auto const                     created = hiptensorCreateContraction(api.handle,
+                                                    &op,
+                                                    dA,
+                                                    modeA,
+                                                    HIPTENSOR_OP_IDENTITY,
+                                                    dB,
+                                                    modeB,
+                                                    HIPTENSOR_OP_IDENTITY,
+                                                    nullptr,
+                                                    nullptr,
+                                                    HIPTENSOR_OP_IDENTITY,
+                                                    dD,
+                                                    modeD,
+                                                    HIPTENSOR_COMPUTE_DESC_32F);
+    if(created == HIPTENSOR_STATUS_ARCH_MISMATCH)
+    {
+        GTEST_SKIP() << "HIPTENSOR_STATUS_ARCH_MISMATCH: no f32 contractions on this device";
+    }
+    ASSERT_EQ(created, HIPTENSOR_STATUS_SUCCESS);
     api.keep(op);
     hiptensorPlan_t plan   = nullptr;
     auto            status = api.plan(op, plan);
@@ -1009,4 +1020,519 @@ TEST(KeElementwise, ReductionsDeclinedAndFallBack)
     EXPECT_EQ(status, HIPTENSOR_STATUS_NOT_SUPPORTED);
     ScopedEnvironmentVariable fallback("HIPTENSOR_BACKEND_FALLBACK", "1");
     EXPECT_EQ(api.plan(op, plan), HIPTENSOR_STATUS_SUCCESS);
+}
+
+// --------------------------------------------------------------------------------- reductions
+namespace
+{
+    // A reduction: D (and C, laid out like D) carries `kept` of A's modes, in that order.
+    struct RedCase
+    {
+        hiptensorDataType_t          type    = HIPTENSOR_R_32F;
+        hiptensorComputeDescriptor_t compute = HIPTENSOR_COMPUTE_DESC_32F;
+        std::vector<int64_t>         extents; // A's, in A's mode order
+        std::vector<int>             kept; // indices of A's modes D keeps, in D's order
+        bool                         padded   = false;
+        hiptensorOperator_t          opA      = HIPTENSOR_OP_IDENTITY;
+        hiptensorOperator_t          opC      = HIPTENSOR_OP_IDENTITY;
+        hiptensorOperator_t          opReduce = HIPTENSOR_OP_ADD;
+        double                       alpha = 1.5, beta = -0.5;
+        bool                         nanA = false, nanC = false; // fill with NaN
+        int64_t                      nanAt = -1; // an element of A set to NaN
+        // workspace: the default estimate (the plan may split) or none
+        bool        workspace = true;
+        std::string expectKernel;
+
+        std::string describe() const
+        {
+            std::ostringstream s;
+            s << "type " << type << " compute " << compute << " extents [";
+            for(auto e : extents)
+            {
+                s << e << " ";
+            }
+            s << "] kept [";
+            for(auto k : kept)
+            {
+                s << k << " ";
+            }
+            s << "] padded " << padded << " opA " << opA << " opC " << opC << " opReduce "
+              << opReduce << " alpha " << alpha << " beta " << beta << " workspace " << workspace;
+            return s.str();
+        }
+    };
+
+    hiptensorDataType_t scalarTypeOf(hiptensorComputeDescriptor_t compute)
+    {
+        if(compute == HIPTENSOR_COMPUTE_DESC_64F)
+        {
+            return HIPTENSOR_R_64F;
+        }
+        if(compute == HIPTENSOR_COMPUTE_DESC_16F)
+        {
+            return HIPTENSOR_R_16F;
+        }
+        if(compute == HIPTENSOR_COMPUTE_DESC_16BF)
+        {
+            return HIPTENSOR_R_16BF;
+        }
+        return HIPTENSOR_R_32F;
+    }
+
+    double reduceStep(double a, double b, hiptensorOperator_t op)
+    {
+        switch(op)
+        {
+        case HIPTENSOR_OP_MUL:
+            return a * b;
+        case HIPTENSOR_OP_MAX:
+            return (std::isnan(a) || std::isnan(b)) ? a + b : std::fmax(a, b);
+        case HIPTENSOR_OP_MIN:
+            return (std::isnan(a) || std::isnan(b)) ? a + b : std::fmin(a, b);
+        default:
+            return a + b;
+        }
+    }
+
+    Outcome runReduction(RedCase const& c, uint32_t seed)
+    {
+        Outcome              outcome;
+        ApiObjects           api;
+        int const            rankA = static_cast<int>(c.extents.size());
+        std::vector<int32_t> modeA(rankA), modeD;
+        std::iota(modeA.begin(), modeA.end(), 'a');
+        std::vector<int64_t> extD;
+        for(int k : c.kept)
+        {
+            modeD.push_back(modeA[k]);
+            extD.push_back(c.extents[k]);
+        }
+        auto const                     strA    = stridesOf(c.extents, c.padded);
+        auto const                     strD    = stridesOf(extD, c.padded);
+        auto                           dA      = api.tensor(c.extents, strA, c.type);
+        auto                           dD      = api.tensor(extD, strD, c.type);
+        hiptensorOperationDescriptor_t op      = nullptr;
+        auto                           created = hiptensorCreateReduction(api.handle,
+                                                &op,
+                                                dA,
+                                                modeA.data(),
+                                                c.opA,
+                                                dD,
+                                                modeD.data(),
+                                                c.opC,
+                                                dD,
+                                                modeD.data(),
+                                                c.opReduce,
+                                                c.compute);
+        api.keep(op);
+        if(created != HIPTENSOR_STATUS_SUCCESS)
+        {
+            outcome.planStatus = created;
+            return outcome;
+        }
+        uint64_t workspace = 0;
+        if(c.workspace)
+        {
+            EXPECT_EQ(api.estimate(op, workspace), HIPTENSOR_STATUS_SUCCESS);
+        }
+        hiptensorPlan_t plan = nullptr;
+        {
+            std::scoped_lock lock(gKernelMutex);
+            gLastKernel.clear();
+        }
+        outcome.planStatus = api.plan(op, plan, workspace);
+        {
+            std::scoped_lock lock(gKernelMutex);
+            outcome.kernel = gLastKernel;
+        }
+        if(outcome.planStatus != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return outcome;
+        }
+
+        // A in the operator's domain (padding NaN), C likewise, D poisoned with NaN
+        std::mt19937 rng(seed);
+        double const nan  = std::numeric_limits<double>::quiet_NaN();
+        auto         fill = [&](std::vector<int64_t> const& ext,
+                        std::vector<int64_t> const& str,
+                        hiptensorOperator_t         uop,
+                        bool                        allNan) {
+            int64_t const        span = std::max<int64_t>(spanOf(ext, str), 1);
+            std::vector<uint8_t> raw(span * sizeOf(c.type));
+            for(int64_t e = 0; e < span; e++)
+            {
+                writeElement(raw, c.type, e, nan);
+            }
+            if(!allNan)
+            {
+                auto [lo, hi] = domainOf(uop);
+                if(c.opReduce == HIPTENSOR_OP_MUL && uop == HIPTENSOR_OP_IDENTITY)
+                {
+                    lo = 0.97, hi = 1.03; // products stay in range
+                }
+                std::uniform_real_distribution<double> dist(lo, hi);
+                int64_t const                          total = hiptensor_test::elementCount(ext);
+                for(int64_t e = 0; e < total; e++)
+                {
+                    int64_t off = 0, rest = e;
+                    for(size_t d = 0; d < ext.size(); d++)
+                    {
+                        off += (rest % ext[d]) * str[d];
+                        rest /= ext[d];
+                    }
+                    writeElement(raw, c.type, off, dist(rng));
+                }
+            }
+            return raw;
+        };
+        auto hostA = fill(c.extents, strA, c.opA, c.nanA);
+        if(c.nanAt >= 0)
+        {
+            writeElement(hostA, c.type, c.nanAt, nan);
+        }
+        auto hostC = fill(extD, strD, c.opC, c.nanC);
+        auto hostD = fill(extD, strD, HIPTENSOR_OP_IDENTITY, true);
+
+        void *devA = nullptr, *devC = nullptr, *devD = nullptr, *devW = nullptr;
+        CHECK_HIP_ERROR(hipMalloc(&devA, hostA.size()));
+        CHECK_HIP_ERROR(hipMalloc(&devC, hostC.size()));
+        CHECK_HIP_ERROR(hipMalloc(&devD, hostD.size()));
+        CHECK_HIP_ERROR(hipMemcpy(devA, hostA.data(), hostA.size(), hipMemcpyHostToDevice));
+        CHECK_HIP_ERROR(hipMemcpy(devC, hostC.data(), hostC.size(), hipMemcpyHostToDevice));
+        CHECK_HIP_ERROR(hipMemcpy(devD, hostD.data(), hostD.size(), hipMemcpyHostToDevice));
+        if(workspace > 0)
+        {
+            CHECK_HIP_ERROR(hipMalloc(&devW, workspace));
+        }
+        auto const           scalarType = scalarTypeOf(c.compute);
+        std::vector<uint8_t> alpha(8), beta(8);
+        writeElement(alpha, scalarType, 0, c.alpha);
+        writeElement(beta, scalarType, 0, c.beta);
+        EXPECT_EQ(hiptensorReduce(api.handle,
+                                  plan,
+                                  alpha.data(),
+                                  devA,
+                                  beta.data(),
+                                  devC,
+                                  devD,
+                                  devW,
+                                  workspace,
+                                  nullptr),
+                  HIPTENSOR_STATUS_SUCCESS)
+            << c.describe();
+        CHECK_HIP_ERROR(hipDeviceSynchronize());
+        std::vector<uint8_t> result(hostD.size());
+        CHECK_HIP_ERROR(hipMemcpy(result.data(), devD, result.size(), hipMemcpyDeviceToHost));
+        for(auto* ptr : {devA, devC, devD, devW})
+        {
+            if(ptr != nullptr)
+            {
+                CHECK_HIP_ERROR(hipFree(ptr));
+            }
+        }
+
+        // the reference: f64 over the stored values
+        double const     a  = readElement(alpha, scalarType, 0);
+        double const     b  = readElement(beta, scalarType, 0);
+        double const     uc = c.type == HIPTENSOR_R_64F ? unitRoundoff(HIPTENSOR_R_64F)
+                                                        : unitRoundoff(HIPTENSOR_R_32F);
+        double const     ud = unitRoundoff(c.type);
+        std::vector<int> reduced;
+        for(int m = 0; m < rankA; m++)
+        {
+            if(std::find(c.kept.begin(), c.kept.end(), m) == c.kept.end())
+            {
+                reduced.push_back(m);
+            }
+        }
+        int64_t nRed = 1;
+        for(int m : reduced)
+        {
+            nRed *= c.extents[m];
+        }
+        int64_t const nOut = hiptensor_test::elementCount(extD);
+        for(int64_t o = 0; o < nOut; o++)
+        {
+            std::vector<int64_t> coord(rankA, 0);
+            int64_t              rest = o, offD = 0;
+            for(size_t k = 0; k < c.kept.size(); k++)
+            {
+                coord[c.kept[k]] = rest % extD[k];
+                rest /= extD[k];
+                offD += coord[c.kept[k]] * strD[k];
+            }
+            double acc    = c.opReduce == HIPTENSOR_OP_MUL   ? 1.0
+                            : c.opReduce == HIPTENSOR_OP_MAX ? -INFINITY
+                            : c.opReduce == HIPTENSOR_OP_MIN ? INFINITY
+                                                             : 0.0;
+            double sumAbs = 0;
+            for(int64_t r = 0; r < nRed; r++)
+            {
+                int64_t rr = r;
+                for(int m : reduced)
+                {
+                    coord[m] = rr % c.extents[m];
+                    rr /= c.extents[m];
+                }
+                int64_t offA = 0;
+                for(int m = 0; m < rankA; m++)
+                {
+                    offA += coord[m] * strA[m];
+                }
+                double const x = unary(readElement(hostA, c.type, offA), c.opA);
+                acc            = reduceStep(acc, x, c.opReduce);
+                sumAbs += std::fabs(x);
+            }
+            double ref = 0, magnitude = 0;
+            if(a != 0)
+            {
+                ref       = a * acc;
+                magnitude = std::fabs(a)
+                            * (c.opReduce == HIPTENSOR_OP_ADD ? sumAbs * double(nRed + 4)
+                                                              : std::fabs(acc) * double(nRed + 4));
+            }
+            if(b != 0)
+            {
+                double const t = b * unary(readElement(hostC, c.type, offD), c.opC);
+                ref += t;
+                magnitude += 4 * std::fabs(t);
+            }
+            double const got = readElement(result, c.type, offD);
+            double const tol = 2 * ud * std::fabs(ref) + uc * magnitude + subnormalSpacing(c.type);
+            double       err;
+            if(std::isnan(ref))
+            {
+                err = std::isnan(got) ? 0 : std::numeric_limits<double>::infinity();
+            }
+            else
+            {
+                err = std::isnan(got) ? std::numeric_limits<double>::infinity()
+                                      : std::fabs(got - ref) / tol;
+            }
+            if(err > outcome.worst)
+            {
+                outcome.worst = err;
+                if(err > 1 && outcome.firstBad.empty())
+                {
+                    std::ostringstream s;
+                    s << "output " << o << ": got " << got << ", expected " << ref;
+                    outcome.firstBad = s.str();
+                }
+            }
+            outcome.checked++;
+        }
+        return outcome;
+    }
+
+    void expectReductionPasses(RedCase const& c, uint32_t seed)
+    {
+        auto const outcome = runReduction(c, seed);
+        if(outcome.planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH)
+        {
+            GTEST_SKIP() << "HIPTENSOR_STATUS_ARCH_MISMATCH: no KE kernels for this device";
+        }
+        ASSERT_EQ(outcome.planStatus, HIPTENSOR_STATUS_SUCCESS) << c.describe();
+        if(!c.expectKernel.empty())
+        {
+            EXPECT_NE(outcome.kernel.find(c.expectKernel), std::string::npos)
+                << c.describe() << "\nkernel: " << outcome.kernel;
+        }
+        gCases++;
+        gElements += outcome.checked;
+        EXPECT_LE(outcome.worst, 1.0) << c.describe() << "\n" << outcome.firstBad;
+    }
+
+    struct RedRow
+    {
+        hiptensorDataType_t          type;
+        hiptensorComputeDescriptor_t compute;
+    };
+    constexpr RedRow kRedRows[] = {{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F},
+                                   {HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F},
+                                   {HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_16BF},
+                                   {HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_32F},
+                                   {HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                                   {HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F}};
+
+    // A random reduction of rank `rank` (extents 1 to `maxExtent`), keeping a random subset of
+    // A's modes in a random order.
+    RedCase randomReduction(std::mt19937& rng, RedRow row, int rank, int maxExtent)
+    {
+        RedCase c;
+        c.type    = row.type;
+        c.compute = row.compute;
+        std::uniform_int_distribution<int> ext(1, maxExtent);
+        for(int d = 0; d < rank; d++)
+        {
+            c.extents.push_back(ext(rng));
+        }
+        for(int d = 0; d < rank; d++)
+        {
+            if(std::uniform_int_distribution<int>(0, 1)(rng))
+            {
+                c.kept.push_back(d);
+            }
+        }
+        std::shuffle(c.kept.begin(), c.kept.end(), rng);
+        c.padded   = std::uniform_int_distribution<int>(0, 3)(rng) == 0;
+        c.opReduce = kBinaryOps[std::uniform_int_distribution<int>(0, 3)(rng)];
+        return c;
+    }
+} // namespace
+
+// Every row, ranks 1 to 6, random kept subsets (none, some, all) in random orders, every
+// reduction operator, with the default workspace (the plan may split) and with none.
+TEST(KeReduction, MatchesLoopReference)
+{
+    std::mt19937 rng(20261230);
+    ApiObjects   probe;
+    for(auto const& row : kRedRows)
+    {
+        if(!probe.supports(row.type))
+        {
+            continue;
+        }
+        for(int rank = 1; rank <= 6; rank++)
+        {
+            for(bool workspace : {true, false})
+            {
+                int const maxExtent = rank <= 2 ? 300 : rank <= 4 ? 12 : 6;
+                auto      c         = randomReduction(rng, row, rank, maxExtent);
+                c.workspace         = workspace;
+                SCOPED_TRACE(c.describe());
+                expectReductionPasses(c, static_cast<uint32_t>(rng()));
+                if(HasFatalFailure() || IsSkipped())
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+// Few outputs over many reduced elements: split over workgroups with the default workspace and
+// one launch without workspace; A's fastest mode reduced (groups of threads) or kept (a thread
+// per output).
+TEST(KeReduction, SplitAndDirect)
+{
+    struct Shape
+    {
+        std::vector<int64_t> extents;
+        std::vector<int>     kept;
+    };
+    std::vector<Shape> const shapes
+        = {{{1 << 20}, {}}, {{4096, 300}, {1}}, {{300, 4096}, {0}}, {{64, 8, 1000, 3}, {3, 1}}};
+    std::mt19937 rng(17);
+    for(auto row : {RedRow{HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                    RedRow{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F}})
+    {
+        for(auto const& shape : shapes)
+        {
+            for(auto op : kBinaryOps)
+            {
+                for(bool workspace : {true, false})
+                {
+                    RedCase c;
+                    c.type         = row.type;
+                    c.compute      = row.compute;
+                    c.extents      = shape.extents;
+                    c.kept         = shape.kept;
+                    c.opReduce     = op;
+                    c.workspace    = workspace;
+                    c.expectKernel = workspace ? "ke-reduce|" : "|s1";
+                    SCOPED_TRACE(c.describe());
+                    expectReductionPasses(c, static_cast<uint32_t>(rng()));
+                    if(HasFatalFailure() || IsSkipped())
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    // the first shape splits when it may
+    RedCase c;
+    c.extents          = shapes[0].extents;
+    c.expectKernel     = "|s1";
+    auto const outcome = runReduction(c, 1);
+    ASSERT_EQ(outcome.planStatus, HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_EQ(outcome.kernel.find("|s1"), std::string::npos)
+        << "a reduction of 2^20 elements into one output should split; kernel " << outcome.kernel;
+}
+
+// A is not read when alpha is zero, nor C when beta is zero (their buffers hold NaN).
+TEST(KeReduction, ZeroScalesDoNotReadTheirTensors)
+{
+    std::mt19937 rng(3);
+    for(bool zeroAlpha : {true, false})
+    {
+        for(bool workspace : {true, false})
+        {
+            RedCase c;
+            c.extents   = {200, 37, 5};
+            c.kept      = {2, 0};
+            c.workspace = workspace;
+            if(zeroAlpha)
+            {
+                c.alpha = 0, c.nanA = true;
+            }
+            else
+            {
+                c.beta = 0, c.nanC = true;
+            }
+            SCOPED_TRACE(c.describe());
+            expectReductionPasses(c, static_cast<uint32_t>(rng()));
+        }
+    }
+}
+
+// Every unary operator on A and on C, f32 and f64.
+TEST(KeReduction, UnaryOperators)
+{
+    std::mt19937 rng(9);
+    ApiObjects   probe;
+    for(auto row : {RedRow{HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                    RedRow{HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F}})
+    {
+        if(!probe.supports(row.type))
+        {
+            continue;
+        }
+        for(auto op : kUnaryOps)
+        {
+            RedCase c;
+            c.type     = row.type;
+            c.compute  = row.compute;
+            c.extents  = {33, 7, 9};
+            c.kept     = {1};
+            c.opA      = op;
+            c.opC      = op;
+            c.opReduce = HIPTENSOR_OP_ADD;
+            SCOPED_TRACE(c.describe());
+            expectReductionPasses(c, static_cast<uint32_t>(rng()));
+            if(HasFatalFailure() || IsSkipped())
+            {
+                return;
+            }
+        }
+    }
+}
+
+// A NaN in A reaches D for every reduction operator (MAX and MIN propagate it).
+TEST(KeReduction, NaNPropagates)
+{
+    for(auto op : kBinaryOps)
+    {
+        for(bool workspace : {true, false})
+        {
+            RedCase c;
+            c.extents   = {1 << 16, 2};
+            c.kept      = {1};
+            c.opReduce  = op;
+            c.workspace = workspace;
+            c.nanAt     = 12345; // in output 0
+            SCOPED_TRACE(c.describe());
+            expectReductionPasses(c, 7);
+        }
+    }
 }
