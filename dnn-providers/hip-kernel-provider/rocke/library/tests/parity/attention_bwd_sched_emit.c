@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -1093,9 +1094,9 @@ typedef std::vector<Pair> Pairs;
 
 static const char* keep(const std::string& s)
 {
-    static std::vector<std::string*> store;
-    store.push_back(new std::string(s));
-    return store.back()->c_str();
+    static std::deque<std::string> store;
+    store.push_back(s);
+    return store.back().c_str();
 }
 
 static bool parse_config(const char* config, std::string* kind, std::string* arch, Fields* f)

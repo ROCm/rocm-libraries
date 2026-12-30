@@ -23,6 +23,7 @@
 
 #include "internal/generic/rocsparse_spgeam.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_enum_utils.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -431,6 +432,14 @@ namespace rocsparse
                             || descr->get_operation_B() == rocsparse_operation_conjugate_transpose),
                            rocsparse_status_not_implemented);
 
+        // C = alpha * op(A) + beta * op(B). C is optional before the compute stages.
+        ROCSPARSE_CHECKARG(
+            3, mat_B, (!rocsparse::is_same_shape(mat_B, mat_A)), rocsparse_status_invalid_size);
+        ROCSPARSE_CHECKARG(4,
+                           mat_C,
+                           (mat_C != nullptr && !rocsparse::is_same_shape(mat_C, mat_A)),
+                           rocsparse_status_invalid_size);
+
         return rocsparse_status_continue;
     }
 
@@ -538,6 +547,14 @@ namespace rocsparse
                            descr,
                            (descr->get_operation_B() != rocsparse_operation_none),
                            rocsparse_status_not_implemented);
+
+        // C = alpha * op(A) + beta * op(B). C is optional before the compute stages.
+        ROCSPARSE_CHECKARG(
+            3, mat_B, (!rocsparse::is_same_shape(mat_B, mat_A)), rocsparse_status_invalid_size);
+        ROCSPARSE_CHECKARG(4,
+                           mat_C,
+                           (mat_C != nullptr && !rocsparse::is_same_shape(mat_C, mat_A)),
+                           rocsparse_status_invalid_size);
 
         const rocsparse_spgeam_stage previous_stage = descr->get_stage();
         // Validate the stage.

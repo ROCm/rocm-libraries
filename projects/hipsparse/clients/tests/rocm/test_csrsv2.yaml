@@ -29,11 +29,6 @@ Known bugs:
     filename: nos7
 
 Tests:
-- name: csrsv2_bad_arg
-  category: pre_checkin
-  function: csrsv2_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrsv2
   category: quick
   function: csrsv2

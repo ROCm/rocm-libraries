@@ -503,6 +503,10 @@ class ProblemType:
             predicates.append(ProblemPredicate("UseScaleCD", value=self.useScaleCD))
             predicates.append(ProblemPredicate("UseScaleAlphaVec", value=self.useScaleAlphaVec))
             predicates.append(ProblemPredicate("Sparse", value=self.sparse))
+            if self.sparse:
+                # Only sparse libraries carry a metadata layout; emitting this for
+                # dense problem types would change every existing library file.
+                predicates.append(ProblemPredicate("MetadataLayout", value=self.metadataLayout))
             predicates.append(ProblemPredicate("F32XdlMathOp", value=self.f32XdlMathOp))
             predicates.append(ProblemPredicate("SupportDeviceUserArguments", value=self.supportDeviceUserArguments))
             predicates.append(ProblemPredicate("SwizzleTensorA", value=self.swizzleTensorA))
@@ -756,7 +760,7 @@ class ProblemPredicate(Properties.Predicate):
         if 'BufferStore' in state and state['BufferStore'] == True:
             rv += [cls('BufferStoreOffsetLimitCheck', value=state['MacroTile1'])]
 
-        # PrefetchGL2SAddr keeps each lane's prefetch offset in 32 bits. The cluster
+        # PrefetchGL2SAddr keeps each lane's prefetch offset in a signed 32-bit VGPR. The cluster
         # prefetches all ClusterDim tiles it consumes, so the free extent is
         # MacroTile * ClusterDim. See Components/GL2Prefetch.py for the footprint.
         if state.get('PrefetchGL2', 0) > 0 and state.get('PrefetchGL2SAddr', False):
@@ -801,7 +805,7 @@ class ProblemPredicate(Properties.Predicate):
         if problemType.mxBlockA or problemType.mxBlockB:
             rv += [cls('MXScaleFormatEquals', value=mxScaleFormatId(state))]
 
-        # Develop names this FusedA2A ('GemmA2A', 'A2AGemm', or 'Disabled').
+        # Develop names this FusedA2A ('GemmA2A', 'A2AGemm', 'GemmRS', or 'Disabled').
         # Older states used a bool FusedGemmA2A. A missing key, and 'Disabled',
         # are not a fused GEMM.
         fusedA2A = state['ProblemType'].get('FusedA2A')
@@ -810,6 +814,9 @@ class ProblemPredicate(Properties.Predicate):
             fieldBits = SDMA_COPY_FIELD_BITS_GFX1250 if tuple(state['ISA'][:2]) == (12, 5) \
                 else SDMA_COPY_FIELD_BITS_GFX9
             rv += [cls('GemmA2AShape', value=[state['MacroTile0'], *fieldBits])]
+        elif fusedA2A == 'GemmRS':
+            rv += [cls('GemmRSShape', value=[state['MacroTile0'], state['MacroTile1'],
+                                             *state.get('ClusterDim', [1, 1]), *SDMA_COPY_FIELD_BITS_GFX1250])]
 
         # A rocRoller custom kernel is a pre-assembled object captured at one tile.
         # It carries no generated edge handling in M and no partial-k-tile drain, so

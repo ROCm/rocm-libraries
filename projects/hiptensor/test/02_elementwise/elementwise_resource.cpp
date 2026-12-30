@@ -29,6 +29,7 @@
 
 #include "elementwise_resource.hpp"
 #include "data_types.hpp"
+#include "hiptensor_options.hpp"
 #include "utils.hpp"
 
 namespace hiptensor
@@ -158,7 +159,11 @@ namespace hiptensor
         {
             fillLaunchKernel<_Float16>((_Float16*)devicePtr.get(), mCurrentMatrixElement, seed);
         }
-        Base::copyData(hostPtr, devicePtr, getCurrentMatrixMemorySize());
+        // The host copy only feeds the CPU reference.
+        if(HiptensorOptions::instance()->performValidation())
+        {
+            Base::copyData(hostPtr, devicePtr, getCurrentMatrixMemorySize());
+        }
     }
 
     void ElementwiseResource::fillRandToInput1()

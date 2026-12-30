@@ -15,7 +15,7 @@ import rocisa
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
 from rocisa.instruction import DSLoadB128, SBranch, SCBranchSCC0, SCBranchSCC1, SMovB32, \
-    TensorLoadToLds
+    SSchedulingFence, TensorLoadToLds
 
 from tensilelite.GirContract import GIR_SINGLE_TILE_GUARD, finalizeGirContract, girFrameApplies, \
     girFrameSupports, girNamesStorage, girTagBranch, girTagLdsRead, girTagTensorLoads, \
@@ -101,16 +101,19 @@ def test_loop_back_edge_and_loop_skip_carry_the_ring_phase():
 
 
 def test_guard_ties_the_prologue_skip_to_the_single_tile_branch():
-    # The prologue skip lands on empty labels, so its target anchors on the next branch;
-    # the single-tile branch's fall-through anchors on the branch after it.
+    # The prologue skip lands on an empty block (`label_skipPGR2_1`), so finalizeGirContract
+    # inserts a scheduling fence there as its own GIR block anchor; the single-tile branch's
+    # fall-through anchors on the branch after it.
     w = _writer()
     mod = Module("kernel")
     skipLoad = _branch(w, SCBranchSCC1, "label_skipPGR2_1", sets={GIR_SINGLE_TILE_GUARD: 1})
     mod.add(skipLoad)
     mod.add(_load(w, 1))
     mod.add(SBranch(labelName="label_skipPGR2_2", comment=""))
-    mod.add(Label("skipPGR2_1", ""))
-    mod.add(Label("skipPGR2_2", ""))
+    skipLabel = Label("skipPGR2_1", "")
+    joinLabel = Label("skipPGR2_2", "")
+    mod.add(skipLabel)
+    mod.add(joinLabel)
     mod.add(SMovB32(sgpr(0), 0, ""))
     mod.add(Label("openLoopL", ""))
     singleTile = _branch(w, SCBranchSCC0, "label_AfterSingleLoopPGRSync",
@@ -128,14 +131,47 @@ def test_guard_ties_the_prologue_skip_to_the_single_tile_branch():
 
     contract = finalizeGirContract(mod, 3, w.girEdges)
 
+    flat = mod.flatitems()
+    skipIdx = flat.index(skipLabel)
+    skipAnchor = flat[skipIdx + 1]
+    assert isinstance(skipAnchor, SSchedulingFence)
+    assert flat[skipIdx + 2] is joinLabel
     assert contract.generations == [(0, 3, 0), (GIR_SINGLE_TILE_GUARD, 2, 0)]
     assert contract.incomings == [
-        (_id(singleTile), _id(skipLoad), GIR_SINGLE_TILE_GUARD, 1, False),
+        (_id(skipAnchor), _id(skipLoad), GIR_SINGLE_TILE_GUARD, 1, False),
         (_id(drainRead), _id(toPGR1), 0, 1, True),
     ]
     assert contract.requires == [
         (_id(loopRead), _id(singleTile), GIR_SINGLE_TILE_GUARD, [0]),
         (_id(toPGR1), _id(singleTile), GIR_SINGLE_TILE_GUARD, [1]),
+    ]
+
+
+def test_empty_fallthrough_requires_block_gets_guard_anchor():
+    w = _writer()
+    mod = Module("kernel")
+    br = _branch(w, SCBranchSCC1, "label_Alt",
+                 requires={GIR_SINGLE_TILE_GUARD: [1]},
+                 fallthroughRequires={GIR_SINGLE_TILE_GUARD: [0]})
+    mod.add(br)
+    mod.add(SMovB32(sgpr(0), 0, ""))
+    joinLabel = Label("Join", "")
+    mod.add(joinLabel)
+    read0 = _read(w, 0)
+    mod.add(read0)
+    mod.add(Label("Alt", ""))
+    read1 = _read(w, 1)
+    mod.add(read1)
+
+    contract = finalizeGirContract(mod, 3, w.girEdges)
+
+    flat = mod.flatitems()
+    joinIdx = flat.index(joinLabel)
+    ftAnchor = flat[joinIdx - 1]
+    assert isinstance(ftAnchor, SSchedulingFence)
+    assert contract.requires == [
+        (_id(read1), _id(br), GIR_SINGLE_TILE_GUARD, [1]),
+        (_id(ftAnchor), _id(br), GIR_SINGLE_TILE_GUARD, [0]),
     ]
 
 
@@ -278,6 +314,7 @@ def _supported(**overrides):
 
 def test_three_buffers_are_kept_where_the_contract_applies():
     assert girFrameSupports(_supported(), decoupled=False)
+    assert girFrameSupports(_supported(LocalSplitU=2), decoupled=False)
     assert girFrameSupports(_supported(**{"1LDSBuffer": -1}), decoupled=False)
     assert girFrameSupports(_supported(ProblemType={"MXBlockA": 32, "MXBlockB": 32}),
                             decoupled=False)
@@ -290,7 +327,6 @@ def test_three_buffers_are_kept_where_the_contract_applies():
     {"PrefetchGlobalRead": 1},
     {"enableTDMB": False},
     {"NumThreads": 32},
-    {"LocalSplitU": 2},
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"PrefetchAcrossPersistent": True},

@@ -268,6 +268,86 @@ def test_scalar_gate_matches_python(engine):
         assert (ok, reason) == (py_ok, py_reason), (p, arch)
 
 
+# The arch spellings a HIP device query actually hands a caller, plus the two
+# that resolve to nothing. ``_ARCHES`` carries one decorated and one upper-case
+# name, but the gates canonicalise before the fp8 encoding check runs, so those
+# rows never reached that check with a raw string. These do.
+_FP8_ARCH_SPELLINGS = (
+    "gfx942",
+    "GFX942",
+    " gfx942 ",
+    "gfx942:sramecc+:xnack-",
+    "gfx942:sramecc+",
+    "gfx950",
+    "GFX950",
+    "gfx950:sramecc+:xnack-",
+    "   ",  # resolves to the empty name, which is refused rather than guessed
+    "nonsense",
+    "NONSENSE",
+)
+
+
+@pytest.mark.parametrize("arch", ("", "   ", None, "nonsense"))
+def test_fp8_encoding_gate_returns_a_verdict_for_an_unresolvable_arch(arch):
+    """An arch the registry cannot resolve gets ``(False, reason)``, not a raise.
+
+    This is a ``(bool, str)`` API, and every caller treats it as total: an
+    escaping exception does not become a refusal, it becomes a traceback out of
+    a selection path that was asking a yes-or-no question. ``arch_fp8_is_fnuz``
+    raises ``ValueError`` for a blank name and ``KeyError`` for an unknown one,
+    so both have to be caught, and a blank arch is the one a caller reaches by
+    simply not setting the field.
+
+    Checked without the C++ engine, unlike the parity test below: the claim is
+    about the Python gate's totality, which holds whether or not the engine is
+    built.
+    """
+    from types import SimpleNamespace
+
+    problem = SimpleNamespace(use_fp8=True, fp8_fnuz=True)
+    verdict = _reject_fp8_format_arch_mismatch(problem, arch)
+    assert isinstance(verdict, tuple) and len(verdict) == 2, verdict
+    ok, reason = verdict
+    assert ok is False
+    assert isinstance(reason, str) and reason, reason
+
+
+@pytest.mark.parametrize("arch", _FP8_ARCH_SPELLINGS)
+@pytest.mark.parametrize("fp8_fnuz", (False, True))
+def test_fp8_encoding_gate_matches_python_on_device_arch_spellings(
+    engine, arch, fp8_fnuz
+):
+    """The fp8 encoding gate must agree on the arch strings a device reports.
+
+    Python normalises (``arch.strip().lower()`` then
+    ``base_arch_from_target_id``) before the encoding lookup. The C++ twin fed
+    the raw string to ``rocke_arch_target_from_gfx``, a plain strcmp over the
+    registry, so ``GFX942`` and ``gfx942:sramecc+:xnack-`` -- what
+    ``hipGetDeviceProperties`` returns -- were refused as unknown targets by one
+    engine and served by the other. Nothing caught it: every arch in
+    ``_ARCHES`` reaches the other gates through
+    ``_canonical_arch_for_selection`` first, which had already normalised the
+    string by the time the fp8 check ran.
+
+    The unresolvable spellings are in the list too, because the reasons differ
+    (a blank arch is refused on its own terms, an unknown one quotes the
+    NORMALISED name back) and both texts are compared exactly.
+
+    ``""`` is deliberately NOT here: ``_canonical_arch_for_selection`` resolves
+    an empty arch to the RUNNING DEVICE by design (the launch path), so Python's
+    answer depends on the host while the C++ binding refuses it outright. That
+    is a pre-existing, documented split and not this gate's.
+    """
+    problem = _problem(use_fp8=True, fp8_fnuz=fp8_fnuz)
+    got = _python_gate(
+        lambda p, a: engine.unified_attention_supports_scalar(asdict(p), a),
+        problem,
+        arch,
+    )
+    want = _python_gate(supports_native_unified_attention, problem, arch)
+    assert got == want, (arch, fp8_fnuz)
+
+
 def _expected_tiled_2d(p: UnifiedAttentionProblem, arch: str):
     """The exact (ok, reason) the C++ 2D gate must return."""
     canon = _canonical_arch_for_selection(arch)

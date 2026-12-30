@@ -25,9 +25,12 @@
 #include "../../utils/allocate_free.hpp"
 #include "../../utils/def.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/math_functions.hpp"
 #include "../../utils/rocsparseio.h"
 #include "rocalution/version.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cinttypes>
 #include <complex>
 #include <cstdio>
@@ -35,6 +38,9 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <locale>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -131,6 +137,74 @@ namespace rocalution
         return ValueType(real, imag);
     }
 
+    static bool mm_read_sizes(FILE* fin, int& nrow, int& ncol, int64_t& nnz)
+    {
+        char line[1025];
+        bool in_comment = false;
+        while(fgets(line, sizeof(line), fin))
+        {
+            const char* first = line + strspn(line, " \t\r\n\v\f");
+            if(in_comment || *first == '%')
+            {
+                in_comment = strchr(line, '\n') == NULL;
+                continue;
+            }
+            if(*first == '\0')
+            {
+                continue;
+            }
+
+            // Never parse a truncated size token or borrow a size from the first entry.
+            if(strchr(line, '\n') == NULL && !feof(fin))
+            {
+                return false;
+            }
+
+            // Unlike scanf, integer extraction fails if the destination type overflows.
+            std::istringstream sizes(first);
+            sizes.imbue(std::locale::classic());
+            return (sizes >> nrow) && std::isspace(sizes.peek()) && (sizes >> ncol)
+                   && std::isspace(sizes.peek()) && (sizes >> nnz) && (sizes >> std::ws).eof()
+                   && nrow >= 0 && ncol >= 0 && nnz >= 0;
+        }
+        return false;
+    }
+
+    // Matrix Market indices are one-based. Check each digit before the next
+    // multiply so even an arbitrarily long token cannot overflow the accumulator.
+    static bool mm_read_index(FILE* fin, int dimension, int& index)
+    {
+        int c;
+        do
+        {
+            c = fgetc(fin);
+        } while(std::isspace(c));
+
+        if(c == '+')
+        {
+            c = fgetc(fin);
+        }
+
+        int64_t value = 0;
+        while(c >= '0' && c <= '9')
+        {
+            value = value * 10 + (c - '0');
+            if(value > dimension)
+            {
+                return false;
+            }
+            c = fgetc(fin);
+        }
+
+        if(value == 0 || (c != EOF && !std::isspace(c)))
+        {
+            return false;
+        }
+
+        index = static_cast<int>(value - 1);
+        return true;
+    }
+
     template <typename ValueType>
     bool mm_read_coordinate(FILE*       fin,
                             mm_banner&  b,
@@ -141,26 +215,20 @@ namespace rocalution
                             int**       col,
                             ValueType** val)
     {
-        char line[1025];
-
-        // Skip banner and comments
-        do
+        // Each COO array must fit in a single addressable object.
+        constexpr int64_t max_nnz = PTRDIFF_MAX / std::max(sizeof(int), sizeof(ValueType));
+        if(!mm_read_sizes(fin, nrow, ncol, nnz) || nnz > max_nnz
+           || (nnz > 0 && (nrow == 0 || ncol == 0)))
         {
-            // Check for EOF
-            if(!fgets(line, 1025, fin))
-            {
-                return false;
-            }
-        } while(line[0] == '%');
+            return false;
+        }
 
-        // Read m, n, nnz
-        while(sscanf(line, "%d %d %" SCNd64, &nrow, &ncol, &nnz) != 3)
+        // Mirroring an entry must leave both indices in bounds.
+        const bool is_hermitian = !strncmp(b.storage_type, "hermitian", 9);
+        const bool expand       = is_hermitian || !strncmp(b.storage_type, "symmetric", 9);
+        if(expand && nrow != ncol)
         {
-            // Check for EOF and loop until line with 3 integer entries found
-            if(!fgets(line, 1025, fin))
-            {
-                return false;
-            }
+            return false;
         }
 
         // Allocate arrays
@@ -169,66 +237,61 @@ namespace rocalution
         allocate_host(nnz, val);
 
         // Read data
-        if(!strncmp(b.matrix_type, "complex", 7))
+        const bool is_complex = !strncmp(b.matrix_type, "complex", 7);
+        const bool is_pattern = !strncmp(b.matrix_type, "pattern", 7);
+        for(int64_t i = 0; i < nnz; ++i)
         {
-            double real, imag;
-            for(int64_t i = 0; i < nnz; ++i)
+            if(!mm_read_index(fin, nrow, (*row)[i]) || !mm_read_index(fin, ncol, (*col)[i]))
             {
-                if(fscanf(fin, "%d %d %lg %lg", (*row) + i, (*col) + i, &real, &imag) != 4)
+                return false;
+            }
+
+            if(is_complex)
+            {
+                double real, imag;
+                if(fscanf(fin, "%lg %lg", &real, &imag) != 2)
                 {
                     return false;
                 }
-                --(*row)[i];
-                --(*col)[i];
+                // Check before conversion to a real destination discards the imaginary part.
+                if(is_hermitian && (*row)[i] == (*col)[i] && imag != 0.0)
+                {
+                    return false;
+                }
                 (*val)[i] = read_complex<ValueType>(real, imag);
             }
-        }
-        else if(!strncmp(b.matrix_type, "real", 4) || !strncmp(b.matrix_type, "integer", 7))
-        {
-            double tmp;
-            for(int64_t i = 0; i < nnz; ++i)
+            else if(is_pattern)
             {
-                if(fscanf(fin, "%d %d %lg\n", (*row) + i, (*col) + i, &tmp) != 3)
-                {
-                    return false;
-                }
-                --(*row)[i];
-                --(*col)[i];
-                (*val)[i] = read_complex<ValueType>(tmp, tmp);
-            }
-        }
-        else if(!strncmp(b.matrix_type, "pattern", 7))
-        {
-            for(int64_t i = 0; i < nnz; ++i)
-            {
-                if(fscanf(fin, "%d %d\n", (*row) + i, (*col) + i) != 2)
-                {
-                    return false;
-                }
-                --(*row)[i];
-                --(*col)[i];
                 (*val)[i] = static_cast<ValueType>(1);
             }
-        }
-        else
-        {
-            return false;
+            else
+            {
+                double tmp;
+                if(fscanf(fin, "%lg", &tmp) != 1)
+                {
+                    return false;
+                }
+                (*val)[i] = read_complex<ValueType>(tmp, 0.0);
+            }
         }
 
-        // Expand symmetric matrix
-        if(strncmp(b.storage_type, "general", 7))
+        // Expand symmetric and Hermitian matrices.
+        if(expand)
         {
-            // Count diagonal entries
-            int ndiag = 0;
+            int64_t mirrored = 0;
             for(int64_t i = 0; i < nnz; ++i)
             {
-                if((*row)[i] == (*col)[i])
+                if((*row)[i] != (*col)[i])
                 {
-                    ++ndiag;
+                    ++mirrored;
                 }
             }
 
-            int64_t tot_nnz = (nnz - ndiag) * 2 + ndiag;
+            if(mirrored > max_nnz - nnz)
+            {
+                return false;
+            }
+            const int64_t tot_nnz = nnz + mirrored;
 
             // Allocate memory
             int*       sym_row = *row;
@@ -256,7 +319,7 @@ namespace rocalution
                 {
                     (*row)[idx] = sym_col[i];
                     (*col)[idx] = sym_row[i];
-                    (*val)[idx] = sym_val[i];
+                    (*val)[idx] = is_hermitian ? rocalution_conj(sym_val[i]) : sym_val[i];
                     ++idx;
                 }
             }
@@ -285,7 +348,7 @@ namespace rocalution
                          ValueType** val,
                          const char* filename)
     {
-        FILE* file = fopen(filename, "r");
+        std::unique_ptr<FILE, int (*)(FILE*)> file(fopen(filename, "r"), fclose);
 
         if(!file)
         {
@@ -295,7 +358,7 @@ namespace rocalution
 
         // read banner
         mm_banner banner;
-        if(mm_read_banner(file, banner) != true)
+        if(mm_read_banner(file.get(), banner) != true)
         {
             LOG_INFO("ReadFileMTX: invalid matrix market banner");
             return false;
@@ -305,16 +368,15 @@ namespace rocalution
         {
             return false;
         }
-        else
-        {
-            if(mm_read_coordinate(file, banner, nrow, ncol, nnz, row, col, val) != true)
-            {
-                LOG_INFO("ReadFileMTX: invalid matrix data");
-                return false;
-            }
-        }
 
-        fclose(file);
+        if(!mm_read_coordinate(file.get(), banner, nrow, ncol, nnz, row, col, val))
+        {
+            free_host(row);
+            free_host(col);
+            free_host(val);
+            LOG_INFO("ReadFileMTX: invalid matrix data");
+            return false;
+        }
 
         return true;
     }
@@ -469,7 +531,10 @@ namespace rocalution
         std::vector<int> tmp(nrow + 1);
 
         // Read 32 bit integers
-        in.read((char*)tmp.data(), sizeof(int) * (nrow + 1));
+        if(!in.read(reinterpret_cast<char*>(tmp.data()), sizeof(int) * (nrow + 1)))
+        {
+            return;
+        }
 
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1024)
@@ -491,6 +556,16 @@ namespace rocalution
     {
         // We can directly read into array
         in.read((char*)ptr, sizeof(int64_t) * (nrow + 1));
+    }
+
+    // Keep ownership until all reads and any temporary conversions have succeeded.
+    template <typename T>
+    static auto allocate_csr_buffer(int64_t count)
+    {
+        T* data = nullptr;
+        allocate_host(count, &data);
+        auto deleter = [](T* p) { free_host(&p); };
+        return std::unique_ptr<T[], decltype(deleter)>(data, deleter);
     }
 
     template <typename ValueType, typename IndexType, typename PointerType>
@@ -522,90 +597,74 @@ namespace rocalution
 
         // rocALUTION version
         int version;
-        in.read((char*)&version, sizeof(int));
-
-        // Read sizes
-
-        // We need backward compatibility
-        if(version < 30000)
+        if(!in.read(reinterpret_cast<char*>(&version), sizeof(version)))
         {
-            // 32 bit backward compatibility sizes
-            int nrow32;
-            int ncol32;
-            int nnz32;
+            LOG_INFO("ReadFileCSR: missing file version");
+            return false;
+        }
 
-            // Read sizes
-            in.read((char*)&nrow32, sizeof(int));
-            in.read((char*)&ncol32, sizeof(int));
-            in.read((char*)&nnz32, sizeof(int));
-
-            // Convert to 64 bit
-            nrow = static_cast<int64_t>(nrow32);
-            ncol = static_cast<int64_t>(ncol32);
-            nnz  = static_cast<int64_t>(nnz32);
-
-            // Always read 32 bit row pointers
-            int* ptr32 = NULL;
-
-            // Allocate for row pointers
-            allocate_host(nrow32 + 1, &ptr32);
-            allocate_host(nrow + 1, ptr);
-
-            // Read row pointers in 32bit
-            in.read((char*)ptr32, (nrow32 + 1) * sizeof(int));
-
-            // Convert to actual precision
-            for(int i = 0; i < nrow32 + 1; ++i)
+        // Files written before 3.0 store both sizes and row offsets as 32-bit integers.
+        const bool legacy = version < 30000;
+        if(legacy)
+        {
+            int sizes[3];
+            if(!in.read(reinterpret_cast<char*>(sizes), sizeof(sizes)))
             {
-                (*ptr)[i] = ptr32[i];
+                LOG_INFO("ReadFileCSR: incomplete matrix sizes");
+                return false;
             }
 
-            free_host(&ptr32);
+            nrow = sizes[0];
+            ncol = sizes[1];
+            nnz  = sizes[2];
         }
         else
         {
-            // Read sizes
             in.read((char*)&nrow, sizeof(int64_t));
             in.read((char*)&ncol, sizeof(int64_t));
             in.read((char*)&nnz, sizeof(int64_t));
-
-            // Allocate row pointer array
-            allocate_host(nrow + 1, ptr);
-
-            // Read data - precision is determined by nnz
-            if(nnz < std::numeric_limits<int>::max())
-            {
-                read_csr_row_ptr_32(in, nrow, *ptr);
-            }
-            else
-            {
-                read_csr_row_ptr_64(in, nrow, *ptr);
-            }
         }
 
-        //        if(version != __ROCALUTION_VER)
-        //        {
-        //            LOG_INFO("ReadFileCSR: file version mismatch");
-        //            return false;
-        //        }
+        if(!in || !valid_binary_csr_sizes(nrow, ncol, nnz))
+        {
+            LOG_INFO("ReadFileCSR: invalid matrix sizes");
+            return false;
+        }
 
-        // Allocate arrays
-        allocate_host(nnz, col);
-        allocate_host(nnz, val);
+        auto offsets = allocate_csr_buffer<PointerType>(nrow + 1);
+        if(binary_csr_uses_32_bit_offsets(nnz))
+        {
+            read_csr_row_ptr_32(in, nrow, offsets.get());
+        }
+        else
+        {
+            read_csr_row_ptr_64(in, nrow, offsets.get());
+        }
 
-        // Read in columns and values
-        in.read((char*)*col, nnz * sizeof(int));
-        read_csr_values(in, nnz, *val);
+        if(!in)
+        {
+            LOG_INFO("ReadFileCSR: incomplete row offsets");
+            return false;
+        }
 
-        // Check ifstream status
+        auto columns = allocate_csr_buffer<IndexType>(nnz);
+        if(!in.read(reinterpret_cast<char*>(columns.get()), nnz * sizeof(int)))
+        {
+            LOG_INFO("ReadFileCSR: incomplete column indices");
+            return false;
+        }
+
+        auto values = allocate_csr_buffer<ValueType>(nnz);
+        read_csr_values(in, nnz, values.get());
         if(!in)
         {
             LOG_INFO("ReadFileCSR: invalid matrix data");
             return false;
         }
 
-        in.close();
-
+        *ptr = offsets.release();
+        *col = columns.release();
+        *val = values.release();
         return true;
     }
 
@@ -3571,6 +3630,13 @@ namespace rocalution
                           const ValueType*   val,
                           const char*        filename)
     {
+        // Reject unsupported sizes before opening (and truncating) the destination.
+        if(!valid_binary_csr_sizes(nrow, ncol, nnz))
+        {
+            LOG_INFO("WriteFileCSR: invalid matrix sizes");
+            return false;
+        }
+
         std::ofstream out(filename, std::ios::out | std::ios::binary);
 
         if(!out.is_open())
@@ -3592,7 +3658,7 @@ namespace rocalution
         out.write((char*)&nnz, sizeof(int64_t));
 
         // Write row pointer data, depending on nnz
-        if(nnz <= std::numeric_limits<int>::max())
+        if(binary_csr_uses_32_bit_offsets(nnz))
         {
             write_csr_row_ptr_32(out, nrow, ptr);
         }

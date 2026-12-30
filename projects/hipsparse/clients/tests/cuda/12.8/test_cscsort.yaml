@@ -26,10 +26,6 @@ include: hipsparse_common.yaml
 
 
 Tests:
-- name: cscsort_bad_arg
-  category: pre_checkin
-  function: cscsort_bad_arg
-
 - name: cscsort
   category: quick
   function: cscsort

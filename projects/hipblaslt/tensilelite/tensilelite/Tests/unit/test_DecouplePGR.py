@@ -661,7 +661,7 @@ def _derive(gfx1250_iim, assembler, capsys, **overrides):
 
 def _emitDerived(sol, assembler):
     """(errs, asm) for a derived solution. Overflow arrives as err, not an exception."""
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
 
     import rocisa
     from tensilelite.Common.Types import DebugConfig
@@ -677,7 +677,7 @@ def _emitDerived(sol, assembler):
         for kernel in generateKernelObjectsFromSolutions([sol]):
             ri = rocisa.rocIsa.getInstance()
             ri.init(tuple(kernel["ISA"]),
-                    shutil.which("amdclang++") or "/usr/bin/amdclang++")
+                    cxx_compiler())
             ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
             kernel.duplicate = False
             kernel["BaseName"] = getKernelFileBase(False, kernel)

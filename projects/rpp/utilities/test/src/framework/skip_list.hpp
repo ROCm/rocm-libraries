@@ -52,7 +52,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Effects/SpatterTest.Correctness/*_PLN3*",
 
     // ---- backend not implemented yet --------------------------------------------
-    "Image_Filter/PrewittFilterTest.Correctness/HIP_*",
     "Image_DataExchange/BayerToRgbTest.Correctness/HIP_*",
 
     // ---- known kernel defects ---------------------------------------------------
@@ -126,7 +125,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Filter/BoxFilterTest.Correctness/HOST_F16toF16_PLN3_PartialRoi_*_k5",
     "Image_Filter/BoxFilterTest.Correctness/HOST_F32toF32_PLN1_PartialRoi_*_k5",
     "Image_Filter/BoxFilterTest.Correctness/HOST_F32toF32_PLN3_PartialRoi_*_k5",
-    "Image_Filter/EmbossTest.Correctness/*_F16toF16_*",
     "Image_Filter/EmbossTest.Correctness/HIP_*_PKD3toPLN3_PartialRoi_*_k3_*",
     "Image_Filter/EmbossTest.Correctness/HIP_I8toI8_*",
     "Image_Filter/EmbossTest.Correctness/HOST_*_PLN1_PartialRoi_*_k5_*",
@@ -189,7 +187,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Geometric/ResizeCropMirrorTest.Correctness/*",
     "Image_Geometric/ResizeMirrorNormalizeTest.Correctness/HIP_*",
     "Image_Geometric/ResizeMirrorNormalizeTest.Correctness/HOST_*_IdentityNN",
-    "Image_Geometric/ResizeMirrorNormalizeTest.Correctness/HOST_F16toF16_*_MeanPerChannelStd",
     "Image_Geometric/ResizeMirrorNormalizeTest.Correctness/HOST_F32toF32_*",
     "Image_Geometric/ResizeMirrorNormalizeTest.Correctness/HOST_U8toU8_*",
     "Image_Geometric/ResizeMirrorNormalizeTest.Correctness/HOST_U8toU8_PKD3_*_MeanPerChannelStd",

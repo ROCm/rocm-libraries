@@ -121,7 +121,7 @@ TEST_F(pre_checkin_gemm_a2a_contract_builder, CompletionModeAcceptsInKernelOnly)
                   fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE, &mode, sizeof(mode)),
               HIPBLAS_STATUS_SUCCESS);
 
-    // No other mode exists until the deferred mode ships.
+    // An undefined value is rejected.
     mode = static_cast<hipblasLtExperimentalA2ACompletionMode_t>(0);
     EXPECT_EQ(hipblasLtExperimentalFusionSetAttribute(
                   fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE, &mode, sizeof(mode)),

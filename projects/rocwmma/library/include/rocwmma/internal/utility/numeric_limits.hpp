@@ -53,4 +53,12 @@ namespace rocwmma
 
 #endif // defined(__HIPCC_RTC__)
 
+// numeric_limits<T>::has_denorm is a float_denorm_style. That enum is
+// deprecated in C++23 and libc++ warns on its use (libstdc++ does not), so
+// specializations declare has_denorm between these macros to keep
+// -Wdeprecated-declarations quiet, as libc++ does for its own members.
+#define ROCWMMA_DENORM_STYLE_PUSH \
+    _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"")
+#define ROCWMMA_DENORM_STYLE_POP _Pragma("GCC diagnostic pop")
+
 #endif // ROCWMMA_UTILITY_NUMERIC_LIMITS_HPP
