@@ -139,7 +139,8 @@ std::vector<WithParams<WaterParams>> water_cases() {
                          {presets::kDefaultSize, presets::kSubVectorSize}),
         }),
         {WaterParams{WaterKind::Flat}, WaterParams{WaterKind::Wave}});
-    // I8 Wave is left out: it compares out-of-image pixels against -128 while the kernel writes 0.
+    // I8 Wave is skipped (skip_list.hpp, #18639): it compares out-of-image pixels against -128
+    // while the kernel writes 0.
     for (DType dt : {DType::U8, DType::I8}) {
         std::vector<TestConfig> tight;
         for (const TestConfig& c :
@@ -147,8 +148,8 @@ std::vector<WithParams<WaterParams>> water_cases() {
                           {Size{1, 16, 9}, Size{1, 16, 10}, Size{1, 16, 16}, Size{1, 16, 17},
                            Size{1, 16, 18}, Size{1, 16, 19}, Size{1, 16, 40}}))
             if (c.backend == RPP_HOST_BACKEND) tight.push_back(c);
-        std::vector<WaterParams> params{WaterParams{WaterKind::Flat, true}};
-        if (dt == DType::U8) params.push_back(WaterParams{WaterKind::Wave, true});
+        std::vector<WaterParams> params{WaterParams{WaterKind::Flat, true},
+                                        WaterParams{WaterKind::Wave, true}};
         for (const auto& c : with_params<WaterParams>(tight, params)) cases.push_back(c);
     }
     return cases;
