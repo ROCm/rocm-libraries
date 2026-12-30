@@ -50,7 +50,7 @@ def _forbidden(names: set[str]) -> list[str]:
     return sorted(
         name
         for name in names
-        if name.startswith(("Tensile/", "rocisa/", "tests/"))
+        if name.startswith(("Tensile/", "rocisa/", "tests/", "tensilelite/Kintsugi/tests/"))
         or "/Tests/" in name
         or "/__pycache__/" in name
         or "/bin/" in name
@@ -164,6 +164,8 @@ def validate(
         if expected_headers - names:
             problems.append(f"missing headers: {sorted(expected_headers - names)}")
         for resource in (
+            "tensilelite/Kintsugi/structural_parameters.json",
+            "tensilelite/Kintsugi/tunable_parameters.json",
             "tensilelite/logic/known_bugs.yaml",
             "tensilelite/ductile/config/defaults.yaml",
         ):

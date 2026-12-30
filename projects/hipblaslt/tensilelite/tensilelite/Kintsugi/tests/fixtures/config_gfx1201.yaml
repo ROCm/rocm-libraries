@@ -1,0 +1,26 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# A tuning config for a wave32 target. The step resolves WavefrontSize -1 and converts
+# the 9-element matrix instruction before it validates it.
+GlobalParameters:
+  NumElementsToValidate: 0
+BenchmarkProblems:
+  -
+    - OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+    - BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 16, 1, 1, 4, 4, 2, 2]
+          - [16, 16, 16, 1, 1, 8, 8, 2, 2]
+        - WavefrontSize: [-1]
+        - DepthU: [32, 64]

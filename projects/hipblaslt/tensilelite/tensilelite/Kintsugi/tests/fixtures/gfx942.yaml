@@ -1,0 +1,85 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+MinimumRequiredVersion: 5.0.0
+ScheduleName: test
+ArchitectureName: gfx942
+CUCount: null
+DeviceNames: []
+ProblemType:
+  OperationType: GEMM
+  Batched: true
+  TransposeA: false
+  TransposeB: false
+  ComplexConjugateA: false
+  ComplexConjugateB: false
+  TotalIndices: 4
+  NumIndicesC: 3
+  IndexAssignmentsA: [0, 3, 2]
+  IndexAssignmentsB: [3, 1, 2]
+  IndicesBatch: [2]
+  IndicesFree: [0, 1]
+  IndicesSummation: [3]
+  DataType: 7
+  DestDataType: 7
+  ComputeDataType: 0
+  ActivationComputeDataType: 0
+  HighPrecisionAccumulate: true
+  UseBias: 1
+  BiasSrc: D
+  SetConstStrideBias: []
+  BiasDataTypeList: [0, 7]
+DefaultSolution:
+  1LDSBuffer: 1
+  ExpandPointerSwap: false
+  DepthU: 64
+  EnableMatrixInstruction: true
+  MatrixInstruction: [16, 16, 16, 1]
+  MIBlock: [16, 16, 16, 1, 1, 1]
+  MIInputPerThread: 4
+  ThreadTile: [1, 1]
+  WorkGroupMapping: 8
+  GlobalReadVectorWidthA: 8
+  GlobalReadVectorWidthB: 8
+  LocalReadVectorWidth: 8
+  NumElementsPerBatchStore: 16
+  PrefetchGlobalRead: 2
+  SourceSwap: true
+  TransposeLDS: 1
+  WavefrontSize: 64
+  InternalSupportParams:
+    SupportCustomStaggerU: true
+    SupportUserGSU: true
+    SupportCustomWGM: true
+    UseUniversalArgs: true
+Solutions:
+- SolutionIndex: 0
+  SolutionUID: 0uR2vpfGHFS8
+  SolutionNameMin: first_solution
+  KernelNameMin: first_kernel
+  MIWaveTile: [4, 8]
+  MIWaveGroup: [4, 1]
+  WorkGroup: [64, 4, 1]
+  GlobalSplitU: 2
+  StaggerU: 0
+  VectorWidthA: 4
+  VectorWidthB: 8
+  StoreVectorWidth: 4
+- SolutionIndex: 1
+  SolutionUID: 0uR2vpfGHFS9
+  SolutionNameMin: second_solution
+  KernelNameMin: second_kernel
+  MIWaveTile: [6, 4]
+  MIWaveGroup: [2, 2]
+  WorkGroup: [32, 8, 1]
+  GlobalSplitU: 1
+  GlobalSplitUAlgorithm: MultipleBufferSingleKernel
+  StaggerU: 16
+  VectorWidthA: 2
+  VectorWidthB: 4
+  StoreVectorWidth: 2
+IndexOrder: [2, 3, 0, 1]
+ExactLogic:
+- [[4096, 1024, 1, 16384], [0, 1.0]]
+- [[6144, 1024, 1, 24576], [1, 1.0]]
+LibraryType: Equality

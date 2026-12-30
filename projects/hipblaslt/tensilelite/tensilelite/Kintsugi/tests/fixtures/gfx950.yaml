@@ -1,0 +1,57 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+MinimumRequiredVersion: 5.0.0
+ScheduleName: test
+ArchitectureName: gfx950
+CUCount: 256
+DeviceNames: [Device 75a0]
+ProblemType:
+  OperationType: GEMM
+  Batched: true
+  TransposeA: true
+  TransposeB: false
+  ComplexConjugateA: false
+  ComplexConjugateB: false
+  TotalIndices: 4
+  NumIndicesC: 3
+  IndexAssignmentsA: [3, 0, 2]
+  IndexAssignmentsB: [3, 1, 2]
+  IndicesBatch: [2]
+  IndicesFree: [0, 1]
+  IndicesSummation: [3]
+  DataType: 15
+  DestDataType: 7
+  ComputeDataType: 0
+  ActivationComputeDataType: 0
+  HighPrecisionAccumulate: true
+Solutions:
+- SolutionIndex: 0
+  SolutionUID: 0uR2gHFb9nk8
+  DepthU: 512
+  EnableMatrixInstruction: true
+  MatrixInstruction: [16, 16, 128, 1]
+  MIBlock: [16, 16, 128, 1, 1, 1]
+  MIInputPerThread: 32
+  MIWaveGroup: [1, 4]
+  MIWaveTile: [4, 1]
+  ThreadTile: [1, 1]
+  WorkGroup: [16, 16, 1]
+  WavefrontSize: 64
+  GlobalSplitU: 6
+  WorkGroupMapping: 1
+  MaxLDS: 163840
+  GlobalReadVectorWidthA: 16
+  GlobalReadVectorWidthB: 16
+  LocalReadVectorWidth: 16
+  PrefetchGlobalRead: 2
+  ExpandPointerSwap: false
+  SourceSwap: true
+  TransposeLDS: 2
+  StaggerU: 0
+  StoreVectorWidth: 4
+  InternalSupportParams: {SupportUserGSU: true, SupportCustomWGM: true}
+IndexOrder: [2, 3, 0, 1]
+ExactLogic:
+- [[64, 64, 1, 16384], [0, 1.0]]
+LibraryType: Equality
