@@ -1767,9 +1767,9 @@ void testing_matmul_with_bias(const Arguments&                                  
 
     gpu_mem_gbytes = static_cast<double>(preparation.rotatingBytes) / (1024 * 1024 * 1024);
 
-    // freivalds alone needs compact host inputs and no full host reference.
-    const bool freivalds_only
-        = arg.freivalds && !(arg.unit_check || arg.norm_check || arg.allclose_check);
+    const bool verifiesOutputs = arg.unit_check || arg.norm_check || arg.allclose_check;
+    // Freivalds alone needs compact host inputs and no full host reference.
+    const bool freivalds_only    = arg.freivalds && !verifiesOutputs;
     const bool compactHostInputs = freivalds_only && !arg.dump_matrix;
     const auto hostInputElements = [&](const hipblaslt::client::MatmulMatrix& matrix) {
         return compactHostInputs ? matrix.layout.shape().elementCount() : matrix.allocationElements;
@@ -1779,8 +1779,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                    matrix.layout.shape())
                                  : matrix.layout;
     };
-    const bool numericalValidation
-        = arg.freivalds || arg.unit_check || arg.norm_check || arg.allclose_check;
+    const bool numericalValidation = arg.freivalds || verifiesOutputs;
     const bool checkOutputs = numericalValidation || arg.bounds_check;
     const bool inputChecks  = checkOutputs || arg.uniform_check != hipblaslt_uniform_check::none;
     const bool prepareC     = hipblaslt::client::needsMatmulHostC(arg, inputChecks);
@@ -2113,8 +2112,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                      sizeAlpha = realDataTypeSize(Talpha);
         const size_t copies
             = batchMode == HIPBLASLT_BATCH_MODE_STRIDED ? 1 : size_t(std::max(arg.batch_count, 1));
-        const bool hostReference = arg.unit_check || arg.norm_check || arg.allclose_check;
-        size_t     hostBytes = 0, deviceBytes = 0, transientBytes = 0;
+        size_t hostBytes = 0, deviceBytes = 0, transientBytes = 0;
         for(int i = 0; i < problem_count; ++i)
         {
             const auto&  problem  = matmulProblems[i];
@@ -2190,7 +2188,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                     = std::max(transientBytes,
                                host_pool_capacity(prepared.b.elements * realDataTypeSize(TiB))
                                    + 3 * prepared.b.elements * realDataTypeSize(TiB));
-            if(hostReference && batches != 0)
+            if(verifiesOutputs && batches != 0)
             {
                 using namespace hipblaslt::hostnumerics;
                 transientBytes
@@ -2819,14 +2817,9 @@ void testing_matmul_with_bias(const Arguments&                                  
                                               bool                                   forceNaN,
                                               bool   separateBatchStorage,
                                               size_t batch) {
-            const size_t                    rows    = static_cast<size_t>(matrix.rows());
-            const size_t                    columns = static_cast<size_t>(matrix.columns());
-            const roc::hostnumerics::Layout layout
-                = separateBatchStorage ? roc::hostnumerics::Layout(
-                      roc::hostnumerics::Shape{rows, columns},
-                      {matrix.layout.stride(0), matrix.layout.stride(1)},
-                      0)
-                                       : hostInputLayout(matrix);
+            const auto layout = separateBatchStorage
+                                    ? matrix.logicalBatchLayout(HIPBLAS_OP_N, batch, true)
+                                    : hostInputLayout(matrix);
             // Complex FP16 and BF16 matrices are initialized as real matrices of twice as many
             // rows of components.
             const auto type = hipblaslt::hostnumerics::scalarType(matrix.apiType);
@@ -2860,8 +2853,8 @@ void testing_matmul_with_bias(const Arguments&                                  
                     = fillRows ? uniform_check_fill_rows_host : uniform_check_fill_cols_host;
                 fill(buffer.buf(),
                      realDataTypeSize(matrix.apiType),
-                     rows,
-                     columns,
+                     layout.shape()[0],
+                     layout.shape()[1],
                      layout.stride(1),
                      separateBatchStorage ? 0 : layout.stride(2),
                      separateBatchStorage ? 1 : problem.batchCount);
@@ -5222,7 +5215,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                                                          scalarValue(hScaleB.at(i).buf(), Talpha)};
     };
 
-    const auto biasVector = [&](HipHostBuffer& buffer, size_t length, size_t batch) {
+    const auto biasVector = [&](const HipHostBuffer& buffer, size_t length, size_t batch) {
         using namespace roc::hostnumerics;
         const ptrdiff_t offset = ptrdiff_t(batch) * std::max<int64_t>(0, arg.bias_stride);
         return buffer.tensor(hipblaslt::hostnumerics::scalarType(Tbias),
@@ -5232,7 +5225,7 @@ void testing_matmul_with_bias(const Arguments&                                  
         arg.activation_type, arg.activation_arg1, arg.activation_arg2);
 
     // get CPU result
-    if(arg.unit_check || arg.norm_check || arg.allclose_check)
+    if(verifiesOutputs)
     {
         if(arg.timing)
         {
@@ -5278,14 +5271,13 @@ void testing_matmul_with_bias(const Arguments&                                  
 
             for(int batchIdx = 0; batchIdx < problem.batchCount; batchIdx++)
             {
-                const auto hostBufferTensor = [&](std::vector<HipHostBuffer>&      buffers,
-                                                  hipDataType                      type,
-                                                  const roc::hostnumerics::Layout& layout,
-                                                  bool separateStorage) {
-                    const size_t bufferIndex = separateStorage ? static_cast<size_t>(batchIdx)
-                                                               : static_cast<size_t>(gemmIdx);
+                const size_t bufferIndex = pointerArrayMode ? batchIdx : gemmIdx;
+                const auto   hostMatrix  = [&](const std::vector<HipHostBuffer>&      buffers,
+                                            const hipblaslt::client::MatmulMatrix& matrix,
+                                            hipblasOperation_t operation = HIPBLAS_OP_N) {
                     return buffers.at(bufferIndex)
-                        .tensor(hipblaslt::hostnumerics::scalarType(type), layout);
+                        .tensor(scalarType(matrix.apiType),
+                                matrix.logicalBatchLayout(operation, batchIdx, pointerArrayMode));
                 };
                 const auto decodedMxTensor
                     = [](const roc::hostnumerics::Tensor& tensor, hipblasOperation_t operation) {
@@ -5294,36 +5286,21 @@ void testing_matmul_with_bias(const Arguments&                                  
                           return tensor.permute(roc::hostnumerics::Permutation{1, 0});
                       };
 
-                const auto aLayout = problem.a.logicalBatchLayout(
-                    problem.operationA, static_cast<size_t>(batchIdx), pointerArrayMode);
-                const auto bLayout = problem.b.logicalBatchLayout(
-                    problem.operationB, static_cast<size_t>(batchIdx), pointerArrayMode);
-                const auto cLayout = problem.c.logicalBatchLayout(
-                    HIPBLAS_OP_N, static_cast<size_t>(batchIdx), pointerArrayMode);
-                const auto dLayout = problem.d.logicalBatchLayout(
-                    HIPBLAS_OP_N, static_cast<size_t>(batchIdx), pointerArrayMode);
-
-                roc::hostnumerics::Tensor referenceA
+                const auto referenceA
                     = isScaleAMXFormat
                           ? decodedMxTensor(refA.at(gemmIdx).at(batchIdx), problem.operationA)
-                          : hostBufferTensor(hA, TiA, aLayout, pointerArrayMode);
-                roc::hostnumerics::Tensor referenceB
+                          : hostMatrix(hA, problem.a, problem.operationA);
+                const auto referenceB
                     = isScaleBMXFormat
                           ? decodedMxTensor(refB.at(gemmIdx).at(batchIdx), problem.operationB)
-                          : hostBufferTensor(hB, TiB, bLayout, pointerArrayMode);
-                const Tensor referenceC = hostBufferTensor(hC, TiC, cLayout, pointerArrayMode);
-                const Tensor referenceD = hostBufferTensor(hD_gold, To, dLayout, pointerArrayMode);
+                          : hostMatrix(hB, problem.b, problem.operationB);
+                const auto referenceC = hostMatrix(hC, problem.c);
+                const auto referenceD = hostMatrix(hD_gold, problem.d);
                 if(epilogue)
                 {
-                    auto& auxiliaryBuffers = arg.gradient ? hE : hE_gold;
-                    if((!arg.gradient || epilogue->activationGradient)
-                       && auxiliaryBuffers.size() > static_cast<size_t>(gemmIdx))
-                    {
-                        const auto auxiliaryLayout = problem.auxiliary->logicalBatchLayout(
-                            HIPBLAS_OP_N, static_cast<size_t>(batchIdx), pointerArrayMode);
-                        epilogue->auxiliary = hostBufferTensor(
-                            auxiliaryBuffers, Taux, auxiliaryLayout, pointerArrayMode);
-                    }
+                    if(problem.auxiliary && (!arg.gradient || epilogue->activationGradient))
+                        epilogue->auxiliary
+                            = hostMatrix(arg.gradient ? hE : hE_gold, *problem.auxiliary);
                     if(arg.bias_vector && arg.gradient)
                     {
                         const size_t length
@@ -5462,13 +5439,18 @@ void testing_matmul_with_bias(const Arguments&                                  
         .inputTypeB     = hipblaslt::hostnumerics::scalarType(arg.b_type),
     };
 
-    auto makeValidationCases = [&](const std::vector<
-                                   std::optional<roc::hostnumerics::ComparisonTolerance>>&
-                                       allCloseTolerances) {
+    // Each launch copies new values into the same host buffers. Bind their views once.
+    const auto validationCases = [&] {
         using hipblaslt::hostnumerics::MatmulValidationCase;
         using roc::hostnumerics::Layout;
         using roc::hostnumerics::Shape;
 
+        std::vector<MatmulValidationCase> cases;
+        if(!verifiesOutputs)
+            return cases;
+
+        const auto allCloseTolerances
+            = matmulValidationTolerances(arg, matmulProblems, TiA, TiB, To, Tc);
         auto output = [](const HipHostBuffer& expected,
                          const HipHostBuffer& observed,
                          hipDataType          type,
@@ -5478,37 +5460,31 @@ void testing_matmul_with_bias(const Arguments&                                  
                                                     observed.tensor(scalar, layout)};
         };
 
-        std::vector<MatmulValidationCase> validationCases;
         if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
         {
+            const auto&          matrix = firstProblem.d;
+            const auto           layout = matrix.logicalBatchLayout(HIPBLAS_OP_N, 0, true);
             MatmulValidationCase validationCase;
             validationCase.allCloseTolerance = allCloseTolerances.front();
-            validationCase.outputs.reserve(matmulProblems.front().batchCount);
-            for(int batch = 0; batch < matmulProblems.front().batchCount; ++batch)
-            {
-                const auto& matrix = matmulProblems.front().d;
+            validationCase.outputs.reserve(firstProblem.batchCount);
+            for(int batch = 0; batch < firstProblem.batchCount; ++batch)
                 validationCase.outputs.push_back(
-                    output(hD_gold[batch],
-                           hD_1[batch],
-                           To,
-                           Layout(Shape{static_cast<size_t>(matrix.rows()),
-                                        static_cast<size_t>(matrix.columns())},
-                                  {matrix.layout.stride(0), matrix.layout.stride(1)},
-                                  0)));
-            }
-            validationCases.push_back(std::move(validationCase));
-            return validationCases;
+                    output(hD_gold[batch], hD_1[batch], matrix.apiType, layout));
+            cases.push_back(std::move(validationCase));
+            return cases;
         }
 
-        validationCases.reserve(problem_count);
+        cases.reserve(problem_count);
         for(int gemmIdx = 0; gemmIdx < problem_count; ++gemmIdx)
         {
             const auto&          normalizedProblem = matmulProblems[gemmIdx];
             const auto&          preparedProblem   = preparedProblems[gemmIdx];
             MatmulValidationCase validationCase;
             validationCase.allCloseTolerance = allCloseTolerances[gemmIdx];
-            validationCase.outputs.push_back(
-                output(hD_gold[gemmIdx], hD_1[gemmIdx], To, normalizedProblem.d.layout));
+            validationCase.outputs.push_back(output(hD_gold[gemmIdx],
+                                                    hD_1[gemmIdx],
+                                                    normalizedProblem.d.apiType,
+                                                    normalizedProblem.d.layout));
             if(arg.amaxD)
             {
                 auto request           = output(hAmaxD_gold[gemmIdx],
@@ -5520,7 +5496,8 @@ void testing_matmul_with_bias(const Arguments&                                  
             if(!arg.gradient && arg.use_e)
             {
                 const auto& auxiliary = *normalizedProblem.auxiliary;
-                auto        request = output(hE_gold[gemmIdx], hE[gemmIdx], Taux, auxiliary.layout);
+                auto        request
+                    = output(hE_gold[gemmIdx], hE[gemmIdx], auxiliary.apiType, auxiliary.layout);
                 validationCase.auxiliary = MatmulValidationCase::SideOutput{request, request, true};
             }
             if(arg.gradient && arg.bias_vector)
@@ -5539,16 +5516,13 @@ void testing_matmul_with_bias(const Arguments&                                  
                              Layout::contiguousLastDimensionFastest(Shape{biasElements}));
                 validationCase.bias = MatmulValidationCase::SideOutput{selected, norm, false};
             }
-            validationCases.push_back(std::move(validationCase));
+            cases.push_back(std::move(validationCase));
         }
-        return validationCases;
-    };
+        return cases;
+    }();
 
     auto validateOutputs = [&] {
-        const auto allCloseTolerances
-            = matmulValidationTolerances(arg, matmulProblems, TiA, TiB, To, Tc);
-        const auto validationCases = makeValidationCases(allCloseTolerances);
-        auto       summary
+        auto summary
             = hipblaslt::hostnumerics::validateMatmulOutputs(validationOptions, validationCases);
         // Failed checks of D count toward hipblaslt-bench --verify_strict; those of E, amaxD and
         // the bias gradient are counted apart and do not.
@@ -5585,8 +5559,7 @@ void testing_matmul_with_bias(const Arguments&                                  
     // Every solution writes the same outputs, so one that leaves an output unwritten would be
     // checked against the previous solution's result. Fill every output buffer, including
     // pointer-array batches and rotating blocks, before each verified launch so that cannot pass.
-    const bool verifiesOutputs  = arg.unit_check || arg.norm_check || arg.allclose_check;
-    auto       fillWithSentinel = [&](HipDeviceBuffer& buffer, hipDataType type) {
+    auto fillWithSentinel = [&](HipDeviceBuffer& buffer, hipDataType type) {
         hipError_t err = fill_sentinel_device(
             buffer.buf(), type, buffer.getNumBytes() / realDataTypeSize(type), stream);
         // Types without a sentinel are still poisoned by all-ones bytes.
@@ -5845,18 +5818,12 @@ void testing_matmul_with_bias(const Arguments&                                  
             UniformCheckResult uniform;
         };
         std::vector<CandidateReport> reports(heuristicResult.size());
-        int                          number_cold_calls
-            = ((arg.unit_check || arg.norm_check || arg.allclose_check) && arg.cold_iters == 0)
-                  ? 1
-                  : arg.cold_iters;
+        int number_cold_calls = (verifiesOutputs && arg.cold_iters == 0) ? 1 : arg.cold_iters;
         // Adaptive timing ignores --cold_iters/--iters: warmup and batch are sized
         // inside run_measurement. Keep one cold call only when a result copy or the
         // skip-slow screen needs it.
         if(arg.adaptive)
-            number_cold_calls = (arg.unit_check || arg.norm_check || arg.allclose_check
-                                 || arg.skip_slow_solution_ratio != 0.0f)
-                                    ? 1
-                                    : 0;
+            number_cold_calls = (verifiesOutputs || arg.skip_slow_solution_ratio != 0.0f) ? 1 : 0;
         int number_hot_calls = arg.iters;
 
         // Adaptive timing configuration shared by every solution measured below.
@@ -5927,7 +5894,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                     = placedWorkspace->straddle(heuristicResult[sol].workspaceSize, workspace_size);
             if(verifiesOutputs || ucRows || ucCols)
                 fillOutputsWithSentinel();
-            if((arg.unit_check || arg.norm_check || arg.allclose_check) && firstProblem.cEqualsD)
+            if(verifiesOutputs && firstProblem.cEqualsD)
             {
                 if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY) //For General Batch GEMM
                 {
@@ -6157,7 +6124,7 @@ void testing_matmul_with_bias(const Arguments&                                  
             double hipblaslt_max_ulp   = 0.0;
             double hipblaslt_avg_ulp   = 0.0;
             bool   first_launch_failed = false;
-            if(arg.unit_check || arg.norm_check || arg.allclose_check)
+            if(verifiesOutputs)
             {
                 if(arg.dump_matrix)
                 {
@@ -6340,7 +6307,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                         })
                         .cold([&](size_t, int32_t i) {
                             runCandidate(i % block_count);
-                            if(i == 0 && (arg.unit_check || arg.norm_check || arg.allclose_check))
+                            if(i == 0 && verifiesOutputs)
                                 copyOutputsToHost(problem_count);
                         })
                         .launch([&](size_t, int64_t i) {
@@ -6396,7 +6363,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                         })
                         .cold([&](size_t sol, int32_t i) {
                             EXPECT_HIPBLAS_STATUS(launchBatched(sol, i), HIPBLAS_STATUS_SUCCESS);
-                            if(i == 0 && (arg.unit_check || arg.norm_check || arg.allclose_check))
+                            if(i == 0 && verifiesOutputs)
                                 copyOutputsToHost(arg.batch_count);
                         })
                         .launch([&](size_t sol, int64_t i) {
@@ -6448,7 +6415,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                         })
                         .cold([&](size_t sol, int32_t i) {
                             EXPECT_HIPBLAS_STATUS(launchMatmul(sol, i), HIPBLAS_STATUS_SUCCESS);
-                            if(i == 0 && (arg.unit_check || arg.norm_check || arg.allclose_check))
+                            if(i == 0 && verifiesOutputs)
                                 copyOutputsToHost(problem_count);
                         })
                         .launch([&](size_t sol, int64_t i) {
@@ -6494,7 +6461,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                         })
                         .cold([&](size_t sol, int32_t i) {
                             runBlock(sol, i % block_count);
-                            if(i == 0 && (arg.unit_check || arg.norm_check || arg.allclose_check))
+                            if(i == 0 && verifiesOutputs)
                                 copyOutputsToHost(problem_count);
                         })
                         .launch([&](size_t sol, int64_t i) {
@@ -6542,7 +6509,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                         .cold([&](size_t, int32_t i) {
                             CHECK_HIPBLASLT_ERROR(groupedGemmVec[i % block_count].run(
                                 d_userArgsVec[i % block_count], stream));
-                            if(i == 0 && (arg.unit_check || arg.norm_check || arg.allclose_check))
+                            if(i == 0 && verifiesOutputs)
                                 copyOutputsToHost(problem_count);
                         })
                         .launch([&](size_t, int64_t i) {
@@ -6579,7 +6546,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                         })
                         .cold([&](size_t, int32_t i) {
                             CHECK_HIPBLASLT_ERROR(groupedGemmVec[i % block_count].run(stream));
-                            if(i == 0 && (arg.unit_check || arg.norm_check || arg.allclose_check))
+                            if(i == 0 && verifiesOutputs)
                                 copyOutputsToHost(problem_count);
                         })
                         .launch([&](size_t, int64_t i) {
@@ -6942,7 +6909,7 @@ void testing_matmul_with_bias(const Arguments&                                  
             double hipblaslt_max_ulp = 0.0;
             double hipblaslt_avg_ulp = 0.0;
 
-            if(arg.unit_check || arg.norm_check || arg.allclose_check)
+            if(verifiesOutputs)
             {
                 if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY) //For General Batch GEMM
                 {
