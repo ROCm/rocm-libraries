@@ -73,7 +73,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx950"
-constexpr std::array<const char*, 12> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 14> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_wgrad_aot_bf16_direct",
     "hipkernel:gfx950_conv_wgrad_aot_bf16_implicit",
     "hipkernel:gfx950_conv_wgrad_aot_fp16_direct",
@@ -85,9 +85,11 @@ constexpr std::array<const char*, 12> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_wgrad_aot_3d_grouped",
     "hipkernel:gfx950_conv_wgrad_aot_3d_single",
     "hipkernel:gfx950_conv_wgrad_aot_ncdhw_dw_fp16",
+    "hipkernel:gfx950_conv_wgrad_aot_ncdhw_igw_single_fp16",
+    "hipkernel:gfx950_conv_wgrad_aot_ncdhw_igw_split_fp16",
     "hipkernel:gfx950_conv_wgrad_aot_ncdhw_resample",
 };
-constexpr std::array<const char*, 523> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 531> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_wgrad_aot_bf16_0061f3ab759a9eb70c3e622ed24964ef2993d709",
     "gfx950_conv_wgrad_aot_bf16_03a2045fa5bd73f7e46fbd0dbb8b6014f717f155",
     "gfx950_conv_wgrad_aot_bf16_04c041345d3719df1cdc92ff88ef3c68eda8e18f",
@@ -609,6 +611,14 @@ constexpr std::array<const char*, 523> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_wgrad_aot_conv3d_dw_wgrad_fp16_f3x3x3_s1x1x1_p1x1x1_t8x8x8_b1x1x4_pl2",
     "gfx950_conv_wgrad_aot_conv3d_dw_wgrad_fp16_f3x3x3_s2x2x2_p1x1x1_t4x8x8_b1x1x4_pl2_sz",
     "gfx950_conv_wgrad_aot_conv3d_dw_wgrad_fp16_f3x3x3_s2x2x2_p1x1x1_t8x16x16_b1x1x4_pl2_sz",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x1_s1x1_t42x64_k4x64_w4x2_a32_pg1_single",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x1_s1x1_t42x64_k4x64_w4x2_a32_pg1_split",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x1_s2x1_t32x32_k2x64_w2x2_a16_pg1_single",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x1_s2x1_t32x64_k2x112_w2x2_a16_pg1_split",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x3_s1x1_t16x64_k8x8_w2x2_a16_pg1_single",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x3_s2x2_t14x128_k4x16_w2x4_a32_pg1_split",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f1x1_s2x2_t64x64_k8x8_w2x2_a16_pg2_single",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f1x1_s2x2_t32x128_k16x16_w2x4_a16_pg1_split",
     "gfx950_conv_wgrad_aot_ncdhw_gather3d",
     "gfx950_conv_wgrad_aot_ncdhw_planes3d",
 };
