@@ -145,7 +145,7 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
             Layout(Shape{rows, columns, size_t(batchCount)},
                    {1, leadingDimension, ptrdiff_t(plan.allocationElements)},
                    plan.logicalStart()));
-        generate(tensor, recipe, roc::hostnumerics::LastDimensionFastest{});
+        generate(tensor, recipe, roc::hostnumerics::Permutation::identity(tensor.shape().rank()));
     };
 
     generateMatrices(hostA,
@@ -342,7 +342,7 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
                 result,
                 computeType,
                 roc::hostnumerics::IndexRange::all(result.elementCount()),
-                roc::hostnumerics::LastDimensionFastest{});
+                roc::hostnumerics::Permutation::identity(result.shape().rank()));
     }
 
     const double tolerance = std::numeric_limits<Tc>::epsilon() * 100 * K;

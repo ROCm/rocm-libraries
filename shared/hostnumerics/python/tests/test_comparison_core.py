@@ -10,14 +10,12 @@ class ComparisonCoreTests(unittest.TestCase):  # noqa: F405
         observed = hv.copy_from_numpy(np.zeros(4), layout="compact")
         expected = hv.copy_from_numpy(np.ones(4), layout="compact")
         options = hv.ComparisonOptions()
-        for order in (hv.Permutation([0]), hv.LastDimensionFastest()):
-            report = hv.compare(
-                observed, expected, options, iter(np.array([0, 2])), order
-            )
-            self.assertEqual((report.compared, report.mismatches), (2, 2))
-            self.assertFalse(report.passed)
-            with self.assertRaisesRegex(TypeError, "nonnegative integers"):
-                hv.compare(observed, expected, options, iter([0, -1, 2]), order)
+        order = hv.Permutation([0])
+        report = hv.compare(observed, expected, options, iter(np.array([0, 2])), order)
+        self.assertEqual((report.compared, report.mismatches), (2, 2))
+        self.assertFalse(report.passed)
+        with self.assertRaisesRegex(TypeError, "nonnegative integers"):
+            hv.compare(observed, expected, options, iter([0, -1, 2]), order)
 
     def test_strided_selection_crosses_reversed_padded_rows(self):
         storage = np.arange(42, dtype=np.float32)
@@ -31,7 +29,7 @@ class ComparisonCoreTests(unittest.TestCase):  # noqa: F405
         reference.flat[[1, 7, 8, 10, 19]] += 1
         expected = hv.copy_from_numpy(reference, layout="compact")
         selected = hv.IndexRange(1, values.size, 3)
-        order = hv.LastDimensionFastest()
+        order = hv.Permutation.identity(2)
         options = hv.ComparisonOptions()
         for detailed in (False, True):
             options.compute_elementwise_statistics = detailed
@@ -138,10 +136,10 @@ class ComparisonCoreTests(unittest.TestCase):  # noqa: F405
             seed=seed,
         )
         first = hv.generate_tensor(
-            hv.ScalarType.Float32, [2, 3], recipe, hv.LastDimensionFastest()
+            hv.ScalarType.Float32, [2, 3], recipe, hv.Permutation.identity(2)
         )
         second = hv.generate_tensor(
-            hv.ScalarType.Float32, [2, 3], recipe, hv.LastDimensionFastest()
+            hv.ScalarType.Float32, [2, 3], recipe, hv.Permutation.identity(2)
         )
         self.assertTrue(
             hv.compare(first, second, options=hv.ComparisonOptions()).passed

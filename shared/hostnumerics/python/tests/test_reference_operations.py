@@ -9,7 +9,7 @@ import hostnumerics as hv
 from _hostnumerics_test_support import CAST
 
 
-def _identity_policy(size):
+def _identity_policy(tensor):
     return dict(
         activation=hv.Activation.None_,
         activation_application=hv.ActivationApplication.Forward,
@@ -18,14 +18,14 @@ def _identity_policy(size):
         output_scale=1 + 0j,
         auxiliary_scale=1 + 0j,
         output_conversion=hv.OutputConversion.Default,
-        indices=hv.IndexRange.all(size),
-        index_order=hv.LastDimensionFastest(),
+        indices=hv.IndexRange.all(tensor.size),
+        index_order=hv.Permutation.identity(len(tensor.shape)),
     )
 
 
 def _epilogue_from_numpy(values, output_type, compute_type, **overrides):
     options = dict(
-        _identity_policy(values.size), include_raw_output=False, include_amax=False
+        _identity_policy(values), include_raw_output=False, include_amax=False
     )
     return hv.reference_epilogue(
         hv.copy_from_numpy(values, layout="compact"),
@@ -39,7 +39,7 @@ class ReferenceEpilogueTests(unittest.TestCase):
     def setUp(self):
         self.f32 = hv.ScalarType.Float32
         self.input = hv.Tensor.from_values(self.f32, [2, 3], [1, 2, 3, 4, 5, 6], CAST)
-        self.policy = _identity_policy(self.input.size)
+        self.policy = _identity_policy(self.input)
 
     def test_tutorial_scaled_addend(self):
         """Combine row and column scales, then add an FP16 matrix in FP32."""
@@ -100,7 +100,7 @@ class ReferenceEpilogueTests(unittest.TestCase):
 
     def test_index_order_and_selection_apply_to_owned_and_supplied_outputs(self):
         for order, selected in (
-            (hv.LastDimensionFastest(), [1, 4]),
+            (hv.Permutation.identity(2), [1, 4]),
             (hv.Permutation([1, 0]), [2, 3]),
         ):
             for indices in (hv.IndexRange(1, 6, 3), {1, 4}):

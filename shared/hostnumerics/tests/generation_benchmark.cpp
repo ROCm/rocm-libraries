@@ -109,6 +109,7 @@ int main(int argc, char** argv) {
         if (options.iterations == 0) throw std::runtime_error("Iteration count must be nonzero.");
 
         const Shape shape{options.rows, options.columns, options.batches};
+        const auto order = Permutation::identity(shape.rank());
         const Layout layout = Layout::contiguousFirstDimensionFastest(shape);
         Tensor output = scalarTypeInfo(options.type).isPacked()
                             ? Tensor(options.type, layout)
@@ -116,13 +117,13 @@ int main(int argc, char** argv) {
         const GenerationRecipe recipe = generationRecipe(options.recipe);
 
         for (size_t iteration = 0; iteration < options.warmups; ++iteration)
-            generate(output, recipe, LastDimensionFastest{});
+            generate(output, recipe, order);
 
         std::vector<double> milliseconds;
         milliseconds.reserve(options.iterations);
         for (size_t iteration = 0; iteration < options.iterations; ++iteration) {
             const auto start = Clock::now();
-            generate(output, recipe, LastDimensionFastest{});
+            generate(output, recipe, order);
             milliseconds.push_back(
                 std::chrono::duration<double, std::milli>(Clock::now() - start).count());
         }

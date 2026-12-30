@@ -44,7 +44,7 @@ TEST(StructuredSparsity, SliceOrderIsBoundBeforeWritingOutputs) {
     EXPECT_EQ(input.loadAs<float>({0, 1, 1}, truncateAndWrap), 1.0f);
     EXPECT_EQ(input.loadAs<float>({1, 0, 1}, truncateAndWrap), 1.0f);
 
-    applyStructuredSparsityInto(input, outputs, pattern, LastDimensionFastest{}, secondLine);
+    applyStructuredSparsityInto(input, outputs, pattern, Permutation::identity(3), secondLine);
     EXPECT_EQ(input.loadAs<float>({0, 1, 1}, truncateAndWrap), 0.0f);
     EXPECT_EQ(input.loadAs<float>({1, 0, 1}, truncateAndWrap), 1.0f);
 
@@ -67,7 +67,7 @@ TEST(Operations, StructuredSparsity) {
             requireError(
                 [&] {
                     (void)applyStructuredSparsity(Tensor(type, Shape{elements}), pattern,
-                                                  LastDimensionFastest{}, {});
+                                                  Permutation::identity(1), {});
                 },
                 "Structured sparsity accepted an unsupported unsigned floating-point input.");
         }
@@ -95,6 +95,7 @@ TEST(Operations, StructuredSparsity) {
     Tensor retainedIndices = Tensor::copyNativeStorage<uint8_t>(
         Layout::contiguousLastDimensionFastest(Shape{2, 4}), std::span<uint8_t>(indexStorage));
 
+    const auto matrixOrder = Permutation::identity(input.shape().rank());
     StructuredSparsityPattern pattern{
         .axis = 1,
         .groupSize = 4,
@@ -103,7 +104,7 @@ TEST(Operations, StructuredSparsity) {
     };
     applyStructuredSparsityInto(
         input, {.pruned = pruned, .compressed = compressed, .retainedIndices = retainedIndices},
-        pattern, LastDimensionFastest{}, {});
+        pattern, matrixOrder, {});
 
     for (size_t row = 0; row < 2; ++row) {
         for (size_t group = 0; group < 2; ++group) {
@@ -142,9 +143,9 @@ TEST(Operations, StructuredSparsity) {
         .compressed = fusedCompressed,
         .twoOfFourMetadata = fusedMetadata,
     };
-    applyStructuredSparsityInto(input, fusedOutputs, pattern, LastDimensionFastest{},
+    applyStructuredSparsityInto(input, fusedOutputs, pattern, matrixOrder,
                                 {.firstSlice = 0, .sliceCount = 1});
-    applyStructuredSparsityInto(input, fusedOutputs, pattern, LastDimensionFastest{},
+    applyStructuredSparsityInto(input, fusedOutputs, pattern, matrixOrder,
                                 {.firstSlice = 1, .sliceCount = 1});
     require(compare(fusedMetadata, metadata, {}).passed(),
             "Fused structured sparsity metadata mismatch.");
@@ -157,13 +158,13 @@ TEST(Operations, StructuredSparsity) {
                                     {.pruned = Tensor(ScalarType::Float32, Shape{2, 8}),
                                      .compressed = Tensor(ScalarType::Float32, Shape{2, 4}),
                                      .twoOfFourMetadata = rangeMetadata},
-                                    pattern, LastDimensionFastest{}, range);
+                                    pattern, matrixOrder, range);
         require(compare(rangeMetadata, metadata, {}).passed(),
                 "Structured sparsity full slice range mismatch.");
     }
     requireError(
         [&] {
-            applyStructuredSparsityInto(input, fusedOutputs, pattern, LastDimensionFastest{},
+            applyStructuredSparsityInto(input, fusedOutputs, pattern, matrixOrder,
                                         {.firstSlice = 1, .sliceCount = 2});
         },
         "Structured sparsity accepted a slice range beyond the last slice.");
@@ -177,7 +178,7 @@ TEST(Operations, StructuredSparsity) {
     applyStructuredSparsityInto(
         inPlace,
         {.pruned = inPlace, .compressed = inPlaceCompressed, .retainedIndices = inPlaceIndices},
-        pattern, LastDimensionFastest{}, {});
+        pattern, Permutation::identity(1), {});
     require(inPlace.loadAs<float>({0}, truncateAndWrap) == 1 &&
                 inPlace.loadAs<float>({1}, truncateAndWrap) == 0 &&
                 inPlace.loadAs<float>({2}, truncateAndWrap) == 3 &&
@@ -194,7 +195,7 @@ TEST(Operations, StructuredSparsity) {
     const Tensor ownedInput =
         Tensor::copyNativeValues<float>(Shape{12}, std::span<const float>(ownedValues));
     const StructuredSparseTensor owned =
-        applyStructuredSparsity(ownedInput, ownedPattern, LastDimensionFastest{},
+        applyStructuredSparsity(ownedInput, ownedPattern, Permutation::identity(1),
                                 {.retainedIndices = true, .twoOfFourMetadata = true});
     require(
         owned.pruned.layout() == Layout::contiguousLastDimensionFastest(Shape{12}) &&
@@ -213,7 +214,7 @@ TEST(Operations, StructuredSparsity) {
     invalidMetadataPattern.selection = FixedStructuredSparsitySelection{{0}};
     bool rejectedBeforeAllocation = false;
     try {
-        (void)applyStructuredSparsity(ownedInput, invalidMetadataPattern, LastDimensionFastest{},
+        (void)applyStructuredSparsity(ownedInput, invalidMetadataPattern, Permutation::identity(1),
                                       {.retainedIndices = false, .twoOfFourMetadata = true});
     } catch (const std::runtime_error&) {
         rejectedBeforeAllocation = true;
@@ -236,7 +237,7 @@ TEST(Operations, StructuredSparsity) {
             .selection = FixedStructuredSparsitySelection{{0, 1}},
         };
         const StructuredSparseTensor empty = applyStructuredSparsity(
-            Tensor(ScalarType::Float32, shape), emptyPattern, LastDimensionFastest{},
+            Tensor(ScalarType::Float32, shape), emptyPattern, Permutation::identity(shape.rank()),
             {.retainedIndices = true, .twoOfFourMetadata = true});
         require(empty.pruned.shape() == shape && empty.pruned.elementCount() == 0 &&
                     empty.compressed.elementCount() == 0 && empty.retainedIndices &&
@@ -262,7 +263,8 @@ TEST(Operations, StructuredSparsity) {
             .retainedElements = 2,
             .selection = FixedStructuredSparsitySelection{{0, 1}},
         };
-        applyStructuredSparsityInto(emptyInput, outputs, emptyPattern, LastDimensionFastest{}, {});
+        applyStructuredSparsityInto(emptyInput, outputs, emptyPattern,
+                                    Permutation::identity(shape.rank()), {});
         encodeTwoOfFourMetadataInto(*outputs.retainedIndices, *outputs.twoOfFourMetadata, axis);
         require(outputs.pruned.elementCount() == 0 &&
                     outputs.twoOfFourMetadata->rawEncodedBackingStorage().empty(),
@@ -270,7 +272,7 @@ TEST(Operations, StructuredSparsity) {
         requireError(
             [&] {
                 applyStructuredSparsityInto(emptyInput, outputs, emptyPattern,
-                                            LastDimensionFastest{},
+                                            Permutation::identity(shape.rank()),
                                             {.firstSlice = 0, .sliceCount = 1});
             },
             "Oversized empty structured sparsity accepted a nonempty slice range.");
@@ -278,7 +280,7 @@ TEST(Operations, StructuredSparsity) {
         requireError(
             [&] {
                 applyStructuredSparsityInto(emptyInput, outputs, emptyPattern,
-                                            LastDimensionFastest{}, {});
+                                            Permutation::identity(shape.rank()), {});
             },
             "Oversized empty structured sparsity skipped pattern validation.");
     }
@@ -302,7 +304,7 @@ TEST(Operations, StructuredSparsity) {
         .selection = FixedStructuredSparsitySelection{{0}},
     };
     const StructuredSparseTensor wide = applyStructuredSparsity(
-        Tensor(ScalarType::Float32, Shape{257}), widePattern, LastDimensionFastest{}, {});
+        Tensor(ScalarType::Float32, Shape{257}), widePattern, Permutation::identity(1), {});
     require(wide.compressed.shape() == Shape{1} && !wide.retainedIndices,
             "Structured sparsity imposed the UInt8 index limit without an index output.");
 
@@ -318,10 +320,10 @@ TEST(Operations, StructuredSparsity) {
     };
     applyStructuredSparsityInto(
         input, {.pruned = overlappingPrunedA, .compressed = independentCompressedA},
-        overlappingPattern, LastDimensionFastest{}, {});
+        overlappingPattern, matrixOrder, {});
     applyStructuredSparsityInto(
         input, {.pruned = overlappingPrunedB, .compressed = independentCompressedB},
-        overlappingPattern, LastDimensionFastest{}, {});
+        overlappingPattern, matrixOrder, {});
     require(std::ranges::equal(overlappingPrunedA.rawEncodedBackingStorage(),
                                overlappingPrunedB.rawEncodedBackingStorage()) &&
                 compare(independentCompressedA, independentCompressedB, {}).passed(),

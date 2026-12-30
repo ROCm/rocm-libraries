@@ -76,7 +76,7 @@ namespace
 
         const auto recipe = GenerationRecipe::realOnly(std::move(component), seed + stream);
         Tensor generated(type, Layout::contiguousLastDimensionFastest(Shape{values.size()}));
-        generate(generated, recipe, roc::hostnumerics::LastDimensionFastest{});
+        generate(generated, recipe, roc::hostnumerics::Permutation::identity(1));
 
         const std::span<std::byte> destination = std::as_writable_bytes(std::span<T>(values));
         if(generated.rawEncodedBackingStorage().size() != destination.size())

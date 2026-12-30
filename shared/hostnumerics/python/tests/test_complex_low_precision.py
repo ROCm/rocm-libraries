@@ -272,7 +272,7 @@ class ComplexLowPrecisionTests(unittest.TestCase):
                     self.assertFalse(hv.compare(observed, expected, options).ulp_passed)
 
     def test_generation_rounds_complex_fp32_generation(self):
-        order = hv.LastDimensionFastest()
+        order = hv.Permutation.identity(2)
         normal = hv.GenerationRecipe.normal(hv.NormalGenerationParameters(0.0, 2.0))
         uniform = hv.GenerationRecipe.uniform_real(
             hv.UniformRealGenerationParameters(-3.0, 3.0)

@@ -98,7 +98,7 @@ namespace hipblaslt_sample_detail
             elements,
             roc::hostnumerics::Layout::contiguousLastDimensionFastest(
                 roc::hostnumerics::Shape{elements}));
-        roc::hostnumerics::generate(generated, recipe, roc::hostnumerics::LastDimensionFastest{});
+        roc::hostnumerics::generate(generated, recipe, roc::hostnumerics::Permutation::identity(1));
         hipblaslt::hostnumerics::copyTensorEncodedBackingStorageToBuffer(
             values, elements, generated);
     }

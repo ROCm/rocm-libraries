@@ -37,7 +37,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
                 **selection,
             )
 
-        order = hv.LastDimensionFastest()
+        order = hv.Permutation.identity(2)
         with self.assertRaisesRegex(TypeError, "supplied together"):
             run(indices={0})
         with self.assertRaisesRegex(TypeError, "supplied together"):
@@ -59,7 +59,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float64,
                 backend=hv.GemmBackend.Blocked,
                 indices=indices,
-                index_order=hv.LastDimensionFastest(),
+                index_order=hv.Permutation.identity(2),
             )
 
         run(iter([0, 2]))
@@ -164,7 +164,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             compute_type_b=None,
             math_mode=hv.MathMode.Default,
             indices=hv.IndexRange.all(c_values.size),
-            index_order=hv.LastDimensionFastest(),
+            index_order=hv.Permutation.identity(2),
             output_conversion=hv.OutputConversion.Default,
             accumulation_rounding=hv.AccumulationRounding.TypeDefault,
             conjugate_a=False,
@@ -198,7 +198,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
                     compute_type_b=None,
                     math_mode=hv.MathMode.Default,
                     indices=hv.IndexRange.all(2),
-                    index_order=hv.LastDimensionFastest(),
+                    index_order=hv.Permutation.identity(2),
                     backend=hv.GemmBackend.Automatic,
                     output_conversion=hv.OutputConversion.Default,
                     accumulation_rounding=hv.AccumulationRounding.TypeDefault,
@@ -220,7 +220,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
                 compute_type_b=None,
                 math_mode=hv.MathMode.Default,
                 indices=hv.IndexRange.all(operand_a.shape[-2] * operand_b.shape[-1]),
-                index_order=hv.LastDimensionFastest(),
+                index_order=hv.Permutation.identity(2),
                 backend=hv.GemmBackend.Automatic,
                 output_conversion=hv.OutputConversion.Default,
                 accumulation_rounding=hv.AccumulationRounding.TypeDefault,
@@ -247,7 +247,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             compute_type_b=None,
             math_mode=hv.MathMode.Default,
             indices=hv.IndexRange.all(1),
-            index_order=hv.LastDimensionFastest(),
+            index_order=hv.Permutation.identity(2),
             backend=hv.GemmBackend.Automatic,
             output_conversion=hv.OutputConversion.Default,
             accumulation_rounding=hv.AccumulationRounding.TypeDefault,
@@ -272,7 +272,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
                 compute_type_b=None,
                 math_mode=hv.MathMode.Default,
                 indices=hv.IndexRange.all(1),
-                index_order=hv.LastDimensionFastest(),
+                index_order=hv.Permutation.identity(2),
                 backend=hv.GemmBackend.Automatic,
                 output_conversion=hv.OutputConversion.Default,
                 accumulation_rounding=hv.AccumulationRounding.TypeDefault,
@@ -322,7 +322,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             beta=0.0,
             math_mode=hv.MathMode.Default,
             indices=hv.IndexRange.all(1),
-            index_order=hv.LastDimensionFastest(),
+            index_order=hv.Permutation.identity(2),
             backend=hv.GemmBackend.Automatic,
             output_conversion=hv.OutputConversion.Default,
             accumulation_rounding=hv.AccumulationRounding.TypeDefault,
@@ -355,7 +355,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             compute_type_b=None,
             math_mode=hv.MathMode.Default,
             indices=hv.IndexRange.all(2),
-            index_order=hv.LastDimensionFastest(),
+            index_order=hv.Permutation.identity(2),
             backend=hv.GemmBackend.Automatic,
             output_conversion=hv.OutputConversion.Default,
             accumulation_rounding=hv.AccumulationRounding.TypeDefault,
@@ -390,7 +390,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             compute_type_b=None,
             math_mode=hv.MathMode.Default,
             indices=hv.IndexRange.all(2 * 3),
-            index_order=hv.LastDimensionFastest(),
+            index_order=hv.Permutation.identity(2),
             output_conversion=hv.OutputConversion.Default,
             accumulation_rounding=hv.AccumulationRounding.TypeDefault,
             conjugate_a=False,
@@ -415,7 +415,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             compute_type_b=None,
             math_mode=hv.MathMode.Default,
             indices=hv.IndexRange.all(expected.size),
-            index_order=hv.LastDimensionFastest(),
+            index_order=hv.Permutation.identity(2),
             output_conversion=hv.OutputConversion.Default,
             accumulation_rounding=hv.AccumulationRounding.TypeDefault,
             conjugate_a=False,
@@ -439,7 +439,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
             indices=set([0, 3]),
-            index_order=hv.LastDimensionFastest(),
+            index_order=hv.Permutation.identity(2),
             alpha=1.0,
             beta=0.0,
             compute_type_a=None,
@@ -463,7 +463,7 @@ class GemmApiTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.Float32,
             hv.ScalarType.Float32,
             indices=set([0, 3]),
-            index_order=hv.LastDimensionFastest(),
+            index_order=hv.Permutation.identity(2),
             backend=hv.GemmBackend.Blocked,
             alpha=1.0,
             beta=0.0,

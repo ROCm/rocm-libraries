@@ -5,9 +5,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
-#include <vector>
 
 #include <roc/hostnumerics/generation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
@@ -34,20 +34,19 @@ int main(int argc, char** argv) {
     const size_t rows = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 576;
     const size_t columns = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 28000;
     const Shape shape{rows, columns};
-    const Layout destinationLayout = Layout::contiguousFirstDimensionFastest(shape);
+    const auto firstAxisFastest = Permutation::reverse(shape.rank());
+    const auto lastAxisFastest = Permutation::identity(shape.rank());
+    const Layout destinationLayout = Layout::contiguous(shape, firstAxisFastest);
 
     for (const ScalarType sourceType :
          {ScalarType::Float16, ScalarType::BFloat16, ScalarType::Float8E4M3}) {
-        for (const std::vector<size_t> sourceOrder :
-             {std::vector<size_t>{1, 0}, std::vector<size_t>{}}) {
-            const Layout sourceLayout = sourceOrder == std::vector<size_t>{1, 0}
-                                            ? Layout::contiguousFirstDimensionFastest(shape)
-                                            : Layout::contiguousLastDimensionFastest(shape);
-            Tensor source = Tensor::allocateUninitialized(sourceType, sourceLayout);
+        for (const Permutation& sourceOrder : {firstAxisFastest, lastAxisFastest}) {
+            Tensor source =
+                Tensor::allocateUninitialized(sourceType, Layout::contiguous(shape, sourceOrder));
             generate(source,
                      GenerationRecipe::realOnly(
                          GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 1),
-                     LastDimensionFastest{});
+                     lastAxisFastest);
 
             Tensor converted =
                 source.copyConvertedTo(ScalarType::Float32, destinationLayout,
@@ -61,8 +60,8 @@ int main(int argc, char** argv) {
 
             const double bytes = static_cast<double>(source.rawEncodedBackingStorage().size() +
                                                      converted.rawEncodedBackingStorage().size());
-            std::cout << "source_type=" << scalarTypeName(sourceType) << " source_order="
-                      << (sourceOrder == std::vector<size_t>{1, 0} ? "first" : "last")
+            std::cout << "source_type=" << scalarTypeName(sourceType)
+                      << " source_order=" << (sourceOrder == firstAxisFastest ? "first" : "last")
                       << " rows=" << rows << " columns=" << columns << " seconds=" << seconds
                       << " GBps=" << bytes / seconds / 1e9 << '\n';
         }

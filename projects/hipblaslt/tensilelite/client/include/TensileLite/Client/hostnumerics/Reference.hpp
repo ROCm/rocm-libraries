@@ -91,21 +91,6 @@ namespace TensileLite
                                   const roc::hostnumerics::Permutation& order,
                                   roc::hostnumerics::GemmBackend        backend);
 
-        template <typename Indices>
-        void executeReferenceGemm(const ContractionProblemGemm& problem,
-                                  const ContractionInputs&      inputs,
-                                  const Indices&                indices,
-                                  roc::hostnumerics::LastDimensionFastest,
-                                  roc::hostnumerics::GemmBackend backend)
-        {
-            executeReferenceGemm(
-                problem,
-                inputs,
-                indices,
-                roc::hostnumerics::Permutation::identity(problem.d().sizes().size()),
-                backend);
-        }
-
         void executeReferenceGemm(ContractionProblemGemm const&  problem,
                                   ContractionInputs const&       inputs,
                                   roc::hostnumerics::IndexRange  outputSelection,

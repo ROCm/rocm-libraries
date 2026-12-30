@@ -6,7 +6,6 @@
 #include <optional>
 #include <set>
 #include <type_traits>
-#include <utility>
 
 #include <roc/hostnumerics/arithmetic.hpp>
 #include <roc/hostnumerics/operation_types.hpp>
@@ -111,33 +110,4 @@ inline Tensor swish(const Tensor& input, double beta) {
 inline Tensor clip(const Tensor& input, double minimum, double maximum) {
     return activate(input, ClampActivation{minimum, maximum});
 }
-
-template <typename Indices>
-void addInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
-             const Indices& indices, LastDimensionFastest) {
-    addInto(left, right, output, computeType, indices,
-            Permutation::identity(output.shape().rank()));
-}
-
-template <typename Indices>
-void subtractInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
-                  const Indices& indices, LastDimensionFastest) {
-    subtractInto(left, right, output, computeType, indices,
-                 Permutation::identity(output.shape().rank()));
-}
-
-template <typename Indices>
-void multiplyInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
-                  const Indices& indices, LastDimensionFastest) {
-    multiplyInto(left, right, output, computeType, indices,
-                 Permutation::identity(output.shape().rank()));
-}
-
-template <typename Indices>
-void activateInto(const Tensor& input, Tensor output, ActivationFunction function,
-                  ScalarType computeType, const Indices& indices, LastDimensionFastest) {
-    activateInto(input, output, function, computeType, indices,
-                 Permutation::identity(output.shape().rank()));
-}
-
 }  // namespace roc::hostnumerics

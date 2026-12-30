@@ -21,8 +21,6 @@
 #include <roc/hostnumerics/permutation.hpp>
 
 namespace roc::hostnumerics {
-struct LastDimensionFastest {};
-
 namespace detail {
 inline void validateShapeOrder(const Permutation& order, size_t rank) {
     if (order.size() != rank)

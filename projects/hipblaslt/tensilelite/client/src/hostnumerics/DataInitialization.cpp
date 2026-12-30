@@ -349,7 +349,7 @@ namespace TensileLite::Client
                     generate(
                         destination,
                         GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 0.5}), 0),
-                        roc::hostnumerics::LastDimensionFastest{},
+                        roc::hostnumerics::Permutation::identity(destination.shape().rank()),
                         hipblaslt::hostnumerics::maf::conversion());
                     return;
                 }
@@ -573,7 +573,7 @@ namespace TensileLite::Client
 
         Tensor generated(ScalarType::Float64, Shape{1});
         roc::hostnumerics::generate(
-            generated, uniformRealRecipe, roc::hostnumerics::LastDimensionFastest{});
+            generated, uniformRealRecipe, roc::hostnumerics::Permutation::identity(1));
         // Reading Float64 as double is exact, so the integer policies are unused.
         return generated.loadAs<double>({0},
                                         {roc::hostnumerics::IntegerRounding::TowardZero,
@@ -629,7 +629,7 @@ namespace TensileLite::Client
                                    .compressed        = compressedTensor,
                                    .twoOfFourMetadata = metadataTensor},
             sparsePattern(mode, dim),
-            roc::hostnumerics::LastDimensionFastest{},
+            roc::hostnumerics::Permutation::identity(prunedTensor.shape().rank()),
             {});
     }
 } // namespace TensileLite::Client

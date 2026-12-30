@@ -164,14 +164,14 @@ void testGenerationOrder() {
     problem.scale = MxScaleGenerationMode::One;
 
     const Permutation rowFastest{1, 0};
+    const auto columnFastest = Permutation::identity(problem.shape.rank());
     const auto first = generateMx(problem.shape, problem.data, rowFastest, problem);
-    const auto last = generateMx(problem.shape, problem.data, LastDimensionFastest{}, problem);
+    const auto last = generateMx(problem.shape, problem.data, columnFastest, problem);
     require(!sameStorage(first.data, last.data), "MX generation ignored the logical index order.");
     const Layout dataLayout(Shape{3, 5}, {1, 3}, 0);
     require(sameStorage(first.data, generate(problem.dataType, dataLayout, recipe, rowFastest)),
             "MX generation changed a first-dimension-fastest sample stream.");
-    require(sameStorage(last.data,
-                        generate(problem.dataType, dataLayout, recipe, LastDimensionFastest{})),
+    require(sameStorage(last.data, generate(problem.dataType, dataLayout, recipe, columnFastest)),
             "MX generation changed a last-dimension-fastest sample stream.");
     EXPECT_THROW(generateMx(problem.shape, problem.data, Permutation{}, problem),
                  std::runtime_error);
@@ -187,8 +187,8 @@ void testPreservedRawGenerationMasksToDataWidth() {
     problem.blockSize = 4;
     problem.scale = MxScaleGenerationMode::One;
 
-    const MxTensor result =
-        generateMx(problem.shape, problem.data, LastDimensionFastest{}, problem);
+    const MxTensor result = generateMx(problem.shape, problem.data,
+                                       Permutation::identity(problem.shape.rank()), problem);
     checkReference(problem, result);
     for (size_t index = 0; index < result.data.elementCount(); ++index) {
         const size_t row = index % problem.shape[0];
@@ -361,8 +361,8 @@ TEST(MxGeneration, Behavior) {
     zeroScale.blockAxis = 0;
     zeroScale.blockSize = 4;
     zeroScale.scale = MxScaleGenerationMode::Minimum;
-    const MxTensor zeroScaled =
-        generateMx(zeroScale.shape, zeroScale.data, LastDimensionFastest{}, zeroScale);
+    const MxTensor zeroScaled = generateMx(
+        zeroScale.shape, zeroScale.data, Permutation::identity(zeroScale.shape.rank()), zeroScale);
     require(std::ranges::all_of(zeroScaled.scales.rawEncodedBackingStorage(),
                                 [](std::byte value) { return value == std::byte{0}; }),
             "E8M0Zero minimum scale did not use its zero encoding.");
@@ -471,7 +471,7 @@ TEST(MxGeneration, Behavior) {
     const Tensor snapshot = original.deepCopy();
     generate(refreshed.scales,
              GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 2.0}), 0),
-             LastDimensionFastest{});
+             Permutation::identity(refreshed.scales.shape().rank()));
     const auto decoded = refreshed.dequantize();
     refreshed.data.shape().forEachCoordinateLastDimensionFastest(
         IndexRange::all(refreshed.data.shape().elementCount()),

@@ -49,7 +49,7 @@ TEST(Operations, StridedAndOffsetViews) {
     const Tensor scaledC =
         multiply(inputC, Tensor(3.0f), ScalarType::Float32, ScalarType::Float32, outputLayout);
     addInto(scaledProduct, scaledC, d, ScalarType::Float32, IndexRange::all(d.elementCount()),
-            LastDimensionFastest{});
+            Permutation::identity(2));
 
     std::array<float, 12> expected;
     expected.fill(-99);

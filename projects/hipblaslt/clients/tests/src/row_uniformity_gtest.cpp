@@ -463,7 +463,7 @@ namespace
         return generate(hostnumericsOperandType(type),
                         Shape{elementCount},
                         recipe,
-                        roc::hostnumerics::LastDimensionFastest{});
+                        roc::hostnumerics::Permutation::identity(1));
     }
 
     roc::hostnumerics::Tensor
@@ -484,7 +484,7 @@ namespace
         return generate(ScalarType::Float8E4M3,
                         Shape{elementCount},
                         recipe,
-                        roc::hostnumerics::LastDimensionFastest{});
+                        roc::hostnumerics::Permutation::identity(1));
     }
 
     bool hasOrderSensitiveColumn(const Problem&                   problem,
@@ -737,7 +737,7 @@ namespace
                 const auto bias      = generate(hostnumericsOperandType(m_problem.biasType),
                                            Shape{static_cast<size_t>(m)},
                                            recipe,
-                                           roc::hostnumerics::LastDimensionFastest{});
+                                           roc::hostnumerics::Permutation::identity(1));
                 const auto biasBytes = bias.rawEncodedBackingStorage();
                 if(hipMemcpy(
                        m_deviceBias, biasBytes.data(), biasBytes.size(), hipMemcpyHostToDevice)

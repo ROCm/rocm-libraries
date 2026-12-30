@@ -171,7 +171,7 @@ TEST(Operations, ComparisonProgram) {
     const ComparisonReport identicalResult =
         compare(Tensor::copyNativeStorage(std::span<const float>(identicalValues)),
                 Tensor::copyNativeStorage(std::span<const float>(identicalValues)), encodedEquality,
-                IndexRange::all(identicalValues.size()), LastDimensionFastest{});
+                IndexRange::all(identicalValues.size()), Permutation::identity(1));
     require(identicalResult.passed() && identicalResult.compared == identicalValues.size() &&
                 identicalResult.matchedNaNs == 0 && identicalResult.matchedInfinities == 0,
             "Encoded-equality comparison changed all-close-only report semantics.");
@@ -233,7 +233,7 @@ TEST(Operations, ComparisonProgram) {
         const Tensor observed = expected.deepCopy();
         const ComparisonReport result =
             compare(observed, expected, encodedEquality, IndexRange::all(observed.elementCount()),
-                    LastDimensionFastest{});
+                    Permutation::identity(1));
         require(result.passed() && result.compared == expected.elementCount(),
                 "Encoded-equality comparison failed for a supported scalar type.");
     }
@@ -250,7 +250,7 @@ TEST(Operations, ComparisonProgram) {
     const std::array<float, 1> negativeZero{-0.0f};
     require(compare(Tensor::copyNativeStorage(std::span<const float>(positiveZero)),
                     Tensor::copyNativeStorage(std::span<const float>(negativeZero)),
-                    encodedEquality, IndexRange::all(positiveZero.size()), LastDimensionFastest{})
+                    encodedEquality, IndexRange::all(positiveZero.size()), Permutation::identity(1))
                 .passed(),
             "Encoded-equality fallback distinguished signed zeros.");
 
@@ -262,7 +262,7 @@ TEST(Operations, ComparisonProgram) {
                     Tensor::copyEncodedBackingStorage(ScalarType::Float4E2M1, packedOffsetLayout,
                                                       packedExpected),
                     encodedEquality, IndexRange::all(packedOffsetLayout.shape().elementCount()),
-                    LastDimensionFastest{})
+                    Permutation::identity(packedOffsetLayout.shape().rank()))
                 .passed(),
             "Encoded-equality optimization compared packed bits outside the logical tensor.");
     const std::array<std::byte, 2> packedMismatch{std::byte{0xa5}, std::byte{0xac}};
@@ -271,7 +271,7 @@ TEST(Operations, ComparisonProgram) {
                      Tensor::copyEncodedBackingStorage(ScalarType::Float4E2M1, packedOffsetLayout,
                                                        packedExpected),
                      encodedEquality, IndexRange::all(packedOffsetLayout.shape().elementCount()),
-                     LastDimensionFastest{})
+                     Permutation::identity(packedOffsetLayout.shape().rank()))
                  .passed(),
             "Encoded-equality optimization ignored a packed logical mismatch.");
 
@@ -281,7 +281,7 @@ TEST(Operations, ComparisonProgram) {
     require(compare(Tensor::copyNativeStorage(paddedLayout, std::span<const float>(paddedObserved)),
                     Tensor::copyNativeStorage(paddedLayout, std::span<const float>(paddedExpected)),
                     encodedEquality, IndexRange::all(paddedLayout.shape().elementCount()),
-                    LastDimensionFastest{})
+                    Permutation::identity(2))
                 .passed(),
             "Encoded-equality optimization compared padding outside the logical tensor.");
 
@@ -605,9 +605,9 @@ TEST(Operations, ComparisonProgram) {
     const Tensor largeLastDimensionExpected =
         Tensor::copyNativeStorage(largeLastDimensionLayout, std::span<const float>(largeExpected));
 
-    const ComparisonReport lastDimensionParallelResult =
-        compare(largeLastDimensionObserved, largeLastDimensionExpected, allCloseOnly,
-                IndexRange::all(largeLastDimensionObserved.elementCount()), LastDimensionFastest{});
+    const ComparisonReport lastDimensionParallelResult = compare(
+        largeLastDimensionObserved, largeLastDimensionExpected, allCloseOnly,
+        IndexRange::all(largeLastDimensionObserved.elementCount()), Permutation::identity(2));
     require(!lastDimensionParallelResult.passed() &&
                 lastDimensionParallelResult.compared == largeComparisonElements &&
                 lastDimensionParallelResult.mismatches == 3,

@@ -111,7 +111,8 @@ std::array<size_t, 2> MatmulBlockScale::tileCounts(std::array<size_t, 2> operand
 void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
                 GemmBackend backend) {
     const auto all = IndexRange::all(output.elementCount());
-    matmulInto(a, b, std::move(output), options, all, LastDimensionFastest{}, backend);
+    const auto order = Permutation::identity(output.shape().rank());
+    matmulInto(a, b, std::move(output), options, all, order, backend);
 }
 
 void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,

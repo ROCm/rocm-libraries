@@ -334,20 +334,6 @@ ComparisonReport compare(const Tensor& observed, const Tensor& expected,
                         detail::ComparisonInvocation(options, observed.shape(), indices, order));
 }
 
-ComparisonReport compare(const Tensor& observed, const Tensor& expected,
-                         const ComparisonOptions& options, const IndexRange& indices,
-                         LastDimensionFastest) {
-    return compare(observed, expected, options, indices,
-                   Permutation::identity(observed.shape().rank()));
-}
-
-ComparisonReport compare(const Tensor& observed, const Tensor& expected,
-                         const ComparisonOptions& options, const std::set<size_t>& indices,
-                         LastDimensionFastest) {
-    return compare(observed, expected, options, indices,
-                   Permutation::identity(observed.shape().rank()));
-}
-
 std::string formatComparisonReport(const ComparisonReport& report) {
     std::ostringstream output;
     output << std::setprecision(std::numeric_limits<double>::max_digits10) << "comparison "

@@ -20,8 +20,8 @@ PeriodicMatmulSegment segment(size_t m, size_t n, size_t begin, size_t k, size_t
                               uint64_t seed) {
     auto recipe = GenerationRecipe::realOnly(
         GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), seed);
-    auto a = generate(ScalarType::BFloat16, Shape{p, k}, recipe, LastDimensionFastest{});
-    auto b = generate(ScalarType::BFloat16, Shape{k, q}, recipe, LastDimensionFastest{});
+    auto a = generate(ScalarType::BFloat16, Shape{p, k}, recipe, Permutation::identity(2));
+    auto b = generate(ScalarType::BFloat16, Shape{k, q}, recipe, Permutation::identity(2));
     return {begin, PeriodicInitialization(a, Shape{m, k}), PeriodicInitialization(b, Shape{k, n})};
 }
 

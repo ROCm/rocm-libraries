@@ -21,7 +21,7 @@ namespace {
 using roc::hostnumerics::GemmTestCase;
 using roc::hostnumerics::GemmTestRunInfo;
 using roc::hostnumerics::IndexRange;
-using roc::hostnumerics::LastDimensionFastest;
+using roc::hostnumerics::Permutation;
 using roc::hostnumerics::Tensor;
 using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::truncateAndWrap;

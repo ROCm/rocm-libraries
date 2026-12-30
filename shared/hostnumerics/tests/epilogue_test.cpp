@@ -248,7 +248,7 @@ TEST(Operations, ReferenceEpilogue) {
                            .rawOutput = ScalarType::Float32,
                            .auxiliaryOutput = ScalarType::BFloat16,
                            .amax = ScalarType::Float32},
-                          ownedOptions, std::set<size_t>({1, 2}), LastDimensionFastest{});
+                          ownedOptions, std::set<size_t>({1, 2}), Permutation::identity(2));
     require(owned.output.layout() == Layout::contiguousLastDimensionFastest(Shape{2, 2}) &&
                 owned.rawOutput && owned.auxiliaryOutput && owned.amax,
             "Owning reference epilogue result contract mismatch.");
@@ -271,7 +271,7 @@ TEST(Operations, ReferenceEpilogue) {
                            .rawOutput = ScalarType::Float32,
                            .auxiliaryOutput = ScalarType::BFloat16,
                            .amax = ScalarType::Float32},
-                          emptyOptions, IndexRange(4, 4, 1), LastDimensionFastest{});
+                          emptyOptions, IndexRange(4, 4, 1), Permutation::identity(2));
     require(empty.output.loadAs<float>({0, 0}, truncateAndWrap) == 0 && empty.rawOutput &&
                 empty.rawOutput->loadAs<float>({0, 0}, truncateAndWrap) == 0 &&
                 empty.auxiliaryOutput &&
@@ -301,7 +301,7 @@ TEST(Operations, ReferenceEpilogue) {
                            .rawOutput = preservedRaw,
                            .auxiliaryOutput = preservedAuxiliary,
                            .amax = accumulatedAmax},
-                          preservedOptions, std::set<size_t>({0, 3}), LastDimensionFastest{});
+                          preservedOptions, std::set<size_t>({0, 3}), Permutation::identity(2));
     require(preservedOutput.loadAs<float>({0, 1}, truncateAndWrap) == -99 &&
                 preservedOutput.loadAs<float>({1, 0}, truncateAndWrap) == -99 &&
                 preservedRaw.loadAs<float>({0, 1}, truncateAndWrap) == -99 &&

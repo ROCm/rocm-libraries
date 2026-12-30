@@ -173,7 +173,7 @@ int main(int argc, char** argv)
                       hipblaslt::hostnumerics::initialization::seedForSequence(
                           hipblaslt::hostnumerics::defaultInitializationSeed, sequence),
                       hipblaslt::hostnumerics::TrigonometricComponent::Cosine),
-                  roc::hostnumerics::LastDimensionFastest{});
+                  roc::hostnumerics::Permutation::identity(1));
           };
     const roc::hostnumerics::Tensor cpuInput
         = generated(numElements, hipblaslt::hostnumerics::initialization::OperandSequence::MatrixA);

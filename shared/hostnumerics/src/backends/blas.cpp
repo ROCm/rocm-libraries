@@ -232,7 +232,8 @@ detail::Expected<BlasPlan, const char*> planBlas(const GemmInvocation& problem) 
 void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,
                                const MatmulOptions& options) {
     const auto all = IndexRange::all(output.elementCount());
-    matmulIntoWithBlasBackend(a, b, std::move(output), options, all, LastDimensionFastest{});
+    const auto order = Permutation::identity(output.shape().rank());
+    matmulIntoWithBlasBackend(a, b, std::move(output), options, all, order);
 }
 
 void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,

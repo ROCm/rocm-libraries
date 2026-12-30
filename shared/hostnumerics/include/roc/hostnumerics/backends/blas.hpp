@@ -18,13 +18,4 @@ void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,
 Tensor matmulWithBlasBackend(const Tensor& a, const Tensor& b, ScalarType outputType,
                              const MatmulOptions& options,
                              std::optional<Layout> outputLayout = std::nullopt);
-
-template <typename Indices>
-void matmulIntoWithBlasBackend(const Tensor& a, const Tensor& b, Tensor output,
-                               const MatmulOptions& options, const Indices& indices,
-                               LastDimensionFastest) {
-    matmulIntoWithBlasBackend(a, b, output, options, indices,
-                              Permutation::identity(output.shape().rank()));
-}
-
 }  // namespace roc::hostnumerics

@@ -83,7 +83,6 @@ EpilogueOptions epilogueOptions(ScalarType computeType, const std::optional<Tens
     return options;
 }
 
-template <typename Order>
 EpilogueOutputs referenceEpilogueOwned(
     const Tensor& input, ScalarType outputType, ScalarType computeType,
     const std::optional<Tensor>& bias, Activation activation,
@@ -91,7 +90,7 @@ EpilogueOutputs referenceEpilogueOwned(
     std::optional<ScalarType> auxiliaryOutputType, const std::optional<Tensor>& gateResidual,
     nb::handle outputScale, nb::handle auxiliaryScale, nb::handle activationParameter0,
     nb::handle activationParameter1, OutputConversion outputConversion, bool includeRawOutput,
-    bool includeAmax, const SelectedIndices& indices, const Order& order,
+    bool includeAmax, const SelectedIndices& indices, const Permutation& order,
     OutputConversion auxiliaryOutputConversion, std::vector<Tensor> inputScaleFactors,
     nb::handle inputScale, const std::optional<Tensor>& addend, nb::handle addendScale) {
     const auto options = epilogueOptions(
@@ -108,7 +107,6 @@ EpilogueOutputs referenceEpilogueOwned(
     });
 }
 
-template <typename Order>
 void referenceEpilogueIntoBound(
     const Tensor& input, Tensor output, ScalarType computeType, const std::optional<Tensor>& bias,
     Activation activation, ActivationApplication activationApplication,
@@ -116,7 +114,7 @@ void referenceEpilogueIntoBound(
     std::optional<Tensor> auxiliaryOutput, const std::optional<Tensor>& gateResidual,
     nb::handle outputScale, nb::handle auxiliaryScale, nb::handle activationParameter0,
     nb::handle activationParameter1, OutputConversion outputConversion, std::optional<Tensor> amax,
-    bool accumulateAmax, const SelectedIndices& indices, const Order& order,
+    bool accumulateAmax, const SelectedIndices& indices, const Permutation& order,
     OutputConversion auxiliaryOutputConversion, std::vector<Tensor> inputScaleFactors,
     nb::handle inputScale, const std::optional<Tensor>& addend, nb::handle addendScale) {
     auto options = epilogueOptions(
@@ -135,8 +133,8 @@ void referenceEpilogueIntoBound(
 
 constexpr char epilogueDoc[] = R"doc(
 Select flat indices with an IndexRange or an iterable treated as a set.
-Use LastDimensionFastest or a full-rank Permutation for index_order. Unselected
-matrix elements are zero in returned tensors and unchanged in supplied tensors.
+Use a full-rank Permutation for index_order. Unselected matrix elements are
+zero in returned tensors and unchanged in supplied tensors.
 
 Before bias and activation, multiply the broadcast input_scale_factors together
 in order, multiply the input by their product, then apply input_scale. Add the
@@ -155,41 +153,12 @@ Tensor referenceMaximumAbsoluteOwned(const Tensor& input, ScalarType outputType,
     return referenceMaximumAbsolute(input, outputType, accumulatorType);
 }
 
-template <typename Order>
 StructuredSparseTensor applyStructuredSparsityOwned(Tensor input, StructuredSparsityPattern pattern,
-                                                    const Order& order,
+                                                    const Permutation& order,
                                                     bool emitTwoOfFourMetadata) {
     return applyStructuredSparsity(
         std::move(input), std::move(pattern), order,
         {.retainedIndices = true, .twoOfFourMetadata = emitTwoOfFourMetadata});
-}
-
-template <typename Order>
-void bindOrderedOperations(nb::module_& module) {
-    module.def("reference_epilogue", &referenceEpilogueOwned<Order>, "input"_a, "output_type"_a,
-               "compute_type"_a, "bias"_a = std::optional<Tensor>{}, "activation"_a,
-               "activation_application"_a, "auxiliary_input"_a = std::optional<Tensor>{},
-               "auxiliary_output_type"_a = std::optional<ScalarType>{},
-               "gate_residual"_a = std::optional<Tensor>{}, "output_scale"_a, "auxiliary_scale"_a,
-               "activation_parameter0"_a, "activation_parameter1"_a, "output_conversion"_a,
-               "include_raw_output"_a, "include_amax"_a, "indices"_a, "index_order"_a,
-               "auxiliary_output_conversion"_a = OutputConversion::Default, nb::kw_only(),
-               "input_scale_factors"_a = nb::tuple(), "input_scale"_a = nb::none(),
-               "addend"_a = nb::none(), "addend_scale"_a = nb::none(), epilogueDoc);
-    module.def("reference_epilogue_into", &referenceEpilogueIntoBound<Order>, "input"_a, "output"_a,
-               "compute_type"_a, "bias"_a = std::optional<Tensor>{}, "activation"_a,
-               "activation_application"_a, "auxiliary_input"_a = std::optional<Tensor>{},
-               "raw_output"_a = std::optional<Tensor>{},
-               "auxiliary_output"_a = std::optional<Tensor>{},
-               "gate_residual"_a = std::optional<Tensor>{}, "output_scale"_a, "auxiliary_scale"_a,
-               "activation_parameter0"_a, "activation_parameter1"_a, "output_conversion"_a,
-               "amax"_a = std::optional<Tensor>{}, "accumulate_amax"_a, "indices"_a,
-               "index_order"_a, "auxiliary_output_conversion"_a = OutputConversion::Default,
-               nb::kw_only(), "input_scale_factors"_a = nb::tuple(), "input_scale"_a = nb::none(),
-               "addend"_a = nb::none(), "addend_scale"_a = nb::none(), epilogueDoc);
-
-    module.def("apply_structured_sparsity", &applyStructuredSparsityOwned<Order>, "input"_a,
-               "pattern"_a, "index_order"_a, "emit_two_of_four_metadata"_a);
 }
 }  // namespace
 
@@ -293,8 +262,30 @@ void registerOperationBindings(nb::module_& module) {
     module.def("reference_maximum_absolute_into", &referenceMaximumAbsoluteInto, "input"_a,
                "output"_a, "accumulator_type"_a);
 
-    bindOrderedOperations<Permutation>(module);
-    bindOrderedOperations<LastDimensionFastest>(module);
+    module.def("reference_epilogue", &referenceEpilogueOwned, "input"_a, "output_type"_a,
+               "compute_type"_a, "bias"_a = std::optional<Tensor>{}, "activation"_a,
+               "activation_application"_a, "auxiliary_input"_a = std::optional<Tensor>{},
+               "auxiliary_output_type"_a = std::optional<ScalarType>{},
+               "gate_residual"_a = std::optional<Tensor>{}, "output_scale"_a, "auxiliary_scale"_a,
+               "activation_parameter0"_a, "activation_parameter1"_a, "output_conversion"_a,
+               "include_raw_output"_a, "include_amax"_a, "indices"_a, "index_order"_a,
+               "auxiliary_output_conversion"_a = OutputConversion::Default, nb::kw_only(),
+               "input_scale_factors"_a = nb::tuple(), "input_scale"_a = nb::none(),
+               "addend"_a = nb::none(), "addend_scale"_a = nb::none(), epilogueDoc);
+    module.def("reference_epilogue_into", &referenceEpilogueIntoBound, "input"_a, "output"_a,
+               "compute_type"_a, "bias"_a = std::optional<Tensor>{}, "activation"_a,
+               "activation_application"_a, "auxiliary_input"_a = std::optional<Tensor>{},
+               "raw_output"_a = std::optional<Tensor>{},
+               "auxiliary_output"_a = std::optional<Tensor>{},
+               "gate_residual"_a = std::optional<Tensor>{}, "output_scale"_a, "auxiliary_scale"_a,
+               "activation_parameter0"_a, "activation_parameter1"_a, "output_conversion"_a,
+               "amax"_a = std::optional<Tensor>{}, "accumulate_amax"_a, "indices"_a,
+               "index_order"_a, "auxiliary_output_conversion"_a = OutputConversion::Default,
+               nb::kw_only(), "input_scale_factors"_a = nb::tuple(), "input_scale"_a = nb::none(),
+               "addend"_a = nb::none(), "addend_scale"_a = nb::none(), epilogueDoc);
+
+    module.def("apply_structured_sparsity", &applyStructuredSparsityOwned, "input"_a, "pattern"_a,
+               "index_order"_a, "emit_two_of_four_metadata"_a);
     module.def("encode_two_of_four_metadata", &encodeTwoOfFourMetadata, "retained_indices"_a,
                "axis"_a,
                R"doc(Pack consecutive increasing pairs of UInt8 positions in [0, 3].

@@ -28,8 +28,6 @@ using roc::hostnumerics::GemmBackend;
 using roc::hostnumerics::GemmTestCase;
 using roc::hostnumerics::GemmTestRunInfo;
 using roc::hostnumerics::IndexRange;
-
-using roc::hostnumerics::LastDimensionFastest;
 using roc::hostnumerics::Layout;
 using roc::hostnumerics::primeIndexRange;
 using roc::hostnumerics::ScalarType;
@@ -286,8 +284,9 @@ int main(int argc, char** argv) {
             requestOptions.blockScaleB =
                 MatmulBlockScale{makeBlockScales(options.columns, reductionBlocks, 4), blockSize};
         }
+        const auto order = Permutation::identity(output.shape().rank());
         GemmTestCase request(a, b, output, requestOptions);
-        request.selection = {output.shape(), selection, LastDimensionFastest{}};
+        request.selection = {output.shape(), selection, order};
 
         const GemmBackend backend = options.backend;
         GemmTestRunInfo runInfo;
@@ -311,7 +310,7 @@ int main(int argc, char** argv) {
         GemmTestOptions expectedOptions = requestOptions;
 
         GemmTestCase expectedRequest(a, b, expected, expectedOptions);
-        expectedRequest.selection = {expected.shape(), validationSelection, LastDimensionFastest{}};
+        expectedRequest.selection = {expected.shape(), validationSelection, order};
         runScalarOracle(expectedRequest, expected);
 
         const std::vector<size_t> validationIndices = validationSelection.indices();
@@ -319,9 +318,7 @@ int main(int argc, char** argv) {
         ComparisonOptions comparisonOptions =
             allCloseComparisonOptions(tolerance, 2.0 * tolerance, false);
 
-        if (!compare(output, expected, comparisonOptions, validationSelection,
-                     LastDimensionFastest{})
-                 .passed())
+        if (!compare(output, expected, comparisonOptions, validationSelection, order).passed())
             throw std::runtime_error("Benchmark result differs from the scalar oracle.");
         double checksum = 0.0;
         for (const size_t index : validationIndices) {

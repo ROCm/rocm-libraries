@@ -44,9 +44,9 @@ TEST(Operations, ReferenceOperationAliasing) {
     const Tensor arithmeticY =
         Tensor::copyNativeValues<float>(Shape{2}, std::array<float, 2>{3.0f, 4.0f});
     multiplyInto(arithmeticInPlace, Tensor(2.0f), arithmeticInPlace, ScalarType::Float32,
-                 IndexRange::all(arithmeticInPlace.elementCount()), LastDimensionFastest{});
+                 IndexRange::all(arithmeticInPlace.elementCount()), Permutation::identity(1));
     addInto(arithmeticInPlace, arithmeticY, arithmeticInPlace, ScalarType::Float32,
-            IndexRange::all(arithmeticInPlace.elementCount()), LastDimensionFastest{});
+            IndexRange::all(arithmeticInPlace.elementCount()), Permutation::identity(1));
     require(arithmeticInPlace.loadAs<float>({0}, truncateAndWrap) == 5.0f &&
                 arithmeticInPlace.loadAs<float>({1}, truncateAndWrap) == 8.0f,
             "Tensor arithmetic rejected or corrupted an exact in-place mapping.");
@@ -61,7 +61,7 @@ TEST(Operations, ReferenceOperationAliasing) {
         [&] {
             multiplyInto(
                 arithmeticOverlap, Tensor(1.0f), arithmeticReversedOutput, ScalarType::Float32,
-                IndexRange::all(arithmeticReversedOutput.elementCount()), LastDimensionFastest{});
+                IndexRange::all(arithmeticReversedOutput.elementCount()), Permutation::identity(1));
         },
         "Tensor multiplication accepted differently mapped overlapping storage.");
     requireRawEncodedBackingStorageEquals(
@@ -79,7 +79,7 @@ TEST(Operations, ReferenceOperationAliasing) {
             multiplyInto(distinctLinearCombinationInput, Tensor(1.0f),
                          selfCollidingLinearCombinationOutput, ScalarType::Float32,
                          IndexRange::all(selfCollidingLinearCombinationOutput.elementCount()),
-                         LastDimensionFastest{});
+                         Permutation::identity(1));
         },
         "Tensor multiplication accepted a self-colliding destination.");
     requireRawEncodedBackingStorageEquals(

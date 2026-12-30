@@ -110,7 +110,7 @@ namespace
             type,
             hn::Shape{batches * batchStride},
             hn::GenerationRecipe::realOnly(hn::GenerationRecipe::constant({.value = 40}), 0),
-            hn::LastDimensionFastest{});
+            hn::Permutation::identity(1));
         return storage.shareStorageWithLayout(hn::Layout(
             hn::Shape{batches, rows, cols}, {ptrdiff_t(batchStride), rowStride, columnStride}, 0));
     }
@@ -158,6 +158,7 @@ namespace
         auto b     = matrix(hn::ScalarType::BFloat16, batches, k, n, br, bc, hostStrideB);
         auto c     = matrix(hn::ScalarType::Float32, batches, m, n, 1, ptrdiff_t(m), hostStrideC);
         std::vector<std::vector<hn::PeriodicMatmulSegment>> definitions(batches);
+        const auto matrixOrder = hn::Permutation::identity(2);
         for(int batch = 0; batch < batches; ++batch)
         {
             for(size_t s = 0; s < 2U; ++s)
@@ -173,11 +174,11 @@ namespace
                 auto at = hn::generate(hn::ScalarType::BFloat16,
                                        hn::Shape{periodsA[s], length},
                                        recipe(31 + 101 * batch + 17 * s),
-                                       roc::hostnumerics::LastDimensionFastest{});
+                                       matrixOrder);
                 auto bt = hn::generate(hn::ScalarType::BFloat16,
                                        hn::Shape{length, periodsB[s]},
                                        recipe(73 + 211 * batch + 23 * s),
-                                       roc::hostnumerics::LastDimensionFastest{});
+                                       matrixOrder);
                 definitions[batch].push_back(
                     {first,
                      hn::PeriodicInitialization(at, hn::Shape{m, length}),

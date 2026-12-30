@@ -35,9 +35,9 @@ Tensor matmulOwned(Tensor a, Tensor b, ScalarType outputType, MatmulOptions opti
                   backend);
 }
 
-template <typename Order>
 void matmulIntoBound(Tensor a, Tensor b, Tensor output, MatmulOptions options,
-                     const SelectedIndices& indices, const Order& order, GemmBackend backend) {
+                     const SelectedIndices& indices, const Permutation& order,
+                     GemmBackend backend) {
     validatePythonGemmBackend(backend);
     withSelectedIndices(indices, [&](const auto& selected) {
         matmulInto(a, b, std::move(output), options, selected, order, backend);
@@ -81,9 +81,7 @@ void registerGemmBindings(nb::module_& module) {
             matmulInto(a, b, std::move(output), options, backend);
         },
         "a"_a, "b"_a, "output"_a, "options"_a, "backend"_a);
-    module.def("_matmul_into", &matmulIntoBound<Permutation>, "a"_a, "b"_a, "output"_a, "options"_a,
-               "indices"_a, "index_order"_a, "backend"_a);
-    module.def("_matmul_into", &matmulIntoBound<LastDimensionFastest>, "a"_a, "b"_a, "output"_a,
-               "options"_a, "indices"_a, "index_order"_a, "backend"_a);
+    module.def("_matmul_into", &matmulIntoBound, "a"_a, "b"_a, "output"_a, "options"_a, "indices"_a,
+               "index_order"_a, "backend"_a);
 }
 }  // namespace roc::hostnumerics::python_bindings

@@ -27,8 +27,8 @@ TEST(Operations, GenerationAndComparison) {
         GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {-1.0, 1.0}}), 42);
     Tensor a(ScalarType::Float32, Shape{32});
     Tensor b(ScalarType::Float32, Shape{32});
-    generate(a, binaryGeneration, LastDimensionFastest{});
-    generate(b, binaryGeneration, LastDimensionFastest{});
+    generate(a, binaryGeneration, Permutation::identity(1));
+    generate(b, binaryGeneration, Permutation::identity(1));
     require(compare(b, a, {}).passed(), "Random generation is not repeatable for equal seeds.");
 
     b.storeFrom({7}, b.loadAs<float>({7}, truncateAndWrap) + 1.0f, truncateAndWrap);
@@ -91,7 +91,7 @@ TEST(Operations, GenerationAndComparison) {
     Tensor runtimeExpected(ScalarType::Float32, Shape{2, 3});
     const GenerationRecipe runtimeGeneration =
         GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 7);
-    generate(runtimeExpected, runtimeGeneration, LastDimensionFastest{});
+    generate(runtimeExpected, runtimeGeneration, Permutation::identity(2));
     Tensor runtimeObserved = runtimeExpected.deepCopy();
     runtimeObserved.storeFrom({1, 2}, runtimeExpected.loadAs<float>({1, 2}, truncateAndWrap) + 1.0f,
                               truncateAndWrap);

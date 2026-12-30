@@ -231,20 +231,6 @@ namespace TensileLite::Client::hostnumerics
                                 const std::set<size_t>&               indices,
                                 const roc::hostnumerics::Permutation& order);
 
-    template <typename Indices>
-    std::variant<GemmInvocationAdapter, TranslationFailure>
-        translateGemmInvocation(const ContractionProblemGemm& problem,
-                                const ContractionInputs&      inputs,
-                                const Indices&                indices,
-                                roc::hostnumerics::LastDimensionFastest)
-    {
-        return translateGemmInvocation(
-            problem,
-            inputs,
-            indices,
-            roc::hostnumerics::Permutation::identity(problem.d().sizes().size()));
-    }
-
     std::variant<GemmInvocationAdapter, TranslationFailure>
         translateGemmInvocation(ContractionProblemGemm const& problem,
                                 ContractionInputs const&      inputs,

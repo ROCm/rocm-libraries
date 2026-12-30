@@ -108,27 +108,29 @@ using namespace roc::hostnumerics;
 // the range -1 to 1, numbering elements with the last dimension fastest.
 GenerationRecipe recipe = GenerationRecipe::realOnly(
     GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 17);
-Tensor values = generate(ScalarType::Float32, Shape{2, 3}, recipe, LastDimensionFastest{});
+Tensor values = generate(ScalarType::Float32, Shape{2, 3}, recipe, Permutation::identity(2));
 ```
 
-Pass `LastDimensionFastest{}` or a `Permutation` listing all axes from slowest
-to fastest to `generate`, `generateAt` and `generateMx`. For example,
-`Permutation{1, 0}` numbers rows first in a matrix. The order maps each
-coordinate to a sample independently of storage strides. An empty permutation
-applies only to a scalar. Structured sparsity takes the order at execution
-too, to number the lines used for slicing and random group selection.
+Pass a `Permutation` listing all axes from slowest to fastest to `generate`,
+`generateAt` and `generateMx`. For a tensor of rank `r`, `Permutation::identity(r)`
+numbers the last axis fastest and `Permutation::reverse(r)` numbers the first
+axis fastest. For example, `Permutation{1, 0}` numbers rows first in a matrix.
+The order maps each coordinate to a sample independently of storage strides.
+An empty permutation applies only to a scalar. Structured sparsity also takes
+the order at execution to number the lines used for slicing and random group
+selection.
 
-The caller owns seed selection. Each generation call sees exactly one explicit
-seed; the component neither advances caller state nor derives named streams.
-Callers that want stable values for several operands can assign separate seeds
-directly:
+Each generation call uses the seed in its recipe. Give each operand its own
+seed so that skipping one operand preserves the values of the others. For
+example, three matrices can share an order and use an optional bias vector.
 
 ```cpp
-generate(a, recipe.withSeed(seed + 0), LastDimensionFastest{});
-generate(b, recipe.withSeed(seed + 10), LastDimensionFastest{});
+const auto matrixOrder = Permutation::identity(2);
+generate(a, recipe.withSeed(seed), matrixOrder);
+generate(b, recipe.withSeed(seed + 10), matrixOrder);
 if (useBias)
-    generate(bias, recipe.withSeed(seed + 20), LastDimensionFastest{});
-generate(c, recipe.withSeed(seed + 30), LastDimensionFastest{});
+    generate(bias, recipe.withSeed(seed + 20), Permutation::identity(1));
+generate(c, recipe.withSeed(seed + 30), matrixOrder);
 ```
 
 The complete seed is mixed by the counter-based generator, so adjacent seeds

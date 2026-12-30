@@ -513,7 +513,7 @@ namespace hipblaslt::hostnumerics
 
             generate(destination,
                      GenerationRecipe::realOnly(GenerationRecipe::zero(), 0),
-                     roc::hostnumerics::LastDimensionFastest{});
+                     roc::hostnumerics::Permutation::identity(shape.rank()));
             const size_t kExtent = shape[reductionAxis];
             if(kExtent == 0)
                 return;
@@ -558,7 +558,7 @@ namespace hipblaslt::hostnumerics
             {
                 generate(destination,
                          GenerationRecipe::realOnly(GenerationRecipe::zero(), 0),
-                         roc::hostnumerics::LastDimensionFastest{});
+                         roc::hostnumerics::Permutation::identity(destination.shape().rank()));
                 return;
             }
             double magnitude = 0.0;
@@ -580,7 +580,7 @@ namespace hipblaslt::hostnumerics
             {
                 generate(destination,
                          GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}), 0),
-                         roc::hostnumerics::LastDimensionFastest{});
+                         roc::hostnumerics::Permutation::identity(destination.shape().rank()));
                 return;
             }
             // Row 2k holds the real part of B's row k, and row 2k + 1 its imaginary part.
@@ -716,7 +716,7 @@ namespace hipblaslt::hostnumerics
             generate(generated.scales,
                      GenerationRecipe::realOnly(
                          GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}}), scaleSeed),
-                     roc::hostnumerics::LastDimensionFastest{});
+                     roc::hostnumerics::Permutation::identity(generated.scales.shape().rank()));
         }
         return generated;
     }

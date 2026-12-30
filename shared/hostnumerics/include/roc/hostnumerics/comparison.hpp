@@ -280,13 +280,6 @@ ComparisonReport compare(const Tensor& observed, const Tensor& expected,
                          const ComparisonOptions& options, const std::set<size_t>& indices,
                          const Permutation& order);
 
-ComparisonReport compare(const Tensor& observed, const Tensor& expected,
-                         const ComparisonOptions& options, const IndexRange& indices,
-                         LastDimensionFastest);
-ComparisonReport compare(const Tensor& observed, const Tensor& expected,
-                         const ComparisonOptions& options, const std::set<size_t>& indices,
-                         LastDimensionFastest);
-
 /// Formats aggregate comparison evidence and any recorded mismatch samples.
 /// Callers may prepend product-specific context to the returned text.
 std::string formatComparisonReport(const ComparisonReport& report);

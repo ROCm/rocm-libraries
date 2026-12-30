@@ -68,7 +68,7 @@ TEST_P(ExtOpSoftmaxTest, softmaxSuccess)
                                                        hipblaslt_initialization::rand_int,
                                                        defaultInitializationSeed,
                                                        TrigonometricComponent::Cosine),
-                                  roc::hostnumerics::LastDimensionFastest{});
+                                  Permutation::identity(2));
     float*             gpuInput{};
     float*             gpuOutput{};
 
@@ -108,6 +108,7 @@ TEST_P(ExtOpLayerNormTest, layernormSuccess)
     std::vector<float> mean(m, 0.f);
     std::vector<float> invvar(m, 0.f);
     const auto         initialized = [](Shape shape, initialization::OperandSequence sequence) {
+        const auto order = Permutation::identity(shape.rank());
         return generate(ScalarType::Float32,
                         std::move(shape),
                         initializationRecipe(
@@ -115,7 +116,7 @@ TEST_P(ExtOpLayerNormTest, layernormSuccess)
                             hipblaslt_initialization::hpl,
                             initialization::seedForSequence(defaultInitializationSeed, sequence),
                             TrigonometricComponent::Cosine),
-                        roc::hostnumerics::LastDimensionFastest{});
+                        order);
     };
     const Tensor input = initialized(Shape{m, n}, initialization::OperandSequence::MatrixA);
     const Tensor gamma = initialized(Shape{n}, initialization::OperandSequence::ScaleA);
@@ -223,7 +224,7 @@ void AMaxTest(hipDataType type, hipDataType dtype, std::size_t m, std::size_t n)
                                          hipblaslt_initialization::hpl,
                                          hipblaslt::hostnumerics::defaultInitializationSeed,
                                          hipblaslt::hostnumerics::TrigonometricComponent::Cosine),
-                                     roc::hostnumerics::LastDimensionFastest{});
+                                     Permutation::identity(1));
 
     ASSERT_EQ(hipMemcpyHtoD(gpuInput,
                             cpuInput.rawEncodedBackingStorage().data(),

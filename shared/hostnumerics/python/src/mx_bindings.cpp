@@ -15,26 +15,6 @@ namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace roc::hostnumerics::python_bindings {
-namespace {
-template <typename Order>
-void bindGenerateMx(nb::module_& module) {
-    module.def(
-        "generate_mx",
-        [](std::vector<size_t> shape, MxDataGeneration generation, const Order& order,
-           const MxGenerationOptions& options) {
-            return generateMx(Shape(std::move(shape)), std::move(generation), order, options);
-        },
-        "shape"_a, "generation"_a, "index_order"_a, "options"_a);
-    module.def(
-        "generate_mx",
-        [](Shape shape, MxDataGeneration generation, const Order& order,
-           const MxGenerationOptions& options) {
-            return generateMx(std::move(shape), std::move(generation), order, options);
-        },
-        "shape"_a, "generation"_a, "index_order"_a, "options"_a);
-}
-}  // namespace
-
 void registerMxBindings(nb::module_& module) {
     nb::enum_<MxDataQuantization>(module, "MxDataQuantization")
         .value("Nearest", MxDataQuantization::Nearest)
@@ -105,7 +85,13 @@ RuntimeError.
         .def_ro("block_size", &MxTensor::blockSize)
         .def("dequantize", &MxTensor::dequantize);
 
-    bindGenerateMx<Permutation>(module);
-    bindGenerateMx<LastDimensionFastest>(module);
+    module.def(
+        "generate_mx",
+        [](std::vector<size_t> shape, MxDataGeneration generation, const Permutation& order,
+           const MxGenerationOptions& options) {
+            return generateMx(Shape(std::move(shape)), std::move(generation), order, options);
+        },
+        "shape"_a, "generation"_a, "index_order"_a, "options"_a);
+    module.def("generate_mx", &generateMx, "shape"_a, "generation"_a, "index_order"_a, "options"_a);
 }
 }  // namespace roc::hostnumerics::python_bindings

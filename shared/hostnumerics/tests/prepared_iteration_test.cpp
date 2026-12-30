@@ -144,7 +144,7 @@ TEST(PreparedIteration, PublicAccessChecksAndValueReturningConversion) {
              .offset = 1,
              .positiveDivisor = 7}),
         0);
-    EXPECT_THROW(generate(tensor, affine, LastDimensionFastest{}), std::runtime_error);
+    EXPECT_THROW(generate(tensor, affine, Permutation::identity(1)), std::runtime_error);
     EXPECT_EQ(tensor.loadAs<float>({0}, truncateAndWrap), 1.75f);
 }
 
@@ -175,7 +175,8 @@ TEST(PreparedIteration, SelectedRunsFoldOnlyAxesSharedByAllLayouts) {
     const Layout reversed(shape, {-12, -4, PTRDIFF_MIN, -1}, 23);
     const Layout scalar(shape, {0, 0, 0, 0}, 2);
     const Layout pitched(shape, {15, 4, 0, 1}, 0);
-    const detail::IndexSelection selection(shape, IndexRange(2, 23, 3), LastDimensionFastest{});
+    const detail::IndexSelection selection(shape, IndexRange(2, 23, 3),
+                                           Permutation::identity(shape.rank()));
     std::vector<size_t> lengths;
     size_t visited = 0;
     selection.forEachRun(std::array{&reversed, &scalar, &pitched}, [&](const auto& run) {
@@ -193,7 +194,7 @@ TEST(PreparedIteration, SelectedRunsFoldOnlyAxesSharedByAllLayouts) {
 TEST(PreparedIteration, AffinePrefixOverflowFailsBeforeAnyOutputWrite) {
     Tensor tensor(ScalarType::Float32, Shape{2, 2});
     generate(tensor, GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 7.0}), 0),
-             LastDimensionFastest{});
+             Permutation::identity(2));
     const auto recipe =
         GenerationRecipe::realOnly(GenerationRecipe::affineIndexRemainder({
                                        .dimensionCoefficients = {1, -1},
@@ -201,7 +202,7 @@ TEST(PreparedIteration, AffinePrefixOverflowFailsBeforeAnyOutputWrite) {
                                        .positiveDivisor = 7,
                                    }),
                                    0);
-    EXPECT_THROW(generate(tensor, recipe, LastDimensionFastest{}), std::runtime_error);
+    EXPECT_THROW(generate(tensor, recipe, Permutation::identity(2)), std::runtime_error);
     EXPECT_EQ(tensor.loadAs<float>({0, 0}, truncateAndWrap), 7.0f);
 }
 
@@ -215,16 +216,16 @@ TEST(PreparedIteration, AffineProductsAcceptInt64MinimumAndRejectOverflowBeforeW
     constexpr auto halfMinimum = std::numeric_limits<int64_t>::min() / 2;
     const auto valid = recipe(halfMinimum);
     Tensor output(ScalarType::Int32, Shape{3});
-    generate(output, valid, LastDimensionFastest{});
+    generate(output, valid, Permutation::identity(1));
     EXPECT_EQ(output.loadAs<int32_t>({1}, truncateAndWrap), -4);
     EXPECT_EQ(output.loadAs<int32_t>({2}, truncateAndWrap), -1);
     output.storeFrom({2}, 19, truncateAndWrap);
-    generateAt(output, 2, valid, LastDimensionFastest{});
+    generateAt(output, 2, valid, Permutation::identity(1));
     EXPECT_EQ(output.loadAs<int32_t>({2}, truncateAndWrap), -1);
 
     output.storeFrom({0}, 19, truncateAndWrap);
     for (int64_t coefficient : {halfMinimum - 1, -halfMinimum}) {
-        EXPECT_THROW(generate(output, recipe(coefficient), LastDimensionFastest{}),
+        EXPECT_THROW(generate(output, recipe(coefficient), Permutation::identity(1)),
                      std::runtime_error);
         EXPECT_EQ(output.loadAs<int32_t>({0}, truncateAndWrap), 19);
     }
@@ -234,12 +235,12 @@ TEST(PreparedIteration, ElementwiseSelectionUsesPermutationAndRejectsInvalidEmpt
     const Shape shape{2, 3, 4};
     Tensor input(ScalarType::Float32, shape), output(ScalarType::Float32, shape);
     generate(input, GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0),
-             LastDimensionFastest{});
+             Permutation::identity(shape.rank()));
     const Tensor one = Tensor::scalar(ScalarType::Float32, 1.0f, truncateAndWrap);
     const Permutation order{1, 0, 2};
     const auto check = [&](const auto& selection) {
         generate(output, GenerationRecipe::realOnly(GenerationRecipe::constant({.value = -7}), 0),
-                 LastDimensionFastest{});
+                 Permutation::identity(shape.rank()));
         addInto(input, one, output, ScalarType::Float32, selection, order);
         std::set<size_t> selected;
         shape.forEachCoordinate(selection, order,
@@ -282,7 +283,7 @@ TEST(PreparedIteration, GenerationUsesTheOrderOfEachCall) {
     EXPECT_EQ(selected.loadAs<float>({1}, truncateAndWrap), 7.0f);
 
     const auto other =
-        generate(ScalarType::Float32, Shape{2, 3, 4}, recipe, LastDimensionFastest{});
+        generate(ScalarType::Float32, Shape{2, 3, 4}, recipe, Permutation::identity(3));
     EXPECT_EQ(other.loadAs<float>({1, 0, 2}, truncateAndWrap), 14.0f);
     EXPECT_THROW(generate(other, recipe, Permutation{}), std::runtime_error);
     EXPECT_THROW(generateAt(other, 0, recipe, Permutation{}), std::runtime_error);
@@ -303,7 +304,7 @@ TEST(PreparedIteration, EncodedExponentIntervalSupportsFullIntRange) {
     const auto recipe =
         GenerationRecipe::realOnly(GenerationRecipe::randomEncodedExponent(parameters), 0);
     EXPECT_NO_THROW(
-        generate(Tensor(ScalarType::Float32, Shape{64}), recipe, LastDimensionFastest{}));
+        generate(Tensor(ScalarType::Float32, Shape{64}), recipe, Permutation::identity(1)));
 }
 
 TEST(PreparedIteration, EncodedExponentDecodersMatchTensorAccessForEveryFloatingType) {

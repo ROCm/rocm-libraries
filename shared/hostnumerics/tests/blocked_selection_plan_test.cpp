@@ -34,7 +34,7 @@ TEST(BlockedBackend, SmallEdgeBlock) {
     require(compare(d, expected, {}).passed(), "Blocked backend result mismatch.");
 
     fillTensor(d, untouchedValue);
-    problem.selection = {problem.d.shape(), std::set<size_t>({0}), LastDimensionFastest{}};
+    problem.selection = {problem.d.shape(), std::set<size_t>({0}), Permutation::identity(2)};
     const GemmTestRunInfo selected = referenceGemm(problem, GemmBackend::Blocked);
     require(selected.outputElementsWritten == 1 && selected.outputElementsCovered == 4,
             "Selected blocked GEMM reported the wrong write or coverage count.");
@@ -45,7 +45,7 @@ TEST(BlockedBackend, SmallEdgeBlock) {
             "Blocked backend partial output selection mismatch.");
 
     fillTensor(d, untouchedValue);
-    problem.selection = {problem.d.shape(), std::set<size_t>({}), LastDimensionFastest{}};
+    problem.selection = {problem.d.shape(), std::set<size_t>({}), Permutation::identity(2)};
     const GemmTestRunInfo empty = referenceGemm(problem, GemmBackend::Blocked);
     require(empty.outputElementsWritten == 0 && empty.outputElementsCovered == 0,
             "Empty blocked output selection reported output work.");
@@ -67,7 +67,7 @@ TEST(BlockedBackend, ExplicitSelectionBlockPlan) {
         40 * columns + 5,
         2 * columns + 3,
     });
-    const auto selectionOrder = LastDimensionFastest{};
+    const auto selectionOrder = Permutation::identity(2);
 
     GemmTestCase blockedProblem =
         makeProblem(a, b, blockedOutput, rows, reductionElements, columns);
@@ -88,7 +88,7 @@ TEST(BlockedBackend, StridedSelectionBlockPlan) {
     const std::vector<float> b = makeValues(reductionElements, columns, 6);
     Tensor blockedOutput = makeOutput(rows, columns, untouchedValue);
     const auto selection = IndexRange(3, rows * columns, 509);
-    const auto selectionOrder = LastDimensionFastest{};
+    const auto selectionOrder = Permutation::identity(2);
 
     GemmTestCase blockedProblem =
         makeProblem(a, b, blockedOutput, rows, reductionElements, columns);
@@ -123,7 +123,7 @@ TEST(BlockedBackend, BlockScaledSelectionBlockPlan) {
 
     Tensor blockedOutput = makeOutput(rows, columns, untouchedValue);
     const auto selection = std::set<size_t>({0, 32 * columns + 32, 32 * columns + 34});
-    const auto selectionOrder = LastDimensionFastest{};
+    const auto selectionOrder = Permutation::identity(2);
 
     GemmTestCase blockedProblem =
         makeProblem(a, b, blockedOutput, rows, reductionElements, columns);

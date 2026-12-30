@@ -76,7 +76,7 @@ namespace hipblaslt::hostnumerics::maf
         {
             generate(destination,
                      dataRecipe(mode, operand, firstBatch),
-                     LastDimensionFastest{},
+                     Permutation::identity(0),
                      conversion());
             return;
         }
@@ -188,7 +188,7 @@ namespace hipblaslt::hostnumerics::maf
                             .withAffineValueMapping({.scale = 0x1p-11});
         generate(generated.scales,
                  GenerationRecipe::realOnly(scaleComponent, seed(operand, batch, true)),
-                 roc::hostnumerics::LastDimensionFastest{},
+                 Permutation::identity(generated.scales.shape().rank()),
                  conversion());
     }
 }

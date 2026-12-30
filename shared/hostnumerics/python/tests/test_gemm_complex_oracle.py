@@ -56,7 +56,7 @@ class GemmComplexOracleTests(unittest.TestCase):  # noqa: F405
             beta=complex(beta),
             conjugate_a=True,
             indices=set(selected),
-            index_order=hv.LastDimensionFastest(),
+            index_order=hv.Permutation.identity(2),
             backend=hv.GemmBackend.Blocked,
             compute_type_a=None,
             compute_type_b=None,

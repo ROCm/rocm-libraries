@@ -19,7 +19,8 @@ TEST(Package, Mx) {
         .blockSize = 32,
         .scale = MxScaleGenerationMode::Derived,
     };
-    const MxTensor result = generateMx(shape, generation, LastDimensionFastest{}, options);
+    const MxTensor result =
+        generateMx(shape, generation, Permutation::identity(shape.rank()), options);
     EXPECT_EQ(result.data.shape(), shape);
     EXPECT_EQ(result.dequantize().shape(), shape);
 }

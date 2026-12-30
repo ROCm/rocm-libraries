@@ -41,12 +41,8 @@ class IndexSelection {
             m_indices.emplace<std::vector<size_t>>(indices.begin(), indices.end());
     }
 
-    template <typename Indices>
-    IndexSelection(const Shape& shape, const Indices& indices, LastDimensionFastest)
-        : IndexSelection(shape, indices, Permutation::identity(shape.rank())) {}
-
     static IndexSelection all(const Shape& shape) {
-        return {shape, IndexRange::all(shape.elementCount()), LastDimensionFastest{}};
+        return {shape, IndexRange::all(shape.elementCount()), Permutation::identity(shape.rank())};
     }
 
     const Permutation& order() const noexcept {

@@ -243,7 +243,7 @@ namespace
             hn::generate(
                 scales,
                 hn::GenerationRecipe::realOnly(hn::GenerationRecipe::constant({.value = 0.5}), 0),
-                hn::LastDimensionFastest{});
+                hn::Permutation::identity(1));
             for(size_t i = 0; i < 7; i++)
                 EXPECT_EQ(scales.loadAs<double>({i}, truncateAndWrap), 0.5)
                     << hn::scalarTypeName(type);

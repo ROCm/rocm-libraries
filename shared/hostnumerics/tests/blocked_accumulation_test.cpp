@@ -70,7 +70,7 @@ TEST(BlockedBackend, SelectedBlockAccumulatorFamilies) {
     constexpr size_t columns = 32;
     constexpr size_t reductions = 64;
     const auto selection = std::set<size_t>({0});
-    const auto selectionOrder = LastDimensionFastest{};
+    const auto selectionOrder = Permutation::identity(2);
 
     const std::vector<float> reducedA(rows * reductions, 0.1f);
     const std::vector<float> reducedB(reductions * columns, 0.1f);

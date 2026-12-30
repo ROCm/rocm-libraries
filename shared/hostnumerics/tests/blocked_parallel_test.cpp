@@ -31,7 +31,7 @@ TEST(BlockedBackend, ParallelSparseSelection) {
     GemmTestCase problem = makeProblem(a, b, output, rows, reductionElements, columns);
     const auto selection =
         primeIndexRange({.logicalElements = output.elementCount(), .requestedElements = 128});
-    problem.selection = {problem.d.shape(), selection, LastDimensionFastest{}};
+    problem.selection = {problem.d.shape(), selection, Permutation::identity(2)};
 
     const GemmTestRunInfo run = referenceGemm(problem, GemmBackend::Blocked);
 

@@ -158,7 +158,7 @@ namespace
                 roc::hostnumerics::Layout::contiguousLastDimensionFastest(
                     roc::hostnumerics::Shape{ref.size()}));
             roc::hostnumerics::generate(
-                generated, recipe, roc::hostnumerics::LastDimensionFastest{});
+                generated, recipe, roc::hostnumerics::Permutation::identity(1));
             hipblaslt::hostnumerics::copyTensorEncodedBackingStorageToBuffer(
                 ref.data(), ref.size(), generated);
 

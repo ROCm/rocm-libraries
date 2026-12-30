@@ -64,7 +64,7 @@ TEST(GemmResourceFailure, BoundDenseSupportQueriesDoNotAllocate) {
     const detail::GemmInvocation request(
         Tensor(ScalarType::Float32, Shape{2, 2}), Tensor(ScalarType::Float32, Shape{2, 2}),
         Tensor(ScalarType::Float32, Shape{2, 2}), MatmulOptions{ScalarType::Float32},
-        IndexRange::all(4), LastDimensionFastest{});
+        IndexRange::all(4), Permutation::identity(2));
     withAllocationFailure([&] {
         EXPECT_TRUE(detail::queryGemmSupport(request, GemmBackend::Blocked));
 #ifdef HOSTNUMERICS_TEST_BLAS
@@ -79,7 +79,7 @@ TEST(GemmResourceFailure, ValidationFailurePropagatesInsteadOfBecomingUnsupporte
     const detail::GemmInvocation request(
         Tensor(ScalarType::Float32, Shape{2, 3}), Tensor(ScalarType::Float32, Shape{2, 2}),
         Tensor(ScalarType::Float32, Shape{2, 2}), MatmulOptions{ScalarType::Float32},
-        IndexRange::all(4), LastDimensionFastest{});
+        IndexRange::all(4), Permutation::identity(2));
     EXPECT_FALSE(detail::queryGemmSupport(request, GemmBackend::Blocked));
     EXPECT_THROW(withAllocationFailure(
                      [&] { (void)detail::queryGemmSupport(request, GemmBackend::Blocked); }),
@@ -107,7 +107,8 @@ TEST(GemmResourceFailure, ConvertingOneOperandNeedsNoOutputBuffer) {
     b.storeFrom({0, 0}, 3.0f, test::truncateAndWrap);
     d.storeFrom({0, 0}, -1.0f, test::truncateAndWrap);
     const detail::GemmInvocation request(a, b, d, MatmulOptions{ScalarType::Float32},
-                                         IndexRange::all(d.elementCount()), LastDimensionFastest{});
+                                         IndexRange::all(d.elementCount()),
+                                         Permutation::identity(2));
     auto run = [&] { return detail::executeBlasGemm(request, GemmBackend::Automatic); };
     EXPECT_THROW(withAllocationFailure(run, a.elementCount() * sizeof(float)), std::bad_alloc);
     EXPECT_EQ(d.loadAs<float>({0, 0}, test::truncateAndWrap), -1.0f);

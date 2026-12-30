@@ -575,7 +575,7 @@ TEST(HostNumericsStructuredSparsity, TensileAdapterMatchesStandaloneComponent)
          .compressed        = componentCompressedTensor,
          .twoOfFourMetadata = componentMetadataTensor},
         pattern,
-        roc::hostnumerics::LastDimensionFastest{},
+        roc::hostnumerics::Permutation::identity(componentPrunedTensor.shape().rank()),
         {});
     std::memcpy(componentPruned.data(),
                 componentPrunedTensor.rawEncodedBackingStorage().data(),

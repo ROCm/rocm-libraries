@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <utility>
 #include <variant>
 #include <vector>
 
@@ -80,20 +79,4 @@ StructuredSparseTensor applyStructuredSparsity(Tensor input, StructuredSparsityP
 void applyStructuredSparsityInto(Tensor input, StructuredSparseTensor outputs,
                                  StructuredSparsityPattern pattern, Permutation order,
                                  StructuredSparsitySliceRange sliceRange);
-
-inline StructuredSparseTensor applyStructuredSparsity(
-    Tensor input, StructuredSparsityPattern pattern, LastDimensionFastest,
-    StructuredSparsityOutputOptions outputOptions) {
-    auto order = Permutation::identity(input.shape().rank());
-    return applyStructuredSparsity(std::move(input), std::move(pattern), std::move(order),
-                                   outputOptions);
-}
-
-inline void applyStructuredSparsityInto(Tensor input, StructuredSparseTensor outputs,
-                                        StructuredSparsityPattern pattern, LastDimensionFastest,
-                                        StructuredSparsitySliceRange sliceRange) {
-    auto order = Permutation::identity(input.shape().rank());
-    applyStructuredSparsityInto(std::move(input), std::move(outputs), std::move(pattern),
-                                std::move(order), sliceRange);
-}
 }  // namespace roc::hostnumerics

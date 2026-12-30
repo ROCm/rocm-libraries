@@ -25,9 +25,9 @@ struct GemmSupportInfo {
 // implementations. Epilogue inputs are intentionally absent: callers compose
 // coefficient, addend, bias, activation, and output conversion operations.
 struct GemmInvocation : MatmulOptions {
-    template <typename Indices, typename Order>
+    template <typename Indices>
     GemmInvocation(Tensor aTensor, Tensor bTensor, Tensor dTensor, const MatmulOptions& options,
-                   const Indices& indices, const Order& order)
+                   const Indices& indices, const Permutation& order)
         : MatmulOptions(options),
           a(std::move(aTensor)),
           b(std::move(bTensor)),

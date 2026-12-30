@@ -1357,7 +1357,7 @@ namespace TensileLite::Client::hostnumerics
                            d,
                            options,
                            outputIndices,
-                           roc::hostnumerics::LastDimensionFastest{},
+                           roc::hostnumerics::Permutation::identity(d.shape().rank()),
                            backend);
         }
     }
@@ -1367,18 +1367,14 @@ namespace TensileLite::Client::hostnumerics
         if(epilogue)
         {
             if(selectAllOutputs)
+                referenceEpilogueInto(epilogue->input, epilogue->outputs, epilogue->options);
+            else
                 referenceEpilogueInto(
                     epilogue->input,
                     epilogue->outputs,
                     epilogue->options,
-                    roc::hostnumerics::IndexRange::all(epilogue->input.elementCount()),
-                    roc::hostnumerics::LastDimensionFastest{});
-            else
-                referenceEpilogueInto(epilogue->input,
-                                      epilogue->outputs,
-                                      epilogue->options,
-                                      outputIndices,
-                                      roc::hostnumerics::LastDimensionFastest{});
+                    outputIndices,
+                    roc::hostnumerics::Permutation::identity(epilogue->input.shape().rank()));
         }
         if(biasReduction)
             referenceSumInto(biasReduction->input,

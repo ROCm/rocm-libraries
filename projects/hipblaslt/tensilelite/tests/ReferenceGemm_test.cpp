@@ -102,17 +102,18 @@ TEST(ReferenceInvocationAdapter, ZeroOutputOrBatchIsNoOpWithoutBindings)
                                          batches);
         const ContractionInputs inputs;
 
+        const auto order = roc::hostnumerics::Permutation::identity(problem.d().sizes().size());
         const auto translation = hostnumerics::translateGemmInvocation(
             problem,
             inputs,
             roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-            roc::hostnumerics::LastDimensionFastest{});
+            order);
         ASSERT_TRUE(std::holds_alternative<hostnumerics::GemmInvocationAdapter>(translation));
         EXPECT_EQ(std::get<hostnumerics::GemmInvocationAdapter>(translation).batchCount(), 0);
         executeReferenceGemm(problem,
                              inputs,
                              roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-                             roc::hostnumerics::LastDimensionFastest{},
+                             order,
                              automaticExecution);
     }
 }
@@ -131,7 +132,7 @@ TEST(ReferenceInvocationAdapter, ZeroReductionDoesNotRequireProductOrAddendBindi
     executeReferenceGemm(problem,
                          inputs,
                          roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-                         roc::hostnumerics::LastDimensionFastest{},
+                         roc::hostnumerics::Permutation::identity(problem.d().sizes().size()),
                          automaticExecution);
     EXPECT_EQ(output, (std::array<float, 6>{}));
 }
@@ -186,7 +187,7 @@ TEST(ReferenceInvocationAdapter, InvalidAmaxStorageIsAnInvalidDescriptor)
         problem,
         inputs,
         roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-        roc::hostnumerics::LastDimensionFastest{});
+        roc::hostnumerics::Permutation::identity(problem.d().sizes().size()));
     ASSERT_TRUE(std::holds_alternative<hostnumerics::TranslationFailure>(translation));
     const auto& failure = std::get<hostnumerics::TranslationFailure>(translation);
     EXPECT_EQ(failure.code, hostnumerics::TranslationFailureCode::InvalidDescriptor);
@@ -209,16 +210,13 @@ TEST(ReferenceInvocationAdapter, RejectsOutOfBoundsSetBeforeChoosingCompleteOutp
         ContractionInputs inputs(&a, &b, &c, &d, 1.0f, 0.0f);
         inputs.amaxD = &amax;
         const std::set<size_t> indices{1};
-        const auto             translation = hostnumerics::translateGemmInvocation(
-            problem, inputs, indices, roc::hostnumerics::LastDimensionFastest{});
+        const auto order = roc::hostnumerics::Permutation::identity(problem.d().sizes().size());
+        const auto translation
+            = hostnumerics::translateGemmInvocation(problem, inputs, indices, order);
         ASSERT_TRUE(std::holds_alternative<hostnumerics::TranslationFailure>(translation));
         EXPECT_EQ(std::get<hostnumerics::TranslationFailure>(translation).code,
                   hostnumerics::TranslationFailureCode::InvalidDescriptor);
-        EXPECT_THROW(executeReferenceGemm(problem,
-                                          inputs,
-                                          indices,
-                                          roc::hostnumerics::LastDimensionFastest{},
-                                          requireBlockedExecution),
+        EXPECT_THROW(executeReferenceGemm(problem, inputs, indices, order, requireBlockedExecution),
                      std::runtime_error);
         EXPECT_EQ(d, -99);
         EXPECT_EQ(amax, -99);
@@ -245,7 +243,7 @@ TEST(ReferenceInvocationAdapter, InvalidScalarVariantIsAnInvalidDescriptor)
             problem,
             inputs,
             roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-            roc::hostnumerics::LastDimensionFastest{});
+            roc::hostnumerics::Permutation::identity(problem.d().sizes().size()));
         ASSERT_TRUE(std::holds_alternative<hostnumerics::TranslationFailure>(translation));
         EXPECT_EQ(std::get<hostnumerics::TranslationFailure>(translation).code,
                   hostnumerics::TranslationFailureCode::InvalidDescriptor);
@@ -289,7 +287,7 @@ TEST(ReferenceInvocationAdapter, RejectsUnrepresentableContiguousReferenceOutput
         problem,
         inputs,
         roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-        roc::hostnumerics::LastDimensionFastest{});
+        roc::hostnumerics::Permutation::identity(problem.d().sizes().size()));
     ASSERT_TRUE(std::holds_alternative<hostnumerics::TranslationFailure>(translated));
     const auto& error = std::get<hostnumerics::TranslationFailure>(translated);
     EXPECT_EQ(error.code, hostnumerics::TranslationFailureCode::InvalidDescriptor);
@@ -309,7 +307,7 @@ TEST(ReferenceInvocationAdapter, UnsupportedScalarTypeIsDistinctFromInvalidValue
         problem,
         inputs,
         roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-        roc::hostnumerics::LastDimensionFastest{});
+        roc::hostnumerics::Permutation::identity(problem.d().sizes().size()));
     ASSERT_TRUE(std::holds_alternative<hostnumerics::TranslationFailure>(translated));
     EXPECT_EQ(std::get<hostnumerics::TranslationFailure>(translated).code,
               hostnumerics::TranslationFailureCode::UnsupportedDataType);
@@ -340,7 +338,7 @@ TEST(ReferenceInvocationAdapter, NonfiniteIntegerScalarReturnsDescriptorFailure)
                 problem,
                 inputs,
                 roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-                roc::hostnumerics::LastDimensionFastest{});
+                roc::hostnumerics::Permutation::identity(problem.d().sizes().size()));
             if(alphaType == rocisa::DataType::Float)
             {
                 ASSERT_TRUE(
@@ -360,11 +358,8 @@ TEST(ReferenceInvocationAdapter, BatchBoundsUseResultsForRecoverableAPIs)
         rocisa::DataType::Float, rocisa::DataType::Float, rocisa::DataType::Float, 1, 1, 1);
     float                   a = 2, b = 3, c = 0, d = -99;
     const ContractionInputs inputs(&a, &b, &c, &d, 1.0f, 0.0f);
-    auto                    translated = hostnumerics::translateGemmInvocation(
-        problem,
-        inputs,
-        roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-        roc::hostnumerics::LastDimensionFastest{});
+    auto                    translated
+        = hostnumerics::translateGemmInvocation(problem, inputs, ReferenceElements::all());
     ASSERT_TRUE(std::holds_alternative<hostnumerics::GemmInvocationAdapter>(translated));
     const auto& adapter = std::get<hostnumerics::GemmInvocationAdapter>(translated);
     const auto  batch   = adapter.translateBatch(1);
@@ -1795,7 +1790,7 @@ TEST(ReferenceInvocationAdapter, SharesInPlaceAddendAcrossPaddedSampledBatches)
     executeReferenceGemm(problem,
                          inputs,
                          roc::hostnumerics::IndexRange(2, 4, 1),
-                         roc::hostnumerics::LastDimensionFastest{},
+                         roc::hostnumerics::Permutation::identity(problem.d().sizes().size()),
                          automaticExecution);
     EXPECT_EQ(*cd, (std::array<float, 13>{-99, 1, -99, 14, -99, 3, -99, 4, -99, 34, -99, 6, -99}));
 }
@@ -2499,11 +2494,8 @@ TEST(ReferenceInvocationAdapter, FreivaldsUsesScaledStridedBatchesAndPreservesOu
     inputs.scaleA       = &scaleA;
     inputs.scaleB       = &scaleB;
     inputs.batchOffsetD = 3 * sizeof(float);
-    auto invocation     = hostnumerics::translateGemmInvocation(
-        problem,
-        inputs,
-        roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-        roc::hostnumerics::LastDimensionFastest{});
+    auto invocation
+        = hostnumerics::translateGemmInvocation(problem, inputs, ReferenceElements::all());
     ASSERT_TRUE(std::holds_alternative<hostnumerics::GemmInvocationAdapter>(invocation));
     auto adapter = std::get<hostnumerics::GemmInvocationAdapter>(std::move(invocation));
     std::vector<hn::FreivaldsPlan> plans;
@@ -2536,11 +2528,7 @@ TEST(ReferenceInvocationAdapter, FreivaldsUsesScaledStridedBatchesAndPreservesOu
     EXPECT_EQ(d, std::vector<float>(d.size(), -99.0f));
 
     a[0]         = 0.5f;
-    auto changed = hostnumerics::translateGemmInvocation(
-        problem,
-        inputs,
-        roc::hostnumerics::IndexRange::all(problem.d().totalLogicalElements()),
-        roc::hostnumerics::LastDimensionFastest{});
+    auto changed = hostnumerics::translateGemmInvocation(problem, inputs, ReferenceElements::all());
     ASSERT_TRUE(std::holds_alternative<hostnumerics::GemmInvocationAdapter>(changed));
     auto refused
         = std::get<hostnumerics::GemmInvocationAdapter>(changed).prepareFreivalds(0, 0, {});

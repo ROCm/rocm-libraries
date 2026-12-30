@@ -62,7 +62,7 @@ TEST(BlockedBackend, AutomaticSelectionUsesBlockedBackend) {
     const float firstOutput = output.loadAs<float>({0, 0}, truncateAndWrap);
 
     fillTensor(output, untouchedValue);
-    problem.selection = {problem.d.shape(), std::set<size_t>({0}), LastDimensionFastest{}};
+    problem.selection = {problem.d.shape(), std::set<size_t>({0}), Permutation::identity(2)};
     const GemmSupportInfo sparseSupport = queryGemmSupport(problem, GemmBackend::Blocked);
     require(sparseSupport.supported, "Blocked backend rejected sparse work.");
     const GemmTestRunInfo sparse = referenceGemm(problem, GemmBackend::Automatic);

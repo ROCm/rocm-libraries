@@ -18,54 +18,6 @@ namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace roc::hostnumerics::python_bindings {
-namespace {
-template <typename Order>
-void bindGeneration(nb::module_& module) {
-    module.def(
-        "generate_tensor",
-        [](ScalarType type, Shape shape, const GenerationRecipe& recipe, const Order& order,
-           std::optional<ScalarConversionOptions> options) {
-            return generate(type, std::move(shape), recipe, order, options);
-        },
-        "type"_a, "shape"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
-        "Allocate and fill a contiguous tensor from a typed recipe.");
-    module.def(
-        "generate_tensor",
-        [](ScalarType type, Layout layout, const GenerationRecipe& recipe, const Order& order,
-           std::optional<ScalarConversionOptions> options) {
-            return generate(type, std::move(layout), recipe, order, options);
-        },
-        "type"_a, "layout"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
-        "Allocate and fill a tensor with the requested layout.");
-    module.def(
-        "generate_tensor",
-        [](ScalarType type, std::vector<size_t> shape, const GenerationRecipe& recipe,
-           const Order& order, std::optional<ScalarConversionOptions> options) {
-            return generate(type, Shape(std::move(shape)), recipe, order, options);
-        },
-        "type"_a, "shape"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
-        "Allocate and fill a contiguous tensor from Python dimensions.");
-    module.def(
-        "generate_tensor",
-        [](Tensor& tensor, const GenerationRecipe& recipe, const Order& order,
-           std::optional<ScalarConversionOptions> options) -> Tensor& {
-            generate(tensor, recipe, order, options);
-            return tensor;
-        },
-        "tensor"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
-        nb::rv_policy::reference);
-    module.def(
-        "generate_at",
-        [](Tensor& tensor, size_t index, const GenerationRecipe& recipe, const Order& order,
-           std::optional<ScalarConversionOptions> options) -> Tensor& {
-            generateAt(tensor, index, recipe, order, options);
-            return tensor;
-        },
-        "tensor"_a, "logical_index"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
-        nb::rv_policy::reference, "Fill one logical tensor element from a typed recipe.");
-}
-}  // namespace
-
 void registerGenerationBindings(nb::module_& module) {
     nb::class_<BinomialHalfGenerationParameters>(module, "BinomialHalfGenerationParameters")
         .def(nb::init<uint32_t>(), "trials"_a)
@@ -206,7 +158,47 @@ void registerGenerationBindings(nb::module_& module) {
         .def("with_index_offset", &GenerationRecipe::withIndexOffset, "offset"_a)
         .def("with_seed", &GenerationRecipe::withSeed, "seed"_a);
 
-    bindGeneration<Permutation>(module);
-    bindGeneration<LastDimensionFastest>(module);
+    module.def(
+        "generate_tensor",
+        [](ScalarType type, Shape shape, const GenerationRecipe& recipe, const Permutation& order,
+           std::optional<ScalarConversionOptions> options) {
+            return generate(type, std::move(shape), recipe, order, options);
+        },
+        "type"_a, "shape"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
+        "Allocate and fill a contiguous tensor from a typed recipe.");
+    module.def(
+        "generate_tensor",
+        [](ScalarType type, Layout layout, const GenerationRecipe& recipe, const Permutation& order,
+           std::optional<ScalarConversionOptions> options) {
+            return generate(type, std::move(layout), recipe, order, options);
+        },
+        "type"_a, "layout"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
+        "Allocate and fill a tensor with the requested layout.");
+    module.def(
+        "generate_tensor",
+        [](ScalarType type, std::vector<size_t> shape, const GenerationRecipe& recipe,
+           const Permutation& order, std::optional<ScalarConversionOptions> options) {
+            return generate(type, Shape(std::move(shape)), recipe, order, options);
+        },
+        "type"_a, "shape"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
+        "Allocate and fill a contiguous tensor from Python dimensions.");
+    module.def(
+        "generate_tensor",
+        [](Tensor& tensor, const GenerationRecipe& recipe, const Permutation& order,
+           std::optional<ScalarConversionOptions> options) -> Tensor& {
+            generate(tensor, recipe, order, options);
+            return tensor;
+        },
+        "tensor"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
+        nb::rv_policy::reference);
+    module.def(
+        "generate_at",
+        [](Tensor& tensor, size_t index, const GenerationRecipe& recipe, const Permutation& order,
+           std::optional<ScalarConversionOptions> options) -> Tensor& {
+            generateAt(tensor, index, recipe, order, options);
+            return tensor;
+        },
+        "tensor"_a, "logical_index"_a, "recipe"_a, "index_order"_a, "options"_a = nb::none(),
+        nb::rv_policy::reference, "Fill one logical tensor element from a typed recipe.");
 }
 }  // namespace roc::hostnumerics::python_bindings

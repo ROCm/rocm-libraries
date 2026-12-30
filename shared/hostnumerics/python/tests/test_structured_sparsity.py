@@ -19,9 +19,8 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
                     retained_elements=2,
                     selection=hv.FixedStructuredSparsitySelection([1, 3]),
                 )
-                result = hv.apply_structured_sparsity(
-                    tensor, pattern, hv.LastDimensionFastest(), True
-                )
+                order = hv.Permutation.identity(len(shape))
+                result = hv.apply_structured_sparsity(tensor, pattern, order, True)
                 for output in (
                     result.pruned,
                     result.compressed,
@@ -34,9 +33,7 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
                     self.assertEqual(output.storage, b"")
                 pattern.selection = hv.FixedStructuredSparsitySelection([1, 4])
                 with self.assertRaisesRegex(RuntimeError, "fixed position"):
-                    hv.apply_structured_sparsity(
-                        tensor, pattern, hv.LastDimensionFastest(), True
-                    )
+                    hv.apply_structured_sparsity(tensor, pattern, order, True)
                 with self.assertRaisesRegex(RuntimeError, "input type must be UInt8"):
                     hv.encode_two_of_four_metadata(tensor, 2)
 
@@ -65,7 +62,7 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
                 result = hv.apply_structured_sparsity(
                     hv.copy_from_numpy(values, layout="compact"),
                     pattern,
-                    hv.LastDimensionFastest(),
+                    hv.Permutation.identity(2),
                     True,
                 )
 
@@ -196,7 +193,7 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
         result = hv.apply_structured_sparsity(
             hv.copy_from_numpy(values, layout="compact"),
             pattern,
-            hv.LastDimensionFastest(),
+            hv.Permutation.identity(1),
             False,
         )
         positions = hv.decode_to_numpy(result.retained_indices).tolist()
@@ -210,7 +207,7 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
             hv.apply_structured_sparsity(
                 hv.copy_from_numpy(np.arange(34, dtype=np.uint8), layout="compact"),
                 pattern,
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
                 False,
             )
 
@@ -231,7 +228,10 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
             selection=hv.FixedStructuredSparsitySelection([1, 3]),
         )
         observed = hv.apply_structured_sparsity(
-            strided, pattern, hv.LastDimensionFastest(), emit_two_of_four_metadata=False
+            strided,
+            pattern,
+            hv.Permutation.identity(2),
+            emit_two_of_four_metadata=False,
         )
         expected = np.zeros_like(logical)
         expected[:, 1::4] = logical[:, 1::4]
@@ -248,7 +248,7 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
         fp4 = hv.apply_structured_sparsity(
             hv.copy_from_numpy_converted(fp4_values, hv.ScalarType.Float4E2M1, CAST),
             pattern,
-            hv.LastDimensionFastest(),
+            hv.Permutation.identity(2),
             emit_two_of_four_metadata=False,
         )
         expected_fp4 = np.zeros_like(fp4_values)

@@ -82,12 +82,4 @@ void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOpt
                 const IndexRange& range, const Permutation& order, GemmBackend backend);
 void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
                 const std::set<size_t>& indices, const Permutation& order, GemmBackend backend);
-
-template <typename Indices>
-void matmulInto(const Tensor& a, const Tensor& b, Tensor output, const MatmulOptions& options,
-                const Indices& indices, LastDimensionFastest, GemmBackend backend) {
-    matmulInto(a, b, output, options, indices, Permutation::identity(output.shape().rank()),
-               backend);
-}
-
 }  // namespace roc::hostnumerics

@@ -85,18 +85,4 @@ void referenceEpilogueInto(const Tensor& input, EpilogueOutputs outputs,
 void referenceEpilogueInto(const Tensor& input, EpilogueOutputs outputs,
                            const EpilogueOptions& options, const std::set<size_t>& indices,
                            const Permutation& order);
-template <typename Indices>
-EpilogueOutputs referenceEpilogue(const Tensor& input, const EpilogueOutputTypes& types,
-                                  const EpilogueOptions& options, const Indices& indices,
-                                  LastDimensionFastest) {
-    return referenceEpilogue(input, types, options, indices,
-                             Permutation::identity(input.shape().rank()));
-}
-template <typename Indices>
-void referenceEpilogueInto(const Tensor& input, EpilogueOutputs outputs,
-                           const EpilogueOptions& options, const Indices& indices,
-                           LastDimensionFastest) {
-    referenceEpilogueInto(input, std::move(outputs), options, indices,
-                          Permutation::identity(input.shape().rank()));
-}
 }  // namespace roc::hostnumerics

@@ -93,10 +93,9 @@ int main(int argc, char** argv) {
         .twoOfFourMetadata = metadataTensor,
     };
 
+    const auto order = Permutation::identity(inputLayout.shape().rank());
     const double componentMilliseconds = milliseconds(
-        [&] {
-            applyStructuredSparsityInto(prunedTensor, outputs, pattern, LastDimensionFastest{}, {});
-        },
+        [&] { applyStructuredSparsityInto(prunedTensor, outputs, pattern, order, {}); },
         iterations);
     std::memcpy(pruned.data(), prunedTensor.rawEncodedBackingStorage().data(),
                 prunedTensor.rawEncodedBackingStorage().size());

@@ -24,13 +24,13 @@ class MxTests(unittest.TestCase):  # noqa: F405
         )
         self.assertEqual(
             hv.generate_mx(
-                (5, 3), data_generation, hv.LastDimensionFastest(), options
+                (5, 3), data_generation, hv.Permutation.identity(2), options
             ).data.strides,
             [1, 5],
         )
         options.leading_dimension = 0
         with self.assertRaises(RuntimeError):
-            hv.generate_mx((5, 3), data_generation, hv.LastDimensionFastest(), options)
+            hv.generate_mx((5, 3), data_generation, hv.Permutation.identity(2), options)
 
     def test_mx_generation_matches_decoded_numpy_values(self):
         for dimensions, block_axis in (((64, 3), 0), ((3, 64), 1)):
@@ -54,10 +54,10 @@ class MxTests(unittest.TestCase):  # noqa: F405
                 )
 
                 first = hv.generate_mx(
-                    dimensions, data_generation, hv.LastDimensionFastest(), options
+                    dimensions, data_generation, hv.Permutation.identity(2), options
                 )
                 second = hv.generate_mx(
-                    dimensions, data_generation, hv.LastDimensionFastest(), options
+                    dimensions, data_generation, hv.Permutation.identity(2), options
                 )
                 self.assertEqual(first.data.storage, second.data.storage)
                 self.assertEqual(first.scales.storage, second.scales.storage)
@@ -147,7 +147,7 @@ class MxTests(unittest.TestCase):  # noqa: F405
         )
 
         observed = hv.generate_mx(
-            [8, 8], data_generation, hv.LastDimensionFastest(), options
+            [8, 8], data_generation, hv.Permutation.identity(2), options
         )
         np.testing.assert_array_equal(
             hv.decode_to_numpy(observed.scales),

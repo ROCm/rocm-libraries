@@ -11,7 +11,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.Float32,
             [2, 3],
             hv.GenerationRecipe.real_only(hv.GenerationRecipe.serial_index(), seed=0),
-            hv.LastDimensionFastest(),
+            hv.Permutation.identity(2),
         )
         np.testing.assert_array_equal(
             hv.decode_to_numpy(serial),
@@ -27,7 +27,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.ComplexFloat32,
             [2, 3],
             complex_recipe,
-            hv.LastDimensionFastest(),
+            hv.Permutation.identity(2),
         )
         indices = np.arange(6, dtype=np.float32).reshape((2, 3), order="C")
         np.testing.assert_allclose(
@@ -41,7 +41,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             hv.ScalarType.Float32,
             [3, 4],
             hv.GenerationRecipe.real_only(hv.GenerationRecipe.identity(), seed=0),
-            hv.LastDimensionFastest(),
+            hv.Permutation.identity(2),
         )
         np.testing.assert_array_equal(
             hv.decode_to_numpy(identity), np.eye(3, 4, dtype=np.float32)
@@ -61,7 +61,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.ComplexFloat32,
                 [4, 4],
                 random_recipe,
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(2),
             ),
         )
         random_repeat = hv.decode_to_numpy(
@@ -69,7 +69,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.ComplexFloat32,
                 [4, 4],
                 random_recipe,
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(2),
             ),
         )
         expected_real = np.asarray(
@@ -105,7 +105,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float32,
                 [2, 4],
                 candidate_recipe,
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(2),
             ),
         )
         expected = np.asarray(
@@ -126,7 +126,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             hv.GenerationRecipe.constant(hv.ConstantGenerationParameters(value=9.0)),
             seed=0,
         )
-        hv.generate_at(point, 3, first_point_recipe, hv.LastDimensionFastest())
+        hv.generate_at(point, 3, first_point_recipe, hv.Permutation.identity(3))
         expected_point = np.zeros((2, 3, 2), dtype=np.float32)
         expected_point[0, 1, 1] = 9.0
         np.testing.assert_array_equal(hv.decode_to_numpy(point), expected_point)
@@ -157,7 +157,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float32,
                 [2, 3, 2],
                 hv.GenerationRecipe.real_only(affine_component, seed=0),
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(3),
             ),
         )
         expected_affine = np.empty((2, 3, 2), dtype=np.float32)
@@ -188,7 +188,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             with self.subTest(scalar_type=scalar_type):
                 observed = hv.decode_to_numpy(
                     hv.generate_tensor(
-                        scalar_type, [3], maximum_recipe, hv.LastDimensionFastest()
+                        scalar_type, [3], maximum_recipe, hv.Permutation.identity(1)
                     ),
                     np.float64 if scalar_type == hv.ScalarType.Float64 else np.float32,
                 )
@@ -203,7 +203,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.GenerationRecipe.real_only(
                     hv.GenerationRecipe.type_denormal_minimum(), seed=0
                 ),
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         np.testing.assert_array_equal(
@@ -215,7 +215,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float8E4M3Fnuz,
                 [2],
                 hv.GenerationRecipe.real_only(hv.GenerationRecipe.type_nan(), seed=0),
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         self.assertTrue(np.isnan(nan_values).all())
@@ -227,7 +227,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.GenerationRecipe.real_only(
                     hv.GenerationRecipe.type_infinity(), seed=0
                 ),
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         self.assertTrue(np.isposinf(infinity).all())
@@ -240,7 +240,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float4E2M1,
                 [64],
                 type_range_recipe,
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         self.assertTrue(np.all((-6.0 <= low_precision) & (low_precision <= 6.0)))
@@ -249,7 +249,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float64,
                 [64],
                 type_range_recipe,
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         self.assertTrue(np.isfinite(float64_range).all())
@@ -271,7 +271,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.E5M3,
                 [64],
                 absolute_integer_recipe,
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         self.assertTrue(
@@ -293,7 +293,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float32,
                 [64],
                 encoded_exponent_recipe,
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         narrow_repeat = hv.decode_to_numpy(
@@ -301,7 +301,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float32,
                 [64],
                 encoded_exponent_recipe,
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         np.testing.assert_array_equal(narrow, narrow_repeat)
@@ -319,7 +319,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 ),
                 seed=0,
             ),
-            hv.LastDimensionFastest(),
+            hv.Permutation.identity(2),
         )
         np.testing.assert_array_equal(
             np.frombuffer(raw_serial.storage, dtype=np.uint16).reshape(2, 3),
@@ -335,7 +335,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 ),
                 seed=0,
             ),
-            hv.LastDimensionFastest(),
+            hv.Permutation.identity(1),
         )
         np.testing.assert_array_equal(
             np.frombuffer(raw_zero.storage, dtype=np.uint8),
@@ -351,7 +351,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 ),
                 seed=31,
             ),
-            hv.LastDimensionFastest(),
+            hv.Permutation.identity(1),
         )
         fp4_nibbles = np.frombuffer(raw_fp4.storage, dtype=np.uint8)
         fp4_nibbles = np.concatenate(
@@ -363,10 +363,10 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
             hv.GenerationRecipe.random_raw_bits(), seed=41
         )
         raw_bits = hv.generate_tensor(
-            hv.ScalarType.UInt32, [32], raw_bits_recipe, hv.LastDimensionFastest()
+            hv.ScalarType.UInt32, [32], raw_bits_recipe, hv.Permutation.identity(1)
         )
         raw_bits_repeat = hv.generate_tensor(
-            hv.ScalarType.UInt32, [32], raw_bits_recipe, hv.LastDimensionFastest()
+            hv.ScalarType.UInt32, [32], raw_bits_recipe, hv.Permutation.identity(1)
         )
         self.assertEqual(raw_bits.storage, raw_bits_repeat.storage)
         self.assertNotEqual(raw_bits.storage, bytes(len(raw_bits.storage)))
@@ -382,7 +382,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float32,
                 [64],
                 hv.GenerationRecipe.real_only(scaled_component, seed=37),
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         scaled_tenths = np.rint((scaled - 2.0) * 10).astype(np.int32)
@@ -399,7 +399,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float32,
                 [64],
                 hv.GenerationRecipe.real_only(positive_component, seed=37),
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(1),
             ),
         )
         self.assertTrue(np.all((0 <= positive) & (positive <= 0.5)))
@@ -418,7 +418,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float32,
                 [2, 3, 2],
                 hv.GenerationRecipe.real_only(alternating_component, seed=0),
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(3),
             ),
         )
         expected_matrix = np.asarray([[-2, 2, -2], [2, -2, 2]], dtype=np.float32)
@@ -436,7 +436,7 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
                 hv.ScalarType.Float32,
                 [2, 3],
                 hv.GenerationRecipe.real_only(opposite_component, seed=0),
-                hv.LastDimensionFastest(),
+                hv.Permutation.identity(2),
             ),
         )
         np.testing.assert_array_equal(opposite, -expected_matrix)
@@ -582,10 +582,9 @@ class PermutationGenerationTests(unittest.TestCase):
             hv.GenerationRecipe.uniform_finite_encoded_value(),
             seed=0,
         )
-        whole = hv.generate_tensor(
-            hv.ScalarType.Float6E2M3, layout, recipe, hv.LastDimensionFastest()
-        )
+        order = hv.Permutation.identity(len(dimensions))
+        whole = hv.generate_tensor(hv.ScalarType.Float6E2M3, layout, recipe, order)
         pointwise = hv.Tensor(hv.ScalarType.Float6E2M3, layout)
         for index in range(6):
-            hv.generate_at(pointwise, index, recipe, hv.LastDimensionFastest())
+            hv.generate_at(pointwise, index, recipe, order)
         self.assertEqual(whole.storage, pointwise.storage)

@@ -46,12 +46,9 @@ class HostNumericsTutorial(unittest.TestCase):
             ),
             seed=17,
         )
-        first = hn.generate_tensor(
-            hn.ScalarType.Float32, [8], real, hn.LastDimensionFastest()
-        )
-        replay = hn.generate_tensor(
-            hn.ScalarType.Float32, [8], real, hn.LastDimensionFastest()
-        )
+        vector_order = hn.Permutation.identity(1)
+        first = hn.generate_tensor(hn.ScalarType.Float32, [8], real, vector_order)
+        replay = hn.generate_tensor(hn.ScalarType.Float32, [8], real, vector_order)
         self.assertEqual(first.storage, replay.storage)
 
         integers = hn.generate_tensor(
@@ -63,7 +60,7 @@ class HostNumericsTutorial(unittest.TestCase):
                 ),
                 seed=27,
             ),
-            hn.LastDimensionFastest(),
+            vector_order,
         )
         self.assertTrue(np.any(hn.decode_to_numpy(integers) != 0))
 
@@ -79,7 +76,7 @@ class HostNumericsTutorial(unittest.TestCase):
                 ),
                 seed=37,
             ),
-            hn.Permutation([0]),
+            vector_order,
         )
         self.assertTrue(np.all(hn.decode_to_numpy(complex_values).imag != 0))
 
@@ -183,7 +180,7 @@ class HostNumericsTutorial(unittest.TestCase):
             block_size=32,
             scale=hn.MxScaleGenerationMode.Derived,
         )
-        mx = hn.generate_mx([32, 2], data, hn.LastDimensionFastest(), options)
+        mx = hn.generate_mx([32, 2], data, hn.Permutation.identity(2), options)
 
         self.assertEqual(mx.data.type, hn.ScalarType.Float4E2M1)
         self.assertEqual(mx.scales.shape, [2, 1])
@@ -225,7 +222,7 @@ class HostNumericsTutorial(unittest.TestCase):
                 np.asarray([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32), layout="compact"
             ),
             pattern,
-            hn.LastDimensionFastest(),
+            hn.Permutation.identity(2),
             emit_two_of_four_metadata=True,
         )
         self.assertEqual(hn.decode_to_numpy(sparse.pruned)[0, 1], 0.0)

@@ -157,19 +157,17 @@ int main(int argc, char** argv)
     std::vector<float> B(K * N);
     const auto         ones = roc::hostnumerics::GenerationRecipe::realOnly(
         roc::hostnumerics::GenerationRecipe::constant({.value = 1.0}), 0);
+    const auto                order = roc::hostnumerics::Permutation::identity(1);
     roc::hostnumerics::Tensor cleanTensor
         = roc::hostnumerics::generate(roc::hostnumerics::ScalarType::Float32,
                                       roc::hostnumerics::Shape{A_clean.size()},
                                       ones,
-                                      roc::hostnumerics::LastDimensionFastest{});
+                                      order);
     std::memcpy(A_clean.data(),
                 cleanTensor.rawEncodedBackingStorage().data(),
                 cleanTensor.rawEncodedBackingStorage().size());
-    roc::hostnumerics::Tensor bTensor
-        = roc::hostnumerics::generate(roc::hostnumerics::ScalarType::Float32,
-                                      roc::hostnumerics::Shape{B.size()},
-                                      ones,
-                                      roc::hostnumerics::LastDimensionFastest{});
+    roc::hostnumerics::Tensor bTensor = roc::hostnumerics::generate(
+        roc::hostnumerics::ScalarType::Float32, roc::hostnumerics::Shape{B.size()}, ones, order);
     std::memcpy(B.data(),
                 bTensor.rawEncodedBackingStorage().data(),
                 bTensor.rawEncodedBackingStorage().size());
@@ -177,7 +175,7 @@ int main(int argc, char** argv)
     const auto         nan     = roc::hostnumerics::GenerationRecipe::realOnly(
         roc::hostnumerics::GenerationRecipe::typeNaN(), 0);
     roc::hostnumerics::Tensor dirtyTensor = cleanTensor.deepCopy();
-    roc::hostnumerics::generateAt(dirtyTensor, 0, nan, roc::hostnumerics::LastDimensionFastest{});
+    roc::hostnumerics::generateAt(dirtyTensor, 0, nan, order);
     std::memcpy(A_dirty.data(),
                 dirtyTensor.rawEncodedBackingStorage().data(),
                 dirtyTensor.rawEncodedBackingStorage().size());

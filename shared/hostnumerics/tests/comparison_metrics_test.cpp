@@ -109,7 +109,7 @@ TEST(Operations, ComparisonMetrics) {
     const auto sampledMetricResult =
         compare(Tensor::copyNativeStorage(std::span<const double>(observed)),
                 Tensor::copyNativeStorage(std::span<const double>(expected)), sampledMetrics,
-                IndexRange(1, observed.size(), 2), LastDimensionFastest{});
+                IndexRange(1, observed.size(), 2), Permutation::identity(1));
     require(sampledMetricResult.compared == 1,
             "Irregular comparison selection visited the wrong element count.");
 
@@ -343,7 +343,7 @@ TEST(Operations, ComparisonMetrics) {
     elementwise.computeElementwiseStatistics = false;
     elementwise.computeFrobenius = false;
     elementwise.maxReportedMismatches = 0;
-    const auto errors = compare(withErrors, zeros, elementwise, interior, LastDimensionFastest{});
+    const auto errors = compare(withErrors, zeros, elementwise, interior, Permutation::identity(1));
     require(errors.compared == selectedCount && errors.mismatches == 3,
             "A comparison report must count every mismatch in the selected range.");
     const std::array<double, 3> inPreferenceOrder{1.0, 3.0, 2.0};

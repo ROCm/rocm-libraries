@@ -49,7 +49,7 @@ using Binary = Tensor (*)(const Tensor&, const Tensor&);
 using TypedBinary = Tensor (*)(const Tensor&, const Tensor&, ScalarType, ScalarType,
                                std::optional<Layout>);
 using BinaryInto = void (*)(const Tensor&, const Tensor&, Tensor, ScalarType, const IndexRange&,
-                            LastDimensionFastest);
+                            const Permutation&);
 }  // namespace
 
 void registerArithmeticBindings(nb::module_& module, nb::class_<Tensor>& tensorClass) {
@@ -86,8 +86,9 @@ void registerArithmeticBindings(nb::module_& module, nb::class_<Tensor>& tensorC
             intoName,
             [into](const Tensor& left, nb::handle right, Tensor output, ScalarType compute) {
                 const auto indices = IndexRange::all(output.elementCount());
+                const auto order = Permutation::identity(output.shape().rank());
                 into(left, operand(compute, right, true), std::move(output), compute, indices,
-                     LastDimensionFastest{});
+                     order);
             },
             "left"_a, "right"_a, "output"_a, "compute_type"_a);
     };

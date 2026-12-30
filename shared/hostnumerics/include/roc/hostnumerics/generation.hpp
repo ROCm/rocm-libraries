@@ -8,7 +8,6 @@
 #include <optional>
 #include <span>
 #include <type_traits>
-#include <utility>
 #include <variant>
 #include <vector>
 
@@ -382,31 +381,4 @@ Tensor generate(ScalarType type, Shape shape, const GenerationRecipe& recipe,
 void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe,
                 const Permutation& order,
                 std::optional<ScalarConversionOptions> options = std::nullopt);
-
-inline void generate(Tensor destination, const GenerationRecipe& recipe, LastDimensionFastest,
-                     std::optional<ScalarConversionOptions> options = std::nullopt) {
-    const auto order = Permutation::identity(destination.shape().rank());
-    generate(std::move(destination), recipe, order, options);
-}
-
-inline Tensor generate(ScalarType type, Layout layout, const GenerationRecipe& recipe,
-                       LastDimensionFastest,
-                       std::optional<ScalarConversionOptions> options = std::nullopt) {
-    const auto order = Permutation::identity(layout.shape().rank());
-    return generate(type, std::move(layout), recipe, order, options);
-}
-
-inline Tensor generate(ScalarType type, Shape shape, const GenerationRecipe& recipe,
-                       LastDimensionFastest,
-                       std::optional<ScalarConversionOptions> options = std::nullopt) {
-    const auto order = Permutation::identity(shape.rank());
-    return generate(type, std::move(shape), recipe, order, options);
-}
-
-inline void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe,
-                       LastDimensionFastest,
-                       std::optional<ScalarConversionOptions> options = std::nullopt) {
-    const auto order = Permutation::identity(destination.shape().rank());
-    generateAt(std::move(destination), logicalIndex, recipe, order, options);
-}
 }  // namespace roc::hostnumerics

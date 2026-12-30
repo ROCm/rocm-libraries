@@ -45,7 +45,7 @@ TEST(Operations, TensorOperations) {
     const Tensor scaledY =
         multiply(y, Tensor(-0.5f), ScalarType::Float32, ScalarType::Float32, std::nullopt);
     addInto(scaledX, scaledY, output, ScalarType::Float32, IndexRange::all(output.elementCount()),
-            LastDimensionFastest{});
+            Permutation::identity(shape.rank()));
 
     for (size_t batch = 0; batch < 2; ++batch) {
         for (size_t row = 0; row < 2; ++row) {
@@ -61,7 +61,7 @@ TEST(Operations, TensorOperations) {
 
     Tensor yOnlyOutput(ScalarType::Float32, shape);
     multiplyInto(y, Tensor(3.0f), yOnlyOutput, ScalarType::Float32,
-                 IndexRange::all(yOnlyOutput.elementCount()), LastDimensionFastest{});
+                 IndexRange::all(yOnlyOutput.elementCount()), Permutation::identity(shape.rank()));
     require(yOnlyOutput.loadAs<float>({1, 0, 1}, truncateAndWrap) ==
                 3.0f * y.loadAs<float>({1, 0, 1}, truncateAndWrap),
             "Tensor-scalar multiplication mismatch.");
@@ -115,7 +115,7 @@ TEST(Operations, TensorOperations) {
     const Tensor scaledComplexY = multiply(complexY, Tensor(-2.0), ScalarType::ComplexFloat32,
                                            ScalarType::ComplexFloat32, std::nullopt);
     addInto(scaledComplexX, scaledComplexY, complexOutput, ScalarType::ComplexFloat32,
-            IndexRange::all(complexOutput.elementCount()), LastDimensionFastest{});
+            IndexRange::all(complexOutput.elementCount()), Permutation::identity(1));
     require(complexOutput.loadAs<std::complex<float>>({0}, truncateAndWrap) ==
                 std::complex<float>(-7.5f, 4.0f),
             "Complex tensor arithmetic mismatch.");
@@ -184,7 +184,7 @@ TEST(Operations, TensorOperations) {
     multiplyInto(
         Tensor::copyNativeValues<float>(Shape{3}, std::span<const float>(selectedInputValues)),
         Tensor(1.0f), selectedPackedOutput, ScalarType::Float32, std::set<size_t>({1}),
-        LastDimensionFastest{});
+        Permutation::identity(1));
     require(selectedPackedOutput.loadAs<float>({0}, truncateAndWrap) == 0.5f &&
                 selectedPackedOutput.loadAs<float>({1}, truncateAndWrap) == 2.0f &&
                 selectedPackedOutput.loadAs<float>({2}, truncateAndWrap) == 0.5f,
@@ -198,7 +198,7 @@ TEST(Operations, TensorOperations) {
     subtractInto(
         Tensor::copyNativeValues<float>(Shape{2}, std::span<const float>(subtractionInputValues)),
         Tensor(3.0f), subtractionOutput, ScalarType::Float32,
-        IndexRange::all(subtractionOutput.elementCount()), LastDimensionFastest{});
+        IndexRange::all(subtractionOutput.elementCount()), Permutation::identity(1));
     require(subtractionOutput.loadAs<float>({0}, truncateAndWrap) == 2.0f &&
                 subtractionOutput.loadAs<float>({1}, truncateAndWrap) == 5.0f,
             "Tensor subtraction-into mismatch.");
