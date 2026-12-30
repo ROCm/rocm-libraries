@@ -4,16 +4,10 @@
 set(HIPSPARSE_TEST_SOURCES
     # Generic
     test_axpby.cpp
-    test_const_dnmat_descr.cpp
-    test_const_dnvec_descr.cpp
-    test_const_spmat_descr.cpp
-    test_const_spvec_descr.cpp
     test_dense_to_sparse_bell_no_set_pointers.cpp
     test_dense_to_sparse_coo.cpp
     test_dense_to_sparse_csc.cpp
     test_dense_to_sparse_csr.cpp
-    test_dnmat_descr.cpp
-    test_dnvec_descr.cpp
     test_gather.cpp
     test_rot.cpp
     test_scatter.cpp
@@ -46,7 +40,6 @@ set(HIPSPARSE_TEST_SOURCES
     test_spsv_coo.cpp
     test_spsv_csc.cpp
     test_spsv_csr.cpp
-    test_spvec_descr.cpp
     test_spvv.cpp
 )
 

@@ -7,12 +7,14 @@ under YAML categorization its CTest suites take theirs from
 hipkernel_<engine>_test_categories_integration.yaml instead, one per category. Both must
 name the same folders, so editing one without the other fails here. Every HipMlops engine
 must have a row, every row its TOML, and every graph-capture engine a row and a quick
-suite of its folders in the graph-capture filter, which must match its category YAML.
+suite of its folders in the graph-capture filter, which must match both graph-capture
+category YAMLs, patterns and excludes.
 
 A pattern is "<tier>_<folder>_*.*", <tier> one of the four bundle tier directories or "*"
 for all of them. Each category selects every folder at each tier it runs, and the
-categories together run all four tiers, as the CMake filter does. Excludes are not
-compared: the CMake filter has none, and the YAMLs' (DISABLED) narrow no folder.
+categories together run all four tiers, as the CMake filter does. Excludes of the engine
+lanes are not compared: their CMake filters have none, and the YAMLs' (DISABLED) narrow no
+folder.
 """
 
 import json
@@ -91,20 +93,44 @@ def test_graph_capture_engines_have_rows():
     ), f"{SRC_CMAKE}: {GRAPH_CAPTURE} names {sorted(unknown)}, not in {TABLE}"
 
 
+def graph_capture_filter():
+    """HKP_GRAPH_CAPTURE_GTEST_FILTER split at its "-" into (patterns, excludes)."""
+    fields = [p.strip('"') for p in cmake_list("HKP_GRAPH_CAPTURE_GTEST_FILTER")]
+    split = fields.index("-*DISABLED*")
+    return fields[:split], [fields[split][1:], *fields[split + 1 :]]
+
+
 def graph_capture_suites():
     """The positive quick suites of HKP_GRAPH_CAPTURE_GTEST_FILTER, quotes dropped."""
-    patterns = [p.strip('"') for p in cmake_list("HKP_GRAPH_CAPTURE_GTEST_FILTER")]
-    return patterns[: patterns.index("-*DISABLED*")]
+    return graph_capture_filter()[0]
 
 
-def test_graph_capture_filter_matches_its_yaml():
-    """The legacy-label filter and the categorized lanes capture the same suites."""
-    path = PROVIDER / "GRAPH_CAPTURE_test_categories_integration.yaml"
+@pytest.mark.parametrize(
+    "yaml_name",
+    [
+        pytest.param("GRAPH_CAPTURE_test_categories_integration.yaml", id="replay"),
+        pytest.param(
+            "GRAPH_CAPTURE_FIRST_EXECUTE_test_categories_integration.yaml",
+            id="first-execute",
+        ),
+    ],
+)
+def test_graph_capture_filter_matches_its_yaml(yaml_name):
+    """Both graph-capture lanes' category YAMLs select and exclude what the legacy-label
+    filter does: every category's patterns equal the filter's positive patterns and its
+    excludes the patterns after the filter's "-"."""
+    path = PROVIDER / yaml_name
     categories = yaml.safe_load(path.read_text(encoding="utf-8"))["test_categories"]
+    patterns, excludes = graph_capture_filter()
+    assert categories, f"{path}: no test_categories"
     for category, info in categories.items():
-        assert info["test_patterns"] == graph_capture_suites(), (
+        assert info["test_patterns"] == patterns, (
             f"{path} {category}: patterns differ from HKP_GRAPH_CAPTURE_GTEST_FILTER "
             f"in {SRC_CMAKE}"
+        )
+        assert info["exclude"] == excludes, (
+            f"{path} {category}: excludes differ from the patterns after the '-' of "
+            f"HKP_GRAPH_CAPTURE_GTEST_FILTER in {SRC_CMAKE}"
         )
 
 

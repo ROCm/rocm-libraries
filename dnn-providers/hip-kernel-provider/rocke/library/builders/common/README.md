@@ -66,7 +66,7 @@ All remaining shapes.  Key knob decisions:
 | `use_k_single_buffer` | `_enable_k_single_buffer`: d128 small-tile cohort + env opt-in (gfx950 spec only) |
 | `use_fp8_mfma_qk` | `_enable_fp8_mfma_qk`: decode fp8 path only |
 | `use_i64_kv_addr` | cache size > 2 GiB (see gfx950 README "Paged-cache size" section) |
-| `use_additive_bias` | `problem.use_additive_bias` (gfx950 spec only; passed directly by `_spec_gfx950_generic`) |
+| `use_additive_bias` | `problem.use_additive_bias` (gfx950 spec only; passed directly by `_spec_gfx950_generic`; RDNA serves the bias through its WMMA kernels instead) |
 
 ### Tiled-3D dispatch cases
 
@@ -190,6 +190,16 @@ naively introduces.  Gfx950 only; see the gfx950 attention
 [README](../gfx950/attention/README.md) "Single-batch d128" section for measured
 results.
 
+**`use_qq_bias`** — Feature flag, not a perf lever.  Adds a float32
+query-to-query bias to the scores (section 1 of the gfx950 attention
+[ALGORITHM](../gfx950/attention/ALGORITHM.md) gives the formula).  Enabled by
+`UnifiedAttentionProblem.use_qq_bias`; the tensor and its first-axis stride, in
+elements, are passed to `run_unified_attention_torch(qq_bias=...,
+qq_bias_stride_0=...)`.  The kernels take that stride as their
+`qq_bias_stride0` argument, the name packed kernel descriptors and the
+provider's argument lists use: the keyword `qq_bias_stride_0` feeds the
+argument `qq_bias_stride0`.
+
 **`use_additive_bias`** — Feature flag, not a perf lever.  Adds a float32
 additive bias to the scaled QK scores before the online softmax, on both the
 2D tiled and 3D split-KV kernels:
@@ -197,14 +207,17 @@ additive bias to the scaled QK scores before the online softmax, on both the
 where `q_head` is the *query* head (GQA-correct), `q_local` is the query
 position within its sequence, and `k` is the absolute key position (Sk stride
 is 1).  Like ALiBi/QQ bias it is added after the softcap, so the score is
-`softcap(QK * scale) + bias`.  A stride of 0 broadcasts that dimension, so `[B,H,Sq,Sk]`,
+`softcap(scale * Q K^T) + bias`.  A stride of 0 broadcasts that dimension, so `[B,H,Sq,Sk]`,
 `[1,H,Sq,Sk]`, `[B,1,Sq,Sk]` and `[1,1,Sq,Sk]` layouts are all supported, and
 `sq_stride` may exceed `max_seqlen_k` for a padded row.  The bias load is
 predicated on the same row/causal mask as the score: masked lanes (padding rows,
 tail columns) load element 0 instead of an out-of-range index, and the value is
 discarded.  Gfx950 spec only (field-presence guard);
 `supports_native_unified_attention_tiled` / `_3d_tiled` reject it on other
-arches.  Default OFF: the bias pointer and its three strides are appended to the
+arches.  gfx11 / gfx12 do not need it: the RDNA WMMA prefill and decode kernels
+take the same bias (spec field `bias`, fp32 or Q dtype; see the
+[RDNA additive bias](../../../platform/dsl_docs/instances/attention.md#rdna-additive-bias)
+section).  Default OFF: the bias pointer and its three strides are appended to the
 end of the kernel ABI only when ON (kernel name gains an `addb` token), so the
 non-bias IR is unchanged.  On 2D the bias is emitted only on the 16x16 path and
 the plain transposed 32x32 path: `__post_init__` rejects it together with
@@ -226,5 +239,11 @@ stride must be in `[0, 2**31)` and the largest index a launch can read
 `NotImplementedError` instead of wrapping into an out-of-bounds read.
 Broadcasting a dimension (stride 0) shrinks the index; i64 bias addressing is a
 follow-up.  That same index must also lie inside the tensor's storage (past its
-storage offset), so strides that do not match the tensor raise `ValueError`.  Python engine only for now (no C engine mirror yet).  Numeric coverage:
+storage offset), so strides that do not match the tensor raise `ValueError`.
+The C++ engine mirrors it byte-for-byte (selectors, spec validation and
+emission).  From the dispatcher, a gfx950 `AttentionRequest(use_attn_bias=True)`
+(`attn_bias_dtype="f32"` only) sets `problem.use_additive_bias`; the explicit
+tuning bindings take the bias as `tensors["attn_bias"]`
+(`[B|1, H|1, Sq|1, Sk]`, unit key stride) and derive the three strides from it
+(0 on a size-1 dimension).  Numeric coverage:
 [test_attention_additive_bias_gfx950_numeric.py](../../tests/test_attention_additive_bias_gfx950_numeric.py).

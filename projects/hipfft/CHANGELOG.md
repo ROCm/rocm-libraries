@@ -3,7 +3,21 @@
 Documentation for hipFFT is available at
 [https://rocm.docs.amd.com/projects/hipFFT/en/latest/](https://rocm.docs.amd.com/projects/hipFFT/en/latest/).
 
-## (Unreleased) hipFFT 1.0.28
+## (Unreleased) hipFFT 1.0.29
+
+### Changed
+
+* `hipfftXtSetWorkArea` is now declared in `hipfftXt.h`, where it belongs. The declaration remains in `hipfft.h` for compatibility, is hidden from the documentation, and will be removed in a future release. Code that uses it must include 
+  `hipfftXt.h`.
+
+### Resolved issues
+
+* `hipfftCreate` no longer leaks the plan it allocates when it fails.
+* `hipfftPlan1d`, `hipfftPlan2d`, `hipfftPlan3d` and `hipfftPlanMany` now destroy the plan
+  and return an invalid handle when they fail, instead of returning a plan that callers
+  had to destroy (aligning behavior across backends).
+
+## hipFFT 1.0.28 for ROCm 10.3
 
 ### Resolved issues
 

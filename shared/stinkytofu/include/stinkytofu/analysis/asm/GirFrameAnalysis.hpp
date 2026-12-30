@@ -160,6 +160,17 @@ struct GirAccessOccurrence {
     size_t accessIndex = 0;
     GirFrame frame;
     int storage = 0;
+    /// Stable construction order within the function. Pointer values are identity only and must
+    /// never decide hazard or fence order.
+    size_t occurrenceOrder = 0;
+};
+
+/// Physical realizations of a single logical GIR loop (e.g. wave-specialized loop clones sharing
+/// one GIR anchor). Each realization lists its loop body blocks in deterministic RPO from its
+/// header so passes can check cross-clone invariants such as workgroup barrier lockstep.
+struct GirClonedLoopGroup {
+    uint64_t anchor = 0;
+    std::vector<std::vector<BasicBlock*>> realizations;
 };
 
 struct GirFrameAnalysis {
@@ -181,6 +192,9 @@ struct GirFrameAnalysis {
         /// `(operand, generation)` key that named the slot. Two storages share a ring iff they are
         /// slots of one operand's LDS buffer set.
         std::unordered_map<int, int> storageRing;
+        /// Groups of two or more pairwise-disjoint loops whose headers lowered from the same GIR
+        /// block anchor. Ordered deterministically by function block order.
+        std::vector<GirClonedLoopGroup> clonedLoopGroups;
 
         bool empty() const {
             return !contract.loaded;
@@ -228,6 +242,23 @@ struct GirFrameHazard {
     uint64_t consumerAction = 0;
     // The concrete LDS slot both ends touch (`GirAccessOccurrence::storage`).
     int storage = -1;
+    size_t producerOrder = 0;
+    size_t consumerOrder = 0;
+};
+
+struct GirFrameHazardLess {
+    bool operator()(const GirFrameHazard& lhs, const GirFrameHazard& rhs) const {
+        return std::tie(lhs.producerAction, lhs.consumerAction, lhs.kind, lhs.producerFrame,
+                        lhs.consumerFrame, lhs.producerIndex, lhs.consumerIndex, lhs.gap,
+                        lhs.storage, lhs.crossAgent, lhs.producerOrder, lhs.consumerOrder) <
+               std::tie(rhs.producerAction, rhs.consumerAction, rhs.kind, rhs.producerFrame,
+                        rhs.consumerFrame, rhs.producerIndex, rhs.consumerIndex, rhs.gap,
+                        rhs.storage, rhs.crossAgent, rhs.producerOrder, rhs.consumerOrder);
+    }
+
+    bool operator()(const GirFrameHazard* lhs, const GirFrameHazard* rhs) const {
+        return operator()(*lhs, *rhs);
+    }
 };
 
 struct GirHazardFenceOwner {
@@ -246,7 +277,7 @@ struct GirHazardFenceCover {
 
 inline constexpr const char* kGirFenceCoverageKey = "gir.fence_coverage";
 
-using GirFrameHazards = std::set<const GirFrameHazard*>;
+using GirFrameHazards = std::set<const GirFrameHazard*, GirFrameHazardLess>;
 
 /// A fence distinguishes hazards by kind and slot, so one covered hazard answers for its class.
 inline bool coversHazard(const GirFrameHazards& coverage, const GirFrameHazard& hazard) {

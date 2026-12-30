@@ -30,6 +30,7 @@
 #include "backend_manager.hpp"
 #include "base_matrix.hpp"
 #include "base_vector.hpp"
+#include "host/host_io.hpp"
 #include "host/host_matrix_coo.hpp"
 #include "host/host_matrix_csr.hpp"
 #include "host/host_vector.hpp"
@@ -107,7 +108,40 @@ namespace rocalution
     {
         log_debug(this, "LocalMatrix::Clear()", "");
 
+        this->CancelAsync_();
+
         this->matrix_->Clear();
+    }
+
+    template <typename ValueType>
+    void LocalMatrix<ValueType>::CancelAsync_(void)
+    {
+        if(this->asyncf_ == false)
+        {
+            return;
+        }
+
+        // The transfer still reads or writes the data
+        _rocalution_sync();
+
+        // The destructor frees only the current object
+        if((this->matrix_accel_ != NULL) && (this->matrix_host_ != NULL))
+        {
+            if(this->matrix_ == this->matrix_host_)
+            {
+                delete this->matrix_accel_;
+                this->matrix_accel_ = NULL;
+            }
+            else
+            {
+                delete this->matrix_host_;
+                this->matrix_host_ = NULL;
+            }
+
+            LOG_VERBOSE_INFO(4, "*** info: LocalMatrix::Move*Async() transfer (cancelled)");
+        }
+
+        this->asyncf_ = false;
     }
 
     template <typename ValueType>
@@ -1596,6 +1630,13 @@ namespace rocalution
         log_debug(this, "LocalMatrix::WriteFileCSR()", filename);
 
         LOG_INFO("WriteFileCSR: filename=" << filename << "; writing...");
+
+        // The host fallback needs room for the final offset before it can convert to CSR.
+        if(!valid_binary_csr_sizes(this->GetM(), this->GetN(), this->GetNnz()))
+        {
+            LOG_INFO("WriteFileCSR: invalid matrix sizes");
+            FATAL_ERROR(__FILE__, __LINE__);
+        }
 
 #ifdef DEBUG_MODE
         this->Check();

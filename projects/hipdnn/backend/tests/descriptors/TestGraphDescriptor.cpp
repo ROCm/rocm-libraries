@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "../LastErrorTestUtils.hpp"
 #include "FlatbufferTestUtils.hpp"
 #include "FlatbufferUtilities.hpp"
 #include "HipdnnException.hpp"
@@ -10,13 +11,17 @@
 #include "hipdnn_backend.h"
 
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <flatbuffers/flatbuffers.h>
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp>
+#include <limits>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -795,6 +800,338 @@ TEST_F(TestGraphDescriptor, MalformedJsonViaCApiReturnsBadParam)
     const auto status
         = hipdnnBackendCreateAndDeserializeJsonGraph_ext(&desc, badJson.c_str(), badJson.size());
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM);
+}
+
+namespace
+{
+constexpr auto VERSION_KEY = "min_required_engine_api_version";
+
+void expectJsonImportStatus(const nlohmann::json& graph, hipdnnStatus_t expected)
+{
+    const auto text = graph.dump();
+    hipdnnBackendDescriptor_t rawDesc = nullptr;
+    const auto status
+        = hipdnnBackendCreateAndDeserializeJsonGraph_ext(&rawDesc, text.data(), text.size());
+    const ScopedBackendDescriptor descriptor(rawDesc);
+    EXPECT_EQ(status, expected);
+    if(expected == HIPDNN_STATUS_SUCCESS)
+    {
+        EXPECT_NE(descriptor.get(), nullptr);
+    }
+    else
+    {
+        EXPECT_EQ(descriptor.get(), nullptr);
+    }
+}
+
+void expectBinaryImportStatus(const flatbuffers::FlatBufferBuilder& builder,
+                              hipdnnStatus_t expected)
+{
+    hipdnnBackendDescriptor_t rawDesc = nullptr;
+    const auto status = hipdnnBackendCreateAndDeserializeGraph_ext(
+        &rawDesc, builder.GetBufferPointer(), builder.GetSize());
+    const ScopedBackendDescriptor descriptor(rawDesc);
+    EXPECT_EQ(status, expected);
+    EXPECT_EQ(descriptor != nullptr, expected == HIPDNN_STATUS_SUCCESS);
+}
+
+nlohmann::json jsonVersion(const hipdnn_flatbuffers_sdk::data_objects::EngineApiVersion& version)
+{
+    return {{"major", version.major()}, {"minor", version.minor()}, {"patch", version.patch()}};
+}
+
+flatbuffers::FlatBufferBuilder makeGraphWithScalarFields(std::optional<float> reluLowerClip,
+                                                         std::optional<float> tensorValue)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    using hipdnn_test_sdk::utilities::PointwiseGraphSpec;
+    auto spec = PointwiseGraphSpec::unary();
+    spec.inputDims = {1};
+    spec.inputStrides = std::vector<int64_t>{1};
+    spec.outputDims = {1};
+    spec.outputStrides = std::vector<int64_t>{1};
+    spec.reluLowerClip = reluLowerClip;
+    const auto source = hipdnn_test_sdk::utilities::createPointwiseGraph(spec);
+    auto graph = UnPackGraph(source.GetBufferPointer());
+    if(tensorValue.has_value())
+    {
+        graph->tensors.at(0)->value.Set(Float32Value(*tensorValue));
+    }
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(Graph::Pack(builder, graph.get()));
+    return builder;
+}
+
+void expectSameNonFinite(float actual, float expected)
+{
+    if(std::isnan(expected))
+    {
+        EXPECT_TRUE(std::isnan(actual));
+    }
+    else
+    {
+        EXPECT_TRUE(std::isinf(actual));
+        EXPECT_EQ(std::signbit(actual), std::signbit(expected));
+    }
+}
+} // namespace
+
+TEST_F(TestGraphDescriptor, JsonImportRejectsInvalidEnumsWithoutPublishingDescriptor)
+{
+    using Json = nlohmann::json;
+    using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+    const auto source = makeGraphWithScalarFields(std::nullopt, 0.25f);
+    const Json valid = *GetGraph(source.GetBufferPointer());
+    expectJsonImportStatus(valid, HIPDNN_STATUS_SUCCESS);
+
+    const std::array<Json::json_pointer, 4> fields
+        = {Json::json_pointer("/compute_data_type"),
+           Json::json_pointer("/nodes/0/type"),
+           Json::json_pointer("/nodes/0/inputs/operation"),
+           Json::json_pointer("/tensors/0/value_type")};
+    const std::array<Json, 2> invalidValues = {"unknown", 0};
+    for(const auto& field : fields)
+    {
+        SCOPED_TRACE(field.to_string());
+        for(const auto& value : invalidValues)
+        {
+            SCOPED_TRACE(value.dump());
+            auto graph = valid;
+            graph.at(field) = value;
+            expectJsonImportStatus(graph, HIPDNN_STATUS_BAD_PARAM);
+        }
+    }
+
+    const auto convSource = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
+    Json conv = *GetGraph(convSource.GetBufferPointer());
+    expectJsonImportStatus(conv, HIPDNN_STATUS_SUCCESS);
+    for(const auto& value : invalidValues)
+    {
+        SCOPED_TRACE(value.dump());
+        conv.at("nodes").at(0).at("parameters").at("conv_mode") = value;
+        expectJsonImportStatus(conv, HIPDNN_STATUS_BAD_PARAM);
+    }
+}
+
+TEST_F(TestGraphDescriptor, JsonImportRejectsMissingGraphNodeAndTensorNames)
+{
+    using Json = nlohmann::json;
+    using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+    const auto source = makeGraphWithScalarFields(std::nullopt, 0.25f);
+    const Json valid = *GetGraph(source.GetBufferPointer());
+    expectJsonImportStatus(valid, HIPDNN_STATUS_SUCCESS);
+
+    for(const char* pointer : {"", "/nodes/0", "/tensors/0"})
+    {
+        SCOPED_TRACE(pointer);
+        auto graph = valid;
+        ASSERT_EQ(graph[Json::json_pointer(pointer)].erase("name"), 1u);
+        expectJsonImportStatus(graph, HIPDNN_STATUS_BAD_PARAM);
+    }
+}
+
+TEST_F(TestGraphDescriptor, JsonImportRejectsMissingRequiredNodeGroups)
+{
+    using Json = nlohmann::json;
+    using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+    const auto source = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
+    const Json valid = *GetGraph(source.GetBufferPointer());
+    expectJsonImportStatus(valid, HIPDNN_STATUS_SUCCESS);
+
+    for(const char* group : {"inputs", "outputs", "parameters"})
+    {
+        SCOPED_TRACE(group);
+        auto graph = valid;
+        ASSERT_EQ(graph.at("nodes").at(0).erase(group), 1u);
+        expectJsonImportStatus(graph, HIPDNN_STATUS_BAD_PARAM);
+    }
+}
+
+TEST_F(TestGraphDescriptor, JsonImportDistinguishesAbsentSupportedAndInvalidVersions)
+{
+    using Json = nlohmann::json;
+    using hipdnn_data_sdk::utilities::Version;
+    using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+    using hipdnn_plugin_sdk::toEngineApiVersion;
+    const auto source = createValidGraph();
+    Json graph = *GetGraph(source.GetBufferPointer());
+    graph.erase(VERSION_KEY);
+    graph["unknown_extra_key"] = 42;
+    expectJsonImportStatus(graph, HIPDNN_STATUS_SUCCESS);
+    const auto baseline = jsonVersion(toEngineApiVersion(Version{1, 0, 0}));
+    graph[VERSION_KEY] = baseline;
+    expectJsonImportStatus(graph, HIPDNN_STATUS_SUCCESS);
+
+    const Version ceiling{hipdnn_plugin_sdk::K_MAX_SUPPORTED_API_VERSION};
+    graph[VERSION_KEY] = jsonVersion(toEngineApiVersion(ceiling));
+    expectJsonImportStatus(graph, HIPDNN_STATUS_SUCCESS);
+
+    const std::array<Json, 8> invalidVersions
+        = {Json{},
+           Json::array({1, 0, 0}),
+           Json{{"major", 1}, {"minor", 0}},
+           Json{{"major", 0}, {"minor", 0}, {"patch", 0}},
+           Json{{"major", -1}, {"minor", 0}, {"patch", 0}},
+           Json{{"major", 1}, {"minor", 1.5}, {"patch", 0}},
+           Json{{"major", 1}, {"minor", 0}, {"patch", "0"}},
+           Json{{"major", 1},
+                {"minor", 0},
+                {"patch", static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) + 1}}};
+    for(const auto& stamp : invalidVersions)
+    {
+        SCOPED_TRACE(stamp.dump());
+        graph[VERSION_KEY] = stamp;
+        expectJsonImportStatus(graph, HIPDNN_STATUS_BAD_PARAM);
+    }
+}
+
+TEST_F(TestGraphDescriptor, JsonAndBinaryImportRejectVersionsAboveHostCeiling)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    using hipdnn_data_sdk::utilities::Version;
+    using hipdnn_plugin_sdk::toEngineApiVersion;
+    const Version ceiling{hipdnn_plugin_sdk::K_MAX_SUPPORTED_API_VERSION};
+    const auto ceilingStamp = toEngineApiVersion(ceiling);
+    const auto source = createValidGraph();
+    const auto* sourceGraph = GetGraph(source.GetBufferPointer());
+    nlohmann::json graphJson = *sourceGraph;
+    auto graph = UnPackGraph(source.GetBufferPointer());
+    graph->min_required_engine_api_version = std::make_unique<EngineApiVersion>(ceilingStamp);
+    flatbuffers::FlatBufferBuilder ceilingBuilder;
+    ceilingBuilder.Finish(Graph::Pack(ceilingBuilder, graph.get()));
+    expectBinaryImportStatus(ceilingBuilder, HIPDNN_STATUS_SUCCESS);
+
+    constexpr auto K_LARGE = std::numeric_limits<uint32_t>::max();
+    const std::array<EngineApiVersion, 4> unsupported
+        = {toEngineApiVersion(Version{ceiling.major, ceiling.minor, ceiling.patch + 1}),
+           EngineApiVersion{K_LARGE, 0, 0},
+           EngineApiVersion{ceilingStamp.major(), K_LARGE, 0},
+           EngineApiVersion{ceilingStamp.major(), ceilingStamp.minor(), K_LARGE}};
+    for(const auto& version : unsupported)
+    {
+        graphJson[VERSION_KEY] = jsonVersion(version);
+        SCOPED_TRACE(graphJson.at(VERSION_KEY).dump());
+        expectJsonImportStatus(graphJson, HIPDNN_STATUS_NOT_SUPPORTED);
+
+        graph->min_required_engine_api_version = std::make_unique<EngineApiVersion>(version);
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(Graph::Pack(builder, graph.get()));
+        expectBinaryImportStatus(builder, HIPDNN_STATUS_NOT_SUPPORTED);
+    }
+}
+
+TEST_F(TestGraphDescriptor, JsonSizeAndFillRefuseNonFiniteValuesWithoutWritingOutputs)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    constexpr auto K_INFINITY = std::numeric_limits<float>::infinity();
+    for(const bool tensorScalar : {false, true})
+    {
+        const auto* fieldPath
+            = tensorScalar ? "$.tensors[0].value" : "$.nodes[0].inputs.relu_lower_clip";
+        SCOPED_TRACE(fieldPath);
+        for(const auto value : {std::numeric_limits<float>::quiet_NaN(), K_INFINITY, -K_INFINITY})
+        {
+            SCOPED_TRACE(value);
+            const auto graph = tensorScalar ? makeGraphWithScalarFields(std::nullopt, value)
+                                            : makeGraphWithScalarFields(value, std::nullopt);
+            hipdnnBackendDescriptor_t rawDesc = nullptr;
+            ASSERT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(
+                          &rawDesc, graph.GetBufferPointer(), graph.GetSize()),
+                      HIPDNN_STATUS_SUCCESS);
+            ASSERT_NE(rawDesc, nullptr);
+            const ScopedBackendDescriptor descriptor(rawDesc);
+
+            constexpr size_t K_SENTINEL_SIZE = 987;
+            size_t size = K_SENTINEL_SIZE;
+            EXPECT_EQ(hipdnnBackendGetSerializedJsonGraph_ext(descriptor.get(), 0, &size, nullptr),
+                      HIPDNN_STATUS_NOT_SUPPORTED);
+            EXPECT_EQ(size, K_SENTINEL_SIZE);
+            EXPECT_NE(test_utilities::takeLastErrorString().find(fieldPath), std::string::npos);
+
+            const std::vector<char> sentinelBuffer(4096, '#');
+            auto buffer = sentinelBuffer;
+            size = K_SENTINEL_SIZE;
+            EXPECT_EQ(hipdnnBackendGetSerializedJsonGraph_ext(
+                          descriptor.get(), buffer.size(), &size, buffer.data()),
+                      HIPDNN_STATUS_NOT_SUPPORTED);
+            EXPECT_EQ(size, K_SENTINEL_SIZE);
+            EXPECT_EQ(buffer, sentinelBuffer);
+            EXPECT_NE(test_utilities::takeLastErrorString().find(fieldPath), std::string::npos);
+
+            size_t binarySize = 0;
+            ASSERT_EQ(hipdnnBackendGetSerializedBinaryGraph_ext(
+                          descriptor.get(), 0, &binarySize, nullptr),
+                      HIPDNN_STATUS_SUCCESS);
+            std::vector<uint8_t> binary(binarySize);
+            ASSERT_EQ(hipdnnBackendGetSerializedBinaryGraph_ext(
+                          descriptor.get(), binary.size(), &binarySize, binary.data()),
+                      HIPDNN_STATUS_SUCCESS);
+            ASSERT_EQ(binarySize, binary.size());
+            flatbuffers::Verifier verifier(binary.data(), binary.size());
+            ASSERT_TRUE(VerifyGraphBuffer(verifier));
+            const auto* restored = GetGraph(binary.data());
+            if(tensorScalar)
+            {
+                const auto* scalar = restored->tensors()->Get(0)->value_as_Float32Value();
+                ASSERT_NE(scalar, nullptr);
+                expectSameNonFinite(scalar->value(), value);
+            }
+            else
+            {
+                const auto* attributes
+                    = restored->nodes()->Get(0)->attributes_as_PointwiseAttributes();
+                ASSERT_NE(attributes, nullptr);
+                const auto clip = attributes->relu_lower_clip();
+                ASSERT_TRUE(clip.has_value());
+                expectSameNonFinite(clip.value(), value);
+            }
+        }
+    }
+}
+
+TEST_F(TestGraphDescriptor, JsonExportPreservesFiniteValuesAndUnsetOptionals)
+{
+    constexpr float K_FINITE_VALUE = 0.25f;
+    for(const bool set : {true, false})
+    {
+        SCOPED_TRACE(set);
+        const auto value = set ? std::optional<float>{K_FINITE_VALUE} : std::nullopt;
+        const auto graph = makeGraphWithScalarFields(value, value);
+        hipdnnBackendDescriptor_t rawDesc = nullptr;
+        ASSERT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(
+                      &rawDesc, graph.GetBufferPointer(), graph.GetSize()),
+                  HIPDNN_STATUS_SUCCESS);
+        ASSERT_NE(rawDesc, nullptr);
+        const ScopedBackendDescriptor descriptor(rawDesc);
+        size_t size = 0;
+        ASSERT_EQ(hipdnnBackendGetSerializedJsonGraph_ext(descriptor.get(), 0, &size, nullptr),
+                  HIPDNN_STATUS_SUCCESS);
+        ASSERT_GT(size, 0u);
+        std::vector<char> buffer(size);
+        ASSERT_EQ(hipdnnBackendGetSerializedJsonGraph_ext(
+                      descriptor.get(), buffer.size(), &size, buffer.data()),
+                  HIPDNN_STATUS_SUCCESS);
+        ASSERT_EQ(size, buffer.size());
+        ASSERT_EQ(buffer.back(), '\0');
+        const auto json = nlohmann::json::parse(buffer.begin(), buffer.end() - 1);
+        const auto& clip = json.at("nodes").at(0).at("inputs").at("relu_lower_clip");
+        const auto& tensor = json.at("tensors").at(0);
+        if(set)
+        {
+            EXPECT_TRUE(clip.is_number_float());
+            EXPECT_EQ(clip, K_FINITE_VALUE);
+            EXPECT_EQ(tensor.at("value_type"), "Float32Value");
+            EXPECT_TRUE(tensor.at("value").is_number_float());
+            EXPECT_EQ(tensor.at("value"), K_FINITE_VALUE);
+        }
+        else
+        {
+            EXPECT_TRUE(clip.is_null());
+            EXPECT_FALSE(tensor.contains("value_type"));
+            EXPECT_FALSE(tensor.contains("value"));
+        }
+        expectJsonImportStatus(json, HIPDNN_STATUS_SUCCESS);
+    }
 }
 
 TEST_F(TestGraphDescriptor, BinaryDeserializeCorruptedData)

@@ -150,6 +150,15 @@ namespace TensileLite
                                              rhs.outputAmaxD(),
                                              lhs.outputPeerD(),
                                              rhs.outputPeerD(),
+                                             // normalizeSparse writes only COMPRESSED and
+                                             // METADATA, never A or B, and neither is in this
+                                             // key -- so without these two a dense and a sparse
+                                             // problem, or an unroll-major and a tile-major one,
+                                             // of the same shape and types compare equal.
+                                             lhs.sparse(),
+                                             rhs.sparse(),
+                                             lhs.metadataLayout(),
+                                             rhs.metadataLayout(),
                                              lhs.f32XdlMathOp(),
                                              rhs.f32XdlMathOp(),
                                              lhs.swizzleTensorA(),
@@ -164,6 +173,8 @@ namespace TensileLite
                                              rhs.fusedA2AExtent(),
                                              lhs.world(),
                                              rhs.world(),
+                                             lhs.a2aStagingKeep(),
+                                             rhs.a2aStagingKeep(),
                                              lhs.mxBlockA(),
                                              rhs.mxBlockA(),
                                              lhs.mxBlockB(),
@@ -251,6 +262,8 @@ namespace std
                                           problem.useScaleAlphaVec(),
                                           problem.outputAmaxD(),
                                           problem.outputPeerD(),
+                                          problem.sparse(),
+                                          problem.metadataLayout(),
                                           problem.f32XdlMathOp(),
                                           problem.swizzleTensorA(),
                                           problem.swizzleTensorB(),
@@ -258,6 +271,7 @@ namespace std
                                           problem.fusedA2A(),
                                           problem.fusedA2AExtent(),
                                           problem.world(),
+                                          problem.a2aStagingKeep(),
                                           problem.mxBlockA(),
                                           problem.mxBlockB(),
                                           problem.mxBlockFreeA(),

@@ -33,10 +33,9 @@ import contextlib
 import copy
 import functools
 import re
-import shutil
 
 from rocisa_test_state import preserve_rocisa_kernel_state
-from toolchain_test_helpers import shared_assembler, shared_full_isa_info_map
+from toolchain_test_helpers import cxx_compiler, shared_assembler, shared_full_isa_info_map
 
 # --- assembly canonicalization ---------------------------------------------
 
@@ -54,6 +53,28 @@ _RANDOM_LABEL_SUFFIX = re.compile(r"_[A-Z0-9]{16}\b")
 # correctness-neutral churn (like register numbering). We strip it so goldens
 # key on the stable structure. Documented as a pinned finding in resistance.md.
 _MATRIX_REUSE = re.compile(r" matrix_[ab]_reuse\b")
+
+# InsertClusterBarrierPass::makeRandomHash uses 16 ASCII letters/digits.
+# RegionClonePass can wrap these labels as label_<spec>_<original>_<index>.
+_CLUSTER_BARRIER_LABEL_HASH = re.compile(
+    r"(?<![\w.$])((?:label_[A-Za-z0-9_]+_)?label_skipCBPreSignal_(?:LCL_)?"
+    r"|label_[A-Za-z0-9_]+?_CBWaveNz_)([A-Za-z0-9]{16})(?=(?:_[0-9]+)*(?![\w.$]))"
+)
+
+
+def normalize_cluster_barrier_labels(text: str) -> str:
+    """Replace cluster-barrier hashes in raw assembly by first-appearance order.
+
+    Run before canonicalize_asm, which recognizes only uppercase letters and digits.
+    """
+    ids: dict[str, int] = {}
+
+    def replace(match: re.Match[str]) -> str:
+        prefix, suffix = match.groups()
+        return f"{prefix}L{ids.setdefault(suffix, len(ids))}"
+
+    return _CLUSTER_BARRIER_LABEL_HASH.sub(replace, text)
+
 
 def canonicalize_asm(text):
     """Return ``text`` with random label suffixes replaced by stable ids.
@@ -133,7 +154,7 @@ def _init_rocisa_for(kernel):
 
     isa = tuple(kernel["ISA"])
     wavefront = kernel["WavefrontSize"]
-    asmpath = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+    asmpath = cxx_compiler()
     ri = rocisa.rocIsa.getInstance()
     ri.init(isa, asmpath)
     ri.setKernel(isa, wavefront)

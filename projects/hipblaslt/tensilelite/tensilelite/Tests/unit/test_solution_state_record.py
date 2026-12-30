@@ -298,6 +298,7 @@ def test_fixtures_cover_the_predicate_families():
         "BatchSizeEqual",
         "CDStridesEqual",
         "GemmA2AShape",
+        "GemmRSShape",
         "A2AGemmShape",
     ):
         assert any(kind in kinds for kinds in types.values()), f"no {kind} predicate"
@@ -388,6 +389,7 @@ def test_fixtures_cover_the_predicate_families():
         assert len({mapping[key] for mapping in mappings}) > 1, f"sizeMapping {key} never varies"
     assert some(lambda s: problem(s).get("FusedA2A") == "GemmA2A"), "no GemmA2A"
     assert some(lambda s: problem(s).get("FusedA2A") == "A2AGemm"), "no A2AGemm"
+    assert some(lambda s: problem(s).get("FusedA2A") == "GemmRS"), "no GemmRS"
     bounds = [item["type"] for item in payloads["gfx950-plain-a2a-gemm-bounds"]["problem"]["value"]]
     assert bounds.index("SizeEqual") < bounds.index("A2AGemmShape"), bounds
 
@@ -418,14 +420,20 @@ def test_state_holds_the_stored_solution_uid(stored: str, uid: int) -> None:
     """
     derived = derived_state("gfx950-plain")
     derived["SolutionUID"] = stored
-    assert state(_built(derived))["solutionUid"] == uid
+    record = _built(derived)
+    assert state(record)["solutionUid"] == uid
+    assert record.solutionUidStored is True
+    assert "solutionUidStored" not in state(record)
 
 
 def test_state_draws_a_solution_uid_when_none_is_stored() -> None:
-    """A state without a SolutionUID gets a new, non-zero one."""
+    """A state without a SolutionUID gets a new, non-zero one, marked as drawn."""
     derived = derived_state("gfx950-plain")
     del derived["SolutionUID"]
-    assert state(_built(derived))["solutionUid"] != 0
+    record = _built(derived)
+    assert state(record)["solutionUid"] != 0
+    assert record.solutionUidStored is False
+    assert "solutionUidStored" not in state(record)
 
 
 @pytest.mark.parametrize("stored", ["0uR2w-CMAxx2r", "0uLygHa16AHYG", 5])

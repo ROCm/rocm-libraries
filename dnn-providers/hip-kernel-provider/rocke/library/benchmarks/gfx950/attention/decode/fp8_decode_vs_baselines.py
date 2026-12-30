@@ -339,13 +339,12 @@ def main() -> int:
         print("no GPU", file=sys.stderr)
         return 1
 
-    from rocke.core.arch import ArchTarget
     from rocke.runtime import synchronize_and_release
     from kernels.common.attention_unified import _resolve_attention_arch
-    from kernels.common.fmha_fwd_fp8 import _FNUZ_FP8_TARGET_FAMILIES
+    from kernels.common.fmha_fwd_fp8 import arch_fp8_is_fnuz
 
     arch = _resolve_attention_arch()
-    fnuz = ArchTarget.from_gfx(arch).target_family in _FNUZ_FP8_TARGET_FAMILIES
+    fnuz = arch_fp8_is_fnuz(arch)
     fp8_dtype = torch.float8_e4m3fnuz if fnuz else torch.float8_e4m3fn
     fmt = "e4m3fnuz" if fnuz else "e4m3fn(OCP)"
     stream = int(torch.cuda.current_stream().cuda_stream)

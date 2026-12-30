@@ -57,6 +57,10 @@ BenchmarkProblems:
           - Exact: [512, 512, 1, 512]
           - Exact: [1024, 1024, 1, 1024]
           - Range: [ [256, 64, 512], [256, 64, 512], [1], [256] ]
+          # One k-tile (K <= DepthU), the second with M/N edges and a partial k-tile: the PGR2
+          # prefetch is skipped, and the PrefetchGL2 setup after the first TDM load still runs.
+          - Exact: [128, 128, 1, 64]
+          - Exact: [132, 124, 1, 40]
 
   # PrefetchGL2 with FP16 GEMM + higher PGR
   -

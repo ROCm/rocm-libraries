@@ -36,6 +36,16 @@
 
 hipblasStatus_t RocBlasLtStatusToHIPStatus(rocblaslt_status_ status);
 
+// The public form of an internal heuristic result. The library fills internal results and
+// converts them, rather than casting the caller's storage: the two algo structs share a
+// layout, but the internal one holds the SolutionUID as a uint64_t where the public one has
+// bytes.
+hipblasLtMatmulHeuristicResult_t toPublicResult(const rocblaslt_matmul_heuristic_result& result);
+
+// The internal form of a caller's algo, for the same reason: the library reads a copy instead of
+// the caller's storage cast to the internal type.
+rocblaslt_matmul_algo toInternalAlgo(const hipblasLtMatmulAlgo_t& algo);
+
 // The extension API reads A and B as column-major or swizzled, and C and D as column-major only;
 // hipblasLtMatmul rewrites a row-major A or B itself. Returns HIPBLAS_STATUS_NOT_SUPPORTED when any
 // order is ROW, or when C or D is not COL. Callers check order only after the arguments their own

@@ -304,8 +304,12 @@ TEST(TestBatchnormInferencePointwiseKernelMatch, AdmitsOnlyTheKernelForTheGraphs
 TEST(TestBatchnormInferencePointwiseKernelMatch, DeclinesWithoutTheGraphMatchsTokens)
 {
     const GraphFixture fixture(buildBatchnormInferencePointwiseGraph());
-    EXPECT_FALSE(
-        matchesKernel(BATCHNORM_INFERENCE_POINTWISE, fixture.context(), loadedKernel("RELU")));
+    // The three-argument matchesKernel() matches the graph first and passes its tokens on,
+    // so pass an empty binding explicitly.
+    EXPECT_FALSE(matchesKernel(BATCHNORM_INFERENCE_POINTWISE,
+                               fixture.context(),
+                               loadedKernel("RELU"),
+                               hipdnn_plugin_sdk::ingestor::BoundTokens{}));
 }
 
 // ---------------------------------------------------------------------------

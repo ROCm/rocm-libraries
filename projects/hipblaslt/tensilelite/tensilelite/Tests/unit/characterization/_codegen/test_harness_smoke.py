@@ -13,13 +13,13 @@ instead of hashing all compiler-dependent instructions.
 """
 
 import os
-import shutil
 
 import pytest
 
 from codegen_harness import (
     canonicalize_asm,
     emit_kernels_from_logic,
+    normalize_cluster_barrier_labels,
 )
 from config_harness import (
     _select_benchmark_problem,
@@ -32,6 +32,7 @@ from config_harness import (
 )
 from tensilelite.Common.Architectures import gfxToIsa
 from rocisa_test_state import preserve_rocisa_kernel_state
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -61,7 +62,7 @@ def _pin_rocisa(arch, wavefront):
     isa = gfxToIsa(arch)
     assert isa is not None, f"unrecognized test architecture: {arch}"
     ri = rocIsa.getInstance()
-    ri.init(isa, shutil.which("amdclang++") or "/usr/bin/amdclang++")
+    ri.init(isa, cxx_compiler())
     ri.setKernel(isa, wavefront)
     return ri
 
@@ -130,6 +131,27 @@ def test_canonicalize_neutralizes_random_labels():
     assert canon.count("_LBL0") == 2  # def + reference preserved as a pair
     assert canon.count("_LBL1") == 2
     assert canonicalize_asm(canon) == canon  # idempotent
+
+
+def test_normalize_cluster_barrier_labels():
+    labels = [
+        ("label_ClusterAIDSplitN", "label_ClusterAIDSplitN"),
+        ("label_TDMGlobalOffsetA", "label_TDMGlobalOffsetA"),
+        ("label_TDMGlobalOffsetA_1", "label_TDMGlobalOffsetA_1"),
+        ("label_skipCBPreSignal_aB3dE6gH9jK2mN5p", "label_skipCBPreSignal_L0"),
+        ("label_InitCIterWmma_label_skipCBPreSignal_aB3dE6gH9jK2mN5p_0",
+         "label_InitCIterWmma_label_skipCBPreSignal_L0_0"),
+        ("label_skipCBPreSignal_LCL_0123456789ABCDEF", "label_skipCBPreSignal_LCL_L1"),
+        ("label_Inner_CBWaveNz_zY8xW7vU6tS5rQ4p", "label_Inner_CBWaveNz_L2"),
+        ("label_Other_CBWaveNz_zY8xW7vU6tS5rQ4p", "label_Other_CBWaveNz_L2"),
+        ("label_skipCBPreSignal_init0", "label_skipCBPreSignal_init0"),
+        ("label_skipCBPreSignal_0123456789ABCDE", "label_skipCBPreSignal_0123456789ABCDE"),
+        ("label_skipCBPreSignal_0123456789ABCDEFG", "label_skipCBPreSignal_0123456789ABCDEFG"),
+        ("label_skipCBPreSignal_0123456789ABCDEg_named", "label_skipCBPreSignal_0123456789ABCDEg_named"),
+    ]
+    raw = "".join(f"s_branch {label}\n{label}:\n" for label, _ in labels)
+    expected = "".join(f"s_branch {label}\n{label}:\n" for _, label in labels)
+    assert normalize_cluster_barrier_labels(raw) == expected
 
 
 def test_config_source_patterns_observe_named_instruction(monkeypatch):

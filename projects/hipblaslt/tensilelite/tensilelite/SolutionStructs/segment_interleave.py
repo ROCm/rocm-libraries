@@ -14,15 +14,15 @@ Without TDMSplit: component order
 --------------------------------
 The ordinary order in one buffer is [A0][A1][B0][B1]. Interleaving uses:
 
-  MIWaveGroup  Required vector width  Component order
-  [2,2]        VWA == WaveTileA*       [A0][B0][A1][B1], if B reads fit each component
-                                      [A0][B whole][A1], if B reads cross components
+  MIWaveGroup  Required vector width   Component order
+  [2,2]        WaveTileA % VWA == 0    [A0][B0][A1][B1], if B reads fit each component
+                                       [A0][B whole][A1], if B reads cross components
   [4,1]        VWA == WaveTileA        [A0][B whole][A1]
   [1,4]        VWB == WaveTileB        [B0][A whole][B1]
 
-* _WaveTileContiguousA assigns one M half per wave, with consecutive A rows
-  across lanes. Solution derives it for gfx1250 non-TDMSplit [2,2] interleave when
-  final VWA < WaveTileA; it is not a tuning input.
+For [2,2], mode 1 and auto can select _WaveTileContiguousA (one M half per wave)
+when VWA < WaveTileA. Mode 2 uses _WaveTileContiguousB (one N half per wave)
+and requires VWB < WaveTileB and one or an even number of A vector groups.
 
 For [2,2], B stays whole when splitting it would make a read cross a component
 boundary; an odd WaveTileB can cause this. For [4,1]/[1,4], only the operand
@@ -34,7 +34,7 @@ The component sizes and LDS base determine which of two layouts applies:
 
   Needs a gap to reach another segment ("aligned"):
     Insert a gap before component 1 to reach a 64 KiB boundary. Buffers are
-    paired with _WaveTileContiguousA; otherwise ping/pong remain separate.
+    paired with WTCA or WTCB. Otherwise ping/pong remain separate.
 
   Packed order already reaches another segment ("tight"):
     Place each group's ping/pong copies together:
@@ -51,12 +51,11 @@ Insert a gap before A1 only if that complete span leaves A1 in A0's segment
 (aligned). Otherwise the one-buffer order needs no gap (tight).
 Pairing can still add gaps; "tight" describes the one-buffer order, not the final
 ping/pong allocation. See paired_buffer_reason() for supported buffering settings.
-StreamK and Persistent DataParallel use paired placement when supported and keep
-separate ping/pong blocks otherwise, including when prefetching across persistent
-tiles. Persistent MX kernels with shadow init keep separate blocks to avoid extra
+StreamK and Persistent DataParallel, with or without prefetching across persistent
+tiles, use paired placement when supported and keep separate ping/pong blocks
+otherwise. Persistent MX kernels with shadow init keep separate blocks to avoid extra
 SGPRs (see persistent_keeps_unpaired()).
-For WTCA, unpaired fallback is rejected in forced mode; auto instead selects
-an ordinary solution with interleave and WTCA off.
+WTCA and WTCB require paired buffers. Auto falls back to mode 0 if WTCA cannot pair.
 
 Without MXSA M splitting, buffer placement for both MX scales is:
   With supported pairing:
@@ -127,11 +126,14 @@ still loads one component per wave pair, so the layouts above apply unchanged to
 
 With [1,1] every wave reads all of A and B, so neither operand has a per-wave
 component; vIdx group v reads component v * nV // 2 through the read immediate
-(MIWaveTile/VectorWidth must be even). TDMSplit, swizzled TDM, MX scales and
-persistent kernels are not supported with LocalSplitU>1.
+(MIWaveTile/VectorWidth must be even). MX scales stay whole after the A/B
+components, as for LocalSplitU=1 [4,1]/[1,4]; each LSU group reads its K slice
+from the relocated scale base. TDMSplit, swizzled TDM and persistent kernels
+are not supported with LocalSplitU>1.
 """
 
 from ..Components.TDMFuse import tdmWaveComponents
+from ..Components import TDMSplit
 from ..ExecutionPolicy import isPersistent
 
 # gfx1250 LDS segment size (5 x 64 KiB segments).
@@ -282,7 +284,9 @@ def _coarse(state, tc):
 
 def _port_split(state, tc):
     # VW==WaveTile/2 (2 vIdx per port) with TDMSplit. A smaller VW would need a >2-way split.
-    if _coarse(state, tc) or not state.get("TDMSplit"):
+    # Per operand: the two ports ARE this tensor's two split halves, so a kernel-wide reading
+    # gives a one-region tile a within-port stride whenever the OTHER tensor is split.
+    if _coarse(state, tc) or TDMSplit.split_of(state, tc)[0] <= 1:
         return False
     idx = 0 if tc == "A" else 1
     vw = state["VectorWidthA"] if tc == "A" else state["VectorWidthB"]
@@ -292,10 +296,43 @@ def _port_split(state, tc):
 def _port_split_a(state):
     return _port_split(state, "A")
 
+def _b_rotate_1xn(state):
+    wg = list(state["MIWaveGroup"])
+    lsu = state.get("LocalSplitU", 1)
+    return (wg == [1, 4] and lsu == 1) or (wg == [1, 2] and lsu == 2)
+
+def _b_rotate_mx1(state):
+    wg = list(state["MIWaveGroup"])
+    lsu = state.get("LocalSplitU", 1)
+    return (wg == [4, 1] and lsu == 1) or (wg == [2, 1] and lsu == 2)
+
+def b_rotate_mid_group(state):
+    if not state.get("LDSSegmentBRotate") or not (list(state["MIWaveGroup"]) == [2, 2] or _b_rotate_1xn(state)):
+        return 0
+    vw, wt = state["VectorWidthB"], state["MIWaveTile"][1]
+    if vw <= 0 or wt % vw != 0:
+        return 0
+    nV = wt // vw
+    return nV // 2 if nV % 2 == 1 and nV >= 3 else 0
+
+def b_rotate_mid_half_cols(state):
+    return state["MatrixInstN"] * state.get("MatrixInstBN", 1) * state["VectorWidthB"] * state["MIWaveGroup"][1] // 2
+
+def b_rotate_col_bytes(state, cols):
+    bpe = _bpe(state, "B")
+    blk, pad = state["LdsBlockSizePerPadB"], state["LdsPadB"]
+    stride = state.get("_DepthUB", state["DepthU"]) + (pad if blk == 0 else 0)
+    x = int(cols * stride * bpe)
+    return x + _pad(x, blk, pad, bpe)
+
 def _b_readable(state):
     # True if B can be split across segments and still read correctly: either B covers a full
     # component (coarse), or its per-vIdx column span (vIdxColsB) divides compColsB evenly so no
     # single ds_load straddles the component boundary. WaveTileB=7 -> 112 % 32 != 0 -> False.
+    if b_rotate_mid_group(state) or state.get("_bWaveSplit"):
+        return True
+    if state.get("_WaveTileContiguousB"):
+        return True  # Each wave stays inside one N-half, including odd WaveTileB.
     numComp = num_components(state)
     if wave_tile_span(state, "B") >= state["MacroTile1"] // numComp:
         return True
@@ -308,7 +345,7 @@ def _vidx_cols(state, tc):
     return wave_tile_span(state, tc) * _wactive(state, tc)
 
 def _vidx_groups_fit_components(state, tc):
-    # One wave along tc's dim reads every column: each vIdx group must sit inside one component.
+    # Each vIdx group must sit inside one component.
     compCols = (state["MacroTile0"] if tc == "A" else state["MacroTile1"]) // num_components(state)
     vIdxCols = _vidx_cols(state, tc)
     return vIdxCols > 0 and compCols % vIdxCols == 0
@@ -320,9 +357,9 @@ def read_immediate_component_reach(state, tc):
     MIWaveGroupShape). 0 when the component jump rides the address register instead.
     """
     o = state.get("LDSSegInterleaveOffsets") or {}
-    if state.get("LDSSegmentInterleave") != 1 or not o.get("footprintPacked"):
+    if state.get("LDSSegmentInterleave") not in (1, 2) or not o.get("footprintPacked"):
         return 0
-    if o.get("aBaseline" if tc == "A" else "bBaseline") or (tc == "A" and state.get("_WaveTileContiguousA")):
+    if o.get("aBaseline" if tc == "A" else "bBaseline") or state.get("_WaveTileContiguous" + tc):
         return 0
     if o.get("portSplit" + tc) or (o.get("componentSplit") and o.get("activeTC") == tc):
         return 0
@@ -382,7 +419,7 @@ def _evaluate_asymmetric(state):
         if bMXSB is not None: o["ldsBaseMXSB"] = bMXSB
         return o
 
-    if state.get("TDMSplit"):
+    if TDMSplit.split_of(state, activeTC)[0] > 1:
         if not (_coarse(state, activeTC) or _port_split(state, activeTC)):
             return _no("TDMSplit asymmetric: active VW must be WaveTile or WaveTile/2")
         # VW==WaveTile splits by read port; VW==WaveTile/2 can't (needs >2-way) so it splits by component.
@@ -470,16 +507,136 @@ def _evaluate_whole_wave(state):
             "reason": "whole-wave-aligned" if aligned else "whole-wave"}
 
 
+def _evaluate_brotate_1x4(state):
+    # [1,4] + B-rotate, aligned layout only: B (active, split across the 4 waves) is split into two
+    # components by vIdx instead of by wave pair, and A (shared by all waves) stays one unsplit block:
+    #   [B0][A][pad to 64K][B1]     S = 64K, so B0 and B1 sit in different segments.
+    # Odd waves then read B from the other component (B-rotate). A is not rotated, so VWA is untouched.
+    if state.get("PrefetchGlobalRead") != 2:
+        return _no("[1,4] B-rotate: needs PGR=2 (aligned layout grows LDS)")
+    vwb, wtb = state["VectorWidthB"], state["MIWaveTile"][1]
+    if vwb <= 0 or wtb % vwb != 0 or ((wtb // vwb) % 2 != 0 and not b_rotate_mid_group(state)):
+        return _no("[1,4] B-rotate: MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3")
+    if not _b_readable(state):
+        return _no("[1,4] B-rotate: B cannot be split across segments")
+    midGroup = b_rotate_mid_group(state)
+    base = state["LdsOffsetA"]
+    if midGroup:
+        base += b_rotate_col_bytes(state, b_rotate_mid_half_cols(state))
+    fB = _footprint(state, "B")                  # one B component
+    aSpan = _tensor_footprint(state, "A")        # whole A, one block
+    if (base % SEG) + fB + aSpan >= SEG:
+        return _no("[1,4] B-rotate: tight layout (B component + A >= 64K) not supported")
+    pre = SEG if midGroup else _ceil_seg(base + fB + aSpan) - base    # B0 -> B1 distance
+    o = {"ldsBaseB": base, "ldsBaseA": base + fB, "writeStrideBytes": pre, "footprintPacked": True,
+         "aBaseline": True, "activeTC": "B"}
+    blockSpan = base + pre + fB
+    bMXSA, bMXSB, mxEnd = _mx_scale_bases(state, blockSpan)
+    if bMXSA is not None: o["ldsBaseMXSA"] = bMXSA
+    if bMXSB is not None: o["ldsBaseMXSB"] = bMXSB
+    blockSpan = max(blockSpan, mxEnd)
+    return {"applicable": True, "aligned": True, "offsets": o, "blockSpan": blockSpan,
+            "reason": "brotate-1x4-aligned",
+            "segmentMap": "BROTATE-1x4-ALIGNED seg%d={B0,A} seg%d={B1}" % (base // SEG, (base + pre) // SEG)}
+
+
+def _vidx_even(state, tc):
+    idx = 0 if tc == "A" else 1
+    vw = state["VectorWidth" + tc]
+    wt = state["MIWaveTile"][idx]
+    return vw > 0 and wt % vw == 0 and (wt // vw) % 2 == 0
+
+
+def a_rotate_mid_group(state):
+    if not state.get("LDSSegmentARotate") or not _b_rotate_1xn(state):
+        return 0
+    vw, wt = state["VectorWidthA"], state["MIWaveTile"][0]
+    if vw <= 0 or wt % vw != 0:
+        return 0
+    nA = wt // vw
+    return nA // 2 if nA % 2 == 1 and nA >= 3 else 0
+
+
+def _rotate_tag(state):
+    return "A+B" if state.get("LDSSegmentBRotate") else "A-only"
+
+
+def _evaluate_rotate_ab_1x4_odd(state):
+    h = a_rotate_mid_group(state)
+    pt = state["ProblemType"]
+    tag = _rotate_tag(state)
+    if state["LdsOffsetA"] != 0:
+        return _no("[1,4] %s rotate: odd MIWaveTile[0]/VectorWidthA needs LdsOffsetA == 0" % tag)
+    if not _b_readable(state):
+        return _no("[1,4] %s rotate: B cannot be split across segments" % tag)
+    nA = state["MIWaveTile"][0] // state["VectorWidthA"]
+    fB = _footprint(state, "B")
+    aSpan = _tensor_footprint(state, "A")
+    if aSpan % nA != 0:
+        return _no("[1,4] %s rotate: A groups do not divide the padded A span" % tag)
+    G = aSpan // nA
+    rows = state["MatrixInstM"] * state.get("MatrixInstBM", 1) * state["VectorWidthA"]
+    groupData = int(rows * state["DepthU"] * _bpe(state, "A"))
+    blk, padElems = state["LdsBlockSizePerPadA"], state["LdsPadA"]
+    if blk != 0 and padElems != 0 and groupData % blk != 0:
+        return _no("[1,4] %s rotate: A group is not a whole number of padding blocks" % tag)
+    if G != groupData + _pad(groupData, blk, padElems, _bpe(state, "A")):
+        return _no("[1,4] %s rotate: A group bytes do not match the padded span" % tag)
+    baseA = SEG - (h + 1) * G
+    if baseA < fB:
+        return _no("[1,4] %s rotate: odd nA: B component + A groups up to the middle one >= 64K" % tag)
+    o = {"ldsBaseB": 0, "ldsBaseA": baseA, "writeStrideBytes": SEG + h * G, "readStrideBytesB": SEG,
+         "footprintPacked": True, "aBaseline": True, "activeTC": "B", "rotateAB": True,
+         "aMidGroup": h, "aGroupBytes": G}
+    blockSpan = SEG + h * G + fB
+    bMXSA, bMXSB, mxEnd = _mx_scale_bases(state, blockSpan)
+    if bMXSA is not None: o["ldsBaseMXSA"] = bMXSA
+    if bMXSB is not None: o["ldsBaseMXSB"] = bMXSB
+    blockSpan = max(blockSpan, mxEnd)
+    return {"applicable": True, "aligned": True, "offsets": o, "blockSpan": blockSpan,
+            "reason": "rotate-ab-1x4-odd-aligned",
+            "segmentMap": "AROTATE-1x4-ODD seg0={B0,A0..A%d} seg1={A%d..,B1}" % (h, h + 1)}
+
+
+def _evaluate_rotate_ab_1x4(state):
+    tag = _rotate_tag(state)
+    aOnly = not state.get("LDSSegmentBRotate")
+    if state.get("PrefetchGlobalRead") != 2:
+        return _no("[1,4] %s rotate: needs PGR=2 (aligned layout grows LDS)" % tag)
+    bMid = b_rotate_mid_group(state)
+    if aOnly:
+        if not _coarse(state, "B"):
+            return _no("[1,4] A-only rotate: needs VectorWidthB == WaveTileB (B split by wave); "
+                       "use LDSSegmentBRotate=1 for A+B")
+        state = dict(state)
+        state["_bWaveSplit"] = True
+    elif not _vidx_even(state, "B") and not bMid:
+        return _no("[1,4] A+B rotate: MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3")
+    if a_rotate_mid_group(state):
+        if bMid:
+            return _no("[1,4] A+B rotate: odd MIWaveTile[0]/VectorWidthA with odd MIWaveTile[1]/VectorWidthB is not supported")
+        r = _evaluate_rotate_ab_1x4_odd(state)
+        if aOnly and r["applicable"]:
+            r["reason"] = "rotate-a-1x4-odd-aligned"
+        return r
+    if not _vidx_even(state, "A"):
+        return _no("[1,4] %s rotate: MIWaveTile[0]/VectorWidthA must be even or an odd count >= 3" % tag)
+    s2 = dict(state)
+    s2["_abSplit"] = True
+    r = evaluate(s2)
+    if not (r["applicable"] and r["reason"] == "aligned"):
+        return _no("[1,4] %s rotate: needs the aligned layout (A half + B half < 64K, PGR=2)" % tag)
+    r["offsets"]["ldsBaseA"] = state["LdsOffsetA"]
+    r["offsets"]["rotateAB"] = True
+    r["reason"] = "rotate-a-1x4-aligned" if aOnly else "rotate-ab-1x4-aligned"
+    return r
+
+
 def evaluate(state):
     pt = state["ProblemType"]
-    # Tri-state knob: -1 = auto (default), 0 = force baseline, 1 = force on where applicable.
-    # Auto takes only the no-trade-off tight branch; the LDS-growing aligned branch needs 1.
     mode = state.get("LDSSegmentInterleave", -1)
     if mode == 0:                                              return _no("parameter off")
-    # Swizzled operands interleave: the TDM write already places component c at ldsBase + c*writeStrideBytes,
-    # and the swizzle read stashes segWaveByteOff (lraTileAssignmentSwizzledTDM) for either operand. Swizzle-A
-    # is always the coarse case (A must span its component, see below); swizzle-B is validated for the tight
-    # MIWaveGroup=[2,2] symmetric case, gated below.
+    # Swizzled reads select the component by wave (segWaveByteOff) or by vIdx.
     _swzB = bool(pt.get("SwizzleTensorB"))
     if tuple(state.get("ISA", ()))[:2] != (12, 5):             return _no("not gfx1250")
     if not (state.get("enableTDMA") and state.get("enableTDMB") and state["NumWaves"] > 1):
@@ -491,7 +648,6 @@ def evaluate(state):
         if state.get("TDMSplit"):                              return _no("LocalSplitU>1 with TDMSplit")
         if pt.get("SwizzleTensorA") or pt.get("SwizzleTensorB"):
             return _no("LocalSplitU>1 with swizzled TDM")
-        if pt.get("MXBlockA") or pt.get("MXBlockB"):           return _no("LocalSplitU>1 with MX scales")
         if isPersistent(state):                                return _no("LocalSplitU>1 with a persistent kernel")
     if state.get("NumWaveSplitK", 1) > 1:
         return _no("NumWaveSplitK>1")
@@ -520,25 +676,41 @@ def evaluate(state):
 
     # [4,1]/[1,4]: exactly one MIWaveGroup dim is 1 -> one active + one shared tensor.
     wgM, wgN = state["MIWaveGroup"][0], state["MIWaveGroup"][1]
-    if (wgM == 1) ^ (wgN == 1):
+    # [4,1] + B-rotate: B must be split into two components for the rotate, so reuse the [2,2]
+    # [A0][B0][A1][B1] layout below (A is still split per wave pair by LocalRead/LraTileAssignment).
+    bRotate41 = (mode == 1 and state.get("LDSSegmentBRotate") and ([wgM, wgN] == [4, 1] or _b_rotate_mx1(state))
+                 and not state.get("TDMSplit"))
+    abSplit = bool(state.get("_abSplit"))
+    # [1,4] + B-rotate: split B by vIdx with A kept whole (see _evaluate_brotate_1x4).
+    if mode == 1 and state.get("LDSSegmentBRotate") and _b_rotate_1xn(state) and not state.get("TDMSplit") \
+            and not abSplit:
+        if state.get("LDSSegmentARotate"):
+            return _evaluate_rotate_ab_1x4(state)
+        return _evaluate_brotate_1x4(state)
+    if mode == 1 and state.get("LDSSegmentARotate") and _b_rotate_1xn(state) and not state.get("TDMSplit") \
+            and not abSplit:
+        return _evaluate_rotate_ab_1x4(state)
+    if (wgM == 1) ^ (wgN == 1) and not bRotate41 and not abSplit:
         if _swzB:                                             return _no("swizzle-B LSI: only MIWaveGroup=[2,2] symmetric supported")
         return _evaluate_asymmetric(state)
     if [wgM, wgN] == [1, 1]:
         if _swzB:                                             return _no("swizzle-B LSI: only MIWaveGroup=[2,2] symmetric supported")
         return _evaluate_whole_wave(state)
-    if [wgM, wgN] != [2, 2]:
+    if [wgM, wgN] != [2, 2] and not bRotate41 and not abSplit:
         return _no("MIWaveGroup unsupported")
 
-    # [2,2]: A uses adjacent rows, coarse tiles, or TDMSplit port-split tiles.
+    # WTCB keeps A interleaved, so each A vIdx group must fit in one M half.
     _portSplit = _port_split_a(state)
-    if not (_coarse(state, "A") or _portSplit or state.get("_WaveTileContiguousA")):               return _no("A: VWA must be WaveTileA, or WaveTileA/2 with TDMSplit")
+    if not (_coarse(state, "A") or _portSplit or state.get("_WaveTileContiguousA") or abSplit
+            or (state.get("_WaveTileContiguousB") and _vidx_groups_fit_components(state, "A"))):
+        return _no("A: VWA must be WaveTileA, or WaveTileA/2 with TDMSplit")
     # Swizzle-B: either B spans its whole LDS component (the read's wtid0*strideWaveN term is a pure
     # REPLACE by wtid0*writeStrideBytes), or the vIdx groups split evenly over the components (the read
     # adds the component jump per vIdx, like the normal reader). portSplit needs TDMSplit; defer.
     if _swzB:
         if _portSplit:                                        return _no("swizzle-B LSI: portSplit (TDMSplit) path unsupported")
         _compColsB = state["MacroTile1"] // num_components(state)
-        if wave_tile_span(state, "B") < _compColsB:   # B's whole tile (a stacked 32-row one included)
+        if not state.get("_WaveTileContiguousB") and wave_tile_span(state, "B") < _compColsB:
             _compNO = _compColsB // state["MatrixInstN"]
             if _compNO % (state["VectorWidthB"] * state["MIWaveGroup"][1]) != 0:
                 return _no("swizzle-B LSI: a vIdx group straddles an LDS component (MIWaveTile[1]/VectorWidthB must be even)")
@@ -547,12 +719,12 @@ def evaluate(state):
     if _swzB and bWhole:                                      return _no("swizzle-B LSI: B-not-readable (bcontig) path unsupported")
     offsets, end, aligned = _component_offsets(state, bWhole, _portSplit)
     if aligned:
-        # Auto retains its existing rule: segment gaps require an explicit request.
         if (state.get("PrefetchGlobalRead") != 2
                 and (state.get("TDMSplit") or state.get("PrefetchGlobalRead") != 1)):
             reason = "bcontig: aligned layout needs" if bWhole else "aligned: needs"
             return _no(reason + " PGR=2 with TDMSplit, otherwise PGR=1 or 2")
-        if mode == -1:
+        # WTCA pairing can absorb the gap. Auto checks the final LDS usage.
+        if mode == -1 and not state.get("_WaveTileContiguousA"):
             return _no("auto: skip aligned (LDS growth)")
     if bWhole:
         reason = "bcontig-aligned" if aligned else "bcontig"
@@ -562,10 +734,134 @@ def evaluate(state):
             "blockSpan": end if aligned else 0, "reason": reason}
 
 
+def contiguous_mi_supported(state):
+    """Matrix instruction shapes supported by contiguous A and B waves."""
+    rectangular = (16, 32) if state["SourceSwap"] else (32, 16)
+    return ((state["MatrixInstM"], state["MatrixInstN"]) in ((16, 16), rectangular)
+            and state["MatrixInstBM"] == state["MatrixInstBN"] == 1)
+
+
+def b_contiguous_reason(state):
+    """Support boundary of N-first waves with contiguous B and split A/B LDS."""
+    pt = state["ProblemType"]
+    if tuple(state["ISA"]) != (12, 5, 0):
+        return "B-priority requires gfx1250"
+    if not state["EnableMatrixInstruction"]:
+        return "B-priority requires matrix instructions"
+    if (list(state["MIWaveGroup"]) != [2, 2] or state["NumWaves"] != 4
+            or state["WavefrontSize"] != 32 or state.get("LocalSplitU", 1) != 1):
+        return "B-priority requires MIWaveGroup [2,2], four wave32 waves and LocalSplitU=1"
+    if TDMSplit.any_split(state):
+        return "B-priority does not support TDMSplit"
+    wta, vwa = state["MIWaveTile"][0], state["VectorWidthA"]
+    if wta != vwa and wta % (2 * vwa) != 0:
+        return ("B-priority requires one or an even number of A vector groups "
+                f"(MIWaveTile[0]={wta}, VectorWidthA={vwa})")
+    if state["MIWaveTile"][1] <= state["VectorWidthB"]:
+        return "B-priority requires VectorWidthB < MIWaveTile[1]"
+    if not contiguous_mi_supported(state):
+        return "B-priority requires 16x16 or SourceSwap-compatible rectangular WMMA with BM=BN=1"
+    if state["TDMInst"] != 3:
+        return "B-priority requires TDMInst=3"
+    for tc in ("A", "B"):
+        if pt.get("MXBlock" + tc) and (state.get("MXScaleFormat") != "InMemorySwizzle"
+                                     or state.get("DirectToVgprMXS" + tc)):
+            return "B-priority requires MX scales loaded through TDM"
+    if pt.get("MXBlockB") and pt.get("MXBlockFreeB", 1) != 1:
+        return "B-priority requires 1D B scales"
+    if isPersistent(state) and (state.get("PrefetchAcrossPersistent") or persistent_keeps_unpaired(state)):
+        return "B-priority persistent execution requires paired LDS buffers"
+    for key in ("TDMFuse", "LDSSegmentBRotate", "LDSSegmentARotate", "LDSTrInst",
+                "UseSubtileImpl"):
+        if state.get(key, 0) > 0:
+            return "B-priority does not support %s" % key
+    return None
+
+
+def _rotate_common_reason(state):
+    pt = state["ProblemType"]
+    if tuple(state.get("ISA", ()))[:2] != (12, 5):            return "not gfx1250"
+    if state.get("LDSSegmentInterleave") != 1:                return "needs LDSSegmentInterleave=1"
+    if state.get("NumLdsBlk") != 2 or state.get("1LDSBuffer") != 0:
+        return "needs 2 LDS buffers"
+    if state.get("NumWaves", 4) != 4 or state["WavefrontSize"] != 32:
+        return "needs 4 waves, wave32"
+    if not (state.get("enableTDMA") and state.get("enableTDMB")):
+        return "needs wave-separated TDM for both operands"
+    if state.get("PrefetchGlobalReadA", -1) != -1 or state.get("PrefetchGlobalReadB", -1) != -1:
+        return "decoupled PrefetchGlobalReadA/B not supported"
+    if state.get("PrefetchGlobalRead") not in (1, 2):          return "needs PrefetchGlobalRead=1 or 2"
+    if state.get("ExpandPointerSwap"):                        return "needs ExpandPointerSwap=0"
+    if pt.get("Sparse"):                                      return "sparse not supported"
+    # Both spellings gate: `TDMSplit` is shorthand for TDMSplitA/B=1, and derivation leaves the scalar in place once
+    # expanded, so testing only the shorthand is blind to every solution that got that far.
+    if state.get("TDMSplit") or TDMSplit.any_split(state):    return "TDMSplit not supported"
+    # Rows 0/1 give each data tensor a set of its own or share one pair-wise, which the
+    # per-set swap masks carry.  2/3 share a BLOCK-layout set and collapse a scale onto one
+    # wave; 4 stages a later region.  Neither is modelled by this two-component layout.
+    if state.get("TDMFuse", 0) not in (0, 1):
+        return "TDMFuse=%d is not supported" % state.get("TDMFuse", 0)
+    for key in ("UseSubtileImpl", "DirectToVgprA", "DirectToVgprB", "DirectToLdsB",
+                "enableLDSTrA", "enableLDSTrB", "UseDotInstruction", "UseCustomMainLoopSchedule",
+                "PrefetchAcrossPersistent"):
+        v = state.get(key)
+        # -1 (auto) means unresolved/off for the tri-state knobs; only a positive value enables.
+        if v is True or (isinstance(v, int) and v > 0):      return "%s not supported" % key
+    if state.get("NumWaveSplitK", 1) > 1:                     return "NumWaveSplitK>1 not supported"
+    return None
+
+
+def a_rotate_reason(state):
+    pt = state["ProblemType"]
+    if not _b_rotate_1xn(state):                             return "supported on MIWaveGroup [1,4] only (or [1,2] with LocalSplitU=2)"
+    common = _rotate_common_reason(state)
+    if common is not None:
+        return common
+    if not state.get("LDSSegmentBRotate") and not _coarse(state, "B"):
+        return "A-only rotation needs VectorWidthB == WaveTileB (use LDSSegmentBRotate=1 for A+B)"
+    if pt.get("MXBlockA"):
+        if tuple(state.get("ISA", ())) != (12, 5, 0):         return "MX: needs ISA (12, 5, 0)"
+        if state.get("DirectToVgprMXSA"):                     return "MX: DirectToVgprMXSA not supported"
+        if state.get("MXScaleFormat") != "InMemorySwizzle":   return "MX: needs MXScaleFormat InMemorySwizzle"
+        nA = state["MIWaveTile"][0] // state["VectorWidthA"] if state["VectorWidthA"] > 0 else 0
+        fullWave = state["MatrixInstM"] == state["WavefrontSize"]
+        if nA % 2 == 0 and not fullWave and state["MatrixInstM"] != state["WavefrontSize"] // 2:
+            return "MX: MXSA rotation needs MatrixInstM == WavefrontSize/2 or WavefrontSize"
+        if (nA != 2 or fullWave) and (pt.get("MXBlockFreeA") or 1) > 1:
+            return "MX: 2D MXSA scales need MIWaveTile[0]/VectorWidthA == 2 with MatrixInstM == WavefrontSize/2"
+        mxFreeA = pt.get("MXBlockFreeA") or 1
+        if mxFreeA > 1 and mxFreeA % state["MacroTile0"] != 0:
+            return "MX: 2D MXSA rotation needs MacroTile0 to divide MXBlockFreeA (one scale row per tile)"
+        if (nA != 2 or fullWave) and (state.get("LdsPadMXSA") or 0) > 0:
+            return "MX: padded MXSA needs MIWaveTile[0]/VectorWidthA == 2 with MatrixInstM == WavefrontSize/2"
+    if pt.get("SwizzleTensorA"):                              return "SwizzleTensorA not supported"
+    o = state.get("LDSSegInterleaveOffsets") or {}
+    h = a_rotate_mid_group(state)
+    if h:
+        if b_rotate_mid_group(state):                         return "odd MIWaveTile[0]/VectorWidthA with odd MIWaveTile[1]/VectorWidthB is not supported"
+        if not o.get("rotateAB") or o.get("aMidGroup") != h:  return "needs the [1,4] odd A+B layout"
+        G = o.get("aGroupBytes", 0)
+        if G <= 0 or o.get("ldsBaseA") != SEG - (h + 1) * G:  return "odd A layout: A must end h groups past the 64K boundary"
+        return None
+    if not o.get("rotateAB"):                                 return "needs the [1,4] A+B layout [A0][B0][A1][B1]"
+    if not _vidx_even(state, "A"):                            return "MIWaveTile[0]/VectorWidthA must be even or an odd count >= 3"
+    S = o.get("readStrideBytesA", o.get("writeStrideBytes", 0))
+    if not (SEG <= S < 2 * SEG):                              return "component stride must be in [64K, 128K)"
+    fA = _footprint(state, "A")
+    baseA = o.get("ldsBaseA", 0)
+    if fA > SEG or S + fA > 2 * SEG:                          return "A component reach exceeds the two 64K local-read registers"
+    if baseA < S - SEG:                                       return "ldsBaseA below S - 64K"
+    if (baseA + fA - 1) // SEG >= (baseA + S) // SEG:         return "A components must lie in different 64K segments"
+    return None
+
+
 def b_rotate_reason(state):
     """LDSSegmentBRotate gate. Returns None when B-rotate can be applied, else the reject reason.
 
-    Validate the logical [2,2] split layout used by aligned and paired tight kernels.
+    Validate the logical [2,2] split layout used by aligned and paired tight kernels. MIWaveGroup [4,1]
+    (non-TDMSplit) reuses the same layout: all four waves share B, which evaluate() splits
+    into two components, and the pair is still wave id & 1. MIWaveGroup [1,4] (non-TDMSplit,
+    aligned only) keeps A as one block and splits B by vIdx: [B0][A][pad][B1] with S == 64K.
     B's logical component stride stays in [64K, 128K), so LocalReadAddrB+h still selects
     half h. The physical component stride comes from the selected layout; a per-wave
     register delta bridges that distance and rotates odd waves' B reads. The accumulator halves are
@@ -573,10 +869,15 @@ def b_rotate_reason(state):
     blocks unless contiguous A selects paired placement.
     """
     pt = state["ProblemType"]
-    if tuple(state.get("ISA", ()))[:2] != (12, 5):            return "not gfx1250"
-    if state.get("LDSSegmentInterleave") != 1:                return "needs LDSSegmentInterleave=1"
+    common = _rotate_common_reason(state)
+    if common is not None:
+        return common
     o = state.get("LDSSegInterleaveOffsets") or {}
+    is14 = _b_rotate_1xn(state)
     for key in ("aBaseline", "bBaseline", "portSplitA", "portSplitB", "componentSplit"):
+        # [1,4] keeps A as one whole block (aBaseline) with B active and split by vIdx.
+        if key == "aBaseline" and is14 and o.get("activeTC") == "B":
+            continue
         if o.get(key):                                        return "LSI layout '%s' not supported" % key
     S = o.get("readStrideBytesB", o.get("writeStrideBytes", 0))
     if not (SEG <= S < 2 * SEG):                              return "component stride must be in [64K, 128K)"
@@ -586,56 +887,52 @@ def b_rotate_reason(state):
     if fB > SEG or S + fB > 2 * SEG:                          return "B component reach exceeds the two 64K local-read registers"
     # pair 1's +1 = root - (S - 64K) must stay non-negative.
     if baseB < S - SEG:                                       return "ldsBaseB below S - 64K"
-    if state.get("NumLdsBlk") != 2 or state.get("1LDSBuffer") != 0:
-        return "needs 2 LDS buffers"
-    if list(state["MIWaveGroup"]) != [2, 2] or state["NumWaves"] != 4 or state["WavefrontSize"] != 32:
-        return "needs MIWaveGroup [2,2], 4 waves, wave32"
+    if list(state["MIWaveGroup"]) not in ([2, 2], [4, 1], [1, 4], [1, 2], [2, 1]) or state["NumWaves"] != 4 or state["WavefrontSize"] != 32:
+        return "needs MIWaveGroup [2,2], [4,1], [1,4], or [1,2] / [2,1] with LocalSplitU=2, 4 waves, wave32"
+    if is14 and (baseB + fB - 1) // SEG >= (baseB + S) // SEG:
+        return "[1,4]: B components must lie in different 64K segments"
     fA = _footprint(state, "A")
     if fA > SEG:
         return "A component exceeds 64K"
-    if not (state.get("enableTDMA") and state.get("enableTDMB")):
-        return "needs wave-separated TDM for both operands"
-    if state.get("PrefetchGlobalReadA", -1) != -1 or state.get("PrefetchGlobalReadB", -1) != -1:
-        return "decoupled PrefetchGlobalReadA/B not supported"
-    if state.get("PrefetchGlobalRead") not in (1, 2):          return "needs PrefetchGlobalRead=1 or 2"
-    if state.get("ExpandPointerSwap"):                        return "needs ExpandPointerSwap=0"
     vwb, wtb = state["VectorWidthB"], state["MIWaveTile"][1]
-    if vwb <= 0 or wtb % vwb != 0 or (wtb // vwb) % 2 != 0:
-        return "MIWaveTile[1]/VectorWidthB must be even"
+    if vwb <= 0 or wtb % vwb != 0 or ((wtb // vwb) % 2 != 0 and not b_rotate_mid_group(state)):
+        return "MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3"
+    if b_rotate_mid_group(state):
+        if pt.get("SwizzleTensorB"):                          return "SwizzleTensorB: odd MIWaveTile[1]/VectorWidthB not supported"
+        if baseB < S - SEG + b_rotate_col_bytes(state, b_rotate_mid_half_cols(state)):
+            return "ldsBaseB below S - 64K + half a B group"
     if pt.get("MXBlockB"):
-        # MXSB must follow the rotation. MXSA needs nothing (A is not rotated).
-        # - TileSpan (MatrixInstN == wave/2, one group, nV == 2): vIdx 0/1 scales sit in the
+        # MXSB must follow the rotation. MXSA needs nothing unless A is rotated (a_rotate_reason).
+        # - TileSpan (MatrixInstN == wave/2, G = nV/2 groups): group g holds vIdx g / g + G in the
         #   lower/upper half-wave of one ds_load, so pair 1 flips the half-wave select in LRA.
-        # - Full-wave tile (MatrixInstN == wave, e.g. 32x16 MI with SourceSwap): one ds_load per
-        #   vIdx; two MXSB read addresses swap the vIdx halves per pair, like B data.
+        # - Full-wave tile (MatrixInstN == wave, e.g. 32x16 MI with SourceSwap) or odd nV (no TileSpan):
+        #   one ds_load per vIdx; MXSB read addresses swap the vIdx halves per pair, like B data.
         # TileSpan (LocalRead.getMxsTileSpanInfo) is gated on exactly gfx1250.
         if tuple(state.get("ISA", ())) != (12, 5, 0):         return "MX: needs ISA (12, 5, 0)"
         if state.get("DirectToVgprMXSB"):                     return "MX: DirectToVgprMXSB not supported"
         if state.get("MXScaleFormat") != "InMemorySwizzle":   return "MX: needs MXScaleFormat InMemorySwizzle"
         if state["MatrixInstN"] == state["WavefrontSize"] // 2:
-            if wtb // vwb != 2:                               return "MX: needs MIWaveTile[1]/VectorWidthB == 2"
+            if wtb // vwb != 2 and (pt.get("MXBlockFreeB") or 1) > 1:
+                return "MX: 2D MXSB scales need MIWaveTile[1]/VectorWidthB == 2"
+            if wtb // vwb != 2 and (state.get("LdsPadMXSB") or 0) > 0:
+                return "MX: padded MXSB needs MIWaveTile[1]/VectorWidthB == 2"
         elif state["MatrixInstN"] == state["WavefrontSize"]:
+            if list(state["MIWaveGroup"]) != [2, 2] and not is14:
+                return "MX: full-wave MXSB rotation needs MIWaveGroup [2,2], [1,4] or [1,2] with LocalSplitU=2"
             if (pt.get("MXBlockFreeB") or 1) > 1:             return "MX: 2D MXSB scales not supported"
         else:
             return "MX: needs MatrixInstN == WavefrontSize/2 or WavefrontSize"
-    if pt.get("Sparse"):                                      return "sparse not supported"
     # Swizzle-B: the swizzled read maps vIdx group h to component h through LocalReadAddrB+h
     # (LocalRead._localReadSwizzledTDM), so the register swap applies as is. Swizzle-A has no LSI.
     if pt.get("SwizzleTensorA"):                              return "SwizzleTensorA not supported"
-    for key in ("TDMSplit", "UseSubtileImpl", "DirectToVgprA", "DirectToVgprB", "DirectToLdsB",
-                "enableLDSTrA", "enableLDSTrB", "UseDotInstruction", "UseCustomMainLoopSchedule",
-                "PrefetchAcrossPersistent", "TDMFuse"):
-        v = state.get(key)
-        # -1 (auto) means unresolved/off for the tri-state knobs; only a positive value enables.
-        if v is True or (isinstance(v, int) and v > 0):      return "%s not supported" % key
-    if state.get("LocalSplitU", 1) > 1:                       return "LocalSplitU>1 not supported"
-    if state.get("NumWaveSplitK", 1) > 1:                     return "NumWaveSplitK>1 not supported"
+    if list(state["MIWaveGroup"]) == [2, 1] and not _b_rotate_mx1(state): return "MIWaveGroup [2,1] needs LocalSplitU=2"
+    if state.get("LocalSplitU", 1) > 1 and not is14 and not _b_rotate_mx1(state):          return "LocalSplitU>1 needs MIWaveGroup [1,2] or [2,1] with LocalSplitU=2"
     return None
 
 
 def paired_buffer_reason(state):
     """Limit general pairing to the existing two-buffer TDM emit path."""
-    if state.get("LDSSegmentInterleave") != 1:
+    if state.get("LDSSegmentInterleave") not in (1, 2):
         return "segment interleave is not active"
     if state.get("NumLdsBlk") != 2 or state.get("1LDSBuffer") != 0:
         return "needs two LDS buffers"
@@ -647,11 +944,17 @@ def paired_buffer_reason(state):
         return "decoupled prefetch is not supported"
     for key in ("ExpandPointerSwap", "TDMSplit", "UseSubtileImpl", "DirectToVgprA",
                 "DirectToVgprB", "DirectToLdsA", "DirectToLdsB", "enableLDSTrA",
-                "enableLDSTrB", "UseDotInstruction", "UseCustomMainLoopSchedule",
-                "PrefetchAcrossPersistent", "TDMFuse"):
+                "enableLDSTrB", "UseDotInstruction", "UseCustomMainLoopSchedule"):
         v = state.get(key)
         if v is True or (isinstance(v, int) and v > 0):
             return "%s is not supported" % key
+    # Rows 0/1 give each data tensor a set of its own or share one pair-wise, which the
+    # per-set swap masks carry.  2/3 share a BLOCK-layout set and collapse a scale onto one
+    # wave; 4 stages a later region.  Neither is modelled by this two-component layout.
+    # Only the loop model pairs a TDMFuse=1 kernel; the scaffold keeps develop's rule.
+    tdmFuse = state.get("TDMFuse", 0)
+    if tdmFuse not in (0, 1) or (tdmFuse == 1 and not state.get("UseLoopModel", False)):
+        return "TDMFuse=%d is not supported" % tdmFuse
     # LocalSplitU only offsets each wave's read address by its K slice, which the paired
     # swap carries unchanged; evaluate() admits it for 4-wave kernels only.
     if state.get("NumWaveSplitK", 1) > 1:
@@ -751,14 +1054,15 @@ def paired_buffer_offsets(state, isolate_operands=False):
     offsets["pairedBuffers"] = True
     offsets["pairedUsedBytes"] = end
     offsets["pairedOperandIsolation"] = isolate_operands
-    # Narrow [2,2] B reads reach both components through DS immediates. Reserve
-    # only reachable 64 KiB windows, rather than allocating registers for gaps.
+    # WTCB selects the component in the base address. Only interleaved B
+    # needs DS offset windows for both components.
     if state.get("LDSSegmentBRotate"):
         # B rotation uses two logical halves, not the ordinary physical windows.
         offsets.pop("readAddressWindowsB", None)
     elif not shared and state["MIWaveGroup"] == [2, 2] and not _coarse(state, "B"):
         windows = set(range((fOther - 1)//SEG + 1))
-        windows.update(range(stride//SEG, (stride + fOther - 1)//SEG + 1))
+        if not state.get("_WaveTileContiguousB"):
+            windows.update(range(stride//SEG, (stride + fOther - 1)//SEG + 1))
         offsets["readAddressWindowsB"] = sorted(windows)
     return offsets if offsets["pairedUsedBytes"] <= state["MaxLDS"] else None
 

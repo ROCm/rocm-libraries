@@ -649,13 +649,22 @@ static void scheduleRegionWithMovableSideEffects(
                     userIsParentValu = true;
                 if (isVectorALU(*u) || isTranscendental(*u)) {
                     if (isMatrixInstruction(*u)) continue;
-                    for (StinkyInstruction* uu : u->getUsers()) {
+                    std::vector<StinkyInstruction*> vu(u->getUsers().begin(), u->getUsers().end());
+                    std::unordered_set<StinkyInstruction*> vseen;
+                    while (!vu.empty()) {
+                        StinkyInstruction* uu = vu.back();
+                        vu.pop_back();
+                        if (!vseen.insert(uu).second) continue;
                         if (uu->getUnifiedOpcode() == GFX::PHI) {
-                            for (auto* pu : uu->getUsers()) q.push_back(pu);
+                            for (auto* pu : uu->getUsers()) vu.push_back(pu);
                             continue;
                         }
                         if (!isMatrixInstruction(*uu)) continue;
                         userIsParentValu = true;
+                        if (readyQueue.getPassContext()
+                                .getPassFeatureConfig()
+                                .dagFeatures.dsLoadForRegionValuFirst)
+                            q.push_back(uu);
                         const int k = matrixInputKindOfValu(*uu, *u);
                         if (k >= 0 && (inferredKind < 0 || k < inferredKind)) inferredKind = k;
                     }
@@ -676,7 +685,24 @@ static void scheduleRegionWithMovableSideEffects(
             dagNodes[i].dsFirstMatrixConsumer = consumers.dataConsumer;
             dagNodes[i].dsConsumerThroughValu = consumers.dataConsumerThroughValu;
             dagNodes[i].dsNextTripPrefetch = nextTripPrefetches.contains(dagNodes[i].inst);
-            DsInfo info{i, affinity, srcReg, kindRank, consumers.schedulingDeadline};
+            // A load with no WMMA in the region but a VALU user in it (an XOR moved here from the
+            // next stage) leads the undated loads: its user has to run before the region ends,
+            // the consumers of the others do not.
+            const bool valuUserFirst =
+                consumers.schedulingDeadline == UINT_MAX &&
+                readyQueue.getPassContext()
+                    .getPassFeatureConfig()
+                    .dagFeatures.dsLoadForRegionValuFirst &&
+                std::any_of(dagGraph[i].begin(), dagGraph[i].end(), [&](unsigned succId) {
+                    std::unordered_set<uint32_t> dests;
+                    for (const StinkyRegister& reg : dagNodes[i].inst->getDestRegs())
+                        addVgprIdxs(reg, dests);
+                    const StinkyInstruction& succ = *dagNodes[succId].inst;
+                    return isVectorALU(succ) && !isMatrixInstruction(succ) &&
+                           instVgprsOverlap(succ, /*useDest=*/false, dests);
+                });
+            const unsigned deadline = valuUserFirst ? UINT_MAX - 1 : consumers.schedulingDeadline;
+            DsInfo info{i, affinity, srcReg, kindRank, deadline};
             if (userIsParentValu)
                 parentFed.push_back(info);
             else

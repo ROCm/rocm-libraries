@@ -1,5 +1,5 @@
 /* ************************************************************************
-* Copyright (C) 2016-2024 Advanced Micro Devices, Inc. All rights reserved.
+* Copyright (C) 2016-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,6 +25,7 @@
 #include "check_numerics_matrix.hpp"
 #include "device_macros.hpp"
 #include "handle.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_block_sizes.h"
 #include "rocblas_gemm.hpp"
 
@@ -366,8 +367,11 @@ ROCBLAS_KERNEL_ILF void rocblas_tritri_fill_upper(rocblas_stride offset,
                                                   T              value,
                                                   T*             A)
 {
-    size_t row = n - 2 - floor(sqrt(4 * size_t(n) * (n - 1) - 7 - 8 * idx) / 2.0 - 0.5);
-    size_t col = idx + row + 1 - size_t(n) * (n - 1) / 2 + (n - row) * (n - row - 1) / 2;
+    // The strict upper triangle row by row is the transpose packed as an (n-1) x (n-1) lower
+    // triangle: packed (r, c) is (row, col) = (c, r + 1)
+    size_t row, col;
+    rocblas_packed_triangle_lower_coords(size_t(n - 1), idx, col, row);
+    col++;
 
     rocblas_stride final_offset = offset * sub_stride_A + (row * lda) + col;
 
@@ -378,8 +382,9 @@ template <typename T>
 ROCBLAS_KERNEL_ILF void rocblas_tritri_fill_lower(
     rocblas_stride offset, size_t idx, rocblas_int lda, rocblas_stride sub_stride_A, T value, T* A)
 {
-    size_t row = size_t((-1 + sqrt(8 * idx + 1)) / 2);
-    size_t col = idx - row * (row + 1) / 2;
+    // The triangle row by row is the transpose packed as an upper triangle
+    size_t row, col;
+    rocblas_packed_triangle_upper_coords(idx, col, row);
 
     rocblas_stride final_offset = offset * sub_stride_A + ((row + 1) * lda) + col;
 

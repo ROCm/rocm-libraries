@@ -42,40 +42,6 @@
 using namespace hipsparse_test;
 
 template <typename I, typename T>
-void testing_scatter_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
-    int64_t size = 100;
-    int64_t nnz  = 100;
-
-    hipsparseIndexType_t idxType  = HIPSPARSE_INDEX_32I;
-    hipsparseIndexBase_t idxBase  = HIPSPARSE_INDEX_BASE_ZERO;
-    hipDataType          dataType = HIP_R_32F;
-
-    hipsparseLocalHandle_t handle;
-
-    auto dx_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(float) * nnz), device_free};
-    auto dx_ind_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * nnz), device_free};
-    auto dy_managed     = hipsparse_unique_ptr{device_malloc(sizeof(float) * size), device_free};
-
-    float* dx_val = (float*)dx_val_managed.get();
-    int*   dx_ind = (int*)dx_ind_managed.get();
-    float* dy     = (float*)dy_managed.get();
-
-    // Structures
-    hipsparseLocalSpVec x(size, nnz, dx_ind, dx_val, idxType, idxBase, dataType);
-    hipsparseLocalDnVec y(size, dy, dataType);
-
-    // Scatter
-    verify_hipsparse_status_invalid_handle(hipsparseScatter(nullptr, x, y));
-    verify_hipsparse_status_invalid_pointer(hipsparseScatter(handle, nullptr, y),
-                                            "Error: x is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseScatter(handle, x, nullptr),
-                                            "Error: y is nullptr");
-#endif
-}
-
-template <typename I, typename T>
 void testing_scatter(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
