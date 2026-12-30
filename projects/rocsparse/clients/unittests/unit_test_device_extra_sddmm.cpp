@@ -83,7 +83,10 @@ namespace
                + " order_A=" + std::to_string(static_cast<int>(c.order_A)) + " order_B="
                + std::to_string(static_cast<int>(c.order_B)) + " m=" + std::to_string(c.m)
                + " n=" + std::to_string(c.n) + " k=" + std::to_string(c.k) + " device="
-               + std::to_string(c.device) + " base=" + std::to_string(static_cast<int>(c.base));
+               + std::to_string(c.device) + " base=" + std::to_string(static_cast<int>(c.base))
+               + " alpha=(" + std::to_string(c.alpha.real()) + "," + std::to_string(c.alpha.imag())
+               + ") beta=(" + std::to_string(c.beta.real()) + "," + std::to_string(c.beta.imag())
+               + ") nan_C=" + std::to_string(c.nan_C);
     }
 
     // One stored entry of C in the order of the device value array.
@@ -147,9 +150,10 @@ namespace
     template <typename T, typename I, typename J>
     void run_sddmm(rocsparse_handle handle, const SddmmCase& c)
     {
-        SCOPED_TRACE(describe(c));
         const rocsparse_datatype dt = rocsparse_ut::dt_of<T>();
-        Rng                      rng(c.seed * 31 + static_cast<uint64_t>(c.m * 7 + c.n * 3 + c.k));
+        SCOPED_TRACE(describe(c) + " datatype=" + std::to_string(static_cast<int>(dt)) + " I="
+                     + std::to_string(sizeof(I) * 8) + " J=" + std::to_string(sizeof(J) * 8));
+        Rng rng(c.seed * 31 + static_cast<uint64_t>(c.m * 7 + c.n * 3 + c.k));
 
         // Pattern and initial values of C.
         Csr P = c.empty_C ? csr_with_row_lengths<T>(
@@ -543,6 +547,24 @@ TEST_F(ExtraSddmm, beta_zero_ignores_nan_in_C)
                 if(HasFatalFailure())
                     return;
             }
+}
+
+// A beta with a zero real part still scales C.
+TEST_F(ExtraSddmm, imaginary_beta_scales_C)
+{
+    uint64_t seed = 1100;
+    for(SddmmFmt f : all_fmts)
+        for(bool device : {false, true})
+        {
+            SddmmCase c;
+            c.fmt    = f;
+            c.device = device;
+            c.beta   = cplx(0.0, 1.0);
+            c.seed   = seed++;
+            run_sddmm<rocsparse_double_complex, int64_t, int64_t>(handle, c);
+            if(HasFatalFailure())
+                return;
+        }
 }
 
 TEST_F(ExtraSddmm, dense_algorithm_without_blas)
