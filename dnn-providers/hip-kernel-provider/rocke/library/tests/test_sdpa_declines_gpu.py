@@ -276,12 +276,14 @@ def test_unified_refusal_leaves_output_untouched(arch, setup, call, match):
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("backend", ["3d", "tiled"])
-def test_gfx942_non_default_mask_refused(backend):
-    current_device_arch_in(("gfx942",), subject="the gfx942 tiled mask refusal")
+def test_gfx942_full_mask_decode_served(backend):
+    """gfx942 tiled attention serves the full mask. One decode query per
+    sequence sees every key either way, so the bottom-right causal oracle
+    is the full-mask answer."""
+    current_device_arch_in(("gfx942",), subject="the gfx942 tiled full mask")
     scene = _DecodeScene(right_bound=-1)
-    with pytest.raises(NotImplementedError, match="does not implement"):
-        scene.launch(backend=backend)
-    _assert_untouched(scene.out)
+    scene.launch(backend=backend)
+    scene.assert_matches_reference()
 
 
 @pytest.mark.gpu
