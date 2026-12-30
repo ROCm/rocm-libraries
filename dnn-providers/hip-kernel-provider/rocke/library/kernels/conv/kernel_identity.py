@@ -153,9 +153,27 @@ class KernelIdentity:
     # WgradConvSpec.prefetch_global_regs): the register-prefetch K loop. Left
     # out of the hash while False, like prefetch_addr.
     prefetch_global_regs: bool = False
+    # fwd ImplicitGemmConvSpec.regt_prefetch (the wgrad register-prefetch
+    # loops share this field): the register-prefetch K loop mode.
+    #   fwd:   0 = off, 1 = single LDS buffer.
+    #   wgrad: 0 = off, 3 = register-prefetch (modes 1 / 2 / 4 are not built).
+    # Left out of the hash at 0.
+    regt_prefetch: int = 0
     # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
     # decode K loop. Left out of the hash while False, like prefetch_addr.
     uniform_k_decode: bool = False
+    # wgrad (WgradConvSpec.reg_transpose): the register-transpose operand
+    # load. Left out of the hash while False, like prefetch_addr.
+    reg_transpose: bool = False
+    # wgrad regt_addr_step: the stepped micro-tile address decode. Left out
+    # of the hash while False.
+    regt_addr_step: bool = False
+    # wgrad wmma_atomic_pair: the paired-lane WMMA split-K atomic epilogue.
+    # Left out of the hash while False.
+    wmma_atomic_pair: bool = False
+    # wgrad x_run: the X vector spans the (x, c) filter-row run. Left out
+    # of the hash while False.
+    x_run: bool = False
     # dgrad (DgradConvSpec.patch): a patch embedding as one GEMM over the
     # filter's (y, x, c). Changes the store and the problems served (see
     # identity_supports_problem). fwd (ImplicitGemmConvSpec.patch): the
@@ -279,8 +297,18 @@ class KernelIdentity:
             del fields["prefetch_addr"]
         if not fields["prefetch_global_regs"]:
             del fields["prefetch_global_regs"]
+        if not fields["regt_prefetch"]:
+            del fields["regt_prefetch"]
         if not fields["uniform_k_decode"]:
             del fields["uniform_k_decode"]
+        if not fields["reg_transpose"]:
+            del fields["reg_transpose"]
+        if not fields["regt_addr_step"]:
+            del fields["regt_addr_step"]
+        if not fields["wmma_atomic_pair"]:
+            del fields["wmma_atomic_pair"]
+        if not fields["x_run"]:
+            del fields["x_run"]
         if not fields["patch"]:
             del fields["patch"]
         if not fields["dtl"]:
@@ -575,6 +603,14 @@ def identity_supports_problem(
         extents = ((kpg, "kpg"), (cpg, "cpg"), (cpg, "cpg"))
     else:
         extents = ((cpg, "cpg"), (cpg, "cpg"), (kpg, "kpg"))
+    if identity.x_run:
+        # wgrad x_run: X loads along the (x, c) run of one filter row.
+        from kernels.common.conv_implicit_gemm_wgrad import wgrad_x_run_problem_reason
+
+        why = wgrad_x_run_problem_reason(problem)
+        if why:
+            return False, why
+        extents = (extents[0], (int(problem.X) * cpg, "X*cpg"), extents[2])
     if identity.patch and identity.direction == "fwd":
         # The width-folded patch GEMM: X along C (one filter row), W along
         # its whole Y*C row, Y along kpg.
@@ -682,6 +718,11 @@ def identity_supports_problem(
     # 16-bit dW that is a packed <2 x dtype> atomic, which needs an even
     # dW row (wg_N = [Z*]Y*X*cpg) and store width; on an odd row it
     # misaddresses silently. Ask the same predicate the spec validator uses.
+    # ``hasattr(problem, "Y")`` is a defensive guard; for implicit wgrad
+    # (``not is_direct``) the only problem type is ``ConvProblem``, which
+    # always has ``Y``. Auto-degree (``split_k==-1``) is resolved to a
+    # concrete degree before building, so an identity always has split_k > 1
+    # for any split-K binary.
     if (
         identity.direction == "wgrad"
         and not identity.is_direct
@@ -869,6 +910,7 @@ IDENTITY_CAPABILITY_FIELDS = (
     "is_3d",
     "is_pointwise",
     "grouped",
+    "x_run",
     "patch",
     "group_merge",
     "tile_m",

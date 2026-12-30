@@ -624,6 +624,8 @@ def _spec_raw(idx: int):
         return _patch_spec(idx)
     if 110 <= idx <= 120:
         return _out_nchw_spec(idx)
+    if idx in _RDNA4_CFGS:
+        return _rdna4_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1181,6 +1183,38 @@ def _out_nchw_spec(idx: int):
     }[idx]
     base.update(kw)
     return ImplicitGemmConvSpec(**base), "gfx950"
+
+
+# The RDNA4 forward knobs (gfx1201 WMMA 16x16x16, wave32). Base: a 64x64x32
+# tile over 2x2 waves, mem pipeline, cshuffle epilogue, on _RDNA4 (cpg 64, a
+# multiple of every tile_k below). Keep in lockstep with make_cfg_rdna4() in
+# conv_implicit_gemm_emit.c.
+#   121: tile_k 128 (the RDNA4 tile_k axis), fp16
+#   122: config 121 in bf16
+_RDNA4 = dict(N=2, Hi=14, Wi=14, C=64, K=128, fy=3, fx=3, pH=1, pW=1)
+_BF16 = ConvDataSpec("bf16", "bf16", "bf16")
+_RDNA4_CFGS = {
+    121: (_RDNA4, dict(tile_k=128), "gfx1201"),
+    122: (_RDNA4, dict(tile_k=128, data=_BF16), "gfx1201"),
+}
+
+
+def _rdna4_spec(idx: int):
+    base = dict(
+        tile_m=64,
+        tile_n=64,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=16,
+        wave_size=32,
+        pipeline="mem",
+        epilogue="cshuffle",
+    )
+    prob, kw, arch = _RDNA4_CFGS[idx]
+    return ImplicitGemmConvSpec(problem=_cp(**prob), **dict(base, **kw)), arch
 
 
 def main() -> int:

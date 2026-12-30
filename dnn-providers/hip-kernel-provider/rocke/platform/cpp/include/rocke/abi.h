@@ -267,8 +267,11 @@ extern "C" {
  *     m_major_vec and m_major_x at its end (after no_alias), which changes
  *     their sizes.
  * 41: rocke_direct_nchw_dgrad_spec_t gained tap_gemm, tg_ng and tg_kchunks at
- *     its end (after w_kcyx), which changes its size. */
-#define ROCKE_ABI_VERSION 41
+ *     its end (after w_kcyx), which changes its size.
+ * 42: rocke_implicit_gemm_conv_wgrad_spec_t gained the register-transpose
+ *     fields (reg_transpose onward) at its end (after ws_store), which changes
+ *     its size. */
+#define ROCKE_ABI_VERSION 42
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
