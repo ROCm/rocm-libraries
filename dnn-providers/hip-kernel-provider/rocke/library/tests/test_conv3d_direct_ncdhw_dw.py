@@ -132,9 +132,10 @@ def test_model_matches_reference(direction, stride, dhw):
     )
 
 
+@pytest.mark.parametrize("prefetch", [False, True])
 @pytest.mark.parametrize("split_z", [False, True])
 @pytest.mark.parametrize("stride", [(1, 1, 1), (2, 2, 2)])
-def test_wgrad_model_matches_reference(stride, split_z):
+def test_wgrad_model_matches_reference(stride, split_z, prefetch):
     # One work unit (the model's loop runs at most once).
     p = dw3.Conv3dDwProblem(2, 3, *(3 * s for s in stride), stride=stride)
     _check(
@@ -149,17 +150,19 @@ def test_wgrad_model_matches_reference(stride, split_z):
             vec=4,
             planes=2,
             split_z=split_z,
+            prefetch=prefetch,
         )
     )
 
 
 def _packaged():
     for d in ("fwd", "dgrad", "wgrad"):
-        path = f"gfx950_conv_{d}_aot/gfx950_conv_{d}_aot_ncdhw_dw_fp16.kdp.json"
-        for kernel in json.loads((_DESCRIPTORS / path).read_text())[
-            "kernelDescriptors"
-        ]:
-            yield d, kernel
+        for name in ("ncdhw_dw_fp16", "ncdhw_dw_v2_fp16"):
+            path = _DESCRIPTORS / f"gfx950_conv_{d}_aot/gfx950_conv_{d}_aot_{name}.kdp.json"
+            if not path.exists():
+                continue
+            for kernel in json.loads(path.read_text())["kernelDescriptors"]:
+                yield d, kernel
 
 
 def test_packaged_instances():
@@ -193,6 +196,7 @@ def test_refusals():
     p = dw3.Conv3dDwProblem(1, 4, 8, 8, 8)
     for kw, why in (
         (dict(split_z=True), "split_z"),
+        (dict(prefetch=True), "prefetch"),
         (dict(vec=2), "vec"),
         (dict(planes=5, tile_w=8, tile_h=2), "whole wave64"),
         (dict(planes=8), "too many threads"),

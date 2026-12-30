@@ -166,6 +166,9 @@ class DirectNcdhwDwSpec:
     planes: int = 1
     #: wgrad: one workgroup per (channel, depth tap) instead of per channel.
     split_z: bool = False
+    #: wgrad: issue the next unit's global loads before computing the current
+    #: one (registers), store them to LDS after the compute.
+    prefetch: bool = False
     wave_size: int = 64
     name: str = field(default="conv3d_direct_ncdhw_dw")
 
@@ -287,6 +290,7 @@ class DirectNcdhwDwSpec:
             f"d{self.deps}r{self.rows}v{self.vec}",
             f"pl{self.planes}",
             "sz" if self.split_z else "",
+            "pf" if self.prefetch else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -304,6 +308,8 @@ class DirectNcdhwDwSpec:
             raise ValueError("empty tensor")
         if self.split_z and self.direction != "wgrad":
             raise ValueError("split_z is a wgrad knob")
+        if self.prefetch and self.direction != "wgrad":
+            raise ValueError("prefetch is a wgrad knob")
         if min(self.tile_d, self.tile_h, self.tile_w, self.planes) < 1:
             raise ValueError("tiles and planes must be >= 1")
         if self.deps not in (1, 2, 4) or self.rows not in (1, 2, 4):
@@ -463,6 +469,43 @@ class _Body:
             v = _scalar_load(b, self.dtype, rsrc, self.masked_off(ok, elem), self.c0)
             b.smem_store_vN(self.x_lds, [self.c0, idx], b.cast_to_f32(v), 1)
 
+    def stage_loads(self, rsrc: Value, org, ext, volume):
+        """The loads of :meth:`stage` without the LDS stores: ``(idx, value)``."""
+        b, s, k = self.b, self.s, self.k
+        wd, wh, ww = s.win
+        T, rs = s.threads_per_block, s.row_stride
+        rows = s.planes * wd * wh
+        tasks = rows * ww
+        dump = k(s.lds_x_elems - _V)
+        out = []
+        for i in range(ceil_div(tasks, T)):
+            e = b.add(self.tid, k(i * T)) if i else self.tid
+            row = b.div(e, k(ww))
+            x = b.sub(e, b.mul(row, k(ww)))
+            pz = b.div(row, k(wh))
+            y = b.sub(row, b.mul(pz, k(wh)))
+            pj = b.div(pz, k(wd))
+            z = b.sub(pz, b.mul(pj, k(wd)))
+            g, ok = volume(pj)
+            iz = b.add(org[0], b.mul(z, k(s.win_z_step)))
+            iy, ix = b.add(org[1], y), b.add(org[2], x)
+            for v, hi in zip((iz, iy, ix), ext):
+                ok = b.land(ok, self.in_range(v, hi))
+            idx = b.add(b.mul(row, k(rs)), x)
+            if (i + 1) * T > tasks:
+                live = b.cmp_lt(e, k(tasks))
+                ok = b.land(ok, live)
+                idx = b.select(live, idx, dump)
+            elem = b.add(b.mul(b.add(b.mul(g, ext[0]), iz), ext[1]), iy)
+            elem = b.add(b.mul(elem, ext[2]), ix)
+            v = _scalar_load(b, self.dtype, rsrc, self.masked_off(ok, elem), self.c0)
+            out.append((idx, v))
+        return out
+
+    def stage_stores(self, loaded) -> None:
+        for idx, v in loaded:
+            self.b.smem_store_vN(self.x_lds, [self.c0, idx], self.b.cast_to_f32(v), 1)
+
     def thread_base(self) -> Value:
         """LDS element of the first window value the thread reads."""
         b, s, k = self.b, self.s, self.k
@@ -603,16 +646,9 @@ class _Body:
             n_units = b.mul(n_units, self.n_tiles(e, a.tile))
         base = self.thread_base()
         zero = b.const_f32(0.0)
-        loop = b.scf_for_iter(
-            self.c0,
-            n_units,
-            k(1),
-            [(f"dwa{t}", zero) for t in range(KK)],
-            iv_name="dwu",
-            elide_trailing_barrier=False,
-        )
-        with loop as (u, acc_in):
-            acc = list(acc_in)
+
+        def unit(u: Value):
+            """Window origin, dY offsets and volume of work unit ``u``."""
             ng, tiles = self.split_tiles(u, self.o_dhw)
             org, win = self.tile_origin(tiles)
             if kz is not None:
@@ -623,17 +659,18 @@ class _Body:
                 n = b.add(n0, pj)
                 return b.add(b.mul(n, C), c), b.cmp_lt(n, N)
 
-            # The previous unit's window reads are done before it is replaced.
-            b.sync()
-            self.stage(self.bb, win, self.i_dhw, volume)
+            return org, win, volume
+
+        def dy_loads(org, volume):
             g, gok = volume(self.tp)
-            dy = {
+            return {
                 (i, j, q): b.cast_to_f32(
                     _scalar_load(b, self.dtype, self.a, off, self.c0)
                 )
                 for i, j, q, off in self.outputs(org, self.o_dhw, g, gok)
             }
-            b.sync()
+
+        def compute(acc, dy):
             for lz, ly, seg in self.window_rows(base):
                 for i in range(s.deps):
                     for tz in s.z_taps_at(i, lz):
@@ -645,8 +682,56 @@ class _Body:
                                     for q in range(s.vec):
                                         v = b.fma(dy[i, j, q], seg[ax.pos(q, tx)], v)
                                     acc[t] = v
-            b.scf_yield(*acc)
-        acc = list(loop.results)
+
+        if s.prefetch:
+            org0, win0, vol0 = unit(self.c0)
+            self.stage(self.bb, win0, self.i_dhw, vol0)
+            dy0 = dy_loads(org0, vol0)
+            b.sync()
+            dkeys = list(dy0)
+            loop = b.scf_for_iter(
+                self.c0,
+                n_units,
+                k(1),
+                [(f"dwa{t}", zero) for t in range(KK)]
+                + [(f"dwy{n}", dy0[key]) for n, key in enumerate(dkeys)],
+                iv_name="dwu",
+                elide_trailing_barrier=False,
+            )
+            with loop as (u, state):
+                acc = list(state[:KK])
+                dy = {key: state[KK + n] for n, key in enumerate(dkeys)}
+                # The next unit's loads are in flight during the compute; past
+                # the last unit its volume index is out of range (masked).
+                org1, win1, vol1 = unit(b.add(u, k(1)))
+                nxt = self.stage_loads(self.bb, win1, self.i_dhw, vol1)
+                dy1 = dy_loads(org1, vol1)
+                compute(acc, dy)
+                b.sync()
+                self.stage_stores(nxt)
+                b.sync()
+                b.scf_yield(*acc, *[dy1[key] for key in dkeys])
+            acc = list(loop.results[:KK])
+        else:
+            loop = b.scf_for_iter(
+                self.c0,
+                n_units,
+                k(1),
+                [(f"dwa{t}", zero) for t in range(KK)],
+                iv_name="dwu",
+                elide_trailing_barrier=False,
+            )
+            with loop as (u, acc_in):
+                acc = list(acc_in)
+                org, win, volume = unit(u)
+                # The previous unit's window reads are done before it is replaced.
+                b.sync()
+                self.stage(self.bb, win, self.i_dhw, volume)
+                dy = dy_loads(org, volume)
+                b.sync()
+                compute(acc, dy)
+                b.scf_yield(*acc)
+            acc = list(loop.results)
 
         # ---- reduce the workgroup's threads, store dW in the storage type -----
         for m in (1, 2, 4, 8, 16):

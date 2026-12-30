@@ -6,7 +6,7 @@ One instance is one :class:`~kernels.common.conv3d_direct_ncdhw_dw.DirectNcdhwDw
 without its problem extents (which the kernel reads as kernargs). Its
 ``instance_id`` holds everything the build and the engine's launch read::
 
-    conv3d_dw-<dir>-<dtype>-f3x3x3-s1x1x1-p1x1x1-t<D>x<H>x<W>-b<d>x<r>x<v>-pl<P>[-sz]
+    conv3d_dw-<dir>-<dtype>-f3x3x3-s1x1x1-p1x1x1-t<D>x<H>x<W>-b<d>x<r>x<v>-pl<P>[-sz][-pf]
 
 ``ConvDw3dGeometry.hpp`` parses the same string.
 """
@@ -28,7 +28,7 @@ _ARCH = "gfx950"
 _ID = re.compile(
     r"conv3d_dw-(fwd|dgrad|wgrad)-(fp16|bf16)"
     r"-f(\d+)x(\d+)x(\d+)-s(\d+)x(\d+)x(\d+)-p(\d+)x(\d+)x(\d+)"
-    r"-t(\d+)x(\d+)x(\d+)-b(\d+)x(\d+)x(\d+)-pl(\d+)(-sz)?"
+    r"-t(\d+)x(\d+)x(\d+)-b(\d+)x(\d+)x(\d+)-pl(\d+)(-sz)?(-pf)?"
 )
 
 
@@ -61,6 +61,7 @@ class Gfx950Conv3dDwAotSpec:
             vec=v[14],
             planes=v[15],
             split_z=m.group(19) is not None,
+            prefetch=m.group(20) is not None,
             wave_size=self.wave_size,
         )
 
@@ -77,6 +78,7 @@ def conv3d_dw_instance_id(spec: DirectNcdhwDwSpec) -> str:
         f"-t{spec.tile_d}x{spec.tile_h}x{spec.tile_w}"
         f"-b{spec.deps}x{spec.rows}x{spec.vec}-pl{spec.planes}"
         + ("-sz" if spec.split_z else "")
+        + ("-pf" if spec.prefetch else "")
     )
 
 
