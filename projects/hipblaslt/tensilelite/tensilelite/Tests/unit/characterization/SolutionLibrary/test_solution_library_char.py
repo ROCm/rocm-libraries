@@ -544,6 +544,29 @@ def test_from_state_lazy_all_suffix_toggles(monkeypatch):
         assert frag in name, frag
 
 
+def test_from_state_lazy_fused_a2a_mode_suffix(monkeypatch):
+    origData = {
+        "ProblemType": {},
+        "ArchitectureName": "fallback",
+        "CUCount": 0,
+        "LibraryType": "FreeSize",
+        "Library": {"table": [0, 1]},
+    }
+    names = {}
+    for mode in ("Disabled", "A2AGemm", "GemmA2A"):
+        problemType = _LazyProblemType()
+        problemType.fusedA2A = mode
+        monkeypatch.setattr(
+            M.Contractions.ProblemType, "FromOriginalState", staticmethod(lambda d: problemType)
+        )
+        rv, _ = M.MasterSolutionLibrary.FromOriginalState(
+            origData, [0, 1], False, False, False, None, {}, True, solutionClass=_FakeSolClass
+        )
+        names[mode] = next(iter(rv.lazyLibraries))
+    assert names["A2AGemm"] == names["Disabled"].replace("_PS", "_A2AGemm_PS")
+    assert names["GemmA2A"] == names["Disabled"].replace("_PS", "_GemmA2A_PS")
+
+
 def test_from_state_lazy_placeholder_recursion(monkeypatch):
     monkeypatch.setattr(
         M.Contractions.ProblemType, "FromOriginalState", staticmethod(lambda d: _LazyProblemType())

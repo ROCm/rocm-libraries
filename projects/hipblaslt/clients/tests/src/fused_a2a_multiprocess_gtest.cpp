@@ -105,6 +105,19 @@ namespace
     {
         Arguments arg;
         arg.init();
+        const char* transA = std::getenv("A2A_TRANS_A");
+        arg.transA         = transA != nullptr && transA[0] == 'N' ? 'N' : 'T';
+        arg.norm_check     = 1;
+        if(collective == Collective::GemmA2A && arg.transA == 'N')
+        {
+            // The A2AGemm problem below with M and K swapped; every feature is exchanged.
+            arg.M[0]       = a2a_gemm_bound_for_world(env.world);
+            arg.N[0]       = kA2AGemmTokens;
+            arg.K[0]       = kA2AGemmFeatures;
+            arg.a2a_extent = arg.M[0];
+            arg.a2a_world  = uint8_t(env.world);
+            return arg;
+        }
         if(collective == Collective::A2AGemm)
         {
             arg.M[0]       = kA2AGemmFeatures;
@@ -113,7 +126,6 @@ namespace
             arg.a2a_extent = arg.K[0];
             arg.a2a_world  = uint8_t(env.world);
             arg.beta       = 2.0;
-            arg.norm_check = 1;
             return arg;
         }
 
@@ -272,7 +284,7 @@ namespace hipblaslt_bench
             launch(int64_t(i));
 
             const bool synced          = hipStreamSynchronize(res.stream) == hipSuccess;
-            const bool landedCorrectly = check_recv(env, arg, res, i, gold, landed);
+            const bool landedCorrectly = gemm_a2a_check(env, arg, res, i, gold, landed);
             const bool ok              = cleared && sliced && synced && landedCorrectly
                             && lastStatus == HIPBLAS_STATUS_SUCCESS;
             if(!ok)
@@ -440,6 +452,11 @@ class FusedA2AMultiProcess_multi_gpu
 {
 };
 
+class FusedA2ANonTransposedA_multi_gpu
+    : public ::testing::TestWithParam<std::tuple<Collective, uint32_t>>
+{
+};
+
 class FusedA2AStagingKeep_multi_gpu
     : public ::testing::TestWithParam<std::tuple<uint32_t, A2AGemmShape>>
 {
@@ -492,6 +509,13 @@ TEST_P(FusedA2AMultiProcess_multi_gpu, ReusedChannelsStayCorrect)
 {
     expect_ranks_pass(std::get<1>(GetParam()),
                       {{"A2A_COLLECTIVE", collective_name(std::get<0>(GetParam()))}});
+}
+
+TEST_P(FusedA2ANonTransposedA_multi_gpu, ReusedChannelsStayCorrect)
+{
+    expect_ranks_pass(std::get<1>(GetParam()),
+                      {{"A2A_COLLECTIVE", collective_name(std::get<0>(GetParam()))},
+                       {"A2A_TRANS_A", "N"}});
 }
 
 TEST_P(FusedA2AStagingKeep_multi_gpu, StagingBufferHoldsTheGatheredB)
@@ -580,17 +604,26 @@ INSTANTIATE_TEST_SUITE_P(World,
                          ::testing::ValuesIn(kFusedWorlds),
                          kDeferredWorldName);
 
+std::string collective_world_name(const ::testing::TestParamInfo<std::tuple<Collective, uint32_t>>& info)
+{
+    const Collective c   = std::get<0>(info.param);
+    const char*      tag = c == Collective::GemmA2A   ? "GemmA2A"
+                           : c == Collective::A2AGemm ? "A2AGemm"
+                                                      : "Unknown";
+    return std::string(tag) + "_" + std::to_string(std::get<1>(info.param)) + "gpu";
+}
+
 INSTANTIATE_TEST_SUITE_P(
     World,
     FusedA2AMultiProcess_multi_gpu,
     ::testing::Combine(::testing::ValuesIn(kFusedCollectives), ::testing::ValuesIn(kFusedWorlds)),
-    [](const ::testing::TestParamInfo<std::tuple<Collective, uint32_t>>& info) {
-        const Collective c   = std::get<0>(info.param);
-        const char*      tag = c == Collective::GemmA2A   ? "GemmA2A"
-                               : c == Collective::A2AGemm ? "A2AGemm"
-                                                          : "Unknown";
-        return std::string(tag) + "_" + std::to_string(std::get<1>(info.param)) + "gpu";
-    });
+    collective_world_name);
+
+INSTANTIATE_TEST_SUITE_P(
+    World,
+    FusedA2ANonTransposedA_multi_gpu,
+    ::testing::Combine(::testing::ValuesIn(kFusedCollectives), ::testing::ValuesIn(kFusedWorlds)),
+    collective_world_name);
 
 INSTANTIATE_TEST_SUITE_P(
     World,

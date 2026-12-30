@@ -77,6 +77,19 @@ namespace
         EXPECT_EQ(returned, 1) << "no GemmA2A solution for the BF16 TN problem";
     }
 
+    TEST_F(FusedA2ADispatch_pre_checkin, Gfx950DeviceLibraryHasTheGemmA2AKernelForNN)
+    {
+        if(!fusedKernelsRequired())
+            GTEST_SKIP() << "needs gfx950 and a device library built from all the logic files";
+        registerOneRank();
+        completeAndAttach();
+        makeD();
+
+        int returned = 0;
+        ASSERT_EQ(heuristic(nullptr, &returned), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(returned, 1) << "no GemmA2A solution for the BF16 NN problem";
+    }
+
     TEST_F(FusedA2ADispatch_pre_checkin, ForcedRocRollerKeepsTheFusedSolution)
     {
         transposeA();
@@ -440,6 +453,25 @@ namespace
 
         hipblasLtMatmulAlgo_t algo;
         EXPECT_TRUE(firstAlgo(algo)) << "no A2AGemm solution for the BF16 TN problem";
+    }
+
+    TEST_F(FusedA2APrologueDispatch_pre_checkin, Gfx950DeviceLibraryHasTheA2AGemmKernelForNN)
+    {
+        if(!fusedKernelsRequired())
+            GTEST_SKIP() << "needs gfx950 and a device library built from all the logic files";
+        const hipblasOperation_t opA = HIPBLAS_OP_N;
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutDestroy(Adesc), HIPBLAS_STATUS_SUCCESS);
+        Adesc = nullptr;
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&Adesc, HIP_R_16BF, kM, kK, kM),
+                  HIPBLAS_STATUS_SUCCESS);
+        registerOneRank();
+        completeAndAttach();
+
+        hipblasLtMatmulAlgo_t algo;
+        EXPECT_TRUE(firstAlgo(algo)) << "no A2AGemm solution for the BF16 NN problem";
     }
 
     TEST_F(FusedA2APrologueDispatch_pre_checkin, IsAlgoSupportedRejectsQueuesThatDoNotMatchWorld)

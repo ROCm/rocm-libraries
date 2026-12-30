@@ -625,6 +625,8 @@ class MasterSolutionLibrary:
                     placeholderName += '_UA'
                 if getattr(problemType, 'useGateResidual', False):
                     placeholderName += '_GateRes'
+                if getattr(problemType, 'fusedA2A', 'Disabled') != 'Disabled':
+                    placeholderName += '_' + problemType.fusedA2A
             return library, placeholderName
 
         # end library creation functions
