@@ -611,6 +611,21 @@ namespace rocalution
         {
             in.read((char*)this->vec_, sizeof(ValueType) * n);
         }
+        else if constexpr(std::is_same_v<ValueType, std::complex<double>>)
+        {
+            in.read((char*)this->vec_, sizeof(ValueType) * n);
+        }
+        else if constexpr(std::is_same_v<ValueType, std::complex<float>>)
+        {
+            std::vector<std::complex<double>> tmp(n);
+
+            in.read((char*)tmp.data(), sizeof(std::complex<double>) * n);
+
+            for(int64_t i = 0; i < n; ++i)
+            {
+                this->vec_[i] = static_cast<ValueType>(tmp[i]);
+            }
+        }
         else
         {
             // LCOV_EXCL_START
@@ -678,7 +693,17 @@ namespace rocalution
         {
             out.write((char*)this->vec_, sizeof(ValueType) * this->size_);
         }
-        else // TODO complex
+        else if constexpr(std::is_same_v<ValueType, std::complex<double>>)
+        {
+            out.write((char*)this->vec_, sizeof(ValueType) * this->size_);
+        }
+        else if constexpr(std::is_same_v<ValueType, std::complex<float>>)
+        {
+            std::vector<std::complex<double>> tmp(this->vec_, this->vec_ + this->size_);
+
+            out.write((char*)tmp.data(), sizeof(std::complex<double>) * this->size_);
+        }
+        else
         {
             // LCOV_EXCL_START
             LOG_INFO("WriteFileBinary: filename=" << filename << "; internal error");

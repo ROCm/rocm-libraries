@@ -1338,15 +1338,18 @@ class host_vector_binary_files : public TypedVectorTest<P>
 {
 };
 
-using BinaryFileTypes = testing::Types<float, double, int, int64_t>;
+using BinaryFileTypes
+    = concat_types<testing::Types<float, double, int, int64_t>, ComplexTypes>::type;
 TYPED_TEST_SUITE(host_vector_binary_files, HostOnly<BinaryFileTypes>, TypedName);
 
 // A header line, the version as int, the size as int64_t and the entries, as
-// double for float vectors
+// double or complex double for float and complex float vectors
 TYPED_TEST(host_vector_binary_files, binary_files_round_trip_and_store_float_as_double)
 {
     using T      = typename TypeParam::value_type;
-    using Stored = std::conditional_t<std::is_floating_point_v<T>, double, T>;
+    using Stored = std::conditional_t<std::is_floating_point_v<T>,
+                                      double,
+                                      std::conditional_t<is_complex_v<T>, cdouble, T>>;
 
     const std::string    file   = temp_file("bin");
     const std::string    header = "#rocALUTION binary vector file";

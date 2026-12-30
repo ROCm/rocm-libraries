@@ -89,8 +89,9 @@ namespace
     using PowerTypes
         = Concat<WithBackends<Concat<testing::Types<float, double, int64_t>, ComplexTypes>>,
                  HostOnly<testing::Types<int>>>;
-    using SortTypes       = WithBackends<testing::Types<float, double, int, int64_t, bool>>;
-    using BinaryFileTypes = WithBackends<testing::Types<float, double, int, int64_t>>;
+    using SortTypes = WithBackends<testing::Types<float, double, int, int64_t, bool>>;
+    using BinaryFileTypes
+        = WithBackends<Concat<testing::Types<float, double, int, int64_t>, ComplexTypes>>;
 }
 
 template <typename P>
@@ -1063,7 +1064,8 @@ TYPED_TEST(local_vector_random_integers, uniform_integers_cover_the_range)
     EXPECT_EQ(std::unique(values.begin(), values.end()) - values.begin(), 11);
 }
 
-// Binary files, which store float as double and have no complex and bool version
+// Binary files, which store float as double and complex float as complex double,
+// and have no bool version
 
 template <typename P>
 class local_vector_binary_files : public LocalVectorTest<P>
