@@ -37,6 +37,31 @@
 
 namespace rocsparse
 {
+    // beta * y[row] + sum(gamma_i * z_i[row]), without reading y when beta is zero
+    template <typename I, typename Y, typename Z, typename T>
+    ROCSPARSE_DEVICE_ILF T scaled_y_plus_extras(I               row,
+                                                T               beta,
+                                                const Y*        y,
+                                                rocsparse_int   num_extra,
+                                                const T*        gamma_device_array,
+                                                const Z* const* z_arrays)
+    {
+        T sum = static_cast<T>(0);
+        if(beta != static_cast<T>(0))
+        {
+            sum = rocsparse::fma<T>(beta, y[row], sum);
+        }
+        for(rocsparse_int i = 0; i < num_extra; ++i)
+        {
+            T gamma = gamma_device_array[i];
+            if(gamma != static_cast<T>(0))
+            {
+                sum = rocsparse::fma<T>(gamma, rocsparse::nontemporal_load(z_arrays[i] + row), sum);
+            }
+        }
+        return sum;
+    }
+
     template <uint32_t BLOCKSIZE,
               uint32_t WF_SIZE,
               typename I,
@@ -71,28 +96,15 @@ namespace rocsparse
         const J gid = hipBlockIdx_x * BLOCKSIZE + hipThreadIdx_x;
         const J nwf = hipGridDim_x * (BLOCKSIZE / WF_SIZE);
 
-        // With alpha zero, write y = beta * y without reading A or x
+        // With alpha zero, write y = beta * y + sum(gamma_i * z_i) without reading A or x
         if(alpha == static_cast<T>(0))
         {
             for(J row = gid / WF_SIZE; row < m; row += nwf)
             {
                 if(lid == WF_SIZE - 1)
                 {
-                    T sum = static_cast<T>(0);
-                    if(beta != static_cast<T>(0))
-                    {
-                        sum = rocsparse::fma<T>(beta, y[row], sum);
-                    }
-                    for(rocsparse_int i = 0; i < num_extra; ++i)
-                    {
-                        T gamma = gamma_device_array[i];
-                        if(gamma != static_cast<T>(0))
-                        {
-                            sum = rocsparse::fma<T>(
-                                gamma, rocsparse::nontemporal_load(z_arrays[i] + row), sum);
-                        }
-                    }
-                    y[row] = sum;
+                    y[row] = rocsparse::scaled_y_plus_extras(
+                        row, beta, y, num_extra, gamma_device_array, z_arrays);
                 }
             }
             return;
@@ -321,47 +333,22 @@ namespace rocsparse
         // Get the workgroup within this long row ID
         const J wg = wg_ids[gid];
 
-        // With alpha zero, write y = beta * y without reading A or x
+        // With alpha zero, write y = beta * y + sum(gamma_i * z_i) without reading A or x.
+        // No workgroup waits here, so the long-row flags are left untouched and stay equal.
         if(alpha == static_cast<T>(0))
         {
-            const auto scaled_y = [&](I r) {
-                T sum = static_cast<T>(0);
-                if(beta != static_cast<T>(0))
-                {
-                    sum = rocsparse::fma<T>(beta, y[r], sum);
-                }
-                for(rocsparse_int i = 0; i < num_extra; ++i)
-                {
-                    T gamma = gamma_device_array[i];
-                    if(gamma != static_cast<T>(0))
-                    {
-                        sum = rocsparse::fma<T>(
-                            gamma, rocsparse::nontemporal_load(z_arrays[i] + r), sum);
-                    }
-                }
-                return sum;
-            };
-
             if(num_rows > ROWS_FOR_VECTOR || (num_rows >= 1 && !wg))
             {
                 for(I r = row + lid; r < stop_row; r += WG_SIZE)
                 {
-                    y[r] = scaled_y(r);
+                    y[r] = rocsparse::scaled_y_plus_extras(
+                        r, beta, y, num_extra, gamma_device_array, z_arrays);
                 }
             }
-            else if(lid == 0)
+            else if(lid == 0 && wg == 0)
             {
-                // Keep the long-row flags in step with the protocol below
-                const J first_wg_in_row = gid - wg;
-                if(gid == first_wg_in_row)
-                {
-                    y[row] = scaled_y(row);
-                    atomicXor(&wg_flags[first_wg_in_row], 1U);
-                }
-                else
-                {
-                    wg_flags[gid] ^= 1U;
-                }
+                y[row] = rocsparse::scaled_y_plus_extras(
+                    row, beta, y, num_extra, gamma_device_array, z_arrays);
             }
             return;
         }
@@ -1350,6 +1337,18 @@ namespace rocsparse
             const J wg      = gid % num_wgs_per_row;
             const J row     = rows_bins[bin_start + row_idx];
 
+            // With alpha zero, write y = beta * y + sum(gamma_i * z_i) without reading A or x.
+            // No workgroup waits here, and the host clears wg_flags before every launch.
+            if(alpha == static_cast<T>(0))
+            {
+                if(wg == 0 && lid == 0)
+                {
+                    y[row] = rocsparse::scaled_y_plus_extras(
+                        row, beta, y, num_extra, gamma_device_array, z_arrays);
+                }
+                return;
+            }
+
             // wg_flags contains the flag bits used so that the multiple WGs calculating a long row can
             // know when the first workgroup for that row has finished initializing the output
             // value. While this bit is the same as the first workgroup's flag bit, this
@@ -1413,14 +1412,11 @@ namespace rocsparse
             // Load in a bunch of partial results into your register space, rather than LDS (no
             // contention)
             // Then dump the partially reduced answers into the LDS for inter-work-item reduction.
-            if(alpha != static_cast<T>(0))
+            for(I j = vecStart + lid; j < vecEnd; j += BLOCKSIZE)
             {
-                for(I j = vecStart + lid; j < vecEnd; j += BLOCKSIZE)
-                {
-                    temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
-                                                 x[csr_col_ind[j] - idx_base],
-                                                 temp_sum);
-                }
+                temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
+                                             x[csr_col_ind[j] - idx_base],
+                                             temp_sum);
             }
 
             partialSums[lid] = temp_sum;

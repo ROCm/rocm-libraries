@@ -97,12 +97,17 @@ namespace
     }
 
     // Empty, short, medium and long rows, so that one matrix reaches every kernel of
-    // the adaptive and LRB algorithms.
+    // the adaptive and LRB algorithms. Rows 1500 and 2500 span two and three
+    // workgroups of the adaptive long-row kernel.
     template <typename T>
     host_csr<T> rows_matrix()
     {
-        return make_csr_by_length<T>(3000, 6007, 0, [](int32_t i) {
-            return i % 11 == 0 ? 0 : i == 1500 ? 4500 : i % 97 == 5 ? 700 : 1 + i % 61;
+        return make_csr_by_length<T>(3000, 7019, 0, [](int32_t i) {
+            return i % 11 == 0   ? 0
+                   : i == 1500   ? 4500
+                   : i == 2500   ? 7000
+                   : i % 97 == 5 ? 700
+                                 : 1 + i % 61;
         });
     }
 
@@ -131,6 +136,78 @@ namespace
             rocsparse_spmat_set_attribute(mat, rocsparse_spmat_matrix_type, &type, sizeof(type)),
             rocsparse_status_success);
         spmv<T>(handle, alg, mat, A.m, A.n);
+    }
+
+    const rocsparse_spmv_alg csr_algs[] = {rocsparse_spmv_alg_csr_rowsplit,
+                                           rocsparse_spmv_alg_csr_adaptive,
+                                           rocsparse_spmv_alg_csr_lrb,
+                                           rocsparse_spmv_alg_csr_nnzsplit};
+
+    // NaN and Inf must match exactly, finite values within two ulps.
+    void expect_values(const std::vector<float>& want, const std::vector<float>& got)
+    {
+        ASSERT_EQ(want.size(), got.size());
+        const float eps   = std::numeric_limits<float>::epsilon();
+        size_t      bad   = 0;
+        size_t      first = 0;
+        for(size_t i = 0; i < want.size(); ++i)
+        {
+            const bool ok = std::isnan(want[i]) ? std::isnan(got[i])
+                            : std::isinf(want[i])
+                                ? got[i] == want[i]
+                                : std::abs(got[i] - want[i]) <= 2 * eps * std::abs(want[i]);
+            if(!ok && bad++ == 0)
+                first = i;
+        }
+        EXPECT_EQ(bad, 0u) << "first at " << first << " want=" << want[first]
+                           << " got=" << got[first];
+    }
+
+    // A float CSR matrix on the device with its descriptor.
+    struct csr_on_device
+    {
+        device_csr<float> dA;
+        spmat_guard       mat;
+        explicit csr_on_device(const host_csr<float>& A)
+            : dA(A)
+        {
+            if(dA.ok())
+                (void)create_csr(mat, A, dA);
+        }
+    };
+
+    // One v2 spmv y = alpha * A * x + beta * y + gamma * z (analysis and compute),
+    // without the extra term when z is null. gamma is a host or device pointer
+    // like alpha.
+    void spmv_csr_once(rocsparse_handle      handle,
+                       rocsparse_spmv_alg    alg,
+                       rocsparse_spmat_descr A,
+                       int64_t               m,
+                       int64_t               n,
+                       const float*          x,
+                       const float*          alpha,
+                       const float*          beta,
+                       float*                y,
+                       const float*          gamma = nullptr,
+                       const float*          z     = nullptr)
+    {
+        dnvec_guard      vx, vy, vgamma, vz;
+        spmv_descr_guard descr;
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vx.d, n, const_cast<float*>(x), f32),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vy.d, m, y, f32), rocsparse_status_success);
+        ASSERT_EQ(set_basic_inputs(handle, descr, alg, op_n, f32, f32), rocsparse_status_success);
+        if(z)
+        {
+            ASSERT_EQ(rocsparse_create_dnvec_descr(&vgamma.d, 1, const_cast<float*>(gamma), f32),
+                      rocsparse_status_success);
+            ASSERT_EQ(rocsparse_create_dnvec_descr(&vz.d, m, const_cast<float*>(z), f32),
+                      rocsparse_status_success);
+            rocsparse_const_dnvec_descr zs[] = {vz.d};
+            ASSERT_EQ(rocsparse_spmv_set_extra(handle, descr, 1, vgamma.d, zs, nullptr),
+                      rocsparse_status_success);
+        }
+        run_v2_spmv(handle, descr, A, vx, vy, alpha, beta);
     }
 
     void spmm_csr(rocsparse_handle       handle,
@@ -180,14 +257,163 @@ namespace
     TEST_F(AlphaZeroDevice, spmv_csr)
     {
         const host_csr<float> A = rows_matrix<float>();
-        for(const auto alg : {rocsparse_spmv_alg_csr_rowsplit,
-                              rocsparse_spmv_alg_csr_adaptive,
-                              rocsparse_spmv_alg_csr_lrb,
-                              rocsparse_spmv_alg_csr_nnzsplit})
+        for(const auto alg : csr_algs)
             spmv_csr(handle, alg, A);
         spmv_csr(handle, rocsparse_spmv_alg_csr_lrb, rows_matrix<rocsparse_float_complex>());
         spmv_csr<double, int64_t, int64_t>(
             handle, rocsparse_spmv_alg_csr_adaptive, rows_matrix<double>());
+    }
+
+    // beta and y0 for which y + (beta - 1) * y differs from beta * y, x holding NaN.
+    TEST_F(AlphaZeroDevice, spmv_csr_beta)
+    {
+        const host_csr<float> A = rows_matrix<float>();
+        csr_on_device         dev(A);
+        device_vector<float>  dx(nan_vector<float>(A.n));
+        ASSERT_TRUE(dev.mat.d && dx.ptr);
+        const float                   inf = std::numeric_limits<float>::infinity();
+        const float                   nan = std::numeric_limits<float>::quiet_NaN();
+        const std::pair<float, float> cases[]
+            = {{0.0f, nan}, {0.5f, inf}, {-1.0f, inf}, {0.1f, 3.0f}, {2.0f, 3.0f}};
+        const float alpha = 0.0f;
+        for(const auto alg : csr_algs)
+            for(const auto& c : cases)
+                for(const bool device : {false, true})
+                {
+                    const float beta = c.first;
+                    SCOPED_TRACE(::testing::Message() << "alg=" << alg << " beta=" << beta << " y0="
+                                                      << c.second << " device=" << device);
+                    device_vector<float> dy(std::vector<float>(A.m, c.second));
+                    device_vector<float> dalpha(std::vector<float>(1, alpha)),
+                        dbeta(std::vector<float>(1, beta));
+                    ASSERT_TRUE(dy.ptr && dalpha.ptr && dbeta.ptr);
+                    scoped_pointer_mode mode(handle, device);
+                    spmv_csr_once(handle,
+                                  alg,
+                                  dev.mat,
+                                  A.m,
+                                  A.n,
+                                  dx,
+                                  device ? dalpha.ptr : &alpha,
+                                  device ? dbeta.ptr : &beta,
+                                  dy);
+                    if(::testing::Test::HasFatalFailure())
+                        return;
+                    expect_values(std::vector<float>(A.m, beta == 0.0f ? 0.0f : beta * c.second),
+                                  to_host(dy));
+                }
+    }
+
+    // alpha = 0 with an extra term gamma * z, x holding NaN.
+    TEST_F(AlphaZeroDevice, spmv_csr_extra)
+    {
+        const host_csr<float>    A = rows_matrix<float>();
+        csr_on_device            dev(A);
+        const std::vector<float> y0 = make_vector<float>(A.m, 9);
+        const std::vector<float> z  = make_vector<float>(A.m, 20);
+        device_vector<float>     dx(nan_vector<float>(A.n)), dz(z);
+        ASSERT_TRUE(dev.mat.d && dx.ptr && dz.ptr);
+        const float alpha = 0.0f, gamma = 1.5f;
+        for(const auto alg : csr_algs)
+            for(const float beta : {1.0f, 2.0f})
+                for(const bool device : {false, true})
+                {
+                    SCOPED_TRACE(::testing::Message()
+                                 << "alg=" << alg << " beta=" << beta << " device=" << device);
+                    device_vector<float> dy(y0), dalpha(std::vector<float>(1, alpha)),
+                        dbeta(std::vector<float>(1, beta)), dgamma(std::vector<float>(1, gamma));
+                    ASSERT_TRUE(dy.ptr && dalpha.ptr && dbeta.ptr && dgamma.ptr);
+                    scoped_pointer_mode mode(handle, device);
+                    spmv_csr_once(handle,
+                                  alg,
+                                  dev.mat,
+                                  A.m,
+                                  A.n,
+                                  dx,
+                                  device ? dalpha.ptr : &alpha,
+                                  device ? dbeta.ptr : &beta,
+                                  dy,
+                                  device ? dgamma.ptr : &gamma,
+                                  dz);
+                    if(::testing::Test::HasFatalFailure())
+                        return;
+                    std::vector<float> want(A.m);
+                    for(int32_t i = 0; i < A.m; ++i)
+                        want[i] = beta * y0[i] + gamma * z[i];
+                    expect_values(want, to_host(dy));
+                }
+    }
+
+    // One analysis, then a compute with alpha = 0 followed by one with alpha = 1, so
+    // the long-row flags left by the first call must still be valid for the second.
+    TEST_F(AlphaZeroDevice, spmv_csr_reuse_analysis)
+    {
+        const host_csr<float>    A = rows_matrix<float>();
+        csr_on_device            dev(A);
+        const std::vector<float> x  = make_vector<float>(A.n, 2);
+        const std::vector<float> y0 = make_vector<float>(A.m, 9);
+        device_vector<float>     dnan(nan_vector<float>(A.n)), dx(x);
+        ASSERT_TRUE(dev.mat.d && dnan.ptr && dx.ptr);
+        const float          zero = 0.0f, one = 1.0f, beta0 = 2.0f, beta1 = -0.5f;
+        device_vector<float> dzero(std::vector<float>(1, zero)), done(std::vector<float>(1, one)),
+            dbeta0(std::vector<float>(1, beta0)), dbeta1(std::vector<float>(1, beta1));
+        ASSERT_TRUE(dzero.ptr && done.ptr && dbeta0.ptr && dbeta1.ptr);
+        for(const auto alg : csr_algs)
+            for(const bool device : {false, true})
+            {
+                SCOPED_TRACE(::testing::Message() << "alg=" << alg << " device=" << device);
+                device_vector<float> dy(y0);
+                ASSERT_TRUE(dy.ptr);
+                scoped_pointer_mode mode(handle, device);
+                dnvec_guard         vx, vy;
+                spmv_descr_guard    descr;
+                ASSERT_EQ(rocsparse_create_dnvec_descr(&vx.d, A.n, dnan, f32),
+                          rocsparse_status_success);
+                ASSERT_EQ(rocsparse_create_dnvec_descr(&vy.d, A.m, dy, f32),
+                          rocsparse_status_success);
+                ASSERT_EQ(set_basic_inputs(handle, descr, alg, op_n, f32, f32),
+                          rocsparse_status_success);
+                const auto stage = [&](rocsparse_v2_spmv_stage st, const float* a, const float* b) {
+                    size_t bytes = 0;
+                    ASSERT_EQ(rocsparse_v2_spmv_buffer_size(
+                                  handle, descr, dev.mat, vx, vy, st, &bytes, nullptr),
+                              rocsparse_status_success);
+                    device_vector<char> dbuf(std::max<size_t>(bytes, 1));
+                    ASSERT_TRUE(dbuf.ptr);
+                    ASSERT_EQ(rocsparse_v2_spmv(handle,
+                                                descr,
+                                                a,
+                                                dev.mat,
+                                                vx,
+                                                b,
+                                                vy,
+                                                st,
+                                                bytes,
+                                                bytes ? dbuf.ptr : nullptr,
+                                                nullptr),
+                              rocsparse_status_success);
+                };
+                const float* a0 = device ? dzero.ptr : &zero;
+                const float* a1 = device ? done.ptr : &one;
+                const float* b0 = device ? dbeta0.ptr : &beta0;
+                const float* b1 = device ? dbeta1.ptr : &beta1;
+                stage(rocsparse_v2_spmv_stage_analysis, a0, b0);
+                stage(rocsparse_v2_spmv_stage_compute, a0, b0);
+                if(::testing::Test::HasFatalFailure())
+                    return;
+                std::vector<float> y1 = to_host(dy);
+                std::vector<float> want(y0);
+                for(auto& e : want)
+                    e = beta0 * e;
+                expect_values(want, y1);
+
+                ASSERT_EQ(rocsparse_dnvec_set_values(vx, dx), rocsparse_status_success);
+                stage(rocsparse_v2_spmv_stage_compute, a1, b1);
+                if(::testing::Test::HasFatalFailure())
+                    return;
+                EXPECT_TRUE(expect_near(
+                    csr_gemv<float>(A, op_n, one, x, beta1, y1), to_host(dy), "y after alpha = 1"));
+            }
     }
 
     TEST_F(AlphaZeroDevice, spmv_csr_symmetric)
