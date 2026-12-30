@@ -424,14 +424,14 @@ def test_mxs_interleave_extra_vgpr_named_only_when_true(make_state):
     assert "MXSVIEV1" in N.getSolutionNameMin(make_state(MXScaleVgprInterleaveExtraVgpr=True), splitGSU=False).split("_")
 
 
-def test_workgroup_mapping_xcc_key_folds_fixed_but_preserves_auto(make_state):
+def test_workgroup_mapping_xcc_key_keeps_fixed_values_and_auto_distinct(make_state):
     fixed_five = N.getKeyNoInternalArgs(make_state(WorkGroupMappingXCC=5), True)
     fixed_eight = N.getKeyNoInternalArgs(make_state(WorkGroupMappingXCC=8), True)
     automatic = N.getKeyNoInternalArgs(make_state(WorkGroupMappingXCC=-1), True)
 
-    assert fixed_five == fixed_eight
+    assert fixed_five != fixed_eight
     assert automatic != fixed_eight
-    assert "_WGMXCC1_" in fixed_eight
+    assert "_WGMXCC8_" in fixed_eight
     assert "_WGMXCCn1_" in automatic
 
 

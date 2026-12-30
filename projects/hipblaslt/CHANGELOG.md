@@ -65,6 +65,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * Uniform summation order is temporarily off by default on RDNA (gfx11, gfx120x), where it disables StaggerU and slows some GEMMs. It stays on by default elsewhere, and explicit settings still override it.
 * A launch that sets an epilogue input the chosen solution does not support (bias, `scaleAlphaVec`, scale A or B, scale C or D, E, `amaxD` or an activation) now returns `HIPBLAS_STATUS_INVALID_VALUE` instead of silently ignoring the input. This applies to `hipblasLtMatmul` and to the launch calls of the extension API. Select the solution after setting the epilogue and the inputs; with the extension API, scale A and B take part in selection only after `setScalingAType` and `setScalingBType`.
 * `HIPBLASLT_EPILOGUE_SIGMOID` now takes part in solution selection, so it selects a solution with activation support instead of one without.
+* TensileLite solution names now keep the `WorkGroupMappingXCC` value on every architecture; kernel names, which select the code objects, still collapse fixed mappings as before. Solutions whose `WorkGroupMappingXCC` was collapsed to another value therefore have new names, and tooling keyed on solution names must be updated.
 
 ### Removed
 
