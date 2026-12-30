@@ -83,6 +83,7 @@ from dispatch.grouped_convolution import (
     ConvGroupedRequest,
     default_llvm_flavor,
     direct_geometry,
+    gfx942_wgrad_refused_on_long_reduction,
     implicit_wgrad_grid,
     resolve_wgrad_split_k,
     wgrad_clears_dw,
@@ -1796,8 +1797,20 @@ def gfx942_conv_wgrad_aot_runtime_candidates(
     problem: Gfx942ConvWgradProblem, specs: Sequence[Gfx942ConvWgradAotSpec]
 ) -> list[Gfx942ConvWgradAotSpec]:
     """The instances of ``specs`` hipkernel:Gfx942ConvWgradAot offers for
-    ``problem``: every serving one, in the order of ``specs``."""
-    return [spec for spec in specs if gfx942_conv_wgrad_aot_serves(spec, problem)[0]]
+    ``problem``, in the order of ``specs``: every serving one its long-reduction
+    numerics rule does not refuse. The engine's measured per-problem refusal
+    table (``Gfx942ConvWgradNumericsRefusal.hpp``) is not mirrored here."""
+    return [
+        spec
+        for spec in specs
+        if gfx942_conv_wgrad_aot_serves(spec, problem)[0]
+        and (
+            spec.is_direct
+            or not gfx942_wgrad_refused_on_long_reduction(
+                spec.to_identity(), problem.to_problem()
+            )
+        )
+    ]
 
 
 # ---------------------------------------------------------------------------

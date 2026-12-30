@@ -480,7 +480,8 @@ def test_gfx942_wgrad_dispatches_its_registered_list():
 
 
 #: The spec knobs this branch carries that no request reaches: the register
-#: prefetch (forward and dgrad) and the forward patch identity flags (the dgrad
+#: prefetch (forward and dgrad; gfx942's wgrad list registers it on its
+#: transpose-pack twins) and the forward patch identity flags (the dgrad
 #: patch predates the branch and is registered), and the direct knobs of the
 #: windowed, depthwise-wgrad, tiled-wgrad and flex kernels. The PR description
 #: names them as unwired (no PR of the series makes them requestable). The
@@ -504,7 +505,8 @@ _REGISTERED_DIRECTIONS = (
 
 def test_the_carried_knobs_are_reached_by_no_request():
     """A request has no field for these knobs, and no registered instance sets
-    one, so the dispatcher can never select a kernel built with them."""
+    one, so the dispatcher can never select a kernel built with them. The one
+    exception: the register prefetch of gfx942 wgrad, only with ``kgroup``."""
     from kernels.conv.direct_aot_jobs import PYTHON_ONLY_DIRECT_VARIANTS
 
     request_fields = {f.name for f in dataclasses.fields(gc.ConvGroupedRequest)}
@@ -516,7 +518,10 @@ def test_the_carried_knobs_are_reached_by_no_request():
         for inst in gc.registered_conv_grouped_instances(arch, direction=direction):
             ident = inst.identity
             seen += 1
-            assert not ident.prefetch_global_regs, ident.label()
+            if (arch, direction) == ("gfx942", "wgrad"):
+                assert not ident.prefetch_global_regs or ident.kgroup, ident.label()
+            else:
+                assert not ident.prefetch_global_regs, ident.label()
             if direction == "fwd":
                 assert not ident.patch, ident.label()
             assert ident.algorithm not in PYTHON_ONLY_DIRECT_VARIANTS
@@ -780,6 +785,11 @@ def _cache_side_admits(spec, req) -> bool:
                 _wgrad_degree(ident, problem)
             except ValueError:
                 return False
+        if ident.direction == "wgrad" and ident.arch == _GFX942_WGRAD_ARCH:
+            # The packaged engine's numerics rule: a binary the run path could
+            # launch, but whose dW would miss the tolerance (or, for the f64
+            # accumulators, one kept for longer reductions).
+            return not gc.gfx942_wgrad_refused_on_long_reduction(ident, problem)
         return True
     if req.stride_h != req.stride_w:
         return False
@@ -1978,12 +1988,15 @@ def test_wgrad_catalog_is_the_pruned_gfx942_list():
     keeps after its dnn-benchmark reduction on the brad corpus (every graph within
     5% of the full catalog's best, fp16/bf16 twins kept together, one instance per
     family left; 70: 69 implicit GEMM, 53 of them two-stage, and 1
-    direct_wgrad_dw_cols), nothing silently dropped. The one pin of that census: the
-    packaging tests and the IngestorGenerator lists derive theirs from this list. A
-    re-pruned catalog updates it."""
+    direct_wgrad_dw_cols), plus 18 transpose-pack (``kgroup``) and 9 f64-accumulator
+    (``acc_f64``) kernels, 20 of them two-stage; nothing silently dropped. The one pin
+    of that census: the packaging tests and the IngestorGenerator lists derive theirs
+    from this list. A re-pruned catalog updates it."""
     insts = gc.registered_conv_grouped_instances(_GFX942_WGRAD_ARCH, direction="wgrad")
-    assert len(insts) == 70
-    assert sum(1 for i in insts if i.identity.two_stage) == 53
+    assert len(insts) == 97
+    assert sum(1 for i in insts if i.identity.two_stage) == 73
+    assert sum(1 for i in insts if i.identity.kgroup) == 18
+    assert sum(1 for i in insts if i.identity.acc_f64) == 9
     assert {i.identity.algorithm for i in insts} == _GFX942_WGRAD_FAMILIES
 
 
