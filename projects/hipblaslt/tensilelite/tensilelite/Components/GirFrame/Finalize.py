@@ -23,16 +23,14 @@ and delta back into the token.
 Where the writer keeps its workgroup barriers, each one between the first and the last item of the
 span is an action too, a fence that names the buffers it guards in its own block's text frame.
 
-`Attach` hands the contract to StinkyTofu. The only other contract a kernel written
-without the loop model gets is the one `GirContract.py` builds for a 3-LDS TDM kernel the recorder
-does not record, and a kernel gets one of the two at most.
+`Attach` hands the contract to StinkyTofu; a kernel written without the loop model gets no other.
 """
 
 from dataclasses import dataclass, field
 
 from ...Lowering.gir.st_contract import FrameContract, Generation, Incoming, Text, cfg_edges
 from .Recorder import (ACCESS, ANCHOR, FENCE, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM,
-                       WRITE_STREAM, ActionRecord, GirFrameCheckError, addressStreams)
+                       WRITE_STREAM, ActionRecord, GirFrameCheckError, addressStreams, dropTokens)
 
 #: Generation ids follow the operands, then these streams.
 STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
@@ -122,6 +120,23 @@ def spanWithModules(body):
     last = max([last] + [position for position, (_, _, names) in enumerate(flat)
                          if "noLoadLoopBody" in names])
     return [(item, names) for _, item, names in flat[first:last + 1]]
+
+
+def handOver(frame):
+    """Hand the region of `frame` to GIR, for a legacy kernel it owns: no workgroup barrier may be
+    left between GIR's first and last action, since GIR's fence placement would take it for a fence
+    it did not place, and the region's instructions lose their memory tokens, which the GIR action
+    data replaces. Returns how many instructions lost them."""
+    from ...ir import sched_is_barrier, sched_rocisa_view
+    span = [inst for block in frame.blocks for inst in block.instructions]
+    actions = [index for index, inst in enumerate(span) if inst.getGirActionData() is not None]
+    if actions:
+        left = [_text(inst) for inst in span[actions[0]:actions[-1]]
+                if sched_is_barrier(inst) and not sched_rocisa_view(inst).clusterScope]
+        if left:
+            raise GirFrameCheckError("%s: %d workgroup barrier(s) left where GIR places the LDS "
+                                     "fences, such as %s" % (frame.kernelName, len(left), left[:3]))
+    return dropTokens(span)
 
 
 def branchTarget(inst):

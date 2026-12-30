@@ -618,6 +618,37 @@ def test_a_read_carries_the_token_of_the_buffer_its_address_points_at():
                     Finalize.nameActions(_writer(rec.records, ring), body)
 
 
+def _withLoopBarrier(barrier):
+    """The frame of `_rotatingKernel` with `barrier` between the loop's read and its refill."""
+    rec, body, insts = _rotatingKernel()
+    loop = next(item for item in body.items() if item.name == "loopBody")
+    items = loop.items()
+    loop.setItems(items[:2] + [barrier] + items[2:])
+    return Finalize.nameActions(_writer(rec.records), body), insts
+
+
+def test_handing_the_region_over_to_gir_strips_its_tokens():
+    rec, body, insts = _rotatingKernel()
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    assert all(inst.getMemToken() is not None for inst in insts)
+    span = [item for item, _ in Finalize.spanWithModules(body)]
+    tokened = sum(isinstance(item, Instruction) and item.getMemToken() is not None for item in span)
+    assert Finalize.handOver(frame) == tokened == len(insts)
+    assert all(inst.getMemToken() is None for inst in insts)
+    assert all(inst.getGirActionData() is not None for inst in insts)
+
+
+def test_a_workgroup_barrier_left_between_gir_s_actions_refuses_the_hand_over():
+    """GIR's fence placement would take it for a fence it did not place."""
+    use_isa("gfx1250", 32)
+    frame, _ = _withLoopBarrier(SBarrier(comment="planner barrier"))
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 workgroup barrier"):
+        Finalize.handOver(frame)
+    frame, insts = _withLoopBarrier(SBarrier(True, True, True, "cluster wait"))
+    Finalize.handOver(frame)
+    assert all(inst.getMemToken() is None for inst in insts)
+
+
 def _fencing(rec):
     """A writer that keeps its barriers, with an action log that can name more."""
     log = Recorder.ActionLog()

@@ -183,9 +183,8 @@ def checking():
 
 def recordsKernel(kernel):
     """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
-    Lower. A UseLoopModel kernel states its own contract, and GirContract.py that of a kernel with
-    three LDS buffers."""
-    return GirFrameMode.girFrameMode(kernel) == GirFrameMode.LOWER
+    Lower or Own, for a kernel written without the loop model, which states its own contract."""
+    return not kernel.get("UseLoopModel") and GirFrameMode.girFrameMode(kernel) != GirFrameMode.OFF
 
 
 def _stamp(inst, data):

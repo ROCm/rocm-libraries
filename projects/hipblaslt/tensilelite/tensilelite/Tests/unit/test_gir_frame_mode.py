@@ -5,14 +5,13 @@
 import pytest
 
 from tensilelite.Common.GlobalParameters import defaultGlobalParameters, globalParameters
-from tensilelite.Components.GirFrame import Mode
-from tensilelite.GirContract import girFrameSupports
+from tensilelite.Components.GirFrame import Families, Mode
 
 pytestmark = pytest.mark.unit
 
 LOOP_MODEL = {"UseLoopModel": True}
 LEGACY = {"UseLoopModel": False}
-#: A tdm3 kernel GirContract.py orders: StinkyTofu O3 at PGR2 on gfx1250, on four waves.
+#: A tdm3 kernel GIR can order: StinkyTofu O3 at PGR2 on gfx1250, on four waves.
 TDM3 = {"UseLoopModel": False, "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_StinkyTofuOptLevel": 3,
         "enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 3,
         "NumThreads": 128, "WavefrontSize": 32, "LocalSplitU": 1, "TDMSplit": False,
@@ -55,7 +54,7 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     monkeypatch.setitem(globalParameters, "StinkyTofuArchName", archName)
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
     assert Mode.girFrameMode(TDM3) == Mode.OWN
-    assert girFrameSupports(TDM3, False)
+    assert Mode.keepsLegacyTripleBuffer(TDM3)
     for pgr in (0, 1):
         assert Mode.girFrameMode(dict(TDM2_PGR1, PrefetchGlobalRead=pgr)) == Mode.LOWER
     for kernel in (LEGACY, {}):
@@ -121,16 +120,48 @@ def test_the_mode_solution_settled_is_the_one_read():
 
 @pytest.mark.parametrize("mode", [Mode.OFF, Mode.LOWER])
 def test_a_solution_that_asks_for_tokens_gets_no_third_buffer(mode):
-    assert not girFrameSupports(dict(TDM3, GirFrameMode=mode), False)
-    for state in (TDM3, dict(TDM3, GirFrameMode=-1), dict(TDM3, GirFrameMode=Mode.OWN)):
-        assert girFrameSupports(state, False)
+    assert not Mode.keepsLegacyTripleBuffer(dict(TDM3, GirFrameMode=mode))
+    assert Mode.keepsLegacyTripleBuffer(dict(TDM3, GirFrameMode=Mode.OWN))
+
+
+@pytest.mark.parametrize("overrides", [
+    {}, {"1LDSBuffer": -1}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
+    {"LocalSplitU": 2},
+    # Solution asks before it settles NumLdsBlk.
+    {"NumLdsBlk": 2},
+])
+def test_a_kernel_gir_can_order_keeps_the_third_buffer(overrides):
+    assert Mode.keepsLegacyTripleBuffer(dict(TDM3, **overrides))
+
+
+@pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [
+    {"_ScheduleIterAlg": 3},
+    {"_StinkyTofuOptLevel": 0},
+    {"PrefetchGlobalRead": 1},
+    {"NumThreads": 32},
+    {"WaveSplitK": True},
+    {"TDMSplit": True},
+    {"PrefetchAcrossPersistent": True},
+    # More than one loop body per trip.
+    {"HalfPLR": True},
+    {"ExpandPointerSwap": True},
+    {"UnrollLoopSwapGlobalReadOrder": 1},
+    {"DirectToVgprA": True},
+    # Decoupled PGR, even at equal depths.
+    {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
+    {"PrefetchGlobalReadA": 1},
+    # Out of the family.
+    {"enableTDMB": False}, {"1LDSBuffer": 1}, {"ProblemType": {"Sparse": 1}},
+])
+def test_a_kernel_gir_cannot_order_falls_back_to_two_buffers(overrides):
+    assert not Mode.keepsLegacyTripleBuffer(dict(TDM3, **overrides))
 
 
 def test_a_forced_off_turns_every_kernel_off(monkeypatch):
     _force(monkeypatch, "off")
     for kernel in (LOOP_MODEL, LEGACY, TDM2_PGR1):
         assert Mode.girFrameMode(kernel) == Mode.OFF
-    assert not girFrameSupports(TDM3, False)
+    assert not Mode.keepsLegacyTripleBuffer(TDM3)
 
 
 @pytest.mark.parametrize("value", ["lower", " Lower "])
@@ -139,7 +170,7 @@ def test_a_forced_lower_leaves_what_it_cannot_lower(monkeypatch, value):
     assert Mode.girFrameMode(TDM2_PGR1) == Mode.LOWER
     assert Mode.girFrameMode(LEGACY) == Mode.OFF
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
-    assert not girFrameSupports(TDM3, False)
+    assert not Mode.keepsLegacyTripleBuffer(TDM3)
 
 
 @pytest.mark.parametrize("value", ["own", "on", "2", "observe"])
@@ -148,7 +179,13 @@ def test_any_other_value_is_refused(monkeypatch, value):
     with pytest.raises(ValueError, match="StinkyTofuGirFrameMode"):
         Mode.girFrameMode(LOOP_MODEL)
     with pytest.raises(ValueError, match="StinkyTofuGirFrameMode"):
-        Mode.asksForTokens(LEGACY)
+        Mode.keepsLegacyTripleBuffer(LEGACY)
+
+
+def test_gir_owns_the_lds_of_a_legacy_kernel_only_in_mode_own():
+    assert Mode.ownsLegacyLds(TDM3)
+    assert not Mode.ownsLegacyLds(TDM2_PGR1)
+    assert not Mode.ownsLegacyLds(LOOP_MODEL)
 
 
 def test_a_loop_model_kernel_written_under_a_forced_off_warns_once(monkeypatch, capsys):
