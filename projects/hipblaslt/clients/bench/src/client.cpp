@@ -26,6 +26,7 @@
 
 #include "program_options.hpp"
 
+#include "benchmark_json.hpp"
 #include "hipblaslt_bench_options.hpp"
 #include "hipblaslt_data.hpp"
 #include "hipblaslt_datatype2string.hpp"
@@ -37,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -137,7 +139,14 @@ int run_bench_test(Arguments&         arg,
         }
     }
 
+    if(hipblaslt_bench::json_output)
+    {
+        arg.print_kernel_info = true;
+        hipblaslt_bench::json_output->begin(arg, props);
+    }
     perf_matmul{}(arg);
+    if(hipblaslt_bench::json_output)
+        hipblaslt_bench::json_output->finish();
     return 0;
 }
 
@@ -241,6 +250,7 @@ try
     std::string uniform_check;
     std::string initialization;
     std::string filter;
+    std::string output_json;
     std::string activation_type;
     std::string aux_type;
     std::string int4_encoding;
@@ -717,6 +727,10 @@ try
          value<bool>(&arg.print_kernel_info)->default_value(false),
          "Print solution, kernel name, solution index and SolutionUID.")
 
+        ("output_json",
+         value<std::string>(&output_json),
+         "Write one JSON object per measured solution to this file, separate from stdout.")
+
         ("rotating",
          value<int32_t>(&arg.rotating)->default_value(tuningEnv ? 512 : 0),
          "Use rotating memory blocks for each iteration, size in MB.")
@@ -803,6 +817,15 @@ try
     {
         hipblaslt_cout << desc << std::endl;
         return 0;
+    }
+
+    if(!output_json.empty())
+    {
+        static std::ofstream output(output_json);
+        if(!output)
+            throw std::runtime_error("Cannot open JSON output file: " + output_json);
+        static hipblaslt_bench::JsonOutput writer(output);
+        hipblaslt_bench::json_output = &writer;
     }
 
     // Before the first GEMM sets up the device, which is when the library reads it.
@@ -1491,11 +1514,15 @@ try
 }
 catch(const std::invalid_argument& exp)
 {
+    if(hipblaslt_bench::json_output)
+        hipblaslt_bench::json_output->error(exp.what());
     hipblaslt_cerr << exp.what() << std::endl;
     return -1;
 }
 catch(const std::runtime_error& exp)
 {
+    if(hipblaslt_bench::json_output)
+        hipblaslt_bench::json_output->error(exp.what());
     hipblaslt_cerr << exp.what() << std::endl;
     return -1;
 }

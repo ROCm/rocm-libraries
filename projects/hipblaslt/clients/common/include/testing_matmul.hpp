@@ -6172,6 +6172,12 @@ void testing_matmul_with_bias(const Arguments& arg,
                       std::vector<hipblasLtMatmulHeuristicResult_t>& candidates) {
                       candidates.clear();
                       const auto status = getAlgosFromKeys(batch, candidates);
+                      if(hipblaslt_bench::json_output && !indicesAreDiscovered
+                         && status != HIPBLAS_STATUS_SUCCESS)
+                          hipblaslt_bench::json_output->error(
+                              std::string("getAlgosFrom") + selectorName + " rejected solution "
+                                  + (byUid ? "UID " : "index ") + explicitKeyText,
+                              status);
                       // Algos store their UID without a map, but only the map looks
                       // one up, and a map for another architecture serves no UID
                       // here, so no batch can resolve.
@@ -6207,15 +6213,26 @@ void testing_matmul_with_bias(const Arguments& arg,
                       {
                           for(size_t t = 0; t < tuningVec.size(); t++)
                           {
-                              size_t tmpWorkspaceSize = 0;
-                              if(gemmObject.isAlgoSupported(
-                                     candidates[j].algo, tuningVec[t], tmpWorkspaceSize)
-                                 != HIPBLAS_STATUS_SUCCESS)
+                              size_t     tmpWorkspaceSize = 0;
+                              const auto status           = gemmObject.isAlgoSupported(
+                                  candidates[j].algo, tuningVec[t], tmpWorkspaceSize);
+                              if(status != HIPBLAS_STATUS_SUCCESS)
                               {
+                                  if(hipblaslt_bench::json_output)
+                                      hipblaslt_bench::json_output->rejectedTuning(
+                                          arg,
+                                          "isAlgoSupported rejected the solution or tuning",
+                                          status);
                                   continue;
                               }
                               if(tmpWorkspaceSize > max_workspace_size)
                               {
+                                  if(hipblaslt_bench::json_output)
+                                      hipblaslt_bench::json_output->rejectedTuning(
+                                          arg,
+                                          "Required workspace " + std::to_string(tmpWorkspaceSize)
+                                              + " exceeds limit "
+                                              + std::to_string(max_workspace_size));
                                   continue;
                               }
                               heuristicResult.push_back(candidates[j]);
@@ -8450,6 +8467,7 @@ void testing_matmul_with_bias(const Arguments& arg,
             gpu_time_used = timing.median_us;
             perf_monitor->stop();
             cotenant.reset();
+            const auto failuresBefore = hipblaslt_bench_options::reported_failures();
 
             double flops = 0;
             for(int gemmIdx = 0; gemmIdx < gemm_count; gemmIdx++)
@@ -8577,6 +8595,7 @@ void testing_matmul_with_bias(const Arguments& arg,
             }
             UniformCheckResult uniform;
             checkUniform(sol, uniform);
+            const auto beforeRelaunch = hipblaslt_bench_options::verification_failures();
             if(post_iters > 0 && relaunch)
                 verifyRelaunches(sol, first_launch_failed);
             else if(post_iters > 0)
@@ -8631,13 +8650,6 @@ void testing_matmul_with_bias(const Arguments& arg,
                             solutionName = groupedGemmVec[0].getSolutionName();
                             kernelName   = groupedGemmVec[0].getKernelName();
                         }
-
-                        // The ext accessor joins every kernel the solution
-                        // launches with "; ". Replay compares against the main
-                        // kernel's name alone, which the algo accessor returns.
-                        if(tuningEnv)
-                            kernelName = hipblaslt_ext::getKernelNameFromAlgo(
-                                handle, heuristicResult[sol].algo);
                     }
                     else
                     {
@@ -8649,6 +8661,44 @@ void testing_matmul_with_bias(const Arguments& arg,
                     solutionUid = hipblaslt_ext::getUidFromAlgo(
                         handle, heuristicResult[sol].algo);
                 }
+                if(auto* output = hipblaslt_bench::json_output)
+                {
+                    auto&       algo    = heuristicResult[sol].algo;
+                    const auto& applied = tuningVec[heuristicTuningIndex[sol]];
+                    const bool  tuned   = arg.use_ext && !partitioned
+                                       && batchMode != HIPBLASLT_BATCH_MODE_POINTER_ARRAY;
+                    std::optional<bool> relaunchesMatch;
+                    if(post_iters > 0)
+                        relaunchesMatch
+                            = hipblaslt_bench_options::verification_failures() == beforeRelaunch;
+                    output->measured(arg,
+                                     {solutionIndex,
+                                      solutionUid,
+                                      hipblaslt_ext::getSolutionNameFromAlgo(handle, algo),
+                                      hipblaslt_ext::getKernelNameFromAlgo(handle, algo),
+                                      kernelName,
+                                      tuned ? applied.getSplitK() : 0,
+                                      tuned ? applied.getWgm() : 0,
+                                      timing,
+                                      number_cold_calls,
+                                      flops,
+                                      gpu_mem_gbytes},
+                                     {cpu_time_used,
+                                      hipblaslt_error,
+                                      hipblaslt_atol,
+                                      hipblaslt_rtol,
+                                      hipblaslt_max_ulp,
+                                      hipblaslt_avg_ulp,
+                                      uniform,
+                                      hipblaslt_bench_options::reported_failures() - failuresBefore,
+                                      relaunchesMatch});
+                }
+                // The ext accessor joins every kernel the solution launches with
+                // "; ". Replay compares against the main kernel's name alone, which
+                // the algo accessor returns.
+                if(tuningEnv && arg.use_ext && batchMode != HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
+                    kernelName
+                        = hipblaslt_ext::getKernelNameFromAlgo(handle, heuristicResult[sol].algo);
                 ArgumentModel<argument_param>{}.log_args(
                     Talpha,
                     hipblaslt_cout,

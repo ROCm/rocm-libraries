@@ -1,0 +1,72 @@
+// Copyright Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+// Generated from Kintsugi/tunable_parameters.json. An entry names what the
+// runtime already has for one launch override. That is a RocTuningV2 field, a
+// problem setter, an InternalArgsSupport flag and, for the tests, a GemmTuning
+// setter. An overlay row must have the cache column of every entry, so rows
+// written before a column was added replay without their edit.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace TensileLite
+{
+    struct TunableParameter
+    {
+        const char* name;
+        const char* cacheColumn;
+        int         minimum;
+        int         maximum;
+    };
+
+    inline constexpr std::array<TunableParameter, @parameter_count@> kTunableParameters = {{
+@descriptors@    }};
+
+    using TuningSupport = std::array<bool, kTunableParameters.size()>;
+
+    // The runtime's types are template parameters here and in TuningOverride,
+    // so the store's header needs none of theirs and its tests use stand-ins.
+    template <typename InternalArgsSupport>
+    TuningSupport tuningSupport(const InternalArgsSupport& args)
+    {
+        return {
+@support_fields@        };
+    }
+
+    // One measured parameter value. asTuning and applyTo give every other
+    // parameter 0, which the runtime reads as the kernel's default.
+    struct TuningOverride
+    {
+        size_t  parameter = 0;
+        int64_t value     = 0;
+
+        bool valid() const
+        {
+            return parameter < kTunableParameters.size()
+                   && value >= kTunableParameters[parameter].minimum
+                   && value <= kTunableParameters[parameter].maximum;
+        }
+
+        template <typename Tuning>
+        Tuning asTuning() const
+        {
+            Tuning tuning{};
+@tuning_fields@            return tuning;
+        }
+
+        template <typename Parameters>
+        void applyTo(Parameters& params) const
+        {
+@problem_setters@        }
+
+    private:
+        int64_t valueFor(size_t index) const
+        {
+            return parameter == index ? value : 0;
+        }
+    };
+} // namespace TensileLite

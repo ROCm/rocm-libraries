@@ -7,12 +7,16 @@
 #include "tensile_type_map.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
 #include <istream>
 #include <limits>
 #include <locale>
 #include <sstream>
+#include <string_view>
 
 namespace TensileLite
 {
@@ -55,12 +59,80 @@ namespace TensileLite
            = rocblaslt_secure_getenv_impl("HIPBLASLT_TUNING_CACHE_PATH", isPrivileged))
             config.cachePath = path;
 
+        if(config.mode == TuningMode::Cache && !config.cachePath.empty())
+            if(const char* enabled
+               = rocblaslt_secure_getenv_impl("HIPBLASLT_TUNING_OVERLAY", isPrivileged))
+                config.overlayEnabled = std::strcmp(enabled, "1") == 0;
+
         config.suppressedForSecurity
             = rocblaslt_env_suppressed_for_security_impl("HIPBLASLT_TUNING_MODE", isPrivileged)
               || rocblaslt_env_suppressed_for_security_impl("HIPBLASLT_TUNING_CACHE_PATH",
                                                             isPrivileged);
 
         return config;
+    }
+
+    bool TuningOverlay::measuredWin() const
+    {
+        if(!bitwiseOk.value_or(true) || !std::isfinite(baselineMedianUs) || baselineMedianUs <= 0
+           || !std::isfinite(editedMedianUs) || editedMedianUs <= 0 || !std::isfinite(dispersionLog)
+           || dispersionLog < 0 || !(noiseFloorPct > 0 && noiseFloorPct < 100))
+            return false;
+
+        // The gain must strictly exceed both the requested margin and the observed noise.
+        const double ratio = editedMedianUs / baselineMedianUs;
+        return ratio > 0 && -std::log(ratio) > dispersionLog
+               && 100 * (baselineMedianUs - editedMedianUs) > noiseFloorPct * baselineMedianUs;
+    }
+
+    bool TuningOverlay::valid() const
+    {
+        return solutionUid && setting.valid() && measurementSha256.size() == 64
+               && measurementSha256.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos
+               && measuredWin();
+    }
+
+    std::optional<size_t> ValidatedOverlay::bind(const ProblemOverride& key,
+                                                 const TunedEntry&      entry,
+                                                 uint64_t               resolvedUid,
+                                                 size_t                 incumbentBytes,
+                                                 size_t                 editedBytes,
+                                                 size_t                 workspaceLimit)
+    {
+        reset();
+        // A smaller edited workspace must not make the fallback unsafe.
+        const auto required = std::max(incumbentBytes, editedBytes);
+        if(!entry.overlay || !entry.overlay->valid() || entry.overlay->solutionUid != resolvedUid
+           || entry.schemaVersion != TuningSchemaVersion::V1 || entry.solutionIndex < 0
+           || !entry.kernelName || entry.kernelName->empty()
+           || entry.requiredWorkspaceBytes != incumbentBytes || required > workspaceLimit)
+            return std::nullopt;
+
+        m_binding = std::make_shared<Binding>(Binding{key,
+                                                      entry.solutionIndex,
+                                                      *entry.kernelName,
+                                                      resolvedUid,
+                                                      entry.overlay->setting,
+                                                      required});
+        return required;
+    }
+
+    const TuningOverride* ValidatedOverlay::forLaunch(const ProblemOverride& current,
+                                                      int32_t                index,
+                                                      const std::string&     kernel,
+                                                      uint64_t               algoUid,
+                                                      uint64_t               resolvedUid,
+                                                      const TuningSupport&   support,
+                                                      size_t                 workspace) const
+    {
+        if(!m_binding)
+            return nullptr;
+        const auto& bound = *m_binding;
+        if(bound.uid != algoUid || algoUid != resolvedUid || bound.kernel != kernel
+           || bound.index != index || bound.key.key_tuple() != current.key_tuple()
+           || bound.requiredWorkspace > workspace || !support[bound.setting.parameter])
+            return nullptr;
+        return &bound.setting;
     }
 
     namespace
@@ -248,6 +320,112 @@ namespace TensileLite
             const auto value = exactNum(row, name);
             return value && *value >= std::numeric_limits<int32_t>::min()
                    && *value <= std::numeric_limits<int32_t>::max();
+        }
+
+        // Whether the line is its cells joined by commas and nothing else.
+        // splitCsv trims cells and drops a trailing comma, and the checksum
+        // covers only the cells. A NUL would read as the checksum's separator.
+        bool exactCsvCells(std::string_view line, const std::vector<std::string>& cells)
+        {
+            if(!line.empty() && line.back() == '\r')
+                line.remove_suffix(1);
+            size_t bytes = cells.empty() ? 0 : cells.size() - 1;
+            for(const auto& cell : cells)
+                bytes += cell.size();
+            return line.size() == bytes && line.find('\0') == std::string_view::npos;
+        }
+
+        // FNV-1a over sorted name/value pairs, each string including its terminating NUL.
+        std::string overlayChecksum(const std::map<std::string, std::string>& row)
+        {
+            uint64_t   checksum = 0xcbf29ce484222325ULL;
+            const auto feed     = [&](const std::string& cell) {
+                for(unsigned char byte : cell)
+                    checksum = (checksum ^ byte) * 0x100000001b3ULL;
+                checksum *= 0x100000001b3ULL;
+            };
+            for(const auto& [name, value] : row)
+                if(name != "overlay_checksum")
+                {
+                    feed(name);
+                    feed(value);
+                }
+            std::ostringstream text;
+            text.imbue(std::locale::classic());
+            text << std::hex << std::setfill('0') << std::setw(16) << checksum;
+            return text.str();
+        }
+
+        std::optional<TuningOverride> parseSetting(const std::map<std::string, std::string>& row)
+        {
+            std::optional<TuningOverride> setting;
+            for(size_t index = 0; index < kTunableParameters.size(); ++index)
+            {
+                const auto* column = kTunableParameters[index].cacheColumn;
+                const auto  cell   = row.find(column);
+                if(cell == row.end())
+                    return std::nullopt;
+                if(cell->second.empty())
+                    continue;
+
+                // Combining separately measured settings is not a measured win.
+                const auto value = exactNum(row, column);
+                if(setting || !value)
+                    return std::nullopt;
+                setting = TuningOverride{index, *value};
+            }
+            return setting;
+        }
+
+        std::shared_ptr<const TuningOverlay>
+            parseOverlay(const std::map<std::string, std::string>& row,
+                         const TunedEntry&                         entry,
+                         const std::string&                        currentBuildStamp)
+        {
+            // Only the measured row's own build stamp counts, never a file-wide default.
+            if(entry.schemaVersion != TuningSchemaVersion::V1 || !entry.kernelName
+               || !has(row, "solution_name") || currentBuildStamp.empty()
+               || entry.buildStamp != currentBuildStamp)
+                return {};
+
+            if(exactNum(row, "overlay_schema") != TuningOverlay::schema
+               || str(row, "verifier") != "bench"
+               || str(row, "overlay_checksum") != overlayChecksum(row))
+                return {};
+
+            // The cache reads a missing peerD as false and any nonzero number as
+            // true. An edit needs the column, with 0 or 1.
+            const auto peer = exactNum(row, "peerD");
+            if(!peer || (*peer != 0 && *peer != 1))
+                return {};
+
+            const auto setting = parseSetting(row);
+            if(!setting)
+                return {};
+
+            const auto number = [&](const char* name) {
+                std::istringstream input(str(row, name));
+                input.imbue(std::locale::classic());
+                double value;
+                return input >> value && input.eof() ? value : -1.0;
+            };
+            auto       edit = std::make_shared<TuningOverlay>();
+            const auto uid  = str(row, "solution_uid");
+            const auto parsed
+                = std::from_chars(uid.data(), uid.data() + uid.size(), edit->solutionUid);
+            if(parsed.ec != std::errc{} || parsed.ptr != uid.data() + uid.size())
+                return {};
+            edit->setting           = *setting;
+            edit->measurementSha256 = str(row, "measurement_sha256");
+            edit->baselineMedianUs  = number("baseline_median_us");
+            edit->editedMedianUs    = number("edited_median_us");
+            edit->noiseFloorPct     = number("noise_floor_pct");
+            edit->dispersionLog     = number("dispersion_log");
+            if(str(row, "bitwise_ok") == "1")
+                edit->bitwiseOk = true;
+            else if(str(row, "bitwise_ok") != "null")
+                return {};
+            return edit->valid() && number("us") == edit->editedMedianUs ? edit : nullptr;
         }
 
         bool isTransposeCell(const std::string& value)
@@ -553,7 +731,12 @@ namespace TensileLite
             values << value;
         };
 
-        column("schema_version", static_cast<uint32_t>(kCurrentTuningSchemaVersion));
+        // A measured edit has a full problem key but no tuning search to record.
+        const auto* edit    = !entry.search && entry.overlay && entry.overlay->valid()
+                                  ? entry.overlay.get()
+                                  : nullptr;
+        const auto  version = edit ? TuningSchemaVersion::V1 : kCurrentTuningSchemaVersion;
+        column("schema_version", static_cast<uint32_t>(version));
         column("git_version", buildStamp);
 
         auto transposeCell = [](bool transposed, bool conjugated) {
@@ -617,20 +800,42 @@ namespace TensileLite
         column("kernel_name", entry.kernelName.value_or(std::string{}));
         column("solution_name", entry.solutionName.value_or(std::string{}));
         column("required_workspace", entry.requiredWorkspaceBytes);
-        column("us", entry.winnerTimeUs);
+        if(edit)
+            values << std::setprecision(std::numeric_limits<double>::max_digits10);
+        column("us", edit ? edit->editedMedianUs : entry.winnerTimeUs);
 
-        column("complete", entry.complete ? 1 : 0);
-        column("budget_ms", entry.budgetMs);
+        if(!edit)
+        {
+            column("complete", entry.complete ? 1 : 0);
+            column("budget_ms", entry.budgetMs);
 
-        const TuningSearch search = entry.search.value_or(TuningSearch{});
-        column("tuning_mode", tuningModeName(search.mode));
-        column("search_all_kernels", search.allKernels ? 1 : 0);
-        column("search_max_candidates", search.maxCandidates);
-        column("search_workspace", search.workspaceBytes);
-        column("cold_iters", search.coldIters);
-        column("hot_iters", search.hotIters);
-        column("flush_icache", search.flushICache ? 1 : 0);
-        column("rotating_mb", search.rotatingMb);
+            const TuningSearch search = entry.search.value_or(TuningSearch{});
+            column("tuning_mode", tuningModeName(search.mode));
+            column("search_all_kernels", search.allKernels ? 1 : 0);
+            column("search_max_candidates", search.maxCandidates);
+            column("search_workspace", search.workspaceBytes);
+            column("cold_iters", search.coldIters);
+            column("hot_iters", search.hotIters);
+            column("flush_icache", search.flushICache ? 1 : 0);
+            column("rotating_mb", search.rotatingMb);
+        }
+        else
+        {
+            column("overlay_schema", TuningOverlay::schema);
+            column("solution_uid", edit->solutionUid);
+            for(size_t index = 0; index < kTunableParameters.size(); ++index)
+                column(kTunableParameters[index].cacheColumn,
+                       edit->setting.parameter == index ? std::to_string(edit->setting.value) : "");
+            column("measurement_sha256", edit->measurementSha256);
+            column("verifier", "bench");
+            column("baseline_median_us", edit->baselineMedianUs);
+            column("edited_median_us", edit->editedMedianUs);
+            column("noise_floor_pct", edit->noiseFloorPct);
+            column("dispersion_log", edit->dispersionLog);
+            column("bitwise_ok", edit->bitwiseOk ? "1" : "null");
+            column("overlay_checksum",
+                   overlayChecksum(zipRow(splitCsv(names.str()), splitCsv(values.str()))));
+        }
 
         return "    " + names.str() + "\n" + values.str() + "\n";
     }
@@ -671,8 +876,10 @@ namespace TensileLite
         return out.good();
     }
 
-    TuningRowsLoaded
-        loadTuningRows(std::istream& in, OverrideMap& map, const std::string& currentBuildStamp)
+    TuningRowsLoaded loadTuningRows(std::istream&      in,
+                                    OverrideMap&       map,
+                                    const std::string& currentBuildStamp,
+                                    bool               readOverlays)
     {
         TuningRowsLoaded loaded;
 
@@ -735,11 +942,18 @@ namespace TensileLite
             if(names.size() != values.size())
                 continue;
 
-            auto parsed = problemFromEntries(zipRow(names, values));
+            const auto row    = zipRow(names, values);
+            auto       parsed = problemFromEntries(row);
             if(!parsed)
                 continue;
 
             auto& [key, entry] = *parsed;
+
+            // zipRow omits empty and duplicate column names. Only an unambiguous
+            // row can carry an edit, even when the ordinary cache can use it.
+            if(readOverlays && has(row, "overlay_schema") && row.size() == names.size()
+               && exactCsvCells(header, names) && exactCsvCells(valueLine, values))
+                entry.overlay = parseOverlay(row, entry, currentBuildStamp);
 
             if(entry.buildStamp.empty())
                 entry.buildStamp = fileBuildStamp;

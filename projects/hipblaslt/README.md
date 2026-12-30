@@ -257,6 +257,7 @@ inv build --architecture gfx1100 --clean
 * `HIPBLASLT_ENABLE_DEVICE`: Enables generation of device libraries (default: `ON`)
 * `HIPBLASLT_ENABLE_CLIENT`: Enables generation of client applications (default: `ON`)
 * `HIPBLASLT_BUILD_TESTING:` Build hipblaslt client tests (default `ON`)
+* `HIPBLASLT_BUILD_TUNING_STORE_TESTS`: Build the host-only tuning store tests in a build without clients (default: `OFF`)
 * `HIPBLASLT_ENABLE_SAMPLES:` Build client samples (default `ON`)
 * `HIPBLASLT_ENABLE_LAZY_LOAD` Enable lazy loading of runtime code oject files to reduce init costs (default: `ON`)
 
@@ -289,6 +290,10 @@ inv build --architecture gfx1100 --clean
 
 All unit tests are located in `build/release/clients/`. To build these tests, you must build
 hipBLASLt with `--clients`.
+
+The tuning store tests run without a device. To include them in a build without clients, configure
+hipBLASLt with `-DHIPBLASLT_BUILD_TUNING_STORE_TESTS=ON`. After the build, run them with
+`ctest -R hipblaslt.tuning`.
 
 You can find more information at the following links:
 

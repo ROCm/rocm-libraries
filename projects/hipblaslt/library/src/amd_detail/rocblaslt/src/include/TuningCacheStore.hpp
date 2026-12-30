@@ -8,6 +8,8 @@
 // here touches a device, the solution library or the logger, so the same code
 // builds into hipBLASLt and into a host-only test.
 
+#include "TuningParameters.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -15,6 +17,7 @@
 #include <functional>
 #include <iosfwd>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -42,20 +45,23 @@ namespace TensileLite
     std::optional<TuningMode> tuningModeFromName(const std::string& name);
 
     /**
-     * HIPBLASLT_TUNING_MODE and HIPBLASLT_TUNING_CACHE_PATH as the environment
-     * sets them.
+     * HIPBLASLT_TUNING_MODE, HIPBLASLT_TUNING_CACHE_PATH and
+     * HIPBLASLT_TUNING_OVERLAY as the environment sets them.
      */
     struct TuningModeConfig
     {
         TuningMode  mode = TuningMode::Off;
         std::string cachePath;
 
-        // A process in a secure execution context ignores both variables and
+        // A process in a secure execution context ignores these variables and
         // stays off: they choose a file for it to write and minutes of GPU work
         // for it to spend, which an inherited environment must not be able to
         // impose on it. Set when that is why the mode is off, so the caller can
         // say so.
         bool suppressedForSecurity = false;
+
+        // HIPBLASLT_TUNING_OVERLAY is 1, in cache mode with a cache path.
+        bool overlayEnabled = false;
 
         static TuningModeConfig fromEnvironment(bool isPrivileged);
 
@@ -355,6 +361,8 @@ namespace TensileLite
         return nowMs == 0 || nowMs > thenMs;
     }
 
+    struct TuningOverlay;
+
     /**
      * What a tuning file row resolves to.
      *
@@ -406,6 +414,10 @@ namespace TensileLite
         // hand-written file, or from version 1 have none and count as final.
         std::optional<TuningSearch> search;
 
+        // The row's measured edit. Null if the row has none, if the edit failed
+        // a check, or if the file was read without readOverlays.
+        std::shared_ptr<const TuningOverlay> overlay;
+
         /**
          * Two rows refer to the same algorithm only when the index and both names
          * agree. Two rows can share an index while naming different kernels,
@@ -416,6 +428,81 @@ namespace TensileLite
             return solutionIndex == other.solutionIndex && kernelName == other.kernelName
                    && solutionName == other.solutionName;
         }
+    };
+
+    // A measured change to the named kernel, not a replacement cache entry.
+    struct TuningOverlay
+    {
+        static constexpr int schema = 1;
+
+        uint64_t            solutionUid = 0;
+        TuningOverride      setting;
+        std::string         measurementSha256;
+        double              baselineMedianUs = 0;
+        double              editedMedianUs   = 0;
+        double              noiseFloorPct    = 0;
+        double              dispersionLog    = -1;
+        std::optional<bool> bitwiseOk;
+
+        bool valid() const;
+
+    private:
+        bool measuredWin() const;
+    };
+
+    // An edit approved for one GEMM instance, one problem and one solution. The
+    // instance can be given another problem, algorithm or workspace before
+    // initialize, so forLaunch checks them against the approval. It cannot
+    // tell which call returned the algorithm.
+    class ValidatedOverlay
+    {
+    public:
+        void reset()
+        {
+            m_binding.reset();
+        }
+        explicit operator bool() const
+        {
+            return bool(m_binding);
+        }
+
+        static bool
+            matchesProfile(const float* alpha, const float* beta, bool deviceAlpha, bool cEqualsD)
+        {
+            return !deviceAlpha && cEqualsD && alpha && *alpha == 1.0f && beta && *beta == 0.0f;
+        }
+
+        // Binds the entry's edit and returns the workspace size that serves the
+        // launch with and without it, or nothing if the edit is refused.
+        std::optional<size_t> bind(const ProblemOverride& key,
+                                   const TunedEntry&      entry,
+                                   uint64_t               resolvedUid,
+                                   size_t                 incumbentBytes,
+                                   size_t                 editedBytes,
+                                   size_t                 workspaceLimit);
+
+        // The approved setting if the launch matches the binding, otherwise
+        // null. algoUid is the UID the algo stores and resolvedUid the UID of
+        // the solution its index resolves to. Both must be the bound UID.
+        const TuningOverride* forLaunch(const ProblemOverride& current,
+                                        int32_t                index,
+                                        const std::string&     kernel,
+                                        uint64_t               algoUid,
+                                        uint64_t               resolvedUid,
+                                        const TuningSupport&   support,
+                                        size_t                 workspace) const;
+
+    private:
+        struct Binding
+        {
+            ProblemOverride key;
+            int32_t         index;
+            std::string     kernel;
+            uint64_t        uid;
+            TuningOverride  setting;
+            size_t          requiredWorkspace;
+        };
+        std::shared_ptr<const Binding> m_binding;
     };
 
     /** One row, zipped from its header and value lines, as a key and an entry. */
@@ -501,6 +588,15 @@ namespace TensileLite
         {
             std::shared_lock<std::shared_timed_mutex> lock(m_mutex);
             return m_override.size() + m_legacy.size();
+        }
+
+        // Counted after loading, since a later row can replace or clear an earlier edit.
+        size_t overlayCount() const
+        {
+            std::shared_lock<std::shared_timed_mutex> lock(m_mutex);
+            return std::count_if(m_override.begin(), m_override.end(), [](const auto& row) {
+                return row.second.overlay != nullptr;
+            });
         }
 
         /**
@@ -716,9 +812,14 @@ namespace TensileLite
      * A row without a kernel or solution name has nothing to validate it at
      * replay, so it is kept only when its build stamp, or the file's, matches
      * currentBuildStamp. An empty currentBuildStamp matches nothing.
+     *
+     * With readOverlays, a version 1 row may also carry one measured edit.
+     * Rejecting the edit leaves the ordinary cache lookup unchanged.
      */
-    TuningRowsLoaded
-        loadTuningRows(std::istream& in, OverrideMap& map, const std::string& currentBuildStamp);
+    TuningRowsLoaded loadTuningRows(std::istream&      in,
+                                    OverrideMap&       map,
+                                    const std::string& currentBuildStamp,
+                                    bool               readOverlays = false);
 } // namespace TensileLite
 
 namespace std

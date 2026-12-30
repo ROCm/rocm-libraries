@@ -42,6 +42,7 @@
 #endif
 
 #include "argument_model.hpp"
+#include "benchmark_json.hpp"
 #include "client_reporting.hpp"
 #include "hipblaslt_arguments.hpp"
 #include "test_cleanup.hpp"
@@ -231,7 +232,14 @@ inline void hipblaslt_expect_status(hipblasStatus_t status, hipblasStatus_t expe
         hipblaslt_cerr << "hipBLASLt status error: Expected " << hipblas_status_to_string(expect)
                        << ", received " << hipblas_status_to_string(status) << std::endl;
         if(expect == HIPBLAS_STATUS_SUCCESS)
+        {
+            if(hipblaslt_bench::json_output)
+                hipblaslt_bench::json_output->error(
+                    std::string("Expected ") + hipblas_status_to_string(expect) + ", received "
+                        + hipblas_status_to_string(status),
+                    status);
             exit(EXIT_FAILURE);
+        }
     }
 }
 
@@ -242,6 +250,8 @@ inline void hipblaslt_expect_status(hipblasStatus_t status, hipblasStatus_t expe
         hipError_t error__ = (ERROR);                                                    \
         if(error__ != hipSuccess)                                                        \
         {                                                                                \
+            if(hipblaslt_bench::json_output)                                             \
+                hipblaslt_bench::json_output->error(hipGetErrorString(error__));         \
             hipblaslt_cerr << "error: " << hipGetErrorString(error__) << " (" << error__ \
                            << ") at " __FILE__ ":" << __LINE__ << std::endl;             \
             exit(EXIT_FAILURE);                                                          \
@@ -253,7 +263,10 @@ inline void hipblaslt_expect_status(hipblasStatus_t status, hipblasStatus_t expe
 #define SKIP_FOR_MEMORY(WHY)                                                         \
     do                                                                               \
     {                                                                                \
-        hipblaslt_cerr << "error: " << MEMORY_SHORTAGE_STRING << (WHY) << std::endl; \
+        const std::string why__ = (WHY);                                             \
+        if(hipblaslt_bench::json_output)                                             \
+            hipblaslt_bench::json_output->error(MEMORY_SHORTAGE_STRING + why__);     \
+        hipblaslt_cerr << "error: " << MEMORY_SHORTAGE_STRING << why__ << std::endl; \
         return;                                                                      \
     } while(0)
 
@@ -263,6 +276,8 @@ inline void hipblaslt_expect_status(hipblasStatus_t status, hipblasStatus_t expe
         std::string why__ = (WHY);                                                       \
         if(!why__.empty())                                                               \
         {                                                                                \
+            if(hipblaslt_bench::json_output)                                             \
+                hipblaslt_bench::json_output->error(MEMORY_SHORTAGE_STRING + why__);     \
             hipblaslt_cerr << "error: " << MEMORY_SHORTAGE_STRING << why__ << std::endl; \
             exit(EXIT_FAILURE);                                                          \
         }                                                                                \

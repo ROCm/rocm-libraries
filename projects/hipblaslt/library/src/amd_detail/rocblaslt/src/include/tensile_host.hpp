@@ -425,6 +425,31 @@ int tuning_cache_replay(rocblaslt_handle                    handle,
                         bool                                countMiss);
 
 /**
+ * Drop the edit approved for gemmData. Kernels already solved with the edit
+ * run with it until the next initialize.
+ */
+void clearGemmTuningOverlay(const std::shared_ptr<void>& gemmData);
+
+/**
+ * Approve the edit of a replayed cache entry for gemmData, its problem and the
+ * entry's solution. The approval requires that selected is that solution and
+ * has the UID and workspace the entry records, that the problem has the scalars
+ * and aliasing the edit was measured with, and that the kernel supports the
+ * edit within the algo's workspace limit. selected then stores the solution's
+ * UID and a workspace size that serves the launch with and without the edit.
+ * Otherwise selected is unchanged.
+ *
+ * A later initialize on gemmData without an explicit tuning launches with the
+ * edit when it has the same problem, an algo that names that solution and
+ * stores its UID, and at least that workspace. The call that returned the algo
+ * does not matter.
+ */
+void setGemmTuningOverlay(rocblaslt_handle                   handle,
+                          const std::shared_ptr<void>&       gemmData,
+                          const TensileLite::TunedEntry&     entry,
+                          rocblaslt_matmul_heuristic_result& selected);
+
+/**
  * The solution index this thread last launched through runContractionProblem,
  * or -1, clearing it.
  */

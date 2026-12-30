@@ -83,6 +83,7 @@ cd hipBLASLt; cd build/release
 --function_filter <value>  Simple strstr filter on function name only without wildcards
 --api_method <value>       Use extension API. c: C style API. mix: declaration with C hipblasLtMatmul Layout/Desc but set, initialize, and run the problem with C++ extension API. cpp: Using C++ extension API only. Options: c, mix, cpp.  (Default value is: c)
 --print_kernel_info        Print solution, kernel name, solution index and SolutionUID.
+--output_json <value>      Write one JSON object per measured solution to this file, separate from stdout.
 --rotating <value>         Use rotating memory blocks for each iteration, size in MB.                           (Default value is: 0)
 --use_gpu_timer            Use hipEventElapsedTime to profile elapsed time.                                    (Default value is: false)
 --splitk <value>           [Tuning parameter] Set split K for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
@@ -97,6 +98,62 @@ cd hipBLASLt; cd build/release
 --help |-h                 produces this help message
 --version <value>          Prints the version number
 ```
+
+## Machine-readable results
+
+To record measurements without parsing the terminal output, pass `--output_json results.jsonl`.
+At startup, the bench replaces that file. It writes one JSON object per measured solution in
+measurement order, with only one record for the winner of a search. Human-readable output still
+goes to stdout and stderr.
+
+```sh
+./clients/hipblaslt-bench -m 128 -n 128 -k 256 --api_method cpp \
+    --use_gpu_timer -j 4 -i 48 --output_json results.jsonl
+```
+
+Each record uses the `hipblaslt-bench/1` schema.
+
+| Field | Content |
+| --- | --- |
+| `schema` | Schema name |
+| `status` | `ok`, `rejected`, or `error` |
+| `message` | Diagnostic on failure |
+| `hipblas_status` | hipBLASLt status name, or `null` for an error without an API status |
+| `device` | Marketing `name`, `gcnArchName`, and `CUs` reported by HIP |
+| `problem` | Matrix dimensions, leading dimensions, strides, transposes, types, scalars, epilogue, and benchmark options |
+| `solution` | `index`, base-62 `uid` (`0u0` if absent), unannotated `name`, main `kernel_name`, and ordered `kernel_names` |
+| `requested` | Arrays of requested values, keyed by `splitk` and `wgm` |
+| `applied` | Single values passed to the initialization call that succeeded, keyed by `splitk` and `wgm` |
+| `timing` | Per-call `us`, `iters` timed launches, `cold_iters` before timing, `use_gpu_timer`, `gflops`, and `gbps` |
+| `validation` | `failures` and, when requested, `cpu_us`, `cpu_gflops`, `norm_error`, `atol`, `rtol`, ULP errors, row or column uniformity, and `relaunches_match` |
+
+The fields in `problem` use the same names as the corresponding columns in the terminal output.
+For a grouped problem with more than one GEMM, the bench writes the dimensions and strides as
+arrays. Flags are `0` or `1`, except that `uniform_summation_order` is `-1` when the command
+leaves it unset. The bench writes nonfinite results as `null`.
+
+A zero in `requested` or `applied` means that the parameter has no override, so the field does not
+report the value that the kernel uses by default. The C API exposes only the main kernel name of a
+solution. For adaptive runs, `timing` includes the median, the distribution, and the convergence
+status, while `cold_iters` excludes calibration iterations. The bench can report `0` in `failures`
+even when it runs no checks.
+
+If the bench measures no solution for a problem, it sets the `status` of the problem's record to
+`rejected` or `error`. With `--algo_method index` or `uid`, the status is `rejected` if the bench
+tries at least one solution or tuning and the extension API's `isAlgoSupported` returns
+`HIPBLAS_STATUS_INVALID_VALUE` or `HIPBLAS_STATUS_NOT_SUPPORTED` for every attempt. Otherwise it
+is `error`, for example when a solution or tuning needs more workspace than the limit or when the
+bench makes no attempt. The bench calls the extension API's `isAlgoSupported` for every grouped
+GEMM. For other GEMMs, it makes this call with `--api_method mix` or `cpp` unless the batch is a
+pointer array. In the remaining cases it does not record a rejection, so a solution that the
+library rejects produces an `error` record whose `hipblas_status` is `null`. An unknown index, an
+unknown UID, or a failed launch also produces an `error` record, even if its `hipblas_status` is
+`HIPBLAS_STATUS_INVALID_VALUE` or `HIPBLAS_STATUS_NOT_SUPPORTED`.
+
+Check both the exit code of the process and the status of each record. If the setup fails before
+a record can be written, look at stderr for the reason.
+
+## Hybrid assignment
 
 `--hybrid_assignment_policy` controls the mode of an already selected Hybrid kernel:
 
