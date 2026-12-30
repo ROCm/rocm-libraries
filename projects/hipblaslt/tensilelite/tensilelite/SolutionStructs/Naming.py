@@ -236,6 +236,9 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
         state["GlobalSplitU"] = "M" if (state["GlobalSplitU"] > 1 or state["GlobalSplitU"] == -1) else state["GlobalSplitU"]
 
     requiredParametersTemp = set(requiredParameters.union(["GlobalSplitU"]))
+    # WmmaHiPrec 0 must not rename the existing kernels and solutions (e.g. BF16).
+    if not state.get("WmmaHiPrec", 0):
+      requiredParametersTemp.discard("WmmaHiPrec")
     if state.get("TileProcessingStrategy", "None") != "StreamK":
       requiredParametersTemp.difference_update({"StreamKAtomic", "StreamKFixupTreeReduction", "DebugStreamK"})
     if state.get("TileProcessingStrategy", "None") == "None":

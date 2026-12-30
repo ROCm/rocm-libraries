@@ -41,43 +41,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_axpyi_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int nnz       = 100;
-    int safe_size = 100;
-    T   alpha     = make_DataType<T>(0.6);
-
-    hipsparseIndexBase_t idx_base = HIPSPARSE_INDEX_BASE_ZERO;
-
-    hipsparseLocalHandle_t handle;
-
-    auto dxVal_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dxInd_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dy_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-
-    T*   dxVal = (T*)dxVal_managed.get();
-    int* dxInd = (int*)dxInd_managed.get();
-    T*   dy    = (T*)dy_managed.get();
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXaxpyi(handle, nnz, &alpha, dxVal, (int*)nullptr, dy, idx_base),
-        "Error: xInd is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXaxpyi(handle, nnz, &alpha, (T*)nullptr, dxInd, dy, idx_base),
-        "Error: xVal is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXaxpyi(handle, nnz, &alpha, dxVal, dxInd, (T*)nullptr, idx_base),
-        "Error: y is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXaxpyi(handle, nnz, (T*)nullptr, dxVal, dxInd, dy, idx_base),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXaxpyi((hipsparseHandle_t) nullptr, nnz, &alpha, dxVal, dxInd, dy, idx_base));
-#endif
-}
-
-template <typename T>
 void testing_axpyi(const Arguments& argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)

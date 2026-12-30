@@ -78,6 +78,7 @@ namespace
         // Diagonal solve mode (D * Y = alpha * op(X)), with |d| when `absolute`.
         bool diagonal = false;
         bool absolute = false;
+        bool omit_opX = false;
         // Documented as unsupported: not_implemented is accepted.
         bool unsupported = false;
     };
@@ -270,10 +271,13 @@ namespace
             set_input(
                 handle, pr.descr.d, rocsparse_sptrsm_input_operation_A, &c.opA, sizeof(c.opA)),
             rocsparse_status_success);
-        ASSERT_EQ(
-            set_input(
-                handle, pr.descr.d, rocsparse_sptrsm_input_operation_X, &c.opX, sizeof(c.opX)),
-            rocsparse_status_success);
+        if(!c.omit_opX)
+        {
+            ASSERT_EQ(
+                set_input(
+                    handle, pr.descr.d, rocsparse_sptrsm_input_operation_X, &c.opX, sizeof(c.opX)),
+                rocsparse_status_success);
+        }
         const rocsparse_datatype sdt = c.f64_alpha ? rocsparse_datatype_f64_r : dt;
         ASSERT_EQ(
             set_input(
@@ -729,6 +733,33 @@ TEST_F(ExtraSptrsm, stage_ordering)
               rocsparse_status_success);
 }
 
+TEST_F(ExtraSptrsm, unset_operation_X)
+{
+    for(bool diagonal : {false, true})
+    {
+        SCOPED_TRACE(diagonal);
+        SptrsmCase c;
+        c.diagonal = diagonal;
+        c.omit_opX = true;
+        Rng                           rng(5);
+        SptrsmProblem<float, int32_t> pr(c);
+        setup<float, int32_t>(pr, handle, c, rng);
+        if(HasFatalFailure())
+            return;
+
+        for(auto stage : {rocsparse_sptrsm_stage_analysis, rocsparse_sptrsm_stage_compute})
+        {
+            size_t bytes = 0;
+            ASSERT_EQ(rocsparse_sptrsm_buffer_size(
+                          handle, pr.descr.d, pr.A.h.p, pr.X.p, pr.Y.p, stage, &bytes, nullptr),
+                      rocsparse_status_invalid_value);
+            ASSERT_EQ(rocsparse_sptrsm(
+                          handle, pr.descr.d, pr.A.h.p, pr.X.p, pr.Y.p, stage, 0, nullptr, nullptr),
+                      rocsparse_status_invalid_value);
+        }
+    }
+}
+
 // Formats without a triangular solve are rejected.
 TEST_F(ExtraSptrsm, unsupported_formats)
 {
@@ -755,8 +786,17 @@ TEST_F(ExtraSptrsm, unsupported_formats)
               rocsparse_status_success);
     ASSERT_EQ(rocsparse_create_dnmat_descr(&Y.p, 4, 4, 4, dy.ptr, dt, rocsparse_order_column),
               rocsparse_status_success);
-    SptrsmDescrH descr;
-    const float  alpha = 1.0f;
+    SptrsmDescrH                    descr;
+    const float                     alpha  = 1.0f;
+    const rocsparse_operation       op     = rocsparse_operation_none;
+    const rocsparse_analysis_policy policy = rocsparse_analysis_policy_force;
+    ASSERT_EQ(set_input(handle, descr.d, rocsparse_sptrsm_input_operation_A, &op, sizeof(op)),
+              rocsparse_status_success);
+    ASSERT_EQ(set_input(handle, descr.d, rocsparse_sptrsm_input_operation_X, &op, sizeof(op)),
+              rocsparse_status_success);
+    ASSERT_EQ(
+        set_input(handle, descr.d, rocsparse_sptrsm_input_analysis_policy, &policy, sizeof(policy)),
+        rocsparse_status_success);
     ASSERT_EQ(
         rocsparse_sptrsm_set_input(
             handle, descr.d, rocsparse_sptrsm_input_scalar_datatype, &dt, sizeof(dt), nullptr),
@@ -774,11 +814,11 @@ TEST_F(ExtraSptrsm, unsupported_formats)
               rocsparse_status_success);
 
     size_t bytes = 0;
-    EXPECT_NE(rocsparse_sptrsm_buffer_size(
+    EXPECT_EQ(rocsparse_sptrsm_buffer_size(
                   handle, descr.d, A.p, X.p, Y.p, rocsparse_sptrsm_stage_analysis, &bytes, nullptr),
-              rocsparse_status_success);
-    EXPECT_NE(
+              rocsparse_status_not_implemented);
+    EXPECT_EQ(
         rocsparse_sptrsm(
             handle, descr.d, A.p, X.p, Y.p, rocsparse_sptrsm_stage_analysis, 0, nullptr, nullptr),
-        rocsparse_status_success);
+        rocsparse_status_not_implemented);
 }

@@ -78,9 +78,11 @@ namespace rocsparse
 
         buffer_size[0] = rocsparse::max(buffer_size_analysis, buffer_size_solve);
 
-        // Keep the advertised size non-zero, so that the caller always has a buffer
-        // to hand back to the later stages.
-        buffer_size[0] = rocsparse::max(static_cast<size_t>(4), buffer_size[0]);
+        // A matrix without rows needs no workspace, so its size stays zero.
+        if(buffer_size[0] != 0)
+        {
+            buffer_size[0] = rocsparse::max(static_cast<size_t>(4), buffer_size[0]);
+        }
 
         return rocsparse_status_success;
     }

@@ -58,7 +58,9 @@ Consequences:
   spreading that stage's ds loads (L5) outranks refilling the WMMA queue (L4): the wait
   does not reset the queue, so no refill goes ahead of them. This holds only when the
   planned layout happened, the after barriers and their tensor_loads issued in front of
-  the wait (`waitDrainsWmmaQueue()`).
+  the wait (`waitDrainsWmmaQueue()`). This exception covers the WMMA refill only: with
+  `wmmaParentValuFirst`, a VALU that feeds a WMMA still goes ahead of those ds loads
+  (making it yield measured 0.6–0.8% slower on `mxf8_tn_medium` with DoubleStep).
 
 ## Rules
 
