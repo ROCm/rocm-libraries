@@ -2,6 +2,9 @@
 // SPDX-License-Identifier:  MIT
 #include "hipdnn_backend.h"
 #include <array>
+#include <ostream>
+#include <string>
+
 #include <gtest/gtest.h>
 #include <hipdnn_test_sdk/utilities/ProcessUtils.hpp>
 #include <test_plugins/TestPluginConstants.hpp>
@@ -155,3 +158,135 @@ TEST_F(IntegrationSetPluginUnloadingModeExt, SetPluginPathsUnloadsPluginsInLazyM
     // Plugin should now be unloaded (setPluginPaths clears persistentPmPtr)
     EXPECT_FALSE(isLibraryLoaded(getPluginPath()));
 }
+
+namespace
+{
+struct PluginDomain
+{
+    const char* name;
+    hipdnnStatus_t (*setPaths)(size_t, const char* const*, hipdnnPluginLoadingMode_ext_t);
+    const std::string& (*library)();
+};
+
+std::ostream& operator<<(std::ostream& os, const PluginDomain& domain)
+{
+    return os << domain.name;
+}
+
+hipdnnStatus_t setOnePath(const PluginDomain& domain, const char* path)
+{
+    const std::array<const char*, 1> paths = {path};
+    return domain.setPaths(paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE);
+}
+} // namespace
+
+// A path change that is rejected because a handle holds the plugins changes nothing, so it
+// must not end lazy retention either.
+class IntegrationRejectedPluginPathsUnloadingMode : public ::testing::TestWithParam<PluginDomain>
+{
+protected:
+    void SetUp() override
+    {
+        ASSERT_EQ(setOnePath(GetParam(), GetParam().library().c_str()), HIPDNN_STATUS_SUCCESS);
+        if(std::string(GetParam().name) == "Heuristic")
+        {
+            ASSERT_EQ(setOnePath(engineDomain(),
+                                 hipdnn_tests::plugin_constants::testGoodPluginPath().c_str()),
+                      HIPDNN_STATUS_SUCCESS);
+        }
+        // Switching through eager mode drops plugins that earlier tests left loaded.
+        ASSERT_EQ(hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_EAGER), HIPDNN_STATUS_SUCCESS);
+        ASSERT_EQ(hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_LAZY), HIPDNN_STATUS_SUCCESS);
+        ASSERT_FALSE(loaded());
+    }
+
+    void TearDown() override
+    {
+        hipdnnSetPluginUnloadMode_ext(HIPDNN_DEFAULT_PLUGIN_UNLOADING_MODE);
+        if(std::string(GetParam().name) == "Heuristic")
+        {
+            EXPECT_EQ(hipdnnSetHeuristicPluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE),
+                      HIPDNN_STATUS_SUCCESS);
+            EXPECT_EQ(hipdnnSetHeuristicPluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE),
+                      HIPDNN_STATUS_SUCCESS);
+        }
+    }
+
+    static PluginDomain engineDomain()
+    {
+        return {"Engine",
+                &hipdnnSetEnginePluginPaths_ext,
+                &hipdnn_tests::plugin_constants::testGoodPluginPath};
+    }
+
+    static bool loaded()
+    {
+        return isLibraryLoaded(GetParam().library());
+    }
+
+    // With a handle alive: a call with other paths is rejected and leaves the configured paths
+    // as they were, which the matching call that follows confirms.
+    static void rejectedCall()
+    {
+        ASSERT_TRUE(loaded());
+        ASSERT_EQ(setOnePath(GetParam(), "./fake/path"), HIPDNN_STATUS_NOT_SUPPORTED);
+        ASSERT_TRUE(loaded());
+        ASSERT_EQ(setOnePath(GetParam(), GetParam().library().c_str()), HIPDNN_STATUS_SUCCESS);
+        ASSERT_TRUE(loaded());
+    }
+};
+
+TEST_P(IntegrationRejectedPluginPathsUnloadingMode, MatchingCallKeepsPluginLoaded)
+{
+    hipdnnHandle_t handle = nullptr;
+    ASSERT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
+    ASSERT_TRUE(loaded());
+    ASSERT_EQ(setOnePath(GetParam(), GetParam().library().c_str()), HIPDNN_STATUS_SUCCESS);
+    ASSERT_EQ(hipdnnDestroy(handle), HIPDNN_STATUS_SUCCESS);
+    EXPECT_TRUE(loaded());
+}
+
+TEST_P(IntegrationRejectedPluginPathsUnloadingMode, RejectedCallKeepsPluginLoaded)
+{
+    hipdnnHandle_t handle = nullptr;
+    ASSERT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
+    ASSERT_NO_FATAL_FAILURE(rejectedCall());
+    ASSERT_EQ(hipdnnDestroy(handle), HIPDNN_STATUS_SUCCESS);
+    EXPECT_TRUE(loaded());
+}
+
+TEST_P(IntegrationRejectedPluginPathsUnloadingMode, RejectedCallThenSecondHandleKeepsPluginLoaded)
+{
+    hipdnnHandle_t first = nullptr;
+    hipdnnHandle_t second = nullptr;
+    ASSERT_EQ(hipdnnCreate(&first), HIPDNN_STATUS_SUCCESS);
+    ASSERT_NO_FATAL_FAILURE(rejectedCall());
+    ASSERT_EQ(hipdnnCreate(&second), HIPDNN_STATUS_SUCCESS);
+    ASSERT_EQ(hipdnnDestroy(first), HIPDNN_STATUS_SUCCESS);
+    ASSERT_TRUE(loaded());
+    ASSERT_EQ(hipdnnDestroy(second), HIPDNN_STATUS_SUCCESS);
+    EXPECT_TRUE(loaded());
+}
+
+TEST_P(IntegrationRejectedPluginPathsUnloadingMode, RejectedCallInEagerModeStillUnloads)
+{
+    ASSERT_EQ(hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_EAGER), HIPDNN_STATUS_SUCCESS);
+    hipdnnHandle_t handle = nullptr;
+    ASSERT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
+    ASSERT_NO_FATAL_FAILURE(rejectedCall());
+    ASSERT_EQ(hipdnnDestroy(handle), HIPDNN_STATUS_SUCCESS);
+    EXPECT_FALSE(loaded());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    IntegrationRejectedPluginPathsUnloadingMode,
+    ::testing::Values(PluginDomain{"Engine",
+                                   &hipdnnSetEnginePluginPaths_ext,
+                                   &hipdnn_tests::plugin_constants::testGoodPluginPath},
+                      PluginDomain{"Heuristic",
+                                   &hipdnnSetHeuristicPluginPaths_ext,
+                                   &hipdnn_tests::plugin_constants::testGoodHeuristicPluginPath}),
+    [](const ::testing::TestParamInfo<PluginDomain>& paramInfo) {
+        return std::string(paramInfo.param.name);
+    });
