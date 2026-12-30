@@ -444,3 +444,176 @@ def test_fallbackFamilyForSourceChipIdIncludesSiblingsAndFallback(
         and src in {f"id={c.lower()}" for c in arch_mod.GFX_CHIP_IDS["gfx950"]}
     }
     assert expected_siblings.issubset(family)
+
+
+# ---------------------------------------------------------------------------
+# DeviceNames change checks for non-chip-ID architectures (e.g. gfx942).
+# ---------------------------------------------------------------------------
+
+def _device_names_doc(arch: str, names: object) -> dict:
+    """Build a minimal dict-format logic document.
+
+    Args:
+        arch: ``ArchitectureName``.
+        names: ``DeviceNames`` value.
+
+    Returns:
+        The document mapping.
+
+    Raises:
+        None.
+    """
+    return {"ArchitectureName": arch, "DeviceNames": names}
+
+
+def _gfx942_doc(*ids: str) -> dict:
+    """Build a gfx942 dict document declaring the given device IDs.
+
+    Args:
+        *ids: Hex device IDs.
+
+    Returns:
+        The document mapping.
+
+    Raises:
+        None.
+    """
+    return _device_names_doc("gfx942", [f"Device {i}" for i in ids])
+
+
+@pytest.mark.parametrize("ids", [("0049", "0050"), ("0049",), ("74a1",), ("0050", "74A1", "74a0")])
+def test_logicDeviceNamesErrors_accepts_listed_ids_in_new_file(
+    validchipid_mod: types.ModuleType, ids: tuple[str, ...]
+) -> None:
+    """Every ID of a new gfx942 file in ``GFX_CHIP_IDS`` or ``GFX_LOGIC_DEVICE_IDS`` passes.
+
+    Args:
+        validchipid_mod: ``valid_chip_id`` module fixture.
+        ids: Device IDs of the new file.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a listed ID is rejected.
+    """
+    assert validchipid_mod.logicDeviceNamesErrors(_gfx942_doc(*ids)) == []
+
+
+def test_logicDeviceNamesErrors_rejects_unlisted_id_in_new_file(
+    validchipid_mod: types.ModuleType,
+) -> None:
+    """An ID that neither list has is an error in a new file.
+
+    Args:
+        validchipid_mod: ``valid_chip_id`` module fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the unlisted ID passes or the message is wrong.
+    """
+    errors = validchipid_mod.logicDeviceNamesErrors(_gfx942_doc("0049", "1234"))
+    assert len(errors) == 1
+    assert "['1234']" in errors[0] and "GFX_CHIP_IDS" in errors[0]
+
+
+def test_logicDeviceNamesErrors_rejects_removing_an_id(
+    validchipid_mod: types.ModuleType,
+) -> None:
+    """An edit that drops an ID without replacing it fails.
+
+    Args:
+        validchipid_mod: ``valid_chip_id`` module fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the removal passes or the message is wrong.
+    """
+    base = _gfx942_doc("0049", "0050")
+    assert validchipid_mod.logicDeviceNamesErrors(_gfx942_doc("0049"), base) == [
+        "gfx942 logic removed DeviceNames ['0050']."
+    ]
+    assert validchipid_mod.logicDeviceNamesErrors(_device_names_doc("gfx942", None), base)
+
+
+def test_logicDeviceNamesErrors_checks_replaced_and_added_ids(
+    validchipid_mod: types.ModuleType,
+) -> None:
+    """Replaced or added IDs must be listed; base IDs are not rechecked.
+
+    Args:
+        validchipid_mod: ``valid_chip_id`` module fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the verdicts are wrong.
+    """
+    base = _gfx942_doc("0049", "0050")
+    assert validchipid_mod.logicDeviceNamesErrors(_gfx942_doc("74a1", "0050"), base) == []
+    errors = validchipid_mod.logicDeviceNamesErrors(_gfx942_doc("1234", "0050"), base)
+    assert len(errors) == 1 and "['1234']" in errors[0]
+
+    one = _gfx942_doc("0049")
+    assert validchipid_mod.logicDeviceNamesErrors(_gfx942_doc("0049", "74a1"), one) == []
+    assert validchipid_mod.logicDeviceNamesErrors(_gfx942_doc("0049", "1234"), one)
+    legacy = _gfx942_doc("0049", "1234")
+    assert validchipid_mod.logicDeviceNamesErrors(legacy, legacy) == []
+    assert validchipid_mod.logicDeviceNamesErrors(_gfx942_doc("0049", "1234", "0050"), legacy) == []
+
+
+def test_logicDeviceNamesErrors_reads_list_format_and_skips_other_archs(
+    validchipid_mod: types.ModuleType,
+) -> None:
+    """List headers (string or CU dict) are read; chip-ID-aware and unlisted archs pass.
+
+    Args:
+        validchipid_mod: ``valid_chip_id`` module fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If list headers or skipped archs are mishandled.
+    """
+    names = ["Device 0049", "Device 0050"]
+    assert validchipid_mod.logicDeviceNamesErrors([{}, "aquavanjaram", "gfx942", names]) == []
+    cu = {"Architecture": "gfx942", "CUCount": 80}
+    assert validchipid_mod.logicDeviceNamesErrors([{}, "aquavanjaram", cu, ["Device 1234"]])
+    base = [{}, "aquavanjaram", cu, names]
+    assert validchipid_mod.logicDeviceNamesErrors([{}, "aquavanjaram", cu, ["Device 0049"]], base)
+    assert validchipid_mod.logicDeviceNamesErrors(_device_names_doc("gfx950", ["Device 1234"])) == []
+    assert validchipid_mod.logicDeviceNamesErrors(_device_names_doc("gfx1250", [])) == []
+    assert validchipid_mod.logicDeviceNamesErrors(["short"]) == []
+
+
+def test_logic_change_errors_reports_device_name_errors(
+    validchipid_mod: types.ModuleType,
+) -> None:
+    """``logic_change_errors`` runs ``logicDeviceNamesErrors`` with the base revision.
+
+    Args:
+        validchipid_mod: ``valid_chip_id`` module fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If an error is missed or an old gap is reported.
+    """
+    import tensilelite.logic.valid_logic_change as change
+
+    rel = f"projects/hipblaslt/library/{change._LOGIC_MARK}aquavanjaram/gfx942/Equality/x.yaml"
+    both = _gfx942_doc("0049", "0050")
+    one = _gfx942_doc("0049")
+    removed = "gfx942 logic removed DeviceNames ['0050']."
+    assert removed in change.logic_change_errors(rel, one, both, False)
+    assert removed not in change.logic_change_errors(rel, one, one, False)
+    bad = _gfx942_doc("1234")
+    assert any("['1234']" in e for e in change.logic_change_errors(rel, bad, None, True))
+    assert change.file_errors(rel, both) == change.library_shape_errors(both, rel)
