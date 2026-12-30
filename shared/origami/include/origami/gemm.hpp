@@ -242,7 +242,7 @@ ORIGAMI_EXPORT bool check_lds_capacity(const hardware_t& hardware,
 /**
  * @brief Check kernel feasibility short-circuit rules used before latency ranking.
  *
- * Mirrors the pre-latency rejection rules in compute_total_latency (small-tile,
+ * Mirrors the pre-latency rejection rules in compute_total_latency (empty-output, small-tile,
  * dot2, and cache-hint gates). Returns false when the config should be dropped.
  * Vector FMA kernels (mi = {1, 1, 64} for a type without matrix instructions) bypass the
  * dot2 restriction M < 3.

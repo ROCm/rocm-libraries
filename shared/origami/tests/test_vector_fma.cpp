@@ -431,7 +431,7 @@ TEST_CASE("Vector FMA: empty outputs and K = 0", "[gemm][vector_fma]") {
               p.a_transpose = a_t;
               p.b_transpose = b_t;
               p.batch       = batch;
-              (void)origami::gemm::is_config_feasible(p, hw, c);
+              REQUIRE_FALSE(origami::gemm::is_config_feasible(p, hw, c));
               REQUIRE(origami::gemm::compute_total_latency(p, hw, c) == kRejected);
               REQUIRE(origami::rank_configs(p, hw, {c}).size() == 1);
             }

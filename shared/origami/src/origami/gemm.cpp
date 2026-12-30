@@ -758,6 +758,9 @@ bool is_config_feasible(const problem_t& problem,
   const int b_bits = datatype_to_bits(problem.b_dtype);
   if (a_bits < 0 || b_bits < 0) return false;
 
+  // K = 0 still needs an output tile for the epilogue.
+  if (M == 0 || N == 0 || problem.batch == 0) return false;
+
   // Use Dot2 only for M < 3
   if (MI_M == 1 && MI_N == 1 && MI_K == 64) {
     if (is_vector_fma_config(problem, hardware, config)) {
@@ -3526,11 +3529,6 @@ double compute_total_latency(const problem_t& problem,
 
   // 0) Short-circuit — drop infeasible configs before latency work.
   if (!is_config_feasible(problem, hardware, config)) {
-    return std::numeric_limits<double>::max();
-  }
-
-  // K = 0 still needs an output tile for the epilogue.
-  if (problem.size.m == 0 || problem.size.n == 0 || problem.batch == 0) {
     return std::numeric_limits<double>::max();
   }
 
