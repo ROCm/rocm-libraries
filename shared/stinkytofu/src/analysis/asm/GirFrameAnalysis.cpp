@@ -1259,7 +1259,7 @@ GirHazardFenceCover coverOfHazard(CoverageGraph& graph, const GirFrameHazard& ha
     for (const Step& step : work) seen.insert(keyOf(step));
 
     while (!work.empty()) {
-        Step step = std::move(work.front());
+        Step step = work.front();
         work.pop_front();
         const bool atConsumer = graph.nodes[step.node].block == hazard.consumer->getParent() &&
                                 graph.nodes[step.node].frame == hazard.consumerFrame;
@@ -1296,7 +1296,7 @@ GirHazardFenceCover coverOfHazard(CoverageGraph& graph, const GirFrameHazard& ha
             Step next{
                 step.producerNode, successor.node, 0, step.gap + successor.advance, step.anchor,
                 step.anchorNode,   step.anchorGap};
-            if (seen.insert(keyOf(next)).second) work.push_back(std::move(next));
+            if (seen.insert(keyOf(next)).second) work.push_back(next);
         }
     }
 
