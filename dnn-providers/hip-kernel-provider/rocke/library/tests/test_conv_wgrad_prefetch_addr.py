@@ -384,6 +384,7 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         del fields["prefetch_addr"]
         del fields["prefetch_global_regs"]  # the register-prefetch K loop, off
         del fields["kgroup"]  # the transpose-pack LDS store, off
+        del fields["acc_f64"]  # the f64-accumulator K loop, off
         del fields["ws_replicas"]
         del fields["ws_store"]  # two-stage per-split plain stores, off
         del fields["uniform_k_decode"]  # dgrad's flag, likewise hash-neutral
