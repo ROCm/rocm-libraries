@@ -1363,12 +1363,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSorgbr_bufferSize((rocblas_handle)handle, side, m, n, k, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -1403,12 +1398,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDorgbr_bufferSize((rocblas_handle)handle, side, m, n, k, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -1443,12 +1433,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCungbr_bufferSize((rocblas_handle)handle, side, m, n, k, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -1489,12 +1474,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZungbr_bufferSize((rocblas_handle)handle, side, m, n, k, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -1679,12 +1659,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSorgqr_bufferSize((rocblas_handle)handle, m, n, k, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -1718,12 +1693,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDorgqr_bufferSize((rocblas_handle)handle, m, n, k, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -1757,12 +1727,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCungqr_bufferSize((rocblas_handle)handle, m, n, k, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -1801,12 +1766,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZungqr_bufferSize((rocblas_handle)handle, m, n, k, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -1997,12 +1957,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSorgtr_bufferSize((rocblas_handle)handle, uplo, n, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2035,12 +1990,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDorgtr_bufferSize((rocblas_handle)handle, uplo, n, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2073,12 +2023,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCungtr_bufferSize((rocblas_handle)handle, uplo, n, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2115,12 +2060,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZungtr_bufferSize((rocblas_handle)handle, uplo, n, A, lda, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2375,12 +2315,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSormqr_bufferSize(
-            (rocblas_handle)handle, side, trans, m, n, k, A, lda, tau, C, ldc, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2427,12 +2362,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDormqr_bufferSize(
-            (rocblas_handle)handle, side, trans, m, n, k, A, lda, tau, C, ldc, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2479,12 +2409,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCunmqr_bufferSize(
-            (rocblas_handle)handle, side, trans, m, n, k, A, lda, tau, C, ldc, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2531,12 +2456,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZunmqr_bufferSize(
-            (rocblas_handle)handle, side, trans, m, n, k, A, lda, tau, C, ldc, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2796,12 +2716,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSormtr_bufferSize(
-            (rocblas_handle)handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2848,12 +2763,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDormtr_bufferSize(
-            (rocblas_handle)handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2900,12 +2810,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCunmtr_bufferSize(
-            (rocblas_handle)handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -2952,12 +2857,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZunmtr_bufferSize(
-            (rocblas_handle)handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -3114,8 +3014,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSgebrd_bufferSize((rocblas_handle)handle, m, n, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -3146,8 +3045,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDgebrd_bufferSize((rocblas_handle)handle, m, n, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -3178,8 +3076,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCgebrd_bufferSize((rocblas_handle)handle, m, n, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -3217,8 +3114,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZgebrd_bufferSize((rocblas_handle)handle, m, n, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -3499,9 +3395,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSSgels_bufferSize(
-            (rocblas_handle)handle, m, n, nrhs, A, lda, B, ldb, X, ldx, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(B == X)
@@ -3546,9 +3440,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDDgels_bufferSize(
-            (rocblas_handle)handle, m, n, nrhs, A, lda, B, ldb, X, ldx, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(B == X)
@@ -3593,9 +3485,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCCgels_bufferSize(
-            (rocblas_handle)handle, m, n, nrhs, A, lda, B, ldb, X, ldx, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(B == X)
@@ -3648,9 +3538,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZZgels_bufferSize(
-            (rocblas_handle)handle, m, n, nrhs, A, lda, B, ldb, X, ldx, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(B == X)
@@ -3928,9 +3816,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSgelsBatched_bufferSize(
-            handle, trans, m, n, nrhs, A, lda, C, ldc, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -3999,9 +3885,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDgelsBatched_bufferSize(
-            handle, trans, m, n, nrhs, A, lda, C, ldc, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -4070,9 +3954,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCgelsBatched_bufferSize(
-            handle, trans, m, n, nrhs, A, lda, C, ldc, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -4141,9 +4023,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZgelsBatched_bufferSize(
-            handle, trans, m, n, nrhs, A, lda, C, ldc, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -4300,9 +4180,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSgeqrf_bufferSize((rocblas_handle)handle, m, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -4330,9 +4208,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDgeqrf_bufferSize((rocblas_handle)handle, m, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -4360,9 +4236,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCgeqrf_bufferSize((rocblas_handle)handle, m, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -4390,9 +4264,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZgeqrf_bufferSize((rocblas_handle)handle, m, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -4568,9 +4440,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSgeqrfBatched_bufferSize(
-            (rocblas_handle)handle, m, n, A, lda, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -4617,9 +4487,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDgeqrfBatched_bufferSize(
-            (rocblas_handle)handle, m, n, A, lda, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -4666,9 +4534,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCgeqrfBatched_bufferSize(
-            (rocblas_handle)handle, m, n, A, lda, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_cgeqrf_ptr_batched((rocblas_handle)handle,
@@ -4720,9 +4586,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZgeqrfBatched_bufferSize(
-            (rocblas_handle)handle, m, n, A, lda, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_zgeqrf_ptr_batched((rocblas_handle)handle,
@@ -4955,9 +4819,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSSgesv_bufferSize(
-            (rocblas_handle)handle, n, nrhs, A, lda, devIpiv, B, ldb, X, ldx, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(B == X)
@@ -4992,9 +4854,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDDgesv_bufferSize(
-            (rocblas_handle)handle, n, nrhs, A, lda, devIpiv, B, ldb, X, ldx, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(B == X)
@@ -5029,9 +4889,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCCgesv_bufferSize(
-            (rocblas_handle)handle, n, nrhs, A, lda, devIpiv, B, ldb, X, ldx, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(B == X)
@@ -5082,9 +4940,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZZgesv_bufferSize(
-            (rocblas_handle)handle, n, nrhs, A, lda, devIpiv, B, ldb, X, ldx, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(B == X)
@@ -5371,12 +5227,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSgesvd_bufferSize((rocblas_handle)handle, jobu, jobv, m, n, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
 
         if(!rwork && std::min(m, n) > 1)
         {
@@ -5443,12 +5294,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDgesvd_bufferSize((rocblas_handle)handle, jobu, jobv, m, n, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
 
         if(!rwork && std::min(m, n) > 1)
         {
@@ -5515,12 +5361,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCgesvd_bufferSize((rocblas_handle)handle, jobu, jobv, m, n, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
 
         if(!rwork && std::min(m, n) > 1)
         {
@@ -5587,12 +5428,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZgesvd_bufferSize((rocblas_handle)handle, jobu, jobv, m, n, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
 
         if(!rwork && std::min(m, n) > 1)
         {
@@ -5934,12 +5770,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSgesvdj_bufferSize(
-            (rocblas_handle)handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverGesvdjInfo* params = (hipsolverGesvdjInfo*)info;
@@ -6005,12 +5836,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDgesvdj_bufferSize(
-            (rocblas_handle)handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverGesvdjInfo* params = (hipsolverGesvdjInfo*)info;
@@ -6076,12 +5902,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCgesvdj_bufferSize(
-            (rocblas_handle)handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverGesvdjInfo* params = (hipsolverGesvdjInfo*)info;
@@ -6147,12 +5968,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZgesvdj_bufferSize(
-            (rocblas_handle)handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverGesvdjInfo* params = (hipsolverGesvdjInfo*)info;
@@ -6515,24 +6331,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSgesvdjBatched_bufferSize((rocblas_handle)handle,
-                                                                 jobz,
-                                                                 m,
-                                                                 n,
-                                                                 A,
-                                                                 lda,
-                                                                 S,
-                                                                 U,
-                                                                 ldu,
-                                                                 V,
-                                                                 ldv,
-                                                                 &lwork,
-                                                                 info,
-                                                                 batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverGesvdjInfo* params = (hipsolverGesvdjInfo*)info;
@@ -6603,24 +6402,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDgesvdjBatched_bufferSize((rocblas_handle)handle,
-                                                                 jobz,
-                                                                 m,
-                                                                 n,
-                                                                 A,
-                                                                 lda,
-                                                                 S,
-                                                                 U,
-                                                                 ldu,
-                                                                 V,
-                                                                 ldv,
-                                                                 &lwork,
-                                                                 info,
-                                                                 batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverGesvdjInfo* params = (hipsolverGesvdjInfo*)info;
@@ -6691,24 +6473,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCgesvdjBatched_bufferSize((rocblas_handle)handle,
-                                                                 jobz,
-                                                                 m,
-                                                                 n,
-                                                                 A,
-                                                                 lda,
-                                                                 S,
-                                                                 U,
-                                                                 ldu,
-                                                                 V,
-                                                                 ldv,
-                                                                 &lwork,
-                                                                 info,
-                                                                 batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverGesvdjInfo* params = (hipsolverGesvdjInfo*)info;
@@ -6779,24 +6544,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZgesvdjBatched_bufferSize((rocblas_handle)handle,
-                                                                 jobz,
-                                                                 m,
-                                                                 n,
-                                                                 A,
-                                                                 lda,
-                                                                 S,
-                                                                 U,
-                                                                 ldu,
-                                                                 V,
-                                                                 ldv,
-                                                                 &lwork,
-                                                                 info,
-                                                                 batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverGesvdjInfo* params = (hipsolverGesvdjInfo*)info;
@@ -7222,28 +6970,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDnSgesvdaStridedBatched_bufferSize((rocblas_handle)handle,
-                                                                          jobz,
-                                                                          rank,
-                                                                          m,
-                                                                          n,
-                                                                          A,
-                                                                          lda,
-                                                                          strideA,
-                                                                          S,
-                                                                          strideS,
-                                                                          U,
-                                                                          ldu,
-                                                                          strideU,
-                                                                          V,
-                                                                          ldv,
-                                                                          strideV,
-                                                                          &lwork,
-                                                                          batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(m < 0 || n < 0 || batch_count < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle,
                                     sizeof(int) * batch_count,
@@ -7336,28 +7066,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDnDgesvdaStridedBatched_bufferSize((rocblas_handle)handle,
-                                                                          jobz,
-                                                                          rank,
-                                                                          m,
-                                                                          n,
-                                                                          A,
-                                                                          lda,
-                                                                          strideA,
-                                                                          S,
-                                                                          strideS,
-                                                                          U,
-                                                                          ldu,
-                                                                          strideU,
-                                                                          V,
-                                                                          ldv,
-                                                                          strideV,
-                                                                          &lwork,
-                                                                          batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(m < 0 || n < 0 || batch_count < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle,
                                     sizeof(int) * batch_count,
@@ -7450,28 +7162,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDnCgesvdaStridedBatched_bufferSize((rocblas_handle)handle,
-                                                                          jobz,
-                                                                          rank,
-                                                                          m,
-                                                                          n,
-                                                                          A,
-                                                                          lda,
-                                                                          strideA,
-                                                                          S,
-                                                                          strideS,
-                                                                          U,
-                                                                          ldu,
-                                                                          strideU,
-                                                                          V,
-                                                                          ldv,
-                                                                          strideV,
-                                                                          &lwork,
-                                                                          batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(m < 0 || n < 0 || batch_count < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle,
                                     sizeof(int) * batch_count,
@@ -7564,28 +7258,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDnZgesvdaStridedBatched_bufferSize((rocblas_handle)handle,
-                                                                          jobz,
-                                                                          rank,
-                                                                          m,
-                                                                          n,
-                                                                          A,
-                                                                          lda,
-                                                                          strideA,
-                                                                          S,
-                                                                          strideS,
-                                                                          U,
-                                                                          ldu,
-                                                                          strideU,
-                                                                          V,
-                                                                          ldv,
-                                                                          strideV,
-                                                                          &lwork,
-                                                                          batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(m < 0 || n < 0 || batch_count < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle,
                                     sizeof(int) * batch_count,
@@ -7782,9 +7458,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSgetrf_bufferSize((rocblas_handle)handle, m, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -7814,9 +7488,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDgetrf_bufferSize((rocblas_handle)handle, m, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -7846,9 +7518,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCgetrf_bufferSize((rocblas_handle)handle, m, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -7878,9 +7548,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZgetrf_bufferSize((rocblas_handle)handle, m, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -8065,9 +7733,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSgetrfBatched_bufferSize(
-            (rocblas_handle)handle, m, n, A, lda, strideP, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, batch_count));
@@ -8101,9 +7767,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDgetrfBatched_bufferSize(
-            (rocblas_handle)handle, m, n, A, lda, strideP, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, batch_count));
@@ -8137,9 +7801,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCgetrfBatched_bufferSize(
-            (rocblas_handle)handle, m, n, A, lda, strideP, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, batch_count));
@@ -8180,9 +7842,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZgetrfBatched_bufferSize(
-            (rocblas_handle)handle, m, n, A, lda, strideP, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, batch_count));
@@ -8428,9 +8088,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSgetriBatched_bufferSize(
-            handle, n, A, lda, devIpiv, strideP, C, ldc, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -8466,9 +8124,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDgetriBatched_bufferSize(
-            handle, n, A, lda, devIpiv, strideP, C, ldc, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -8504,9 +8160,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCgetriBatched_bufferSize(
-            handle, n, A, lda, devIpiv, strideP, C, ldc, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -8558,9 +8212,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZgetriBatched_bufferSize(
-            handle, n, A, lda, devIpiv, strideP, C, ldc, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -8786,7 +8438,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -8836,7 +8488,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -8886,7 +8538,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -8936,7 +8588,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -9229,19 +8881,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSgetrsBatched_bufferSize((rocblas_handle)handle,
-                                                                trans,
-                                                                n,
-                                                                nrhs,
-                                                                A,
-                                                                lda,
-                                                                devIpiv,
-                                                                strideP,
-                                                                B,
-                                                                ldb,
-                                                                &lwork,
-                                                                batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -9318,19 +8958,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDgetrsBatched_bufferSize((rocblas_handle)handle,
-                                                                trans,
-                                                                n,
-                                                                nrhs,
-                                                                A,
-                                                                lda,
-                                                                devIpiv,
-                                                                strideP,
-                                                                B,
-                                                                ldb,
-                                                                &lwork,
-                                                                batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -9407,19 +9035,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCgetrsBatched_bufferSize((rocblas_handle)handle,
-                                                                trans,
-                                                                n,
-                                                                nrhs,
-                                                                A,
-                                                                lda,
-                                                                devIpiv,
-                                                                strideP,
-                                                                B,
-                                                                ldb,
-                                                                &lwork,
-                                                                batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -9496,19 +9112,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZgetrsBatched_bufferSize((rocblas_handle)handle,
-                                                                trans,
-                                                                n,
-                                                                nrhs,
-                                                                A,
-                                                                lda,
-                                                                devIpiv,
-                                                                strideP,
-                                                                B,
-                                                                ldb,
-                                                                &lwork,
-                                                                batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     if(devIpiv != nullptr)
@@ -9684,9 +9288,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSpotrf_bufferSize((rocblas_handle)handle, uplo, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_spotrf(
@@ -9711,9 +9313,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDpotrf_bufferSize((rocblas_handle)handle, uplo, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_dpotrf(
@@ -9738,9 +9338,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCpotrf_bufferSize((rocblas_handle)handle, uplo, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_cpotrf((rocblas_handle)handle,
@@ -9769,9 +9367,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZpotrf_bufferSize((rocblas_handle)handle, uplo, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_zpotrf((rocblas_handle)handle,
@@ -9966,9 +9562,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSpotrfBatched_bufferSize(
-            (rocblas_handle)handle, uplo, n, A, lda, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_spotrf_batched((rocblas_handle)handle,
@@ -9999,9 +9593,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDpotrfBatched_bufferSize(
-            (rocblas_handle)handle, uplo, n, A, lda, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_dpotrf_batched((rocblas_handle)handle,
@@ -10032,9 +9624,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCpotrfBatched_bufferSize(
-            (rocblas_handle)handle, uplo, n, A, lda, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_cpotrf_batched((rocblas_handle)handle,
@@ -10065,9 +9655,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZpotrfBatched_bufferSize(
-            (rocblas_handle)handle, uplo, n, A, lda, &lwork, batch_count));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_zpotrf_batched((rocblas_handle)handle,
@@ -10226,9 +9814,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSpotri_bufferSize((rocblas_handle)handle, uplo, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_spotri(
@@ -10253,9 +9839,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDpotri_bufferSize((rocblas_handle)handle, uplo, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_dpotri(
@@ -10280,9 +9864,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCpotri_bufferSize((rocblas_handle)handle, uplo, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_cpotri((rocblas_handle)handle,
@@ -10311,9 +9893,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZpotri_bufferSize((rocblas_handle)handle, uplo, n, A, lda, &lwork));
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, lwork));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_zpotri((rocblas_handle)handle,
@@ -10522,7 +10102,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -10552,7 +10132,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -10582,7 +10162,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -10618,7 +10198,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -10840,7 +10420,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, batch_count));
@@ -10878,7 +10458,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, batch_count));
@@ -10916,7 +10496,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, batch_count));
@@ -10954,7 +10534,7 @@ try
         CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, lwork));
     else
     {
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, 0));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, batch_count));
@@ -11223,12 +10803,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSsyevd_bufferSize((rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(n < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle, sizeof(float) * n);
         if(!mem)
@@ -11279,12 +10857,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDsyevd_bufferSize((rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(n < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle, sizeof(double) * n);
         if(!mem)
@@ -11335,12 +10911,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCheevd_bufferSize((rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(n < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle, sizeof(float) * n);
         if(!mem)
@@ -11391,12 +10965,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZheevd_bufferSize((rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(n < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle, sizeof(double) * n);
         if(!mem)
@@ -11683,12 +11255,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSsyevdx_bufferSize(
-            (rocblas_handle)handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, nev, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -11740,12 +11307,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDsyevdx_bufferSize(
-            (rocblas_handle)handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, nev, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -11797,12 +11359,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCheevdx_bufferSize(
-            (rocblas_handle)handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, nev, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -11854,12 +11411,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZheevdx_bufferSize(
-            (rocblas_handle)handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, nev, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -12132,12 +11684,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSsyevj_bufferSize(
-            (rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -12191,12 +11738,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDsyevj_bufferSize(
-            (rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -12250,12 +11792,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCheevj_bufferSize(
-            (rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -12309,12 +11846,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZheevj_bufferSize(
-            (rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -12606,12 +12138,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSsyevjBatched_bufferSize(
-            (rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork, info, batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -12670,12 +12197,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDsyevjBatched_bufferSize(
-            (rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork, info, batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -12734,12 +12256,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverCheevjBatched_bufferSize(
-            (rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork, info, batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -12798,12 +12315,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZheevjBatched_bufferSize(
-            (rocblas_handle)handle, jobz, uplo, n, A, lda, W, &lwork, info, batch_count));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -13110,12 +12622,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSsygvd_bufferSize(
-            (rocblas_handle)handle, itype, jobz, uplo, n, A, lda, B, ldb, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(n < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle, sizeof(float) * n);
         if(!mem)
@@ -13172,12 +12682,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDsygvd_bufferSize(
-            (rocblas_handle)handle, itype, jobz, uplo, n, A, lda, B, ldb, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(n < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle, sizeof(double) * n);
         if(!mem)
@@ -13234,12 +12742,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverChegvd_bufferSize(
-            (rocblas_handle)handle, itype, jobz, uplo, n, A, lda, B, ldb, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(n < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle, sizeof(float) * n);
         if(!mem)
@@ -13296,12 +12802,10 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZhegvd_bufferSize(
-            (rocblas_handle)handle, itype, jobz, uplo, n, A, lda, B, ldb, W, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
+
+        if(n < 0)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
 
         mem = rocblas_device_malloc((rocblas_handle)handle, sizeof(double) * n);
         if(!mem)
@@ -13618,27 +13122,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSsygvdx_bufferSize((rocblas_handle)handle,
-                                                          itype,
-                                                          jobz,
-                                                          range,
-                                                          uplo,
-                                                          n,
-                                                          A,
-                                                          lda,
-                                                          B,
-                                                          ldb,
-                                                          vl,
-                                                          vu,
-                                                          il,
-                                                          iu,
-                                                          nev,
-                                                          W,
-                                                          &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -13696,27 +13180,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDsygvdx_bufferSize((rocblas_handle)handle,
-                                                          itype,
-                                                          jobz,
-                                                          range,
-                                                          uplo,
-                                                          n,
-                                                          A,
-                                                          lda,
-                                                          B,
-                                                          ldb,
-                                                          vl,
-                                                          vu,
-                                                          il,
-                                                          iu,
-                                                          nev,
-                                                          W,
-                                                          &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -13774,27 +13238,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverChegvdx_bufferSize((rocblas_handle)handle,
-                                                          itype,
-                                                          jobz,
-                                                          range,
-                                                          uplo,
-                                                          n,
-                                                          A,
-                                                          lda,
-                                                          B,
-                                                          ldb,
-                                                          vl,
-                                                          vu,
-                                                          il,
-                                                          iu,
-                                                          nev,
-                                                          W,
-                                                          &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -13852,27 +13296,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZhegvdx_bufferSize((rocblas_handle)handle,
-                                                          itype,
-                                                          jobz,
-                                                          range,
-                                                          uplo,
-                                                          n,
-                                                          A,
-                                                          lda,
-                                                          B,
-                                                          ldb,
-                                                          vl,
-                                                          vu,
-                                                          il,
-                                                          iu,
-                                                          nev,
-                                                          W,
-                                                          &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(
@@ -14171,12 +13595,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverSsygvj_bufferSize(
-            (rocblas_handle)handle, itype, jobz, uplo, n, A, lda, B, ldb, W, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -14235,12 +13654,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverDsygvj_bufferSize(
-            (rocblas_handle)handle, itype, jobz, uplo, n, A, lda, B, ldb, W, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -14299,12 +13713,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverChegvj_bufferSize(
-            (rocblas_handle)handle, itype, jobz, uplo, n, A, lda, B, ldb, W, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -14363,12 +13772,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(hipsolverZhegvj_bufferSize(
-            (rocblas_handle)handle, itype, jobz, uplo, n, A, lda, B, ldb, W, &lwork, info));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     hipsolverSyevjInfo* params = (hipsolverSyevjInfo*)info;
@@ -14608,12 +14012,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSsytrd_bufferSize((rocblas_handle)handle, uplo, n, A, lda, D, E, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -14648,12 +14047,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDsytrd_bufferSize((rocblas_handle)handle, uplo, n, A, lda, D, E, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -14688,12 +14082,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverChetrd_bufferSize((rocblas_handle)handle, uplo, n, A, lda, D, E, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -14734,12 +14123,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZhetrd_bufferSize((rocblas_handle)handle, uplo, n, A, lda, D, E, tau, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     CHECK_ROCBLAS_ERROR(hipsolverZeroInfo((rocblas_handle)handle, devInfo, 1));
@@ -14911,12 +14295,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverSsytrf_bufferSize((rocblas_handle)handle, n, A, lda, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_ssytrf(
@@ -14947,12 +14326,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverDsytrf_bufferSize((rocblas_handle)handle, n, A, lda, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_dsytrf(
@@ -14983,12 +14357,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverCsytrf_bufferSize((rocblas_handle)handle, n, A, lda, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_csytrf((rocblas_handle)handle,
@@ -15024,12 +14393,7 @@ try
     }
     else
     {
-        CHECK_HIPSOLVER_ERROR(
-            hipsolverZsytrf_bufferSize((rocblas_handle)handle, n, A, lda, &lwork));
-        size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                        ? lwork
-                        : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle, sz));
+        CHECK_ROCBLAS_ERROR(hipsolverManageWorkspace((rocblas_handle)handle));
     }
 
     return hipsolver::rocblas2hip_status(rocsolver_zsytrf((rocblas_handle)handle,

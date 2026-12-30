@@ -204,8 +204,9 @@ hipsolverStatus_t hipsolverDnSgetrf(hipsolverHandle_t handle,
                                     int*              devIpiv,
                                     int*              devInfo)
 {
-    int lwork;
-    CHECK_HIPSOLVER_ERROR(hipsolverSgetrf_bufferSize(handle, m, n, A, lda, &lwork));
+    int lwork = 0;
+    if(work)
+        CHECK_HIPSOLVER_ERROR(hipsolverSgetrf_bufferSize(handle, m, n, A, lda, &lwork));
     return hipsolverSgetrf(handle, m, n, A, lda, work, lwork, devIpiv, devInfo);
 }
 
@@ -218,8 +219,9 @@ hipsolverStatus_t hipsolverDnDgetrf(hipsolverHandle_t handle,
                                     int*              devIpiv,
                                     int*              devInfo)
 {
-    int lwork;
-    CHECK_HIPSOLVER_ERROR(hipsolverDgetrf_bufferSize(handle, m, n, A, lda, &lwork));
+    int lwork = 0;
+    if(work)
+        CHECK_HIPSOLVER_ERROR(hipsolverDgetrf_bufferSize(handle, m, n, A, lda, &lwork));
     return hipsolverDgetrf(handle, m, n, A, lda, work, lwork, devIpiv, devInfo);
 }
 
@@ -232,8 +234,9 @@ hipsolverStatus_t hipsolverDnCgetrf(hipsolverHandle_t handle,
                                     int*              devIpiv,
                                     int*              devInfo)
 {
-    int lwork;
-    CHECK_HIPSOLVER_ERROR(hipsolverCgetrf_bufferSize(handle, m, n, A, lda, &lwork));
+    int lwork = 0;
+    if(work)
+        CHECK_HIPSOLVER_ERROR(hipsolverCgetrf_bufferSize(handle, m, n, A, lda, &lwork));
     return hipsolverCgetrf(handle, m, n, A, lda, work, lwork, devIpiv, devInfo);
 }
 
@@ -246,8 +249,9 @@ hipsolverStatus_t hipsolverDnZgetrf(hipsolverHandle_t handle,
                                     int*              devIpiv,
                                     int*              devInfo)
 {
-    int lwork;
-    CHECK_HIPSOLVER_ERROR(hipsolverZgetrf_bufferSize(handle, m, n, A, lda, &lwork));
+    int lwork = 0;
+    if(work)
+        CHECK_HIPSOLVER_ERROR(hipsolverZgetrf_bufferSize(handle, m, n, A, lda, &lwork));
     return hipsolverZgetrf(handle, m, n, A, lda, work, lwork, devIpiv, devInfo);
 }
 

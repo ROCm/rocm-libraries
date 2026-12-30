@@ -28,10 +28,10 @@
 #include "rocblas/rocblas.h"
 #include "rocsolver/rocsolver.h"
 
-inline rocblas_status hipsolverManageWorkspace(rocblas_handle handle, size_t new_size)
+inline rocblas_status hipsolverManageWorkspace(rocblas_handle handle)
 {
-    if(new_size < 0)
-        return rocblas_status_memory_error;
+    if(!handle)
+        return rocblas_status_invalid_handle;
 
     if(!rocblas_is_managing_device_memory(handle))
         return rocblas_set_workspace(handle, nullptr, 0);

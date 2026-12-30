@@ -11,7 +11,7 @@ Full documentation for hipSOLVER is available at the [hipSOLVER Documentation](h
 ### Optimized
 ### Resolved issues
 
-* Fixed `HIPSOLVER_STATUS_INTERNAL_ERROR` from the getrs, potrs, and potrsBatched functions of the compatibility API when the workspace is larger than `INT_MAX` bytes.
+* Fixed `HIPSOLVER_STATUS_INTERNAL_ERROR` when calling hipSOLVER methods without user-provided workspace and the required workspace is larger than `INT_MAX` bytes by removing redundant `_bufferSize` queries before `hipsolverManageWorkspace`.
 
 ### Known issues
 ### Upcoming changes
