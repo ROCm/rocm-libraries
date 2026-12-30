@@ -1608,11 +1608,22 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
+    // A volume kernel addresses the planes of the graph's own NCDHW X and Y.
+    if(instance.volume
+       && (!matched.depth.planesOnly() || matched.layouts[0] != conv_aot::Layout::NCHW
+           || matched.layouts[2] != conv_aot::Layout::NCHW))
+    {
+        return std::nullopt;
+    }
     const auto problem = native::problemOf(p);
     auto plan = native::fwdPlan(instance, problem);
     if(!plan)
     {
         return std::nullopt;
+    }
+    if(instance.volume)
+    {
+        plan->convArgs = native::volumeKernargs(plan->convArgs, matched.depth.planes);
     }
     const auto geometry = [](const native::Launch& launch) {
         return conv::LaunchGeometry{static_cast<unsigned int>(launch.grid[0]),
@@ -1645,16 +1656,19 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     }
     launch.staging.workspaceBytes = staged.workspaceBytes;
     // A folded 3-D graph's planes, as the packed images the kernel addresses.
-    conv_aot::stageImageCopy(
-        launch.staging, matched.depth, matched.layouts[0], 0, true, p.n, p.c, p.hi * p.wi);
-    conv_aot::stagePlaneCopy(launch.staging,
-                             matched.depth,
-                             matched.layouts[2],
-                             2,
-                             false,
-                             p.n,
-                             p.k,
-                             matched.geometry.ho * matched.geometry.wo);
+    if(!instance.volume)
+    {
+        conv_aot::stageImageCopy(
+            launch.staging, matched.depth, matched.layouts[0], 0, true, p.n, p.c, p.hi * p.wi);
+        conv_aot::stagePlaneCopy(launch.staging,
+                                 matched.depth,
+                                 matched.layouts[2],
+                                 2,
+                                 false,
+                                 p.n,
+                                 p.k,
+                                 matched.geometry.ho * matched.geometry.wo);
+    }
     plan->graphBytes = conv_nchw::graphBytes(launch.staging, plan->graphBytes);
     launch.nativePlan = plan;
     return launch;

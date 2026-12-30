@@ -131,9 +131,10 @@ def test_split_reduce_refusals(fwd, dgrad):
         return cn.supports_gfx950_conv_nchw_native_aot_split_reduce(spec)
 
     assert reason(fwd) == (False, "only a split-C instance has a split reduction")
-    assert reason(dgrad) == (
+    assert reason(dgrad) == (False, "only a split-C instance has a split reduction")
+    assert reason(_first_label("direct_nchw_dw_fwd")) == (
         False,
-        "only a native forward or a flex kernel has a split-C reduction",
+        "only a native forward, dgrad or flex kernel has a split-C reduction",
     )
     assert reason(fwd.replace("-gfx950-", "-gfx942-"))[0] is False
 
@@ -177,6 +178,27 @@ def test_a_split_c_instance_packages_its_reduction(variant):
     reduce = cn.split_reduce_identity(spec)
     assert reduce.algorithm == "direct_split_reduce"
     assert reduce.dtype_a == spec.identity().dtype_a
+
+
+VOLUME_LABELS = [
+    "fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=64-lds_pad=8-"
+    "split_c=4-stage_group=4-tile_i=8-tile_j=16-tile_k=32-volume=true-w_kcyx=true-"
+    "w_tail=true-waves_m=2-waves_n=2-wave64-gfx950-llvm24",
+    "dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-"
+    "c_mask=true-ck=64-lds_pad=8-split_c=4-stage_group=4-tile_i=8-tile_j=16-tile_k=64-"
+    "volume=true-w_kcyx=true-w_tail=true-waves_m=2-waves_n=2-wave64-gfx950-llvm24",
+    "dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-atom=16x16x32-c_mask=true-"
+    "ck=32-lds_pad=8-split_c=4-stage_group=4-tile_c=32-tile_i=8-tile_j=16-volume=true-"
+    "w_kcyx=true-w_tail=true-waves_m=1-waves_n=4-wave64-gfx950-llvm24",
+]
+
+
+@pytest.mark.parametrize("label", VOLUME_LABELS)
+def test_a_split_c_volume_instance_packages_both_launches(label):
+    spec = cn.Gfx950ConvNchwNativeAotSpec(instance_id=label)
+    assert cn.supports_gfx950_conv_nchw_native_aot(spec) == (True, "ok")
+    assert cn.supports_gfx950_conv_nchw_native_aot_split_reduce(spec) == (True, "ok")
+    assert "vol" in cn.build_gfx950_conv_nchw_native_aot(spec).name
 
 
 def test_the_cpp_decoders_serve_the_packaged_archs():

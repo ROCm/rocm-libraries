@@ -8615,9 +8615,10 @@ def probe_problem(
             # A native-NCHW c_tail binary serves channel counts off every
             # chunk / tile (multiples of 8): 248.
             channels = 248
-        if knobs and knobs.get("c_mask"):
+        if knobs and knobs.get("c_mask") and not knobs.get("volume"):
             # A native-NCHW c_mask binary serves channel counts off every
-            # multiple of 8 (even, so every wgrad epilogue takes it): 252.
+            # multiple of 8 (even, so every wgrad epilogue takes it): 252. One
+            # over volumes serves every count.
             channels = 252
         groups = 1
         if knobs and knobs.get("grouped"):

@@ -87,6 +87,9 @@ struct FwdInstance
     bool smallk = false;
     /// w_kcyx: the kernel reads the graph's KCYX filter (no per-call repack).
     bool wKcyx = false;
+    /// volume: the images are the planes of NCDHW volumes, addressed in place; the plane count
+    /// is the groups kernarg (volumeKernargs). Its c_mask / w_tail binaries serve every C / W.
+    bool volume = false;
     // DirectNchwDwFwdSpec
     int64_t tileH = 16;
     int64_t tileW = 32;
@@ -177,6 +180,7 @@ inline std::optional<FwdInstance> parseFwdInstance(std::string_view instanceId)
         read.flag("w_tail", instance.wTail);
         read.flag("smallk", instance.smallk);
         read.flag("w_kcyx", instance.wKcyx);
+        read.flag("volume", instance.volume);
         for(const auto* name : {"atom",
                                 "lds_pad",
                                 "lds_wpad",
@@ -344,7 +348,7 @@ inline bool denseServes(const FwdInstance& s, const Problem& p, int64_t ho, int6
     }
     if(s.cMask)
     {
-        if(cpg % ALIGN == 0)
+        if(cpg % ALIGN == 0 && !s.volume)
         {
             return false;
         }
@@ -360,7 +364,7 @@ inline bool denseServes(const FwdInstance& s, const Problem& p, int64_t ho, int6
     {
         return false;
     }
-    if((cpg / s.ck) % s.splitC != 0)
+    if(!s.cMask && (cpg / s.ck) % s.splitC != 0)
     {
         return false;
     }
@@ -368,7 +372,7 @@ inline bool denseServes(const FwdInstance& s, const Problem& p, int64_t ho, int6
     {
         return false;
     }
-    if(s.wTail ? p.w % ALIGN == 0 : p.w % ALIGN != 0)
+    if(s.wTail ? p.w % ALIGN == 0 && !s.volume : p.w % ALIGN != 0)
     {
         return false;
     }
@@ -443,6 +447,41 @@ inline bool launchFits(const Launch& launch)
 
 } // namespace detail
 
+/// The kernargs @p args of a volume kernel whose images are the @p planes planes of NCDHW
+/// volumes: such a problem has one group, and the kernel reads that argument as the planes.
+inline DirectKernargs volumeKernargs(DirectKernargs args, int64_t planes)
+{
+    constexpr size_t GROUPS = 5;
+    args[GROUPS] = static_cast<int32_t>(planes);
+    return args;
+}
+
+namespace detail
+{
+
+/// Makes @p plan (its weightBytes set) a split-C one, as plan_for: the conv pass writes
+/// @p splitC fp32 slabs of the @p outputs output elements, then direct_split_reduce folds them
+/// over the flat problem N=H=W=1, cpg 8, kpg = outputs. False when that launch does not fit.
+template <typename PlanType>
+bool addSplitReduce(PlanType& plan, int64_t splitC, int64_t outputs)
+{
+    plan.splitWorkspaceBytes = 4 * splitC * outputs;
+    plan.convBytes[2] = plan.splitWorkspaceBytes;
+    Launch reduce;
+    reduce.grid[0] = ceilDiv(outputs, SPLIT_REDUCE_THREADS * SPLIT_REDUCE_VECTOR);
+    reduce.block = SPLIT_REDUCE_THREADS;
+    if(!launchFits(reduce))
+    {
+        return false;
+    }
+    plan.reduce = reduce;
+    plan.reduceArgs = directKernargs(1, 1, 1, 1, 1, 1, ALIGN, outputs);
+    plan.reduceBytes = {plan.splitWorkspaceBytes, plan.weightBytes, ELEMENT_BYTES * outputs};
+    return true;
+}
+
+} // namespace detail
+
 /// The plan of @p instance on @p problem (directFwdPlan, or pwFwdPlan for a pw: label).
 inline std::optional<FwdPlan> fwdPlan(const FwdInstance& instance, const Problem& p);
 
@@ -511,22 +550,10 @@ inline std::optional<FwdPlan> directFwdPlan(const FwdInstance& instance, const P
     plan.graphBytes = {xBytes, ELEMENT_BYTES * p.k * p.cpg() * p.kh * p.kw, yBytes};
     if(instance.family == FwdFamily::DENSE && instance.splitC > 1)
     {
-        // plan_for: the conv pass writes [split_c, N, K, Ho, Wo] fp32 partial sums, then
-        // direct_split_reduce folds them over the flat problem N=H=W=1, cpg 8,
-        // kpg = N*K*Ho*Wo.
-        plan.splitWorkspaceBytes = 4 * instance.splitC * p.n * p.k * ho * wo;
-        plan.convBytes[2] = plan.splitWorkspaceBytes;
-        const auto outputs = p.n * p.k * ho * wo;
-        Launch reduce;
-        reduce.grid[0] = ceilDiv(outputs, SPLIT_REDUCE_THREADS * SPLIT_REDUCE_VECTOR);
-        reduce.block = SPLIT_REDUCE_THREADS;
-        if(!launchFits(reduce))
+        if(!addSplitReduce(plan, instance.splitC, p.n * p.k * ho * wo))
         {
             return std::nullopt;
         }
-        plan.reduce = reduce;
-        plan.reduceArgs = directKernargs(1, 1, 1, 1, 1, 1, ALIGN, outputs);
-        plan.reduceBytes = {plan.splitWorkspaceBytes, plan.weightBytes, yBytes};
     }
     return plan;
 }

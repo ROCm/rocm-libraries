@@ -75,14 +75,17 @@ void PrintTo(const FoldCase& value, std::ostream* stream)
     *stream << value.problem.name << (value.ncdhw ? " NCDHW" : " NDHWC");
 }
 
-const std::array<Problem3d, 6>& problems()
+const std::array<Problem3d, 8>& problems()
 {
-    static const std::array<Problem3d, 6> s_problems{{
+    static const std::array<Problem3d, 8> s_problems{{
         {"DepthFilter", 2, 64, 64, {8, 14, 14}, {3, 1, 1}, {1, 1, 1}, {1, 0, 0}},
         {"DepthFilterStrided", 2, 64, 64, {8, 14, 14}, {3, 1, 1}, {2, 1, 1}, {1, 0, 0}},
         {"ImageFilter", 2, 64, 64, {4, 28, 28}, {1, 3, 3}, {1, 1, 1}, {0, 1, 1}},
         // No channel count the vectorized cells address, and a strided image stem.
         {"ImageStem", 2, 3, 45, {8, 112, 112}, {1, 7, 7}, {1, 2, 2}, {0, 3, 3}},
+        // K off every chunk and W off every multiple of 8: split over the volumes in place.
+        {"ImageFilterOddK", 1, 512, 921, {2, 7, 7}, {1, 3, 3}, {1, 1, 1}, {0, 1, 1}},
+        {"ImageFilterStrided", 2, 256, 64, {4, 14, 14}, {1, 3, 3}, {1, 2, 2}, {0, 1, 1}},
         // Its depth taps are stacked as channels.
         {"VolumeStem", 2, 3, 64, {8, 112, 112}, {3, 7, 7}, {1, 2, 2}, {1, 3, 3}},
         // An odd extent on each axis: the last samples are not the last elements.

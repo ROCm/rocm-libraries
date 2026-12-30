@@ -348,6 +348,17 @@ TEST(TestConvAot3dFold, NativeKernelsGetAVolumesPlanesAsPackedImages)
     EXPECT_EQ(nchw::resample::planeGridBlocks({1 << 20, 1 << 10, 4, 1, 1 << 10, 4}), 0);
 }
 
+// A volume kernel addresses the graph's own bytes only when its images are whole planes.
+TEST(TestConvAot3dFold, OnlyPlanesAreAddressedInPlace)
+{
+    aot::DepthFold fold;
+    EXPECT_FALSE(fold.planesOnly());
+    fold.planes = 4;
+    EXPECT_TRUE(fold.planesOnly());
+    fold.taps = 3;
+    EXPECT_FALSE(fold.planesOnly());
+}
+
 // The copies of a problem lifted to more channels than the graph has: an input is zero-padded,
 // an output loses the added channels, and the graph's tensors keep their own sizes.
 TEST(TestConvAot3dFold, LiftedOperandsKeepTheGraphsSizes)

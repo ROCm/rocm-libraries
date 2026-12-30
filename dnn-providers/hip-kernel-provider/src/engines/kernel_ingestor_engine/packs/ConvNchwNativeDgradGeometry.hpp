@@ -80,6 +80,10 @@ struct DgradInstance
     bool wKcyx = false;
     /// fp32_out: the kernel stores dX as fp32 (partial images summed by a later launch).
     bool fp32Out = false;
+    /// volume: dY and dX are NCDHW volumes read and written in place (FwdInstance::volume);
+    /// split_c with it runs the K chunks over that many workgroups per tile and a fold.
+    bool volume = false;
+    int64_t splitC = 1;
     // DirectNchwPatchDgradSpec
     int64_t tm = 2;
     int64_t tn = 2;
@@ -100,6 +104,11 @@ struct DgradInstance
         default:
             return 1;
         }
+    }
+    /// Whether the kernel addresses NCDHW volumes in place.
+    bool addressesVolumes() const
+    {
+        return family == DgradFamily::FPROP ? fwd.volume : volume;
     }
     DgradWeightLayout weightLayout() const
     {
@@ -203,6 +212,8 @@ inline std::optional<DgradInstance> parseDgradInstance(std::string_view instance
         read.flag("w_tail", instance.wTail);
         read.flag("w_kcyx", instance.wKcyx);
         read.flag("fp32_out", instance.fp32Out);
+        read.flag("volume", instance.volume);
+        read.integer("split_c", instance.splitC);
         for(const auto* name : {"atom", "lds_pad", "stage_group", "row_bands"})
         {
             read.compileOnly(name);
@@ -355,7 +366,7 @@ inline bool dgradServes(const DgradInstance& s, const Problem& p, int64_t ho, in
     }
     if(s.cMask)
     {
-        if(kpg % ALIGN == 0)
+        if(kpg % ALIGN == 0 && !s.volume)
         {
             return false;
         }
@@ -371,7 +382,13 @@ inline bool dgradServes(const DgradInstance& s, const Problem& p, int64_t ho, in
     {
         return false;
     }
-    if(s.wTail ? wo % ALIGN == 0 : wo % ALIGN != 0)
+    if(s.wTail ? wo % ALIGN == 0 && !s.volume : wo % ALIGN != 0)
+    {
+        return false;
+    }
+    if(s.splitC > 1
+       && ((!s.cMask && (kpg / s.ck) % s.splitC != 0)
+           || 4 * s.splitC * p.n * p.c * p.h * p.w > OOB_BASE))
     {
         return false;
     }
@@ -394,7 +411,7 @@ inline Launch dgradLaunch(const DgradInstance& s, const Problem& p)
         cTiles = 1;
     }
     Launch launch;
-    launch.grid[0] = ceilDiv(wp, s.tileJ) * ceilDiv(hp, s.tileI) * p.n * cTiles;
+    launch.grid[0] = ceilDiv(wp, s.tileJ) * ceilDiv(hp, s.tileI) * p.n * cTiles * s.splitC;
     launch.block = s.wavesM * s.wavesN * WAVE_SIZE;
     return launch;
 }
@@ -617,6 +634,11 @@ inline std::optional<DgradPlan> dgradPlan(const DgradInstance& instance, const P
     plan.convArgs = directKernargs(p.n, p.h, p.w, ho, wo, p.groups, p.c, p.k);
     plan.convBytes = {dyBytes, plan.weightBytes, dxOutBytes};
     plan.graphBytes = {dyBytes, ELEMENT_BYTES * p.k * p.cpg() * taps, dxBytes};
+    if(instance.family == DgradFamily::DENSE && instance.splitC > 1
+       && !addSplitReduce(plan, instance.splitC, p.n * p.c * p.h * p.w))
+    {
+        return std::nullopt;
+    }
     return plan;
 }
 

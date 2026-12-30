@@ -29,7 +29,7 @@ features.
 * :func:`build_gfx950_conv_nchw_native_aot_split_reduce` -- the second launch
   of a split-C instance (rocKE's ``direct_split_reduce`` for the instance's
   dtype and ``split_c``): native forward, the stride-1 dgrad through the
-  forward kernel, flex forward and flex dgrad.
+  forward kernel, the stride-2 dgrad over volumes, flex forward and flex dgrad.
 * :func:`build_gfx950_conv_nchw_native_aot_flex_transpose` -- the first launch
   of a flex dgrad instance that reads the transposed filter (no ``wt``).
 * wgrad: :func:`build_gfx950_conv_nchw_native_aot_subsample2` (the first launch
@@ -350,8 +350,8 @@ def supports_gfx950_conv_nchw_native_aot_split_reduce(
 ) -> tuple[bool, str]:
     """hkp_pack's predicate for
     :func:`build_gfx950_conv_nchw_native_aot_split_reduce`: a packageable
-    split-C instance (native forward or the dgrad through it, flex forward or
-    flex dgrad)."""
+    split-C instance (native forward, the dgrad through it, the stride-2 dgrad
+    over volumes, flex forward or flex dgrad)."""
     why = _spec_reason(spec, arch)
     if why:
         return False, why
@@ -359,11 +359,15 @@ def supports_gfx950_conv_nchw_native_aot_split_reduce(
         return False, f"a {spec.recipe}: instance has no split-C reduction"
     if spec.identity().algorithm not in (
         "direct_nchw_fwd",
+        "direct_nchw_dgrad",
         "direct_nchw_dgrad_fprop",
         "direct_fwd_flex_mfma",
         "direct_dgrad_flex_mfma",
     ):
-        return False, "only a native forward or a flex kernel has a split-C reduction"
+        return (
+            False,
+            "only a native forward, dgrad or flex kernel has a split-C reduction",
+        )
     if spec.split_c < 2:
         return False, "only a split-C instance has a split reduction"
     return True, "ok"

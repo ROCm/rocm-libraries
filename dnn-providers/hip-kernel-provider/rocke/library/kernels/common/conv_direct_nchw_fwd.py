@@ -124,6 +124,7 @@ from kernels.common.conv_direct_nchw_common import (
     max_operand_bytes,
     tail_end_load,
     tail_in,
+    volume_image,
 )
 
 # Widest halo (columns per side) the multi-run halo staging takes.
@@ -245,6 +246,14 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
     # positions. Not with persist; K' * KH * KW % 8 == 0 (16-byte aligned
     # rows).
     w_kcyx: bool = False
+    # The images are the planes of NCDHW volumes, read and written in place: a
+    # channel's D planes are contiguous, so image b is plane b % D of volume
+    # b / D, D the p_groups kernarg (groups 1). p_N counts images, so every
+    # tile, bound and grid is that of the 2-D problem; only the X / Y strides
+    # change. These binaries mask without a tail condition: w_tail serves every
+    # W and c_mask every C, also with split_c (ceil(chunks / split_c) chunks per
+    # split, the ones past C reading zero) and with w_flip + w_kcyx.
+    volume: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -499,6 +508,7 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
             "rb" if self.row_bands else "",
             "wf" if self.w_flip else "",
             "wk" if self.w_kcyx else "",
+            "vol" if self.volume else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -513,7 +523,9 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
             )
         if self.w_kcyx and self.smallk:
             raise ValueError("w_kcyx: no smallk")
-        if self.w_kcyx and self.c_mask and self.w_flip:
+        if self.volume and (self.smallk or self.grouped or self.persist):
+            raise ValueError("volume: no smallk / grouped / persist")
+        if self.w_kcyx and self.c_mask and self.w_flip and not self.volume:
             raise ValueError("w_kcyx with c_mask: no w_flip")
         if self.w_kcyx and self.w_flip:
             if self.persist:
@@ -571,11 +583,11 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
         if self.c_mask:
             if self.c_tail:
                 raise ValueError("c_mask and c_tail are exclusive")
-            if not p.cpg % _ALIGN:
+            if not p.cpg % _ALIGN and not self.volume:
                 raise ValueError(
                     f"c_mask binaries serve C % {_ALIGN} != 0 only (C {p.cpg})"
                 )
-            if self.persist or self.split_c > 1:
+            if self.persist or (self.split_c > 1 and not self.volume):
                 raise ValueError("c_mask: persist / split_c not supported")
         elif self.c_tail:
             if not p.cpg % self.ck:
@@ -595,12 +607,12 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
             raise ValueError("persist: split_c 1 only")
         if self.split_c not in (1, 2, 4, 8, 16):
             raise ValueError("split_c must be 1/2/4/8/16")
-        if (p.cpg // self.ck) % self.split_c:
+        if not self.c_mask and (p.cpg // self.ck) % self.split_c:
             raise ValueError(f"C / ck not divisible by split_c {self.split_c}")
         if self.workspace_bytes > _OOB_BASE:
             raise ValueError("split_c workspace must fit below the masked offset")
         if self.w_tail:
-            if not p.W % _ALIGN:
+            if not p.W % _ALIGN and not self.volume:
                 raise ValueError(
                     f"w_tail binaries serve W % {_ALIGN} != 0 only (W {p.W})"
                 )
@@ -730,6 +742,7 @@ def build_direct_conv_nchw_fwd(
     WK = spec.w_kcyx
     # w_kcyx + w_flip: W rows of this pass's C' channels ([C'][K'][taps]).
     WK_ROWS = WK and WF
+    VOL = spec.volume
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -759,6 +772,19 @@ def build_direct_conv_nchw_fwd(
     x_n_stride = b.mul(C_img, x_c_stride)
     y_k_stride = b.mul(p_Ho, p_Wo)
     y_n_stride = b.mul(K_img, y_k_stride)
+    if VOL:
+        # Channel strides span the volume's planes; x_plane / y_plane one plane.
+        x_plane, y_plane = x_c_stride, y_k_stride
+        n_planes = params["p_groups"]
+        x_c_stride = b.mul(x_plane, n_planes)
+        y_k_stride = b.mul(y_plane, n_planes)
+
+    def y_image(n_img: Value) -> Value:
+        """Element offset of output image ``n_img``."""
+        if VOL:
+            return volume_image(b, n_img, n_planes, y_n_stride, y_plane)
+        return b.mul(n_img, y_n_stride)
+
     # Channel stride of the repacked weights: C, padded to weight_c_align.
     if CM:
         C_W = b.mul(
@@ -857,7 +883,10 @@ def build_direct_conv_nchw_fwd(
         j0 = b.mul(j_tile, b.const_i32(TJ))
         k_base = b.mul(k_tile, b.const_i32(TK))
 
-        x_img = b.mul(n_img, x_n_stride)
+        if VOL:
+            x_img = volume_image(b, n_img, n_planes, x_n_stride, x_plane)
+        else:
+            x_img = b.mul(n_img, x_n_stride)
         if GR:
             # The group's input channel planes.
             x_img = b.add(x_img, b.mul(b.mul(grp, C), x_c_stride))
@@ -1054,6 +1083,7 @@ def build_direct_conv_nchw_fwd(
     x_units, w_meta = stage_meta(T0)
     if CM and WK:
         stage.w_red_in = w_cin
+        stage.w_row_mask = WK_ROWS
 
     assert not WT or len(x_rem) == len(x_units)
     assert not CT or (len(x_cg) == len(x_units) and len(w_cin) == len(w_meta))
@@ -1222,7 +1252,7 @@ def build_direct_conv_nchw_fwd(
         # ---- epilogue: NKHW, wo-contiguous dwordx2 stores ----------------------
         k_wave = b.add(k_base, b.mul(wave_m, b.const_i32(MT_W * AT)))
         i_wave = b.add(i0, b.mul(wave_n, b.const_i32(ROWS_W)))
-        y_img = b.mul(n_img, y_n_stride)
+        y_img = y_image(n_img)
         if SC > 1:
             # D is the fp32 workspace: slab s_idx of [split_c, N, K, Ho, Wo].
             y_img = b.add(y_img, b.mul(s_idx, b.mul(params["p_N"], y_n_stride)))
@@ -1325,7 +1355,7 @@ def build_direct_conv_nchw_fwd(
         with b.scf_if(hit):
             b.sync(fence="workgroup")  # the epilogue's stores
             x = b.cast_to_f32(tail_end_load(b, dtype, x_rsrc, params["A_bytes"]))
-            y_img = b.mul(T["n_img"], y_n_stride)
+            y_img = y_image(T["n_img"])
             if SC > 1:
                 y_img = b.add(
                     y_img, b.mul(T["s_idx"], b.mul(params["p_N"], y_n_stride))
@@ -1558,10 +1588,15 @@ def build_direct_conv_nchw_fwd(
         return b.kernel
 
     if SC > 1:
-        n_chunks = b.div(b.smax(b.div(C, b.const_i32(CK)), c1), b.const_i32(SC))
+        if CT:
+            n_chunks = b.div(b.add(C, b.const_i32(CK * SC - 1)), b.const_i32(CK * SC))
+        else:
+            n_chunks = b.div(b.smax(b.div(C, b.const_i32(CK)), c1), b.const_i32(SC))
         c_start = b.mul(T0["s_idx"], n_chunks)
         xs0, ws0 = issue_loads(
-            b.mul(c_start, x_chunk_bytes), b.mul(c_start, w_chunk_bytes)
+            b.mul(c_start, x_chunk_bytes),
+            b.mul(c_start, w_chunk_bytes),
+            ch=c_start if CT else None,
         )
     else:
         xs0, ws0 = issue_loads(c0, c0, ch=c0 if CT else None)
@@ -1570,7 +1605,7 @@ def build_direct_conv_nchw_fwd(
     iter_args = [(f"acc{i}", zero) for i in range(n_acc)]
     iter_args += [(f"xs{i}", v) for i, v in enumerate(xs0)]
     iter_args += [(f"ws{i}", v) for i, v in enumerate(ws0)]
-    if CT:
+    if CT and SC == 1:
         n_chunks = b.div(b.add(C, b.const_i32(CK - 1)), b.const_i32(CK))
     elif SC == 1:
         n_chunks = b.smax(b.div(C, b.const_i32(CK)), c1)

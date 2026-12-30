@@ -58,6 +58,7 @@ __all__ = [
     "tail_end_load",
     "tail_has",
     "tail_in",
+    "volume_image",
     "WideHalo",
     "NCHW_ARCH_ATOMS",
     "ARCH_XCD_CUS",
@@ -454,6 +455,18 @@ class WideHalo:
         return ALIGN * self.halo_runs[0] - self.halo_l if self.wide_halo else 0
 
 
+def volume_image(
+    b: IRBuilder, img: Value, planes: Value, n_stride: Value, plane: Value
+) -> Value:
+    """Element offset of image ``img`` = plane ``img % planes`` of volume
+    ``img / planes`` in an NCDHW tensor, whose channels hold their ``planes``
+    planes of ``plane`` elements one after the other (``n_stride`` =
+    channels * ``plane``, one image's elements)."""
+    vol = b.div(img, planes)
+    d = b.sub(img, b.mul(vol, planes))
+    return b.add(b.mul(b.mul(vol, planes), n_stride), b.mul(d, plane))
+
+
 class NchwMfmaTiling:
     """Derived MFMA tiling of the forward and dgrad specs (a mixin for their
     frozen dataclasses). A subclass names its output-channel tile through
@@ -612,6 +625,9 @@ class NchwStageEmitter:
         self.w_mode = "frag"
         self.w_dsts: list = []
         self.w_row_step: Optional[list] = None
+        # "rows" form with c_mask: mask every row of a unit on its own (the
+        # reduction extent is no multiple of FRAG).
+        self.w_row_mask = False
 
     # ---- staging metadata ---------------------------------------------------
     def unit_passes(self, n_units: int):
@@ -881,13 +897,16 @@ class NchwStageEmitter:
         if mode == "rows":
             step = self.w_row_step
 
-            def row_load(off, i):
+            def row_load(ui, off, i):
+                if i and self.w_row_mask:
+                    keep = b.cmp_lt(b.add(self.w_red_in[ui], b.const_i32(i)), left)
+                    off = b.select(keep, off, self.oob)
                 a = b.add(b.add(off, cw), step[i]) if i else b.add(off, cw)
                 return _buf_load_vN(b, dtype, self.w_rsrc, a, c0, ALIGN // 2)
 
             return [
-                (lambda off=off, i=i: row_load(off, i))
-                for off in w_offs
+                (lambda ui=ui, off=off, i=i: row_load(ui, off, i))
+                for ui, off in enumerate(w_offs)
                 for i in range(FRAG)
             ]
         N_TAPS = self.spec.problem.KH * self.spec.problem.KW
@@ -1129,23 +1148,42 @@ class NchwStageEmitter:
         iv_name: str,
         pin_prefetch=False,
         c_tail=False,
+        split=None,
     ) -> list[Value]:
         """The reduction loop over ``ck``-deep chunks: chunk ``c`` is committed
         to LDS while chunk ``c + 1``'s loads are in flight, then
         ``emit_mfmas(accs)`` updates the ``n_acc`` accumulators in place.
         ``c_tail``: ``ceil(red_total / ck)`` chunks, the loads past
-        ``red_total`` masked (:meth:`issue_loads`). Returns the final
-        accumulators."""
+        ``red_total`` masked (:meth:`issue_loads`). ``split`` = ``(index,
+        count)``: only the ``index``-th of ``count`` equal runs of the chunks
+        (``c_tail``: rounded up). Returns the final accumulators."""
         b, c0, c1 = self.b, self.c0, self.c1
         CK = self.spec.ck
         red = red_total if c_tail else None
-        xs0, ws0 = self.issue_loads(c0, c0, c0 if c_tail else None, red)
+        first = c0
+        if split is None:
+            xs0, ws0 = self.issue_loads(c0, c0, c0 if c_tail else None, red)
+        else:
+            per = CK * split[1]
+            n_split = b.div(
+                b.add(red_total, b.const_i32(per - 1)) if c_tail else red_total,
+                b.const_i32(per),
+            )
+            first = b.mul(split[0], n_split)
+            xs0, ws0 = self.issue_loads(
+                b.mul(first, self.x_chunk_bytes),
+                b.mul(first, self.w_chunk_bytes),
+                first if c_tail else None,
+                red,
+            )
         n_x = len(xs0)
         zero = b.zero_vec_f32(self.spec.acc_per_lane)
         iter_args = [(f"acc{i}", zero) for i in range(n_acc)]
         iter_args += [(f"xs{i}", v) for i, v in enumerate(xs0)]
         iter_args += [(f"ws{i}", v) for i, v in enumerate(ws0)]
-        if c_tail:
+        if split is not None:
+            n_chunks = n_split
+        elif c_tail:
             n_chunks = b.div(b.add(red_total, b.const_i32(CK - 1)), b.const_i32(CK))
         else:
             n_chunks = b.smax(b.div(red_total, b.const_i32(CK)), c1)
@@ -1159,7 +1197,7 @@ class NchwStageEmitter:
             b.sync(fence="workgroup")
             self.commit(xs, ws)
             b.sync(fence="workgroup")
-            nxt = b.add(iv, c1)
+            nxt = b.add(iv if split is None else b.add(first, iv), c1)
             xs_n, ws_n = self.issue_loads(
                 b.mul(nxt, self.x_chunk_bytes),
                 b.mul(nxt, self.w_chunk_bytes),
