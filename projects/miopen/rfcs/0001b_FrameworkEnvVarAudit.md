@@ -2,6 +2,24 @@
 
 Companion to RFC 0001 (`0001_HipdnnForwardingWrapper.md`). This is Phase 3, task 1 (§5.4, §7 Phase 3; backlog item 21, ALMIOPEN-2175). It is the prioritization input for the MIOpen → hipDNN env-var mapping (Phase 3, task 2).
 
+## TL;DR
+
+- Frameworks configure MIOpen through its C API, not through `MIOPEN_*` env vars. Env vars show up only in CI, Docker, tests, and docs.
+- Only 9 of MIOpen's 235 env vars matter in practice. The rest are long tail.
+- The wrapper has a bug: on forwarded convs it ignores the `DETERMINISTIC` and `FP16_ALT_IMPL` env overrides.
+- Most framework conv calls are not forwarded, so the find/tuning vars matter mainly for PyTorch conv today.
+
+## Next steps (ALMIOPEN-2176)
+
+1. **Fix the env-override bug.** Make the wrapper use MIOpen's effective `DETERMINISTIC` / `FP16_ALT_IMPL` value, not the raw attribute (§3).
+2. **Honor the tuning policy on forwarded conv and BatchNorm.** Map `FIND_MODE` / `FIND_ENFORCE` to the hipDNN tuning policy, with the API winning over env (§3, §6).
+3. **Map the simple vars.** `MIOPEN_LOG_LEVEL` → `HIPDNN_LOG_LEVEL` (the level scales need a translation table); `MIOPEN_CUSTOM_CACHE_DIR` → `HIPDNN_CACHE_DIR`. Decide what `MIOPEN_USER_DB_PATH` maps to, since hipDNN has no perf DB (§6).
+4. **Decline or warn on the long tail.** If a per-solver `MIOPEN_DEBUG_*` var is set, keep the call on native MIOpen (§6, §7).
+5. **Close the PyTorch Find gap.** The forwarded conv should run the algorithm Find chose (§4).
+6. **Document and report.** Write the user-facing mapping doc and note `MIOPEN_NAIVE_DISABLE_IF_ALT` there as not existing. File against MIGraphX for the non-existent `MIOPEN_FIND_DB_PATH` (§5).
+
+The rest of this document is the evidence behind these steps.
+
 ## Terms
 
 - **Framework**: a library outside MIOpen and hipDNN that calls the MIOpen C API directly. The audited frameworks are PyTorch, TensorFlow, JAX/XLA, MIGraphX, and ONNX Runtime (through MIGraphX). Neither MIOpen nor hipDNN counts as a framework here.
@@ -9,13 +27,20 @@ Companion to RFC 0001 (`0001_HipdnnForwardingWrapper.md`). This is Phase 3, task
 - **Wrapper**: the public `libMIOpen.so` from RFC 0001. It forwards a fixed set of MIOpen entry points (`kForwardingEntries`) to hipDNN.
 - **hipDNN**: where forwarded calls go. No audited framework calls hipDNN directly, and hipDNN's own env vars are out of scope.
 
-## Summary
+## Findings
 
-- **No framework sets a `MIOPEN_*` env var in shipped library code.** Frameworks control MIOpen through the MIOpen C API: the conv descriptor attributes, `miopenSetConvolutionFindMode`, the `exhaustiveSearch` argument, and Find 2.0 options. Env vars appear only in CI scripts, Dockerfiles, test harnesses, and user-facing docs.
-- **Production-relevant set: 9 vars.** Four are tuning/find vars (`FIND_MODE`, `FIND_ENFORCE`, `USER_DB_PATH`, `CUSTOM_CACHE_DIR`), three are logging vars, and two are numerics vars (`DEBUG_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`, `DEBUG_CONVOLUTION_DETERMINISTIC`). The other ~225 declared vars are long tail.
-- **Several of these vars have an API twin, and the two do not resolve the same way.** For find/tuning, the API wins over the env. For `DETERMINISTIC` and `FP16_ALT_IMPL`, the env wins over the attribute. The mapping must keep both directions (§3).
-- **The wrapper currently drops the env-wins overrides.** When it forwards a conv to hipDNN, it reads the raw attribute, not MIOpen's effective value, so `MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC` and `..._ATTRIB_FP16_ALT_IMPL` have no effect on forwarded convs (§3).
-- **Most framework conv calls never reach a forwarded entry point, so they stay on native MIOpen even with forwarding on.**
+- **Frameworks don't set `MIOPEN_*` env vars in their shipped code.** They control MIOpen through its C API instead: conv descriptor attributes, `miopenSetConvolutionFindMode`, the `exhaustiveSearch` argument, and Find 2.0 options. Env vars appear only in CI scripts, Dockerfiles, test harnesses, and docs.
+- **9 vars matter.**
+  - Tuning/find: `FIND_MODE`, `FIND_ENFORCE`, `USER_DB_PATH`, `CUSTOM_CACHE_DIR`.
+  - Logging: three vars.
+  - Numerics: `DEBUG_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`, `DEBUG_CONVOLUTION_DETERMINISTIC`.
+  - The other ~225 declared vars are long tail.
+- **Some vars have an API twin, and the winner differs.**
+  - Find/tuning: the API wins over the env var.
+  - `DETERMINISTIC` and `FP16_ALT_IMPL`: the env var wins over the attribute.
+  - The mapping must keep both rules (§3).
+- **The wrapper drops the env-wins overrides.** When it forwards a conv to hipDNN, it reads the raw attribute instead of MIOpen's effective value. So `MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC` and `..._ATTRIB_FP16_ALT_IMPL` do nothing on forwarded convs (§3).
+- **Most framework conv calls are not forwarded, so they stay on native MIOpen even with forwarding on.**
   - XLA/TF/JAX use `miopenConvolution*Immediate`.
   - MIGraphX (and so ONNX Runtime) uses Find 2.0, Immediate, and fusion plans.
   - Only PyTorch's default conv path and BatchNorm (PyTorch and XLA) hit `kForwardingEntries`.
@@ -26,16 +51,20 @@ Companion to RFC 0001 (`0001_HipdnnForwardingWrapper.md`). This is Phase 3, task
 
 ## 1. Method
 
-- Shallow clones taken on 2026-12-17 (snapshot table in §8). Searched with `git grep` for `MIOPEN_[A-Z_]+`, for `miopen*` API calls, and for framework-level env reads (`getenv`, `ReadBoolFromEnvVar`, `os.environ`, `--test_env`, `ENV`).
-- Each hit is tagged by context:
-  - **lib**: shipped library code
-  - **CI**: CI or bench scripts
-  - **test**: test harness
-  - **docker**: published container
-  - **docs**: user-facing documentation or release notes
-- The MIOpen env surface was taken from `MIOPEN_DECLARE_ENV_VAR*` in `projects/miopen`: 235 declared vars, 62 of them non-`DEBUG`.
-  - The user-facing list is [`docs/reference/env_variables.rst`](../docs/reference/env_variables.rst), which documents 141 of them. This audit does not repeat that list. It covers only the subset frameworks set in production; the rest are long tail (§7).
-- Precedence was read from MIOpen source at this branch's base.
+1. **Get the code.** We took shallow clones of the latest version of each framework repo on 2026-12-17 (exact commits in §8).
+2. **Search it.** In each repo, `git grep` looked for three things:
+   - any `MIOPEN_*` name (`MIOPEN_[A-Z_]+`);
+   - calls into the MIOpen API (`miopen*`);
+   - code that reads env vars (`getenv`, `ReadBoolFromEnvVar`, `os.environ`, Bazel `--test_env`, Dockerfile `ENV`).
+3. **Label each hit by where it lives.** **lib**, **docker**, and **docs** hits reach end users; **CI** and **test** hits only affect how the framework itself is tested.
+   - **lib**: shipped library code
+   - **CI**: CI or bench scripts
+   - **test**: test harness
+   - **docker**: published container
+   - **docs**: user-facing documentation or release notes
+4. **List MIOpen's own vars.** We counted every `MIOPEN_DECLARE_ENV_VAR*` in `projects/miopen`: 235 vars, 62 of them not `DEBUG`.
+   - The user-facing list is [`docs/reference/env_variables.rst`](../docs/reference/env_variables.rst), which documents 141 of them. This audit does not repeat that list. It covers only the vars frameworks actually set; the rest are long tail (§7).
+5. **Check who wins.** When a var and its API twin are both set, we read MIOpen source at develop commit `3c93fd0eab2` to see which one takes effect (§3).
 
 ## 2. Production-relevant vars, per framework
 
