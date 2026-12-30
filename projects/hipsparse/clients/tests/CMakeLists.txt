@@ -53,6 +53,7 @@ if(HIPSPARSE_ENABLE_HIP)
       "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_status_handling.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_datatype_validation.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_enum_validation.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_spmv_zero_buffer.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_spmv_csr_bad_arg.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_axpby_bad_arg.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gather_bad_arg.cpp"

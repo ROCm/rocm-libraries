@@ -136,7 +136,9 @@ hipsparseStatus_t hipsparseSpMV_bufferSize(hipsparseHandle_t           handle,
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p x, \p beta, \p y, or
 *               \p externalBuffer pointer is invalid, or \p opA, \p computeType, or \p alg is not a
-*               valid value of its enumeration type.
+*               valid value of its enumeration type. It is also returned if
+*               \ref hipsparseSpMV_bufferSize was not called first with the same \p opA,
+*               \p computeType, and \p alg.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p computeType or \p alg is
 *               currently not supported.
 */
