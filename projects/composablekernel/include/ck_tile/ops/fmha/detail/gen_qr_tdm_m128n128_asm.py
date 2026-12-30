@@ -24,10 +24,21 @@ Key architecture features:
 from __future__ import annotations
 import argparse
 from pathlib import Path
-import re
 import sys
-import textwrap
-from typing import Dict, Tuple
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+from qr_tdm_asm_common import (  # noqa: E402
+    AsmEmitter,
+    _audit_lds_flush_safety,
+    _audit_wsm2_hazards,
+    _format_macro_body,
+    _parse_vregs_for_audit as _parse_vregs_for_audit,
+    _strip_asm_variant,
+    _uniquify_asm_labels,
+    format_wsm2_hazard_contract,
+)
 
 K_STRIDE_BYTES = 272
 V_STRIDE_BYTES = 288
@@ -235,170 +246,6 @@ S_TMP3 = 98
 S_TMP4 = 99
 S_TMP5 = 100
 ALL_CLOBBERED_SGPRS = list(range(44, 101))
-
-
-class AsmEmitter:
-    def __init__(self) -> None:
-        self.lines: list[str] = []
-        self.msb: list[int] | None = None  # [dst, src2, src1, src0]
-
-    def raw(self, line: str) -> None:
-        self.lines.append(line)
-
-    def comment(self, text: str) -> None:
-        self.lines.append(f"// {text}")
-
-    def label(self, name: str) -> None:
-        self.lines.append(f"{name}:")
-        self.msb = None
-
-    def reset_msb(self, val: int = 0) -> None:
-        self.raw(f"s_set_vgpr_msb 0x{val:02X}")
-        self.msb = [(val >> 6) & 3, (val >> 4) & 3, (val >> 2) & 3, val & 3]
-
-    def set_msb_bank(self, b: int) -> None:
-        assert b in (0, 1)
-        self.set_msb(dst=b, src2=b, src1=b, src0=b)
-
-    def set_msb(
-        self,
-        dst: int | None = None,
-        src2: int | None = None,
-        src1: int | None = None,
-        src0: int | None = None,
-    ) -> None:
-        req = [dst, src2, src1, src0]
-        if self.msb is None:
-            cur = [0 if x is None else x for x in req]
-            val = (cur[0] << 6) | (cur[1] << 4) | (cur[2] << 2) | cur[3]
-            self.raw(f"s_set_vgpr_msb 0x{val:02X}")
-            self.msb = cur
-            return
-        need = False
-        prev_val = (
-            (self.msb[0] << 6) | (self.msb[1] << 4) | (self.msb[2] << 2) | self.msb[3]
-        )
-        nxt = list(self.msb)
-        for i, x in enumerate(req):
-            if x is not None and nxt[i] != x:
-                nxt[i] = x
-                need = True
-        if need:
-            val = (nxt[0] << 6) | (nxt[1] << 4) | (nxt[2] << 2) | nxt[3]
-            imm16 = (prev_val << 8) | val
-            self.raw(f"s_set_vgpr_msb 0x{imm16:x}")
-            self.msb = nxt
-
-    @staticmethod
-    def _bank(v: int) -> int:
-        assert 0 <= v < 512, f"VGPR out of 512 range: {v}"
-        return v >> 8
-
-    @staticmethod
-    def _vr(v: int) -> str:
-        return f"v{v & 255}"
-
-    @staticmethod
-    def _vrange(v: int, count: int) -> str:
-        assert (v >> 8) == ((v + count - 1) >> 8), (
-            f"VGPR range crosses bank: v[{v}:{v + count - 1}]"
-        )
-        lo = v & 255
-        return f"v[{lo}:{lo + count - 1}]"
-
-    def wmma(self, dst: int, a: int, b: int, c: int | None) -> None:
-        if c is not None:
-            assert ((b >> 2) & 1) != ((dst >> 2) & 1), (
-                f"WMMA %8 parity collision: dst=v{dst}, src0=v{a}, src1=v{b}, src2=v{c}"
-            )
-        b_dst = self._bank(dst)
-        b_a = self._bank(a)
-        b_b = self._bank(b)
-        b_c = b_dst if c is None else self._bank(c)
-        self.set_msb(dst=b_dst, src2=b_c, src1=b_b, src0=b_a)
-        c_str = "0" if c is None else self._vrange(c, 8)
-        self.raw(
-            f"v_wmma_f32_16x16x32_bf16 {self._vrange(dst, 8)}, {self._vrange(a, 8)}, {self._vrange(b, 8)}, {c_str}"
-        )
-
-    def ds_load_b128(self, dst: int, addr: int, offset: int = 0) -> None:
-        assert 0 <= offset <= 65535
-        self.set_msb(dst=self._bank(dst), src0=self._bank(addr))
-        off = f" offset:{offset}" if offset else ""
-        self.raw(f"ds_load_b128 {self._vrange(dst, 4)}, {self._vr(addr)}{off}")
-
-    def ds_load_tr16_b128(self, dst: int, addr: int, offset: int = 0) -> None:
-        assert 0 <= offset <= 65535
-        self.set_msb(dst=self._bank(dst), src0=self._bank(addr))
-        off = f" offset:{offset}" if offset else ""
-        self.raw(f"ds_load_tr16_b128 {self._vrange(dst, 4)}, {self._vr(addr)}{off}")
-
-    def ds_store_b32(self, addr: int, data: int, offset: int = 0) -> None:
-        assert 0 <= offset <= 65535
-        self.set_msb(src1=self._bank(data), src0=self._bank(addr))
-        off = f" offset:{offset}" if offset else ""
-        self.raw(f"ds_store_b32 {self._vr(addr)}, {self._vr(data)}{off}")
-
-    def ds_store_b128(self, addr: int, data: int, offset: int = 0) -> None:
-        assert 0 <= offset <= 65535
-        self.set_msb(src1=self._bank(data), src0=self._bank(addr))
-        off = f" offset:{offset}" if offset else ""
-        self.raw(f"ds_store_b128 {self._vr(addr)}, {self._vrange(data, 4)}{off}")
-
-    def v_mov_imm(self, dst: int, imm: str) -> None:
-        self.set_msb(dst=self._bank(dst))
-        self.raw(f"v_mov_b32 {self._vr(dst)}, {imm}")
-
-    def v_mov_v(self, dst: int, src: int) -> None:
-        self.set_msb(dst=self._bank(dst), src0=self._bank(src))
-        self.raw(f"v_mov_b32 {self._vr(dst)}, {self._vr(src)}")
-
-    def v_max3_num(self, dst: int, s0: int, s1: int, s2: int) -> None:
-        self.set_msb(
-            dst=self._bank(dst),
-            src2=self._bank(s2),
-            src1=self._bank(s1),
-            src0=self._bank(s0),
-        )
-        self.raw(
-            f"v_max3_num_f32 {self._vr(dst)}, {self._vr(s0)}, {self._vr(s1)}, {self._vr(s2)}"
-        )
-
-    def v_max_num(self, dst: int, s0: int, s1: int) -> None:
-        self.set_msb(dst=self._bank(dst), src1=self._bank(s1), src0=self._bank(s0))
-        self.raw(f"v_max_num_f32 {self._vr(dst)}, {self._vr(s0)}, {self._vr(s1)}")
-
-    def v_exp(self, dst: int, src: int) -> None:
-        self.set_msb(dst=self._bank(dst), src0=self._bank(src))
-        self.raw(f"v_exp_f32 {self._vr(dst)}, {self._vr(src)}")
-
-    def v_pk_fma_scale(self, dst: int, s1: int, s2: int) -> None:
-        """SGPR scale in src0 -> ZERO MSB constraint on src0! Matches BOTH pure (0x00/0x55) and cross (0x01/0x54)!"""
-        assert (dst & 1) == 0 and (s1 & 1) == 0 and (s2 & 1) == 0
-        self.set_msb(dst=self._bank(dst), src2=self._bank(s2), src1=self._bank(s1))
-        self.raw(
-            f"v_pk_fma_f32 {self._vrange(dst, 2)}, s[{S_SCALE}:{S_SCALE + 1}], "
-            f"{self._vrange(s1, 2)}, {self._vrange(s2, 2)} op_sel_hi:[0,1,1]"
-        )
-
-    def v_pk_mul(self, dst: int, s0: int, s1: int) -> None:
-        """Supports s0 in opposite bank (V_RSC_X) for ZERO-MSB O_rescale in Sub-phase 2 (0x54/0x01)!"""
-        assert (dst & 1) == 0 and (s0 & 1) == 0 and (s1 & 1) == 0
-        self.set_msb(dst=self._bank(dst), src1=self._bank(s1), src0=self._bank(s0))
-        self.raw(
-            f"v_pk_mul_f32 {self._vrange(dst, 2)}, {self._vrange(s0, 2)}, {self._vrange(s1, 2)}"
-        )
-
-    def v_pk_add(self, dst: int, s0: int, s1: int) -> None:
-        assert (dst & 1) == 0 and (s0 & 1) == 0 and (s1 & 1) == 0
-        self.set_msb(dst=self._bank(dst), src1=self._bank(s1), src0=self._bank(s0))
-        self.raw(
-            f"v_pk_add_f32 {self._vrange(dst, 2)}, {self._vrange(s0, 2)}, {self._vrange(s1, 2)}"
-        )
-
-    def v_cvt_pk_bf16(self, dst: int, s0: int, s1: int) -> None:
-        self.set_msb(dst=self._bank(dst), src1=self._bank(s1), src0=self._bank(s0))
-        self.raw(f"v_cvt_pk_bf16_f32 {self._vr(dst)}, {self._vr(s0)}, {self._vr(s1)}")
 
 
 def emit_wsm_set(e: AsmEmitter, mode: int) -> None:
@@ -904,7 +751,7 @@ def _emit_grouped_slot_ops(
 
 
 class BankGroupedPlanner:
-    def __init__(self, n_stages: int, ds_mode: str = "1ds8") -> None:
+    def __init__(self, n_stages: int) -> None:
         self.n_slots = n_stages * 8
         self.mode: list[tuple[str, int]] = []
         self.has_ds: list[bool] = []
@@ -914,15 +761,13 @@ class BankGroupedPlanner:
             for i in range(8):
                 if i < 4:
                     self.mode.append(("pure", cur))
-                    self.has_ds.append(ds_mode == "1ds8")
+                    self.has_ds.append(False)
                 elif i < 7:
                     self.mode.append(("cross", nxt))
-                    self.has_ds.append(
-                        True if ds_mode in ("1ds8", "2ds4") else (i in (4, 5))
-                    )
+                    self.has_ds.append(i in (4, 5))
                 else:
                     self.mode.append(("pure", nxt))
-                    self.has_ds.append(ds_mode in ("1ds8", "2ds4"))
+                    self.has_ds.append(False)
         self.ops: list[list[tuple]] = [[] for _ in range(self.n_slots)]
         self.valu_cnt = [0] * self.n_slots
         self.exp_cnt = [0] * self.n_slots
@@ -1093,12 +938,10 @@ def _make_stage_ds_ops(
     return out
 
 
-def emit_entry_qk1_overlapped_soft0(
-    e: AsmEmitter, ds_mode: str = "1ds8", allow_cross_exp: bool = True
-) -> None:
+def emit_entry_qk1_overlapped_soft0(e: AsmEmitter) -> None:
     """64-WMMA Bank-Grouped QK(1) || Soft(0)[n=2..7] + RowSumFinalize(0) + RowMax(1)[0..5] + Preload V(0)."""
     e.comment("=== Entry QK(1) || Soft(0)[n=2..7] + RowMax(1)[0..5] + Preload V(0) ===")
-    pl = BankGroupedPlanner(n_stages=8, ds_mode=ds_mode)
+    pl = BankGroupedPlanner(n_stages=8)
     rm_windows = [
         (0, 16, 23),
         (1, 18, 25),
@@ -1170,10 +1013,10 @@ def emit_entry_qk1_overlapped_soft0(
                 if n in (2, 3):
                     fs = -2
                 else:
-                    ac_max_cands = pl.matching_slots(m, 0, hard_hi, allow_cross_exp)
+                    ac_max_cands = pl.matching_slots(m, 0, hard_hi, True)
                     assert ac_max_cands
                     max_ac = ac_max_cands[-1]
-                    exp_max_cands = pl.matching_slots(m, 0, max_ac - 2, allow_cross_exp)
+                    exp_max_cands = pl.matching_slots(m, 0, max_ac - 2, True)
                     assert exp_max_cands
                     max_fma_hi = exp_max_cands[-1] - 2
                     # Seed early slots (0..3 for m=0, 4..7 for m=1) with FMAs so n=2,3 EXPs have 4 VALU separators!
@@ -1188,12 +1031,12 @@ def emit_entry_qk1_overlapped_soft0(
                         m,
                         0,
                         fma_hi_use,
-                        allow_cross=allow_cross_exp,
+                        allow_cross=True,
                         prefer_cross=False,
                     )
                     pl.add(fs, (m, "hval", "fma", (s + 2 * j, V_MSCL(m))))
                 e_fma[(m, n, j)] = fs
-                exp_first = pl.next_slot(m, max(0, fs + 2), allow_cross_exp)
+                exp_first = pl.next_slot(m, max(0, fs + 2), True)
                 assert exp_first is not None, (
                     f"Entry no EXP slot after fs={fs} for m={m}"
                 )
@@ -1201,13 +1044,13 @@ def emit_entry_qk1_overlapped_soft0(
                 if n in (2, 3):
                     # Keep n=2,3 ADD/CVT out of slots 0..3 (m=0) and 4..7 (m=1) so EXPs spread cleanly!
                     ac_min = max(ac_min, 12 if m == 0 else 8)
-                if not pl.matching_slots(m, ac_min, hard_hi, allow_cross_exp):
+                if not pl.matching_slots(m, ac_min, hard_hi, True):
                     ac_min = max(2, fs + 4, exp_first + 1)
                 as_ = pl.pick_slot(
                     m,
                     ac_min,
                     hard_hi,
-                    allow_cross=allow_cross_exp,
+                    allow_cross=True,
                     lsum_key=(m, j & 1),
                     prefer_late=True,
                 )
@@ -1215,7 +1058,7 @@ def emit_entry_qk1_overlapped_soft0(
                 pl.add(as_, (m, "hval", "add", (acc, s + 2 * j)))
                 pl.lsum_slots.setdefault((m, j & 1), set()).add(as_)
                 cs = pl.pick_slot(
-                    m, ac_min, hard_hi, allow_cross=allow_cross_exp, prefer_late=True
+                    m, ac_min, hard_hi, allow_cross=True, prefer_late=True
                 )
                 pl.add(cs, (m, "lval", "cvt", (p_base + j, s + 2 * j, s + 2 * j + 1)))
                 e_ac[(m, n, j)] = min(as_, cs)
@@ -1225,14 +1068,14 @@ def emit_entry_qk1_overlapped_soft0(
             for j in range(4):
                 elo = max(0, e_fma[(m, n, j)] + 2)
                 ehi = e_ac[(m, n, j)] - 2
-                if not pl.matching_slots(m, elo, ehi, allow_cross_exp):
+                if not pl.matching_slots(m, elo, ehi, True):
                     ehi = e_ac[(m, n, j)] - 1
-                assert pl.matching_slots(m, elo, ehi, allow_cross_exp), (
+                assert pl.matching_slots(m, elo, ehi, True), (
                     f"Entry empty EXP window m={m} n={n} j={j}: [{elo},{ehi}]"
                 )
                 for sub_k in (0, 1):
                     es = pl.pick_slot(
-                        m, elo, ehi, allow_cross=allow_cross_exp, is_exp=True, max_exp=2
+                        m, elo, ehi, allow_cross=True, is_exp=True, max_exp=2
                     )
                     pl.add(
                         es,
@@ -1285,7 +1128,7 @@ def emit_entry_qk1_overlapped_soft0(
             if i == 0:
                 e.raw("s_wait_dscnt 0x04")
             elif i == 2:
-                e.raw("s_wait_dscnt 0x02" if ds_mode == "1ds8" else "s_wait_dscnt 0x00")
+                e.raw("s_wait_dscnt 0x00")
             n, kc = coords[i]
             e.wmma(
                 V_S(cur, n),
@@ -1293,16 +1136,7 @@ def emit_entry_qk1_overlapped_soft0(
                 V_Q(cur, kc),
                 None if kc == 0 else V_S(cur, n),
             )
-            ds_l = (
-                _make_stage_ds_ops(
-                    ds_kind, nxt, cur, ds_addr, ds_items, [(i // 2, i & 1)]
-                )
-                if ds_mode == "1ds8"
-                else []
-            )
-            _emit_grouped_slot_ops(
-                e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8")
-            )
+            _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=[], ds_at_end=False)
         for i in range(4):
             slot = qst * 8 + 4 + i
             n, kc = coords[i]
@@ -1312,18 +1146,8 @@ def emit_entry_qk1_overlapped_soft0(
                 V_Q(nxt, kc),
                 None if kc == 0 else V_S(nxt, n),
             )
-            ds_l = []
-            if ds_mode == "1ds8":
-                k_idx = 4 + i
-                ds_l = _make_stage_ds_ops(
-                    ds_kind, nxt, cur, ds_addr, ds_items, [(k_idx // 2, k_idx & 1)]
-                )
-            elif ds_mode == "2ds4":
-                ds_l = _make_stage_ds_ops(
-                    ds_kind, nxt, cur, ds_addr, ds_items, [(i, 0), (i, 1)]
-                )
-            elif i in (0, 1):
-                ds_l = _make_stage_ds_ops(
+            ds_l = (
+                _make_stage_ds_ops(
                     ds_kind,
                     nxt,
                     cur,
@@ -1331,6 +1155,9 @@ def emit_entry_qk1_overlapped_soft0(
                     ds_items,
                     [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)],
                 )
+                if i in (0, 1)
+                else []
+            )
             if i < 3:
                 _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l)
             else:
@@ -1507,12 +1334,8 @@ def emit_cold_pv_nosoft_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
     # Keep WSM=2 into streamlined .L_epilogue_norm (switched back to 0 right before final ds_wait/O TDM)!
 
 
-def emit_cold_pv_with_softmax_grouped_dyn(
-    e: AsmEmitter, lbl: str, ds_mode: str = "2ds4", allow_cross_exp: bool = True
-) -> None:
-    e.comment(
-        f"=== Bank-Grouped Cold WSM=2 PV(t-1) || Softmax(t) ({lbl}, {ds_mode}) ==="
-    )
+def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
+    e.comment(f"=== Bank-Grouped Cold WSM=2 PV(t-1) || Softmax(t) ({lbl}, 4ds2) ===")
     e.raw(f"s_cmp_eq_u32 s{S_SUB_STAGE}, 0")
     e.raw(f"s_cbranch_scc1 {lbl}_v0")
     for b in (0, 1):
@@ -1545,14 +1368,14 @@ def emit_cold_pv_with_softmax_grouped_dyn(
 
     # Smoothly schedule ALL n=0..7 FMA -> EXP -> ADD (and CVT for n=0..5) across all 64 PV slots!
     # Only CVT(n=6, 7) (waiting on P(m, 3) dead after st=7) + RowSumFinalize remain after PV.
-    pl = BankGroupedPlanner(n_stages=8, ds_mode=ds_mode)
+    pl = BankGroupedPlanner(n_stages=8)
     c_fma: dict[tuple[int, int, int], int] = {}
     c_ac: dict[tuple[int, int, int], int] = {}
     for m in (0, 1):
         hard_hi = 63
-        ac_max_cands = pl.matching_slots(m, 0, hard_hi, allow_cross_exp)
+        ac_max_cands = pl.matching_slots(m, 0, hard_hi, True)
         max_ac = ac_max_cands[-1]
-        exp_max_cands = pl.matching_slots(m, 0, max_ac - 2, allow_cross_exp)
+        exp_max_cands = pl.matching_slots(m, 0, max_ac - 2, True)
         max_fma_hi = exp_max_cands[-1] - 2
         for n in range(8):
             s = V_S(m, n)
@@ -1571,7 +1394,7 @@ def emit_cold_pv_with_softmax_grouped_dyn(
                     )
                     pl.add(fs, (m, "hval", "fma", (s + 2 * j, V_MSCL(m))))
                 c_fma[(m, n, j)] = fs
-                exp_first = pl.next_slot(m, max(0, fs + 2), allow_cross_exp)
+                exp_first = pl.next_slot(m, max(0, fs + 2), True)
                 assert exp_first is not None
                 add_floor = (16, 24, 36, 48)[pk]
                 add_min = max(2, fs + 4, exp_first + 2, add_floor)
@@ -1579,7 +1402,7 @@ def emit_cold_pv_with_softmax_grouped_dyn(
                     m,
                     add_min,
                     hard_hi,
-                    allow_cross=allow_cross_exp,
+                    allow_cross=True,
                     lsum_key=(m, j & 1),
                     prefer_late=True,
                 )
@@ -1592,7 +1415,7 @@ def emit_cold_pv_with_softmax_grouped_dyn(
                         m,
                         cvt_min,
                         hard_hi,
-                        allow_cross=allow_cross_exp,
+                        allow_cross=True,
                         prefer_late=True,
                     )
                     pl.add(
@@ -1607,12 +1430,12 @@ def emit_cold_pv_with_softmax_grouped_dyn(
             for j in range(4):
                 elo = max(0, c_fma[(m, n, j)] + 2)
                 ehi = c_ac[(m, n, j)] - 2
-                assert pl.matching_slots(m, elo, ehi, allow_cross_exp), (
+                assert pl.matching_slots(m, elo, ehi, True), (
                     f"ColdPV empty EXP window m={m} n={n} j={j}: [{elo},{ehi}]"
                 )
                 for sub_k in (0, 1):
                     es = pl.pick_slot(
-                        m, elo, ehi, allow_cross=allow_cross_exp, is_exp=True, max_exp=3
+                        m, elo, ehi, allow_cross=True, is_exp=True, max_exp=3
                     )
                     pl.add(
                         es,
@@ -1648,56 +1471,32 @@ def emit_cold_pv_with_softmax_grouped_dyn(
             if i == 0:
                 e.raw("s_wait_dscnt 0x04")
             elif i == 2:
-                e.raw(
-                    "s_wait_dscnt 0x02"
-                    if (ds_mode == "1ds8" and st < 7)
-                    else "s_wait_dscnt 0x00"
-                )
+                e.raw("s_wait_dscnt 0x00")
             d = dh * 4 + i
             e.wmma(V_O(cur, d), V_KVBUF(cur, i), V_P(cur, pk), V_O(cur, d))
-            ds_l = (
-                _make_stage_ds_ops(
-                    "ds_v", nxt, cur, V_RTMP(cur, 3), ds_items, [(i // 2, i & 1)]
-                )
-                if (ds_mode == "1ds8" and st < 7)
-                else []
-            )
             _emit_grouped_slot_ops(
                 e,
                 pl.ops[slot],
-                ds_ops=ds_l,
-                ds_at_end=(ds_mode == "1ds8" and st < 7),
+                ds_ops=[],
+                ds_at_end=False,
                 allow_b2b_exp=True,
             )
         for i in range(4):
             slot = st * 8 + 4 + i
             d = dh * 4 + i
             e.wmma(V_O(nxt, d), V_KVBUF(cur, i), V_P(nxt, pk), V_O(nxt, d))
-            ds_l = []
-            if st < 7:
-                if ds_mode == "1ds8":
-                    k_idx = 4 + i
-                    ds_l = _make_stage_ds_ops(
-                        "ds_v",
-                        nxt,
-                        cur,
-                        V_RTMP(cur, 3),
-                        ds_items,
-                        [(k_idx // 2, k_idx & 1)],
-                    )
-                elif ds_mode == "2ds4":
-                    ds_l = _make_stage_ds_ops(
-                        "ds_v", nxt, cur, V_RTMP(cur, 3), ds_items, [(i, 0), (i, 1)]
-                    )
-                elif i in (0, 1):
-                    ds_l = _make_stage_ds_ops(
-                        "ds_v",
-                        nxt,
-                        cur,
-                        V_RTMP(cur, 3),
-                        ds_items,
-                        [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)],
-                    )
+            ds_l = (
+                _make_stage_ds_ops(
+                    "ds_v",
+                    nxt,
+                    cur,
+                    V_RTMP(cur, 3),
+                    ds_items,
+                    [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)],
+                )
+                if st < 7 and i in (0, 1)
+                else []
+            )
             if i < 3:
                 _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, allow_b2b_exp=True)
             else:
@@ -1731,10 +1530,8 @@ def emit_cold_pv_with_softmax_grouped_dyn(
         e.raw(f"v_add_f32 v{vl}, v{vl}, v{t0}")
 
 
-def plan_steady_128_grouped(
-    ds_mode: str = "1ds8", allow_cross_exp: bool = True
-) -> BankGroupedPlanner:
-    pl = BankGroupedPlanner(n_stages=16, ds_mode=ds_mode)
+def plan_steady_128_grouped() -> BankGroupedPlanner:
+    pl = BankGroupedPlanner(n_stages=16)
 
     # 1. RowMax(6, 7) + SoftStateUpdate(t) + Cross-Bank V_RSC_X mirror!
     rm0, vm0, vl0 = V_RM(0) & 255, V_M_STATE(0) & 255, V_L_STATE(0) & 255
@@ -2007,16 +1804,12 @@ def plan_steady_128_grouped(
             s = V_S(m, n)
             mscl = V_MSCL(m)
             p_base = V_P(m, pk) + sub * 4
-            ac_cands_max = pl.matching_slots(
-                m, max(lo_base + 4, p_dead), hard_hi, allow_cross_exp
-            )
+            ac_cands_max = pl.matching_slots(m, max(lo_base + 4, p_dead), hard_hi, True)
             assert ac_cands_max, (
                 f"No AC slots for m={m} n={n} in [{max(lo_base + 4, p_dead)},{hard_hi}]"
             )
             max_ac = ac_cands_max[-1]
-            exp_cands_max = pl.matching_slots(
-                m, lo_base + 2, max_ac - 2, allow_cross_exp
-            )
+            exp_cands_max = pl.matching_slots(m, lo_base + 2, max_ac - 2, True)
             assert exp_cands_max, (
                 f"No EXP slots for m={m} n={n} in [{lo_base + 2},{max_ac - 2}]"
             )
@@ -2032,22 +1825,22 @@ def plan_steady_128_grouped(
                 )
                 pl.add(fs, (m, "hval", "fma", (s + 2 * j, mscl)))
                 fma_s[(m, n, j)] = fs
-                exp_first = pl.next_slot(m, fs + 2, allow_cross_exp)
+                exp_first = pl.next_slot(m, fs + 2, True)
                 assert exp_first is not None, (
                     f"No EXP slot after fs={fs} for m={m} n={n}"
                 )
                 late_floor = max(lo_base + 4, hard_hi - 22)
                 add_lo = max(fs + 4, exp_first + 2, late_floor)
-                if not pl.matching_slots(m, add_lo, hard_hi, allow_cross_exp):
+                if not pl.matching_slots(m, add_lo, hard_hi, True):
                     add_lo = max(fs + 4, lo_base + 4, exp_first + 2)
                 cvt_lo = max(add_lo, p_dead)
-                if not pl.matching_slots(m, cvt_lo, hard_hi, allow_cross_exp):
+                if not pl.matching_slots(m, cvt_lo, hard_hi, True):
                     cvt_lo = max(fs + 4, p_dead, exp_first + 2)
                 as_ = pl.pick_slot(
                     m,
                     add_lo,
                     hard_hi,
-                    allow_cross=allow_cross_exp,
+                    allow_cross=True,
                     lsum_key=(m, j & 1),
                     prefer_late=True,
                 )
@@ -2055,7 +1848,7 @@ def plan_steady_128_grouped(
                 pl.add(as_, (m, "hval", "add", (acc, s + 2 * j)))
                 pl.lsum_slots.setdefault((m, j & 1), set()).add(as_)
                 cs = pl.pick_slot(
-                    m, cvt_lo, hard_hi, allow_cross=allow_cross_exp, prefer_late=True
+                    m, cvt_lo, hard_hi, allow_cross=True, prefer_late=True
                 )
                 pl.add(cs, (m, "lval", "cvt", (p_base + j, s + 2 * j, s + 2 * j + 1)))
                 ac_s[(m, n, j)] = min(as_, cs)
@@ -2066,7 +1859,7 @@ def plan_steady_128_grouped(
             for j in range(4):
                 e_lo = fma_s[(m, n, j)] + 2
                 e_hi = ac_s[(m, n, j)] - 2
-                assert pl.matching_slots(m, e_lo, e_hi, allow_cross_exp), (
+                assert pl.matching_slots(m, e_lo, e_hi, True), (
                     f"Empty EXP window m={m} n={n} j={j}: [{e_lo},{e_hi}] (fs={fma_s[(m, n, j)]}, ac={ac_s[(m, n, j)]})"
                 )
                 for sub_k in (0, 1):
@@ -2074,7 +1867,7 @@ def plan_steady_128_grouped(
                         m,
                         e_lo,
                         e_hi,
-                        allow_cross=allow_cross_exp,
+                        allow_cross=True,
                         is_exp=True,
                         max_exp=1,
                     )
@@ -2089,7 +1882,7 @@ def plan_steady_128_grouped(
 
 
 def emit_steady_step_grouped(
-    e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool, lbl: str, ds_mode: str = "1ds8"
+    e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool, lbl: str
 ) -> None:
     v_slot = 0 if is_u1 else 1
     v_nxt = 1 - v_slot
@@ -2097,7 +1890,7 @@ def emit_steady_step_grouped(
     k_refill = 1 - k_slot
     half16_off = 16 * V_STRIDE_BYTES
     e.comment(
-        f"=== Bank-Grouped Steady {'u1 (odd t)' if is_u1 else 'u0 (even t)'} ({ds_mode}): v={v_slot}->vn={v_nxt}, k={k_slot}->kr={k_refill} ==="
+        f"=== Bank-Grouped Steady {'u1 (odd t)' if is_u1 else 'u0 (even t)'} (4ds2): v={v_slot}->vn={v_nxt}, k={k_slot}->kr={k_refill} ==="
     )
 
     # --- Phase A: PV(t-1) (st = 0..7, slots 0..63) ---
@@ -2139,7 +1932,7 @@ def emit_steady_step_grouped(
             if i == 0:
                 e.raw("s_wait_dscnt 0x04")
             elif i == 2:
-                e.raw("s_wait_dscnt 0x02" if ds_mode == "1ds8" else "s_wait_dscnt 0x00")
+                e.raw("s_wait_dscnt 0x00")
             if st == 5 and i == 0:
                 emit_wave_wait_tensorcnt(e, 0, 0, f"{lbl}_wtk")
                 emit_promoted_barrier_signal(e, f"{lbl}_barA")
@@ -2148,33 +1941,14 @@ def emit_steady_step_grouped(
                 emit_tdm_issue_single(e, True, k_refill, f"{lbl}_kref")
             d = dh * 4 + i
             e.wmma(V_O(cur, d), V_KVBUF(cur, i), V_P(cur, pk), V_O(cur, d))
-            ds_l = (
-                _make_stage_ds_ops(
-                    ds_kind, nxt, cur, ds_addr, ds_items, [(i // 2, i & 1)]
-                )
-                if ds_mode == "1ds8"
-                else []
-            )
-            _emit_grouped_slot_ops(
-                e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8")
-            )
+            _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=[], ds_at_end=False)
 
         for i in range(4):
             slot = st * 8 + 4 + i
             d = dh * 4 + i
             e.wmma(V_O(nxt, d), V_KVBUF(cur, i), V_P(nxt, pk), V_O(nxt, d))
-            ds_l = []
-            if ds_mode == "1ds8":
-                k_idx = 4 + i
-                ds_l = _make_stage_ds_ops(
-                    ds_kind, nxt, cur, ds_addr, ds_items, [(k_idx // 2, k_idx & 1)]
-                )
-            elif ds_mode == "2ds4":
-                ds_l = _make_stage_ds_ops(
-                    ds_kind, nxt, cur, ds_addr, ds_items, [(i, 0), (i, 1)]
-                )
-            elif i in (0, 1):
-                ds_l = _make_stage_ds_ops(
+            ds_l = (
+                _make_stage_ds_ops(
                     ds_kind,
                     nxt,
                     cur,
@@ -2182,6 +1956,9 @@ def emit_steady_step_grouped(
                     ds_items,
                     [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)],
                 )
+                if i in (0, 1)
+                else []
+            )
             if i < 3:
                 _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l)
             else:
@@ -2220,7 +1997,7 @@ def emit_steady_step_grouped(
             if i == 0:
                 e.raw("s_wait_dscnt 0x04")
             elif i == 2:
-                e.raw("s_wait_dscnt 0x02" if ds_mode == "1ds8" else "s_wait_dscnt 0x00")
+                e.raw("s_wait_dscnt 0x00")
             if qst == 5 and i == 0:
                 emit_wave_wait_tensorcnt(e, 1, 0, f"{lbl}_wtv")
                 e.raw("s_barrier_signal -1")
@@ -2234,16 +2011,7 @@ def emit_steady_step_grouped(
                 V_Q(cur, kc),
                 None if kc == 0 else V_S(cur, n),
             )
-            ds_l = (
-                _make_stage_ds_ops(
-                    ds_kind, nxt, cur, ds_addr, ds_items, [(i // 2, i & 1)]
-                )
-                if ds_mode == "1ds8"
-                else []
-            )
-            _emit_grouped_slot_ops(
-                e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8")
-            )
+            _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=[], ds_at_end=False)
 
         for i in range(4):
             slot = st * 8 + 4 + i
@@ -2254,18 +2022,8 @@ def emit_steady_step_grouped(
                 V_Q(nxt, kc),
                 None if kc == 0 else V_S(nxt, n),
             )
-            ds_l = []
-            if ds_mode == "1ds8":
-                k_idx = 4 + i
-                ds_l = _make_stage_ds_ops(
-                    ds_kind, nxt, cur, ds_addr, ds_items, [(k_idx // 2, k_idx & 1)]
-                )
-            elif ds_mode == "2ds4":
-                ds_l = _make_stage_ds_ops(
-                    ds_kind, nxt, cur, ds_addr, ds_items, [(i, 0), (i, 1)]
-                )
-            elif i in (0, 1):
-                ds_l = _make_stage_ds_ops(
+            ds_l = (
+                _make_stage_ds_ops(
                     ds_kind,
                     nxt,
                     cur,
@@ -2273,6 +2031,9 @@ def emit_steady_step_grouped(
                     ds_items,
                     [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)],
                 )
+                if i in (0, 1)
+                else []
+            )
             if i < 3:
                 _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l)
             else:
@@ -2284,9 +2045,9 @@ def emit_steady_step_grouped(
     e.raw(f"s_add_co_i32 s{S_K_TILE}, s{S_K_TILE}, 128")
 
 
-def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> str:
-    e = AsmEmitter()
-    pl = plan_steady_128_grouped(ds_mode=ds_mode, allow_cross_exp=allow_cross_exp)
+def build_mainloop_asm() -> str:
+    e = AsmEmitter(max_vgprs=512, scale_sreg=S_SCALE, scale_in_src0=True)
+    pl = plan_steady_128_grouped()
 
     emit_wsm_set(e, 0)
     e.reset_msb(0x00)
@@ -2482,20 +2243,20 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw(f"s_mov_b32 s{S_TILE_IDX}, 1")
     e.raw(f"s_add_co_i32 s{S_K_TILE}, s{S_K_TILE}, 128")
 
-    emit_entry_qk1_overlapped_soft0(e, ds_mode=ds_mode, allow_cross_exp=True)
+    emit_entry_qk1_overlapped_soft0(e)
     e.raw(f"s_cmp_gt_i32 s{S_STEADY_LIM}, 1")
     e.raw("s_cbranch_scc0 .L_steady_exit")
 
     # === STEADY 2x-UNROLLED BANK-GROUPED RING LOOP ===
     e.label(".L_steady_u1")
     e.msb = [0, 0, 0, 0]
-    emit_steady_step_grouped(e, pl, is_u1=True, lbl=".L_st_u1", ds_mode=ds_mode)
+    emit_steady_step_grouped(e, pl, is_u1=True, lbl=".L_st_u1")
     e.raw(f"s_cmp_lt_i32 s{S_TILE_IDX}, s{S_STEADY_LIM}")
     e.raw("s_cbranch_scc0 .L_steady_exit")
 
     e.label(".L_steady_u0")
     e.msb = [0, 0, 0, 0]
-    emit_steady_step_grouped(e, pl, is_u1=False, lbl=".L_st_u0", ds_mode=ds_mode)
+    emit_steady_step_grouped(e, pl, is_u1=False, lbl=".L_st_u0")
     e.raw(f"s_cmp_lt_i32 s{S_TILE_IDX}, s{S_STEADY_LIM}")
     e.raw("s_cbranch_scc1 .L_steady_u1")
 
@@ -2750,9 +2511,7 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw("s_branch .L_cqk_ret_1")
 
     e.label(".L_sub_cold_pv_soft")
-    emit_cold_pv_with_softmax_grouped_dyn(
-        e, ".L_cpvs", ds_mode=ds_mode, allow_cross_exp=True
-    )
+    emit_cold_pv_with_softmax_grouped_dyn(e, ".L_cpvs")
     e.raw(f"s_cmp_eq_u32 s{S_SUB_RET}, 0")
     e.raw("s_cbranch_scc1 .L_cpvs_ret_0")
     e.raw("s_branch .L_cpvs_ret_1")
@@ -2765,7 +2524,7 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     return "\n".join(e.lines)
 
 
-def _audit_steady(asm_body: str, ds_mode: str, quiet: bool = False) -> None:
+def _audit_steady(asm_body: str, quiet: bool = False) -> None:
     lines = asm_body.splitlines()
     u1_i = next(i for i, ln in enumerate(lines) if ln.strip() == ".L_steady_u1:")
     u0_i = next(i for i, ln in enumerate(lines) if ln.strip() == ".L_steady_u0:")
@@ -2811,7 +2570,7 @@ def _audit_steady(asm_body: str, ds_mode: str, quiet: bool = False) -> None:
             prev_v = ln
     if not quiet:
         print(
-            f"M128xN128 occ=2 ({ds_mode}) Steady u1 audit: total={len(u1)} inst ({len(u1) / n_wmma:.2f}/WMMA) | "
+            f"M128xN128 occ=2 (4ds2) Steady u1 audit: total={len(u1)} inst ({len(u1) / n_wmma:.2f}/WMMA) | "
             f"wmma={n_wmma} msb={n_msb} ({n_msb / n_wmma:.2f}/WMMA) w_ds={n_wds} ds={n_ds} "
             f"exp={n_exp} w_alu={n_walu}"
         )
@@ -2828,843 +2587,29 @@ def _audit_steady(asm_body: str, ds_mode: str, quiet: bool = False) -> None:
     assert wmma_to_exp == 0 and exp_to_exp == 0
 
 
-def _parse_vregs_for_audit(tok: str, bank: int) -> list[int]:
-    raw = tok.strip().rstrip(",")
-    if not raw:
-        return []
-    # Strip trailing instruction modifiers (e.g. "v18 offset:9408", "v[20:21] op_sel_hi:[0,1,1]").
-    base = raw.split()[0]
-    # Strip leading sign / abs / neg wrappers (e.g. "-v126", "|v126|", "-|v126|", "abs(v3)", "neg(v3)").
-    changed = True
-    while changed:
-        changed = False
-        if base.startswith("-"):
-            base = base[1:]
-            changed = True
-        if base.startswith("|") and base.endswith("|"):
-            base = base[1:-1]
-            changed = True
-        for fn in ("abs(", "neg("):
-            if base.startswith(fn) and base.endswith(")"):
-                base = base[len(fn) : -1]
-                changed = True
-    m = re.match(r"^v\[(\d+):(\d+)\]$", base)
-    if m:
-        lo, hi = int(m.group(1)), int(m.group(2))
-        if hi < lo or hi >= 256:
-            raise AssertionError(f"Out-of-range VGPR range in WSM=2 audit: {tok!r}")
-        return [bank * 256 + r for r in range(lo, hi + 1)]
-    m = re.match(r"^v(\d+)$", base)
-    if m:
-        r = int(m.group(1))
-        if r >= 256:
-            raise AssertionError(f"Out-of-range VGPR index in WSM=2 audit: {tok!r}")
-        return [bank * 256 + r]
-    # Fail closed on any VGPR-like operand that did not match (vcc/vcc_lo/vcc_hi are scalar condition masks).
-    if re.match(r"^v(?:\d|\[)", base):
-        raise AssertionError(f"Unparseable VGPR operand in WSM=2 audit: {tok!r}")
-    return []
-
-
-# gfx1250 WAVE_SCHED_MODE=2 minimum spacing thresholds under the concurrent-issue lower-bound
-# model: age = max(wmma_cycles, other_cycles) with WMMA=8c (16x16x32 b16), TRANS=4c, VALU/DS=1c,
-# SALU/TDM=0c. Because a wave may co-execute VALU/TRANS under its own WMMA, taking max() prevents
-# additive over-counting of overlapping VALUs. Thresholds are conservative schedule audit bounds
-# for gfx1250 WSM=2 spacing (WMMA dst/acc >= 16-24c, TRANS >= 8c, VALU->DS >= 8c, DS src-read
-# WAR >= 8c); DS-load RAW/RAW_ACC dependencies are never waived by issue distance and must be
-# explicitly retired by FIFO s_wait_dscnt.
-WSM2_MIN_RULES: dict[str, int] = {
-    "RAW:WMMA->VALU": 24,
-    "RAW:WMMA->TRANS": 24,
-    "RAW:TRANS->VALU": 8,
-    "RAW:VALU->TRANS": 1,
-    "RAW:VALU->VALU": 1,
-    "RAW:VALU->WMMA": 8,
-    "RAW:VALU->DS": 8,
-    "RAW_ACC:VALU->WMMA": 16,
-    "RAW_ACC:WMMA->WMMA": 16,
-    "RAW_ACC:TRANS->WMMA": 16,
-    "WAR:WMMA->VALU": 16,
-    "WAR:WMMA->TRANS": 16,
-    "WAR:WMMA->DS": 16,
-    "WAR:WMMA->WMMA": 16,
-    "WAR:VALU->VALU": 1,
-    "WAR:VALU->TRANS": 1,
-    "WAR:VALU->WMMA": 1,
-    "WAR:VALU->DS": 1,
-    "WAR:TRANS->VALU": 8,
-    "WAR:TRANS->TRANS": 8,
-    "WAR:TRANS->WMMA": 8,
-    "WAR:DS->VALU": 8,
-    "WAR:DS->WMMA": 8,
-    "WAR:VMEM->WMMA": 16,
-    "WAW:WMMA->WMMA": 16,
-    "WAW:WMMA->VALU": 16,
-    "WAW:WMMA->TRANS": 16,
-    "WAW:TRANS->VALU": 8,
-    "WAW:TRANS->WMMA": 8,
-    "WAW:VALU->WMMA": 8,
-    "WAW:VALU->TRANS": 1,
-    "WAW:VALU->VALU": 1,
-    "WAW:VALU->DS": 8,
-    "WAW:DS->DS": 1,
-}
-
-
-def format_wsm2_hazard_contract(rules: dict[str, int] = WSM2_MIN_RULES) -> str:
-    """Render the exact WSM=2 hazard contract lines directly from WSM2_MIN_RULES."""
-    groups = ("RAW", "RAW_ACC", "WAR", "WAW")
-    lines: list[str] = []
-    for grp in groups:
-        items = [
-            f"{k.split(':', 1)[1]}>={v}c"
-            for k, v in rules.items()
-            if k.startswith(grp + ":")
-        ]
-        if items:
-            lines.append(
-                textwrap.fill(
-                    ", ".join(items),
-                    width=100,
-                    initial_indent=f"// - {grp}: ",
-                    subsequent_indent="//   ",
-                    break_long_words=False,
-                    break_on_hyphens=False,
-                )
-            )
-    lines.append(
-        textwrap.fill(
-            "any unwaited RAW/RAW_ACC from DS load fails closed regardless of issue distance "
-            "(requires FIFO s_wait_dscnt)",
-            width=100,
-            initial_indent="// - DS_LOAD_RAW: ",
-            subsequent_indent="//   ",
-            break_long_words=False,
-            break_on_hyphens=False,
+def render_header(quiet: bool = False) -> str:
+    asm_body = build_mainloop_asm()
+    for variant_tag, drop_tag in (("hc4", "NOCSYNC"), ("hc1", "CSYNC")):
+        variant_asm = _strip_asm_variant(asm_body, drop_tag)
+        variant_name = f"M128xN128[{variant_tag}]"
+        _audit_steady(variant_asm, quiet=quiet)
+        _audit_wsm2_hazards(variant_asm, quiet=quiet, name=variant_name)
+        _audit_lds_flush_safety(
+            variant_asm,
+            smem_base_sreg=S_SMEM_BASE,
+            br_base_sreg=S_BR_ADDR,
+            lds_bridge=LDS_BRIDGE,
+            bridge_size=LDS_TOTAL - LDS_BRIDGE,
+            tdm_ranges=(
+                ("LDS_K[0]", LDS_K0, LDS_K1),
+                ("LDS_K[1]", LDS_K1, LDS_V0),
+                ("LDS_V[0]", LDS_V0, LDS_V1),
+                ("LDS_V[1]", LDS_V1, LDS_BRIDGE),
+            ),
+            name=variant_name,
         )
-    )
-    return "\n".join(lines)
-
-
-def _audit_wsm2_hazards(
-    asm_body: str,
-    quiet: bool = False,
-    name: str = "M128xN128",
-) -> dict[str, int]:
-    """Full-CFG fixpoint RAW/WAR/WAW audit across all WAVE_SCHED_MODE=2 regions.
-
-    - Splits basic blocks both at labels and immediately after every branch instruction so
-      taken mid-block branches are never credited with skipped instructions.
-    - Tracks producers/readers across BOTH WSM=0 and WSM=2 so mode-0 producers read after
-      switching to WSM=2 are audited rather than silently skipped.
-    - Propagates per-(physical_vgpr, op_kind) 2-tuple ages (wmma_cycles, other_cycles) to a
-      CFG fixpoint and checks age = max(wmma_cycles, other_cycles), giving a conservative
-      concurrent-issue lower bound even when VALU/TRANS co-execute under WMMA.
-    - Models wait granularity:
-        * s_wait_alu depctr_va_vdst(0) clears WMMA/VALU/TRANS write ages only (not DS reads).
-        * s_wait_alu depctr_vm_vsrc(0) clears DS/VMEM read ages.
-        * s_wait_alu scalar waits (e.g. depctr_va_sdst(0)) do NOT clear VGPR ages.
-        * s_wait_dscnt N retires only DS writes/reads with at least N newer DS ops behind them
-          in the per-wave FIFO (partial waits keep the newest N DS ops in flight).
-        * unrecognized s_wait_alu / s_wait_dscnt forms fail closed.
-        * s_barrier_wait does NOT clear ALU dependency ages.
-    - Fails closed on any observed WSM=2 RAW/RAW_ACC/WAR/WAW dependency kind missing from
-      WSM2_MIN_RULES.
-    """
-    raw_items: list[tuple[str, str]] = []
-    for raw in asm_body.splitlines():
-        ln = raw.strip()
-        if not ln or ln.startswith("//") or ln.startswith("@"):
-            continue
-        if ln.endswith(":"):
-            raw_items.append(("LBL", ln[:-1]))
-        else:
-            raw_items.append(("INS", ln))
-
-    # Build basic blocks split at EVERY label AND immediately after EVERY branch instruction.
-    blocks: dict[str, list[str]] = {}
-    block_order: list[str] = []
-    cur_lbl = "__entry__"
-    cur: list[str] = []
-    anon_id = 0
-
-    def flush_block() -> None:
-        nonlocal cur
-        blocks[cur_lbl] = cur
-        block_order.append(cur_lbl)
-        cur = []
-
-    for tag, val in raw_items:
-        if tag == "LBL":
-            if cur or cur_lbl not in blocks:
-                flush_block()
-            cur_lbl = val
-            if cur_lbl in blocks:
-                raise AssertionError(f"Duplicate label in {name} ASM: {cur_lbl}")
-        else:
-            cur.append(val)
-            if re.match(r"^s_(?:c)?branch", val):
-                flush_block()
-                anon_id += 1
-                cur_lbl = f"__post_br_{anon_id}__"
-    flush_block()
-
-    succs: dict[str, list[str]] = {}
-    for bi, lbl in enumerate(block_order):
-        ins = blocks[lbl]
-        outs: list[str] = []
-        uncond = False
-        if ins:
-            last = ins[-1]
-            m = re.match(r"^s_branch\s+(\.L_\w+)", last)
-            if m:
-                outs.append(m.group(1))
-                uncond = True
-            else:
-                mc = re.match(r"^s_cbranch_\w+\s+(\.L_\w+)", last)
-                if mc:
-                    outs.append(mc.group(1))
-        if not uncond and bi + 1 < len(block_order):
-            outs.append(block_order[bi + 1])
-        succs[lbl] = outs
-
-    def decode_inst(ln: str, msb: int):
-        parts = ln.split(None, 1)
-        op = parts[0]
-        if len(parts) > 1:
-            # Strip trailing modifiers (e.g. op_sel_hi:[0,1,1], offset:9408, clamp) before splitting operands on commas.
-            op_str = re.sub(
-                r"\s+(?:op_sel\w*|offset|neg_\w+|mul|th)\s*:\S*|\s+clamp\b",
-                "",
-                parts[1],
-            )
-            ops = [x.strip() for x in op_str.split(",")]
-        else:
-            ops = []
-        b_s0, b_s1, b_s2, b_d = (
-            (msb >> 0) & 3,
-            (msb >> 2) & 3,
-            (msb >> 4) & 3,
-            (msb >> 6) & 3,
-        )
-        if op.startswith("v_wmma_"):
-            return (
-                "WMMA",
-                8,
-                0,
-                _parse_vregs_for_audit(ops[0], b_d),
-                _parse_vregs_for_audit(ops[1], b_s0)
-                + _parse_vregs_for_audit(ops[2], b_s1),
-                _parse_vregs_for_audit(ops[3], b_s2),
-            )
-        if op in ("v_exp_f32", "v_rcp_f32", "v_log_f32", "v_log_f32_e32"):
-            return (
-                "TRANS",
-                0,
-                4,
-                _parse_vregs_for_audit(ops[0], b_d),
-                _parse_vregs_for_audit(ops[1], b_s0),
-                [],
-            )
-        if op.startswith("v_"):
-            if op == "v_nop":
-                return ("VALU", 0, 1, [], [], [])
-            if op in ("v_readfirstlane_b32", "v_readlane_b32"):
-                return ("VALU", 0, 1, [], _parse_vregs_for_audit(ops[1], b_s0), [])
-            if op.startswith("v_cmp"):
-                r: list[int] = []
-                for idx, tok in enumerate(ops[1:]):
-                    r.extend(
-                        _parse_vregs_for_audit(
-                            tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0
-                        )
-                    )
-                return ("VALU", 0, 1, [], r, [])
-            r: list[int] = []
-            for idx, tok in enumerate(ops[1:]):
-                r.extend(
-                    _parse_vregs_for_audit(
-                        tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0
-                    )
-                )
-            return ("VALU", 0, 1, _parse_vregs_for_audit(ops[0], b_d), r, [])
-        if op.startswith("ds_load"):
-            return (
-                "DS",
-                0,
-                1,
-                _parse_vregs_for_audit(ops[0], b_d),
-                _parse_vregs_for_audit(ops[1], b_s0),
-                [],
-            )
-        if op.startswith("ds_store") or op.startswith("ds_or"):
-            return (
-                "DS",
-                0,
-                1,
-                [],
-                _parse_vregs_for_audit(ops[0], b_s0)
-                + _parse_vregs_for_audit(ops[1], b_s1),
-                [],
-            )
-        if op.startswith("global_store"):
-            return (
-                "VMEM",
-                0,
-                1,
-                [],
-                _parse_vregs_for_audit(ops[0], b_s0)
-                + _parse_vregs_for_audit(ops[1], b_s1),
-                [],
-            )
-        return None
-
-    # Full-CFG worklist fixpoint on minimum cycle ages (capped at HORIZON=256 cycles).
-    # Maps are indexed as vr -> {op_kind: (wmma_cycles, other_cycles)} for O(1) per-VGPR lookup.
-    # State is keyed by (block_label, wsm, msb) so shared subroutines entered under different
-    # s_set_vgpr_msb banks are audited independently in EVERY reachable bank.
-    HORIZON = 256
-    DS_HORIZON = 64
-    AgeMap = Dict[int, Dict[str, Tuple[int, int]]]
-    DsPosMap = Dict[int, int]
-    in_state: dict[tuple[str, int, int], tuple[AgeMap, AgeMap, DsPosMap, DsPosMap]] = {
-        ("__entry__", 0, 0): ({}, {}, {}, {})
-    }
-    work: list[tuple[str, int, int]] = [("__entry__", 0, 0)]
-    in_work: set[tuple[str, int, int]] = {("__entry__", 0, 0)}
-    mins: dict[str, int] = {}
-    worst: dict[str, tuple[str, int, str]] = {}
-
-    def clone_map(src: AgeMap) -> AgeMap:
-        return {vr: dict(km) for vr, km in src.items()}
-
-    def filter_kinds(src: AgeMap, drop_kinds: tuple[str, ...]) -> AgeMap:
-        out: AgeMap = {}
-        for vr, km in src.items():
-            nkm = {k: v for k, v in km.items() if k not in drop_kinds}
-            if nkm:
-                out[vr] = nkm
-        return out
-
-    def advance_map(
-        src: AgeMap, dw: int, do: int, keep_kinds: tuple[str, ...] = ()
-    ) -> AgeMap:
-        out: AgeMap = {}
-        for vr, km in src.items():
-            nkm = {}
-            for k, (wc, oc) in km.items():
-                nwc = wc + dw
-                noc = oc + do
-                if k in keep_kinds:
-                    nkm[k] = (
-                        nwc if nwc < HORIZON else HORIZON,
-                        noc if noc < HORIZON else HORIZON,
-                    )
-                elif (nwc if nwc >= noc else noc) < HORIZON:
-                    nkm[k] = (nwc, noc)
-            if nkm:
-                out[vr] = nkm
-        return out
-
-    def record_min(key: str, dist: int, blk: str, vr: int, line: str) -> None:
-        if key not in mins or dist < mins[key]:
-            mins[key] = dist
-            worst[key] = (blk, vr, line)
-
-    while work:
-        b, wsm, msb = work.pop(0)
-        in_work.discard((b, wsm, msb))
-        w_in, r_in, dsw_in, dsr_in = in_state[(b, wsm, msb)]
-        w_ages = clone_map(w_in)
-        r_ages = clone_map(r_in)
-        ds_w_pos = dict(dsw_in)
-        ds_r_pos = dict(dsr_in)
-        for ln in blocks[b]:
-            m = re.match(
-                r"^s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_SCHED_MODE, 0, 2\), (\d+)", ln
-            )
-            if m:
-                wsm = int(m.group(1))
-                continue
-            m = re.match(r"^s_set_vgpr_msb\s+(0x[0-9a-fA-F]+|\d+)", ln)
-            if m:
-                msb = int(m.group(1), 0)
-                continue
-            if ln.startswith("s_wait_alu"):
-                handled = False
-                if "depctr_va_vdst(0)" in ln:
-                    w_ages = filter_kinds(w_ages, ("WMMA", "VALU", "TRANS"))
-                    handled = True
-                if "depctr_vm_vsrc(0)" in ln:
-                    r_ages = filter_kinds(r_ages, ("DS", "VMEM"))
-                    ds_r_pos.clear()
-                    handled = True
-                if any(
-                    tok in ln
-                    for tok in (
-                        "depctr_va_sdst(0)",
-                        "depctr_sa_sdst(0)",
-                        "depctr_va_scc(0)",
-                        "depctr_va_vcc(0)",
-                        "depctr_va_exec(0)",
-                    )
-                ):
-                    handled = True
-                if not handled:
-                    raise AssertionError(
-                        f"{name} WSM=2 audit unrecognized s_wait_alu: {ln!r}"
-                    )
-                continue
-            if ln.startswith("s_wait_dscnt"):
-                m = re.match(r"^s_wait_dscnt\s+(0x[0-9a-fA-F]+|\d+)$", ln)
-                if not m:
-                    raise AssertionError(
-                        f"{name} WSM=2 audit unparseable s_wait_dscnt: {ln!r}"
-                    )
-                wait_n = int(m.group(1), 0)
-                for vr in [v for v, pos in ds_w_pos.items() if pos >= wait_n]:
-                    del ds_w_pos[vr]
-                    km = w_ages.get(vr)
-                    if km and "DS" in km:
-                        del km["DS"]
-                        if not km:
-                            del w_ages[vr]
-                for vr in [v for v, pos in ds_r_pos.items() if pos >= wait_n]:
-                    del ds_r_pos[vr]
-                    km = r_ages.get(vr)
-                    if km and "DS" in km:
-                        del km["DS"]
-                        if not km:
-                            del r_ages[vr]
-                continue
-            info = decode_inst(ln, msb)
-            if info is None:
-                continue
-            kind, wcost, ocost, w, r, r_acc = info
-            if wsm == 2:
-                for vr in r:
-                    km = w_ages.get(vr)
-                    if km:
-                        for wk, (wc, oc) in km.items():
-                            dist = wc if wc >= oc else oc
-                            if wk == "DS":
-                                raise AssertionError(
-                                    f"{name} WSM=2 unwaited DS load RAW:DS->{kind} on v{vr} "
-                                    f"(age={dist}c, dscnt_pos={ds_w_pos.get(vr)}) in {b}: {ln}"
-                                )
-                            record_min(f"RAW:{wk}->{kind}", dist, b, vr, ln)
-                for vr in r_acc:
-                    km = w_ages.get(vr)
-                    if km:
-                        for wk, (wc, oc) in km.items():
-                            dist = wc if wc >= oc else oc
-                            if wk == "DS":
-                                raise AssertionError(
-                                    f"{name} WSM=2 unwaited DS load RAW_ACC:DS->{kind} on v{vr} "
-                                    f"(age={dist}c, dscnt_pos={ds_w_pos.get(vr)}) in {b}: {ln}"
-                                )
-                            record_min(f"RAW_ACC:{wk}->{kind}", dist, b, vr, ln)
-                for vr in w:
-                    rkm = r_ages.get(vr)
-                    if rkm:
-                        for rk, (wc, oc) in rkm.items():
-                            record_min(
-                                f"WAR:{rk}->{kind}", wc if wc >= oc else oc, b, vr, ln
-                            )
-                    wkm = w_ages.get(vr)
-                    if wkm:
-                        for wk, (wc, oc) in wkm.items():
-                            record_min(
-                                f"WAW:{wk}->{kind}", wc if wc >= oc else oc, b, vr, ln
-                            )
-            # Advance all ages (pruning non-DS beyond HORIZON; DS writes persist until retired by
-            # FIFO s_wait_dscnt) and record current op in BOTH WSM=0 and WSM=2.
-            w_ages = advance_map(w_ages, wcost, ocost, keep_kinds=("DS",))
-            r_ages = advance_map(r_ages, wcost, ocost)
-            if kind == "DS":
-                ds_w_pos = {
-                    vr: (pos + 1 if pos + 1 < DS_HORIZON else DS_HORIZON)
-                    for vr, pos in ds_w_pos.items()
-                    if "DS" in w_ages.get(vr, ())
-                }
-                ds_r_pos = {
-                    vr: (pos + 1 if pos + 1 < DS_HORIZON else DS_HORIZON)
-                    for vr, pos in ds_r_pos.items()
-                    if "DS" in r_ages.get(vr, ())
-                }
-                for vr in w:
-                    ds_w_pos[vr] = 0
-                for vr in r:
-                    ds_r_pos[vr] = 0
-            for vr in w:
-                w_ages.setdefault(vr, {})[kind] = (wcost, ocost)
-            for vr in r + r_acc:
-                r_ages.setdefault(vr, {})[kind] = (wcost, ocost)
-
-        for s in succs[b]:
-            sk = (s, wsm, msb)
-            if sk not in in_state:
-                in_state[sk] = (
-                    clone_map(w_ages),
-                    clone_map(r_ages),
-                    dict(ds_w_pos),
-                    dict(ds_r_pos),
-                )
-                work.append(sk)
-                in_work.add(sk)
-            else:
-                sw, sr, sdsw, sdsr = in_state[sk]
-                changed = False
-                for src_m, dst_m in ((w_ages, sw), (r_ages, sr)):
-                    for vr, km in src_m.items():
-                        dkm = dst_m.get(vr)
-                        if dkm is None:
-                            dst_m[vr] = dict(km)
-                            changed = True
-                        else:
-                            for k, (wc, oc) in km.items():
-                                cur_v = dkm.get(k)
-                                if cur_v is None:
-                                    dkm[k] = (wc, oc)
-                                    changed = True
-                                else:
-                                    nwc = wc if wc < cur_v[0] else cur_v[0]
-                                    noc = oc if oc < cur_v[1] else cur_v[1]
-                                    if nwc != cur_v[0] or noc != cur_v[1]:
-                                        dkm[k] = (nwc, noc)
-                                        changed = True
-                for src_p, dst_p in ((ds_w_pos, sdsw), (ds_r_pos, sdsr)):
-                    for vr, pos in src_p.items():
-                        cur_p = dst_p.get(vr)
-                        if cur_p is None or pos < cur_p:
-                            dst_p[vr] = pos
-                            changed = True
-                if changed and sk not in in_work:
-                    work.append(sk)
-                    in_work.add(sk)
-
-    unruled = sorted(k for k in mins if k not in WSM2_MIN_RULES)
-    if unruled:
-        raise AssertionError(
-            f"{name} WSM=2 unruled hazard kind(s) observed: { {k: (mins[k], worst[k]) for k in unruled} }"
-        )
-    for key, req in WSM2_MIN_RULES.items():
-        if key in mins and mins[key] < req:
-            raise AssertionError(
-                f"{name} WSM=2 hazard violation {key}: min={mins[key]} < {req} cycles at {worst[key]}"
-            )
-    if not quiet:
-        key_summary = ", ".join(
-            f"{k}={mins[k]}c"
-            for k in (
-                "RAW:WMMA->VALU",
-                "RAW:TRANS->VALU",
-                "RAW:VALU->WMMA",
-                "RAW_ACC:VALU->WMMA",
-                "RAW_ACC:WMMA->WMMA",
-                "WAR:WMMA->VALU",
-                "WAR:WMMA->DS",
-                "WAR:WMMA->WMMA",
-            )
-            if k in mins
-        )
-        print(
-            f"  {name} WSM=2 full-CFG fixpoint hazard audit ({len(blocks)} blocks): {key_summary}"
-        )
-    return mins
-
-
-def _audit_lds_flush_safety(
-    asm_body: str,
-    smem_base_sreg: int,
-    lds_bridge: int,
-    bridge_size: int,
-    tdm_ranges: tuple[tuple[str, int, int], ...],
-    br_base_sreg: int | None = None,
-    name: str = "M128xN128",
-) -> list[int]:
-    """Audit every tensor_store_from_lds for a preceding non-TDM ds_or_b32 flush + s_wait_dscnt 0.
-
-    Symbolically tracks LDS byte offsets from the preceding workgroup barrier (s_barrier_wait -1)
-    to each tensor_store_from_lds so a ds_or_b32 write-queue flush can never land on any TDM load
-    or staging buffer (LDS_K / LDS_V / LDS_Q) that could overlap an in-flight tensor_load_to_lds.
-    """
-    lines = [
-        raw.strip()
-        for raw in asm_body.splitlines()
-        if raw.strip()
-        and not raw.strip().startswith("//")
-        and not raw.strip().startswith("@")
-    ]
-    store_indices = [
-        i for i, ln in enumerate(lines) if ln.startswith("tensor_store_from_lds")
-    ]
-    if not store_indices:
-        raise AssertionError(f"{name} LDS flush audit found no tensor_store_from_lds")
-
-    flush_offsets: list[int] = []
-    for st_idx in store_indices:
-        start_idx = st_idx - 1
-        while start_idx >= 0:
-            if lines[start_idx] == "s_barrier_wait -1":
-                break
-            start_idx -= 1
-        if start_idx < 0:
-            raise AssertionError(
-                f"{name} LDS flush audit: tensor_store_from_lds at line {st_idx} has no preceding s_barrier_wait -1"
-            )
-
-        s_off: dict[str, int] = {f"s{smem_base_sreg}": 0}
-        if br_base_sreg is not None:
-            s_off[f"s{br_base_sreg}"] = lds_bridge
-        v_off: dict[str, int] = {}
-        v_imm: dict[str, int] = {}
-        saw_flush = False
-        saw_wait = False
-
-        for ln in lines[start_idx + 1 : st_idx]:
-            if ln.endswith(":"):
-                if saw_flush:
-                    raise AssertionError(
-                        f"{name} LDS flush audit: label {ln!r} between ds_or_b32 and tensor_store_from_lds"
-                    )
-                continue
-            m = re.match(
-                r"^s_add(?:_co)?_u32\s+(s\d+),\s*(s\d+),\s*(0x[0-9a-fA-F]+|\d+)$", ln
-            )
-            if m:
-                dst, src, imm = m.group(1), m.group(2), int(m.group(3), 0)
-                if src in s_off:
-                    s_off[dst] = s_off[src] + imm
-                else:
-                    s_off.pop(dst, None)
-                continue
-            m = re.match(r"^s_mov_b32\s+(s\d+),\s*(s\d+)$", ln)
-            if m:
-                dst, src = m.group(1), m.group(2)
-                if src in s_off:
-                    s_off[dst] = s_off[src]
-                else:
-                    s_off.pop(dst, None)
-                continue
-            m = re.match(r"^v_mov_b32\s+(v\d+),\s*(s\d+|0x[0-9a-fA-F]+|\d+)$", ln)
-            if m:
-                dst, src = m.group(1), m.group(2)
-                if src in s_off:
-                    v_off[dst] = s_off[src]
-                    v_imm.pop(dst, None)
-                elif src.startswith("s"):
-                    v_off.pop(dst, None)
-                    v_imm.pop(dst, None)
-                else:
-                    v_imm[dst] = int(src, 0)
-                    v_off.pop(dst, None)
-                continue
-            m = re.match(
-                r"^v_add_nc_u32\s+(v\d+),\s*(0x[0-9a-fA-F]+|\d+),\s*(s\d+)$", ln
-            )
-            if m:
-                dst, imm, src = m.group(1), int(m.group(2), 0), m.group(3)
-                if src in s_off:
-                    v_off[dst] = s_off[src] + imm
-                else:
-                    v_off.pop(dst, None)
-                v_imm.pop(dst, None)
-                continue
-            m = re.match(
-                r"^v_add_nc_u32\s+(v\d+),\s*(s\d+),\s*(0x[0-9a-fA-F]+|\d+)$", ln
-            )
-            if m:
-                dst, src, imm = m.group(1), m.group(2), int(m.group(3), 0)
-                if src in s_off:
-                    v_off[dst] = s_off[src] + imm
-                else:
-                    v_off.pop(dst, None)
-                v_imm.pop(dst, None)
-                continue
-            m = re.match(
-                r"^ds_or_b32\s+(v\d+),\s*(v\d+)(?:\s+offset:(0x[0-9a-fA-F]+|\d+))?$", ln
-            )
-            if m:
-                vaddr, vzero = m.group(1), m.group(2)
-                imm_off = int(m.group(3), 0) if m.group(3) else 0
-                if v_imm.get(vzero) != 0:
-                    raise AssertionError(
-                        f"{name} LDS flush audit: ds_or_b32 zero operand {vzero} not proven 0 in {ln!r}"
-                    )
-                if vaddr not in v_off:
-                    raise AssertionError(
-                        f"{name} LDS flush audit: ds_or_b32 address {vaddr} not statically resolved in {ln!r}"
-                    )
-                flush_off = v_off[vaddr] + imm_off
-                if (flush_off & 3) != 0:
-                    raise AssertionError(
-                        f"{name} LDS flush audit: unaligned flush offset {flush_off}"
-                    )
-                for rname, rlo, rhi in tdm_ranges:
-                    if not (flush_off + 4 <= rlo or flush_off >= rhi):
-                        raise AssertionError(
-                            f"{name} LDS flush audit: ds_or_b32 flush address [{flush_off}, {flush_off + 4}) "
-                            f"overlaps TDM region {rname} [{rlo}, {rhi})"
-                        )
-                if not (
-                    lds_bridge <= flush_off
-                    and flush_off + 4 <= lds_bridge + bridge_size
-                ):
-                    raise AssertionError(
-                        f"{name} LDS flush audit: ds_or_b32 flush address [{flush_off}, {flush_off + 4}) "
-                        f"outside non-TDM bridge [{lds_bridge}, {lds_bridge + bridge_size})"
-                    )
-                flush_offsets.append(flush_off)
-                saw_flush = True
-                saw_wait = False
-                continue
-            if ln.startswith("ds_store"):
-                # Any LDS store emitted after ds_or_b32/s_wait_dscnt invalidates the prior flush.
-                saw_flush = False
-                saw_wait = False
-                continue
-            m = re.match(r"^s_wait_dscnt\s+(0x[0-9a-fA-F]+|\d+)$", ln)
-            if m and saw_flush and int(m.group(1), 0) == 0:
-                saw_wait = True
-                continue
-            m = re.match(r"^(?:s_|v_readfirstlane)\S+\s+(s\d+),", ln)
-            if m:
-                s_off.pop(m.group(1), None)
-            m = re.match(r"^(?:v_|ds_load)\S+\s+(v\d+),", ln)
-            if m:
-                v_off.pop(m.group(1), None)
-                v_imm.pop(m.group(1), None)
-
-        if not saw_flush or not saw_wait:
-            raise AssertionError(
-                f"{name} LDS flush audit: tensor_store_from_lds missing ds_or_b32 + s_wait_dscnt 0x0 "
-                f"(saw_flush={saw_flush}, saw_wait={saw_wait})"
-            )
-    return flush_offsets
-
-
-def _uniquify_labels(asm_body: str) -> str:
-    out = re.sub(r"(\.L_[A-Za-z0-9_]+)", r"\1_%=", asm_body)
-    for idx, line in enumerate(out.splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("//"):
-            continue
-        cleaned = stripped.replace("%[br]", "").replace("%[tid]", "").replace("%=", "")
-        assert "%" not in cleaned, f"Unexpected '%' token at ASM line {idx}: {stripped}"
-    return out
-
-
-def _format_macro_body(asm_body: str) -> list[str]:
-    """Format parameterized macro lines and verify CSYNC/WMMA/CVT invariants."""
-    blocks: list[tuple[bool, list[str]]] = []
-    in_csync = False
-    cur: list[str] = []
-    for line in asm_body.splitlines():
-        st = line.strip()
-        if st == "// @CSYNC_BEGIN":
-            assert not in_csync, "Nested @CSYNC_BEGIN"
-            if cur:
-                blocks.append((False, cur))
-                cur = []
-            in_csync = True
-        elif st == "// @CSYNC_END":
-            assert in_csync, "Unmatched @CSYNC_END"
-            assert cur, "Empty @CSYNC block"
-            blocks.append((True, cur))
-            cur = []
-            in_csync = False
-        elif not st or st.startswith("//"):
-            continue
-        else:
-            cur.append(st)
-    assert not in_csync, "Unclosed @CSYNC_BEGIN"
-    if cur:
-        blocks.append((False, cur))
-
-    # Structural safety proofs:
-    # 1. Zero -3 cluster barriers outside @CSYNC blocks.
-    # 2. Zero s_set_vgpr_msb mutations inside @CSYNC blocks.
-    # 3. Zero external references to labels defined inside any @CSYNC block.
-    lbl_re = re.compile(r"\.L_[A-Za-z0-9_]+_%=")
-    non_csync_refs: set[str] = set()
-    for is_csync, lines in blocks:
-        for st in lines:
-            if not is_csync:
-                assert (
-                    "s_barrier_signal -3" not in st and "s_barrier_wait -3" not in st
-                ), f"Cluster barrier -3 escaped @CSYNC block: {st}"
-                if not st.endswith(":"):
-                    non_csync_refs.update(lbl_re.findall(st))
-            else:
-                assert not st.startswith("s_set_vgpr_msb"), (
-                    f"s_set_vgpr_msb inside @CSYNC breaks MSB tracking: {st}"
-                )
-    for bi, (is_csync, lines) in enumerate(blocks):
-        if not is_csync:
-            continue
-        csync_defs = {st[:-1] for st in lines if st.endswith(":")}
-        leaked = csync_defs & non_csync_refs
-        assert not leaked, f"External jump targets inside @CSYNC block {bi}: {leaked}"
-        for bj, (other_csync, other_lines) in enumerate(blocks):
-            if bj != bi and other_csync:
-                other_refs = {
-                    m
-                    for s in other_lines
-                    if not s.endswith(":")
-                    for m in lbl_re.findall(s)
-                }
-                assert not (csync_defs & other_refs), (
-                    f"Cross-@CSYNC label reference between blocks {bi} and {bj}"
-                )
-
-    def _fmt_inst(st: str) -> str:
-        if st.startswith("v_wmma_f32_16x16x32_bf16 "):
-            return f'WMMA_OP " {st[len("v_wmma_f32_16x16x32_bf16 ") :]}\\n\\t"'
-        if st.startswith("v_cvt_pk_bf16_f32 "):
-            return f'CVT_OP " {st[len("v_cvt_pk_bf16_f32 ") :]}\\n\\t"'
-        assert not st.startswith("v_wmma_") and not st.startswith("v_cvt_pk_"), (
-            f"Unparameterized dtype op: {st}"
-        )
-        return f'"{st}\\n\\t"'
-
-    out_lines: list[str] = []
-    for is_csync, lines in blocks:
-        if not is_csync:
-            for st in lines:
-                out_lines.append(f"    {_fmt_inst(st)} \\")
-        else:
-            for i, st in enumerate(lines):
-                prefix = "    CSYNC(" if i == 0 else "          "
-                suffix = ") \\" if i == len(lines) - 1 else " \\"
-                out_lines.append(f"{prefix}{_fmt_inst(st)}{suffix}")
-    assert out_lines and out_lines[-1].endswith(" \\")
-    out_lines[-1] = out_lines[-1][:-2]
-    return out_lines
-
-
-def render_header(
-    ds_mode: str = "4ds2", allow_cross_exp: bool = True, quiet: bool = False
-) -> str:
-    asm_body = build_mainloop_asm(ds_mode=ds_mode, allow_cross_exp=allow_cross_exp)
-    _audit_steady(asm_body, ds_mode=ds_mode, quiet=quiet)
-    _audit_wsm2_hazards(asm_body, quiet=quiet)
-    _audit_lds_flush_safety(
-        asm_body,
-        smem_base_sreg=S_SMEM_BASE,
-        br_base_sreg=S_BR_ADDR,
-        lds_bridge=LDS_BRIDGE,
-        bridge_size=LDS_TOTAL - LDS_BRIDGE,
-        tdm_ranges=(
-            ("LDS_K[0]", LDS_K0, LDS_K1),
-            ("LDS_K[1]", LDS_K1, LDS_V0),
-            ("LDS_V[0]", LDS_V0, LDS_V1),
-            ("LDS_V[1]", LDS_V1, LDS_BRIDGE),
-        ),
-        name="M128xN128",
-    )
-    asm_body = _uniquify_labels(asm_body)
-    macro_lines = _format_macro_body(asm_body)
+    asm_body = _uniquify_asm_labels(asm_body)
+    macro_lines = _format_macro_body(asm_body, allow_nocsync=False)
     vgpr_clob = [f'"v{i}"' for i in range(12, 256)]
     sgpr_clob = [f'"s{i}"' for i in ALL_CLOBBERED_SGPRS]
     all_clob = vgpr_clob + sgpr_clob + ['"vcc"', '"scc"', '"memory"']
@@ -3677,7 +2622,6 @@ def render_header(
 // SPDX-License-Identifier: MIT
 //
 // AUTO-GENERATED by gen_qr_tdm_m128n128_asm.py -- DO NOT HAND-EDIT
-// Options: --ds-mode={ds_mode} allow_cross_exp={allow_cross_exp}
 //
 // WAVE_SCHED_MODE=2 hazard contract (full-CFG fixpoint audit at generation time; tracks mode-0
 // producers into WSM=2, uses concurrent-issue lower bound age = max(wmma_cycles, other_cycles)
@@ -3750,7 +2694,8 @@ inline constexpr std::uint32_t kBridgeMlLOffset = {BR_ML_L0_OFF}u;
 // reserve_512_vgprs_cold() on a cold exit path, pin live post-ASM VGPRs (e.g. tid) in Bank 0
 // (v0..v255), and enforce zero compiler high-VGPR leaks via check_qr_tdm_sched_resources.cmake.
 template <bool IsFp16, bool HasClusterSync>
-CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std::uint32_t tid)
+CK_TILE_DEVICE void run_m128n128_asm_mainloop([[maybe_unused]] std::uint32_t bridge_lds_addr,
+                                              [[maybe_unused]] std::uint32_t tid)
 {{
 #if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__))
 #if defined(__clang__)
@@ -3813,9 +2758,6 @@ CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std
 #elif defined(__HIP_DEVICE_COMPILE__)
     static_assert(IsFp16 && !IsFp16,
                   "run_m128n128_asm_mainloop requires a gfx1250 or gfx1250-strict device target");
-#else
-    (void)bridge_lds_addr;
-    (void)tid;
 #endif
 }}
 
@@ -3875,18 +2817,14 @@ reserve_512_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_fl
 
 def generate_header(
     out_path: Path,
-    ds_mode: str = "4ds2",
-    allow_cross_exp: bool = True,
     check: bool = False,
     quiet: bool = False,
 ) -> int:
-    header = render_header(
-        ds_mode=ds_mode, allow_cross_exp=allow_cross_exp, quiet=quiet
-    )
+    header = render_header(quiet=quiet)
     if check:
         if not out_path.exists() or out_path.read_text() != header:
             print(
-                f"OUT-OF-DATE: {out_path} does not match gen_qr_tdm_m128n128_asm.py (--ds-mode={ds_mode})",
+                f"OUT-OF-DATE: {out_path} does not match gen_qr_tdm_m128n128_asm.py",
                 file=sys.stderr,
             )
             return 1
@@ -3910,16 +2848,12 @@ if __name__ == "__main__":
             )
         ),
     )
-    ap.add_argument("--ds-mode", choices=["1ds8", "2ds4", "4ds2"], default="4ds2")
-    ap.add_argument("--no-cross-exp", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
     sys.exit(
         generate_header(
             Path(args.output),
-            ds_mode=args.ds_mode,
-            allow_cross_exp=not args.no_cross_exp,
             check=args.check,
             quiet=args.quiet,
         )

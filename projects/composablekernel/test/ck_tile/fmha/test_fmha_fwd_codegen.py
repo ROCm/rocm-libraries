@@ -746,7 +746,7 @@ endforeach()
             )
             if "-mllvm" in match.group(1)
         ]
-        self.assertEqual(len(blocks), 3)
+        self.assertEqual(len(blocks), 4)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             lines = [
@@ -5151,6 +5151,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         self.assertIs(
             m128n256_gen._audit_wsm2_hazards, m128n128_gen._audit_wsm2_hazards
         )
+        self.assertIs(m128n256_gen.AsmEmitter, m128n128_gen.AsmEmitter)
 
         # Modifier / wrapper parsing: offset:, op_sel_hi:, unary -, |..|, abs(...), fail closed.
         self.assertEqual(
@@ -5536,6 +5537,48 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 name="M128xN256-store-after-flush",
             )
 
+        # Tightened WAR:WMMA->DS >= 32c (4 WMMAs): 3 WMMAs (24c) must fail closed, and a filler
+        # WMMA inside @NOCSYNC (or @CSYNC) must NOT mask a WAR:WMMA->DS violation in the opposite
+        # expanded variant when audited via _strip_asm_variant.
+        war_nocsync_masked = "\n".join(
+            [
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                "v_wmma_f32_16x16x32_bf16 v[0:7], v[24:31], v[8:15], v[0:7]",
+                "v_wmma_f32_16x16x32_bf16 v[40:47], v[48:55], v[8:15], v[40:47]",
+                "v_wmma_f32_16x16x32_bf16 v[64:71], v[72:79], v[8:15], v[64:71]",
+                "// @NOCSYNC_BEGIN",
+                "v_wmma_f32_16x16x32_bf16 v[80:87], v[88:95], v[8:15], v[80:87]",
+                "// @NOCSYNC_END",
+                "ds_load_b128 v[24:27], v18 offset:16",
+            ]
+        )
+        # In hc1 (keeping @NOCSYNC, dropping @CSYNC) there are 4 WMMAs (32c) -> passes.
+        m128n128_gen._audit_wsm2_hazards(
+            m128n128_gen._strip_asm_variant(war_nocsync_masked, "CSYNC"),
+            quiet=True,
+            name="synthetic-hc1",
+        )
+        # In hc4 (dropping @NOCSYNC) only 3 WMMAs (24c < 32c) remain -> must fail closed.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                m128n128_gen._strip_asm_variant(war_nocsync_masked, "NOCSYNC"),
+                quiet=True,
+                name="synthetic-hc4",
+            )
+        # Symmetrically, a filler WMMA inside @CSYNC must not mask a violation in hc1.
+        war_csync_masked = war_nocsync_masked.replace("@NOCSYNC", "@CSYNC")
+        m128n128_gen._audit_wsm2_hazards(
+            m128n128_gen._strip_asm_variant(war_csync_masked, "NOCSYNC"),
+            quiet=True,
+            name="synthetic-hc4-ok",
+        )
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                m128n128_gen._strip_asm_variant(war_csync_masked, "CSYNC"),
+                quiet=True,
+                name="synthetic-hc1-fail",
+            )
+
     def test_asm_headers_fresh_and_cli_guards(self):
         """Pure-Python header freshness (--check) and CLI guard checks (no C++ compiler needed)."""
         asm_detail_dir = (
@@ -5570,8 +5613,14 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 hdr_text,
                 hdr_name,
             )
-            # Python 3.8 compatibility: ensure no runtime PEP 585 generic subscripts outside annotations.
-            tree = ast.parse(asm_gen.read_text(encoding="utf-8"), filename=gen_name)
+        # Python 3.8 compatibility: ensure no runtime PEP 585 generic subscripts outside annotations.
+        for py_name in (
+            "qr_tdm_asm_common.py",
+            "gen_qr_tdm_m128n256_asm.py",
+            "gen_qr_tdm_m128n128_asm.py",
+        ):
+            py_path = asm_detail_dir / py_name
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=py_name)
             ann_nodes = set()
             for node in ast.walk(tree):
                 if isinstance(node, ast.FunctionDef):
@@ -5594,24 +5643,86 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 in ("dict", "list", "tuple", "set", "frozenset", "type")
             ]
             self.assertEqual(
-                runtime_pep585, [], f"{gen_name} runtime PEP 585 breaks Python 3.8"
+                runtime_pep585, [], f"{py_name} runtime PEP 585 breaks Python 3.8"
             )
 
-        # Non-default M128xN256 CLI combinations must fail closed instead of silently writing a
-        # broken header or overwriting the checked-in default header.
-        m256_gen = asm_detail_dir / "gen_qr_tdm_m128n256_asm.py"
-        for bad_args in (
-            ["--no-cold-v7", "-o", "/dev/null"],
-            ["--no-fast-inline"],
-            ["--icache-mode=pf_w0", "-o", "/dev/null"],
+        # Removed experimental CLI flags must be rejected by both generators (only -o/--output,
+        # --check, and --quiet remain supported).
+        for gen_name, bad_args in (
+            ("gen_qr_tdm_m128n256_asm.py", ["--no-cold-v7", "-o", "/dev/null"]),
+            ("gen_qr_tdm_m128n256_asm.py", ["--no-fast-inline"]),
+            ("gen_qr_tdm_m128n256_asm.py", ["--ring-mode=2ds", "-o", "/dev/null"]),
+            ("gen_qr_tdm_m128n128_asm.py", ["--ds-mode=1ds8", "-o", "/dev/null"]),
+            ("gen_qr_tdm_m128n128_asm.py", ["--no-cross-exp", "-o", "/dev/null"]),
         ):
             res = subprocess.run(
-                [sys.executable, str(m256_gen), *bad_args],
+                [sys.executable, str(asm_detail_dir / gen_name), *bad_args],
                 capture_output=True,
                 text=True,
                 timeout=30,
             )
-            self.assertNotEqual(res.returncode, 0, bad_args)
+            self.assertNotEqual(res.returncode, 0, (gen_name, bad_args))
+
+        # Verify the exact entry WSM=0 regex in check_qr_tdm_sched_resources.cmake matches the
+        # operand after `hwreg(...),` rather than the `, 0,` bit-offset inside `hwreg(...)`.
+        cmake_gate = (
+            Path(__file__).resolve().parent / "check_qr_tdm_sched_resources.cmake"
+        ).read_text(encoding="utf-8")
+        outer_m = re.findall(
+            r'dline MATCHES "(HW_REG_WAVE_SCHED_MODE[^"]+)"', cmake_gate
+        )
+        inner_m = re.findall(r'CMAKE_MATCH_1 MATCHES "(\^[^"]+\$)"', cmake_gate)
+        self.assertEqual(len(outer_m), 2, "Expected M128xN256 and M128xN128 WSM0 gates")
+        self.assertEqual(len(set(outer_m)), 1)
+        self.assertEqual(len(inner_m), 2)
+        self.assertEqual(len(set(inner_m)), 1)
+        outer_pat = outer_m[0].replace(r"\\)", r"\)").replace(r"\t", "\t")
+        inner_pat = inner_m[0]
+
+        def eval_entry_wsm0(lines):
+            has_wsm0 = False
+            for line in lines:
+                m = re.search(outer_pat, line)
+                if m:
+                    has_wsm0 = re.search(inner_pat, m.group(1)) is not None
+            return has_wsm0
+
+        self.assertTrue(
+            eval_entry_wsm0(
+                ["s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 0"]
+            )
+        )
+        self.assertTrue(
+            eval_entry_wsm0(
+                ["s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 0x0 // reset"]
+            )
+        )
+        self.assertFalse(
+            eval_entry_wsm0(
+                ["s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2"]
+            )
+        )
+        self.assertFalse(
+            eval_entry_wsm0(
+                ["s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 0x2"]
+            )
+        )
+        self.assertFalse(
+            eval_entry_wsm0(
+                [
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 0",
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                ]
+            )
+        )
+        self.assertFalse(
+            eval_entry_wsm0(
+                [
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 0x0",
+                    "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s4",
+                ]
+            )
+        )
 
     def test_d192_m64_n64_emits_only_satisfiable_causal_mask_traits(self):
         for mask_impl, expected_mask in (

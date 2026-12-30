@@ -11,6 +11,7 @@
 #include "ck_tile/ops/fmha/detail/block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n128_asm.hpp"
 #include "ck_tile/ops/fmha/detail/block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n256_asm.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_fwd_tdm_2d_b16.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_tdm_sched_config.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_softmax.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_problem.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_asm_policy.hpp"
@@ -126,26 +127,26 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
     // 4-bank 1,024-VGPR exact-softmax inline-ASM mainloop, flushes LDS and stores O via
     // tensor_store_from_lds, writes optional FP32 LSE, synchronizes the cluster at entry and exit,
     // and reserves 1,024 VGPRs via the unreachable cold block.
-    CK_TILE_DEVICE static void
-    RunAsmM128N256(const QDataType* q_ptr,
-                   const KDataType* k_ptr,
-                   const VDataType* v_ptr,
-                   ODataType* o_ptr,
-                   LSEDataType* lse_ptr,
-                   index_t seqlen_q,
-                   index_t seqlen_k,
-                   index_t i_m0,
-                   index_t stride_q,
-                   index_t stride_k,
-                   index_t stride_v,
-                   index_t stride_o,
-                   float scale_s,
-                   index_t window_size_left,
-                   index_t window_size_right,
-                   GenericAttentionMaskEnum mask_type,
-                   bool use_double_q                 = false,
-                   index_t i_m0_second               = 0,
-                   std::uint32_t active_cluster_size = static_cast<std::uint32_t>(kHeadCluster))
+    CK_TILE_DEVICE static void RunAsmM128N256([[maybe_unused]] const QDataType* q_ptr,
+                                              [[maybe_unused]] const KDataType* k_ptr,
+                                              [[maybe_unused]] const VDataType* v_ptr,
+                                              [[maybe_unused]] ODataType* o_ptr,
+                                              [[maybe_unused]] LSEDataType* lse_ptr,
+                                              [[maybe_unused]] index_t seqlen_q,
+                                              [[maybe_unused]] index_t seqlen_k,
+                                              [[maybe_unused]] index_t i_m0,
+                                              [[maybe_unused]] index_t stride_q,
+                                              [[maybe_unused]] index_t stride_k,
+                                              [[maybe_unused]] index_t stride_v,
+                                              [[maybe_unused]] index_t stride_o,
+                                              [[maybe_unused]] float scale_s,
+                                              [[maybe_unused]] index_t window_size_left,
+                                              [[maybe_unused]] index_t window_size_right,
+                                              [[maybe_unused]] GenericAttentionMaskEnum mask_type,
+                                              [[maybe_unused]] bool use_double_q   = false,
+                                              [[maybe_unused]] index_t i_m0_second = 0,
+                                              [[maybe_unused]] std::uint32_t active_cluster_size =
+                                                  static_cast<std::uint32_t>(kHeadCluster))
     {
         namespace asm_ns       = detail::qr_tdm_m128n256_asm;
         constexpr bool kIsFp16 = std::is_same_v<QDataType, half_t>;
@@ -537,26 +538,6 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
 #elif defined(__HIP_DEVICE_COMPILE__)
         static_assert(!std::is_same_v<Problem, Problem>,
                       "RunAsmM128N256 requires a gfx1250 or gfx1250-strict device target");
-#else
-        (void)q_ptr;
-        (void)k_ptr;
-        (void)v_ptr;
-        (void)o_ptr;
-        (void)lse_ptr;
-        (void)seqlen_q;
-        (void)seqlen_k;
-        (void)i_m0;
-        (void)stride_q;
-        (void)stride_k;
-        (void)stride_v;
-        (void)stride_o;
-        (void)scale_s;
-        (void)window_size_left;
-        (void)window_size_right;
-        (void)mask_type;
-        (void)use_double_q;
-        (void)i_m0_second;
-        (void)active_cluster_size;
 #endif
     }
 
@@ -567,24 +548,24 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
     // bank-grouped 4ds2 exact-softmax inline-ASM mainloop with promoted periodic -3 cluster sync,
     // flushes LDS and stores O via tensor_store_from_lds inside ASM, writes optional FP32 LSE,
     // synchronizes the cluster on exit, and reserves Banks 0-1 (508..512 VGPRs) via the cold block.
-    CK_TILE_DEVICE static void
-    RunAsmM128N128(const QDataType* q_ptr,
-                   const KDataType* k_ptr,
-                   const VDataType* v_ptr,
-                   ODataType* o_ptr,
-                   LSEDataType* lse_ptr,
-                   index_t seqlen_q,
-                   index_t seqlen_k,
-                   index_t i_m0,
-                   index_t stride_q,
-                   index_t stride_k,
-                   index_t stride_v,
-                   index_t stride_o,
-                   float scale_s,
-                   index_t window_size_left,
-                   index_t window_size_right,
-                   GenericAttentionMaskEnum mask_type,
-                   std::uint32_t active_cluster_size = static_cast<std::uint32_t>(kHeadCluster))
+    CK_TILE_DEVICE static void RunAsmM128N128([[maybe_unused]] const QDataType* q_ptr,
+                                              [[maybe_unused]] const KDataType* k_ptr,
+                                              [[maybe_unused]] const VDataType* v_ptr,
+                                              [[maybe_unused]] ODataType* o_ptr,
+                                              [[maybe_unused]] LSEDataType* lse_ptr,
+                                              [[maybe_unused]] index_t seqlen_q,
+                                              [[maybe_unused]] index_t seqlen_k,
+                                              [[maybe_unused]] index_t i_m0,
+                                              [[maybe_unused]] index_t stride_q,
+                                              [[maybe_unused]] index_t stride_k,
+                                              [[maybe_unused]] index_t stride_v,
+                                              [[maybe_unused]] index_t stride_o,
+                                              [[maybe_unused]] float scale_s,
+                                              [[maybe_unused]] index_t window_size_left,
+                                              [[maybe_unused]] index_t window_size_right,
+                                              [[maybe_unused]] GenericAttentionMaskEnum mask_type,
+                                              [[maybe_unused]] std::uint32_t active_cluster_size =
+                                                  static_cast<std::uint32_t>(kHeadCluster))
     {
         namespace asm_ns       = detail::qr_tdm_m128n128_asm;
         constexpr bool kIsFp16 = std::is_same_v<QDataType, half_t>;
@@ -868,24 +849,6 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
 #elif defined(__HIP_DEVICE_COMPILE__)
         static_assert(!std::is_same_v<Problem, Problem>,
                       "RunAsmM128N128 requires a gfx1250 or gfx1250-strict device target");
-#else
-        (void)q_ptr;
-        (void)k_ptr;
-        (void)v_ptr;
-        (void)o_ptr;
-        (void)lse_ptr;
-        (void)seqlen_q;
-        (void)seqlen_k;
-        (void)i_m0;
-        (void)stride_q;
-        (void)stride_k;
-        (void)stride_v;
-        (void)stride_o;
-        (void)scale_s;
-        (void)window_size_left;
-        (void)window_size_right;
-        (void)mask_type;
-        (void)active_cluster_size;
 #endif
     }
 };

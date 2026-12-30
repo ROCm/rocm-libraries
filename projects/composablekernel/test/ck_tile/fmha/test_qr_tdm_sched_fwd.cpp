@@ -2670,12 +2670,13 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                 ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
                 EXPECT_NE(selected_kernel.find(expected_tile_256cu), std::string::npos)
                     << selected_kernel;
+                const bool is_gfx1250 = ck_tile::get_device_name().compare(0, 7, "gfx1250") == 0;
                 const bool d128_group_hc4_256cu =
                     ck_tile::GetFmhaFwdMaxClusterSize() >= 4 &&
                     !(batch > 1 && static_cast<long long>(batch) * sc.query_heads <= 256LL);
                 const char* expected_occ_tag_256cu =
                     sc.dimension == 128
-                        ? (sc.mask == mask_enum::window_generic
+                        ? ((!is_gfx1250 || sc.mask == mask_enum::window_generic)
                                ? "_o1_qr_tdm_sched_"
                                : (d128_group_hc4_256cu ? "_o2_hc4_qr_tdm_asm_" : "_o2_qr_tdm_asm_"))
                         : (sc.dimension == 64
@@ -2784,12 +2785,13 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
             EXPECT_NE(selected_kernel.find(expected_tile_96cu), std::string::npos)
                 << selected_kernel;
+            const bool is_gfx1250 = ck_tile::get_device_name().compare(0, 7, "gfx1250") == 0;
             const bool d128_group_hc4_96cu =
                 ck_tile::GetFmhaFwdMaxClusterSize() >= 4 &&
                 !(batch > 1 && static_cast<long long>(batch) * sc.query_heads <= 96LL);
             const char* expected_occ_tag_96cu =
                 sc.dimension == 128
-                    ? (sc.mask == mask_enum::window_generic
+                    ? ((!is_gfx1250 || sc.mask == mask_enum::window_generic)
                            ? "_o1_qr_tdm_sched_"
                            : (d128_group_hc4_96cu ? "_o2_hc4_qr_tdm_asm_" : "_o2_qr_tdm_asm_"))
                     : (sc.dimension == 64 ? "_o3_qr_tdm_sched_" : "_o2_qr_tdm_sched_");
@@ -3708,8 +3710,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M128N256AsmDenseDispatchAndRingLoops)
 {
     hipDeviceProp_t properties{};
     ASSERT_EQ(hipGetDeviceProperties(&properties, 0), hipSuccess);
-    if(std::string_view{properties.gcnArchName}.find("gfx125") == std::string_view::npos)
-        GTEST_SKIP() << "gfx125 device required";
+    if(std::string_view{properties.gcnArchName}.compare(0, 7, "gfx1250") != 0)
+        GTEST_SKIP() << "gfx1250 device required";
 
     constexpr int kDim    = 128;
     constexpr int kHeadsQ = 4;
@@ -4093,8 +4095,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M128N256AsmMaskedCausalAndSwaDispatch)
 {
     hipDeviceProp_t properties{};
     ASSERT_EQ(hipGetDeviceProperties(&properties, 0), hipSuccess);
-    if(std::string_view{properties.gcnArchName}.find("gfx125") == std::string_view::npos)
-        GTEST_SKIP() << "gfx125 device required";
+    if(std::string_view{properties.gcnArchName}.compare(0, 7, "gfx1250") != 0)
+        GTEST_SKIP() << "gfx1250 device required";
 
     constexpr int kDim    = 128;
     constexpr int kHeadsQ = 4;
@@ -4632,7 +4634,10 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, PeerDeviceStreamTopologyResolution)
             EXPECT_EQ(current_dev, orig_dev) << "timed=" << timed;
             EXPECT_EQ(hipGetLastError(), hipSuccess) << "timed=" << timed;
             ASSERT_EQ(hipStreamSynchronize(guard.stream_ptr), hipSuccess);
-            EXPECT_NE(selected_kernel.find("_o2_qr_tdm_asm_"), std::string::npos)
+            const bool peer_is_gfx1250 = peer_arch.compare(0, 7, "gfx1250") == 0;
+            EXPECT_NE(
+                selected_kernel.find(peer_is_gfx1250 ? "_o2_qr_tdm_asm_" : "_o1_qr_tdm_sched_"),
+                std::string::npos)
                 << selected_kernel;
 
             std::vector<Data> o_host(layout.elements, ck_tile::type_convert<Data>(nan));

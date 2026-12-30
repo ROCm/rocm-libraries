@@ -9,17 +9,17 @@
 // - RAW: WMMA->VALU>=24c, WMMA->TRANS>=24c, TRANS->VALU>=8c, VALU->TRANS>=1c, VALU->VALU>=1c,
 //   VALU->WMMA>=8c, VALU->DS>=8c
 // - RAW_ACC: VALU->WMMA>=16c, WMMA->WMMA>=16c, TRANS->WMMA>=16c
-// - WAR: WMMA->VALU>=16c, WMMA->TRANS>=16c, WMMA->DS>=16c, WMMA->WMMA>=16c, VALU->VALU>=1c,
+// - WAR: WMMA->VALU>=16c, WMMA->TRANS>=16c, WMMA->DS>=32c, WMMA->WMMA>=16c, VALU->VALU>=1c,
 //   VALU->TRANS>=1c, VALU->WMMA>=1c, VALU->DS>=1c, TRANS->VALU>=8c, TRANS->TRANS>=8c,
 //   TRANS->WMMA>=8c, DS->VALU>=8c, DS->WMMA>=8c, VMEM->WMMA>=16c
 // - WAW: WMMA->WMMA>=16c, WMMA->VALU>=16c, WMMA->TRANS>=16c, TRANS->VALU>=8c, TRANS->WMMA>=8c,
 //   VALU->WMMA>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->DS>=8c, DS->DS>=1c
 // - DS_LOAD_RAW: any unwaited RAW/RAW_ACC from DS load fails closed regardless of issue distance
 //   (requires FIFO s_wait_dscnt)
-// Options: --wait-mode=w32 --ring-mode=1ds --icache-mode=none
-//   steady_v7=False cold_v7=True causal_v7=True preu0_v7=True
-//   fix_2exp=False early_1exp=False fast_exit=True dscnt16=False
-//   fast_inline=True
+// - Scope: schedule-audit floors anchored on gfx1250 WMMA/TRANS/VALU/DS latencies, AITER gfx1250
+//   FMHA reference spacing, and empirical validation on gfx1250 (256-CU/8-XCC and 96-CU/3-XCC, ROCm
+//   10.1-10.3 / clang 24; gfx1250-strict shares the same silicon); not an architectural ISA
+//   guarantee for gfx1251+
 
 #pragma once
 
@@ -9631,7 +9631,8 @@ inline constexpr std::uint32_t kBridgeP1OTdm     = 1664u;
 // Bank 0 (v0..v255), and enforce zero compiler high-VGPR leaks via
 // check_qr_tdm_sched_resources.cmake.
 template <bool IsFp16, bool HasClusterSync>
-CK_TILE_DEVICE void run_m128n256_asm_mainloop(std::uint32_t bridge_lds_addr, std::uint32_t tid)
+CK_TILE_DEVICE void run_m128n256_asm_mainloop([[maybe_unused]] std::uint32_t bridge_lds_addr,
+                                              [[maybe_unused]] std::uint32_t tid)
 {
 #if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__))
 #if defined(__clang__)
@@ -9798,9 +9799,6 @@ CK_TILE_DEVICE void run_m128n256_asm_mainloop(std::uint32_t bridge_lds_addr, std
 #elif defined(__HIP_DEVICE_COMPILE__)
     static_assert(IsFp16 && !IsFp16,
                   "run_m128n256_asm_mainloop requires a gfx1250 or gfx1250-strict device target");
-#else
-    (void)bridge_lds_addr;
-    (void)tid;
 #endif
 }
 
@@ -9813,8 +9811,9 @@ using f32x8_t   = float __attribute__((ext_vector_type(8)));
 using bf16x16_t = __bf16 __attribute__((ext_vector_type(16)));
 
 // Compact cold pure-C++ block (~2.1 KiB vs ~8.5 KiB scalar/vec4) placed after the hot
-// s_endpgm path to force ELF .vgpr_count in [1020, 1024] (required for manual
-// s_set_vgpr_msb Banks 1..3 inside run_m128n256_asm_mainloop) while keeping code size compact.
+// s_endpgm path to force ELF .vgpr_count in [1009, 1024] (gfx1250 allocates VGPRs in 16-VGPR
+// granules, so >= 1009 reserves the full 1024-VGPR file for manual s_set_vgpr_msb Banks 1..3
+// while leaving register-allocator headroom against ROCm 10.4 spills).
 // Zero scratch spills and zero compiler high-VGPR leaks outside ASM are verified by
 // check_qr_tdm_sched_resources.cmake.
 CK_TILE_DEVICE void
@@ -9826,7 +9825,7 @@ reserve_1024_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_f
         // Unique cold-entry marker surviving into disassembly so check_qr_tdm_sched_resources.cmake
         // stops hot post-ASM leak scanning here even if LLVM tail-merges the hot s_endpgm earlier.
         asm volatile("s_mov_b32 s74, 0x7654322e" : "+v"(tid)::"s74", "memory");
-        constexpr int NV   = 126;
+        constexpr int NV   = 125;
         const f32x8_t* p8  = reinterpret_cast<const f32x8_t*>(sink_ptr + tid * 8u);
         const bf16x16_t sa = __builtin_bit_cast(bf16x16_t, p8[0]);
         const f32x4_t* p4  = reinterpret_cast<const f32x4_t*>(sink_ptr + tid * 4u + 1024u);

@@ -240,6 +240,8 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
         blobs = sorted(path.name for path in cls.blob_dir.glob("fmha_fwd_d*.cpp"))
         cls.selected = {}
         for name, (pattern, _) in _SELECTED_BLOBS.items():
+            if "_qr_tdm_asm_" in pattern and not cls.gpu_target.startswith("gfx1250"):
+                continue
             matches = [blob for blob in blobs if re.search(pattern, blob)]
             if not matches:
                 raise RuntimeError(f"No -m generic blob matches {name}: {pattern}")
@@ -309,6 +311,8 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
             self.assertTrue(obj_out.is_file() and obj_out.stat().st_size > 0)
 
     def check(self, name):
+        if name not in self.selected:
+            self.skipTest(f"{name} requires gfx1250 qr_tdm_asm ({self.gpu_target})")
         source = self.selected[name].read_text(encoding="utf-8")
         # Guard against a codegen change that silently stops emitting the generic mask.
         alias = _SELECTED_BLOBS[name][1]
@@ -419,9 +423,9 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         self._assert_compile_ok(self.compile_blob(sink_src))
 
     def test_m128n256_unmasked_non_ndebug_codegen(self):
-        if not self.gpu_target.startswith("gfx125"):
+        if not self.gpu_target.startswith("gfx1250"):
             self.skipTest(
-                f"M128xN256 non-NDEBUG codegen check is gfx125-specific ({self.gpu_target})"
+                f"M128xN256 non-NDEBUG codegen check is gfx1250-specific ({self.gpu_target})"
             )
         src_path = self.selected["d128_m128n256_batch_unmasked"]
         per_source_flags = _query_fmha_source_flags(self.ck_root, src_path.name)
@@ -442,9 +446,9 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         self._assert_compile_ok(self._run_device_compile(argv), obj_out)
 
     def test_m128n256_codegen_without_no_function_calls(self):
-        if not self.gpu_target.startswith("gfx125"):
+        if not self.gpu_target.startswith("gfx1250"):
             self.skipTest(
-                f"M128xN256 SGPR inline-asm codegen check is gfx125-specific ({self.gpu_target})"
+                f"M128xN256 SGPR inline-asm codegen check is gfx1250-specific ({self.gpu_target})"
             )
         # Also generate one default-shipping SimplifiedGenericAttentionMask M128xN256 masked blob
         # so the regression matrix covers both -m generic and shipping -m simplified paths.

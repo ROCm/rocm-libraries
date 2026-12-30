@@ -413,6 +413,9 @@ TEST_P(QrTdmSchedGenericForward, GeneratedGroupCausalD128N128AndD192N96SampledRe
 
 TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M128N256AsmSampledReference)
 {
+    if(ck_tile::get_device_name().compare(0, 7, "gfx1250") != 0)
+        GTEST_SKIP() << "gfx1250 device required";
+
     const bool lse    = GetParam();
     constexpr int kD  = 128;
     constexpr int kHQ = 2, kHKV = 1;
