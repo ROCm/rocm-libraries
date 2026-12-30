@@ -247,6 +247,24 @@ TEST(TestConvIgw3dGeometry, PlansFilterPlanesAndFolds)
     }
 }
 
+// A wide single launch leaves a reduction with a tile per chiplet to the split instances.
+TEST(TestConvIgw3dGeometry, KeepsWideSingleLaunchesToShortReductions)
+{
+    const auto wide
+        = igw::parseInstance("conv3d_igw-fp16-f3x1-s1x1-t32x32-k4x112-w2x2-a16-pg1-single");
+    const auto narrow
+        = igw::parseInstance("conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-single");
+    const auto split
+        = igw::parseInstance("conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-split");
+    ASSERT_TRUE(wide && narrow && split);
+    const auto four = graph({2, 576, 256, 4, 14, 14, 3, 1, 1, 1, 1});
+    const auto eight = graph({2, 576, 256, 8, 14, 14, 3, 1, 1, 1, 1});
+    EXPECT_TRUE(igw::plan(*wide, four));
+    EXPECT_FALSE(igw::plan(*wide, eight));
+    EXPECT_TRUE(igw::plan(*narrow, eight));
+    EXPECT_TRUE(igw::plan(*split, eight));
+}
+
 // test_refuses_rows_that_reach_past_an_odd_tensor.
 TEST(TestConvIgw3dGeometry, RefusesRowsThatReachPastAnOddTensor)
 {

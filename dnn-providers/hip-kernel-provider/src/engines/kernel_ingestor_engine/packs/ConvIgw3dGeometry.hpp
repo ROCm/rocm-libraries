@@ -34,6 +34,8 @@ constexpr const char* FOLD_LAUNCH = "fold";
 constexpr int64_t FOLD_UNROLL = 8;
 constexpr int64_t FOLD_THREADS = 256;
 constexpr int64_t FOLD_RUN = 8;
+/// A single depth-filter launch with a larger K tile serves short reductions only.
+constexpr int64_t SINGLE_TILE_K = 256;
 
 /// One packaged instance (IgwSpec), read off its instance_id.
 struct Instance
@@ -242,6 +244,12 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
         return std::nullopt;
     }
     const auto tiles = p.n * images * rowTiles * columnTiles;
+    // A choice, not a limit of the kernel: from a tile per chiplet on, a split instance spreads
+    // the reduction and is the faster one.
+    if(!s.split && s.depth() && s.rows * s.pixels > SINGLE_TILE_K && tiles >= CHIPLETS)
+    {
+        return std::nullopt;
+    }
     const auto gridN = ceilDiv(p.k, s.tileN);
     const auto gridM = ceilDiv(channels, s.channels);
     const auto outputs = gridN * gridM;
