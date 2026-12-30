@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from ..cfg_edit import CfgEdit
 from ..nodes import (AbsolutePhase, BlockRole, BlockRoleKind, Bound, Mark, Move,
-                     Pred, RelativePhase, copy_unit, first_shared_ref, pipeline_entry,
+                     Pred, RelativePhase, blocks_for_role, copy_unit, first_shared_ref,
                      read_operand)
 from .base import Pass
 from .early_exit import _drain_chain
@@ -96,12 +96,10 @@ class SplitPrefetchGuardPass(Pass):
         # block.  Only a folded program has the single peel exit this split assumes.
         if not folded(prog):
             return
-        entry = prog.blocks.get(pipeline_entry(prog))
-        if (
-            entry is None
-            or entry.block_role.kind is not BlockRoleKind.PROLOGUE
-        ):
-            return
+        for entry in list(blocks_for_role(prog, BlockRoleKind.PROLOGUE)):
+            self._split_prologue(prog, entry)
+
+    def _split_prologue(self, prog, entry):
         gen = _guarded_generation(entry)
         if gen is None:
             return

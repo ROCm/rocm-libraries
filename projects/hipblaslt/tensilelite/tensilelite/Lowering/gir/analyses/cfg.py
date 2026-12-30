@@ -19,9 +19,14 @@ def successors(prog):
 
 def reset_edges(prog):
     """The outer back-edges: the next tile starts over, so nothing is carried across them."""
-    return {(lab, s) for lab, blk in prog.blocks.items() for s in _succ_labels(blk)
-            if blk.block_role.kind is BlockRoleKind.TILE_CLOSE
-            and prog.blocks[s].block_role.kind is BlockRoleKind.TILE_SETUP}
+    return {
+        (lab, s)
+        for lab, blk in prog.blocks.items()
+        for s in _succ_labels(blk)
+        if s in prog.blocks
+        and blk.block_role.kind in (BlockRoleKind.TILE_CLOSE, BlockRoleKind.RAP_REUSE_GUARD)
+        and prog.blocks[s].block_role.kind is BlockRoleKind.TILE_SETUP
+    }
 
 
 def tile_successors(prog):

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from .nodes import (
     MARK_KINDS,
+    OUTER_LOOP_ROLES,
     BlockRoleKind,
     Mark,
     Mma,
     Move,
     RelativePhase,
+    blocks_for_role,
     terminator_targets,
 )
 from .analysis import AnalysisManager
@@ -123,13 +125,14 @@ def _check_semantic(prog):
 
 
 def _check_phase_counts(prog):
-    """At most one structural prologue."""
+    """At most one structural prologue per tile copy (two under RAP: fill and reuse)."""
     n_pro = sum(
         block.block_role.kind is BlockRoleKind.PROLOGUE
         for block in prog.blocks.values()
     )
-    if n_pro > 1:
-        raise RuntimeError(f"G-CFG: {n_pro} prologue blocks (expected <=1)")
+    max_pro = 2 if blocks_for_role(prog, BlockRoleKind.RAP_REUSE_GUARD) else 1
+    if n_pro > max_pro:
+        raise RuntimeError(f"G-CFG: {n_pro} prologue blocks (expected <={max_pro})")
     # exactly M drain blocks, M taken FROM THE LOWERING (`meta['M']`, the peel depth theta derives),
     # never approximated as PGR-1.  This half of G-CFG was documented but unchecked; a lowering
 
@@ -167,7 +170,7 @@ def _check_loop_headers(prog, am, expect_steady_loops):
     # The outer loop is not a summation loop: it runs the whole pipeline once per tile.
     loop_headers = {
         e.header for e in be
-        if prog.blocks[e.header].block_role.kind is not BlockRoleKind.TILE_SETUP}
+        if prog.blocks[e.header].block_role.kind not in OUTER_LOOP_ROLES}
     if expect_steady_loops == "one" and len(loop_headers) > 1:
         raise RuntimeError(
             f"G-CFG: {len(loop_headers)} summation-loop headers in single-tile scope (expected "

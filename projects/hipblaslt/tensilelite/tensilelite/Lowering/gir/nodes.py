@@ -30,6 +30,8 @@ class BlockRoleKind(Enum):
     PAP_COLD_LOAD = auto()  # first tile's chunk-0 load before entering the outer loop
     PAP_GUARD = auto()    # skips next-tile PAP prefetch on the last tile
     PAP_PREFETCH = auto()  # next tile's chunk-0 load inside the last drain stage
+    RAP_REUSE_GUARD = auto()  # outer RAP branch: next reuse tile, next resident group, or exit
+    RAP_SECTION = auto()   # one statically unrolled K-section (k in 0..R-1) inside a RAP tile
     OTHER = auto()
 
 
@@ -96,6 +98,14 @@ class BlockRole:
     @classmethod
     def pap_prefetch(cls):
         return cls(BlockRoleKind.PAP_PREFETCH)
+
+    @classmethod
+    def rap_reuse_guard(cls):
+        return cls(BlockRoleKind.RAP_REUSE_GUARD)
+
+    @classmethod
+    def rap_section(cls, k: int, n: int):
+        return cls(BlockRoleKind.RAP_SECTION, index=int(k), count=int(n))
 
     @classmethod
     def join(cls, generation: int = 0):
@@ -710,6 +720,7 @@ OUTER_LOOP_ROLES = frozenset({
     BlockRoleKind.TILE_SETUP,
     BlockRoleKind.TILE_CLOSE,
     BlockRoleKind.PAP_GUARD,
+    BlockRoleKind.RAP_REUSE_GUARD,
 })
 
 
@@ -779,7 +790,7 @@ def chunk_index(prog, block) -> int:
     role = block.block_role
     if role is None:
         return 0
-    if role.kind is BlockRoleKind.STEADY_COPY:
+    if role.kind in (BlockRoleKind.STEADY_COPY, BlockRoleKind.RAP_SECTION):
         return int(role.index)
     if role.kind is BlockRoleKind.DRAIN:
         return steady_copy_count(prog) + int(role.index)

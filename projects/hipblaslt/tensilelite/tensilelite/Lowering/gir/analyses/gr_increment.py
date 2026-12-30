@@ -24,7 +24,7 @@ from .value_placement import RequiredValue, ValuePlacementSolver
 from ..analysis import Analysis
 from .trip_domains import TripDomains
 from .cfg import BackEdges, successors
-from .swap_regions import _unemitted_edges
+from .swap_regions import _reachable_nodes, _tile_component_roots, _unemitted_edges
 # IMPORTED, not re-derived: a second reading of how many regions a movement has is exactly
 # how this analysis and the walk that produces the copies would drift apart.
 from .region_increment import _n_movements, _canonical_unit, walk_ref
@@ -170,15 +170,6 @@ class GrIncrementRegions(Analysis):
         descriptor, the absolute chunk each fetches, and how a chunk re-frames across the back edge.
         WHERE the advances go is `value_placement`, the same module SwapRegions uses.
         """
-        reqs, _npeel = {}, 0
-        for lab in order:
-            reqs[lab], _npeel = self._reqs(prog, lab, unit, _npeel)
-        first = next((c for lab in order for _i, c in reqs[lab]), None)
-        if first is None:
-            return []
-
-        accesses = {lab: [RequiredValue(lab, inst, chunk) for inst, chunk in reqs.get(lab, ())]
-                    for lab in prog.blocks}
         back_set = {(be.src, be.header) for be in back}
         adv_of = {be.src: trip_advance(prog, be.src, be.header) for be in back}
 
@@ -208,16 +199,36 @@ class GrIncrementRegions(Analysis):
                 f"on {blk!r}->{other!r}, but neither end can host it without advancing on a path "
                 f"that must not. Split the edge. Reported, not resolved by preferring a side.")
 
-        solver = ValuePlacementSolver(accesses, all_preds, all_succs, delta,
-                                      prog.entry, first, modulus=None,
-                                      pins=pin_steps(prog, "chunk_pin", unit),
-                                      edge_trips=trips)
+        all_pins = pin_steps(prog, "chunk_pin", unit)
+        placed = []
+        for root in _tile_component_roots(prog, all_preds):
+            nodes = _reachable_nodes(root, all_succs)
+            sub_order = [lab for lab in order if lab in nodes]
+            reqs, _npeel = {}, 0
+            for lab in sub_order:
+                reqs[lab], _npeel = self._reqs(prog, lab, unit, _npeel)
+            first = next((c for lab in sub_order for _i, c in reqs[lab]), None)
+            if first is None:
+                continue
+            sub_accesses = {
+                lab: [RequiredValue(lab, inst, chunk) for inst, chunk in reqs.get(lab, ())]
+                for lab in nodes
+            }
+            sub_preds = {lab: [p for p in all_preds[lab] if p in nodes] for lab in nodes}
+            sub_succs = {lab: [s for s in all_succs[lab] if s in nodes] for lab in nodes}
+            sub_pins = {lab: step for lab, step in all_pins.items() if lab in nodes}
+            solver = ValuePlacementSolver(
+                sub_accesses, sub_preds, sub_succs, delta,
+                root, first, modulus=None,
+                pins=sub_pins,
+                edge_trips=trips)
+            placed.extend(solver.solve(on_conflict))
         return [PendingMark(Mark("gr_increment", {"unit": unit,
                                                   "chunks": pl.to_value - pl.from_value,
                                                   "to_chunk": pl.to_value}),
                             Region(pl.block, after=pl.after, before=pl.before,
                                    policy=EARLIEST))
-                for pl in solver.solve(on_conflict)]
+                for pl in placed]
 
 
 def _topo_order_gr(prog, fwd_succs, fwd_preds):

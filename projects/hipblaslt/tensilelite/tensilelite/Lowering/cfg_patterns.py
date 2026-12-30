@@ -40,6 +40,7 @@ from .gir.nodes import (
     BlockRole,
     BlockRoleKind,
     Bound,
+    CondChain,
     CondGoto,
     EXIT,
     Goto,
@@ -1114,6 +1115,298 @@ class PersistentPipeline(CfgPattern):
         return gir
 
 
+def _rap_tile_parts(tile_nodes):
+    """Extract ``(prologue_nodes, [(k, sec_body), ...], iter_axis, trip_var)`` from a RAP tile."""
+    segments = _marked_segments(tile_nodes)
+    if PROLOGUE not in segments or STEADY not in segments:
+        return None
+    prologue_nodes = segments[PROLOGUE]
+    steady_nodes = segments[STEADY]
+
+    sections = []
+    iter_axis = None
+    trip_var = None
+    cursor = [node for node in steady_nodes if isinstance(node, Cond)]
+    while cursor:
+        if len(cursor) != 1:
+            return None
+        cond = cursor[0]
+        pred = cond.pred
+        if getattr(pred, "op", None) != ">" or cond.else_body:
+            return None
+        var_name, rhs_const = _parameter_minus_constant(pred.lhs)
+        if not var_name or rhs_const != 0:
+            return None
+        k_guard = _constant_value(pred.rhs)
+        if k_guard is None:
+            return None
+        lets = [node for node in cond.then_body if isinstance(node, Let)]
+        if len(lets) != 1:
+            return None
+        let_node = lets[0]
+        k_val = _constant_value(let_node.value)
+        if k_val is None or k_val != k_guard or k_val != len(sections):
+            return None
+        if iter_axis is None:
+            iter_axis = let_node.axis
+            trip_var = var_name
+        elif let_node.axis is not iter_axis or var_name != trip_var:
+            return None
+        sections.append((int(k_val), let_node.body))
+        cursor = [node for node in cond.then_body if isinstance(node, Cond)]
+
+    if not sections or iter_axis is None:
+        return None
+    return prologue_nodes, tuple(sections), iter_axis, trip_var
+
+
+@CfgPattern.register(priority=450)
+class RapPipeline(CfgPattern):
+    """Two-level persistent RAP pipeline with statically unrolled K sections.
+
+    Matches LoopIR produced by ``RapLoopShape``::
+
+        for resident in [0, G):
+            let reuse = 0:   <fill tile: PROLOGUE + R guarded K-sections>
+            for reuse in [1, U): <reuse tile: PROLOGUE + R guarded K-sections>
+
+    Uses real rotating ``Gen``s and ``RelativePhase`` inside each K-section
+    (``fill_k{k}`` / ``reuse_k{k}``) so every shared-memory reference, swap,
+    global-read increment, and frame-contract edge is derived by the standard
+    GIR analyses without special cases.
+    """
+
+    @staticmethod
+    def _parts(program):
+        if len(program.body) != 1 or not isinstance(program.body[0], Loop):
+            return None
+        resident_loop = program.body[0]
+        g_var, g_sub = _parameter_minus_constant(resident_loop.hi - resident_loop.lo)
+        if not g_var:
+            return None
+        if len(resident_loop.body) != 2:
+            return None
+        fill_let, reuse_loop = resident_loop.body
+        if not (isinstance(fill_let, Let) and isinstance(reuse_loop, Loop)):
+            return None
+        if _constant_value(fill_let.value) != 0:
+            return None
+        if fill_let.axis is not reuse_loop.axis:
+            return None
+        u_var, u_sub = _parameter_minus_constant(reuse_loop.hi - reuse_loop.lo)
+        if not u_var:
+            return None
+        fill_parts = _rap_tile_parts(fill_let.body)
+        reuse_parts = _rap_tile_parts(reuse_loop.body)
+        if fill_parts is None or reuse_parts is None:
+            return None
+        if len(fill_parts[1]) != len(reuse_parts[1]):
+            return None
+        return (
+            resident_loop,
+            g_var,
+            int(g_sub),
+            reuse_loop,
+            u_var,
+            int(u_sub),
+            fill_parts,
+            reuse_parts,
+        )
+
+    def match(self, fragment, profile=None):
+        return self._parts(fragment) is not None
+
+    def emit(self, fragment, profile, *, include_dependencies=True):
+        (
+            _resident_loop,
+            g_var,
+            g_sub,
+            _reuse_loop,
+            u_var,
+            u_sub,
+            fill_parts,
+            reuse_parts,
+        ) = self._parts(fragment)
+        fill_prologue_nodes, fill_sections, iter_axis, trip_var = fill_parts
+        reuse_prologue_nodes, reuse_sections, _reuse_iter, _reuse_trip = reuse_parts
+        R = len(fill_sections)
+
+        gens = _allocate_gens(fragment, profile)
+        builder = CfgBuilder(gens)
+        builder.program.entry = "persist_guard"
+
+        deps, issue_axes, source_issue_axes, agent_env = _projection_inputs(
+            fragment, profile, include_dependencies
+        )
+
+        fill_pro_body, _ = _convert_body(
+            fill_prologue_nodes,
+            gens,
+            deps,
+            agent_env,
+            absolute=True,
+            profile=profile,
+            before_loop=True,
+            issue_axes=issue_axes,
+            source_issue_axes=source_issue_axes,
+        )
+        reuse_pro_body, _ = _convert_body(
+            reuse_prologue_nodes,
+            gens,
+            deps,
+            agent_env,
+            absolute=True,
+            profile=profile,
+            before_loop=True,
+            issue_axes=issue_axes,
+            source_issue_axes=source_issue_axes,
+        )
+
+        peel_depth = max(
+            _explicit_pipeline_depth(fragment),
+            max(
+                (
+                    int(ref.phase.value) + 1
+                    for inst in fill_pro_body
+                    if isinstance(inst, Move)
+                    for ref in inst.dsts
+                    if isinstance(ref.phase, AbsolutePhase)
+                ),
+                default=0,
+            ),
+        )
+
+        def _convert_sections(sections):
+            converted = []
+            for k, sec_body in sections:
+                body, _ = _convert_body(
+                    sec_body,
+                    gens,
+                    deps,
+                    {**agent_env, iter_axis: k},
+                    absolute=False,
+                    profile=profile,
+                    carried=True,
+                    issue_axes=issue_axes,
+                    source_issue_axes=source_issue_axes,
+                )
+                converted.append((k, body))
+            return converted
+
+        fill_sec_bodies = _convert_sections(fill_sections)
+        reuse_sec_bodies = _convert_sections(reuse_sections)
+
+        # Outer persistent entry guard.
+        builder.add(
+            Block(
+                phase="persist_guard",
+                block_role=BlockRole.persist_guard(),
+                body=[Mark("phase_boundary", {"phase": "persist_guard"})],
+                term=CondGoto(
+                    Pred(g_var, ">", Bound(const=g_sub)),
+                    "fill_setup",
+                    EXIT,
+                ),
+            ),
+            _BlockBinding(),
+        )
+
+        def _emit_tile(prefix, pro_body, sec_bodies):
+            setup_label = f"{prefix}_setup"
+            pro_label = f"{prefix}_prologue"
+            close_label = f"{prefix}_close"
+            sec_labels = [f"{prefix}_k{k}" for k, _body in sec_bodies]
+
+            builder.add(
+                Block(
+                    phase=setup_label,
+                    block_role=BlockRole.tile_setup(),
+                    body=[Mark("phase_boundary", {"phase": setup_label})],
+                    term=Goto(pro_label),
+                ),
+                _BlockBinding(absolute=True, handoff=0),
+            )
+            builder.add(
+                Block(
+                    phase=pro_label,
+                    block_role=BlockRole.prologue(peel_depth),
+                    body=[
+                        Mark("phase_boundary", {"phase": pro_label}),
+                        *pro_body,
+                    ],
+                    term=Goto(sec_labels[0]),
+                ),
+                _BlockBinding(absolute=True, handoff=0),
+            )
+            for (k, body), label in zip(sec_bodies, sec_labels):
+                if k + 1 < R:
+                    term = CondGoto(
+                        Pred(trip_var, ">", Bound(const=k + 1)),
+                        sec_labels[k + 1],
+                        close_label,
+                    )
+                else:
+                    term = Goto(close_label)
+                builder.add(
+                    Block(
+                        phase=label,
+                        block_role=BlockRole.rap_section(k, R),
+                        body=[
+                            Mark("phase_boundary", {"phase": label}),
+                            *body,
+                        ],
+                        term=term,
+                    ),
+                    _BlockBinding(axis=iter_axis, value=k),
+                )
+            builder.add(
+                Block(
+                    phase=close_label,
+                    block_role=BlockRole.tile_close(),
+                    body=[Mark("phase_boundary", {"phase": close_label})],
+                    term=Goto("reuse_guard"),
+                ),
+                _BlockBinding(),
+            )
+
+        _emit_tile("fill", fill_pro_body, fill_sec_bodies)
+
+        # Outer two-level loop latch: more reuse tiles -> reuse_setup;
+        # else more resident groups -> fill_setup; else exit.
+        builder.add(
+            Block(
+                phase="reuse_guard",
+                block_role=BlockRole.rap_reuse_guard(),
+                body=[Mark("phase_boundary", {"phase": "reuse_guard"})],
+                term=CondChain(
+                    (
+                        (Pred(u_var, ">", Bound(const=u_sub)), "reuse_setup"),
+                        (Pred(g_var, ">", Bound(const=g_sub + 1)), "fill_setup"),
+                    ),
+                    default=EXIT,
+                ),
+            ),
+            _BlockBinding(),
+        )
+
+        _emit_tile("reuse", reuse_pro_body, reuse_sec_bodies)
+
+        builder.add(
+            Block(
+                phase=EXIT,
+                block_role=BlockRole(),
+                body=[],
+                term=Return(),
+            ),
+            _BlockBinding(),
+        )
+
+        gir = builder.finish()
+        if profile is not None:
+            gir.meta.update(profile.as_meta())
+        return gir
+
+
 class LinearPhase(CfgPattern):
     """Fallback: one ordinary block for each Region."""
 
@@ -1198,4 +1491,5 @@ __all__ = [
     "PipelinePhases",
     "NestedPipeline",
     "PersistentPipeline",
+    "RapPipeline",
 ]

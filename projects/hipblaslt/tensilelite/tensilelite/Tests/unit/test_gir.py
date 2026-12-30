@@ -3636,3 +3636,170 @@ def test_pap_lowers_with_cold_load_prefetch_and_continuous_bank_phase(
     assert len(pref_moves) == 2
     assert all(any("WAR" in str(dep) for dep in inst.deps) for inst in pref_moves)
 
+
+@pytest.mark.parametrize("rap,resident_name,other_name", [(1, "A", "B"), (2, "B", "A")])
+@pytest.mark.parametrize("pgr,k_tiles", [(1, 2), (2, 3), (3, 4)])
+def test_rap_gir_uses_real_gens_and_builds_frame_contract(
+    rap, resident_name, other_name, pgr, k_tiles
+):
+    from tensilelite.Lowering.gir.edge_state import Advance, Assign
+    from tensilelite.Lowering.gir.nodes import (
+        BlockRoleKind,
+        Mark,
+        Move,
+        RelativePhase,
+        blocks_for_role,
+        terminator_targets,
+    )
+    from tensilelite.Lowering.gir.verify import verify_gir
+
+    overrides = {
+        "Persistent": True,
+        "ReuseAcrossPersistent": rap,
+        "RAPNumResidentKTiles": k_tiles,
+        "PrefetchGlobalRead": pgr,
+    }
+    if pgr >= 3:
+        overrides["NumLdsBlk"] = pgr
+    point = theta({**BF16_NT_KMN, **overrides})
+    decoded = decode_theta(point)
+    assert decoded.program.shape == "RapLoopShape"
+
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+    assert verify_gir(prog) is True
+    assert check_plan(prog) == []
+
+    # Real rotating Gens are allocated and used via RelativePhase in K-sections.
+    assert len(prog.gens) >= 2
+    for prefix in ("fill", "reuse"):
+        for k in range(k_tiles):
+            blk = prog.blocks[f"{prefix}_k{k}"]
+            assert blk.block_role.kind is BlockRoleKind.RAP_SECTION
+            assert blk.block_role.index == k
+            assert blk.block_role.count == k_tiles
+            rel_phases = [
+                ref.phase
+                for inst in blk.body
+                if isinstance(inst, Move)
+                for ref in (*inst.srcs, *inst.dsts)
+                if isinstance(ref.phase, RelativePhase)
+            ]
+            assert rel_phases, f"{prefix}_k{k} must carry real RelativePhase refs"
+            if k + 1 < k_tiles:
+                edge = (f"{prefix}_k{k}", f"{prefix}_k{k + 1}")
+                assert prog.edge_attrs[edge].transfers == {
+                    gen: Advance(1) for gen in prog.gens.values()
+                }
+                assert prog.blocks[f"{prefix}_k{k}"].term.pred.label == "LoopEndL"
+
+    # Outer persistent two-level CFG structure.
+    assert prog.entry == "persist_guard"
+    assert prog.blocks["persist_guard"].block_role.kind is BlockRoleKind.PERSIST_GUARD
+    assert prog.blocks["reuse_guard"].block_role.kind is BlockRoleKind.RAP_REUSE_GUARD
+    assert list(terminator_targets(prog.blocks["reuse_guard"].term)) == [
+        "reuse_setup", "fill_setup", "end",
+    ]
+    assert len(blocks_for_role(prog, BlockRoleKind.PROLOGUE)) == 2
+    if pgr == 2:
+        # Both fill_prologue and reuse_prologue are split by SplitPrefetchGuardPass.
+        assert len(blocks_for_role(prog, BlockRoleKind.PREFETCH_PEEL)) == 2
+        assert len(blocks_for_role(prog, BlockRoleKind.PREFETCH_SKIP)) == 2
+
+    # Reuse tile omits all loads, swaps, and gr_increments of the resident operand,
+    # while keeping them for the non-resident operand.
+    reuse_blocks = [
+        prog.blocks[lab]
+        for lab in prog.blocks
+        if lab.startswith("reuse_")
+    ]
+    reuse_move_ops = {
+        ref.tile.operand
+        for blk in reuse_blocks
+        for inst in blk.body
+        if isinstance(inst, Move)
+        for ref in inst.dsts
+    }
+    assert resident_name not in reuse_move_ops
+    assert other_name in reuse_move_ops
+
+    # Frame contract always carries real buffer generations and edges (even at PGR=1).
+    contract = build_contract(prog)
+    assert len(contract.generations) >= len(prog.gens)
+    assert len(contract.edges) > 0
+    if pgr == 2:
+        assert len(contract.requires) > 0
+
+    # Entering k0 from prologue/join assigns phase 0 on every Gen.
+    for edge, attrs in prog.edge_attrs.items():
+        if edge[1] in ("fill_k0", "reuse_k0"):
+            assert attrs.transfers == {gen: Assign(0) for gen in prog.gens.values()}
+
+    # Non-resident operand gets gr_increment in both fill and reuse tiles.
+    fill_gr_units = {
+        tuple(inst.at["unit"])
+        for lab, blk in prog.blocks.items()
+        if not lab.startswith("reuse_")
+        for inst in blk.body
+        if isinstance(inst, Mark) and inst.kind == "gr_increment"
+    }
+    reuse_gr_units = {
+        tuple(inst.at["unit"])
+        for blk in reuse_blocks
+        for inst in blk.body
+        if isinstance(inst, Mark) and inst.kind == "gr_increment"
+    }
+    assert (resident_name,) in fill_gr_units
+    assert (other_name,) in fill_gr_units
+    assert (resident_name,) not in reuse_gr_units
+    assert (other_name,) in reuse_gr_units
+
+
+@pytest.mark.parametrize("rap,fuse,pgr", [
+    (1, 0, 1),
+    (1, 1, 2),
+    (1, 2, 2),
+    (2, 0, 2),
+])
+def test_rap_gir_multiwave_mx_and_tdm_fuse(rap, fuse, pgr):
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "ReuseAcrossPersistent": rap,
+        "RAPNumResidentKTiles": 3,
+        "NumWaves": 4,
+        "MXBlockA": 32,
+        "MXBlockB": 32,
+        "TDMFuse": fuse,
+        "PrefetchGlobalRead": pgr,
+    })
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    prog.params["PrefetchGL2"] = 1
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+    assert check_plan(prog) == []
+    contract = build_contract(prog)
+    assert len(prog.gens) == 4
+    assert len(contract.generations) >= 4
+    assert len(contract.edges) > 0
+
+
+def test_rap_gir_generic_dataflow_detects_resident_clobber():
+    from tensilelite.Lowering.gir.verify_dataflow import check_register_dataflow
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "ReuseAcrossPersistent": 1,
+        "PrefetchGlobalRead": 1,
+        "PrefetchLocalRead": 1,
+        "RAPNumResidentKTiles": 2,
+    })
+    # Shrink A's register ring to one K-tile period so fill_k1 overwrites fill_k0's slots.
+    point.op("A").fragment.ring_depths = {"g0": 2}
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    violations = check_register_dataflow(prog)
+    assert any(v.startswith("WRONG SOURCE") for v in violations)
+
+

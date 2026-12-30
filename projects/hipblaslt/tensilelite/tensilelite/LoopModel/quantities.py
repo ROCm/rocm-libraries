@@ -975,6 +975,10 @@ class PrefetchRefusal:
 
 def group_register_buffers(theta, operand, group) -> int:
     """Register buffers (VA) selected for one fragment group."""
+    if operand.name in theta.rap_resident_operands():
+        return geometry.ring_period(theta, operand) * max(
+            1, int(theta.rap_resident_ktiles)
+        )
     read = operand.trajectory.fragment_fill
     if read is not None and not geometry.presence_axes(
         theta,

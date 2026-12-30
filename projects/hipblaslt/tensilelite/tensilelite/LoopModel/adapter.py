@@ -951,6 +951,12 @@ def _set_register_depths(theta, kernel):
         else:
             operand.fragment.carrier_slot = 0
             depth = min(alloc, geometry.ring_period(theta, operand)) if clamped else alloc
+        if operand.name in theta.rap_resident_operands():
+            # ReuseAcrossPersistent keeps every resident k-tile (0..R-1) live in VGPRs
+            # across persistent reuse tiles; size the register ring to R full periods.
+            depth = geometry.ring_period(theta, operand) * max(
+                1, int(theta.rap_resident_ktiles)
+            )
         unit = geometry.prefetch_unit_tiles(theta, operand)
         if not geometry.group_divides_unit(unit, vg):
             raise RuntimeError(

@@ -76,6 +76,13 @@ def _label_guard_arms(cfg, loops):
     prog = cfg.prog
     for lab, blk in list(prog.blocks.items()):
         t = blk.term
+        kind = blk.block_role.kind
+        if kind in (
+            BlockRoleKind.PERSIST_GUARD,
+            BlockRoleKind.PAP_GUARD,
+            BlockRoleKind.RAP_REUSE_GUARD,
+        ):
+            continue                                # the tile scheduler owns this branch
         if isinstance(t, CondChain):
             if any(p.label for p, _tgt in t.arms) or t.default_label:
                 continue                            # already labelled
@@ -104,12 +111,9 @@ def _label_guard_arms(cfg, loops):
         # A CondGoto that branches out of a loop it is inside is the loop-exit compare; one that
         # is outside every loop guards the entry to it. Both read off the back-edges, so an
         # unrolled body whose copies each test the counter needs no special case.
-        kind = blk.block_role.kind
-        if kind in (BlockRoleKind.PERSIST_GUARD, BlockRoleKind.PAP_GUARD):
-            continue                                # the tile scheduler owns this branch
         if kind is BlockRoleKind.TILE_CLOSE:
             role = "tile_back_edge"
-        elif lab in loops.exiting or t.f_target in tuple(
+        elif kind is BlockRoleKind.RAP_SECTION or lab in loops.exiting or t.f_target in tuple(
                 _drain_entry(prog, d) for d in _drain_chain(prog)[:1]):
             # Skipping the loop for the first drain lands on the same LoopEndL as leaving it.
             role = "back_edge"
