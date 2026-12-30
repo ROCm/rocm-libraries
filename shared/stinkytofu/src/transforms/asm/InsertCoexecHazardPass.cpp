@@ -47,7 +47,7 @@ using namespace stinkytofu;
 // stinkytofu/hardware/HWModel.hpp), reached via passCtx.getHWModel(). WMMA V_NOP
 // counts still come from each producer's coIssueWindow bitmask at runtime.
 
-enum class ProducerKind { WMMA, TRANS, DGEMM, PERM };
+enum class ProducerKind { WMMA, WMMA_D, TRANS, DGEMM, PERM };
 
 inline bool isDGEMMProducer(const StinkyInstruction& inst) {
     return (isMatrixInstruction(inst) && !isXDLWMMA(inst)) || isDPMACC(inst);
@@ -86,15 +86,22 @@ bool wmmaToWmmaOverlap(const StinkyInstruction& prod, const StinkyInstruction& c
     return false;
 }
 
-// WMMA producer D vs a co-executable VALU consumer: RAW (D->src), WAW (D->dst),
-// WAR (producer A/B, or SWMMAC index, -> consumer dst).
-bool wmmaToValuOverlap(const StinkyInstruction& prod, const StinkyInstruction& cons) {
+// WMMA producer D vs a VALU consumer: RAW (D->src), WAW (D->dst).
+bool wmmaDToValuOverlap(const StinkyInstruction& prod, const StinkyInstruction& cons) {
     if (prod.getDestRegs().empty()) return false;
     const StinkyRegister& d = prod.getDestRegs()[0];
     for (const StinkyRegister& s : cons.getSrcRegs())
         if (d.isOverlap(s)) return true;  // RAW
     for (const StinkyRegister& cd : cons.getDestRegs())
         if (d.isOverlap(cd)) return true;  // WAW
+    return false;
+}
+
+// WMMA producer D vs a co-executable VALU consumer: RAW (D->src), WAW (D->dst),
+// WAR (producer A/B, or SWMMAC index, -> consumer dst).
+bool wmmaToValuOverlap(const StinkyInstruction& prod, const StinkyInstruction& cons) {
+    if (prod.getDestRegs().empty()) return false;
+    if (wmmaDToValuOverlap(prod, cons)) return true;
     // WAR: a later VALU overwrites a register the WMMA still reads. Producer
     // inputs are A (src0), B (src1), and for SWMMAC the index (src2).
     const auto& psrc = prod.getSrcRegs();
@@ -122,7 +129,8 @@ bool transOverlap(const StinkyInstruction& prod, const StinkyInstruction& cons) 
 class InsertCoexecHazardPass : public StinkyInstPass {
    public:
     static char ID;
-    InsertCoexecHazardPass() = default;
+    explicit InsertCoexecHazardPass(int minWmmaDToValuSlots)
+        : minWmmaDToValuSlots_(minWmmaDToValuSlots) {}
 
     const char* getName() const override {
         return "InsertCoexecHazardPass";
@@ -150,12 +158,19 @@ class InsertCoexecHazardPass : public StinkyInstPass {
     // V_NOPs a consumer needs behind a matched producer.
     int required(ProducerKind kind, int slots, bool consumerIsWmma) const {
         if (kind == ProducerKind::TRANS) return hw_->coexec.transToNonCoreSide;
+        if (kind == ProducerKind::WMMA_D) return minWmmaDToValuSlots_;
         // DGEMM/SGEMM -> WMMA: a single spacer.
         if (kind == ProducerKind::DGEMM) return 1;
         // Tensor-LUT (perm_pk16): coexec slots.
         if (kind == ProducerKind::PERM) return slots;
         // WMMA producer: +1 on WMMA->WMMA is the D-writeback/pre-read pipeline spacer.
         return consumerIsWmma ? slots + 1 : slots;
+    }
+
+    // Fillers after which no producer can still be too close. The floor can be above maxSlotBudget.
+    int scanLimit(ProducerKind kind) const {
+        const int budget = hw_->coexec.maxSlotBudget;
+        return kind == ProducerKind::WMMA_D ? std::max(budget, minWmmaDToValuSlots_) : budget;
     }
 
     // Does `prod` match what `ctx` is scanning for?
@@ -165,6 +180,8 @@ class InsertCoexecHazardPass : public StinkyInstPass {
             return ctx.consumerIsWmma ? wmmaToWmmaOverlap(prod, *ctx.consumer)
                                       : wmmaToValuOverlap(prod, *ctx.consumer);
         }
+        if (ctx.kind == ProducerKind::WMMA_D)
+            return isXDLWMMA(prod) && wmmaDToValuOverlap(prod, *ctx.consumer);
         if (ctx.kind == ProducerKind::DGEMM) {
             if (!isDGEMMProducer(prod)) return false;
             // Same RAW/WAW/WAR shape as the TRANS overlap (producer dst vs
@@ -180,7 +197,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
     }
 
     // Backward scan returning the max shortfall over every matching producer across
-    // all predecessor paths; memo prunes re-entries. Gives up after maxSlotBudget
+    // all predecessor paths; memo prunes re-entries. Gives up after scanLimit(ctx.kind)
     // fillers.
     int scanBack(BasicBlock& bb, const StinkyInstruction* startBefore, int accExisting,
                  const ConsumerCtx& ctx, std::unordered_map<const BasicBlock*, int>& minExisting) {
@@ -219,7 +236,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
             if (ctx.kind == ProducerKind::WMMA && isXDLWMMA(inst)) return best;
 
             if (isSlotFiller(inst)) ++existing;
-            if (existing > hw_->coexec.maxSlotBudget) return best;
+            if (existing > scanLimit(ctx.kind)) return best;
         }
 
         // Reached the top of the BB with budget to spare: continue into every
@@ -254,6 +271,11 @@ class InsertCoexecHazardPass : public StinkyInstPass {
                 } else if (isCoexecutableVALU(*inst)) {
                     toInsert = std::max(toInsert, hazardFor(bb, *inst, ProducerKind::WMMA,
                                                             /*consumerIsWmma=*/false));
+                    // The rule above stops at the nearest WMMA. The floor holds for every WMMA
+                    // whose D the VALU touches, so the order of the last WMMAs does not matter.
+                    if (minWmmaDToValuSlots_ > 0)
+                        toInsert = std::max(toInsert, hazardFor(bb, *inst, ProducerKind::WMMA_D,
+                                                                /*consumerIsWmma=*/false));
                     toInsert = std::max(toInsert, hazardFor(bb, *inst, ProducerKind::PERM,
                                                             /*consumerIsWmma=*/false));
                     // TRANS -> core/side is HW-handled; only a TRANS consumer needs
@@ -289,6 +311,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
         for (int i = 0; i < n; ++i) builder.create(getMCIDByUOp(GFX::v_nop, archId_), insertBefore);
     }
 
+    int minWmmaDToValuSlots_ = 0;
     GfxArchID archId_ = GfxArchID{};
     const HWModel* hw_ = nullptr;
 };
@@ -298,7 +321,7 @@ char InsertCoexecHazardPass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
-std::unique_ptr<Pass> createInsertCoexecHazardPass() {
-    return std::make_unique<InsertCoexecHazardPass>();
+std::unique_ptr<Pass> createInsertCoexecHazardPass(int minWmmaDToValuSlots) {
+    return std::make_unique<InsertCoexecHazardPass>(minWmmaDToValuSlots);
 }
 }  // namespace stinkytofu

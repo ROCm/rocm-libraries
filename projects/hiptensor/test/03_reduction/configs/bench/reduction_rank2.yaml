@@ -1,0 +1,26 @@
+---
+# Reductions of rank 2: of the fastest mode, of the slowest, of middle or several modes and
+# of all modes (Output Dims are the modes kept), at a size larger than the L2 cache and one that
+# fits in it (run with cache flushing to measure memory bandwidth). Sums.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+Alphas:
+  - 1.0
+Betas:
+  - 0.0
+Lengths:
+  - [8192, 4096]
+  - [512, 512]
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_ADD]
+Output Dims:
+  - [1]
+  - [0]
+  - []
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...

@@ -27,6 +27,7 @@
 #include "rocsparse_common.h"
 #include "rocsparse_common.hpp"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_determine_indextype.hpp"
 #include "rocsparse_enum_utils.hpp"
 #include "rocsparse_handle.hpp"
@@ -502,6 +503,36 @@ try
     {
         break;
     }
+    }
+
+    // op(A) * C = alpha * op(B) with a square A
+    ROCSPARSE_CHECKARG(4, matA, (!rocsparse::is_square(matA)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(5,
+                       matB,
+                       (rocsparse::op_num_rows(trans_B, matB) != rocsparse::num_rows(matA)),
+                       rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(
+        6, matC, (matC->rows != rocsparse::num_rows(matA)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(6,
+                       matC,
+                       (matC->cols != rocsparse::op_num_cols(trans_B, matB)),
+                       rocsparse_status_invalid_size);
+
+    if(stage != rocsparse_spsm_stage_buffer_size && temp_buffer == nullptr)
+    {
+        size_t required_size = 0;
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::spsm(handle,
+                                                  trans_A,
+                                                  trans_B,
+                                                  alpha,
+                                                  matA,
+                                                  matB,
+                                                  matC,
+                                                  alg,
+                                                  rocsparse_spsm_stage_buffer_size,
+                                                  &required_size,
+                                                  nullptr));
+        ROCSPARSE_CHECKARG_ARRAY(11, required_size, temp_buffer);
     }
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spsm(

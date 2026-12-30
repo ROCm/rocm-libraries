@@ -3,7 +3,7 @@
 """Shared helpers for unit tests that emit a kernel's assembly on the CPU and read it."""
 
 import re
-import shutil
+from toolchain_test_helpers import cxx_compiler
 
 
 def emit_asm(isa_info_map, assembler, params):
@@ -27,7 +27,7 @@ def emit_asm(isa_info_map, assembler, params):
         pieces = []
         for kernel in generateKernelObjectsFromSolutions([sol]):
             ri = rocisa.rocIsa.getInstance()
-            ri.init(tuple(kernel["ISA"]), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+            ri.init(tuple(kernel["ISA"]), cxx_compiler())
             ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
             kernel.duplicate = False
             kernel["BaseName"] = getKernelFileBase(False, kernel)

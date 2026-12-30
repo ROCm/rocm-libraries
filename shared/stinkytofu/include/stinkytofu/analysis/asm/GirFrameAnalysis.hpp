@@ -165,6 +165,14 @@ struct GirAccessOccurrence {
     size_t occurrenceOrder = 0;
 };
 
+/// Physical realizations of a single logical GIR loop (e.g. wave-specialized loop clones sharing
+/// one GIR anchor). Each realization lists its loop body blocks in deterministic RPO from its
+/// header so passes can check cross-clone invariants such as workgroup barrier lockstep.
+struct GirClonedLoopGroup {
+    uint64_t anchor = 0;
+    std::vector<std::vector<BasicBlock*>> realizations;
+};
+
 struct GirFrameAnalysis {
     STINKYTOFU_ANALYSIS_KEY("GirFrameAnalysis")
 
@@ -184,6 +192,9 @@ struct GirFrameAnalysis {
         /// `(operand, generation)` key that named the slot. Two storages share a ring iff they are
         /// slots of one operand's LDS buffer set.
         std::unordered_map<int, int> storageRing;
+        /// Groups of two or more pairwise-disjoint loops whose headers lowered from the same GIR
+        /// block anchor. Ordered deterministically by function block order.
+        std::vector<GirClonedLoopGroup> clonedLoopGroups;
 
         bool empty() const {
             return !contract.loaded;

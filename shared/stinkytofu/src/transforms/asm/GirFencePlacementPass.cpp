@@ -718,6 +718,70 @@ size_t chooseSlot(const GirFrameAnalysis::Result& frames, const NodesByKey& byKe
     return chosen;
 }
 
+/// Cloned realizations of one GIR loop (e.g. wave-specialized loop copies executing concurrently in
+/// the same workgroup) rendezvous on the shared workgroup barrier id `-1`. Equal barrier count
+/// prevents deadlock; identical ordered `(frame, kind, storage)` discharge signatures at each
+/// barrier index prevent same-count shifted-cut cross-wave data races.
+void verifyClonedLoopBarrierLockstep(const GirFrameAnalysis::Result& frames,
+                                     const GirFenceCoverage& coverage) {
+    using BarrierDischargeSig = std::set<std::tuple<GirFrame, GirHazardKind, int>>;
+    for (const GirClonedLoopGroup& group : frames.clonedLoopGroups) {
+        if (group.realizations.size() < 2) continue;
+        std::vector<std::vector<BarrierDischargeSig>> allSigs;
+        allSigs.reserve(group.realizations.size());
+        for (const std::vector<BasicBlock*>& realization : group.realizations) {
+            std::vector<BarrierDischargeSig> sigs;
+            for (const BasicBlock* bb : realization) {
+                if (!bb) continue;
+                for (const IRBase& node : *bb) {
+                    const auto* inst = dyn_cast<const StinkyInstruction>(&node);
+                    if (!inst) continue;
+                    if (auto cov = coverage.fences.find(inst); cov != coverage.fences.end()) {
+                        BarrierDischargeSig sig;
+                        for (const auto& [frame, covered] : cov->second)
+                            for (const GirFrameHazard& hz : covered)
+                                sig.emplace(frame, hz.kind, hz.storage);
+                        sigs.push_back(std::move(sig));
+                    } else if (isBarrier(*inst) && !isBarrierSignal(*inst)) {
+                        sigs.emplace_back();
+                    }
+                }
+            }
+            allSigs.push_back(std::move(sigs));
+        }
+
+        const auto headerLabel = [&](size_t idx) -> std::string {
+            if (idx < group.realizations.size() && !group.realizations[idx].empty() &&
+                group.realizations[idx].front())
+                return group.realizations[idx].front()->getLabel();
+            return "<unknown>";
+        };
+        const auto& ref = allSigs.front();
+        for (size_t i = 1; i < allSigs.size(); ++i) {
+            if (allSigs[i].size() != ref.size()) {
+                STINKY_UNREACHABLE(
+                    ("GirFencePlacementPass: cloned GIR loops broke workgroup barrier lockstep "
+                     "(anchor=" +
+                     std::to_string(girExternalActionId(group.anchor)) + ", " + headerLabel(0) +
+                     " has " + std::to_string(ref.size()) + " barriers vs " + headerLabel(i) +
+                     " has " + std::to_string(allSigs[i].size()) + ")")
+                        .c_str());
+            }
+            for (size_t k = 0; k < ref.size(); ++k) {
+                if (allSigs[i][k] != ref[k]) {
+                    STINKY_UNREACHABLE(
+                        ("GirFencePlacementPass: cloned GIR loops broke workgroup barrier lockstep "
+                         "at barrier #" +
+                         std::to_string(k) + " (anchor=" +
+                         std::to_string(girExternalActionId(group.anchor)) + ", " + headerLabel(0) +
+                         " vs " + headerLabel(i) + ": discharge signatures differ)")
+                            .c_str());
+                }
+            }
+        }
+    }
+}
+
 class GirFencePlacementPass final : public StinkyInstPass {
    public:
     static char ID;
@@ -1209,6 +1273,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
         // Stamped once the merge is settled: a shared rendezvous answers for every cut on it.
         for (auto& [wait, kinds] : waitKinds)
             wait->addModifier<CommentData>(CommentData{fenceStamp(kinds)});
+        verifyClonedLoopBarrierLockstep(frames, *fenceCoverage);
         function.setStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey, fenceCoverage);
 
         if (placed == 0 && erased == 0) return PreservedAnalyses::all();

@@ -52,6 +52,20 @@ def cxx_compiler():
     return validateToolchain(CXX_COMPILER)
 
 
+def cxx_compiler_or_skip():
+    """``cxx_compiler()``, or a skip when the selected ROCm has no ``amdclang++``.
+
+    Tests take the compiler from here and not from ``PATH``: rocisa keeps the
+    first capability probe of each ISA for the whole process, whatever compiler
+    later callers pass, so a probe with another compiler changes the
+    capabilities every later test in the process sees.
+    """
+    try:
+        return cxx_compiler()
+    except (ValueError, FileNotFoundError) as e:
+        pytest.skip(f"amdclang++ is unavailable: {e}")
+
+
 @functools.lru_cache(maxsize=None)
 def shared_assembler(codeObjectVersion="default"):
     """The process-wide ``Assembler`` for ``codeObjectVersion``.
@@ -203,10 +217,7 @@ def shared_isa_info_map_or_skip(arch, toolchainRequired=True):
     callers that probe for it rather than expect it.
     """
     if not toolchainRequired:
-        try:
-            cxx_compiler()
-        except (ValueError, FileNotFoundError) as e:
-            pytest.skip(f"amdclang++ is unavailable: {e}")
+        cxx_compiler_or_skip()
     isa = _isa_of(arch)
     iim = shared_isa_info_map(arch)
     if not iim[isa].asmCaps["SupportedISA"]:

@@ -26,6 +26,10 @@
 
 #pragma once
 
+#include <string>
+
+#include <cstdint>
+
 namespace hiptensor
 {
     void parseOptions(int argc, char** argv);
@@ -39,5 +43,17 @@ namespace hiptensor
         // 0): the loop runs at least --hot_runs calls and keeps going until it reaches it.
         double minBenchMs();
         void   setMinBenchMs(double ms);
+
+        // Cache flushing of the timing loop (--flush_batch_count, default 1, and
+        // --flush_memory_size in bytes, default 0): see flushCopyCount() in
+        // hiptensor_bench_utils.hpp. Only one of the two is set.
+        uint64_t flushBatchCount();
+        uint64_t flushMemorySize();
+        void     setFlush(uint64_t batchCount, uint64_t memorySize);
+
+        // Plan cache file (--plan_cache_file, default none): see readPlanCache() and
+        // writePlanCache() in hiptensor_bench_utils.hpp.
+        std::string const& planCacheFile();
+        void               setPlanCacheFile(std::string const& fileName);
     }
 }

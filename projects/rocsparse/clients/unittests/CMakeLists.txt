@@ -168,6 +168,7 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   unit_test_host_auxiliary.cpp
   unit_test_host_info.cpp
   unit_test_host_generic.cpp
+  unit_test_host_generic_shapes.cpp
   unit_test_host_reordering.cpp
   unit_test_internal_collectives_blockreduce.cpp
   unit_test_internal_collectives_warpreduce.cpp

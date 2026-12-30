@@ -541,7 +541,7 @@ def test_a_rap_kernel_never_reaches_the_tail_loop_emitter(
     through would otherwise surface as a pool overflow, or as a kernel computing
     from the wrong registers.
     """
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
     import rocisa
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
@@ -554,7 +554,7 @@ def test_a_rap_kernel_never_reaches_the_tail_loop_emitter(
     with preserve_rocisa_kernel_state():
         (kernel,) = generateKernelObjectsFromSolutions([sol])
         ri = rocisa.rocIsa.getInstance()
-        ri.init(tuple(kernel["ISA"]), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+        ri.init(tuple(kernel["ISA"]), cxx_compiler())
         ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
         kernel.duplicate = False
         kernel["BaseName"] = getKernelFileBase(False, kernel)
@@ -798,7 +798,7 @@ def _kernelSource(sol, assembler):
     included: the writer refuses that before the CFG builder, which would abort
     the whole test process instead.
     """
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
     import rocisa
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
@@ -808,7 +808,7 @@ def _kernelSource(sol, assembler):
     with preserve_rocisa_kernel_state():
         (kernel,) = generateKernelObjectsFromSolutions([sol])
         ri = rocisa.rocIsa.getInstance()
-        ri.init(tuple(kernel["ISA"]), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+        ri.init(tuple(kernel["ISA"]), cxx_compiler())
         ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
         kernel.duplicate = False
         kernel["BaseName"] = getKernelFileBase(False, kernel)

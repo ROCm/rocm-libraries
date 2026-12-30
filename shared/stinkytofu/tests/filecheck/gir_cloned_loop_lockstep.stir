@@ -1,0 +1,61 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFencePlacementPass --StinkyBuildImplicitDependencyPass --StinkyWaitCntInsertionPass=girFrameWaits --print-output
+#
+# A wave-specialized cloned rotating loop (dispatch -> coin1 / coin0 -> exit, mirroring
+# WmmaHiPrecPhase with a 3-buffer ring). Both clones realize the same GIR anchor and generation,
+# keep identical memory-op sequences with opposite-step non-memory VALU, and pass barrier lockstep
+# and per-wave frame waitcnt insertion.
+#
+# CHECK-LABEL: @gir_cloned_loop_lockstep
+# CHECK: ^loop_coin1:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(1)
+# CHECK-NEXT: LDS0 = "st.s_barrier_signal"(-1, LDS0)
+# CHECK-NEXT: LDS0 = "st.s_barrier_wait"(-1, LDS0)
+# CHECK-NEXT: v[0:1] = "st.ds_load_b64"(v10, LDS0)
+# CHECK-NEXT: v30 = "st.v_xor_b32"(v30, v31)
+# CHECK-NEXT: "st.s_wait_dscnt"(1)
+# CHECK-NEXT: LDS2 = "st.s_barrier_signal"(-1, LDS2)
+# CHECK-NEXT: LDS2 = "st.s_barrier_wait"(-1, LDS2)
+# CHECK-NEXT: LDS2 = "st.tensor_load_to_lds"
+# CHECK: ^loop_coin0:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(1)
+# CHECK-NEXT: LDS0 = "st.s_barrier_signal"(-1, LDS0)
+# CHECK-NEXT: LDS0 = "st.s_barrier_wait"(-1, LDS0)
+# CHECK-NEXT: v[0:1] = "st.ds_load_b64"(v10, LDS0)
+# CHECK-NEXT: "st.s_wait_dscnt"(1)
+# CHECK-NEXT: LDS2 = "st.s_barrier_signal"(-1, LDS2)
+# CHECK-NEXT: LDS2 = "st.s_barrier_wait"(-1, LDS2)
+# CHECK-NEXT: LDS2 = "st.tensor_load_to_lds"
+# CHECK-NEXT: v30 = "st.v_xor_b32"(v30, v31)
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+
+gen 0  ring=3 entry=0
+incoming  dst=3 src=0 gen=0 value=0
+incoming  dst=3 src=3 gen=0 value=1 relative=1
+}
+
+st.func @gir_cloned_loop_lockstep() {
+^prologue:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_abs = 0, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[4:7], s[10:17]) { mod.gir_action = { action = 1, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_abs = 1, access0_cross = 1 } }
+  "st.s_branch"("dispatch")
+  Successors: ^dispatch
+^dispatch:
+  "st.s_cbranch_scc1"("loop_coin0", SCC0)
+  Successors: ^loop_coin1, ^loop_coin0
+^loop_coin1:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 3, anchor = 3, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 0, access0_cross = 1 } }
+  v30 = "st.v_xor_b32"(v30, v31)
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 4, anchor = 3, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 2, access0_cross = 1 } }
+  "st.s_cbranch_scc1"("loop_coin1", SCC0)
+  Successors: ^loop_coin1, ^exit
+^loop_coin0:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 3, anchor = 3, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 0, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 4, anchor = 3, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 2, access0_cross = 1 } }
+  v30 = "st.v_xor_b32"(v30, v31)
+  "st.s_cbranch_scc1"("loop_coin0", SCC0)
+  Successors: ^loop_coin0, ^exit
+^exit:
+  v[2:3] = "st.ds_load_b64"(v12) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 5, anchor = 5, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 0, access0_cross = 1 } }
+}

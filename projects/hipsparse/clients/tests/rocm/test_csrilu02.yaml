@@ -33,11 +33,6 @@ Known bugs:
     filename: shipsec1
 
 Tests:
-- name: csrilu02_bad_arg
-  category: pre_checkin
-  function: csric02_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrilu02
   category: quick
   function: csrilu02

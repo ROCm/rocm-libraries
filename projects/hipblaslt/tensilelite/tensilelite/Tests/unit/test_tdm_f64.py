@@ -15,7 +15,7 @@ Two layers are covered:
    must follow the global layout (TDM cannot transpose), and FP64 TileMajor
    operands must *not* require LDSTrInst (that rule is for <=2-byte types).
    These build real gfx1251 capability maps and skip if ``amdclang++`` cannot
-   target gfx1251.
+   target gfx1251 or assemble its TDM and f64 WMMA instructions.
 """
 
 import copy
@@ -78,6 +78,8 @@ def gfx1251_iim():
         pytest.skip(f"amdclang++ in this environment does not support {_GFX}")
     if not iim[isa].asmCaps.get("HasTDM", False):
         pytest.skip(f"assembler reports no TDM support for {_GFX}")
+    if not iim[isa].asmCaps.get("HasWMMA_V3_f64", False):
+        pytest.skip(f"assembler reports no f64 WMMA for {_GFX}")
     return iim
 
 

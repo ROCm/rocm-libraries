@@ -24,9 +24,8 @@ test_r4_multisum_char.py (direct-driver style, pure-assert, no snapshots).
 Target ranges for measurement: 170-233, 388-461, 442-588.
 """
 
-import shutil
-
 import pytest
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -40,7 +39,7 @@ def _init_rocisa_gfx942():
     import rocisa
 
     ri = rocisa.rocIsa.getInstance()
-    asmpath = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+    asmpath = cxx_compiler()
     ri.init((9, 4, 2), asmpath)
     ri.setKernel((9, 4, 2), 64)
     return ri

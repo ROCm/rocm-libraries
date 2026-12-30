@@ -26,9 +26,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -37,6 +39,7 @@
 #include "unit_test_reference.hpp"
 #include "unit_test_types.hpp"
 
+#include "base/host/host_io.hpp"
 #include "solvers/preconditioners/preconditioner.hpp"
 #include "utils/allocate_free.hpp"
 
@@ -1933,6 +1936,171 @@ namespace
 // HostMatrixCSR itself: Check, which only the host implements, and host paths
 // that the accelerator does not share
 TYPED_TEST_SUITE(host_matrix_csr, HostOnly<RealTypes>, TypedName);
+
+TEST(binary_csr, offset_width_includes_the_largest_32_bit_nnz)
+{
+    const int64_t max = std::numeric_limits<int>::max();
+    EXPECT_TRUE(rocalution::binary_csr_uses_32_bit_offsets(max));
+    EXPECT_FALSE(rocalution::binary_csr_uses_32_bit_offsets(max + 1));
+}
+
+TEST(binary_csr, row_count_leaves_room_for_the_final_offset)
+{
+    const int64_t max = std::numeric_limits<int>::max();
+    EXPECT_TRUE(rocalution::valid_binary_csr_sizes(max - 1, max, 0));
+    EXPECT_FALSE(rocalution::valid_binary_csr_sizes(max, 1, 0));
+    EXPECT_FALSE(rocalution::valid_binary_csr_sizes(max, 1, 1));
+}
+
+TEST(binary_csr, rejected_write_preserves_existing_file)
+{
+    const std::string file = temp_file("csr");
+    const Csr<double> ref  = general<double>(4);
+    ASSERT_TRUE(ref.host_csr()->WriteFileCSR(file));
+
+    // An unsupported column count exercises the same check without a huge row array.
+    const int64_t cols = int64_t{std::numeric_limits<int>::max()} + 1;
+    EXPECT_FALSE(rocalution::write_matrix_csr(ref.n,
+                                              cols,
+                                              ref.nnz(),
+                                              ref.row_offset.data(),
+                                              ref.col.data(),
+                                              ref.val.data(),
+                                              file.c_str()));
+
+    HostMatrixCSR<double> A(descriptor());
+    const bool            read = A.ReadFileCSR(file);
+    std::remove(file.c_str());
+    ASSERT_TRUE(read);
+    expect_csr_eq(A, ref, false);
+}
+
+TEST(binary_csr, round_trips_matrices_without_entries)
+{
+    const std::string file = temp_file("csr");
+    for(const auto& ref : {without_entries<double>(0, 0), without_entries<double>(3, 2)})
+    {
+        SCOPED_TRACE(testing::Message() << ref.n << " x " << ref.m);
+        ASSERT_IN_LOOP(ref.host_csr()->WriteFileCSR(file));
+        HostMatrixCSR<double> A(descriptor());
+        const bool            read = A.ReadFileCSR(file);
+        std::remove(file.c_str());
+        ASSERT_IN_LOOP(read);
+        expect_csr_eq(A, ref, false);
+    }
+}
+
+TYPED_TEST(host_matrix_csr, reads_binary_csr_files_from_before_version_3)
+{
+    using T = typename TypeParam::value_type;
+
+    // A rectangular matrix with an empty middle row. The current writer uses 64-bit sizes.
+    const std::string file      = temp_file("csr");
+    const int         header[]  = {20000, 3, 4, 3};
+    const int         offsets[] = {0, 1, 1, 3};
+    const int         columns[] = {1, 0, 3};
+    const double      values[]  = {2.5, -1, 4};
+    std::ofstream     out(file, std::ios::binary);
+    out << "#rocALUTION binary csr file\n";
+    out.write(reinterpret_cast<const char*>(header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(offsets), sizeof(offsets));
+    out.write(reinterpret_cast<const char*>(columns), sizeof(columns));
+    out.write(reinterpret_cast<const char*>(values), sizeof(values));
+    out.close();
+    ASSERT_TRUE(out);
+
+    HostMatrixCSR<T> A(descriptor());
+    const bool       read = A.ReadFileCSR(file);
+    std::remove(file.c_str());
+    ASSERT_TRUE(read);
+    expect_csr_eq(A, from_dense<T>(3, 4, {0, 2.5, 0, 0, 0, 0, 0, 0, -1, 0, 0, 4}), false);
+}
+
+TEST(binary_csr, rejects_invalid_sizes_before_reading_offsets)
+{
+    const std::string file = temp_file("csr");
+    const Csr<double> ref  = general<double>(4);
+    auto              A    = ref.host_csr();
+
+    auto reject = [&](int version, auto rows, decltype(rows) cols, decltype(rows) nnz) {
+        SCOPED_TRACE(testing::Message() << version << ": " << rows << " x " << cols << ", " << nnz);
+        const decltype(rows) sizes[] = {rows, cols, nnz};
+        std::ofstream        out(file, std::ios::binary);
+        out << "#rocALUTION binary csr file\n";
+        out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+        out.write(reinterpret_cast<const char*>(sizes), sizeof(sizes));
+        out.close();
+        ASSERT_TRUE(out);
+
+        const std::string log = logged([&] { EXPECT_FALSE(A->ReadFileCSR(file)); });
+        std::remove(file.c_str());
+        EXPECT_NE(log.find("invalid matrix sizes"), std::string::npos) << log;
+        expect_csr_eq(*A, ref, false);
+    };
+
+    const int max = std::numeric_limits<int>::max();
+    reject(20000, max, 1, 0);
+    reject(20000, -1, 1, 0);
+    reject(20000, 1, -1, 0);
+    reject(20000, 1, 1, -1);
+    reject(20000, 0, 1, 1);
+    reject(30000, int64_t{max}, 1, 0);
+    reject(30000, int64_t{1}, int64_t{max} + 1, 0);
+}
+
+TEST(binary_csr, rejects_incomplete_64_bit_sizes_before_reading_offsets)
+{
+    const std::string file    = temp_file("csr");
+    const int         version = 30000;
+    const int64_t     sizes[] = {3, 2}; // Missing nnz.
+    std::ofstream     out(file, std::ios::binary);
+    out << "#rocALUTION binary csr file\n";
+    out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+    out.write(reinterpret_cast<const char*>(sizes), sizeof(sizes));
+    out.close();
+    ASSERT_TRUE(out);
+
+    const Csr<double> ref = general<double>(4);
+    auto              A   = ref.host_csr();
+    const std::string log = logged([&] { EXPECT_FALSE(A->ReadFileCSR(file)); });
+    std::remove(file.c_str());
+    EXPECT_NE(log.find("invalid matrix sizes"), std::string::npos) << log;
+    expect_csr_eq(*A, ref, false);
+}
+
+TEST(binary_csr, truncated_legacy_files_leave_the_matrix_unchanged)
+{
+    const std::string file = temp_file("csr");
+    const Csr<double> ref  = general<double>(4);
+    auto              A    = ref.host_csr();
+
+    // Version, sizes, offsets and column. Stop before each field or omit the value.
+    const int data[] = {20000, 1, 1, 1, 0, 1, 0};
+    for(size_t count = 0; count <= std::size(data); ++count)
+    {
+        SCOPED_TRACE(count);
+        std::ofstream out(file, std::ios::binary);
+        out << "#rocALUTION binary csr file\n";
+        out.write(reinterpret_cast<const char*>(data), count * sizeof(int));
+        out.close();
+        ASSERT_IN_LOOP(out);
+
+        EXPECT_FALSE(A->ReadFileCSR(file));
+        expect_csr_eq(*A, ref, false);
+
+        // Exercise both offset and value conversion even in a 32-bit PtrType build.
+        int64_t  rows, cols, nnz;
+        int64_t* offsets = nullptr;
+        int*     columns = nullptr;
+        float*   values  = nullptr;
+        EXPECT_FALSE(rocalution::read_matrix_csr(
+            rows, cols, nnz, &offsets, &columns, &values, file.c_str()));
+        std::remove(file.c_str());
+        EXPECT_EQ(offsets, nullptr);
+        EXPECT_EQ(columns, nullptr);
+        EXPECT_EQ(values, nullptr);
+    }
+}
 
 TYPED_TEST(host_matrix_csr, check_accepts_valid_and_unsorted_matrices)
 {
