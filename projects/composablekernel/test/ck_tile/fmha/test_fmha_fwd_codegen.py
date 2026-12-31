@@ -8161,9 +8161,15 @@ class TestGfx125CustomTune(unittest.TestCase):
 
     def test_a_tile_naming_its_owner_reaches_pingpong(self):
         # A custom-tune tile that names no owner ("F_pipeline_tag") pairs with the pipelines
-        # that have no tile list; gfx125 bf16 d256 has only qr_tdm_pingpong.
+        # that have no tile list; gfx125 bf16 d256 has only qr_tdm_pingpong, so such a tile is
+        # an error there, as a tag of no pipeline is.
         # (_TILE's warps along both unrolls are 1.)
-        self.assertEqual(self.custom_tune_kernels(), [])
+        for tag in (None, "qr_tdm_pingpng", "qr_tdm_sched"):
+            with (
+                self.subTest(tag=tag),
+                self.assertRaisesRegex(ValueError, "no gfx125 pipeline takes the bf16"),
+            ):
+                self.custom_tune_kernels(F_pipeline_tag=tag)
         kernels = self.custom_tune_kernels(F_pipeline_tag="qr_tdm_pingpong")
         self.assertEqual({k.F_pipeline.tag for k in kernels}, {"qr_tdm_pingpong"})
         self.assertEqual(

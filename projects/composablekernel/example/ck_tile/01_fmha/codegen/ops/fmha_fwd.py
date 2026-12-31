@@ -3722,6 +3722,28 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             for candidate in cls._QR_TDM_SCHED_TILES.get((hdim, tile.F_bn1), ())
         )
 
+    @classmethod
+    def check_custom_tile_owner(
+        cls, dtype: str, hdims: Tuple[int, int], tile: FmhaFwdTileSize
+    ) -> None:
+        """Raise on a custom-tune tile that no pipeline takes (see check_tile_owner)."""
+        if tile.F_pipeline_tag in cls._PIPELINES_WITH_OWN_TILES:
+            return
+        if tile.F_pipeline_tag is None and (
+            dtype not in cls._DT_FP16_BF16
+            or (
+                hdims[1] == tile.F_bn1
+                and cls.is_tile_supported_by_qr_tdm_sched(tile, hdims[0])
+            )
+        ):
+            return
+        raise ValueError(
+            f"[CustomTuneFactory] no {cls.arch.name} pipeline takes the {dtype} tile "
+            f"{tile.name} at {hdims} with F_pipeline_tag {tile.F_pipeline_tag!r}: the tag must "
+            f"be one of {cls._PIPELINES_WITH_OWN_TILES}, or left out on an fp8 / mxfp8 tile and "
+            "on qr_tdm_sched's own fp16/bf16 tiles"
+        )
+
     # bm0=64 tile for BLOCKSCALE only: no other qscale's kernel reads block_scale_size_q.
     _QR_TDM_FP8_Q64_EXPR = "a.block_scale_size_q > 0 && a.block_scale_size_q % 128 != 0"
 
@@ -4454,7 +4476,8 @@ class CustomFactory(KernelComponentFactoryGfx9, CompatibilityRuleFactoryGfx9):
 # }
 # A tile may name the pipeline that owns it, "F_pipeline_tag": "qr_tdm_pingpong": an owned
 # tile pairs with that pipeline only, an unowned one with the pipelines that have no tile
-# list (check_tile_owner; on gfx125 fp16/bf16 that leaves only qr_tdm_sched's tiles).
+# list (check_tile_owner; on gfx125 fp16/bf16 that leaves only qr_tdm_sched's tiles, any
+# other unowned tile there is an error).
 # qr_tdm_sched leaves qr_tdm_pingpong its prefill range and the queries under 128 rows
 # (gfx125_qr_tdm_pingpong_prefill_range): a file with only qr_tdm_sched's tiles has no
 # kernel for such calls, so give it a qr_tdm_pingpong tile as well. Bias, dropout, soft
@@ -4624,6 +4647,18 @@ def _build_custom_tune_factory(cfg: dict):
     base = _tune_config_pick_base(target)
 
     tiles_by_dtype = _parse_tune_config_tiles(cfg.get("tiles", {}))
+    check_owner = getattr(base, "check_custom_tile_owner", None)
+    for dtype, by_hdims in tiles_by_dtype.items():
+        for hdims, tiles in by_hdims.items():
+            for tile in tiles:
+                check_tile_k_warps(tile)
+                if check_owner is not None:
+                    check_owner(dtype, hdims, tile)
+                elif tile.F_pipeline_tag is not None:
+                    raise ValueError(
+                        f"[CustomTuneFactory] tile F_pipeline_tag '{tile.F_pipeline_tag}': "
+                        f"{base.arch.name} has no pipeline with tiles of its own"
+                    )
     dtypes_whitelist = tuple(cfg.get("dtypes", ()))
     extra_rule = _make_tune_filter_rule(
         cfg.get("filters", {}), normalize_batch_skip=base.arch.name == "gfx125"
