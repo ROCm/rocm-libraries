@@ -43,7 +43,7 @@
 #ifndef HIPTENSOR_BACKENDS_KE_DEVICE_KE_MMA_HPP
 #define HIPTENSOR_BACKENDS_KE_DEVICE_KE_MMA_HPP
 
-#include <hip/hip_runtime.h>
+#include "ke_rtc.hpp"
 
 #include "ke_types.hpp"
 

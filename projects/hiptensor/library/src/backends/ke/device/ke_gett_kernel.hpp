@@ -32,9 +32,9 @@
 #ifndef HIPTENSOR_BACKENDS_KE_DEVICE_KE_GETT_KERNEL_HPP
 #define HIPTENSOR_BACKENDS_KE_DEVICE_KE_GETT_KERNEL_HPP
 
-#include <hip/hip_runtime.h>
+#include "ke_rtc.hpp"
 
-#include "../ke_gett.hpp"
+#include "../ke_args.hpp"
 #include "ke_mma.hpp"
 #include "ke_ops.hpp"
 #include "ke_types.hpp"
@@ -221,7 +221,7 @@ namespace hiptensor
                                                   Slice<Parts, Acc>& sA,
                                                   Slice<Parts, Acc>& sB)
             {
-                using Index   = typename std::conditional<Idx64, uint64_t, uint32_t>::type;
+                using Index   = conditional_t<Idx64, uint64_t, uint32_t>;
                 int const tid = static_cast<int>(threadIdx.x);
                 // A's slice: kGettBM x kGettBK elements, along M or along K
                 for(int e = tid; e < kGettBM * kGettBK; e += kGettBlock)
@@ -278,7 +278,7 @@ namespace hiptensor
                                                         Acc     re,
                                                         Acc     im)
             {
-                using Index = typename std::conditional<Idx64, uint64_t, uint32_t>::type;
+                using Index = conditional_t<Idx64, uint64_t, uint32_t>;
                 if(gm >= args.nM || gn >= args.nN)
                 {
                     return;
@@ -499,8 +499,7 @@ namespace hiptensor
             }
             else
             {
-                gett::fmaBody<std::conditional_t<Kind == mma::F64, double, float>, false, Idx64>(
-                    args);
+                gett::fmaBody<conditional_t<Kind == mma::F64, double, float>, false, Idx64>(args);
             }
         }
     } // namespace ke

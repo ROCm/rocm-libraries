@@ -35,9 +35,9 @@
 #ifndef HIPTENSOR_BACKENDS_KE_DEVICE_KE_GEMM_KERNEL_HPP
 #define HIPTENSOR_BACKENDS_KE_DEVICE_KE_GEMM_KERNEL_HPP
 
-#include <hip/hip_runtime.h>
+#include "ke_rtc.hpp"
 
-#include "../ke_gemm.hpp"
+#include "../ke_args.hpp"
 #include "ke_gett_kernel.hpp"
 #include "ke_mma.hpp"
 

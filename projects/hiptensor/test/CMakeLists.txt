@@ -814,6 +814,11 @@ if(HIPTENSOR_ENABLE_KE_BACKEND)
     file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"ke_backend_test quick\" \"../ke_backend_test\")\n")
     file(APPEND "${INSTALL_TEST_FILE}"
          "set_tests_properties(\"ke_backend_test quick\" PROPERTIES SKIP_REGULAR_EXPRESSION \"unsupported host device\")\n")
+    if(HIPTENSOR_ENABLE_KE_JIT)
+        file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"ke_jit_test quick\" \"../ke_jit_test\")\n")
+        file(APPEND "${INSTALL_TEST_FILE}"
+             "set_tests_properties(\"ke_jit_test quick\" PROPERTIES SKIP_REGULAR_EXPRESSION \"unsupported host device\")\n")
+    endif()
 endif()
 
 # rocKE tests, emitted once under quick like the host tests. They are skipped only on an
