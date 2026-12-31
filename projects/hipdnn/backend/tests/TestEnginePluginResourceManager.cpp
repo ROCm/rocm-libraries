@@ -2496,7 +2496,7 @@ private:
 TEST(TestEnginePluginResourceManager, ConcurrentFirstEngineQueriesAgree)
 {
     constexpr int THREAD_COUNT = 8;
-    constexpr int ROUNDS = 20;
+    constexpr int ROUNDS = 200;
 
     for(int round = 0; round < ROUNDS; ++round)
     {
