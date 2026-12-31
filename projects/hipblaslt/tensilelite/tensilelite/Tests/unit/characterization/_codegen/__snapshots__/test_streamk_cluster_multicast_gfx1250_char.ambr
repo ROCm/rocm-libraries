@@ -2,35 +2,35 @@
 # name: test_streamk_cluster_multicast_gfx1250_golden[pgr1_cs2_ck2]
   list([
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg1JkKXdJIAZwPMphWQqrI9CI8VBXjkRqIvDWy4cA4RgQ=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg1S6TYeh_vkq02_k2OYwY00S-ZlCq2bW9jWdenEA_Er8=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg2UpQ6OUC0KH1tGnKFpPnGz5e45eLYKmlA2s2KQxQlNo=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgFxo9rdlkUb5uhck_SdViJh-8r-ZvpqcaJ1wV-MxbEkc=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg9C-ECHWLob6zPBnin2LsAOiap5DNxTQMUUBUcRISt1w=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg_lg14dToQeHPTj-QACiQZXUDH2RCMAhf1AnSLCHU9aU=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgNF4CmRkUNdSqu__tg8_EeA8_vEX0yU5d_mshwu7D7sA=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgaUdVstvzFYzK3sfDccWveW-ibv0C1h8DAmZJo1PuLk0=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgUW2TF1Ui8-fEcz8afPV6jJR-91uAP4MjcaqjSSHe9F0=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgmVLYoKRN-hZb5TEzjDvg_Kgr-ww7Z4b6utwmRkqLIss=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArggu9Jef-kVhDFxaB_HDsnngwxp1VqM85VpiOtLnx-jG4=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgq9uIfTQWwR5S1G0PIJddVBD-AIhZlcsUJQ4t9VoEg8E=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgqUdHNLFTAI1u6HLC2CJbZTYZdM5syAumUM-ihfSX128=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArguFm2EGVyAK6954hiief2JcUkuxOTZ_swoTKX3InG2j0=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgvAtFuRAmmkB5ur3LFpcv-spVQxBpIy2g7PHotzaXcz4=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgwxxHGbjWm5muY8sX2XPlCti2ZXS8qgILEsp1enhREPs=',
       'err': 0,
     }),
   ])
@@ -38,35 +38,35 @@
 # name: test_streamk_cluster_multicast_gfx1250_golden[pgr1_cs4_ck1]
   list([
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg6TAWDhAdDFXVXh7XdSk7H95A5jWprJN8egO4GVfGg7M=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg46_acsWPghnf3-TaZYRRctR90KLXxWR95CcWUP9LlHQ=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgE8Fhwlflo1K6Nn1Y_nsqK5xWJLSqPaE9onN_9Z2s80s=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgHz7arm5FE-GfprgNZ2bIwnrKmb1Be2958j6Xpdb3zI4=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgLYIsicmqz6LPcCUHgabIXelBB6Bi7SURXnAcjA4zYew=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgJhmzh1ARqfU2PejbIYKaYKQUwOhIjRD7VZDE3-ysFBU=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgLv1UtF40uDL4uLiEq28BQHRcQigrFwc0uOJJBCTG-gQ=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgMB6E2geH2qGkRjRTVTv4vcxAwS-vm9br1ynSsrR6bQo=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgW6_U5V4alBTKqfiAJ6SVKs0BK9em7FsbV50sZVGtMZg=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg_hJadJiphLMttyJcIm3IqfPCe_NwnxJGNLcx5YFK0xk=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgWY2w60HI66hrW9_D7pPhkutbnymflWkfhSFjbpjLwaM=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgdzx8ebEu7YMHK_rn4ktV-5Ska0Tru84sWpafbFle2HI=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgWi2zJu94xfpJzIocp4lincU846iS9c9QiDZfYunmMvE=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgnyQVGn_9Ysk94RcAMTNuOor4EHyv7Eji9osKWhqoTd0=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgb9JHemO1sY9YNvr5Q0iQx06qNt8lab1FDhdLjOTe8No=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgshwEnsff6zyUGwAd7tW9ZWXrCTY2zqeDHCnPuwgWxEo=',
       'err': 0,
     }),
   ])
@@ -74,35 +74,35 @@
 # name: test_streamk_cluster_multicast_gfx1250_golden[pgr2_cs2_ck2]
   list([
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg027Dlnl-PC_SSHapLyv64gHIH-w9xYRwNs7lgQ9pJh8=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg0fkFRnsemM1kKNy7_u05Th7UXBKQg_6NunEPvRZOG_E=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg3AC7Whqgb6txuJ5truq8qhctG3swCQwCRIeG_t02sW0=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg4IobsAjvBAvU2zzmWWJr5PT61xS2rSxtHwPlHY52zew=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg6qdRtpHsUV7wX9URbBvLY0nH9IKiCOuoqU_B4IPVwKU=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg5ilOqlw6_-UXKmdcQLSlJznhDdTDkS33lcPTTzftZrM=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgDKhjMRcxZ8UMgMpRXSjKokXApPm9cB2CU52VFtHCJFo=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgGzIzaAEZWruyEUiyn5YYslVdzzsTmRJh6n_QuRY7yBY=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgIJ-JOVH7xb3YSIqLfsqMPyFmBDe349qnmlPN0Oq5ufk=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgP7qShiDtmXvWv34zkS2I0lk5G8caxzQ1BhEt5GLxWrQ=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgTEXuDdgadWDfvM7qiRso-8m1Wx8gz9hXozR8ielxyGw=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgPNbQa-r1m0UQkyefYJDi-4Nwi5GsCI3dxoKeS9hIncA=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgrnFskp_ah8MvORTSatUB9L1EW7T_QlDmbV2pcq5yPDw=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgrVrcaIvHhvO6-FZFlALFzMSDArG-98xxyOtH1aq1gx8=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgvyYLngwgpvBwctPS8d1E7wDaFbLIPHJoRvaYGF_X1YM=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArguQ317ee2ScRoLtXpy4-oi0L-m4XillwimKi1G3iQWzs=',
       'err': 0,
     }),
   ])
@@ -110,35 +110,35 @@
 # name: test_streamk_cluster_multicast_gfx1250_golden[pgr2_cs4_ck1]
   list([
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgAiv0XAj-TVkJj1ZDLfs68ay56TcXwQAVgtvorXQcCDs=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg-O8e4gW4t1Zhlqy4EfeDmEgPHaAdeuc_ijnR0wLEN6o=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgIrkfyUBqDKEYizaf15NDpI0JsVaaUA4gOObIX96PG-M=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg5RJEL-Z9-TaYhHqLjmW3KXov25hyeRjtpXFGbEOPHV0=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgKDaIU-Bwf7VkmdZQ6FDuBtv8laf1IXerbJV1ChEPhhE=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgEhYnphXtq4d5Q0L1clZUQpyAoFIP_GMRaDl6IMqFohc=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgaLAcsECCh1OVGQJDo677GEzA6ZR2RtPRMb4ZX_DNGYY=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgK3aOS0igFbsXQymC3r_bUOf1elYReco1sCz15P9fV38=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgankgoQwV2d24POEvevpyUPLclWmTli9lXSrvjLWOSQA=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgavVZ00YeDpZEYdPsJcmCqf62ovyG_rFVrLH8CaWN-0c=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgjGRBhtRlaToXH1B_om9PibxjMKuj4eIrsqsv759fIWk=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgxbKWHFWvAyhf1V50xmX7pSjNHEqdIHAf9JPWH4EKXj8=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgkeAlcIqsVy6SrK2jDeTAsyZGIMG0qKOZR6SqMmJ9PEU=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgxcHjH1xgUKRBJl0tPG31Z_B7uUQS0mhWxbCvkREvE0A=',
       'err': 0,
     }),
     dict({
-      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArglO-WAtyxaBAjEWgmJLRwqGIBea_Wng0vfYqUGXBCL28=',
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgzeCpYwD5iOhj0-h2X9oJP9KLD8q_cSOkIae1NIN6PWY=',
       'err': 0,
     }),
   ])

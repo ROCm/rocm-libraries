@@ -1138,7 +1138,7 @@ def test_contiguous_a_widths_follow_padding_constraints(derive, tile, width, sou
     assert sol["LdsBlockSizePerPadA"] == block
     assert sol["Valid"], out
     assert sol["_WaveTileContiguousA"] is True
-    assert sol["StoreVectorWidth"] == (read_width if source_swap else 8)
+    assert sol["StoreVectorWidth"] == (read_width if source_swap else 4)
     assert not sol.get("_TDMIterateModeA", False)
     if mx:
         assert sol["VectorWidthMXSA"] == expected_width
@@ -1249,7 +1249,8 @@ def test_contiguous_a_vector_width_resolves_padding_and_iterate(
         return
     assert sol["Valid"], out
     assert sol["1LDSBuffer"] == 0
-    assert sol["StoreVectorWidth"] == (4 if source_swap else 8)
+    # SourceSwap uses VectorWidthA. The other layout fits four fp32 elements in 16 bytes.
+    assert sol["StoreVectorWidth"] == 4
     assert sol["TDMIterateMode"] == expected_mode
     assert bool(sol.get("_TDMIterateModeA")) == bool(expected_mode & 1)
     assert bool(sol.get("_TDMIterateModeB")) == bool(expected_mode & 2)
@@ -1832,7 +1833,7 @@ def test_contiguous_a_mx_selects_scale_layout_and_preserves_b_rotate(derive, til
         _check_split_mxsa_addresses(rotated)
     assert offsets["pairedUsedBytes"] <= rotated["LdsNumBytes"] <= rotated["MaxLDS"]
     expected_width = (2 if tile == 6 else 1) if width == -1 else width
-    expected_store = expected_width if source_swap else 8
+    expected_store = expected_width if source_swap else 4
     assert rotated["StoreVectorWidth"] == expected_store
     # VW2 A scales pack neighboring rows; B keeps its VWB4 scale group.
     from tensilelite.Components.LocalRead import LocalReadMFMA

@@ -745,3 +745,11 @@ YAML layout conversion and validation still use the same base shapes.
 **Defect:** [`AIHPBLAS-4298`](https://amd.atlassian.net/browse/AIHPBLAS-4298)
 
 **Decision:** Fixed `ExpressionEvaluator`'s `BoolOp` handling to consider all operands in order with short-circuiting so `TensileBenchmarkCluster --results-only` constructs with `(False, False, True)`. Replaced `test_results_only_raises_due_to_boolop_bug` with `test_results_only_steps`, plus a companion test confirming all-`False` workflow steps still fail the constraint.
+
+## D55 — Record automatic store widths and tile-selection logic
+
+**ADR:** [0044](adr/0044-record-auto-store-width-and-tile-selection.md)
+
+Update the kernel names affected by the 16-byte limit on automatic stores
+with SourceSwap off. Record the same three ISA fields for tile-selection
+and regular solutions.

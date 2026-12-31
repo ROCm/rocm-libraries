@@ -244,52 +244,35 @@ def _dataUnits(bpe):
 
 
 def tdmStoreLdsPads(state):
-  """The pads, in elements of D, that Solution may give the staged D tile as _TDMStoreLdsPad, best first. The pad is
-  fixed at codegen and no parameter sets it: Solution gives every TDMStoreInst kernel the first pad and steps down the
-  list while the padded tile alone takes the kernel past MaxLDS, so the pad never rejects a kernel that fits without
-  one. The pad rows lie outside the tensor: the TDM store drops them and the C load fills them with zeros.
+  """Return column pads in D elements, largest first, for the final vector widths.
 
-  The LDS has 64 banks of 4 bytes, so a staging store serializes on the lanes that write different dwords of one bank.
-  A pad of P bytes per column moves column c of the staged tile by c * P bytes. The unpadded pitch, MacroTile0 * bpe
-  bytes, is normally a multiple of the 256 bytes the banks span, so without a pad every staged column starts in the
-  same bank and only the pad decides which banks the lanes of a store reach.
+  Without SourceSwap, adjacent lanes stage columns VectorWidthB apart.
+  For matrix instructions at widths 1 and 2, spread 16 bytes over those
+  columns when the unpadded lane distance is a multiple of 32 bytes. A
+  distance of 16 modulo 32 already gives the desired bank spacing. At
+  widths 4 and 8, keep the 8-byte pad. Distributing 16 bytes would give
+  a 4- or 2-byte pad and reduce column alignment.
 
-  Without SourceSwap the 16 lanes of a half-wave stage 16 columns, VectorWidthB columns apart, each lane writing rows of
-  its output vector, and the other half-wave stages the next eight rows of the same columns. Neighbouring lanes are then
-  VectorWidthB * P bytes apart, and when each lane stages its vector in 16-byte stores, StoreVectorWidth * bpe of 16
-  or more, those stores cover the banks without overlap only when that distance is an odd multiple of 16 bytes; a
-  wider vector takes several 16-byte stores, each at the same lane spacing. At an odd VectorWidthB a pad of 16 bytes
-  does this, provided MacroTile0 * bpe is a multiple of 32 bytes, which holds for every MacroTile0 a multiple of 16
-  with D of 2 bytes or more; it also keeps every column 16-byte aligned. Narrower stores keep 8 bytes: at an odd
-  VectorWidthB the stores of a half-wave already reach separate banks with 8 bytes. At an even VectorWidthB the pad is
-  8 bytes: at a VectorWidthB of 2 the distance is 16 bytes, and above it at most VectorWidthB / 2 lanes share a bank.
-  A pad below 8 bytes would separate those lanes but leaves the 16-byte stores of odd columns only 4-byte aligned, so
-  it is only the fallback while 8 bytes do not fit. An element of 8 bytes or more pads by whole elements.
+  The descriptor counts whole elements. Solution tries smaller pads when
+  the preferred pitch would exceed the LDS budget. With SourceSwap, lanes
+  stage consecutive rows of the same column and the pitch stays unpadded.
 
-  With SourceSwap the 16 lanes of a half-wave stage consecutive rows of one column, so no pitch puts two of them in one
-  bank, and the two half-waves stage columns 8 * VectorWidthB apart, which start in the same bank without a pad, so a
-  staging store serializes at most two ways. A pad of 4 bytes would separate the half-waves, but it lengthens every
-  column the TDM store reads and leaves the columns only 4-byte aligned, which costs more than the two-way
-  serialization saves, so with SourceSwap the pad is 0, as it is without TDMStoreInst.
-
-  Every pad is a whole number of DWORDs, and a pad that would take tile_dim0 past 16 bits is left out. A pad whose
-  bytes are not a multiple of the widest DS access of a staged vector, min(its bytes, 16), leaves that access below its
-  native alignment: the pad of 8 bytes leaves the 16-byte staging stores of odd columns 8-byte aligned, and its 4-byte
-  fallback 4-byte aligned. That is correct only in the UNALIGNED SH_MEM_CONFIG.alignment_mode, which the KFD sets for
-  the queues it creates, since the other modes clear the low address bits."""
-  if not state["TDMStoreInst"]:
+  A 16-byte DS access at an 8- or 4-byte aligned column relies on the
+  UNALIGNED mode KFD sets for the queue.
+  """
+  if not state["TDMStoreInst"] or state["SourceSwap"]:
     return [0]
   bpe = int(state["ProblemType"]["DestDataType"].numBytes())
-  units = _dataUnits(bpe)
+  mt0 = state["MacroTile0"]
   vwb = state["VectorWidthB"]
-  if state["SourceSwap"]:
-    padBytes = []
-  else:
-    oddVwb = state["EnableMatrixInstruction"] and vwb % 2 == 1 and state["MacroTile0"] * bpe % 32 == 0
-    store16 = state["StoreVectorWidth"] * bpe >= 16
-    padBytes = ([16] if oddVwb and store16 else []) + [8] + ([4] if bpe <= 4 else [])
-  pads = list(dict.fromkeys(max(1, b // bpe) for b in padBytes))
-  return [pad for pad in pads if (state["MacroTile0"] + pad) * units <= TDM_TILE_DIM_MAX] + [0]
+  padBytes = 8
+  if state["EnableMatrixInstruction"] and vwb in (1, 2):
+    if mt0 * bpe * vwb % 32:
+      return [0]
+    padBytes = 16 // vwb
+  units = _dataUnits(bpe)
+  pads = dict.fromkeys(max(1, b // bpe) for b in (padBytes, 8, 4))
+  return [pad for pad in pads if (mt0 + pad) * units <= TDM_TILE_DIM_MAX] + [0]
 
 
 def tdmStorePitch(kernel):

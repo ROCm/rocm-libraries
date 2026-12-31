@@ -270,16 +270,22 @@ def test_accepts_the_largest_padded_tile_the_descriptor_holds(overrides):
   assert tdmStoreRejectReason(_state(**overrides)) is None
 
 
-@pytest.mark.parametrize("dest, pads", [
-  ("b", [4, 2, 0]), ("h", [4, 2, 0]), ("s", [2, 1, 0]), ("i", [2, 1, 0]), ("f8", [8, 4, 0]), ("i8", [8, 4, 0]),
-  ("d", [1, 0]), ("c", [1, 0]), ("z", [1, 0]),
-])
-def test_pad_is_8_bytes_per_column_without_source_swap(dest, pads):
-  """Without SourceSwap the staged tile's columns get 8 bytes, or one element of 8 bytes or more, then 4 bytes and 0
-  while the padded tile does not fit the LDS; every pad is a whole number of DWORDs."""
+@pytest.mark.parametrize("vwb, padBytes", [(1, 16), (2, 8), (4, 8), (8, 8)])
+@pytest.mark.parametrize("dest", ["f8", "i8", "b", "h", "s", "i", "d", "c", "z"])
+def test_ss0_pad_uses_the_final_vector_width_b(dest, vwb, padBytes):
+  """Keep 8 bytes for VWB 4 and 8. Every pad is a whole number of D elements, including the LDS fallbacks."""
   bpe = int(DataType(dest).numBytes())
-  assert tdmStoreLdsPads(_state(DestDataType=DataType(dest), SourceSwap=False)) == pads
-  assert pads[0] * bpe == max(8, bpe) and all(pad * bpe % 4 == 0 for pad in pads)
+  for svw in (1, 16 // bpe):
+    state = _state(DestDataType=DataType(dest), SourceSwap=False, VectorWidthB=vwb, StoreVectorWidth=svw)
+    pads = tdmStoreLdsPads(state)
+    assert pads[0] * bpe == max(bpe, padBytes)
+    assert [p * bpe for p in pads[1:]] == [p for p in (8, 4) if bpe <= p < padBytes] + [0]
+
+
+def test_valu_keeps_the_8_byte_pad():
+  """The column spacing rule only applies to the matrix-instruction layout."""
+  state = _state(SourceSwap=False, EnableMatrixInstruction=False, VectorWidthB=1)
+  assert tdmStoreLdsPads(state) == [4, 2, 0]
 
 
 def test_pad_is_0_with_source_swap_or_without_the_switch():
@@ -291,53 +297,11 @@ def test_pad_is_0_with_source_swap_or_without_the_switch():
   assert tdmStoreRejectReason(_state(TDMStoreInst=False)) is None
 
 
-@pytest.mark.parametrize("vwb", [1, 3])
-@pytest.mark.parametrize("dest, svw, pads", [
-  ("b", 8, [8, 4, 2, 0]), ("h", 8, [8, 4, 2, 0]), ("s", 4, [4, 2, 1, 0]), ("i", 4, [4, 2, 1, 0]),
-  ("f8", 16, [16, 8, 4, 0]), ("i8", 16, [16, 8, 4, 0]), ("d", 2, [2, 1, 0]), ("c", 2, [2, 1, 0]), ("z", 1, [1, 0]),
-  ("b", 16, [8, 4, 2, 0]), ("s", 8, [4, 2, 1, 0]), ("d", 4, [2, 1, 0]),
-])
-def test_pad_is_16_bytes_per_column_at_an_odd_vector_width_b(dest, svw, pads, vwb):
-  """At an odd VectorWidthB neighbouring lanes of a staging store are an odd number of columns apart, so with 16-byte
-  stores per lane, one or, for a wider vector, several at the same lane spacing, 16 bytes per column, or whole elements
-  of 8 bytes or more, put them an odd multiple of 16 bytes apart; then 8 and 4 bytes and 0 while the padded tile does
-  not fit the LDS. Every pad is a whole number of DWORDs."""
-  bpe = int(DataType(dest).numBytes())
-  state = _state(DestDataType=DataType(dest), SourceSwap=False, StoreVectorWidth=svw, VectorWidthB=vwb)
-  assert svw * bpe >= 16 and tdmStoreLdsPads(state) == pads
-  assert pads[0] * bpe == max(16, bpe) and all(pad * bpe % 4 == 0 for pad in pads)
-
-
-@pytest.mark.parametrize("vwb", [1, 3])
-@pytest.mark.parametrize("dest, svw, pads", [
-  ("b", 1, [4, 2, 0]), ("b", 2, [4, 2, 0]), ("b", 4, [4, 2, 0]), ("s", 1, [2, 1, 0]), ("s", 2, [2, 1, 0]),
-  ("f8", 4, [8, 4, 0]), ("f8", 8, [8, 4, 0]), ("d", 1, [1, 0]),
-])
-def test_odd_vector_width_b_keeps_8_bytes_with_narrower_stores(dest, svw, pads, vwb):
-  """The 16 bytes need 16-byte staging stores: a narrower store, such as the 2-byte store of bf16 at StoreVectorWidth
-  1, keeps 8 bytes, or one element of 8 bytes or more, at an odd VectorWidthB too."""
-  bpe = int(DataType(dest).numBytes())
-  state = _state(DestDataType=DataType(dest), SourceSwap=False, StoreVectorWidth=svw, VectorWidthB=vwb)
-  assert svw * bpe < 16 and tdmStoreLdsPads(state) == pads
-  assert pads[0] * bpe == max(8, bpe)
-
-
-@pytest.mark.parametrize("vwb", [2, 4, 6, 8])
-def test_pad_stays_8_bytes_per_column_at_an_even_vector_width_b(vwb):
-  """At an even VectorWidthB the pad stays at 8 bytes per column, which keeps the 16-byte staging stores 8-byte
-  aligned; 4 bytes is only the fallback."""
-  assert tdmStoreLdsPads(_state(SourceSwap=False, VectorWidthB=vwb)) == [4, 2, 0]
-
-
-@pytest.mark.parametrize("overrides", [{"MacroTile0": 48, "DestDataType": DataType("f8"), "StoreVectorWidth": 16},
-                                       {"EnableMatrixInstruction": False}], ids=["pitch_16_mod_32", "valu"])
-def test_odd_vector_width_b_keeps_8_bytes_outside_its_layout(overrides):
-  """An odd VectorWidthB with one 16-byte store per lane takes 16 bytes only with the matrix-instruction layout and an
-  unpadded pitch of a multiple of 32 bytes, where 16 bytes put neighbouring lanes an odd multiple of 16 bytes apart;
-  otherwise the pad stays at 8 bytes."""
-  state = _state(SourceSwap=False, VectorWidthB=1, **overrides)
-  bpe = int(state["ProblemType"]["DestDataType"].numBytes())
-  assert tdmStoreLdsPads(state)[0] * bpe == 8
+@pytest.mark.parametrize("vwb, pads", [(1, [0]), (2, [8, 4, 0]), (4, [8, 4, 0]), (8, [8, 4, 0])])
+def test_pad_depends_on_lane_distance_in_bytes(vwb, pads):
+  """A 48-byte pitch needs no pad at VWB 1. Two columns span 96 bytes and need 8 bytes each."""
+  state = _state(SourceSwap=False, VectorWidthB=vwb, MacroTile0=48, DestDataType=DataType("f8"))
+  assert tdmStoreLdsPads(state) == pads
 
 
 @pytest.mark.parametrize("dest, svw, vwb", [
@@ -1811,28 +1775,51 @@ def test_no_pad_keeps_the_unpadded_tile(gp_gfx1250, gfx1250_iim, assembler, caps
   assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 2
 
 
-def test_source_swap_0_derives_8_bytes_per_column(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  """The bf16 kernel without SourceSwap derives a pad of 4 elements, 8 bytes per column, which the solution keeps:
-  every descriptor of D and C has tile0 MacroTile0 + 4 and clamps tensor_dim0 to MacroTile0, and the kernel name
-  carries no pad token."""
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True)
+@pytest.mark.parametrize("tdm, tdmInst", _TDM_TDMINST)
+@pytest.mark.parametrize("swap", [False, True])
+def test_auto_vector_width_b_cap_is_for_unswapped_tdm_stores(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                              swap, tdm, tdmInst):
+  """Cap the automatic B width independently of the load instruction. SourceSwap keeps its original layout."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, SourceSwap=swap, TDMStoreInst=tdm, TDMInst=tdmInst)
   assert sol.get("Valid"), capsys.readouterr().out
-  assert sol["_TDMStoreLdsPad"] == 4 and tdmStorePitch(sol) == sol["MacroTile0"] + 4
+  assert sol["VectorWidthA"] == sol["StoreVectorWidth"] == 8
+  assert sol["VectorWidthB"] == (4 if tdm and not swap else 8)
+  if not tdm:
+    assert "_TDMStoreLdsPad" not in sol
+    return
+  pad = 0 if swap else 4
+  assert sol["_TDMStoreLdsPad"] == pad
   tile0 = _descriptorTile0(asm.splitlines())
-  assert tile0 and set(tile0) == {sol["MacroTile0"] + 4}
-  assert asm.count("pad rows lie outside the tensor") == len(tile0)
+  assert tile0 and set(tile0) == {sol["MacroTile0"] + pad}
+  assert asm.count("pad rows lie outside the tensor") == (0 if swap else len(tile0))
   assert "TDMSLP" not in asm
 
 
-@pytest.mark.parametrize("swap, vwb, svw, pad", [(False, 1, 8, 8), (False, 1, 4, 4), (False, 2, 8, 4), (False, 8, 8, 4),
-                                                 (True, 1, 1, 0), (True, 2, 1, 0), (True, 8, 1, 0)],
-                         ids=["source_swap_0_vwb1", "source_swap_0_vwb1_svw4", "source_swap_0_vwb2",
-                              "source_swap_0_vwb8", "source_swap_1_vwb1", "source_swap_1_vwb2", "source_swap_1_vwb8"])
+@pytest.mark.parametrize("dest, vwa, svw, op", [
+  ("B", 8, 8, "ds_store_b128"), ("S", 8, 4, "ds_store_b128"),
+  ("F8", 1, 8, "ds_store_b64"), ("F8", 2, 16, "ds_store_b128"),
+  ("F8", 4, 16, "ds_store_b128"), ("F8", 8, 16, "ds_store_b128"),
+])
+@pytest.mark.parametrize("tdm", [False, True])
+def test_source_swap_0_auto_store_width_uses_up_to_16_bytes(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                            dest, vwa, svw, op, tdm):
+  """Use the largest contiguous store up to 16 bytes of D, even when the full MI span is wider."""
+  params = (dict(mi=[16, 16, 64, 1, 1, 8, 8, 2, 2], DepthU=128, ProblemType=_FP8_D) if dest == "F8"
+            else dict(ProblemType={"DestDataType": dest}))
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, VectorWidthA=vwa, **params)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["VectorWidthA"] == vwa and sol["StoreVectorWidth"] == svw
+  if tdm:
+    stores = [line.split()[0] for line in _tdmBlock(asm, "0", svw).splitlines() if "stage D element" in line]
+    assert stores and set(stores) == {op}
+    assert len(stores) * svw * sol["NumThreads"] == sol["MacroTile0"] * sol["MacroTile1"]
+
+
+@pytest.mark.parametrize("swap, vwb, svw, pad", [(False, 1, 8, 8), (False, 1, 4, 8), (False, 2, 8, 4),
+                                                 (False, 4, 8, 4), (False, 8, 8, 4),
+                                                 (True, 1, 1, 0), (True, 2, 1, 0), (True, 8, 1, 0)])
 def test_vector_width_b_selects_the_derived_pad(gp_gfx1250, gfx1250_iim, assembler, capsys, swap, vwb, svw, pad):
-  """The bf16 kernel derives a pad of 8 elements, 16 bytes per column, without SourceSwap at a VectorWidthB of 1 and
-  StoreVectorWidth 8; at StoreVectorWidth 4 its 8-byte stores keep 4 elements, 8 bytes, as an even VectorWidthB does;
-  with SourceSwap it derives 0 at every VectorWidthB. Every descriptor of D and C has tile0 MacroTile0 + pad, and the
-  kernel name carries no pad token."""
+  """Explicit widths stay as requested. C and D use the pitch derived from the final B width."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap, VectorWidthA=1, VectorWidthB=vwb,
                        StoreVectorWidth=svw)
   assert sol.get("Valid"), capsys.readouterr().out
@@ -1852,7 +1839,44 @@ def test_pad_steps_down_while_the_padded_tile_does_not_fit_the_lds(gp_gfx1250, g
                        ProblemType={"DestDataType": "S"})
   assert sol.get("Valid"), capsys.readouterr().out
   assert sol["_TDMStoreLdsPad"] == pad
+  assert set(_descriptorTile0(asm.splitlines())) == {sol["MacroTile0"] + pad}
   assert tdmStoreLdsBytes(sol) == (sol["MacroTile0"] + pad) * sol["MacroTile1"] * 4 <= sol["LdsNumBytes"] <= maxLds
+
+
+@pytest.mark.parametrize("dest, svw", [("B", 8), ("F8", 16)])
+def test_reloading_logic_rederives_the_pad_from_vector_width_b(gp_gfx1250, gfx1250_iim, assembler, monkeypatch,
+                                                               tmp_path, dest, svw):
+  """Keep the runtime pad out of logic. Recompute it for a changed layout before checking the descriptor."""
+  from tensilelite import LibraryIO
+  from tensilelite.SolutionStructs.Solution import Solution
+
+  monkeypatch.setattr(LibraryIO, "getCUCount", lambda: 1)
+  params = dict(TDMStoreInst=True, VectorWidthA=4)
+  if dest == "F8":
+    params.update(mi=[16, 16, 64, 1, 1, 8, 8, 2, 2], DepthU=128, ProblemType=_FP8_D)
+  sol = Solution(_params(gfx1250_iim, VectorWidthB=2, SolutionIndex=0, **params),
+                 False, True, False, assembler, gfx1250_iim)
+  tile = Solution(_params(gfx1250_iim, SolutionIndex=1, **params),
+                  False, True, False, assembler, gfx1250_iim)
+  assert sol["Valid"] and tile["Valid"] and tile["VectorWidthB"] == 4
+  tilePad = tile["_TDMStoreLdsPad"]
+  bpe = int(DataType(dest).numBytes())
+  logicTuple = (sol["ProblemType"], [sol], [2, 3, 0, 1], None, None, [tile], [1], "DeviceEfficiency")
+  logic = LibraryIO.createLibraryLogic("test", "gfx1250", [], "FreeSize", logicTuple)
+  assert len(logic["Solutions"]) == 2
+  assert all("_TDMStoreLdsPad" not in state for state in logic["Solutions"])
+  assert sol["_TDMStoreLdsPad"] == 8 // bpe and tile["_TDMStoreLdsPad"] == tilePad
+  path = str(tmp_path / "logic.yaml")
+  LibraryIO.writeLogicYAML(path, logic)
+  saved = LibraryIO.readYAML(path)
+  # A stale pad large enough to overflow the descriptor must be ignored. The tile keeps its resolved width.
+  saved["Solutions"][0].update(VectorWidthB=1, StoreVectorWidth=-1, _TDMStoreLdsPad=TDM_TILE_DIM_MAX)
+  parsed = LibraryIO.parseLibraryLogicData(saved, path, assembler, False, True, False, gfx1250_iim, False)
+  assert len(parsed.solutions) == 2
+  for restored, vwb, pad in zip(parsed.solutions, (1, 4), (16 // bpe, tilePad)):
+    assert restored["Valid"] and restored["VectorWidthB"] == vwb and restored["StoreVectorWidth"] == svw
+    assert restored["_TDMStoreLdsPad"] == pad
+    assert tdmStorePitch(restored) == restored["MacroTile0"] + pad
 
 
 def test_solution_checks_the_d_vectors_once_their_widths_are_final(gp_gfx1250, gfx1250_iim, assembler, capsys,

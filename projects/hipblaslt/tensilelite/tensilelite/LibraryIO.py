@@ -257,6 +257,16 @@ def writeYAML(filename, data, **kwargs):
         yaml.dump(data, f, Dumper=yamlDumper, **kwargs)
 
 
+def _withoutTDMStorePad(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Omit the derived pad and its former parameter name. Leave the live solution intact."""
+    if "_TDMStoreLdsPad" not in state and "TDMStoreLdsPad" not in state:
+        return state
+    out = dict(state)
+    out.pop("_TDMStoreLdsPad", None)
+    out.pop("TDMStoreLdsPad", None)
+    return out
+
+
 def writeLogicYAML(filename: str, data: Union[Dict[str, Any], List[Any]]) -> None:
     """Write a library logic file in the layout of its format.
 
@@ -275,9 +285,21 @@ def writeLogicYAML(filename: str, data: Union[Dict[str, Any], List[Any]]) -> Non
     Raises:
         OSError: If *filename* cannot be written.
     """
+    # Merge and retune can rewrite old logic without going through createLibraryLogic.
     if isinstance(data, dict):
+        data = dict(data)
+        if isinstance(data.get("DefaultSolution"), dict):
+            data["DefaultSolution"] = _withoutTDMStorePad(data["DefaultSolution"])
+        if isinstance(data.get("Solutions"), list):
+            data["Solutions"] = [_withoutTDMStorePad(s) if isinstance(s, dict) else s for s in data["Solutions"]]
         writeYAML(filename, layoutLogicDict(data), explicit_start=False, explicit_end=False, sort_keys=False)
     else:
+        data = list(data)
+        # Legacy Solutions and DefaultSolution, as in parseLibraryLogicList.
+        if len(data) > 5 and isinstance(data[5], list):
+            data[5] = [_withoutTDMStorePad(s) if isinstance(s, dict) else s for s in data[5]]
+        if len(data) > 12 and isinstance(data[12], dict):
+            data[12] = _withoutTDMStorePad(data[12])
         writeYAML(filename, data, explicit_start=False, explicit_end=False)
 
 
@@ -1330,7 +1352,7 @@ def createLibraryLogic(
     )
     CUCount = getCUCount()
 
-    fileDefaultSolution = dict(sorted(defaultSolution.items()))
+    fileDefaultSolution = dict(sorted(_withoutTDMStorePad(defaultSolution).items()))
 
     # Avoid mutating the caller-owned ProblemType object while serializing.
     problemTypeState = deepcopy(problemType.state)
@@ -1347,35 +1369,27 @@ def createLibraryLogic(
         if opt in problemTypeState:
             problemTypeState[opt] = problemTypeState[opt].value
 
-    def _removeDefaultVals(params: Dict[str, Any]) -> None:
-        for k in list(params.keys()):
-            if k in fileDefaultSolution and params[k] == fileDefaultSolution[k]:
-                del params[k]
+    def _solutionState(solution: Solution) -> Dict[str, Any]:
+        state = {
+            k: v for k, v in _withoutTDMStorePad(solution.getAttributes()).items()
+            if k != "ProblemType" and (k not in fileDefaultSolution or v != fileDefaultSolution[k])
+        }
+        if "ISA" in state:
+            # Tile selections also carry an ISA version object that YAML cannot serialize.
+            isa = state["ISA"]
+            state["ISA"] = [isa[0], isa[1], isa[2]]
+        return state
 
-    solutionList: list[Dict[str, Any]] = []
-    for solution in solutions:
-        solutionState = solution.getAttributes()
-        _removeDefaultVals(solutionState)
-        isa = solutionState["ISA"]
-        solutionState["ISA"] = [isa[0], isa[1], isa[2]]
-        if "ProblemType" in solutionState:
-            del solutionState["ProblemType"]
-        solutionList.append(solutionState)
-
+    solutionList = [_solutionState(solution) for solution in solutions]
     if tileSelectionSolutions:
-        for solution in tileSelectionSolutions:
-            solutionState = solution.getAttributes()
-            _removeDefaultVals(solutionState)
-            if "ProblemType" in solutionState:
-                del solutionState["ProblemType"]
-            solutionList.append(solutionState)
+        solutionList.extend(_solutionState(solution) for solution in tileSelectionSolutions)
 
     exactLogicList = [[list(k), v] for k, v in exactLogic.items()] if exactLogic else None
     perfMetric = logicTuple[7]
 
     problemTypeForDict = dict(sorted(problemTypeState.items()))
     solutionsForDict = [
-        reorderSolutionDictForDictMerge(dropKernArgsVersion(dict(s))) for s in solutionList
+        reorderSolutionDictForDictMerge(dropKernArgsVersion(s)) for s in solutionList
     ]
     cuCount = CUCount if architectureName == "gfx942" and CUCount and CUCount != 304 else None
     data: dict[str, Any] = {

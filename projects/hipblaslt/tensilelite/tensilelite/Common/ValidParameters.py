@@ -1094,6 +1094,7 @@ validParameters = { # we need to make sure this matches develop
     # For MFMA non SourceSwap: this parameter didn't take effect
     # -1 means set vw to largest localReadWidth according to MIWaveTile, LDS padding and LDS capacity
     "VectorWidthA": [-1, 1, 2, 3, 4, 6, 8],
+    # With TDMStoreInst enabled and SourceSwap disabled, auto VectorWidthB is at most 4.
     "VectorWidthB": [-1, 1, 2, 3, 4, 6, 8],
     # LDSTrStoreShuffle: the epilogue store shuffle (storeShuffleForLDSTrVW in
     # KernelWriterAssembly). It re-orders the accumulators to bridge the ds_read_tr M order to
@@ -1126,8 +1127,8 @@ validParameters = { # we need to make sure this matches develop
     # if -1, store vector-wide elements per instruction unless PBD would not generate a valid kernel
     "VectorStore": [-1, 0, 1],
     # Controls desired width (#elements) for stores from reg to global memory.
-    # When MatrixInstruciton == None, derived parameter gwvw takes precedence.
-    # -1 : Set StoreVectorWidth = VectorWidth
+    # Without matrix instructions, the derived gwvw takes precedence.
+    # -1 uses VectorWidthA with SourceSwap. Otherwise, use at most 16 bytes of contiguous D elements.
     "StoreVectorWidth": [-1, 1, 2, 3, 4, 6, 8],
     # when loading all the data from global into lds requires multiple load instructions, these parameters govern which
     # loads will pull which rectangle of data from global into lds
