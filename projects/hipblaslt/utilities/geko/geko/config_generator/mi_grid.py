@@ -60,7 +60,8 @@ def _tier1(probe):
 
 def _tier2(probe):
     if "PrefetchGlobalRead" not in probe.fork:
-        yield from _wmma(probe, "ClusterLocalRead", "SourceSwap", "HalfPLR", "TailloopInNll")
+        yield from _wmma(probe, "ClusterLocalRead", "SourceSwap", "HalfPLR", "TailloopInNll",
+                         "VectorWidthA", "VectorWidthB")
         return
     a, b = _widths(probe, 4)
     ma, mb = _widths(probe, 8)
@@ -157,7 +158,9 @@ def _classify_mi(probe: GenericProbe, mi: MI, fast: Profiles, fallback: Profiles
                     resource_refused |= fits is False
         return False
 
-    if try_profiles(fast, 1) or try_profiles((*fallback, *_profiles(_dtv(probe, mi))), 2):
+    # The WMMA grid is small enough to try every DepthU; some one-wave tiles fit only at the largest.
+    fallback_depths = 2 if "PrefetchGlobalRead" in probe.fork else None
+    if try_profiles(fast, 1) or try_profiles((*fallback, *_profiles(_dtv(probe, mi))), fallback_depths):
         return "built", checks, validations
     # A refusal without resource evidence is not evidence the MI cannot fit.
     return ("excluded" if resource_refused else "uncertain"), checks, validations
