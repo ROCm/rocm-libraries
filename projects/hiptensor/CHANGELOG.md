@@ -25,6 +25,7 @@ Full documentation for hipTensor is available at [rocm.docs.amd.com/projects/hip
 * Changed the `bench` contraction configs to select kernels with `HIPTENSOR_ALGO_DEFAULT` instead of `HIPTENSOR_ALGO_ACTOR_CRITIC`. With the Composable Kernel backend it times every candidate kernel, so the benchmarks measure the fastest kernel of each problem. With a plan cache file, the selection runs once per problem.
 
 ### Removed
+* Removed the rocKE backend, which hipTensor 2.6.0 added as an optional, non-default backend: `HIPTENSOR_BACKEND=rocke`, the `HIPTENSOR_ENABLE_ROCKE_BACKEND` and `HIPTENSOR_ENABLE_ROCKE_JIT` build options, the `HIPTENSOR_ROCKE_*` build options and environment variables, and the build-time dependency on a rocKE source tree. The KE backend (`HIPTENSOR_BACKEND=ke`) serves every problem rocKE served, built from hipTensor's own sources. `HIPTENSOR_BACKEND=rocke` is now an unknown backend: `hiptensorCreatePlan` and `hiptensorEstimateWorkspaceSize` return `HIPTENSOR_STATUS_INVALID_VALUE`. Kernel cache files written by the rocKE backend aren't read by the KE backend; plan cache lines of rocKE plans are ignored.
 * Removed the `BenchmarkContraction.sh`, `BenchmarkPermutation.sh`, and `BenchmarkReduction.sh` scripts. `scripts/performance/hiptensor_bench.py` replaces them.
 
 ### Optimized

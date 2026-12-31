@@ -753,7 +753,7 @@ def main(argv=None):
     run.add_argument('--binary', help='run this test client (in <prefix>/bin) with --config '
                                       'instead of the bench entries')
     run.add_argument('--config', help='YAML config for --binary')
-    run.add_argument('--backend', help='HIPTENSOR_BACKEND for the runs (auto, ck or rocke)')
+    run.add_argument('--backend', help='HIPTENSOR_BACKEND for the runs (auto, ck or ke)')
     run.add_argument('--dry-run', action='store_true', help='print the commands only')
     add_common_options(run)
 

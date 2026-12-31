@@ -51,17 +51,17 @@ The solution layer reaches kernels only through a backend interface (``library/s
 created, hipTensor selects the backend that serves the problem and lets that backend prepare the plan. Executing the
 plan launches the prepared kernels of that backend on the caller's stream. Plan-cache entries are keyed by backend.
 
-The Composable Kernel backend (``library/src/backends/ck``) is always built and is the default. The rocKE backend
-(``library/src/backends/rocke``) is optional and not used by default: it is built with
-``-DHIPTENSOR_ENABLE_ROCKE_BACKEND=ON`` and serves plans only when it is selected. These environment variables, read
-at every plan creation and workspace estimate, select the backend:
+The Composable Kernel backend (``library/src/backends/ck``) is always built and is the default. The KE backend
+(``library/src/backends/ke``), hipTensor's own kernel engine, is built by default (``-DHIPTENSOR_ENABLE_KE_BACKEND=OFF``
+leaves it out) and serves plans only when it is selected. These environment variables, read at every plan creation
+and workspace estimate, select the backend:
 
 .. list-table::
 
     *   -   **Variable**
         -   **Description**
     *   -   ``HIPTENSOR_BACKEND``
-        -   ``auto`` (default), ``ck``, or ``rocke``: the backend that serves plans. ``auto`` selects the Composable
+        -   ``auto`` (default), ``ck``, or ``ke``: the backend that serves plans. ``auto`` selects the Composable
             Kernel backend. Other values make ``hiptensorCreatePlan`` and ``hiptensorEstimateWorkspaceSize`` return
             ``HIPTENSOR_STATUS_INVALID_VALUE``.
     *   -   ``HIPTENSOR_BACKEND_FALLBACK``
@@ -70,19 +70,24 @@ at every plan creation and workspace estimate, select the backend:
             instead: ``HIPTENSOR_STATUS_ARCH_MISMATCH`` when it has no kernels for the device, otherwise
             ``HIPTENSOR_STATUS_NOT_SUPPORTED``.
     *   -   ``HIPTENSOR_BACKEND_AB``
-        -   ``<primary>,<shadow>``, for example ``rocke,ck``, for debugging. Every execution runs both backends and
+        -   ``<primary>,<shadow>``, for example ``ke,ck``, for debugging. Every execution runs both backends and
             logs the difference between their results at the ``HIPTENSOR_LOG_LEVEL_HEURISTICS_TRACE`` level. It
             overrides ``HIPTENSOR_BACKEND``, allocates device memory, and synchronizes the stream.
 
 The selected backend and kernel of every plan are logged at the ``HIPTENSOR_LOG_LEVEL_HEURISTICS_TRACE`` level.
 
-The rocKE backend runs kernels from a precompiled kernel pack for the GPU target, chosen when the plan is created by
-a selection model, a ``HIPTENSOR_PLAN_PREFERENCE_KERNEL_RANK`` preference, or timing with
-``HIPTENSOR_ALGO_DEFAULT_PATIENT``. A build with ``-DHIPTENSOR_ENABLE_ROCKE_JIT=ON`` also lets plans created with
-``HIPTENSOR_JIT_MODE_DEFAULT`` compile kernels specialized for the problem; ``hiptensorWriteKernelCacheToFile`` and
-``hiptensorReadKernelCacheFromFile`` save and restore the compiled kernels. On a device without a kernel pack, the
-rocKE backend declines every problem. Its environment variables, kernel selection and supported problems are
-described in ``library/src/backends/rocke/README.rst``.
+The KE backend's kernels are HIP C++ templates compiled into the library for every target of ``GPU_TARGETS``, on the
+target's matrix cores (MFMA or WMMA) where it has them for the operands: elementwise operations and permutations
+(with a tiled kernel for transposes), reductions (split over workgroups when the workspace allows), contractions on a
+direct kernel or, for larger ones, a GEMM kernel that packs non-matrix operands into the workspace and splits K for
+small outputs, and trinary contractions through an intermediate in the workspace. A plan takes the first of KE's
+ranked candidates, the k-th with a ``HIPTENSOR_PLAN_PREFERENCE_KERNEL_RANK`` preference, the plan cache's choice, or,
+with ``HIPTENSOR_ALGO_DEFAULT_PATIENT``, the fastest of its first candidates (``HIPTENSOR_KE_AUTOTUNE_TOPK``, 8 by
+default), which the plan cache keeps. A build with ``-DHIPTENSOR_ENABLE_KE_JIT=ON`` (the default) also lets plans
+created with ``HIPTENSOR_JIT_MODE_DEFAULT`` run elementwise kernels specialized for the problem, compiled with hipRTC
+from the device code embedded in the library; ``hiptensorWriteKernelCacheToFile`` and
+``hiptensorReadKernelCacheFromFile`` save and restore the compiled kernels, ``HIPTENSOR_KERNEL_CACHE_DIR`` shares
+them between processes, and ``HIPTENSOR_KE_JIT=0`` turns the JIT off.
 
 hipTensor tests and samples are consumers of the hipTensor library and demonstrate the usages of the API in different contexts, such as tensor contractions, permutations and reductions.
 
@@ -175,7 +180,8 @@ The ``library`` directory contains the following include and source files:
 - ``library/src/``: Source files for logging, device management, and performance functions.
 - ``library/src/backends/common/``: The backend interface: the problem description, backend selection, and plan execution.
 - ``library/src/backends/ck/``: The Composable Kernel backend.
-- ``library/src/backends/rocke/``: The rocKE backend.
+- ``library/src/backends/ke/``: The KE backend (``device/``: its kernels).
+- ``library/src/backends/kpack/``: The KE backend's kernel cache and run-time compilation.
 - ``library/src/contraction/``: Source files for core initialization and management of contraction module.
 - ``library/src/contraction/device``: Source files for composable kernel backend bilinear and scale instances.
 - ``library/src/elementwise/``: Source files for core initialization and management of permutation module.

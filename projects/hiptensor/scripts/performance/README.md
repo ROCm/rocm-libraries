@@ -36,7 +36,7 @@ Options:
 | `--flush-mb MIB` / `--flush-batch-count N` | cache flushing: the timing loop cycles through copies of the operands. Set `--flush-mb` to about twice the L2 plus memory-side cache |
 | `--plan-cache-file FILE\|none` | plan cache file of the contraction clients (default `plan_cache_<build>.bin` in the output directory, where `<build>` identifies the hipTensor library the clients load, from its path, size and modification time, so a rebuilt library selects its kernels again): the bench contractions select kernels with `HIPTENSOR_ALGO_DEFAULT`, which times every candidate with the Composable Kernel backend, and the file keeps the selections, so a run into the same directory selects only new problems. A cached kernel is used whatever the algorithm of a config, so run configs of other algorithms into another directory. A file given with `--plan-cache-file` keeps a kernel selected by an earlier build as long as the build has it, even when a newer one would be faster: use one file per build. Clients that write the same file at once keep only the last one's new selections. A file written for another GPU is not read |
 | `--freq` / `--freq-all` | report the clocks of each result (`HIPTENSOR_BENCH_FREQ`, `_FREQ_ALL`); needs a build with AMD SMI |
-| `--backend auto\|ck\|rocke` | `HIPTENSOR_BACKEND` of the runs |
+| `--backend auto\|ck\|ke` | `HIPTENSOR_BACKEND` of the runs |
 | `--gemm-baseline auto\|hipblaslt\|rocblas\|hipblas\|none` | tool of the GEMM baseline (default `auto`) |
 | `--dry-run` | print the commands only |
 

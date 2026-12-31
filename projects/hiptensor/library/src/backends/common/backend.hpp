@@ -26,7 +26,7 @@
 
 // The backend interface of hipTensor. The solution layer (the public API, validation, plans
 // and the plan cache) reaches kernels only through these types, so it carries no type of a
-// kernel library. A backend (the Composable Kernel backend, the rocKE backend) decides at plan
+// kernel library. A backend (the Composable Kernel backend, the KE backend) decides at plan
 // creation whether it serves a problem and prepares it; executing the plan only launches.
 
 #ifndef HIPTENSOR_BACKEND_BACKEND_HPP
@@ -50,9 +50,8 @@ namespace hiptensor
     namespace backend
     {
         // Backend names, as used by HIPTENSOR_BACKEND, logs and the plan cache.
-        inline constexpr char kCkBackendName[]    = "ck";
-        inline constexpr char kRockeBackendName[] = "rocke";
-        inline constexpr char kKeBackendName[]    = "ke";
+        inline constexpr char kCkBackendName[] = "ck";
+        inline constexpr char kKeBackendName[] = "ke";
 
         // Identity of the kernel, or composite of kernels, a plan runs. `specKey` is the
         // backend's name for it; `uid` is FNV-1a of (backend, specKey, kernelAbi), a handle for
