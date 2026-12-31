@@ -270,10 +270,14 @@ jobs:
     secrets: inherit
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
+      # Exercise the same transfer and packaging path before and after merge.
+      # Manual builds can still run the single-runner control on the same SHA.
       shard_gfx1250: >-
         ${{
-          github.event_name == 'workflow_dispatch' &&
-          contains(format(',{0},', inputs.pr_labels), ',ci:shard-gfx1250,')
+          (github.event_name == 'pull_request' && github.base_ref == 'develop') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
+          (github.event_name == 'workflow_dispatch' &&
+            contains(format(',{0},', inputs.pr_labels), ',ci:shard-gfx1250,'))
         }}
       test_labels: ${{ needs.setup.outputs.linux_test_labels }}
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
