@@ -57,8 +57,10 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_fog` samples its masks directly and no longer resizes them into the handle's scratch buffer or changes the handle's batch size during the call, so output can differ slightly. It returns `RPP_ERROR_INVALID_ARGUMENTS` when an `intensityFactor` is outside [0, 0.5] or a `greyFactor` is outside [0, 1].
 - `rppt_fog` and `rppt_spatter` upload their masks to the GPU once per handle. They previously copied them on every call, `rppt_spatter` with a blocking `hipMemcpy`.
 - `rppt_gridmask` returns `RPP_ERROR_INVALID_ARGUMENTS` when `tileWidth` is 0 or `gridRatio` is outside [0, 1].
+- `rppt_slice`, `rppt_concat` and `rppt_transpose` accept 2 to 5 dimensions in any layout and address every tensor through its strides. ROIs are read as begin then length and clipped to the source. They return `RPP_ERROR_INVALID_DIM_LENGTHS` for any other rank, or when the source and destination ranks differ.
 - `rppt_slice` applies `anchorTensor` to every axis, including the channel axis. It previously applied it to the spatial axes only. With `enablePadding` false, only the part of the slice inside the ROI is written.
 - `rppt_concat` returns `RPP_ERROR_INVALID_DIM_LENGTHS` when the two ROI lengths differ on an axis other than the concat axis.
+- `rppt_transpose` returns `RPP_ERROR_INVALID_ARGUMENTS` when `permTensor` is not a permutation.
 - A 2D ROI that extends past the image is now clipped to its overlap with the image. Previously, many ops moved a negative origin to 0 and kept the width and height, so they processed pixels outside the requested region.
 
 ### Resolved issues

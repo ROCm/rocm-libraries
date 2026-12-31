@@ -699,14 +699,10 @@ RppStatus slice_host_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr, T* 
 
 // -------------------- transpose --------------------
 
-RppStatus transpose_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                Rpp32u* permTensor, Rpp32u* roiTensor, rpp::Handle& handle);
-
 template <typename T>
-RppStatus transpose_generic_host_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr, T* dstPtr,
-                                        RpptGenericDescPtr dstGenericDescPtr, Rpp32u* permTensor,
-                                        Rpp32u* roiTensor, rpp::Handle& handle);
+RppStatus transpose_host_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr, T* dstPtr,
+                                RpptGenericDescPtr dstGenericDescPtr, Rpp32u* permTensor,
+                                Rpp32u* roiTensor, rpp::Handle& handle);
 
 // -------------------- warp_affine --------------------
 

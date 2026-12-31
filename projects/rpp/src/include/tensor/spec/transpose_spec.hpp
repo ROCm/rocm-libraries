@@ -30,8 +30,8 @@ SOFTWARE.
 namespace rpp {
 
 struct TransposeSpec {
-    static constexpr auto supported =
-        configs(config(src(DTypes{U8, F16, F32, I8}), dst(kSameDType)));
+    static constexpr auto supported = configs(
+        config(src(DTypes{U8, F16, F32, I8}, NumDims{2, 3, 4, 5}), dst(kSameDType, kSameNumDims)));
 };
 
 }  // namespace rpp

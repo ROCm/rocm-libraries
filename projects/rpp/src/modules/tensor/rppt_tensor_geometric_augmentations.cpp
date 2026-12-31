@@ -485,19 +485,13 @@ RppStatus rppt_transpose(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, 
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::TransposeSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::TransposeSpec>(views, [&](auto s, auto d) {
-        using T = typename decltype(s)::type;
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                if constexpr (std::is_same_v<T, Rpp32f>)
-                    return transpose_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
-                                                 permTensor, roiTensor, handle);
-                else
-                    return transpose_generic_host_tensor(src, srcGenericDescPtr, dst,
-                                                         dstGenericDescPtr, permTensor, roiTensor,
-                                                         handle);
+                return transpose_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
+                                             permTensor, roiTensor, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_transpose_tensor(rpp::hip_ptr(src), srcGenericDescPtr,
