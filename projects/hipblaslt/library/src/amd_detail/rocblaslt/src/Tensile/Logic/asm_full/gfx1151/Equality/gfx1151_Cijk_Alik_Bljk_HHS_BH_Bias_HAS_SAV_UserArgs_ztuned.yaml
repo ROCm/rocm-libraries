@@ -550,6 +550,28 @@ Solutions:
   - 2
   - 1
   - 32
+- DepthU: 256
+  EnableMatrixInstruction: false
+  ISA:
+  - 11
+  - 5
+  - 1
+  MatrixInstruction: []
+  PrefetchGlobalRead: 1
+  ScheduleIterAlg: 1
+  SolutionIndex: 5
+  SolutionUID: 0ud16WfrrfMN
+  ThreadTile:
+  - 1
+  - 1
+  Valid: true
+  WaveSplitK: true
+  WavefrontSize: 32
+  WorkGroup:
+  - 16
+  - 1
+  - 4
+  AssertSummationElementMultiple: 32
 IndexOrder:
 - 2
 - 3
@@ -614,8 +636,8 @@ ExactLogic:
     - 1
     - 1
     - 4096
-  - - 4
-    - 218.1863
+  - - 5
+    - 818.9214
 - - - 4096
     - 1
     - 1
