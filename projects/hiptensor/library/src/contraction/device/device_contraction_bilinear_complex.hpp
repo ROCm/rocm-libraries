@@ -41,6 +41,10 @@ namespace ck
             using hiptensor::ceilDiv;
             using hiptensor::DeviceDeleter;
             using hiptensor::elementsFromLengths;
+            using hiptensor::makeStridedLayoutMap;
+            using hiptensor::packedStridesFor;
+            using hiptensor::splitComplex;
+            using hiptensor::StridedLayoutMap;
 
             using Bilinear        = ck::tensor_operation::element_wise::Bilinear;
             using BilinearComplex = ck::tensor_operation::element_wise::BilinearComplex;
@@ -307,25 +311,8 @@ namespace ck
                     using ScaleDecompArgument    = typename ScaleDecompOp::Argument;
                     using BilinearDecompArgument = typename BilinearDecompOp::Argument;
 
-                    Argument(Argument&& other)
-                        : mScaleArgs(
-                            {std::move(other.mScaleArgs[0]), std::move(other.mScaleArgs[1])})
-                        , mBilinearArgs({std::move(other.mBilinearArgs[0]),
-                                         std::move(other.mBilinearArgs[1])})
-                    {
-                    }
-
-                    Argument& operator=(Argument&& other)
-                    {
-                        if(this != &other)
-                        {
-                            mScaleArgs[0]    = std::move(other.mScaleArgs[0]);
-                            mScaleArgs[1]    = std::move(other.mScaleArgs[1]);
-                            mBilinearArgs[0] = std::move(other.mBilinearArgs[0]);
-                            mBilinearArgs[1] = std::move(other.mBilinearArgs[1]);
-                        }
-                        return *this;
-                    }
+                    Argument(Argument&& other)            = default;
+                    Argument& operator=(Argument&& other) = default;
 
                     Argument(const void*                                         p_a_grid,
                              const void*                                         p_b_grid,
@@ -352,6 +339,17 @@ namespace ck
                         auto elementsD = elementsFromLengths(ds_ms_ns_lengths[0]);
                         elementsE      = elementsFromLengths(e_ms_ns_lengths);
 
+                        // The real and imaginary buffers hold only the tensor elements, so
+                        // they are packed even when the given strides are not (padded or
+                        // non-unit strides). D shares the packed layout of E, as both are
+                        // combined element by element after the decomposed contractions.
+                        auto const packed_a_strides
+                            = packedStridesFor(a_ms_ks_lengths, a_ms_ks_strides);
+                        auto const packed_b_strides
+                            = packedStridesFor(b_ns_ks_lengths, b_ns_ks_strides);
+                        auto const packed_e_strides
+                            = packedStridesFor(e_ms_ns_lengths, e_ms_ns_strides);
+
                         mA_real.reset(nullptr);
                         mA_imag.reset(nullptr);
                         mB_real.reset(nullptr);
@@ -361,42 +359,44 @@ namespace ck
                         mE_real.reset(nullptr);
                         mE_imag.reset(nullptr);
 
-                        mE_grid       = p_e_grid;
-                        auto blockDim = dim3(1024);
-
-                        auto decompGrid = [blockDim](auto&       out_r,
-                                                     auto&       out_i,
-                                                     auto const* input_grid,
-                                                     uint32_t    elementCount) {
-                            using DecompT = typename std::decay_t<decltype(out_r)>::element_type;
-                            static_assert(std::is_same_v<
-                                              DecompT,
-                                              typename std::decay_t<decltype(out_i)>::element_type>,
-                                          "r and i buffers must be same type");
-
-                            if(input_grid != nullptr && elementCount > 0)
-                            {
-                                out_r = std::move(allocDevice<DecompT>(elementCount));
-                                out_i = std::move(allocDevice<DecompT>(elementCount));
-
-                                auto gridDim = dim3(ceilDiv(elementCount, blockDim.x));
-                                hiptensor::unpack<<<gridDim, blockDim, 0>>>(
-                                    input_grid, out_r.get(), out_i.get(), elementCount);
-                            }
-                        };
+                        mE_grid = p_e_grid;
+                        mE_map  = makeStridedLayoutMap<NumDimM + NumDimN>(
+                            e_ms_ns_lengths, packed_e_strides, e_ms_ns_strides);
 
                         // Decompose the incoming data from AOS->SOA
-                        decompGrid(mA_real, mA_imag, (const ComplexA*)p_a_grid, elementsA);
-                        decompGrid(mB_real, mB_imag, (const ComplexB*)p_b_grid, elementsB);
-                        decompGrid(mD_real, mD_imag, (const ComplexDs*)p_ds_grid[0], elementsD);
-                        decompGrid(mE_real, mE_imag, (const ComplexE*)p_e_grid, elementsE);
+                        splitComplex(mA_real,
+                                     mA_imag,
+                                     (const ComplexA*)p_a_grid,
+                                     elementsA,
+                                     makeStridedLayoutMap<NumDimM + NumDimK>(
+                                         a_ms_ks_lengths, a_ms_ks_strides, packed_a_strides));
+                        splitComplex(mB_real,
+                                     mB_imag,
+                                     (const ComplexB*)p_b_grid,
+                                     elementsB,
+                                     makeStridedLayoutMap<NumDimN + NumDimK>(
+                                         b_ns_ks_lengths, b_ns_ks_strides, packed_b_strides));
+                        splitComplex(mD_real,
+                                     mD_imag,
+                                     (const ComplexDs*)p_ds_grid[0],
+                                     elementsD,
+                                     makeStridedLayoutMap<NumDimM + NumDimN>(ds_ms_ns_lengths[0],
+                                                                             ds_ms_ns_strides[0],
+                                                                             packed_e_strides));
+
+                        // E is fully overwritten by the decomposed contractions: allocate only.
+                        if(p_e_grid != nullptr && elementsE > 0)
+                        {
+                            mE_real = allocDevice<DecompE>(elementsE);
+                            mE_imag = allocDevice<DecompE>(elementsE);
+                        }
 
                         auto allocScaleArgs = [a_ms_ks_lengths,
-                                               a_ms_ks_strides,
+                                               packed_a_strides,
                                                b_ns_ks_lengths,
-                                               b_ns_ks_strides,
+                                               packed_b_strides,
                                                e_ms_ns_lengths,
-                                               e_ms_ns_strides,
+                                               packed_e_strides,
                                                a_element_op,
                                                b_element_op](auto&       out_e,
                                                              auto const& in_a,
@@ -408,24 +408,24 @@ namespace ck
                                 std::array<void const*, 0>{},
                                 out_e.get(),
                                 a_ms_ks_lengths,
-                                a_ms_ks_strides,
+                                packed_a_strides,
                                 b_ns_ks_lengths,
-                                b_ns_ks_strides,
+                                packed_b_strides,
                                 std::array<std::vector<index_t>, 0>{},
                                 std::array<std::vector<index_t>, 0>{},
                                 e_ms_ns_lengths,
-                                e_ms_ns_strides,
+                                packed_e_strides,
                                 a_element_op,
                                 b_element_op,
                                 cde_element_op);
                         };
 
                         auto allocBilinearArgs = [a_ms_ks_lengths,
-                                                  a_ms_ks_strides,
+                                                  packed_a_strides,
                                                   b_ns_ks_lengths,
-                                                  b_ns_ks_strides,
+                                                  packed_b_strides,
                                                   e_ms_ns_lengths,
-                                                  e_ms_ns_strides,
+                                                  packed_e_strides,
                                                   a_element_op,
                                                   b_element_op](auto&       out_e,
                                                                 auto const& in_a,
@@ -438,13 +438,13 @@ namespace ck
                                 std::array<void const*, 1>{in_d.get()},
                                 out_e.get(),
                                 a_ms_ks_lengths,
-                                a_ms_ks_strides,
+                                packed_a_strides,
                                 b_ns_ks_lengths,
-                                b_ns_ks_strides,
+                                packed_b_strides,
                                 std::array<std::vector<index_t>, 1>{e_ms_ns_lengths},
-                                std::array<std::vector<index_t>, 1>{e_ms_ns_strides},
+                                std::array<std::vector<index_t>, 1>{packed_e_strides},
                                 e_ms_ns_lengths,
-                                e_ms_ns_strides,
+                                packed_e_strides,
                                 a_element_op,
                                 b_element_op,
                                 cde_element_op);
@@ -502,6 +502,10 @@ namespace ck
                     BilinearCDEElementwiseOperation element_op;
                     void*                           mE_grid;
                     index_t                         elementsE;
+
+                    // Maps E from the packed layout of mE_real / mE_imag (and of mD_real /
+                    // mD_imag) to the layout of mE_grid.
+                    StridedLayoutMap<NumDimM + NumDimN> mE_map;
                 };
 
                 // Invoker
@@ -550,6 +554,7 @@ namespace ck
                                                                       ((ComplexE*)arg.mE_grid),
                                                                       arg.element_op.alpha_,
                                                                       arg.element_op.beta_,
+                                                                      arg.mE_map,
                                                                       arg.elementsE);
                         }
 

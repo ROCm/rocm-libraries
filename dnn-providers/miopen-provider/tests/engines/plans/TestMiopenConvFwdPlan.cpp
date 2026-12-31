@@ -438,6 +438,18 @@ TEST_F(TestGpuConvFwdPlan, PlanUsesKnobLimitOverDefault)
     EXPECT_EQ(plan.getWorkspaceSize(*_handle), knobLimit);
 }
 
+TEST_F(TestGpuConvFwdPlan, WorkspaceSizeUnchangedAfterExecute)
+{
+    const auto builder = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    auto* attrs = graph.getNode(0).attributes_as_ConvolutionFwdAttributes();
+    ASSERT_NE(attrs, nullptr);
+    test_conv_common::expectWorkspaceSizeUnchangedAfterExecute<ConvFwdParams, ConvFwdPlan>(
+        *_handle, graph, *attrs);
+}
+
 TEST(TestConvFwdParams, AcceptsDeterministicEnabledFlag)
 {
     // Create a valid convolution graph

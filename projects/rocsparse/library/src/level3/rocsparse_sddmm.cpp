@@ -29,6 +29,7 @@
 #include "internal/generic/rocsparse_sddmm.h"
 #include "rocsparse_common.hpp"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_determine_indextype.hpp"
 #include "rocsparse_enum_utils.hpp"
 #include "rocsparse_handle.hpp"
@@ -422,7 +423,7 @@ namespace rocsparse
                  << ", b_type: " << rocsparse::enum_utils::to_string(b_type_)
                  << ", c_type: " << rocsparse::enum_utils::to_string(c_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -511,6 +512,21 @@ try
               && mat_C->format != rocsparse_format_ell)
              || alg != rocsparse_sddmm_alg_default)),
         rocsparse_status_not_implemented);
+
+    // C = alpha * (op(A) * op(B)) o spy(C) + beta * C
+    ROCSPARSE_CHECKARG(4,
+                       mat_A,
+                       (rocsparse::op_num_rows(trans_A, mat_A) != rocsparse::num_rows(mat_C)),
+                       rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(
+        5,
+        mat_B,
+        (rocsparse::op_num_rows(trans_B, mat_B) != rocsparse::op_num_cols(trans_A, mat_A)),
+        rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(5,
+                       mat_B,
+                       (rocsparse::op_num_cols(trans_B, mat_B) != rocsparse::num_cols(mat_C)),
+                       rocsparse_status_invalid_size);
 
     rocsparse::sddmm_buffer_size_template_t sddmm_buffer_size_function;
     RETURN_IF_ROCSPARSE_ERROR(
@@ -895,7 +911,7 @@ namespace rocsparse
                  << ", b_type: " << rocsparse::enum_utils::to_string(b_type_)
                  << ", c_type: " << rocsparse::enum_utils::to_string(c_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -982,10 +998,20 @@ try
              || alg != rocsparse_sddmm_alg_default)),
         rocsparse_status_not_implemented);
 
-    if(mat_C->nnz == 0)
-    {
-        return rocsparse_status_success;
-    }
+    // C = alpha * (op(A) * op(B)) o spy(C) + beta * C
+    ROCSPARSE_CHECKARG(4,
+                       mat_A,
+                       (rocsparse::op_num_rows(trans_A, mat_A) != rocsparse::num_rows(mat_C)),
+                       rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(
+        5,
+        mat_B,
+        (rocsparse::op_num_rows(trans_B, mat_B) != rocsparse::op_num_cols(trans_A, mat_A)),
+        rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(5,
+                       mat_B,
+                       (rocsparse::op_num_cols(trans_B, mat_B) != rocsparse::num_cols(mat_C)),
+                       rocsparse_status_invalid_size);
 
     rocsparse::sddmm_preprocess_template_t sddmm_preprocess_function;
     RETURN_IF_ROCSPARSE_ERROR(
@@ -996,6 +1022,11 @@ try
                                                   mat_A->data_type,
                                                   mat_B->data_type,
                                                   mat_C->data_type));
+
+    if(mat_C->nnz == 0)
+    {
+        return rocsparse_status_success;
+    }
 
     RETURN_IF_ROCSPARSE_ERROR(sddmm_preprocess_function(mat_C->format,
                                                         handle,
@@ -1368,7 +1399,7 @@ namespace rocsparse
                  << ", b_type: " << rocsparse::enum_utils::to_string(b_type_)
                  << ", c_type: " << rocsparse::enum_utils::to_string(c_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -1456,10 +1487,27 @@ try
              || alg != rocsparse_sddmm_alg_default)),
         rocsparse_status_not_implemented);
 
-    if(mat_C->nnz == 0)
-    {
-        return rocsparse_status_success;
-    }
+    // Only the dense algorithm uses the buffer.
+    ROCSPARSE_CHECKARG(
+        10,
+        temp_buffer,
+        (alg == deprecated_rocsparse_sddmm_alg_dense && mat_C->nnz > 0 && temp_buffer == nullptr),
+        rocsparse_status_invalid_pointer);
+
+    // C = alpha * (op(A) * op(B)) o spy(C) + beta * C
+    ROCSPARSE_CHECKARG(4,
+                       mat_A,
+                       (rocsparse::op_num_rows(trans_A, mat_A) != rocsparse::num_rows(mat_C)),
+                       rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(
+        5,
+        mat_B,
+        (rocsparse::op_num_rows(trans_B, mat_B) != rocsparse::op_num_cols(trans_A, mat_A)),
+        rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(5,
+                       mat_B,
+                       (rocsparse::op_num_cols(trans_B, mat_B) != rocsparse::num_cols(mat_C)),
+                       rocsparse_status_invalid_size);
 
     rocsparse::sddmm_template_t sddmm_function;
     RETURN_IF_ROCSPARSE_ERROR(
@@ -1470,6 +1518,11 @@ try
                                        mat_A->data_type,
                                        mat_B->data_type,
                                        mat_C->data_type));
+
+    if(mat_C->nnz == 0)
+    {
+        return rocsparse_status_success;
+    }
 
     RETURN_IF_ROCSPARSE_ERROR(sddmm_function(mat_C->format,
                                              handle,

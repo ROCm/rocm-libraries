@@ -29,6 +29,7 @@
 #include "config.hpp"
 
 #if !defined(__HIPCC_RTC__)
+#include <cstddef>
 #include <cstdint>
 #endif // !__HIPCC_RTC__
 

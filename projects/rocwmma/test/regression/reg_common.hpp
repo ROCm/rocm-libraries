@@ -24,7 +24,22 @@
  *
  *******************************************************************************/
 
+#include <algorithm>
+#include <cstdlib>
 #include <filesystem>
+#include <iostream>
+#include <string>
+#include <system_error>
+#include <vector>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "common.hpp"
 #include "reference.hpp"
 
@@ -81,36 +96,104 @@
 // Helper Functions
 // ============================================================================
 
-static inline std::string getIncludeDirArg(const std::string &binary_name) {
-    auto binary_path = std::filesystem::canonical(binary_name).parent_path();
-    try {
-        auto include_path = std::filesystem::canonical(binary_path.string() + "/../include");
-        return "-I" + include_path.string();
-    } catch(const std::filesystem::filesystem_error&) {
-        return "";
+// Directory of the running test binary, or empty if it cannot be found.
+static inline std::filesystem::path getTestBinaryDir()
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+#if defined(_WIN32)
+    std::wstring buffer(MAX_PATH, L'\0');
+    while(true)
+    {
+        auto size = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if(size == 0)
+            return {};
+        if(size < buffer.size())
+        {
+            buffer.resize(size);
+            break;
+        }
+        buffer.resize(buffer.size() * 2);
     }
+    auto binary = fs::canonical(fs::path(buffer), ec);
+#else
+    auto binary = fs::canonical("/proc/self/exe", ec);
+#endif
+    return ec ? fs::path() : binary.parent_path();
 }
 
-// Get ROCM installation path from environment or use default
-static inline std::string getRocwmmaIncludePath()
+// rocWMMA include directory of the headers under test, or empty if unknown.
+//
+// - Build tree: the binary runs from the directory CMake built it in, and
+//   the source headers (ROCWMMA_TEST_SOURCE_INCLUDE_DIR) are under test.
+// - Installed: <prefix>/bin/<binary> tests <prefix>/include.
+static inline std::string getTestedRocwmmaIncludePath()
 {
-    const char* rocwmmaPath = std::getenv("ROCWMMA_INCLUDE_PATH");
-    if (rocwmmaPath)
-        return std::string(rocwmmaPath);
-    const char* rocmPath = std::getenv("ROCM_PATH");
-    return rocmPath ? std::string(rocmPath) + "/include" : "/opt/rocm/include";
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    auto binaryDir = getTestBinaryDir();
+    if(binaryDir.empty())
+        return "";
+
+#if defined(ROCWMMA_TEST_BUILD_DIR) && defined(ROCWMMA_TEST_SOURCE_INCLUDE_DIR)
+    if(fs::equivalent(binaryDir, ROCWMMA_TEST_BUILD_DIR, ec))
+        return ROCWMMA_TEST_SOURCE_INCLUDE_DIR;
+#endif
+
+    auto installed = fs::canonical(binaryDir / ".." / "include", ec);
+    if(!ec && fs::exists(installed / "rocwmma" / "rocwmma.hpp", ec))
+        return installed.string();
+
+    return "";
+}
+
+// rocWMMA include search directories for hipRTC, highest precedence first:
+// 1. ROCWMMA_INCLUDE_PATH (explicit override)
+// 2. The headers under test (build-tree sources or the matching install)
+// 3. System fallbacks: $ROCM_PATH/include, $HIP_PATH/include (set by the
+//    Windows HIP SDK), then /opt/rocm/include on Linux
+static inline std::vector<std::string> getRocwmmaIncludePaths()
+{
+    std::vector<std::string> paths;
+    auto                     add = [&paths](std::string const& path) {
+        if(!path.empty() && std::find(paths.begin(), paths.end(), path) == paths.end())
+            paths.push_back(path);
+    };
+
+    if(const char* rocwmmaPath = std::getenv("ROCWMMA_INCLUDE_PATH"))
+        add(rocwmmaPath);
+    add(getTestedRocwmmaIncludePath());
+    if(const char* rocmPath = std::getenv("ROCM_PATH"))
+        add(std::string(rocmPath) + "/include");
+    if(const char* hipPath = std::getenv("HIP_PATH"))
+        add(std::string(hipPath) + "/include");
+#if !defined(_WIN32)
+    add("/opt/rocm/include");
+#endif
+
+    return paths;
 }
 
 // Build standard compilation options for HIP RTC
 static inline std::vector<const char*> buildCompileOptions()
 {
-    static std::string rocwmmaIncludePath = "-I" + getRocwmmaIncludePath();
+    static const std::vector<std::string> includeArgs = [] {
+        std::vector<std::string> args;
+        for(auto const& path : getRocwmmaIncludePaths())
+            args.push_back("-I" + path);
+        std::cout << "hipRTC rocWMMA include search order:";
+        for(auto const& arg : args)
+            std::cout << " " << arg;
+        std::cout << std::endl;
+        return args;
+    }();
 
     std::vector<const char*> options;
     options.push_back("-D__HIP_PLATFORM_AMD__");
     options.push_back("--std=c++17");
-    options.push_back(rocwmmaIncludePath.c_str());
-    options.push_back("-I/opt/rocm/include");
+    for(auto const& arg : includeArgs)
+        options.push_back(arg.c_str());
 
     return options;
 }
