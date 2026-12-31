@@ -220,7 +220,7 @@ class TestOverflowStillRejectsTheKernel:
 
 
 class TestForceGenerateKernel:
-    """``_getKernelSource`` is where an overflowing kernel now lands."""
+    """``_getKernelSource`` is where an overflowing kernel now lands (each attempt: ``_getKernelSourceOnce``)."""
 
     def _writer(self, error, forceGenerateKernel):
         # _getKernelSource also records the kernel's own CustomKernel metadata, so a
@@ -266,14 +266,14 @@ class TestForceGenerateKernel:
         # Default behaviour is unchanged from before the fix: an overflowing
         # kernel still fails the build, just from here instead of _initKernel.
         with pytest.raises(RuntimeError, match="Generating kernel source resulted in error 1"):
-            KernelWriter._getKernelSource(self._writer(error=1, forceGenerateKernel=False),
+            KernelWriter._getKernelSourceOnce(self._writer(error=1, forceGenerateKernel=False),
                                           self._kernel())
 
     def test_force_generate_kernel_keeps_the_source(self, monkeypatch):
         # The behaviour the early raise made unreachable.
         warnings = []
         monkeypatch.setattr("tensilelite.KernelWriter.printWarning", warnings.append)
-        source = KernelWriter._getKernelSource(self._writer(error=1, forceGenerateKernel=True),
+        source = KernelWriter._getKernelSourceOnce(self._writer(error=1, forceGenerateKernel=True),
                                                self._kernel())
         assert "s_endpgm" in source
         assert any("ForceGenerateKernel" in str(w) for w in warnings), (
@@ -283,7 +283,7 @@ class TestForceGenerateKernel:
     def test_clean_kernel_is_unaffected(self, monkeypatch):
         warnings = []
         monkeypatch.setattr("tensilelite.KernelWriter.printWarning", warnings.append)
-        source = KernelWriter._getKernelSource(self._writer(error=0, forceGenerateKernel=False),
+        source = KernelWriter._getKernelSourceOnce(self._writer(error=0, forceGenerateKernel=False),
                                                self._kernel())
         assert "s_endpgm" in source
         assert warnings == []
