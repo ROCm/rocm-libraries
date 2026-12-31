@@ -38,13 +38,15 @@ BEGIN_ROCPRIM_NAMESPACE
 
 namespace detail
 {
+// TARGET: {'gen': 'gcn5', 'arch': 'gfx906', 'gpu': 'mi50', 'rep': 'amdgcn'}
 template<class Target, class value_type>
-constexpr auto batch_copy_config_picker() -> std::enable_if_t<
-    std::is_same<Target,
-                 comp_target<gen::gcn5, target_arch::gfx906, gpu::mi50, rep::amdgcn>>::value,
-    batch_memcpy_config_params>
+constexpr auto batch_copy_config_picker()
+    -> std::enable_if_t<
+        std::is_same<Target,
+                     comp_target<gen::gcn5, target_arch::gfx906, gpu::mi50, rep::amdgcn>>::value,
+        batch_memcpy_config_params>
 {
-    // Based on value_type = int64_t
+    // CONFIG: {'value_type': 'int64_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 8) && (sizeof(value_type) > 4)))
     {
         return batch_memcpy_config_params{
@@ -55,7 +57,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int
+    // CONFIG: {'value_type': 'int', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 4) && (sizeof(value_type) > 2)))
     {
         return batch_memcpy_config_params{
@@ -66,7 +68,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = short
+    // CONFIG: {'value_type': 'short', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 2) && (sizeof(value_type) > 1)))
     {
         return batch_memcpy_config_params{
@@ -77,7 +79,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int8_t
+    // CONFIG: {'value_type': 'int8_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 1)))
     {
         return batch_memcpy_config_params{
@@ -92,13 +94,15 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
     return batch_memcpy_config_params_base<value_type>();
 }
 
+// TARGET: {'gen': 'cdna1', 'arch': 'gfx908', 'gpu': 'mi100', 'rep': 'amdgcn'}
 template<class Target, class value_type>
-constexpr auto batch_copy_config_picker() -> std::enable_if_t<
-    std::is_same<Target,
-                 comp_target<gen::cdna1, target_arch::gfx908, gpu::mi100, rep::amdgcn>>::value,
-    batch_memcpy_config_params>
+constexpr auto batch_copy_config_picker()
+    -> std::enable_if_t<
+        std::is_same<Target,
+                     comp_target<gen::cdna1, target_arch::gfx908, gpu::mi100, rep::amdgcn>>::value,
+        batch_memcpy_config_params>
 {
-    // Based on value_type = int64_t
+    // CONFIG: {'value_type': 'int64_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 8) && (sizeof(value_type) > 4)))
     {
         return batch_memcpy_config_params{
@@ -109,7 +113,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int
+    // CONFIG: {'value_type': 'int', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 4) && (sizeof(value_type) > 2)))
     {
         return batch_memcpy_config_params{
@@ -120,7 +124,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = short
+    // CONFIG: {'value_type': 'short', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 2) && (sizeof(value_type) > 1)))
     {
         return batch_memcpy_config_params{
@@ -131,7 +135,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int8_t
+    // CONFIG: {'value_type': 'int8_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 1)))
     {
         return batch_memcpy_config_params{
@@ -146,13 +150,16 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
     return batch_memcpy_config_params_base<value_type>();
 }
 
+// TARGET: {'gen': 'rdna2', 'arch': 'gfx1030', 'gpu': 'rx6900', 'rep': 'amdgcn'}
 template<class Target, class value_type>
-constexpr auto batch_copy_config_picker() -> std::enable_if_t<
-    std::is_same<Target,
-                 comp_target<gen::rdna2, target_arch::gfx1030, gpu::rx6900, rep::amdgcn>>::value,
-    batch_memcpy_config_params>
+constexpr auto batch_copy_config_picker()
+    -> std::enable_if_t<
+        std::is_same<
+            Target,
+            comp_target<gen::rdna2, target_arch::gfx1030, gpu::rx6900, rep::amdgcn>>::value,
+        batch_memcpy_config_params>
 {
-    // Based on value_type = int64_t
+    // CONFIG: {'value_type': 'int64_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 8) && (sizeof(value_type) > 4)))
     {
         return batch_memcpy_config_params{
@@ -163,7 +170,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int
+    // CONFIG: {'value_type': 'int', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 4) && (sizeof(value_type) > 2)))
     {
         return batch_memcpy_config_params{
@@ -174,7 +181,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = short
+    // CONFIG: {'value_type': 'short', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 2) && (sizeof(value_type) > 1)))
     {
         return batch_memcpy_config_params{
@@ -185,7 +192,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int8_t
+    // CONFIG: {'value_type': 'int8_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 1)))
     {
         return batch_memcpy_config_params{
@@ -200,13 +207,16 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
     return batch_memcpy_config_params_base<value_type>();
 }
 
+// TARGET: {'gen': 'rdna3', 'arch': 'gfx1100', 'gpu': 'rx7900', 'rep': 'amdgcn'}
 template<class Target, class value_type>
-constexpr auto batch_copy_config_picker() -> std::enable_if_t<
-    std::is_same<Target,
-                 comp_target<gen::rdna3, target_arch::gfx1100, gpu::rx7900, rep::amdgcn>>::value,
-    batch_memcpy_config_params>
+constexpr auto batch_copy_config_picker()
+    -> std::enable_if_t<
+        std::is_same<
+            Target,
+            comp_target<gen::rdna3, target_arch::gfx1100, gpu::rx7900, rep::amdgcn>>::value,
+        batch_memcpy_config_params>
 {
-    // Based on value_type = int64_t
+    // CONFIG: {'value_type': 'int64_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 8) && (sizeof(value_type) > 4)))
     {
         return batch_memcpy_config_params{
@@ -217,7 +227,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int
+    // CONFIG: {'value_type': 'int', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 4) && (sizeof(value_type) > 2)))
     {
         return batch_memcpy_config_params{
@@ -228,7 +238,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = short
+    // CONFIG: {'value_type': 'short', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 2) && (sizeof(value_type) > 1)))
     {
         return batch_memcpy_config_params{
@@ -239,7 +249,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int8_t
+    // CONFIG: {'value_type': 'int8_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 1)))
     {
         return batch_memcpy_config_params{
@@ -254,13 +264,15 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
     return batch_memcpy_config_params_base<value_type>();
 }
 
+// TARGET: {'gen': 'cdna2', 'arch': 'gfx90a', 'gpu': 'mi210', 'rep': 'amdgcn'}
 template<class Target, class value_type>
-constexpr auto batch_copy_config_picker() -> std::enable_if_t<
-    std::is_same<Target,
-                 comp_target<gen::cdna2, target_arch::gfx90a, gpu::mi210, rep::amdgcn>>::value,
-    batch_memcpy_config_params>
+constexpr auto batch_copy_config_picker()
+    -> std::enable_if_t<
+        std::is_same<Target,
+                     comp_target<gen::cdna2, target_arch::gfx90a, gpu::mi210, rep::amdgcn>>::value,
+        batch_memcpy_config_params>
 {
-    // Based on value_type = int64_t
+    // CONFIG: {'value_type': 'int64_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 8) && (sizeof(value_type) > 4)))
     {
         return batch_memcpy_config_params{
@@ -271,7 +283,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int
+    // CONFIG: {'value_type': 'int', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 4) && (sizeof(value_type) > 2)))
     {
         return batch_memcpy_config_params{
@@ -282,7 +294,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = short
+    // CONFIG: {'value_type': 'short', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 2) && (sizeof(value_type) > 1)))
     {
         return batch_memcpy_config_params{
@@ -293,7 +305,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int8_t
+    // CONFIG: {'value_type': 'int8_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 1)))
     {
         return batch_memcpy_config_params{
@@ -308,13 +320,15 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
     return batch_memcpy_config_params_base<value_type>();
 }
 
+// TARGET: {'gen': 'cdna3', 'arch': 'gfx942', 'gpu': 'mi300x', 'rep': 'amdgcn'}
 template<class Target, class value_type>
-constexpr auto batch_copy_config_picker() -> std::enable_if_t<
-    std::is_same<Target,
-                 comp_target<gen::cdna3, target_arch::gfx942, gpu::mi300x, rep::amdgcn>>::value,
-    batch_memcpy_config_params>
+constexpr auto batch_copy_config_picker()
+    -> std::enable_if_t<
+        std::is_same<Target,
+                     comp_target<gen::cdna3, target_arch::gfx942, gpu::mi300x, rep::amdgcn>>::value,
+        batch_memcpy_config_params>
 {
-    // Based on value_type = int64_t
+    // CONFIG: {'value_type': 'int64_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 8) && (sizeof(value_type) > 4)))
     {
         return batch_memcpy_config_params{
@@ -325,7 +339,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int
+    // CONFIG: {'value_type': 'int', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 4) && (sizeof(value_type) > 2)))
     {
         return batch_memcpy_config_params{
@@ -336,7 +350,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = short
+    // CONFIG: {'value_type': 'short', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 2) && (sizeof(value_type) > 1)))
     {
         return batch_memcpy_config_params{
@@ -347,7 +361,7 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
             1024
         };
     }
-    // Based on value_type = int8_t
+    // CONFIG: {'value_type': 'int8_t', 'block_size_x': 256, 'ipt': 2, 'tlev_ipt': 8, 'blev_block_size': 128, 'blev_ipt': 32, 'wlev_size_threshold': 128, 'blev_size_threshold': 1024}
     if constexpr(((sizeof(value_type) <= 1)))
     {
         return batch_memcpy_config_params{
@@ -362,11 +376,14 @@ constexpr auto batch_copy_config_picker() -> std::enable_if_t<
     return batch_memcpy_config_params_base<value_type>();
 }
 
+// TARGET: {'gen': 'unknown', 'arch': 'unknown', 'gpu': 'generic', 'rep': 'amdgcn'}
 template<class Target, class value_type>
-constexpr auto batch_copy_config_picker() -> std::enable_if_t<
-    std::is_same<Target,
-                 comp_target<gen::unknown, target_arch::unknown, gpu::generic, rep::amdgcn>>::value,
-    batch_memcpy_config_params>
+constexpr auto batch_copy_config_picker()
+    -> std::enable_if_t<
+        std::is_same<
+            Target,
+            comp_target<gen::unknown, target_arch::unknown, gpu::generic, rep::amdgcn>>::value,
+        batch_memcpy_config_params>
 {
     return batch_copy_config_picker<
         comp_target<gen::cdna1, target_arch::gfx908, gpu::mi100, rep::amdgcn>,
