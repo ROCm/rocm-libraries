@@ -65,6 +65,13 @@ void setFunctionNumWaves(Function& function, uint32_t numWaves) {
     function.setGemmTileConfig(config);
 }
 
+StinkyInstruction* createWorkgroupBarrier(AsmIRBuilder& builder) {
+    StinkyInstruction* barrier =
+        builder.create(getMCIDByUOp(GFX::s_barrier_wait, GfxArchID::Gfx1250));
+    barrier->addSrcReg(StinkyRegister(-1));
+    return barrier;
+}
+
 }  // namespace
 
 TEST(GirFrameAnalysisTest, ReconstructsRingOnStCfgAndFindsSameTripRaw) {
@@ -289,7 +296,7 @@ TEST(GirFrameAnalysisTest, AgentRelativeReadWaitsForEveryPhysicalRegionProducer)
     second->addModifier<GirActionData>(
         GirActionData{1, 0, GirActionKind::Tensor, {GirAccessData{true, 2, 2, -1, 0, 0, true}}});
     AsmIRBuilder builder(*drain, GfxArchID::Gfx1250);
-    StinkyInstruction* fence = builder.createFence();
+    StinkyInstruction* fence = createWorkgroupBarrier(builder);
     fence->addModifier<GirActionData>(GirActionData{2, 2, GirActionKind::Other, {}});
     StinkyInstruction* read = createDsReadB128InBlock(drain, GfxArchID::Gfx1250, 0, 20);
     read->addModifier<GirActionData>(GirActionData{3,
@@ -1343,7 +1350,7 @@ TEST(GirFrameAnalysisTest, LoopCarriedWarDrainsAtPredecessorTailFence) {
     read->addModifier<GirActionData>(
         GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
     AsmIRBuilder builder(*loop, GfxArchID::Gfx1250);
-    StinkyInstruction* fence = builder.createFence();
+    StinkyInstruction* fence = createWorkgroupBarrier(builder);
     function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
 
     PassContext context;
@@ -1388,7 +1395,7 @@ TEST(GirFrameAnalysisTest, EntryAndBackedgeWarUseDifferentFences) {
     entryRead->addModifier<GirActionData>(
         GirActionData{0, 0, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
     AsmIRBuilder entryBuilder(*entry, GfxArchID::Gfx1250);
-    StinkyInstruction* entryFence = entryBuilder.createFence();
+    StinkyInstruction* entryFence = createWorkgroupBarrier(entryBuilder);
 
     StinkyInstruction* copy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
     copy->addModifier<GirActionData>(
@@ -1397,7 +1404,7 @@ TEST(GirFrameAnalysisTest, EntryAndBackedgeWarUseDifferentFences) {
     loopRead->addModifier<GirActionData>(
         GirActionData{2, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
     AsmIRBuilder loopBuilder(*loop, GfxArchID::Gfx1250);
-    StinkyInstruction* tailFence = loopBuilder.createFence();
+    StinkyInstruction* tailFence = createWorkgroupBarrier(loopBuilder);
     function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
 
     PassContext context;
@@ -1496,7 +1503,7 @@ TEST(GirFrameAnalysisTest, CrossAgentWaitAnchorsAtVirtualFence) {
     copy->addModifier<GirActionData>(
         GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
     AsmIRBuilder builder(*block, GfxArchID::Gfx1250);
-    StinkyInstruction* fence = builder.createFence();
+    StinkyInstruction* fence = createWorkgroupBarrier(builder);
     fence->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
     StinkyInstruction* read = createDsReadB128InBlock(block, GfxArchID::Gfx1250, 0, 20);
     read->addModifier<GirActionData>(
@@ -1579,14 +1586,14 @@ TEST(GirFrameAnalysisTest, ClonedFenceActionAnchorsWaitOnEachCfgPath) {
         GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
 
     AsmIRBuilder leftBuilder(*left, GfxArchID::Gfx1250);
-    StinkyInstruction* leftFence = leftBuilder.createFence();
+    StinkyInstruction* leftFence = createWorkgroupBarrier(leftBuilder);
     leftFence->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
     StinkyInstruction* leftRead = createDsReadB128InBlock(left, GfxArchID::Gfx1250, 0, 20);
     leftRead->addModifier<GirActionData>(
         GirActionData{2, 2, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
 
     AsmIRBuilder rightBuilder(*right, GfxArchID::Gfx1250);
-    StinkyInstruction* rightFence = rightBuilder.createFence();
+    StinkyInstruction* rightFence = createWorkgroupBarrier(rightBuilder);
     rightFence->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
     StinkyInstruction* rightRead = createDsReadB128InBlock(right, GfxArchID::Gfx1250, 0, 20);
     rightRead->addModifier<GirActionData>(
@@ -2033,7 +2040,7 @@ TEST(GirFrameAnalysisTest, PlanCoverageNamesTheFenceOwningACrossAgentHazard) {
     producer->addModifier<GirActionData>(
         GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 1, 2, -1, 0, 0, true}}});
     AsmIRBuilder builder(*drain, GfxArchID::Gfx1250);
-    StinkyInstruction* fence = builder.createFence();
+    StinkyInstruction* fence = createWorkgroupBarrier(builder);
     fence->addModifier<GirActionData>(GirActionData{2, 2, GirActionKind::Other, {}});
     StinkyInstruction* consumer = createDsReadB128InBlock(drain, GfxArchID::Gfx1250, 0, 20);
     consumer->addModifier<GirActionData>(
@@ -2062,6 +2069,53 @@ TEST(GirFrameAnalysisTest, PlanCoverageNamesTheFenceOwningACrossAgentHazard) {
     EXPECT_FALSE(marked.byHazard.front().hasUnfencedPath);
 }
 
+// The cache may reuse a hazard's cover only while the marks its walk read are unchanged, so every
+// step of adding and taking back marks has to answer what a fresh walk answers.
+TEST(GirFrameAnalysisTest, PlanCoverageCacheFollowsMarksAsTheyChange) {
+    Function function("plan_coverage_cache");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* drain = function.createBasicBlock("drain");
+    function.addEdge(entry, drain);
+
+    StinkyInstruction* producer = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    producer->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 1, 2, -1, 0, 0, true}}});
+    AsmIRBuilder builder(*drain, GfxArchID::Gfx1250);
+    StinkyInstruction* consumer = createDsReadB128InBlock(drain, GfxArchID::Gfx1250, 0, 20);
+    consumer->addModifier<GirActionData>(
+        GirActionData{3, 3, GirActionKind::Ds, {GirAccessData{false, 1, 2, 0, -1, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey,
+                               "gir-frame-contract\n"
+                               "gen 0  ring=2 entry=0\n"
+                               "incoming  dst=3 src=0 gen=0 value=1\n");
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    ASSERT_EQ(hazards.hazards.size(), 1u);
+
+    GirPlanFenceCoverageCache cache(frames, hazards);
+    const std::vector<std::set<const StinkyInstruction*>> plans{
+        {}, {consumer}, {consumer, producer}, {producer}, {}, {consumer}};
+    for (const auto& plan : plans) {
+        const GirPlanFenceCoverage fresh = buildGirPlanFenceCoverage(
+            frames, hazards, [&](const StinkyInstruction& inst) { return plan.count(&inst) != 0; });
+        const GirPlanFenceCoverage& cached = cache.update(plan);
+        ASSERT_EQ(cached.byHazard.size(), 1u);
+        const GirHazardFenceCover& got = cached.byHazard.front();
+        const GirHazardFenceCover& want = fresh.byHazard.front();
+        EXPECT_EQ(got.hasHazardPath, want.hasHazardPath);
+        EXPECT_EQ(got.hasUnfencedPath, want.hasUnfencedPath);
+        EXPECT_EQ(got.hasUnfencedPath, plan.count(consumer) == 0);
+        ASSERT_EQ(got.owners.size(), want.owners.size());
+        for (size_t i = 0; i < got.owners.size(); ++i)
+            EXPECT_EQ(got.owners[i].anchor, want.owners[i].anchor);
+    }
+}
+
 TEST(GirFrameAnalysisTest, PlanCoverageDoesNotUseAnIncompleteSplitPair) {
     Function function("incomplete_split_pair");
     setFunctionArch(function, GfxArchID::Gfx1250);
@@ -2072,7 +2126,7 @@ TEST(GirFrameAnalysisTest, PlanCoverageDoesNotUseAnIncompleteSplitPair) {
     producer->addModifier<GirActionData>(
         GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
     AsmIRBuilder builder(*block, GfxArchID::Gfx1250);
-    StinkyInstruction* completedFence = builder.createFence();
+    StinkyInstruction* completedFence = createWorkgroupBarrier(builder);
     StinkyInstruction* signal =
         builder.create(getMCIDByUOp(GFX::s_barrier_signal, GfxArchID::Gfx1250));
     signal->addSrcReg(StinkyRegister(-1));
@@ -2713,4 +2767,404 @@ TEST(GirFrameAnalysisTest, APrunedStateIsNeverNamedAsASuccessor) {
                 << "edge names a frame state the graph does not hold";
         }
     }
+}
+
+TEST(GirFrameAnalysisTest, RawMarkersSplitDisjointLoopGaps) {
+    Function function("split_disjoint_loop_gaps");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* prologue = function.createBasicBlock("prologue");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(prologue, loop);
+    function.addEdge(loop, loop);
+
+    StinkyInstruction* p0 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 0, 8);
+    p0->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* p1 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 16, 24);
+    p1->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+    StinkyInstruction* pRead0 = createDsReadB128InBlock(prologue, GfxArchID::Gfx1250, 0, 20);
+    pRead0->addModifier<GirActionData>(
+        GirActionData{2, 0, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+
+    StinkyInstruction* readCurrent = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+    readCurrent->addModifier<GirActionData>(
+        GirActionData{3, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* loopCopy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
+    loopCopy->addModifier<GirActionData>(
+        GirActionData{4, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 2, -1, true}}});
+    StinkyInstruction* readNext = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 4, 24);
+    readNext->addModifier<GirActionData>(
+        GirActionData{5, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    const bool hasGap2 = std::any_of(
+        hazards.hazards.begin(), hazards.hazards.end(), [&](const GirFrameHazard& hazard) {
+            return hazard.kind == GirHazardKind::RAW && hazard.producer == loopCopy &&
+                   hazard.consumer == readCurrent && hazard.gap == 2;
+        });
+    const bool hasGap1 = std::any_of(
+        hazards.hazards.begin(), hazards.hazards.end(), [&](const GirFrameHazard& hazard) {
+            return hazard.kind == GirHazardKind::RAW && hazard.producer == loopCopy &&
+                   hazard.consumer == readNext && hazard.gap == 1;
+        });
+    ASSERT_TRUE(hasGap2);
+    ASSERT_TRUE(hasGap1);
+
+    const GirRawPlacementPlan placements = computeGirRawPlacementPlan(function, frames, hazards);
+    EXPECT_TRUE(placements.markers.contains(readCurrent));
+    EXPECT_TRUE(placements.markers.contains(readNext))
+        << "disjoint loop gaps from one static producer must not fold the live gap=1 RAW onto "
+           "the already-drained gap=2 deadline";
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    createGirFencePlacementPass()->run(function, context, analyses);
+    insertGirFrameWaits(function, context, analyses);
+
+    std::vector<StinkyInstruction*> instructions;
+    for (IRBase& node : *loop)
+        if (auto* inst = dyn_cast<StinkyInstruction>(&node)) instructions.push_back(inst);
+    const auto pos = [&](const StinkyInstruction* inst) {
+        return static_cast<size_t>(std::find(instructions.begin(), instructions.end(), inst) -
+                                   instructions.begin());
+    };
+    const size_t currentPos = pos(readCurrent);
+    const size_t nextPos = pos(readNext);
+    bool sawTensorWaitBeforeCurrent = false;
+    bool sawTensorWaitBeforeNext = false;
+    for (size_t i = 0; i < instructions.size(); ++i) {
+        if (!instructions[i]->getModifier<SWaitTensorCntData>()) continue;
+        if (i < currentPos) sawTensorWaitBeforeCurrent = true;
+        if (i > currentPos && i < nextPos) sawTensorWaitBeforeNext = true;
+    }
+    EXPECT_FALSE(sawTensorWaitBeforeCurrent);
+    EXPECT_TRUE(sawTensorWaitBeforeNext);
+}
+
+TEST(GirFrameAnalysisTest, RawMarkersKeepSameGapFusedProducerTogether) {
+    Function function("fused_producer_same_gap");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* block = function.createBasicBlock("entry");
+
+    StinkyInstruction* fusedCopy = createTensorLoadInBlock(block, GfxArchID::Gfx1250, 0, 8);
+    fusedCopy->addModifier<GirActionData>(GirActionData{
+        0,
+        0,
+        GirActionKind::Tensor,
+        {GirAccessData{true, 0, 1, -1, 0, 0, true}, GirAccessData{true, 1, 1, -1, 0, 0, true}}});
+    StinkyInstruction* readA = createDsReadB128InBlock(block, GfxArchID::Gfx1250, 0, 20);
+    readA->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    StinkyInstruction* otherCopy = createTensorLoadInBlock(block, GfxArchID::Gfx1250, 16, 24);
+    otherCopy->addModifier<GirActionData>(
+        GirActionData{2, 0, GirActionKind::Tensor, {GirAccessData{true, 2, 1, -1, 0, 0, true}}});
+    StinkyInstruction* readB = createDsReadB128InBlock(block, GfxArchID::Gfx1250, 4, 24);
+    readB->addModifier<GirActionData>(
+        GirActionData{3, 0, GirActionKind::Ds, {GirAccessData{false, 1, 1, -1, 0, 0, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    const GirRawPlacementPlan placements = computeGirRawPlacementPlan(function, frames, hazards);
+
+    EXPECT_TRUE(placements.markers.contains(readA));
+    EXPECT_FALSE(placements.markers.contains(readB))
+        << "same-gap consumers of one fused producer instruction still share one RAW marker";
+}
+
+TEST(GirFrameAnalysisTest, SurvivingDisjointGapLoopMarkersKeepPerFrameOwnership) {
+    // Regression: in a ring=2 loop where BOTH disjoint-gap RAW markers survive wait retirement
+    // (gap=1 before gap=0 after a loop-head tensor_load), flattening placedFor across frames
+    // caused the earlier marker to steal the later marker's hazards in both frames, leaving the
+    // later barrier with empty ownership and tripping STINKY_UNREACHABLE.
+    Function function("surviving_disjoint_gap_loop_markers_gap1_gap0");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* prologue = function.createBasicBlock("prologue");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(prologue, loop);
+    function.addEdge(loop, loop);
+
+    StinkyInstruction* p0 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 0, 8);
+    p0->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 0, -1, true}}});
+
+    StinkyInstruction* loopCopy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
+    loopCopy->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+    StinkyInstruction* readPrev = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+    readPrev->addModifier<GirActionData>(
+        GirActionData{2, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* readCurr = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 4, 24);
+    readCurr->addModifier<GirActionData>(
+        GirActionData{3, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    createGirFencePlacementPass()->run(function, context, analyses);
+
+    const auto* coverage = function.getStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey);
+    ASSERT_NE(coverage, nullptr);
+
+    std::vector<const StinkyInstruction*> rawWaits;
+    for (IRBase& node : *loop) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst || !coverage->fences.count(inst)) continue;
+        bool hasRaw = false;
+        for (const auto& [frame, hz] : coverage->fences.at(inst))
+            for (const GirFrameHazard& h : hz)
+                if (h.kind == GirHazardKind::RAW) hasRaw = true;
+        if (hasRaw) rawWaits.push_back(inst);
+    }
+    ASSERT_EQ(rawWaits.size(), 2u)
+        << "both the gap=1 and gap=0 RAW fences must survive and own non-empty per-frame hazards";
+
+    const auto& earlyByFrame = coverage->fences.at(rawWaits[0]);
+    EXPECT_FALSE(earlyByFrame.empty());
+    for (const auto& [frame, hz] : earlyByFrame) {
+        std::set<int> rawStorages;
+        for (const GirFrameHazard& h : hz)
+            if (h.kind == GirHazardKind::RAW) rawStorages.insert(h.storage);
+        EXPECT_EQ(rawStorages.size(), 1u)
+            << "earlier marker must discharge only its own frame's storage, not steal the later "
+               "marker's slot";
+    }
+    EXPECT_EQ(coverage->fences.at(rawWaits[1]).size(), 2u);
+}
+
+TEST(GirFrameAnalysisTest, SurvivingDisjointGapLoopMarkersKeepGap2AndGap1Separate) {
+    // Regression: in a ring=2 PGR=2 loop where BOTH gap=2 and gap=1 RAW markers survive wait
+    // retirement before the loop-tail tensor_load, the earlier gap=2 marker must not discharge the
+    // later gap=1 hazard during ownership replay.
+    Function function("surviving_disjoint_gap_loop_markers_gap2_gap1");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* prologue = function.createBasicBlock("prologue");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(prologue, loop);
+    function.addEdge(loop, loop);
+
+    StinkyInstruction* p0 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 0, 8);
+    p0->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* p1 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 16, 24);
+    p1->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+
+    StinkyInstruction* readOld = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+    readOld->addModifier<GirActionData>(
+        GirActionData{2, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* readNew = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 4, 24);
+    readNew->addModifier<GirActionData>(
+        GirActionData{3, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
+    StinkyInstruction* loopCopy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
+    loopCopy->addModifier<GirActionData>(
+        GirActionData{4, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 2, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    createGirFencePlacementPass()->run(function, context, analyses);
+
+    const auto* coverage = function.getStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey);
+    ASSERT_NE(coverage, nullptr);
+
+    std::vector<const StinkyInstruction*> rawWaits;
+    for (IRBase& node : *loop) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst || !coverage->fences.count(inst)) continue;
+        bool hasRaw = false;
+        for (const auto& [frame, hz] : coverage->fences.at(inst))
+            for (const GirFrameHazard& h : hz)
+                if (h.kind == GirHazardKind::RAW) hasRaw = true;
+        if (hasRaw) rawWaits.push_back(inst);
+    }
+    ASSERT_EQ(rawWaits.size(), 2u)
+        << "both the gap=2 and gap=1 RAW fences must survive and own non-empty per-frame hazards";
+
+    const auto& earlyByFrame = coverage->fences.at(rawWaits[0]);
+    EXPECT_FALSE(earlyByFrame.empty());
+    for (const auto& [frame, hz] : earlyByFrame) {
+        std::set<int> rawStorages;
+        for (const GirFrameHazard& h : hz)
+            if (h.kind == GirHazardKind::RAW) rawStorages.insert(h.storage);
+        EXPECT_EQ(rawStorages.size(), 1u)
+            << "earlier gap=2 marker must discharge only its own frame's storage, not steal the "
+               "later gap=1 marker's slot";
+    }
+    EXPECT_EQ(coverage->fences.at(rawWaits[1]).size(), 2u);
+}
+
+// A scheduling fence (`GFX::FENCE`) is a zero-assembly scheduling boundary and GIR action carrier,
+// never a workgroup barrier. Coverage must leave cross-agent hazards unfenced across it so
+// GirFencePlacementPass materializes a real barrier.
+TEST(GirFrameAnalysisTest, SchedulingFenceDoesNotCoverCrossAgentHazard) {
+    Function function("sched_fence_not_sync");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* guard = function.createBasicBlock("guard");
+    BasicBlock* drain = function.createBasicBlock("drain");
+    function.addEdge(entry, guard);
+    function.addEdge(guard, drain);
+
+    StinkyInstruction* producer = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    producer->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+    AsmIRBuilder guardBuilder(*guard, GfxArchID::Gfx1250);
+    StinkyInstruction* anchor = guardBuilder.createFence();
+    anchor->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
+    StinkyInstruction* consumer = createDsReadB128InBlock(drain, GfxArchID::Gfx1250, 0, 20);
+    consumer->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    ASSERT_EQ(hazards.hazards.size(), 1u);
+
+    const GirPlanFenceCoverage before = buildGirPlanFenceCoverage(frames, hazards);
+    ASSERT_EQ(before.byHazard.size(), 1u);
+    EXPECT_TRUE(before.byHazard.front().hasHazardPath);
+    EXPECT_TRUE(before.byHazard.front().hasUnfencedPath);
+    EXPECT_TRUE(before.byHazard.front().owners.empty());
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    createGirFencePlacementPass()->run(function, context, analyses);
+    EXPECT_TRUE(std::any_of(drain->begin(), drain->end(), [](IRBase& node) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        return inst && isBarrierWait(*inst);
+    }));
+}
+
+// One-sided prefetch diamond (`steady -> guard -> {prefetch, drain}`, `prefetch -> drain`):
+// `guard` is a shared fork that still reaches `prefetch` before `drain`, so promotion must not
+// place a tail tensorcnt 0 drain in `guard` and strip `drain`'s RAW barrier.
+TEST(GirFrameAnalysisTest, PromotionDoesNotDrainSharedForkBlock) {
+    constexpr const char* kOneSidedPapContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=2 entry=0\n"
+        "incoming  dst=0 src=0 gen=0 value=1 relative=1\n"
+        "incoming  dst=1 src=0 gen=0 value=1 relative=1\n"
+        "incoming  dst=3 src=1 gen=0 value=1 relative=1\n"
+        "incoming  dst=3 src=2 gen=0 value=1 relative=1\n";
+
+    Function function("one_sided_pap_fork");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* steady = function.createBasicBlock("steady");
+    BasicBlock* guard = function.createBasicBlock("guard");
+    BasicBlock* prefetch = function.createBasicBlock("prefetch");
+    BasicBlock* drain = function.createBasicBlock("drain");
+    function.addEdge(steady, steady);
+    function.addEdge(steady, guard);
+    function.addEdge(guard, prefetch);
+    function.addEdge(guard, drain);
+    function.addEdge(prefetch, drain);
+
+    StinkyInstruction* steadyLoad = createTensorLoadInBlock(steady, GfxArchID::Gfx1250, 0, 8);
+    steadyLoad->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+    AsmIRBuilder guardBuilder(*guard, GfxArchID::Gfx1250);
+    StinkyInstruction* guardAnchor = guardBuilder.createFence();
+    guardAnchor->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
+    StinkyInstruction* prefLoad = createTensorLoadInBlock(prefetch, GfxArchID::Gfx1250, 16, 24);
+    prefLoad->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+    StinkyInstruction* drainRead = createDsReadB128InBlock(drain, GfxArchID::Gfx1250, 0, 20);
+    drainRead->addModifier<GirActionData>(
+        GirActionData{3, 3, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, -1, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kOneSidedPapContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createGirFencePlacementPass()->run(function, context, analyses);
+    insertGirFrameWaits(function, context, analyses);
+
+    EXPECT_TRUE(std::none_of(guard->begin(), guard->end(), [](IRBase& node) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        return inst && inst->getModifier<SWaitTensorCntData>() != nullptr;
+    }));
+    bool drainHasBarrier = false;
+    bool drainHasTensorWait0 = false;
+    for (IRBase& node : *drain) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst) continue;
+        if (isBarrierWait(*inst)) drainHasBarrier = true;
+        if (const auto* w = inst->getModifier<SWaitTensorCntData>(); w && w->tlcnt == 0)
+            drainHasTensorWait0 = true;
+    }
+    EXPECT_TRUE(drainHasBarrier);
+    EXPECT_TRUE(drainHasTensorWait0);
+}
+
+// When a preceding block already executes `s_wait_tensorcnt 0` (e.g. preserved under
+// DisableWaitCntRemoval), the wait planner credits it and needs no local tensor wait before the
+// consumer's RAW barrier. Tensor wait does not synchronize waves, so GirFencePlacementPass must
+// preserve the cross-agent RAW barrier AND not abort at its post-shrink check.
+TEST(GirFrameAnalysisTest, PreexistingTensorWaitStillPreservesCrossAgentRawBarrierWithoutAbort) {
+    constexpr const char* kContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=2 entry=0\n"
+        "incoming  dst=1 src=0 gen=0 value=0 relative=0\n";
+
+    Function function("preexisting_tensor_wait_raw_barrier");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* drain = function.createBasicBlock("drain");
+    function.addEdge(entry, drain);
+
+    StinkyInstruction* producer = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    producer->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+    AsmIRBuilder entryBuilder(*entry, GfxArchID::Gfx1250);
+    StinkyInstruction* priorWait =
+        entryBuilder.create(getMCIDByUOp(GFX::s_wait_tensorcnt, GfxArchID::Gfx1250));
+    priorWait->addSrcReg(StinkyRegister(0));
+    SWaitTensorCntData waitData;
+    waitData.tlcnt = 0;
+    priorWait->addModifier<SWaitTensorCntData>(waitData);
+
+    StinkyInstruction* consumer = createDsReadB128InBlock(drain, GfxArchID::Gfx1250, 0, 20);
+    consumer->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createGirFencePlacementPass()->run(function, context, analyses);
+    insertGirFrameWaits(function, context, analyses);
+
+    bool drainHasBarrier = false;
+    bool drainHasTensorWait = false;
+    for (IRBase& node : *drain) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst) continue;
+        if (isBarrierWait(*inst)) drainHasBarrier = true;
+        if (inst->getModifier<SWaitTensorCntData>() != nullptr) drainHasTensorWait = true;
+    }
+    EXPECT_TRUE(drainHasBarrier);
+    EXPECT_FALSE(drainHasTensorWait);
 }

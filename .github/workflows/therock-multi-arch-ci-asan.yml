@@ -69,7 +69,7 @@ jobs:
       actions: read
       id-token: write
     # Keep this ref and `ref:` below on the same TheRock commit.
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@bce82c3babea62217cab433b53aabdf74aa02e33 # 2026-12-29
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@0507aafda8508d79a019668f806bf2274ffab7f8 # 2026-12-31
     with:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # Must be a quoted string.
@@ -86,7 +86,7 @@ jobs:
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (github.event_name == 'workflow_dispatch' && github.repository) || '' }}
       repository: ROCm/TheRock
-      ref: bce82c3babea62217cab433b53aabdf74aa02e33 # 2026-12-29
+      ref: 0507aafda8508d79a019668f806bf2274ffab7f8 # 2026-12-31
       # Lets TheRock find the changed files and skip docs-only changes.
       external_repo: >-
         {
