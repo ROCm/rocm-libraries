@@ -1,0 +1,34 @@
+[
+ {
+  "label": "first search job submitted",
+  "hours_after_first_search_job": 0.0
+ },
+ {
+  "label": "first libraries built and kept (round 0)",
+  "hours_after_first_search_job": 0.437
+ },
+ {
+  "label": "round 0 complete for every running group, round 1 results in (validation gain above 1)",
+  "hours_after_first_search_job": 1.009
+ },
+ {
+  "label": "first predicted speedup vs develop: geomean 1.41, target 0.95 reached",
+  "hours_after_first_search_job": 1.311
+ },
+ {
+  "label": "both targets reached: coverage 100 percent of 9,174 problems (batched 100 percent), predicted geomean 1.39",
+  "hours_after_first_search_job": 1.561
+ },
+ {
+  "label": "STOP",
+  "hours_after_first_search_job": 1.881
+ },
+ {
+  "label": "last search job ended after STOP",
+  "hours_after_first_search_job": 2.032
+ },
+ {
+  "label": "library frozen and verified (377 libraries, 80,873 kernels)",
+  "hours_after_first_search_job": 2.387
+ }
+]

@@ -1,0 +1,236 @@
+{
+ "gpu_model": "MI350X",
+ "stages": [
+  {
+   "stage": "develop build (done before STOP, not part of the total)",
+   "wall_seconds": 1486,
+   "gpu_hours": 0.0,
+   "cpu_hours": 52.84,
+   "jobs": 1,
+   "job_states": []
+  },
+  {
+   "stage": "staging: scan of develop logic",
+   "wall_seconds": 0,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.0,
+   "jobs": 1,
+   "job_states": []
+  },
+  {
+   "stage": "staging: replace logic and prove it",
+   "wall_seconds": 6,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.21,
+   "jobs": 1,
+   "job_states": []
+  },
+  {
+   "stage": "build of the zero-shot variant",
+   "wall_seconds": 80,
+   "gpu_hours": 0.0,
+   "cpu_hours": 2.84,
+   "jobs": 1,
+   "job_states": []
+  },
+  {
+   "stage": "staging: plan and shards",
+   "wall_seconds": 1,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.04,
+   "jobs": 1,
+   "job_states": []
+  },
+  {
+   "stage": "staging: pack for the GPU nodes",
+   "wall_seconds": 14,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.5,
+   "jobs": 1,
+   "job_states": []
+  },
+  {
+   "stage": "pass timing",
+   "wall_seconds": 7460.0,
+   "gpu_hours": 21.788,
+   "cpu_hours": 610.07,
+   "jobs": 68,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass devfull",
+   "wall_seconds": 198.0,
+   "gpu_hours": 0.081,
+   "cpu_hours": 2.26,
+   "jobs": 2,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass verify",
+   "wall_seconds": 8408.0,
+   "gpu_hours": 28.696,
+   "cpu_hours": 803.49,
+   "jobs": 68,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass timing-flush",
+   "wall_seconds": 3396.0,
+   "gpu_hours": 4.582,
+   "cpu_hours": 128.3,
+   "jobs": 68,
+   "job_states": [
+    "cancelled",
+    "completed"
+   ]
+  },
+  {
+   "stage": "analysis-interim",
+   "wall_seconds": 92.0,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.1,
+   "jobs": 1,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "analysis-final",
+   "wall_seconds": 168.0,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.19,
+   "jobs": 1,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass timing-repeat1",
+   "wall_seconds": 125.0,
+   "gpu_hours": 0.126,
+   "cpu_hours": 3.52,
+   "jobs": 8,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass timing-repeat2",
+   "wall_seconds": 530.0,
+   "gpu_hours": 0.481,
+   "cpu_hours": 13.46,
+   "jobs": 8,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass timing-repeat3",
+   "wall_seconds": 131.0,
+   "gpu_hours": 0.121,
+   "cpu_hours": 3.38,
+   "jobs": 8,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass timing-single1",
+   "wall_seconds": 339.0,
+   "gpu_hours": 0.14,
+   "cpu_hours": 3.93,
+   "jobs": 4,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass timing-single2",
+   "wall_seconds": 189.0,
+   "gpu_hours": 0.069,
+   "cpu_hours": 1.93,
+   "jobs": 4,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass verify-extreme",
+   "wall_seconds": 231.0,
+   "gpu_hours": 0.301,
+   "cpu_hours": 8.42,
+   "jobs": 8,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass probe-launch",
+   "wall_seconds": 298.0,
+   "gpu_hours": 0.207,
+   "cpu_hours": 5.81,
+   "jobs": 8,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass probe-losses",
+   "wall_seconds": 254.0,
+   "gpu_hours": 0.071,
+   "cpu_hours": 1.98,
+   "jobs": 1,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass probe-solutions",
+   "wall_seconds": 98.0,
+   "gpu_hours": 0.027,
+   "cpu_hours": 0.76,
+   "jobs": 1,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass probe-auto",
+   "wall_seconds": 298.0,
+   "gpu_hours": 0.315,
+   "cpu_hours": 8.83,
+   "jobs": 4,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "pass probe-auto-verify",
+   "wall_seconds": 971.0,
+   "gpu_hours": 0.796,
+   "cpu_hours": 22.28,
+   "jobs": 4,
+   "job_states": [
+    "completed"
+   ]
+  },
+  {
+   "stage": "analysis-final",
+   "wall_seconds": 178.0,
+   "gpu_hours": 0.0,
+   "cpu_hours": 0.2,
+   "jobs": 1,
+   "job_states": [
+    "completed"
+   ]
+  }
+ ],
+ "total_wall_seconds": 15870,
+ "total_gpu_hours": 57.801
+}

@@ -1,0 +1,110 @@
+row_id,block,variant,dtype,transpose,category,m,n,k,batch,reason,develop_state,zero_shot_state,known_bug_region,gpu_model
+v9-1210,main,,TF32X3,NT,11. Large N and K,368,8432,30048,1,timeout on the develop side (no result in the time limit of one bench process),timeout,ok,0,MI350X
+v9-1265,main,,TF32X3,TN,12. Large M and K,35216,208,19952,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-1455,main,,TF32X3,NT,17. Small batch,4704,3440,7040,102,fault on the develop side,gpu_fault,ok,0,MI350X
+v9-1654,main,,TF32X1,NT,2. Medium GEMMs,2960,1792,8176,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-1664,main,,TF32X1,TN,2. Medium GEMMs,2960,1792,8176,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-1892,main,,TF32X1,NT,"8. Large K, smaller M and N",1472,3232,10448,1,timeout on the develop side (no result in the time limit of one bench process),timeout,ok,0,MI350X
+v9-2120,main,,TF32X1,NN,14. M = 1,1,1696,418336,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2121,main,,TF32X1,NN,14. M = 1,1,7632,36352,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2122,main,,TF32X1,NN,14. M = 1,1,18976,187728,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2123,main,,TF32X1,NN,14. M = 1,1,40992,90624,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2124,main,,TF32X1,NN,14. M = 1,1,107408,5968,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2125,main,,TF32X1,NN,14. M = 1,1,108576,23952,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2126,main,,TF32X1,NN,14. M = 1,1,182656,14736,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2127,main,,TF32X1,NN,14. M = 1,1,467584,4256,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2128,main,,TF32X1,NN,14. M = 1,1,489984,17424,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2129,main,,TF32X1,NN,14. M = 1,1,615664,928,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2130,main,,TF32X1,NT,14. M = 1,1,1696,418336,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2131,main,,TF32X1,NT,14. M = 1,1,7632,36352,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2132,main,,TF32X1,NT,14. M = 1,1,18976,187728,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI350X
+v9-2133,main,,TF32X1,NT,14. M = 1,1,40992,90624,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI350X
+v9-2134,main,,TF32X1,NT,14. M = 1,1,107408,5968,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2135,main,,TF32X1,NT,14. M = 1,1,108576,23952,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2136,main,,TF32X1,NT,14. M = 1,1,182656,14736,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2137,main,,TF32X1,NT,14. M = 1,1,467584,4256,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2138,main,,TF32X1,NT,14. M = 1,1,489984,17424,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI350X
+v9-2139,main,,TF32X1,NT,14. M = 1,1,615664,928,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2170,main,,TF32X1,NT,15. N = 1,2240,1,922208,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2171,main,,TF32X1,NT,15. N = 1,5040,1,571264,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2172,main,,TF32X1,NT,15. N = 1,12928,1,240752,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2173,main,,TF32X1,NT,15. N = 1,32528,1,247840,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI350X
+v9-2174,main,,TF32X1,NT,15. N = 1,42128,1,114480,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI350X
+v9-2175,main,,TF32X1,NT,15. N = 1,42720,1,18784,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI350X
+v9-2176,main,,TF32X1,NT,15. N = 1,540080,1,6768,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI350X
+v9-2177,main,,TF32X1,NT,15. N = 1,578352,1,14768,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI350X
+v9-2178,main,,TF32X1,NT,15. N = 1,596864,1,11200,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI350X
+v9-2179,main,,TF32X1,NT,15. N = 1,732000,1,4896,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI350X
+v9-2433,main,,FP16,TT,1. Small GEMMs,256,224,144,1,fault on the zero-shot side,ok,gpu_fault,0,MI350X
+v9-2434,main,,FP16,TT,1. Small GEMMs,576,208,736,1,fault on the zero-shot side,ok,gpu_fault,0,MI350X
+v9-2435,main,,FP16,TT,1. Small GEMMs,608,432,32,1,fault on the zero-shot side,ok,gpu_fault,0,MI350X
+v9-2436,main,,FP16,TT,1. Small GEMMs,656,112,32,1,fault on the zero-shot side,ok,gpu_fault,0,MI350X
+v9-2751,main,,FP16,TT,"9. Large K, very small M and N",16,64,659520,1,fault on the zero-shot side,ok,gpu_fault,0,MI350X
+v9-2823,main,,FP16,TN,11. Large N and K,1040,10928,28400,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-2893,main,,FP16,NT,13. Very Large GEMMs,10080,12480,11120,1,fault on the zero-shot side,ok,gpu_fault,0,MI350X
+v9-3511,main,,BF16,TT,"8. Large K, smaller M and N",1392,1680,319312,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-3655,main,,BF16,NT,12. Large M and K,35216,208,19952,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-3676,main,,BF16,TT,12. Large M and K,48864,6144,18320,1,fault on the zero-shot side,ok,gpu_fault,0,MI350X
+v9-3744,main,,BF16,TN,14. M = 1,1,107408,5968,1,fault on the develop side,gpu_fault,ok,0,MI350X
+v9-4282,main,,F8,NN,"8. Large K, smaller M and N",1536,3200,10496,1,timeout on the develop side (no result in the time limit of one bench process),timeout,ok,0,MI350X
+v9-4289,main,,F8,NN,"8. Large K, smaller M and N",8064,640,615552,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-4291,main,,F8,NT,"8. Large K, smaller M and N",1408,1664,319360,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-4293,main,,F8,NT,"8. Large K, smaller M and N",1536,3456,517376,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-4299,main,,F8,NT,"8. Large K, smaller M and N",8064,640,615552,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-4384,main,,F8,TN,10. Large M and N,26624,47872,1664,1,fault on the zero-shot side,ok,gpu_fault,0,MI350X
+v9-4400,main,,F8,NN,11. Large N and K,384,8448,30080,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-4599,main,,MXFP8,TN,"8. Large K, smaller M and N",8064,640,615552,1,fault on the develop side,gpu_fault,ok,0,MI350X
+v9-4850,main,,MXFP4B,TN,"8. Large K, smaller M and N",640,7936,540672,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-4853,main,,MXFP4B,TN,"8. Large K, smaller M and N",1536,3456,517376,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+v9-4859,main,,MXFP4B,TN,"8. Large K, smaller M and N",8064,640,615552,1,timeout on the zero-shot side (no result in the time limit of one bench process),ok,timeout,0,MI350X
+epi-v9-4260-scale_ab_vec,epilogue,scale_ab_vec,F8,TN,"7. Large N, very small M and K",128,105984,128,1,the zero-shot library has no kernel for this size,ok,no_solution,0,MI350X
+epi-v9-4227-scale_ab_vec,epilogue,scale_ab_vec,F8,TN,"6. Large N, smaller M and K",4992,239104,128,1,the zero-shot library has no kernel for this size,ok,no_solution,0,MI350X
+epi-v9-4460-scale_ab_vec,epilogue,scale_ab_vec,F8,TN,12. Large M and K,22784,1664,61696,1,the zero-shot library has no kernel for this size,ok,no_solution,0,MI350X
+epi-v9-4388-scale_ab_vec,epilogue,scale_ab_vec,F8,TN,10. Large M and N,51968,61696,4608,1,the zero-shot library has no kernel for this size,ok,no_solution,0,MI350X
+epi-v9-4398-act_relu,epilogue,act_relu,F8,TT,10. Large M and N,51968,61696,4608,1,fault on the zero-shot side,ok,gpu_fault,0,MI350X
+epi-v9-4710-combined,epilogue,combined,MXFP4S,TN,"7. Large N, very small M and K",128,105984,128,1,no develop Origami solution,no_solution,no_solution,0,MI350X
+epi-v9-4707-combined,epilogue,combined,MXFP4S,TN,"6. Large N, smaller M and K",4992,239104,128,1,no develop Origami solution,no_solution,no_solution,0,MI350X
+epi-v9-4760-combined,epilogue,combined,MXFP4S,TN,12. Large M and K,22784,1664,61696,1,no develop Origami solution,no_solution,no_solution,0,MI350X
+epi-v9-4748-combined,epilogue,combined,MXFP4S,TN,10. Large M and N,51968,61696,4608,1,no develop Origami solution,no_solution,no_solution,0,MI350X
+v9-2120,main,,TF32X1,NN,14. M = 1,1,1696,418336,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2121,main,,TF32X1,NN,14. M = 1,1,7632,36352,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2122,main,,TF32X1,NN,14. M = 1,1,18976,187728,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2123,main,,TF32X1,NN,14. M = 1,1,40992,90624,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2124,main,,TF32X1,NN,14. M = 1,1,107408,5968,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2125,main,,TF32X1,NN,14. M = 1,1,108576,23952,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2126,main,,TF32X1,NN,14. M = 1,1,182656,14736,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2127,main,,TF32X1,NN,14. M = 1,1,467584,4256,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2128,main,,TF32X1,NN,14. M = 1,1,489984,17424,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2129,main,,TF32X1,NN,14. M = 1,1,615664,928,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2130,main,,TF32X1,NT,14. M = 1,1,1696,418336,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2131,main,,TF32X1,NT,14. M = 1,1,7632,36352,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2132,main,,TF32X1,NT,14. M = 1,1,18976,187728,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI355X
+v9-2133,main,,TF32X1,NT,14. M = 1,1,40992,90624,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI355X
+v9-2134,main,,TF32X1,NT,14. M = 1,1,107408,5968,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2135,main,,TF32X1,NT,14. M = 1,1,108576,23952,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2136,main,,TF32X1,NT,14. M = 1,1,182656,14736,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2137,main,,TF32X1,NT,14. M = 1,1,467584,4256,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2138,main,,TF32X1,NT,14. M = 1,1,489984,17424,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI355X
+v9-2139,main,,TF32X1,NT,14. M = 1,1,615664,928,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2170,main,,TF32X1,NT,15. N = 1,2240,1,922208,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2171,main,,TF32X1,NT,15. N = 1,5040,1,571264,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2172,main,,TF32X1,NT,15. N = 1,12928,1,240752,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2173,main,,TF32X1,NT,15. N = 1,32528,1,247840,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI355X
+v9-2174,main,,TF32X1,NT,15. N = 1,42128,1,114480,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI355X
+v9-2175,main,,TF32X1,NT,15. N = 1,42720,1,18784,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,0,MI355X
+v9-2176,main,,TF32X1,NT,15. N = 1,540080,1,6768,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI355X
+v9-2177,main,,TF32X1,NT,15. N = 1,578352,1,14768,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI355X
+v9-2178,main,,TF32X1,NT,15. N = 1,596864,1,11200,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI355X
+v9-2179,main,,TF32X1,NT,15. N = 1,732000,1,4896,1,develop has no Origami kernel for it and falls back to a tuned kernel,ok,ok,1,MI355X
+v9-2433,main,,FP16,TT,1. Small GEMMs,256,224,144,1,fault on the zero-shot side,ok,gpu_fault,0,MI355X
+v9-2434,main,,FP16,TT,1. Small GEMMs,576,208,736,1,fault on the zero-shot side,ok,gpu_fault,0,MI355X
+v9-2436,main,,FP16,TT,1. Small GEMMs,656,112,32,1,fault on the zero-shot side,ok,gpu_fault,0,MI355X
+v9-2751,main,,FP16,TT,"9. Large K, very small M and N",16,64,659520,1,fault on the zero-shot side,ok,gpu_fault,0,MI355X
+epi-v9-4260-scale_ab_vec,epilogue,scale_ab_vec,F8,TN,"7. Large N, very small M and K",128,105984,128,1,the zero-shot library has no kernel for this size,ok,no_solution,0,MI355X
+epi-v9-4227-scale_ab_vec,epilogue,scale_ab_vec,F8,TN,"6. Large N, smaller M and K",4992,239104,128,1,the zero-shot library has no kernel for this size,ok,no_solution,0,MI355X
+epi-v9-4460-scale_ab_vec,epilogue,scale_ab_vec,F8,TN,12. Large M and K,22784,1664,61696,1,the zero-shot library has no kernel for this size,ok,no_solution,0,MI355X
+epi-v9-4388-scale_ab_vec,epilogue,scale_ab_vec,F8,TN,10. Large M and N,51968,61696,4608,1,the zero-shot library has no kernel for this size,ok,no_solution,0,MI355X
+epi-v9-4710-combined,epilogue,combined,MXFP4S,TN,"7. Large N, very small M and K",128,105984,128,1,no develop Origami solution,no_solution,no_solution,0,MI355X
+epi-v9-4707-combined,epilogue,combined,MXFP4S,TN,"6. Large N, smaller M and K",4992,239104,128,1,no develop Origami solution,no_solution,no_solution,0,MI355X
+epi-v9-4760-combined,epilogue,combined,MXFP4S,TN,12. Large M and K,22784,1664,61696,1,no develop Origami solution,no_solution,no_solution,0,MI355X
+epi-v9-4748-combined,epilogue,combined,MXFP4S,TN,10. Large M and N,51968,61696,4608,1,no develop Origami solution,no_solution,no_solution,0,MI355X
