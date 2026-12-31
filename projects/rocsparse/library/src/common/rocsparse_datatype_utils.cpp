@@ -81,6 +81,30 @@ bool rocsparse::datatype_is_complex(const rocsparse_datatype that)
     }
 }
 
+bool rocsparse::datatype_is_float_or_double(const rocsparse_datatype that)
+{
+    switch(that)
+    {
+    case rocsparse_datatype_f32_r:
+    case rocsparse_datatype_f64_r:
+    case rocsparse_datatype_f32_c:
+    case rocsparse_datatype_f64_c:
+    {
+        return true;
+    }
+    case rocsparse_datatype_i32_r:
+    case rocsparse_datatype_u32_r:
+    case rocsparse_datatype_i8_r:
+    case rocsparse_datatype_u8_r:
+    case rocsparse_datatype_f16_r:
+    case rocsparse_datatype_bf16_r:
+    {
+        return false;
+    }
+    }
+    return false;
+}
+
 size_t rocsparse::datatype_sizeof(rocsparse_datatype that)
 {
     switch(that)

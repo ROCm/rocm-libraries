@@ -1221,6 +1221,19 @@ namespace
             EXPECT_EQ(A::set(handle, descr, A::input(In::dtype), &f64, sizeof(f64)),
                       rocsparse_status_success);
         }
+        {
+            descr_guard<K> guard(handle);
+            auto&          descr = guard.descr;
+            ASSERT_EQ(A::create(handle, &descr), rocsparse_status_success);
+            const rocsparse_datatype invalid = static_cast<rocsparse_datatype>(999);
+            EXPECT_EQ(A::set(handle, descr, A::input(In::dtype), &invalid, sizeof(invalid)),
+                      rocsparse_status_invalid_value);
+            const rocsparse_datatype f64 = rocsparse_datatype_f64_r;
+            EXPECT_EQ(A::set(handle, descr, A::input(In::dtype), &f64, 1),
+                      rocsparse_status_invalid_value);
+            EXPECT_EQ(A::set(handle, descr, A::input(In::dtype), &f64, sizeof(f64)),
+                      rocsparse_status_success);
+        }
         for(const rocsparse_datatype dtype : {rocsparse_datatype_f32_r,
                                               rocsparse_datatype_f64_r,
                                               rocsparse_datatype_f32_c,

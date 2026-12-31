@@ -96,4 +96,5 @@ namespace rocsparse
 
     size_t datatype_sizeof(rocsparse_datatype that);
     bool   datatype_is_complex(rocsparse_datatype that);
+    bool   datatype_is_float_or_double(rocsparse_datatype that);
 }

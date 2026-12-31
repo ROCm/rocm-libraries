@@ -197,11 +197,10 @@ try
             "rocsparse_spilu0_set_input cannot modify the descriptor after any of the stages "
             "rocsparse_spilu0_stage was executed");
         const rocsparse_datatype datatype = *reinterpret_cast<const rocsparse_datatype*>(data);
+        ROCSPARSE_CHECKARG_ENUM(3, datatype);
         RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
-            (datatype != rocsparse_datatype_f32_r && datatype != rocsparse_datatype_f64_r
-             && datatype != rocsparse_datatype_f32_c && datatype != rocsparse_datatype_f64_c)
-                ? rocsparse_status_not_implemented
-                : rocsparse_status_success,
+            rocsparse::datatype_is_float_or_double(datatype) ? rocsparse_status_success
+                                                             : rocsparse_status_not_implemented,
             "rocsparse_spilu0_set_input only supports the compute datatypes "
             "rocsparse_datatype_f32_r, rocsparse_datatype_f64_r, rocsparse_datatype_f32_c and "
             "rocsparse_datatype_f64_c");
