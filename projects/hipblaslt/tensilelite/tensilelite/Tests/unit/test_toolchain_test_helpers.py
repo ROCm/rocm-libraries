@@ -408,6 +408,36 @@ def test_unsupported_newer_arch_skips(monkeypatch):
         helpers.shared_isa_info_map_or_skip("gfx1250")
 
 
+def test_init_rocisa_probes_with_the_selected_compiler(monkeypatch):
+    # rocisa keeps the first probe of an ISA for the whole process, whatever compiler
+    # later callers pass. A probe with the amdclang++ on PATH, when that is not the
+    # selected one, gave every later test in the worker the PATH compiler's capabilities.
+    from gpu_test_helpers import init_rocisa
+
+    probes = []
+
+    class Probe:
+        def init(self, isa, compiler):
+            probes.append((tuple(isa), compiler))
+
+        def setKernel(self, isa, wavefront):
+            pass
+
+    monkeypatch.setattr(helpers, "cxx_compiler", lambda: "/selected/amdclang++")
+    monkeypatch.setitem(sys.modules, "rocisa", SimpleNamespace(rocIsa=SimpleNamespace(getInstance=Probe)))
+    init_rocisa("gfx1170", 32)
+    assert probes == [((11, 7, 0), "/selected/amdclang++")]
+
+
+def test_compiler_or_skip_skips_without_amdclang(monkeypatch):
+    def missing():
+        raise FileNotFoundError("amdclang++ is not below the selected ROCm")
+
+    monkeypatch.setattr(helpers, "cxx_compiler", missing)
+    with pytest.raises(pytest.skip.Exception, match="amdclang\\+\\+ is unavailable"):
+        helpers.cxx_compiler_or_skip()
+
+
 @pytest.mark.parametrize("arch", ["gfx942", "gfx1250"])
 def test_supported_arch_returns_the_shared_map(arch):
     assert helpers.shared_isa_info_map_or_skip(arch) is helpers.shared_isa_info_map(arch)
