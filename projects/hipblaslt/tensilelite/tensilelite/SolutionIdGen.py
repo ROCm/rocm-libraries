@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import secrets
 import time
-from collections.abc import Container
+from collections.abc import Container, Iterable
 from pathlib import Path
 
 """
@@ -241,7 +241,7 @@ def claim_solution_uid(solution: dict, seen: set[str]) -> str:
 _SOLUTION_UID_LINE = re.compile(r"^(\s*(?:- )?SolutionUID:\s*)(\S+)(\s*(?:#.*)?)$")
 
 
-def rewrite_colliding_solution_uids(paths: list[Path]) -> int:
+def rewrite_colliding_solution_uids(paths: list[Path], reserved: Iterable[str] = ()) -> int:
     """Replace colliding SolutionUID lines in one generation's logic files.
 
     Files are processed in the given order. The first occurrence of a canonical
@@ -250,6 +250,7 @@ def rewrite_colliding_solution_uids(paths: list[Path]) -> int:
 
     Args:
         paths: Logic YAML files written by one generation run.
+        reserved: Canonical UIDs of other files, which are not rewritten.
 
     Returns:
         Number of UID lines rewritten.
@@ -258,7 +259,7 @@ def rewrite_colliding_solution_uids(paths: list[Path]) -> int:
         RuntimeError: If a replacement UID cannot be drawn.
         OSError: If a file cannot be read or written.
     """
-    seen: set[str] = set()
+    seen = set(reserved)
     rewritten = 0
     for path in paths:
         text = path.read_text(encoding="utf-8")
