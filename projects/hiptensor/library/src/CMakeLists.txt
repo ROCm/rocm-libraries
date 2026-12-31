@@ -211,6 +211,7 @@ set(HIPTENSOR_CORE_SOURCES
    ${CMAKE_CURRENT_SOURCE_DIR}/handle.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_options.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache.cpp
+   ${CMAKE_CURRENT_SOURCE_DIR}/backends/common/autotune.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/backends/common/problem.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/backends/common/registry.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/backends/ck/ck_backend.cpp

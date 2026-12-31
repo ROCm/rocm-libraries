@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 
+#include "../common/autotune.hpp"
 #include "../kpack/magic.hpp"
 #include "data_types.hpp"
 #include "ke_backend.hpp"
@@ -38,10 +39,12 @@
 #include "ke_gemm.hpp"
 #ifdef HIPTENSOR_ENABLE_KE_JIT
 #include "ke_jit.hpp"
-#include "logger.hpp"
 #endif
 #include "ke_gett.hpp"
 #include "ke_reduce.hpp"
+#include "logger.hpp"
+#include "plan_cache.hpp"
+#include "platform.hpp"
 
 namespace hiptensor
 {
@@ -575,6 +578,48 @@ namespace hiptensor
                 KernelId mId;
             };
 
+            int envInt(char const* name, int fallback)
+            {
+                auto v = getEnvironmentVariable(name);
+                return v && !v->empty() ? std::atoi(v->c_str()) : fallback;
+            }
+
+            // The plan cache name of KE plans: JIT plans run other kernels, so their lines are
+            // kept apart.
+            std::string cacheName(hiptensorPlanPreference const* pref)
+            {
+#ifdef HIPTENSOR_ENABLE_KE_JIT
+                if(jitRequested(pref))
+                {
+                    return std::string(backend::kKeBackendName) + "-jit";
+                }
+#endif
+                return backend::kKeBackendName;
+            }
+
+            // The candidate of `list` the plan cache names for `desc`.
+            bool pickCached(PlanCache&                           cache,
+                            hiptensorOperationDescriptor_t       desc,
+                            std::string const&                   name,
+                            std::vector<ISolution const*> const& list,
+                            int&                                 chosen)
+            {
+                auto const uid = cache.querySolutionUid(desc, name);
+                if(uid == 0)
+                {
+                    return false;
+                }
+                for(size_t i = 0; i < list.size(); i++)
+                {
+                    if(list[i]->id().uid == uid)
+                    {
+                        chosen = int(i);
+                        return true;
+                    }
+                }
+                return false;
+            }
+
             class KeBackend final : public IBackend
             {
             public:
@@ -598,6 +643,216 @@ namespace hiptensor
                                          + " (GPU_TARGETS)";
                     }
                     return verdict;
+                }
+
+                // Selection: the backend's ranked candidates that admit the problem within the
+                // workspace limit; KERNEL_RANK k takes the k-th; else the plan cache's winner
+                // (CACHE_MODE_PEDANTIC); else, with HIPTENSOR_ALGO_DEFAULT_PATIENT, the fastest
+                // of the first HIPTENSOR_KE_AUTOTUNE_TOPK (default 8), timed
+                // HIPTENSOR_KE_AUTOTUNE_REPS times (default 5), which the plan cache keeps;
+                // else the first.
+                hiptensorStatus_t prepare(Problem const&              problem,
+                                          PlanContext const&          context,
+                                          std::unique_ptr<IPrepared>& out,
+                                          std::string&                reason) const override
+                {
+                    auto const* pref = context.plan != nullptr ? context.plan->mPref : nullptr;
+                    std::vector<ISolution const*> all, list;
+                    enumerate(problem, all);
+                    for(auto const* s : all)
+                    {
+                        auto const verdict = s->admits(problem);
+                        if(!verdict.admits)
+                        {
+                            if(reason.empty())
+                            {
+                                reason = verdict.reason;
+                            }
+                            continue;
+                        }
+                        if(s->workspaceSize(problem) > context.workspaceSizeLimit)
+                        {
+                            if(reason.empty())
+                            {
+                                reason = "every admitting kernel needs more workspace than the "
+                                         "limit";
+                            }
+                            continue;
+                        }
+                        list.push_back(s);
+                    }
+                    if(list.empty())
+                    {
+                        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+                    }
+                    int const rank = pref != nullptr ? pref->mKernelRank : 0;
+                    if(rank < 0 || size_t(rank) >= list.size())
+                    {
+                        reason = "KERNEL_RANK " + std::to_string(rank) + " is past the "
+                                 + std::to_string(list.size()) + " KE candidates";
+                        // an invalid request, not a decline: the fallback backend would run its
+                        // own kernel instead of the requested rank
+                        return HIPTENSOR_STATUS_INVALID_VALUE;
+                    }
+
+                    auto* const       plan  = context.plan;
+                    auto* const       cache = context.handle != nullptr && pref != nullptr
+                                                && pref->mCacheMode == HIPTENSOR_CACHE_MODE_PEDANTIC
+                                                && plan != nullptr && plan->mOpDesc != nullptr
+                                                  ? context.handle->getPlanCache()
+                                                  : nullptr;
+                    std::string const name  = cacheName(pref);
+
+                    int                                     chosen = 0;
+                    std::string                             source = "DEFAULT";
+                    std::string                             note;
+                    std::vector<std::unique_ptr<IPrepared>> prepared(list.size());
+                    if(rank > 0)
+                    {
+                        chosen = rank;
+                        source = "KERNEL_RANK";
+                    }
+                    else if(cache != nullptr
+                            && pickCached(*cache, plan->mOpDesc, name, list, chosen))
+                    {
+                        source = "PLAN_CACHE";
+                    }
+                    else if(pref != nullptr
+                            && pref->mSelectionAlgorithm == HIPTENSOR_ALGO_DEFAULT_PATIENT
+                            && list.size() > 1)
+                    {
+                        size_t const topK
+                            = size_t(std::max(envInt("HIPTENSOR_KE_AUTOTUNE_TOPK", 8), 1));
+                        std::vector<IPrepared const*> timed;
+                        std::vector<int>              index;
+                        for(size_t i = 0; i < list.size() && timed.size() < topK; i++)
+                        {
+                            if(list[i]->prepare(problem, context, prepared[i])
+                                   == HIPTENSOR_STATUS_SUCCESS
+                               && prepared[i] != nullptr)
+                            {
+                                timed.push_back(prepared[i].get());
+                                index.push_back(int(i));
+                            }
+                        }
+                        backend::TimingResult result;
+                        auto const            status
+                            = backend::timeCandidates(problem,
+                                                      timed,
+                                                      context,
+                                                      envInt("HIPTENSOR_KE_AUTOTUNE_REPS", 5),
+                                                      result);
+                        note = result.note;
+                        if(status == HIPTENSOR_STATUS_SUCCESS && result.winner >= 0)
+                        {
+                            chosen = index[result.winner];
+                            source = "AUTOTUNE";
+                            for(size_t j = 0; j < timed.size(); j++)
+                            {
+                                note += (note.empty() ? "" : ", ") + list[index[j]]->id().specKey
+                                        + " " + std::to_string(int(result.medianUs[j])) + " us";
+                            }
+                            if(cache != nullptr)
+                            {
+                                cache->addCacheLine(cache->getHashID(plan->mOpDesc, name),
+                                                    list[chosen]->id().uid);
+                            }
+                        }
+                        else if(status != HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            note = std::string("the measured selection failed (")
+                                   + hiptensorGetErrorString(status)
+                                   + "); the first candidate is used";
+                        }
+                    }
+
+                    // the chosen candidate, else (it declines) the next
+                    for(size_t k = 0; k < list.size(); k++)
+                    {
+                        size_t const i = (size_t(chosen) + k) % list.size();
+                        if(prepared[i] == nullptr)
+                        {
+                            auto const status = list[i]->prepare(problem, context, prepared[i]);
+                            if(status != HIPTENSOR_STATUS_SUCCESS)
+                            {
+                                if(status != HIPTENSOR_STATUS_NOT_SUPPORTED
+                                   && status != HIPTENSOR_STATUS_ARCH_MISMATCH)
+                                {
+                                    return status;
+                                }
+                                continue;
+                            }
+                        }
+                        if(prepared[i] == nullptr)
+                        {
+                            continue;
+                        }
+                        std::string const msg
+                            = "KE selection: " + std::string(k == 0 ? source : "DEFAULT") + ", "
+                              + list[i]->id().specKey + " (" + std::to_string(i + 1) + " of "
+                              + std::to_string(list.size()) + ")"
+                              + (note.empty() ? std::string() : "; " + note);
+                        Logger::instance()->logHeuristics("hiptensorCreatePlan", msg.c_str());
+                        out = std::move(prepared[i]);
+                        return HIPTENSOR_STATUS_SUCCESS;
+                    }
+                    reason = "no KE candidate could be prepared";
+                    return HIPTENSOR_STATUS_NOT_SUPPORTED;
+                }
+
+                // The workspace a plan of the preference may need: as the default (the first
+                // candidate's, MIN or MAX over all), and with the default preference also that of
+                // every candidate a measured selection or KERNEL_RANK may take, and of the plan
+                // cache's winner.
+                hiptensorStatus_t estimateWorkspace(Problem const&                  problem,
+                                                    backend::EstimateContext const& context,
+                                                    uint64_t&                       estimate,
+                                                    std::string& reason) const override
+                {
+                    auto const status
+                        = IBackend::estimateWorkspace(problem, context, estimate, reason);
+                    if(status != HIPTENSOR_STATUS_SUCCESS
+                       || context.workspacePref != HIPTENSOR_WORKSPACE_DEFAULT)
+                    {
+                        return status;
+                    }
+                    auto const*                   pref = context.planPref;
+                    std::vector<ISolution const*> all, list;
+                    enumerate(problem, all);
+                    for(auto const* s : all)
+                    {
+                        if(s->admits(problem).admits)
+                        {
+                            list.push_back(s);
+                        }
+                    }
+                    bool const every
+                        = pref != nullptr
+                          && (pref->mKernelRank > 0
+                              || pref->mSelectionAlgorithm == HIPTENSOR_ALGO_DEFAULT_PATIENT);
+                    if(every)
+                    {
+                        for(auto const* s : list)
+                        {
+                            estimate = std::max(estimate, s->workspaceSize(problem));
+                        }
+                    }
+                    auto* cache  = context.handle != nullptr && pref != nullptr
+                                          && pref->mCacheMode == HIPTENSOR_CACHE_MODE_PEDANTIC
+                                          && context.desc != nullptr
+                                       ? context.handle->getPlanCache()
+                                       : nullptr;
+                    int   cached = 0;
+                    if(cache != nullptr
+                       && pickCached(*cache,
+                                     const_cast<hiptensorOperationDescriptor*>(context.desc),
+                                     cacheName(pref),
+                                     list,
+                                     cached))
+                    {
+                        estimate = std::max(estimate, list[cached]->workspaceSize(problem));
+                    }
+                    return HIPTENSOR_STATUS_SUCCESS;
                 }
 
 #ifdef HIPTENSOR_ENABLE_KE_JIT
@@ -632,6 +887,11 @@ namespace hiptensor
                         // limits); the direct kernel serves what it declines
                         out.push_back(mGemmSplit.get());
                         out.push_back(mGemm.get());
+                        // the configurations, for measured selection and KERNEL_RANK
+                        for(auto const& c : mGemmConfigs)
+                        {
+                            out.push_back(c.get());
+                        }
                         out.push_back(mGett.get());
                     }
                     else if(problem.kind == OpKind::ContractionTrinary)
@@ -652,8 +912,16 @@ namespace hiptensor
                 std::unique_ptr<ISolution> const mReduce      = makeReduceSolution(false);
                 std::unique_ptr<ISolution> const mGemmSplit   = makeGemmSolution(true);
                 std::unique_ptr<ISolution> const mGemm        = makeGemmSolution(false);
-                std::unique_ptr<ISolution> const mGett        = makeGettSolution();
-                std::unique_ptr<ISolution> const mTrinary     = makeTrinarySolution();
+                std::vector<std::unique_ptr<ISolution>> const mGemmConfigs = [] {
+                    std::vector<std::unique_ptr<ISolution>> c;
+                    for(int i = 0; i < kGemmConfigs; i++)
+                    {
+                        c.push_back(makeGemmSolution(false, i));
+                    }
+                    return c;
+                }();
+                std::unique_ptr<ISolution> const mGett    = makeGettSolution();
+                std::unique_ptr<ISolution> const mTrinary = makeTrinarySolution();
             };
         } // namespace
 

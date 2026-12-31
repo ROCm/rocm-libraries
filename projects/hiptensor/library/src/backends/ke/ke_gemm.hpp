@@ -79,8 +79,9 @@ namespace hiptensor
 
         // The GEMM solutions of the backend: `split` serves the contractions whose tiles leave
         // CUs idle by splitting K (the partial tiles need workspace), the other every K in one
-        // workgroup.
-        std::unique_ptr<backend::ISolution> makeGemmSolution(bool split);
+        // workgroup; with `config` (an index in kGemmTiles) one configuration without split-K,
+        // a candidate for measured selection and KERNEL_RANK, else the planner's choice.
+        std::unique_ptr<backend::ISolution> makeGemmSolution(bool split, int config = -1);
     } // namespace ke
 } // namespace hiptensor
 
