@@ -128,7 +128,7 @@ protected:
 TEST_F(IntegrationGpuMegakernel, ExecutesThePackedObjectWithItsGridBlockAndArguments)
 {
     const int64_t threads = STANDIN_CUS * STANDIN_THREADS;
-    auto built = makeGraph(payload(STANDIN_CUS, "0123456789abcdef"), threads + 1);
+    const auto built = makeGraph(payload(STANDIN_CUS, "0123456789abcdef"), threads + 1);
     auto& graph = *built.graph;
 
     auto result = graph.validate();
@@ -181,7 +181,7 @@ TEST_F(IntegrationGpuMegakernel, ExecutesThePackedObjectWithItsGridBlockAndArgum
 
 TEST_F(IntegrationGpuMegakernel, DeclinesAPayloadWhoseSrcNoObjectCarries)
 {
-    auto built = makeGraph(payload(STANDIN_CUS, "fedcba9876543210"), 8);
+    const auto built = makeGraph(payload(STANDIN_CUS, "fedcba9876543210"), 8);
     auto& graph = *built.graph;
     ASSERT_EQ(graph.validate().code, ErrorCode::OK);
     ASSERT_EQ(graph.build_operation_graph(_handle).code, ErrorCode::OK);
