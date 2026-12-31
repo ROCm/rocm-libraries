@@ -111,16 +111,16 @@ class GlitchTest : public SkipListTest<WithParams<GlitchParams>> {};
 
 TEST_P(GlitchTest, Correctness) {
     const auto& p = GetParam();
-    dispatch_dtype<DType::U8, DType::F16, DType::F32>(
+    dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(
         p.cfg.dtype, [&](auto tag) { run_glitch<Element<decltype(tag)>>(p.cfg, p.op); });
 }
 
-// Three channels only: the op takes an R/G/B offset triple. I8 is not yet covered.
+// A 1-channel image is shifted by the R offset.
 INSTANTIATE_TEST_SUITE_P(
     Image_Effects, GlitchTest,
     ::testing::ValuesIn(with_params<GlitchParams>(
-        make_configs({DType::U8, DType::F16, DType::F32}, {Layout::PKD3, Layout::PLN3},
-                     {Roi::Full, Roi::Partial},
+        make_configs({DType::U8, DType::F16, DType::F32, DType::I8},
+                     {Layout::PKD3, Layout::PLN3, Layout::PLN1}, {Roi::Full, Roi::Partial},
                      {presets::kDefaultSize, presets::kTailWidthSize, presets::kSubVectorSize}),
         {GlitchParams{GlitchKind::Identity}, GlitchParams{GlitchKind::Shift}})),
     op_config_name<GlitchParams>);

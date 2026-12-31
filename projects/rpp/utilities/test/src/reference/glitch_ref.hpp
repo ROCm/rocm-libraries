@@ -39,8 +39,8 @@ RPP op
 
 Description
   Per-channel RGB pixel shift. Each channel is read from the source displaced
-  by its own (x, y) offset, given as one RpptChannelOffsets per image. 3-channel
-  only.
+  by its own (x, y) offset, given as one RpptChannelOffsets per image. A
+  1-channel image uses the R offset.
 
 Expression
   sx = x0 + i + offset[c].x

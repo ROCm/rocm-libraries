@@ -70,6 +70,28 @@ __global__ void copy_hip_kernel(Srcs<S, N> src, HipPlaneSteps ss, D* dst, HipPla
     constexpr int kSpans = decltype(row)::kSpans;
     D* d = dst + b * ds.n + y * ds.h + x0 * ds.w;
 
+    // Channels of a pixel come from different places, so each element finds its own span.
+    if constexpr (decltype(row)::kPerChannel) {
+        static_assert(std::is_same_v<S, D> && ReturnsInputUnchanged<decltype(makeValue(0))>::value,
+                      "single-channel spans move elements");
+#pragma unroll
+        for (int px = 0; px < 8; px++) {
+            const int x = x0 + px;
+            if (x >= m.width) break;
+            for (int c = 0; c < C; c++) {
+                const S* p = nullptr;
+#pragma unroll
+                for (int i = 0; i < kSpans; i++) {
+                    const CopySpan& t = row.span[i];
+                    if (t.x <= x && x < t.x + t.len && (t.channel < 0 || t.channel == c))
+                        p = src.p[t.src] + t.image * ss.n + t.y * ss.h + (t.sx + x - t.x) * ss.w;
+                }
+                if (p) d[px * ds.w + c * ds.c] = p[c * ss.c];
+            }
+        }
+        return;
+    }
+
     // Spans are picked by value in unrolled loops; indexing row.span at run time would put the
     // row in scratch memory.
     bool whole = false;

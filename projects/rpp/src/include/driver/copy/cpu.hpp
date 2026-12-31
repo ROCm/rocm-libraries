@@ -194,6 +194,41 @@ inline __attribute__((always_inline)) void move_span_host(const T* srcRow, Plane
     }
 }
 
+// Copies channel s.channel of span s of one row. Packed rows are blended into the output 96 bytes
+// at a time, a whole number of pixels for every element size.
+template <typename T>
+void move_channel_span_host(const T* srcRow, PlaneSteps ss, T* dstRow, PlaneSteps ds, int channels,
+                            const CopySpan& s) {
+    const T* src = srcRow + s.sx * ss.w;
+    T* dst = dstRow + s.x * ds.w;
+    const int c = s.channel;
+    if (!is_pkd3(ss, channels) && !is_pkd3(ds, channels)) {
+        std::memcpy(dst + c * ds.c, src + c * ss.c, static_cast<std::size_t>(s.len) * sizeof(T));
+        return;
+    }
+    int i = 0;
+    if (is_pkd3(ss, channels) && is_pkd3(ds, channels)) {
+        // 0xFF on the bytes of channel c.
+        alignas(32) Rpp8u mask[96] = {};
+        for (int k = 0; k < 96; k++)
+            if (k / static_cast<int>(sizeof(T)) % 3 == c) mask[k] = 0xFF;
+        constexpr int kStep = 32 / sizeof(T);
+        const Rpp8u* from = reinterpret_cast<const Rpp8u*>(src);
+        Rpp8u* to = reinterpret_cast<Rpp8u*>(dst);
+        for (; i + kStep <= s.len; i += kStep) {
+            const int at = i * 3 * sizeof(T);
+            for (int k = 0; k < 96; k += 32) {
+                __m256i* d = reinterpret_cast<__m256i*>(to + at + k);
+                const __m256i v =
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(from + at + k));
+                const __m256i m = _mm256_load_si256(reinterpret_cast<const __m256i*>(mask + k));
+                _mm256_storeu_si256(d, _mm256_blendv_epi8(_mm256_loadu_si256(d), v, m));
+            }
+        }
+    }
+    for (; i < s.len; i++) dst[i * ds.w + c * ds.c] = src[i * ss.w + c * ss.c];
+}
+
 // As move_span_host, with a value op or a change of type or layout.
 template <typename S, typename D, typename Value>
 void convert_span_host(const Value& value, const S* srcRow, PlaneSteps ss, D* dstRow, PlaneSteps ds,
@@ -234,8 +269,7 @@ RppStatus copy_host(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dst
     const PlaneSteps ss = plane_steps(srcDesc), ds = plane_steps(dstDesc);
     const int channels = static_cast<int>(srcDesc->c), n = static_cast<int>(dstDesc->n);
     const std::ptrdiff_t srcN = srcDesc->strides.nStride, dstN = dstDesc->strides.nStride;
-    const bool rawCopy =
-        kRawCopy<S, D, Value> && is_pkd3(ss, channels) == is_pkd3(ds, channels);
+    const bool rawCopy = kRawCopy<S, D, Value> && is_pkd3(ss, channels) == is_pkd3(ds, channels);
 
     for_each_sample(handle, n, [&](int b) {
         const Image m = makeMap(b);
@@ -250,6 +284,13 @@ RppStatus copy_host(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dst
                 if (s.len <= 0) continue;
                 const S* from = src.p[s.src] + s.image * srcN + s.y * ss.h;
                 D* to = dstImage + y * ds.h;
+                if constexpr (std::decay_t<decltype(row)>::kPerChannel) {
+                    static_assert(kRawCopy<S, D, Value>, "single-channel spans move elements");
+                    if (s.channel >= 0) {
+                        move_channel_span_host(from, ss, to, ds, channels, s);
+                        continue;
+                    }
+                }
                 if constexpr (kRawCopy<S, D, Value>) {
                     if (rawCopy) {
                         move_span_host(from, ss, to, ds, channels, s);

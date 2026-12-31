@@ -437,9 +437,8 @@ RppStatus rppt_glitch(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return glitch_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, rgbOffsets, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return glitch_host_tensor(src, srcDescPtr, dst, dstDescPtr, rgbOffsets,
+                                          roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_glitch_tensor(

@@ -50,16 +50,20 @@ namespace rpp {
 
 // len output pixels from column x, read from row y of image `image` of source `src`, columns sx
 // to sx + len - 1, or the reverse of that when mirror is set. A span with len <= 0 is empty.
+// In a per-channel row, a span with channel >= 0 covers only that channel.
 struct CopySpan {
     int x, len, src, image, y, sx;
     bool mirror;
+    int channel = -1;
 };
 
 // A row's spans, each in a fixed slot so the GPU keeps them in registers. Where spans overlap, the
-// later one wins.
-template <int N>
+// later one wins. A PerChannel row may hold single-channel spans; those take no mirroring, type
+// change or value op.
+template <int N, bool PerChannel = false>
 struct CopyRow {
     static constexpr int kSpans = N;
+    static constexpr bool kPerChannel = PerChannel;
     CopySpan span[N];
 };
 

@@ -430,25 +430,10 @@ RppStatus jitter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptD
 
 // -------------------- glitch --------------------
 
-RppStatus glitch_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                             RpptDescPtr dstDescPtr, RpptChannelOffsets* rgbOffsets,
-                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus glitch_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                             RpptDescPtr dstDescPtr, RpptChannelOffsets* rgbOffsets,
-                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus glitch_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                             RpptDescPtr dstDescPtr, RpptChannelOffsets* rgbOffsets,
-                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus glitch_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                             RpptDescPtr dstDescPtr, RpptChannelOffsets* rgbOffsets,
-                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus glitch_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                             RpptChannelOffsets* rgbOffsets, RpptROIPtr roiTensorPtrSrc,
+                             RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- water --------------------
 
