@@ -72,6 +72,8 @@ struct SchedulingIRStats {
     int dsLoadCount = 0;
     /// Sum of `latencyCycles` over main-loop matrix instructions.
     int sumWmmaLatencyCycles = 0;
+    /// The main loop uses v_wmma_scale_* (MX kernels, which also load scales).
+    bool hasScaledWmma = false;
 
     bool degenerate() const {
         return wmmaCount <= 0 || dsLoadCount <= 0;
@@ -81,7 +83,7 @@ struct SchedulingIRStats {
 /// Stable feature schema for heuristic / future NN policies (bump version when
 /// the layout of fields that models train on changes).
 struct SchedulingFeatures {
-    int featureVersion = 7;
+    int featureVersion = 8;
     std::array<int, 3> arch{};
     SchedulingIRStats stats{};
     /// Optional tile/wave shape from ModuleOptions (0 = unknown / unset).
@@ -91,6 +93,9 @@ struct SchedulingFeatures {
     int waveGroup1 = 0;
     int prefetchGlobalRead = 0;
     int prefetchLocalRead = 0;
+    /// A WmmaHiPrecPhase clone that runs early enough to hoist its flip XORs.
+    bool hasHiPrecPhaseClone = false;
+    bool hasNoLoadLoop = false;
 };
 
 struct ResolvedSchedulingKnobs {
@@ -110,6 +115,15 @@ struct ResolvedSchedulingKnobs {
     /// Extra cycles between an after-barrier and the before-side ds_loads. 0 disables.
     int tensorLoadDsLoadGapCycles = kStaticDefaultTensorLoadDsLoadGapCycles;
     SchedulingKnobSource tensorLoadDsLoadGapCyclesSource = SchedulingKnobSource::StaticDefault;
+    /// Flip XORs hoisted per coin-1 block in WmmaHiPrecPhase. 0 disables.
+    int wmmaHiPrecPhaseHoistXors = 0;
+    SchedulingKnobSource wmmaHiPrecPhaseHoistXorsSource = SchedulingKnobSource::StaticDefault;
+    /// Issue undated ds_loads read by a VALU in the current region first.
+    bool dsLoadForRegionValuFirst = false;
+    SchedulingKnobSource dsLoadForRegionValuFirstSource = SchedulingKnobSource::StaticDefault;
+    /// Spread the ds_loads evenly over the WMMAs. The policy turns it off when it hoists XORs.
+    bool dsSpread = true;
+    SchedulingKnobSource dsSpreadSource = SchedulingKnobSource::StaticDefault;
 };
 
 /// Per-knob user overrides. nullopt = unset (eligible for policy / static).
@@ -118,6 +132,9 @@ struct SchedulingKnobOverrides {
     std::optional<bool> reduceClusterBarrierPerLoop;
     std::optional<int> tensorLoadWmmaSpace;
     std::optional<int> tensorLoadDsLoadGapCycles;
+    std::optional<int> wmmaHiPrecPhaseHoistXors;
+    std::optional<bool> dsSpread;
+    std::optional<bool> dsLoadForRegionValuFirst;
 };
 
 struct SchedulingKnobPolicy {
@@ -147,6 +164,7 @@ STINKYTOFU_EXPORT SchedulingIRStats countMainLoopSchedulingIRStats(const StinkyA
 ///   ReduceClusterBarrierPerLoop < 0                  → unset (0 off, >0 on)
 ///   TensorLoadWmmaSpace < 0                          → unset (0 off, >0 space)
 ///   TensorLoadDsLoadGapCycles < 0                    → unset (0 off, >0 cycles)
+///   DsSpread < 0                                     → unset (0 off, >0 on)
 STINKYTOFU_EXPORT SchedulingKnobOverrides
 schedulingKnobOverridesFromModuleOptions(const StinkyAsmModule::ModuleOptions& opts);
 

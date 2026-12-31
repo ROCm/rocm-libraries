@@ -46,6 +46,32 @@
         }
       }
     ],
+    "hipkernel:flydsl_sdpa_gfx1250": [
+      {
+        "cases": [
+          "bf16_08dea4b9192b654e",
+          "fp16_6f6460b085f34add"
+        ],
+        "support": {
+          "gfx1250": [
+            "linux"
+          ]
+        }
+      }
+    ],
+    "hipkernel:flydsl_sdpa_gfx1250_prefill": [
+      {
+        "cases": [
+          "bf16_08dea4b9192b654e",
+          "fp16_6f6460b085f34add"
+        ],
+        "support": {
+          "gfx1250": [
+            "linux"
+          ]
+        }
+      }
+    ],
     "hipkernel:flydsl_sdpa_rdna": [
       {
         "cases": [

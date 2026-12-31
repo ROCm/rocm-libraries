@@ -1,0 +1,59 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertCoexecHazardPass=24 --print-output
+#
+# A floor above the 18 slots that the other hazards scan (maxSlotBudget): the scan for the D of a WMMA
+# goes as far as the floor.
+
+# 19 VALUs fill slots, 5 more are missing.
+# CHECK-LABEL: @read_d_behind_19_valus
+# CHECK: v_wmma_f32_16x16x64_fp8_fp8
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: s_endpgm
+st.func @read_d_behind_19_valus() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v300 = "st.v_add_f32"(v330, v201) { issueCycles = 1, latencyCycles = 5 }
+  v301 = "st.v_add_f32"(v331, v201) { issueCycles = 1, latencyCycles = 5 }
+  v302 = "st.v_add_f32"(v332, v201) { issueCycles = 1, latencyCycles = 5 }
+  v303 = "st.v_add_f32"(v333, v201) { issueCycles = 1, latencyCycles = 5 }
+  v304 = "st.v_add_f32"(v334, v201) { issueCycles = 1, latencyCycles = 5 }
+  v305 = "st.v_add_f32"(v335, v201) { issueCycles = 1, latencyCycles = 5 }
+  v306 = "st.v_add_f32"(v336, v201) { issueCycles = 1, latencyCycles = 5 }
+  v307 = "st.v_add_f32"(v337, v201) { issueCycles = 1, latencyCycles = 5 }
+  v308 = "st.v_add_f32"(v338, v201) { issueCycles = 1, latencyCycles = 5 }
+  v309 = "st.v_add_f32"(v339, v201) { issueCycles = 1, latencyCycles = 5 }
+  v310 = "st.v_add_f32"(v340, v201) { issueCycles = 1, latencyCycles = 5 }
+  v311 = "st.v_add_f32"(v341, v201) { issueCycles = 1, latencyCycles = 5 }
+  v312 = "st.v_add_f32"(v342, v201) { issueCycles = 1, latencyCycles = 5 }
+  v313 = "st.v_add_f32"(v343, v201) { issueCycles = 1, latencyCycles = 5 }
+  v314 = "st.v_add_f32"(v344, v201) { issueCycles = 1, latencyCycles = 5 }
+  v315 = "st.v_add_f32"(v345, v201) { issueCycles = 1, latencyCycles = 5 }
+  v316 = "st.v_add_f32"(v346, v201) { issueCycles = 1, latencyCycles = 5 }
+  v317 = "st.v_add_f32"(v347, v201) { issueCycles = 1, latencyCycles = 5 }
+  v318 = "st.v_add_f32"(v348, v201) { issueCycles = 1, latencyCycles = 5 }
+  v200 = "st.v_add_f32"(v3, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}

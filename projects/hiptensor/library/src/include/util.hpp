@@ -146,6 +146,40 @@ namespace hiptensor
         return true;
     }
 
+    // Tells whether an input tensor can share its buffer with the output. A kernel reads the input
+    // while it writes the output, so each element must be read and written at the same offset, or
+    // the input is overwritten before it is read.
+    // True when every mode of the output has the same stride in the input. The stride of a mode of
+    // extent 1 is not compared, because it moves no element. An input without modes takes the
+    // output's modes in the output's order. False when modes, lengths and strides disagree in size.
+    template <typename T>
+    static inline bool hasSameLayout(std::vector<int32_t> const& modesIn,
+                                     std::vector<T> const&       stridesIn,
+                                     std::vector<int32_t> const& modesOut,
+                                     std::vector<T> const&       lengthsOut,
+                                     std::vector<T> const&       stridesOut)
+    {
+        auto const& modes = modesIn.empty() ? modesOut : modesIn;
+        if(stridesIn.size() != modes.size() || stridesOut.size() != modesOut.size()
+           || lengthsOut.size() != modesOut.size())
+        {
+            return false;
+        }
+        for(std::size_t i = 0; i < modesOut.size(); i++)
+        {
+            auto it = std::find(modes.cbegin(), modes.cend(), modesOut[i]);
+            if(it == modes.cend())
+            {
+                return false;
+            }
+            if(lengthsOut[i] != 1 && stridesIn[std::distance(modes.cbegin(), it)] != stridesOut[i])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // A mode as the log messages show it: a mode that is a printable character with the character
     // and its value ('m' (109)), any other mode with its value alone (4). Modes are often small
     // numbers, which print as control characters, or end the message for 0.

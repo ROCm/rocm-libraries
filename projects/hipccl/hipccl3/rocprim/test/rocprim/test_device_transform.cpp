@@ -44,6 +44,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <numeric>
 #include <stdint.h>
 #include <vector>
 
@@ -714,6 +715,79 @@ TYPED_TEST(RocprimDeviceTransformTests, Generate)
     }
 }
 
+// Function object with a variadic operator() and an explicit return type, like the one returned
+// by cuda::proclaim_return_type. Type traits report it as invocable with any arguments, but it
+// only compiles when called with the arguments Function expects.
+template<class T, class Function>
+struct variadic_op
+{
+    Function op;
+
+    template<class... Args>
+    __device__ __host__
+    inline T operator()(Args&&... args) const
+    {
+        return op(std::forward<Args>(args)...);
+    }
+};
+
+TEST(RocprimDeviceTransformTests, VariadicOperator)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T = int;
+
+    const auto transform_op = variadic_op<T, transform<T>>{};
+    const auto predicate    = variadic_op<bool, predicate_t<T>>{};
+    const auto generate_op  = variadic_op<T, generate<T>>{generate<T>{T(42)}};
+
+    for(size_t size : {size_t(1), size_t(1000), size_t(1 << 20) + 7})
+    {
+        SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+        std::vector<T> input = test_utils::get_random_data_wrapped<T>(size, 1, 100, size);
+
+        std::vector<T> expected(size);
+        std::transform(input.begin(), input.end(), expected.begin(), transform<T>());
+
+        std::vector<T> expected_predicate(size);
+        std::transform(input.begin(),
+                       input.end(),
+                       expected_predicate.begin(),
+                       [&](const T value) { return predicate(value) ? transform_op(value) : value; });
+
+        common::device_ptr<T> d_input(input);
+        common::device_ptr<T> d_output(size);
+        common::device_ptr<T> d_output_iterator(size);
+        common::device_ptr<T> d_output_predicate(input);
+        common::device_ptr<T> d_output_generate(size);
+
+        HIP_CHECK(rocprim::transform(d_input.get(), d_output.get(), size, transform_op));
+        HIP_CHECK(rocprim::transform(d_input.get(),
+                                     test_utils::wrap_in_identity_iterator<true>(
+                                         d_output_iterator.get()),
+                                     size,
+                                     transform_op));
+        HIP_CHECK(rocprim::transform(d_input.get(),
+                                     d_output_predicate.get(),
+                                     size,
+                                     predicate,
+                                     transform_op));
+        HIP_CHECK(rocprim::generate(d_output_generate.get(), size, generate_op));
+        HIP_CHECK(hipGetLastError());
+        HIP_CHECK(hipDeviceSynchronize());
+
+        ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(d_output.load(), expected));
+        ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(d_output_iterator.load(), expected));
+        ASSERT_NO_FATAL_FAILURE(
+            test_utils::assert_eq(d_output_predicate.load(), expected_predicate));
+        ASSERT_NO_FATAL_FAILURE(
+            test_utils::assert_eq(d_output_generate.load(), std::vector<T>(size, T(42))));
+    }
+}
+
 template<class T>
 struct flag_expected_op_t
 {
@@ -896,4 +970,77 @@ TEST(RocprimDeviceTransformTests, UnalignedPointer)
             HIP_CHECK(hipFree(d_unaligned));
         }
     }
+}
+
+// Callers often pass the stream as a literal 0 or nullptr, or as hipStreamDefault, which
+// expands to the int 0. These calls must select the non-predicated overloads, not the
+// predicated overloads that take (predicate, transform_op) in the same argument positions.
+// If they select a predicated overload, this test fails to compile.
+TEST(RocprimDeviceTransformTests, StreamLiterals)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T = int;
+
+    const size_t   size = 4321;
+    std::vector<T> input1(size);
+    std::vector<T> input2(size);
+    std::iota(input1.begin(), input1.end(), 0);
+    std::iota(input2.begin(), input2.end(), 100);
+
+    const auto     unary_op  = transform<T>{};
+    const auto     binary_op = binary_transform<T, T, T>{};
+    std::vector<T> expected_unary(size);
+    std::vector<T> expected_binary(size);
+    std::transform(input1.begin(), input1.end(), expected_unary.begin(), unary_op);
+    std::transform(input1.begin(),
+                   input1.end(),
+                   input2.begin(),
+                   expected_binary.begin(),
+                   binary_op);
+
+    common::device_ptr<T> d_input1(input1);
+    common::device_ptr<T> d_input2(input2);
+    common::device_ptr<T> d_output(size);
+    T* const              in1 = d_input1.get();
+    T* const              in2 = d_input2.get();
+    T* const              out = d_output.get();
+
+    const auto test_call = [&](const char* call, const std::vector<T>& expected, auto run)
+    {
+        SCOPED_TRACE(testing::Message() << "with call " << call);
+        d_output.memset(0, 0, size * sizeof(T));
+        HIP_CHECK(run());
+        HIP_CHECK(hipGetLastError());
+        HIP_CHECK(hipDeviceSynchronize());
+        ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(d_output.load(), expected));
+    };
+
+    test_call("unary, 0",
+              expected_unary,
+              [&] { return rocprim::transform(in1, out, size, unary_op, 0); });
+    test_call("unary, nullptr",
+              expected_unary,
+              [&] { return rocprim::transform(in1, out, size, unary_op, nullptr); });
+    test_call("unary, stream, debug_synchronous as 0",
+              expected_unary,
+              [&]
+              {
+                  hipStream_t stream = 0;
+                  return rocprim::transform(in1, out, size, unary_op, stream, 0);
+              });
+    test_call("binary, 0",
+              expected_binary,
+              [&] { return rocprim::transform(in1, in2, out, size, binary_op, 0); });
+    test_call("n-ary, 0",
+              expected_binary,
+              [&]
+              { return rocprim::transform(rocprim::tuple(in1, in2), out, size, binary_op, 0); });
+    test_call(
+        "n-ary, nullptr",
+        expected_binary,
+        [&]
+        { return rocprim::transform(rocprim::tuple(in1, in2), out, size, binary_op, nullptr); });
 }
