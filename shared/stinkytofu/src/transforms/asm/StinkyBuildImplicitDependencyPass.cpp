@@ -402,7 +402,12 @@ GirSlotTokens collectGirSlotTokens(Function& func, AnalysisManager& AM) {
                 pieces = physical->second;
             } else if (const auto* action = owner.anchor->getModifier<GirActionData>()) {
                 auto owned = frames.actionInstructions.find(action->actionId);
-                if (owned != frames.actionInstructions.end()) pieces = owned->second;
+                if (owned != frames.actionInstructions.end()) {
+                    pieces.clear();
+                    for (StinkyInstruction* inst : owned->second)
+                        if (inst && inst->getParent() == anchorBlock) pieces.push_back(inst);
+                    if (pieces.empty()) pieces.push_back(owner.anchor);
+                }
             }
             std::set<int> bridge;
             // The scheduler never moves instructions across blocks. Keep only endpoint tokens that

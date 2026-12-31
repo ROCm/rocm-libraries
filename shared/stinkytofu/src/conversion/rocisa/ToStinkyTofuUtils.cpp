@@ -842,13 +842,15 @@ static MatrixFmtModifiers extractMatrixFormats(std::string_view instString) {
 
 /// Helper to handle MXMFMA instruction modifiers
 void handleMXMFMAModifiers(StinkyInstruction* stinkyInst, const std::string& instString) {
-    // MXMFMA does not support neg_lo/neg_hi modifiers; only matrix formats.
+    // MXMFMA takes no A/B negate; the only negate it carries is negAcc.
     auto fmts = extractMatrixFormats(instString);
     if (!fmts.empty()) {
         stinkyInst->addModifier<MatrixFmtModifiers>(fmts);
         stinkyInst->resolveMatrixFmtOverrides();
     }
-    stinkyInst->addModifier<MFMAModifiers>(MFMAModifiers{});
+    MFMAModifiers mod;
+    mod.negBits = extractNegModifiers(instString);
+    stinkyInst->addModifier<MFMAModifiers>(mod);
 }
 
 /// Helper to handle MFMA instruction modifiers
@@ -1593,10 +1595,12 @@ void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction*
             if (t == rocisa::InstType::INST_E5M3) return "e5m3";
             return "";
         };
-        logical->setSpecialData(new MXMFMAData(
+        auto* mxData = new MXMFMAData(
             mxmfma->typeConvert(), "f32", scaleTypeStr(mxmfma->mxScaleAType),
             scaleTypeStr(mxmfma->mxScaleBType), m, n, k, mxmfma->block, mxmfma->reuseA,
-            mxmfma->reuseB, fmtA, fmtB, mxmfma->mxScaleASel, mxmfma->mxScaleBSel));
+            mxmfma->reuseB, fmtA, fmtB, mxmfma->mxScaleASel, mxmfma->mxScaleBSel);
+        mxData->negAcc = mxmfma->negAcc;
+        logical->setSpecialData(mxData);
     } else if (const auto* smfma = dynamic_cast<const rocisa::SMFMAInstruction*>(inst)) {
         const int m = smfma->variant.size() > 0 ? smfma->variant[0] : 0;
         const int n = smfma->variant.size() > 1 ? smfma->variant[1] : 0;
