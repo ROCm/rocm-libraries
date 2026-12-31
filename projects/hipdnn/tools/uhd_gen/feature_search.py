@@ -21,8 +21,12 @@ and both are scored on the gate fold, GATE_REPEATS times with different seeds. I
 baseline only if, with each recipe's losses averaged over the refits, it wins by more than
 GATE_Z standard errors, and every refit gains by GATE_REFIT_Z of its own standard errors;
 otherwise the search returns the baseline. Standard errors are
-over graphs, the losses of a graph's problems averaged first. The result is a canonical
-features-signature array, usable as `uhd_gen generate --feature-signature`.
+over graphs, the losses of a graph's problems averaged first. Every LightGBM fit stops early:
+it holds out a seeded share of its own graphs, whole, as `fit_mlp` does, stops once its RMSE
+there has not fallen for `early_stopping_rounds` rounds, and predicts with its best round; a
+patience below 1 keeps every round, as it does for `train`, and the fit then holds no graph
+out. The result is a canonical features-signature array, usable as
+`uhd_gen generate --feature-signature`.
 """
 from __future__ import annotations
 
@@ -97,6 +101,8 @@ LOSSES = ("regret", "relative_error")
 #: The templates the search adds; base columns and presence flags are the baseline's.
 ADDED_TEMPLATES = ("pad", "ratio", "stride_order", "grid", "tier", "tile")
 DEFAULT_BOOST_ROUNDS = 500
+#: `train`'s and `generate`'s default --early-stopping.
+DEFAULT_EARLY_STOPPING = 50
 
 _DIMS = re.compile(r"(.*?)\.?dims\[(\d+)\]")
 _STRIDES = re.compile(r"(.*?)\.?strides\[(\d+)\]")
@@ -591,6 +597,17 @@ def _folds(group_ids: np.ndarray, seed: int, folds: int) -> np.ndarray:
     return fold_of_problem[np.searchsorted(problems, group_ids)]
 
 
+def _rounds_summary(rounds: list[int]) -> dict:
+    """The report's summary of the LightGBM fits' best rounds: how many fits, and the least,
+    median and most round."""
+    return {
+        "fits": len(rounds),
+        "min": min(rounds, default=None),
+        "median": float(np.median(rounds)) if rounds else None,
+        "max": max(rounds, default=None),
+    }
+
+
 class _Trainer:
     """Fits the model a recipe is scored with on the log of the target and predicts it:
     LightGBM with `train`'s parameters (`tree_data`), or the MLP ensemble `train` fits
@@ -598,28 +615,71 @@ class _Trainer:
     held out for its early stopping). One network alone is too noisy to gate on: its seed
     moves the regret about as much as a recipe does."""
 
-    def __init__(self, boost_rounds: int, mlp_options: dict | None, seed: int) -> None:
+    def __init__(
+        self,
+        boost_rounds: int,
+        early_stopping_rounds: int,
+        mlp_options: dict | None,
+        seed: int,
+    ) -> None:
         self.boost_rounds, self.seed = boost_rounds, seed
+        self.early_stopping_rounds = early_stopping_rounds
         self.mlp_options = dict(mlp_options or {})
         self.fits = 0
+        #: The best round of each LightGBM fit, which it predicts with.
+        self.trees: list[int] = []
 
-    def tree(self, matrix: np.ndarray, label: np.ndarray, seed: int | None = None):
+    def tree(
+        self,
+        matrix: np.ndarray,
+        label: np.ndarray,
+        groups: np.ndarray,
+        rows: np.ndarray,
+        seed: int | None = None,
+    ):
+        """LightGBM fitted on `rows` of `matrix`. A seeded share of the graphs among `rows`
+        (whole, by `groups`, as `fit_mlp` holds out its own) is held out, the fit stops once
+        its RMSE there has not fallen for `early_stopping_rounds` rounds, and the booster
+        predicts with its best round. A patience below 1 is no early stop, as for `train`:
+        the fit reads every row of `rows` for `boost_rounds` rounds."""
         import lightgbm
 
+        from .mlp import validation_split
         from .train_uhd import TREE_PARAMS
 
+        seed = self.seed if seed is None else seed
         self.fits += 1
         params = {
             **TREE_PARAMS,
-            "seed": self.seed if seed is None else seed,
+            "seed": seed,
             "deterministic": True,
             "force_row_wise": True,
         }
-        return lightgbm.train(
-            params,
-            lightgbm.Dataset(matrix, label, params={"verbose": -1}),
-            num_boost_round=self.boost_rounds,
+        if self.early_stopping_rounds < 1:
+            booster = lightgbm.train(
+                params,
+                lightgbm.Dataset(matrix[rows], label[rows], params={"verbose": -1}),
+                num_boost_round=self.boost_rounds,
+            )
+            self.trees.append(int(booster.current_iteration()))
+            return booster
+        held, kept = validation_split(
+            len(rows), np.random.default_rng(seed), groups[rows]
         )
+        data = lightgbm.Dataset(
+            matrix[rows[kept]], label[rows[kept]], params={"verbose": -1}
+        )
+        booster = lightgbm.train(
+            params,
+            data,
+            num_boost_round=self.boost_rounds,
+            valid_sets=[data.create_valid(matrix[rows[held]], label[rows[held]])],
+            callbacks=[
+                lightgbm.early_stopping(self.early_stopping_rounds, verbose=False)
+            ],
+        )
+        self.trees.append(int(booster.best_iteration))
+        return booster
 
     def predict(
         self,
@@ -635,7 +695,7 @@ class _Trainer:
         seeded `seed` (default: the search's)."""
         seed = self.seed if seed is None else seed
         if adapter == "tree_data":
-            return self.tree(matrix[train], label[train], seed).predict(matrix[test])
+            return self.tree(matrix, label, groups, train, seed).predict(matrix[test])
         from .mlp import fit_mlp
 
         self.fits += 1
@@ -780,6 +840,7 @@ def search_features(
     feature_evaluator: str | None = None,
     adapter: str = "tree_data",
     boost_rounds: int = DEFAULT_BOOST_ROUNDS,
+    early_stopping_rounds: int = DEFAULT_EARLY_STOPPING,
     mlp_options: dict | None = None,
     guards: dict[str, object] | None = None,
     metric: str | None = None,
@@ -802,8 +863,10 @@ def search_features(
     the recipe for a model of `metric` (every optional feature through value_or_default).
     `seed` deals the folds and seeds every fit. `adapter` is the model the recipe will train,
     and the gate fits it; LightGBM ranks and cross-validates the candidates whatever the
-    adapter. A gain needs MIN_SCORED_GRAPHS graphs the loss scores in the selection folds
-    and in the gate's; with fewer the search keeps the baseline and says why."""
+    adapter, each fit at most `boost_rounds` rounds and stopped after `early_stopping_rounds`
+    without a fall in its validation RMSE (below 1: every round on every row). A gain needs
+    MIN_SCORED_GRAPHS graphs the loss scores in the selection folds and in the gate's; with
+    fewer the search keeps the baseline and says why."""
     from .train_uhd import TREE_PARAMS
 
     started = time.monotonic()
@@ -870,7 +933,7 @@ def search_features(
     gate = np.flatnonzero(np.isin(fold_of, GATE_FOLDS))
     scored_graphs = {"selection": loss.scored(selection), "gate": loss.scored(gate)}
     too_few = min(scored_graphs.values()) < MIN_SCORED_GRAPHS
-    trainer = _Trainer(boost_rounds, mlp_options, seed)
+    trainer = _Trainer(boost_rounds, early_stopping_rounds, mlp_options, seed)
     logger.info(
         "feature search: %d row(s), %d graph(s), baseline %d feature(s), %d candidate(s) "
         "to add %s",
@@ -893,7 +956,7 @@ def search_features(
         if problem_ids is not None:
             means = np.bincount(problem_ids, weights=label) / np.bincount(problem_ids)
             screened = label - means[problem_ids]
-        booster = trainer.tree(screen[selection], screened[selection])
+        booster = trainer.tree(screen, screened, loss.graphs, selection)
         gains = booster.feature_importance("gain")[len(baseline) :]
         ranking = sorted(
             (place for place in range(len(offered)) if gains[place] > 0),
@@ -978,9 +1041,9 @@ def search_features(
                 error,
             )
         gain, error = _paired(totals["baseline"], totals["candidate"])
-        passed = gain > GATE_Z * error and all(
-            r["gain"] > GATE_REFIT_Z * r["gain_se"] for r in repeats
-        )
+        averaged = gain > GATE_Z * error
+        every_refit = all(r["gain"] > GATE_REFIT_Z * r["gain_se"] for r in repeats)
+        passed = averaged and every_refit
         gate_report = {
             "model": adapter,
             "graphs": int(len(totals["baseline"])),
@@ -991,6 +1054,9 @@ def search_features(
             "z": GATE_Z,
             "refit_z": GATE_REFIT_Z,
             "passed": passed,
+            # The averaged gain cleared GATE_Z, but a refit's own did not clear
+            # GATE_REFIT_Z.
+            "refit_veto": averaged and not every_refit,
             "repeats": repeats,
         }
         logger.info(
@@ -1026,6 +1092,11 @@ def search_features(
             f"baseline: no prefix beats it by {SELECT_Z:g} standard error(s) in "
             "cross-validation"
         )
+    elif not added and gate_report["refit_veto"]:
+        decision = (
+            f"baseline: the gate gain clears {GATE_Z:g} standard errors, but a refit's "
+            f"gain does not clear {GATE_REFIT_Z:g} standard error(s) of its own"
+        )
     elif not added:
         decision = f"baseline: the gate gain is within {GATE_Z:g} standard errors"
     else:
@@ -1056,6 +1127,8 @@ def search_features(
             "gate": adapter,
             "lightgbm": TREE_PARAMS,
             "boost_rounds": boost_rounds,
+            "early_stopping_rounds": early_stopping_rounds,
+            "trees": _rounds_summary(trainer.trees),
             "mlp_options": {
                 k: list(v) if isinstance(v, tuple) else v
                 for k, v in trainer.mlp_options.items()
@@ -1331,7 +1404,16 @@ def add_feature_search_arguments(parser: argparse.ArgumentParser) -> None:
         "--num-boost-round",
         type=int,
         default=DEFAULT_BOOST_ROUNDS,
-        help=f"LightGBM rounds of every fit (default: {DEFAULT_BOOST_ROUNDS})",
+        help="The most rounds of a LightGBM fit, which stops sooner by --early-stopping "
+        f"(default: {DEFAULT_BOOST_ROUNDS})",
+    )
+    parser.add_argument(
+        "--early-stopping",
+        type=int,
+        default=DEFAULT_EARLY_STOPPING,
+        help="Rounds without a fall in a LightGBM fit's RMSE on its held-out graphs after "
+        "which it stops; 0 or less keeps every round, as `train --early-stopping` does, "
+        f"and the fit then holds no graph out (default: {DEFAULT_EARLY_STOPPING})",
     )
     add_search_budget_arguments(parser)
     parser.add_argument(
@@ -1429,6 +1511,7 @@ def run_feature_search(args: argparse.Namespace) -> int:
             feature_evaluator=args.feature_evaluator,
             adapter=args.adapter,
             boost_rounds=args.num_boost_round,
+            early_stopping_rounds=args.early_stopping,
         )
         paths = write_search(report, output)
     except (OSError, TypeError, ValueError, KeyError) as error:

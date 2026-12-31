@@ -5,12 +5,13 @@
 
 #include <gtest/gtest.h>
 
-#include <roc/hostnumerics/scalar_storage.hpp>
 #include <source_location>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+
+#include <roc/hostnumerics/scalar_storage.hpp>
 
 namespace roc::hostnumerics::test {
 // Element conversions in tests truncate and wrap, as a C++ cast does. Most tests

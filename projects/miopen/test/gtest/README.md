@@ -2,7 +2,9 @@
 
 Full test-naming rules live on the wiki: https://github.com/ROCm/MIOpen/wiki/GTest-development#naming
 (tier prefix, `CPU`/`GPU` hardware token, datatype suffix). `check_names.py` enforces that
-schema against `miopen_gtest --gtest_list_tests`.
+schema against `miopen_gtest --gtest_list_tests` (`miopen_gtest_check`) and, when
+`MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`, `miopen_wrapper_gtest --gtest_list_tests`
+(`miopen_wrapper_gtest_check`).
 
 The prefix of a parameterized instantiation names the `test_categories.yaml` tier that first
 selects it: `Quick` (quick), `Standard` (standard), `Comprehensive` (comprehensive) or `Full`
@@ -19,10 +21,9 @@ rename the prefix. A test with no parameters is still a `TEST_P`: use a fixture 
 ## GPU-free database synchronization
 
 TheRock's `miopen-dbsync` component runs the packaged
-`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It builds rocjitsu with
-Ninja, matching the MIOpen component CI naming check. Missing build tools,
-including `ninja-build`, are installed through `sudo apt-get`; the environment
-needs passwordless sudo and network access to the package repositories and GitHub.
+`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It launches tests with
+`mirage --in-process`, using the interposer and configs supplied by TheRock's
+`--rocjitsu --mirage` artifacts. It does not build rocjitsu or install packages.
 
 With matching non-ASAN artifacts unpacked into `build`, run once per family:
 
@@ -44,16 +45,17 @@ exactly that `StaticFDBSync` param ran and opened the named SystemDB:
 | `gfx94X-dcgpu` | `gfx942` | 228 | `gfx942_228` | `gfx942e4` |
 | `gfx950-dcgpu` | `gfx950` | 256 | `gfx950_256` | `gfx950100` |
 | `gfx90a` | `gfx90a` | 104 | `gfx90a_104` | `gfx90a68` |
-| `gfx110X-all` | `gfx1100` | 96 | `gfx1100_0` | `gfx110060` |
+| `gfx110X-all` | `gfx1100` | 96 | `gfx1100_48` | `gfx110060` |
 | `gfx110X-all` | `gfx1101` | 54 | `gfx1101_27` | `gfx110136` |
 | `gfx110X-all` | `gfx1102` | 32 | `gfx1102_0` | `gfx110220` |
+| `gfx1150` | `gfx1150` | 16 | `gfx1150_8` | `gfx115010` |
 | `gfx120X-all` | `gfx1200` | 32 | `gfx1200_0` | `gfx120020` |
 | `gfx120X-all` | `gfx1201` | 64 | `gfx1201_32` | `gfx120140` |
 | `gfx125X-dcgpu` | `gfx1250` | 256 | `gfx1250_256` | `gfx1250100` |
 
 The CU column is the physical CU count that the SystemDB name encodes. HIP reports
-WGPs on gfx11 and gfx12, so the gfx1101 and gfx1201 params carry half of it. The
-`gfx1100_0`, `gfx1102_0` and `gfx1200_0` params do not identify a SystemDB at all, which is
+WGPs on gfx11 and gfx12, so the gfx1100, gfx1101, gfx1150 and gfx1201 params carry half of it. The
+`gfx1102_0` and `gfx1200_0` params do not identify a SystemDB at all, which is
 why the runner also compares the basename of the find-db that `db_sync.cpp` prints for the run.
 
 One shipped Navi SystemDB is left out on purpose, and the runner prints
@@ -84,29 +86,51 @@ registers is checked by the runner against the binary itself.
 
 A test belongs to the hipDNN backend-swap surface if its full gtest name contains the
 token `HipdnnShim`. Every shim test carries it in its suite name, e.g.
-`INSTANTIATE_TEST_SUITE_P(Full, GPU_HipdnnShimBNFwdTrain_FP32, ...)` or
+`INSTANTIATE_TEST_SUITE_P(Standard, GPU_HipdnnShimBNFwdTrain_FP32, ...)` or
 `TEST_F(GPU_HipdnnShimConvFwdApi_FP32, ...)`. It cannot go in an instantiation's prefix, because
-`check_names.py` requires that prefix to be one of `Quick`/`Standard`/`Comprehensive`/`Full`. The
-shim tests use `Full` and every tier excludes `*HipdnnShim*`, so no tier runs them a third time.
+`check_names.py` requires that prefix to be one of `Quick`/`Standard`/`Comprehensive`/`Full`.
+
+In combined builds (`MIOPEN_TEST_DISCRETE=OFF`) with `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`, all
+wrapper tests (every `hipdnn_*.cpp`, auto-collected into `MIOPEN_WRAPPER_TESTS`, plus
+`version_api.cpp` and `wrapper_routing.cpp`) are compiled into their own lightweight binary,
+`miopen_wrapper_gtest`, instead of `miopen_gtest`. Keeping them out of `miopen_gtest` avoids
+monolithic startup overhead on parity replays and keeps `miopen_gtest` and `test_categories.yaml`
+free of `*HipdnnShim*` exclusions.
 
 The token is deliberately specific: it is a filter, so a generic word like `Forwarding`
 would sooner or later pull in an unrelated test and silently double its runtime.
 
-Select the surface with `--gtest_filter='*HipdnnShim*'`. That filter is what the
-`forwarding_parity` ctest entries replay under `MIOPEN_HIPDNN_FORWARDING=disabled` and
-`=enabled`; a test outside the surface is never replayed, and a test inside it that is not
-reachable through public entry points makes the comparison meaningless.
+`wrapper_test_categories.yaml` defines the four forwarding-parity tiers (`quick`, `standard`,
+`comprehensive`, `full`) for `miopen_wrapper_gtest`: `quick` runs `Quick*/*HipdnnShim*`,
+`standard` adds `Standard*/*HipdnnShim*` and plain `GPU_HipdnnShim*` suites, `comprehensive`
+adds `Comprehensive*/*HipdnnShim*`, and `full` runs `*HipdnnShim*` (and carries the
+`forwarding_parity` label so `ctest -L forwarding_parity` replays the full surface once).
+New parameterized `GPU_HipdnnShim*` suites intended for PR presubmit must use the `Quick` or
+`Standard` prefix rather than `Full`.
+Per-GPU (or per-GPU, per-OS) shim exclusions belong under `exclude_gpu` in
+`wrapper_test_categories.yaml`, and OS-wide exclusions belong in each tier's
+`exclude_windows`/`exclude_linux` list — not `add_gtest_negative_filter` or
+`test_categories.yaml`.
 
-Two consequences of that being the only entry path, both easy to "fix" in the wrong
-direction:
+`GPU_HipdnnShimConvDevice_FP32` needs two GPUs. With fewer it skips in both replays, and the
+comparison counts that as agreement, so a green parity entry on a one-GPU runner says nothing
+about it. No CI job runs it today: TheRock's two-GPU runner pool is not enabled for MIOpen, so
+the `ci:run-multi-gpu` label alone does not run it. Run it by hand after changing how a forwarded
+call picks its device.
 
-- **Shim-surface tests stay out of `test_categories.yaml` on purpose.** The categorized
-  quick/standard/comprehensive/full entries turn those patterns into a `--gtest_filter`, so
-  a matching pattern would register a third run of tests the parity entries already run
-  twice. Absence from that file is the design, not a gap.
-- **Excluding a shim-surface test means narrowing the parity filter,** not calling
-  `add_gtest_negative_filter`. That function feeds the shard filter, which the parity entries
-  do not use, so disabling a shim test through it looks like it worked and changes nothing.
+To run it by hand:
+1. Use a machine with at least two GPUs and a build made with `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`,
+   `MIOPEN_TEST_DISCRETE=OFF` and `BUILD_DEV=OFF`. With `BUILD_DEV=ON` the provider's inner
+   MIOpen handle can be created on a different GPU than the caller's (it picks one from the
+   process id), so the test can fail for a reason that has nothing to do with the change.
+2. Make exactly two GPUs visible, for example `export ROCR_VISIBLE_DEVICES=0,1`.
+3. Run the cases once with forwarding enabled and once disabled:
+   ```sh
+   MIOPEN_HIPDNN_FORWARDING=enabled ./bin/miopen_wrapper_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
+   MIOPEN_HIPDNN_FORWARDING=disabled ./bin/miopen_wrapper_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
+   ```
+4. Check that both runs end with `[  PASSED  ] 2 tests.` and no `SKIPPED`. A skip means fewer
+   than two GPUs were visible, and it proves nothing.
 
 To qualify, a shim-surface test must:
 1. Reach compute only through a public `miopen.h` entry point — never through
@@ -155,13 +179,17 @@ family:
   numbers below 17, checked with the `float` threshold.
 - **`int8` input.** There is no tolerance: the result is integer-valued and compared for
   equality.
+- **FP8 and BFP8 convolution** (`hipdnn_shim_conv_settings.cpp`). Inputs are exact powers of two in
+  `{0, 0.25, 0.5, 1}`, and the host exponent bias is matched to the device. Served outputs are
+  checked within `1 * epsilon` (0.125 for FP8, 0.25 for BFP8) rather than `Tolerance<T>()`, which
+  multiplies by 80.
 
 If a new shim test needs a different threshold, add it next to the case that needs it with
 the reason, rather than raising `Tolerance<T>()` for every test.
 
 ## Forwarding parity harness
 
-With `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`, each `*_forwarding_parity` ctest entry runs
+With `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`, each `*_forwarding_parity*` ctest entry runs
 `script/run_forwarding_parity.py`. It replays the shim surface twice, once with
 `MIOPEN_HIPDNN_FORWARDING=disabled` and once with `=enabled`, and requires the two runs to
 agree test for test. The runs can differ only for entry points listed in
@@ -206,54 +234,42 @@ Why it is set up this way:
   whole entries, so the members of a fixture can land in different shards and fail there as
   unsatisfied. The script runs the two replays and the comparison itself, and stops before the
   comparison if a replay fails.
-- **The gtest shard variables are pinned to one shard.** A sharded CI run exports
-  `GTEST_TOTAL_SHARDS`/`GTEST_SHARD_INDEX`, and a replay that honoured them would compare only
-  one shard's slice of the shim surface, with no other entry covering the rest.
-- **One bare entry plus one per `ex_gpu_*` label.** CI selects tests by a tier label combined
-  with an architecture filter, either `-L ^ex_gpu_<arch>$` on an architecture that
-  `test_categories.yaml` declares or `-LE ex_gpu` elsewhere. No single entry survives both, so
-  exactly one of these is selected under each. `ForwardingParityGpuLabels.cmake` takes the
-  labels from the shared parser's output, so an architecture gets a parity entry exactly when
-  the parser registers an enabled test for it, and stops the configure if the parser fails.
-  `forwarding_parity` goes on the bare entry only, so `ctest -L forwarding_parity` replays the
-  surface once.
-- **Tier labels are `quick`, `standard`, `comprehensive` and `full`,** so the harness runs in
-  every tier lane. Not `ffm-quick`/`ffm-full`: those run a fixed list of patterns on a tight
-  time budget.
-- **`wrapper_abi_check`, `wrapper_bare_link_check` and `forwarding_failure_modes` get the same
-  split.** They need no GPU, but on an architecture that `test_categories.yaml` declares, the
-  runner selects `-L ^<tier>$ -L ^ex_gpu_<arch>$`, which an entry with only tier labels does
-  not match. Each therefore also has one entry per `ex_gpu_*` label, such as
-  `wrapper_abi_check_ex_gpu_gfx110X`, so TheRock's GPU jobs run them. `miopen_add_wrapper_check`
-  registers the build-tree entries and `miopen_append_installed_wrapper_check` the packaged ones.
-  Select the bare entry by name with `ctest -R '^wrapper_abi_check$'`.
-  The per-architecture entries use the same label list as the parity entries, so an architecture
-  gets them only while it has an enabled suite.
-  `check_wrapper_registration.py` fails CI when an entry is missing, mislabelled, unexpected or
-  added twice, in the build tree and the packaged list. It compares against the labels of the
-  architectures with an enabled suite, so a label whose suites are all `DISABLED` is not
-  checked. It needs the bare parity entry, so it runs only on a `MIOPEN_TEST_DISCRETE=OFF`
-  configure (a build tree also needs a GPU or a `MIOPEN_TEST_GFX*` option).
-  `test_check_wrapper_registration` covers the check itself.
+- **Dedicated CTest directory (`bin/MIOpenWrapper/CTestTestfile.cmake`).** Combined flag-ON
+  builds install the wrapper's own CTest file under `bin/MIOpenWrapper/` for TheRock's
+  `miopen-wrapper` job, populated from `wrapper_test_categories.yaml` (four tier parity
+  suites `miopen_wrapper_gtest_forwarding_parity_{quick,standard,comprehensive,full}_suite`)
+  plus the five fast wrapper checks (`wrapper_unit_tests`, `wrapper_abi_check`,
+  `wrapper_bare_link_check`, `forwarding_failure_modes`, `wrapper_reentry_macro`), all
+  carrying the `wrapper` label. Because `wrapper_test_categories.yaml` owns its own
+  `exclude_gpu` map (empty unless a shim test needs a per-GPU exclusion), none of the
+  checks need duplicated `_ex_gpu_*` entries from `test_categories.yaml`; if a partial-tier
+  exclusion is later added to `wrapper_test_categories.yaml`, CMake emits fallback per-arch
+  parity suites for the unaffected tiers so every tier keeps parity coverage. In a combined
+  build tree, run wrapper tests separately from `test_categories.yaml`'s `ex_gpu_*`
+  selectors with `ctest --output-on-failure --no-tests=error -L '^standard$' -L '^wrapper$' -LE ex_gpu`.
+  A temporary legacy bridge in `bin/MIOpen/CTestTestfile.cmake` keeps pointing at
+  `../miopen_wrapper_gtest` during the cross-repo rollout until TheRock's `miopen-wrapper`
+  job is live.
+- **Shard-aware parity harness with lazy probing.** `run_forwarding_parity.py` honours
+  `GTEST_TOTAL_SHARDS`/`GTEST_SHARD_INDEX` (defaulting to 1 shard) without running an upfront
+  `--gtest_list_tests` pass. Only when a sharded `disabled` replay produces 0 tests does it
+  probe `--gtest_list_tests` unsharded to distinguish an excess shard (`SKIP_RETURN_CODE 77`)
+  from a broken filter (failure). When every test assigned to a shard skips identically in
+  both modes, `compare_forwarding_runs.py --allow-all-skipped` exits `77` instead of failing.
+  If `MIOPEN_CUSTOM_CACHE_DIR` is already set in the environment, the harness preserves that
+  warmed kernel cache while isolating `MIOPEN_USER_DB_PATH` per mode.
 - **In a discrete build, only the `test_hipdnn_shim_*` binaries get entries.** Any other
   binary would replay a filter that matches nothing, and the comparison rejects two empty runs.
-- **No build-tree entry without a GPU.** The shim tests are all `GPU_` tests. A CPU test for
-  the harness's own helpers goes in a file outside `hipdnn_shim_*.cpp` with no `HipdnnShim` in
-  its name, as `hipdnn_output_hash.cpp` does.
-
-The packaged test list (`bin/MIOpen/CTestTestfile.cmake`) is generated from
-`test_categories.yaml` and does not see `add_test()` calls, so the harness entries,
-`wrapper_abi_check` and `wrapper_bare_link_check` are written into it separately. Without that,
-`ctest -L forwarding_parity` on a packaged build would select nothing and pass. The packaged entries are not tied to
-`MIOPEN_NO_GPU`, which describes the build machine; packages are often built without a GPU and
-tested elsewhere. Only the single-binary build (`MIOPEN_TEST_DISCRETE=OFF`) ships them.
+- **No build-tree parity entry without a GPU.** The shim tests are all `GPU_` tests. A CPU test
+  for the harness's own helpers goes in a file outside `hipdnn_shim_*.cpp` with no `HipdnnShim`
+  in its name, as `hipdnn_output_hash.cpp` does, and runs in `wrapper_unit_tests`.
 
 With the flag on, the packaged tests' scripts, data files, `forwarding_failure_probe` and the
 fake hipDNN backend install under `bin/miopen_wrapper_tests/`, and the test list refers to
-them as `../miopen_wrapper_tests/…`. `miopen_gtest` stays in `bin/`. The files share one
-folder so that packagers can keep the fake backend, which has the real backend's file name,
-out of runtime packages with a single pattern. TheRock's `ml-libs/artifact-miopen.toml` names
-the folder; change both together.
+them as `../miopen_wrapper_tests/…`. `miopen_gtest` and `miopen_wrapper_gtest` both install in
+`bin/`. The files under `bin/miopen_wrapper_tests/` share one folder so that packagers can keep
+the fake backend, which has the real backend's file name, out of runtime packages with a single
+pattern. TheRock's `ml-libs/artifact-miopen.toml` names these paths; change both together.
 
 The packaged scripts find the two libraries from their own location
 (`script/miopen_wrapper_libs.py`). On Linux they look in the prefix's `lib*/` for one
@@ -297,11 +313,19 @@ build output, so it carries only the tier labels. The component CI runs it in it
 configure-only wrapper-on tree. It uses `unittest` rather than `pytest`, because nothing
 installs `pytest` on a machine that builds MIOpen.
 
-Two cache variables tune the harness:
+Two cache variables tune the non-tiered parity entries (`miopen_wrapper_gtest_forwarding_parity`
+for `miopen-check` in a combined build tree, discrete `test_hipdnn_shim_*_forwarding_parity`
+entries, and the temporary legacy bridge in `bin/MIOpen/CTestTestfile.cmake`):
 
 - `MIOPEN_FORWARDING_PARITY_FILTER` (default `*HipdnnShim*`): the gtest filter replayed.
 - `MIOPEN_FORWARDING_PARITY_TIMEOUT` (default `3600`): seconds per entry, covering both
   replays and the comparison.
+
+The four tiered `miopen_wrapper_gtest_forwarding_parity_<tier>_suite` entries take their
+filters and timeouts from `wrapper_test_categories.yaml` instead. In a combined build tree,
+`miopen_wrapper_gtest_forwarding_parity` carries no tier or `forwarding_parity` label so
+`miopen-check` (`ctest --exclude-regex ".*_suite"`) runs forwarding parity while
+`ctest -L <tier>` and `ctest -L forwarding_parity` still select only the matching suite.
 
 ### Saying more than pass or fail
 
@@ -437,7 +461,7 @@ again (`ScopedHipdnnCall` and `RejectReentrantCall` in `src/private/hipdnn_graph
   the failure it records, the trace line, and the build and run steps (`AcquireGraphWith`,
   `RunGraphWith`) against a stand-in for hipDNN. A re-entry fails the call even when hipDNN
   succeeded, outranks hipDNN's own failure, and is never cached. Like every `CPU_` test in
-  `miopen_gtest`, they need a visible device.
+  `miopen_wrapper_gtest`, they need a visible device.
 - `Quick/CPU_HipdnnEraseOutsideLock_NONE.*` test the two helpers that create and release a
   handle's hipDNN state without holding the map lock. The plugin's handle destructor takes that
   lock again (when the plugin is built against the public library), which would deadlock
@@ -445,12 +469,14 @@ again (`ScopedHipdnnCall` and `RejectReentrantCall` in `src/private/hipdnn_graph
 - `Quick/CPU_WrapperRoutingReentryMacro_NONE.*` run the dispatch macro itself, through a stub
   named like an entry point. The route is read from `MIOPEN_HIPDNN_FORWARDING` once per process,
   so the tests skip unless it enables forwarding. The `wrapper_reentry_macro` ctest entry sets it
-  and fails when a test skips: gtest exits 0 for a skip, and a stray `MIOPEN_DISABLE_HIPDNN_FOR`
-  would otherwise leave an entry that checks nothing. It needs a visible device (without one,
-  `miopen_gtest` aborts at start-up) but no compute, and no hipDNN install: with hipDNN missing
-  the route is still hipDNN, so the tests do not skip. It is registered for the build tree and, in
-  a combined build, the packaged test list, with the per-architecture entries
-  `check_wrapper_registration.py` checks.
+  (and pins `GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0`) and fails when a test skips: gtest exits
+  0 for a skip, and a stray `MIOPEN_DISABLE_HIPDNN_FOR` would otherwise leave an entry that
+  checks nothing. It needs a visible device (without one, `miopen_wrapper_gtest` aborts at
+  start-up) but no compute, and no hipDNN install: with hipDNN missing the route is still
+  hipDNN, so the tests do not skip. It is registered for the build tree and, in a combined build,
+  `bin/MIOpenWrapper/CTestTestfile.cmake` (with per-architecture entries only when
+  `wrapper_test_categories.yaml` declares `exclude_gpu` entries, plus in the temporary
+  `bin/MIOpen/` bridge), all validated by `check_wrapper_registration.py`.
   The flag-on workflow does not run it because its runner has no device.
 - `miopen-provider-plugin-reentry-guard` (registered by `dnn-providers/miopen-provider` in a
   superbuild that has both) runs `script/check_plugin_reentry.py`, which runs
@@ -482,7 +508,8 @@ a machine with a device and the wrapper flag on. The re-entry entry is registere
 provider's CMake, in a build tree of a superbuild that has both, so it is not in the installed test
 list.
 
-A default discrete build's ctest does not register the plain-named re-entry and erase tests (it
-keeps only `Smoke` names unless `MIOPEN_TEST_ALL` is on), like most `CPU_` tests. A combined
-build's quick tier runs them; in a discrete build run `bin/test_wrapper_routing` and
-`bin/test_hipdnn_erase_outside_lock` directly.
+In a combined build, `wrapper_unit_tests` runs `Quick/CPU_WrapperRoutingReentry_NONE.*` and
+`Quick/CPU_HipdnnEraseOutsideLock_NONE.*` across all four tiers; in a discrete build,
+`test_wrapper_routing` and `test_hipdnn_erase_outside_lock` are registered directly via
+`gtest_discover_tests` (or run `bin/test_wrapper_routing` and
+`bin/test_hipdnn_erase_outside_lock`).

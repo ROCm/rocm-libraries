@@ -1352,6 +1352,34 @@ def test_test_counts_add_the_tests_every_process_of_every_shard_ran(tmp_path) ->
     assert check.entry_test_counts_from_ctest_logs([shard_log]) == {}
 
 
+def _split_runner_log(index: int, cases: int, status: str = "Passed") -> str:
+    """Shard ``index`` of 4 of a split golden runner that is not pytest: its
+    split line says how many cases the whole run splits."""
+    return (
+        f'8: Test command: /venv/bin/python "./run_diff.py" "{ACTIVATION_FLAG}"\n'
+        f"8: rocke-ctest-shard: {index}/4 (GTEST_SHARD_INDEX={index}, "
+        "GTEST_TOTAL_SHARDS=4)\n"
+        f"8: rocke-ctest-shard {index}/4: split 3/2/4/3 of {cases}; kept 2\n"
+        f" 2/9 Test #8: rocke_differential_golden_ll ....   {status}  12.00 sec\n"
+    )
+
+
+def test_a_split_runner_that_is_not_pytest_counts_the_cases_it_splits(
+    tmp_path,
+) -> None:
+    """Its split line names the cases the whole run splits, on every shard: one
+    passed shard run is enough, and a failed one does not count."""
+    logs = []
+    for index, cases in ((0, 12), (1, 12), (2, 14)):
+        logs.append(tmp_path / f"runner{index}.log")
+        logs[-1].write_text(_split_runner_log(index, cases), encoding="utf-8")
+    logs.append(tmp_path / "failed.log")
+    logs[-1].write_text(_split_runner_log(3, 99, "***Failed"), encoding="utf-8")
+    assert check.entry_test_counts_from_ctest_logs(logs) == {
+        "rocke_differential_golden_ll": 12
+    }
+
+
 def test_record_keeps_each_count_with_the_time_it_covers(tmp_path) -> None:
     times = tmp_path / "entry_times.json"
     column = _column(rocke_library_gpu_pytest=40.0, rocke_not_in_logs=12.0)

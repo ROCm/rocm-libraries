@@ -3,7 +3,7 @@
 
 """Check the ctypes ABI against installed HIP headers without loading HIP.
 
-Set ROCM_PATH, ROCM_HOME, or HIP_PATH, or put hipcc on PATH. The test skips
+Set ROCM_PATH, ROCM_HOME, or HIP_PATH, or put amdclang++ on PATH. The test skips
 if the headers or a host C++ compiler are unavailable, and the launch-config
 check skips on headers that predate cluster launch. Layout mismatches and
 compiler errors fail the test.
@@ -56,10 +56,22 @@ def _hip_toolchain() -> tuple[Path, str]:
         None,
     )
     if root is None:
-        hipcc = shutil.which("hipcc")
-        if hipcc is None:
-            pytest.skip("set ROCM_PATH or put hipcc on PATH to check the HIP layout")
-        root = str(Path(hipcc).resolve().parent.parent)
+        # Locate HIP headers for both llvm/bin and lib/llvm/bin layouts.
+        amdclangpp = shutil.which("amdclang++")
+        if amdclangpp is None:
+            pytest.skip(
+                "set ROCM_PATH or put amdclang++ on PATH to check the HIP layout"
+            )
+        root = next(
+            (
+                str(parent)
+                for parent in Path(amdclangpp).resolve().parents
+                if (parent / "include" / "hip" / "hip_runtime_api.h").is_file()
+            ),
+            None,
+        )
+        if root is None:
+            pytest.skip(f"HIP headers unavailable above {amdclangpp}")
     include = Path(root) / "include"
     if not (include / "hip" / "hip_runtime_api.h").is_file():
         pytest.skip(f"HIP headers unavailable under {include}")

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <deque>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -4896,6 +4897,63 @@ TEST(TestEnginePluginResourceManager, CodegenFixtureResolvesToHexThroughResource
     }
 }
 
+// The backend shares one plugin handle per engine id across threads, so engine-details buffers
+// are stored and removed on the fixture's handle from several threads at once. Fails (the map is
+// corrupted and the test crashes under this load) if that access is not synchronized.
+TEST(TestEnginePluginResourceManager, CodegenFixtureHandleSerializesEngineDetailsBuffers)
+{
+    constexpr int NUM_THREADS = 8;
+    constexpr int NUM_PAIRS = 2000;
+    // Removal trails the store by a window so the map holds entries (and rehashes) while the
+    // other threads insert and erase.
+    constexpr size_t WINDOW = 16;
+
+    codegen_fixture::CodegenFixtureHandle handle;
+
+    std::vector<std::thread> threads;
+    threads.reserve(NUM_THREADS);
+    for(int t = 0; t < NUM_THREADS; ++t)
+    {
+        threads.emplace_back([&handle]() {
+            // Keyed by the buffer's own address, as the engine does.
+            std::deque<const void*> pending;
+            for(int i = 0; i < NUM_PAIRS; ++i)
+            {
+                flatbuffers::FlatBufferBuilder builder;
+                builder.Finish(builder.CreateString("details"));
+                auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+                const void* key = buffer->data();
+                handle.storeEngineDetailsDetachedBuffer(key, std::move(buffer));
+                pending.push_back(key);
+
+                if(pending.size() > WINDOW)
+                {
+                    handle.removeEngineDetailsDetachedBuffer(pending.front());
+                    pending.pop_front();
+                }
+            }
+            for(const void* key : pending)
+            {
+                handle.removeEngineDetailsDetachedBuffer(key);
+            }
+        });
+    }
+    for(auto& thread : threads)
+    {
+        thread.join();
+    }
+
+    // After the concurrent load the map still round-trips a buffer, and removing the same key a
+    // second time is a silent no-op.
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(builder.CreateString("after"));
+    auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+    const void* key = buffer->data();
+    EXPECT_NO_THROW(handle.storeEngineDetailsDetachedBuffer(key, std::move(buffer)));
+    EXPECT_NO_THROW(handle.removeEngineDetailsDetachedBuffer(key));
+    EXPECT_NO_THROW(handle.removeEngineDetailsDetachedBuffer(key));
+}
+
 namespace
 {
 
@@ -5217,6 +5275,42 @@ protected:
 };
 
 } // namespace
+
+TEST_F(TestEnginePluginOptionalCapabilities, ApplicableEnginesKeepProviderPreference)
+{
+    load(LYING_ENGINE_NAME_PLUGIN_PATH);
+    const auto opGraph = graph();
+    EXPECT_THAT(_plugin->getApplicableEngineIds(_handle, &opGraph),
+                ::testing::ElementsAre(K_LYING_NULL_NAME_ENGINE_ID, K_LYING_EMPTY_NAME_ENGINE_ID));
+}
+
+TEST(TestEnginePluginApplicableIdValidation, AcceptsDistinctKnownIdsAndRejectsDuplicatesOrUnknowns)
+{
+    const std::vector<int64_t> known{10, 20, 30};
+    EXPECT_NO_THROW(EnginePlugin::validateApplicableEngineIds({30, 10, 20}, known));
+    EXPECT_NO_THROW(EnginePlugin::validateApplicableEngineIds({}, known));
+
+    EXPECT_THROW(
+        try {
+            EnginePlugin::validateApplicableEngineIds({20, 10, 20}, known);
+        } catch(const HipdnnException& e) {
+            EXPECT_EQ(e.getStatus(), HIPDNN_STATUS_PLUGIN_ERROR);
+            EXPECT_NE(std::string(e.what()).find("Duplicate engine IDs"), std::string::npos);
+            throw;
+        },
+        HipdnnException);
+
+    EXPECT_THROW(
+        try {
+            EnginePlugin::validateApplicableEngineIds({20, 99}, known);
+        } catch(const HipdnnException& e) {
+            EXPECT_EQ(e.getStatus(), HIPDNN_STATUS_PLUGIN_ERROR);
+            EXPECT_NE(std::string(e.what()).find("not found in the plugin's known IDs"),
+                      std::string::npos);
+            throw;
+        },
+        HipdnnException);
+}
 
 TEST_F(TestEnginePluginOptionalCapabilities, PredictionAnswerIsReturnedAndReleasedLikeEngineDetails)
 {

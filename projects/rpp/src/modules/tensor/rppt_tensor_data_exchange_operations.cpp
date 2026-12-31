@@ -198,7 +198,9 @@ RppStatus rppt_color_to_greyscale(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPt
                                   rppHandle_t rppHandle, RppBackend executionBackend) {
     if (srcDescPtr->c != 3) return RPP_ERROR_INVALID_SRC_CHANNELS;
     if (dstDescPtr->c != 1) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if (dstDescPtr->layout != RpptLayout::NCHW) return RPP_ERROR_INVALID_DST_LAYOUT;
+    // With c = 1, an NHWC destination has the same byte layout as NCHW.
+    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
+        return RPP_ERROR_INVALID_DST_LAYOUT;
 
     Rpp32f channelWeights[3];
     if (srcSubpixelLayout == RpptSubpixelLayout::RGBtype) {

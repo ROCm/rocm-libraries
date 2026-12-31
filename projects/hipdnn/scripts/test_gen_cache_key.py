@@ -31,6 +31,7 @@ def field(
     uid=False,
     uid_key=False,
     uid_domain=False,
+    **extra_attrs,
 ):
     entry = {
         "name": name,
@@ -52,6 +53,10 @@ def field(
         entry["deprecated"] = True
     if optional:
         entry["optional"] = True
+    for key, value in extra_attrs.items():
+        entry["attributes"].append(
+            {"key": key, "value": "0" if value is True else value}
+        )
     return entry
 
 

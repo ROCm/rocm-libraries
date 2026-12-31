@@ -6,7 +6,7 @@
 import pytest
 import origami
 import csv
-from helpers import create_config_list
+from helpers import HARDWARE, create_config_list
 
 
 @pytest.mark.integration
@@ -293,6 +293,48 @@ def test_select_workgroup_mapping(hardware):
     sk_grid = 100
     result = origami.select_workgroup_mapping(problem, hardware, config, sk_grid)
     assert isinstance(result, origami.workgroup_mapping_t)
+
+
+@pytest.mark.integration
+def test_select_cluster_dim():
+    """Test ClusterDim selection (gfx1250 only)."""
+    problem = origami.problem_t()
+    problem.size = origami.dim3_t(4096, 4096, 4096)
+    problem.batch = 1
+    problem.a_transpose = origami.transpose_t.T
+    problem.b_transpose = origami.transpose_t.N
+    problem.a_dtype = origami.data_type_t.BFloat16
+    problem.b_dtype = origami.data_type_t.BFloat16
+    problem.d_dtype = origami.data_type_t.BFloat16
+    problem.c_dtype = problem.d_dtype
+    problem.mi_dtype = origami.data_type_t.BFloat16
+
+    config = origami.config_t()
+    config.mt = origami.dim3_t(256, 256, 64)
+    config.mi = origami.dim3_t(16, 16, 32)
+    config.occupancy = 1
+    config.stream_k = 3
+    config.workspace_size = 128 << 20
+    config.workspace_size_per_elem_c = 4
+
+    def sides(cluster_dim):
+        return (cluster_dim.m, cluster_dim.n, cluster_dim.k)
+
+    # An aligned 16 x 16 tile grid picks 4x4.
+    selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
+    assert sides(selected) == (4, 4, 1)
+
+    # A padded 17 x 17 tile grid picks 1x1, and 2x2 with PrefetchGL2.
+    problem.size = origami.dim3_t(4352, 4352, 4096)
+    selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
+    assert sides(selected) == (1, 1, 1)
+    config.tensile().prefetch_gl2 = 2
+    selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
+    assert sides(selected) == (2, 2, 1)
+
+    # Other architectures have no clusters.
+    selected = origami.select_cluster_dim(problem, HARDWARE["gfx942"], config)
+    assert sides(selected) == (1, 1, 1)
 
 
 @pytest.mark.integration

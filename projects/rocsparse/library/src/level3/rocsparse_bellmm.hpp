@@ -37,7 +37,7 @@ namespace rocsparse
     rocsparse_status bellmm_template(rocsparse_handle          handle,
                                      rocsparse_operation       trans_A,
                                      rocsparse_operation       trans_B,
-                                     int64_t                   mb,
+                                     int64_t                   m,
                                      int64_t                   n,
                                      int64_t                   kb,
                                      int64_t                   bell_cols,
@@ -64,7 +64,7 @@ namespace rocsparse
     rocsparse_status bellmm_buffer_size(rocsparse_handle          handle,
                                         rocsparse_operation       trans_A,
                                         rocsparse_operation       trans_B,
-                                        int64_t                   mb,
+                                        int64_t                   m,
                                         int64_t                   n,
                                         int64_t                   kb,
                                         int64_t                   bell_cols,
@@ -91,7 +91,7 @@ namespace rocsparse
     rocsparse_status bellmm_preprocess(rocsparse_handle          handle,
                                        rocsparse_operation       trans_A,
                                        rocsparse_operation       trans_B,
-                                       int64_t                   mb,
+                                       int64_t                   m,
                                        int64_t                   n,
                                        int64_t                   kb,
                                        int64_t                   bell_cols,
@@ -115,10 +115,17 @@ namespace rocsparse
                                        rocsparse_order           order_C,
                                        void*                     temp_buffer);
 
+    // Returns rocsparse_status_not_implemented if bellmm does not support the types.
+    rocsparse_status bellmm_check_types(rocsparse_datatype  compute_datatype,
+                                        rocsparse_indextype bell_col_ind_indextype,
+                                        rocsparse_datatype  bell_val_datatype,
+                                        rocsparse_datatype  dense_B_datatype,
+                                        rocsparse_datatype  dense_C_datatype);
+
     rocsparse_status bellmm(rocsparse_handle          handle,
                             rocsparse_operation       trans_A,
                             rocsparse_operation       trans_B,
-                            int64_t                   mb,
+                            int64_t                   m,
                             int64_t                   n,
                             int64_t                   kb,
                             int64_t                   bell_cols,

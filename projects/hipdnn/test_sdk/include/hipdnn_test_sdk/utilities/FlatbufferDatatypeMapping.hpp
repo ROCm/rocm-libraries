@@ -6,6 +6,10 @@
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 
+#include <cstdint>
+#include <type_traits>
+#include <variant>
+
 namespace hipdnn_test_sdk::utilities
 {
 using hipdnn_data_sdk::types::bfloat16;
@@ -182,6 +186,14 @@ constexpr hipdnn_flatbuffers_sdk::data_objects::DataType nativeTypeToDataType()
     else if constexpr(std::is_same_v<T, bool>)
     {
         return hipdnn_flatbuffers_sdk::data_objects::DataType::BOOLEAN;
+    }
+    else if constexpr(std::is_same_v<T, int8_t>)
+    {
+        return hipdnn_flatbuffers_sdk::data_objects::DataType::INT8;
+    }
+    else if constexpr(std::is_same_v<T, uint8_t>)
+    {
+        return hipdnn_flatbuffers_sdk::data_objects::DataType::UINT8;
     }
     else if constexpr(std::is_same_v<T, bfloat16>)
     {

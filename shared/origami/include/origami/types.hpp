@@ -510,6 +510,11 @@ struct tensile_params_t {
   /// 1-3, one-wave and subtile kernels: A and B have their own instructions and hints.
   int tdm_fuse = 0;
 
+  /// The Stream-K kernel can hand out a tile's extra iterations within the tile
+  /// (TensileLite InternalArgsSupport::perTileExtraIters); under uniform summation order its
+  /// split factor need not divide the tile's iterations (streamk::uniform_grid).
+  bool stream_k_per_tile_extra_iters = false;
+
   constexpr bool operator==(const tensile_params_t& o) const noexcept {
     return depth_u == o.depth_u && global_split_u == o.global_split_u &&
            global_accumulation == o.global_accumulation && local_split_u == o.local_split_u &&
@@ -533,7 +538,8 @@ struct tensile_params_t {
            prefetch_gl2 == o.prefetch_gl2 && prefetch_local_read == o.prefetch_local_read &&
            half_plr == o.half_plr && multicast == o.multicast && adaptive_gemm == o.adaptive_gemm &&
            temporal_hint_a == o.temporal_hint_a && temporal_hint_b == o.temporal_hint_b &&
-           temporal_hint_d == o.temporal_hint_d && tdm_fuse == o.tdm_fuse;
+           temporal_hint_d == o.temporal_hint_d && tdm_fuse == o.tdm_fuse &&
+           stream_k_per_tile_extra_iters == o.stream_k_per_tile_extra_iters;
   }
 
   std::size_t hash() const {
@@ -576,7 +582,8 @@ struct tensile_params_t {
                               temporal_hint_a,
                               temporal_hint_b,
                               temporal_hint_d,
-                              tdm_fuse);
+                              tdm_fuse,
+                              stream_k_per_tile_extra_iters);
   }
 };
 
@@ -595,6 +602,12 @@ struct operand_traffic_t {
   double b_tile_bytes = 0.0;
   double a_iter_bytes = 0.0;
   double b_iter_bytes = 0.0;
+  /// MX block-scale bytes a WG reads per K-iteration (0 without block scales). On gfx1250 TDM
+  /// kernels (MXLoadInst=TDM, the default when TDMInst != 0) the scales are tensor-DMA rows that
+  /// multicast with their operand, so these are that payload (one byte per scale) and the memory
+  /// model adds them on top of the operand traffic. Buffer-load kernels move the same bytes.
+  double a_scale_iter_bytes = 0.0;
+  double b_scale_iter_bytes = 0.0;
   double k_iters      = 1.0;
   double a_cl_share   = 1.0;
   double b_cl_share   = 1.0;
@@ -788,6 +801,11 @@ struct problem_t {
   /// grid launch, timesteps, occupancy, and the ranked config.
   std::size_t num_cus = 0;
 
+  /// True when num_cus gives no CU budget yet other work may share the device.
+  /// The StreamK hybrid heuristic then judges the full CU count instead of
+  /// assuming an idle device (@see origami::streamk::select_hybrid_mode).
+  bool contention_unknown = false;
+
   /// Number of query heads (for attention workloads).
   std::size_t q_heads = 32;
 
@@ -804,9 +822,21 @@ struct problem_t {
   /// Compute type.
   data_type_t mi_dtype = data_type_t::None;
 
-  /// MX block size.
+  /// MX block scaling: the number of operand elements covered by one scale, per operand.
+  /// 0 means the operand carries no block scales. For a 1x32 layout (32 elements of K per
+  /// scale) this is 32; for a 2D scaling tile of F free-dimension rows by K elements of K it is
+  /// F * K. Origami charges one byte per scale (E8M0, E4M3 and E5M3 scales are all 8 bits).
+  /// TensileLite callers derive it from ContractionProblemGemm::mxBlockA() * mxBlockFreeA()
+  /// (see setOrigamiMXBlockSizes in Tensile/UtilsOrigami.hpp), rocroller from
+  /// blockRowSize * blockColSize. It is a property of the problem: the MXBlockA/B problem
+  /// predicates keep only solutions whose scale layout matches it.
   std::size_t a_mx_block_size = 0;
   std::size_t b_mx_block_size = 0;
+
+  /// The launch keeps a uniform summation order (hipBLASLt's default): a static Stream-K grid
+  /// below the tile count runs every tile whole (streamk::uniform_order_data_parallel), and any
+  /// other is snapped onto a row-uniform one (streamk::uniform_grid).
+  bool uniform_summation_order = false;
 };
 
 /**
@@ -856,6 +886,7 @@ enum class inference_mode_t : std::uint8_t {
   nn_fallback,  ///< ML if model available; else analytical
   from_env,     ///< Not chosen by the caller (default): ORIGAMI_INFERENCE_MODE=nn or nn_fallback
                 ///< selects that mode; unset or any other value means analytical
+  analytical_rerank,  ///< Analytical, then a re-rank backend (OLC) re-orders its top candidates
 };
 
 /**
@@ -867,6 +898,7 @@ enum class inference_mode_t : std::uint8_t {
 enum class nn_backend_t : std::uint8_t {
   auto_select,  ///< Resolve from handle, library_models, session default, env
   tilewright,   ///< Force tilewright_v1
+  olc,          ///< Force olc_v1 (re-rank backend, inference == analytical_rerank)
 };
 
 /**

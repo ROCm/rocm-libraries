@@ -1,0 +1,66 @@
+---
+# Grid of rank-2 permutations for heatmaps (bench-sweep): the identity (a copy, the bandwidth
+# reference) and the transpose. Lengths: a x b with a and b from 256 to 16384 by powers of two, at
+# most 2^26 elements (first mode stride-1).
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+Alphas:
+  - 1.0
+Lengths:
+  - [256, 256]
+  - [512, 256]
+  - [1024, 256]
+  - [2048, 256]
+  - [4096, 256]
+  - [8192, 256]
+  - [16384, 256]
+  - [256, 512]
+  - [512, 512]
+  - [1024, 512]
+  - [2048, 512]
+  - [4096, 512]
+  - [8192, 512]
+  - [16384, 512]
+  - [256, 1024]
+  - [512, 1024]
+  - [1024, 1024]
+  - [2048, 1024]
+  - [4096, 1024]
+  - [8192, 1024]
+  - [16384, 1024]
+  - [256, 2048]
+  - [512, 2048]
+  - [1024, 2048]
+  - [2048, 2048]
+  - [4096, 2048]
+  - [8192, 2048]
+  - [16384, 2048]
+  - [256, 4096]
+  - [512, 4096]
+  - [1024, 4096]
+  - [2048, 4096]
+  - [4096, 4096]
+  - [8192, 4096]
+  - [16384, 4096]
+  - [256, 8192]
+  - [512, 8192]
+  - [1024, 8192]
+  - [2048, 8192]
+  - [4096, 8192]
+  - [8192, 8192]
+  - [256, 16384]
+  - [512, 16384]
+  - [1024, 16384]
+  - [2048, 16384]
+  - [4096, 16384]
+Operators:
+  - [HIPTENSOR_OP_IDENTITY]
+Permuted Dims:
+  - [0, 1]
+  - [1, 0]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...

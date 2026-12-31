@@ -69,9 +69,11 @@ extern "C" {
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p beta, \p A, \p B, \p C or
-*          \p pBufferSizeInBytes is nullptr, or \p opA or \p opB is invalid.
+*          \p pBufferSizeInBytes is nullptr, or \p opA, \p opB, \p computeType, or \p alg is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p opA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE or
-*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE.
+*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or \p computeType is currently
+*          not supported.
 */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSDDMM_bufferSize(hipsparseHandle_t          handle,
@@ -140,10 +142,12 @@ hipsparseStatus_t hipsparseSDDMM_bufferSize(hipsparseHandle_t           handle,
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p beta, \p A, \p B, \p C or
-*          \p tempBuffer pointer is invalid or the value of \p opA or \p opB is incorrect.
+*          \p tempBuffer pointer is invalid, or \p opA, \p opB, \p computeType, or \p alg is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE or
-*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE.
+*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or \p computeType is currently
+*          not supported.
 */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t          handle,
@@ -206,7 +210,7 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
 *  \f[
 *    spy(C)_{ij} = \left\{
 *    \begin{array}{ll}
-*        1, & \text{ if C_{ij} != 0} \\
+*        1, & \text{ if (i, j) is a stored entry of C} \\
 *        0, & \text{ otherwise} \\
 *    \end{array}
 *    \right.
@@ -247,6 +251,11 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
 *  <tr><td>HIP_R_16BF <td>HIP_R_16BF <td>HIP_R_32F
 *  </table>
 *
+*  \note
+*  If \f$\beta == 0\f$, the values of \f$C\f$ are not read and do not need to be initialized.
+*  Only the sparsity pattern of \f$C\f$ is used.
+*  If \f$\alpha == 0\f$, the values of \f$A\f$ and \f$B\f$ do not affect \f$C\f$.
+*
 *  @param[in]
 *  handle       handle to the hipSPARSE library context queue.
 *  @param[in]
@@ -273,10 +282,12 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p beta, \p A, \p B, \p C or
-*          \p tempBuffer pointer is invalid or the value of \p opA or \p opB is incorrect.
+*          \p tempBuffer pointer is invalid, or \p opA, \p opB, \p computeType, or \p alg is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE or
-*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE.
+*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or \p computeType is currently
+*          not supported.
 */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSDDMM(hipsparseHandle_t          handle,

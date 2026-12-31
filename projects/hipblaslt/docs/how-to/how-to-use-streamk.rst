@@ -76,6 +76,8 @@ For an already selected Hybrid kernel, ``hipblaslt-bench --hybrid_assignment_pol
 case-sensitive values ``Default``, ``DynamicWorkQueue``, and ``Auto``. ``Default`` preserves existing
 behavior, including heuristic mode selection when ``--sm_count_target`` is positive.
 ``DynamicWorkQueue`` forces dynamic assignment; ``Auto`` always asks the Origami heuristic to choose the mode.
+Without a positive ``--sm_count_target``, ``Auto`` assumes other work may share the device and lets
+the heuristic judge all CUs, where ``Default`` keeps static assignment.
 These settings control how the selected kernel assigns work; they do not select the kernel family.
 
 The legacy option ``--streamk_tile_scheduling`` accepts ``off|0``, ``on|1``, and ``auto|2``

@@ -22,55 +22,75 @@ using namespace hipdnn_data_sdk::types;
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities;
 
-TEST(TestBlockScaleQuantizePlan, ExecutePlan)
+namespace
 {
-    const auto builder = createValidBlockScaleQuantizeGraph();
+
+// Runs the quantize node of `builder` through the plan (with `planComputeType`) and through the
+// typed reference (with `ReferenceComputeType`) on the same random input, and compares y and the
+// scale.
+template <typename InputType,
+          typename OutputType,
+          typename ScaleType,
+          typename ReferenceComputeType = float>
+void expectPlanMatchesReference(const flatbuffers::FlatBufferBuilder& builder,
+                                float low,
+                                float high,
+                                float tolerance,
+                                DataType planComputeType = DataType::FLOAT)
+{
     const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
 
     const auto& node = graphWrapper.getNode(0);
     const auto& tensorMap = graphWrapper.getTensorMap();
+
+    const auto* nodeAttributes = node.attributes_as_BlockScaleQuantizeAttributes();
+    ASSERT_NE(nodeAttributes, nullptr);
 
     // Create two tensor bundles with same data for plan vs direct comparison
     const unsigned int seed = getGlobalTestSeed();
     GraphTensorBundle planBundle(tensorMap);
     GraphTensorBundle directBundle(tensorMap);
 
-    // Fill input tensor with random values
-    planBundle.getTensor(1).fillTensorWithRandomValues(0.0f, 1.0f, seed);
-    directBundle.getTensor(1).fillTensorWithRandomValues(0.0f, 1.0f, seed);
+    planBundle.getTensor(1).fillTensorWithRandomValues(low, high, seed);
+    directBundle.getTensor(1).fillTensorWithRandomValues(low, high, seed);
 
-    const auto* nodeAttributes = node.attributes_as_BlockScaleQuantizeAttributes();
-    ASSERT_NE(nodeAttributes, nullptr);
-
-    // Execute via plan
     BlockScaleQuantizeParams params(*tensorMap.at(nodeAttributes->x_tensor_uid()),
                                     *tensorMap.at(nodeAttributes->y_tensor_uid()),
                                     *tensorMap.at(nodeAttributes->scale_tensor_uid()),
                                     nodeAttributes->block_size(),
-                                    nodeAttributes->axis());
+                                    nodeAttributes->axis(),
+                                    planComputeType);
 
     // Direct execution for reference
     const auto directXTensor
-        = createShallowTensor<float>(params.xTensor, directBundle.getTensor(1).rawHostData());
+        = createShallowTensor<InputType>(params.xTensor, directBundle.getTensor(1).rawHostData());
     const auto directYTensor
-        = createShallowTensor<float>(params.yTensor, directBundle.getTensor(2).rawHostData());
-    const auto directScaleTensor
-        = createShallowTensor<float>(params.scaleTensor, directBundle.getTensor(3).rawHostData());
+        = createShallowTensor<OutputType>(params.yTensor, directBundle.getTensor(2).rawHostData());
+    const auto directScaleTensor = createShallowTensor<ScaleType>(
+        params.scaleTensor, directBundle.getTensor(3).rawHostData());
 
-    CpuFpReferenceBlockScaleQuantize::quantize(
-        *directXTensor, *directYTensor, *directScaleTensor, params.blockSize, params.axis);
+    CpuFpReferenceBlockScaleQuantize::
+        quantize<InputType, OutputType, ScaleType, ReferenceComputeType>(
+            *directXTensor, *directYTensor, *directScaleTensor, params.blockSize, params.axis);
 
     // Plan execution
     const auto variantPack = planBundle.toHostVariantPack();
-    BlockScaleQuantizePlan<float, float, float, float> plan(std::move(params));
+    BlockScaleQuantizePlan plan(std::move(params));
     plan.execute(variantPack);
 
-    const float tolerance = 1e-5f;
-    const CpuFpReferenceValidation<float> cpuRefOutputValidation(tolerance, tolerance);
+    const CpuFpReferenceValidation<OutputType> cpuRefOutputValidation(tolerance, tolerance);
+    const CpuFpReferenceValidation<ScaleType> cpuRefScaleValidation(tolerance, tolerance);
     EXPECT_TRUE(
         cpuRefOutputValidation.allClose(directBundle.getTensor(2), planBundle.getTensor(2)));
-    EXPECT_TRUE(
-        cpuRefOutputValidation.allClose(directBundle.getTensor(3), planBundle.getTensor(3)));
+    EXPECT_TRUE(cpuRefScaleValidation.allClose(directBundle.getTensor(3), planBundle.getTensor(3)));
+}
+
+} // namespace
+
+TEST(TestBlockScaleQuantizePlan, ExecutePlan)
+{
+    const auto builder = createValidBlockScaleQuantizeGraph();
+    expectPlanMatchesReference<float, float, float>(builder, 0.0f, 1.0f, 1e-5f);
 }
 
 TEST(TestBlockScaleQuantizePlan, ExecutePlanWithoutAxis)
@@ -85,52 +105,45 @@ TEST(TestBlockScaleQuantizePlan, ExecutePlanWithoutAxis)
                                                             DataType::FLOAT,
                                                             DataType::FLOAT,
                                                             std::nullopt);
+    expectPlanMatchesReference<float, float, float>(builder, 0.0f, 1.0f, 1e-5f);
+}
+
+// The plan follows the node's compute type: with DOUBLE compute it matches the reference run
+// with double arithmetic, not the float one.
+TEST(TestBlockScaleQuantizePlan, ExecutePlanHonorsComputeType)
+{
+    const auto builder = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
+                                                            {65536, 1024, 32, 1},
+                                                            {2, 2, 32, 32},
+                                                            {2048, 1024, 32, 1},
+                                                            32,
+                                                            DataType::FLOAT,
+                                                            DataType::FLOAT,
+                                                            DataType::FLOAT,
+                                                            DataType::DOUBLE);
+    expectPlanMatchesReference<float, float, float, double>(
+        builder, 0.0f, 1.0f, 1e-6f, DataType::DOUBLE);
+}
+
+TEST(TestBlockScaleQuantizePlan, UnsupportedComputeTypeThrows)
+{
+    const auto builder = createValidBlockScaleQuantizeGraph();
     const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
-
-    const auto& node = graphWrapper.getNode(0);
     const auto& tensorMap = graphWrapper.getTensorMap();
-
-    // Create two tensor bundles with same data for plan vs direct comparison
-    const unsigned int seed = getGlobalTestSeed();
-    GraphTensorBundle planBundle(tensorMap);
-    GraphTensorBundle directBundle(tensorMap);
-
-    // Fill input tensor with random values
-    planBundle.getTensor(1).fillTensorWithRandomValues(0.0f, 1.0f, seed);
-    directBundle.getTensor(1).fillTensorWithRandomValues(0.0f, 1.0f, seed);
-
-    const auto* nodeAttributes = node.attributes_as_BlockScaleQuantizeAttributes();
+    const auto* nodeAttributes
+        = graphWrapper.getNode(0).attributes_as_BlockScaleQuantizeAttributes();
     ASSERT_NE(nodeAttributes, nullptr);
 
-    // Execute via plan
     BlockScaleQuantizeParams params(*tensorMap.at(nodeAttributes->x_tensor_uid()),
                                     *tensorMap.at(nodeAttributes->y_tensor_uid()),
                                     *tensorMap.at(nodeAttributes->scale_tensor_uid()),
                                     nodeAttributes->block_size(),
-                                    nodeAttributes->axis());
-
-    // Direct execution for reference
-    const auto directXTensor
-        = createShallowTensor<float>(params.xTensor, directBundle.getTensor(1).rawHostData());
-    const auto directYTensor
-        = createShallowTensor<float>(params.yTensor, directBundle.getTensor(2).rawHostData());
-    const auto directScaleTensor
-        = createShallowTensor<float>(params.scaleTensor, directBundle.getTensor(3).rawHostData());
-
-    CpuFpReferenceBlockScaleQuantize::quantize(
-        *directXTensor, *directYTensor, *directScaleTensor, params.blockSize, params.axis);
-
-    // Plan execution
-    const auto variantPack = planBundle.toHostVariantPack();
-    BlockScaleQuantizePlan<float, float, float, float> plan(std::move(params));
-    plan.execute(variantPack);
-
-    const float tolerance = 1e-5f;
-    const CpuFpReferenceValidation<float> cpuRefOutputValidation(tolerance, tolerance);
-    EXPECT_TRUE(
-        cpuRefOutputValidation.allClose(directBundle.getTensor(2), planBundle.getTensor(2)));
-    EXPECT_TRUE(
-        cpuRefOutputValidation.allClose(directBundle.getTensor(3), planBundle.getTensor(3)));
+                                    nodeAttributes->axis(),
+                                    DataType::HALF);
+    GraphTensorBundle bundle(tensorMap);
+    const auto variantPack = bundle.toHostVariantPack();
+    BlockScaleQuantizePlan plan(std::move(params));
+    EXPECT_THROW(plan.execute(variantPack), CpuReferenceNotApplicableError);
 }
 
 TEST(TestBlockScaleQuantizePlanBuilder, PlanConstruction)
@@ -138,43 +151,23 @@ TEST(TestBlockScaleQuantizePlanBuilder, PlanConstruction)
     const auto builder = createValidBlockScaleQuantizeGraph();
     const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
 
-    const BlockScaleQuantizePlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
+    const BlockScaleQuantizePlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
-    const bool result
-        = dynamic_cast<BlockScaleQuantizePlan<float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<BlockScaleQuantizePlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
 TEST(TestBlockScaleQuantizePlanBuilder, IsApplicable)
 {
+    const BlockScaleQuantizePlanBuilder planBuilder;
+
     const auto builder = createValidBlockScaleQuantizeGraph();
     const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
+    EXPECT_TRUE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
-    const BlockScaleQuantizePlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        floatPlanBuilder;
-
-    EXPECT_TRUE(
-        floatPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
-
-    const BlockScaleQuantizePlanBuilder<DataType::FLOAT,
-                                        DataType::HALF,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(
-        badTypesPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
-
-    // MX combinations: FLOAT input with E8M0 scale and FP8_E4M3 output
+    // MX combination: HALF input with E8M0 scale and FP8_E4M3 output
     const auto mxBuilder = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
                                                               {65536, 1024, 32, 1},
                                                               {2, 2, 32, 32},
@@ -185,22 +178,59 @@ TEST(TestBlockScaleQuantizePlanBuilder, IsApplicable)
                                                               DataType::FP8_E8M0,
                                                               DataType::FLOAT);
     const GraphWrapper mxGraphWrapper(mxBuilder.GetBufferPointer(), mxBuilder.GetSize());
+    EXPECT_TRUE(planBuilder.isApplicable(mxGraphWrapper.getNode(0), mxGraphWrapper.getTensorMap()));
 
-    const BlockScaleQuantizePlanBuilder<DataType::HALF,
-                                        DataType::FP8_E4M3,
-                                        DataType::FP8_E8M0,
-                                        DataType::FLOAT>
-        floatE4M3Builder;
-    EXPECT_TRUE(
-        floatE4M3Builder.isApplicable(mxGraphWrapper.getNode(0), mxGraphWrapper.getTensorMap()));
-
-    const BlockScaleQuantizePlanBuilder<DataType::HALF,
-                                        DataType::FP8_E5M2,
-                                        DataType::FP8_E8M0,
-                                        DataType::FLOAT>
-        floatE5M2Builder;
+    // The scale type has to span the output's range: E8M0 for a FLOAT output is declined, and so
+    // is a FLOAT scale for an fp4 output.
+    const auto badScaleBuilder = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
+                                                                    {65536, 1024, 32, 1},
+                                                                    {2, 2, 32, 32},
+                                                                    {2048, 1024, 32, 1},
+                                                                    32,
+                                                                    DataType::FLOAT,
+                                                                    DataType::FLOAT,
+                                                                    DataType::FP8_E8M0,
+                                                                    DataType::FLOAT);
+    const GraphWrapper badScaleWrapper(badScaleBuilder.GetBufferPointer(),
+                                       badScaleBuilder.GetSize());
     EXPECT_FALSE(
-        floatE5M2Builder.isApplicable(mxGraphWrapper.getNode(0), mxGraphWrapper.getTensorMap()));
+        planBuilder.isApplicable(badScaleWrapper.getNode(0), badScaleWrapper.getTensorMap()));
+
+    const auto narrowFloatScaleBuilder = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
+                                                                            {65536, 1024, 32, 1},
+                                                                            {2, 2, 32, 32},
+                                                                            {2048, 1024, 32, 1},
+                                                                            32,
+                                                                            DataType::FLOAT,
+                                                                            DataType::FP4_E2M1,
+                                                                            DataType::FLOAT,
+                                                                            DataType::FLOAT);
+    const GraphWrapper narrowFloatScaleWrapper(narrowFloatScaleBuilder.GetBufferPointer(),
+                                               narrowFloatScaleBuilder.GetSize());
+    EXPECT_FALSE(planBuilder.isApplicable(narrowFloatScaleWrapper.getNode(0),
+                                          narrowFloatScaleWrapper.getTensorMap()));
+
+    // Only FLOAT compute is accepted.
+    const auto doubleComputeBuilder = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
+                                                                         {65536, 1024, 32, 1},
+                                                                         {2, 2, 32, 32},
+                                                                         {2048, 1024, 32, 1},
+                                                                         32,
+                                                                         DataType::FLOAT,
+                                                                         DataType::FLOAT,
+                                                                         DataType::FLOAT,
+                                                                         DataType::DOUBLE);
+    const GraphWrapper doubleComputeWrapper(doubleComputeBuilder.GetBufferPointer(),
+                                            doubleComputeBuilder.GetSize());
+    EXPECT_FALSE(planBuilder.isApplicable(doubleComputeWrapper.getNode(0),
+                                          doubleComputeWrapper.getTensorMap()));
+
+    // A dequantize node is not a quantize node.
+    const auto dequantizeBuilder = createValidBlockScaleDequantizeGraph();
+    const GraphWrapper dequantizeWrapper(dequantizeBuilder.GetBufferPointer(),
+                                         dequantizeBuilder.GetSize());
+    EXPECT_FALSE(
+        planBuilder.isApplicable(dequantizeWrapper.getNode(0), dequantizeWrapper.getTensorMap()));
 }
 
 // ============================================================================
@@ -228,7 +258,9 @@ using MxPlanTypes
                        MxPlanConfig<DataType::FLOAT, DataType::FP6_E2M3, DataType::FP8_E8M0>,
                        MxPlanConfig<DataType::HALF, DataType::FP6_E2M3, DataType::FP8_E8M0>,
                        MxPlanConfig<DataType::FLOAT, DataType::FP6_E3M2, DataType::FP8_E8M0>,
-                       MxPlanConfig<DataType::HALF, DataType::FP6_E3M2, DataType::FP8_E8M0>>;
+                       MxPlanConfig<DataType::HALF, DataType::FP6_E3M2, DataType::FP8_E8M0>,
+                       MxPlanConfig<DataType::BFLOAT16, DataType::FP4_E2M1, DataType::FP8_E8M0>,
+                       MxPlanConfig<DataType::FLOAT, DataType::FP8_E4M3, DataType::FLOAT>>;
 
 template <class T>
 class BlockScaleQuantizeMxPlan : public ::testing::Test
@@ -239,11 +271,7 @@ TYPED_TEST_SUITE(BlockScaleQuantizeMxPlan, MxPlanTypes, );
 
 TYPED_TEST(BlockScaleQuantizeMxPlan, ExecutePlan)
 {
-    using namespace hipdnn_data_sdk::types;
     using Config = TypeParam;
-    using InputType = typename Config::InputType;
-    using OutputType = typename Config::OutputType;
-    using ScaleType = typename Config::ScaleType;
 
     const auto builder = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
                                                             {65536, 1024, 32, 1},
@@ -253,49 +281,10 @@ TYPED_TEST(BlockScaleQuantizeMxPlan, ExecutePlan)
                                                             Config::INPUT_DATA_TYPE,
                                                             Config::OUTPUT_DATA_TYPE,
                                                             Config::SCALE_DATA_TYPE);
-    const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
 
-    const auto& node = graphWrapper.getNode(0);
-    const auto& tensorMap = graphWrapper.getTensorMap();
-    const auto* nodeAttributes = node.attributes_as_BlockScaleQuantizeAttributes();
-    ASSERT_NE(nodeAttributes, nullptr);
-
-    GraphTensorBundle planBundle(tensorMap);
-    GraphTensorBundle directBundle(tensorMap);
-
-    const unsigned int seed = getGlobalTestSeed();
-    planBundle.getTensor(1).fillTensorWithRandomValues(1.0f, 2.0f, seed);
-    directBundle.getTensor(1).fillTensorWithRandomValues(1.0f, 2.0f, seed);
-
-    BlockScaleQuantizeParams params(*tensorMap.at(nodeAttributes->x_tensor_uid()),
-                                    *tensorMap.at(nodeAttributes->y_tensor_uid()),
-                                    *tensorMap.at(nodeAttributes->scale_tensor_uid()),
-                                    nodeAttributes->block_size(),
-                                    nodeAttributes->axis());
-
-    // Direct reference execution
-    const auto directXTensor
-        = createShallowTensor<InputType>(params.xTensor, directBundle.getTensor(1).rawHostData());
-    const auto directYTensor
-        = createShallowTensor<OutputType>(params.yTensor, directBundle.getTensor(2).rawHostData());
-    const auto directScaleTensor = createShallowTensor<ScaleType>(
-        params.scaleTensor, directBundle.getTensor(3).rawHostData());
-
-    CpuFpReferenceBlockScaleQuantize::quantize(
-        *directXTensor, *directYTensor, *directScaleTensor, params.blockSize, params.axis);
-
-    // Plan execution
-    const auto variantPack = planBundle.toHostVariantPack();
-    BlockScaleQuantizePlan<InputType, OutputType, ScaleType, float> plan(std::move(params));
-    plan.execute(variantPack);
-
-    const float tolerance = 1e-2f;
-    const CpuFpReferenceValidation<OutputType> cpuRefOutputValidation(tolerance, tolerance);
-    const CpuFpReferenceValidation<ScaleType> cpuRefScaleValidation(tolerance, tolerance);
-
-    EXPECT_TRUE(
-        cpuRefOutputValidation.allClose(directBundle.getTensor(2), planBundle.getTensor(2)));
-    EXPECT_TRUE(cpuRefScaleValidation.allClose(directBundle.getTensor(3), planBundle.getTensor(3)));
+    expectPlanMatchesReference<typename Config::InputType,
+                               typename Config::OutputType,
+                               typename Config::ScaleType>(builder, 1.0f, 2.0f, 1e-2f);
 }
 
 // ============================================================================
@@ -306,7 +295,8 @@ using NonFloatIOPlanTypes
     = ::testing::Types<MxPlanConfig<DataType::HALF, DataType::HALF, DataType::FLOAT>,
                        MxPlanConfig<DataType::HALF, DataType::BFLOAT16, DataType::FLOAT>,
                        MxPlanConfig<DataType::BFLOAT16, DataType::BFLOAT16, DataType::FLOAT>,
-                       MxPlanConfig<DataType::BFLOAT16, DataType::HALF, DataType::FLOAT>>;
+                       MxPlanConfig<DataType::BFLOAT16, DataType::HALF, DataType::FLOAT>,
+                       MxPlanConfig<DataType::HALF, DataType::FLOAT, DataType::FLOAT>>;
 
 template <class T>
 class BlockScaleQuantizeNonFloatIOPlan : public ::testing::Test
@@ -317,11 +307,7 @@ TYPED_TEST_SUITE(BlockScaleQuantizeNonFloatIOPlan, NonFloatIOPlanTypes, );
 
 TYPED_TEST(BlockScaleQuantizeNonFloatIOPlan, ExecutePlan)
 {
-    using namespace hipdnn_data_sdk::types;
     using Config = TypeParam;
-    using InputType = typename Config::InputType;
-    using OutputType = typename Config::OutputType;
-    using ScaleType = typename Config::ScaleType;
 
     const auto builder = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
                                                             {65536, 1024, 32, 1},
@@ -331,101 +317,49 @@ TYPED_TEST(BlockScaleQuantizeNonFloatIOPlan, ExecutePlan)
                                                             Config::INPUT_DATA_TYPE,
                                                             Config::OUTPUT_DATA_TYPE,
                                                             Config::SCALE_DATA_TYPE);
-    const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
 
-    const auto& node = graphWrapper.getNode(0);
-    const auto& tensorMap = graphWrapper.getTensorMap();
-    const auto* nodeAttributes = node.attributes_as_BlockScaleQuantizeAttributes();
-    ASSERT_NE(nodeAttributes, nullptr);
-
-    GraphTensorBundle planBundle(tensorMap);
-    GraphTensorBundle directBundle(tensorMap);
-
-    const unsigned int seed = getGlobalTestSeed();
-    planBundle.getTensor(1).fillTensorWithRandomValues(1.0f, 2.0f, seed);
-    directBundle.getTensor(1).fillTensorWithRandomValues(1.0f, 2.0f, seed);
-
-    BlockScaleQuantizeParams params(*tensorMap.at(nodeAttributes->x_tensor_uid()),
-                                    *tensorMap.at(nodeAttributes->y_tensor_uid()),
-                                    *tensorMap.at(nodeAttributes->scale_tensor_uid()),
-                                    nodeAttributes->block_size(),
-                                    nodeAttributes->axis());
-
-    // Direct reference execution
-    const auto directXTensor
-        = createShallowTensor<InputType>(params.xTensor, directBundle.getTensor(1).rawHostData());
-    const auto directYTensor
-        = createShallowTensor<OutputType>(params.yTensor, directBundle.getTensor(2).rawHostData());
-    const auto directScaleTensor = createShallowTensor<ScaleType>(
-        params.scaleTensor, directBundle.getTensor(3).rawHostData());
-
-    CpuFpReferenceBlockScaleQuantize::quantize(
-        *directXTensor, *directYTensor, *directScaleTensor, params.blockSize, params.axis);
-
-    // Plan execution
-    const auto variantPack = planBundle.toHostVariantPack();
-    BlockScaleQuantizePlan<InputType, OutputType, ScaleType, float> plan(std::move(params));
-    plan.execute(variantPack);
-
-    const float tolerance = 1e-2f;
-    const CpuFpReferenceValidation<OutputType> cpuRefOutputValidation(tolerance, tolerance);
-    const CpuFpReferenceValidation<ScaleType> cpuRefScaleValidation(tolerance, tolerance);
-
-    EXPECT_TRUE(
-        cpuRefOutputValidation.allClose(directBundle.getTensor(2), planBundle.getTensor(2)));
-    EXPECT_TRUE(cpuRefScaleValidation.allClose(directBundle.getTensor(3), planBundle.getTensor(3)));
+    expectPlanMatchesReference<typename Config::InputType,
+                               typename Config::OutputType,
+                               typename Config::ScaleType>(builder, 1.0f, 2.0f, 1e-2f);
 }
 
 // ============================================================================
-// MX IsApplicable typed tests: narrow types with fp8_e8m0 scale
+// IsApplicable: the narrow output types and the scale each takes
 // ============================================================================
 
-template <DataType CorrectDT, DataType WrongDT>
-struct MxIsApplicableConfig
+TEST(TestBlockScaleQuantizePlanBuilder, NarrowOutputTypesTakeTheirScaleTypes)
 {
-    static constexpr auto CORRECT_DATA_TYPE = CorrectDT;
-    static constexpr auto WRONG_DATA_TYPE = WrongDT;
-};
+    const BlockScaleQuantizePlanBuilder planBuilder;
 
-using MxIsApplicableTypes
-    = ::testing::Types<MxIsApplicableConfig<DataType::FP4_E2M1, DataType::FP6_E2M3>,
-                       MxIsApplicableConfig<DataType::FP6_E2M3, DataType::FP6_E3M2>,
-                       MxIsApplicableConfig<DataType::FP6_E3M2, DataType::FP4_E2M1>>;
+    const auto applicable = [&](DataType outputType, DataType scaleType) {
+        const auto builder = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
+                                                                {65536, 1024, 32, 1},
+                                                                {2, 2, 32, 32},
+                                                                {2048, 1024, 32, 1},
+                                                                32,
+                                                                DataType::FLOAT,
+                                                                outputType,
+                                                                scaleType,
+                                                                DataType::FLOAT);
+        const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
+        return planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap());
+    };
 
-template <class T>
-class BlockScaleQuantizeMxIsApplicable : public ::testing::Test
-{
-};
-
-TYPED_TEST_SUITE(BlockScaleQuantizeMxIsApplicable, MxIsApplicableTypes, );
-
-TYPED_TEST(BlockScaleQuantizeMxIsApplicable, MatchingTypeIsApplicable)
-{
-    using Config = TypeParam;
-    const auto mxBuilder = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
-                                                              {65536, 1024, 32, 1},
-                                                              {2, 2, 32, 32},
-                                                              {2048, 1024, 32, 1},
-                                                              32,
-                                                              DataType::FLOAT,
-                                                              Config::CORRECT_DATA_TYPE,
-                                                              DataType::FP8_E8M0,
-                                                              DataType::FLOAT);
-    const GraphWrapper mxGraphWrapper(mxBuilder.GetBufferPointer(), mxBuilder.GetSize());
-
-    const BlockScaleQuantizePlanBuilder<DataType::FLOAT,
-                                        Config::CORRECT_DATA_TYPE,
-                                        DataType::FP8_E8M0,
-                                        DataType::FLOAT>
-        matchingBuilder;
-    EXPECT_TRUE(
-        matchingBuilder.isApplicable(mxGraphWrapper.getNode(0), mxGraphWrapper.getTensorMap()));
-
-    const BlockScaleQuantizePlanBuilder<DataType::FLOAT,
-                                        Config::WRONG_DATA_TYPE,
-                                        DataType::FP8_E8M0,
-                                        DataType::FLOAT>
-        wrongTypeBuilder;
-    EXPECT_FALSE(
-        wrongTypeBuilder.isApplicable(mxGraphWrapper.getNode(0), mxGraphWrapper.getTensorMap()));
+    for(const auto outputType : {DataType::FP4_E2M1, DataType::FP6_E2M3, DataType::FP6_E3M2})
+    {
+        EXPECT_TRUE(applicable(outputType, DataType::FP8_E8M0)) << outputType;
+        EXPECT_FALSE(applicable(outputType, DataType::FLOAT)) << outputType;
+    }
+    for(const auto outputType :
+        {DataType::FP8_E4M3, DataType::FP8_E5M2, DataType::FP8_E4M3_FNUZ, DataType::FP8_E5M2_FNUZ})
+    {
+        EXPECT_TRUE(applicable(outputType, DataType::FP8_E8M0)) << outputType;
+        EXPECT_TRUE(applicable(outputType, DataType::FLOAT)) << outputType;
+        EXPECT_FALSE(applicable(outputType, DataType::HALF)) << outputType;
+    }
+    for(const auto outputType : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
+    {
+        EXPECT_TRUE(applicable(outputType, DataType::FLOAT)) << outputType;
+        EXPECT_FALSE(applicable(outputType, DataType::FP8_E8M0)) << outputType;
+    }
 }

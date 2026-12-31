@@ -25,6 +25,7 @@ _NEW_TESTS = {
     "rocke_library_worker_integration_pytest",
     "rocke_library_counted_structural_gate",
     "rocke_library_counted_compiler_gate",
+    "rocke_library_scalar_reduce_compiler_gate",
 }
 
 

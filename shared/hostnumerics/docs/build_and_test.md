@@ -13,7 +13,8 @@ Clang and `libomp`. Use a GCC-built package or select `libomp` in the consumer.
 
 The commands below use Ninja. The Python module requires Python 3.10 or newer
 with development headers and nanobind. CI uses nanobind 3.0.1. The Python test
-suite also requires NumPy. C++ tests require GoogleTest 1.12.1 or newer. See
+suite uses NumPy and `ml_dtypes` to check numerical results. C++ tests require
+GoogleTest 1.12.1 or newer. See
 [test dependencies](#test-dependencies) for installed and fetched dependency
 options.
 
@@ -30,7 +31,7 @@ outside the source tree:
 hostnumerics_venv="$PWD/../venvs/hostnumerics"
 hostnumerics_build="$PWD/../builds/hostnumerics"
 python3 -m venv "$hostnumerics_venv"
-"$hostnumerics_venv/bin/python" -m pip install nanobind==3.0.1 numpy
+"$hostnumerics_venv/bin/python" -m pip install nanobind==3.0.1 numpy ml_dtypes
 
 cmake -S shared/hostnumerics -B "$hostnumerics_build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -81,13 +82,15 @@ target_link_libraries(my_target PRIVATE roc::hostnumerics)
 The installed package exports `roc::hostnumerics-core`, `roc::hostnumerics`
 and `roc::hostnumerics-amd-gpu-layout`. Core is a static library containing the
 generic reshape/permutation API. It also exposes the scalar and logical layout
-headers. The operations target is currently an `INTERFACE` library that
-links Core transitively. Their responsibilities, as implementation lands, are:
+headers. The operations target is a static library that provides scalar ULP
+comparison, MX operand allocation, block dequantization, storage guard checks,
+and two-of-four metadata encoding. It links Core transitively. The targets have
+these responsibilities:
 
 | Target | Responsibility |
 | --- | --- |
 | `roc::hostnumerics-core` | Scalar types and conversions, shape, logical layouts, generic tiling and reshape/permutation copies, and tensor storage. |
-| `roc::hostnumerics` | Input generation, reference operations, and numerical comparison. |
+| `roc::hostnumerics` | MX operand storage, input generation, reference operations, and numerical comparison. |
 | `roc::hostnumerics-amd-gpu-layout` | CPU conversions of MX scales to the physical storage orders AMD GPU kernels read. |
 
 The AMD GPU layout target is a static library with a public dependency on Core.
@@ -101,13 +104,14 @@ The Python package installs under the prefix's library directory in
 `python<major>.<minor>/site-packages`. Add that directory to `PYTHONPATH` to
 import the installed module with the Python interpreter used for the build.
 
-## Layout copy threading
+## Threading
 
 Rearranging copies can use OpenMP when there are enough elements for at least
-two chunks of 4096. A call from an active OpenMP parallel region runs on the
-calling thread. The result is independent of the number of threads.
+two chunks of 4096. Block dequantization uses the same threshold and assigns
+whole blocks to workers. A call from an active OpenMP parallel region runs on
+the calling thread. The result is independent of the number of threads.
 
-By default, the copy requests at most eight threads, even when a caller raises
+By default, these operations request at most eight threads, even when a caller raises
 the runtime maximum with `omp_set_num_threads`. Set `OMP_NUM_THREADS` before
 starting the process to use the runtime maximum without that cap. OpenMP may
 still supply fewer threads than requested.

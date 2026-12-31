@@ -63,8 +63,8 @@ namespace
     }
 } // namespace
 
-// Checks, when an elementwise plan (permutation, binary, trinary, or a reduction that keeps the
-// rank) is created, that a kernel instance can run the operation, so that an unsupported problem
+// Checks, when an elementwise plan (permutation, binary or trinary) is created, that a kernel
+// instance can run the operation, so that an unsupported problem
 // is reported when the plan is created (or its workspace estimated) rather than when it is executed. Data types are checked
 // with the same rule as the execute functions, and the registry is queried for the operation's
 // output rank and data types.
@@ -89,7 +89,6 @@ hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc
             = checkNotNull(apiFuncName, {{desc->mDescA, "descA"}, {desc->mDescB, "descB"}});
         break;
     case HIPTENSOR_ELEMENTWISE_BINARY:
-    case HIPTENSOR_REDUCTION:
         tensorsStatus = checkNotNull(
             apiFuncName,
             {{desc->mDescA, "descA"}, {desc->mDescC, "descC"}, {desc->mDescD, "descD"}});
@@ -146,22 +145,6 @@ hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc
         typesSupported = hiptensor::isSupportedElementwiseTypeCombination(
             {desc->mDescA->mType, desc->mDescB->mType, desc->mDescC->mType, desc->mDescD->mType},
             desc->mScalarType);
-        break;
-    case HIPTENSOR_REDUCTION:
-        // Only a reduction that keeps the rank runs on the elementwise kernels: hiptensorReduce
-        // executes it as the elementwise binary operation D = alpha * A + beta * C, with the
-        // operation hiptensorCreatePlan sets to HIPTENSOR_OP_ADD.
-        if(desc->mDescA->mLengths.size() != desc->mDescD->mLengths.size())
-        {
-            return HIPTENSOR_STATUS_SUCCESS;
-        }
-        inputs         = {desc->mDescA, desc->mDescC};
-        inModes        = {desc->mModeA, desc->mModeC};
-        output         = desc->mDescD;
-        outModes       = desc->mModeD;
-        operators      = {HIPTENSOR_OP_ADD, desc->mOpA, desc->mOpC};
-        typesSupported = hiptensor::isSupportedElementwiseTypeCombination(
-            {desc->mDescA->mType, desc->mDescC->mType, desc->mDescD->mType}, desc->mScalarType);
         break;
     default:
         return HIPTENSOR_STATUS_SUCCESS;

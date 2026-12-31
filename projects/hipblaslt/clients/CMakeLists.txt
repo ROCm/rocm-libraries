@@ -289,6 +289,31 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
             GTest::gtest_main
     )
 
+    # Fault injection for hipblasLtCreate and hipblasLtDestroy. The binary defines
+    # its own hipMalloc, hipFree and other HIP functions, which a shared
+    # libhipblaslt binds to ahead of libamdhip64's, so it must stay out of
+    # hipblaslt-test. HandleLifecycle.smoke_FaultInjection runs it from
+    # hipblaslt-test's directory, so it isn't registered with ctest either (see
+    # hipblaslt-test-tuning-store above).
+    if(NOT WIN32 AND HIPBLASLT_BUILD_SHARED_LIBS)
+        add_executable(hipblaslt-test-handle-faults
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/src/handle_faults_test.cpp")
+        target_link_libraries(hipblaslt-test-handle-faults
+            PRIVATE
+                roc::hipblaslt
+                hip::host
+                GTest::gtest
+                ${CMAKE_DL_LIBS}
+        )
+        # For hip_owners.hpp, which the owner cases test directly.
+        target_include_directories(hipblaslt-test-handle-faults
+            PRIVATE "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include")
+        set_target_properties(hipblaslt-test-handle-faults PROPERTIES ENABLE_EXPORTS ON)
+        hipblaslt_target_configure_sanitizers(hipblaslt-test-handle-faults PRIVATE)
+        target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_HANDLE_FAULTS_HELPER)
+        add_dependencies(hipblaslt-test hipblaslt-test-handle-faults)
+    endif()
+
     add_subdirectory(tests)
 endif()
 if(HIPBLASLT_ENABLE_SAMPLES)

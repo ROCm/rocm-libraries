@@ -25,7 +25,8 @@
  *******************************************************************************/
 
 // The CPU reduction reference sorts the modes of C and D by the modes of A. A mode of C that A
-// does not carry cannot be sorted, and the reference must report that with a status.
+// does not carry cannot be sorted, and the reference must report that with a status. So must an
+// output that keeps every mode of A with another extent than A's.
 
 #include <gtest/gtest.h>
 #include <hiptensor/hiptensor.h>
@@ -36,18 +37,29 @@
 
 namespace
 {
-    // Reduces a {m,k} FP32 tensor of ones over k into an output tensor of extent 4 whose mode is
-    // `outputMode`, and returns the status of the CPU reference.
-    hiptensorStatus_t reduceWithOutputMode(int32_t outputMode, std::vector<float>& d)
+    // Reduces an FP32 tensor of ones with modes {m,k} and extents `extentA` into an output tensor
+    // with modes `modeC` and extents `extentC`, and returns the status of the CPU reference.
+    // D starts as -1 everywhere.
+    hiptensorStatus_t reduceOnes(std::vector<int64_t> const& extentA,
+                                 std::vector<int32_t> const& modeC,
+                                 std::vector<int64_t> const& extentC,
+                                 std::vector<float>&         d)
     {
         std::vector<int32_t> modeA{'m', 'k'};
-        std::vector<int64_t> extentA{4, 3};
-        std::vector<int32_t> modeC{outputMode};
-        std::vector<int64_t> extentC{4};
+        std::size_t          sizeA = 1;
+        for(auto extent : extentA)
+        {
+            sizeA *= extent;
+        }
+        std::size_t sizeC = 1;
+        for(auto extent : extentC)
+        {
+            sizeC *= extent;
+        }
 
-        std::vector<float> a(12, 1.0f);
-        std::vector<float> c(4, 0.0f);
-        d.assign(4, -1.0f);
+        std::vector<float> a(sizeA, 1.0f);
+        std::vector<float> c(sizeC, 0.0f);
+        d.assign(sizeC, -1.0f);
         float alpha = 1.0f;
         float beta  = 0.0f;
 
@@ -101,6 +113,13 @@ namespace
         }
         return status;
     }
+
+    // Reduces a {m,k} tensor of extents {4,3} over k into an output tensor of extent 4 whose mode
+    // is `outputMode`.
+    hiptensorStatus_t reduceWithOutputMode(int32_t outputMode, std::vector<float>& d)
+    {
+        return reduceOnes({4, 3}, {outputMode}, {4}, d);
+    }
 }
 
 TEST(ReductionModeTest, OutputModeOfInputIsReduced)
@@ -110,10 +129,28 @@ TEST(ReductionModeTest, OutputModeOfInputIsReduced)
     EXPECT_EQ(d, std::vector<float>(4, 3.0f));
 }
 
-TEST(ReductionModeTest, OutputModeMissingFromInputReturnsInvalidValue)
+// The same status as hiptensorCreateReduction for the same rule.
+TEST(ReductionModeTest, OutputModeMissingFromInputReturnsNotSupported)
 {
     std::vector<float> d;
-    EXPECT_EQ(reduceWithOutputMode('x', d), HIPTENSOR_STATUS_INVALID_VALUE);
+    EXPECT_EQ(reduceWithOutputMode('x', d), HIPTENSOR_STATUS_NOT_SUPPORTED);
     // The modes are checked before C is copied, so a failed call leaves D untouched.
     EXPECT_EQ(d, std::vector<float>(4, -1.0f));
+}
+
+// An output that keeps both modes of A: nothing is reduced, D = alpha * A + beta * C.
+TEST(ReductionModeTest, OutputKeepsAllModes)
+{
+    std::vector<float> d;
+    ASSERT_EQ(reduceOnes({4, 3}, {'m', 'k'}, {4, 3}, d), HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_EQ(d, std::vector<float>(12, 1.0f));
+}
+
+// The same status as hiptensorReduce for the same rule. A is smaller than D along k: reading A at
+// every index of D would run past its end.
+TEST(ReductionModeTest, OutputExtentOtherThanInputReturnsInvalidValue)
+{
+    std::vector<float> d;
+    EXPECT_EQ(reduceOnes({4, 2}, {'m', 'k'}, {4, 3}, d), HIPTENSOR_STATUS_INVALID_VALUE);
+    EXPECT_EQ(d, std::vector<float>(12, -1.0f));
 }

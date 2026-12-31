@@ -158,6 +158,13 @@ namespace rocisa
             , dst(other.dst ? other.dst->clone() : nullptr)
         {
         }
+
+        // Scheduler seam: global read (SMemLoad subtree inherits this, matching
+        // today's countGlobalRead which counts SMemLoad as a global read too).
+        SchedCategory schedCategory() const override
+        {
+            return SchedCategory::GlobalRead;
+        }
     };
 
     struct FLATReadInstruction : public GlobalReadInstruction
@@ -789,6 +796,12 @@ namespace rocisa
             , srcs(other.srcs ? other.srcs->clone() : nullptr)
         {
         }
+
+        // Scheduler seam: local read (DSLoad subtree inherits this).
+        SchedCategory schedCategory() const override
+        {
+            return SchedCategory::LocalRead;
+        }
     };
 
     struct DSLoadInstruction : public LocalReadInstruction
@@ -884,6 +897,12 @@ namespace rocisa
             , src0(other.src0 ? other.src0->clone() : nullptr)
             , src1(other.src1 ? other.src1->clone() : nullptr)
         {
+        }
+
+        // Scheduler seam: local write (DSStore subtree inherits this).
+        SchedCategory schedCategory() const override
+        {
+            return SchedCategory::LocalWrite;
         }
     };
 
@@ -3024,6 +3043,12 @@ namespace rocisa
             return std::make_shared<DSLoadB192>(*this);
         }
 
+        // Scheduler seam: composed of two physical reads (weighted LR count).
+        int schedWeight() const override
+        {
+            return 2;
+        }
+
         static int issueLatency()
         {
             return 3;
@@ -3035,8 +3060,7 @@ namespace rocisa
             int  regNum  = 4;
             if(upper)
             {
-                int idx                       = dstCopy.regName->offsets.size() - 1;
-                dstCopy.regName->offsets[idx] = dstCopy.regName->offsets[idx] + regNum;
+                dstCopy.advanceBy(regNum);
                 dstCopy.regNum                = 2;
             }
             else
@@ -3076,13 +3100,12 @@ namespace rocisa
 
             auto dstCopyPtr = std::make_shared<RegisterContainer>(*dynamic_cast<RegisterContainer*>(dst.get()));
 
-            int const idx = dstCopyPtr->regName->offsets.size() - 1;
             int const regNum = 4;
             dstCopyPtr->regNum = regNum;
             dstCopyPtr->setMsb();
             setMsb(kStr, {srcs}, dstCopyPtr);
 
-            dstCopyPtr->regName->offsets[idx] = dstCopyPtr->regName->offsets[idx] + regNum;
+            dstCopyPtr->advanceBy(regNum);
             dstCopyPtr->regNum                = 2;
             dstCopyPtr->setMsb();
             setMsb(kStr2, {srcs}, dstCopyPtr);
@@ -3425,6 +3448,12 @@ namespace rocisa
             return std::make_shared<DSStoreB128>(*this);
         }
 
+        // Scheduler seam: exact 128-bit LDS write (countDSStoreB128).
+        SchedExactKind schedExactKind() const override
+        {
+            return SchedExactKind::DSStoreB128;
+        }
+
         static int issueLatency()
         {
             return 5;
@@ -3460,6 +3489,18 @@ namespace rocisa
             return std::make_shared<DSStoreB192>(*this);
         }
 
+        // Scheduler seam: exact 192-bit LDS write, composed of two physical
+        // ops (countDSStoreB192 + weighted LW count).
+        SchedExactKind schedExactKind() const override
+        {
+            return SchedExactKind::DSStoreB192;
+        }
+
+        int schedWeight() const override
+        {
+            return 2;
+        }
+
         static int issueLatency()
         {
             return 8;
@@ -3471,8 +3512,7 @@ namespace rocisa
             int  regNum  = 4;
             if(upper)
             {
-                int idx                       = srcCopy.regName->offsets.size() - 1;
-                srcCopy.regName->offsets[idx] = srcCopy.regName->offsets[idx] + regNum;
+                srcCopy.advanceBy(regNum);
                 srcCopy.regNum                = 2;
             }
             else
@@ -3510,12 +3550,11 @@ namespace rocisa
             // compute 2 different src vgpr msb
             auto srcCopyPtr = std::make_shared<RegisterContainer>(
                 *dynamic_cast<RegisterContainer*>(src0.get()));
-            int idx            = srcCopyPtr->regName->offsets.size() - 1;
             int regNum         = 4;
             srcCopyPtr->regNum = regNum;
             srcCopyPtr->setMsb();
             setMsb(kStr, {dstAddr, srcCopyPtr}, nullptr);
-            srcCopyPtr->regName->offsets[idx] = srcCopyPtr->regName->offsets[idx] + regNum;
+            srcCopyPtr->advanceBy(regNum);
             srcCopyPtr->regNum                = 2;
             srcCopyPtr->setMsb();
             setMsb(kStr2, {dstAddr, srcCopyPtr}, nullptr);
@@ -3547,6 +3586,12 @@ namespace rocisa
             return std::make_shared<DSStoreB256>(*this);
         }
 
+        // Scheduler seam: composed of two physical ops (weighted LW count).
+        int schedWeight() const override
+        {
+            return 2;
+        }
+
         static int issueLatency()
         {
             return 10;
@@ -3563,8 +3608,7 @@ namespace rocisa
             int  regNum  = srcCopy.regNum / 2;
             if(upper)
             {
-                int idx                       = srcCopy.regName->offsets.size() - 1;
-                srcCopy.regName->offsets[idx] = srcCopy.regName->offsets[idx] + regNum;
+                srcCopy.advanceBy(regNum);
             }
             srcCopy.regNum = regNum;
             return dstAddr->toString() + ", " + srcCopy.toString();
@@ -3586,15 +3630,18 @@ namespace rocisa
             kStr2 += dsCopy->toString();
             kStr  = formatWithComment(kStr);
             kStr2 = formatWithComment(kStr2);
-            // TODO: refactor this
-            auto srcCopy       = RegisterContainer(*dynamic_cast<RegisterContainer*>(src0.get()));
-            auto srcCopyPtr    = std::make_shared<RegisterContainer>(srcCopy);
-            int  regNum        = srcCopyPtr->regNum / 2;
+            // A store has no destination register: the address is source 0 and the data is
+            // source 1, as in DSStoreB128/DSStoreB192. Each half has its own data registers,
+            // so its VGPR MSB is recomputed after advancing.
+            auto srcCopyPtr = std::make_shared<RegisterContainer>(
+                *dynamic_cast<RegisterContainer*>(src0.get()));
+            int regNum         = srcCopyPtr->regNum / 2;
             srcCopyPtr->regNum = regNum;
-            setMsb(kStr, {srcCopyPtr}, dstAddr);
-            int idx                           = srcCopyPtr->regName->offsets.size() - 1;
-            srcCopyPtr->regName->offsets[idx] = srcCopyPtr->regName->offsets[idx] + regNum;
-            setMsb(kStr2, {srcCopyPtr}, dstAddr);
+            srcCopyPtr->setMsb();
+            setMsb(kStr, {dstAddr, srcCopyPtr}, nullptr);
+            srcCopyPtr->advanceBy(regNum);
+            srcCopyPtr->setMsb();
+            setMsb(kStr2, {dstAddr, srcCopyPtr}, nullptr);
             return kStr + kStr2;
         }
     };

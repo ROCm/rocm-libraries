@@ -16,6 +16,7 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/SdpaRules.hpp>
 
 #include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
@@ -69,7 +70,8 @@ struct GpuSdpaBwdParams
     bool topLeftAlignment = true;
 };
 
-template <typename IoDataType, typename MaskDataType = float>
+// The Q/K/V/O/dO/dQ/dK/dV and mask data types are read at run time and passed to HipRTC as kernel
+// defines; the kernel for a type combination is compiled the first time it is launched.
 class GpuSdpaBwdPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -81,30 +83,26 @@ public:
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
         using hipdnn_gpu_ref::ShallowGpuTensor;
-        const auto shallow = [&variantPack](const GpuSdpaBwdParams::Attrs& attrs) {
-            return ShallowGpuTensor<IoDataType>(
-                variantPack.at(attrs.uid), attrs.dims, attrs.strides);
-        };
-        auto q = shallow(_params.qTensor);
-        auto k = shallow(_params.kTensor);
-        auto v = shallow(_params.vTensor);
-        auto o = shallow(_params.oTensor);
-        auto dO = shallow(_params.doTensor);
-        auto dQ = shallow(_params.dqTensor);
-        auto dK = shallow(_params.dkTensor);
-        auto dV = shallow(_params.dvTensor);
+        const auto q = operandOf(_params.qTensor, variantPack);
+        const auto k = operandOf(_params.kTensor, variantPack);
+        const auto v = operandOf(_params.vTensor, variantPack);
+        const auto o = operandOf(_params.oTensor, variantPack);
+        const auto dO = operandOf(_params.doTensor, variantPack);
+        const auto dQ = operandOf(_params.dqTensor, variantPack);
+        const auto dK = operandOf(_params.dkTensor, variantPack);
+        const auto dV = operandOf(_params.dvTensor, variantPack);
         ShallowGpuTensor<float> stats(variantPack.at(_params.statsTensor.uid),
                                       _params.statsTensor.dims,
                                       _params.statsTensor.strides);
 
-        std::optional<ShallowGpuTensor<MaskDataType>> mask;
-        std::optional<ShallowGpuTensor<MaskDataType>> dBias;
-        for(auto [attrs, tensor] :
+        std::optional<hipdnn_gpu_ref::SdpaOperand> mask;
+        std::optional<hipdnn_gpu_ref::SdpaOperand> dBias;
+        for(auto [attrs, operand] :
             {std::pair{&_params.attnMaskTensor, &mask}, std::pair{&_params.dBiasTensor, &dBias}})
         {
             if(attrs->has_value())
             {
-                tensor->emplace(variantPack.at((*attrs)->uid), (*attrs)->dims, (*attrs)->strides);
+                *operand = operandOf(**attrs, variantPack);
             }
         }
         std::optional<ShallowGpuTensor<int32_t>> seqLenQ;
@@ -145,27 +143,18 @@ public:
                 *_params.dropoutScaleInvTensor, variantPack, "SDPA dropout scale inverse");
         }
 
-        // Sink and dSink are each FLOAT or the I/O dtype: bind whichever the tensor is.
-        std::optional<ShallowGpuTensor<float>> sinkFloat;
-        std::optional<ShallowGpuTensor<IoDataType>> sinkIo;
-        std::optional<ShallowGpuTensor<float>> dSinkFloat;
-        std::optional<ShallowGpuTensor<IoDataType>> dSinkIo;
-        const auto bindSinkLike
-            = [&variantPack](const std::optional<GpuSdpaBwdParams::Attrs>& attrs,
-                             auto& floatSlot,
-                             auto& ioSlot) -> hipdnn_data_sdk::utilities::ITensor* {
-            if(!attrs.has_value())
+        // Sink and dSink are each FLOAT or the Q dtype; the kernel reads either, so each one's own
+        // data type goes along.
+        std::optional<hipdnn_gpu_ref::SdpaOperand> sink;
+        std::optional<hipdnn_gpu_ref::SdpaOperand> dSink;
+        for(auto [attrs, operand] :
+            {std::pair{&_params.sinkTensor, &sink}, std::pair{&_params.dSinkTensor, &dSink}})
+        {
+            if(attrs->has_value())
             {
-                return nullptr;
+                *operand = operandOf(**attrs, variantPack);
             }
-            if(attrs->data_type == hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
-            {
-                return &floatSlot.emplace(variantPack.at(attrs->uid), attrs->dims, attrs->strides);
-            }
-            return &ioSlot.emplace(variantPack.at(attrs->uid), attrs->dims, attrs->strides);
-        };
-        auto* sink = bindSinkLike(_params.sinkTensor, sinkFloat, sinkIo);
-        auto* dSink = bindSinkLike(_params.dSinkTensor, dSinkFloat, dSinkIo);
+        }
 
         std::optional<float> attnScale;
         if(_params.scaleTensor.has_value())
@@ -173,16 +162,9 @@ public:
             attnScale = resolveScalarOperand(*_params.scaleTensor, variantPack, "SDPA scale");
         }
 
-        hipdnn_gpu_ref::GpuFpReferenceSdpa::bprop<IoDataType,
-                                                  IoDataType,
-                                                  IoDataType,
-                                                  IoDataType,
-                                                  IoDataType,
-                                                  IoDataType,
-                                                  IoDataType,
-                                                  IoDataType,
-                                                  float,
-                                                  MaskDataType>(
+        // The kernel computes in FLOAT whatever the node's compute type says.
+        hipdnn_gpu_ref::GpuFpReferenceSdpa::bprop(
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
             q,
             k,
             v,
@@ -191,61 +173,57 @@ public:
             dQ,
             dK,
             dV,
-            hipdnn_gpu_ref::GpuSdpaBwdOptions<MaskDataType>{}
+            mask.has_value() ? &mask.value() : nullptr,
+            dBias.has_value() ? &dBias.value() : nullptr,
+            sink.has_value() ? &sink.value() : nullptr,
+            dSink.has_value() ? &dSink.value() : nullptr,
+            hipdnn_gpu_ref::GpuSdpaBwdOptions<float>{}
                 .setScale(attnScale)
                 .setLse(&stats)
-                .setMask(mask.has_value() ? &mask.value() : nullptr)
-                .setDBias(dBias.has_value() ? &dBias.value() : nullptr)
                 .setBand(_params.leftBound, _params.rightBound, _params.topLeftAlignment)
                 .setSeqLens(seqLenQ.has_value() ? &seqLenQ.value() : nullptr,
                             seqLenKv.has_value() ? &seqLenKv.value() : nullptr)
                 .setDropout(dropoutMask.has_value() ? &dropoutMask.value() : nullptr,
                             dropoutScale,
                             dropoutScaleInv)
-                .setAlibi(_params.alibi)
-                .setSink(sink, dSink));
+                .setAlibi(_params.alibi));
     }
 
 private:
+    // A tensor as the run-time typed reference takes it: its data type, device buffer and layout.
+    static hipdnn_gpu_ref::SdpaOperand
+        operandOf(const GpuSdpaBwdParams::Attrs& tensor,
+                  const std::unordered_map<int64_t, void*>& variantPack)
+    {
+        return {tensor.data_type, variantPack.at(tensor.uid), tensor.dims, tensor.strides};
+    }
+
     GpuSdpaBwdParams _params;
 };
 
-// GPU SDPA backward plan builder: one I/O dtype for Q/K/V/O/dO/dQ/dK/dV (as the CPU reference
-// registers) and one mask dtype (UNSET = no mask). Applicability is isSupportedSdpaBwdNode, which
-// the CPU SdpaBwdPlanBuilder shares, plus this builder's I/O dtype.
-template <hipdnn_flatbuffers_sdk::data_objects::DataType IoDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType MaskDataTypeEnum
-          = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET>
+// Applicability is the shared data-type rule (reference_rules::acceptsSdpaBwd) plus
+// isSupportedSdpaBwdNode, which the CPU SdpaBwdPlanBuilder shares.
 class GpuSdpaBwdPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using IoDataType = hipdnn_test_sdk::utilities::DataTypeToNative<IoDataTypeEnum>;
-    using MaskDataType = hipdnn_test_sdk::utilities::MaskDataTypeToNative<MaskDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        // The dense gate is shared with the CPU reference (isSupportedSdpaBwdNode).
         const auto* attrs = node.attributes_as_SdpaBackwardAttributes();
-        if(attrs == nullptr || !isSupportedSdpaBwdNode(*attrs, tensorMap, MaskDataTypeEnum))
+        if(attrs == nullptr
+           || !hipdnn_test_sdk::utilities::reference_rules::sdpaBwdTensorsPresent(*attrs,
+                                                                                  tensorMap))
         {
             return false;
         }
-        for(const auto uid : {attrs->q_tensor_uid(),
-                              attrs->k_tensor_uid(),
-                              attrs->v_tensor_uid(),
-                              attrs->o_tensor_uid(),
-                              attrs->do_tensor_uid(),
-                              attrs->dq_tensor_uid(),
-                              attrs->dk_tensor_uid(),
-                              attrs->dv_tensor_uid()})
-        {
-            CHECK_TENSOR_TYPE(tensorMap, uid, IoDataTypeEnum);
-        }
-        return true;
+
+        const auto types
+            = hipdnn_test_sdk::utilities::reference_rules::sdpaBwdDataTypes(node, tensorMap);
+        return hipdnn_test_sdk::utilities::reference_rules::acceptsSdpaBwd(types)
+               && isSupportedSdpaBwdNode(*attrs, tensorMap, types.mask);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>
@@ -310,7 +288,7 @@ public:
         params.topLeftAlignment = band.topLeftAlignment;
 
         params.alibi = attrs->alibi_mask();
-        return std::make_unique<GpuSdpaBwdPlan<IoDataType, MaskDataType>>(std::move(params));
+        return std::make_unique<GpuSdpaBwdPlan>(std::move(params));
     }
 };
 

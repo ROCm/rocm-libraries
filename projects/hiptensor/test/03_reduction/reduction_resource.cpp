@@ -29,6 +29,7 @@
 
 #include "reduction_resource.hpp"
 #include "data_types.hpp"
+#include "hiptensor_options.hpp"
 #include "utils.hpp"
 
 namespace hiptensor
@@ -121,7 +122,10 @@ namespace hiptensor
             fillRand(hostC(), deviceC(), dataType, getCurrentOutputElementCount(), seedC);
         }
         fillConstant(hostD(), deviceD(), dataType, getCurrentOutputElementCount(), 0);
-        copyData(hostReference(), hostD(), getCurrentOutputMemorySize());
+        if(HiptensorOptions::instance()->performValidation())
+        {
+            copyData(hostReference(), hostD(), getCurrentOutputMemorySize());
+        }
     }
 
     void ReductionResource::setupWorkspace(uint64_t workspaceSize)
@@ -164,7 +168,11 @@ namespace hiptensor
         {
             fillLaunchKernel<float64_t>((float64_t*)deviceBuf.get(), elementCount, seed);
         }
-        Base::copyData(hostBuf, deviceBuf, elementCount * hiptensorDataTypeSize(dataType));
+        // The host copy only feeds the CPU reference.
+        if(HiptensorOptions::instance()->performValidation())
+        {
+            Base::copyData(hostBuf, deviceBuf, elementCount * hiptensorDataTypeSize(dataType));
+        }
     }
 
     void ReductionResource::fillConstant(HostPtrT&           hostBuf,
@@ -193,7 +201,11 @@ namespace hiptensor
             fillValLaunchKernel<float64_t>(
                 (float64_t*)deviceBuf.get(), elementCount, (float64_t)value);
         }
-        Base::copyData(hostBuf, deviceBuf, elementCount * hiptensorDataTypeSize(dataType));
+        // The host copy only feeds the CPU reference.
+        if(HiptensorOptions::instance()->performValidation())
+        {
+            Base::copyData(hostBuf, deviceBuf, elementCount * hiptensorDataTypeSize(dataType));
+        }
     }
 
     void ReductionResource::copyOutputToHost()

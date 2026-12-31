@@ -7,7 +7,11 @@ The differential parent needs only output presence and SHA-256 for LLVM mode.
 Keeping that reduction in this worker avoids sending every full LLVM module
 through a pipe while amortizing Python and rocKE imports across a family.
 Emitter ``main()`` functions must therefore be reentrant: module state persists
-between configurations, while ``sys.argv`` and captured streams are reset.
+between configurations, while ``sys.argv`` and captured streams are reset. A
+configuration's output must not depend on which configurations ran before it in
+the process: a golden check splits a family's configurations over several
+processes (``run_diff.config_chunks``), so the set that runs first differs from
+the single process of a parity run, and both compare with one golden.
 """
 
 from __future__ import annotations

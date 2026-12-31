@@ -62,6 +62,8 @@ void Grid::run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev)
         rocke_b_s_waitcnt(b, LOOP_VMCNT, -1, -1);
         rocke_b_s_barrier_bare(b);
         Scores s = do_qk(kbuf);
+        if(USE_BIAS)
+            add_bias(s, j);
         if(lower || upper)
             do_mask(s, j, lower, upper);
         if(kbound)

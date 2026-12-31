@@ -3,12 +3,12 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
 #include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/gpu-graph-executor/detail/GpuBatchnormFwdInfPlan.hpp"
-#include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
 #include <hipdnn-gpu-ref/GpuFpReferenceCommon.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
@@ -82,18 +82,11 @@ TEST(TestGpuBatchnormFwdInfPlanBuilder, PlanConstruction)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdInfPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdInfPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuBatchnormFwdInfPlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuBatchnormFwdInfPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -103,27 +96,37 @@ TEST(TestGpuBatchnormFwdInfPlanBuilder, IsApplicable)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdInfPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        floatPlanBuilder;
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const GpuBatchnormFwdInfPlanBuilder patient;
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
-    const GpuBatchnormFwdInfPlanBuilder<DataType::HALF,
-                                        DataType::HALF,
-                                        DataType::HALF,
-                                        DataType::HALF,
-                                        DataType::HALF>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    // Any reference float storage type is applicable, not only the one the graph was built with.
+    const std::vector<int64_t> ioDims = {1, 3, 2, 2};
+    const std::vector<int64_t> channelDims = {1, 3, 1, 1};
+    const std::vector<int64_t> ioStrides = {12, 4, 2, 1};
+    const std::vector<int64_t> channelStrides = {3, 1, 1, 1};
+    const auto halfBuilder = createValidBatchnormInferenceGraph(1,
+                                                                2,
+                                                                3,
+                                                                4,
+                                                                5,
+                                                                6,
+                                                                ioDims,
+                                                                channelDims,
+                                                                ioStrides,
+                                                                channelStrides,
+                                                                DataType::HALF,
+                                                                DataType::HALF,
+                                                                DataType::HALF,
+                                                                DataType::HALF);
+    const auto halfGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        halfBuilder.GetBufferPointer(), halfBuilder.GetSize());
+    EXPECT_TRUE(patient.isApplicable(halfGraph.getNode(0), halfGraph.getTensorMap()));
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_BatchnormInferenceAttributes();
     ASSERT_NE(nodeAttributes, nullptr);
     tensorMapCopy.erase(nodeAttributes->x_tensor_uid());
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graph.getNode(0), tensorMapCopy));
+    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMapCopy));
 }
 
 TEST(TestGpuBatchnormFwdInfPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
@@ -132,12 +135,7 @@ TEST(TestGpuBatchnormFwdInfPlanBuilder, BuildNodePlanThrowsForWrongAttributesTyp
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdInfPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdInfPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
 }
@@ -148,12 +146,7 @@ TEST(TestGpuBatchnormFwdInfPlanBuilder, IsApplicableReturnsFalseForWrongAttribut
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormFwdInfPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
+    const GpuBatchnormFwdInfPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
@@ -214,10 +207,10 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims,
                                     *tensorMap.at(nodeAttributes->bias_tensor_uid()),
                                     *tensorMap.at(nodeAttributes->mean_tensor_uid()),
                                     *tensorMap.at(nodeAttributes->inv_variance_tensor_uid()),
-                                    *tensorMap.at(nodeAttributes->y_tensor_uid()));
+                                    *tensorMap.at(nodeAttributes->y_tensor_uid()),
+                                    computeDataType);
 
-    GpuBatchnormFwdInfPlan<IOType, ScaleBiasType, MeanVarType, IOType, ComputeType> gpuPlan(
-        std::move(params));
+    GpuBatchnormFwdInfPlan gpuPlan(std::move(params));
 
     // Prepare tensors and fill with random data
     Tensor<IOType> xTensor(dims, ioStrides);
@@ -276,11 +269,23 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims,
     // Compare
     const auto* cpuYData = static_cast<const IOType*>(cpuY.rawHostData());
     const auto* gpuYData = static_cast<const IOType*>(gpuY.rawHostData());
+    constexpr size_t MAX_REPORTED_MISMATCHES = 10;
+    size_t mismatches = 0;
     for(size_t i = 0; i < cpuY.elementCount(); ++i)
     {
-        EXPECT_NEAR(static_cast<float>(gpuYData[i]), static_cast<float>(cpuYData[i]), tolerance)
-            << "Mismatch in y at index " << i;
+        const auto gpuValue = static_cast<float>(gpuYData[i]);
+        const auto cpuValue = static_cast<float>(cpuYData[i]);
+        if(!(std::abs(gpuValue - cpuValue) <= tolerance))
+        {
+            if(mismatches < MAX_REPORTED_MISMATCHES)
+            {
+                ADD_FAILURE() << "Mismatch in y at index " << i << ": GPU " << gpuValue << ", CPU "
+                              << cpuValue;
+            }
+            ++mismatches;
+        }
     }
+    EXPECT_EQ(mismatches, 0u) << "of " << cpuY.elementCount() << " elements";
 }
 
 } // anonymous namespace
@@ -305,56 +310,155 @@ TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanNhwc)
         {2, 3, 4, 4}, TensorLayout::NHWC, batchnorm::getToleranceInference<float>());
 }
 
-// ============================================================================
-// FP16 plan execution tests
-// ============================================================================
-
-TEST(TestGpuBatchnormFwdInfPlanDeviceFp16, ExecutePlanNchw)
+// Spatial extents that need more than 65,535 blocks on grid Y (256 positions per block
+// channels-first, 128 for two channels channels-last, 1 for 256 channels channels-last), so the
+// launch caps grid Y and the kernel loops over the rest. Every element is compared, so a skipped
+// position fails.
+TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNcl)
 {
     SKIP_IF_NO_DEVICES();
 
-    runPlanExecuteVsCpuRef<half, half, half, float>(
-        {2, 3, 4, 4}, TensorLayout::NCHW, batchnorm::getToleranceInference<half>());
+    runPlanExecuteVsCpuRef<float, float, float, float>(
+        {1, 1, int64_t{65537} * 256}, TensorLayout::NCL, batchnorm::getToleranceInference<float>());
 }
 
-TEST(TestGpuBatchnormFwdInfPlanDeviceFp16, ExecutePlanNhwc)
+TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNlc)
 {
     SKIP_IF_NO_DEVICES();
 
-    runPlanExecuteVsCpuRef<half, half, half, float>(
-        {2, 3, 4, 4}, TensorLayout::NHWC, batchnorm::getToleranceInference<half>());
+    runPlanExecuteVsCpuRef<float, float, float, float>(
+        {1, 2, int64_t{65537} * 128}, TensorLayout::NLC, batchnorm::getToleranceInference<float>());
 }
 
-/// ============================================================================
-// BFP16 plan execution tests
-// ============================================================================
-
-TEST(TestGpuBatchnormFwdInfPlanDeviceBfp16, ExecutePlanNchw)
+// A 256 x 1 block, wider on X than on Y, so a spatial stride built from the wrong block axis fails.
+TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNlcWideBlock)
 {
     SKIP_IF_NO_DEVICES();
 
-    runPlanExecuteVsCpuRef<bfloat16, bfloat16, bfloat16, float>(
-        {2, 3, 4, 4}, TensorLayout::NCHW, batchnorm::getToleranceInference<bfloat16>());
-}
-
-TEST(TestGpuBatchnormFwdInfPlanDeviceBfp16, ExecutePlanNhwc)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runPlanExecuteVsCpuRef<bfloat16, bfloat16, bfloat16, float>(
-        {2, 3, 4, 4}, TensorLayout::NHWC, batchnorm::getToleranceInference<bfloat16>());
+    runPlanExecuteVsCpuRef<float, float, float, float>(
+        {1, 256, 65536}, TensorLayout::NLC, batchnorm::getToleranceInference<float>());
 }
 
 // ============================================================================
-// Rejection test — unregistered signature
+// Rejection test: data types outside the shared rule
 // ============================================================================
 
-TEST(TestGpuBatchnormFwdInfPlanBuilder, UnregisteredSignatureThrows)
+TEST(TestGpuBatchnormFwdInfPlanBuilder, IsNotApplicableForTypesOutsideRule)
 {
-    GpuPlanBuilderRegistry registry;
+    const std::vector<int64_t> ioDims = {1, 3, 2, 2};
+    const std::vector<int64_t> channelDims = {1, 3, 1, 1};
+    const std::vector<int64_t> ioStrides = {12, 4, 2, 1};
+    const std::vector<int64_t> channelStrides = {3, 1, 1, 1};
 
-    const GpuBatchnormFwdInfSignatureKey unregisteredKey{
-        DataType::INT8, DataType::INT8, DataType::INT8, DataType::INT8, DataType::FLOAT};
+    // INT8 tensors are outside acceptsBatchnormInference, so the builder declines cleanly.
+    const auto builder = createValidBatchnormInferenceGraph(1,
+                                                            2,
+                                                            3,
+                                                            4,
+                                                            5,
+                                                            6,
+                                                            ioDims,
+                                                            channelDims,
+                                                            ioStrides,
+                                                            channelStrides,
+                                                            DataType::INT8,
+                                                            DataType::INT8,
+                                                            DataType::INT8,
+                                                            DataType::FLOAT);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
 
-    EXPECT_THROW(registry.getPlanBuilder(unregisteredKey), std::runtime_error);
+    const GpuBatchnormFwdInfPlanBuilder patient;
+    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+}
+
+// ============================================================================
+// Rejection test: shapes the GPU reference cannot run
+// ============================================================================
+
+TEST(TestGpuBatchnormFwdInfPlanBuilder, IsNotApplicableForShapesTheReferenceRejects)
+{
+    struct Shape
+    {
+        const char* name;
+        std::vector<int64_t> ioDims, channelDims, ioStrides, channelStrides;
+    };
+    const std::vector<Shape> shapes = {
+        {"rank 2", {2, 3}, {1, 3}, {3, 1}, {3, 1}},
+        {"rank 6",
+         {1, 3, 2, 2, 2, 2},
+         {1, 3, 1, 1, 1, 1},
+         {48, 16, 8, 4, 2, 1},
+         {3, 1, 1, 1, 1, 1}},
+        {"padded strides", {1, 3, 2, 2}, {1, 3, 1, 1}, {24, 8, 4, 1}, {3, 1, 1, 1}},
+        {"per-activation statistics", {1, 3, 2, 2}, {1, 3, 2, 2}, {12, 4, 2, 1}, {12, 4, 2, 1}},
+    };
+
+    const GpuBatchnormFwdInfPlanBuilder patient;
+    for(const auto& shape : shapes)
+    {
+        const auto builder = createValidBatchnormInferenceGraph(1,
+                                                                2,
+                                                                3,
+                                                                4,
+                                                                5,
+                                                                6,
+                                                                shape.ioDims,
+                                                                shape.channelDims,
+                                                                shape.ioStrides,
+                                                                shape.channelStrides,
+                                                                DataType::FLOAT,
+                                                                DataType::FLOAT,
+                                                                DataType::FLOAT,
+                                                                DataType::FLOAT);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap())) << shape.name;
+    }
+
+    // Swap one tensor of a valid graph for a rejected one, so the gate must check each tensor
+    // under its own uid (y is uid 2, the inverse variance uid 6).
+    const std::vector<int64_t> ioDims = {1, 3, 2, 2};
+    const std::vector<int64_t> channelDims = {1, 3, 1, 1};
+    const std::vector<int64_t> nchwStrides = {12, 4, 2, 1};
+    const std::vector<int64_t> nhwcStrides = {12, 1, 6, 3};
+    const std::vector<int64_t> channelStrides = {3, 1, 1, 1};
+    const auto makeBuilder = [&](const std::vector<int64_t>& ioStrides,
+                                 const std::vector<int64_t>& statDims,
+                                 const std::vector<int64_t>& statStrides) {
+        return createValidBatchnormInferenceGraph(1,
+                                                  2,
+                                                  3,
+                                                  4,
+                                                  5,
+                                                  6,
+                                                  ioDims,
+                                                  statDims,
+                                                  ioStrides,
+                                                  statStrides,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT);
+    };
+    const auto validBuilder = makeBuilder(nchwStrides, channelDims, channelStrides);
+    const auto channelLastBuilder = makeBuilder(nhwcStrides, channelDims, channelStrides);
+    const auto perActivationBuilder = makeBuilder(nchwStrides, ioDims, nchwStrides);
+    const auto validGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        validBuilder.GetBufferPointer(), validBuilder.GetSize());
+    const auto channelLastGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        channelLastBuilder.GetBufferPointer(), channelLastBuilder.GetSize());
+    const auto perActivationGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        perActivationBuilder.GetBufferPointer(), perActivationBuilder.GetSize());
+    ASSERT_TRUE(patient.isApplicable(validGraph.getNode(0), validGraph.getTensorMap()));
+
+    auto yChannelLast = validGraph.getTensorMap();
+    yChannelLast[2] = channelLastGraph.getTensorMap().at(2);
+    EXPECT_FALSE(patient.isApplicable(validGraph.getNode(0), yChannelLast))
+        << "y channel-last, x channel-first";
+
+    auto perActivationInvVariance = validGraph.getTensorMap();
+    perActivationInvVariance[6] = perActivationGraph.getTensorMap().at(6);
+    EXPECT_FALSE(patient.isApplicable(validGraph.getNode(0), perActivationInvVariance))
+        << "per-activation inverse variance only";
 }

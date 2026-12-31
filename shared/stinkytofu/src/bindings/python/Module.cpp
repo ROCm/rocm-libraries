@@ -156,6 +156,10 @@ bool StinkyAsmModule::ModuleOptions::sgprsCompacted() const {
     return kernelRewritesRegisters(RegisterAllocation, RegisterAllocationConfig, RegType::S);
 }
 
+uint32_t StinkyAsmModule::ModuleOptions::numWaves() const {
+    return static_cast<uint32_t>(WaveGroup0 * WaveGroup1 * std::max(1, LocalSplitU));
+}
+
 std::array<int, 3> StinkyAsmModule::getArch() const {
     return pImpl->arch;
 }

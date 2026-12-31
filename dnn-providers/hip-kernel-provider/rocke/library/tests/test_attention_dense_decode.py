@@ -19,11 +19,18 @@ the launched spec's baked mapping. The fake builder's comparisons return
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import importlib.util
 import itertools
+import json
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
+from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
@@ -105,8 +112,8 @@ def _fastdiv(launched, dividends, runtime_args=attention_dense_runtime_args):
 _SHAPES = ((32, 8, 2, 2048), (64, 64, 1, 1024), (40, 8, 3, 512))
 
 
-def _spec(Hq, Hkv, B, S, causal, **over):
-    return Gfx950AttentionDenseSpec(
+def _spec(Hq, Hkv, B, S, causal, spec_cls=Gfx950AttentionDenseSpec, **over):
+    return spec_cls(
         batch=B,
         seqlen_q=S,
         seqlen_kv=S,
@@ -117,6 +124,14 @@ def _spec(Hq, Hkv, B, S, causal, **over):
         dtype="fp16",
         **over,
     )
+
+
+def _persist_spec_cls(name):
+    """An arch spec that accepts persist decode ``name``: gfx950's, which takes
+    every shared decode but xcd_local, else gfx942's."""
+    if name in Gfx950AttentionDenseSpec.supported_persist_decodes():
+        return Gfx950AttentionDenseSpec
+    return Gfx942AttentionDenseSpec
 
 
 def _block_linear(spec, qb, hq, bt, nqb):
@@ -217,6 +232,18 @@ def test_nonpersist_decode_reads_the_shape_from_the_runtime_params(name, window)
             assert got == want, (name, (Hq, Hkv, B, S), (bx, by, bz))
 
 
+def _exact_num_persistent(name, Hq, Hkv, B, S):
+    """The workgroup count a persist decode needs (the formulas of the gqa_pair
+    class docstrings, NQB = S // 256), written out here independently of the decode
+    classes; None for an order that fixes no single count (the grid-stride orders,
+    and hq_minor_swz, which needs a multiple of the XCD count)."""
+    nqb = S // 256
+    return {
+        "gqa_pair": nqb * Hkv * B,
+        "gqa_pair_2phase": nqb * Hq * B // 2,
+    }.get(name)
+
+
 def _persist_specs():
     """Every persist decode on every shape where it is legal, with and without
     causal masking, plus the interleave variant of qb_major."""
@@ -224,19 +251,18 @@ def _persist_specs():
 
 
 def _iter_persist_specs():
-    for name in sorted(Gfx950AttentionDenseSpec.supported_persist_decodes() - {"auto"}):
+    for name in sorted(PERSIST_DECODES):
+        spec_cls = _persist_spec_cls(name)
         for shape, causal in itertools.product(_SHAPES, (True, False)):
             Hq, Hkv, B, S = shape
-            nqb = S // 256
-            num_persistent = {
-                "gqa_pair": nqb * Hkv * B,
-                "gqa_pair_2phase": nqb * Hq * B // 2,
-            }.get(name, 256)
+            exact = _exact_num_persistent(name, Hq, Hkv, B, S)
+            num_persistent = 256 if exact is None else exact
             for interleave in ((False, True) if name == "qb_major" else (False,)):
                 try:
                     spec = _spec(
                         *shape,
                         causal,
+                        spec_cls,
                         persistent=True,
                         num_persistent=num_persistent,
                         persist_decode=name,
@@ -271,6 +297,172 @@ def test_persist_decode_is_a_bijection(spec):
 def test_every_persist_decode_is_covered():
     covered = {p.values[0].persist_decode for p in _persist_specs()}
     assert covered == set(PERSIST_DECODES)
+
+
+@pytest.mark.parametrize("spec", _persist_specs())
+def test_required_num_persistent_is_the_count_check_asks_for(spec):
+    """gqa_pair and gqa_pair_2phase state the workgroup count their baked shape
+    needs (``_exact_num_persistent``); every other persist order fixes no single
+    count (None; hq_minor_swz only needs a multiple of the XCD count). ``check``
+    accepts the required count and, one workgroup off, names it and the count it
+    got."""
+    decode = PERSIST_DECODES[spec.persist_decode]
+    shape = (spec.num_query_heads, spec.num_kv_heads, spec.batch, spec.seqlen_q)
+    required = decode.required_num_persistent(spec)
+    assert required == _exact_num_persistent(spec.persist_decode, *shape)
+    assert decode.check(spec) is None
+    if required is None:
+        return
+    assert spec.num_persistent == required
+    off_by_one = copy.copy(spec)
+    object.__setattr__(off_by_one, "num_persistent", required + 1)
+    message = decode.check(off_by_one)
+    assert message is not None, "check accepted a count one workgroup off"
+    assert f"({required}), got {required + 1}" in message
+
+
+@pytest.mark.parametrize("causal", (True, False))
+@pytest.mark.parametrize("shape", _SHAPES, ids=lambda s: "x".join(map(str, s)))
+def test_required_num_persistent_depends_on_the_shape_only(causal, shape):
+    """The census generator asks a decode about a kernel's own spec, which has
+    another order and count: the answer is a formula of the shape, whether or not
+    the order is legal for it (gqa_pair on MHA)."""
+    spec = _spec(*shape, causal, persistent=True, num_persistent=256)
+    for name, decode in PERSIST_DECODES.items():
+        assert decode.required_num_persistent(spec) == _exact_num_persistent(
+            name, *shape
+        ), name
+
+
+_PROVIDER = Path(__file__).resolve().parents[3]
+_PACKS = _PROVIDER / "src" / "tests" / "engines" / "kernel_ingestor_engine" / "packs"
+_GENERATOR = _PACKS / "gen_attention_dense_served_set.py"
+_PAIR_FLIPS = {"persistent_gqa_pair", "persistent_gqa_pair_2phase"}
+
+
+def _require_generator():
+    """Skip where rocKE is not inside the provider's source tree (an installed test
+    tree); in a source checkout a missing generator is a failure, so moving it cannot
+    turn its tests into skips."""
+    if not (_PROVIDER / "src").is_dir():
+        skip_until(
+            SOURCE_TREE,
+            reason="rocKE is not inside the hip-kernel-provider source tree",
+        )
+    assert _GENERATOR.is_file(), f"the census generator moved: {_GENERATOR}"
+
+
+def _load_generator():
+    """The provider's census generator, loaded by path."""
+    _require_generator()
+    spec = importlib.util.spec_from_file_location(
+        "gen_attention_dense_served_set_under_test", _GENERATOR
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _write_catalog(tmp_path, spec):
+    """A one-kernel gfx950 catalog (KDP) whose kernel has ``spec``."""
+    catalog = tmp_path / "gfx950_attention_dense.kdp.json"
+    descriptor = {"name": "k", "kernel_source": {"spec": dataclasses.asdict(spec)}}
+    catalog.write_text(json.dumps({"kernelDescriptors": [descriptor]}))
+    return catalog
+
+
+def _table_labels(table_text):
+    """The flip labels of the census rows in a generator's output."""
+    return {
+        row.split('"')[5] for row in table_text.splitlines() if row.startswith("    {")
+    }
+
+
+def test_census_generator_flips_every_persist_decode_the_spec_accepts():
+    """The orders come from the spec class's own accepted set (not from the registry
+    the generator reads), and each flip sets that order in the spec and in the KMD."""
+    gen = _load_generator()
+    accepted = Gfx950AttentionDenseSpec.supported_persist_decodes()
+    flips = {
+        label: flip
+        for label, flip in gen._FLIPS["gfx950"].items()
+        if label.startswith("persistent_") and label != "persistent_ragged"
+    }
+    assert set(flips) == {f"persistent_{decode}" for decode in accepted}
+    for decode in accepted:
+        spec_flips, kmd = flips[f"persistent_{decode}"]
+        assert spec_flips == {"persistent": True, "persist_decode": decode}
+        assert kmd == (("persistent", 1), ("persist_decode", decode))
+
+
+@pytest.mark.parametrize(
+    "heads, own_order, kept, dropped",
+    [
+        pytest.param((8, 2), "auto", _PAIR_FLIPS, set(), id="gqa4"),
+        # A default-grid kernel that names a pair order: its ``persistent`` flip ends
+        # on that order too, so it needs the decode's count as well.
+        pytest.param(
+            (8, 2),
+            "gqa_pair",
+            _PAIR_FLIPS | {"persistent"},
+            set(),
+            id="gqa4-names-gqa_pair",
+        ),
+        pytest.param(
+            (8, 2),
+            "gqa_pair_2phase",
+            _PAIR_FLIPS | {"persistent"},
+            set(),
+            id="gqa4-names-gqa_pair_2phase",
+        ),
+        # MHA: the pair orders are illegal whatever the count, so those flips are left
+        # out, and an order that takes any count stays.
+        pytest.param((8, 8), "auto", {"persistent_qb_major"}, _PAIR_FLIPS, id="mha"),
+    ],
+)
+def test_census_generator_gives_a_gqa_pair_flip_the_count_its_decode_requires(
+    heads, own_order, kept, dropped, tmp_path, monkeypatch, capsys
+):
+    """The kernel's own count (256) is not the one gqa_pair needs for its shape, yet
+    every flip that ends on a pair order is in the table: the count comes from the
+    decode. Flips rocKE's spec rejects are left out."""
+    gen = _load_generator()
+    spec = _spec(*heads, 1, 512, True, persist_decode=own_order)  # two blocks of 256
+    catalog = _write_catalog(tmp_path, spec)
+    monkeypatch.setattr(sys, "argv", ["gen", f"gfx950={catalog}"])
+    gen.main()
+    labels = _table_labels(capsys.readouterr().out)
+    assert kept <= labels
+    assert not dropped & labels
+
+
+def test_build_driver_runs_the_census_generator_with_the_decode_count(tmp_path):
+    """The build's own route (kernel_ingestor_engine/CMakeLists.txt): the table driver
+    runs the generator under ``python -I`` after putting rocKE's trees on ``sys.path``
+    itself, and lists the rocKE modules the generator imported in the depfile, so a
+    change to the decode formulas regenerates the table."""
+    _require_generator()
+    catalog = _write_catalog(tmp_path, _spec(8, 2, 1, 512, True))  # GQA 4
+    table, depfile = tmp_path / "table.inc", tmp_path / "table.inc.d"
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(_PACKS / "gen_rocke_table.py"),
+            str(_GENERATOR),
+            "--out",
+            str(table),
+            "--depfile",
+            str(depfile),
+            f"--generator-arg=gfx950={catalog}",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert run.returncode == 0, run.stderr[-3000:]
+    assert _PAIR_FLIPS <= _table_labels(table.read_text())
+    assert "attention_dense_decode.py" in depfile.read_text()
 
 
 def test_bt_hkv_minor_follows_its_documented_order():
@@ -322,6 +514,7 @@ def _gfx942_persist(*args, **kw):
 _PERSIST_LAUNCHES = (
     (32, 8, 1, 512),
     (32, 8, 2, 2048),
+    (32, 16, 3, 1280),
     (40, 8, 1, 768),
     (64, 64, 1, 1024),
     (16, 4, 3, 1280),
@@ -363,6 +556,109 @@ def test_runtime_persist_decode_matches_the_launched_baked_decode(
         window,
         interleave,
     )
+
+
+# (X, NP, Hq, Hkv, B, S) xcd_local layouts. X = chiplet_num_xcds, C = NP/X CTAs
+# per XCD, H = Hq/X Q heads per XCD, G = Hq/Hkv Q heads per kv head. Rows cover
+# C below and above the per-XCD work, non-power-of-two C/H/G, and G equal to H,
+# dividing H, 1 (MHA) and not dividing H. The last three have per-XCD work per
+# batch NQB*H above C with a remainder (full rounds plus a partial one; with B 2
+# the second batch starts mid-round).
+_XCD_LOCAL_LAYOUTS = (
+    (8, 304, 32, 8, 2, 2048),  # G == H
+    (8, 304, 32, 16, 3, 1280),  # G = 2 divides H = 4
+    (8, 256, 32, 16, 1, 512),
+    (8, 304, 64, 64, 1, 1024),  # MHA
+    (8, 304, 32, 4, 2, 768),  # G = 8 does not divide H = 4
+    (8, 200, 48, 16, 3, 768),  # C 25, H 6, G 3
+    (4, 96, 24, 24, 2, 768),  # X 4, C 24, H 6
+    (2, 6, 6, 2, 1, 512),  # X 2, C 3, G == H = 3
+    (8, 64, 32, 8, 2, 1792),  # C 8, 28 items per batch: 3 rounds + 4
+    (8, 48, 32, 8, 1, 2048),  # C 6, 32 items: 5 rounds + 2
+    (8, 304, 64, 8, 1, 2048),  # C 38, 64 items: 1 round + 26 (a GPU bit layout)
+)
+
+
+@pytest.mark.parametrize("X,NP,Hq,Hkv,B,S", _XCD_LOCAL_LAYOUTS)
+def test_xcd_local_covers_every_item_on_any_layout(X, NP, Hq, Hkv, B, S):
+    """xcd_local derives its layout from the spec, so every layout its check
+    accepts decodes each (qb, hq, bt) exactly once and keeps each work item on
+    XCD ``wi % X``; the kv head is the caller's ``hq // gqa``. The runtime-shape
+    binary (fed its launch's fast-division kernargs) decodes exactly as the baked
+    decode."""
+    decode = PERSIST_DECODES["xcd_local"]
+    spec = _gfx942_persist(Hq, Hkv, B, S, "xcd_local", np_=NP, chiplet_num_xcds=X)
+    assert spec.runtime_shape
+    nqb = S // spec.block_m
+    work = nqb * Hq * B
+    dividends = []
+    shape = _runtime(
+        spec,
+        spec,
+        _fastdiv(spec, dividends, attention_dense_runtime_args),
+        {"nqb": nqb, "w": work},
+    )
+    got = [decode.emit_decode(shape, wi) for wi in range(work)]
+    assert got == [decode.emit_decode(_baked(spec), wi) for wi in range(work)]
+    assert {(d.qb, d.hq, d.bt) for d in got} == set(
+        itertools.product(range(nqb), range(Hq), range(B))
+    )
+    for wi, d in enumerate(got):
+        assert d.hkv is None, (wi, d)  # derived by the caller as hq // gqa
+        assert d.hq // (Hq // X) == wi % X, (wi, d)  # the XCD owns its heads
+    assert max(dividends, default=0) <= decode.fastdiv_dividend_bound(spec)
+
+
+# (X, NP, Hq, Hkv, S) one-batch xcd_local layouts in the mixed regime (per-XCD work
+# NQB*H above C with a remainder): CTA ``s`` of an XCD takes its k-th item in
+# round k, the last round partial, on an odd and an even round index.
+_XCD_LOCAL_ORDER_LAYOUTS = (
+    (8, 48, 32, 8, 2048),  # C 6, 32 items: 5 full rounds, partial round 5
+    (8, 64, 32, 8, 2304),  # C 8, 36 items: 4 full rounds, partial round 4
+    (8, 304, 64, 8, 2048),  # C 38, 64 items: 1 full round, partial round 1
+)
+
+
+@pytest.mark.parametrize("X,NP,Hq,Hkv,S", _XCD_LOCAL_ORDER_LAYOUTS)
+def test_xcd_local_deals_longest_blocks_first_as_a_snake(X, NP, Hq, Hkv, S):
+    """The documented xcd_local order, read from the decode's output. An XCD
+    ranks its NQB*H items longest causal query block first, rotating its H heads
+    (rank ``(NQB-1-qb)*H + local head``), and deals round k the ranks k*C ..
+    k*C+C-1. In an even full round the CTAs that also take a partial-round item
+    hold the cheapest positions; an odd round reverses the round before it (the
+    snake); the partial round goes in CTA order on an even round, reversed on an
+    odd one. Per-CTA causal cost (sum of qb+1 tiles) then differs by at most one
+    tile. Ordering never changes numerics, so only this host test sees it."""
+    decode = PERSIST_DECODES["xcd_local"]
+    spec = _gfx942_persist(Hq, Hkv, 1, S, "xcd_local", np_=NP, chiplet_num_xcds=X)
+    C, H, nqb = NP // X, Hq // X, S // spec.block_m
+    full, n_long = divmod(nqb * H, C)
+    assert full and n_long, "not a mixed-regime layout"
+    cost = []
+    for x in range(X):
+        rank = {}  # (CTA s of XCD x, round k) -> rank of its item
+        for s, k in itertools.product(range(C), range(full + 1)):
+            if s + k * C >= nqb * H:
+                continue  # this CTA has no item in the partial round
+            d = decode.emit_decode(_baked(spec), s * X + x + k * NP)
+            assert d.bt == 0 and d.hq // H == x, (x, s, k, d)
+            rank[s, k] = (nqb - 1 - d.qb) * H + d.hq % H
+        pos = {sk: r - sk[1] * C for sk, r in rank.items()}  # position in its round
+        long = [s for s in range(C) if (s, full) in rank]
+        assert len(long) == n_long
+        for k in range(full):
+            assert sorted(pos[s, k] for s in range(C)) == list(range(C)), (x, k)
+            if k % 2 == 0:
+                assert sorted(pos[s, k] for s in long) == list(range(C - n_long, C))
+            else:
+                for s in range(C):
+                    assert pos[s, k] == C - 1 - pos[s, k - 1], (x, s, k)
+        partial = [pos[s, full] for s in long]
+        in_order = list(range(n_long))
+        assert partial == (in_order if full % 2 == 0 else in_order[::-1]), x
+        for s in range(C):
+            cost.append(sum(nqb - r // H for (s_, _), r in rank.items() if s_ == s))
+    assert max(cost) - min(cost) <= 1, sorted(set(cost))
 
 
 # The gfx950 persistent orders on the runtime-shape path: every order that lists
@@ -435,7 +731,12 @@ def test_sliding_window_orders_blocks_as_without_causal_masking(persistent):
     moved = set()
     for name in sorted(set(registry) - _CAUSAL_ONLY):
         kw = (
-            dict(persistent=True, num_persistent=256, persist_decode=name)
+            dict(
+                spec_cls=_persist_spec_cls(name),
+                persistent=True,
+                num_persistent=256,
+                persist_decode=name,
+            )
             if persistent
             else dict(nonpersist_decode=name)
         )

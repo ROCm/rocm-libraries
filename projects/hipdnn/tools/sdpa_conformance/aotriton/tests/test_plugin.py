@@ -1261,3 +1261,236 @@ def test_the_csv_writer_rewrites_a_header_cut_short(tmp_path):
     path.write_text(",".join(reconcile.FIELDS)[:7])
     plugin._CsvController(path).close()
     assert path.read_text() == ",".join(reconcile.FIELDS) + "\n"
+
+
+def test_wrapper_reference_pin_declines_without_calling_sdpa_fwd(
+    run, fake_sdpa, monkeypatch
+):
+    monkeypatch.setenv("HIPDNN_FWD_ENGINE", contract.REFERENCE_PIN)
+    result, rows = run(
+        PRELUDE
+        + """
+import torch
+
+def test_pinned_ref():
+    t = torch.zeros(1, 1, 4, 8)
+    with pytest.raises(hipdnn_sdpa.EngineDeclined) as exc:
+        hipdnn_sdpa.sdpa_fwd(t, t, t, o=t, stats=None, scale=1.0)
+    assert (exc.value.direction, exc.value.reason) == ('fwd', 'pinned reference')
+    raise exc.value
+"""
+    )
+    result.assert_outcomes(skipped=1)
+    assert fake_sdpa.calls == []
+    row = rows["test_pinned_ref"]
+    assert (row["outcome"], row["fwd"], row["reason"]) == (
+        "declined",
+        "declined:pinned reference",
+        "fwd pinned reference",
+    )
+
+
+def test_wrapper_forwards_engine_pin_when_none_and_respects_explicit_override(
+    run, fake_sdpa, monkeypatch
+):
+    monkeypatch.setenv("HIPDNN_FWD_ENGINE", "eng_pin_f")
+    monkeypatch.setenv("HIPDNN_BWD_ENGINE", "eng_pin_b")
+    result, rows = run(
+        PRELUDE
+        + """
+import torch
+
+def test_pins():
+    t = torch.zeros(1, 1, 4, 8)
+    s = torch.zeros(1, 1, 4, 1)
+    hipdnn_sdpa.sdpa_fwd(t, t, t, o=t, stats=None, scale=1.0)
+    hipdnn_sdpa.sdpa_fwd(t, t, t, o=t, stats=None, scale=1.0, engine='eng_explicit')
+    hipdnn_sdpa.sdpa_bwd(t, t, t, t, t, s, dq=t, dk=t, dv=t, scale=1.0)
+"""
+    )
+    result.assert_outcomes(passed=1)
+    assert [kw["engine"] for _, kw in fake_sdpa.calls] == [
+        "eng_pin_f",
+        "eng_explicit",
+        "eng_pin_b",
+    ]
+    assert rows["test_pins"]["fwd"] == "hipdnn:fake_fwd"
+    assert rows["test_pins"]["bwd"] == "hipdnn:fake_bwd"
+
+
+def test_record_subprocess_call_emits_telemetry_and_works_standalone(run):
+    result, rows = run(
+        PRELUDE
+        + """
+def test_subproc():
+    plug.record_subprocess_call({
+        'direction': 'fwd',
+        'kind': 'hipdnn',
+        'detail': 'ENG_A',
+        'ranked': ['ENG_A', 'ENG_B'],
+        'kernel': 'kern_1',
+        'candidates': {'ENG_A': 3},
+    })
+    plug.record_subprocess_call({
+        'direction': 'bwd',
+        'kind': 'error',
+        'detail': 'ENG_C',
+        'ranked': ['ENG_C'],
+        'kernel': 'kern_b',
+    })
+"""
+    )
+    result.assert_outcomes(passed=1)
+    row = rows["test_subproc"]
+    assert row["outcome"] == "pass"
+    assert row["fwd"] == "hipdnn:ENG_A"
+    assert row["fwd_engines"] == "ENG_A;ENG_B"
+    assert row["fwd_kernel"] == "kern_1"
+    assert json.loads(row["fwd_candidate"]) == {"ENG_A": 3}
+    assert row["bwd"] == "error:ENG_C"
+    assert row["bwd_engines"] == "ENG_C"
+    assert row["bwd_kernel"] == "kern_b"
+
+    before = dict(plugin._RECORDS)
+    plugin.record_subprocess_call(
+        {"direction": "fwd", "kind": "declined", "detail": "no support"}
+    )
+    assert plugin._RECORDS == before
+    assert None not in plugin._RECORDS
+
+
+@pytest.mark.parametrize(
+    "bad, exc_type",
+    [
+        ("not-a-dict", TypeError),
+        ({"direction": "sideways", "kind": "hipdnn"}, ValueError),
+        ({"direction": "fwd", "kind": "ref"}, ValueError),
+        ({"direction": "bwd", "kind": "unknown"}, ValueError),
+    ],
+)
+def test_record_subprocess_call_validates_direction_and_kind(bad, exc_type):
+    with pytest.raises(exc_type):
+        plugin.record_subprocess_call(bad)
+
+
+def test_wrapper_reference_pin_ref_fallback_with_hipdnn_backward(
+    run, fake_sdpa, monkeypatch
+):
+    monkeypatch.setenv("HIPDNN_FWD_ENGINE", contract.REFERENCE_PIN)
+    result, rows = run(
+        PRELUDE
+        + """
+import torch
+
+def test_ref_fallback():
+    t = torch.zeros(1, 1, 4, 8)
+    s = torch.zeros(1, 1, 4, 1)
+    try:
+        hipdnn_sdpa.sdpa_fwd(t, t, t, o=t, stats=s, scale=1.0)
+    except hipdnn_sdpa.EngineDeclined as exc:
+        plug.record('fwd', 'ref', exc.reason)
+    hipdnn_sdpa.sdpa_bwd(t, t, t, t, t, s, dq=t, dk=t, dv=t, scale=1.0)
+"""
+    )
+    result.assert_outcomes(passed=1)
+    assert [name for name, _ in fake_sdpa.calls] == ["bwd"]
+    row = rows["test_ref_fallback"]
+    assert (row["outcome"], row["mode"], row["fwd"], row["bwd"]) == (
+        "pass",
+        "ref-fwd",
+        "ref:pinned reference",
+        "hipdnn:fake_bwd",
+    )
+
+
+def test_subprocess_bwd_failure_does_not_save_fwd_repro_or_leak_fwd_stage(
+    run, fake_sdpa, tmp_path, monkeypatch
+):
+    inflight = tmp_path / "inflight"
+    monkeypatch.setenv(contract.INFLIGHT_DIR_ENV, str(inflight))
+    repro = tmp_path / "out" / "repro"
+    result, rows = run(
+        PRELUDE
+        + f"""
+import json, os, pathlib, torch
+
+def test_subproc_bwd_fault(request):
+    t = torch.zeros(1, 1, 4, 8)
+    s = torch.zeros(1, 1, 4, 1)
+    hipdnn_sdpa.sdpa_fwd(t, t, t, o=t, stats=s, scale=1.0)
+    marker_dir = pathlib.Path(os.environ['{contract.INFLIGHT_DIR_ENV}']) / 'main'
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    (marker_dir / 'main.json').write_text(json.dumps({{
+        'nodeid': request.node.nodeid,
+        'direction': 'fwd',
+        'stage': 'execute',
+    }}))
+    plug.record_subprocess_call({{
+        'direction': 'bwd',
+        'kind': 'hipdnn',
+        'detail': 'ENG_B',
+        'ranked': ['ENG_B'],
+    }})
+    raise AssertionError('GPU memory access fault')
+""",
+        f"--repro-dir={repro}",
+    )
+    result.assert_outcomes(failed=1)
+    row = rows["test_subproc_bwd_fault"]
+    assert row["outcome"] == "fail"
+    assert row["fail_side"] == "bwd"
+    assert row["stage"] == ""
+    assert row["repro"] == ""
+    assert fake_sdpa.repros == []
+    assert not repro.exists()
+
+
+def test_subprocess_pre_call_bwd_error_and_pre_call_oom(run, fake_sdpa):
+    result, rows = run(
+        PRELUDE
+        + """
+import torch
+
+def test_pre_bwd_error():
+    t = torch.zeros(1, 1, 4, 8)
+    s = torch.zeros(1, 1, 4, 1)
+    hipdnn_sdpa.sdpa_fwd(t, t, t, o=t, stats=s, scale=1.0)
+    plug.record_subprocess_call({'direction': 'bwd', 'kind': 'error', 'detail': ''})
+    raise AssertionError('adversarial subprocess failed')
+
+def test_pre_call_oom():
+    raise RuntimeError('hipErrorOutOfMemory in adversarial subprocess mod:fn: OOM')
+"""
+    )
+    result.assert_outcomes(failed=2)
+    assert rows["test_pre_bwd_error"]["fail_side"] == "bwd"
+    assert rows["test_pre_bwd_error"]["bwd"] == "error:"
+    assert rows["test_pre_call_oom"]["outcome"] == "not-run"
+    assert rows["test_pre_call_oom"]["mode"] == ""
+
+
+def test_subprocess_pre_call_bwd_oom_after_fwd_passes(run, fake_sdpa, tmp_path):
+    repro = tmp_path / "repro"
+    result, rows = run(
+        PRELUDE
+        + """
+import torch
+
+def test_pre_bwd_oom_after_fwd():
+    t = torch.zeros(1, 1, 4, 8)
+    s = torch.zeros(1, 1, 4, 1)
+    hipdnn_sdpa.sdpa_fwd(t, t, t, o=t, stats=s, scale=1.0)
+    exc = RuntimeError('hipErrorOutOfMemory in adversarial subprocess mod:fn: OOM')
+    exc._sdpa_pre_call_oom = True
+    raise exc
+""",
+        f"--repro-dir={repro}",
+    )
+    result.assert_outcomes(failed=1)
+    row = rows["test_pre_bwd_oom_after_fwd"]
+    assert row["outcome"] == "not-run"
+    assert row["mode"] == ""
+    assert row["fail_side"] == ""
+    assert row["repro"] == ""
+    assert fake_sdpa.repros == []
+    assert not repro.exists()

@@ -6,15 +6,16 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <roc/hostnumerics/shape.hpp>
-#include <roc/hostnumerics/storage_size.hpp>
-#include <roc/hostnumerics/tensor.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/storage_size.hpp>
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "detail/index_iteration.hpp"
 #include "detail/layout_analysis.hpp"
@@ -225,6 +226,23 @@ Tensor Tensor::expandDims(size_t axis) const {
         Layout(Shape(std::move(dimensions)), std::move(strides), layout().offset()));
 }
 
+Tensor Tensor::select(size_t axis, size_t index) const {
+    if (axis >= shape().rank() || index >= shape()[axis])
+        throw std::runtime_error("Tensor selection axis or index is out of range.");
+
+    ptrdiff_t offset = layout().offset();
+    if (elementCount() != 0) {
+        std::vector<size_t> origin(shape().rank(), 0);
+        origin[axis] = index;
+        offset = checkedElementOffset(origin);
+    }
+    std::vector<size_t> dimensions(shape().dimensions().begin(), shape().dimensions().end());
+    std::vector<ptrdiff_t> strides(layout().strides().begin(), layout().strides().end());
+    dimensions.erase(dimensions.begin() + static_cast<ptrdiff_t>(axis));
+    strides.erase(strides.begin() + static_cast<ptrdiff_t>(axis));
+    return shareStorageWithLayout(Layout(Shape(std::move(dimensions)), std::move(strides), offset));
+}
+
 Tensor Tensor::broadcastTo(Shape shape) const {
     if (shape.rank() < this->shape().rank())
         throw std::runtime_error("Tensor cannot broadcast to a lower-rank shape.");
@@ -257,13 +275,16 @@ Tensor Tensor::copyWithZeroPadding(Shape shape) const {
     return result;
 }
 
-Tensor Tensor::copyWithPermutedDimensions(const Permutation& permutation) const {
+Tensor Tensor::permute(const Permutation& permutation) const {
     if (permutation.size() != shape().rank())
         throw std::runtime_error("Tensor permutation rank does not match the tensor.");
 
-    const Tensor permuted =
-        shareStorageWithLayout(Layout(Shape(permutation.apply(shape().dimensions())),
-                                      permutation.apply(layout().strides()), layout().offset()));
+    return shareStorageWithLayout(Layout(Shape(permutation.apply(shape().dimensions())),
+                                         permutation.apply(layout().strides()), layout().offset()));
+}
+
+Tensor Tensor::copyWithPermutedDimensions(const Permutation& permutation) const {
+    const auto permuted = permute(permutation);
     Tensor result(type(), permuted.shape());
     result.copyLogicalElementsFrom(permuted);
     return result;

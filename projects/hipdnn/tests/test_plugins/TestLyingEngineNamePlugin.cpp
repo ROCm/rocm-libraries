@@ -18,8 +18,8 @@ thread_local char
 //
 // All three ids are published, so admission rules on each: the first two answers
 // decline and those engines load, while the failure status is a defect and costs
-// that engine its place. Only the first id backs an applicable engine -- the entry
-// point is keyed by engine id, so it needs no engine details.
+// that engine its place. The first two ids are applicable in descending
+// order so tests can distinguish the provider preference from numeric sort.
 class LyingEngineNamePlugin : public TestPluginBase
 {
 public:
@@ -60,7 +60,7 @@ public:
     }
     uint32_t getNumApplicableEngines() const override
     {
-        return 1;
+        return 2;
     }
 };
 

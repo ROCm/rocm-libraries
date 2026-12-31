@@ -99,6 +99,16 @@ function(add_gtest_fwd test_group)
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
                 endif()
             endif()
+            # The head dims with normal forward instances in this build; the tests skip the others.
+            string(REGEX MATCHALL "(^|[;/])fmha_fwd_d[0-9]+_${type}_" built_sources "${sources}")
+            set(built_hdims "")
+            foreach(built_source ${built_sources})
+                string(REGEX REPLACE "^.*fmha_fwd_d([0-9]+)_.*$" "\\1" built_hdim "${built_source}")
+                list(APPEND built_hdims ${built_hdim})
+            endforeach()
+            list(REMOVE_DUPLICATES built_hdims)
+            list(JOIN built_hdims "," built_hdims_arg)
+            target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_BUILT_HDIMS=${built_hdims_arg})
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_QSCALE_SWEEP)
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_GPTOSS_SINK)
         endif()
@@ -215,6 +225,10 @@ set(FMHA_QR_TDM_SCHED_TEST_TARGETS)
 if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     set(FMHA_QR_TDM_SCHED_GPU_TARGETS ${SUPPORTED_GPU_TARGETS})
     list(FILTER FMHA_QR_TDM_SCHED_GPU_TARGETS INCLUDE REGEX "^gfx125")
+    set(FMHA_QR_TDM_SCHED_ASM_GPU_TARGETS ${FMHA_QR_TDM_SCHED_GPU_TARGETS})
+    list(FILTER FMHA_QR_TDM_SCHED_ASM_GPU_TARGETS INCLUDE REGEX "^gfx1250(-strict)?(:|$)")
+    list(LENGTH FMHA_QR_TDM_SCHED_GPU_TARGETS _num_sched_gpu_targets)
+    list(LENGTH FMHA_QR_TDM_SCHED_ASM_GPU_TARGETS _num_sched_asm_gpu_targets)
 
     function(add_qr_tdm_sched_gtest target source)
         add_gtest_executable(${target} ${source})
@@ -232,6 +246,36 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 ${FMHA_QR_TDM_SCHED_TEST_TARGETS} ${target} PARENT_SCOPE)
         endif()
     endfunction()
+
+    # Pure host test: page-table address arithmetic, no GPU needed.
+    add_gtest_executable(test_ck_tile_fmha_tdm_page_tracker test_tdm_page_tracker.cpp)
+    if(TARGET test_ck_tile_fmha_tdm_page_tracker)
+        target_include_directories(test_ck_tile_fmha_tdm_page_tracker
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        # Keep the labels add_gtest_executable set (SMOKE_TEST): LABELS replaces the list.
+        get_test_property(test_ck_tile_fmha_tdm_page_tracker LABELS common_labels)
+        set_tests_properties(test_ck_tile_fmha_tdm_page_tracker PROPERTIES
+            LABELS "${common_labels};${TEST_NAME};CK_TILE_FMHA_TESTS")
+        list(APPEND FMHA_QR_TDM_SCHED_TEST_TARGETS test_ck_tile_fmha_tdm_page_tracker)
+        # script/dependency-parser/smart_build_ci.sh force-builds the ninja
+        # target `${TEST_NAME}` and runs `ctest -R ${TEST_NAME}` with an
+        # unanchored regex that also selects this test; without the edge
+        # below the binary is never built and ctest reports Not Run.
+        add_dependencies(${TEST_NAME} test_ck_tile_fmha_tdm_page_tracker)
+    endif()
+
+    # Pure host test: fmha_fwd_pagedkv_tdm_sched_applicable is a plain bool function, no GPU
+    # needed. ${PROJECT_SOURCE_DIR} (for the "example/ck_tile/01_fmha/fmha_fwd.hpp" include)
+    # is already on the include path globally, see test/CMakeLists.txt.
+    add_gtest_executable(test_ck_tile_fmha_qr_tdm_sched_paged_gate
+        test_qr_tdm_sched_paged_gate.cpp)
+    if(TARGET test_ck_tile_fmha_qr_tdm_sched_paged_gate)
+        get_test_property(test_ck_tile_fmha_qr_tdm_sched_paged_gate LABELS common_labels)
+        set_tests_properties(test_ck_tile_fmha_qr_tdm_sched_paged_gate PROPERTIES
+            LABELS "${common_labels};${TEST_NAME};CK_TILE_FMHA_TESTS")
+        list(APPEND FMHA_QR_TDM_SCHED_TEST_TARGETS test_ck_tile_fmha_qr_tdm_sched_paged_gate)
+        add_dependencies(${TEST_NAME} test_ck_tile_fmha_qr_tdm_sched_paged_gate)
+    endif()
 
     add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_config
         test_qr_tdm_sched_config.cpp)
@@ -251,6 +295,11 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     # Check GenericAttentionMask compatibility across pipeline paths with one blob
     # per path (device -fsyntax-only, no GPU); numerical coverage is separate below.
     list(GET FMHA_QR_TDM_SCHED_GPU_TARGETS 0 FMHA_QR_TDM_SCHED_FIRST_GPU_TARGET)
+    if(_num_sched_asm_gpu_targets GREATER 0)
+        list(GET FMHA_QR_TDM_SCHED_ASM_GPU_TARGETS 0 FMHA_QR_TDM_SCHED_CODEGEN_GPU_TARGET)
+    else()
+        set(FMHA_QR_TDM_SCHED_CODEGEN_GPU_TARGET ${FMHA_QR_TDM_SCHED_FIRST_GPU_TARGET})
+    endif()
     # The blobs need the configure-level GPU feature macros (CK_USE_GFX1250, CK_TILE_USE_WMMA, ...).
     get_directory_property(FMHA_QR_TDM_SCHED_DEFINITIONS COMPILE_DEFINITIONS)
     string(REPLACE ";" "\n" FMHA_QR_TDM_SCHED_DEFINITIONS "${FMHA_QR_TDM_SCHED_DEFINITIONS}")
@@ -262,7 +311,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             --compiler=${CMAKE_HIP_COMPILER}
             --ck-root=${PROJECT_SOURCE_DIR}
             --ck-build=${PROJECT_BINARY_DIR}
-            --gpu-target=${FMHA_QR_TDM_SCHED_FIRST_GPU_TARGET}
+            --gpu-target=${FMHA_QR_TDM_SCHED_CODEGEN_GPU_TARGET}
             --defines-file=${CMAKE_CURRENT_BINARY_DIR}/qr_tdm_sched_generic_mask_defines.txt -v)
     set_tests_properties(test_ck_tile_fmha_qr_tdm_sched_generic_mask PROPERTIES
         LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS"
@@ -300,7 +349,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             set(list_file ${dir}/fwd_blob_list.txt)
             set(codegen_args
                 ${generic_fwd_example}/generate.py
-                --targets ${FMHA_QR_TDM_SCHED_FIRST_GPU_TARGET}
+                --targets ${FMHA_QR_TDM_SCHED_CODEGEN_GPU_TARGET}
                 --api fwd --optdim ${optdim} -m generic --filter ${filter})
             file(MAKE_DIRECTORY ${dir})
             execute_process(
@@ -343,63 +392,168 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             endforeach()
         endfunction()
 
-        # Four kernels: BF16/FP16 x LSE off/on, plus the generated API.
+        # All 80 masked (mc/mg) M128 C++ qr_tdm_sched kernels across D64 (128x128 npad/pssk mc,
+        # 128x64 npad/pssk mc/mg, o3), D128 (128x128 mc/mg o1), and D192 (128x128 mc o1, 128x96
+        # mc o2, 128x64 mc/mg o2) plus, when gfx1250 is targeted, 48 D128 qr_tdm_asm kernels
+        # (128x128 o2/o2_hc4 mc + 128x256 o1/o1_hc4 mc/nmask) x BF16/FP16 x LSE off/on, plus the
+        # generated API (129 blobs with gfx1250 qr_tdm_asm, 81 without).
+        if(_num_sched_asm_gpu_targets GREATER 0)
+            set(_generic_m128_expected_blobs 129)
+        else()
+            set(_generic_m128_expected_blobs 81)
+        endif()
         add_qr_tdm_sched_generic_fwd_instances(qr_tdm_sched_generic_fwd
-            "generic mc D64 N128" 64
-            "fmha_fwd_d64_*_batch_b128x128x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o3_qr_tdm_sched_vr_npad_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_nsink"
-            5)
-        # The group-mode M64 tiles: D64 mc and D128 mc/mg, x BF16/FP16 x LSE off/on (12
-        # kernels), plus the generated API.
+            "generic M128" "64,128,192"
+            "fmha_fwd_d*_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_asm_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b128x256x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o1*_qr_tdm_asm_vr_*_nlogits_nbias_nmask_*_ndropout_nskip_nqscale_ntrload_nsink"
+            ${_generic_m128_expected_blobs})
+        # All group-mode M64 tiles across D64 (64x128, 64x256 mc), D128 (64x128 mc/mg, 64x256 mc),
+        # and D192 (64x64, 64x128 mc), x BF16/FP16 x LSE off/on (28 kernels), plus the D128 128x64
+        # qr_tdm mc fallback x BF16/FP16 x LSE off/on (4 kernels) and the generated API.
         add_qr_tdm_sched_generic_fwd_instances(qr_tdm_sched_generic_m64_fwd
-            "generic group M64" "64,128"
-            "fmha_fwd_d*_*_group_b64x128x32x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink"
-            13)
+            "generic group M64" "64,128,192"
+            "fmha_fwd_d*_*_group_b64x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_group_b128x64x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32_qr_tdm_vr_pssk_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_kvlp_plk_nsink"
+            33)
     endif()
 
+    set(FMHA_QR_TDM_SCHED_RESOURCE_TARGETS)
+    set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS)
+    set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS)
+    set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS)
+    set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS)
+    set(_prod_sched_kernel_count 1)
+    set(_prod_sched_non_asm_count 1)
+    set(_prod_sched_d128_512_count 0)
+    set(_prod_sched_m128n256_asm_count 0)
+    set(_prod_sched_m128n128_asm_count 0)
+    if(DEFINED production_fwd_blobs)
+        set(_prod_sched_blobs ${production_fwd_blobs})
+        list(FILTER _prod_sched_blobs INCLUDE REGEX "_qr_tdm_(sched|asm)_.*_gfx125\\.cpp$")
+        list(LENGTH _prod_sched_blobs _prod_sched_kernel_count)
+        set(_prod_sched_d128_512_blobs ${_prod_sched_blobs})
+        list(FILTER _prod_sched_d128_512_blobs INCLUDE REGEX
+            "_d128_.*_b(128|64)x128x32x128x32x128_.*_o1_qr_tdm_sched_")
+        list(LENGTH _prod_sched_d128_512_blobs _prod_sched_d128_512_count)
+        set(_prod_sched_m128n256_asm_blobs ${_prod_sched_blobs})
+        list(FILTER _prod_sched_m128n256_asm_blobs INCLUDE REGEX
+            "_d128_.*_b128x256x32x128x32x128_.*_o1(_hc4)?_qr_tdm_asm_")
+        list(LENGTH _prod_sched_m128n256_asm_blobs _prod_sched_m128n256_asm_count)
+        set(_prod_sched_m128n128_asm_blobs ${_prod_sched_blobs})
+        list(FILTER _prod_sched_m128n128_asm_blobs INCLUDE REGEX
+            "_d128_.*_b128x128x32x128x32x128_.*_o2(_hc4)?_qr_tdm_asm_")
+        list(LENGTH _prod_sched_m128n128_asm_blobs _prod_sched_m128n128_asm_count)
+        math(EXPR _prod_sched_non_asm_count
+             "${_prod_sched_kernel_count} - ${_prod_sched_m128n256_asm_count} - ${_prod_sched_m128n128_asm_count}")
+    endif()
     foreach(dtype IN ITEMS bf16 fp16)
         set(window_target test_ck_tile_fmha_qr_tdm_bhsd_window_${dtype})
         add_qr_tdm_sched_gtest(${window_target} test_qr_tdm_bhsd_window.cpp)
-        if(dtype STREQUAL "fp16")
-            target_compile_definitions(${window_target} PRIVATE CK_TILE_FMHA_BHSD_WINDOW_FP16=1)
-        endif()
-        target_compile_options(${window_target} PRIVATE -Wno-float-equal
-            -mllvm -amdgpu-expert-scheduling-mode -fgpu-flush-denormals-to-zero)
-        if(TARGET ${FMHA_FWD_INSTANCES})
-            set(target test_ck_tile_fmha_qr_tdm_sched_fwd_${dtype})
-            add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_fwd.cpp)
-            target_link_libraries(${target} PRIVATE ${FMHA_FWD_INSTANCES})
+        if(TARGET ${window_target})
             if(dtype STREQUAL "fp16")
-                target_compile_definitions(${target} PRIVATE DataTypeConfig=FmhaFwdFp16)
-            else()
-                target_compile_definitions(${target} PRIVATE DataTypeConfig=FmhaFwdBf16)
+                target_compile_definitions(${window_target} PRIVATE CK_TILE_FMHA_BHSD_WINDOW_FP16=1)
             endif()
-            target_compile_options(${target} PRIVATE -Wno-float-equal)
+            target_compile_options(${window_target} PRIVATE -Wno-float-equal
+                "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                "SHELL:-mllvm -structurizecfg-skip-uniform-regions"
+                -fgpu-flush-denormals-to-zero)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${window_target})
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 2)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 2)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 0)
+        endif()
+        if(TARGET ${FMHA_FWD_INSTANCES})
+            if(production_fwd_blobs MATCHES "_${dtype}_" AND _prod_sched_kernel_count GREATER 0)
+                set(target test_ck_tile_fmha_qr_tdm_sched_fwd_${dtype})
+                add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_fwd.cpp)
+                if(TARGET ${target})
+                    target_link_libraries(${target} PRIVATE ${FMHA_FWD_INSTANCES})
+                    if(dtype STREQUAL "fp16")
+                        target_compile_definitions(${target} PRIVATE DataTypeConfig=FmhaFwdFp16)
+                    else()
+                        target_compile_definitions(${target} PRIVATE DataTypeConfig=FmhaFwdBf16)
+                    endif()
+                    target_compile_options(${target} PRIVATE -Wno-float-equal)
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS
+                        ${_prod_sched_non_asm_count})
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS
+                        ${_prod_sched_d128_512_count})
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS
+                        ${_prod_sched_m128n256_asm_count})
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS
+                        ${_prod_sched_m128n128_asm_count})
+                endif()
+            endif()
 
             foreach(suite IN ITEMS generic generic_m64)
                 set(target test_ck_tile_fmha_qr_tdm_sched_${suite}_fwd_${dtype})
                 add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_${suite}_fwd.cpp)
-                target_link_libraries(${target} PRIVATE test_qr_tdm_sched_${suite}_fwd_instances)
-                if(dtype STREQUAL "fp16")
-                    target_compile_definitions(${target} PRIVATE DataTypeConfig=FmhaFwdFp16)
-                else()
-                    target_compile_definitions(${target} PRIVATE DataTypeConfig=FmhaFwdBf16)
+                if(TARGET ${target})
+                    target_link_libraries(${target} PRIVATE
+                        test_qr_tdm_sched_${suite}_fwd_instances)
+                    if(dtype STREQUAL "fp16")
+                        target_compile_definitions(${target} PRIVATE DataTypeConfig=FmhaFwdFp16)
+                    else()
+                        target_compile_definitions(${target} PRIVATE DataTypeConfig=FmhaFwdBf16)
+                    endif()
+                    set_tests_properties(${target} PROPERTIES TIMEOUT 300)
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
+                    if(suite STREQUAL "generic")
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 80)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 16)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 32)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 16)
+                    else()
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 28)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 8)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 0)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 0)
+                    endif()
                 endif()
-                set_tests_properties(${target} PROPERTIES TIMEOUT 300)
             endforeach()
         endif()
         set(target test_ck_tile_fmha_qr_tdm_sched_layout_${dtype})
         add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_layout.cpp)
-        if(dtype STREQUAL "fp16")
+        if(TARGET ${target} AND dtype STREQUAL "fp16")
             target_compile_definitions(${target} PRIVATE CK_TILE_FMHA_TDM_V128_TEST_FP16=1)
+        endif()
+    endforeach()
+
+    # Built like the generated qr_pagedkv_tdm_sched blobs (expert scheduling mode, denormal
+    # flush), which the default gfx125x build does not compile.
+    foreach(dtype IN ITEMS bf16 fp16)
+        set(target test_ck_tile_fmha_qr_tdm_sched_paged_${dtype})
+        add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_paged.cpp)
+        if(TARGET ${target})
+            # Same edge as test_ck_tile_fmha_tdm_page_tracker above.
+            add_dependencies(${TEST_NAME} ${target})
+            target_compile_options(${target} PRIVATE -Wno-float-equal
+                "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                "SHELL:-mllvm -structurizecfg-skip-uniform-regions"
+                -fgpu-flush-denormals-to-zero)
+            if(dtype STREQUAL "fp16")
+                target_compile_definitions(${target} PRIVATE
+                    CK_TILE_FMHA_QR_TDM_SCHED_PAGED_TEST_FP16=1)
+            endif()
         endif()
     endforeach()
 
     add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_softmax
         test_qr_tdm_sched_softmax.cpp)
-    target_compile_options(test_ck_tile_fmha_qr_tdm_sched_softmax PRIVATE -Wno-float-equal)
+    if(TARGET test_ck_tile_fmha_qr_tdm_sched_softmax)
+        target_compile_options(test_ck_tile_fmha_qr_tdm_sched_softmax PRIVATE -Wno-float-equal)
+    endif()
     add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_fragments
         test_qr_tdm_sched_fragments.cpp)
-    target_compile_options(test_ck_tile_fmha_qr_tdm_sched_fragments PRIVATE -Wno-float-equal)
+    if(TARGET test_ck_tile_fmha_qr_tdm_sched_fragments)
+        target_compile_options(test_ck_tile_fmha_qr_tdm_sched_fragments PRIVATE -Wno-float-equal)
+    endif()
+
+    # the split-kv pingpong pipeline's dynamic Q quantization, under the instances' denormal flush
+    add_qr_tdm_sched_gtest(test_ck_tile_fmha_fwd_dynq_quant test_fmha_fwd_dynq_quant.cpp)
+    target_compile_options(test_ck_tile_fmha_fwd_dynq_quant PRIVATE -Wno-float-equal
+        -fgpu-flush-denormals-to-zero)
+    add_dependencies(${TEST_NAME} test_ck_tile_fmha_fwd_dynq_quant)
 
     foreach(geometry IN ITEMS d128_n128 d192_n64 d192_n128)
         if(geometry MATCHES "d128")
@@ -415,16 +569,145 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         foreach(dtype IN ITEMS bf16 fp16)
             set(target test_ck_tile_fmha_qr_tdm_sched_sink_${geometry}_${dtype})
             add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_sink.cpp)
-            target_compile_definitions(${target} PRIVATE
-                CK_TILE_FMHA_SINK_TEST_HEAD_DIM=${head_dim}
-                CK_TILE_FMHA_SINK_TEST_TILE_N=${tile_n})
-            if(dtype STREQUAL "fp16")
-                target_compile_definitions(${target} PRIVATE CK_TILE_FMHA_SINK_TEST_FP16=1)
+            if(TARGET ${target})
+                target_compile_definitions(${target} PRIVATE
+                    CK_TILE_FMHA_SINK_TEST_HEAD_DIM=${head_dim}
+                    CK_TILE_FMHA_SINK_TEST_TILE_N=${tile_n})
+                if(dtype STREQUAL "fp16")
+                    target_compile_definitions(${target} PRIVATE CK_TILE_FMHA_SINK_TEST_FP16=1)
+                endif()
+                target_compile_options(${target} PRIVATE -Wno-float-equal
+                    "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                    "SHELL:-mllvm -structurizecfg-skip-uniform-regions"
+                    -fgpu-flush-denormals-to-zero)
+                list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
+                list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 1)
+                if(geometry STREQUAL "d128_n128")
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 1)
+                else()
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 0)
+                endif()
+                list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 0)
+                list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 0)
             endif()
-            target_compile_options(${target} PRIVATE -Wno-float-equal
-                -mllvm -amdgpu-expert-scheduling-mode -fgpu-flush-denormals-to-zero)
         endforeach()
     endforeach()
+
+    # Fast standalone SMOKE_TEST targets covering both gfx1250 qr_tdm_asm mainloops (M128xN128
+    # occ=2 and M128xN256 occ=1) plus their ELF VGPR/LDS/ISA gates without pulling REGRESSION_TESTS.
+    # Split per tile so compile flags match production (fmha_fwd_source_flags.cmake applies
+    # -structurizecfg-skip-uniform-regions only to b128x128, not b128x256).
+    if(_num_sched_asm_gpu_targets GREATER 0)
+        set(asm_smoke_n128_target test_ck_tile_fmha_qr_tdm_asm_m128n128_smoke)
+        add_qr_tdm_sched_gtest(${asm_smoke_n128_target} test_qr_tdm_asm_smoke.cpp)
+        if(TARGET ${asm_smoke_n128_target})
+            set_property(TARGET ${asm_smoke_n128_target} PROPERTY HIP_ARCHITECTURES
+                ${FMHA_QR_TDM_SCHED_ASM_GPU_TARGETS})
+            target_compile_definitions(${asm_smoke_n128_target} PRIVATE
+                CK_TILE_TEST_QR_TDM_ASM_SMOKE_N=128)
+            target_compile_options(${asm_smoke_n128_target} PRIVATE -Wno-float-equal
+                "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                "SHELL:-mllvm -structurizecfg-skip-uniform-regions"
+                -fgpu-flush-denormals-to-zero)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${asm_smoke_n128_target})
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 1)
+        endif()
+
+        set(asm_smoke_n256_target test_ck_tile_fmha_qr_tdm_asm_m128n256_smoke)
+        add_qr_tdm_sched_gtest(${asm_smoke_n256_target} test_qr_tdm_asm_smoke.cpp)
+        if(TARGET ${asm_smoke_n256_target})
+            set_property(TARGET ${asm_smoke_n256_target} PROPERTY HIP_ARCHITECTURES
+                ${FMHA_QR_TDM_SCHED_ASM_GPU_TARGETS})
+            target_compile_definitions(${asm_smoke_n256_target} PRIVATE
+                CK_TILE_TEST_QR_TDM_ASM_SMOKE_N=256)
+            target_compile_options(${asm_smoke_n256_target} PRIVATE -Wno-float-equal
+                "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                -fgpu-flush-denormals-to-zero)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${asm_smoke_n256_target})
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 1)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 0)
+        endif()
+    endif()
+
+    if(FMHA_QR_TDM_SCHED_RESOURCE_TARGETS)
+        get_filename_component(_hip_llvm_bin_dir "${CMAKE_HIP_COMPILER}" DIRECTORY)
+        get_filename_component(_cxx_llvm_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        set(_llvm_tool_hints
+            "${_hip_llvm_bin_dir}"
+            "${_cxx_llvm_bin_dir}"
+            "${_hip_llvm_bin_dir}/../llvm/bin"
+            "${_cxx_llvm_bin_dir}/../llvm/bin")
+        if(DEFINED ROCM_PATH AND NOT "${ROCM_PATH}" STREQUAL "")
+            list(APPEND _llvm_tool_hints "${ROCM_PATH}/llvm/bin")
+        endif()
+        list(APPEND _llvm_tool_hints "/opt/rocm/llvm/bin")
+        find_program(CK_LLVM_OBJDUMP llvm-objdump
+            HINTS ${_llvm_tool_hints} NO_DEFAULT_PATH)
+        if(NOT CK_LLVM_OBJDUMP)
+            find_program(CK_LLVM_OBJDUMP llvm-objdump REQUIRED)
+        endif()
+        find_program(CK_LLVM_READELF llvm-readelf
+            HINTS ${_llvm_tool_hints} NO_DEFAULT_PATH)
+        if(NOT CK_LLVM_READELF)
+            find_program(CK_LLVM_READELF llvm-readelf REQUIRED)
+        endif()
+        foreach(_sched_target _sched_min_non_asm_per_arch _sched_min_d128_512_per_arch
+                _sched_min_m128n256_asm_per_arch _sched_min_m128n128_asm_per_arch IN ZIP_LISTS
+                FMHA_QR_TDM_SCHED_RESOURCE_TARGETS
+                FMHA_QR_TDM_SCHED_RESOURCE_MIN_NON_ASM_KERNELS
+                FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS
+                FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS
+                FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS)
+            math(EXPR _sched_expected_min
+                 "${_sched_min_non_asm_per_arch} * ${_num_sched_gpu_targets} + (${_sched_min_m128n256_asm_per_arch} + ${_sched_min_m128n128_asm_per_arch}) * ${_num_sched_asm_gpu_targets}")
+            math(EXPR _sched_expected_min_d128_512
+                 "${_sched_min_d128_512_per_arch} * ${_num_sched_gpu_targets}")
+            math(EXPR _sched_expected_min_m128n256_asm
+                 "${_sched_min_m128n256_asm_per_arch} * ${_num_sched_asm_gpu_targets}")
+            math(EXPR _sched_expected_min_m128n128_asm
+                 "${_sched_min_m128n128_asm_per_arch} * ${_num_sched_asm_gpu_targets}")
+            # Enforce zero scratch/spills and occupancy VGPR budgets at link time so selective PR
+            # builds (including header-only include/ck_tile/ops/fmha/** changes) fail immediately.
+            add_custom_command(TARGET ${_sched_target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND}
+                    -DTEST_BINARY=$<TARGET_FILE:${_sched_target}>
+                    -DLLVM_OBJDUMP=${CK_LLVM_OBJDUMP}
+                    -DLLVM_READELF=${CK_LLVM_READELF}
+                    -DEXPECTED_MIN_KERNELS=${_sched_expected_min}
+                    -DEXPECTED_MIN_D128_512_KERNELS=${_sched_expected_min_d128_512}
+                    -DEXPECTED_MIN_M128N256_ASM_KERNELS=${_sched_expected_min_m128n256_asm}
+                    -DEXPECTED_MIN_M128N128_ASM_KERNELS=${_sched_expected_min_m128n128_asm}
+                    -DDELETE_ON_FAILURE=ON
+                    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_sched_target}_postbuild_resources
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_qr_tdm_sched_resources.cmake
+                COMMENT "Checking qr_tdm_sched VGPR/scratch resources on ${_sched_target}"
+                VERBATIM)
+            set(_sched_check "${_sched_target}_resources")
+            if("${_sched_target}" IN_LIST REGRESSION_TESTS)
+                set(_sched_stage_label "REGRESSION_TEST")
+            else()
+                set(_sched_stage_label "SMOKE_TEST")
+            endif()
+            add_test(NAME ${_sched_check}
+                COMMAND ${CMAKE_COMMAND}
+                    -DTEST_BINARY=$<TARGET_FILE:${_sched_target}>
+                    -DLLVM_OBJDUMP=${CK_LLVM_OBJDUMP}
+                    -DLLVM_READELF=${CK_LLVM_READELF}
+                    -DEXPECTED_MIN_KERNELS=${_sched_expected_min}
+                    -DEXPECTED_MIN_D128_512_KERNELS=${_sched_expected_min_d128_512}
+                    -DEXPECTED_MIN_M128N256_ASM_KERNELS=${_sched_expected_min_m128n256_asm}
+                    -DEXPECTED_MIN_M128N128_ASM_KERNELS=${_sched_expected_min_m128n128_asm}
+                    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_sched_target}_resources
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_qr_tdm_sched_resources.cmake)
+            set_tests_properties(${_sched_check} PROPERTIES
+                LABELS "${_sched_stage_label};${TEST_NAME};CK_TILE_FMHA_TESTS")
+        endforeach()
+    endif()
 endif()
 
 # The independent arithmetic reference is a host test on every FMHA architecture.
@@ -443,6 +726,13 @@ get_test_property(test_ck_tile_fmha_mask_edge_tile LABELS FMHA_MASK_COMMON_LABEL
 set_tests_properties(test_ck_tile_fmha_mask_edge_tile PROPERTIES
     LABELS "${FMHA_MASK_COMMON_LABELS};${TEST_NAME};CK_TILE_FMHA_TESTS")
 list(APPEND FMHA_QR_TDM_SCHED_TEST_TARGETS test_ck_tile_fmha_mask_edge_tile)
+
+# The split-KV mask range arithmetic is a host test on every FMHA architecture.
+add_gtest_executable(test_ck_tile_fmha_fwd_splitkv_mask test_fmha_fwd_splitkv_mask.cpp)
+add_dependencies(${TEST_NAME} test_ck_tile_fmha_fwd_splitkv_mask)
+get_test_property(test_ck_tile_fmha_fwd_splitkv_mask LABELS FMHA_SPLITKV_MASK_COMMON_LABELS)
+set_tests_properties(test_ck_tile_fmha_fwd_splitkv_mask PROPERTIES
+    LABELS "${FMHA_SPLITKV_MASK_COMMON_LABELS};${TEST_NAME};CK_TILE_FMHA_TESTS")
 
 # Python integration test for the fmha_fwd codegen path.
 #
@@ -497,6 +787,17 @@ add_test(
 )
 set_tests_properties(test_ck_tile_fmha_fwd_codegen PROPERTIES
     LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS")
+
+# Receipt-4 (PyTorch) deterministic fmha_bwd codegen: emitted instances, trimmed tiles
+# and their dispatch. Pure Python, no GPU required.
+set(FMHA_BWD_RECEIPT4_DET_PY_TEST test_ck_tile_fmha_bwd_receipt4_deterministic)
+add_test(
+    NAME ${FMHA_BWD_RECEIPT4_DET_PY_TEST}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_bwd_receipt4_deterministic.py -v
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(${FMHA_BWD_RECEIPT4_DET_PY_TEST}
+    PROPERTIES LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS")
 
 # Umbrella target to build and run all ck_tile fmha tests
 # Usage: ninja ck_tile_fmha_tests

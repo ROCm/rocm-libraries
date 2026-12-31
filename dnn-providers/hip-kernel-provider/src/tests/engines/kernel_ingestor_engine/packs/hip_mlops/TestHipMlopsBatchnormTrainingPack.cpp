@@ -1254,7 +1254,8 @@ std::vector<std::string> buildOptions(const BatchnormGraph& spec,
                                                ? spatialConfig(*pins)
                                                : batchnorm::defaultBatchnormBwdConfig(params);
                 return std::vector<std::string>(
-                    batchnorm::buildBatchnormBwdKernel(params, device.gcnArchName, configuration)
+                    batchnorm::buildBatchnormBwdKernel(
+                        params, device.gcnArchName, device.warpSize, configuration)
                         .options);
             }
             const batchnorm::BatchnormFwdTrainingParams params(

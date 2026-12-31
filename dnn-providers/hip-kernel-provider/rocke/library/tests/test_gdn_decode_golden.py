@@ -181,6 +181,10 @@ def _cases():
                 norm_gate_once=True,
                 out_lds=True,
             ),
+            "knob_state_saddr": build(state_saddr=True),
+            "knob_state_saddr_interleave_cols_stf32": build(
+                state_dtype="f32", interleave_cols=True, state_saddr=True
+            ),
         }
     )
     # one wave: out_lds adds its own LDS barrier (no cross-wave reduction)
@@ -259,6 +263,7 @@ _KNOB_ON = {
     "conv_once": dict(conv_once=True),
     "norm_gate_once": dict(conv_once=True, norm_gate_once=True),
     "out_lds": dict(out_lds=True),
+    "state_saddr": dict(state_saddr=True),
     "waves_per_eu": dict(waves_per_eu=4),
 }
 _CV_RN = dict(fuse_conv=True, fuse_out_norm=True)

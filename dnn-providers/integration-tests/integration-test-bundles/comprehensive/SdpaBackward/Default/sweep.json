@@ -12684,7 +12684,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090R_b1h4k1_4096x4096_d128_swa8192_bfp16_bshd_tolu: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090R_b1h4k1_4096x4096_d128_swa8192_bfp16_bshd_tolu: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -47992,7 +47992,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217T_b1h2k2_4097x4097_d88_none_bfp16_bshd_tolu: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217T_b1h2k2_4097x4097_d88_none_bfp16_bshd_tolu: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -48455,7 +48455,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217R_b1h2k2_4096x4096_d88_none_bfp16_bshd_tolu: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217R_b1h2k2_4096x4096_d88_none_bfp16_bshd_tolu: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -48685,7 +48685,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217T_b1h2k2_4095x4095_d88_none_bfp16_bshd_tolu: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217T_b1h2k2_4095x4095_d88_none_bfp16_bshd_tolu: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -79153,7 +79153,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090T_b1h4k1_2113x2113_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090T_b1h4k1_2113x2113_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -84686,7 +84686,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090R_b1h4k1_2048x2048_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090R_b1h4k1_2048x2048_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -84918,7 +84918,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090T_b1h4k1_2049x2049_d128_swa8192_bfp16_bshd_tolu: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090T_b1h4k1_2049x2049_d128_swa8192_bfp16_bshd_tolu: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -89062,7 +89062,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090T_b1h4k1_2047x2047_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090T_b1h4k1_2047x2047_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -94133,7 +94133,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355F_b1h16k16_1024x1024_d88_none_bfp16_bshd: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355F_b1h16k16_1024x1024_d88_none_bfp16_bshd: 1 models"
       }
     },
     {
@@ -94825,7 +94825,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090T_b1h4k1_1985x1985_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090T_b1h4k1_1985x1985_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -95747,7 +95747,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g355F_b1h16k16_1023x1023_d88_none_bfp16_bshd: 1 models, e.g. Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers"
+        "notes": "probe: hdim; HF census g355F_b1h16k16_1023x1023_d88_none_bfp16_bshd: 1 models"
       }
     },
     {
@@ -103134,7 +103134,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: heads; HF census g090T_b1h4k1_1921x1921_d128_swa8192_bfp16_bshd: 4 models, e.g. tencent/Qwen3.8-27B-DSpine-b16, aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602"
+        "notes": "probe: heads; HF census g090T_b1h4k1_1921x1921_d128_swa8192_bfp16_bshd: 4 models, e.g. aj9o9/Qwen3.8-27B-DSpine-b16-GGUF, mistralai/Voxtral-Mini-4B-Realtime-2602, handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf"
       }
     },
     {
@@ -140678,7 +140678,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217F_b1h16k16_576x576_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217F_b1h16k16_576x576_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {
@@ -140907,7 +140907,7 @@
             "hi": 1
           }
         },
-        "notes": "probe: hdim; HF census g217F_b1h16k16_577x577_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers, unsloth/Llama-4-Maverick-17B-128E-Instruct"
+        "notes": "probe: hdim; HF census g217F_b1h16k16_577x577_d88_none_bfp16_bshd: 3 models, e.g. unsloth/Llama-4-Scout-17B-16E-Instruct, unsloth/Llama-4-Maverick-17B-128E-Instruct"
       }
     },
     {

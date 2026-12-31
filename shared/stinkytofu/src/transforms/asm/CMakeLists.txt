@@ -44,10 +44,15 @@ target_sources(stinkytofu_objs PRIVATE
     MemTokenConsistencyCheckPass.cpp
     InsertVgprMsbPass.cpp
     InsertInitialUnclausedVmemPass.cpp
+    InsertTensorOpVNopPass.cpp
     InsertClusterBarrierPass.cpp
     TDMLoadWaveSyncPass.cpp
     RaiseVgprMsbPass.cpp
     RemoveDelayAluPass.cpp
+    VRegPlacementPass.cpp
+    VRegAnalysis.cpp
+    VRegPlacement.cpp
+    VRegVerifier.cpp
     RemoveInstructionPass.cpp
     InsertDelayAluPass.cpp
     LoopRegionRemarkPass.cpp
@@ -59,6 +64,7 @@ target_sources(stinkytofu_objs PRIVATE
     EpilogueStoreSinkPass.cpp
     StinkyWmmaVgprReorderPass.cpp
     FlattenCalleesPass.cpp
+    WmmaInPlaceAccumulationCheckPass.cpp
 )
 
 add_subdirectory(ra)

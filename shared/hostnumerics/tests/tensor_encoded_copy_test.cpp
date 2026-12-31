@@ -7,12 +7,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <roc/hostnumerics/tensor.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "test_support.hpp"
 

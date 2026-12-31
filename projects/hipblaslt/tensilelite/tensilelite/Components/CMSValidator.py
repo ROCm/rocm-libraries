@@ -2134,6 +2134,10 @@ def lr_needed_by_mfma(
     return needed_by
 
 
+# s_cmp_eq_u32, s_cselect_b32, s_cselect_b32 at the head of a GRInc sequence
+NUM_STAGGER_GRINC_INSTS = 3
+
+
 @dataclass
 class GRIncData:
     """
@@ -2167,7 +2171,9 @@ def verify_scc_overlap(scheduleInfo, context: dict, code_path: int) -> tuple[boo
     DTL = kernel["DirectToLds"]
     ShadowLimit = kernel["Use64bShadowLimit"]
 
-    intervalSize = [3,2,2,2] if ShadowLimit else [3,2,1] # Values explained above
+    intervalSize = [NUM_STAGGER_GRINC_INSTS,2,2,2] if ShadowLimit else [NUM_STAGGER_GRINC_INSTS,2,1] # Values explained above
+    if not context.get("staggerUCode", True):
+        intervalSize = intervalSize[1:]
     numElements = sum(intervalSize)
 
     # Gets intervals from GRInc indices based on the above `intervalSize` value

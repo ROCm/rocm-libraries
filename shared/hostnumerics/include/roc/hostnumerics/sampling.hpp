@@ -4,9 +4,10 @@
 #pragma once
 
 #include <cstddef>
+#include <stdexcept>
+
 #include <roc/hostnumerics/detail/prime.hpp>
 #include <roc/hostnumerics/index_range.hpp>
-#include <stdexcept>
 
 namespace roc::hostnumerics {
 // Every field is required. Designated initializers name the two counts at the

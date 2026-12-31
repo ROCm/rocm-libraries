@@ -66,7 +66,7 @@ struct generator_config_selector<ROCRAND_RNG_PSEUDO_PHILOX4_32_10, T>
             case target_arch::gfx908: return 3840;
             case target_arch::gfx906: return 896;
             case target_arch::gfx1150: return 2048;
-            case target_arch::gfx1170: return 2048;
+            case target_arch::gfx1170: return 128;
             case target_arch::gfx1171: return 2048;
             case target_arch::gfx1201: return 1024;
             case target_arch::gfx950: return 1024;

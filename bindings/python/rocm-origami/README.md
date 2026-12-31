@@ -1,7 +1,8 @@
 # Origami Python bindings
 
 `rocm-origami` provides the `origami` Python package for analytical GEMM kernel
-selection. It requires Python 3.12 or later and builds a `cp312-abi3` wheel.
+selection. It requires Python 3.11 or later. Python 3.11 builds a `cp311-cp311`
+wheel; Python 3.12 and later build a `cp312-abi3` wheel using the Stable ABI.
 The extension uses the installed shared Origami library. It never builds or
 bundles native Origami.
 

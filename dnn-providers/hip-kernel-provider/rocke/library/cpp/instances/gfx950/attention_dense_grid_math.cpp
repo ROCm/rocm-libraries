@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "attention_dense_grid.hpp"
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
@@ -54,9 +54,34 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
     if(!causal && !lower)
         return;
     V tile = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
-    V q = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+    V q = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
     if(DIAG_OFF)
         q = DENSE_OP(add, q, DENSE_OP(const_i32, DIAG_OFF));
+    if(spec.scalar_mask_key)
+    {
+        V lane_row_off = rocke_mfma_32x32_c_row(b, lane, 0);
+        V lo = lower ? DENSE_OP(sub, DENSE_OP(sub, q, DENSE_OP(const_i32, W)), lane_row_off)
+                     : nullptr;
+        V hi = (upper && causal)
+                   ? DENSE_OP(sub,
+                              RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q,
+                              lane_row_off)
+                   : nullptr;
+        for(int n = 0; n < N_SUB; ++n)
+        {
+            for(int i = 0; i < 16; ++i)
+            {
+                const int elem_off = rocke_mfma_32x32_c_row_elem_offset(i);
+                V k = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32 + elem_off));
+                V& s = scores[n][i];
+                if(upper && causal)
+                    s = DENSE_OP(select, DENSE_OP(cmp_le, k, hi), s, neg_inf);
+                if(lower)
+                    s = DENSE_OP(select, DENSE_OP(cmp_gt, k, lo), s, neg_inf);
+            }
+        }
+        return;
+    }
     V lo = lower ? DENSE_OP(sub, q, DENSE_OP(const_i32, W)) : nullptr;
     V hi = RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q;
     for(int n = 0; n < N_SUB; ++n)
@@ -64,7 +89,7 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));
         for(int i = 0; i < 16; ++i)
         {
-            V k = DENSE_OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+            V k = DENSE_OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
             V& s = scores[n][i];
             if(upper && causal)
                 s = DENSE_OP(select, DENSE_OP(cmp_le, k, hi), s, neg_inf);
@@ -77,16 +102,91 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
 void Grid::do_kbound_mask(Scores& scores, V tile_idx)
 {
     V tile = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
+    if(spec.scalar_mask_key)
+    {
+        V skv_thresh = DENSE_OP(sub, DENSE_OP(const_i32, Skv), rocke_mfma_32x32_c_row(b, lane, 0));
+        for(int n = 0; n < N_SUB; ++n)
+        {
+            for(int i = 0; i < 16; ++i)
+            {
+                const int elem_off = rocke_mfma_32x32_c_row_elem_offset(i);
+                V k = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32 + elem_off));
+                V keep = DENSE_OP(cmp_lt, k, skv_thresh);
+                scores[n][i] = DENSE_OP(select, keep, scores[n][i], neg_inf);
+            }
+        }
+        return;
+    }
     for(int n = 0; n < N_SUB; ++n)
     {
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));
         for(int i = 0; i < 16; ++i)
         {
-            V k = DENSE_OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+            V k = DENSE_OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
             V keep = DENSE_OP(cmp_lt, k, DENSE_OP(const_i32, Skv));
             scores[n][i] = DENSE_OP(select, keep, scores[n][i], neg_inf);
         }
     }
+}
+
+void Grid::add_bias(Scores& scores, V tile_idx)
+{
+    // Bias on: each raw score becomes its log2-domain biased score s * qk_scale +
+    // bias * log2 e, before any mask, so the row max is taken over the biased scores
+    // and softmax_max / p_exp skip the scale on this path.
+    V tile = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
+    // The x4 bias loads lift the D128 LSE kernels past the 256-VGPR budget into a
+    // scratch spill; those and the ragged body keep the scalar loads.
+    const bool x4 = !RAGGED && !(spec.emit_lse && D == 128);
+    V tile_ptr = nullptr;
+    if(x4)
+    {
+        // One bias pointer per KV tile at the lane's first key; the x4 loads read at
+        // constant element offsets from it.
+        V key0 = DENSE_OP(add, tile, rocke_mfma_32x32_c_row(b, lane, 0));
+        tile_ptr = rocke_additive_bias_elem_ptr(b, &additive_bias, bias_row, key0);
+    }
+    for(int n = 0; n < N_SUB; ++n)
+    {
+        if(x4)
+        {
+            // C elements i0..i0+3 are keys c_row(i0)..c_row(i0)+3 of the lane's bias
+            // row, nsub * 32 + (i0 / 4) * 8 keys past the tile pointer, all in range.
+            for(int i0 = 0; i0 < 16; i0 += 4)
+            {
+                V group[4];
+                for(int j = 0; j < 4; ++j)
+                    group[j] = DENSE_OP(fmul, scores[n][i0 + j], qk_scale);
+                rocke_add_additive_bias_x4_at(
+                    b, group, tile_ptr, n * 32 + (i0 / 4) * 8, bias_log2e, &bias_floor);
+                std::copy_n(group, 4, scores[n].begin() + i0);
+            }
+            continue;
+        }
+        // Scalar loads: masked per key on the ragged body, plain otherwise.
+        V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));
+        for(int i = 0; i < 16; ++i)
+        {
+            V key = DENSE_OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
+            V in_range = nullptr;
+            if(RAGGED)
+            {
+                V key_ok = DENSE_OP(cmp_lt, key, DENSE_OP(const_i32, Skv));
+                in_range = DENSE_OP(land, bias_row_ok, key_ok);
+            }
+            V scaled = DENSE_OP(fmul, scores[n][i], qk_scale);
+            scores[n][i] = rocke_add_additive_bias_at(
+                b, scaled, &additive_bias, bias_row, key, in_range, bias_log2e, &bias_floor);
+        }
+    }
+}
+
+V Grid::p_exp(V s, V neg_m)
+{
+    // P = exp2(s * qk_scale - m); bias-on scores already carry the scale.
+    if(USE_BIAS)
+        return exp2(DENSE_OP(fadd, s, neg_m));
+    return exp2(DENSE_OP(fma, s, qk_scale, neg_m));
 }
 
 std::tuple<V, V, V> Grid::softmax_max(const Scores& scores, V m_i)
@@ -96,7 +196,8 @@ std::tuple<V, V, V> Grid::softmax_max(const Scores& scores, V m_i)
         for(V s : scores[n])
             local = DENSE_OP(fmax, local, s);
     V raw = DENSE_OP(fmax, local, DENSE_OP(warp_shuffle_xor, local, 32));
-    V tile = DENSE_OP(fmul, raw, qk_scale);
+    // Into the log2 domain (bias-on scores are already there).
+    V tile = USE_BIAS ? raw : DENSE_OP(fmul, raw, qk_scale);
     V within = nullptr, skip = nullptr;
     if(LAZY_RESCALE)
     {
@@ -158,7 +259,7 @@ std::pair<Scores, V>
     int slot = 0;
     auto emit = [&] {
         int n = slot / 16, i = slot % 16;
-        p[n][i] = exp2(DENSE_OP(fma, scores[n][i], qk_scale, neg_m));
+        p[n][i] = p_exp(scores[n][i], neg_m);
         ++slot;
     };
     int per = rocke_gfx950_attention_dense_resolved_exp_per_pv_step(&spec);

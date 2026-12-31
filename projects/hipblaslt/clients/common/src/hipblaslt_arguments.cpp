@@ -28,6 +28,7 @@
 #include "datatype_interface.hpp"
 #include "hipblaslt_bench_options.hpp"
 #include "hipblaslt_datatype2string.hpp"
+#include "solution_uid.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -41,12 +42,15 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 void hipblaslt_bench_options::apply_to(Arguments& arg)
 {
     if(arg.uniform_summation_order < 0)
         arg.uniform_summation_order = uniform_summation_order();
+    if(arg.fast_accum < 0)
+        arg.fast_accum = fast_accum();
 
     if(verify_strict())
     {
@@ -112,6 +116,7 @@ void Arguments::init()
 
     algo                   = 0;
     solution_index         = -1;
+    solution_uid           = 0;
     requested_solution_num = 1;
 
     a_type              = HIP_R_16F;
@@ -191,6 +196,7 @@ void Arguments::init()
     use_gpu_timer            = false;
     skip_slow_solution_ratio = 0.0;
     uniform_summation_order  = -1;
+    fast_accum               = -1;
     uniform_check            = hipblaslt_uniform_check::none;
     uniform_check_inject     = 0;
 
@@ -216,6 +222,20 @@ hipblaslt_internal_ostream& operator<<(hipblaslt_internal_ostream& os, const Arg
 {
     // delim starts as "{ " and becomes ", " afterwards
     auto print_pair = [&, delim = "{ "](const char* name, const auto& value) mutable {
+        // A SolutionUID is printed as the text --solution_uid and the YAML test data
+        // read, so a printed case can be run again; 0 is the search, not 0u0.
+        if constexpr(std::is_same_v<std::decay_t<decltype(value)>, uint64_t>)
+        {
+            if(std::strcmp(name, "solution_uid") == 0)
+            {
+                os << delim
+                   << std::make_pair(name,
+                                     value == 0 ? std::string("0")
+                                                : hipblaslt_client::format_solution_uid(value));
+                delim = ", ";
+                return;
+            }
+        }
         os << delim << std::make_pair(name, value);
         delim = ", ";
     };
@@ -355,7 +375,8 @@ std::tuple<hipDataType, hipDataType> derive_unset_compute_input_type(const Argum
 hipDataType derive_unset_bias_type(const Arguments& arg)
 {
     static const std::set<hipDataType> supported_bias_types
-        = {HIP_R_32F, HIP_R_16F, HIP_R_16BF, HIP_R_64F, HIP_R_32I, HIP_C_32F, HIP_C_64F};
+        = {HIP_R_32F, HIP_R_16F, HIP_R_16BF, HIP_R_64F, HIP_R_32I, HIP_C_32F, HIP_C_64F,
+           HIP_C_16F, HIP_C_16BF};
 
     hipDataType real_bias_type = arg.bias_type;
 

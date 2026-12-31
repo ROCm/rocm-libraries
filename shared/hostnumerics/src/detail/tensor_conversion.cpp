@@ -11,12 +11,13 @@
 #include <cstdint>
 #include <cstring>
 #include <numeric>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "layout_analysis.hpp"
 #include "layout_iteration.hpp"

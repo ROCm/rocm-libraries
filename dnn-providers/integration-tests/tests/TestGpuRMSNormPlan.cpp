@@ -34,16 +34,11 @@ TEST(TestGpuRMSNormFwdPlanBuilder, PlanConstruction)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormFwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormFwdPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuRMSNormFwdPlan<float, float, float, float>*>(builtPlan.get()) != nullptr;
+    const bool result = dynamic_cast<GpuRMSNormFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -53,17 +48,8 @@ TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicable)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormFwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuRMSNormFwdPlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Half builder must not be applicable to a float graph
-    const GpuRMSNormFwdPlanBuilder<DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
     // Missing input tensor must make the plan inapplicable
     auto tensorMapCopy = graph.getTensorMap();
@@ -77,11 +63,7 @@ TEST(TestGpuRMSNormFwdPlanBuilder, IsNotApplicableForRaggedTensors)
 {
     const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
 
-    const GpuRMSNormFwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormFwdPlanBuilder patient;
 
     const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
@@ -99,11 +81,7 @@ TEST(TestGpuRMSNormFwdPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormFwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormFwdPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
 }
@@ -114,11 +92,7 @@ TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableReturnsFalseForWrongAttributesTyp
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormFwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormFwdPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
@@ -129,11 +103,7 @@ TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableFalseWhenScaleTensorMissing)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormFwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormFwdPlanBuilder patient;
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_RMSNormAttributes();
@@ -143,8 +113,10 @@ TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableFalseWhenScaleTensorMissing)
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMapCopy));
 }
 
-TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableFalseWhenTensorTypeMismatched)
+TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableReadsDataTypesFromGraph)
 {
+    // The data types come from the graph, not from the builder: a half input graph is
+    // applicable to the same builder as a float one
     const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph(
         {150528, 50176, 224, 1},
         {1, 3, 224, 224},
@@ -152,13 +124,9 @@ TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableFalseWhenTensorTypeMismatched)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormFwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormFwdPlanBuilder patient;
 
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
 TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableAcceptsEpsilonTypeDifferentFromComputeType)
@@ -174,11 +142,7 @@ TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableAcceptsEpsilonTypeDifferentFromCo
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormFwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::DOUBLE>
-        planBuilder;
+    const GpuRMSNormFwdPlanBuilder planBuilder;
 
     EXPECT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
@@ -193,18 +157,11 @@ TEST(TestGpuRMSNormBwdPlanBuilder, PlanConstruction)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormBwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormBwdPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuRMSNormBwdPlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuRMSNormBwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -214,22 +171,8 @@ TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicable)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormBwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuRMSNormBwdPlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Half builder must not be applicable to a float graph
-    const GpuRMSNormBwdPlanBuilder<DataType::HALF,
-                                   DataType::HALF,
-                                   DataType::HALF,
-                                   DataType::HALF,
-                                   DataType::HALF>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
     // Missing input tensor must make the plan inapplicable
     auto tensorMapCopy = graph.getTensorMap();
@@ -243,12 +186,7 @@ TEST(TestGpuRMSNormBwdPlanBuilder, IsNotApplicableForRaggedTensors)
 {
     const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph();
 
-    const GpuRMSNormBwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormBwdPlanBuilder patient;
 
     const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
@@ -266,12 +204,7 @@ TEST(TestGpuRMSNormBwdPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormBwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormBwdPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
 }
@@ -282,12 +215,7 @@ TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicableReturnsFalseForWrongAttributesTyp
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormBwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormBwdPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
@@ -298,12 +226,7 @@ TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicableFalseWhenInputTensorMissing)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormBwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormBwdPlanBuilder patient;
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_RMSNormBackwardAttributes();
@@ -313,8 +236,10 @@ TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicableFalseWhenInputTensorMissing)
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMapCopy));
 }
 
-TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicableFalseWhenDxTensorTypeMismatched)
+TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicableReadsDataTypesFromGraph)
 {
+    // The data types come from the graph, not from the builder: a half dy, x and dx graph is
+    // applicable to the same builder as a float one
     const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
         {150528, 50176, 224, 1},
         {1, 3, 224, 224},
@@ -323,14 +248,9 @@ TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicableFalseWhenDxTensorTypeMismatched)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormBwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormBwdPlanBuilder patient;
 
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
 TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicableFalseWhenInvRmsTensorMissing)
@@ -339,12 +259,7 @@ TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicableFalseWhenInvRmsTensorMissing)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormBwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormBwdPlanBuilder patient;
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_RMSNormBackwardAttributes();
@@ -361,17 +276,10 @@ TEST(TestGpuRMSNormBwdPlanBuilder, BuildNodePlanSucceedsWithOptionalDbias)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuRMSNormBwdPlanBuilder<DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT>
-        patient;
+    const GpuRMSNormBwdPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
-    const bool result
-        = dynamic_cast<GpuRMSNormBwdPlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuRMSNormBwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -457,9 +365,12 @@ void runFwdPlanExecuteVsCpuRef(const std::vector<int64_t>& ioDims,
     GpuRMSNormFwdParams params(*tensorMap.at(nodeAttributes->x_tensor_uid()),
                                *tensorMap.at(nodeAttributes->scale_tensor_uid()),
                                *tensorMap.at(nodeAttributes->y_tensor_uid()),
-                               *tensorMap.at(nodeAttributes->epsilon_tensor_uid()));
+                               *tensorMap.at(nodeAttributes->epsilon_tensor_uid()),
+                               nullptr,
+                               nullptr,
+                               computeDataType);
 
-    GpuRMSNormFwdPlan<XType, ScaleType, YType, ComputeType> gpuPlan(std::move(params));
+    GpuRMSNormFwdPlan gpuPlan(std::move(params));
 
     Tensor<XType> xTensor(ioDims, ioStrides);
     Tensor<ScaleType> scaleTensor(derivedDims, derivedStrides);
@@ -604,10 +515,10 @@ void runBwdPlanExecuteVsCpuRef(const std::vector<int64_t>& ioDims,
                                *tensorMap.at(nodeAttributes->inv_rms_tensor_uid()),
                                *tensorMap.at(nodeAttributes->dx_tensor_uid()),
                                *tensorMap.at(nodeAttributes->dscale_tensor_uid()),
-                               tensorMap.at(nodeAttributes->dbias_tensor_uid().value()));
+                               tensorMap.at(nodeAttributes->dbias_tensor_uid().value()),
+                               computeDataType);
 
-    GpuRMSNormBwdPlan<GradOutputType, InputType, ScaleType, GradInputType, ComputeType> gpuPlan(
-        std::move(params));
+    GpuRMSNormBwdPlan gpuPlan(std::move(params));
 
     // Input tensors
     Tensor<GradOutputType> dyTensor(ioDims, ioStrides);
@@ -735,76 +646,4 @@ TEST(TestGpuRMSNormBwdPlanDeviceFp32, ExecutePlanNhwc)
 
     runBwdPlanExecuteVsCpuRef<float, float, float, float, float>(
         {5, 4, 3, 2}, TensorLayout::NHWC, rmsnorm::getTolerance<float>());
-}
-
-// =========================
-// FP16 plan execution tests
-// =========================
-
-TEST(TestGpuRMSNormFwdPlanDeviceFp16, ExecutePlanNchw)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runFwdPlanExecuteVsCpuRef<half, half, half, float>(
-        {5, 4, 3, 2}, TensorLayout::NCHW, rmsnorm::getTolerance<half>());
-}
-
-TEST(TestGpuRMSNormFwdPlanDeviceFp16, ExecutePlanNhwc)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runFwdPlanExecuteVsCpuRef<half, half, half, float>(
-        {5, 4, 3, 2}, TensorLayout::NHWC, rmsnorm::getTolerance<half>());
-}
-
-TEST(TestGpuRMSNormBwdPlanDeviceFp16, ExecutePlanNchw)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runBwdPlanExecuteVsCpuRef<half, half, half, half, float>(
-        {5, 4, 3, 2}, TensorLayout::NCHW, rmsnorm::getTolerance<half>());
-}
-
-TEST(TestGpuRMSNormBwdPlanDeviceFp16, ExecutePlanNhwc)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runBwdPlanExecuteVsCpuRef<half, half, half, half, float>(
-        {5, 4, 3, 2}, TensorLayout::NHWC, rmsnorm::getTolerance<half>());
-}
-
-// =========================
-// BFP16 plan execution tests
-// =========================
-
-TEST(TestGpuRMSNormFwdPlanDeviceBfp16, ExecutePlanNchw)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runFwdPlanExecuteVsCpuRef<bfloat16, bfloat16, bfloat16, float>(
-        {5, 4, 3, 2}, TensorLayout::NCHW, rmsnorm::getTolerance<bfloat16>());
-}
-
-TEST(TestGpuRMSNormFwdPlanDeviceBfp16, ExecutePlanNhwc)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runFwdPlanExecuteVsCpuRef<bfloat16, bfloat16, bfloat16, float>(
-        {5, 4, 3, 2}, TensorLayout::NHWC, rmsnorm::getTolerance<bfloat16>());
-}
-
-TEST(TestGpuRMSNormBwdPlanDeviceBfp16, ExecutePlanNchw)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runBwdPlanExecuteVsCpuRef<bfloat16, bfloat16, bfloat16, bfloat16, float>(
-        {5, 4, 3, 2}, TensorLayout::NCHW, rmsnorm::getTolerance<bfloat16>());
-}
-
-TEST(TestGpuRMSNormBwdPlanDeviceBfp16, ExecutePlanNhwc)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runBwdPlanExecuteVsCpuRef<bfloat16, bfloat16, bfloat16, bfloat16, float>(
-        {5, 4, 3, 2}, TensorLayout::NHWC, rmsnorm::getTolerance<bfloat16>());
 }

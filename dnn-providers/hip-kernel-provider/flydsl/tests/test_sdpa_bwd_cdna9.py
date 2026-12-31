@@ -27,6 +27,7 @@ import sdpa_bwd_tables_from_sweep as tables_tool  # noqa: E402
 from generators import _instances  # noqa: E402
 from generators import _sdpa_bwd_cdna_build as cdna  # noqa: E402
 from generators import _sdpa_bwd_rdna_build as rdna  # noqa: E402
+from generators._flydsl_env import FLYDSL_VERSION  # noqa: E402
 from generators._sdpa_bwd_spec import GENERIC_KERNELS, Spec, to_spec  # noqa: E402
 
 pytestmark = pytest.mark.quick
@@ -87,7 +88,7 @@ def test_the_instance_columns_agree_with_the_spec_grammar() -> None:
     from generators._sdpa_bwd_spec import KNOBS_CDNA9  # noqa: PLC0415
 
     assert _instances.SDPA_BWD_CDNA9_KNOBS == {
-        kernel: KNOBS_CDNA9[kernel] for kernel in GENERIC_KERNELS
+        kernel: KNOBS_CDNA9[kernel] for kernel in (*GENERIC_KERNELS, "merged")
     }
 
 
@@ -193,7 +194,11 @@ def test_a_smaller_rung_outranks_a_larger_one_in_both_families(
         for r in _instances.instances_for("sdpa_bwd_dkdv", arch)
         if r.dtype == "fp32"
     }
-    assert fp32[512] == _instances.PRIORITY_SPECIALIZED + 1 + (256 - 512) // 16 == 85
+    assert (
+        fp32[512]
+        == _instances.PRIORITY_SPECIALIZED + 1 + ((512 - 512) // 16) * 8 + 2
+        == 103
+    )
 
 
 def test_the_tool_refuses_a_knob_its_arch_has_no_column_for() -> None:
@@ -273,7 +278,7 @@ def _manifest(content: Path, rows: list[dict], companions: list[dict]) -> None:
     manifest = {
         "op": "sdpa_bwd_dq",
         "arch": "gfx90a",
-        "toolchain": {"inputs_sha256": "synthetic"},
+        "toolchain": {"inputs_sha256": "synthetic", "flydsl_version": FLYDSL_VERSION},
         "instances": rows,
         "companions": companions,
     }

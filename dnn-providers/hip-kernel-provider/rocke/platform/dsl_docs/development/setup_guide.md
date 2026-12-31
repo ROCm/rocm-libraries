@@ -10,7 +10,7 @@ engine-internals work see [`engine_contributing.md`](./engine_contributing.md).
 ## 1. Recommended stack
 
 The DSL generates AMDGPU LLVM IR text and compiles it to a HSACO with
-`libamd_comgr` (no hipcc, no MLIR). The IR flavor follows the compiler the loaded
+`libamd_comgr` (no compiler driver, no MLIR). The IR flavor follows the compiler the loaded
 COMGR runs, which rocKE finds and queries itself (§5,
 [Compiler detection and provenance](../reference/env_flags.md#compiler-detection-and-provenance)).
 
@@ -34,7 +34,9 @@ device data is `DeviceArray`.
 > runs: the generated IR must match its LLVM version (§5), and a few kernels
 > behave differently on older compilers (e.g. a persistent-kernel path that hangs
 > an older comgr). Record which compiler a measurement used
-> (`rocke.runtime.comgr.loaded_compiler_info().describe()`).
+> (`rocke.runtime.comgr.loaded_compiler_info().describe()`). For perf, parity or
+> AOT work in rocm-libraries, use the venv from `rocke/tools/setup_dev_env.py`
+> (see the rocke `BUILDING.md`), which compiles with the same COMGR as CI.
 
 ---
 

@@ -5,7 +5,6 @@
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -156,17 +155,9 @@ constexpr std::string_view SEQ_Q_TOKEN = "flydsl_sdpa_bwd_merged.seq_q";
 constexpr std::string_view SEQ_KV_TOKEN = "flydsl_sdpa_bwd_merged.seq_kv";
 /// The reduce launch's grid y extent; 0 when the graph's dBias is not broadcast.
 constexpr std::string_view REDUCE_PLANES_TOKEN = "flydsl_sdpa_bwd_merged.reduce_planes";
-/// 1 when the graph's bias is one row for every query row (row stride 0).
+/// 1 when the graph's bias is one row for every query row (row stride 0); consumed by the
+/// shipped gfx950 heuristic models.
 constexpr std::string_view BIAS_ROW_BROADCAST_TOKEN = "flydsl_sdpa_bwd_merged.bias_row_broadcast";
-
-/// Objects that keep their bytes from before the biased dK/dV exponent clamp: a rebuild with the
-/// clamp fails the R-MIR scan, so the shipped pin stays. Without the clamp, a row-broadcast bias
-/// makes the padded query rows of a partial tile read the real bias beside an LSE of 0, and
-/// P = exp(bias) overflows the 16-bit P (dV turns NaN). These objects decline such graphs, which
-/// the split engine serves.
-constexpr std::array<std::string_view, 1> UNCLAMPED_BIAS_OBJECTS{
-    "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk"};
-
 // ---------------------------------------------------------------------------
 // Kernel records
 // ---------------------------------------------------------------------------
@@ -312,22 +303,20 @@ std::optional<BoundTokens> flydslSdpaBwdMergedGraphMatches(const MatchContext& c
         return std::nullopt;
     }
     // The merged table (`_instances.py`, `sdpa_bwd_merged`) builds exact objects at tiles 32 to
-    // 256 and, at tile 32 only, padded objects: a head size is served when both dims are at
-    // most 32 (an exact or padded tile-32 object) or both equal one of the exact tiles 64 to
-    // 256. f16 has no tile-160 object. kernel_match keeps its per-row check.
+    // 256 and padded objects up to tile 128 (`gfx942` 1..128; `gfx950` <=32 and tile 96).
+    // f16 has no tile-160 object. kernel_match keeps its per-row check.
     const int64_t largest = std::max(problem.headDimQk, problem.headDimV);
     const bool noF16Object = *dtype == F16_DTYPE && largest == 160;
-    const bool exactTile = problem.headDimQk == problem.headDimV && largest >= 64 && largest <= 256
+    const bool exactTile = problem.headDimQk == problem.headDimV && largest > 128 && largest <= 256
                            && largest % 32 == 0 && !noF16Object;
-    if(largest > 32 && !exactTile)
+    if(largest > 128 && !exactTile)
     {
-        native::logDecline(
-            ENGINE_NAME,
-            "head_size",
-            "head dims Qk " + std::to_string(problem.headDimQk) + ", V "
-                + std::to_string(problem.headDimV)
-                + " are covered by no merged object (<= 32, or equal at 64, 96, 128, "
-                + (*dtype == F16_DTYPE ? "" : "160, ") + "192, 224 or 256)");
+        native::logDecline(ENGINE_NAME,
+                           "head_size",
+                           "head dims Qk " + std::to_string(problem.headDimQk) + ", V "
+                               + std::to_string(problem.headDimV)
+                               + " are covered by no merged object (<= 128, or equal at "
+                               + (*dtype == F16_DTYPE ? "" : "160, ") + "192, 224 or 256)");
         return std::nullopt;
     }
     // BI-8: every merged bias object stages the bias through LDS.
@@ -396,7 +385,6 @@ struct GraphFacts
     int64_t seqLenQ = 0;
     int64_t seqLenKv = 0;
     int64_t reducePlanes = 0;
-    bool biasRowBroadcast = false;
 };
 
 std::optional<GraphFacts> readFacts(const BoundTokens& bound)
@@ -418,9 +406,8 @@ std::optional<GraphFacts> readFacts(const BoundTokens& bound)
     const auto seqLenQ = tryGetBoundInt(bound, SEQ_Q_TOKEN);
     const auto seqLenKv = tryGetBoundInt(bound, SEQ_KV_TOKEN);
     const auto planes = tryGetBoundInt(bound, REDUCE_PLANES_TOKEN);
-    const auto rowBroadcast = tryGetBoundInt(bound, BIAS_ROW_BROADCAST_TOKEN);
-    if(!rowBroadcast || !graphClass || !headDimQk || !headDimV || !dropout || !dbias || !gqaPack
-       || !batch || !numHeads || !numKvHeads || !seqLenQ || !seqLenKv || !planes)
+    if(!graphClass || !headDimQk || !headDimV || !dropout || !dbias || !gqaPack || !batch
+       || !numHeads || !numKvHeads || !seqLenQ || !seqLenKv || !planes)
     {
         return std::nullopt;
     }
@@ -436,8 +423,7 @@ std::optional<GraphFacts> readFacts(const BoundTokens& bound)
                       *numKvHeads,
                       *seqLenQ,
                       *seqLenKv,
-                      *planes,
-                      *rowBroadcast != 0};
+                      *planes};
 }
 
 /**
@@ -481,15 +467,6 @@ bool flydslSdpaBwdMergedKernelMatches(const MatchContext& /*context*/,
     {
         return false;
     }
-    // An unclamped bias object reads the real bias in the padded query rows of a row-broadcast
-    // bias; it serves such a graph only when no row of the dK/dV query tile is padded.
-    const int64_t queryTile = row->blockQ > 0 ? row->blockQ : row->blockM;
-    if(facts->biasRowBroadcast && facts->seqLenQ % queryTile != 0
-       && std::find(UNCLAMPED_BIAS_OBJECTS.begin(), UNCLAMPED_BIAS_OBJECTS.end(), kernel.name)
-              != UNCLAMPED_BIAS_OBJECTS.end())
-    {
-        return false;
-    }
     // The reduce launch puts one plane on each grid row.
     if(facts->reducePlanes > GRID_YZ_LIMIT)
     {
@@ -504,13 +481,58 @@ bool flydslSdpaBwdMergedKernelMatches(const MatchContext& /*context*/,
         .has_value();
 }
 
-/// The score is the row's priority. Rows of equal priority tie, and a tie breaks on kernelId:
-/// stable, but not the table's order.
-double flydslSdpaBwdMergedScore(const MatchContext& /*context*/,
-                                const BoundTokens& /*bound*/,
+/// The score is the row's priority plus a tie-breaker in [-0.25, 0.5] for wave count / tile
+/// geometry by sequence length (`gfx942` nw={1,2,4}, `gfx950` nw=2 mfma_rows=16). Rows of
+/// equal score tie, and a tie breaks on kernelId.
+double flydslSdpaBwdMergedScore(const MatchContext& context,
+                                const BoundTokens& bound,
                                 const KernelDefinition& kernel)
 {
-    return static_cast<double>(kernel.priority);
+    const auto base = static_cast<double>(kernel.priority);
+    const auto row = readRow(kernel);
+    const auto seqQ = tryGetBoundInt(bound, SEQ_Q_TOKEN);
+    const auto seqKv = tryGetBoundInt(bound, SEQ_KV_TOKEN);
+    if(!row || !seqQ || !seqKv)
+    {
+        return base;
+    }
+    const int64_t minSeq = std::min(*seqQ, *seqKv);
+    const int64_t maxSeq = std::max(*seqQ, *seqKv);
+    const int64_t mfmaRows = flydsl_sdpa::integerMetadata(kernel, "mfma_rows").value_or(-1);
+
+    // gfx950 nw=2, mr=16: beats nw=4, mr=32 for tiny-S (<=128, or min<=16) and D=72/80 (tile=96, pad=1).
+    if(mfmaRows == 16 && row->blockThreads == 128)
+    {
+        const auto headDimQk = tryGetBoundInt(bound, HEAD_DIM_QK_TOKEN);
+        const auto headDimV = tryGetBoundInt(bound, HEAD_DIM_V_TOKEN);
+        const bool needsPad96 = headDimQk && headDimV && (*headDimQk < 96 || *headDimV < 96);
+        if(maxSeq <= 128 || minSeq <= 16 || (row->tile == 96 && row->padded == 1 && needsPad96))
+        {
+            return base + 0.5;
+        }
+        return base - 0.25;
+    }
+    // gfx942 / gfx90a merged_mfma16: nw=1 (64 threads), nw=2 (128 threads), nw=4 (256 threads).
+    const std::string_view arch = context.deviceProperties.gcnArchName;
+    const bool isGfx942OrGfx90a = arch.rfind("gfx942", 0) == 0 || arch.rfind("gfx90a", 0) == 0;
+    if(isGfx942OrGfx90a && mfmaRows == -1 && row->blockKv == row->blockM
+       && row->blockThreads == row->blockKv * 4)
+    {
+        int64_t wantedThreads = 256;
+        if(minSeq <= 16)
+        {
+            wantedThreads = 64;
+        }
+        else if(maxSeq <= 77)
+        {
+            wantedThreads = 128;
+        }
+        if(row->blockThreads == wantedThreads)
+        {
+            return base + 0.5;
+        }
+    }
+    return base;
 }
 
 // ---------------------------------------------------------------------------
@@ -1236,7 +1258,7 @@ public:
                                                       std::vector<SavedKernelCode> codes,
                                                       int deviceOrdinal) const override
     {
-        const native::LaunchNames names{MERGED_LAUNCH, {}, REDUCE_LAUNCH, TAILZERO_LAUNCH, {}};
+        const native::LaunchNames names{MERGED_LAUNCH, {}, REDUCE_LAUNCH, TAILZERO_LAUNCH, {}, {}};
         native::requireSavedSignatures(
             inputs, codes, names, mergedSignature(), native::tailzeroSignature());
 

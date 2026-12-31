@@ -101,6 +101,7 @@ bool isBatchnormBwdConfigApplicable(const BatchnormBwdParams& params,
 /// @throws HipdnnPluginException with BAD_PARAM for a tensor that is not 3D, 4D or 5D.
 BatchnormKernelBuild buildBatchnormBwdKernel(const BatchnormBwdParams& params,
                                              const std::string& gcnArchName,
+                                             int warpSize,
                                              const BatchnormSpatialConfig& config);
 
 } // namespace batchnorm

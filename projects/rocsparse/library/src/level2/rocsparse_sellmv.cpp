@@ -389,7 +389,7 @@ namespace rocsparse
                  << ", x_type: " << rocsparse::enum_utils::to_string(x_type_)
                  << ", y_type: " << rocsparse::enum_utils::to_string(y_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -397,6 +397,26 @@ namespace rocsparse
         return rocsparse_status_success;
     }
 
+}
+
+rocsparse_status rocsparse::sellmv_check_types(rocsparse_datatype  compute_datatype,
+                                               rocsparse_indextype sell_slice_offsets_indextype,
+                                               rocsparse_indextype sell_col_ind_indextype,
+                                               rocsparse_datatype  sell_val_datatype,
+                                               rocsparse_datatype  x_datatype,
+                                               rocsparse_datatype  y_datatype)
+{
+    ROCSPARSE_ROUTINE_TRACE;
+
+    rocsparse::sellmv_t f;
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::sellmv_find(&f,
+                                                     compute_datatype,
+                                                     sell_slice_offsets_indextype,
+                                                     sell_col_ind_indextype,
+                                                     sell_val_datatype,
+                                                     x_datatype,
+                                                     y_datatype));
+    return rocsparse_status_success;
 }
 
 rocsparse_status rocsparse::sellmv(rocsparse_handle          handle,

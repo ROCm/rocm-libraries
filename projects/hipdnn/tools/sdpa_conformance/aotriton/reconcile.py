@@ -139,9 +139,12 @@ def skip_class(reason):
 
 
 def direction_of(nodeid):
-    """``'fwd'`` for a ``test_forward.py`` case, else ``'bwd'``: the direction an engine sweep covers."""
+    """``'fwd'`` for ``test_forward.py`` and ``test_fwd_*.py`` cases, else ``'bwd'``: the direction an engine sweep covers."""
+    name = Path(nodeid.split("::")[0]).name
     return (
-        "fwd" if Path(nodeid.split("::")[0]).name == contract.FORWARD_TESTS else "bwd"
+        "fwd"
+        if name == contract.FORWARD_TESTS or name.startswith("test_fwd_")
+        else "bwd"
     )
 
 
