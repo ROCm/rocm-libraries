@@ -180,11 +180,14 @@ extern "C" {
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context \p handle was not initialized.
+*  \retval      rocsparse_status_invalid_size the size of \p x does not match the number of columns
+*               of \f$op(A)\f$, or the size of \p y does not match the number of rows of \f$op(A)\f$.
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p mat, \p x, \p beta, \p y, or
 *               \p buffer_size pointer is invalid.
 *  \retval      rocsparse_status_invalid_value the value of \p trans, \p compute_type, \p alg, or \p stage is incorrect.
 *  \retval      rocsparse_status_not_implemented \p compute_type or \p alg is
-*               currently not supported.
+*               currently not supported, or the combination of \p compute_type and the data and index
+*               types of \p mat, \p x, and \p y is currently not supported.
 *
 *  \par Example
 *  \snippet example_rocsparse_spmv.cpp doc example
