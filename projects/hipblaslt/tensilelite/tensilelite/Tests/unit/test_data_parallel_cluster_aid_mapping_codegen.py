@@ -126,7 +126,8 @@ def _state(**overrides):
     ({"ClusterDim": [3, 1]}, False),
     ({"ReuseAcrossPersistent": 1}, False),
     ({"SpaceFillingAlgo": [0]}, False),
-    ({"TileProcessingStrategy": "StreamK"}, False),
+    ({"TileProcessingStrategy": "StreamK"}, True),
+    ({"TileProcessingStrategy": "StreamK", "WorkAssignment": "DynamicWorkQueue"}, False),
     ({"TileProcessingStrategy": "None"}, False),
     ({"ProblemType": {"FusedA2A": "GemmA2A"}}, False),
 ])

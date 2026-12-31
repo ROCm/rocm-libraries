@@ -21,6 +21,7 @@
  *
  * ************************************************************************ */
 
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_utility.hpp"
 
 #include "../precond/bsrilu0/rocsparse_bsrilu0.hpp"
@@ -131,6 +132,9 @@ try
     ROCSPARSE_CHECKARG_ENUM(4, spilu0_stage);
 
     ROCSPARSE_CHECKARG_POINTER(5, p_buffer_size_in_bytes);
+
+    // The factorization is defined for a square matrix only.
+    ROCSPARSE_CHECKARG(2, A, (!rocsparse::is_square(A)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spilu0_buffer_size(
         handle, spilu0_descr, A, spilu0_stage, p_buffer_size_in_bytes));
