@@ -585,30 +585,10 @@ RppStatus posterize_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                 rpp::Handle& handle);
 
 // -------------------- snow --------------------
-
-RppStatus snow_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                           RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
-                           Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus snow_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                           RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
-                           Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus snow_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                           RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
-                           Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus snow_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                           RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
-                           Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus snow_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                           Rpp32f* brightnessCoefficient, Rpp32f* snowThreshold, Rpp32s* darkMode,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- channel_dropout --------------------
 

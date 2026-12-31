@@ -91,6 +91,11 @@ RPP_HOST_DEVICE inline float wexp(float x) {
     return expf(x);
 }
 
+// a where x < t, else b.
+RPP_HOST_DEVICE inline float vselect_lt(float x, float t, float a, float b) {
+    return x < t ? a : b;
+}
+
 // A params functor giving every image the same op.
 template <typename Op>
 struct SameOp {
@@ -106,6 +111,9 @@ struct Lanes;
 
 template <>
 struct Lanes<float> {
+    RPP_HOST_DEVICE static float splat(float v) {
+        return v;
+    }
     RPP_HOST_DEVICE static float x(int x) {
         return static_cast<float>(x);
     }

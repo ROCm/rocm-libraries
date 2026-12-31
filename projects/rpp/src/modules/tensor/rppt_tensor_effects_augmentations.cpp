@@ -730,9 +730,7 @@ RppStatus rppt_snow(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
             handle, executionBackend,
             [&] {
                 return snow_host_tensor(src, srcDescPtr, dst, dstDescPtr, brightnessCoefficient,
-                                        snowThreshold, darkMode, roiTensorPtrSrc, roiType,
-                                        get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                                        handle);
+                                        snowThreshold, darkMode, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(

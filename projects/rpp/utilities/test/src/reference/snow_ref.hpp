@@ -64,14 +64,13 @@ Per-type form
   on store; F16/F32 compute in place and clamp to [0,1].
 
     U8    clamp[0,255]   ( round(x*255) )
-    I8    clamp[-128,127]( trunc(x*255 - 128) )
+    I8    clamp[-128,127]( round(x*255) - 128 )
     F16   clamp[0,1]
     F32   clamp[0,1]
 
 Notes
   The public header does not specify snow's per-element behaviour, so the
-  model mirrors the kernel (src/modules/tensor/cpu/kernel/snow.cpp), including
-  the I8 store truncating toward zero rather than rounding.
+  model mirrors the kernel (src/include/driver/pixelwise/snow.hpp).
 */
 
 namespace snow_detail {
@@ -108,6 +107,7 @@ inline void snow_rgb(float& R, float& G, float& B, float brightnessCoefficient,
         hue /= delta;
         hue += add;
         hue /= 6.0f;
+        if (hue < 0.0f) hue += 1.0f;
     }
     if (l >= 0.0f && l <= kUpperThreshold && darkMode == 1)
         l = l * std::fmaf(-l / kUpperThreshold, kBrightnessFactor - 1.0f, kBrightnessFactor);
@@ -178,9 +178,8 @@ inline double store_denorm(float x, DType dt) {
     switch (dt) {
         case DType::U8:
             return clampd(std::nearbyint(static_cast<double>(x) * 255.0), 0.0, 255.0);
-        // I8 truncates toward zero on the static_cast (no round) -- the kernel's behavior.
         case DType::I8:
-            return clampd(static_cast<double>(x * 255.0f - 128.0f), -128.0, 127.0);
+            return clampd(std::nearbyint(static_cast<double>(x) * 255.0) - 128.0, -128.0, 127.0);
         default:
             return clampd(static_cast<double>(x), 0.0, 1.0);  // F16/F32
     }
