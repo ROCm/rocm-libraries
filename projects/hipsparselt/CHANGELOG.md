@@ -2,7 +2,23 @@
 
 Full documentation for hipSPARSELt is available at [rocm.docs.amd.com/projects/hipSPARSELt](https://rocm.docs.amd.com/projects/hipSPARSELt/en/latest/index.html).
 
-## (Unreleased) hipSPARSELt 0.2.10
+## (Unreleased) hipSPARSELt 0.3.00
+
+### Added
+
+* Support for the LLVM target gfx1250, with the following data type combinations:
+  * FP16 inputs and output.
+  * BF16 inputs and output.
+  * FP8(E4M3) inputs and F32 output.
+  * BF8(E5M2) inputs and F32 output.
+  * INT8 inputs, with INT8, INT32, FP16, or BF16 output.
+* `HIPSPARSELT_BLIS_DIR` CMake option, which points the build at a specific BLIS installation.
+
+### Optimized
+
+* Improved the performance of sparse kernels on gfx942 and gfx950.
+
+## hipSPARSELt 0.2.10 for ROCm 10.2.0
 
 ### Added
 
