@@ -551,33 +551,38 @@ TEST(TestShippedConvolutionFusion, AFusedConvolutionBuildsTheStagesItsFusionName
 TEST(TestShippedConvolutionFusion, AParameterisedActivationSetsItsScalars)
 {
     const auto metadata = test::shippedOperation("conv_bias_activation");
-    const auto activation = [&metadata](const std::string& mode) {
-        const auto built
-            = buildGraphFor(metadata, test::convolutionPoint(metadata, {{"mode", mode}}));
+    const auto activationBytes = [&metadata](const std::string& mode) {
+        auto built = buildGraphFor(metadata, test::convolutionPoint(metadata, {{"mode", mode}}));
         EXPECT_TRUE(built.ok()) << mode << ": " << built.error;
-        const auto* nodes = asGraph(built.bytes)->nodes();
-        return std::pair{built.bytes, nodes->Get(nodes->size() - 1)};
+        return std::move(built.bytes);
+    };
+    const auto lastActivation = [](const GraphBytes& bytes) {
+        const auto* nodes = asGraph(bytes)->nodes();
+        return nodes->Get(nodes->size() - 1)->attributes_as_PointwiseAttributes();
     };
 
     // RELU6 is a ReLU clipped at 6 above; its lower clip is left unset, as the cuDNN v8 layer
     // leaves a lower clip at the default 0, so the two encodings of one layer agree.
-    const auto [relu6Bytes, relu6] = activation("RELU6");
-    const auto* clipped = relu6->attributes_as_PointwiseAttributes();
+    const auto relu6Bytes = activationBytes("RELU6");
+    ASSERT_FALSE(relu6Bytes.empty());
+    const auto* clipped = lastActivation(relu6Bytes);
     ASSERT_NE(clipped, nullptr);
     EXPECT_EQ(clipped->operation(), PointwiseMode::RELU_FWD);
     EXPECT_EQ(clipped->relu_upper_clip(), flatbuffers::Optional<float>(6.0F));
     EXPECT_FALSE(clipped->relu_lower_clip().has_value());
 
-    const auto [leakyBytes, leaky] = activation("LEAKY_RELU");
-    const auto* sloped = leaky->attributes_as_PointwiseAttributes();
+    const auto leakyBytes = activationBytes("LEAKY_RELU");
+    ASSERT_FALSE(leakyBytes.empty());
+    const auto* sloped = lastActivation(leakyBytes);
     ASSERT_NE(sloped, nullptr);
     EXPECT_EQ(sloped->operation(), PointwiseMode::RELU_FWD);
     EXPECT_EQ(sloped->relu_lower_clip_slope(), flatbuffers::Optional<float>(0.1F));
     EXPECT_FALSE(sloped->relu_upper_clip().has_value());
 
     // A PointwiseMode name sets no scalar, as before the parameterised ones existed.
-    const auto [plainBytes, plain] = activation("RELU_FWD");
-    const auto* unclipped = plain->attributes_as_PointwiseAttributes();
+    const auto plainBytes = activationBytes("RELU_FWD");
+    ASSERT_FALSE(plainBytes.empty());
+    const auto* unclipped = lastActivation(plainBytes);
     ASSERT_NE(unclipped, nullptr);
     EXPECT_EQ(unclipped->operation(), PointwiseMode::RELU_FWD);
     EXPECT_FALSE(unclipped->relu_lower_clip().has_value());

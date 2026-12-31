@@ -1,0 +1,58 @@
+{
+  "version": "1.0",
+  "id": "4a66c2f9-59c0-55e0-8ffd-de5ff463d219",
+  "name": "hipkernel:gfx1250_bwd_pitch_copy",
+  "arch": [
+    "gfx1250"
+  ],
+  "matchers": [
+    "5b6e9462-b62a-5093-8e53-ed94935d6de4"
+  ],
+  "engine": "45287a85-e1c7-5527-abdd-de421e715522",
+  "dispatch": "5d76bcfe-94b1-5601-ab41-afc46d120790",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "45287a85-e1c7-5527-abdd-de421e715522",
+          "kmd_id": "a6facc5c-24eb-593e-87b5-1505f24711aa",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "module",
+            "tier"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "3ba99b43-c390-52fb-9065-9d9f0b94d273",
+      "name": "gfx1250_bwd_pitch_copy.bwd_pitch_copy",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../kernels/FlydslSdpaBwdPitchCopy.hip",
+        "entry": "hkp_bwd_pitch_pack_59",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "FlydslSdpaBwdPitchCopy",
+        "tier": "helper"
+      },
+      "priority": 0
+    }
+  ]
+}

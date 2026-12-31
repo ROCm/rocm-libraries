@@ -11,9 +11,15 @@ from typing import Dict, List, Optional
 
 from config_loader import load_repo_config
 from github_cli_client import GitHubCLIClient
+from mirror_state import MirrorStateStore, subtree_name
 from pr_detect_changed_subtrees import find_matched_subtrees, get_valid_prefixes
 from pr_merge_sync_patches import sync_pull_request
 from repo_config_model import RepoEntry
+from verified_mirror import (
+    record_blocked_failure,
+    validate_persisted_state,
+    verify_and_advance,
+)
 
 logger = logging.getLogger(__name__)
 _ZERO_SHA = "0" * 40
@@ -35,6 +41,9 @@ class DestinationQueue:
     subtree: str
     start_exclusive_sha: str
     after_sha: str
+    mode: str = "sync"
+    message: str = ""
+    repository: str = ""
 
 
 def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -142,7 +151,7 @@ def resolve_pull_request(client: GitHubCLIClient, repo: str, commit_sha: str) ->
         detail = ", ".join(numbers) if numbers else "none"
         raise RuntimeError(
             f"Commit {commit_sha} maps to {len(matches)} exact merged PRs ({detail}); "
-            "refusing to skip or guess"
+            "only one-commit squash merges are supported, so refusing to skip or guess"
         )
     return int(matches[0]["number"])
 
@@ -199,27 +208,82 @@ def sync_push_range(
     *,
     subtree: Optional[str] = None,
     dry_run: bool = False,
+    state_store: Optional[MirrorStateStore] = None,
+    allow_blocked_state: bool = False,
 ) -> None:
-    """Synchronize an ordered source range, optionally for one destination."""
-    plan = build_push_plan(client, config, repo, before_sha, after_sha, subtree=subtree)
-    if not plan:
-        logger.info("Push range changes no selected auto-push subtree")
-        return
-
-    for item in plan:
-        logger.info(
-            f"Synchronizing PR #{item.pr_number} ({item.commit_sha[:7]}) to "
-            f"{', '.join(item.subtrees)}"
+    """Synchronize one ordered range and transactionally verify opted-in state."""
+    selected_entry = next(
+        (entry for entry in config if subtree_name(entry) == subtree), None
+    )
+    verified_entry = (
+        selected_entry
+        if selected_entry is not None and selected_entry.verify_tree_parity
+        else None
+    )
+    if verified_entry and state_store is None:
+        raise RuntimeError(f"{subtree} requires a durable mirror state store")
+    previous_state = state_store.read(verified_entry) if verified_entry else None
+    if (
+        previous_state is not None
+        and previous_state.status == "blocked"
+        and not allow_blocked_state
+    ):
+        raise RuntimeError(
+            f"{subtree} is blocked and may only replay through reconciliation"
         )
-        sync_pull_request(
-            client,
-            config,
-            repo,
-            item.pr_number,
-            list(item.subtrees),
-            expected_merge_sha=item.commit_sha,
-            dry_run=dry_run,
+    plan: List[PushSyncItem] = []
+    completed_items = 0
+    try:
+        plan = build_push_plan(
+            client, config, repo, before_sha, after_sha, subtree=subtree
         )
+        if not plan:
+            logger.info("Push range changes no selected auto-push subtree")
+        for item in plan:
+            logger.info(
+                f"Synchronizing PR #{item.pr_number} ({item.commit_sha[:7]}) to "
+                f"{', '.join(item.subtrees)}"
+            )
+            sync_pull_request(
+                client,
+                config,
+                repo,
+                item.pr_number,
+                list(item.subtrees),
+                expected_merge_sha=item.commit_sha,
+                dry_run=dry_run,
+            )
+            completed_items += 1
+        if verified_entry:
+            verify_and_advance(
+                client,
+                state_store,
+                repo,
+                verified_entry,
+                after_sha,
+                previous=previous_state,
+                dry_run=dry_run,
+            )
+    except Exception as error:
+        if verified_entry:
+            try:
+                record_blocked_failure(
+                    client,
+                    state_store,
+                    repo,
+                    verified_entry,
+                    after_sha,
+                    previous_state,
+                    error,
+                    pending_count=len(plan) - completed_items,
+                    dry_run=dry_run,
+                )
+            except Exception as state_error:
+                raise RuntimeError(
+                    f"Mirror synchronization failed ({error}); additionally failed "
+                    f"to persist blocked state ({state_error})"
+                ) from error
+        raise
 
 
 def _parse_mirror_job_name(name: str) -> str | None:
@@ -245,16 +309,20 @@ def _parse_plan_manifest(
         subtree = item.get("subtree")
         start_sha = item.get("start")
         after_sha = item.get("after")
+        mode = item.get("mode", "sync")
         if (
-            subtree not in valid_subtrees
+            not isinstance(subtree, str)
             or not isinstance(start_sha, str)
             or not isinstance(after_sha, str)
             or len(start_sha) != 40
             or len(after_sha) != 40
+            or mode not in {"sync", "bootstrap", "blocked", "state_error"}
             or subtree in queues
         ):
             raise RuntimeError("Mirror plan artifact contains an invalid queue")
-        queues[subtree] = DestinationQueue(subtree, start_sha, after_sha)
+        if subtree not in valid_subtrees:
+            continue
+        queues[subtree] = DestinationQueue(subtree, start_sha, after_sha, mode=mode)
     return queues
 
 
@@ -321,6 +389,10 @@ def find_destination_queue_starts(
                         jobs_by_subtree.setdefault(subtree, []).append(job)
                 for subtree, queue in expected.items():
                     matching_jobs = jobs_by_subtree.get(subtree, [])
+                    if queue.mode in {"blocked", "state_error"}:
+                        starts[subtree] = queue.start_exclusive_sha
+                        unresolved_failures.add(subtree)
+                        continue
                     if (
                         len(matching_jobs) == 1
                         and matching_jobs[0].get("conclusion") == "success"
@@ -353,6 +425,7 @@ def find_destination_queue_starts(
                 matching_jobs = jobs_by_subtree.get(subtree, [])
                 if (
                     not queue
+                    or queue.mode in {"blocked", "state_error"}
                     or len(matching_jobs) != 1
                     or matching_jobs[0].get("conclusion") != "success"
                 ):
@@ -388,23 +461,109 @@ def build_destination_matrix(
     source_tip: str,
     *,
     search_limit: int = _CHECKPOINT_SEARCH_LIMIT,
+    state_store: Optional[MirrorStateStore] = None,
 ) -> List[DestinationQueue]:
-    """Build independent ordered queues for destinations with pending changes."""
-    subtrees = sorted(get_valid_prefixes(config, require_auto_push=True))
-    starts = find_destination_queue_starts(
-        client,
-        repo,
-        workflow,
-        branch,
-        source_tip,
-        subtrees,
-        search_limit=search_limit,
-    )
+    """Build queues, preferring durable state for opted-in destinations."""
+    entries = {
+        subtree_name(entry): entry for entry in config if entry.auto_subtree_push
+    }
+    subtrees = sorted(entries)
+    starts: Dict[str, str] = {}
+    outcomes: Dict[str, tuple[str, str]] = {}
+    legacy_subtrees = []
+    for subtree in subtrees:
+        entry = entries[subtree]
+        if not entry.verify_tree_parity:
+            legacy_subtrees.append(subtree)
+            continue
+        if state_store is None:
+            raise RuntimeError(f"{subtree} requires a durable mirror state store")
+        try:
+            state = state_store.read(entry)
+        except RuntimeError as error:
+            logger.error(f"{subtree}: durable state could not be read: {error}")
+            outcomes[subtree] = (
+                "state_error",
+                "Durable state is unavailable; inspect the planner log",
+            )
+            legacy_subtrees.append(subtree)
+            continue
+        if state is None:
+            logger.warning(
+                f"{subtree} has no verified state; scheduling exact bootstrap"
+            )
+            outcomes[subtree] = ("bootstrap", "Initialize verified state")
+            legacy_subtrees.append(subtree)
+        elif state.status == "blocked":
+            if state.verified_source_cursor is not None:
+                starts[subtree] = state.verified_source_cursor
+            else:
+                legacy_subtrees.append(subtree)
+            message = (
+                f"Blocked at {(state.verified_source_cursor or 'unverified')[:12]}: "
+                f"{state.last_error_class}: {state.last_error}"
+            )
+            logger.warning(f"{subtree}: {message}")
+            outcomes[subtree] = ("blocked", message)
+        else:
+            if state.verified_source_cursor is None:
+                raise RuntimeError(f"Healthy {subtree} state has no verified cursor")
+            try:
+                validate_persisted_state(state_store.client, entry, state, source_tip)
+            except RuntimeError as error:
+                starts[subtree] = state.verified_source_cursor
+                logger.error(f"{subtree}: durable state validation failed: {error}")
+                outcomes[subtree] = (
+                    "state_error",
+                    "Durable state evidence is invalid; inspect the planner log",
+                )
+                continue
+            starts[subtree] = state.verified_source_cursor
+
+    if legacy_subtrees:
+        starts.update(
+            find_destination_queue_starts(
+                client,
+                repo,
+                workflow,
+                branch,
+                source_tip,
+                legacy_subtrees,
+                search_limit=search_limit,
+            )
+        )
+
     changed_files: Dict[str, List[str]] = {}
     matrix = []
     valid_prefixes = set(subtrees)
     for subtree in subtrees:
+        target_repository = entries[subtree].url.split("/", 1)[1]
+        outcome = outcomes.get(subtree)
+        if outcome and outcome[0] in {"blocked", "state_error"}:
+            matrix.append(
+                DestinationQueue(
+                    subtree,
+                    starts[subtree],
+                    source_tip,
+                    outcome[0],
+                    outcome[1],
+                    target_repository,
+                )
+            )
+            continue
         start_sha = starts[subtree]
+        if outcome and outcome[0] == "bootstrap":
+            matrix.append(
+                DestinationQueue(
+                    subtree,
+                    start_sha,
+                    source_tip,
+                    "bootstrap",
+                    outcome[1],
+                    target_repository,
+                )
+            )
+            continue
         if start_sha == source_tip:
             continue
         commits = list_push_commits(start_sha, source_tip)
@@ -414,7 +573,14 @@ def build_destination_matrix(
             if subtree in find_matched_subtrees(
                 changed_files[commit_sha], valid_prefixes
             ):
-                matrix.append(DestinationQueue(subtree, start_sha, source_tip))
+                matrix.append(
+                    DestinationQueue(
+                        subtree,
+                        start_sha,
+                        source_tip,
+                        repository=target_repository,
+                    )
+                )
                 break
     return matrix
 
@@ -430,6 +596,9 @@ def output_destination_matrix(
                     "subtree": item.subtree,
                     "start": item.start_exclusive_sha,
                     "after": item.after_sha,
+                    "mode": item.mode,
+                    "message": item.message,
+                    "repository": item.repository,
                 }
                 for item in matrix
             ]
@@ -457,26 +626,44 @@ def main(argv: Optional[List[str]] = None) -> None:
         actions_token = os.getenv("ACTIONS_TOKEN")
         if not actions_token:
             raise RuntimeError("ACTIONS_TOKEN is required with --plan-matrix")
+        actions_client = GitHubCLIClient(token=actions_token)
+        state_store = (
+            MirrorStateStore(GitHubCLIClient(), args.repo)
+            if any(entry.verify_tree_parity for entry in config)
+            else None
+        )
         matrix = build_destination_matrix(
-            GitHubCLIClient(token=actions_token),
+            actions_client,
             config,
             args.repo,
             args.resume_workflow,
             args.branch,
             args.after,
             search_limit=args.checkpoint_search_limit,
+            state_store=state_store,
         )
         output_destination_matrix(matrix, args.dry_run, args.matrix_file)
         return
 
+    client = GitHubCLIClient()
+    state_store = (
+        MirrorStateStore(client, args.repo)
+        if args.subtree
+        and any(
+            entry.verify_tree_parity and subtree_name(entry) == args.subtree
+            for entry in config
+        )
+        else None
+    )
     sync_push_range(
-        GitHubCLIClient(),
+        client,
         config,
         args.repo,
         args.before,
         args.after,
         subtree=args.subtree,
         dry_run=args.dry_run,
+        state_store=state_store,
     )
 
 

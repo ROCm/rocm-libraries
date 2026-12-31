@@ -19,6 +19,7 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/client_process_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/client_reporting_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_logging_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/fast_accum_variant_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/grouped_predicate_problem_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/matmul_desc_attribute_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mx_integer_exact_gtest.cpp
@@ -39,6 +40,7 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/yaml_conversion_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/solution_uid_log_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/uid_mapping_arch_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/solution_uid_parse_gtest.cpp
 )
 
 # hipblaslt-test is created in clients/CMakeLists.txt before add_subdirectory(tests),

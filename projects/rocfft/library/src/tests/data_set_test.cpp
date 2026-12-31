@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <gtest/gtest.h>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -1304,6 +1305,65 @@ TEST_F(data_set_test, element_and_buffer_sizes)
     const auto no_precision = with_type(base, rocfft_array_type_real, std::nullopt);
     EXPECT_THROW(no_precision.element_byte_size(), std::logic_error);
     EXPECT_THROW(no_precision.buffer_size_bytes(), std::logic_error);
+}
+
+TEST_F(data_set_test, representable_buffer_size)
+{
+    const auto max = std::numeric_limits<size_t>::max();
+
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        const auto precision  = all_precisions[uniform(0, std::size(all_precisions) - 1)];
+        const auto array_type = all_array_types[uniform(1, std::size(all_array_types) - 1)];
+        const auto part       = array_type_is_planar(array_type) ? data_part::REAL : data_part::ALL;
+        // largest element count of a buffer whose size in bytes is representable
+        const auto max_count = max / ::element_size(precision, array_type);
+
+        // random axes, one of which has two elements only: its stride tunes the element count
+        const auto rank    = uniform(2, 5);
+        const auto tuned   = uniform(0, rank - 1);
+        const auto lower   = random_vec(rank, 0, 5);
+        auto       spans   = random_vec(rank, 1, 7);
+        auto       strides = random_vec(rank, 1, 1000);
+        spans[tuned]       = 2;
+        auto upper         = lower;
+        strides[tuned]     = max_count - 1;
+        for(size_t dim = 0; dim < rank; dim++)
+        {
+            upper[dim] += spans[dim];
+            if(dim != tuned)
+                strides[tuned] -= (spans[dim] - 1) * strides[dim];
+        }
+
+        const auto largest = with_type(data_set_t(lower, upper, strides), array_type, precision);
+        SCOPED_TRACE(largest.str());
+        ASSERT_EQ(largest.buffer_element_count(part), max_count);
+        EXPECT_TRUE(largest.has_representable_buffer_size());
+
+        strides[tuned]++;
+        const auto too_large = with_type(data_set_t(lower, upper, strides), array_type, precision);
+        EXPECT_FALSE(too_large.has_representable_buffer_size()) << too_large.str();
+
+        // strides do not matter for empty or single-element data sets
+        std::fill(strides.begin(), strides.end(), max);
+        upper[tuned] = lower[tuned]; // <-- empty data set
+        EXPECT_TRUE(with_type(data_set_t(lower, upper, strides), array_type, precision)
+                        .has_representable_buffer_size());
+        for(size_t dim = 0; dim < rank; dim++)
+            upper[dim] = lower[dim] + 1; // <-- single-element data set
+        EXPECT_TRUE(with_type(data_set_t(lower, upper, strides), array_type, precision)
+                        .has_representable_buffer_size());
+    }
+
+    // element sizes are required
+    const auto base = data_set_test_access::default_full_range({8, 4}, 2);
+    EXPECT_THROW(base.has_representable_buffer_size(), std::logic_error);
+    EXPECT_THROW(
+        with_type(base, rocfft_array_type_real, std::nullopt).has_representable_buffer_size(),
+        std::logic_error);
+    EXPECT_THROW(with_type(base, rocfft_array_type_unset, rocfft_precision_single)
+                     .has_representable_buffer_size(),
+                 std::logic_error);
 }
 
 TEST_F(data_set_test, packed_data_set)

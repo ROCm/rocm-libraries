@@ -33,12 +33,31 @@ from rocisa.functions import vectorStaticRemainder, \
 from ..Component import LraTileAssignment, LraTileProperties, LocalRead
 from ..Common import roundUp, log2, ceilDivide
 from ..Common.DataType import DataType
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLraFreeShift, mxSegmentSplit, mxsRotateGroups, mxsRotated
 from ..SolutionStructs.segment_interleave import num_components as segNumComponents, wave_tile_span
 from ..Common.LdsReadPlan import local_read_input_per_thread
 from ..Lowering.lds_geometry import region_row_elems
 from .TDMSplit import split_of
 from dataclasses import dataclass
+
+
+_CONTIGUOUS_KEY_BY_TENSOR = {
+    "A": "_WaveTileContiguousA",
+    "MXSA": "_WaveTileContiguousA",
+    "B": "_WaveTileContiguousB",
+    "MXSB": "_WaveTileContiguousB",
+}
+
+
+def waveIdDivisor(kernel, tile01, waveWidth):
+    """Divide Serial by this value, then reduce modulo MIWaveGroup[tile01].
+
+    Contiguous B uses N as the fast wave dimension. Lane IDs and the physical
+    wave ID used by TDM producers and read-port selection remain unchanged.
+    """
+    if kernel.get("_WaveTileContiguousB", False):
+        return waveWidth * kernel["MIWaveGroup"][1] if tile01 == 0 else waveWidth
+    return waveWidth if tile01 == 0 else waveWidth * kernel["MIWaveGroup"][0]
 
 
 def mx2dFreeOffset(writer, kernel, tP, dstReg, dummy, tmpVgprRes, dividendReg="Serial"):
@@ -62,7 +81,7 @@ def mx2dFreeOffset(writer, kernel, tP, dstReg, dummy, tmpVgprRes, dividendReg="S
     matrixInstT = kernel["MatrixInstM"] if tile01 == 0 else kernel["MatrixInstN"]
     num1DBlocks = kernel["MatrixInstBM"] if tile01 == 0 else kernel["MatrixInstBN"]
     num1DWaves = kernel["MIWaveGroup"][tile01]
-    dividedForWaveId = waveWidth if tile01 == 0 else (waveWidth * kernel["MIWaveGroup"][0])
+    dividedForWaveId = waveIdDivisor(kernel, tile01, waveWidth)
     vectorWidth = kernel["VectorWidth%s" % tc]
     # MX scale LDS tile-stride, as in LraTileAssignmentCode
     if kernel.get("MXScaleFormat", "NoSwizzle") in ("InMemorySwizzle", "HostPreSwizzle"):
@@ -289,7 +308,7 @@ class LraTileAssignmentTransposedMFMA(LraTileAssignment):
         else:
             dividedForBlkId  = (kernel["MatrixInstN"] * kernel["MatrixInstBN"]) if (tile01 == 0) else kernel["MatrixInstN"]
 
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
+        dividedForWaveId = waveIdDivisor(kernel, tile01, waveWidth)
         vectorWidth      = 1 if tP["enableLDSTr"] else kernel["VectorWidth%s"%tc]
         maxKId = waveWidth // ((matrixInstT if (tile01 == 0) else kernel["MatrixInstN"]) * kernel["MatrixInstB"])
         writer.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(dividendForKId=dividendForKId, \
@@ -374,6 +393,25 @@ class LraTileAssignmentTransposedMFMAFP32C(LraTileAssignmentTransposedMFMA):
                   "DataType": DataType("c")
               }}
 
+
+class LraTileAssignmentTransposedMFMAF16C(LraTileAssignmentTransposedMFMA):
+    # The packed complex element is a dword.  The f16 LDS-transpose layout
+    # assumes two real elements per dword and cannot be used for it.
+    kernel = {"EnableMatrixInstruction": True,
+              "DirectToVgprA": False,
+              "DirectToVgprB": False,
+              "ProblemType": {"DataType": DataType("CH")}}
+
+    def __call__(self, writer, kernel, tP):
+        return LraTileAssignmentMFMA()(writer, kernel, tP)
+
+
+class LraTileAssignmentTransposedMFMABF16C(LraTileAssignmentTransposedMFMAF16C):
+    kernel = {"EnableMatrixInstruction": True,
+              "DirectToVgprA": False,
+              "DirectToVgprB": False,
+              "ProblemType": {"DataType": DataType("CBF")}}
+
 class LraTileAssignmentTransposedMFMAFP16(LraTileAssignmentTransposedMFMA):
     kernel = {"EnableMatrixInstruction": True,
               "DirectToVgprA": False,
@@ -398,6 +436,57 @@ class LraTileAssignmentTransposedMFMAB8(LraTileAssignmentTransposedMFMA):
     NUM_CONT_READ_ELEMENTS = 4
     NUM_READ_ELEMENT_PER_THREAD = 8
     NUM_UNROLLED_STRIDE_ELEMENTS = 16
+
+    @classmethod
+    def widerMetadataIterBytes(cls, state):
+        """
+        Unpadded LDS byte distance between two metadata unroll iterations, as seen by the
+        widerLDSTrMetadata lane shift in __call__ below, or 0 when the geometry has no shift.
+
+        Shared with Solution.assignDerivedParameters so the gate there and the code emitted
+        here are derived from one formula instead of two copies that can drift.
+        """
+        tile01 = 1 if state["ProblemType"]["Sparse"] == 2 else 0
+        ldsPad = state["LdsPadMetadata"] if state["LdsBlockSizePerPadMetadata"] == 0 else 0
+        strideUnroll = state["MacroTile%u" % tile01] + ldsPad
+        # metadata is byte sized, so MIInputPerThreadMetadata is already a byte count
+        multiplyBy = 1 if state["MIInputPerThreadMetadata"] // 4 == 2 else 2
+        strideK = cls.NUM_UNROLLED_STRIDE_ELEMENTS // cls.NUM_READ_ELEMENT_PER_THREAD \
+                  * cls.NUM_CONT_READ_ELEMENTS * multiplyBy
+        if strideK <= 0 or state["WavefrontSize"] < strideK:
+            return 0
+        return (state["WavefrontSize"] // strideK) * cls.NUM_CONT_READ_ELEMENTS * strideUnroll
+
+    @classmethod
+    def widerMetadataPadFits(cls, state):
+        """
+        Whether the widerLDSTrMetadata lane shift survives the LDS padding.
+
+        The shift goes into the UNPADDED lane offset and the padding is applied to that sum,
+        while LocalRead pads each instruction offset on its own
+        (`offset_val += (offset_val // B) * P * bpeDS`) and the hardware adds the two. So
+        shifting a lane by one unroll iteration only lands on that iteration's real address
+        when
+            pad(lane + iterBytes) + pad(inst) == pad(lane) + pad(inst + iterBytes)
+        which, for pad(x) = x + (x // B) * P, holds over every lane and instruction offset
+        iff B divides iterBytes.
+
+        An auto-resolved block always does, and not by coincidence: calcMetadataLdsBlockSizePerPad
+        sends -1 to get_metadata_mt_config, whose candidates are filtered by
+        `incBytes % b == 0`, and metadata's incBytes (incDivisor=8) is
+        MacroTileMetadata * MatrixInstK // 8 -- the same quantity widerMetadataIterBytes
+        returns at MatrixInstK == 64, and a divisor of it below that.
+
+        A hand-written block carries no such guarantee, which is why this is checked rather
+        than asserted. LdsBlockSizePerPadMetadata is a benchmark parameter (ValidParameters
+        allows 64..2048), calcMetadataLdsBlockSizePerPad passes anything but -1 through
+        untouched, and the solverValidBlocks pass that would catch a bad hand-written block
+        covers A and B only -- see its "A and B only: metadata has a formula of its own".
+        """
+        if not state["LdsBlockSizePerPadMetadata"] or not state["LdsPadMetadata"]:
+            return True
+        iterBytes = cls.widerMetadataIterBytes(state)
+        return iterBytes != 0 and iterBytes % state["LdsBlockSizePerPadMetadata"] == 0
 
     def __call__(self, writer, kernel, tP):
         if not tP["enableLDSTr"]:
@@ -441,7 +530,7 @@ class LraTileAssignmentTransposedMFMAB8(LraTileAssignmentTransposedMFMA):
         else:
             dividedForBlkId  = (kernel["MatrixInstN"] * kernel["MatrixInstBN"]) if (tile01 == 0) else kernel["MatrixInstN"]
 
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
+        dividedForWaveId = waveIdDivisor(kernel, tile01, waveWidth)
         vectorWidth      = 1 if tP["enableLDSTr"] else kernel["VectorWidth%s"%tc]
         maxKId = waveWidth // ((matrixInstT if (tile01 == 0) else kernel["MatrixInstN"]) * kernel["MatrixInstB"])
         writer.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(dividendForKId=dividendForKId, \
@@ -486,6 +575,31 @@ class LraTileAssignmentTransposedMFMAB8(LraTileAssignmentTransposedMFMA):
                 module.add(vectorStaticDivide(mReg, kReg, strideK , tmpSgprInfo, f"5. blockOffset = wtId / strideK({strideK})"))
 
                 module.add(vectorStaticMultiplyAdd(vgpr(kReg), vgpr(mReg), self.NUM_CONT_READ_ELEMENTS, vgpr(sReg), tmpSgprInfo,f"5.3 kOffset = kOffset + blockOffset * {self.NUM_CONT_READ_ELEMENTS}"))
+                if kernel.get("widerLDSTrMetadata", 0):
+                    # This is the "wider local read" the TODO above asks for.
+                    #
+                    # ds_load_tr8_b64 returns 2 VGPRs. The transpose builds the LOW VGPR of all
+                    # lanes out of source lanes t0-t7 / t16-t23, and the HIGH VGPR out of source
+                    # lanes t8-t15 / t24-t31. With multiplyBy == 2 those two lane groups address
+                    # the same k rows, so the high VGPR is a bit-for-bit duplicate of the low one
+                    # and carries nothing -- that is why forwarding it to the next unroll
+                    # iteration silently produces the previous iteration's metadata.
+                    #
+                    # Shift exactly the lane groups that feed the high VGPR forward by one unroll
+                    # iteration. The low VGPR is untouched (same source lanes, same addresses), so
+                    # the LDS write layout and every non-wider code path stay as they are, and the
+                    # high VGPR now holds the next iteration's metadata.
+                    iterKRows = (waveWidth // strideK) * self.NUM_CONT_READ_ELEMENTS
+                    # Solution turns widerLDSTrMetadata off when the LDS padding does not divide
+                    # an unroll iteration (see widerMetadataPadFits), so this cannot normally
+                    # fire. Keep it as an assertion: a silent mismatch here corrupts only tiles
+                    # the small validation sizes never read.
+                    assert self.widerMetadataPadFits(kernel), \
+                        "widerLDSTrMetadata: LdsBlockSizePerPadMetadata does not divide one unroll iteration"
+                    module.add(vectorStaticRemainder(dummy, mReg, dividendReg, waveWidth, tmpVgprRes, tmpSgprInfo, "wider: wtId = tid % wavelen"))
+                    module.add(vectorStaticDivide(mReg, mReg, self.NUM_READ_ELEMENT_PER_THREAD, tmpSgprInfo, f"wider: hiHalf = wtId // {self.NUM_READ_ELEMENT_PER_THREAD}"))
+                    module.add(vectorStaticRemainder(dummy, mReg, mReg, 2, tmpVgprRes, tmpSgprInfo, "wider: hiHalf %= 2 (lanes feeding the high VGPR)"))
+                    module.add(vectorStaticMultiplyAdd(vgpr(kReg), vgpr(mReg), iterKRows, vgpr(kReg), tmpSgprInfo, f"wider: high-VGPR lanes read the next unroll iter (+{iterKRows} k rows)"))
                 module.add(vectorStaticMultiply(vgpr(kReg), vgpr(kReg), strideUnroll, tmpSgprInfo, f"6.1 lrOffset = kOffset * strideUnroll({strideUnroll})"))
                 module.add(VAddU32(vgpr(tReg), vgpr(tReg), vgpr(kReg), "6.2 lrOffset = lrOffset + tileOffset"))
             else:
@@ -662,7 +776,7 @@ class LraTileAssignmentTransposedMFMAF4(LraTileAssignmentTransposedMFMA):
             dividedForBlkId  = matrixInstTO if (tile01 == 0) else (matrixInstTO * kernel["MatrixInstBM"])
         else:
             dividedForBlkId  = (matrixInstTO * kernel["MatrixInstBN"]) if (tile01 == 0) else matrixInstTO
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
+        dividedForWaveId = waveIdDivisor(kernel, tile01, waveWidth)
         vectorWidth      = kernel["VectorWidth%s"%tc]
         maxKId = waveWidth // (matrixInstTO * kernel["MatrixInstB"])
         writer.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(dividendForKId=dividendForKId, \
@@ -762,7 +876,7 @@ class LraTileAssignmentTransposedMFMAF6(LraTileAssignmentTransposedMFMA):
             dividedForBlkId  = kernel["MatrixInstM"] if (tile01 == 0) else (kernel["MatrixInstM"] * kernel["MatrixInstBM"])
         else:
             dividedForBlkId  = (kernel["MatrixInstN"] * kernel["MatrixInstBN"]) if (tile01 == 0) else kernel["MatrixInstN"]
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
+        dividedForWaveId = waveIdDivisor(kernel, tile01, waveWidth)
         vectorWidth      = kernel["VectorWidth%s"%tc]
         maxKId = waveWidth // ((kernel["MatrixInstM"] if (tile01 == 0) else kernel["MatrixInstN"]) * kernel["MatrixInstB"])
         writer.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(dividendForKId=dividendForKId, \
@@ -825,6 +939,20 @@ class LraTileAssignmentTransposedMFMAB6(LraTileAssignmentTransposedMFMAF6):
         "HasLDSTrB96B6": True
     }
 
+class LraTileAssignmentMFMAF64(LraTileAssignment):
+    kernel = {"EnableMatrixInstruction": True,
+              "DirectToVgprA": False,
+              "DirectToVgprB": False,
+              "ProblemType": {
+                  "DataType": DataType("d")
+              }}
+    asmCaps = {
+        "HasLDSTrB128B16": True
+    }
+
+    def __call__(self, writer, kernel, tP):
+        return LraTileAssignmentMFMA()(writer, kernel, tP)
+
 class LraTileAssignmentMFMA(LraTileAssignment):
     kernel = {"EnableMatrixInstruction": True, }
     asmCaps = {
@@ -881,11 +1009,17 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         #     hiOffset path below explicitly places the partner block into the upper half-wave.
         tileSpan = LocalRead.find(writer).getMxsTileSpanInfo(kernel, tc, tile01, writer.states.asmCaps) is not None
         tileSpanWaveSplit = tileSpan and (kernel["MIWaveGroup"][tile01] > 1)
+        rotateTag = "B-rotate" if tc == "MXSB" else "A-rotate"
+        rotateGroupsMXS = mxsRotateGroups(kernel, tc) if mxsRotated(kernel, tc) else 0
+        tileSpanRotateHi = tileSpan and not tileSpanWaveSplit and rotateGroupsMXS > 1
 
         waveWidth        = writer.states.kernel["WavefrontSize"]
 
         noUnrollOffset = writer.states.asmCaps["HasWMMA_V1"] or ("MXS" in tc)
-        isgfx950 = kernel["ISA"][:2] == (9, 5)
+        # gfx950's unpacked/per-element MFMA local-read tile layout drives the workarounds below
+        # (unroll offset kept, fp4 input-per-thread bumped, MX unpacked path). Distinct behavior
+        # from HasUnpackedMXScale, so it has its own cap even though both key on gfx950 today.
+        isgfx950 = writer.states.archCaps["HasUnpackedMFMALocalRead"]
         isgfx950mx = isgfx950 and ("MXS" in tc)
         # workaround for gfx950
         # force noUnrollOffset=False for MX
@@ -895,6 +1029,11 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         lrvw             = kernel["LocalReadVectorWidthMXS"] if ("MXS" in tc) else kernel[f"LocalReadVectorWidth{tc}"]
         inputPerThread   = local_read_input_per_thread(
             lrvw, kernel["MIInputPerThread%s"%tc], writer.states.inTailLoop)
+        if kernel["ProblemType"]["DataType"].isLowPrecisionComplex() and tc in ("A", "B"):
+            # Each packed dword contributes one value to each real WMMA plane.
+            # The two K groups of lanes must start MIInputPerThread complex
+            # elements apart, even when the DS instruction reads fewer at once.
+            inputPerThread = kernel["MIInputPerThread%s" % tc]
         # workaround for gfx950 + fp4
         # use MIInputPerThread if lrvw < MIInputPerThread
         if isgfx950 and tP["bpeDS"] == 0.5 and lrvw < kernel["MIInputPerThread%s"%tc]:
@@ -914,8 +1053,9 @@ class LraTileAssignmentMFMA(LraTileAssignment):
             dividedForBlkId  = matrixInstTO if (tile01 == 0) else (matrixInstTO * kernel["MatrixInstBM"])
         else:
             dividedForBlkId  = (matrixInstTO * kernel["MatrixInstBN"]) if (tile01 == 0) else matrixInstTO
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
-        contiguousA = kernel.get("_WaveTileContiguousA", False) and tc in ("A", "MXSA")
+        dividedForWaveId = waveIdDivisor(kernel, tile01, waveWidth)
+        contiguousKey = _CONTIGUOUS_KEY_BY_TENSOR.get(tc)
+        contiguous = bool(contiguousKey and kernel.get(contiguousKey, False))
         vectorWidth      = 1 if enableLDSTr else kernel["VectorWidth%s"%tc]
         if isDTVAB:
             if tP["tlu"]:
@@ -991,7 +1131,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         else:
            strideWave = matrixInstT * num1DBlocks * strideTile * vectorWidth
 
-        if contiguousA:
+        if contiguous:
             # Wave ownership is independent of the row width within each lane.
             strideWave = matrixInstT * num1DBlocks * strideTile * kernel["MIWaveTile"][tile01]
 
@@ -1002,13 +1142,13 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         segILWaveSpansComp = False
         # Active tensor only: the baseline tensor keeps its normal wave stride.
         # [2,2] interleaves both; bcontig ([4,1]) sets bBaseline on B; the [1,4] mirror sets aBaseline on A.
-        _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
-        segILActive = kernel.get("LDSSegmentInterleave") == 1 and (
+        _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
+        segILActive = kernel.get("LDSSegmentInterleave") in (1, 2) and (
                 (tc == "A" and not _segOff.get("aBaseline", False)) or
                 (tc == "B" and not _segOff.get("bBaseline", False)))
         if segILActive:
             _compCols  = kernel["MacroTile%u" % tile01] // segNumComponents(kernel)
-            segILWaveSpansComp = contiguousA or wave_tile_span(kernel, tc, vectorWidth) >= _compCols
+            segILWaveSpansComp = contiguous or wave_tile_span(kernel, tc, vectorWidth) >= _compCols
             # portSplitA (VWA==WaveTileA/2): the A0->A1 segment jump is carried on the wave stride, so force it on.
             if tc == "A" and _segOff.get("portSplitA", False):
                 segILWaveSpansComp = True
@@ -1078,7 +1218,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                                          "1. K1 offset: lrK1Offset = k1Idx * mStride(%u)" % (strideK1)))
 
             else:
-              if not tileSpan or tileSpanWaveSplit:
+              if not tileSpan or tileSpanWaveSplit or tileSpanRotateHi:
                 # Base layout and TileSpan wave-split both wrap nIdx at MI. In the wave-split case
                 # the lower/upper half-wave share nIdx and the upper half-wave grabs the partner
                 # block via the hi offset added after the wave offset below.
@@ -1089,16 +1229,16 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                 # so lanes 0..MI-1 vs MI..2MI-1 already carry block 2g / partner 2g+1 in the
                 # lower/upper half-wave of a single ds_load; no hi offset needed.
                 module.addComment0("N offset: nIdx = wtid")
-                if tc == "MXSB" and kernel.get("LDSSegmentBRotate"):
+                if mxsRotated(kernel, tc):
                     assert matrixInstTO * 2 == waveWidth and num1DBlocks == 1
                     module.add(vectorStaticDivide(dummy, dividendReg, waveWidth, tmpVgprRes, \
-                        "8. (B-rotate) wave id = tid / wavelength(%u)" % waveWidth))
+                        "8. (%s) wave id = tid / wavelength(%u)" % (rotateTag, waveWidth)))
                     module.add(VAndB32(dst=vgpr(dummy), src0=1, src1=vgpr(dummy), \
-                        comment="8. (B-rotate) pair = wave id & 1"))
+                        comment="8. (%s) pair = wave id & 1" % rotateTag))
                     module.add(vectorStaticMultiply(vgpr(dummy), vgpr(dummy), matrixInstTO, tmpSgprInfo, \
-                        "8. (B-rotate) pair * MI_dim(%u)" % matrixInstTO))
+                        "8. (%s) pair * MI_dim(%u)" % (rotateTag, matrixInstTO)))
                     module.add(VXorB32(dst=vgpr(tReg), src0=vgpr(dummy), src1=vgpr(tReg), \
-                        comment="8. (B-rotate) nIdx ^= pair * MI: swap half-waves for pair 1"))
+                        comment="8. (%s) nIdx ^= pair * MI: swap half-waves for pair 1" % rotateTag))
 
             applyVWCalcEarly = perpStride > 1 and kernel["ProblemType"]["TLU%s"%tc] == 0 and kernel["ProblemType"]["DataType"].numBytes() != 2
             if applyVWCalcEarly:
@@ -1182,7 +1322,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                     "7. wave offset in N dimen: wtid = tid / dividedForWaveId(%u)" % dividedForWaveId))
                 module.add(vectorStaticRemainder(dummy, dummy, dummy, num1DWaves, tmpVgprRes, tmpSgprInfo, \
                     "7. wave offset in M dimen: wtid0 = wtid / num1DWaves(%u)" % num1DWaves))
-                _segPacked = kernel.get("LDSSegmentInterleave") == 1 \
+                _segPacked = kernel.get("LDSSegmentInterleave") in (1, 2) \
                     and kernel["LDSSegInterleaveOffsets"].get("footprintPacked") and segILActive
                 _segWavesPerComp = (num1DWaves // segNumComponents(kernel)) if _segPacked else 1
                 # [1,4] B-rotate picks B's component by vIdx in LocalRead, so no wave-pair jump here.
@@ -1229,28 +1369,43 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                     # both blocks (lower/upper half-wave), which the WMMA then selects between
                     # via matrix_{a,b}_scale. hiOffset = full tile-half span in bytes.
                     hiOffset = matrixInstT * num1DBlocks * num1DWaves * vectorWidth * strideTile
-                    if contiguousA:
+                    if contiguous:
                         hiOffset = matrixInstT * vectorWidth * strideTile
-                    if tc == "MXSB" and mxsbRotateGroups(kernel) > 1:
-                        hiOffset *= mxsbRotateGroups(kernel)
+                    if rotateGroupsMXS > 1:
+                        hiOffset *= rotateGroupsMXS
                     # axis-neutral: tile01==0 -> M axis (MXSA), tile01==1 -> N axis (MXSB)
                     tileDim = "M" if tile01 == 0 else "N"
                     module.add(vectorStaticDivide(dummy, dividendReg, matrixInstTO, tmpVgprRes, \
                         "8. (TileSpan wave-split) hiSel = tid / MI_dim(%u)" % matrixInstTO))
-                    if tc == "MXSB" and kernel.get("LDSSegmentBRotate"):
+                    if mxsRotated(kernel, tc):
                         # B-rotate: SIMD pair 1 reads B vIdx v from rot(v) = (v + G) mod 2G, and group g
                         # holds vectors g / g + G (mxsbRotateGroups). Its scales must follow: flip the
                         # half-wave select so lanes 0..MI-1 load the partner block and MI..2MI-1 the base block.
                         pairReg = writer.vgprPool.checkOut(1, tag="bRotatePair")
                         module.add(vectorStaticDivide(pairReg, dividendReg, waveWidth, tmpVgprRes, \
-                            "8. (B-rotate) wave id = tid / wavelength(%u)" % waveWidth))
+                            "8. (%s) wave id = tid / wavelength(%u)" % (rotateTag, waveWidth)))
                         module.add(VXorB32(dst=vgpr(dummy), src0=vgpr(pairReg), src1=vgpr(dummy), \
-                            comment="8. (B-rotate) hiSel ^= wave id (pair = wave id & 1)"))
+                            comment="8. (%s) hiSel ^= wave id (pair = wave id & 1)" % rotateTag))
                         writer.vgprPool.checkIn(pairReg)
                     module.add(VAndB32(dst=vgpr(dummy), src0=1, src1=vgpr(dummy), \
                         comment="8. (TileSpan wave-split) hi = (tid / MI_dim) & 1  (lower/upper half-wave)"))
                     module.add(vectorStaticMultiplyAdd(vgpr(tReg), vgpr(dummy), hiOffset, vgpr(tReg), tmpSgprInfo, \
                         "8. (TileSpan wave-split) wave offset in %s dimen: wOffset += hi * hiOffset(%u); upper half-wave grabs partner block" % (tileDim, hiOffset)))
+            if tileSpanRotateHi:
+                hiOffset = matrixInstT * num1DBlocks * vectorWidth * strideTile * rotateGroupsMXS
+                tileDim = "M" if tile01 == 0 else "N"
+                module.add(vectorStaticDivide(dummy, dividendReg, matrixInstTO, tmpVgprRes, \
+                    "8. (%s) hiSel = tid / MI_dim(%u)" % (rotateTag, matrixInstTO)))
+                pairReg = writer.vgprPool.checkOut(1, tag="mxsRotatePair")
+                module.add(vectorStaticDivide(pairReg, dividendReg, waveWidth, tmpVgprRes, \
+                    "8. (%s) wave id = tid / wavelength(%u)" % (rotateTag, waveWidth)))
+                module.add(VXorB32(dst=vgpr(dummy), src0=vgpr(pairReg), src1=vgpr(dummy), \
+                    comment="8. (%s) hiSel ^= wave id (pair = wave id & 1)" % rotateTag))
+                writer.vgprPool.checkIn(pairReg)
+                module.add(VAndB32(dst=vgpr(dummy), src0=1, src1=vgpr(dummy), \
+                    comment="8. (%s) hi = hiSel & 1" % rotateTag))
+                module.add(vectorStaticMultiplyAdd(vgpr(tReg), vgpr(dummy), hiOffset, vgpr(tReg), tmpSgprInfo, \
+                    "8. (%s) %s offset += hi * G * MI * VW * stride(%u): group g holds vIdx g / g + G" % (rotateTag, tileDim, hiOffset)))
             if perpBlockSize > 0:
                writer.vgprPool.checkIn(rotVgpr)
 

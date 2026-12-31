@@ -1757,7 +1757,7 @@ void CastTensor(const Handle& handle,
 
             if(dstDesc_flat.GetType() == miopenBFloat16)
             {
-                parms += " -DMIOPEN_USE_RNE_BFLOAT16=1";
+                parms += " -DMIOPEN_USE_RNE_BFLOAT16=" + std::to_string(MIOPEN_USE_RNE_BFLOAT16);
             }
 
             kernel = handle.AddKernel(kernel_name,

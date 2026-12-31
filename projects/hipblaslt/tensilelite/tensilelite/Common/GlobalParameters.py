@@ -433,6 +433,8 @@ globalParameters["EmitMainloopTraceMarker"] = False
 
 # Emit the CU-occupancy probe in StreamK hybrid-assignment kernels.
 globalParameters["EmitOccupancyProbe"] = False
+# Build the WmmaHiPrec FlipNegate and DoubleStep libraries that serve FAST_ACCUM 0 (create-library only)
+globalParameters["FastAccumVariants"] = True
 
 globalParameters["RocProfCounter"] = None # No rocprof counter
 
@@ -482,6 +484,10 @@ globalParameters["StinkyTofuTimePasses"] = False
 # e.g. {WmmaBatchSize: 2}. Keys are StinkyAsmModule::ModuleOptions names;
 # see stinkytofu docs/user/scheduler-tuning-parameters.md.
 globalParameters["StinkyTofuModuleOptions"] = {}
+
+# Whether forks whose derived states agree on what tier 0 reads (expand.TIER0_INPUTS) share one
+# LoopModelAutoSelect ranking.  False ranks every fork on its own, to check that list.
+globalParameters["LoopModelAutoSelectShare"] = True
 
 # Directory for StinkyTofu per-kernel instruction-cost output files (empty = disabled).
 # When set, each kernel's StinkyTofu module writes its cost file here via
@@ -573,6 +579,9 @@ defaultInternalSupportParams = {
     # takes the pure-gemm store pass without loading the epilogue kernargs. The host
     # sets the bit for single calls only. Derived in Solution.py.
     "SupportPureGemmArgBit": False,
+    # Grouped kernel can read the native argument block (Common/GroupedNativeArgs.py)
+    # instead of packed records. Derived in Solution.py.
+    "SupportGroupedNativeArgs": False,
     # Use GG as G's backend
     "UseUniversalArgs": True,
     "UseSFC": False,
@@ -677,6 +686,7 @@ defaultBenchmarkCommonParameters = [
     {"LDSSegmentInterleave": [0]},
     {"LDSSegmentBRotate": [0]},
     {"MXScaleVgprInterleaveExtraVgpr": [False]},
+    {"LDSSegmentARotate": [0]},
     {"DepthU": [-1]},
     {"NonTemporalE": [0]},
     {"NonTemporalGate": [-1]},
@@ -737,6 +747,7 @@ defaultBenchmarkCommonParameters = [
     {"WorkGroupReduction": [False]},
     {"ConvertAfterDS": [False]},
     {"ForceDisableShadowInit": [False]},
+    {"WmmaHiPrec": [0]},
     {"InitCIterWmma": [-1]},
     {"LDSTrInst": [False]},
     {"WaveSplitK": [ False ]},
@@ -745,6 +756,7 @@ defaultBenchmarkCommonParameters = [
     {"ReuseAcrossPersistent": [0]},
     {"UseCustomMainLoopSchedule": [-1]},
     {"UseLoopModel": [False]},
+    {"LoopModelAutoSelect": [0]},
     {"WmmaInnerOrder": [-1]},
     {"WmmaOuterOrder": [-1]},
     {"WmmaFactorM": [-1]},
@@ -767,8 +779,8 @@ defaultBenchmarkCommonParameters = [
     {"UsePLRPack": [0]},
     {"TDMInst": [0]},
     {"TDMSplit": [False]},
-    {"TDMSplitA": [0]},
-    {"TDMSplitB": [0]},
+    {"TDMSplitA": [-1]},
+    {"TDMSplitB": [-1]},
     {"TDMLoadWaveSync": [False]},
     {"TDMStoreInst": [False]},
     {"MXScaleFormat": ["Auto"]},
