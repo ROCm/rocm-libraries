@@ -69,6 +69,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 
 ### Resolved issues
 
+- HIP `rppt_histogram_equalize` now gives correct results for partial ROIs and for image widths that are not a multiple of 8, and no longer converts the caller's LTRB ROI buffer to XYWH in place or allocates GPU memory during the call.
 - `rppt_normalize` computes correct results for every axis mask, data type and layout pair it accepts, on both backends.
 - `rppt_concat` no longer rejects operands whose lengths differ along a concat axis other than the last.
 - HOST `rppt_slice` no longer writes past the destination buffer for planar data, and HIP `rppt_slice` no longer writes past the end of rows in a dense destination.

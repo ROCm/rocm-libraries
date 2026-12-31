@@ -59,6 +59,15 @@ RPP_FORCE_INLINE void static_for(const Fn& fn) {
     static_for(fn, std::make_integer_sequence<int, N>{});
 }
 
+// Nearest integer, ties to even.
+RPP_HOST_DEVICE inline float wrint(float x) {
+    return rintf(x);
+}
+// p[i], i truncated to an index.
+RPP_HOST_DEVICE inline float load_at(const float* p, float i) {
+    return p[static_cast<int>(i)];
+}
+
 RPP_HOST_DEVICE inline float wmin(float a, float b) {
     return a < b ? a : b;
 }

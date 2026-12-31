@@ -379,9 +379,8 @@ RppStatus rppt_histogram_equalize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPt
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return histogram_equalize_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return histogram_equalize_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                      roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_histogram_equalize_tensor(

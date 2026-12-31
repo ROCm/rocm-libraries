@@ -48,16 +48,6 @@ inline constexpr const char* kSkipList[] = {
     // ---- known kernel defects ---------------------------------------------------
     "Audio_Arithmetic/ToDecibelsTest.Correctness/HIP_*_ref0_2d",
     "Audio_Spectrogram/SpectrogramTest.Correctness/HIP_*_NFT_*",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_PartialRoi_*",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_PartialRoi_*",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3toPLN3_PartialRoi_*",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3toPKD3_PartialRoi_*",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_FullRoi_2x36x55",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_FullRoi_2x36x55",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3toPLN3_FullRoi_2x36x55",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3toPKD3_FullRoi_2x36x55",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_FullRoi_1x45x13",
-    "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_FullRoi_1x45x13",
 };
 
 // GTest filter glob: '*' matches any run of characters, '?' matches one.

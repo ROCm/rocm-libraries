@@ -92,6 +92,9 @@ inline vfloat8 wmin(vfloat8 a, float b) {
 inline vfloat8 wmax(vfloat8 a, float b) {
     return {_mm256_max_ps(a.v, _mm256_set1_ps(b))};
 }
+inline vfloat8 wrint(vfloat8 x) {
+    return {_mm256_round_ps(x.v, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC)};
+}
 inline vfloat8 wfloor(vfloat8 x) {
     return {_mm256_floor_ps(x.v)};
 }

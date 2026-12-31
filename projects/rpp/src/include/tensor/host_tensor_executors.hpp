@@ -299,8 +299,7 @@ RppStatus solarize_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rpp
 
 RppStatus histogram_equalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
                                          RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle);
+                                         RpptRoiType roiType, rpp::Handle& handle);
 
 /**************************************** DATA EXCHANGE OPERATIONS
  * ****************************************/
