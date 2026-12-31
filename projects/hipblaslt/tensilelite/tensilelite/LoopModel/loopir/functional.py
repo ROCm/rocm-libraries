@@ -938,7 +938,11 @@ def _schedule_runs(
         tuple[Movement | Compute, ...] | None,
     ],
 ) -> Program:
-    """Materialize and schedule finite runs; ``None`` preserves an unchanged run."""
+    """Materialize and schedule finite runs; ``None`` preserves an unchanged run.
+
+    A selected unit that binds a runtime trip (a drain's ``Let iter = T - 2``) is not itself a
+    finite run, but its body is one, so it is entered rather than kept whole.
+    """
 
     if not callable(selector) or not callable(schedule):
         raise IRTypeError("_schedule_runs expects callable selector and schedule")
@@ -964,8 +968,16 @@ def _schedule_runs(
                 result = True if found else None
         return result
 
-    def selected_unit(node):
-        return selection_status(node) is True
+    def binds_runtime_trip(node, bindings):
+        bounds = (node.value,) if isinstance(node, Let) \
+            else (node.lo, node.hi) if isinstance(node, Loop) else ()
+        return any(
+            bound.substitute(bindings).constant_value is None
+            for bound in bounds)
+
+    def selected_unit(node, bindings):
+        return selection_status(node) is True \
+            and not binds_runtime_trip(node, bindings)
 
     def edit_body(body, active_region=None, bindings=None):
         bindings = dict(bindings or {})
@@ -976,7 +988,7 @@ def _schedule_runs(
                 current_region = node.tag
                 rebuilt.append(node)
                 continue
-            if selected_unit(node):
+            if selected_unit(node, bindings):
                 rebuilt.append(node)
                 continue
             if isinstance(node, Let):
@@ -1000,12 +1012,12 @@ def _schedule_runs(
         output = []
         index = 0
         while index < len(body):
-            if not selected_unit(body[index]):
+            if not selected_unit(body[index], bindings):
                 output.append(body[index])
                 index += 1
                 continue
             stop = index
-            while stop < len(body) and selected_unit(body[stop]):
+            while stop < len(body) and selected_unit(body[stop], bindings):
                 stop += 1
             try:
                 materialized = _materialize_finite_units(
