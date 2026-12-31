@@ -278,6 +278,10 @@ namespace TensileLite
         int                     globalAccumulation                     = 0;
         int16_t                 globalSplitU                           = 0;
         bool                    globalSplitUCoalesced                  = false;
+        // The FAST_ACCUM variant of the library this solution belongs to, -1 when its
+        // problem type has none. A launch by solution index checks it, because that
+        // path evaluates no predicate.
+        int                     wmmaHighPrecisionVariant               = -1;
         size_t                  globalSplitUPGR                        = 0;
         bool                    globalSplitUWorkGroupMappingRoundRobin = false;
         size_t                  grvwA                                  = 1;

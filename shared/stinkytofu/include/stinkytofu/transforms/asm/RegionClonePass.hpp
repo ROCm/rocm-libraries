@@ -10,7 +10,11 @@
 #include "stinkytofu/pipeline/CloneSpec.hpp"
 
 namespace stinkytofu {
+class Function;
 class Pass;
+
+/// Look up the numeric SGPR index bound to `sgprHiPrecParity` via `.set`, or -1 if absent.
+STINKYTOFU_EXPORT int findHiPrecParitySgpr(Function& func);
 
 /// Generic region-clone pass.
 ///
@@ -31,6 +35,11 @@ class Pass;
 /// PreservedAnalyses::none(); a CFGBuilder pass should run after.
 ///
 /// Empty cloneList -> no-op.
-STINKYTOFU_EXPORT std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList);
+/// When running on a region-extracted Function (where `.set` directives live
+/// in the outer entry Function), pass `hiPrecParitySgpr` from
+/// `findHiPrecParitySgpr(*module.getEntryFunction())`.
+STINKYTOFU_EXPORT std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList,
+                                                              int hiPrecParitySgpr = -1,
+                                                              int hiPrecHoistXors = 0);
 
 }  // namespace stinkytofu

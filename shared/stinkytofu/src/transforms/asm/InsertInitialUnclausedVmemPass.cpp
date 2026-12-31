@@ -51,21 +51,23 @@ class InsertInitialUnclausedVmemPass : public Pass {
     PreservedAnalyses run(Function& func, PassContext& passCtx, AnalysisManager& /*AM*/) override {
         const auto arch = passCtx.getGemmTileConfig().arch;
 
-        // gfx1250-only. The pass is wired into the gfx1250 pipeline, but it is
-        // also registered in stinkytofu-opt where it can be invoked with any
-        // --arch. No-op on other architectures so it never emits
-        // gfx1250-specific opcodes on a target that lacks them.
-        if (arch != std::array<int, 3>{12, 5, 0}) return preserveCFGAnalyses();
+        // gfx12.5 only (gfx1250, gfx1250v0, gfx1251): they share the pipeline that
+        // wires this pass in, and the same hardware entrypoint. The pass is also
+        // registered in stinkytofu-opt where it can be invoked with any --arch.
+        // No-op on other architectures so it never emits gfx12.5-specific
+        // opcodes on a target that lacks them.
+        if (!isGfx125(static_cast<uint32_t>(arch[0]), static_cast<uint32_t>(arch[1])))
+            return preserveCFGAnalyses();
 
         const GfxArchID archId = getGfxArchID(arch[0], arch[1], arch[2]);
 
-        // All three opcodes exist on gfx1250; guard defensively so a missing
+        // All three opcodes exist on gfx12.5; guard defensively so a missing
         // descriptor no-ops instead of passing nullptr into create().
         const HwInstDesc* movDesc = getMCIDByUOp(GFX::s_mov_b64, archId);
         const HwInstDesc* prefetchDesc = getMCIDByUOp(GFX::global_prefetch_b8, archId);
         const HwInstDesc* nopDesc = getMCIDByUOp(GFX::v_nop, archId);
         assert(movDesc && prefetchDesc && nopDesc &&
-               "s_mov_b64/global_prefetch_b8/v_nop unavailable on gfx1250");
+               "s_mov_b64/global_prefetch_b8/v_nop unavailable on gfx12.5");
         if (!movDesc || !prefetchDesc || !nopDesc) return preserveCFGAnalyses();
 
         for (BasicBlock& bb : func) {
