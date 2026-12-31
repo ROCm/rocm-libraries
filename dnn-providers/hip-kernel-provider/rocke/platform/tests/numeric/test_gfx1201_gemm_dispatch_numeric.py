@@ -21,6 +21,8 @@ from rocke.tests.engines import available_engines
 from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.universal_gemm import launch_universal_gemm, lower_universal_gemm
 
+pytestmark = pytest.mark.gpu
+
 
 @arch_specific(("gfx1201",), reason="the measured FP16 compv4 palette targets gfx1201")
 @pytest.mark.parametrize(

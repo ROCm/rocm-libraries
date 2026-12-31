@@ -46,6 +46,8 @@ from rocke.tests.engines import available_engines
 from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.universal_gemm import launch_universal_gemm, lower_universal_gemm
 
+pytestmark = pytest.mark.gpu
+
 # (tile_m, tile_n, tile_k, warp_m): with and without B read-ahead, four, two
 # and one waves, the K-128 tiles, and a single K atom per tile.
 _TILES = [

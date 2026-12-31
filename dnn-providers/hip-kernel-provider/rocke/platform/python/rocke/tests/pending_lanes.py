@@ -1572,6 +1572,15 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _OTHER_RUNNERS,
+        "its device cases need gfx1201, which no pull-request runner has",
+        _PLATFORM,
+        "platform/tests/numeric/test_gfx1201_gemm_direct_a_numeric.py",
+        "platform/tests/numeric/test_gfx1201_gemm_dispatch_numeric.py",
+        "platform/tests/numeric/test_gfx1201_wmma_compv4_numeric.py",
+        "platform/tests/numeric/test_gfx1201_wmma_kloop_traits_numeric.py",
+    ),
+    *_waiting(
+        _OTHER_RUNNERS,
         "its device case runs on gfx1151 or gfx1201 only, which no pull-request "
         "runner has",
         _PLATFORM,
