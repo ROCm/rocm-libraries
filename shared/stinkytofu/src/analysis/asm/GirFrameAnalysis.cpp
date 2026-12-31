@@ -1275,6 +1275,41 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     return result;
 }
 
+GirFrameDistances::GirFrameDistances(const GirFrameAnalysis::Result& frames) {
+    for (const auto& [node, successors] : frames.edges)
+        for (const GirFrameNode& successor : successors)
+            incoming[successor].emplace_back(node,
+                                             frames.insideOneGirBlock(node, successor) ? 0 : 1);
+}
+
+GirFrameDistances::Steps GirFrameDistances::to(const std::vector<GirFrameNode>& targets) const {
+    // An edge inside one GIR block costs nothing, so this is a 0-1 BFS: a node may be relaxed
+    // after its visit.
+    Steps best;
+    std::deque<GirFrameNode> work;
+    for (const GirFrameNode& target : targets)
+        if (best.try_emplace(target, 0).second) work.push_back(target);
+    while (!work.empty()) {
+        const GirFrameNode node = std::move(work.front());
+        work.pop_front();
+        const int steps = best.at(node);
+        auto from = incoming.find(node);
+        if (from == incoming.end()) continue;
+        for (const auto& [predecessor, advance] : from->second) {
+            auto [slot, fresh] = best.try_emplace(predecessor, steps + advance);
+            if (!fresh) {
+                if (slot->second <= steps + advance) continue;
+                slot->second = steps + advance;
+            }
+            if (advance == 0)
+                work.push_front(predecessor);
+            else
+                work.push_back(predecessor);
+        }
+    }
+    return best;
+}
+
 namespace {
 
 /// Frame-graph facts every hazard walk shares, numbered once so a walk neither rescans the edge
@@ -1294,8 +1329,10 @@ struct CoverageGraph {
     /// Every node carrying a `(block, frame)`, in the order the edge map first names it.
     std::map<std::pair<const BasicBlock*, GirFrame>, std::vector<uint32_t>> byOccurrence;
     std::map<const BasicBlock*, std::map<const StinkyInstruction*, size_t>> pairWaitIndices;
+    GirFrameDistances distances;
+    std::map<std::pair<const BasicBlock*, GirFrame>, std::vector<int>> consumerSteps;
 
-    explicit CoverageGraph(const GirFrameAnalysis::Result& frames) {
+    explicit CoverageGraph(const GirFrameAnalysis::Result& frames) : distances(frames) {
         std::unordered_map<GirFrameNode, uint32_t, GirFrameNodeHash> ids;
         const auto idOf = [&](const GirFrameNode& node) {
             auto [entry, fresh] = ids.try_emplace(node, static_cast<uint32_t>(nodes.size()));
@@ -1317,6 +1354,22 @@ struct CoverageGraph {
                     {sink, frames.insideOneGirBlock(node, target) ? 0 : 1});
             }
         }
+    }
+
+    /// The steps from each node to the nearest one carrying `(block, frame)`, -1 when it reaches
+    /// none.
+    const std::vector<int>& stepsTo(const BasicBlock* block, const GirFrame& frame) {
+        auto [entry, fresh] = consumerSteps.try_emplace({block, frame});
+        if (!fresh) return entry->second;
+        std::vector<GirFrameNode> targets;
+        if (auto found = byOccurrence.find({block, frame}); found != byOccurrence.end())
+            for (uint32_t node : found->second) targets.push_back(nodes[node]);
+        const GirFrameDistances::Steps steps = distances.to(targets);
+        entry->second.assign(nodes.size(), -1);
+        for (size_t node = 0; node < nodes.size(); ++node)
+            if (auto found = steps.find(nodes[node]); found != steps.end())
+                entry->second[node] = found->second;
+        return entry->second;
     }
 };
 
@@ -1418,6 +1471,8 @@ GirHazardFenceCover coverOfHazard(CoverageGraph& graph, const GirFrameHazard& ha
         }
     };
 
+    const std::vector<int>& toConsumer =
+        graph.stepsTo(hazard.consumer->getParent(), hazard.consumerFrame);
     std::deque<Step> work;
     if (auto producers =
             graph.byOccurrence.find({hazard.producer->getParent(), hazard.producerFrame});
@@ -1468,7 +1523,10 @@ GirHazardFenceCover coverOfHazard(CoverageGraph& graph, const GirFrameHazard& ha
 
         scan(step, std::numeric_limits<size_t>::max(), false);
         for (const CoverageGraph::Successor& successor : graph.successors[step.node]) {
-            if (step.gap + successor.advance > hazard.gap) continue;
+            // A path that cannot be at the consumer by then answers nothing. In an unrolled loop
+            // that is nearly all of them.
+            const int left = toConsumer[successor.node];
+            if (left < 0 || step.gap + successor.advance + left > hazard.gap) continue;
             Step next{
                 step.producerNode, successor.node, 0, step.gap + successor.advance, step.anchor,
                 step.anchorNode,   step.anchorGap};

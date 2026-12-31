@@ -416,6 +416,23 @@ struct STINKYTOFU_EXPORT GirPlanFenceCoverage {
     std::vector<GirHazardFenceCover> byHazard;
 };
 
+/// How near the nodes of a frame graph are to a target, counted in GIR blocks: what a walk asks to
+/// leave out the paths that cannot arrive.
+class STINKYTOFU_EXPORT GirFrameDistances {
+   public:
+    using Steps = std::unordered_map<GirFrameNode, int, GirFrameNodeHash>;
+
+    explicit GirFrameDistances(const GirFrameAnalysis::Result& frames);
+
+    /// The steps from each node to the nearest of \p targets. A node that reaches none has no
+    /// entry.
+    Steps to(const std::vector<GirFrameNode>& targets) const;
+
+   private:
+    std::unordered_map<GirFrameNode, std::vector<std::pair<GirFrameNode, int>>, GirFrameNodeHash>
+        incoming;
+};
+
 STINKYTOFU_EXPORT GirPlanFenceCoverage buildGirPlanFenceCoverage(
     const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
     const std::function<bool(const StinkyInstruction&)>& alsoFences = {});

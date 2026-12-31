@@ -2168,6 +2168,108 @@ TEST(GirFrameAnalysisTest, LoopHeaderDrainsWhenTheShortTripMayEnterTheLoop) {
     EXPECT_EQ(tensorWaitsIn(kernel.loop, kernel.read), (std::vector<int>{0}));
 }
 
+/// A row of tests whose arms rejoin, as in the setup of the next tile's prefetch, leaves no fact a
+/// later branch reads, so a walk passes each test once and not once for every way to come to it.
+TEST(GirFrameAnalysisTest, AWalkForgetsTheBranchFactsNothingReadsAgain) {
+    constexpr int kTests = 12;
+    Function function("row_of_tests");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    StinkyInstruction* copy = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    copy->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, false}}});
+    BasicBlock* at = entry;
+    for (int test = 0; test < kTests; ++test) {
+        const std::string label = "join" + std::to_string(test);
+        BasicBlock* arm = function.createBasicBlock("arm" + std::to_string(test));
+        BasicBlock* join = function.createBasicBlock(label);
+        branchIfEqual(at, /*sgpr=*/20 + test, /*value=*/1, label.c_str());
+        function.addEdge(at, arm);
+        function.addEdge(at, join);
+        function.addEdge(arm, join);
+        at = join;
+    }
+    StinkyInstruction* read = createDsReadB128InBlock(at, GfxArchID::Gfx1250, 0, 20);
+    read->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const waitcnt::GirPlannerWork before = waitcnt::girPlannerWork();
+    insertGirFrameWaits(function, context, analyses);
+    const waitcnt::GirPlannerWork& after = waitcnt::girPlannerWork();
+    EXPECT_GT(after.walks, before.walks);
+    EXPECT_LE(after.walkSteps - before.walkSteps, (after.walks - before.walks) * 6 * kTests);
+}
+
+/// A walk leaves a path that has branched away from the read it looks for: it cannot come back to
+/// it, however much code follows.
+TEST(GirFrameAnalysisTest, AWalkLeavesThePathsThatCannotArrive) {
+    size_t steps[2];
+    for (int tail : {0, 1}) {
+        Function function("read_beside_a_tail");
+        setFunctionArch(function, GfxArchID::Gfx1250);
+        BasicBlock* entry = function.createBasicBlock("entry");
+        StinkyInstruction* copy = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+        copy->addModifier<GirActionData>(GirActionData{
+            0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, false}}});
+        BasicBlock* use = function.createBasicBlock("use");
+        BasicBlock* at = function.createBasicBlock("skip");
+        function.addEdge(entry, use);
+        function.addEdge(entry, at);
+        StinkyInstruction* read = createDsReadB128InBlock(use, GfxArchID::Gfx1250, 0, 20);
+        read->addModifier<GirActionData>(
+            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+        for (int block = 0; block < 40 * tail; ++block) {
+            BasicBlock* next = function.createBasicBlock("tail" + std::to_string(block));
+            function.addEdge(at, next);
+            at = next;
+        }
+        function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+        PassContext context;
+        context.setGemmTileConfig(function.getGemmTileConfig());
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        const size_t before = waitcnt::girPlannerWork().walkSteps;
+        insertGirFrameWaits(function, context, analyses);
+        steps[tail] = waitcnt::girPlannerWork().walkSteps - before;
+    }
+    EXPECT_GT(steps[0], 0u);
+    EXPECT_EQ(steps[1], steps[0]);
+}
+
+/// The distance to a target counts GIR blocks, takes the shortest way, and has no entry for a node
+/// that cannot reach it.
+TEST(GirFrameAnalysisTest, DistancesLeaveOutTheNodesThatCannotReachTheTarget) {
+    Function function("short_trip_skips_loop");
+    const TripleBufferLoop kernel =
+        buildTripleBufferLoop(function, /*entryTests=*/9, /*twoWaves=*/false);
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    std::vector<GirFrameNode> nodes;
+    for (const auto& [node, successors] : frames.edges) nodes.push_back(node);
+
+    const GirFrameDistances distances(frames);
+    size_t reached = 0, missed = 0;
+    for (const GirFrameNode& target : nodes) {
+        if (target.block != kernel.loop) continue;
+        const GirFrameDistances::Steps steps = distances.to({target});
+        for (const GirFrameNode& node : nodes) {
+            const int expected = waitcnt::girFrameDistance(frames, node, target);
+            auto found = steps.find(node);
+            EXPECT_EQ(found == steps.end() ? -1 : found->second, expected);
+            ++(expected < 0 ? missed : reached);
+        }
+    }
+    EXPECT_GT(reached, 0u);
+    EXPECT_GT(missed, 0u);
+}
+
 /// Three guard anchors after the second fill put the path that runs four GIR blocks past the
 /// short trip's, the furthest the walk looks, so the header still waits for one fill only.
 TEST(GirFrameAnalysisTest, LoopHeaderFindsTheSecondFillAtTheDetourBound) {

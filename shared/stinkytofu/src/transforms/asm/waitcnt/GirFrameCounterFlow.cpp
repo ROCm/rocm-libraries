@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -341,6 +342,15 @@ class SpanBlocks {
         for (const auto& [site, _] : sites) plannedAt.insert(site.anchor);
     }
 
+    /// The steps from each node to \p anchor.
+    const GirFrameDistances::Steps& stepsTo(const GirFrameAnalysis::Result& frames,
+                                            const GirFrameNode& anchor) {
+        if (!distances) distances.emplace(frames);
+        auto [entry, fresh] = steps.try_emplace(anchor);
+        if (fresh) entry->second = distances->to({anchor});
+        return entry->second;
+    }
+
     void decide(const DecisionMap& newDecisions, const TailDecisionMap& newTails) {
         decisions = &newDecisions;
         tails = &newTails;
@@ -356,7 +366,93 @@ class SpanBlocks {
         return slot->second;
     }
 
+    /// Drop from \p facts what no path from the start of \p block can read. Two paths apart in
+    /// such a fact alone go on alike, and a walk through a row of branches that rejoin, as the
+    /// setup of the next tile's prefetch is, would double its states at each of them.
+    void keepLive(const GirFrameAnalysis::Result& frames, ScalarBranchFacts& facts,
+                  BasicBlock* block) {
+        if (!factsLiveness) factsLiveness = computeFactsLiveness(frames);
+        const FactsLiveness& live = factsLiveness->at(block);
+        std::erase_if(facts.comparisons, [&](const auto& comparison) {
+            const uint32_t reg = comparison.first.first;
+            return reg < live.compared.size() && !live.compared[reg];
+        });
+        if (live.scc) return;
+        facts.scc.reset();
+        facts.predicate.reset();
+    }
+
    private:
+    /// What a path from a point on can still read of its branch facts: the SGPRs an equality
+    /// compare tests before they are written, and whether a branch reads SCC before it is.
+    struct FactsLiveness {
+        std::bitset<256> compared;
+        bool scc = false;
+        bool operator==(const FactsLiveness&) const = default;
+    };
+    using FactsLivenessByBlock = std::unordered_map<const BasicBlock*, FactsLiveness>;
+
+    /// Backward over the block's instructions, as `ScalarBranchFacts::transfer` reads and drops
+    /// facts. A write it cannot place only keeps more alive.
+    FactsLiveness liveBefore(BasicBlock& block, FactsLiveness live) {
+        const IRBase* terminator = block.getTerminator();
+        const auto* branch = terminator ? dyn_cast<const StinkyInstruction>(terminator) : nullptr;
+        if (branch && (branch->getUnifiedOpcode() == GFX::s_cbranch_scc0 ||
+                       branch->getUnifiedOpcode() == GFX::s_cbranch_scc1))
+            live.scc = true;
+        const std::vector<SpanEvent>& events = (*this)[&block].events;
+        for (auto event = events.rbegin(); event != events.rend(); ++event) {
+            if (!event->facts) continue;
+            const StinkyInstruction& inst = *event->inst;
+            const bool compares = inst.getUnifiedOpcode() == GFX::s_cmp_eq_u32 ||
+                                  inst.getUnifiedOpcode() == GFX::s_cmp_lg_u32;
+            if (compares || inst.is(InstFlag::IF_ImplicitWriteSCC)) live.scc = false;
+            for (const StinkyRegister& dst : inst.getDestRegs()) {
+                if (!dst.isRegister()) continue;
+                if (dst.reg.type == RegType::SCC) live.scc = false;
+                if (dst.reg.type != RegType::S || dst.reg.offset != 0 || dst.isVirtualReg())
+                    continue;
+                for (size_t reg = dst.reg.idx;
+                     reg < std::min<size_t>(dst.reg.idx + dst.reg.num, live.compared.size()); ++reg)
+                    live.compared.reset(reg);
+            }
+            if (!compares) continue;
+            for (const StinkyRegister& src : inst.getSrcRegs())
+                if (src.isRegister() && src.reg.type == RegType::S &&
+                    src.reg.idx < live.compared.size())
+                    live.compared.set(src.reg.idx);
+        }
+        return live;
+    }
+
+    FactsLivenessByBlock computeFactsLiveness(const GirFrameAnalysis::Result& frames) {
+        std::unordered_map<BasicBlock*, std::unordered_set<BasicBlock*>> successors;
+        for (const auto& [node, tos] : frames.edges) {
+            successors.try_emplace(node.block);
+            for (const GirFrameNode& to : tos) {
+                successors[node.block].insert(to.block);
+                successors.try_emplace(to.block);
+            }
+        }
+        FactsLivenessByBlock live;
+        for (const auto& [block, _] : successors) live.try_emplace(block);
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const auto& [block, tos] : successors) {
+                FactsLiveness out;
+                for (BasicBlock* to : tos) {
+                    out.compared |= live.at(to).compared;
+                    out.scc |= live.at(to).scc;
+                }
+                FactsLiveness in = liveBefore(*block, out);
+                if (in == live.at(block)) continue;
+                live.at(block) = in;
+                changed = true;
+            }
+        }
+        return live;
+    }
+
     void scan(BasicBlock& block, SpanBlock& summary) const {
         ++girPlannerWork().blockScans;
         size_t position = 0;
@@ -402,6 +498,9 @@ class SpanBlocks {
     const TailDecisionMap* tails = nullptr;
     std::unordered_set<const StinkyInstruction*> plannedAt;
     std::unordered_map<BasicBlock*, SpanBlock> blocks;
+    std::optional<FactsLivenessByBlock> factsLiveness;
+    std::optional<GirFrameDistances> distances;
+    std::unordered_map<GirFrameNode, GirFrameDistances::Steps, GirFrameNodeHash> steps;
 };
 
 /// How many same-counter issues stand at or after `potential`'s producer when control reaches the
@@ -434,12 +533,18 @@ class SpanBlocks {
 /// With `branchFacts`, each path carries the `ScalarBranchFacts` its own instructions prove, from
 /// the producer on, and does not take an SCC edge they contradict.
 ///
+/// With `toAnchor`, the steps from each node to the anchor, the walk leaves a path as soon as it
+/// can no longer arrive in time. What it says of the paths that do is the same, but `unaccounted`
+/// and `pruned` then miss the paths it left.
+///
 /// `reading` is told each block the walk looks at: its answer holds for as long as what is decided
 /// in those blocks does.
 SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, CounterKind counter,
                     const GirFrameNode& producerNode, size_t producerIndex, int span,
                     bool branchFacts, const GirFrameNode& anchorNode, size_t anchorIndex,
-                    const std::function<void(const BasicBlock*)>& reading) {
+                    const std::function<void(const BasicBlock*)>& reading,
+                    const GirFrameDistances::Steps* toAnchor = nullptr) {
+    ++girPlannerWork().walks;
     struct Step {
         GirFrameNode node;
         size_t index = 0;
@@ -549,6 +654,11 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
         bool held = false, feasible = false, extended = false;
         for (const GirFrameNode& successor : successors->second) {
             if (!holds(successor)) continue;
+            if (toAnchor) {
+                auto left = toAnchor->find(successor);
+                if (left == toAnchor->end() || step.steps + costOf(successor) + left->second > span)
+                    continue;
+            }
             held = true;
             ScalarBranchFacts facts = step.facts;
             if (const std::optional<bool> scc =
@@ -591,8 +701,11 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
             // scanned IS the arm, so `count` is what stands outstanding at the drain's seat.
             const int armCount = arm == step.node.block ? step.count : step.armCount;
             Step next{successor, 0, step.steps + advance, step.count, arm, armCount, step.spent};
+            if (branchFacts) blocks.keepLive(frames, facts, successor.block);
             next.facts = std::move(facts);
-            if (visited.insert(next).second) work.push_back(std::move(next));
+            if (!visited.insert(next).second) continue;
+            ++girPlannerWork().walkSteps;
+            work.push_back(std::move(next));
         }
         // A path every edge of which its facts rule out asks for nothing; one that had an edge in
         // hand and could not spend it within the span was not modelled.
@@ -625,7 +738,12 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
                     std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail,
                     const std::function<void(const BasicBlock*)>& reading = {}) {
     const int span = std::max(0, gap);
+    const GirFrameDistances::Steps& toAnchor = blocks.stepsTo(frames, anchorNode);
     const auto walk = [&](int at, bool branchFacts) {
+        // Only a walk that finds no path to the anchor has to say what became of the others.
+        SpanWalk arrivals = walkSpanAt(frames, blocks, counter, producerNode, producerIndex, at,
+                                       branchFacts, anchorNode, anchorIndex, reading, &toAnchor);
+        if (arrivals.reached) return arrivals;
         return walkSpanAt(frames, blocks, counter, producerNode, producerIndex, at, branchFacts,
                           anchorNode, anchorIndex, reading);
     };
@@ -775,6 +893,19 @@ RequirementMap simulate(const GirFrameAnalysis::Result& frames, SpanBlocks& bloc
                 for (uint32_t producerId : cache.nodesAt(potential.producer.inst->getParent(),
                                                          potential.producer.frame)) {
                     const GirFrameNode& producerNode = cache.nodes[producerId];
+                    const bool named =
+                        potential.nodes.empty() ||
+                        std::find(potential.nodes.begin(), potential.nodes.end(),
+                                  std::pair{producerNode, anchorNode}) != potential.nodes.end();
+                    // Nothing arrives from a producer node this far away, and a pair the coverage
+                    // did not name owes no path.
+                    if (!named) {
+                        const auto& toAnchor = blocks.stepsTo(frames, anchorNode);
+                        auto steps = toAnchor.find(producerNode);
+                        if (steps == toAnchor.end() ||
+                            steps->second > potential.anchorGap + kMaxFeasibleDetour)
+                            continue;
+                    }
                     const Walk& walk = cache.walk(frames, blocks, site.counter, producerId,
                                                   potential, site.anchor, anchorId, anchorIndex);
                     const SpanResult& span = walk.span;
@@ -786,10 +917,6 @@ RequirementMap simulate(const GirFrameAnalysis::Result& frames, SpanBlocks& bloc
                     // counter flow disagrees with the pair it was handed -- and it then records
                     // no requirement, so a wait that is needed can simply go missing. A pair of
                     // nodes the coverage did not name is no such pair.
-                    const bool named =
-                        potential.nodes.empty() ||
-                        std::find(potential.nodes.begin(), potential.nodes.end(),
-                                  std::pair{producerNode, anchorNode}) != potential.nodes.end();
                     if (named && span.count < 0 && span.unaccounted)
                         STINKY_UNREACHABLE(
                             ("GIR counter flow found no path for a hazard it was given: anchor=" +
