@@ -10101,7 +10101,7 @@ class Solution(collections.abc.Mapping):
 
     # The even iteration reads for itself and for the odd one, so the unroll iterations have
     # to pair up inside one LDS buffer, and the shift that builds the pair has to survive the
-    # LDS padding. Three cases do not:
+    # LDS padding. Four cases do not:
     #
     # - ForceUnrollSubIter is a different layout altogether: KernelWriter redefines LoopIters
     #   as numSubTiles**2 and pins numVgprBuffer to 1, so every sub-iteration shares a single
@@ -10113,6 +10113,11 @@ class Solution(collections.abc.Mapping):
     # - The lane shift that makes the high VGPR hold the next iteration is added to the
     #   unpadded lane offset, so it only lands on that iteration's real address when the LDS
     #   padding divides an unroll iteration. LraTileAssignment owns that formula.
+    # - InnerUnroll > 1 packs InnerUnroll SWMMACs into one unroll iteration, but that lane
+    #   shift is one SWMMAC's worth of K (iterKRows), not InnerUnroll of them. The odd
+    #   iteration reads the high VGPR for the same iui, so with InnerUnroll=2 it would get
+    #   K+64/K+128 instead of K+128/K+192. Measured on gfx1250 (DepthU 256, InnerUnroll 2,
+    #   PrefetchLocalRead 0): every result miscompared at both ClusterLocalRead settings.
     #
     # Fall back to one read per iteration rather than rejecting: the kernel is still valid,
     # just not wider.
@@ -10136,7 +10141,8 @@ class Solution(collections.abc.Mapping):
                      else min(numVgprBuffer, 2)) if numVgprBuffer > 0 else 0
       pairsPerPass = state["LoopIters"] // 2
       loopCopies = 3 if state["HalfPLR"] else 2 if state["ExpandPointerSwap"] else 1
-      if state["ForceUnrollSubIter"] or state["LoopIters"] % 2 != 0 or pairBuffers <= 0 \
+      if state["ForceUnrollSubIter"] or state["InnerUnroll"] != 1 \
+          or state["LoopIters"] % 2 != 0 or pairBuffers <= 0 \
           or not LraTileAssignmentTransposedMFMAB8.widerMetadataPadFits(state):
         state["widerLDSTrMetadata"] = 0
       elif state["PrefetchLocalRead"] > 0 and pairBuffers < 2:
