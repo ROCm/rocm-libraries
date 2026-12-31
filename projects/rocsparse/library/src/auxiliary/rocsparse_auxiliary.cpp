@@ -4092,11 +4092,9 @@ try
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
 
-    ROCSPARSE_CHECKARG_POINTER(1, csr_row_ptr);
-    ROCSPARSE_CHECKARG(
-        2, csr_col_ind, descr->nnz > 0 && csr_col_ind == nullptr, rocsparse_status_invalid_pointer);
-    ROCSPARSE_CHECKARG(
-        3, csr_val, descr->nnz > 0 && csr_val == nullptr, rocsparse_status_invalid_pointer);
+    ROCSPARSE_CHECKARG_ARRAY(1, descr->rows, csr_row_ptr);
+    ROCSPARSE_CHECKARG_ARRAY(2, descr->nnz, csr_col_ind);
+    ROCSPARSE_CHECKARG_ARRAY(3, descr->nnz, csr_val);
 
     // The row pointer is being reassigned, so the cached line-length profile
     // (used by the default SpMM/SpMV algorithm selection) is now stale.
@@ -4120,7 +4118,7 @@ catch(...)
 // LCOV_EXCL_STOP
 
 /********************************************************************************
- * \brief rocsparse_csc_set_pointers sets the sparse CSR matrix data pointers.
+ * \brief rocsparse_csc_set_pointers sets the sparse CSC matrix data pointers.
  *******************************************************************************/
 rocsparse_status rocsparse_csc_set_pointers(rocsparse_spmat_descr descr,
                                             void*                 csc_col_ptr,
@@ -4133,11 +4131,9 @@ try
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
 
-    ROCSPARSE_CHECKARG_POINTER(1, csc_col_ptr);
-    ROCSPARSE_CHECKARG(
-        2, csc_row_ind, descr->nnz > 0 && csc_row_ind == nullptr, rocsparse_status_invalid_pointer);
-    ROCSPARSE_CHECKARG(
-        3, csc_val, descr->nnz > 0 && csc_val == nullptr, rocsparse_status_invalid_pointer);
+    ROCSPARSE_CHECKARG_ARRAY(1, descr->cols, csc_col_ptr);
+    ROCSPARSE_CHECKARG_ARRAY(2, descr->nnz, csc_row_ind);
+    ROCSPARSE_CHECKARG_ARRAY(3, descr->nnz, csc_val);
 
     // The column pointer is being reassigned, so the cached line-length profile
     // (used by the default SpMM/SpMV algorithm selection) is now stale.
@@ -4201,11 +4197,9 @@ try
     ROCSPARSE_ROUTINE_TRACE;
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
-    ROCSPARSE_CHECKARG_POINTER(1, bsr_row_ptr);
-    ROCSPARSE_CHECKARG(
-        2, bsr_col_ind, descr->nnz > 0 && bsr_col_ind == nullptr, rocsparse_status_invalid_pointer);
-    ROCSPARSE_CHECKARG(
-        3, bsr_val, descr->nnz > 0 && bsr_val == nullptr, rocsparse_status_invalid_pointer);
+    ROCSPARSE_CHECKARG_ARRAY(1, descr->rows, bsr_row_ptr);
+    ROCSPARSE_CHECKARG_ARRAY(2, descr->nnz, bsr_col_ind);
+    ROCSPARSE_CHECKARG_ARRAY(3, descr->nnz, bsr_val);
 
     descr->row_data = bsr_row_ptr;
     descr->col_data = bsr_col_ind;
