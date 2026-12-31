@@ -576,37 +576,15 @@ RppStatus rppt_concat(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptGenericDescPtr src
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ConcatSpec>(
         views, handle.GetBatchSize(), axisMask, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr));
     return rpp::dispatch_dtypes<rpp::ConcatSpec>(views, [&](auto s1, auto s2, auto d) {
-        using T = typename decltype(s1)::type;
         auto* src1 = rpp::tensor_ptr(srcPtr1, srcPtr1GenericDescPtr, s1);
         auto* src2 = rpp::tensor_ptr(srcPtr2, srcPtr2GenericDescPtr, s2);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                Rpp32u tensorDim = srcPtr1GenericDescPtr->numDims - 1;
-                RppLayoutParams layoutParams;
-                if (tensorDim == 3 && (srcPtr1GenericDescPtr->layout == RpptLayout::NHWC))
-                    layoutParams = get_layout_params(srcPtr1GenericDescPtr->layout,
-                                                     srcPtr1GenericDescPtr->dims[3]);
-                else if (srcPtr1GenericDescPtr->layout == RpptLayout::NCDHW)
-                    layoutParams = get_layout_params(srcPtr1GenericDescPtr->layout,
-                                                     srcPtr1GenericDescPtr->dims[1]);
-                else if (srcPtr1GenericDescPtr->layout == RpptLayout::NDHWC)
-                    layoutParams = get_layout_params(srcPtr1GenericDescPtr->layout,
-                                                     srcPtr1GenericDescPtr->dims[4]);
-                else if (tensorDim == 2 && (srcPtr1GenericDescPtr->layout == RpptLayout::NHWC))
-                    layoutParams = get_layout_params(srcPtr1GenericDescPtr->layout,
-                                                     srcPtr1GenericDescPtr->dims[2]);
-                if constexpr (std::is_same_v<T, Rpp8u> || std::is_same_v<T, Rpp32f>)
-                    return concat_host_tensor(src1, src2, srcPtr1GenericDescPtr,
-                                              srcPtr2GenericDescPtr, dst, dstGenericDescPtr,
-                                              axisMask, roiTensorSrc1, roiTensorSrc2, layoutParams,
-                                              handle);
-                else
-                    return concat_generic_host_tensor(src1, src2, srcPtr1GenericDescPtr,
-                                                      srcPtr2GenericDescPtr, dst, dstGenericDescPtr,
-                                                      axisMask, roiTensorSrc1, roiTensorSrc2,
-                                                      layoutParams, handle);
+                return concat_host_tensor(src1, src2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
+                                          dst, dstGenericDescPtr, axisMask, roiTensorSrc1,
+                                          roiTensorSrc2, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_concat_tensor(

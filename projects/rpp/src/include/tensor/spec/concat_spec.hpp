@@ -31,15 +31,17 @@ namespace rpp {
 
 struct ConcatSpec {
     // Roles: src1, src2, dst.
-    static constexpr auto supported = configs(
-        config(src(DTypes{U8, F16, F32, I8}), src(kSameDType), dst(kSameDType, kSameLayout)));
+    static constexpr auto supported =
+        configs(config(src(DTypes{U8, F16, F32, I8}, NumDims{2, 3, 4, 5}), src(kSameDType),
+                       dst(kSameDType, kSameLayout, kSameNumDims)));
 
     static RppStatus check(const DescView* d, Rpp32u axisMask, RpptGenericDescPtr src1Desc,
                            RpptGenericDescPtr src2Desc) {
         if (d[0].numDims != d[1].numDims) return RPP_ERROR_INVALID_SRC_DIMS;
-        if (axisMask >= d[0].numDims) return RPP_ERROR_INVALID_AXIS;
-        for (Rpp32u i = 0; i < d[0].numDims - 1; i++)
-            if (i != axisMask && src1Desc->dims[i] != src2Desc->dims[i])
+        // axisMask counts from the first non-batch axis, dims from the batch axis.
+        if (axisMask >= d[0].numDims - 1) return RPP_ERROR_INVALID_AXIS;
+        for (Rpp32u i = 1; i < d[0].numDims; i++)
+            if (i != axisMask + 1 && src1Desc->dims[i] != src2Desc->dims[i])
                 return RPP_ERROR_INVALID_DIM_LENGTHS;
         return RPP_SUCCESS;
     }

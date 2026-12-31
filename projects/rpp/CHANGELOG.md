@@ -58,10 +58,12 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_fog` and `rppt_spatter` upload their masks to the GPU once per handle. They previously copied them on every call, `rppt_spatter` with a blocking `hipMemcpy`.
 - `rppt_gridmask` returns `RPP_ERROR_INVALID_ARGUMENTS` when `tileWidth` is 0 or `gridRatio` is outside [0, 1].
 - `rppt_slice` applies `anchorTensor` to every axis, including the channel axis. It previously applied it to the spatial axes only. With `enablePadding` false, only the part of the slice inside the ROI is written.
+- `rppt_concat` returns `RPP_ERROR_INVALID_DIM_LENGTHS` when the two ROI lengths differ on an axis other than the concat axis.
 - A 2D ROI that extends past the image is now clipped to its overlap with the image. Previously, many ops moved a negative origin to 0 and kept the width and height, so they processed pixels outside the requested region.
 
 ### Resolved issues
 
+- `rppt_concat` no longer rejects operands whose lengths differ along a concat axis other than the last.
 - HOST `rppt_slice` no longer writes past the destination buffer for planar data, and HIP `rppt_slice` no longer writes past the end of rows in a dense destination.
 - `rppt_*` functions return `RPP_ERROR_INVALID_ARGUMENTS` when the handle or a tensor descriptor is null. Previously a null handle threw a C++ exception and a null descriptor crashed.
 - HIP `rppt_non_silent_region_detection` could return a wrong or all-silent begin/length, varying from run to run, because results were read before every wavefront in the block had finished its search.

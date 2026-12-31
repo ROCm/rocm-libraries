@@ -150,9 +150,6 @@ TEST_P(ConcatTest, Correctness) {
         cfg.dtypeIn, [&](auto tag) { run_concat<Element<decltype(tag)>>(cfg, kind); });
 }
 
-// Known kernel defect (skip-listed): concat returns RPP_ERROR_INVALID_DIM_LENGTHS when the
-// operands' extents differ along a non-final concat axis.
-//
 // The shape token in the label is src1's shape, not the output's.
 INSTANTIATE_TEST_SUITE_P(Misc_Geometric, ConcatTest,
                          ::testing::ValuesIn(nd_with_params<ConcatParams>(

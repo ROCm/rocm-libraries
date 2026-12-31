@@ -803,27 +803,12 @@ RppStatus threshold_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 
 // -------------------- concat --------------------
 
-RppStatus concat_host_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2,
-                             RpptGenericDescPtr srcPtr1GenericDescPtr,
-                             RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp8u* dstPtr,
-                             RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask,
+template <typename T>
+RppStatus concat_host_tensor(T* srcPtr1, T* srcPtr2, RpptGenericDescPtr srcPtr1GenericDescPtr,
+                             RpptGenericDescPtr srcPtr2GenericDescPtr, T* dstPtr,
+                             RpptGenericDescPtr dstGenericDescPtr, Rpp32u axis,
                              Rpp32u* srcPtr1roiTensor, Rpp32u* srcPtr2roiTensor,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus concat_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2,
-                             RpptGenericDescPtr srcPtr1GenericDescPtr,
-                             RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp32f* dstPtr,
-                             RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask,
-                             Rpp32u* srcPtr1roiTensor, Rpp32u* srcPtr2roiTensor,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-template <typename T1, typename T2>
-RppStatus concat_generic_host_tensor(T1* srcPtr1, T1* srcPtr2,
-                                     RpptGenericDescPtr srcPtr1GenericDescPtr,
-                                     RpptGenericDescPtr srcPtr2GenericDescPtr, T2* dstPtr,
-                                     RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask,
-                                     Rpp32u* srcPtr1roiTensor, Rpp32u* srcPtr2roiTensor,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
+                             rpp::Handle& handle);
 
 // -------------------- jpeg_compression_distortion --------------------
 

@@ -587,22 +587,28 @@ RppStatus rppt_warp_perspective(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_
                                 RppBackend executionBackend);
 
 /*! \brief Concat Generic augmentation on HIP/HOST backend
- * \details Concatenates two 2D, 3D or ND tensors in HIP/HOST memory along a specified axis.
- * It is optimized for 2D and 3D tensors, ensuring that all dimensions except the concatenation axis
- * must match. \param [in] srcPtr1 source tensor in HIP memory (for HIP backend) or HOST memory (for
- * HOST backend) \param [in] srcPtr2 source tensor in HIP memory (for HIP backend) or HOST memory
- * (for HOST backend) \param [in] srcPtr1GenericDescPtr source tensor descriptor for the input
- * tensor srcPtr1 \param [in] srcPtr2GenericDescPtr source tensor descriptor for the input tensor
- * srcPtr2 \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory
- * (for HOST backend) \param [in] dstGenericDescPtr destination tensor descriptor \param [in]
- * axisMask axis along which concat needs to be done \param [in] srcPtr1roiTensor values to
- * represent dimensions of input tensor srcPtr1 in pinned / HIP memory (for HIP backend) or HOST
- * memory (for HOST backend) \param [in] srcPtr2roiTensor values to represent dimensions of input
- * tensor srcPtr2 in pinned / HIP memory (for HIP backend) or HOST memory (for HOST backend) \param
- * [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreateWithBatchSize()</tt> \param
- * [in] executionBackend backend for execution (RppBackend::RPP_HOST_BACKEND or
- * RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt> enumeration. \retval RPP_SUCCESS
- * Successful completion. \retval RPP_ERROR* Unsuccessful completion.
+ * \details Joins two tensors end to end along one axis. Tensors have 2 to 5 dimensions (batch
+ * included), all of the same rank, and are addressed through their strides. The sources' ROI
+ * lengths must match on every other axis. Values are copied unchanged.
+ * \param [in] srcPtr1 first source tensor in HIP memory (for HIP backend) or HOST memory (for HOST
+ * backend)
+ * \param [in] srcPtr2 second source tensor, in the same kind of memory
+ * \param [in] srcPtr1GenericDescPtr descriptor of srcPtr1
+ * \param [in] srcPtr2GenericDescPtr descriptor of srcPtr2
+ * \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST
+ * backend)
+ * \param [in] dstGenericDescPtr destination tensor descriptor
+ * \param [in] axisMask index of the concat axis, counted from the first non-batch axis
+ * \param [in] srcPtr1roiTensor ROI of each sample of srcPtr1, numberOfDimensions begin values then
+ * numberOfDimensions lengths, or null for the whole tensor. In pinned / HIP memory (for HIP
+ * backend) or HOST memory (for HOST backend)
+ * \param [in] srcPtr2roiTensor the same for srcPtr2
+ * \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreate()</tt>
+ * \param [in] executionBackend backend for execution (RppBackend::RPP_HOST_BACKEND or
+ * RppBackend::RPP_HIP_BACKEND)
+ * \return A <tt> \ref RppStatus</tt> enumeration.
+ * \retval RPP_SUCCESS Successful completion.
+ * \retval RPP_ERROR* Unsuccessful completion.
  */
 RppStatus rppt_concat(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptGenericDescPtr srcPtr1GenericDescPtr,
                       RpptGenericDescPtr srcPtr2GenericDescPtr, RppPtr_t dstPtr,
