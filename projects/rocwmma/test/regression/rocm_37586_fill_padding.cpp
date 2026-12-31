@@ -546,10 +546,16 @@ namespace
             runFillMma<InputT, ComputeT, M, N, K, LayoutA, LayoutB, true, false>(valueA, valueB);
             runFillMma<InputT, ComputeT, M, N, K, LayoutA, LayoutB, false, true>(valueA, valueB);
 
-            runFillOperand<matrix_a, InputT, ComputeT, M, N, K, LayoutA>(valueA, padded);
-            runFillOperand<matrix_b, InputT, ComputeT, M, N, K, LayoutB>(valueB, padded);
-            runFillOperand<matrix_a, InputT, ComputeT, M, N, K, void>(valueA, padded);
-            runFillOperand<matrix_b, InputT, ComputeT, M, N, K, void>(valueB, padded);
+            // WaveSize x WaveSize fragments are the register file size and are not padded
+            // (see IOTile), e.g., 32x32x4 float16 is padded on wave64 but not on wave32.
+            bool const isPadded = padded
+                                  && !(M == static_cast<uint32_t>(mWarpSize)
+                                       && N == static_cast<uint32_t>(mWarpSize));
+
+            runFillOperand<matrix_a, InputT, ComputeT, M, N, K, LayoutA>(valueA, isPadded);
+            runFillOperand<matrix_b, InputT, ComputeT, M, N, K, LayoutB>(valueB, isPadded);
+            runFillOperand<matrix_a, InputT, ComputeT, M, N, K, void>(valueA, isPadded);
+            runFillOperand<matrix_b, InputT, ComputeT, M, N, K, void>(valueB, isPadded);
         }
 
     private:
