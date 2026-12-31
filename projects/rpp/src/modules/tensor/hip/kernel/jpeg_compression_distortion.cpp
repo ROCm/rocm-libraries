@@ -22,6 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/core/hip/pixel_io.hpp"
+#include "driver/core/hip/schedule.hpp"
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_math.hpp"
 
@@ -444,435 +446,81 @@ __device__ __forceinline__ void process_jpeg_distortion(float src_smem[48][128],
     clamp_range(srcPtr, (float*)&src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8]);
 }
 
-template <typename T>
-__global__ void jpeg_compression_distortion_pkd3_hip_tensor(T* srcPtr, uint2 srcStridesNH,
-                                                            T* dstPtr, uint2 dstStridesNH,
-                                                            RpptROIPtr roiTensorPtrSrc,
-                                                            float* tableY, float* tableCbCr,
-                                                            Rpp32s* qualityTensor) {
-    int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
-    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
+// Each thread handles 8 pixels of one row, so a block covers 8 MCUs side by side. Shared memory
+// holds the R, G and B planes of 16 rows. Pixels past the ROI repeat its last column and row.
+template <typename T, bool SrcPkd3, bool DstPkd3>
+__global__ void jpeg_compression_distortion_rgb_hip(T* srcPtr, uint3 srcStridesNCH, T* dstPtr,
+                                                    uint3 dstStridesNCH, rpp::RoiTensor rois,
+                                                    float* tableY, float* tableCbCr,
+                                                    Rpp32s* qualityTensor) {
+    const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
+    const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
+    const int id_z = hipBlockIdx_z;
 
-    int qScale = get_quality_scaling(qualityTensor[id_z]);
-
-    int hipThreadIdx_x8 = hipThreadIdx_x * 8;
-    int hipThreadIdx_x4 = hipThreadIdx_x * 4;
-
-    int alignedWidth = (roiTensorPtrSrc[id_z].xywhROI.roiWidth + 15) & ~15;
-    int alignedHeight = (roiTensorPtrSrc[id_z].xywhROI.roiHeight + 15) & ~15;
-
-    // Boundary checks
+    const int2 size = rois.size(id_z), origin = rois.origin(id_z);
+    const int alignedWidth = (size.x + 15) & ~15;
+    const int alignedHeight = (size.y + 15) & ~15;
     if ((id_y >= alignedHeight) || (id_x >= alignedWidth)) return;
 
-    // ROI parameters
-    int roiX = roiTensorPtrSrc[id_z].xywhROI.xy.x;
-    int roiY = roiTensorPtrSrc[id_z].xywhROI.xy.y;
-    int roiWidth = roiTensorPtrSrc[id_z].xywhROI.roiWidth;
-    int roiHeight = roiTensorPtrSrc[id_z].xywhROI.roiHeight;
+    const int qScale = get_quality_scaling(qualityTensor[id_z]);
+    const int hipThreadIdx_x8 = hipThreadIdx_x * 8;
+    const int hipThreadIdx_x4 = hipThreadIdx_x * 4;
 
     __shared__ float src_smem[48][128];
-    int3 hipThreadIdx_y_channel = {hipThreadIdx_y, hipThreadIdx_y + 16, hipThreadIdx_y + 32};
-
-    float* src_smem_channel[3] = {&src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8],
-                                  &src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8],
-                                  &src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8]};
+    int3 hipThreadIdx_y_channel = {static_cast<int>(hipThreadIdx_y),
+                                   static_cast<int>(hipThreadIdx_y) + 16,
+                                   static_cast<int>(hipThreadIdx_y) + 32};
+    float* smem[3] = {&src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8],
+                      &src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8],
+                      &src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8]};
 
     // ----------- Step 1: Load from Global Memory to Shared Memory -----------
-    int srcIdx;
-    int dstIdx = (id_z * dstStridesNH.x) + (id_y * dstStridesNH.y) + id_x * 3;
-
-    // Check if we need special handling for image edges
-    if (id_y < roiHeight)
-        srcIdx = (id_z * srcStridesNH.x) + ((id_y + roiY) * srcStridesNH.y) + ((id_x + roiX) * 3);
-    else  // All out-of-bounds threads use the last valid row
-        srcIdx = (id_z * srcStridesNH.x) + ((roiHeight - 1 + roiY) * srcStridesNH.y) +
-                 ((id_x + roiX) * 3);
-
-    bool isEdge = ((id_x + 8) > roiWidth) && (id_x < alignedWidth);
-
-    if (!isEdge) {
-        rpp_hip_load24_pkd3_to_float24_pln3(srcPtr + srcIdx, src_smem_channel);
+    const uint wStep = SrcPkd3 ? 3 : 1, cStep = SrcPkd3 ? 1 : srcStridesNCH.y;
+    T* row = srcPtr + id_z * srcStridesNCH.x +
+             (min(id_y, size.y - 1) + origin.y) * srcStridesNCH.z + origin.x * wStep;
+    d_float24 v;
+    if (id_x + 8 <= size.x) {
+        if constexpr (SrcPkd3)
+            rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(row + id_x * 3, &v);
+        else
+            rpp_hip_load24_pln3_and_unpack_to_float24_pln3(row + id_x, cStep, &v);
     } else {
-        // Partial block load with edge pixel replication
-        int validPixels = roiWidth - id_x;
-        if (validPixels > 0) {
-            for (int i = 0, idx = srcIdx; i < validPixels; i++, idx += 3) {
-                src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] = srcPtr[idx];
-                src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] = srcPtr[idx + 1];
-                src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] = srcPtr[idx + 2];
-            }
-        }
-
-        int lastValidIdx = srcIdx + ((validPixels - 1) * 3);
-        for (int i = validPixels; i < min(validPixels + 16, 8); i++) {
-            src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] = srcPtr[lastValidIdx];
-            src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] = srcPtr[lastValidIdx + 1];
-            src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] = srcPtr[lastValidIdx + 2];
+        for (int i = 0; i < 8; i++) {
+            const int x = min(id_x + i, size.x - 1);
+            for (int c = 0; c < 3; c++)
+                v.f8[c].f1[i] = static_cast<float>(row[x * wStep + c * cStep]);
         }
     }
+#pragma unroll
+    for (int c = 0; c < 3; c++) *reinterpret_cast<d_float8*>(smem[c]) = v.f8[c];
     __syncthreads();
 
-    // Perform JPEG compression distortion on the shared memory block:
-    // Includes RGB to YCbCr conversion, chroma downsampling, DCT, quantization, inverse DCT,
-    // upsampling, and final RGB reconstruction.
+    // RGB to YCbCr, chroma downsampling, DCT, quantization, inverse DCT, upsampling and back.
     process_jpeg_distortion(src_smem, hipThreadIdx_x8, hipThreadIdx_x4, hipThreadIdx_y,
                             alignedWidth, hipThreadIdx_y_channel, tableY, tableCbCr, qScale, srcPtr,
                             dstPtr);
-
     __syncthreads();
 
-    if ((id_x < roiWidth) && (id_y < roiHeight))
-        rpp_hip_pack_float24_pln3_and_store24_pkd3(dstPtr + dstIdx, src_smem_channel);
-}
-
-template <typename T>
-__global__ void jpeg_compression_distortion_pln3_hip_tensor(T* srcPtr, uint3 srcStridesNCH,
-                                                            T* dstPtr, uint3 dstStridesNCH,
-                                                            RpptROIPtr roiTensorPtrSrc,
-                                                            float* tableY, float* tableCbCr,
-                                                            Rpp32s* qualityTensor) {
-    int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
-    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-
-    int qScale = get_quality_scaling(qualityTensor[id_z]);
-
-    int hipThreadIdx_x8 = hipThreadIdx_x * 8;
-    int hipThreadIdx_x4 = hipThreadIdx_x * 4;
-
-    int alignedWidth = (roiTensorPtrSrc[id_z].xywhROI.roiWidth + 15) & ~15;
-    int alignedHeight = (roiTensorPtrSrc[id_z].xywhROI.roiHeight + 15) & ~15;
-
-    // Boundary checks
-    if ((id_y >= alignedHeight) || (id_x >= alignedWidth)) return;
-
-    // ROI parameters
-    int roiX = roiTensorPtrSrc[id_z].xywhROI.xy.x;
-    int roiY = roiTensorPtrSrc[id_z].xywhROI.xy.y;
-    int roiWidth = roiTensorPtrSrc[id_z].xywhROI.roiWidth;
-    int roiHeight = roiTensorPtrSrc[id_z].xywhROI.roiHeight;
-
-    // Shared memory declaration
-    __shared__ float src_smem[48][128];  // Assuming 48 rows (aligned height for 3 channels)
-    int3 hipThreadIdx_y_channel;
-    hipThreadIdx_y_channel.x = hipThreadIdx_y;
-    hipThreadIdx_y_channel.y = hipThreadIdx_y + 16;
-    hipThreadIdx_y_channel.z = hipThreadIdx_y + 32;
-
-    float* src_smem_channel[3];
-    src_smem_channel[0] = &src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8];
-    src_smem_channel[1] = &src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8];
-    src_smem_channel[2] = &src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8];
-
-    // ----------- Step 1: Load from Global Memory to Shared Memory -----------
-    uint3 srcIdx, dstIdx;
-    dstIdx.x = (id_z * dstStridesNCH.x) + (id_y * dstStridesNCH.z) + id_x;
-    dstIdx.y = dstIdx.x + dstStridesNCH.y;
-    dstIdx.z = dstIdx.y + dstStridesNCH.y;
-
-    // Determine actual source coordinates based on ROI bounds
-    int srcY = (id_y < roiHeight) ? (id_y + roiY) : (roiHeight - 1 + roiY);
-
-    int srcX = id_x + roiX;
-    srcIdx.x = (id_z * srcStridesNCH.x) + (srcY * srcStridesNCH.z) + srcX;
-    srcIdx.y = srcIdx.x + srcStridesNCH.y;
-    srcIdx.z = srcIdx.y + srcStridesNCH.y;
-
-    // Horizontal loading with proper padding to 16-pixel multiples
-    bool isEdge = ((id_x + 8) > roiWidth);
-    if (!isEdge) {
-        // Load 8 pixels at once for each channel
-        rpp_hip_load8_and_unpack_to_float8(
-            srcPtr + srcIdx.x, (d_float8*)&src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8]);
-        rpp_hip_load8_and_unpack_to_float8(
-            srcPtr + srcIdx.y, (d_float8*)&src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8]);
-        rpp_hip_load8_and_unpack_to_float8(
-            srcPtr + srcIdx.z, (d_float8*)&src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8]);
-    } else {
-        // Edge case: Need to pad horizontally
-        int validPixels = (id_x < roiWidth) ? (roiWidth - id_x) : 0;
-        if (validPixels > 0) {
-            // Load valid pixels for each channel separately
-            for (int i = 0; i < validPixels; i++) {
-                src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] = srcPtr[srcIdx.x + i];
-                src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] = srcPtr[srcIdx.y + i];
-                src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] = srcPtr[srcIdx.z + i];
-            }
-            // Pad remaining pixels in the block by duplicating the last valid pixel for each
-            // channel
-            for (int i = validPixels; i < 8; i++) {
-                src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] =
-                    srcPtr[srcIdx.x + validPixels - 1];
-                src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] =
-                    srcPtr[srcIdx.y + validPixels - 1];
-                src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] =
-                    srcPtr[srcIdx.z + validPixels - 1];
-            }
-        } else {
-            // Completely outside ROI width but within aligned width - duplicate last pixel of the
-            // row
-            int srcX = (roiWidth - 1) + roiX;  // Last valid pixel in the row
-            srcIdx.x = (id_z * srcStridesNCH.x) + (srcY * srcStridesNCH.z) + srcX;
-            srcIdx.y = srcIdx.x + srcStridesNCH.y;
-            srcIdx.z = srcIdx.y + srcStridesNCH.y;
-            // Duplicate the last valid pixel across the entire 8-pixel block
-            for (int i = 0; i < 8; i++) {
-                src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] = srcPtr[srcIdx.x];
-                src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] = srcPtr[srcIdx.y];
-                src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] = srcPtr[srcIdx.z];
-            }
-        }
-    }
-    __syncthreads();
-
-    // Perform JPEG compression distortion on the shared memory block:
-    // Includes RGB to YCbCr conversion, chroma downsampling, DCT, quantization, inverse DCT,
-    // upsampling, and final RGB reconstruction.
-    process_jpeg_distortion(src_smem, hipThreadIdx_x8, hipThreadIdx_x4, hipThreadIdx_y,
-                            alignedWidth, hipThreadIdx_y_channel, tableY, tableCbCr, qScale, srcPtr,
-                            dstPtr);
-
-    __syncthreads();
-
-    if ((id_x < roiWidth) && (id_y < roiHeight)) {
-        rpp_hip_pack_float8_and_store8(
-            dstPtr + dstIdx.x, (d_float8*)&src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8]);
-        rpp_hip_pack_float8_and_store8(
-            dstPtr + dstIdx.y, (d_float8*)&src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8]);
-        rpp_hip_pack_float8_and_store8(
-            dstPtr + dstIdx.z, (d_float8*)&src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8]);
-    }
-}
-
-template <typename T>
-__global__ void jpeg_compression_distortion_pkd3_pln3_hip_tensor(T* srcPtr, uint2 srcStridesNH,
-                                                                 T* dstPtr, uint3 dstStridesNCH,
-                                                                 RpptROIPtr roiTensorPtrSrc,
-                                                                 float* tableY, float* tableCbCr,
-                                                                 Rpp32s* qualityTensor) {
-    int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
-    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-
-    int qScale = get_quality_scaling(qualityTensor[id_z]);
-
-    int hipThreadIdx_x8 = hipThreadIdx_x * 8;
-    int hipThreadIdx_x4 = hipThreadIdx_x * 4;
-
-    int alignedWidth = (roiTensorPtrSrc[id_z].xywhROI.roiWidth + 15) & ~15;
-    int alignedHeight = (roiTensorPtrSrc[id_z].xywhROI.roiHeight + 15) & ~15;
-
-    // Boundary checks
-    if ((id_y >= alignedHeight) || (id_x >= alignedWidth)) return;
-
-    // ROI parameters
-    int roiX = roiTensorPtrSrc[id_z].xywhROI.xy.x;
-    int roiY = roiTensorPtrSrc[id_z].xywhROI.xy.y;
-    int roiWidth = roiTensorPtrSrc[id_z].xywhROI.roiWidth;
-    int roiHeight = roiTensorPtrSrc[id_z].xywhROI.roiHeight;
-
-    // Shared memory declaration
-    __shared__ float src_smem[48][128];  // Assuming 48 rows (aligned height for 3 channels)
-    int3 hipThreadIdx_y_channel;
-    hipThreadIdx_y_channel.x = hipThreadIdx_y;
-    hipThreadIdx_y_channel.y = hipThreadIdx_y + 16;
-    hipThreadIdx_y_channel.z = hipThreadIdx_y + 32;
-
-    float* src_smem_channel[3];
-    src_smem_channel[0] = &src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8];
-    src_smem_channel[1] = &src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8];
-    src_smem_channel[2] = &src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8];
-
-    // ----------- Step 1: Load from Global Memory to Shared Memory -----------
-    int srcIdx;
-    uint3 dstIdx;
-    dstIdx.x = (id_z * dstStridesNCH.x) + (id_y * dstStridesNCH.z) + id_x;
-    dstIdx.y = dstIdx.x + dstStridesNCH.y;
-    dstIdx.z = dstIdx.y + dstStridesNCH.y;
-
-    // Check if we need special handling for image edges
-    if (id_y < roiHeight)
-        srcIdx = (id_z * srcStridesNH.x) + ((id_y + roiY) * srcStridesNH.y) + ((id_x + roiX) * 3);
-    else  // All out-of-bounds threads use the last valid row
-        srcIdx = (id_z * srcStridesNH.x) + ((roiHeight - 1 + roiY) * srcStridesNH.y) +
-                 ((id_x + roiX) * 3);
-
-    bool isEdge = ((id_x + 8) > roiWidth) && (id_x < alignedWidth);
-    if (!isEdge)
-        rpp_hip_load24_pkd3_to_float24_pln3(srcPtr + srcIdx, src_smem_channel);
-    else {
-        int validPixels = roiWidth - id_x;
-        // Load valid pixels (only if id_x is within valid range)
-        if (validPixels > 0) {
-            for (int i = 0, idx = srcIdx; i < validPixels; i++, idx += 3) {
-                src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] = srcPtr[idx];
-                src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] = srcPtr[idx + 1];
-                src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] = srcPtr[idx + 2];
-            }
-        }
-        // Pad 16 pixels by duplicating the last valid pixel
-        int lastValidIdx = srcIdx + ((validPixels - 1) * 3);
-        for (int i = validPixels; i < min(validPixels + 16, 8); i++) {
-            src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] = srcPtr[lastValidIdx];
-            src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] = srcPtr[lastValidIdx + 1];
-            src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] = srcPtr[lastValidIdx + 2];
-        }
-    }
-    __syncthreads();
-
-    // Perform JPEG compression distortion on the shared memory block:
-    // Includes RGB to YCbCr conversion, chroma downsampling, DCT, quantization, inverse DCT,
-    // upsampling, and final RGB reconstruction.
-    process_jpeg_distortion(src_smem, hipThreadIdx_x8, hipThreadIdx_x4, hipThreadIdx_y,
-                            alignedWidth, hipThreadIdx_y_channel, tableY, tableCbCr, qScale, srcPtr,
-                            dstPtr);
-
-    __syncthreads();
-
-    if ((id_x < roiWidth) && (id_y < roiHeight)) {
-        rpp_hip_pack_float8_and_store8(
-            dstPtr + dstIdx.x, (d_float8*)&src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8]);
-        rpp_hip_pack_float8_and_store8(
-            dstPtr + dstIdx.y, (d_float8*)&src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8]);
-        rpp_hip_pack_float8_and_store8(
-            dstPtr + dstIdx.z, (d_float8*)&src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8]);
-    }
-}
-
-template <typename T>
-__global__ void jpeg_compression_distortion_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStridesNCH,
-                                                                 T* dstPtr, uint2 dstStridesNH,
-                                                                 RpptROIPtr roiTensorPtrSrc,
-                                                                 float* tableY, float* tableCbCr,
-                                                                 Rpp32s* qualityTensor) {
-    int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
-    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-
-    int qScale = get_quality_scaling(qualityTensor[id_z]);
-
-    int hipThreadIdx_x8 = hipThreadIdx_x * 8;
-    int hipThreadIdx_x4 = hipThreadIdx_x * 4;
-
-    int alignedWidth = (roiTensorPtrSrc[id_z].xywhROI.roiWidth + 15) & ~15;
-    int alignedHeight = (roiTensorPtrSrc[id_z].xywhROI.roiHeight + 15) & ~15;
-
-    // Boundary checks
-    if ((id_y >= alignedHeight) || (id_x >= alignedWidth)) return;
-
-    // ROI parameters
-    int roiX = roiTensorPtrSrc[id_z].xywhROI.xy.x;
-    int roiY = roiTensorPtrSrc[id_z].xywhROI.xy.y;
-    int roiWidth = roiTensorPtrSrc[id_z].xywhROI.roiWidth;
-    int roiHeight = roiTensorPtrSrc[id_z].xywhROI.roiHeight;
-
-    // Shared memory declaration
-    __shared__ float src_smem[48][128];  // Assuming 48 rows (aligned height for 3 channels)
-    int3 hipThreadIdx_y_channel;
-    hipThreadIdx_y_channel.x = hipThreadIdx_y;
-    hipThreadIdx_y_channel.y = hipThreadIdx_y + 16;
-    hipThreadIdx_y_channel.z = hipThreadIdx_y + 32;
-
-    float* src_smem_channel[3];
-    src_smem_channel[0] = &src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8];
-    src_smem_channel[1] = &src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8];
-    src_smem_channel[2] = &src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8];
-
-    // ----------- Step 1: Load from Global Memory to Shared Memory -----------
-    uint3 srcIdx;
-
-    // Check if we need special handling for image edges
-    int id_y_clamped;
-    id_y_clamped = (id_y < roiHeight) ? id_y : (roiHeight - 1);
-
-    srcIdx.x = (id_z * srcStridesNCH.x) + ((id_y_clamped + roiY) * srcStridesNCH.z) + (id_x + roiX);
-    srcIdx.y = srcIdx.x + srcStridesNCH.y;
-    srcIdx.z = srcIdx.y + srcStridesNCH.y;
-
-    int dstIdx = (id_z * dstStridesNH.x) + (id_y * dstStridesNH.y) + (id_x * 3);
-
-    // Determine actual source coordinates based on ROI bounds
-    int srcY = (id_y < roiHeight) ? (id_y + roiY) : (roiHeight - 1 + roiY);
-
-    // Horizontal loading with proper padding to 16-pixel multiples
-    bool isEdge = (id_x + 8 > roiWidth);
-    if (!isEdge) {
-        // Normal case: The entire 8-pixel block fits within the ROI
-        int srcX = id_x + roiX;
-        srcIdx.x = (id_z * srcStridesNCH.x) + (srcY * srcStridesNCH.z) + srcX;
-        srcIdx.y = srcIdx.x + srcStridesNCH.y;
-        srcIdx.z = srcIdx.y + srcStridesNCH.y;
-
-        // Load 8 pixels at once for each channel
-        rpp_hip_load8_and_unpack_to_float8(
-            srcPtr + srcIdx.x, (d_float8*)&src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8]);
-        rpp_hip_load8_and_unpack_to_float8(
-            srcPtr + srcIdx.y, (d_float8*)&src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8]);
-        rpp_hip_load8_and_unpack_to_float8(
-            srcPtr + srcIdx.z, (d_float8*)&src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8]);
-    } else {
-        // Edge case: Need to pad horizontally
-        int validPixels = (id_x < roiWidth) ? (roiWidth - id_x) : 0;
-
-        if (validPixels > 0) {
-            // Load valid pixels and pad the rest
-            int srcX = id_x + roiX;
-            srcIdx.x = (id_z * srcStridesNCH.x) + (srcY * srcStridesNCH.z) + srcX;
-            srcIdx.y = srcIdx.x + srcStridesNCH.y;
-            srcIdx.z = srcIdx.y + srcStridesNCH.y;
-
-            // Load valid pixels for each channel separately
-            for (int i = 0; i < validPixels; i++) {
-                src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] = srcPtr[srcIdx.x + i];
-                src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] = srcPtr[srcIdx.y + i];
-                src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] = srcPtr[srcIdx.z + i];
-            }
-            // Pad remaining pixels in the block by duplicating the last valid pixel for each
-            // channel
-            for (int i = validPixels; i < 8; i++) {
-                src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] =
-                    srcPtr[srcIdx.x + validPixels - 1];
-                src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] =
-                    srcPtr[srcIdx.y + validPixels - 1];
-                src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] =
-                    srcPtr[srcIdx.z + validPixels - 1];
-            }
-        } else {
-            // Completely outside ROI width but within aligned width - duplicate last pixel of the
-            // row
-            int srcX = (roiWidth - 1) + roiX;  // Last valid pixel in the row
-            srcIdx.x = (id_z * srcStridesNCH.x) + (srcY * srcStridesNCH.z) + srcX;
-            srcIdx.y = srcIdx.x + srcStridesNCH.y;
-            srcIdx.z = srcIdx.y + srcStridesNCH.y;
-            // Duplicate the last valid pixel across the entire 8-pixel block
-            for (int i = 0; i < 8; i++) {
-                src_smem[hipThreadIdx_y_channel.x][hipThreadIdx_x8 + i] = srcPtr[srcIdx.x];
-                src_smem[hipThreadIdx_y_channel.y][hipThreadIdx_x8 + i] = srcPtr[srcIdx.y];
-                src_smem[hipThreadIdx_y_channel.z][hipThreadIdx_x8 + i] = srcPtr[srcIdx.z];
-            }
-        }
-    }
-    __syncthreads();
-
-    // Perform JPEG compression distortion on the shared memory block:
-    // Includes RGB to YCbCr conversion, chroma downsampling, DCT, quantization, inverse DCT,
-    // upsampling, and final RGB reconstruction.
-    process_jpeg_distortion(src_smem, hipThreadIdx_x8, hipThreadIdx_x4, hipThreadIdx_y,
-                            alignedWidth, hipThreadIdx_y_channel, tableY, tableCbCr, qScale, srcPtr,
-                            dstPtr);
-
-    __syncthreads();
-
-    if ((id_x < roiWidth) && (id_y < roiHeight))
-        rpp_hip_pack_float24_pln3_and_store24_pkd3(dstPtr + dstIdx, src_smem_channel);
+    if ((id_x >= size.x) || (id_y >= size.y)) return;
+#pragma unroll
+    for (int c = 0; c < 3; c++) v.f8[c] = *reinterpret_cast<d_float8*>(smem[c]);
+    T* out = dstPtr + id_z * dstStridesNCH.x + id_y * dstStridesNCH.z + id_x * (DstPkd3 ? 3 : 1);
+    const int n = size.x - id_x;
+    rpp::with_row_end(n, [&](auto full) {
+        rpp::store_row8<3, DstPkd3>(full, out, dstStridesNCH.y, n, [&](T* p, uint step) {
+            if constexpr (DstPkd3)
+                rpp_hip_pack_float24_pln3_and_store24_pkd3(p, &v);
+            else
+                rpp_hip_pack_float24_pln3_and_store24_pln3(p, step, &v);
+        });
+    });
 }
 
 template <typename T>
 __global__ void jpeg_compression_distortion_pln1_hip_tensor(T* srcPtr, uint3 srcStridesNCH,
                                                             T* dstPtr, uint3 dstStridesNCH,
-                                                            RpptROIPtr roiTensorPtrSrc,
-                                                            float* tableY, Rpp32s* qualityTensor) {
+                                                            rpp::RoiTensor rois, float* tableY,
+                                                            Rpp32s* qualityTensor) {
     int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
@@ -881,17 +529,18 @@ __global__ void jpeg_compression_distortion_pln1_hip_tensor(T* srcPtr, uint3 src
 
     int hipThreadIdx_x8 = hipThreadIdx_x * 8;
 
-    int alignedWidth = (roiTensorPtrSrc[id_z].xywhROI.roiWidth + 15) & ~15;
-    int alignedHeight = (roiTensorPtrSrc[id_z].xywhROI.roiHeight + 15) & ~15;
+    const int2 size = rois.size(id_z), origin = rois.origin(id_z);
+    int alignedWidth = (size.x + 15) & ~15;
+    int alignedHeight = (size.y + 15) & ~15;
 
     // Boundary checks
     if ((id_y >= alignedHeight) || (id_x >= alignedWidth)) return;
 
     // ROI parameters
-    int roiX = roiTensorPtrSrc[id_z].xywhROI.xy.x;
-    int roiY = roiTensorPtrSrc[id_z].xywhROI.xy.y;
-    int roiWidth = roiTensorPtrSrc[id_z].xywhROI.roiWidth;
-    int roiHeight = roiTensorPtrSrc[id_z].xywhROI.roiHeight;
+    int roiX = origin.x;
+    int roiY = origin.y;
+    int roiWidth = size.x;
+    int roiHeight = size.y;
 
     // Shared memory declaration
     __shared__ float src_smem[16][128];  // Assuming 16 rows (aligned height for 1 channel)
@@ -999,9 +648,15 @@ __global__ void jpeg_compression_distortion_pln1_hip_tensor(T* srcPtr, uint3 src
     clamp_range(srcPtr, (float*)&src_smem[hipThreadIdx_y][hipThreadIdx_x8]);
     __syncthreads();
 
-    if ((id_x < roiWidth) && (id_y < roiHeight))
-        rpp_hip_pack_float8_and_store8(dstPtr + dstIdx,
-                                       (d_float8*)&src_smem[hipThreadIdx_y][hipThreadIdx_x8]);
+    if ((id_x < roiWidth) && (id_y < roiHeight)) {
+        const int n = roiWidth - id_x;
+        d_float8* values = (d_float8*)&src_smem[hipThreadIdx_y][hipThreadIdx_x8];
+        rpp::with_row_end(n, [&](auto full) {
+            rpp::store_row8<1, false>(full, dstPtr + dstIdx, 0, n, [&](T* p, uint) {
+                rpp_hip_pack_float8_and_store8(p, values);
+            });
+        });
+    }
 }
 
 template <typename T>
@@ -1009,13 +664,6 @@ RppStatus hip_exec_jpeg_compression_distortion(T* srcPtr, RpptDescPtr srcDescPtr
                                                RpptDescPtr dstDescPtr, Rpp32s* qualityTensor,
                                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                                rpp::Handle& handle) {
-    if (roiType == RpptRoiType::LTRB)
-        RPP_RETURN_IF_ERROR(hip_exec_roi_conversion_ltrb_to_xywh(roiTensorPtrSrc, handle));
-
-    int globalThreads_x = (dstDescPtr->strides.hStride + 7) >> 3;
-    int globalThreads_y = dstDescPtr->h;
-    int globalThreads_z = handle.GetBatchSize();
-
     // Allocate pinned memory and copy tables (no prescaling - matches HOST reference)
     Rpp32f* tableY =
         reinterpret_cast<Rpp32f*>(handle.GetInitHandle()->mem.mgpu.scratchBufferPinned.floatmem);
@@ -1023,80 +671,36 @@ RppStatus hip_exec_jpeg_compression_distortion(T* srcPtr, RpptDescPtr srcDescPtr
     std::memcpy(tableY, lumaQuantTable, 64 * sizeof(float));
     std::memcpy(tableCbCr, chromaQuantTable, 64 * sizeof(float));
 
-    if ((srcDescPtr->layout == RpptLayout::NHWC) && (dstDescPtr->layout == RpptLayout::NHWC)) {
-        hipLaunchKernelGGL(
-            jpeg_compression_distortion_pkd3_hip_tensor,
-            dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                 ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                 ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-            dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(), srcPtr,
-            make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride), dstPtr,
-            make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride), roiTensorPtrSrc,
-            tableY, tableCbCr, qualityTensor);
-        HIP_CHECK_LAUNCH_RETURN();
-    }
+    // The grid covers whole MCUs, which can reach past the image.
+    using Schedule = rpp::HipBlockShape<>;
+    const dim3 grid =
+        Schedule::grid((dstDescPtr->w + 15) & ~15, (dstDescPtr->h + 15) & ~15, dstDescPtr->n, 8);
+    const dim3 block = Schedule::block();
+    const uint3 srcNCH = make_uint3(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
+                                    srcDescPtr->strides.hStride);
+    const uint3 dstNCH = make_uint3(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
+                                    dstDescPtr->strides.hStride);
+    const rpp::RoiTensor rois = rpp::roi_tensor(roiTensorPtrSrc, roiType, srcDescPtr);
+    hipStream_t stream = handle.GetStream();
+    const bool srcPkd3 = srcDescPtr->c == 3 && srcDescPtr->layout == RpptLayout::NHWC;
+    const bool dstPkd3 = dstDescPtr->c == 3 && dstDescPtr->layout == RpptLayout::NHWC;
 
-    if ((srcDescPtr->layout == RpptLayout::NCHW) && (dstDescPtr->layout == RpptLayout::NCHW) &&
-        (srcDescPtr->c == 3)) {
-        hipLaunchKernelGGL(jpeg_compression_distortion_pln3_hip_tensor,
-                           dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                                ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                                ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-                           dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
-                           handle.GetStream(), srcPtr,
-                           make_uint3(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
-                                      srcDescPtr->strides.hStride),
-                           dstPtr,
-                           make_uint3(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
-                                      dstDescPtr->strides.hStride),
-                           roiTensorPtrSrc, tableY, tableCbCr, qualityTensor);
-        HIP_CHECK_LAUNCH_RETURN();
-    }
-
-    if ((srcDescPtr->layout == RpptLayout::NCHW) && (dstDescPtr->layout == RpptLayout::NCHW) &&
-        (srcDescPtr->c == 1)) {
-        hipLaunchKernelGGL(jpeg_compression_distortion_pln1_hip_tensor,
-                           dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                                ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                                ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-                           dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
-                           handle.GetStream(), srcPtr,
-                           make_uint3(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
-                                      srcDescPtr->strides.hStride),
-                           dstPtr,
-                           make_uint3(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
-                                      dstDescPtr->strides.hStride),
-                           roiTensorPtrSrc, tableY, qualityTensor);
-        HIP_CHECK_LAUNCH_RETURN();
-    }
-
-    if ((srcDescPtr->layout == RpptLayout::NHWC) && (dstDescPtr->layout == RpptLayout::NCHW)) {
-        hipLaunchKernelGGL(
-            jpeg_compression_distortion_pkd3_pln3_hip_tensor,
-            dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                 ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                 ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-            dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(), srcPtr,
-            make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride), dstPtr,
-            make_uint3(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
-                       dstDescPtr->strides.hStride),
-            roiTensorPtrSrc, tableY, tableCbCr, qualityTensor);
-        HIP_CHECK_LAUNCH_RETURN();
-    }
-
-    if ((srcDescPtr->layout == RpptLayout::NCHW) && (dstDescPtr->layout == RpptLayout::NHWC)) {
-        hipLaunchKernelGGL(
-            jpeg_compression_distortion_pln3_pkd3_hip_tensor,
-            dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                 ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                 ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-            dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(), srcPtr,
-            make_uint3(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
-                       srcDescPtr->strides.hStride),
-            dstPtr, make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
-            roiTensorPtrSrc, tableY, tableCbCr, qualityTensor);
-        HIP_CHECK_LAUNCH_RETURN();
-    }
+    if (srcDescPtr->c == 1)
+        jpeg_compression_distortion_pln1_hip_tensor<<<grid, block, 0, stream>>>(
+            srcPtr, srcNCH, dstPtr, dstNCH, rois, tableY, qualityTensor);
+    else if (srcPkd3 && dstPkd3)
+        jpeg_compression_distortion_rgb_hip<T, true, true><<<grid, block, 0, stream>>>(
+            srcPtr, srcNCH, dstPtr, dstNCH, rois, tableY, tableCbCr, qualityTensor);
+    else if (srcPkd3)
+        jpeg_compression_distortion_rgb_hip<T, true, false><<<grid, block, 0, stream>>>(
+            srcPtr, srcNCH, dstPtr, dstNCH, rois, tableY, tableCbCr, qualityTensor);
+    else if (dstPkd3)
+        jpeg_compression_distortion_rgb_hip<T, false, true><<<grid, block, 0, stream>>>(
+            srcPtr, srcNCH, dstPtr, dstNCH, rois, tableY, tableCbCr, qualityTensor);
+    else
+        jpeg_compression_distortion_rgb_hip<T, false, false><<<grid, block, 0, stream>>>(
+            srcPtr, srcNCH, dstPtr, dstNCH, rois, tableY, tableCbCr, qualityTensor);
+    HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
 }
 
