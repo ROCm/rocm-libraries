@@ -10,10 +10,12 @@ import rocisa
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
 from rocisa.instruction import (DSBPermuteB32, DSLoadB64, DSStoreB32, Instruction, SBarrier,
-                                SBranch, SCBranchSCC0, SCBranchSCC1, SEndpgm, SMovB32, SNop, SSetPCB64,
-                                SSwapPCB64, TensorLoadToLds, VMovB32)
+                                 SBitcmp1B32, SBranch, SCBranchSCC0, SCBranchSCC1, SCmpEQU32,
+                                 SEndpgm, SMovB32, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds,
+                                 VMovB32)
 
 from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
+from tensilelite.Components.GirFrame.Recorder import GirFrameCheckError
 from tensilelite.Lowering.gir.st_contract import (CfgEdge, FrameContract, Generation, Incoming,
                                                   Text, install_contract)
 from toolchain_test_helpers import use_isa
@@ -1019,3 +1021,42 @@ def test_a_recorded_frame_hands_stinkytofu_one_contract_of_its_records(monkeypat
         ("addEdge", {"src": 1, "dst": 3, "back": False}),
         ("addEdge", {"src": 3, "dst": 3, "back": True}),
         ("addText", {"anchor": 3, "gen": 1, "phase": 1})]
+
+
+def _waveTest():
+    return SBitcmp1B32(src0=sgpr("WaveIdx"), src1=0, comment="wave parity")
+
+
+def test_the_contract_names_the_labels_only_some_waves_branch_to():
+    """The wave index can be tested ahead of the span. A trip-count branch is taken by all waves."""
+    blocks = [SCBranchSCC1(labelName="label_Odd", comment=""), _read(), Label("Odd", ""),
+              SCmpEQU32(src0=sgpr("LoopCounterK"), src1=0, comment=""),
+              SCBranchSCC1(labelName="label_Done", comment=""), _read(), Label("Done", ""), _read()]
+    body = _module("body", _waveTest(), *blocks)
+    assert Finalize.divergentLabels(body, Finalize.splitBlocks(blocks)) == ["label_Odd"]
+
+
+def test_a_kernel_whose_loop_holds_no_generation_names_those_labels_too():
+    """As with ReuseAcrossPersistent, whose swaps lie between the copies of the compute section."""
+    rec = _Recording()
+    body = _module("body",
+                   _module("setupNewTile", rec.fill(0), _waveTest(),
+                           SCBranchSCC1(labelName="label_Odd", comment=""), rec.read(0),
+                           Label("Odd", ""), rec.read(0), rec.swap(Recorder.READ_STREAM),
+                           rec.swap(Recorder.TENSOR_STREAM)),
+                   _module("loopBody", SNop(0, "")))
+    writer = _writer(rec.records)
+    frame = Finalize.nameActions(writer, body)
+    assert frame.swaps and not frame.contract.generations
+    assert frame.contract.divergentLabels == ["label_Odd"]
+
+
+def test_only_some_waves_may_not_branch_past_the_region():
+    rec = _Recording()
+    span = [_waveTest(), SCBranchSCC1(labelName="label_Far", comment=""), rec.epilogueRead()]
+    blocks = Finalize.splitBlocks(span)
+    body = _module("body", *span, Label("Far", ""))
+    assert Finalize.divergentLabels(body, blocks) == []
+    blocks[-1].actions.append((0, 0))
+    with pytest.raises(Recorder.GirFrameCheckError, match="only some waves branch to label_Far"):
+        Finalize.divergentLabels(body, blocks)

@@ -29,6 +29,7 @@ span is an action too, a fence that names the buffers it guards in its own block
 from dataclasses import dataclass, field
 
 from ...Lowering.gir.st_contract import FrameContract, Generation, Incoming, Text, cfg_edges
+from .Divergence import branchTarget, waveDivergentBranches
 from .Recorder import (ACCESS, ANCHOR, FENCE, NOTE, OPERANDS, READ_STREAM, RESET, SWAP,
                        TENSOR_STREAM, UNSECTIONED, WRITE_STREAM, ActionRecord, GirFrameCheckError,
                        addressStreams, dropNotes, dropTokens)
@@ -161,14 +162,6 @@ def handOver(frame, handshakes=()):
             raise GirFrameCheckError("%s: %d workgroup barrier(s) left where GIR places the LDS "
                                      "fences, such as %s" % (frame.kernelName, len(left), left[:3]))
     return dropTokens(span)
-
-
-def branchTarget(inst):
-    """The label a branch jumps to, or "" for an indirect one; a long branch names it on its
-    s_setpc_b64."""
-    from ...ir import sched_rocisa_view
-    branch = sched_rocisa_view(inst)
-    return branch.labelName or getattr(branch, "longBranchLabel", "")
 
 
 def isBranch(inst):
@@ -785,6 +778,29 @@ def anchorEmptyBlocks(writer, body):
     return True
 
 
+def divergentLabels(body, blocks, kernelName=""):
+    """The labels of `blocks`, the blocks of `body`'s analysed span, that a branch only some waves take
+    jumps to (`waveDivergentBranches`), in program order. The wave index a branch of the span tests
+    can come from code ahead of the span, so this looks at the whole body."""
+    leaves = [item for item, _ in _walk(body)]
+    targets = {id(leaves[branch]): leaves[label].getLabelName()
+               for branch, label in waveDivergentBranches(leaves).items()}
+    inSpan = {block.label for block in blocks if block.label}
+    out = []
+    for position, block in enumerate(blocks):
+        last = block.instructions[-1] if block.instructions else None
+        if id(last) not in targets:
+            continue
+        label = targets[id(last)]
+        if label in inSpan:
+            out.append(label)
+        elif any(after.anchor is not None for after in blocks[position + 1:]):
+            raise GirFrameCheckError("%s: only some waves branch to %s, past the end of the region "
+                                     "StinkyTofu analyses, so no fence may follow the branch"
+                                     % (kernelName, label))
+    return list(dict.fromkeys(out))
+
+
 def nameActions(writer, body):
     """Name the actions the recorder stamped in `body`, their anchors and their frames; returns
     the frame and its contract."""
@@ -848,12 +864,15 @@ def nameActions(writer, body):
     detours = {block.index for record, block in actions.values() if record.detour}
     loopOf = innermostLoops(blocks, loops(blocks, back))
     rotating = rotatingBlocks(blocks, loopOf, swaps, actions)
+    contract = frame.contract
+    if not getattr(writer.states, "girFencing", False):
+        contract.divergentLabels = divergentLabels(body, blocks, kernelName)
     if swaps and not rotating:
         checkFixedPhases(blocks, stamped, actions, ring, kernelName)
         for block in blocks:
             for (action, _), (inst, data) in zip(block.actions, stamped[block]):
                 inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), data["accesses"])
-        frame.contract.cfgEdges = anchorTransitions(blocks, back)
+        contract.cfgEdges = anchorTransitions(blocks, back)
         return frame
     sections = {record.section for record, _ in actions.values() if record.kind not in UNSECTIONED}
     if len(sections) > 1:
@@ -873,7 +892,6 @@ def nameActions(writer, body):
                     accessed.setdefault(access["gen"], set()).add(block.index)
             inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), accesses)
 
-    contract = frame.contract
     contract.cfgEdges = anchorTransitions(blocks, back)
     if not generations:
         return frame

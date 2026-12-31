@@ -34,4 +34,5 @@ def contractText(contract) -> str:
         lines.append("edge src=%d dst=%d back=%d" % edge)
     for text in contract.texts:
         lines.append("text anchor=%d gen=%d phase=%d" % text)
+    lines += ["divergent label=%s" % label for label in contract.divergentLabels]
     return "\n".join(lines) + "\n"

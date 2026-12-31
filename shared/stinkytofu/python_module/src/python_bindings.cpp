@@ -254,7 +254,13 @@ NB_MODULE(_stinkytofu, m) {
             [](GirFrameContract& c, uint64_t anchor, int gen, int phase) {
                 c.texts.push_back(GirFrameTextSpec{anchor, gen, phase});
             },
-            nb::arg("anchor"), nb::arg("gen"), nb::arg("phase"));
+            nb::arg("anchor"), nb::arg("gen"), nb::arg("phase"))
+        .def(
+            "addDivergentLabel",
+            [](GirFrameContract& c, const std::string& label) {
+                c.divergentLabels.push_back(label);
+            },
+            nb::arg("label"));
 
     // ------------------------------------------------------------------------
     // Bind CloneSpec so Python can construct entries for ModuleOptions::CloneList.

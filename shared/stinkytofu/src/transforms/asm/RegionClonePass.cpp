@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
+#include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/PassManager.hpp"
@@ -1055,6 +1056,7 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
         STINKY_UNREACHABLE("RegionClonePass: the WmmaHiPrec loop copy does not match its region");
     }
     rewriteInternalBranches(copyBBs, labelMap);
+    nameCopiedDivergentLabels(func, labelMap);
 
     // CFG edges of the copy: branch targets, then fall-through to the next copy BB.
     for (size_t i = 0; i < copyBBs.size(); ++i) {

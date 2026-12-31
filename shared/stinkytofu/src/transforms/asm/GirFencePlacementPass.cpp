@@ -1479,6 +1479,54 @@ class GirFencePlacementPass final : public StinkyInstPass {
             }
             return branch;
         };
+        // The same rule for the branches the producer says only some agents take: the fence stands
+        // ahead of the outermost one whose region holds it.
+        const auto aheadOfDivergence = [&](StinkyInstruction* marker) -> StinkyInstruction* {
+            while (const GirDivergentRegion* region =
+                       frames.divergentRegionOf(marker->getParent())) {
+                const std::string where =
+                    "the divergent branch of '" + region->source->getLabel() + "'";
+                // The agents take the branch on different trips, and only meet again past the loop.
+                if (region->blocks.contains(region->source))
+                    STINKY_UNREACHABLE(("GirFencePlacementPass: a fence falls behind " + where +
+                                        ", which lies in a loop that agents leave on different "
+                                        "trips")
+                                           .c_str());
+                // A fence ahead of the branch does not order what the region moves before `marker`.
+                std::unordered_set<const BasicBlock*> seen;
+                std::vector<const BasicBlock*> work{marker->getParent()};
+                while (!work.empty()) {
+                    const BasicBlock* block = work.back();
+                    work.pop_back();
+                    for (const IRBase& node : *block) {
+                        const auto* inst = dyn_cast<StinkyInstruction>(&node);
+                        if (inst == marker) break;
+                        if (inst && counterOfProducer(*inst) != Counter::None)
+                            STINKY_UNREACHABLE(
+                                ("GirFencePlacementPass: memory moves between " + where +
+                                 " and the fence, so the fence cannot be hoisted ahead of it")
+                                    .c_str());
+                    }
+                    for (const BasicBlock* predecessor : block->getPredecessors())
+                        if (region->blocks.contains(predecessor) && seen.insert(predecessor).second)
+                            work.push_back(predecessor);
+                }
+                if (frames.frames(marker->getParent()) != frames.frames(region->source))
+                    STINKY_UNREACHABLE(("GirFencePlacementPass: a generation moves on between " +
+                                        where + " and the fence")
+                                           .c_str());
+                StinkyInstruction* branch = nullptr;
+                for (IRBase& node : *region->source)
+                    if (auto* inst = dyn_cast<StinkyInstruction>(&node))
+                        if (isBranch(*inst)) branch = inst;
+                if (!branch)
+                    STINKY_UNREACHABLE(("GirFencePlacementPass: no branch ends '" +
+                                        region->source->getLabel() + "'")
+                                           .c_str());
+                marker = branch;
+            }
+            return marker;
+        };
 
         // Phase 4: and only now does the plan become instructions.
         const size_t placed = markers.size();
@@ -1486,7 +1534,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
         std::unordered_map<StinkyInstruction*, StinkyInstruction*> rendezvousWait;
         std::map<StinkyInstruction*, HazardKinds, std::less<StinkyInstruction*>> waitKinds;
         for (const StinkyInstruction* target : inProgramOrder(markers)) {
-            auto* anchor = rendezvous(target);
+            auto* anchor = aheadOfDivergence(rendezvous(target));
             // Two seams of one GIR block answer at the same branch; that is one rendezvous, and a
             // second signal there would reintroduce the count every agent has to match.
             StinkyInstruction* wait = rendezvousWait[anchor];

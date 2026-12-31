@@ -54,7 +54,12 @@ It fails loudly when the module carries no contract or no instruction carries an
 action tag. See
 [How the contract reaches a function](gir-frame-contract.md#how-the-contract-reaches-a-function).
 
-`GirFrameEdgeCheckPass` runs right after the import and the dump. When the
+The loop copy `RegionClonePass` makes for `WmmaHiPrec: FlipNegate` comes between
+the dump and the edge check. The copy has labels of its own, so the pass adds the
+copy of each divergent label to the function's contract, which therefore has to be
+imported by then.
+
+`GirFrameEdgeCheckPass` runs after the import, the dump and that copy. When the
 contract carries `edge` records, a physical anchor-to-anchor transition that is
 not one of them is fatal: a branch GIR has no edge for would otherwise leave the
 frame unchanged on that path. It runs after the dump so the dump is still
@@ -575,6 +580,13 @@ inserted before it:
     s_barrier_signal -1
     s_barrier_wait -1        // GIR fence
 ```
+
+A marker in a block only some waves reach is moved first, since a barrier there
+hangs the workgroup: out of a GIR block's skipped seam, and out of the divergent
+region of each branch the contract's `divergent` records name, to ahead of the
+outermost such branch. The kernel is refused when memory moves, or a generation
+advances, between that branch and the marker, or when the branch leaves a loop,
+so that no place ahead of it is on every wave's path.
 
 The loaded frame contract disables the legacy token-absence fallback;
 the frame counter flow supplies this barrier's waits.

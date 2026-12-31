@@ -74,6 +74,9 @@ class FrameContract:
     cfgEdges: list = field(default_factory=list)
     #: A `Text` for each anchor and generation, or none when nothing lowers the contract to tokens.
     texts: list = field(default_factory=list)
+    #: The labels the branches only some waves take jump to. StinkyTofu places no fence between such
+    #: a branch and its label.
+    divergentLabels: list = field(default_factory=list)
 
 
 def cfg_edges(anchors, successors, back):
@@ -102,7 +105,7 @@ def cfg_edges(anchors, successors, back):
 
 def install_contract(stModule, contract):
     """Hand `contract` to `stModule`: its generations by id, then its incomings, requirements, CFG
-    edges and text phases in the order it holds them."""
+    edges, text phases and wave-divergent labels in the order it holds them."""
     from rocisa import GirFrameContract
     out = GirFrameContract()
     for generation in sorted(contract.generations.values()):
@@ -116,4 +119,6 @@ def install_contract(stModule, contract):
         out.addEdge(src=edge.src, dst=edge.dst, back=edge.back)
     for text in contract.texts:
         out.addText(anchor=text.anchor, gen=text.gen, phase=text.phase)
+    for label in contract.divergentLabels:
+        out.addDivergentLabel(label=label)
     stModule.setGirFrameContract(out)

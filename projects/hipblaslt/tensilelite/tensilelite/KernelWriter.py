@@ -34,7 +34,7 @@ from .ir import SAndB64, SAndSaveExecB32, SAndSaveExecB64, SOrSaveExecB32, \
   VCmpXLtI32, VCmpXLtU32, VCmpXNeU16, VCmpXNeU32
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, RegSet, Label
-from rocisa.container import RegisterContainer, RegName, replaceHolder, HWRegContainer, VCC, sgpr, vgpr
+from rocisa.container import RegName, replaceHolder, HWRegContainer, VCC, sgpr, vgpr
 from rocisa.label import LabelManager
 from rocisa.asmpass import rocIsaPass, rocIsaPassOption
 from .ir import BranchInstruction, BufferLoadB128, BufferLoadB192, BufferLoadB32, BufferLoadB64, BufferLoadB96, \
@@ -49,7 +49,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB192, BufferLoadB32
   MFMAInstruction, MXMFMAInstruction, SAddU32, SAndB32, SBarrier, SBranch, SCBranchSCC0, SCBranchSCC1, SCBranchVCCNZ, SCmpEQU32, SCmpEQU64, SCmpGeU32, SCmpLeU32, \
   SMovMask, SAndMask, SCMovMask, SAndSaveExecMask, SOrSaveExecMask, \
   SCSelectB32, SLShiftLeftB32, SLShiftRightB32, SMFMAInstruction, SMovB32, SMovB64, SNop, SEndpgm, SOrB32, SSetPrior, SSetRegIMM32B32, SSubU32, SWaitCnt, SWaitAlu, \
-  SLongBranchPositive, VMixMacF32, VMovB32, VAndB32, VCmpEQU32, VCndMaskB32, VMovB64, VNop, VReadfirstlaneB32, TensorLoadToLds, TensorStoreFromLds, SCMovB32, SCMovB64, t16
+  SLongBranchPositive, VMixMacF32, VMovB32, VAndB32, VCmpEQU32, VCndMaskB32, VMovB64, VNop, TensorLoadToLds, TensorStoreFromLds, SCMovB32, SCMovB64, t16
 from .ir import sched_is_mfma, sched_is_smfma, sched_is_mxmfma, sched_is_tensor_load_to_lds
 from .ir import sched_is_ds_load, sched_is_ds_load_b128, sched_is_ds_store, sched_is_waitcnt, sched_is_barrier
 from .ir import sched_is_nop, sched_is_instruction, sched_is_module, sched_is_register_container
@@ -83,6 +83,8 @@ from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSw
 from .Components import TDMSplit as _tdm_split
 from .Components.GirFrame.Finalize import (checkLowering, clusterHandshakeBarriers, handOver,
                                             nameActions)
+from .Components.GirFrame.Divergence import (UNCONDITIONAL_BRANCHES, branchTarget,
+                                              waveDivergentBranches)
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, NOTE, WRITE, ActionLog, LdsStorageMap,
                                             LdsTokenState, checkNoTokens, dropNotes, recorderOf)
@@ -13988,16 +13990,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if _isLabelDef(leaf):
         labelDefIndex.setdefault(leaf.getLabelName(), idx)
 
-    def _branchTarget(leaf):
-      # A long branch is a module of plain instructions ending in s_setpc_b64, which
-      # names its target in longBranchLabel and leaves labelName empty.
-      leaf = sched_rocisa_view(leaf)
-      return getattr(leaf, "labelName", None) or getattr(leaf, "longBranchLabel", None) or None
-
     # beginLabelName -> (beginIdx, backBranchIdx) using the widest back-edge span.
     loopSpanByLabel = {}
     for idx, (leaf, _leafMod, _leafPos) in enumerate(flatLeaves):
-      target = _branchTarget(leaf)
+      target = branchTarget(leaf)
       if target is None or not _isUnrollLoopBeginLabel(target):
         continue
       beginIdx = labelDefIndex.get(target, None)
@@ -14013,95 +14009,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       {beginIdx for beginIdx, _branchIdx in loopSpanByLabel.values()} |
       {branchIdx for _beginIdx, branchIdx in loopSpanByLabel.values()})
 
-    # Track only wave-divergent SCC guards (parity / named wave), not trip-count
-    # branches that the whole workgroup takes together.
-    sccCompareClassPrefixes = ("SBitcmp", "SCmp")
-    sccClobberClassPrefixes = (
-      "SAdd", "SSub", "SAnd", "SOr", "SXor", "SNand", "SNor", "SXnor",
-      "SNot", "SLShift", "SAShift", "SBfe", "SAbs", "SBcnt", "SFf",
-      "SFlbit", "SQuadmask", "SWqm", "SBitset", "SPack", "SMin", "SMax",
-    )
-
-    # List unconditional branches explicitly; unknown branch types are treated
-    # as conditional (safe to hoist once, unsafe to ignore). SLongBranch* are functions
-    # returning a module, so in this tree a long branch is its s_setpc_b64.
-    unconditionalBranchClassNames = ("SBranch", "SSetPCB64")
-
-    # A flipped region may feed this SCC/sgpr dataflow analysis LogicalLeaf items;
-    # read each item's rocisa view so type-name / .dst / .srcs introspection matches
-    # the rocisa instruction it replaced, instead of being silently blind to the leaf
-    # (sched_rocisa_view). Byte-identical for a pure-rocisa tree.
-    def _isConditionalBranch(leaf):
-      leaf = sched_rocisa_view(leaf)
-      return isinstance(leaf, BranchInstruction) and \
-             type(leaf).__name__ not in unconditionalBranchClassNames
-
-    def _writtenSgprNumbers(leaf):
-      leaf = sched_rocisa_view(leaf)
-      dst = getattr(leaf, "dst", None)
-      if not isinstance(dst, RegisterContainer) or dst.regType != "s" or \
-         dst.regName is not None or dst.regIdx < 0:
-        return ()
-      return range(dst.regIdx, dst.regIdx + max(dst.regNum, 1))
-
-    def _readsAnySgprNumber(leaf, numbers):
-      for src in (getattr(leaf, "srcs", None) or []):
-        if isinstance(src, RegisterContainer) and src.regType == "s" and \
-           src.regName is None and src.regIdx >= 0 and \
-           any(n in numbers
-               for n in range(src.regIdx, src.regIdx + max(src.regNum, 1))):
-          return True
-      return False
-
-    from .KernelWriterAssembly import KernelWriterAssembly
-    packedWaveIdxBits = (1 << KernelWriterAssembly.PureGemmArgBit) - (1 << 8)
-
-    def _readsPackedWaveIdx(leaf):
-      # ArgType holds the released WaveIdx from bit 8 up, which never reaches the host's pure-gemm
-      # bit. A test of that bit, or of the domain in the low byte, comes out alike for every wave.
-      srcs = [str(src) for src in (getattr(leaf, "srcs", None) or [])]
-      if not any("sgprArgType" in src for src in srcs):
-        return False
-      className = type(leaf).__name__
-      if not className.startswith(("SBitcmp", "SAnd")):
-        return True
-      for src in srcs:
-        try:
-          bits = int(src, 0)
-        except ValueError:
-          continue
-        return bool((1 << bits if className.startswith("SBitcmp") else bits) & packedWaveIdxBits)
-      return True
-
-    # The numbered sgprs that hold a value computed from the wave index: WaveIdx, its copy in
-    # ArgType, or v_readfirstlane_b32(vgprSerial).
-    waveIdSgprs = set()
-    guardEndByIndex = {}
-    sccIsWaveDivergent = False
-    for idx, (leaf, _leafMod, _leafPos) in enumerate(flatLeaves):
-      if not sched_is_instruction(leaf):
-        continue
-      # rocisa view of the (possibly leaf) item for all raw type/text introspection.
-      leafView = sched_rocisa_view(leaf)
-      if _isConditionalBranch(leaf):
-        endIdx = labelDefIndex.get(_branchTarget(leaf))
-        # A backward branch is a loop back-edge, and a target this tree does not
-        # define is not a region that closes at a known point either.
-        if sccIsWaveDivergent and endIdx is not None and endIdx > idx:
-          guardEndByIndex[idx] = endIdx
-        continue
-      className = type(leafView).__name__
-      fromWaveIdx = _readsPackedWaveIdx(leafView) \
-          or any("sgprWaveIdx" in str(src) for src in (getattr(leafView, "srcs", None) or [])) \
-          or _readsAnySgprNumber(leafView, waveIdSgprs) \
-          or (isinstance(leafView, VReadfirstlaneB32) and "vgprSerial" in str(leafView)) \
-          or (sccIsWaveDivergent and className.startswith("SCSelect"))
-      if className.startswith(sccCompareClassPrefixes + sccClobberClassPrefixes):
-        sccIsWaveDivergent = fromWaveIdx
-      if fromWaveIdx:
-        waveIdSgprs.update(_writtenSgprNumbers(leaf))
-      else:
-        waveIdSgprs.difference_update(_writtenSgprNumbers(leaf))
+    # Only the branches some waves of the workgroup take, not the trip-count branches it takes together.
+    guardEndByIndex = waveDivergentBranches([leaf for leaf, _leafMod, _leafPos in flatLeaves])
 
     def _detectLoopHeadInfo():
       # Returns beginLabelName -> {token: [firstAccess, tailState, firstInst]} where:
@@ -14165,7 +14074,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # unconditional branch / end of program).
     forwardBranchStates = {}
     fallthroughDead = False
-    unconditionalEndClassNames = unconditionalBranchClassNames + ("SEndpgm",)
+    unconditionalEndClassNames = UNCONDITIONAL_BRANCHES + ("SEndpgm",)
 
     def _mergeBranchStates(dst, src):
         # Tokens whose state differs between two incoming edges are dropped, so
@@ -14239,7 +14148,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # rocisa view for raw type/label introspection on a possibly-leaf item.
       itemView = sched_rocisa_view(item)
-      branchLabelName = _branchTarget(item)
+      branchLabelName = branchTarget(item)
       if isinstance(itemView, BranchInstruction) and branchLabelName is not None and \
          labelDefIndex.get(branchLabelName, -1) > idx:
         if branchLabelName not in forwardBranchStates:

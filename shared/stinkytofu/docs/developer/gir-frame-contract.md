@@ -61,6 +61,8 @@ The module-scoped portion contains:
   that an undeclared physical transition is fatal
 - `texts`: optional; the phase of each generation along the written order of the
   code, which only the lowering to memory tokens reads
+- `divergentLabels`: optional; the labels that branches only some waves take
+  jump to, behind which no fence may stand
 
 The instruction-scoped portion contains:
 
@@ -194,8 +196,8 @@ module.setGirFrameContract(
 ```
 
 The structured module contract normally supplies `loaded`, `generations`,
-`incomings`, `requires_`, `cfgEdges` and `texts`. Instruction modifiers supply the action
-and access facts that `GirFrameAnalysis` assembles into `actions` and `accesses`.
+`incomings`, `requires_`, `cfgEdges`, `texts` and `divergentLabels`. Instruction
+modifiers supply the action and access facts that `GirFrameAnalysis` assembles into `actions` and `accesses`.
 
 Handing a contract over from Python (`setGirFrameContract`, through
 `declareGirFrameContract`) declares it even when it has no record at all: a
@@ -230,6 +232,7 @@ Only five record tags are accepted:
 | Edge guard | `requires dst=DST src=SRC gen=G values=V0,V1,...` | Permit edge `SRC -> DST` only for the listed phases. |
 | CFG edge | `edge src=SRC dst=DST back=0\|1` | Anchor `DST` is entered from anchor `SRC`, across a back edge when `back=1`. |
 | Text phase | `text anchor=A gen=G phase=P` | Generation `G` has phase `P` where the written order of the code enters the block of anchor `A`. |
+| Divergent label | `divergent label=L` | Only some waves of the workgroup take a branch to `L`. |
 
 `ring` must be positive. `incoming` values are normalized modulo the generation
 ring. Write `requires` values in canonical range `0 <= value < ring`; its parser
@@ -359,6 +362,25 @@ that path enters the block of `anchor`. `GirLowerToMemTokenPass` needs one for
 every generation an action of the block names, and checks that some path does
 enter the block with that phase. Nothing else reads these records, and a
 contract for GirFrameMode Own needs none.
+
+### Divergent labels
+
+```text
+divergent label=label_TDMInitB
+```
+
+A workgroup barrier that only some waves reach hangs the workgroup. Whether a
+branch parts the waves depends on what its condition tests, which only the
+producer knows: a branch on the wave index does, and one on a trip count does
+not. A `divergent` record names the label such a branch jumps to. For each block
+that branches there, `GirFrameAnalysis` takes the blocks that do not lie on every
+path behind it, both arms up to their join, for one divergent region, and
+`GirFencePlacementPass` moves a fence out of it (see [Phase
+4](gir-frame-passes.md#phase-4--materialise)). TensileLite states these records
+for a kernel written without the loop model in GirFrameMode Own.
+
+A pass that copies such a branch under a new label names the copy as well, with
+`nameCopiedDivergentLabels`.
 
 ---
 

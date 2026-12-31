@@ -400,6 +400,7 @@ std::string_view unknownKey(const Record& record) {
         {"requires", {"dst", "src", "gen", "values"}},
         {"edge", {"src", "dst", "back"}},
         {"text", {"anchor", "gen", "phase"}},
+        {"divergent", {"label"}},
     };
     const auto tag = allowed.find(record.tag);
     if (tag == allowed.end()) return {};  // an unknown TAG is reported by the dispatch
@@ -416,6 +417,46 @@ bool readAction(const Record& record, std::string_view key, uint64_t& out) {
     const std::string_view text = found->second;
     const auto result = std::from_chars(text.data(), text.data() + text.size(), out);
     return result.ec == std::errc{} && result.ptr == text.data() + text.size();
+}
+
+/// Whether every branch in \p source names another label than \p label, so that it only falls
+/// through to it. A branch without a label is taken to jump there.
+bool onlyFallsThroughTo(const BasicBlock& source, const std::string& label) {
+    bool branches = false;
+    for (const IRBase& node : source) {
+        const auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (inst == nullptr || !isBranch(*inst)) continue;
+        branches = true;
+        const std::string target = getBranchTarget(*inst);
+        if (target.empty() || target == label) return false;
+    }
+    return branches;
+}
+
+/// The blocks that run after \p source but not on every path: those reached from it without passing
+/// its nearest post-dominator, or every block it reaches when it has none.
+std::unordered_set<const BasicBlock*> divergentBlocks(const BasicBlock& source) {
+    // What `source` reaches without passing `join`, and whether that includes an exit.
+    const auto reach = [&source](const BasicBlock* join) {
+        std::unordered_set<const BasicBlock*> seen;
+        bool exits = false;
+        std::vector<const BasicBlock*> work(source.getSuccessors().begin(),
+                                            source.getSuccessors().end());
+        while (!work.empty()) {
+            const BasicBlock* block = work.back();
+            work.pop_back();
+            if (block == join || !seen.insert(block).second) continue;
+            exits = exits || block->getSuccessors().empty();
+            work.insert(work.end(), block->getSuccessors().begin(), block->getSuccessors().end());
+        }
+        return std::pair{std::move(seen), exits};
+    };
+    std::unordered_set<const BasicBlock*> nearest = reach(nullptr).first;
+    for (const BasicBlock* join : std::unordered_set<const BasicBlock*>(nearest)) {
+        auto [blocks, exits] = reach(join);
+        if (!exits && blocks.size() < nearest.size()) nearest = std::move(blocks);
+    }
+    return nearest;
 }
 
 }  // namespace
@@ -508,6 +549,11 @@ std::shared_ptr<const GirFrameContract> parseGirFrameContract(std::string_view t
                 !readField(record, "gen", text.genId) || !readField(record, "phase", text.phase))
                 return fail("text needs anchor=, gen= and phase=");
             contract->texts.push_back(text);
+        } else if (record.tag == "divergent") {
+            auto label = record.fields.find("label");
+            if (label == record.fields.end() || label->second.empty())
+                return fail("divergent needs a non-empty label=");
+            contract->divergentLabels.emplace_back(label->second);
         } else {
             return fail("unknown record '" + std::string(record.tag) + "'");
         }
@@ -521,6 +567,31 @@ std::shared_ptr<const GirFrameContract> parseGirFrameContract(std::string_view t
 std::shared_ptr<const GirFrameContract> declareGirFrameContract(GirFrameContract contract) {
     contract.loaded = true;
     return std::make_shared<const GirFrameContract>(std::move(contract));
+}
+
+void nameCopiedDivergentLabels(Function& function,
+                               const std::map<std::string, std::string>& copyOf) {
+    const auto copiesOf = [&](const GirFrameContract& contract) {
+        std::vector<std::string> copies;
+        for (const std::string& label : contract.divergentLabels)
+            if (auto copy = copyOf.find(label); copy != copyOf.end())
+                copies.push_back(copy->second);
+        return copies;
+    };
+    if (const auto* contract = function.getStructMetaData<GirFrameContract>(kGirFrameContractKey)) {
+        const std::vector<std::string> copies = copiesOf(*contract);
+        if (copies.empty()) return;
+        // The module and its other functions share the contract, so this function gets its own.
+        auto named = std::make_shared<GirFrameContract>(*contract);
+        named->divergentLabels.insert(named->divergentLabels.end(), copies.begin(), copies.end());
+        function.setStructMetaData<GirFrameContract>(kGirFrameContractKey, std::move(named));
+    } else if (auto text = function.getStringMetaData(kGirFrameContractKey); text) {
+        // Left as it is when malformed: GirFrameAnalysis reports that.
+        const auto parsed = parseGirFrameContract(*text);
+        if (!parsed) return;
+        for (const std::string& copy : copiesOf(*parsed)) *text += "\ndivergent label=" + copy;
+        function.setStringMetaData(kGirFrameContractKey, std::move(*text));
+    }
 }
 
 std::unordered_map<const BasicBlock*, GirBlockActions> girBlockActions(Function& function) {
@@ -697,6 +768,13 @@ BasicBlock* GirFrameAnalysis::Result::girSkipSource(const BasicBlock* block) con
     return nullptr;
 }
 
+const GirDivergentRegion* GirFrameAnalysis::Result::divergentRegionOf(
+    const BasicBlock* block) const {
+    for (const GirDivergentRegion& region : divergentRegions)
+        if (region.blocks.contains(block)) return &region;
+    return nullptr;
+}
+
 const std::vector<GirFrame>& GirFrameAnalysis::Result::frames(const BasicBlock* block) const {
     static const std::vector<GirFrame> empty;
     auto it = blockFrames.find(const_cast<BasicBlock*>(block));
@@ -782,6 +860,25 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     if (!result.contract.actions.empty() && result.actionInstructions.empty())
         STINKY_UNREACHABLE(
             "GirFrameAnalysis: frame contract imported but no GirActionData survived lowering");
+
+    for (const std::string& label : result.contract.divergentLabels) {
+        const auto target =
+            std::find_if(function.begin(), function.end(),
+                         [&](const BasicBlock& block) { return block.getLabel() == label; });
+        // Overlooking the branch would let a fence stand where only some agents arrive.
+        if (target == function.end())
+            STINKY_UNREACHABLE(
+                ("GirFrameAnalysis: no block has the divergent label " + label).c_str());
+        for (BasicBlock& source : function) {
+            const auto& successors = source.getSuccessors();
+            if (std::find(successors.begin(), successors.end(), &*target) == successors.end())
+                continue;
+            // Such as the latch of a loop that ends right ahead of the label.
+            if (onlyFallsThroughTo(source, label)) continue;
+            GirDivergentRegion region{&source, divergentBlocks(source)};
+            if (!region.blocks.empty()) result.divergentRegions.push_back(std::move(region));
+        }
+    }
 
     struct IncomingValue {
         int value = 0;

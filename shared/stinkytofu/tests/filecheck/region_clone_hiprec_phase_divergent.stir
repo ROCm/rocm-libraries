@@ -1,0 +1,62 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --RegionClonePass=noInitC,hiPrecPhase --GirFencePlacementPass --emit-asm
+#
+# RegionClonePass WmmaHiPrecPhase on a loop with a branch only some waves take. The copy of the loop
+# holds that branch under a new label, which the frame contract has to name as well: the fence ahead
+# of the refill then stands ahead of the branch in both copies, and no barrier on the arm.
+#
+# CHECK: label_WmmaHiPrecPhase_0_label_LoopBeginL:
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: s_barrier_signal -1
+# CHECK-NEXT: s_barrier_wait -1
+# CHECK-NEXT: ds_load_b64
+# CHECK: s_cmp_eq_u32 s11, 1
+# CHECK-NEXT: s_barrier_signal -1
+# CHECK-NEXT: s_barrier_wait -1
+# CHECK-NEXT: s_cbranch_scc1 label_WmmaHiPrecPhase_0_label_FillEnd
+# CHECK-NEXT: label_WmmaHiPrecPhase_0_fill:
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: label_WmmaHiPrecPhase_0_label_FillEnd:
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK: s_branch label_LoopEndL
+# CHECK: s_cmp_eq_u32 s11, 1
+# CHECK-NEXT: s_barrier_signal -1
+# CHECK-NEXT: s_barrier_wait -1
+# CHECK-NEXT: s_cbranch_scc1 label_FillEnd
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginL
+# CHECK-NEXT: s_endpgm
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+divergent label=label_FillEnd
+}
+
+st.func @a_copy_of_a_divergent_branch() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  "st.tensor_load_to_lds"(s[16:19], s[20:27]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 1, access0_abs = 0, access0_cross = 1 } }
+  s9 = "st.s_mov_b32"(0)
+  Successors: ^label_LoopBeginL
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v[80:81] = "st.ds_load_b64"(v90) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 1, anchor = 1, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 1, access0_abs = 0, access0_cross = 1 } }
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s11, 1)
+  "st.s_cbranch_scc1"(label_FillEnd, SCC0)
+  Successors: ^fill, ^label_FillEnd
+^fill:
+  "st.tensor_load_to_lds"(s[16:19], s[20:27]) { mod.gir_action = { action = 2, anchor = 2, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 1, access0_abs = 0, access0_cross = 1 } }
+  Successors: ^label_FillEnd
+^label_FillEnd:
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+  Successors: ^label_LoopEndL, ^label_LoopBeginL
+^label_LoopEndL:
+  "st.s_endpgm"()
+}

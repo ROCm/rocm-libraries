@@ -112,18 +112,21 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
     pm.addPass(createStinkyIRVerifierPass());
 
     pm.addPass(createCFGBuilderPass());
+    const GirFrameMode girFrameMode = module.getModuleOptions().girFrameMode();
+    if (girFrameMode != GirFrameMode::Off) {
+        // Ahead of the loop copy below, which adds the copy's labels to the contract.
+        pm.addPass(createGirFrameContractImportPass(module));
+        // Before any pass edits the region, so the dump states the contract as imported.
+        if (!module.getModuleOptions().GirFrameDumpPath.empty())
+            pm.addPass(createGirFrameDumpPass(module));
+    }
     if (runScheduler && !earlyPhaseClones.empty()) {
         // Run WmmaHiPrecPhase before DAG scheduling so coin=0 and coin=1 loop
         // bodies are each scheduled with their actual (post-deletion) v_xor set.
         pm.addPass(
             createRegionClonePass(std::move(earlyPhaseClones), hiPrecParitySgpr, hiPrecHoistXors));
     }
-    const GirFrameMode girFrameMode = module.getModuleOptions().girFrameMode();
     if (girFrameMode != GirFrameMode::Off) {
-        pm.addPass(createGirFrameContractImportPass(module));
-        // Before any pass edits the region, so the dump states the contract as imported.
-        if (!module.getModuleOptions().GirFrameDumpPath.empty())
-            pm.addPass(createGirFrameDumpPass(module));
         // After the dump, so an undeclared transition is still written down before this aborts on
         // it.
         pm.addPass(createGirFrameEdgeCheckPass());

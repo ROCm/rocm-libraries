@@ -179,6 +179,8 @@ class GirFrameDumpPass final : public GirFrameRecordPass {
         for (const GirFrameTextSpec& text : contract.texts)
             out << "text anchor=" << external(text.anchorAction) << " gen=" << text.genId
                 << " phase=" << text.phase << "\n";
+        for (const std::string& label : contract.divergentLabels)
+            out << "divergent label=" << label << "\n";
         out << "contract-end\n";
     }
 

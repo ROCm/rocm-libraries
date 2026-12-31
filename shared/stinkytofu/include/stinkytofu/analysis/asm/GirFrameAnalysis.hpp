@@ -106,6 +106,16 @@ struct GirFrameContract {
     std::vector<GirFrameRequiresSpec> requires_;
     std::vector<GirFrameEdgeSpec> cfgEdges;
     std::vector<GirFrameTextSpec> texts;
+    /// The labels that branches only some agents of a workgroup take jump to. Only the producer can
+    /// tell such a branch from one the whole workgroup takes together.
+    std::vector<std::string> divergentLabels;
+};
+
+/// The blocks only some agents run after the divergent branch that ends `source`: both of its arms,
+/// up to the first block every agent reaches again.
+struct GirDivergentRegion {
+    BasicBlock* source = nullptr;
+    std::unordered_set<const BasicBlock*> blocks;
 };
 
 /// A `gir.frame_contract` metadata blob, for hand-written `.stir` tests. `text` is the body
@@ -118,6 +128,12 @@ STINKYTOFU_EXPORT std::shared_ptr<const GirFrameContract> parseGirFrameContract(
 /// record at all: a region whose accesses are all absolute needs no generation and no `incoming`.
 STINKYTOFU_EXPORT std::shared_ptr<const GirFrameContract> declareGirFrameContract(
     GirFrameContract contract);
+
+/// For a pass that copied blocks under new labels, `copyOf` giving the copy's label for each
+/// original: a branch to the copy of a divergent label parts the agents as well, so name the copy
+/// in `function`'s contract too. Does nothing without a contract.
+STINKYTOFU_EXPORT void nameCopiedDivergentLabels(Function& function,
+                                                 const std::map<std::string, std::string>& copyOf);
 
 struct GirFrame {
     std::vector<std::pair<int, int>> phases;
@@ -221,6 +237,8 @@ struct GirFrameAnalysis {
         /// Groups of two or more pairwise-disjoint loops whose headers lowered from the same GIR
         /// block anchor. Ordered deterministically by function block order.
         std::vector<GirClonedLoopGroup> clonedLoopGroups;
+        /// One per branch to one of the contract's `divergentLabels`, in program order.
+        std::vector<GirDivergentRegion> divergentRegions;
 
         bool empty() const {
             return !contract.loaded;
@@ -240,6 +258,9 @@ struct GirFrameAnalysis {
         /// every agent that enters that GIR block runs \p block. A conditionally-issued movement
         /// branches over itself, so its seam is a place only some agents reach.
         BasicBlock* girSkipSource(const BasicBlock* block) const;
+        /// The region of a divergent branch that holds \p block, or null when every agent that
+        /// reaches it runs it. Regions can nest, so the source can lie in another one.
+        const GirDivergentRegion* divergentRegionOf(const BasicBlock* block) const;
         const std::vector<GirFrame>& frames(const BasicBlock* block) const;
     };
 
