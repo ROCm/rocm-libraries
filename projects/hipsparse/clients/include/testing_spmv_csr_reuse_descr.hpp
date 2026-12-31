@@ -42,11 +42,6 @@
 
 using namespace hipsparse_test;
 
-template <typename I, typename J, typename A, typename X, typename Y, typename T>
-void testing_spmv_csr_reuse_descr_bad_arg(const Arguments& argus)
-{
-}
-
 // Exercises the per-call bufferSize / per-call buffer-allocation pattern
 // for a single (operation, algorithm) configuration: query
 // hipsparseSpMV_bufferSize, allocate a fresh externalBuffer of that size,

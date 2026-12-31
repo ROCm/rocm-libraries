@@ -37,6 +37,11 @@ struct hipsparseSpSVDescr
 
 hipsparseStatus_t hipsparseSpSV_createDescr(hipsparseSpSVDescr_t* descr)
 {
+    if(descr == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     *descr = new hipsparseSpSVDescr;
     return HIPSPARSE_STATUS_SUCCESS;
 }
@@ -71,6 +76,11 @@ hipsparseStatus_t hipsparseSpSV_bufferSize(hipsparseHandle_t           handle,
 
     rocsparse_spsv_alg_ backend_alg{};
     RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpSVAlgToHCCSpSVAlg(alg, &backend_alg));
+
+    if(spsvDescr == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
 
     return hipsparse::rocSPARSEStatusToHIPStatus(
         rocsparse_spsv((rocsparse_handle)handle,
