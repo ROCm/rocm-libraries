@@ -66,11 +66,15 @@ extern "C" {
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_value the value of \p opA or \p opB is incorrect.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size the dimensions of \f$op(A)\f$ and \f$op(B)\f$ are
+*          incompatible for multiplication, or the shape of their product does not match \p mat_C.
 *  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid,
 *          or the \p mat_A, \p mat_B, \p mat_C, or \p buffer_size pointer is invalid.
 *  \retval rocsparse_status_not_implemented
-*          \p opA == \ref rocsparse_operation_conjugate_transpose or
-*          \p opB == \ref rocsparse_operation_conjugate_transpose.
+*          \p opA == \ref rocsparse_operation_conjugate_transpose,
+*          \p opB == \ref rocsparse_operation_conjugate_transpose, or the combination of
+*          \p compute_type and the data and index types of \p mat_A, \p mat_B, and \p mat_C is
+*          currently not supported.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_sddmm_buffer_size(rocsparse_handle            handle,
@@ -120,11 +124,15 @@ rocsparse_status rocsparse_sddmm_buffer_size(rocsparse_handle            handle,
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_value the value of \p opA or \p opB is incorrect.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size the dimensions of \f$op(A)\f$ and \f$op(B)\f$ are
+*          incompatible for multiplication, or the shape of their product does not match \p mat_C.
 *  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid, or the
 *          \p mat_A, \p mat_B, \p mat_C, or \p temp_buffer pointer is invalid.
 *  \retval rocsparse_status_not_implemented
-*          \p opA == \ref rocsparse_operation_conjugate_transpose or
-*          \p opB == \ref rocsparse_operation_conjugate_transpose.
+*          \p opA == \ref rocsparse_operation_conjugate_transpose,
+*          \p opB == \ref rocsparse_operation_conjugate_transpose, or the combination of
+*          \p compute_type and the data and index types of \p mat_A, \p mat_B, and \p mat_C is
+*          currently not supported.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
@@ -172,7 +180,7 @@ rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
 *  \f[
 *    spy(C)_{ij} = \left\{
 *    \begin{array}{ll}
-*        1, & \text{ if C_{ij} != 0} \\
+*        1, & \text{ if (i, j) is a stored entry of C} \\
 *        0, & \text{ otherwise} \\
 *    \end{array}
 *    \right.
@@ -221,6 +229,11 @@ rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
 *
 *  \note \p opA == \ref rocsparse_operation_conjugate_transpose is not supported.
 *  \note \p opB == \ref rocsparse_operation_conjugate_transpose is not supported.
+*
+*  \note
+*  If \f$\beta == 0\f$, the values of \f$C\f$ are not read and do not need to be initialized.
+*  Only the sparsity pattern of \f$C\f$ is used.
+*  If \f$\alpha == 0\f$, the values of \f$A\f$ and \f$B\f$ do not affect \f$C\f$.
 *
 *  \note
 *  This routine supports execution in a hipGraph context only when \p alg == \ref rocsparse_sddmm_alg_default.
@@ -322,11 +335,15 @@ rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_value the value of \p opA, \p opB, \p compute\_type, or \p alg is incorrect.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size the dimensions of \f$op(A)\f$ and \f$op(B)\f$ are
+*          incompatible for multiplication, or the shape of their product does not match \p mat_C.
 *  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid, or the
 *          \p mat_A, \p mat_B, \p mat_C, or \p temp_buffer pointer is invalid.
 *  \retval rocsparse_status_not_implemented
-*          \p opA == \ref rocsparse_operation_conjugate_transpose or
-*          \p opB == \ref rocsparse_operation_conjugate_transpose.
+*          \p opA == \ref rocsparse_operation_conjugate_transpose,
+*          \p opB == \ref rocsparse_operation_conjugate_transpose, or the combination of
+*          \p compute_type and the data and index types of \p mat_A, \p mat_B, and \p mat_C is
+*          currently not supported.
 *
 *  \par Example
 *  This example performs a sampled dense-dense matrix product, \f$C := \alpha ( A \cdot B ) \circ spy(C) + \beta C\f$

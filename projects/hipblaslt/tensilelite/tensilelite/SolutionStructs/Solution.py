@@ -232,9 +232,9 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
       reject was emitted, in which case ``state["Valid"]`` is also ``False``
       and the caller should propagate the early return upstream.
   """
-  hasMXBlock   = bool(state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
-  hasMxSwizCap = bool(archCaps.get("HasMXScaleSwizzle", False))
-  isGfx950     = state["ISA"] == (9, 5, 0)
+  hasMXBlock      = bool(state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
+  hasMxSwizCap    = bool(archCaps.get("HasMXScaleSwizzle", False))
+  hasHostPreSwiz  = bool(archCaps.get("SupportsHostPreSwizzleMxScale", False))
 
   if not validateHostPreSwizzle128x4(state, False, printRejectionReason):
     return False
@@ -270,7 +270,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
   if state["MXScaleFormat"] == "Auto":
     if state["MXLoadInst"] == "TDM":
       state["MXScaleFormat"] = "InMemorySwizzle"
-    elif hasMXBlock and isGfx950:
+    elif hasMXBlock and hasHostPreSwiz:
       state["MXScaleFormat"] = "HostPreSwizzle"
     else:
       state["MXScaleFormat"] = "NoSwizzle"
@@ -293,7 +293,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
       reject(state, printRejectionReason,
              "MXScaleFormat=HostPreSwizzle requires MXLoadInst=BufferLoad")
       return False
-    if state["MXScaleFormat"] == "HostPreSwizzle" and not isGfx950:
+    if state["MXScaleFormat"] == "HostPreSwizzle" and not hasHostPreSwiz:
       reject(state, printRejectionReason,
              "MXScaleFormat=HostPreSwizzle is only implemented on the gfx950 host pipeline")
       return False
@@ -316,7 +316,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
 
     # gfx1250 MX scales require a swizzled format (InMemorySwizzle via TDM).
     # NoSwizzle is not supported on this arch.
-    if (state["ISA"] == (12, 5, 0) or state["ISA"] == (12, 5, 1)) and state["MXScaleFormat"] == "NoSwizzle":
+    if state["MXScaleFormat"] == "NoSwizzle" and not archCaps.get("SupportsNoSwizzleMxScale", True):
       reject(state, printRejectionReason,
              "MXScaleFormat=NoSwizzle is not supported on gfx1250")
       return False
@@ -680,6 +680,46 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
   for name, lo, hi in ranges:
     if start < hi and lo < end:
       return "PAP vector-epilogue LDS scratch [%u, %u) overlaps %s [%u, %u)" % (start, end, name, lo, hi)
+  return None
+
+
+def _wmmaHiPrecRejectReason(state):
+  """Why the state cannot run WmmaHiPrec FlipNegate or DoubleStep, None when it can."""
+  pt = state["ProblemType"]
+  # gfx1250-strict has the same ISA and the same WMMAs, so it is accepted too.
+  if tuple(state["ISA"]) != (12, 5, 0) or not state["EnableMatrixInstruction"]:
+    return "gfx1250 WMMA only"
+  if not all(pt["DataType%s" % tc].is8bitFloat() or pt["DataType%s" % tc].isFloat4() for tc in ("A", "B")):
+    return "FP8/BF8/FP4 A and B only (MX allowed)"
+  if pt["DataTypeA"].isFloat4() and pt["DataTypeB"].isFloat4():
+    return "A and B must not both be FP4"
+  if not pt["ComputeDataType"].isSingle():
+    return "FP32 accumulator only"
+  if pt["Sparse"] or pt["DataType"].isComplex():
+    return "no sparse or complex"
+  if (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstB"]) != (16, 16, 1):
+    return "16x16 WMMA only"  # 32x16 exists for FP4 x FP4 only
+  if state.get("DirectToVgprA") or state.get("DirectToVgprB"):
+    return "no DirectToVgpr"
+  if state.get("UseSubtileImpl"):
+    return "no UseSubtileImpl"
+  if state.get("UseLoopModel"):
+    return "no UseLoopModel"
+  if state.get("numSubTiles", 1) > 1 or state.get("ForceUnrollSubIter") or state.get("InnerUnroll", 1) != 1:
+    return "each operand fragment must be loaded once per K step"
+  if state.get("UseF32XEmulation") or state.get("ReuseAcrossPersistent", 0):
+    return "no F32X emulation or ReuseAcrossPersistent"
+  # FlipNegate emits one main loop per wave coin, and the frame contract that orders a third LDS
+  # buffer needs a single loop. An auto TDMPlusLdsBuf (-1) has already fallen back to two buffers.
+  if state.get("WmmaHiPrec") == "FlipNegate" and state.get("TDMPlusLdsBuf", 0) == 1:
+    return "no third LDS buffer (TDMPlusLdsBuf=1) with FlipNegate"
+  # Wider wave tiles are validated for FP8 only: unscaled, or with MX block 32 on both sides.
+  if max(state["MIWaveTile"]) > 16 and not (
+      all(pt["DataType%s" % tc].isFloat8() for tc in ("A", "B"))
+      and ((pt["MXBlockA"], pt["MXBlockB"]) == (0, 0)
+           or ((pt["MXBlockA"], pt["MXBlockB"]) == (32, 32)
+               and (pt["MXBlockFreeA"], pt["MXBlockFreeB"]) == (1, 1)))):
+    return "MIWaveTile <= 16"
   return None
 
 
@@ -2119,24 +2159,24 @@ class Solution(collections.abc.Mapping):
     # KernelWriterConversion helper emits invalid HIP for Batch{C,D}. Runtime
     # general-batch is still available via ArgType==3 on StridedBatched
     # SupportUserArgs kernels. See AIHPBLAS-4369.
-    if (not state["ProblemType"]["StridedBatched"]) and tuple(state["ISA"])[:2] == (12, 5):
+    if (not state["ProblemType"]["StridedBatched"]) and not isaInfoMap[tuple(state["ISA"])].archCaps["SupportsNonStridedBatched"]:
       reject(state, printRejectionReason, "StridedBatched=False is not supported on gfx1250")
 
     # Batched=False has no batch index, but computeLoadSrd still branches to the
     # StridedBatchedGemmLoad labels that are only created for a batch index, and
     # KernelWriterConversion still emits batchIdx = id2.
-    if (not state["ProblemType"].get("Batched", True)) and tuple(state["ISA"])[:2] == (12, 5):
+    if (not state["ProblemType"].get("Batched", True)) and not isaInfoMap[tuple(state["ISA"])].archCaps["SupportsNonBatched"]:
       reject(state, printRejectionReason, "Batched=False is not supported on gfx1250")
 
     # The KernelWriterConversion / KernelWriterBetaOnly helpers hard-code
     # stride0 == 1 and assert on UseInitialStridesCD. See AIHPBLAS-4390.
-    if state["ProblemType"].get("UseInitialStridesCD", False) and tuple(state["ISA"])[:2] == (12, 5):
+    if state["ProblemType"].get("UseInitialStridesCD", False) and not isaInfoMap[tuple(state["ISA"])].archCaps["SupportsInitialStridesCD"]:
       reject(state, printRejectionReason, "UseInitialStridesCD=True is not supported on gfx1250")
 
     # UseInitialStridesAB needs len(IndexAssignments) strides (e.g. 3) per A/B,
     # but rocisa's kernarg loader has no 3-dword form and DeviceUserArguments
     # holds only two strides per tensor.
-    if state["ProblemType"].get("UseInitialStridesAB", False) and tuple(state["ISA"])[:2] == (12, 5):
+    if state["ProblemType"].get("UseInitialStridesAB", False) and not isaInfoMap[tuple(state["ISA"])].archCaps["SupportsInitialStridesAB"]:
       reject(state, printRejectionReason, "UseInitialStridesAB=True is not supported on gfx1250")
 
     ### ---> This is where we previously called matrixInstructionToMIParameters
@@ -2189,8 +2229,8 @@ class Solution(collections.abc.Mapping):
       # which leaves gfx1250 MX-fp8 below one tile per scale read and makes those
       # kernels fail to generate at all, so keep it on the path that wants it.
       # UseSubtileImpl is still the requested value here (the ISA restriction runs
-      # further down), hence the explicit gfx950 check.
-      if isMxf4SubtilePath(state) and tuple(state["ISA"])[:2] == (9, 5):
+      # further down), hence the gfx950 gate -- now the PinsMxScaleInputPerThread archCap.
+      if isMxf4SubtilePath(state) and isaInfoMap[tuple(state["ISA"])].archCaps["PinsMxScaleInputPerThread"]:
         if state["ProblemType"]["MXBlockA"]:
           state['MIInputPerThreadMXSA'] = 1
         if state["ProblemType"]["MXBlockB"]:
@@ -2236,12 +2276,14 @@ class Solution(collections.abc.Mapping):
           or state["MacroTile1"] != state["MacroTile"][1]:
         reject(state, printRejectionReason, "MacroTile mismatch")
 
-    # dot2: currently only support fp16 with HPA on gfx942 or fp16 &bf16 on gfx950/gfx11
+    # dot2: currently only support fp16 with HPA on gfx942 or fp16 &bf16 on gfx950/gfx11.
+    # The per-dtype arch sets live in archCaps (HasDotInstructionHalf / HasDotInstructionBF16).
+    _dotArchCaps = isaInfoMap[tuple(state["ISA"])].archCaps
+    _dotDataType = state["ProblemType"]["DataType"]
     state["UseDotInstruction"] = (not state["EnableMatrixInstruction"]) \
       and state["ProblemType"]["HighPrecisionAccumulate"] \
-      and ((state["ISA"] == IsaVersion(9,4,2) and state["ProblemType"]["DataType"].isHalf()) \
-      or ((state["ISA"] == IsaVersion(9,5,0) or state["ISA"][0] == 11) \
-          and (state["ProblemType"]["DataType"].isBFloat16() or state["ProblemType"]["DataType"].isHalf())))
+      and ((_dotDataType.isHalf() and bool(_dotArchCaps["HasDotInstructionHalf"])) \
+      or (_dotDataType.isBFloat16() and bool(_dotArchCaps["HasDotInstructionBF16"])))
     if state["UseDotInstruction"]:
       # need modification for dot4 or dot8
       state["NumDotElements"] = 2
@@ -2397,17 +2439,21 @@ class Solution(collections.abc.Mapping):
     # Enable UseSubtileImpl on gfx950 and gfx1250; ignore user request on other ISAs.
     isa = tuple(state["ISA"])
     isgfx950 = isa[:2] == (9, 5)
-    isgfx1250 = isa[:2] == (12, 5)
-    state["UseSubtileImpl"] = state["UseSubtileImpl"] and (isgfx950 or isgfx1250)
+    # bool(): archCaps values are ints (0/1); the old (isgfx950 or isgfx1250)
+    # literal was a Python bool, so keep the derived flag a bool for identity
+    # checks and byte-identical naming/serialization.
+    state["UseSubtileImpl"] = bool(state["UseSubtileImpl"] and isaInfoMap[isa].archCaps["SupportsSubtileImpl"])
 
-    if isgfx950 and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
+    if isaInfoMap[isa].archCaps["RequiresSubtileImplForMxScale"] \
+        and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
         reject(state, printRejectionReason, "gfx950 MX requires UseSubtileImpl")
 
     # The subtile swizzle (K stride = the pre-shuffled block stride, swizzleGeometry layoutK) is validated on
     # gfx950 only; gfx1250 swizzles go through the swizzled-TDM path (UseSubtileImpl=0, K stride 64 B). The
     # client pads the K of a swizzled F4 by UseSubtileImpl alone, so do not leave this combination open.
-    if isgfx1250 and state["UseSubtileImpl"] \
-        and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]):
+    if state["UseSubtileImpl"] \
+        and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]) \
+        and not isaInfoMap[isa].archCaps["SupportsSubtileSwizzleTensor"]:
         reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl is validated on gfx950 only")
 
     if state["UseSubtileImpl"]:
@@ -3365,7 +3411,8 @@ class Solution(collections.abc.Mapping):
       # plsinStoreDataTypes). Block scheduling does not follow -- it hangs off
       # isMxf4SubtilePath, which stays fp4-only.
       isMxIn = plsinStoreDataTypes(state)
-      isgfx950 = isa[:2] == (9, 5)
+      import rocisa
+      supportsPairedStore = rocisa.archCapsForIsa(isa)["SupportsSubtilePairedStore"]
       # _emit16bitSubtilePairedStore needs HPA on wave64 and cannot run on the
       # StreamK workspace accumulation paths. The dest type goes through
       # plsinDataTypes rather than being spelled out, so this cannot drift from
@@ -3421,7 +3468,7 @@ class Solution(collections.abc.Mapping):
       structuralFail = ((not isMxIn)
                         or (state.get("LocalSplitU", 1) > 1)
                         or (not state["UseSubtileImpl"])
-                        or (not isgfx950)
+                        or (not supportsPairedStore)
                         or (not state["EnableMatrixInstruction"])
                         or (state["PrefetchGlobalRead"] < 1)
                         or (not state["BufferStore"])
@@ -3545,9 +3592,10 @@ class Solution(collections.abc.Mapping):
     The second D store is added to the plain buffer-store epilogue only (addStore, tc 'D'),
     and it is a system-scope store, which only gfx1250 is validated for.
     """
+    import rocisa
     problemType = state["ProblemType"]
     limits = (
-      (tuple(state.get("ISA", (0, 0, 0))) == (12, 5, 0), "gfx1250"),
+      (rocisa.archCapsForIsa(tuple(state.get("ISA", (0, 0, 0))))["SupportsOutputPeerD"], "gfx1250"),
       (state.get("BufferStore", 1) == 1, "BufferStore=1"),
       # SCOPE_SYS with the LU/WB hint is not accepted by the assembler.
       (state.get("TemporalHintD", 0) != 3, "TemporalHintD != 3"),
@@ -3596,7 +3644,12 @@ class Solution(collections.abc.Mapping):
       state["BatchSizeEqual"] = 1
     # The limit that needs derived state (the decoupled pair) is checked where it exists.
     if _oneSidedMX(state):
-      if tuple(state["ISA"])[:2] != (12, 5):
+      # archCapsForIsa (a pure function of the ISA version) rather than the
+      # isaInfoMap registry: this reject is version-specific (gfx1250 12.5.x
+      # only), so a hypothetical arch that borrows gfx1250's IsaInfo entry must
+      # still be rejected. Mirrors the old tuple(state["ISA"])[:2] != (12,5).
+      import rocisa
+      if not rocisa.archCapsForIsa(tuple(state["ISA"]))["SupportsOneSidedMxScale"]:
         reject(state, printRejectionReason,
                "%s are implemented only for gfx1250 (ISA 12.5.x) TDM kernels; got ISA %s, whose MX "
                "scale path (UseSubtileImpl or buffer scale loads) has no one-sided support. Put MX "
@@ -3797,9 +3850,16 @@ class Solution(collections.abc.Mapping):
 
     fusedA2A = state["ProblemType"]["FusedA2A"]
     if fusedA2A != "Disabled":
-      if isa[:2] not in ((9, 4), (9, 5), (12, 5)):
+      if fusedA2A == "GemmA2A" and not isaInfoMap[isa].archCaps["SupportsGemmA2A"]:
+        reject(state, printRejectionReason,
+               "FusedA2A=GemmA2A requires a gfx94x/gfx95x/gfx1250 ISA")
+        return
+      if fusedA2A != "GemmA2A" and not isaInfoMap[isa].archCaps["SupportsFusedA2A"]:
         reject(state, printRejectionReason,
                "FusedA2A=%s requires a gfx94x/gfx95x/gfx1250 ISA" % fusedA2A)
+        return
+      if fusedA2A == "GemmRS" and isa[:2] != (12, 5):
+        reject(state, printRejectionReason, "FusedA2A=GemmRS requires a gfx1250 ISA")
         return
       if isPersistent(state):
         reject(state, printRejectionReason,
@@ -3819,11 +3879,11 @@ class Solution(collections.abc.Mapping):
         return
       state["InternalSupportParams"]["SupportUserGSU"] = False # Disable UserGSU for the last-WG election
 
-    if fusedA2A == "GemmA2A":
+    if fusedA2A in ("GemmA2A", "GemmRS"):
       if not state["ProblemType"]["DestDataType"].isBFloat16():
-        reject(state, printRejectionReason, "FusedA2A=GemmA2A requires a bf16 D")
+        reject(state, printRejectionReason, "FusedA2A=%s requires a bf16 D" % fusedA2A)
         return
-      if isa[:2] == (12, 5):
+      if fusedA2A == "GemmA2A" and isa[:2] == (12, 5):
         if state["StoreRemapVectorWidth"] == -1:
           state["StoreRemapVectorWidth"] = 0
         unsupported = [name for name in ("UseSubtileImpl", "CompactLoopStore", "StoreRemapVectorWidth")
@@ -3831,6 +3891,22 @@ class Solution(collections.abc.Mapping):
         if unsupported:
           reject(state, printRejectionReason,
                  "FusedA2A=GemmA2A on gfx1250 does not support %s" % ", ".join(unsupported))
+          return
+
+    if fusedA2A == "GemmRS":
+      cs, ck = state["ClusterDim"]
+      for bad, need in ((not state["ProblemType"]["HighPrecisionAccumulate"], "HighPrecisionAccumulate"),
+                        (cs & (cs - 1) or ck & (ck - 1), "a power-of-two ClusterDim"),
+                        (state["ClusterAIDMapping"] != -1, "ClusterAIDMapping=-1"),
+                        (state["WorkGroupMapping"] != 1, "WorkGroupMapping=1"),
+                        (state["WorkGroupMappingXCC"] != 1, "WorkGroupMappingXCC=1"),
+                        (state["SpaceFillingAlgo"], "SpaceFillingAlgo=[]"),
+                        (state["UseSubtileImpl"], "UseSubtileImpl=0"),
+                        (state["InterleaveAlpha"] == 2, "InterleaveAlpha != 2"),
+                        (state["CompactLoopStore"], "CompactLoopStore=False"),
+                        (state["StoreRemapVectorWidth"] != 0, "StoreRemapVectorWidth=0")):
+        if bad:
+          reject(state, printRejectionReason, "FusedA2A=GemmRS requires " + need)
           return
 
     if state["A2ASubRounds"] != 1 and fusedA2A != "A2AGemm":
@@ -4270,13 +4346,13 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason, "Matrix instruction doesn't support InterleaveAlpha")
         return
       if state["ProblemType"]["DataType"].isInt8():
-        if isa[:2] == (9, 4):
+        if not isaInfoMap[isa].archCaps["SupportsSmallKInt8Mfma"]:
           if tuple(state["MatrixInstruction"])[:3] in ((32, 32, 8), (16, 16, 16)):
             reject(state, printRejectionReason, "v_mfma_i32_32x32x8 and v_mfma_i32_16x16x16 have been deprecated in gfx94x")
             return
       if state["ProblemType"]["ComputeDataType"].isDouble():
         # See [4,4,4,4] snop for more info
-        if state["MatrixInstruction"] == [4,4,4,4] and (not state['ISA'] == IsaVersion(9,0,10)) and state["_ScheduleIterAlg"] == 3:
+        if state["MatrixInstruction"] == [4,4,4,4] and (not isaInfoMap[isa].archCaps["SupportsMfma4x4x4x4"]) and state["_ScheduleIterAlg"] == 3:
           reject(state, printRejectionReason, "Currently Matrix instructions [4,4,4,4] is disabled.")
           return
       if state["UseF32XEmulation"]:
@@ -4801,7 +4877,55 @@ class Solution(collections.abc.Mapping):
       if not state["DirectToVgprSparseMetadata"]:
         state["VectorWidthMetadata"] = state["VectorWidthA"] if state["ProblemType"]["Sparse"] == 1 else state["VectorWidthB"]
 
+    # ds_load_tr_b64_b8 always writes 2 VGPRs. When the MFMA/SWMMAC only consumes
+    # MIInputPerThreadMetadata // bpr < 2 VGPRs of metadata per unroll iteration (fp16/bf16
+    # inputs, where MIInputPerThreadMetadata is 4 bytes = 1 VGPR), the second VGPR is dead
+    # weight. widerLDSTrMetadata turns that waste into a saving, in two halves:
+    #   - LraTileAssignment points the lanes that feed the high VGPR one unroll iteration
+    #     further, so it holds the NEXT iteration's metadata instead of a duplicate of the
+    #     low VGPR (which is what multiplyBy == 2 would otherwise give).
+    #   - LocalRead then has the even iteration issue the read and the odd iteration issue
+    #     none; the odd iteration's MFMA reads the high VGPR in place.
+    state["widerLDSTrMetadata"] = 0
     if state["enableLDSTrMetadata"]:
+      bpr = 4  # KernelWriter.bpr; not imported here because KernelWriter imports us
+      instVgprs = 2
+      # HasWMMA_V3 rather than the ds_load_tr capability that gates enableLDSTrMetadata:
+      # wider's premise is that the high VGPR is a bit-for-bit duplicate of the low one,
+      # which comes from SWMMAC's wave32 lane mapping (multiplyBy == 2 makes lane L and
+      # lane L+8 address the same metadata, and the LRA shift re-points the second half at
+      # the next unroll iteration). gfx950 reaches this code too -- it has the same
+      # ds_load_tr_b64_b8 -- but its SMFMAC takes 2 bytes of metadata per thread for 16-bit
+      # inputs and 4 for 8-bit, over wave64. MIInputPerThreadMetadata // bpr < instVgprs
+      # holds there for an unrelated reason, so the lane shift would move lanes that are not
+      # duplicates. Leave that path on one read per iteration until the mapping is derived
+      # and validated on the hardware.
+      # One ds_load_tr_b64_b8 delivers instVgprs VGPRs. Wider is the case where an unroll
+      # iteration consumes exactly one of them, so a single read covers exactly two
+      # iterations and the second VGPR -- a duplicate of the first under multiplyBy == 2 --
+      # can be re-pointed at the next iteration. Equality, not "fits in fewer than two":
+      # metadata narrower than a VGPR (gfx950's 2 bytes for 16-bit inputs) would put two
+      # iterations in the same register, and selecting between their halves is not something
+      # the SMFMAC/SWMMAC metadata operand can express -- it is emitted as a bare register.
+      # Such a layout could still pair up by spending one whole VGPR per iteration and
+      # wasting the rest, but that is a different read mapping than the one implemented here.
+      #
+      # The equality covers the data layout; HasWMMA_V3 covers the lane mapping, which it
+      # cannot see. The shift in LraTileAssignmentTransposedMFMAB8 assumes multiplyBy == 2
+      # leaves the high VGPR a bit-for-bit duplicate of the low one -- that is read off the
+      # wave32 transpose and uses WavefrontSize directly, so it is a SWMMAC fact, not a
+      # property of ds_load_tr_b64_b8.
+      #
+      # gfx950 has the instruction and would satisfy the equality with its 4 bytes for 8-bit
+      # inputs, but it runs SMFMAC over wave64, where that assumption is unverified. It does
+      # not reach here today for an unrelated reason -- the HasLDSTrB64B8 probe assembles
+      # "ds_load_tr8_b64", the gfx1250 spelling, while gfx9 calls the same instruction
+      # "ds_read_b64_tr_b8", so the cap reads false and enableLDSTrMetadata never turns on.
+      # Correcting that probe is a reasonable change for someone to make knowing nothing of
+      # this gate, and it would otherwise hand wider to wave64 silently. Drop HasWMMA_V3 once
+      # the lane mapping has been derived and validated there.
+      state["widerLDSTrMetadata"] = 1 if (state["MIInputPerThreadMetadata"] == bpr
+                                          and isaInfoMap[isa].asmCaps["HasWMMA_V3"]) else 0
       state["VectorWidthMetadata"] = 1
       # The metadata read and the sparse operand's read used to be required to share a
       # VectorWidth, which forced VectorWidthA=1 for Sparse==1 and VectorWidthB=1 for
@@ -5410,7 +5534,7 @@ class Solution(collections.abc.Mapping):
       state["ValidDepthU"] = True
       state.pop(Solution.DCP_LDS_CAPACITY_REFUSED, None)
       state["DepthU"]      = depthuList[index[0]]
-      if (layoutInputs is None and tuple(state["ISA"]) == (12, 5, 0)
+      if (layoutInputs is None and isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"]
           and state["LDSSegmentInterleave"] != 0):
         layoutInputs = copy.deepcopy(state)
       selected, output = state, ""
@@ -5446,7 +5570,7 @@ class Solution(collections.abc.Mapping):
     # TODO: remove this if edge and tail are supported for fp4/fp6/bf6
     isFloat4 = state["ProblemType"]["DataTypeA"].isFloat4() or state["ProblemType"]["DataTypeB"].isFloat4()
     isFloat6 = state["ProblemType"]["DataTypeA"].is6bitFloat() or state["ProblemType"]["DataTypeB"].is6bitFloat()
-    if isa[:2] == (12, 5) and state["KernelLanguage"] == "Assembly" and (isFloat4 or isFloat6):
+    if isaInfoMap[isa].archCaps["AppliesFp4Fp6WmmaRestrictions"] and state["KernelLanguage"] == "Assembly" and (isFloat4 or isFloat6):
       # gfx1250 v0 silicon lacks the fp4 32x16 WMMA opcode. Gate on the *physical* opcode dims
       # MIBlock[0]/[1], not the effective MatrixInstM/N: under SourceSwap the effective extents
       # transpose (32x16 -> 16x32) while the physical opcode is unchanged. Real 32x16 fp4 configs
@@ -5714,7 +5838,7 @@ class Solution(collections.abc.Mapping):
     state["EnableESM2TrackValuVsrc"] = evaluateEnableESM2TrackValuVsrc()
     state["DisableXdlArbStall"] = evaluateDisableXdlArbStall()
 
-    state["ESMRuntimeGate"] = tuple(state["ISA"])[:2] == (12, 0)
+    state["ESMRuntimeGate"] = bool(isaInfoMap[isa].archCaps["NeedsEsmRuntimeGate"])
 
     # A 2D scaling tile divides the free dimension of the scale tensor, so a
     # partial last tile would need a scale covering fewer than MXBlockFree
@@ -6387,7 +6511,8 @@ class Solution(collections.abc.Mapping):
 
       # Check the final widths after iterate/VW resolution. Only mode 2 can select WTCB.
       mode = state["LDSSegmentInterleave"]
-      state["_WaveTileContiguousA"] = (mode in (-1, 1) and tuple(state["ISA"]) == (12, 5, 0)
+      state["_WaveTileContiguousA"] = (mode in (-1, 1)
+                                      and bool(isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"])
                                       and state["EnableMatrixInstruction"]
                                       and state["MIWaveGroup"] == [2, 2]
                                       and not TDMSplit.any_split(state)
@@ -7211,7 +7336,7 @@ class Solution(collections.abc.Mapping):
           return
 
       # Default LocalReadVectorWidth
-      if state["ISA"] == IsaVersion(9,5,0) and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
+      if isaInfoMap[isa].archCaps["UsesMxBlockLrvwCalc"] and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
         calLRVWFor950MX()
       else:
         calLRVW()
@@ -8577,7 +8702,7 @@ class Solution(collections.abc.Mapping):
     # Set 3 for MX (number of GRInc is doubled)
     if state["MinGRIncPerMfma"] == -1:
       state["MinGRIncPerMfma"] = 1
-      if isa == (9, 5, 0):
+      if isaInfoMap[isa].archCaps["TunesMinGRIncPerMfma"]:
         if state["EnableMatrixInstruction"] and state["MatrixInstM"] == 16 and state["MatrixInstB"] == 1:
           if numMFMA<=16 or (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
             state["MinGRIncPerMfma"] = 3
@@ -8992,6 +9117,9 @@ class Solution(collections.abc.Mapping):
       # truthy here, so leaving an uncovered auto unresolved would take a buffer nothing asked for.
       if not state.get("UseLoopModel", False) and not girFrameSupports(state, decouplePGR):
         state["TDMPlusLdsBuf"] = 0
+      # FlipNegate cannot use the third buffer (_wmmaHiPrecRejectReason): auto keeps two.
+      if state["TDMPlusLdsBuf"] == -1 and state["WmmaHiPrec"] == "FlipNegate":
+        state["TDMPlusLdsBuf"] = 0
       # Keep two buffers for explicit interleave and the auto WTCA trial.
       autoWTCA = state["LDSSegmentInterleave"] == -1 and state.get("_WaveTileContiguousA", False)
       if (state["TDMPlusLdsBuf"] == -1 and not state.get("UseLoopModel", False)
@@ -9207,7 +9335,7 @@ class Solution(collections.abc.Mapping):
     # lds max occupancy
     # MaxOccupancy counts workgroups per CU (CDNA) / per WGP (RDNA), so the floor must divide
     # the same pool getOccupancy does: gfx11 shares one 128 KB pool per WGP (2x DeviceLDS).
-    ldsPoolOccupancy = (2 if isa[0] == 11 else 1) * isaInfoMap[isa].archCaps["DeviceLDS"]
+    ldsPoolOccupancy = (2 if isaInfoMap[isa].archCaps["SharesLdsPoolAcrossWGP"] else 1) * isaInfoMap[isa].archCaps["DeviceLDS"]
     ldsSizeOccupancy = ldsPoolOccupancy // state["MaxOccupancy"]
     ldsNumBytesOccupancy = ldsSizeOccupancy
 
@@ -9456,6 +9584,12 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason,
              "InitCIterWmma=1 requires EnableMatrixInstruction/HasWMMA_AccImmZero, single summation index, and not LdsInitCVgprs/ForceUnrollSubIter/Complex/Sparse")
       return
+
+    if state["WmmaHiPrec"]:
+      hiPrecReason = _wmmaHiPrecRejectReason(state)
+      if hiPrecReason:
+        reject(state, printRejectionReason, "WmmaHiPrec: %s" % hiPrecReason)
+        return
 
     # force MIArchVgpr when using WMMA
     if state["EnableMatrixInstruction"] and isaInfoMap[isa].asmCaps["HasWMMA"]:
@@ -9713,7 +9847,7 @@ class Solution(collections.abc.Mapping):
                f"WTC{contiguousTc} bias gradient requires UseLoopModel=False "
                f"and HalfPLR disabled for BiasSrc={pt['BiasSrc']}")
         return
-      supported = (tuple(state["ISA"]) == (12, 5, 0)
+      supported = (isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"]
                    and segContiguousMISupported(state)
                    and state["WavefrontSize"] == 32 and state["MIWaveGroup"] == [2, 2]
                    and state["MIArchVgpr"] and state["LocalSplitU"] == 1
@@ -9964,6 +10098,98 @@ class Solution(collections.abc.Mapping):
       if state["UseF32XEmulation"]:
         reject(state, printRejectionReason, "Currently HalfPLR does not support UseF32XEmulation")
         return
+
+    # The even iteration reads for itself and for the odd one, so the unroll iterations have
+    # to pair up inside one LDS buffer, and the shift that builds the pair has to survive the
+    # LDS padding. Four cases do not:
+    #
+    # - ForceUnrollSubIter is a different layout altogether: KernelWriter redefines LoopIters
+    #   as numSubTiles**2 and pins numVgprBuffer to 1, so every sub-iteration shares a single
+    #   ds_read buffer and the even/odd buffer hand-off this relies on does not exist. Gate on
+    #   the flag, not on LoopIters -- the LoopIters visible here is the pre-subiter value.
+    # - An odd LoopIters leaves the last iteration of a pass without a partner: its read would
+    #   reach past the end of the buffer into the other half of the double buffer, and the
+    #   parity flips on every pass.
+    # - The lane shift that makes the high VGPR hold the next iteration is added to the
+    #   unpadded lane offset, so it only lands on that iteration's real address when the LDS
+    #   padding divides an unroll iteration. LraTileAssignment owns that formula.
+    # - InnerUnroll > 1 packs InnerUnroll SWMMACs into one unroll iteration, but that lane
+    #   shift is one SWMMAC's worth of K (iterKRows), not InnerUnroll of them. The odd
+    #   iteration reads the high VGPR for the same iui, so with InnerUnroll=2 it would get
+    #   K+64/K+128 instead of K+128/K+192. Measured on gfx1250 (DepthU 256, InnerUnroll 2,
+    #   PrefetchLocalRead 0): every result miscompared at both ClusterLocalRead settings.
+    #
+    # Fall back to one read per iteration rather than rejecting: the kernel is still valid,
+    # just not wider.
+    #
+    # This block sits here rather than next to where widerLDSTrMetadata is computed because
+    # ClusterLocalRead is not final until the HalfPLR block just above.
+    if state["widerLDSTrMetadata"]:
+      # Imported here, not at module scope: Components imports SolutionStructs.
+      from ..Components.LraTileAssignment import LraTileAssignmentTransposedMFMAB8
+      # The metadata VALU buffer advances once per iteration PAIR (see
+      # KernelWriter.metadataBufferIdx). Pass k runs emitted loop copy (k % loopCopies) and
+      # wants buffer (k * pairsPerPass) % P, so one static mapping per copy exists exactly
+      # when (loopCopies * pairsPerPass) % P == 0. Mirrors KernelWriter.metadataPairBuffers.
+      #
+      # Every condition below falls back to one metadata read per iteration instead of
+      # rejecting: the kernel is still valid that way, just not wider.
+      numVgprBuffer = state["LoopIters"] if state["ClusterLocalRead"] else state["PrefetchLocalRead"] + 1
+      # ClusterLocalRead hoists every read of the pass, so it needs one buffer per pair;
+      # otherwise PrefetchLocalRead's single look-ahead needs at most two.
+      pairBuffers = (max(1, numVgprBuffer // 2) if state["ClusterLocalRead"]
+                     else min(numVgprBuffer, 2)) if numVgprBuffer > 0 else 0
+      pairsPerPass = state["LoopIters"] // 2
+      loopCopies = 3 if state["HalfPLR"] else 2 if state["ExpandPointerSwap"] else 1
+      if state["ForceUnrollSubIter"] or state["InnerUnroll"] != 1 \
+          or state["LoopIters"] % 2 != 0 or pairBuffers <= 0 \
+          or not LraTileAssignmentTransposedMFMAB8.widerMetadataPadFits(state):
+        state["widerLDSTrMetadata"] = 0
+      elif state["PrefetchLocalRead"] > 0 and pairBuffers < 2:
+        # A single pair buffer would be overwritten by the look-ahead read while still live.
+        state["widerLDSTrMetadata"] = 0
+      elif state.get("UseLoopModel", False):
+        # The loop model owns the Valu rings: sizeLoopModelValu writes its own buffer count
+        # back over numVgprBufferMetadata, so the macro emission would stop agreeing with
+        # the index mfmaIter computes from metadataPairBuffers. It also neutralises HalfPLR
+        # (_HalfPLR == 0) and can raise the emitted loop copy count on its own
+        # (loopModelSteadyBlocks), and the pair rotation is derived from both.
+        #
+        # Unreachable while the loop model's own sparse rule stands: it reads the
+        # unroll-major metadata image and rejects enableLDSTrMetadata outright, which wider
+        # requires. Kept anyway, and cheaply -- that rule is about the read leaf's stride,
+        # not about the pair rotation, so it could be lifted by work that knows nothing of
+        # this, and the three mismatches above would then be silent wrong answers rather
+        # than a build failure.
+        state["widerLDSTrMetadata"] = 0
+      elif (loopCopies * pairsPerPass) % pairBuffers != 0:
+        # The natural buffer count does not close the rotation. Rather than grow the loop body
+        # to lcm(loopCopies, pairBuffers) copies, give the metadata side its own count
+        # P = loopCopies (KernelWriter.metadataPairBuffers): (loopCopies * pairsPerPass) % P
+        # is then 0 by construction and the body is emitted exactly as often as it already is.
+        # HalfPLR already emits three copies and ExpandPointerSwap two.
+        if loopCopies < 2:
+          # Closing it with a single natural copy would mean emitting the unrolled loop twice
+          # so the copy index could carry the parity. Measured on gfx1250 at MIWaveTile 8x8 /
+          # DepthU 128, that costs more than the halved metadata read saves, because the
+          # doubled loop body pressures the instruction cache. Not worth it; the same shape is
+          # served by HalfPLR (three copies already) or by DepthU >= 4 * MatrixInstK (no extra
+          # copies at all).
+          state["widerLDSTrMetadata"] = 0
+
+      if state["widerLDSTrMetadata"]:
+        # Iteration u issues the read for iteration u + PLR (odd targets issue none). That
+        # read lands (PLR + 1) // 2 pairs past the oldest pair still live at u -- for odd u,
+        # the pair whose high VGPR u has yet to consume -- so all of those pairs need
+        # distinct buffers: (PLR + 1) // 2 < P. With P = 2 that admits PLR <= 2; at PLR = 3,
+        # iteration 1 writes iteration 4's metadata over the buffer iteration 1 is about to
+        # read. Measured on gfx1250 at LoopIters 4 (P = 2), PLR = 3 forced wider miscompared
+        # on every result with ClusterLocalRead both 0 and 1. P is the count
+        # KernelWriter.metadataPairBuffers settles on, including the P = loopCopies override
+        # above.
+        metadataPairBuffers = pairBuffers if (loopCopies * pairsPerPass) % pairBuffers == 0 else loopCopies
+        if (state["PrefetchLocalRead"] + 1) // 2 >= metadataPairBuffers:
+          state["widerLDSTrMetadata"] = 0
 
     if state["EnableMatrixInstruction"]:
       # enable widerLocalRead

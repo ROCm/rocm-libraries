@@ -57,7 +57,7 @@ def test_kwconv_gfx942_helpers_emit():
       - KernelWriterConversion.__init__ + kernelBody (conversion arm)
       - KernelWriterBetaOnly.__init__ + kernelBody (beta-only arm)
     """
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
 
     from tensilelite.create_library.run import (
         generateKernelHelperObjects,
@@ -66,7 +66,7 @@ def test_kwconv_gfx942_helpers_emit():
     import codegen_harness as _ch
 
     assembler, iim = _ch._toolchain()
-    cxx = shutil.which("amdclang++") or str(assembler.path)
+    cxx = cxx_compiler()
 
     sols = solutions_from_config(_CONFIG, arch=_ARCH, limit_solutions=8)
     # generateKernelHelperObjects takes the kernel objects (dict-like solutions),

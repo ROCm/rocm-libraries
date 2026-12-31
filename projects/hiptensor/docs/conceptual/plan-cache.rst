@@ -88,7 +88,7 @@ written by earlier hipTensor versions are refused (see above), since their entri
 Plan cache example
 ------------------------------------
 
-This example demonstrates how to set up the plan cache beyond default settings, including how to resize the cache, configure plan preferences and so on for individual contractions.
+This example demonstrates how to set up the plan cache beyond default settings, including how to resize the cache, configure plan preferences and so on for individual contractions. It is the sample ``samples/01_contraction/simple_contraction_plan_cache.cpp``: ``CHECK_HIP_ERROR`` and ``CHECK_HIPTENSOR_ERROR`` are the samples' error checks (``test/hiptensor_check_error.h``, included through the samples' ``common.hpp``), which print the failed call's status and exit; they're not part of the hipTensor API.
 
 *****************************
 1. Setting the cache size
@@ -213,7 +213,6 @@ Complete code:
     #include <fstream>
     #include <hiptensor/hiptensor.h>
     #include <hiptensor/hiptensor_types.h>
-    #include <hiptensor/internal/hiptensor_utility.hpp>
     #include <iterator>
     #include <numeric>
     #include <unordered_map>

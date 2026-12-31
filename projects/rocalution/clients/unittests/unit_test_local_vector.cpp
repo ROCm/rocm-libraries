@@ -85,11 +85,11 @@ namespace
 
     // The value types and backends for which the backend vectors define an
     // operation; the others end the program
-    using BlasTypes       = Concat<WithBackends<FloatingTypes>, HostOnly<IntegerTypes>>;
-    using PowerTypes      = Concat<WithBackends<testing::Types<float, double, int64_t>>,
-                                   HostOnly<Concat<testing::Types<int>, ComplexTypes>>>;
-    using SortTypes       = WithBackends<testing::Types<float, double, int, int64_t, bool>>;
-    using BinaryFileTypes = WithBackends<testing::Types<float, double, int, int64_t>>;
+    using BlasTypes = Concat<WithBackends<FloatingTypes>, HostOnly<IntegerTypes>>;
+    using PowerTypes
+        = Concat<WithBackends<Concat<testing::Types<float, double, int64_t>, ComplexTypes>>,
+                 HostOnly<testing::Types<int>>>;
+    using SortTypes = WithBackends<testing::Types<float, double, int, int64_t, bool>>;
 }
 
 template <typename P>
@@ -856,7 +856,7 @@ TYPED_TEST(local_vector_abs, amax_returns_the_index_and_the_largest_magnitude)
     }
 }
 
-// Power: the accelerator has no complex and no int version
+// Power: the accelerator has no int version
 
 template <typename P>
 class local_vector_power : public LocalVectorTest<P>
@@ -880,11 +880,21 @@ TYPED_TEST(local_vector_power, power_raises_every_entry)
     else if constexpr(is_complex_v<T>)
     {
         // Principal roots
-        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0)});
+        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0), T(4, 0), T(0, 0)});
         v->Power(0.5);
-        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2)});
+        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2), T(2, 0), T(0, 0)});
         v->Power(3);
-        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8)});
+        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8), T(8, 0), T(0, 0)});
+
+        // Real powers of a non-negative real entry, also at zero
+        using R      = typename T::value_type;
+        const R inf  = std::numeric_limits<R>::infinity();
+        auto    zero = this->vec(std::vector<T>{T(0, 0), T(4, 0)});
+        zero->Power(0);
+        EXPECT_EQ(values_of(*zero), (std::vector<T>{T(1, 0), T(1, 0)}));
+        auto inverse = this->vec(std::vector<T>{T(0, 0), T(4, 0)});
+        inverse->Power(-1);
+        EXPECT_EQ(values_of(*inverse), (std::vector<T>{T(inf, 0), T(0.25, 0)}));
     }
     else
     {
@@ -1062,14 +1072,15 @@ TYPED_TEST(local_vector_random_integers, uniform_integers_cover_the_range)
     EXPECT_EQ(std::unique(values.begin(), values.end()) - values.begin(), 11);
 }
 
-// Binary files, which store float as double and have no complex and bool version
+// Binary files, which store float as double and complex float as complex double,
+// and have no bool version
 
 template <typename P>
 class local_vector_binary_files : public LocalVectorTest<P>
 {
 };
 
-TYPED_TEST_SUITE(local_vector_binary_files, BinaryFileTypes, TypedName);
+TYPED_TEST_SUITE(local_vector_binary_files, WithBackends<NumericTypes>, TypedName);
 
 TYPED_TEST(local_vector_binary_files, binary_files_round_trip_and_keep_the_backend)
 {

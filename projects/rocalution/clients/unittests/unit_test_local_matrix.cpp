@@ -2566,6 +2566,84 @@ TYPED_TEST(local_matrix, iterative_solves_of_other_formats_fall_back_to_csr)
 
 // Dense operations
 
+template <typename P>
+class local_matrix_qr : public TypedBackendTest<P>
+{
+protected:
+    using T = typename P::value_type;
+
+    static constexpr T small_subdiagonal = std::is_same_v<real_t<T>, float> ? T(1e-4) : T(1e-9);
+
+    void check_solve_and_inverse(const Csr<T>& ref, const std::vector<T>& expected)
+    {
+        const int n = ref.n;
+        auto      A = make_local_matrix(P::backend, ref, {DENSE, 1});
+        auto      b = make_local_vector(P::backend, ref.apply(expected));
+        auto      x = make_local_vector(P::backend, std::vector<T>(n));
+        A->QRDecompose();
+        A->QRSolve(*b, x.get());
+        expect_near(values_of(*x), expected);
+
+        auto inverse = make_local_matrix(P::backend, ref, {DENSE, 1});
+        inverse->Invert();
+        std::vector<T> identity(n * n, T(0));
+        for(int i = 0; i < n; ++i)
+        {
+            identity[i * n + i] = T(1);
+        }
+        expect_near(dense_product(dense(csr_of(*inverse)), dense(ref), n, n, n), identity);
+    }
+};
+
+TYPED_TEST_SUITE(local_matrix_qr, WithBackends<FloatingTypes>, TypedName);
+
+TYPED_TEST(local_matrix_qr, distinguishes_a_small_subdiagonal_from_zero)
+{
+    using T = typename TypeParam::value_type;
+    using R = real_t<T>;
+    // The small nonzero entry gives a reflector whose coefficient rounds to 2.
+    // With a zero entry or one whose square underflows, no reflection is applied.
+    for(T entry : {T(0), T(std::numeric_limits<R>::min()), this->small_subdiagonal})
+    {
+        SCOPED_TRACE(entry);
+        this->check_solve_and_inverse(from_dense<T>(2, 2, {1, 0, entry, 1}), {1, T(1) - entry});
+    }
+
+    // Here only the square of the normalized tail underflows. The factorization
+    // did reflect the column, so the solve must reflect the right-hand side too.
+    const R scale = std::ldexp(R(1), std::numeric_limits<R>::max_exponent / 3);
+    this->check_solve_and_inverse(from_dense<T>(2, 2, {scale, 0, 1 / scale, scale}), {1, 1});
+
+    // Each squared tail entry rounds the running norm up by one ulp. Adding
+    // the leading 1 last instead rounds beta up enough to overflow beta * b[0].
+    const R eps   = std::numeric_limits<R>::epsilon();
+    const R t     = R(1.5) * std::sqrt(eps);
+    const R large = std::ldexp(R(1) + eps, std::numeric_limits<R>::max_exponent - 1);
+    this->check_solve_and_inverse(from_dense<T>(3, 3, {1, 0, 0, t, 1, 0, t, -1, 1}),
+                                  {large, -t * large, -2 * t * large});
+}
+
+TYPED_TEST(local_matrix_qr, applies_the_adjoint_of_q_to_the_right_hand_side)
+{
+    using T = typename TypeParam::value_type;
+    // For complex T the entries have different phases, including below the diagonal.
+    const auto ref = from_dense(3, 3, from_ints<T>({6, 1, -2, -2, 7, 1, 1, 2, 8}));
+    this->check_solve_and_inverse(ref, from_ints<T>({1, -2, 3}));
+}
+
+TYPED_TEST(local_matrix_qr, spai_recovers_the_inverse_on_a_lower_triangular_pattern)
+{
+    using T = typename TypeParam::value_type;
+    // The exact inverse fits the pattern. SPAI solves the first column by QR.
+    for(T entry : {this->small_subdiagonal, from_int<T>(1)})
+    {
+        SCOPED_TRACE(entry);
+        auto A = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 0, entry, 1}));
+        A->SPAI();
+        expect_near(dense(csr_of(*A)), std::vector<T>{1, 0, -entry, 1});
+    }
+}
+
 TEST_P(local_matrix_formats, qr_decomposition_solves_and_inverts)
 {
     for_each_type<RealTypes>([&](auto type) {
@@ -2936,10 +3014,18 @@ TEST_P(local_matrix_formats, zero_block_permutation_moves_zero_diagonals_last)
     for_each_type<RealTypes>([&](auto type) {
         using T = typename decltype(type)::type;
 
-        const Csr<T> ref
-            = filtered(pentadiagonal<T>(), [](int i, int j, T) { return !(i == j && i % 3 == 1); });
+        // MCSR needs every diagonal stored. Elsewhere omit two of the four zeros
+        // so BCSR padding can fill them back in without changing the permutation.
+        Csr<T> ref = transformed(pentadiagonal<T>(),
+                                 [](int i, int j, T v) { return i == j && i % 3 == 1 ? T(0) : v; });
+        if(!is(MCSR))
+        {
+            ref = filtered(ref, [](int i, int j, T) { return i != j || (i != 1 && i != 7); });
+        }
 
-        auto             A    = make(ref);
+        auto A = make(ref);
+        ASSERT_EQ(A->GetFormat(), format().id);
+
         int              size = 0;
         LocalVector<int> perm;
         if(backend() == Backend::Accelerator)
@@ -2947,24 +3033,11 @@ TEST_P(local_matrix_formats, zero_block_permutation_moves_zero_diagonals_last)
             perm.MoveToAccelerator();
         }
         std::string log = logged([&] { A->ZeroBlockPermutation(size, &perm); });
-        expect_fallback_warning(log, "ZeroBlockPermutation", native(*A, "ZeroBlockPermutation"));
+        expect_fallback_warning(log, "ZeroBlockPermutation", native("ZeroBlockPermutation"));
         EXPECT_EQ(backend_of(perm), backend_name(backend()));
 
-        // A stored zero counts as a diagonal entry, so BCSR blocks fill in every diagonal here
-        const std::vector<std::set<int>> stored = pattern_of(csr_of(*A));
-        std::vector<int>                 expected(ref.n);
-        int                              with_diagonal = 0;
-        for(int i = 0; i < ref.n; ++i)
-        {
-            with_diagonal += stored[i].count(i) > 0;
-        }
-        for(int i = 0, first = 0, last = with_diagonal; i < ref.n; ++i)
-        {
-            expected[i] = stored[i].count(i) > 0 ? first++ : last++;
-        }
-        EXPECT_EQ(with_diagonal, is(BCSR) ? ref.n : 8);
-        EXPECT_EQ(size, with_diagonal);
-        EXPECT_EQ(values_of(perm), expected);
+        EXPECT_EQ(size, 8);
+        EXPECT_EQ(values_of(perm), (std::vector<int>{0, 8, 1, 2, 9, 3, 4, 10, 5, 6, 11, 7}));
     });
 }
 
@@ -3776,6 +3849,41 @@ TEST_P(local_matrix_formats, reads_rocsparseio_files_of_the_other_precision)
     });
 }
 
+TEST(local_matrix_DeathTest, write_file_csr_rejects_the_row_limit_before_fallback)
+{
+    // In DEBUG_MODE, AllocateCOO itself checks the matrix by converting it to CSR.
+    // Keep the backing matrix small and report the row limit to the public writer.
+    struct RowLimitMatrix final : LocalMatrix<double>
+    {
+        int64_t GetM(void) const override
+        {
+            return std::numeric_limits<int>::max();
+        }
+    };
+
+    RowLimitMatrix A;
+    A.AllocateCOO("A", 1, 1, 1);
+
+    const std::string file = temp_file("csr");
+    std::ofstream     out(file, std::ios::binary);
+    out.put('X');
+    out.close();
+    ASSERT_TRUE(out);
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    EXPECT_LOGGED_EXIT(A.WriteFileCSR(file),
+                       "WriteFileCSR: invalid matrix sizes.*Fatal error - the program will be "
+                       "terminated.*File: [^;]*local_matrix\\.cpp;");
+#pragma GCC diagnostic pop
+
+    std::ifstream in(file, std::ios::binary);
+    EXPECT_EQ(in.get(), 'X');
+    EXPECT_EQ(in.get(), EOF);
+    in.close();
+    std::remove(file.c_str());
+}
+
 TEST(local_matrix_DeathTest, write_file_rsio_failure_ends_the_program)
 {
     for_each_type<RealTypes>([&](auto type) {
@@ -3868,6 +3976,46 @@ TYPED_TEST(local_matrix, read_file_mtx_reads_a_hand_written_file)
     ref.end_row();
     expect_matrix(*A, ref, csr_format, this->backend());
     EXPECT_EQ(A->GetNnz(), 4);
+}
+
+TEST(local_matrix_DeathTest, read_file_mtx_rejects_an_invalid_column_at_import)
+{
+    const std::string file = temp_file("mtx");
+    std::ofstream     out(file);
+    out << "%%MatrixMarket matrix coordinate real general\n"
+           "2 2 1\n"
+           "1 3 1\n";
+    out.close();
+    ASSERT_TRUE(out);
+
+    LocalMatrix<double> A;
+    EXPECT_LOGGED_EXIT(A.ReadFileMTX(file), "ReadFileMTX: invalid matrix data.*Fatal error");
+    std::remove(file.c_str());
+}
+
+TYPED_TEST(local_matrix, read_file_mtx_expands_a_symmetric_file)
+{
+    using T = typename TypeParam::value_type;
+
+    const std::string file = temp_file("mtx");
+    std::ofstream     out(file);
+    out << "%%MatrixMarket matrix coordinate real symmetric\n"
+           "3 3 5\n"
+           "1 1 2\n"
+           "2 1 -1\n"
+           "2 2 3\n"
+           "3 2 -1\n"
+           "3 3 4\n";
+    out.close();
+    ASSERT_TRUE(out);
+
+    auto A = empty_local_matrix<T>(this->backend());
+    A->ReadFileMTX(file);
+    std::remove(file.c_str());
+
+    const auto ref = from_dense<T>(3, 3, {2, -1, 0, -1, 3, -1, 0, -1, 4});
+    expect_matrix(*A, ref, csr_format, this->backend());
+    EXPECT_EQ(A->GetNnz(), 7);
 }
 
 // The AMG setup of a matrix in another format runs on a CSR copy, with a warning,
@@ -5142,6 +5290,34 @@ TYPED_TEST(local_matrix_precision, factorizes_and_solves_on_the_accelerator)
 
 TYPED_TEST_SUITE(local_matrix_host_precision, Precisions, PrecisionName);
 
+TYPED_TEST(local_matrix_host_precision, read_file_mtx_preserves_the_imaginary_parts)
+{
+    using T    = TypeParam;
+    auto check = [](const char* field, const char* value, int lower_imag, int upper_imag) {
+        SCOPED_TRACE(field);
+        const std::string file = temp_file("mtx");
+        {
+            std::ofstream out(file);
+            out << "%%MatrixMarket matrix coordinate " << field << "\n2 2 1\n2 1 " << value << "\n";
+        }
+        LocalMatrix<T> A;
+        A.ReadFileMTX(file);
+        std::remove(file.c_str());
+
+        Csr<T> ref(2);
+        ref.add(1, with_imaginary_part<T>(2, upper_imag));
+        ref.end_row();
+        ref.add(0, with_imaginary_part<T>(2, lower_imag));
+        ref.end_row();
+        expect_matrix(A, ref, csr_format, Backend::Host);
+    };
+
+    check("real symmetric", "2.0", 0, 0);
+    check("integer symmetric", "2", 0, 0);
+    check("complex symmetric", "2 3", 3, 3);
+    check("complex hermitian", "2 3", 3, -3);
+}
+
 // IC(0) of a Hermitian positive definite matrix is the lower factor L of L L^H
 TYPED_TEST(local_matrix_host_precision, incomplete_cholesky_factorizes_and_solves_on_the_host)
 {
@@ -5265,3 +5441,36 @@ TYPED_TEST(local_matrix_precision, multiplies_adds_transposes_and_sorts_on_the_a
     EXPECT_EQ(csr_of(*U).col, a.col);
     expect_matrix(*U, a, csr_format, acc);
 }
+
+#ifdef SUPPORT_HIP
+// More than INT32_MAX entries on the accelerator
+TEST(local_matrix_large, dense_with_more_than_int32_max_entries)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+
+    constexpr int n          = 50000;
+    size_t        free_bytes = 0, total_bytes = 0;
+    ASSERT_EQ(hipMemGetInfo(&free_bytes, &total_bytes), hipSuccess);
+    if(free_bytes < 2 * sizeof(float) * n * n)
+    {
+        GTEST_SKIP() << "needs " << 2 * sizeof(float) * n * n << " bytes of device memory";
+    }
+
+    auto D = empty_local_matrix<float>(Backend::Accelerator);
+    D->AllocateDENSE("D", n, n);
+    EXPECT_EQ(D->GetNnz(), int64_t(n) * n);
+    D->Clear();
+
+    Csr<float> diag(n);
+    for(int i = 0; i < n; ++i)
+    {
+        diag.add(i, static_cast<float>(i % 7 + 1));
+        diag.end_row();
+    }
+    auto A = make_local_matrix(Backend::Accelerator, diag);
+    A->ConvertToDENSE();
+    EXPECT_EQ(A->GetNnz(), int64_t(n) * n);
+    A->ConvertToCSR();
+    expect_matrix(*A, diag, csr_format, Backend::Accelerator);
+}
+#endif
