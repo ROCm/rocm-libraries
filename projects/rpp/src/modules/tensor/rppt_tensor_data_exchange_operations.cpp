@@ -215,20 +215,13 @@ RppStatus rppt_bayer_to_rgb(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ds
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                // Demosaicing needs a 2x2 neighbourhood in every ROI.
-                RpptROI roiDefault =
-                    rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-                for (Rpp32u i = 0; i < srcDescPtr->n; i++) {
-                    RpptROI roi = roiDefault;
-                    if (roiTensorPtrSrc != nullptr)
-                        compute_roi_validation_host(&roiTensorPtrSrc[i], &roi, &roiDefault,
-                                                    roiType);
-                    if ((roi.xywhROI.roiWidth < 2) || (roi.xywhROI.roiHeight < 2))
-                        return RPP_ERROR_INVALID_ARGUMENTS;
-                }
                 return bayer_to_rgb_host_tensor(src, srcDescPtr, dst, dstDescPtr, bayerPattern,
                                                 roiTensorPtrSrc, roiType, handle);
             },
-            [&] { return RPP_ERROR_NOT_IMPLEMENTED; });
+            [&] {
+                return RPP_HIP_CALL(hip_exec_bayer_to_rgb_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, bayerPattern,
+                    roiTensorPtrSrc, roiType, handle));
+            });
     });
 }

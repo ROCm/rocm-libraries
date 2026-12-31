@@ -305,6 +305,14 @@ RppStatus hip_exec_histogram_equalize_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescP
 /**************************************** DATA EXCHANGE OPERATIONS
  * ****************************************/
 
+// -------------------- bayer_to_rgb --------------------
+
+template <typename T>
+RppStatus hip_exec_bayer_to_rgb_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                       RpptDescPtr dstDescPtr, RpptBayerPattern bayerPattern,
+                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                       rpp::Handle& handle);
+
 // -------------------- color_to_greyscale --------------------
 
 template <typename T>

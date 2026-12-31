@@ -12,6 +12,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - Intra-image multithreading support for HOST backend geometric operators: Resize, Rotate, Warp Affine, Warp Perspective, Fisheye, Lens Correction, Remap, Resize Crop Mirror, Resize Mirror Normalize, and Crop Mirror Normalize.
 - U8 to F32 and I8 to F32 support for `rppt_normalize`, on both backends.
 - HIP support for writing a 3D NHWC source of `rppt_normalize` as NCHW.
+- HIP support for `rppt_bayer_to_rgb`. It previously returned `RPP_ERROR_NOT_IMPLEMENTED` on the HIP backend.
 - HIP support for `rppt_color_jitter`. It previously returned `RPP_ERROR_NOT_IMPLEMENTED` on the HIP backend.
 - Every `RpptInterpolationType` for `rppt_resize_crop_mirror` and `rppt_resize_mirror_normalize` on both backends. They previously returned `RPP_ERROR_NOT_IMPLEMENTED` for anything but bilinear.
 - F16 and I8 support for `rppt_flip_voxel`, on both backends.
