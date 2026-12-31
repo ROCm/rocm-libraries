@@ -1,0 +1,31 @@
+{
+  "version": "1.0",
+  "id": "ff0208d3-4f48-423f-bc6f-93e75529883f",
+  "name": "hip_conv_dgrad_bias_dw_rdna variant fields",
+  "fields": [
+    {
+      "name": "kernel_family",
+      "type": "string"
+    },
+    {
+      "name": "variant",
+      "type": "string"
+    },
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "name": "filter_w",
+      "type": "int"
+    },
+    {
+      "name": "stride",
+      "type": "int"
+    }
+  ]
+}

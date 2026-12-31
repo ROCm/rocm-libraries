@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "1968f59c-631b-4cd0-a24e-f977c0c5a4ce",
+  "name": "hip_conv_dgrad_bias_dw_rdna selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.hip_conv_dgrad_bias_dw_rdna.score"
+  }
+}

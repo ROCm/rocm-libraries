@@ -11,6 +11,10 @@
 // - ConvDgradDepthwise (DW_GENERIC 1): one dx element per lane, gathering every dy element and
 //   tap that reaches it. 1-D to 3-D (a lower rank passes unit outer extents), channels-first or
 //   channels-last, any stride, dilation and padding, K = M x C.
+//
+// Both kernels write every dx element, as 0 where no tap reaches it. With DW_HAS_BIAS 1 they take
+// a bias pointer after `dx` (one value per dx channel, the dtype of the data) and add bias[c] in
+// fp32 before the one rounding, so dx positions no tap reaches get the bias.
 
 #include <hip/hip_runtime.h>
 
@@ -19,6 +23,9 @@
 #endif
 #ifndef DW_DTYPE
 #define DW_DTYPE 0 // 0 fp32, 1 fp16, 2 bf16
+#endif
+#ifndef DW_HAS_BIAS
+#define DW_HAS_BIAS 0
 #endif
 
 #define DW_BLOCK_SIZE 256
@@ -88,6 +95,9 @@ extern "C" __global__ void __launch_bounds__(DW_BLOCK_SIZE)
     ConvDgradDepthwise1d(const data_t* __restrict__ dy,
                          const data_t* __restrict__ wei,
                          data_t* __restrict__ dx,
+#if DW_HAS_BIAS
+                         const data_t* __restrict__ bias,
+#endif
                          int C,
                          int Li, // dy length
                          int Lo, // dx length
@@ -107,6 +117,10 @@ extern "C" __global__ void __launch_bounds__(DW_BLOCK_SIZE)
 #pragma unroll
     for(int t = 0; t < DW_K; ++t)
         w[t] = to_float(wei[c * DW_K + t]);
+#if DW_HAS_BIAS
+    // Wave-uniform: the block's channel.
+    const float bv = to_float(bias[c]);
+#endif
 
     // dy[q0 - (DW_TAPS_PER_PHASE - 1)] .. dy[q0 + DW_TW - 1]
     float v[DW_WINDOW];
@@ -142,6 +156,9 @@ extern "C" __global__ void __launch_bounds__(DW_BLOCK_SIZE)
                 if(t < DW_K)
                     acc = __builtin_fmaf(v[a + DW_TAPS_PER_PHASE - 1 - m], w[t], acc);
             }
+#if DW_HAS_BIAS
+            acc += bv;
+#endif
             res[DW_S * a + r] = from_float(acc);
         }
     }
@@ -184,6 +201,9 @@ extern "C" __global__ void __launch_bounds__(DW_BLOCK_SIZE)
     ConvDgradDepthwise(const data_t* __restrict__ dy,
                        const data_t* __restrict__ wei,
                        data_t* __restrict__ dx,
+#if DW_HAS_BIAS
+                       const data_t* __restrict__ bias,
+#endif
                        int N,
                        int C,
                        int Di,
@@ -268,6 +288,9 @@ extern "C" __global__ void __launch_bounds__(DW_BLOCK_SIZE)
                 }
             }
         }
+#if DW_HAS_BIAS
+        acc += to_float(bias[c]);
+#endif
         dx[e] = from_float(acc);
     }
 }
