@@ -28,8 +28,8 @@
 // kind (f16, bf16, f32, f64 operands; f32 accumulation, f64 for f64), chosen when the kernel is
 // compiled for a target:
 //  - gfx9 (wave64, MFMA): 16x16x16 f16 and bf16, 16x16x4 f32; 16x16x4 f64 from gfx90a on (its
-//    result rows interleave differently from f32's); gfx908 has no bf16 (of this shape) or f64
-//    atom;
+//    result rows interleave differently from f32's); gfx908 has 16x16x8 bf16 in place of
+//    16x16x16, and no f64 atom;
 //  - gfx11 (wave32, WMMA): 16x16x16 f16 and bf16, every K in each lane, lanes 16-31 repeating
 //    lanes 0-15;
 //  - gfx12 (wave32, WMMA, not gfx125x): 16x16x16 f16 and bf16, K split over the two half-waves.
@@ -68,6 +68,7 @@ namespace hiptensor
 #define HIPTENSOR_KE_MFMA_F64 1
 #elif defined(__gfx908__)
 #define HIPTENSOR_KE_MFMA 1
+#define HIPTENSOR_KE_MFMA_BF16_8 1
 #elif defined(__GFX11__)
 #define HIPTENSOR_KE_WMMA11 1
 #elif defined(__GFX12__) && !defined(__gfx1250__) && !defined(__gfx1251__)
@@ -131,6 +132,48 @@ namespace hiptensor
                     return __builtin_amdgcn_mfma_f32_16x16x16f16(a, b, c, 0, 0, 0);
                 }
             };
+
+#if defined(HIPTENSOR_KE_MFMA_BF16_8)
+            // MFMA 16x16x8 bf16 (gfx908, without the 16x16x16 one): 2 K values per lane,
+            // K-block lane / 16.
+            template <>
+            struct Atom<BF16>
+            {
+                static constexpr bool kAvailable = true;
+                static constexpr int  kWave      = 64;
+                static constexpr int  kK         = 8;
+                static constexpr int  kAElems    = 2;
+                static constexpr int  kDElems    = 4;
+                using Elem                       = short;
+                using AccT                       = float;
+                using AFrag                      = vec<short, 2>;
+                using DFrag                      = vec<float, 4>;
+                __device__ static int aRow(int l, int)
+                {
+                    return l % 16;
+                }
+                __device__ static int aK(int l, int j)
+                {
+                    return 2 * (l / 16) + j;
+                }
+                __device__ static int dRow(int l, int j)
+                {
+                    return 4 * (l / 16) + j;
+                }
+                __device__ static int dCol(int l, int)
+                {
+                    return l % 16;
+                }
+                __device__ static short in(float x)
+                {
+                    return static_cast<short>(floatToBf16Bits(x));
+                }
+                __device__ static DFrag mma(AFrag a, AFrag b, DFrag c)
+                {
+                    return __builtin_amdgcn_mfma_f32_16x16x8bf16(a, b, c, 0, 0, 0);
+                }
+            };
+#endif
 
 #if defined(HIPTENSOR_KE_MFMA_BF16)
             template <>

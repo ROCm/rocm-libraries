@@ -797,7 +797,7 @@ namespace hiptensor
             }
             if(arch == "gfx908")
             {
-                return kind == GettKind::F16 || kind == GettKind::F32 ? "mfma" : "fma";
+                return kind == GettKind::F64 ? "fma" : "mfma";
             }
             bool const wmma = is("gfx11") || arch == "gfx1200" || arch == "gfx1201";
             if(wmma && (kind == GettKind::F16 || kind == GettKind::BF16))

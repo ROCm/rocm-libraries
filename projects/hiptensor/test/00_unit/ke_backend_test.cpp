@@ -2136,7 +2136,7 @@ namespace
     }
 
     // The matrix-core family the kernels use on `arch` for a real contraction row: MFMA on gfx9
-    // (gfx908: f16 and f32 operands only), WMMA for f16 and bf16 operands on gfx11 and gfx12 (not
+    // (gfx908: no f64), WMMA for f16 and bf16 operands on gfx11 and gfx12 (not
     // gfx125x), FMAs otherwise. The operands are of the compute type when it is 16-bit, else of
     // the data's type.
     std::string atomFamily(std::string const& arch, ConRow row)
@@ -2154,7 +2154,7 @@ namespace
         }
         if(arch == "gfx908")
         {
-            return f16 || f32 ? "mfma" : "fma";
+            return f16 || bf16 || f32 ? "mfma" : "fma";
         }
         if((arch.rfind("gfx11", 0) == 0 || arch == "gfx1200" || arch == "gfx1201") && (f16 || bf16))
         {
@@ -2164,7 +2164,7 @@ namespace
     }
 } // namespace
 
-// Real contractions use the target's matrix cores: MFMA on gfx9 (gfx908: f16 and f32 only), WMMA
+// Real contractions use the target's matrix cores: MFMA on gfx9 (gfx908: no f64), WMMA
 // for f16 and bf16 operands on gfx11 and gfx12 (not gfx125x), FMAs otherwise; the kernel name
 // says which.
 TEST(KeContraction, UsesTheMatrixCores)
