@@ -423,29 +423,10 @@ RppStatus non_linear_blend_host_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDe
 
 // -------------------- jitter --------------------
 
-RppStatus jitter_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                             RpptDescPtr dstDescPtr, Rpp32u* kernelSizeTensor,
-                             RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus jitter_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                             RpptDescPtr dstDescPtr, Rpp32u* kernelSizeTensor,
-                             RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus jitter_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                             RpptDescPtr dstDescPtr, Rpp32u* kernelSizeTensor,
-                             RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus jitter_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                             RpptDescPtr dstDescPtr, Rpp32u* kernelSizeTensor,
-                             RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus jitter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                             Rpp32u* kernelSizeTensor, Rpp32u seed, RpptROIPtr roiTensorPtrSrc,
+                             RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- glitch --------------------
 

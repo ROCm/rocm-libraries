@@ -38,6 +38,7 @@ SOFTWARE.
 
 #include "driver/core/border.hpp"
 #include "driver/core/pixel_traits.hpp"
+#include "driver/core/rng.hpp"
 
 // Policies and inverse maps shared by the HOST and HIP sampler drivers. Interpolation and border
 // handling are independent: an interpolation policy picks taps and weights along one axis, a border
@@ -215,6 +216,45 @@ struct RemapMaps {
     RPP_HOST_DEVICE RemapMap operator()(int b, RoiXywh r) const {
         return {row + b * nStride, col + b * nStride, hStride, static_cast<float>(r.x0),
                 static_cast<float>(r.y0)};
+    }
+};
+
+// Each output pixel reads the source at its own position moved by a random offset in a window of
+// kernelSize pixels. A pixel takes one uniform per axis, from streams 0 and 1.
+struct JitterMap {
+    static constexpr bool kVector = true;
+    RngKey key;
+    float size, bound;  // the window and how far it reaches back
+
+    RPP_HOST_DEVICE void shift(int x, int y, float ux, float uy, float& sx, float& sy) const {
+        sx = static_cast<float>(x) + floorf(ux * size) - bound;
+        sy = static_cast<float>(y) + floorf(uy * size) - bound;
+    }
+    RPP_HOST_DEVICE void operator()(int x, int y, float& sx, float& sy) const {
+        const Rpp32u block = static_cast<Rpp32u>(x / 4), row = static_cast<Rpp32u>(y);
+        const RngBlock ux = philox4x32({{block, row, 0, 0}}, key.seed, key.image);
+        const RngBlock uy = philox4x32({{block, row, 0, 1}}, key.seed, key.image);
+        shift(x, y, rng_uniform(ux.w[x & 3]), rng_uniform(uy.w[x & 3]), sx, sy);
+    }
+    // HOST lanes. x is a multiple of 4, and the generator fills 16 pixels, of which 8 are used.
+    template <typename V>
+    void operator()(int x, int y, V& sx, V& sy) const {
+        V ux[2], uy[2];
+        rng_uniforms(key, x, y, 0, 0, ux);
+        rng_uniforms(key, x, y, 0, 1, uy);
+        sx = Lanes<V>::x(x) + wfloor(ux[0] * size) - bound;
+        sy = wfloor(uy[0] * size) + (static_cast<float>(y) - bound);
+    }
+};
+
+struct JitterMaps {
+    Rpp32u seed;
+    const Rpp32u* kernelSize;
+    RPP_HOST_DEVICE JitterMap operator()(int b, RoiXywh) const {
+        const Rpp32u size = kernelSize[b];
+        return {{seed, static_cast<Rpp32u>(b)},
+                static_cast<float>(size),
+                static_cast<float>((size - 1) / 2)};
     }
 };
 

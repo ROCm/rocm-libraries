@@ -410,8 +410,7 @@ RppStatus hip_exec_gridmask_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 
 template <typename T>
 RppStatus hip_exec_jitter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                 RpptDescPtr dstDescPtr, uint* kernelSizeTensor,
-                                 RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
+                                 RpptDescPtr dstDescPtr, Rpp32u* kernelSizeTensor, Rpp32u seed,
                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                  rpp::Handle& handle);
 

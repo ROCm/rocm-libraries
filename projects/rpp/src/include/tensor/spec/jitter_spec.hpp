@@ -33,6 +33,11 @@ struct JitterSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
+    static RppStatus check(const DescView* d, const Rpp32u* kernelSize) {
+        for (Rpp32u i = 0; i < d[0].n; i++)
+            if (kernelSize[i] == 0) return RPP_ERROR_INVALID_ARGUMENTS;
+        return RPP_SUCCESS;
+    }
 };
 
 }  // namespace rpp

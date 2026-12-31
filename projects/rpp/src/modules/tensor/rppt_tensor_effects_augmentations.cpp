@@ -32,7 +32,6 @@ SOFTWARE.
 #include "fog_mask.hpp"
 #include "host_tensor_executors.hpp"
 #include "kernel_dims.hpp"
-#include "rpp_cpu_random.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
 #include "spec/channel_dropout_spec.hpp"
@@ -62,21 +61,6 @@ SOFTWARE.
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"
-
-// Seeds a xorwow state and copies it to the start of the handle's GPU scratch buffer.
-template <typename State>
-static RppStatus hip_seed_xorwow_state(rpp::Handle& handle, Rpp32u seed, State*& d_state) {
-    State state{};
-    state.x[0] = 0x75BCD15 + seed;
-    state.x[1] = 0x159A55E5 + seed;
-    state.x[2] = 0x1F123BB5 + seed;
-    state.x[3] = 0x5491333 + seed;
-    state.x[4] = 0x583F19 + seed;
-    state.counter = 0x64F0C9 + seed;
-    d_state = reinterpret_cast<State*>(handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem);
-    RPP_HIP_RETURN_IF_ERROR(hipMemcpy(d_state, &state, sizeof(State), hipMemcpyHostToDevice));
-    return RPP_SUCCESS;
-}
 #endif  // GPU_SUPPORT
 
 // Rejects ROIs larger than the spatter mask.
@@ -473,31 +457,21 @@ RppStatus rppt_jitter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                       RppBackend executionBackend) {
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::JitterSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::JitterSpec>(views, handle.GetBatchSize(), kernelSizeTensor));
     return rpp::dispatch_dtypes<rpp::JitterSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RpptXorwowStateBoxMuller xorwowInitialState[SIMD_FLOAT_VECTOR_LENGTH];
-                rpp_host_rng_xorwow_f32_initialize_multiseed_stream_boxmuller<
-                    SIMD_FLOAT_VECTOR_LENGTH>(xorwowInitialState, seed);
-                return jitter_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSizeTensor,
-                                          xorwowInitialState, roiTensorPtrSrc, roiType,
-                                          get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                                          handle);
+                return jitter_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSizeTensor, seed,
+                                          roiTensorPtrSrc, roiType, handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                RpptXorwowStateBoxMuller* d_xorwowInitialStatePtr;
-                RPP_RETURN_IF_ERROR(hip_seed_xorwow_state(handle, seed, d_xorwowInitialStatePtr));
-                return hip_exec_jitter_tensor(rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst),
-                                              dstDescPtr, kernelSizeTensor, d_xorwowInitialStatePtr,
-                                              roiTensorPtrSrc, roiType, handle);
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                return RPP_HIP_CALL(hip_exec_jitter_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, kernelSizeTensor,
+                    seed, roiTensorPtrSrc, roiType, handle));
             });
     });
 }

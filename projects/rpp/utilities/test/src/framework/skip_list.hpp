@@ -68,7 +68,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_FullRoi_1x45x13",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_FullRoi_1x45x13",
     "Image_Effects/FogNegativeTest.Negative/*_U8toU8_PKD3_FullRoi_*",
-    "Image_Effects/JitterTest.Correctness/HIP_*_PartialRoi_*",
     // segfaults: HOST U8/I8 planar spatter at the 13-pixel tail width
     "Image_Effects/SpatterTest.Correctness/HOST_?8to?8_PLN?_*_1x45x13_*",
     "Image_Effects/SpatterTest.Correctness/HOST_I8toI8_*",
