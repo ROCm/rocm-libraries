@@ -48,9 +48,10 @@ struct NormalizeParams {
     }
 };
 
-// Non-trivial scale/shift so a kernel that drops either is caught.
+// Non-trivial scale/shift so a kernel that drops either is caught. The shift keeps integer
+// outputs off exact .5 ties, which float and double arithmetic round differently.
 constexpr Rpp32f kScale = 1.5f;
-constexpr Rpp32f kShift = 0.25f;
+constexpr Rpp32f kShift = 0.2718f;
 
 // Caller-supplied mean/stddev for the modes that do not compute them. Deterministic, and
 // the stddev is always non-zero so the reference never divides by zero.
