@@ -1936,6 +1936,11 @@ namespace TensileLite
                                      "WorkGroupMappingXCC = 1; got "
                                      + std::to_string(wgm) + " and " + std::to_string(wgmxcc)
                                      + ".");
+        if(problemType.fusedA2A == FusedA2A::GemmRS && (wgm != 1 || wgmxcc > 1))
+            throw std::runtime_error("[fused-a2a] GemmRS requires WorkGroupMapping = 1 and "
+                                     "WorkGroupMappingXCC = 1; got "
+                                     + std::to_string(wgm) + " and " + std::to_string(wgmxcc)
+                                     + ".");
 
         internalArg0 = 0;
         internalArg1 = 0;
@@ -2027,7 +2032,7 @@ namespace TensileLite
                 // count from bits 21:16 and its AID count from bits 31:22 instead; any AID
                 // count but 2 (0 = unknown) makes it skip the AID split.
                 if(sizeMapping.clusterDim.x * sizeMapping.clusterDim.y > 1
-                   && (!sizeMapping.isPersistent() || sizeMapping.isPersistentDataParallel()))
+                   && (!sizeMapping.isPersistent() || sizeMapping.hasStaticAssignment()))
                 {
                     uint32_t    numXCC    = 0;
                     uint32_t    numAID    = 0;
@@ -2522,10 +2527,9 @@ namespace TensileLite
         // The fused GEMM+A2A segment follows batchOffsets in the kernel signature.
         if(problemType.fusedA2A != FusedA2A::Disabled)
         {
-            if(problemType.fusedA2A == FusedA2A::A2AGemm)
-                checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
-            if(problemType.fusedA2A == FusedA2A::GemmA2A)
-                checkGemmA2AGsu(gsu);
+            checkFusedA2ABufAligned(
+                problemType.fusedA2A, inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+            checkFusedA2AGsu(problemType.fusedA2A, gsu);
             AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
             appendFusedSegment(rv.args,
                                inputs.fusedA2APeers,
@@ -3631,10 +3635,9 @@ namespace TensileLite
                     if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
                         throw std::runtime_error(
                             "[fused-a2a] A2AGemm staging-keep requires a generated kernel");
-                    if(problemType.fusedA2A == FusedA2A::A2AGemm)
-                        checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
-                    if(problemType.fusedA2A == FusedA2A::GemmA2A)
-                        checkGemmA2AGsu(gsu);
+                    checkFusedA2ABufAligned(
+                        problemType.fusedA2A, inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+                    checkFusedA2AGsu(problemType.fusedA2A, gsu);
                     AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
                     appendFusedSegment(
                         rv.args,
