@@ -10,6 +10,8 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - An in-house CPU FFT for the audio spectrogram. This replaces the FFTS dependency.
 - Support for gfx1251
 - Intra-image multithreading support for HOST backend geometric operators: Resize, Rotate, Warp Affine, Warp Perspective, Fisheye, Lens Correction, Remap, Resize Crop Mirror, Resize Mirror Normalize, and Crop Mirror Normalize.
+- U8 to F32 and I8 to F32 support for `rppt_normalize`, on both backends.
+- HIP support for writing a 3D NHWC source of `rppt_normalize` as NCHW.
 - HIP support for `rppt_color_jitter`. It previously returned `RPP_ERROR_NOT_IMPLEMENTED` on the HIP backend.
 - Every `RpptInterpolationType` for `rppt_resize_crop_mirror` and `rppt_resize_mirror_normalize` on both backends. They previously returned `RPP_ERROR_NOT_IMPLEMENTED` for anything but bilinear.
 - F16 and I8 support for `rppt_flip_voxel`, on both backends.
@@ -61,10 +63,13 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_slice` applies `anchorTensor` to every axis, including the channel axis. It previously applied it to the spatial axes only. With `enablePadding` false, only the part of the slice inside the ROI is written.
 - `rppt_concat` returns `RPP_ERROR_INVALID_DIM_LENGTHS` when the two ROI lengths differ on an axis other than the concat axis.
 - `rppt_transpose` returns `RPP_ERROR_INVALID_ARGUMENTS` when `permTensor` is not a permutation.
+- `rppt_normalize` with U8 or I8 output now rounds to nearest and saturates, and computes I8 on the stored values. `stdDevTensor` receives the standard deviation on both backends; HOST previously left `scale / stddev` there. A zero standard deviation gives an output of `shift`.
+- `rppt_normalize` returns `RPP_ERROR_INVALID_SRC_DIMS` or `RPP_ERROR_INVALID_DST_DIMS` unless both descriptors have 2 to 5 dimensions, the same rank and a unit innermost stride, and `RPP_ERROR_LAYOUT_MISMATCH` for differing layouts other than a 3D NHWC source written as NCHW.
 - A 2D ROI that extends past the image is now clipped to its overlap with the image. Previously, many ops moved a negative origin to 0 and kept the width and height, so they processed pixels outside the requested region.
 
 ### Resolved issues
 
+- `rppt_normalize` computes correct results for every axis mask, data type and layout pair it accepts, on both backends.
 - `rppt_concat` no longer rejects operands whose lengths differ along a concat axis other than the last.
 - HOST `rppt_slice` no longer writes past the destination buffer for planar data, and HIP `rppt_slice` no longer writes past the end of rows in a dense destination.
 - `rppt_*` functions return `RPP_ERROR_INVALID_ARGUMENTS` when the handle or a tensor descriptor is null. Previously a null handle threw a C++ exception and a null descriptor crashed.

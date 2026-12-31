@@ -122,46 +122,17 @@ RppStatus rppt_normalize(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, 
                          Rpp32u* roiTensor, rppHandle_t rppHandle, RppBackend executionBackend) {
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::NormalizeSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::NormalizeSpec>(views, handle.GetBatchSize(),
+                                                          srcGenericDescPtr, dstGenericDescPtr));
     return rpp::dispatch_dtypes<rpp::NormalizeSpec>(views, [&](auto s, auto d) {
-        using T = typename decltype(s)::type;
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams layoutParams;
-                Rpp32u tensorDim = srcGenericDescPtr->numDims - 1;
-                if (tensorDim == 3 && (srcGenericDescPtr->layout == RpptLayout::NHWC))
-                    layoutParams =
-                        get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[3]);
-                else if ((srcGenericDescPtr->layout == RpptLayout::NCDHW) &&
-                         (dstGenericDescPtr->layout == RpptLayout::NCDHW))
-                    layoutParams =
-                        get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[1]);
-                else if ((srcGenericDescPtr->layout == RpptLayout::NDHWC) &&
-                         (dstGenericDescPtr->layout == RpptLayout::NDHWC))
-                    layoutParams =
-                        get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[4]);
-                else if (tensorDim == 2 && (srcGenericDescPtr->layout == RpptLayout::NHWC))
-                    layoutParams =
-                        get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[2]);
-
-                if constexpr (std::is_same_v<T, Rpp32f>)
-                    return normalize_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
-                                                 axisMask, meanTensor, stdDevTensor,
-                                                 computeMeanStddev, scale, shift, roiTensor,
-                                                 layoutParams, handle);
-                else if constexpr (std::is_same_v<T, Rpp8s>)  // the HOST I8 kernel writes Rpp8u
-                    return normalize_generic_host_tensor(
-                        src, srcGenericDescPtr, reinterpret_cast<Rpp8u*>(dst), dstGenericDescPtr,
-                        axisMask, meanTensor, stdDevTensor, computeMeanStddev, scale, shift,
-                        roiTensor, layoutParams, handle);
-                else
-                    return normalize_generic_host_tensor(src, srcGenericDescPtr, dst,
-                                                         dstGenericDescPtr, axisMask, meanTensor,
-                                                         stdDevTensor, computeMeanStddev, scale,
-                                                         shift, roiTensor, layoutParams, handle);
+                return normalize_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
+                                             axisMask, meanTensor, stdDevTensor, computeMeanStddev,
+                                             scale, shift, roiTensor, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_normalize_tensor(

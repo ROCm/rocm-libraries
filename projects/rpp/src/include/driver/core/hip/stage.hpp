@@ -104,6 +104,18 @@ class ScratchStage {
         return reinterpret_cast<T*>(base_ + at);
     }
 
+    // Scratch space for count elements after what is already staged; null when it does not fit.
+    template <typename T>
+    T* reserve(std::size_t count) {
+        const std::size_t bytes = count * sizeof(T), at = (used_ + 255) & ~std::size_t{255};
+        if (status_ != RPP_SUCCESS || at + bytes > kBytes) {
+            if (status_ == RPP_SUCCESS) status_ = RPP_ERROR_NOT_ENOUGH_MEMORY;
+            return nullptr;
+        }
+        used_ = at + bytes;
+        return reinterpret_cast<T*>(base_ + at);
+    }
+
     // RPP_SUCCESS, or the error of the first tensor that could not be made readable.
     RppStatus status() const {
         return status_;

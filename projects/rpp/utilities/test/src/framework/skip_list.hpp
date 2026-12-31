@@ -58,22 +58,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3toPKD3_FullRoi_2x36x55",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_FullRoi_1x45x13",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_FullRoi_1x45x13",
-    "Misc_Statistical/NormalizeTest.Correctness/HIP_F*_3D_axis4_cms1_2x5x12x19",
-    "Misc_Statistical/NormalizeTest.Correctness/HIP_F*_3D_axis4_cms2_2x5x12x19",
-    "Misc_Statistical/NormalizeTest.Correctness/HIP_F*_3D_axis4_cms3_2x5x12x19",
-    "Misc_Statistical/NormalizeTest.Correctness/HIP_F*_3D_axis7_cms1_2x5x12x19",
-    "Misc_Statistical/NormalizeTest.Correctness/HIP_F*_3D_axis7_cms2_2x5x12x19",
-    "Misc_Statistical/NormalizeTest.Correctness/HIP_F*_3D_axis7_cms3_2x5x12x19",
-    "Misc_Statistical/NormalizeTest.Correctness/*_I8toI8_*",
-    "Misc_Statistical/NormalizeTest.Correctness/*_U8toU8_*",
-    "Misc_Statistical/NormalizeTest.Correctness/HOST_*_3D_axis4_*",
-    "Misc_Statistical/NormalizeTest.Correctness/HOST_*_4D_axis12_*",
-    "Misc_Statistical/NormalizeTest.Correctness/HOST_*_4D_axis8_*",
-    "Misc_Statistical/NormalizeTest.Correctness/HOST_*_cms1_*",
-    "Misc_Statistical/NormalizeTest.Correctness/HOST_F16toF16_2D_axis1_*",
-    "Misc_Statistical/NormalizeTest.Correctness/HOST_F16toF16_2D_axis2_*",
-    "Misc_Statistical/NormalizeTest.Correctness/HOST_F16toF16_2D_axis3_cms3_*",
-    "Misc_Statistical/NormalizeTest.Correctness/HOST_F32toF32_4D_axis15_*",
 };
 
 // GTest filter glob: '*' matches any run of characters, '?' matches one.

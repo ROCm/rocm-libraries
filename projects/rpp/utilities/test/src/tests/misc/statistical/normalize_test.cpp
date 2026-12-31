@@ -133,12 +133,9 @@ std::vector<Rpp32u> masks_for(Rpp32u nDim) {
 // axisMask validity depends on the rank, so the grid is built rank by rank rather than as a
 // flat cross product.
 std::vector<NdWithParams<NormalizeParams>> normalize_grid() {
-    // rppt_normalize only implements matching src/dst dtypes; a mismatched pair returns
-    // RPP_SUCCESS without writing the output.
-    const std::vector<DTypeConv> convs = {{DType::U8, DType::U8},
-                                          {DType::I8, DType::I8},
-                                          {DType::F16, DType::F16},
-                                          {DType::F32, DType::F32}};
+    const std::vector<DTypeConv> convs = {{DType::U8, DType::U8},   {DType::I8, DType::I8},
+                                          {DType::F16, DType::F16}, {DType::F32, DType::F32},
+                                          {DType::U8, DType::F32},  {DType::I8, DType::F32}};
     std::vector<NdWithParams<NormalizeParams>> grid;
     for (Rpp32u nDim : {2u, 3u, 4u})
         for (const NdConfig& cfg :
@@ -166,6 +163,10 @@ TEST_P(NormalizeTest, Correctness) {
         run_normalize<Rpp16f, Rpp16f>(cfg, p);
     else if (cfg.dtypeIn == DType::F32 && cfg.dtypeOut == DType::F32)
         run_normalize<Rpp32f, Rpp32f>(cfg, p);
+    else if (cfg.dtypeIn == DType::U8 && cfg.dtypeOut == DType::F32)
+        run_normalize<Rpp8u, Rpp32f>(cfg, p);
+    else if (cfg.dtypeIn == DType::I8 && cfg.dtypeOut == DType::F32)
+        run_normalize<Rpp8s, Rpp32f>(cfg, p);
     else
         FAIL() << "unsupported dtype conversion for normalize";
 }

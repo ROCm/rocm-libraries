@@ -121,29 +121,40 @@ RppStatus rppt_tensor_max(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t maxA
                           rppHandle_t rppHandle, RppBackend executionBackend);
 
 /*! \brief Normalize Generic augmentation on HIP/HOST backend
- * \details Normalizes the input generic ND buffer by removing the mean and dividing by the standard
- * deviation for a given ND Tensor. Supports u8->u8, i8->i8, f16->f16 and f32->f32 datatypes. Also
- * has toggle variant(NHWC->NCHW) support for 3D. \param [in] srcPtr source tensor in HIP memory
- * (for HIP backend) or HOST memory (for HOST backend) \param [in] srcGenericDescPtr source tensor
- * descriptor \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory
- * (for HOST backend) \param [in] dstGenericDescPtr destination tensor descriptor \param [in]
- * axisMask axis along which normalization needs to be done \param [in] meanTensor values to be
- * subtracted from input (in pinned / HIP memory (for HIP backend) or HOST memory (for HOST
- * backend)) \param [in] stdDevTensor standard deviation values to scale the input (in pinned / HIP
- * memory (for HIP backend) or HOST memory (for HOST backend)). meanTensor and stdDevTensor each
- * hold one parameter block per sample in every computeMeanStddev mode: batchSize * maxParamVolume
- * floats, where maxParamVolume is the largest per-sample count of non-reduced elements (the
- * product of the ROI lengths along the axes not in axisMask) across the batch. Sample i reads its
- * parameters from offset i * maxParamVolume. \param [in] computeMeanStddev flag to
- * represent internal computation of mean, stddev (Wherein 0th bit used to represent computeMean and
- * 1st bit for computeStddev, 0- Externally provided) \param [in] scale value to be multiplied with
- * data after subtracting from mean \param [in] shift value to be added finally \param [in]
- * roiTensor values to represent dimensions of input tensor (in pinned / HIP memory (for HIP
- * backend) or HOST memory (for HOST backend)) \param [in] rppHandle RPP HIP/HOST handle created
- * with <tt>\ref rppCreate()</tt> \param [in] executionBackend execution backend to run the
- * operation on (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref
- * RppStatus</tt> enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR*
- * Unsuccessful completion.
+ * \details Computes dst = (src - mean) / stdDev * scale + shift over each sample's ROI, on stored
+ * values (I8 is not shifted). Integer outputs round to nearest and saturate; float outputs are not
+ * clamped. A zero standard deviation gives a zero multiplier. Supports u8->u8, i8->i8, f16->f16,
+ * f32->f32, u8->f32 and i8->f32, with 2 to 5 dimensions (batch included). The layouts of the two
+ * descriptors must match, except that a 3D NHWC source may be written as NCHW.
+ * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST
+ * backend)
+ * \param [in] srcGenericDescPtr source tensor descriptor
+ * \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST
+ * backend)
+ * \param [in] dstGenericDescPtr destination tensor descriptor
+ * \param [in] axisMask bit i set reduces the i-th non-batch axis, so the mean and standard
+ * deviation are taken across it
+ * \param [in,out] meanTensor means to subtract, or where they are written when computed. In pinned
+ * / HIP memory (for HIP backend) or HOST memory (for HOST backend)
+ * \param [in,out] stdDevTensor standard deviations to divide by, or where they are written when
+ * computed, in the same kind of memory. meanTensor and stdDevTensor each hold one parameter block
+ * per sample in every computeMeanStddev mode: batchSize * maxParamVolume floats, where
+ * maxParamVolume is the largest per-sample count of non-reduced elements (the product of the ROI
+ * lengths along the axes not in axisMask) across the batch. Sample i reads its parameters from
+ * offset i * maxParamVolume.
+ * \param [in] computeMeanStddev bit 0 computes the mean, bit 1 the population standard deviation
+ * about the mean; a clear bit uses the caller's values
+ * \param [in] scale value to be multiplied with data after subtracting from mean
+ * \param [in] shift value to be added finally
+ * \param [in] roiTensor ROI of each sample, numberOfDimensions begin values then numberOfDimensions
+ * lengths, or null for the whole tensor. In pinned / HIP memory (for HIP backend) or HOST memory
+ * (for HOST backend)
+ * \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreate()</tt>
+ * \param [in] executionBackend execution backend to run the operation on
+ * (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND)
+ * \return A <tt> \ref RppStatus</tt> enumeration.
+ * \retval RPP_SUCCESS Successful completion.
+ * \retval RPP_ERROR* Unsuccessful completion.
  */
 RppStatus rppt_normalize(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppPtr_t dstPtr,
                          RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask, Rpp32f* meanTensor,

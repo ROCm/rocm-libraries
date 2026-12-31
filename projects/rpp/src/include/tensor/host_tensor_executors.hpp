@@ -741,20 +741,11 @@ RppStatus fisheye_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rppt
 
 // -------------------- normalize --------------------
 
-RppStatus normalize_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                Rpp32u axisMask, Rpp32f* meanTensorPtr, Rpp32f* stdDevTensorPtr,
-                                Rpp8u computeMeanStddev, Rpp32f scale, Rpp32f shift,
-                                Rpp32u* roiTensor, RppLayoutParams layoutParams,
-                                rpp::Handle& handle);
-
-template <typename T1, typename T2>
-RppStatus normalize_generic_host_tensor(T1* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                        T2* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                        Rpp32u axisMask, Rpp32f* meanTensorPtr,
-                                        Rpp32f* stdDevTensorPtr, Rpp8u computeMeanStddev,
-                                        Rpp32f scale, Rpp32f shift, Rpp32u* roiTensor,
-                                        RppLayoutParams layoutParams, rpp::Handle& handle);
+template <typename S, typename D>
+RppStatus normalize_host_tensor(S* srcPtr, RpptGenericDescPtr srcGenericDescPtr, D* dstPtr,
+                                RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask,
+                                Rpp32f* meanTensor, Rpp32f* stdDevTensor, Rpp8u computeMeanStddev,
+                                Rpp32f scale, Rpp32f shift, Rpp32u* roiTensor, rpp::Handle& handle);
 
 // -------------------- tensor_sum --------------------
 

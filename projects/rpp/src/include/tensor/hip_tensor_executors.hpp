@@ -756,8 +756,8 @@ RppStatus hip_exec_erode_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 
 // -------------------- normalize --------------------
 
-template <typename T>
-RppStatus hip_exec_normalize_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr, T* dstPtr,
+template <typename S, typename D>
+RppStatus hip_exec_normalize_tensor(S* srcPtr, RpptGenericDescPtr srcGenericDescPtr, D* dstPtr,
                                     RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask,
                                     Rpp32f* meanTensor, Rpp32f* stdDevTensor,
                                     Rpp8u computeMeanStddev, Rpp32f scale, Rpp32f shift,
