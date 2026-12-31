@@ -692,7 +692,7 @@ v_readfirstlane_b32 s[sgprNumWorkGroups1], v0      // set back to numWorkGroup1
 ; s_cbranch_vccz label_AlphaNonZero                  // branch if s[Alpha] != 0
 ; s_mov_b32 s[sgprSizesSum+0], 0                     // Set summation dim=0 if Alpha == 0
 ; label_AlphaNonZero:
-s_setreg_IMM32_b32 hwreg(26,4,1), 1                // Disable WMMA arb stall
+s_setreg_IMM32_b32 hwreg(26,2,1), 1                // Disable WMMA arb stall
 
 /******************************************/
 /* Begin setupNewTile                     */
