@@ -34,6 +34,8 @@
 #include "ke_backend.hpp"
 #include "ke_common.hpp"
 #include "ke_ew.hpp"
+#include "ke_ew_plan.hpp"
+#include "ke_gemm.hpp"
 #include "ke_gett.hpp"
 #include "ke_reduce.hpp"
 
@@ -145,16 +147,6 @@ namespace hiptensor
             {
                 int64_t extent = 1;
                 int64_t stride[kEwMaxInputs + 1]{};
-            };
-
-            // The launch of an elementwise problem.
-            struct EwPlan
-            {
-                EwArgs           args;
-                EwVariant        variant;
-                bool             tiled = false; // the tiled kernel, else the generic one
-                uint32_t         grid  = 1;
-                std::vector<int> slots; // the problem slot of each kernel input
             };
 
             // Sets up the tiled kernel for the canonical dimensions of `plan` when an input is
@@ -482,12 +474,9 @@ namespace hiptensor
                     {
                         return HIPTENSOR_STATUS_SUCCESS;
                     }
-                    auto const status
-                        = mPlan.tiled
-                              ? launchEwTiled(args, mPlan.variant.f64, mPlan.grid, cfg.stream)
-                              : launchEw(args, mPlan.variant, mPlan.grid, cfg.stream);
-                    return status == hipSuccess ? HIPTENSOR_STATUS_SUCCESS
-                                                : HIPTENSOR_STATUS_HIP_ERROR;
+                    return launchEwPlan(mPlan, args, cfg.stream) == hipSuccess
+                               ? HIPTENSOR_STATUS_SUCCESS
+                               : HIPTENSOR_STATUS_HIP_ERROR;
                 }
 
             private:
@@ -577,6 +566,10 @@ namespace hiptensor
                     }
                     else if(problem.kind == OpKind::Contraction)
                     {
+                        // the GEMM route first (split-K first, the other for smaller workspace
+                        // limits); the direct kernel serves what it declines
+                        out.push_back(mGemmSplit.get());
+                        out.push_back(mGemm.get());
                         out.push_back(mGett.get());
                     }
                     else if(problem.kind == OpKind::ContractionTrinary)
@@ -595,10 +588,23 @@ namespace hiptensor
                 EwSolution                       mEw;
                 std::unique_ptr<ISolution> const mReduceSplit = makeReduceSolution(true);
                 std::unique_ptr<ISolution> const mReduce      = makeReduceSolution(false);
+                std::unique_ptr<ISolution> const mGemmSplit   = makeGemmSolution(true);
+                std::unique_ptr<ISolution> const mGemm        = makeGemmSolution(false);
                 std::unique_ptr<ISolution> const mGett        = makeGettSolution();
                 std::unique_ptr<ISolution> const mTrinary     = makeTrinarySolution();
             };
         } // namespace
+
+        bool planEwTiled(EwPlan& plan)
+        {
+            return planTiled(plan);
+        }
+
+        hipError_t launchEwPlan(EwPlan const& plan, EwArgs const& args, hipStream_t stream)
+        {
+            return plan.tiled ? launchEwTiled(args, plan.variant.f64, plan.grid, stream)
+                              : launchEw(args, plan.variant, plan.grid, stream);
+        }
 
         std::unique_ptr<IBackend> makeKeBackend()
         {

@@ -867,15 +867,24 @@ namespace hiptensor
              * ```
              * Hence, the `alpha` and `bete` need to point to a ComputeData value
              */
+            // The CPU reference and the Composable Kernel bilinear kernels keep alpha and beta in
+            // float (ck::tensor_operation::element_wise::Bilinear), also for f64 data. Pass f64
+            // scalars that float represents, so every backend computes the result the reference
+            // does to f64 accuracy.
+            auto scalar = [computeType](double v) {
+                return computeType == HIPTENSOR_COMPUTE_DESC_64F
+                           ? static_cast<double>(static_cast<float>(v))
+                           : v;
+            };
             ScalarData alphaBuf;
             ScalarData betaBuf;
             writeVal(&alphaBuf,
                      computeType,
-                     ScalarData(computeType, alpha[0], alpha.size() > 1 ? alpha[1] : 0.0));
+                     ScalarData(computeType, scalar(alpha[0]), alpha.size() > 1 ? alpha[1] : 0.0));
             writeVal(&betaBuf,
                      computeType,
                      ScalarData(computeType,
-                                beta.empty() ? 0.0 : beta[0],
+                                scalar(beta.empty() ? 0.0 : beta[0]),
                                 beta.size() > 1 ? beta[1] : 0.0));
 
             /**************************
