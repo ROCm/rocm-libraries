@@ -30,6 +30,11 @@
 #            look-ahead buffer, so the single pair buffer closes the rotation with one loop
 #            copy and wider engages at both ClusterLocalRead settings. CLR=1/PLR=0 here used to
 #            be held back on a miscompare that no longer reproduces; this group keeps it covered.
+#   group 6  Sparse=2 NN, DepthU 256 with InnerUnroll=2 -> LoopIters 2, PrefetchLocalRead=0,
+#            ClusterLocalRead 0/1. The pair-buffer checks pass here, but the LRA lane shift is
+#            one SWMMAC of K while the odd iteration needs InnerUnroll SWMMACs further on, so
+#            wider must fall back. Forced wider, every result miscompared; a regression of the
+#            fallback fails this group's validation.
 #
 # A solution reporting widerLDSTrMetadata=0 outside the cells named above is a coverage gap,
 # not a failure -- the gate always falls back to one read per iteration rather than rejecting,
@@ -374,3 +379,55 @@ BenchmarkProblems:
         - FactorDimArgs: [1]
         - ActivationArgs:
           - [Enum: None]
+
+  ########################################################################
+  # group 6: Sparse=2 NN, DepthU 256, InnerUnroll 2 -> LoopIters 2.
+  # Must fall back: the LRA lane shift covers one SWMMAC of K, not
+  # InnerUnroll of them. Forced wider, every result miscompared.
+  ########################################################################
+  -
+    - OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 2
+      MetadataLayout: 1
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 2, 4, 2, 2]
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [256]
+        - InnerUnroll: [2]
+        - WavefrontSize: [32]
+        - ClusterLocalRead: [0, 1]
+        - PrefetchLocalRead: [0]
+        - PrefetchGlobalRead: [2]
+        - GlobalSplitU: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - StreamK: [0]
+        - TDMInst: [3]
+        - UseSubtileImpl: [False]
+        - VectorWidthA: [2]
+        - VectorWidthB: [1]
+        - WorkGroupMapping: [8]
+        - LDSTrInst: [True]
+        - LDSTrStoreShuffle: [2]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [264, 200, 1, 1024]
+          - Exact: [512, 272, 1, 768]
+          - Exact: [136, 512, 1, 512]
