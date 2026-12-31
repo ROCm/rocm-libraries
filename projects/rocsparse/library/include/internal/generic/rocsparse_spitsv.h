@@ -135,14 +135,19 @@ extern "C" {
 *  @param[out]
 *  buffer_size   number of bytes of the temporary storage buffer.
 *  @param[in]
-*  temp_buffer   temporary storage buffer allocated by the user. When a nullptr is passed,
-*                the required allocation size (in bytes) is written to \p buffer_size and
-*                function returns without performing the SpITSV operation.
+*  temp_buffer   temporary storage buffer allocated by the user. When the
+*                \ref rocsparse_spitsv_stage_buffer_size stage is passed,
+*                the required allocation size (in bytes) is written to \p buffer_size and the
+*                function returns without performing the SpITSV operation. It may be null in the
+*                other stages only if the required allocation size is zero.
 *
 *  \retval       rocsparse_status_success the operation completed successfully.
 *  \retval       rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval       rocsparse_status_invalid_size \p mat is not square, or the size of \p x or \p y does not match it.
 *  \retval       rocsparse_status_invalid_pointer \p alpha, \p mat, \p x, \p y, \p descr, or
-*                \p buffer_size pointer is invalid.
+*                \p buffer_size pointer is invalid, or \p temp_buffer is null in the
+*                \ref rocsparse_spitsv_stage_preprocess or \ref rocsparse_spitsv_stage_compute stage
+*                and the required buffer size is non-zero.
 *  \retval       rocsparse_status_not_implemented \p trans, \p compute_type, \p stage, or \p alg is
 *                currently not supported.
 *

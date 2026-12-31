@@ -26,7 +26,6 @@ CPU-only (codegen, no GPU).
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 
@@ -36,6 +35,7 @@ from config_harness import assert_assembles, emit_kernels_from_config
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gpu_test_helpers import init_rocisa  # noqa: E402
+from toolchain_test_helpers import cxx_compiler_or_skip  # noqa: E402
 
 import rocisa  # noqa: E402
 from rocisa.container import vgpr  # noqa: E402
@@ -265,7 +265,7 @@ def test_pkinplace_sfopsel_split():
 # require it to accept them. Pre-fix, gfx1250 Pack/PkInplace lines are rejected.
 # ---------------------------------------------------------------------------
 def _assembler():
-    return shutil.which("amdclang++") or "/usr/bin/amdclang++"
+    return cxx_compiler_or_skip()
 
 
 def _assembler_rejections(arch, wave, lines):
@@ -312,8 +312,7 @@ def test_packed_caps_match_assembler(arch, wave):
 
 @pytest.mark.parametrize("arch,wave", _PACKED_ARCHES)
 def test_emitted_instructions_assemble(arch, wave):
-    if not os.path.exists(_assembler()):
-        pytest.skip(f"assembler not available: {_assembler()}")
+    _assembler()  # skips without amdclang++
     init_rocisa(arch, wave)
     lines = list(_expand(_pack()))
     if (arch, wave) in _ARCHES:

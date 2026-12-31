@@ -17,9 +17,10 @@ from tensilelite.Components.LoopModel import Emit
 
 
 class _States:
-    def __init__(self, numItersPLR=2, subTileIdx=0):
+    def __init__(self, numItersPLR=2, subTileIdx=0, doShadowInit=1):
         self.numItersPLR = numItersPLR
         self.SubTileIdx = subTileIdx
+        self.doShadowInit = doShadowInit
 
 
 class _Codes:
@@ -260,7 +261,7 @@ def test_prologue_emits_the_whole_block_and_the_ladder_without_half_plr(monkeypa
         writer.states.numItersPLR)
 
     assert [p for p, _k, _s in seam] == ["prologue", "g", "j"]
-    assert seam[0][1] is None, "no kind filter: the one site emits everything"
+    assert seam[0][1] == Emit._PROLOGUE_FILL_KINDS, "loopModelFirstLoad issued the loads"
     assert sorted(pack) == [0, 1, 2] and sorted(packPre) == [0, 1, 2]
     assert all(m.count() == 0 for m in pack.values())
 
@@ -276,7 +277,36 @@ def test_prologue_routing_does_not_read_legacy_half_plr_state(monkeypatch, seam)
         writer.states.numItersPLR)
 
     assert [phase for phase, _kinds, _swap in seam] == ["prologue", "g", "j"]
-    assert seam[0][1] is None
+    assert seam[0][1] == Emit._PROLOGUE_FILL_KINDS
+
+
+@pytest.mark.parametrize("doShadowInit", [0, 1])
+def test_first_load_emits_only_the_load_side_of_the_prologue(monkeypatch, seam, doShadowInit):
+    """Without a shadow init no label ends the site, so a scheduling fence does."""
+    from rocisa.instruction import SSchedulingFence
+
+    _program(monkeypatch, prologue="node_p")
+    monkeypatch.setattr(Emit, "Module", lambda _name: _Module())
+    writer = _Writer()
+    writer.states.doShadowInit = doShadowInit
+    first, *rest = Emit.loopModelFirstLoad(writer, _kernel(), None, None).added
+    assert first == "emit:node_p"
+    assert [type(item) for item in rest] == ([] if doShadowInit else [SSchedulingFence])
+    assert seam == [("node_p", Emit._FIRST_LOAD_KINDS, False)]
+
+
+def test_the_two_prologue_sites_partition_every_planned_kind():
+    """A kind in neither set would be dropped, one in both would be emitted twice."""
+    import inspect
+    import re
+    from tensilelite.Lowering.gir import emit_plan
+    from tensilelite.Lowering.gir.nodes import FILL_OPS
+
+    planned = set(re.findall(
+        r'EmitAction\((?:inst\.op or )?"(\w+)"', inspect.getsource(emit_plan))) | set(FILL_OPS)
+    assert "tensor_load" in planned and "ds_load" in planned
+    assert not Emit._FIRST_LOAD_KINDS & Emit._PROLOGUE_FILL_KINDS
+    assert planned == Emit._FIRST_LOAD_KINDS | Emit._PROLOGUE_FILL_KINDS
 
 
 def test_prologue_leaves_the_subtile_index_to_kernelwriter(monkeypatch, seam):
