@@ -36,6 +36,7 @@
 #   ffm-full      -> emulation/full
 #   bench         -> bench
 #   bench-quick   -> bench (a subset of the bench entries)
+#   bench-sweep   -> bench (the sweep_* configs, entries named "<binary> <config> bench-sweep")
 # FFM and bench entries are excluded from the tiers (opt-in via -L ffm-*/bench).
 
 test_categories:
@@ -116,6 +117,18 @@ test_categories:
       - "^rank2_reduction_test reduction_rank2 bench$"
     labels:
       - "bench-quick"
+
+  # bench-sweep -> size sweeps and grids of the bench config root (configs named
+  # sweep_*), for the performance curves and heatmaps of hiptensor_plot.py. Named
+  # "<binary> <config> bench-sweep", so the bench pattern does not select them. Run
+  # with -L '^bench-sweep$' from bin/hiptensor/bench or hiptensor_bench.py --label
+  # bench-sweep.
+  bench-sweep:
+    description: "hipTensor bench tests - size sweeps for performance curves and heatmaps"
+    test_patterns:
+      - "^.* bench-sweep$"
+    labels:
+      - "bench-sweep"
 
 execution_settings:
   timeout_multiplier: 1

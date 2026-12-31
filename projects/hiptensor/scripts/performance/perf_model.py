@@ -55,6 +55,18 @@ COMPUTE_PEAK_KEY = {
     'HIPTENSOR_COMPUTE_DESC_C32F': 'f32',
     'HIPTENSOR_COMPUTE_DESC_C64F': 'f64',
 }
+# Data types -> short names. 16-bit data runs on the 16-bit matrix instructions whatever the
+# compute type (an f32 compute type accumulates in f32), so it uses the 16-bit peak.
+DATA_TYPE_NAMES = {
+    'HIPTENSOR_R_16F': 'f16', 'HIPTENSOR_R_16BF': 'bf16', 'HIPTENSOR_R_32F': 'f32',
+    'HIPTENSOR_R_64F': 'f64', 'HIPTENSOR_C_32F': 'cf32', 'HIPTENSOR_C_64F': 'cf64',
+}
+SIXTEEN_BIT_PEAK_KEYS = ('f16', 'bf16')
+COMPUTE_NAMES = {
+    'HIPTENSOR_COMPUTE_DESC_16F': 'f16', 'HIPTENSOR_COMPUTE_DESC_16BF': 'bf16',
+    'HIPTENSOR_COMPUTE_DESC_32F': 'f32', 'HIPTENSOR_COMPUTE_DESC_64F': 'f64',
+    'HIPTENSOR_COMPUTE_DESC_C32F': 'cf32', 'HIPTENSOR_COMPUTE_DESC_C64F': 'cf64',
+}
 
 # Memory bandwidth in GB/s of the parts whose gfx name identifies one product. Pass the
 # bandwidth of any other part with --gbps or a machine file.
@@ -193,6 +205,71 @@ def gemm_shape(row):
     return m, n, k
 
 
+def data_type(row):
+    """Short name of a row's (first input) data type, e.g. 'f16' or 'cf32'; or None."""
+    return DATA_TYPE_NAMES.get(row.get('TypeA') or row.get('TypeIn'))
+
+
+def peak_key(row):
+    """
+    Key of the compute peak of a row: the 16-bit data type for 16-bit data (with a 16-bit or
+    f32 compute type), else the key of the compute type (complex types use the real peak of
+    their width).
+    """
+    data = data_type(row)
+    if data in SIXTEEN_BIT_PEAK_KEYS:
+        return data
+    return COMPUTE_PEAK_KEY.get(row.get('TypeCompute'))
+
+
+def series_key(row):
+    """
+    The data and compute types of a row, to group results in charts: the data type, with
+    the compute type when it differs, e.g. 'f32', 'cf32' or 'f16-compute-f32'.
+    """
+    data = data_type(row) or 'unknown'
+    compute = COMPUTE_NAMES.get(row.get('TypeCompute'))
+    return data if compute in (None, data) else f'{data}-compute-{compute}'
+
+
+def curve_size(operation, row):
+    """
+    Size of a row's problem, for the x axis of a performance curve: the equivalent GEMM size
+    (M N K)^(1/3) of a contraction (None with a batched mode), the bytes moved by the other
+    operations (None when unknown).
+    """
+    if operation == CONTRACTION:
+        shape = gemm_shape(row)
+        return math.prod(shape) ** (1.0 / 3.0) if shape and all(shape) else None
+    moved = number(row, 'TotalGBytes')
+    return moved * 1e9 if moved else None
+
+
+def grid_axes(operation, row):
+    """
+    (x, y) of a row in a two-dimensional heatmap, or None:
+    - contraction: (sqrt(M N), K) of its GEMM shape;
+    - rank-2 permute, binary or trinary: the extents of modes 0 and 1;
+    - rank-2 reduction: (kept extent, reduced extent).
+    """
+    if operation == CONTRACTION:
+        shape = gemm_shape(row)
+        if not shape or not all(shape):
+            return None
+        m, n, k = shape
+        return math.sqrt(m * n), k
+    lengths = parse_int_lists(row.get('Lengths'))
+    if not lengths or len(lengths[0]) != 2:
+        return None
+    extents = lengths[0]
+    if operation == REDUCTION:
+        kept = [int(v) for v in parse_float_list(row.get('ReOrder'))]
+        if len(kept) != 1 or kept[0] not in (0, 1):
+            return None
+        return extents[kept[0]], extents[1 - kept[0]]
+    return extents[0], extents[1]
+
+
 def row_clocks(row):
     """
     (engine clock, memory clock) in MHz sampled while a row ran, None for each one missing.
@@ -215,16 +292,18 @@ class Machine:
     """
 
     def __init__(self, gbps=None, peak_gflops=None, sclk_peak_mhz=None, mclk_max_mhz=None,
-                 l2_mb=None, mall_mb=None, partitions=1, name=None):
+                 l2_mb=None, mall_mb=None, partitions=1, name=None, vector_peak_gflops=None):
         self.gbps = gbps
         self.peak_gflops = dict(peak_gflops or {})
+        # vector (non-matrix) peaks: the compute roof of elementwise operations and reductions
+        self.vector_peak_gflops = dict(vector_peak_gflops or {})
         self.sclk_peak_mhz = sclk_peak_mhz
         self.mclk_max_mhz = mclk_max_mhz
         self.l2_mb = l2_mb
         self.mall_mb = mall_mb
         self.partitions = max(1, int(partitions or 1))
         self.name = name
-        for key in self.peak_gflops:
+        for key in list(self.peak_gflops) + list(self.vector_peak_gflops):
             if key not in PEAK_KEYS:
                 raise ValueError(f"unknown peak key '{key}', expected one of {PEAK_KEYS}")
 
@@ -235,7 +314,8 @@ class Machine:
                    sclk_peak_mhz=data.get('sclk_peak_mhz'),
                    mclk_max_mhz=data.get('mclk_max_mhz'), l2_mb=data.get('l2_mb'),
                    mall_mb=data.get('mall_mb'), partitions=data.get('partitions', 1),
-                   name=data.get('name', name))
+                   name=data.get('name', name),
+                   vector_peak_gflops=data.get('vector_peak_gflops'))
 
     def cache_mb(self):
         """MiB of cache operands can stay in, or None when unknown."""
@@ -262,9 +342,12 @@ class Machine:
         scale = self.scales(row or {}, 1.0, mclk_scale)[1]
         return self.gbps * scale / self.partitions
 
-    def peak(self, key, row=None, clock_scale=None):
-        """Compute peak in GFLOP/s for a key, scaled to the row's engine clock; or None."""
-        peak = self.peak_gflops.get(key)
+    def peak(self, key, row=None, clock_scale=None, vector=False):
+        """
+        Compute peak in GFLOP/s for a key (the vector peak with vector), scaled to the row's
+        engine clock; or None.
+        """
+        peak = (self.vector_peak_gflops if vector else self.peak_gflops).get(key)
         if not peak:
             return None
         scale = self.scales(row or {}, clock_scale, 1.0)[0]
@@ -274,7 +357,7 @@ class Machine:
 def result_metrics(operation, row, machine=None, clock_scale=None, mclk_scale=None):
     """
     Measurements and ceilings of a measured row, as a dict:
-    gflops, gbps, intensity (FLOP/byte; contractions only), peak_key, ceiling and
+    gflops, gbps, intensity (FLOP/byte, None without FLOPs or bytes), peak_key, ceiling and
     efficiency (in GFLOP/s for a contraction, GB/s otherwise; None without a machine
     description), footprint, copies and cache_resident (None when the cache size is
     unknown).
@@ -294,10 +377,10 @@ def result_metrics(operation, row, machine=None, clock_scale=None, mclk_scale=No
     bytes_moved = number(row, 'TotalGBytes', 0.0) * 1e9
 
     machine = machine or Machine()
+    metrics['peak_key'] = peak_key(row)
+    if bytes_moved > 0 and flops > 0:
+        metrics['intensity'] = flops / bytes_moved
     if operation == CONTRACTION:
-        metrics['peak_key'] = COMPUTE_PEAK_KEY.get(row.get('TypeCompute'))
-        if bytes_moved > 0:
-            metrics['intensity'] = flops / bytes_moved
         terms = []
         bandwidth = machine.bandwidth(row, mclk_scale)
         if bandwidth and metrics['intensity']:
