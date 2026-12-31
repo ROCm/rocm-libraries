@@ -57,10 +57,12 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_fog` samples its masks directly and no longer resizes them into the handle's scratch buffer or changes the handle's batch size during the call, so output can differ slightly. It returns `RPP_ERROR_INVALID_ARGUMENTS` when an `intensityFactor` is outside [0, 0.5] or a `greyFactor` is outside [0, 1].
 - `rppt_fog` and `rppt_spatter` upload their masks to the GPU once per handle. They previously copied them on every call, `rppt_spatter` with a blocking `hipMemcpy`.
 - `rppt_gridmask` returns `RPP_ERROR_INVALID_ARGUMENTS` when `tileWidth` is 0 or `gridRatio` is outside [0, 1].
+- `rppt_slice` applies `anchorTensor` to every axis, including the channel axis. It previously applied it to the spatial axes only. With `enablePadding` false, only the part of the slice inside the ROI is written.
 - A 2D ROI that extends past the image is now clipped to its overlap with the image. Previously, many ops moved a negative origin to 0 and kept the width and height, so they processed pixels outside the requested region.
 
 ### Resolved issues
 
+- HOST `rppt_slice` no longer writes past the destination buffer for planar data, and HIP `rppt_slice` no longer writes past the end of rows in a dense destination.
 - `rppt_*` functions return `RPP_ERROR_INVALID_ARGUMENTS` when the handle or a tensor descriptor is null. Previously a null handle threw a C++ exception and a null descriptor crashed.
 - HIP `rppt_non_silent_region_detection` could return a wrong or all-silent begin/length, varying from run to run, because results were read before every wavefront in the block had finished its search.
 - HIP `rppt_pre_emphasis_filter` no longer reads and writes up to 7 values past a sample's length when the length is not a multiple of 8.

@@ -52,8 +52,7 @@ namespace {
 //   numDims 5 -> (N,C,D,H,W)     layout NCDHW  -- planar, C must be 1 or 3
 //              (N,D,H,W,C)     layout NDHWC  -- packed, C = 3
 //
-// C must be 1 or 3 (get_layout_params only handles those). The kernels apply the anchor to the
-// spatial axes only, contrary to the API doc, so the channel axis is passed through whole.
+// The channel axis is sliced whole: its anchor is 0 (see NdCopyDriverTest for a nonzero one).
 enum class SliceLayout { Planar, Packed };
 
 // Inside: the slice lies within the ROI (no padding). Padded: the slice runs off the trailing end
@@ -148,8 +147,7 @@ void run_slice(const NdConfig& cfg, const SliceParams& p) {
             static_cast<Rpp32u>(shape_for(a, srcDims[a + 1], channelAxis, widthAxis, p.kind));
 
     // Descriptors are device-addressable for HIP: the ND kernels read dims/strides on device.
-    // Width is row-padded: slice stores a full 8-element vector for each row tail, so with dense
-    // strides the tail store would land in the next row. DensePadded leaves the destination dense.
+    // Width is row-padded, except in DensePadded where the destination is dense.
     const int padAxis = widthAxis + 1;
     GenericDescriptor srcDesc(cfg.backend, srcDims, cfg.dtypeIn, layout, padAxis);
     GenericDescriptor dstDesc(cfg.backend, dstDims, cfg.dtypeIn, layout,
@@ -208,21 +206,9 @@ void run_slice(const NdConfig& cfg, const SliceParams& p) {
 // shape token is the nominal rank shape, not the extents from slice_extents).
 class SliceTest : public SkipListTest<NdWithParams<SliceParams>> {};
 
-// Planar cases are skipped rather than run: the HOST planar paths write past the destination buffer
-// and abort the whole test binary. Skipping keeps the cases visible in the listing.
-constexpr char kPlanarSkip[] =
-    "slice HOST planar writes past the destination buffer (destination channel pointer advanced by "
-    "the source channel stride) and aborts the test binary";
-constexpr char kHipDenseSkip[] =
-    "slice HIP stores whole vectors past the row end, so a dense destination is written out of "
-    "bounds";
-
 TEST_P(SliceTest, Correctness) {
     const NdConfig cfg = GetParam().cfg;
     const SliceParams p = GetParam().op;
-    if (p.layout == SliceLayout::Planar) GTEST_SKIP() << kPlanarSkip;
-    if (p.kind == SliceKind::DensePadded && cfg.backend == RPP_HIP_BACKEND)
-        GTEST_SKIP() << kHipDenseSkip;
     dispatch_dtype<DType::U8, DType::F32>(
         cfg.dtypeIn, [&](auto tag) { run_slice<Element<decltype(tag)>>(cfg, p); });
 }

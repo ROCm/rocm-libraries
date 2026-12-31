@@ -366,22 +366,9 @@ RppStatus rppt_slice(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppP
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams layoutParams;
-                if (srcGenericDescPtr->layout == RpptLayout::NCDHW)
-                    layoutParams =
-                        get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[1]);
-                else if (srcGenericDescPtr->layout == RpptLayout::NDHWC)
-                    layoutParams =
-                        get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[4]);
-                else if (srcGenericDescPtr->layout == RpptLayout::NCHW)
-                    layoutParams =
-                        get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[1]);
-                else if (srcGenericDescPtr->layout == RpptLayout::NHWC)
-                    layoutParams =
-                        get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[3]);
                 return slice_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
                                          anchorTensor, shapeTensor, fill, enablePadding, roiTensor,
-                                         layoutParams, handle);
+                                         handle);
             },
             [&] {
                 return RPP_HIP_CALL(

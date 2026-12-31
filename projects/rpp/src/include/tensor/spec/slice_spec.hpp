@@ -30,7 +30,8 @@ SOFTWARE.
 namespace rpp {
 
 struct SliceSpec {
-    static constexpr auto supported = configs(config(src(DTypes{U8, F32}), dst(kSameDType)));
+    static constexpr auto supported =
+        configs(config(src(DTypes{U8, F32}, NumDims{2, 3, 4, 5}), dst(kSameDType, kSameNumDims)));
 
     static RppStatus check(const DescView* d) {
         if (d[0].layout != d[1].layout) return RPP_ERROR_LAYOUT_MISMATCH;

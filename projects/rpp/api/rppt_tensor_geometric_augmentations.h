@@ -348,25 +348,32 @@ RppStatus rppt_phase(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDescPtr,
                      rppHandle_t rppHandle, RppBackend executionBackend);
 
 /*! \brief Slice augmentation on HIP/HOST backend
- * \details This function performs slice augmentation on a generic 4D tensor.
- *          Slice augmentation involves selecting a region of interest (ROI) from the source tensor
- *          and copying it to the destination tensor. Support added for f32 -> f32 and u8 -> u8
- * dataypes. \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for
- * HOST backend) \param [in] srcGenericDescPtr source tensor descriptor \param [out] dstPtr
- * destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
- * dstGenericDescPtr destination tensor descriptor \param [in] anchorTensor starting index of the
- * slice for each dimension in input (1D tensor in pinned / HIP memory (for HIP backend) or HOST
- * memory (for HOST backend), of size = batchSize * numberOfDimensions) \param [in] shapeTensor
- * length of the slice for each dimension in input (1D tensor in pinned / HIP memory (for HIP
- * backend) or HOST memory (for HOST backend), of size = batchSize * numberOfDimensions) \param [in]
- * fillValue fill value that is used to fill output if enablePadding is set to true \param [in]
- * enablePadding boolean flag to specify if padding is enabled or not \param [in] roiTensor roi data
- * in pinned / HIP memory (for HIP backend) or HOST memory (for HOST backend) (1D tensor of size =
- * batchSize * numberOfDimensions * 2) \param [in] rppHandle RPP HIP/HOST handle created with
- * <tt>\ref rppCreate()</tt> \param [in] executionBackend execution backend to run the augmentation
- * on (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref
- * RppStatus</tt> enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR*
- * Unsuccessful completion.
+ * \details Copies a box of each sample, starting at anchorTensor, to the origin of the destination.
+ * Tensors have 2 to 5 dimensions (batch included), source and destination alike, and are addressed
+ * through their strides. Values are copied unchanged. Supports u8 -> u8 and f32 -> f32.
+ * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST
+ * backend)
+ * \param [in] srcGenericDescPtr source tensor descriptor
+ * \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST
+ * backend)
+ * \param [in] dstGenericDescPtr destination tensor descriptor
+ * \param [in] anchorTensor start of the slice on every non-batch axis, channels included, of size
+ * batchSize * numberOfDimensions, in pinned / HIP memory (for HIP backend) or HOST memory (for HOST
+ * backend)
+ * \param [in] shapeTensor length of the slice on every non-batch axis, of size batchSize *
+ * numberOfDimensions, in the same kind of memory as anchorTensor
+ * \param [in] fillValue one value of the tensor's data type, written outside the slice when
+ * enablePadding is true. Must be device accessible for the HIP backend
+ * \param [in] enablePadding true fills every destination element the slice does not cover; false
+ * leaves them untouched
+ * \param [in] roiTensor valid region of each source sample, numberOfDimensions begin values then
+ * numberOfDimensions lengths, or null for the whole tensor
+ * \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreate()</tt>
+ * \param [in] executionBackend execution backend to run the augmentation on
+ * (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND)
+ * \return A <tt> \ref RppStatus</tt> enumeration.
+ * \retval RPP_SUCCESS Successful completion.
+ * \retval RPP_ERROR* Unsuccessful completion.
  */
 RppStatus rppt_slice(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppPtr_t dstPtr,
                      RpptGenericDescPtr dstGenericDescPtr, Rpp32s* anchorTensor,
