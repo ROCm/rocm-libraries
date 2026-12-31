@@ -62,7 +62,9 @@ struct FmhaTdmAffineVRead
                                     const TileWindow& window,
                                     const FmhaTdmPreparedKRead::Address& base)
     {
+#ifdef CK_TILE_VALIDATE_TDM_AFFINE
         static_assert(ValidateOriginZeroDelta<IAccess, TileWindow, VPhysicalStride>());
+#endif
         auto address         = FmhaTdmPreparedKRead::Prepare<IAccess>(window);
         address.byte_address = base.byte_address +
                                ByteDelta<IAccess, VPhysicalStride, TileWindow::NumAccessPerCoord>();

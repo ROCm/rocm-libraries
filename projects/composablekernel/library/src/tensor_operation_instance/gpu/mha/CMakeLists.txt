@@ -31,12 +31,14 @@ rocm_install(FILES ${MHA_HEADERS} DESTINATION include/ck_tile/ops)
 file(COPY ${MHA_HEADERS} DESTINATION ${FMHA_CPP_FOLDER})
 
 set(FMHA_KNOWN_APIS "fwd,fwd_splitkv,fwd_appendkv,bwd")
+set(FMHA_BATCH_SIZE 16 CACHE STRING "Number of sibling FMHA kernels compiled per generated source file")
 
 # generate a list of kernels, but not actually emit files at config stage
 # Note: The receipt 3 arg filters the generated backwards instances to reduce compilation time.
 # With receipt 3 set, we are generating instances for datatype == {fp16 || bfp16}, bias == {no || alibi}, deterministic == off, and dpad == dvpad.
 execute_process(
-  COMMAND ${Python3_EXECUTABLE} ${FMHA_SRC_FOLDER}/generate.py
+  COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=${FMHA_BATCH_SIZE}
+          ${Python3_EXECUTABLE} ${FMHA_SRC_FOLDER}/generate.py
   --list_blobs ${FMHA_CPP_FOLDER}/blob_list.txt
   --api ${FMHA_KNOWN_APIS}
   --receipt 3
@@ -53,7 +55,8 @@ endif()
 # With receipt 3 set, we are generating instances for datatype == {fp16 || bfp16}, bias == {no || alibi}, deterministic == off, and dpad == dvpad.
 add_custom_command(
   OUTPUT ${FMHA_GEN_BLOBS}
-  COMMAND ${Python3_EXECUTABLE} ${FMHA_SRC_FOLDER}/generate.py
+  COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=${FMHA_BATCH_SIZE}
+          ${Python3_EXECUTABLE} ${FMHA_SRC_FOLDER}/generate.py
   --output_dir ${FMHA_CPP_FOLDER}
   --api ${FMHA_KNOWN_APIS}
   --receipt 3

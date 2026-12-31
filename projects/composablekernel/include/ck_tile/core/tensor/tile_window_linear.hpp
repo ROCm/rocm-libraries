@@ -310,54 +310,99 @@ struct tile_window_linear
         }
     }
 
+    CK_TILE_HOST_DEVICE static constexpr auto _get_access_d_offsets(index_t i_access_val)
+    {
+        using SFC_Ys             = typename Base::Traits::SFC_Ys;
+        constexpr auto tile_dstr = typename Base::TileDstr{};
+        constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
+        const auto idx_base      = SFC_Ys::_get_index_val(i_access_val);
+        array<index_t, n_vec> out{};
+        for(index_t k = 0; k < n_vec; ++k)
+        {
+            auto idx_ys = idx_base;
+            idx_ys[Base::Traits::VectorDimY] += k * Base::Traits::PackedSize;
+            out[k] = tile_dstr.get_ys_to_d_descriptor().calculate_offset(idx_ys) /
+                     Base::Traits::PackedSize;
+        }
+        return out;
+    }
+
+    template <std::size_t... Is>
+    CK_TILE_DEVICE static constexpr auto _make_linear_offsets_impl(std::index_sequence<Is...>)
+    {
+        return array<index_t, sizeof...(Is)>{get_bottom_linear_offset(number<Is>{})...};
+    }
+
+    CK_TILE_DEVICE static constexpr auto _make_linear_offsets()
+    {
+        return _make_linear_offsets_impl(std::make_index_sequence<Base::Traits::NumAccess>{});
+    }
+
+    CK_TILE_HOST_DEVICE static constexpr auto _make_all_d_offsets()
+    {
+        constexpr index_t n_acc = Base::Traits::NumAccess;
+        constexpr index_t n_vec = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
+        array<array<index_t, n_vec>, n_acc> out{};
+        for(index_t ia = 0; ia < n_acc; ++ia)
+        {
+            out[ia] = _get_access_d_offsets(ia);
+        }
+        return out;
+    }
+
     template <index_t i_access = -1, bool oob_conditional_check = true>
     CK_TILE_DEVICE auto load(number<i_access> = {}, bool_constant<oob_conditional_check> = {}) const
     {
         using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
 
         constexpr auto tile_dstr = typename Base::TileDstr{};
 
         auto dst_tensor = make_static_distributed_tensor<typename Base::DataType>(tile_dstr);
 
-        auto issue = [&](auto i_access_) {
-            constexpr auto IAccess = number<i_access_>{};
+        constexpr index_t n_vec = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
 
-            constexpr auto non_linear_id    = number<AccessMap_NonLinear{}[IAccess]>{};
-            auto bottom_tensor_thread_coord = cached_coords_[non_linear_id];
-            auto bottom_tensor_flag         = cached_flags_[IAccess];
-
+        if constexpr(i_access == -1)
+        {
+            constexpr index_t n_acc      = Base::Traits::NumAccess;
+            constexpr auto lin_offsets   = _make_linear_offsets();
+            constexpr auto all_d_offsets = _make_all_d_offsets();
+            constexpr auto nl_map        = AccessMap_NonLinear{};
+#pragma unroll
+            for(index_t ia = 0; ia < n_acc; ++ia)
+            {
+                const vector_t vec_value =
+                    this->get_bottom_tensor_view().template get_vectorized_elements<vector_t>(
+                        cached_coords_[nl_map[ia]],
+                        lin_offsets[ia],
+                        cached_flags_[ia],
+                        bool_constant<oob_conditional_check>{});
+#pragma unroll
+                for(index_t k = 0; k < n_vec; ++k)
+                {
+                    dst_tensor.get_thread_buffer()[all_d_offsets[ia][k]] =
+                        vec_value.template get_as<typename Base::DataType>()[k];
+                }
+            }
+        }
+        else
+        {
+            constexpr auto IAccess       = number<i_access>{};
+            constexpr auto non_linear_id = number<AccessMap_NonLinear{}[IAccess]>{};
             constexpr auto linear_offset = get_bottom_linear_offset(IAccess);
-
-            // read from bottom tensor
             const vector_t vec_value =
                 this->get_bottom_tensor_view().template get_vectorized_elements<vector_t>(
-                    bottom_tensor_thread_coord,
+                    cached_coords_[non_linear_id],
                     linear_offset,
-                    bottom_tensor_flag,
+                    cached_flags_[IAccess],
                     bool_constant<oob_conditional_check>{});
-
-            // data index [y0, y1, ...]
-            constexpr auto idx_diff_ys = SFC_Ys::get_index(IAccess);
-            // write into distributed tensor
-            static_for<0, Base::Traits::ScalarPerVector, Base::Traits::PackedSize>{}([&](auto j) {
-                constexpr auto idx_ys = generate_tuple(
-                    [&](auto jj) {
-                        return jj == Base::Traits::VectorDimY ? (idx_diff_ys[jj] + j)
-                                                              : idx_diff_ys[jj];
-                    },
-                    number<Base::NDimY>{});
-
-                constexpr index_t d = tile_dstr.get_ys_to_d_descriptor().calculate_offset(idx_ys) /
-                                      Base::Traits::PackedSize;
-
-                dst_tensor.get_thread_buffer().template at<d>() =
-                    vec_value
-                        .template get_as<typename Base::DataType>()[j / Base::Traits::PackedSize];
-            });
-        };
-
-        WINDOW_DISPATCH_ISSUE();
+            constexpr auto d_offsets = _get_access_d_offsets(i_access);
+#pragma unroll
+            for(index_t k = 0; k < n_vec; ++k)
+            {
+                dst_tensor.get_thread_buffer()[d_offsets[k]] =
+                    vec_value.template get_as<typename Base::DataType>()[k];
+            }
+        }
 
         return dst_tensor;
     }
@@ -367,50 +412,51 @@ struct tile_window_linear
                              number<i_access>                     = {},
                              bool_constant<oob_conditional_check> = {}) const
     {
-        using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
+        using vector_t          = typename Base::Traits::vector_t;
+        constexpr index_t n_vec = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
 
-        constexpr auto tile_dstr = typename Base::TileDstr{};
-
-        // auto dst_tensor = make_static_distributed_tensor<DataType>(tile_dstr);
-
-        auto issue = [&](auto i_access_) {
-            constexpr auto IAccess = number<i_access_>{};
-
-            constexpr auto non_linear_id    = number<AccessMap_NonLinear{}[IAccess]>{};
-            auto bottom_tensor_thread_coord = cached_coords_[non_linear_id];
-            auto bottom_tensor_flag         = cached_flags_[IAccess];
-
+        if constexpr(i_access == -1)
+        {
+            constexpr index_t n_acc      = Base::Traits::NumAccess;
+            constexpr auto lin_offsets   = _make_linear_offsets();
+            constexpr auto all_d_offsets = _make_all_d_offsets();
+            constexpr auto nl_map        = AccessMap_NonLinear{};
+#pragma unroll
+            for(index_t ia = 0; ia < n_acc; ++ia)
+            {
+                const vector_t vec_value =
+                    this->get_bottom_tensor_view().template get_vectorized_elements<vector_t>(
+                        cached_coords_[nl_map[ia]],
+                        lin_offsets[ia],
+                        cached_flags_[ia],
+                        bool_constant<oob_conditional_check>{});
+#pragma unroll
+                for(index_t k = 0; k < n_vec; ++k)
+                {
+                    dst_tensor.get_thread_buffer()[all_d_offsets[ia][k]] =
+                        vec_value.template get_as<typename Base::DataType>()[k];
+                }
+            }
+        }
+        else
+        {
+            constexpr auto IAccess       = number<i_access>{};
+            constexpr auto non_linear_id = number<AccessMap_NonLinear{}[IAccess]>{};
             constexpr auto linear_offset = get_bottom_linear_offset(IAccess);
-
-            // read from bottom tensor
             const vector_t vec_value =
                 this->get_bottom_tensor_view().template get_vectorized_elements<vector_t>(
-                    bottom_tensor_thread_coord,
+                    cached_coords_[non_linear_id],
                     linear_offset,
-                    bottom_tensor_flag,
+                    cached_flags_[IAccess],
                     bool_constant<oob_conditional_check>{});
-            // data index [y0, y1, ...]
-            constexpr auto idx_diff_ys = SFC_Ys::get_index(IAccess);
-            // write into distributed tensor
-            static_for<0, Base::Traits::ScalarPerVector, Base::Traits::PackedSize>{}([&](auto j) {
-                constexpr auto idx_ys = generate_tuple(
-                    [&](auto jj) {
-                        return jj == Base::Traits::VectorDimY ? (idx_diff_ys[jj] + j)
-                                                              : idx_diff_ys[jj];
-                    },
-                    number<Base::NDimY>{});
-
-                constexpr index_t d = tile_dstr.get_ys_to_d_descriptor().calculate_offset(idx_ys) /
-                                      Base::Traits::PackedSize;
-
-                dst_tensor.get_thread_buffer().template at<d>() =
-                    vec_value
-                        .template get_as<typename Base::DataType>()[j / Base::Traits::PackedSize];
-            });
-        };
-
-        WINDOW_DISPATCH_ISSUE();
+            constexpr auto d_offsets = _get_access_d_offsets(i_access);
+#pragma unroll
+            for(index_t k = 0; k < n_vec; ++k)
+            {
+                dst_tensor.get_thread_buffer()[d_offsets[k]] =
+                    vec_value.template get_as<typename Base::DataType>()[k];
+            }
+        }
 
         return dst_tensor;
     }
@@ -655,9 +701,6 @@ struct tile_window_linear
     {
 
         using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
-
-        constexpr auto tile_dstr = typename Base::TileDstr{};
 
         // loop over thread tensor space [y0, y1, ...]
         auto issue = [&](auto i_access_) {
@@ -666,26 +709,16 @@ struct tile_window_linear
             auto bottom_tensor_thread_coord = cached_coords_[non_linear_id];
             constexpr auto linear_offset    = get_bottom_linear_offset(IAccess);
             auto bottom_tensor_flag         = cached_flags_[IAccess];
-            // data index [y0, y1, ...]
-            constexpr auto idx_ys_start = SFC_Ys::get_index(IAccess);
-
             // read from distributed tensor
             vector_t vec_value;
-
-            static_for<0, Base::Traits::ScalarPerVector, Base::Traits::PackedSize>{}([&](auto j) {
-                constexpr auto idx_ys = generate_tuple(
-                    [&](auto jj) {
-                        return jj == Base::Traits::VectorDimY ? (idx_ys_start[jj] + j)
-                                                              : idx_ys_start[jj];
-                    },
-                    number<Base::NDimY>{});
-
-                constexpr index_t d = tile_dstr.get_ys_to_d_descriptor().calculate_offset(idx_ys) /
-                                      Base::Traits::PackedSize;
-
-                vec_value.template get_as<typename Base::DataType>()(j / Base::Traits::PackedSize) =
-                    dstr_tensor.get_thread_buffer().template at<d>();
-            });
+            constexpr auto d_offsets = _get_access_d_offsets(IAccess.value);
+            constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
+#pragma unroll
+            for(index_t k = 0; k < n_vec; ++k)
+            {
+                vec_value.template get_as<typename Base::DataType>()(k) =
+                    dstr_tensor.get_thread_buffer()[d_offsets[k]];
+            }
 
             // write into bottom tensor
             this->get_bottom_tensor_view().template set_vectorized_elements<vector_t>(
@@ -706,9 +739,7 @@ struct tile_window_linear
               number<i_access> = {}) const
     {
         using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
 
-        constexpr auto tile_dstr                    = typename Base::TileDstr{};
         static constexpr bool oob_conditional_check = true;
 
         // loop over thread tensor space [y0, y1, ...]
@@ -719,23 +750,16 @@ struct tile_window_linear
             constexpr auto linear_offset    = get_bottom_linear_offset(IAccess);
             auto bottom_tensor_flag         = cached_flags_[IAccess];
 
-            // data index [y0, y1, ...]
-            constexpr auto idx_ys_start = SFC_Ys::get_index(IAccess);
-
             // read from distributed tensor
             vector_t vec_value;
-            static_for<0, Base::Traits::ScalarPerVector, Base::Traits::PackedSize>{}([&](auto j) {
-                constexpr auto idx_ys = generate_tuple(
-                    [&](auto jj) {
-                        return jj == Base::Traits::VectorDimY ? (idx_ys_start[jj] + j)
-                                                              : idx_ys_start[jj];
-                    },
-                    number<Base::NDimY>{});
-                constexpr index_t d = tile_dstr.get_ys_to_d_descriptor().calculate_offset(idx_ys) /
-                                      Base::Traits::PackedSize;
-                vec_value.template get_as<typename Base::DataType>()(j / Base::Traits::PackedSize) =
-                    dstr_tensor.get_thread_buffer().template at<d>();
-            });
+            constexpr auto d_offsets = _get_access_d_offsets(IAccess.value);
+            constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
+#pragma unroll
+            for(index_t k = 0; k < n_vec; ++k)
+            {
+                vec_value.template get_as<typename Base::DataType>()(k) =
+                    dstr_tensor.get_thread_buffer()[d_offsets[k]];
+            }
 
             // write into bottom tensor
             this->get_bottom_tensor_view()
@@ -755,9 +779,6 @@ struct tile_window_linear
     {
 
         using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
-
-        constexpr auto tile_dstr = typename Base::TileDstr{};
 
         // loop over thread tensor space [y0, y1, ...]
         auto issue = [&](auto i_access_) {
@@ -767,26 +788,16 @@ struct tile_window_linear
             constexpr auto linear_offset    = get_bottom_linear_offset(IAccess);
             auto bottom_tensor_flag         = cached_flags_[IAccess];
 
-            // data index [y0, y1, ...]
-            constexpr auto idx_ys_start = SFC_Ys::get_index(IAccess);
-
             // read from distributed tensor
             vector_t vec_value;
-
-            static_for<0, Base::Traits::ScalarPerVector, Base::Traits::PackedSize>{}([&](auto j) {
-                constexpr auto idx_ys = generate_tuple(
-                    [&](auto jj) {
-                        return jj == Base::Traits::VectorDimY ? (idx_ys_start[jj] + j)
-                                                              : idx_ys_start[jj];
-                    },
-                    number<Base::NDimY>{});
-
-                constexpr index_t d = tile_dstr.get_ys_to_d_descriptor().calculate_offset(idx_ys) /
-                                      Base::Traits::PackedSize;
-
-                vec_value.template get_as<typename Base::DataType>()(j / Base::Traits::PackedSize) =
-                    dstr_tensor.get_thread_buffer().template at<d>();
-            });
+            constexpr auto d_offsets = _get_access_d_offsets(IAccess.value);
+            constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
+#pragma unroll
+            for(index_t k = 0; k < n_vec; ++k)
+            {
+                vec_value.template get_as<typename Base::DataType>()(k) =
+                    dstr_tensor.get_thread_buffer()[d_offsets[k]];
+            }
 
             // write into bottom tensor
             this->get_bottom_tensor_view().template update_vectorized_elements<vector_t>(
@@ -810,9 +821,6 @@ struct tile_window_linear
     {
 
         using vector_t = typename Base::Traits::vector_t;
-        using SFC_Ys   = typename Base::Traits::SFC_Ys;
-
-        constexpr auto tile_dstr = typename Base::TileDstr{};
 
         // loop over thread tensor space [y0, y1, ...]
         auto issue = [&](auto i_access_) {
@@ -822,26 +830,16 @@ struct tile_window_linear
             constexpr auto linear_offset    = get_bottom_linear_offset(IAccess);
             auto bottom_tensor_flag         = cached_flags_[IAccess];
 
-            // data index [y0, y1, ...]
-            constexpr auto idx_ys_start = SFC_Ys::get_index(IAccess);
-
             // read from distributed tensor
             vector_t vec_value;
-
-            static_for<0, Base::Traits::ScalarPerVector, Base::Traits::PackedSize>{}([&](auto j) {
-                constexpr auto idx_ys = generate_tuple(
-                    [&](auto jj) {
-                        return jj == Base::Traits::VectorDimY ? (idx_ys_start[jj] + j)
-                                                              : idx_ys_start[jj];
-                    },
-                    number<Base::NDimY>{});
-
-                constexpr index_t d = tile_dstr.get_ys_to_d_descriptor().calculate_offset(idx_ys) /
-                                      Base::Traits::PackedSize;
-
-                vec_value.template get_as<typename Base::DataType>()(j / Base::Traits::PackedSize) =
-                    dstr_tensor.get_thread_buffer().template at<d>();
-            });
+            constexpr auto d_offsets = _get_access_d_offsets(IAccess.value);
+            constexpr index_t n_vec  = Base::Traits::ScalarPerVector / Base::Traits::PackedSize;
+#pragma unroll
+            for(index_t k = 0; k < n_vec; ++k)
+            {
+                vec_value.template get_as<typename Base::DataType>()(k) =
+                    dstr_tensor.get_thread_buffer()[d_offsets[k]];
+            }
 
             // write into bottom tensor
             this->get_bottom_tensor_view().template update_vectorized_elements_raw<vector_t>(

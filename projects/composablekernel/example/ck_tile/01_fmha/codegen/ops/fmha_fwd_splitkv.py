@@ -1585,16 +1585,18 @@ def write_blobs(
     filter_list = filter_list.split("@")
     filter_list.extend([""] * (2 - len(filter_list)))
 
+    from codegen.batch_utils import combine_templates, group_kernels
+
     combine_kernels = get_fwd_splitkv_combine_blobs(
         targets, filter_list[0], receipt, optdim_list
     )
-    for kernel in combine_kernels:
-        write_single_kernel(kernel, output_dir)
+    for fname, chunk in group_kernels(combine_kernels):
+        update_file(output_dir / fname, combine_templates(chunk, lambda k: k.template))
     kernels = get_fwd_splitkv_blobs(
         targets, filter_list[1], receipt, mask_impl, optdim_list
     )
-    for kernel in kernels:
-        write_single_kernel(kernel, output_dir)
+    for fname, chunk in group_kernels(kernels):
+        update_file(output_dir / fname, combine_templates(chunk, lambda k: k.template))
 
     api_pool = FmhaFwdSplitKVApiPool(mask_impl)
     for kernel in kernels:
@@ -1631,17 +1633,19 @@ def list_blobs(
     filter_list = filter_list.split("@")
     filter_list.extend([""] * (2 - len(filter_list)))
 
+    from codegen.batch_utils import group_kernels
+
     with file_path.open("a") as f:
         kernels = get_fwd_splitkv_combine_blobs(
             targets, filter_list[0], receipt, optdim_list
         )
-        for kernel in kernels:
-            f.write((file_path.parent / GEN_DIR / kernel.filename).as_posix() + "\n")
+        for fname, _ in group_kernels(kernels):
+            f.write((file_path.parent / GEN_DIR / fname).as_posix() + "\n")
         kernels = get_fwd_splitkv_blobs(
             targets, filter_list[1], receipt, mask_impl, optdim_list
         )
-        for kernel in kernels:
-            f.write((file_path.parent / GEN_DIR / kernel.filename).as_posix() + "\n")
+        for fname, _ in group_kernels(kernels):
+            f.write((file_path.parent / GEN_DIR / fname).as_posix() + "\n")
         f.write(
             (file_path.parent / GEN_DIR / FMHA_FWD_SPLITKV_API_FILENAME).as_posix()
             + "\n"

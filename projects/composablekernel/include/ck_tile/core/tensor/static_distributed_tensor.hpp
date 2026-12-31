@@ -69,50 +69,79 @@ struct static_distributed_tensor
     }
 
     template <index_t... YSliceOrigins, index_t... YSliceLengths>
-    CK_TILE_HOST_DEVICE auto get_y_sliced_thread_data(sequence<YSliceOrigins...>,
-                                                      sequence<YSliceLengths...>) const
+    CK_TILE_HOST_DEVICE static constexpr auto _make_y_slice_offset_table(sequence<YSliceOrigins...>,
+                                                                         sequence<YSliceLengths...>)
+    {
+        constexpr index_t ndim          = StaticTileDistribution::NDimY;
+        constexpr index_t origins[ndim] = {YSliceOrigins...};
+        constexpr index_t lengths[ndim] = {YSliceLengths...};
+        constexpr auto sliced_desc =
+            make_naive_tensor_descriptor_packed(make_tuple(YSliceLengths...));
+        constexpr index_t total_elems = sliced_desc.get_element_space_size();
+        constexpr index_t buf_size    = total_elems / PackedSize;
+
+        array<index_t, buf_size> table{};
+        array<index_t, ndim> idx{};
+        for(index_t flat = 0; flat < total_elems; ++flat)
+        {
+            array<index_t, ndim> idx_ys{};
+            for(index_t d = 0; d < ndim; ++d)
+            {
+                idx_ys[d] = idx[d] + origins[d];
+            }
+            const index_t dst_i = sliced_desc.calculate_offset(idx) / PackedSize;
+            const index_t src_i = ThreadTensorDesc{}.calculate_offset(idx_ys) / PackedSize;
+            table[dst_i]        = src_i;
+
+            for(index_t d = ndim - 1; d >= 0; --d)
+            {
+                if(++idx[d] < lengths[d])
+                    break;
+                idx[d] = 0;
+            }
+        }
+        return table;
+    }
+
+    template <index_t... YSliceOrigins, index_t... YSliceLengths>
+    CK_TILE_HOST_DEVICE auto get_y_sliced_thread_data(sequence<YSliceOrigins...> origins,
+                                                      sequence<YSliceLengths...> lengths) const
     {
         static_assert(sizeof...(YSliceOrigins) == StaticTileDistribution::NDimY &&
                           sizeof...(YSliceLengths) == StaticTileDistribution::NDimY,
                       "wrong!");
 
-        constexpr auto sliced_thread_tensor_desc =
-            make_naive_tensor_descriptor_packed(make_tuple(YSliceLengths...));
+        constexpr auto table       = _make_y_slice_offset_table(origins, lengths);
+        constexpr index_t buf_size = table.size();
 
-        // divide element number by PackedSize to get the correct thread buffer size
-        thread_buffer<DataType, sliced_thread_tensor_desc.get_element_space_size() / PackedSize>
-            sliced_thread_data;
+        thread_buffer<DataType, buf_size> sliced_thread_data;
 
-        static_ford<sequence<YSliceLengths...>>{}([&](auto idx) {
-            constexpr auto idx_ys = idx + sequence<YSliceOrigins...>{};
-
-            sliced_thread_data(
-                number<sliced_thread_tensor_desc.calculate_offset(idx) / PackedSize>{}) =
-                thread_buf_[number<ThreadTensorDesc{}.calculate_offset(idx_ys) / PackedSize>{}];
-        });
+#pragma unroll
+        for(index_t i = 0; i < buf_size; ++i)
+        {
+            sliced_thread_data[i] = thread_buf_[table[i]];
+        }
 
         return sliced_thread_data;
     }
 
     template <index_t... YSliceOrigins, index_t... YSliceLengths, typename SlicedThreadData>
-    CK_TILE_HOST_DEVICE void set_y_sliced_thread_data(sequence<YSliceOrigins...>,
-                                                      sequence<YSliceLengths...>,
+    CK_TILE_HOST_DEVICE void set_y_sliced_thread_data(sequence<YSliceOrigins...> origins,
+                                                      sequence<YSliceLengths...> lengths,
                                                       const SlicedThreadData& sliced_thread_data)
     {
         static_assert(sizeof...(YSliceOrigins) == StaticTileDistribution::NDimY &&
                           sizeof...(YSliceLengths) == StaticTileDistribution::NDimY,
                       "wrong!");
 
-        constexpr auto sliced_thread_tensor_desc =
-            make_naive_tensor_descriptor_packed(make_tuple(YSliceLengths...));
+        constexpr auto table       = _make_y_slice_offset_table(origins, lengths);
+        constexpr index_t buf_size = table.size();
 
-        static_ford<sequence<YSliceLengths...>>{}([&](auto idx) {
-            constexpr auto idx_ys = idx + sequence<YSliceOrigins...>{};
-
-            thread_buf_(number<ThreadTensorDesc{}.calculate_offset(idx_ys) / PackedSize>{}) =
-                sliced_thread_data[number<sliced_thread_tensor_desc.calculate_offset(idx) /
-                                          PackedSize>{}];
-        });
+#pragma unroll
+        for(index_t i = 0; i < buf_size; ++i)
+        {
+            thread_buf_[table[i]] = sliced_thread_data[i];
+        }
     }
 
     template <typename TileDistributedIndices>

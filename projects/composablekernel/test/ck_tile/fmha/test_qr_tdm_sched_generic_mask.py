@@ -19,6 +19,7 @@ operands through register allocation. No GPU work is launched.
 
 import argparse
 import concurrent.futures
+import os
 import re
 import shlex
 import subprocess
@@ -196,6 +197,7 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
             text=True,
             timeout=300,
             check=False,
+            env={**os.environ, "CK_TILE_FMHA_BATCH_SIZE": "1"},
         )
         if result.returncode != 0:
             raise RuntimeError(f"{shlex.join(argv)} failed:\n{result.stdout}")
@@ -232,6 +234,7 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
             *extra_flags,
             "-fno-color-diagnostics",
             "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
+            "-DCK_TILE_VALIDATE_TDM_AFFINE=1",
             *("-D" + define for define in defines),
             "-I" + str(cls.ck_build / "include"),
             "-I" + str(cls.ck_root / "include"),
@@ -431,6 +434,7 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
             text=True,
             timeout=300,
             check=False,
+            env={**os.environ, "CK_TILE_FMHA_BATCH_SIZE": "1"},
         )
         self.assertEqual(gen_res.returncode, 0, gen_res.stdout[-4000:])
         simp_matches = sorted(simp_dir.glob("fmha_fwd_d128_*.cpp"))

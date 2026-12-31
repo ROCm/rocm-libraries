@@ -91,7 +91,10 @@ def _run_generate_blobs(cwd, receipt, out_dir):
         "--output_dir",
         str(out_dir),
     ]
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    return subprocess.run(
+        cmd, cwd=cwd, capture_output=True, text=True,
+        env={**os.environ, "CK_TILE_FMHA_BATCH_SIZE": "1"},
+    )
 
 
 def _receipts_owning_filter_line(src_path):
@@ -129,7 +132,10 @@ def _run_generate(cwd, receipt, out_txt):
         "--list_blobs",
         str(out_txt),
     ]
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    return subprocess.run(
+        cmd, cwd=cwd, capture_output=True, text=True,
+        env={**os.environ, "CK_TILE_FMHA_BATCH_SIZE": "1"},
+    )
 
 
 def _blob_names(list_txt):

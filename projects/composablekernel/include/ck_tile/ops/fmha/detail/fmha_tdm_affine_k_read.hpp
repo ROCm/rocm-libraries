@@ -101,6 +101,9 @@ struct FmhaTdmAffineKRead
                                     const TileWindow& window,
                                     const FmhaTdmPreparedKRead::Address& base)
     {
+#ifdef CK_TILE_VALIDATE_TDM_AFFINE
+        static_assert(ValidateStageDelta<Stage, IAccess, KPhysicalStride, TileWindow>());
+#endif
         using Distribution = typename TileWindow::Base::TileDstr;
         constexpr index_t kNumWarps =
             Distribution{}.get_ps_ys_to_xs_adaptor().get_top_dimension_length(number<0>{});

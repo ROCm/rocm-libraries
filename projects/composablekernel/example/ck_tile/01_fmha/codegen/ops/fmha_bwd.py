@@ -1399,16 +1399,17 @@ def write_blobs(
     optdim_list,
     mask_impl,
 ) -> None:
+    from codegen.batch_utils import combine_templates, group_kernels
+
     api_pool, kernels_dot_do_o, kernels_dq_dk_dv, kernels_convert_dq = get_bwd_blobs(
         targets, filter_list, receipt, mask_impl, optdim_list
     )
     update_file(output_dir / FMHA_BWD_API_FILENAME, api_pool.api)
-    for k in kernels_dot_do_o:
-        update_file(output_dir / k.filename, k.template)
-    for k in kernels_convert_dq:
-        update_file(output_dir / k.filename, k.template)
-    for k in kernels_dq_dk_dv:
-        update_file(output_dir / k.filename, k.template)
+    for group in (kernels_dot_do_o, kernels_convert_dq, kernels_dq_dk_dv):
+        for fname, chunk in group_kernels(group):
+            update_file(
+                output_dir / fname, combine_templates(chunk, lambda k: k.template)
+            )
 
 
 def list_blobs(
@@ -1419,14 +1420,13 @@ def list_blobs(
     optdim_list,
     mask_impl,
 ) -> None:
+    from codegen.batch_utils import group_kernels
+
     _, kernels_dot_do_o, kernels_dq_dk_dv, kernels_convert_dq = get_bwd_blobs(
         targets, filter_list, receipt, mask_impl, optdim_list
     )
     with file_path.open("a") as f:
-        for k in kernels_dot_do_o:
-            f.write((file_path.parent / GEN_DIR / k.filename).as_posix() + "\n")
-        for k in kernels_dq_dk_dv:
-            f.write((file_path.parent / GEN_DIR / k.filename).as_posix() + "\n")
-        for k in kernels_convert_dq:
-            f.write((file_path.parent / GEN_DIR / k.filename).as_posix() + "\n")
+        for group in (kernels_dot_do_o, kernels_dq_dk_dv, kernels_convert_dq):
+            for fname, _ in group_kernels(group):
+                f.write((file_path.parent / GEN_DIR / fname).as_posix() + "\n")
         f.write((file_path.parent / GEN_DIR / FMHA_BWD_API_FILENAME).as_posix() + "\n")

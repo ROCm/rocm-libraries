@@ -344,7 +344,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 --api fwd --optdim ${optdim} -m generic --filter ${filter})
             file(MAKE_DIRECTORY ${dir})
             execute_process(
-                COMMAND ${Python3_EXECUTABLE} ${codegen_args} --list_blobs ${list_file}
+                COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=1
+                        ${Python3_EXECUTABLE} ${codegen_args} --list_blobs ${list_file}
                 RESULT_VARIABLE result)
             if(NOT result EQUAL 0)
                 message(FATAL_ERROR "Failed to list ${description} forward test instances")
@@ -357,7 +358,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             endif()
             add_custom_command(
                 OUTPUT ${blobs}
-                COMMAND ${Python3_EXECUTABLE} ${codegen_args} --output_dir ${dir}
+                COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=1
+                        ${Python3_EXECUTABLE} ${codegen_args} --output_dir ${dir}
                 DEPENDS ${generic_fwd_example}/generate.py ${generic_fwd_codegen_scripts}
                 VERBATIM)
             set_source_files_properties(${blobs} PROPERTIES LANGUAGE HIP)
@@ -386,8 +388,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         # All 80 masked (mc/mg) M128 scheduled kernels across D64 (128x128 npad/pssk mc, 128x64
         # npad/pssk mc/mg, o3), D128 (128x128 mc/mg, o1), and D192 (128x128 mc o1, 128x96 mc o2,
         # 128x64 mc/mg o2) plus all 16 masked (mc) and unmasked (nmask) D128 M256xN128 (256x128
-        # r8x1x1, o1) scheduled kernels, x BF16/FP16 x LSE off/on, plus the generated API
-        # (97 blobs total).
+        # r8x1x1, o1) scheduled kernels, x BF16/FP16 x LSE off/on, plus the generated API.
+        # 96 kernels, one file each (CK_TILE_FMHA_BATCH_SIZE=1), plus the API; 97 total.
         add_qr_tdm_sched_generic_fwd_instances(qr_tdm_sched_generic_fwd
             "generic M128/M256" "64,128,192"
             "fmha_fwd_d*_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b256x128x32x128x32x128_r8x1x1_r8x1x1_w16x16x32_w16x16x32_o1_qr_tdm_sched_vr_*_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b256x128x32x128x32x128_r8x1x1_r8x1x1_w16x16x32_w16x16x32_o1_qr_tdm_sched_vr_*_nlogits_nbias_nmask_*_ndropout_nskip_nqscale_ntrload_nsink"
@@ -395,6 +397,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         # All group-mode M64 tiles across D64 (64x128, 64x256 mc), D128 (64x128 mc/mg, 64x256 mc),
         # and D192 (64x64, 64x128 mc), x BF16/FP16 x LSE off/on (28 kernels), plus the D128 128x64
         # qr_tdm mc fallback x BF16/FP16 x LSE off/on (4 kernels) and the generated API.
+        # 32 kernels, one file each (CK_TILE_FMHA_BATCH_SIZE=1), plus the API; 33 total.
         add_qr_tdm_sched_generic_fwd_instances(qr_tdm_sched_generic_m64_fwd
             "generic group M64" "64,128,192"
             "fmha_fwd_d*_*_group_b64x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_group_b128x64x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32_qr_tdm_vr_pssk_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_kvlp_plk_nsink"

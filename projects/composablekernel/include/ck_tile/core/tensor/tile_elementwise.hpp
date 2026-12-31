@@ -29,8 +29,11 @@ CK_TILE_DEVICE void tile_elementwise_inout(const InOutElementFunc& inout_element
     constexpr index_t thread_buffer_size =
         __type_pack_element<0, InOutDstrTensors...>::get_thread_buffer_size();
 
-    static_for<0, thread_buffer_size, 1>{}(
-        [&](auto i) { inout_element_func(inout_dstr_tensors.get_thread_buffer().at(i)...); });
+#pragma unroll
+    for(index_t i = 0; i < thread_buffer_size; ++i)
+    {
+        inout_element_func(inout_dstr_tensors.get_thread_buffer().at(i)...);
+    }
 }
 
 template <typename InElementFunc,
@@ -51,10 +54,12 @@ CK_TILE_DEVICE auto tile_elementwise_in(const InElementFunc& in_element_func,
 
     auto out_dstr_tensor = make_static_distributed_tensor<OutDataType>(in_tile_dstr);
 
-    static_for<0, thread_buffer_size, 1>{}([&](auto i) {
-        out_dstr_tensor.get_thread_buffer()(i) =
+#pragma unroll
+    for(index_t i = 0; i < thread_buffer_size; ++i)
+    {
+        out_dstr_tensor.get_thread_buffer()[i] =
             in_element_func(in_dstr_tensors.get_thread_buffer()[i]...);
-    });
+    }
 
     return out_dstr_tensor;
 }
@@ -123,7 +128,9 @@ set_tile(DstrTensors& dstr_tensor, number<v>, bool_constant<skip_subdword_opt> =
 #if CK_TILE_WORKAROUND_ROCM_6_1_SCRATCH_MEMORY_ISSUE
         auto& buffer = dstr_tensor.get_thread_buffer();
 
-        static_for<0, tensor_bytes / 4, 1>{}([&](auto i_write) {
+#pragma unroll
+        for(index_t i_write = 0; i_write < tensor_bytes / 4; ++i_write)
+        {
             if constexpr(elem_size == 1)
             {
                 // # elements per write = 4
@@ -153,7 +160,7 @@ set_tile(DstrTensors& dstr_tensor, number<v>, bool_constant<skip_subdword_opt> =
             {
                 static_assert(false, "type not supported");
             }
-        });
+        }
 #else
         using dvec_t = array<index_t, tensor_bytes / 4>;
         auto& tensor = reinterpret_cast<dvec_t&>(dstr_tensor.get_thread_buffer());
