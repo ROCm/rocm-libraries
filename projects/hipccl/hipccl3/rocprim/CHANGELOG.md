@@ -11,6 +11,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
   * `--tune-baseline {skip,current,fallback,both}` (default `current`) benchmarks the config rocPRIM currently picks for the tuned GPU, the config of the generic target, or both. The config generator keeps the faster of these unless the tuned config beats it by more than `--baseline-margin` (default 0.05).
   * The results of each benchmark case are saved to `<output_dir>/cases/`. The config generator drops configs whose benchmark hit the noise timeout.
   * `--default-tuning keep` in the config generator (the new default) keeps the config the existing header uses for unknown targets.
+* Added kernel tuning for `device_batch_memcpy` and `device_batch_copy` to the kernel tuner (`tuning/`).
 * Added virtual shared memory as a fallback option in `rocprim::device_reduce_by_key` when it exceeds shared memory capacity.
 * Added support for partial `rocprim::warp_scan::inclusive_scan`, `rocprim::warp_scan::exclusive_scan` and `rocprim::warp_scan::scan`.
 * Added `rocprim::warp_scan::scan` variant without initial value.
@@ -44,12 +45,16 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
   * `device_topk_air`
   * `device_upper_bound`
 * Reduced branching in `device_search` and `device_find_end`.
+* `rocprim::batch_memcpy` and `rocprim::batch_copy` split each block-level tile over the whole block. Every warp used to copy the whole tile.
 
 ### Removed
 * Removed `--exclude-default-config` from the kernel tuner. Use `--tune-baseline skip` instead.
 
 ### Resolved issues
 
+* Fixed `rocprim::batch_memcpy` and `rocprim::batch_copy` selecting their config by the size of the buffer pointer type instead of the copied item type.
+* Fixed the base config of `rocprim::batch_memcpy` and `rocprim::batch_copy` exceeding the shared memory limit for items of 4 bytes or less.
+* Fixed the `device_batch_memcpy` benchmark ignoring its config, and its `batch_copy` cases sizing buffers in bytes instead of items.
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
 * Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
 * Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
