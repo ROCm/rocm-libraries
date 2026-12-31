@@ -564,6 +564,8 @@ TEST(TestAttentionGeneralBwdMatch, EachPackCriterionAcceptsOnlyItsOwnArchitectur
         {"hipkernel.attention_general_bwd.prep_gfx950_match", GFX950},
         {"hipkernel.attention_general_bwd.main_gfx950_match", GFX950},
         {"hipkernel.attention_general_bwd.main_splitdq_gfx950_match", GFX950},
+        {"hipkernel.attention_general_bwd.dense_gfx942_match", GFX942},
+        {"hipkernel.attention_general_bwd.dense_gfx950_match", GFX950},
     };
     const auto graph = graphWith({});
     for(const auto& [symbol, packArch] : packs)

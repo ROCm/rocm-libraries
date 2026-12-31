@@ -85,17 +85,14 @@ constexpr std::string_view MAIN_GFX942_SYMBOL = "hipkernel.attention_general_bwd
 constexpr std::string_view MAIN_GFX950_SYMBOL = "hipkernel.attention_general_bwd.main_gfx950_match";
 constexpr std::string_view MAIN_SPLITDQ_GFX950_SYMBOL
     = "hipkernel.attention_general_bwd.main_splitdq_gfx950_match";
-// The dense packs. They exist only once a tuned dense key is admitted, but the symbols are
-// registered either way: the loader resolves a pack's criterion by name, so a symbol that
-// appears with the pack and not before would be a second thing to keep in step.
+// The dense packs, one per arch. An arch has one only while it has an admitted tuned dense
+// key, but both symbols are registered either way: the loader resolves a pack's criterion by
+// name, so a symbol that appears with the pack and not before would be a second thing to keep
+// in step. There is no dense split-dQ pack: the engine offers no dense kernel that splits dQ.
 constexpr std::string_view DENSE_GFX942_SYMBOL
     = "hipkernel.attention_general_bwd.dense_gfx942_match";
 constexpr std::string_view DENSE_GFX950_SYMBOL
     = "hipkernel.attention_general_bwd.dense_gfx950_match";
-constexpr std::string_view DENSE_SPLITDQ_GFX942_SYMBOL
-    = "hipkernel.attention_general_bwd.dense_splitdq_gfx942_match";
-constexpr std::string_view DENSE_SPLITDQ_GFX950_SYMBOL
-    = "hipkernel.attention_general_bwd.dense_splitdq_gfx950_match";
 
 /// The launch names of every main kernel's `sources`.
 constexpr std::array<std::string_view, 4> MAIN_LAUNCHES
@@ -476,8 +473,8 @@ constexpr SlotField DENSE_BAND_LEFT_FIELD{"dense_band_left", FieldKind::INT};
 constexpr SlotField DENSE_BAND_RIGHT_FIELD{"dense_band_right", FieldKind::INT};
 constexpr SlotField DENSE_BAND_BR_FIELD{"dense_band_br", FieldKind::INT};
 
-/// The catalog row @p kernel names by its tuning key and head pack, or nullopt when either
-/// is not a value this engine encodes.
+/// The catalog row @p kernel names by its tuning key and head pack and, for a dense kernel,
+/// its family, shape, layout and band, or nullopt when any is not a value this engine encodes.
 std::optional<general_bwd::Selection> selectionOf(const KernelDefinition& kernel,
                                                   std::string_view arch)
 {
@@ -538,8 +535,8 @@ enum class Role : uint8_t
 };
 
 /// The kernarg ABI of one launch kind: the general family's (`rocke.attn_bwd.v3`), and the
-/// dense family's main (`rocke.attn_dense_bwd.v1`) and split dQ (`rocke.attn_dense_bwd_dq.v1`)
-/// kernels. A dense row keeps the general prep and convert launches.
+/// dense family's main kernel (`rocke.attn_dense_bwd.v1`). A dense row keeps the general prep
+/// and convert launches, the dQ convert included: no dense row splits dQ.
 enum class Abi : uint8_t
 {
     PREP,
@@ -547,7 +544,6 @@ enum class Abi : uint8_t
     CONVERT,
     DQ,
     DENSE_MAIN,
-    DENSE_DQ,
 };
 
 template <std::size_t N>
@@ -565,7 +561,7 @@ constexpr bool hasKnownKinds(const std::array<generated::AbiParam, N>& abi)
 
 static_assert(hasKnownKinds(generated::ABI_PREP) && hasKnownKinds(generated::ABI_MAIN)
                   && hasKnownKinds(generated::ABI_CONVERT) && hasKnownKinds(generated::ABI_DQ)
-                  && hasKnownKinds(generated::ABI_DENSE) && hasKnownKinds(generated::ABI_DENSE_DQ),
+                  && hasKnownKinds(generated::ABI_DENSE),
               "an ABI parameter has a format letter launch() does not marshal");
 
 /// The argument list a launch marshals, each argument at its natural alignment. Named, so
@@ -602,8 +598,6 @@ std::vector<KernelArgument> signatureOf(Abi abi)
         return signatureOf(generated::ABI_DQ);
     case Abi::DENSE_MAIN:
         return signatureOf(generated::ABI_DENSE);
-    case Abi::DENSE_DQ:
-        return signatureOf(generated::ABI_DENSE_DQ);
     default:
         failBadParam("unknown launch ABI");
     }
@@ -623,15 +617,13 @@ std::size_t abiSize(Abi abi)
         return generated::ABI_DQ.size();
     case Abi::DENSE_MAIN:
         return generated::ABI_DENSE.size();
-    case Abi::DENSE_DQ:
-        return generated::ABI_DENSE_DQ.size();
     default:
         failBadParam("unknown launch ABI");
     }
 }
 
 /// The dQ launch is the split dQ kernel when the plan splits dQ, otherwise the convert. A
-/// dense row launches its own main kernel and its own split dQ kernel, each on its own ABI.
+/// dense row launches its own main kernel on its own ABI and never splits dQ.
 Abi abiOf(general_bwd::Launch launch, const generated::CatalogRow& row)
 {
     const bool dense = row.family == generated::Family::DENSE;
@@ -646,7 +638,11 @@ Abi abiOf(general_bwd::Launch launch, const generated::CatalogRow& row)
         {
             return Abi::CONVERT;
         }
-        return dense ? Abi::DENSE_DQ : Abi::DQ;
+        if(dense)
+        {
+            failBadParam("a dense catalog row splits dQ, which the engine does not launch");
+        }
+        return Abi::DQ;
     case general_bwd::Launch::CONVERT_DK:
     case general_bwd::Launch::CONVERT_DV:
         return Abi::CONVERT;
@@ -756,8 +752,9 @@ GraphPlan graphPlanOf(const MatchContext& context)
 
 /// The plan of the main kernel @p kernel on the graph of @p graphPlan: its catalog row
 /// standing in for the engine's own pick, or why it cannot. The row is the one the kernel's
-/// tuning key and head pack name; every field MAIN_FIELDS encodes must be that row's (the
-/// int knob restatements the descriptors also carry are not read here).
+/// tuning key and head pack name, with the family, shape, layout and band a dense kernel
+/// states; every field MAIN_FIELDS encodes must be that row's (the int knob restatements the
+/// descriptors also carry are not read here).
 std::variant<general_bwd::Plan, std::string> mainCandidatePlanOf(const GraphPlan& graphPlan,
                                                                  std::string_view arch,
                                                                  const KernelDefinition& kernel)
@@ -771,7 +768,8 @@ std::variant<general_bwd::Plan, std::string> mainCandidatePlanOf(const GraphPlan
     const auto selection = selectionOf(kernel, arch);
     if(!selection.has_value())
     {
-        return std::string("its tuning key or head pack is not one this engine encodes");
+        return std::string("its tuning key, head pack, family or dense shape is not one this "
+                           "engine encodes");
     }
     auto result = general_bwd::resolveCandidate(*in, *traits, graphPlan.plan, *selection);
     if(const auto* decline = std::get_if<general_bwd::Decline>(&result))
@@ -782,8 +780,7 @@ std::variant<general_bwd::Plan, std::string> mainCandidatePlanOf(const GraphPlan
     if(!fieldsMatch(
            MAIN_FIELDS, generated::MAIN_TOKEN_PREFIX, general_bwd::tokensFor(plan), kernel, arch))
     {
-        return std::string(
-            "its fields are not those of the catalog row its tuning key and head pack name");
+        return std::string("its fields are not those of the catalog row it names");
     }
     return std::move(plan);
 }
@@ -1084,12 +1081,6 @@ void launchImage(Abi abi,
         launchWords(
             kernel, stream, words.data(), std::make_index_sequence<generated::ABI_DENSE.size()>{});
         return;
-    case Abi::DENSE_DQ:
-        launchWords(kernel,
-                    stream,
-                    words.data(),
-                    std::make_index_sequence<generated::ABI_DENSE_DQ.size()>{});
-        return;
     default:
         failBadParam("unknown launch ABI");
     }
@@ -1291,8 +1282,6 @@ void registerAttentionGeneralBwdSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(MAIN_SPLITDQ_GFX950_SYMBOL), &packArchMatches<ArchId::GFX950>);
     scope.add(std::string(DENSE_GFX942_SYMBOL), &packArchMatches<ArchId::GFX942>);
     scope.add(std::string(DENSE_GFX950_SYMBOL), &packArchMatches<ArchId::GFX950>);
-    scope.add(std::string(DENSE_SPLITDQ_GFX942_SYMBOL), &packArchMatches<ArchId::GFX942>);
-    scope.add(std::string(DENSE_SPLITDQ_GFX950_SYMBOL), &packArchMatches<ArchId::GFX950>);
     scope.add(std::string(PREP_DISPATCH_SYMBOL), &attentionGeneralBwdDispatchHandler<Role::PREP>());
     scope.add(std::string(MAIN_DISPATCH_SYMBOL), &attentionGeneralBwdDispatchHandler<Role::MAIN>());
 }

@@ -60,7 +60,6 @@ from kernels.common.attention_bwd_plan import (
     shipped_policy,
 )
 from kernels.common.attention_bwd_plan import _TENSORS as _DATA
-from kernels.common.attention_dense_bwd_dq import attn_dense_bwd_dq_params
 from kernels.common.attention_dense_bwd_plan import attn_dense_bwd_plan
 from kernels.common.attention_dense_bwd_spec import (
     attn_dense_bwd_params,
@@ -94,7 +93,6 @@ __all__ = [
     "engine_dense_verdict",
     "engine_policy",
     "engine_verdict",
-    "main_spec_of",
     "plan_family",
     "from_hipdnn_graph",
     "main_fields",
@@ -257,6 +255,10 @@ DENSE_WORKSPACE = "DENSE_WORKSPACE"  # another workspace than the engine's pick
 # num_persistent kernarg. No hipDNN request carries one, so the engine never offers a
 # persistent dense kernel and its C++ half plans the non-persistent grid only.
 DENSE_PERSISTENT = "DENSE_PERSISTENT"
+# A dense entry tuned with dq_mode = "split" launches the dense split-dQ kernel in
+# place of the dQ convert. The engine's C++ half does not build that launch, so it
+# offers no such entry, whatever the engine's own pick does with dQ.
+DENSE_SPLIT_DQ = "DENSE_SPLIT_DQ"
 
 
 @functools.cache
@@ -367,6 +369,12 @@ def engine_dense_verdict(
         raise AssertionError("the dense plan reports another route")
     if plan.specs["dense"].persistent:
         return DENSE_PERSISTENT, "a persistent dense grid needs a CU count", None
+    if "dense_dq" in plan.specs:
+        return (
+            DENSE_SPLIT_DQ,
+            "the engine does not build the dense split-dQ launch",
+            None,
+        )
     code, detail = dense_admissible(general, plan)
     return (code, detail, plan) if code == "OK" else (code, detail, None)
 
@@ -374,11 +382,6 @@ def engine_dense_verdict(
 def plan_family(plan: AttnBwdPlan) -> str:
     """``"dense"`` or ``"general"``: which family's main kernel the plan runs."""
     return DENSE_FAMILY if plan.route == "dense" else GENERAL_FAMILY
-
-
-def main_spec_of(plan: AttnBwdPlan):
-    """The plan's main-kernel spec, from whichever family planned it."""
-    return plan.specs["dense"] if plan.route == "dense" else plan.specs["main"]
 
 
 # ---------------------------------------------------------------------------
@@ -1138,7 +1141,9 @@ MAIN_PINNED_FIELDS = (
 )
 # The int KMD fields a main-slot ranker reads as `$kernel.*` (RFC 0021 section 4). A slot
 # knob must be int-typed, so the bool and string choices among MAIN_TOKENS are restated as
-# ints; together they tell apart every main kernel of one class.
+# ints; together they tell apart every main kernel one request is offered: the general
+# kernels of its class and the one dense kernel compiled for its shape and band. Two dense
+# kernels of one class share a tuple, and no request is offered both.
 MAIN_KNOBS = (
     "main_block_n",
     "tuning_key_id",
@@ -1225,11 +1230,11 @@ def main_fields(plan: AttnBwdPlan) -> dict:
 def _launch_name(step) -> tuple[str, str]:
     if step.stage == "prep":
         return "prep", ""
-    # The dense main kernel replaces the general one in the same slot launch,
-    # and the dense dQ kernel replaces the dQ launch (dq_mode = "split").
+    # The dense main kernel replaces the general one in the same slot launch. The
+    # dense split-dQ kernel is not an engine launch (DENSE_SPLIT_DQ).
     if step.stage in ("main", "dense"):
         return "main", "main"
-    if step.stage in ("dq", "dense_dq"):
+    if step.stage == "dq":
         return "main", "dq"
     if step.stage == "convert":
         dst = step.pointers["DST"]
@@ -1253,14 +1258,11 @@ def _launch_params(plan: AttnBwdPlan, step) -> tuple:
     """The ordered kernargs of one launch, in its own kernel's ABI.
 
     Prep and the converts are the general family's aux kernels on either
-    route (``rocke.attn_bwd.v3``). A dense plan's two replaced launches take
-    the dense ABIs instead: ``rocke.attn_dense_bwd.v1`` for the main kernel
-    and ``rocke.attn_dense_bwd_dq.v1`` for the split dQ kernel.
+    route (``rocke.attn_bwd.v3``). A dense plan's main launch takes the dense
+    ABI instead (``rocke.attn_dense_bwd.v1``).
     """
     if step.stage == "dense":
         return tuple(attn_dense_bwd_params(plan.specs["dense"]))
-    if step.stage == "dense_dq":
-        return tuple(attn_dense_bwd_dq_params(plan.specs["dense_dq"]))
     return tuple(attn_bwd_params(step.stage))
 
 

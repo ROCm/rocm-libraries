@@ -675,22 +675,5 @@ inline constexpr std::array<AbiParam, 24> ABI_DENSE = {{
     {"num_persistent", 'i'},
 }};
 // clang-format on
-// clang-format off
-inline constexpr std::array<AbiParam, 13> ABI_DENSE_DQ = {{
-    {"Q", 'Q'},
-    {"K", 'Q'},
-    {"V", 'Q'},
-    {"dO", 'Q'},
-    {"dQ", 'Q'},
-    {"WS_LSE2", 'Q'},
-    {"WS_DSUM", 'Q'},
-    {"scale_log2", 'f'},
-    {"ds_mult", 'f'},
-    {"dq_mult", 'f'},
-    {"batch", 'i'},
-    {"xcd_n", 'i'},
-    {"xcd_chunk", 'i'},
-}};
-// clang-format on
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::general_bwd::generated

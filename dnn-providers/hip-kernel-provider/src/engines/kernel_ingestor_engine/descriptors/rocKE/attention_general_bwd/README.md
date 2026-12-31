@@ -15,41 +15,50 @@ engine (RFC 0021) with a shared workspace (`ws.bytes`):
 
 ## Coverage
 
-- Architectures: gfx942, gfx950 (one pack per slot and arch, plus `main_splitdq_gfx950`).
-- Kernels: prep 24 (gfx942) / 25 (gfx950); main 202 (gfx942) / 213 + 3 split-dQ (gfx950). One
-  main kernel per (class, tuned-table key, head packing).
+- Architectures: gfx942, gfx950. Seven packs: `prep_{arch}`, `main_{arch}` and `dense_{arch}`
+  for each arch, plus `main_splitdq_gfx950`.
+- Kernels: prep 24 (gfx942) / 25 (gfx950); general main 202 (gfx942) / 213 + 3 split-dQ
+  (gfx950); dense main 23 (gfx942) / 1 (gfx950). One general main kernel per (class,
+  tuned-table key, head packing), one dense main kernel per (class, compiled shape, layout
+  and band).
 - dtype: bf16, fp16. head_size: 32, 64, 128. Layouts: BSHD, BHSD, THD. Masks: none, causal
   (top-left, bottom-right), sliding window. dQ: atomic, split (gfx950).
 
 ## The dense family
 
-rocKE's dense SDPA backward is a faster path inside cells the general family already declares,
-with its shape baked into the code object: one kernel per (sequence lengths, head counts, head
-size, layout, mask). The engine offers it as an extra kernel of the `main` slot rather than a
+rocKE's dense SDPA backward is a shape-specialised path inside cells the general family already
+declares, with its shape baked into the code object: one kernel per (sequence lengths, head
+counts, head size, data type, layout, mask, band). The engine offers it as an extra kernel of the `main` slot rather than a
 route of its own, so the ranker chooses between dense and general for a shape and the overlay
 can never add or remove a served cell.
 
 - **Catalog model.** Only the tuned dense keys of `DENSE_BWD_TUNED` are shipped, as exact-shape
-  kernels in `dense_{arch}` / `dense_splitdq_{arch}` packs. Every other shape stays on general.
+  kernels in the `dense_{arch}` packs. Every other shape stays on general.
   A run-time-shaped dense backward (lengths and head counts as kernargs, one bucketed catalog)
   was considered and is out of scope: it loses the compile-time band classification the dense
   shell's speed rests on, so it is a new kernel body rather than a packaging choice. See the
   backward design doc 8.2.
-- **What a dense row states.** `family = dense` plus the shape it was compiled for; a general
-  row states the wildcard (`0` / `""`). The shape fields are not pinned class fields, because a
-  pinned equality cannot express "any shape": `resolveCandidate` gates the shape instead.
+- **What a dense row states.** `family = dense` plus what it was compiled for: the sequence
+  lengths, the head counts, the layout and the band (`dense_band_left`, `dense_band_right`,
+  `dense_band_br`: two bands over one shape are two kernels). A general row states the wildcard
+  (`0` / `""`) in each. These fields are not pinned class fields, because a pinned equality
+  cannot express "any shape": `resolveCandidate` gates them instead, and declines a request
+  that is one field away from the row.
 - **Admission.** A dense kernel is offered only where its plan reproduces the engine's own
   (always general) pick's prep launch and workspace, since the slot shares one of each. A dense
   configuration that wins on another `dq_mode`, `dkv_mode` or `g_split` cannot be served here,
   which is why the sweep has an engine-pinned lane (`--dense-engine-pin`).
 - **Not offered.** Persistent dense kernels: the grid is sized from the device CU count, which
-  no hipDNN request carries (`DENSE_PERSISTENT` in `dispatch/attention_bwd/hipdnn.py`).
+  no hipDNN request carries (`DENSE_PERSISTENT` in `dispatch/attention_bwd/hipdnn.py`). Dense
+  entries tuned with split dQ: the engine runs the general dQ convert after a dense main kernel
+  and does not build the dense split-dQ launch (`DENSE_SPLIT_DQ`).
 - **Which keys ship.** A tuned dense key becomes a catalog row when it is admissible
   (`hipdnn_catalog.dense_declines(arch)` gives the reason for a key that is not), and it stays
   in the tuned table only if, timed through this engine on the device, the dense kernel is the
   fastest main candidate of its graph at every measured batch: faster than the engine's own
   pick and than every tuned general kernel of the class. A key that wins only at some batches
-  is not shipped, because admission cannot follow the batch and the acceptance is per shape.
+  is not shipped: a dense row carries no batch, so the engine would offer it at every batch
+  its plan is admissible at, and the acceptance is per shape.
   In practice the keys that pass are in classes the general tuned table does not cover.
   `descriptor-packaging/training/attention_general_bwd/scripts/dense_graphs.py` makes the
   graphs that reach each dense row; the measured results are in the PR description, not here.
@@ -129,7 +138,7 @@ on: any main kernel added, removed or changed needs a retrain.
 
 | File | In | Notes |
 |---|---|---|
-| `artifacts/*.kdp.json` | DVC | the five packs; pointer `artifacts.dvc` (remote `ingestor`) |
+| `artifacts/*.kdp.json` | DVC | the seven packs; pointer `artifacts.dvc` (remote `ingestor`) |
 | `attention_general_bwd.ued.json` | git | engine; slots, main-slot knobs and ranker bindings |
 | `attention_general_bwd_{prep,main}.kmd.json` | git | slot variant fields |
 | `attention_general_bwd_{prep,main}.udd.json` | git | slot dispatch symbols |

@@ -1164,7 +1164,7 @@ protected:
             EXPECT_EQ(selection.candidates, 1u)
                 << "the pin did not narrow the main slot to one kernel";
             EXPECT_TRUE(selectedIds.insert(selection.kernelId).second)
-                << "another pair already selected kernel " << selection.kernelId
+                << "another triple already selected kernel " << selection.kernelId
                 << ": the pin is not honoured";
             const bool isNative = !isDense && std::pair<int64_t, int64_t>{key, pack} == native;
             if(fullDevice())

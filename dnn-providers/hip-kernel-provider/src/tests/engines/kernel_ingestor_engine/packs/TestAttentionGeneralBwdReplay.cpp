@@ -595,11 +595,6 @@ private:
         {
             fromTable(generated::ABI_DENSE);
         }
-        else if(dense && launch.launch == general_bwd::Launch::DQ
-                && plan.row->dq == generated::DqMode::SPLIT)
-        {
-            fromTable(generated::ABI_DENSE_DQ);
-        }
         else
         {
             for(const auto& arg : pickLaunch.kernargs)

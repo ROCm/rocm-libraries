@@ -279,7 +279,6 @@ TEST_F(TestAttentionGeneralBwdPacks, EveryLaunchRecordsTheAbiTheHandlerMarshals)
     const auto convert = signatureOf(generated::ABI_CONVERT);
     const auto dq = signatureOf(generated::ABI_DQ);
     const auto denseMain = signatureOf(generated::ABI_DENSE);
-    const auto denseDq = signatureOf(generated::ABI_DENSE_DQ);
     for(const auto* kernel : kernelsOf("prep"))
     {
         EXPECT_NO_THROW(requireSignatureMatch(
@@ -289,13 +288,14 @@ TEST_F(TestAttentionGeneralBwdPacks, EveryLaunchRecordsTheAbiTheHandlerMarshals)
     {
         const bool split
             = kernel->metadata.at("dq_mode") == ingestor::MetadataValue{std::string("split")};
-        // A dense kernel brings its own main launch and, under split dQ, its own dQ launch;
-        // its converts are the general family's.
+        // A dense kernel brings its own main launch; its converts are the general family's,
+        // the dQ convert included, because the engine offers no dense kernel that splits dQ.
         const bool dense
             = kernel->metadata.at("family") == ingestor::MetadataValue{std::string("dense")};
+        EXPECT_FALSE(dense && split) << kernel->name << " is a dense kernel that splits dQ";
         for(const auto& [name, source] : kernel->sources)
         {
-            const auto& postMain = name == "dq" && split ? (dense ? denseDq : dq) : convert;
+            const auto& postMain = name == "dq" && split ? dq : convert;
             const auto& expected = name == "main" ? (dense ? denseMain : main) : postMain;
             EXPECT_NO_THROW(
                 requireSignatureMatch(source.signature, expected, source.symbol, kernel->name))

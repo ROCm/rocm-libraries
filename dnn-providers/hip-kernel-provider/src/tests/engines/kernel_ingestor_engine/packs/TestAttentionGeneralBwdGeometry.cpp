@@ -639,10 +639,10 @@ TEST(TestAttentionGeneralBwdGeometry, EveryTunedEntryIsFoundByItsId)
         << "id 0 is the class default, not an entry";
 }
 
-// The dense route's two launches. No tuned dense key is admissible yet, so the catalog has no
-// dense row and no plan reaches these; the test calls the kernarg builders directly so the ABI
-// they fill is checked now rather than when the first dense key lands. `ordered` is the same
-// check a real launch goes through: every ABI name set once, with its kind, and nothing else.
+// The dense route's one launch of its own, the main kernel, on the ABI it marshals. Every dense
+// row reaches it through a real plan (EveryRepresentativeResolvesToItsOwnCatalogRow, and the
+// replay against rocKE); this states the contract by itself. `ordered` is the same check a real
+// launch goes through: every ABI name set once, with its kind, and nothing else.
 TEST(TestAttentionGeneralBwdGeometry, DenseKernargsFillTheirAbiInOrder)
 {
     general_bwd::PlanInput input;
@@ -653,10 +653,105 @@ TEST(TestAttentionGeneralBwdGeometry, DenseKernargsFillTheirAbiInOrder)
     const auto main = general_bwd::detail::denseMainKernargs(values).ordered(generated::ABI_DENSE);
     EXPECT_TRUE(std::holds_alternative<std::vector<general_bwd::Kernarg>>(main))
         << std::get<std::string>(main);
+}
 
-    const auto dq = general_bwd::detail::denseDqKernargs(values).ordered(generated::ABI_DENSE_DQ);
-    EXPECT_TRUE(std::holds_alternative<std::vector<general_bwd::Kernarg>>(dq))
-        << std::get<std::string>(dq);
+// A dense kernel bakes its shape, its layout and its band into the code object and reads no
+// sequence lengths, so resolveCandidate() is the only thing between a graph and a kernel
+// compiled for another one: everything downstream is computed from the request and stays
+// self-consistent for the wrong kernel. Each dense row is admitted on its own request, and the
+// gate that names the difference declines it once one input moves off that request.
+TEST(TestAttentionGeneralBwdGeometry, ADenseRowServesOnlyTheRequestItWasCompiledFor)
+{
+    struct NearMiss
+    {
+        std::string_view what;
+        PlanInput in;
+        std::string_view gate;
+    };
+    const std::string_view shape = "compiled for another shape";
+    const std::string_view layout = "compiled for another layout";
+    const std::string_view band = "compiled for another band";
+    const std::string_view eligible = "not dense-eligible";
+
+    std::size_t rows = 0;
+    for(const auto& representative : generated::REPRESENTATIVES)
+    {
+        const auto& row = generated::CATALOG.at(representative.row);
+        if(row.family != generated::Family::DENSE)
+        {
+            continue;
+        }
+        ++rows;
+        const auto& traits = general_bwd::archTraitsOf(row.arch);
+        const auto selection = selectionOf(row);
+        const auto base = denseRowInput(representative, row);
+        const auto pick = planOf(general_bwd::resolvePlan(base, traits));
+
+        const auto admitted = general_bwd::resolveCandidate(base, traits, pick, selection);
+        const auto* plan = std::get_if<Plan>(&admitted);
+        ASSERT_NE(plan, nullptr) << row.mainKernel << " is declined on its own request: "
+                                 << std::get<general_bwd::Decline>(admitted).detail;
+        EXPECT_EQ(plan->row, &row) << row.mainKernel;
+
+        // The request of the representative after @p change, packed in the row's layout.
+        const auto reshaped = [&representative, &row](const auto& change) {
+            auto moved = representative;
+            change(moved);
+            return denseRowInput(moved, row);
+        };
+        std::vector<NearMiss> misses;
+        misses.push_back({"twice the query length", reshaped([](auto& r) { r.sQ *= 2; }), shape});
+        misses.push_back({"twice the KV length", reshaped([](auto& r) { r.sKv *= 2; }), shape});
+        misses.push_back({"twice the query heads", reshaped([](auto& r) { r.hQ *= 2; }), shape});
+        misses.push_back({"another KV head count",
+                          reshaped([](auto& r) {
+                              const int64_t heads = r.hK == r.hQ ? r.hK / 2 : r.hQ;
+                              r.hK = heads;
+                              r.hV = heads;
+                          }),
+                          shape});
+
+        auto otherLayout = row;
+        otherLayout.layout = row.layout == generated::Layout::BSHD ? generated::Layout::BHSD
+                                                                   : generated::Layout::BSHD;
+        misses.push_back({"the other layout", denseRowInput(representative, otherLayout), layout});
+
+        auto moved = base;
+        moved.bottomRight = !base.bottomRight;
+        misses.push_back({"the other diagonal", moved, band});
+        moved = base;
+        moved.right = base.right + 1;
+        misses.push_back({"another right bound", moved, band});
+        moved = base;
+        moved.left = base.left + 1;
+        misses.push_back({"another left bound", moved, band});
+
+        moved = base;
+        moved.padding = true;
+        misses.push_back({"sequence lengths", moved, eligible});
+        moved = base;
+        moved.tensorAlignment = generated::DENSE_MIN_ALIGNMENT / 2;
+        misses.push_back({"half the dense alignment", moved, eligible});
+        misses.push_back(
+            {"V heads that differ from K's", reshaped([](auto& r) { r.hV = r.hK * 2; }), eligible});
+
+        for(const auto& miss : misses)
+        {
+            // The policy is the moved request's own pick where it has one. The dense gates run
+            // before the policy is read, so the row's own pick stands in where it has none.
+            const auto own = general_bwd::resolvePlan(miss.in, traits);
+            const auto* ownPick = std::get_if<Plan>(&own);
+            const auto result = general_bwd::resolveCandidate(
+                miss.in, traits, ownPick != nullptr ? *ownPick : pick, selection);
+            const auto* decline = std::get_if<general_bwd::Decline>(&result);
+            ASSERT_NE(decline, nullptr)
+                << row.mainKernel << " is admitted on a request with " << miss.what;
+            EXPECT_NE(decline->detail.find(miss.gate), std::string::npos)
+                << row.mainKernel << " on a request with " << miss.what << " is declined by ["
+                << decline->detail << "], not by the gate that names it";
+        }
+    }
+    EXPECT_GT(rows, 0u) << "the catalog has no dense row, so the gates are untested";
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

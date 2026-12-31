@@ -233,6 +233,7 @@ _DENSE_KEY = (
 )
 _DENSE_CODES = (
     "DENSE_PERSISTENT",
+    "DENSE_SPLIT_DQ",
     "DENSE_INELIGIBLE",
     "DENSE_UNTUNED",
     "DENSE_UNPLANNABLE",
@@ -369,6 +370,28 @@ def test_an_admissible_entry_becomes_a_dense_row(admissible_dense_table):
     # the shape is in the kernel's own name: one code object per shape
     assert f"sq{s_q}_sk{s_kv}_hq{h_q}_hk{h_k}" in row.kernels["main"]
     assert row.main_kmd["family"] == DENSE_FAMILY
+
+
+def test_a_dense_entry_that_splits_dq_is_declined_by_name(admissible_dense_table):
+    """The engine has no dense split-dQ launch, so a dense entry tuned with
+    ``dq_mode = "split"`` is declined with a code of its own, whatever the
+    engine's own pick does with dQ, and the catalog gets no row for it.
+
+    The same entry without the split is admitted (the fixture), so the split is
+    the only thing the decline can be about."""
+    from dispatch.attention_bwd.hipdnn import DENSE_SPLIT_DQ, engine_dense_verdict
+
+    (row,) = dense_rows("gfx950")
+    req = row.representative
+    assert engine_dense_verdict(req, "gfx950")[0] == "OK"
+
+    admissible_dense_table[_DENSE_KEY]["dq_mode"] = "split"
+    _catalog_mod._catalog.cache_clear()
+    code, detail, plan = engine_dense_verdict(req, "gfx950")
+    assert (code, plan) == (DENSE_SPLIT_DQ, None), (code, detail)
+    assert dense_rows("gfx950") == []
+    (why,) = dense_declines("gfx950").values()
+    assert why.startswith(f"{DENSE_SPLIT_DQ}:"), why
 
 
 def test_two_bands_of_one_shape_are_two_rows(monkeypatch):

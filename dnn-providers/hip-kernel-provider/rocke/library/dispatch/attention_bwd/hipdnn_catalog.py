@@ -191,12 +191,16 @@ class PrepRow:
 def pack_of(
     arch: str, slot: str, dq_mode: str = "atomic", family: str = GENERAL_FAMILY
 ) -> str:
-    """The pack a kernel belongs to. The dense kernels get packs of their own,
+    """The pack a kernel belongs to. The dense kernels get a pack of their own,
     so the general packs' budget and discriminators are unchanged."""
     if slot == "prep":
         return f"prep_{arch}"
-    stem = "dense" if family == DENSE_FAMILY else "main"
-    return f"{stem}_splitdq_{arch}" if dq_mode == "split" else f"{stem}_{arch}"
+    if family == DENSE_FAMILY:
+        if dq_mode == "split":
+            # engine_dense_verdict declines it (DENSE_SPLIT_DQ) before a row exists
+            raise ValueError("the engine offers no dense split-dQ kernel")
+        return f"dense_{arch}"
+    return f"main_splitdq_{arch}" if dq_mode == "split" else f"main_{arch}"
 
 
 def row_key(row: CatalogRow) -> tuple:
@@ -281,9 +285,11 @@ def _row(plan: AttnBwdPlan, req: AttnBwdRequest) -> CatalogRow:
         # as the general family states it on its main spec.
         main = plan.specs["dense"]
         body = validate_attn_dense_bwd_spec(main, arch)
-        dq = plan.specs.get("dense_dq")
-        dq_geom = None if dq is None else dq.dq
-        main_stage, dq_stage = "dense", "dense_dq"
+        if "dense_dq" in plan.specs:
+            raise AssertionError("an admitted dense plan launches the split-dQ kernel")
+        # dQ accumulates atomically, so the dQ launch is the general convert
+        dq = dq_geom = None
+        main_stage, dq_stage = "dense", "dq"
     else:
         main = body = plan.specs["main"]
         dq = dq_geom = plan.specs.get("dq")
@@ -338,7 +344,13 @@ def _row(plan: AttnBwdPlan, req: AttnBwdRequest) -> CatalogRow:
 
 
 def _sort_key(row: CatalogRow) -> tuple:
-    return (row.pack, *map(str, row.class_key), row.tuning_key_id)
+    # every field of row_key, so the order never rests on the order rows were added in
+    return (
+        row.pack,
+        *map(str, row.class_key),
+        row.tuning_key_id,
+        *map(str, row.shape_key),
+    )
 
 
 def _dense_pass(arch: str, rows: dict[tuple, CatalogRow]) -> dict[tuple, str]:

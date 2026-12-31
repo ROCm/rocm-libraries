@@ -818,6 +818,24 @@ inline std::string denseIneligibility(const PlanInput& in)
     return "";
 }
 
+/// A dense row accumulates dQ atomically: the dense split-dQ kernel is not an engine launch
+/// (rocKE's hipDNN adapter declines such an entry, `DENSE_SPLIT_DQ`), and launchesOf() has no
+/// plan for one.
+constexpr bool noDenseRowSplitsDq()
+{
+    for(const auto& row : generated::CATALOG)
+    {
+        if(row.family == generated::Family::DENSE && row.dq == generated::DqMode::SPLIT)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(noDenseRowSplitsDq(),
+              "a dense catalog row splits dQ, which the engine does not launch");
+
 inline const generated::CatalogRow* catalogRowFor(const RowKey& key, const ArchTraits& traits)
 {
     for(const auto& row : generated::CATALOG)
@@ -1301,33 +1319,11 @@ inline KernargValues denseMainKernargs(const PlanValues& p)
     return v;
 }
 
-/// The dense split-dQ kernel (`rocke.attn_dense_bwd_dq.v1`), which replaces the general
-/// split-dQ launch under `dq_mode = "split"`. Its multipliers are the general dQ launch's
-/// (the dQ convert's folded into dq_mult).
-inline KernargValues denseDqKernargs(const PlanValues& p)
-{
-    const auto& in = *p.in;
-    KernargValues v;
-    v.pointer("Q", "q");
-    v.pointer("K", "k");
-    v.pointer("V", "v");
-    v.pointer("dO", "do");
-    v.pointer("dQ", "dq");
-    v.pointer("WS_LSE2", ROLE_LSE2);
-    v.pointer("WS_DSUM", ROLE_DSUM);
-    v.real("scale_log2", p.scaleLog2);
-    v.real("ds_mult", p.mults.ds);
-    v.real("dq_mult", p.mults.dq);
-    v.integer("batch", in.b);
-    v.integer("xcd_n", 0);
-    v.integer("xcd_chunk", 0);
-    return v;
-}
-
 /// The launches of a plan in order: prep, main, dq (split dQ kernel or the dQ convert), then
 /// the dK and dV converts when dK/dV accumulate atomically. A dense row swaps its own kernel
-/// and ABI into the main launch, and into the dq launch under split dQ; every other launch is
-/// the general family's.
+/// and ABI into the main launch; every other launch is the general family's. The dense
+/// split-dQ kernel (`rocke.attn_dense_bwd_dq.v1`) is not launched: rocKE's hipDNN adapter
+/// declines a dense entry that splits dQ (`DENSE_SPLIT_DQ`), so no dense row does.
 inline std::variant<std::vector<LaunchPlan>, std::string> launchesOf(const PlanValues& p)
 {
     const auto& in = *p.in;
@@ -1366,18 +1362,12 @@ inline std::variant<std::vector<LaunchPlan>, std::string> launchesOf(const PlanV
     };
     if(row.dq == generated::DqMode::SPLIT)
     {
-        built.push_back(dense ? launchPlan(Launch::DQ,
-                                           row.dqKernel,
-                                           p.dqGrid,
-                                           row.dqThreads,
-                                           generated::ABI_DENSE_DQ,
-                                           denseDqKernargs(p))
-                              : launchPlan(Launch::DQ,
-                                           row.dqKernel,
-                                           p.dqGrid,
-                                           row.dqThreads,
-                                           generated::ABI_DQ,
-                                           dqKernargs(p)));
+        if(dense)
+        {
+            return std::string("a dense catalog row splits dQ, which the engine does not launch");
+        }
+        built.push_back(launchPlan(
+            Launch::DQ, row.dqKernel, p.dqGrid, row.dqThreads, generated::ABI_DQ, dqKernargs(p)));
     }
     else
     {

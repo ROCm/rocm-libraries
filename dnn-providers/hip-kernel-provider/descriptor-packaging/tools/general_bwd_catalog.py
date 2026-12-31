@@ -50,7 +50,6 @@ from dispatch.attention_bwd import hipdnn as H  # noqa: E402
 from dispatch.attention_bwd import hipdnn_catalog as C  # noqa: E402
 from dispatch.attention_bwd.dense_tuning import dense_spec_legality  # noqa: E402
 from hkp_pack.rocke_compile import build_spec  # noqa: E402
-from kernels.common import attention_dense_bwd_dq as _dense_dq_mod  # noqa: E402
 from kernels.common import attention_bwd as _main_mod  # noqa: E402
 from kernels.common import attention_bwd_aux as _aux_mod  # noqa: E402
 from kernels.common import attention_bwd_dq as _dq_mod  # noqa: E402
@@ -76,12 +75,11 @@ TRAINED_RANKERS = Path(__file__).with_name("general_bwd_trained_rankers.yaml")
 MAIN_SOURCE = "kernels/common/attention_bwd.py"
 AUX_SOURCE = "kernels/common/attention_bwd_aux.py"
 DQ_SOURCE = "kernels/common/attention_bwd_dq.py"
-# The dense main kernel is per-arch (one builder name, one module per target);
-# its split dQ kernel is shared.
+# The dense main kernel is per-arch (one builder name, one module per target). The
+# dense split-dQ kernel is not packed: the engine offers no dense entry that
+# launches it (hipdnn.DENSE_SPLIT_DQ).
 DENSE_SOURCES = {a: f"kernels/{a}/attention_dense_bwd.py" for a in H.ENGINE_ARCHS}
-DENSE_DQ_SOURCE = "kernels/common/attention_dense_bwd_dq.py"
 DENSE_BUILDER = "build_attention_dense_bwd"
-DENSE_DQ_BUILDER = "build_attention_dense_bwd_dq"
 
 
 def _dense_supports(spec, *, arch: str):
@@ -108,11 +106,6 @@ BUILDERS = {
     "build_attn_bwd_dq": (DQ_SOURCE, _dq_mod.supports_attn_bwd_dq, None),
     # the source of the dense main builder is the row's arch module
     DENSE_BUILDER: (None, _dense_supports, None),
-    DENSE_DQ_BUILDER: (
-        DENSE_DQ_SOURCE,
-        _dense_dq_mod.supports_attention_dense_bwd_dq,
-        None,
-    ),
 }
 MAIN_LAUNCHES = ("main", "dq", "convert_dk", "convert_dv")
 # Fields every main and prep spec states, so a launch override stating them agrees.
@@ -444,16 +437,19 @@ def dense_main_kernel(row: C.CatalogRow) -> dict:
     """One dense main kernel of the engine, with the launches its plan runs.
 
     Same four launches as a general main kernel, and the same convert kernels:
-    only the main launch, and under split dQ the dQ launch, are the dense
-    family's. The shape and the band are in the name because they are in the
-    code object: two bands of one shape are two kernels of one mask class.
+    only the main launch is the dense family's. dQ accumulates atomically, so the
+    dQ launch is the convert (the engine declines a dense entry that splits dQ).
+    The shape and the band are in the name because they are in the code object:
+    two bands of one shape are two kernels of one mask class.
     """
     if row.family != H.DENSE_FAMILY:
         raise CatalogError(f"{row.kernels['main']}: not a dense row")
     name = dense_kernel_name(row)
-    split = row.dq_mode == "split"
-    if split != (row.dq_spec is not None):
-        raise CatalogError(f"{name}: dq_mode {row.dq_mode} with dq spec {row.dq_spec}")
+    if row.dq_mode != "atomic" or row.dq_spec is not None:
+        raise CatalogError(
+            f"{name}: a dense row splits dQ (dq_mode {row.dq_mode}), which the "
+            f"engine does not launch"
+        )
 
     convert = spec_dict(row.convert_spec)
     _self_check(
@@ -468,27 +464,19 @@ def dense_main_kernel(row: C.CatalogRow) -> dict:
         "builder": "build_attn_bwd_convert",
         "spec": convert,
     }
-    if split:
-        dq = spec_dict(row.dq_spec)
-        _self_check(DENSE_DQ_BUILDER, row.dq_spec, dq, row.arch, row.kernels["dq"])
-        dq_launch = {
-            "source": DENSE_DQ_SOURCE,
-            "builder": DENSE_DQ_BUILDER,
-            "spec": dq,
-        }
-        launch_specs = {"dq": row.dq_spec}
-    else:
-        if row.kernels["dq"] != row.kernels["convert_dk"]:
-            raise CatalogError(f"{name}: the dQ launch is not the convert kernel")
-        dq_launch = dict(convert_launch)
-        launch_specs = {"dq": row.convert_spec}
-    launch_specs.update(convert_dk=row.convert_spec, convert_dv=row.convert_spec)
+    if row.kernels["dq"] != row.kernels["convert_dk"]:
+        raise CatalogError(f"{name}: the dQ launch is not the convert kernel")
+    dq_launch = dict(convert_launch)
+    launch_specs = {
+        "dq": row.convert_spec,
+        "convert_dk": row.convert_spec,
+        "convert_dv": row.convert_spec,
+    }
 
     main = spec_dict(row.main_spec, STATED_FIELDS)
     _self_check(DENSE_BUILDER, row.main_spec, main, row.arch, row.kernels["main"])
-    for spec in (row.main_spec, row.convert_spec, row.dq_spec):
-        if spec is not None:
-            _check_engine_invariants(spec, name)
+    for spec in (row.main_spec, row.convert_spec):
+        _check_engine_invariants(spec, name)
 
     metadata = dict(row.main_kmd)
     metadata["dtype"] = KMD_DTYPES[metadata["dtype"]]
@@ -617,11 +605,7 @@ def build_config() -> dict:
     order = [
         f"{slot}_{arch}" for slot in ("prep", "main") for arch in H.ENGINE_ARCHS
     ] + ["main_splitdq_gfx950"]
-    optional = [
-        f"dense{suffix}_{arch}"
-        for arch in H.ENGINE_ARCHS
-        for suffix in ("", "_splitdq")
-    ]
+    optional = [f"dense_{arch}" for arch in H.ENGINE_ARCHS]
     order += [name for name in optional if name in packs]
     if set(packs) != set(order):
         raise CatalogError(f"unexpected packs {sorted(packs)}")

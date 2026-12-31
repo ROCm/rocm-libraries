@@ -45,7 +45,13 @@ Regeneration (the selection rule above, no timing data in the repo):
 2. dense: ``attention_bwd_sweep.py --emit-dense-table PATH --out-dir DIR``
    writes ``{"entries": [{"arch", "key", "knobs", "cells"}]}`` (the keys whose
    confirmed dense arm has a paired win over the general winner and a clean
-   A/A control); :func:`dense_entries` checks every entry;
+   A/A control); :func:`dense_entries` checks every entry. A key meant for
+   the hipDNN AOT engine is swept with ``--dense-engine-pin``, so its winner
+   keeps the general winner's prep launch and workspace, which that engine
+   requires of a dense candidate (:func:`.hipdnn.engine_dense_verdict`). Such
+   a key stays in the table only if, timed through that engine on the
+   device, the dense kernel is the fastest main candidate of its graph at
+   every measured batch;
 3. general: the confirmed winner of every census cell, keyed by
    :func:`kernels.common.attention_bwd_plan.attn_bwd_tuning_key` of the
    cell's request (with the device's ``num_cus``), one configuration per key

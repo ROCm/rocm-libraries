@@ -164,6 +164,7 @@ def test_alternates_shape(arch):
                     "DENSE_PREP",
                     "DENSE_WORKSPACE",
                     "DENSE_PERSISTENT",
+                    "DENSE_SPLIT_DQ",
                 ), refused
                 continue
             assert refused["reason"] in (
@@ -585,9 +586,16 @@ def _knob_mismatches(metadata, tuning_ids, static_scales):
 
 def _shipped_main_kernels(arch):
     _require_artifacts()
+    # Every pack of the main slot, the dense ones included. The general packs come first,
+    # so the first kernel is a general one.
+    packs = []
+    for path in sorted((BUNDLE / "artifacts").glob("*.kdp.json")):
+        kdp = _json(path)
+        if kdp["slot"] == "main" and kdp["arch"] == [arch]:
+            packs.append(("_dense_" in path.name, path.name, kdp))
     out = []
-    for path in sorted((BUNDLE / "artifacts").glob(f"*main*_{arch}.kdp.json")):
-        out += [(path.name, k) for k in _json(path)["kernelDescriptors"]]
+    for _dense, name, kdp in sorted(packs, key=lambda p: p[:2]):
+        out += [(name, k) for k in kdp["kernelDescriptors"]]
     assert out, f"no main KDP for {arch}"
     return out
 
@@ -611,7 +619,9 @@ def _tuning_ids(constants, arch):
 @pytest.mark.parametrize("arch", ARCHES)
 def test_shipped_knob_ints_match_the_fields_they_restate(knob_sources, arch):
     """Every shipped main kernel's int knobs equal the KMD field each restates, and no two
-    kernels of one class share a knob tuple (the bench keys a candidate by it)."""
+    kernels a request can be offered together share a knob tuple (the bench keys a
+    candidate by it). Those are the kernels of one class and, for the dense family, of one
+    compiled shape and band: a dense kernel serves that request only."""
     ids = _tuning_ids(knob_sources, arch)
     scales = list(knob_sources.STATIC_SCALES)
     seen = {}
@@ -623,7 +633,11 @@ def test_shipped_knob_ints_match_the_fields_they_restate(knob_sources, arch):
             _knob_mismatches(meta, ids, scales),
         )
         tuple_ = tuple(meta[k] for k in knob_sources.H.MAIN_KNOBS)
-        cls = (pack, *(meta[f] for f in knob_sources.H.MAIN_PINNED_FIELDS))
+        cls = (
+            pack,
+            *(meta[f] for f in knob_sources.H.MAIN_PINNED_FIELDS),
+            *(meta[f] for f in knob_sources.H.DENSE_SHAPE_FIELDS),
+        )
         assert (cls, tuple_) not in seen, (kernel["name"], seen[(cls, tuple_)])
         seen[(cls, tuple_)] = kernel["name"]
 
@@ -747,10 +761,9 @@ def test_trained_rankers_file_binds_an_arch_only_with_its_fingerprint(
 
 
 # --------------------------------------------------------------------------- dense rows
-# No tuned dense key is admissible yet, so the shipped catalog has no dense row
-# (test_corpus_kernels_are_catalog_kernels and the shape tests above hold the
-# general rows). These check the generated C++ carries a dense row correctly
-# when one exists, against an injected table.
+# The shipped dense rows are held by test_corpus_kernels_are_catalog_kernels and the shape
+# tests above, as the general rows are. These check the generated C++ carries a dense row
+# correctly against an injected table, so they do not depend on which keys are shipped.
 
 _DENSE_KEY = (
     "gfx950",

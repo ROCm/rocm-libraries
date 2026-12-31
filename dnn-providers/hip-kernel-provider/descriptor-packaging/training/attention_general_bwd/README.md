@@ -30,15 +30,16 @@ Both models are `tree_data`, trained with `--eval-fraction 0.25 --seed 20261118`
 `robustMeanMs` (min), main slot only. The labeled dataset is what `uhd_gen dataset add`
 produced from the merged sweep CSV; that CSV is every sweep CSV of the sets below with THD,
 empty and duplicate graphs dropped (15 duplicates on gfx942, 5 on gfx950: a dense-set graph
-that a census graph already holds), and with the rows of dense kernels the catalog no longer
-ships removed (the sets were swept before the dense keys were cut to the measured winners, see
-"Dense graphs").
+that a census graph already holds), and with the rows of dense kernels that are not in the
+shipped catalog removed (the sets were swept before the dense keys were cut to the measured
+winners, see "Dense graphs").
 
 ### Graph sets
 
 Each tarball holds `graphs/<problem>.fb` (flatbuffer graphs, the file name is the dataset's
 `problem` column) and the generator's manifest. Every graph the models were trained on is in
-exactly one set.
+one of these sets. A dense-set graph that a census graph already holds is in both and was
+trained on once (the duplicates above).
 
 | Set (`data/`) | Arch | How it was made |
 | --- | --- | --- |
@@ -66,13 +67,17 @@ general kernel of the class beside them).
 
 The dense sets hold two generations, and each tarball carries one index per generation:
 
-1. Batches 1, 2, 4, 8, 16 and 32 for every dense key the measurement campaign earned (62 on
-   gfx942, 16 on gfx950). This is the set the dense keys were judged on: a key stayed in the
-   tuned table only where the dense kernel was the fastest main candidate of its graph at
-   every one of these batches. The graphs of a key that was cut stay in the set as ordinary
-   general-family graphs.
+1. Batches 1, 2, 4, 8, 16 and 32 for every dense key that was admissible to the engine when
+   the set was made (62 on gfx942, 16 on gfx950). This is the set the dense keys were judged
+   on: a key stayed in the tuned table only where the dense kernel was the fastest main
+   candidate of its graph at every one of these batches. The graphs of a key that was cut
+   stay in the set as ordinary general-family graphs.
 2. Batches 3, 6, 12, 24, 48 and 64 for the keys that stayed (23 on gfx942, 1 on gfx950), so
    the ranker sees a dense candidate away from the batches it was judged on.
+
+`dense_graphs.py` keeps a batch only where the engine offers the row at it and Q holds at most
+`--max-elems` elements (its default unless given), so a large shape has fewer batches than
+the list above.
 
 A file name starts with the row's index in the catalog of its generation, so the two
 generations number the rows differently. The kernel name that follows is what identifies the

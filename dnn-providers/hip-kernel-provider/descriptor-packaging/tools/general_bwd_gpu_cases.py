@@ -35,7 +35,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _HKP = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 for _sub in ("rocke/platform/python", "rocke/library"):
     _p = str(_HKP / _sub)
     while _p in sys.path:
@@ -457,6 +456,32 @@ def dense_cases(arch: str) -> dict[int, Case]:
     return out
 
 
+def dense_batched_cases(arch: str, dense: dict[int, Case], rows) -> dict[int, Case]:
+    """A second case of each of ``rows``: the dense row's graph at the next searched batch
+    above its cheapest case at which the engine still offers the row.
+
+    The batch is the one dimension a dense kernel reads at run time: its grid and its
+    kernargs follow it, and so does the engine's own pick the row is admitted beside. The
+    cheapest case holds the smallest batch only, so these hold a dense launch at a batch
+    above it. A row the engine offers at no larger searched batch has no such case."""
+    out = {}
+    for i in sorted(rows):
+        for b in BATCHES:
+            if b <= dense[i].b:
+                continue
+            c = dataclasses.replace(dense[i], b=b)
+            plan = dense_candidate(c, arch)
+            if plan is not None and _row_index(arch, plan) == i:
+                out[i] = c
+                break
+    if rows and not out:
+        raise AssertionError(
+            f"{arch}: the engine offers no dense row above its smallest batch on "
+            f"{FULL_CUS[arch]} CUs"
+        )
+    return out
+
+
 def _dense_features(arch: str, row_index: int) -> set:
     r = C.catalog_rows(arch)[row_index]
     left, right, br = r.main_spec.band()
@@ -649,6 +674,17 @@ def arch_entries(arch: str) -> list[Entry]:
         )
         if e.dense_row != i:
             raise AssertionError(f"{arch}: dense row {i} case offers row {e.dense_row}")
+        out.append(e)
+    # The rows that cover every dense class value, again at a batch above their smallest.
+    # Full tier only: the quick tier holds one case of each.
+    batched = dense_batched_cases(arch, dense, dense_quick)
+    for i in sorted(batched):
+        c = batched[i]
+        e = _entry(f"dense{i:03d}_b{c.b}", c, arch, ids, tags=("dense",))
+        if e.dense_row != i:
+            raise AssertionError(
+                f"{arch}: dense row {i} at batch {c.b} offers row {e.dense_row}"
+            )
         out.append(e)
     for name, c, tags in _named():
         e = _entry(name, c, arch, ids, quick=True, tags=tags)

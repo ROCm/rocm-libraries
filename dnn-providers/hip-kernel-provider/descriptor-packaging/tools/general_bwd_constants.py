@@ -62,9 +62,6 @@ from kernels.common.attention_bwd import (  # noqa: E402
     attn_bwd_params,
 )
 from kernels.common.attention_bwd_aux import CONVERT_VECS  # noqa: E402
-from kernels.common.attention_dense_bwd_dq import (  # noqa: E402
-    attn_dense_bwd_dq_params,
-)
 from kernels.common.attention_dense_bwd_spec import (  # noqa: E402
     attn_dense_bwd_params,
 )
@@ -382,13 +379,10 @@ def constants_header() -> str:
         "// f f32, i i32).\n"
     )
     parts.append(_struct("AbiParam", [("std::string_view", "name"), ("char", "kind")]))
-    # The general family's launches, then the two the dense route swaps in for
-    # its main and split-dQ launches (their own ABIs, same launch names).
+    # The general family's launches, then the one the dense route swaps in for
+    # its main launch (its own ABI, same launch name).
     abis = [(stage.upper(), attn_bwd_params(stage)) for stage in STAGES]
-    abis += [
-        ("DENSE", attn_dense_bwd_params()),
-        ("DENSE_DQ", attn_dense_bwd_dq_params()),
-    ]
+    abis += [("DENSE", attn_dense_bwd_params())]
     for name, params in abis:
         for _n, k in params:
             if k not in _KIND_TYPE:
@@ -754,16 +748,19 @@ def catalog_header() -> str:
     parts.append(_array("TunedKey", "TUNED_KEYS", [_key_init(k) for k in keys]))
     parts.append(
         "\n// One main kernel and the kernels its plan launches. Selection: (arch, class,\n"
-        "// tuningKeyId, headPack) names one row. convertKernel serves the dQ launch when\n"
-        "// dq is ATOMIC; dqKernel (empty otherwise) is the split dQ kernel.\n"
+        "// tuningKeyId, headPack) names one general row, and a dense row adds its family,\n"
+        "// shape, layout and band. convertKernel serves the dQ launch when dq is ATOMIC;\n"
+        "// dqKernel (empty otherwise) is the split dQ kernel. A dense row never splits dQ.\n"
     )
     parts.append(_struct("CatalogRow", _ROW_FIELDS))
     rows = [r for a in H.ENGINE_ARCHS for r in data[a]["rows"]]
     parts.append(_array("CatalogRow", "CATALOG", [_row_init(r) for r in rows]))
     parts.append(
-        "\n// One request per catalog row (dense rows: BHSD packed strides; THD rows: packed\n"
-        "// token-major tensors). numCus 0 means no device fill hint; reproduces is false\n"
-        "// when the request plans to another row at numCus.\n"
+        "\n// One request per catalog row (batched rows: BHSD packed strides, or the row's\n"
+        "// own layout for a dense-family row; THD rows: packed token-major tensors). numCus\n"
+        "// 0 means no device fill hint; reproduces is false when the request plans to\n"
+        "// another row at numCus, which is always so for a dense-family row: the engine's\n"
+        "// own pick is a general row.\n"
     )
     parts.append(_struct("Representative", _REP_FIELDS))
     reps, base = [], 0

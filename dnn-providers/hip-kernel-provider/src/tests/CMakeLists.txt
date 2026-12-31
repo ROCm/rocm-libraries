@@ -1159,8 +1159,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         )
     endif()
 
-    # The general SDPA backward engine ships one prep and one or two main packs per
-    # architecture into the product shard; each wired architecture's census checks its own.
+    # The general SDPA backward engine ships one prep pack, one or two general main packs and
+    # one dense main pack per architecture into the product shard; each wired architecture's
+    # census checks its own.
     set(_hkp_general_bwd_arches "")
     foreach(_arch IN ITEMS gfx942 gfx950)
         hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:AttentionGeneralBwd" ${_arch})

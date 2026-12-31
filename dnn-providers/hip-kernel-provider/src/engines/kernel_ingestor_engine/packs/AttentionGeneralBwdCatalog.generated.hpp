@@ -83,8 +83,9 @@ inline constexpr std::array<TunedKey, 29> TUNED_KEYS = {{
 // clang-format on
 
 // One main kernel and the kernels its plan launches. Selection: (arch, class,
-// tuningKeyId, headPack) names one row. convertKernel serves the dQ launch when
-// dq is ATOMIC; dqKernel (empty otherwise) is the split dQ kernel.
+// tuningKeyId, headPack) names one general row, and a dense row adds its family,
+// shape, layout and band. convertKernel serves the dQ launch when dq is ATOMIC;
+// dqKernel (empty otherwise) is the split dQ kernel. A dense row never splits dQ.
 struct CatalogRow
 {
     std::string_view arch;
@@ -578,9 +579,11 @@ inline constexpr std::array<CatalogRow, 442> CATALOG = {{
 }};
 // clang-format on
 
-// One request per catalog row (dense rows: BHSD packed strides; THD rows: packed
-// token-major tensors). numCus 0 means no device fill hint; reproduces is false
-// when the request plans to another row at numCus.
+// One request per catalog row (batched rows: BHSD packed strides, or the row's
+// own layout for a dense-family row; THD rows: packed token-major tensors). numCus
+// 0 means no device fill hint; reproduces is false when the request plans to
+// another row at numCus, which is always so for a dense-family row: the engine's
+// own pick is a general row.
 struct Representative
 {
     size_t row;
