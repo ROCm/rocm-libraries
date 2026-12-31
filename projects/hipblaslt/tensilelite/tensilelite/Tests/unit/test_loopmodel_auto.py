@@ -44,6 +44,30 @@ def tuned():
   return dict(states[0])
 
 
+@pytest.fixture(scope="module")
+def default_search(tuned):
+  return search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps())
+
+
+@pytest.fixture(scope="module")
+def all_candidates(tuned):
+  return search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), perOrder=None,
+                       band=float("inf"))
+
+
+@pytest.fixture(scope="module")
+def tier0_uncapped(tuned):
+  budget = hw.GFX1250.maxVgpr - resources.fixedVgpr(tuned, hw.GFX1250) - 640
+  ranked, _rejected, _examples = search._tier0(tuned, _SEARCHED_FREE, hw.GFX1250, budget,
+                                               asmCaps=_asm_caps(), maxCopies=None)
+  return ranked
+
+
+@pytest.fixture(scope="module")
+def auto_select_1(tmp_path_factory):
+  return _derive(_free_config(tmp_path_factory.mktemp("auto1"), 1))
+
+
 def _walk(state, order=_TUNED_ORDER):
   kernel, reason = evaluate.applyOrder(state, order)
   assert kernel is not None, reason
@@ -643,8 +667,8 @@ def test_the_search_is_deterministic(tuned):
   assert all(r.vgpr <= hw.GFX1250.maxVgpr for r in first.ranked)
 
 
-def test_the_free_search_ranks_the_tuned_kernel_with_the_best(tuned):
-  result = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps())
+def test_the_free_search_ranks_the_tuned_kernel_with_the_best(default_search):
+  result = default_search
   stated = dict(_TUNED_ORDER.params(), **_TUNED.params())
   places = [at for at, ranked in enumerate(result.ranked)
             if all(ranked.params[name] == value for name, value in stated.items())]
@@ -653,20 +677,18 @@ def test_the_free_search_ranks_the_tuned_kernel_with_the_best(tuned):
   assert result.ranked[places[0]].key() == result.winner.key()
 
 
-def test_a_search_for_the_winner_alone_picks_the_same_winner(tuned):
-  wide = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps())
+def test_a_search_for_the_winner_alone_picks_the_same_winner(tuned, default_search):
   alone = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), topK=1)
-  assert alone.winner.params == wide.winner.params
+  assert alone.winner.params == default_search.winner.params
   assert len(alone.ranked) == 1
 
 
-def test_a_candidate_accept_refuses_gives_its_place_to_the_next(tuned):
-  wide = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), topK=3)
-  refused = wide.ranked[0].params
+def test_a_candidate_accept_refuses_gives_its_place_to_the_next(tuned, default_search):
+  refused = default_search.ranked[0].params
   result = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), topK=2,
                          accept=lambda params: "emit" if params == refused else None)
   assert result.rejected["emit"] == 1
-  assert [r.params for r in result.ranked[:2]] == [r.params for r in wide.ranked[1:3]]
+  assert [r.params for r in result.ranked[:2]] == [r.params for r in default_search.ranked[1:3]]
 
 
 def _order_choice(params):
@@ -674,23 +696,19 @@ def _order_choice(params):
           params["WmmaFactorN"], params["WmmaFactorK"])
 
 
-def test_a_search_refused_everywhere_judges_every_candidate(tuned):
+def test_a_search_refused_everywhere_judges_every_candidate(tuned, all_candidates):
   judged = []
   result = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(),
                          accept=lambda params: judged.append(params) or "emit")
   assert not result.ranked and result.winner is None
   # No cap on attempts, and a refusal takes no order choice's place: every candidate is judged.
-  every = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), perOrder=None,
-                        band=float("inf"))
-  assert len(judged) == result.rejected["emit"] == len(every.ranked) > 48
+  assert len(judged) == result.rejected["emit"] == len(all_candidates.ranked) > 48
   assert max(Counter(_order_choice(p) for p in judged).values()) > search.PER_ORDER_CHOICE
 
 
-def test_a_refused_candidate_leaves_its_order_choice_its_places(tuned):
-  wide = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), perOrder=None,
-                       band=float("inf"))
-  choice = _order_choice(wide.ranked[0].params)
-  ofChoice = [r.params for r in wide.ranked if _order_choice(r.params) == choice]
+def test_a_refused_candidate_leaves_its_order_choice_its_places(tuned, all_candidates):
+  choice = _order_choice(all_candidates.ranked[0].params)
+  ofChoice = [r.params for r in all_candidates.ranked if _order_choice(r.params) == choice]
   assert len(ofChoice) > search.PER_ORDER_CHOICE + 1
   refused = ofChoice[0]
   result = search.search(copy.deepcopy(tuned), _SEARCHED_FREE, _asm_caps(), band=float("inf"),
@@ -699,16 +717,14 @@ def test_a_refused_candidate_leaves_its_order_choice_its_places(tuned):
   assert kept == ofChoice[1:1 + search.PER_ORDER_CHOICE]
 
 
-def test_tier0_drops_choices_over_the_copies_cap(tuned):
+def test_tier0_drops_choices_over_the_copies_cap(tuned, tier0_uncapped):
   budget = hw.GFX1250.maxVgpr - resources.fixedVgpr(tuned, hw.GFX1250) - 640
-  uncapped, _rejected, _examples = search._tier0(tuned, _SEARCHED_FREE, hw.GFX1250, budget,
-                                                 asmCaps=_asm_caps(), maxCopies=None)
-  assert max(t.copies for t in uncapped) > search.MAX_COPIES
+  assert max(t.copies for t in tier0_uncapped) > search.MAX_COPIES
   capped, _rejected, _examples = search._tier0(tuned, _SEARCHED_FREE, hw.GFX1250, budget,
                                                asmCaps=_asm_caps())
   assert capped and max(t.copies for t in capped) <= search.MAX_COPIES
   # An order keeps its best under the cap, so what the cap does not drop stays.
-  assert set(t for t in uncapped if t.copies <= search.MAX_COPIES) <= set(capped)
+  assert set(t for t in tier0_uncapped if t.copies <= search.MAX_COPIES) <= set(capped)
 
 
 def test_tier0_scores_no_side_choice_over_the_copies_cap(tuned):
@@ -725,16 +741,13 @@ def test_tier0_scores_no_side_choice_over_the_copies_cap(tuned):
                                         if cost.copies <= search.MAX_COPIES]
 
 
-def test_tier0_counts_the_steady_body_copies_theta_unrolls(tuned):
+def test_tier0_counts_the_steady_body_copies_theta_unrolls(tuned, tier0_uncapped):
   from tensilelite.LoopModel.quantities import ring_trip_copies
-  budget = hw.GFX1250.maxVgpr - resources.fixedVgpr(tuned, hw.GFX1250) - 640
-  ranked, _rejected, _examples = search._tier0(tuned, _SEARCHED_FREE, hw.GFX1250, budget,
-                                               asmCaps=_asm_caps(), maxCopies=None)
   # A and B from the walk's units per trip, the MX scale rings from θ.
-  for t in ranked[:400]:
+  for t in tier0_uncapped[:400]:
     ev = evaluate.exact(tuned, t.order, t.registers, hw.GFX1250, _asm_caps())
     assert t.copies == ring_trip_copies(ev.theta, ev.S), (t.order, t.registers)
-  assert len({t.copies for t in ranked[:400]}) > 5
+  assert len({t.copies for t in tier0_uncapped[:400]}) > 5
 
 
 def test_a_writer_exception_refuses_the_candidate_at_emit(monkeypatch):
@@ -1153,10 +1166,9 @@ def _free_config(tmp_path, autoSelect):
   return str(path)
 
 
-def test_auto_select_states_its_choice_in_the_solution(tmp_path):
-  states = _derive(_free_config(tmp_path, 1))
-  assert len(states) == 1
-  state = states[0]
+def test_auto_select_states_its_choice_in_the_solution(auto_select_1):
+  assert len(auto_select_1) == 1
+  state = auto_select_1[0]
   assert state["LoopModelAutoSelect"] == 0
   for name in _SEARCHED_FREE:
     assert int(state[name]) != -1, name
@@ -1164,7 +1176,7 @@ def test_auto_select_states_its_choice_in_the_solution(tmp_path):
   assert state["SuppressNoLoadLoop"] is True
 
 
-def test_auto_select_n_benchmarks_the_n_best_candidates(tmp_path):
+def test_auto_select_n_benchmarks_the_n_best_candidates(tmp_path, auto_select_1):
   states = _derive(_free_config(tmp_path, 3))
   assert len(states) == 3
   chosen = [tuple(int(state[name]) for name in sorted(_SEARCHED_FREE)) for state in states]
@@ -1173,8 +1185,7 @@ def test_auto_select_n_benchmarks_the_n_best_candidates(tmp_path):
     assert state["LoopModelAutoSelect"] == 0
     assert state["SuppressNoLoadLoop"] is True
   # N = 1 picks one kernel alone: tier 0's first that builds and emits.
-  single = _derive(_free_config(tmp_path, 1))
-  assert len(single) == 1 and single[0]["LoopModelAutoSelect"] == 0
+  assert len(auto_select_1) == 1 and auto_select_1[0]["LoopModelAutoSelect"] == 0
 
 
 def test_split_pairs_ranked_together_keep_the_same_candidates_with_fewer_emits(monkeypatch):
@@ -1591,21 +1602,18 @@ def test_a_parameter_outside_tier_0_s_inputs_leaves_tier_0_as_it_is(tmp_path, tu
   assert expand.inputsOf(state) != expand.inputsOf(tuned)
 
 
-def test_a_shared_parameter_can_change_whether_a_kernel_emits(tmp_path):
+@pytest.mark.parametrize("name,value", [(None, None), *sorted(_SHARED_OTHER.items())],
+                         ids=["base", *sorted(_SHARED_OTHER)])
+def test_a_shared_parameter_can_change_whether_a_kernel_emits(tmp_path, name, value):
   from config_harness import emit_kernels_from_config
 
-  def emits(path):
-    (_base, _source, err), = emit_kernels_from_config(path, limit=None, arch=_ARCH,
-                                                      canonical=False)
-    return not err
-
-  assert emits(_CONFIG)
-  refused = [name for name, value in sorted(_SHARED_OTHER.items())
-             if not emits(_with_forks(tmp_path, name + ".yaml", {name: [value]}))]
+  path = _CONFIG if name is None else _with_forks(tmp_path, name + ".yaml", {name: [value]})
+  (_base, _source, err), = emit_kernels_from_config(path, limit=None, arch=_ARCH,
+                                                    canonical=False)
   # The tuned kernel sits at its register budgets, and how C is stored can take it over one,
   # though tier 0 ranks it the same.  That is why a fork that shares a ranking judges each
   # candidate with its own build and emit (`expand.ForkPlan.share`).
-  assert refused == ["StorePriorityOpt"]
+  assert (not err) == (name != "StorePriorityOpt")
 
 
 def test_a_fork_that_shares_a_ranking_keeps_what_its_own_search_would(monkeypatch):
