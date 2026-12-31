@@ -317,6 +317,7 @@ struct Modifier {
         TENSOR,
         GIR_ACTION,
         NO_DS_SPREAD,
+        NO_SGPR_DEDUP,
     };
 
     Modifier(Type type) : type(type) {}
@@ -826,6 +827,9 @@ struct SWaitCntData : public TypedModifier<SWaitCntData> {
     int kmcnt;
     int maxLgkmcnt;
     int maxVmcnt;
+    // The source is a separate counter wait, which does not reset rocISA SGPR
+    // dedup. The same asm opcode can also come from a legacy wait.
+    bool splitCounterWait = false;
 };
 
 struct LabelData : public TypedModifier<LabelData> {
@@ -1207,6 +1211,13 @@ struct NoDsSpreadData : public TypedModifier<NoDsSpreadData> {
     static constexpr Modifier::Type Type = Modifier::Type::NO_DS_SPREAD;
 
     NoDsSpreadData() : TypedModifier<NoDsSpreadData>() {}
+};
+
+/// Keep assignments from a rocISA NoOpt module out of SGPR dedup.
+struct NoSgprDedupData : public TypedModifier<NoSgprDedupData> {
+    static constexpr Modifier::Type Type = Modifier::Type::NO_SGPR_DEDUP;
+
+    NoSgprDedupData() : TypedModifier<NoSgprDedupData>() {}
 };
 
 /// Holds raw (non-owning) pointers to the original instructions grouped into an

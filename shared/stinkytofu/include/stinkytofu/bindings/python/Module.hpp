@@ -141,7 +141,12 @@
     X(GlobalReadDrainLatency, int)                \
     X(DsReadOrder, int)                           \
     X(ArchName, std::string)                      \
-    X(LowerViaLogicalIR, bool)
+    X(HasMFMA, int)                               \
+    X(HasWMMA_V1, int)                            \
+    X(HasWMMA_V3, int)                            \
+    X(HasWMMA_f8f6f4, int)                        \
+    X(LowerViaLogicalIR, bool)                    \
+    X(MxScaleInterleavePlan, std::string)
 
 // Scheduling knobs below default to -1 (= unset), except LockDsReadOrder, EvenSpreadFillers,
 // WaitAluHoldStrictCount, PrefetchLeadWmmas, PrefetchLeadCycles and PrefetchLeadMinStageWmmas,
@@ -157,12 +162,17 @@
 #define MODULE_OPTIONS_WITH_DEFAULTS_LIST(X)                                                       \
     X(LockDsReadOrder, bool, true)                                                                 \
     X(EvenSpreadFillers, bool, true)                                                               \
+    X(DsLoadForRegionValuFirst, int, -1)  /* <0 unset; 0 off; >0 next-stage ds_loads for VALU */   \
+    X(WmmaParentValuLeadWindows, int, 2)  /* VALU feeding a WMMA: earliest window before it */     \
+    X(WmmaParentValuFirst, bool, false)   /* VALU feeding a WMMA outranks ds_loads and fillers */  \
+    X(WmmaHiPrecPhaseHoistXors, int, -1)  /* <0 unset; 0 off; >0 coin 1 XORs moved up per block */ \
     X(WaitAluHoldStrictCount, int, 2)     /* hold s_wait_alu count <= N to next barrier wait */    \
     X(WarGateWmmas, int, -1)              /* WMMA src -> ds_load overwrite gap; -1 = derived */    \
     X(PrefetchLeadWmmas, int, 25)         /* 0 = prefetch issues when ready */                     \
     X(PrefetchLeadCycles, int, 0)         /* > 0: lead in cycles, replaces PrefetchLeadWmmas */    \
     X(PrefetchLeadMinStageWmmas, int, 64) /* shorter stages run with no lead */                    \
-    X(DsSpread, bool, true)               /* even ds_load spread over the WMMAs */                 \
+    X(WmmaDToValuMinSlots, int, 0)        /* > 0: slots from a WMMA to a VALU on its D */          \
+    X(DsSpread, int, -1)                  /* <0 unset; 0 off; >0 even ds_load spread over WMMAs */ \
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
     X(DsCatchUpMode, int, 0)              /* 0 Manual, 1 Auto */                                   \
     X(DsCatchUpPace, int, 2)              /* extra ds_loads per batch when behind the even line */ \
@@ -173,7 +183,9 @@
     X(TensorLoadWmmaSpace, int, -1) /* <0 unset; 0 = off; >0 = WMMA windows of exclusive space */  \
     X(TensorLoadDsLoadGapCycles, int, -1) /* <0 unset; 0 = off; >0 = extra gap cycles */           \
     X(SwInstructionPrefetchEntryWindowBytes, int, 0)                                               \
-    X(VgprMsbUnusedSlotsDontCare, bool, true)
+    X(VgprMsbUnusedSlotsDontCare, bool, true)                                                      \
+    /* Enable SGPR dedup in logical lowering. Direct conversion uses rocISA's pass. */             \
+    X(RemoveDupAssign, bool, true)
 
 namespace stinkytofu {
 /// Module option `DsCatchUpMode`: 0 / Manual, 1 / Auto. A yaml string and `--ds-catch-up-mode`
