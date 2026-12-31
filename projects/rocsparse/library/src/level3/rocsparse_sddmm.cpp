@@ -423,7 +423,7 @@ namespace rocsparse
                  << ", b_type: " << rocsparse::enum_utils::to_string(b_type_)
                  << ", c_type: " << rocsparse::enum_utils::to_string(c_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -911,7 +911,7 @@ namespace rocsparse
                  << ", b_type: " << rocsparse::enum_utils::to_string(b_type_)
                  << ", c_type: " << rocsparse::enum_utils::to_string(c_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -1013,11 +1013,6 @@ try
                        (rocsparse::op_num_cols(trans_B, mat_B) != rocsparse::num_cols(mat_C)),
                        rocsparse_status_invalid_size);
 
-    if(mat_C->nnz == 0)
-    {
-        return rocsparse_status_success;
-    }
-
     rocsparse::sddmm_preprocess_template_t sddmm_preprocess_function;
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::sddmm_preprocess_template_find(&sddmm_preprocess_function,
@@ -1027,6 +1022,11 @@ try
                                                   mat_A->data_type,
                                                   mat_B->data_type,
                                                   mat_C->data_type));
+
+    if(mat_C->nnz == 0)
+    {
+        return rocsparse_status_success;
+    }
 
     RETURN_IF_ROCSPARSE_ERROR(sddmm_preprocess_function(mat_C->format,
                                                         handle,
@@ -1399,7 +1399,7 @@ namespace rocsparse
                  << ", b_type: " << rocsparse::enum_utils::to_string(b_type_)
                  << ", c_type: " << rocsparse::enum_utils::to_string(c_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -1509,11 +1509,6 @@ try
                        (rocsparse::op_num_cols(trans_B, mat_B) != rocsparse::num_cols(mat_C)),
                        rocsparse_status_invalid_size);
 
-    if(mat_C->nnz == 0)
-    {
-        return rocsparse_status_success;
-    }
-
     rocsparse::sddmm_template_t sddmm_function;
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::sddmm_template_find(&sddmm_function,
@@ -1523,6 +1518,11 @@ try
                                        mat_A->data_type,
                                        mat_B->data_type,
                                        mat_C->data_type));
+
+    if(mat_C->nnz == 0)
+    {
+        return rocsparse_status_success;
+    }
 
     RETURN_IF_ROCSPARSE_ERROR(sddmm_function(mat_C->format,
                                              handle,

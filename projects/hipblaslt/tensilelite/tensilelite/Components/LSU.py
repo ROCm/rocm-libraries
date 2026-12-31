@@ -24,13 +24,14 @@ from rocisa.code import Module, Label, RegSet
 from rocisa.container import DSModifiers, ContinuousRegister
 from rocisa.instruction import DSLoadB128, DSLoadB32, DSLoadB64, DSStoreB128, \
     DSStoreB32, DSStoreB64, SAndB32, SCBranchSCC0, SCmpEQU32, SMovB32, SNop, SWaitCnt, \
-    VAddF32, VAddI32, VAddU32, VAndB32, VLShiftLeftAddU32, VMovB32, VMulLOU32, VAddF64
+    VAddF32, VAddI32, VAddU32, VAndB32, VLShiftLeftAddU32, VLShiftRightB32, VMovB32, VMulLOU32, VXorB32, VAddF64
 from rocisa.functions import vectorStaticDivide
 from copy import deepcopy
 from ..Common import log2, ceilDivide, DataDirection
 from ..Component import Component
 from ..ExecutionPolicy import isPersistent
 from ..KernelWriterModules import *
+from ..SolutionStructs.segment_interleave import SEG
 from ..AsmStoreState import StoreState, VectorDataTypes
 #import abc
 
@@ -196,6 +197,29 @@ class LSUOn(LSU):
             elapsed += waitStates + 1
         return schedule
 
+    @staticmethod
+    def ldsLayout(isa, dataPerWave, numWaves, lsu, ldsNumBytes, ldsOffset=0):
+        """Return (mode, waveStride, ldsStride) for the LocalSplitU reduction scratch.
+
+        On gfx1250, LDS has 64 KiB segments and two read ports (even vs odd waves). When the
+        entire reduction scratch fits in a single 64 KiB segment, both ports collide in segment 0.
+        If the kernel already allocates enough LDS to place the odd-port waves in segment 1, we
+        separate the two ports:
+          - "wave": numWaves == 2 (port == wave_id). wave_id 0 uses seg0, wave_id 1 uses seg1.
+          - "lsu4": numWaves == 1 and lsu == 4 (port == lsu_id & 1). The piece that writer w stores
+            for reader d goes to segment (w ^ d) & 1, so both ports use different segments at every
+            store and load step while each reader still loads, and sums, writers 0, 1, 2, 3 in order.
+          - "default": lsu_id outer, wave_id inner (used when scratch already spans >1 segment or
+            when separating would exceed ldsNumBytes).
+        """
+        totalBytes = dataPerWave * numWaves * lsu
+        if tuple(isa) == (12, 5, 0) and ldsOffset == 0 and totalBytes <= SEG:
+            if numWaves == 2 and SEG + dataPerWave * lsu <= ldsNumBytes:
+                return "wave", SEG, dataPerWave
+            if numWaves == 1 and lsu == 4 and SEG + 2 * dataPerWave <= ldsNumBytes:
+                return "lsu4", dataPerWave, dataPerWave
+        return "default", dataPerWave, dataPerWave * numWaves
+
     ##############################################################################
     # LocalSplitU: Local Write, Read, and Reduction
     ##############################################################################
@@ -301,7 +325,9 @@ class LSUOn(LSU):
             assert numAccVgpr > 0,"startLSUaccIdxSet=%u,endLSUaccIdxSet=%u,numAccIdx=%u"%(startLSUaccIdxSet,endLSUaccIdxSet,numAccIdx)
 
             dataPerWave = numAccVgpr * kernel["WavefrontSize"] * 4
-            ldsStride   = dataPerWave * numWaves
+            ldsMode, waveStride, ldsStride = self.ldsLayout(
+                kernel["ISA"], dataPerWave, numWaves, kernel["LocalSplitU"],
+                kernel["LdsNumBytes"], ldsOffsetLSU)
             # Prepare Write/Read instruction info
             if bytesPerVector % 16 == 0:
                 DSStoreBX    = DSStoreB128
@@ -321,27 +347,43 @@ class LSUOn(LSU):
 
             regsPerVector = self.LSUfullVws[0] * regsPerElem
             maxOffset = (kernel["LocalSplitU"] -1) * ldsStride + ((numVgprPerLSU // regsPerVector -1) * numInstPerVW + (numInstPerVW -1)) * regsPerStore * (bpr * kernel["WavefrontSize"])
-            numAddr = maxOffset // maxLDSConstOffset + 1
+            numAddr = 2 if ldsMode == "lsu4" else (maxOffset // maxLDSConstOffset + 1)
             numStorePerLSU  = numVgprPerLSU // regsPerStore
             numStores       = kernel["LocalSplitU"] * numStorePerLSU
             storeBufs, addr = self.checkOutLocalWriteVgprs(writer, regsPerStore, numAddr, \
                                                 min(self.maxLocalWriteVgprs // regsPerStore, numStores))
             with writer.allocTmpSgpr(1, tag="LSUOn_writeReadReduction_tmpSgprInfo") as tmpSgprInfo:
                 tmpSgpr = tmpSgprInfo.idx
-                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(dataPerWave), \
-                    comment="dataPerWave (%d)"%dataPerWave))
+                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(waveStride), \
+                    comment="waveStride (%d)"%waveStride))
                 module.add(VAndB32(vgpr(addr), hex(kernel["WavefrontSize"]-1), vgpr("Serial"), \
                     comment="initial addr"))
                 module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(wave_id), \
-                    comment="tmp = waveId * dataPerWave"))
+                    comment="tmp = waveId * waveStride"))
                 module.add(VLShiftLeftAddU32(dst=vgpr(addr), shiftHex=log2(regsPerStore * bpr), src0=vgpr(addr), src1=vgpr(tmpVgpr), \
                     comment="addr = initial addr + tmp"))
-                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(ldsStride), \
-                    comment="ldsStride = waveNum * dataPerWave (%d)"%ldsStride))
-                module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(lsu_id), \
-                    comment="tmp = (waveNum * dataPerWave) * lsu_id"))
-                module.add(VAddU32(vgpr(addr), vgpr(tmpVgpr), vgpr(addr), \
-                    comment="addr += tmp"))
+                if ldsMode == "lsu4":
+                    module.add(VLShiftRightB32(dst=vgpr(tmpVgpr), shiftHex=1, src=vgpr(lsu_id), \
+                        comment="lsu_id >> 1"))
+                    module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(dataPerWave), \
+                        comment="dataPerWave (%d)"%dataPerWave))
+                    module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(tmpVgpr), \
+                        comment="tmp = (lsu_id >> 1) * dataPerWave"))
+                    module.add(VAddU32(vgpr(addr), vgpr(tmpVgpr), vgpr(addr), \
+                        comment="addr += tmp"))
+                    module.add(VAndB32(vgpr(tmpVgpr), 1, vgpr(lsu_id), \
+                        comment="lsu_id & 1"))
+                    module.add(VLShiftLeftAddU32(dst=vgpr(addr), shiftHex=log2(SEG), src0=vgpr(tmpVgpr), src1=vgpr(addr), \
+                        comment="addr+0 += (lsu_id & 1) * 64K, for even readers"))
+                    module.add(VXorB32(dst=vgpr(addr+1), src0=hex(SEG), src1=vgpr(addr), \
+                        comment="addr+1 = addr+0 ^ 64K, for odd readers"))
+                else:
+                    module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(ldsStride), \
+                        comment="ldsStride (%d)"%ldsStride))
+                    module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(lsu_id), \
+                        comment="tmp = ldsStride * lsu_id"))
+                    module.add(VAddU32(vgpr(addr), vgpr(tmpVgpr), vgpr(addr), \
+                        comment="addr += tmp"))
                 if ldsOffsetLSU:
                     module.add(VAddU32(vgpr(addr), hex(ldsOffsetLSU), vgpr(addr), \
                         comment="addr += LdsOffsetLSU (scratch after PAP banks)"))
@@ -368,7 +410,8 @@ class LSUOn(LSU):
                     continue
                 if waitStates > 0:
                     module.add(SNop(waitState=waitStates-1, comment="2 wait states required before reading vgpr"))
-                module.add(DSStoreBX(dstAddr=vgpr(addr), src=vgpr(buf, regsPerStore), \
+                storeAddr = addr + ((dstIdx // numStorePerLSU) & 1) if ldsMode == "lsu4" else addr
+                module.add(DSStoreBX(dstAddr=vgpr(storeAddr), src=vgpr(buf, regsPerStore), \
                         ds=DSModifiers(offset=(dstIdx * regsPerStore * (bpr * kernel["WavefrontSize"]))), \
                         comment="arch[%d]"%dstIdx))
 
@@ -392,8 +435,8 @@ class LSUOn(LSU):
                 tmpSgpr = tmpSgprInfo.idx
                 module.add(VAndB32(vgpr(addr), hex(kernel["WavefrontSize"]-1), vgpr("Serial"), \
                     comment="initial addr"))
-                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(dataPerWave), \
-                    comment="wave offset (%d)"%dataPerWave))
+                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(waveStride), \
+                    comment="wave offset (%d)"%waveStride))
                 module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(wave_id), \
                     comment="wave offset = wave_id * wave offset"))
                 module.add(VLShiftLeftAddU32(dst=vgpr(addr), shiftHex=log2(regsPerStore * bpr), src0=vgpr(addr), src1=vgpr(tmpVgpr), \
@@ -407,9 +450,17 @@ class LSUOn(LSU):
                 if ldsOffsetLSU:
                     module.add(VAddU32(dst=vgpr(addr), src0=hex(ldsOffsetLSU), src1=vgpr(addr), \
                         comment="addr += LdsOffsetLSU (scratch after PAP banks)"))
-                for i in range(1,numAddr):
-                    module.add(VAddU32(vgpr(addr+i), maxLDSConstOffset*i, vgpr(addr), \
-                    comment="addr += maxLDSConstOffset*%u"%(i)))
+                if ldsMode == "lsu4":
+                    module.add(VAndB32(vgpr(tmpVgpr), 1, vgpr(lsu_id), \
+                        comment="lsu_id & 1"))
+                    module.add(VLShiftLeftAddU32(dst=vgpr(addr), shiftHex=log2(SEG), src0=vgpr(tmpVgpr), src1=vgpr(addr), \
+                        comment="addr+0 = base + (lsu_id & 1) * 64K"))
+                    module.add(VXorB32(dst=vgpr(addr+1), src0=hex(SEG), src1=vgpr(addr), \
+                        comment="addr+1 = addr+0 ^ 64K"))
+                else:
+                    for i in range(1,numAddr):
+                        module.add(VAddU32(vgpr(addr+i), maxLDSConstOffset*i, vgpr(addr), \
+                        comment="addr += maxLDSConstOffset*%u"%(i)))
 
             module.add(SWaitCnt(dscnt=0, comment="wait for all writes"))
             module.add(writer._syncThreads(kernel, "post-lsu local write"))
@@ -423,10 +474,15 @@ class LSUOn(LSU):
                 for v in range(numInstPerVW):
                     for r in range(0, kernel["LocalSplitU"]):
                         regIdx = (i * numInstPerVW + v) * regsPerStore
-                        offset = r * ldsStride + regIdx * (bpr * kernel["WavefrontSize"])
-                        num = offset // maxLDSConstOffset
-                        offset -= num * maxLDSConstOffset
-                        srcvgpr = vgpr(addr+num)
+                        if ldsMode == "lsu4":
+                            num = r & 1
+                            offset = (r >> 1) * dataPerWave + regIdx * (bpr * kernel["WavefrontSize"])
+                            srcvgpr = vgpr(addr+num)
+                        else:
+                            offset = r * ldsStride + regIdx * (bpr * kernel["WavefrontSize"])
+                            num = offset // maxLDSConstOffset
+                            offset -= num * maxLDSConstOffset
+                            srcvgpr = vgpr(addr+num)
                         if r == 0:
                             vgprStr = "LsuReduction+%u"%(localReadVgprIdx)
                         else:

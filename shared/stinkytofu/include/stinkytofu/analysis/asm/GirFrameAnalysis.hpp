@@ -347,6 +347,23 @@ STINKYTOFU_EXPORT GirPlanFenceCoverage buildGirPlanFenceCoverage(
     const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
     const std::function<bool(const StinkyInstruction&)>& alsoFences = {});
 
+/// `buildGirPlanFenceCoverage` for a plan that changes a few marks at a time. A hazard's walk
+/// reads only the marks in the blocks it enters, so its cover stands until one of those changes.
+/// The IR, \p frames and \p hazards must not change while this object is alive.
+class STINKYTOFU_EXPORT GirPlanFenceCoverageCache {
+   public:
+    GirPlanFenceCoverageCache(const GirFrameAnalysis::Result& frames,
+                              const GirFrameHazardAnalysis::Result& hazards);
+    ~GirPlanFenceCoverageCache();
+
+    /// Coverage with exactly \p marked standing as extra fences. Valid until the next call.
+    const GirPlanFenceCoverage& update(const std::set<const StinkyInstruction*>& marked);
+
+   private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
 /// One logical WAR path's local realizations around a split fence. Classification belongs to GIR
 /// analysis; the Asm DAG only filters these lists to its current region and applies the edges.
 struct GirFenceWindowPath {

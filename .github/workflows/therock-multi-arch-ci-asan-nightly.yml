@@ -45,7 +45,7 @@ jobs:
       actions: read
       id-token: write
     # Keep this ref and `ref:` below on the same TheRock commit.
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@bce82c3babea62217cab433b53aabdf74aa02e33 # 2026-12-29
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@0507aafda8508d79a019668f806bf2274ffab7f8 # 2026-12-31
     with:
       build_variant: "asan-debug"
       # Families with an asan-debug variant and an ASAN sandbox runner
@@ -55,7 +55,7 @@ jobs:
       # Must be a quoted string.
       run_rocm_tests: "true"
       repository: ROCm/TheRock
-      ref: bce82c3babea62217cab433b53aabdf74aa02e33 # 2026-12-29
+      ref: 0507aafda8508d79a019668f806bf2274ffab7f8 # 2026-12-31
       # event_name tells TheRock this is a schedule/workflow_dispatch run with no
       # meaningful diff, so it always runs CI. Without it, TheRock falls back to
       # `git diff HEAD^` against a depth-1 checkout, which fails.
