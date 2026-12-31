@@ -639,6 +639,8 @@ namespace rocsparse
         const rocsparse_spmv_alg  alg       = spmv_descr->get_alg();
 
         RETURN_IF_ROCSPARSE_ERROR((rocsparse::check_spmv_alg(format, alg)));
+        RETURN_IF_ROCSPARSE_ERROR(
+            (rocsparse::spmv_check_types(mat, x, y, spmv_descr->get_compute_datatype())));
 
         // Pass gamma dnvec and dnvec descriptors for z vectors only if enabled
         const int64_t num_extra
@@ -1149,6 +1151,10 @@ try
         case rocsparse_v2_spmv_stage_compute:
         case rocsparse_v2_spmv_stage_analysis:
         {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::check_spmv_alg(mat->format, descr->get_alg()));
+            RETURN_IF_ROCSPARSE_ERROR(
+                rocsparse::spmv_check_types(mat, x, y, descr->get_compute_datatype()));
+
             buffer_size_in_bytes[0] = 0;
             return rocsparse_status_success;
             // LCOV_EXCL_START
