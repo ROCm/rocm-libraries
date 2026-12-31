@@ -44,6 +44,25 @@ Definitions:
   - &double_buffered_size_range
     - { M:  2560, N:  2560, lda:  2570, stride_a:  6579200 }
 
+  # sger on gfx1151: m >= 32768 with n * batch_count <= 8 takes rocblas_sger_gfx942_kernel
+  - &sger_few_long_columns_size_range
+    - { M: 32767, N: 8, lda: 32767, stride_a: 262136 } # one row below the threshold
+    - { M: 32768, N: 1, lda: 32768, stride_a:  32768 }
+    - { M: 32768, N: 8, lda: 32780, stride_a: 262240 } # lda > m
+    - { M: 32769, N: 8, lda: 32769, stride_a: 262152 } # odd m, lda == m
+    - { M: 33279, N: 2, lda: 33279, stride_a:  66558 } # m % 512 == 511, lda == m
+    - { M: 33279, N: 9, lda: 33290, stride_a: 299610 } # one column above the limit
+
+  - &sger_few_long_columns_batched_size_range
+    - { M: 32768, N: 1, lda: 32768, stride_a:  32768 }
+    - { M: 32769, N: 2, lda: 32769, stride_a:  65538 } # odd m, lda == m
+    - { M: 33279, N: 3, lda: 33290, stride_a: 100000 } # lda > m, stride_a > lda * n
+
+  - &incx_incy_range_few_long_columns
+    - { incx:   1, incy:   1}
+    - { incx:  -1, incy:  -1}
+    - { incx:   2, incy:  -1}
+
   - &incx_incy_range
     - { incx:   1, incy:   1}
     - { incx:  -1, incy:  -1}
@@ -169,6 +188,14 @@ Tests:
   incx_incy: *incx_incy_range
   alpha: [ -0.5 ]
 
+- name: ger_few_long_columns
+  category: pre_checkin
+  function: ger
+  precision: *single_precision
+  matrix_size: *sger_few_long_columns_size_range
+  incx_incy: *incx_incy_range
+  alpha: [ 2.0 ]
+
 - name: ger_large
   category: nightly
   function: ger
@@ -214,6 +241,15 @@ Tests:
   incx_incy: *incx_incy_range_small
   alpha: [ 2.0, 0.0 ]
   batch_count: [ 1, 10 ]
+
+- name: ger_batched_few_long_columns
+  category: pre_checkin
+  function: ger_batched
+  precision: *single_precision
+  matrix_size: *sger_few_long_columns_batched_size_range
+  incx_incy: *incx_incy_range_few_long_columns
+  alpha: [ 2.0 ]
+  batch_count: [ 1, 3, 4 ]
 
 - name: ger_batched_large
   category: nightly
@@ -299,6 +335,16 @@ Tests:
   alpha: [ 2.0 ]
   stride_scale: [ 1 ]
   batch_count: [ 5 ]
+
+- name: ger_strided_batched_few_long_columns
+  category: pre_checkin
+  function: ger_strided_batched
+  precision: *single_precision
+  matrix_size: *sger_few_long_columns_batched_size_range
+  incx_incy: *incx_incy_range_few_long_columns
+  alpha: [ -0.5 ]
+  stride_scale: [ 1, 2 ]
+  batch_count: [ 1, 3, 4 ]
 
 - name: ger_strided_batched_large
   category: nightly
@@ -388,6 +434,23 @@ Tests:
   alpha: [ 2.0 ]
   stride_scale: [ 1 ]
   batch_count: [ 3 ]
+  alpha_beta_stride: true
+  stride_c: 2 # alpha stride
+  pointer_mode_host: false
+
+# per-batch alpha on both sides of n * batch_count <= 8
+- name: ger_stride_alpha_few_long_columns
+  category: pre_checkin
+  function:
+    - ger_batched
+    - ger_strided_batched
+  precision: *single_precision
+  matrix_size:
+    - { M: 32769, N: 2, lda: 32769, stride_a: 65538 }
+  incx_incy: *incx_incy_range_small
+  alpha: [ 2.0 ]
+  stride_scale: [ 1 ]
+  batch_count: [ 4, 5 ]
   alpha_beta_stride: true
   stride_c: 2 # alpha stride
   pointer_mode_host: false
