@@ -2774,6 +2774,7 @@ struct DirectCase
     int lse_head_pad        = 0;
     float scale_s           = -1.f; // negative: 1/sqrt(hdim_q)
     std::vector<float> sink;        // one logit per query head; empty for none
+    std::vector<float> v_descales;  // the V descale values in turn; empty: random powers of two
 };
 
 struct DirectResult
@@ -2814,6 +2815,8 @@ DirectResult RunDirect(const DirectCase& c)
     // The V descale must be a power of two.
     for(auto& x : v_val)
         x = std::ldexp(1.f, static_cast<int>(gen() % 3) - 1);
+    for(std::size_t i = 0; !c.v_descales.empty() && i < v_val.size(); ++i)
+        v_val[i] = c.v_descales[i % nbval % c.v_descales.size()];
     std::vector<float> q_ds(b * h * nbq), k_ds(b * hk * nbk), v_ds(b * hk * nbk);
     const int bq = c.bss_q > 0 ? c.bss_q : 128;
     for(int bh = 0; bh < b * h; ++bh)
@@ -3206,6 +3209,11 @@ TEST_P(QuantScaleZeroScale, DataTypeConfig)
     const auto zero = RunDirect(c);
     c.scale_s       = 1e-12f;
     const auto tiny = RunDirect(c);
+    if(zero.rc < 0 && !BuildHasFp8Scale(qscale == quant_scale_enum::perhead      ? "ph"
+                                        : qscale == quant_scale_enum::blockscale ? "bs"
+                                                                                 : "n",
+                                        c.hdim_q))
+        GTEST_SKIP() << "This build has no instance of this scale at the head dim";
     ASSERT_GE(zero.rc, 0) << zero.kernel;
     ExpectFp8Pipeline(c.hdim_q, zero.kernel, true);
     EXPECT_EQ(zero.kernel, tiny.kernel);
@@ -3214,6 +3222,49 @@ TEST_P(QuantScaleZeroScale, DataTypeConfig)
         << "O[0] " << zero.o[0] << " vs " << tiny.o[0] << ", max_abs_diff " << max_abs << ": "
         << zero.kernel;
     EXPECT_TRUE(std::any_of(zero.o.begin(), zero.o.end(), [](float x) { return x != 0.f; }));
+}
+
+// V blocks of a descale next to nothing (a quantizer's floor for a block of zeros) between blocks
+// of a large one add nothing, like the ones of a zero descale.
+class QuantScaleTinyVDescale
+    : public TestWithParam<
+          std::tuple<std::tuple<int, int>, std::tuple<int, int, int, int>, int, float>>
+{
+};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(QuantScaleTinyVDescale);
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         QuantScaleTinyVDescale,
+                         Combine(ValuesIn(kDirectHdims),
+                                 // batch, nhead, nhead_k, seqlen_q
+                                 Values(std::tuple{2, 2, 1, 200}, // tiled
+                                        std::tuple{2, 8, 2, 1},   // one-wavefront
+                                        std::tuple{1, 16, 2, 8}), // merged-GQA
+                                 Values(32, 128),                 // block_scale_size_kv
+                                 Values(std::numeric_limits<float>::min(),
+                                        std::numeric_limits<float>::denorm_min())));
+
+TEST_P(QuantScaleTinyVDescale, DataTypeConfig)
+{
+    if(!ck_tile::is_gfx125_supported())
+        GTEST_SKIP() << "qr_tdm_fp8_sched is gfx125x only";
+    auto [hdims, dims, bss_kv, tiny] = GetParam();
+    DirectCase c;
+    std::tie(c.hdim_q, c.hdim_v) = hdims;
+    SKIP_IF_HDIM_NOT_BUILT(c.hdim_q);
+    std::tie(c.batch, c.nhead, c.nhead_k, c.seqlen_q) = dims;
+    c.bss_kv = c.bss_kv_value = bss_kv;
+    c.v_descales              = {1024.f, 0.f};
+    const auto zero           = RunDirect(c);
+    c.v_descales              = {1024.f, tiny};
+    const auto floor          = RunDirect(c);
+    if(zero.rc < 0 && !BuildHasFp8Scale("bs", c.hdim_q))
+        GTEST_SKIP() << "This build has no block-scale instance at this head dim";
+    ASSERT_GE(zero.rc, 0) << zero.kernel;
+    ExpectFp8Pipeline(c.hdim_q, zero.kernel, true);
+    EXPECT_EQ(zero.kernel, floor.kernel);
+    EXPECT_TRUE(std::any_of(zero.o.begin(), zero.o.end(), [](float x) { return x != 0.f; }));
+    EXPECT_TRUE(SameBits(zero.o, floor.o)) << "O[0] " << zero.o[0] << " vs " << floor.o[0];
 }
 
 // MX dispatch on zero data: unfoldable Q scale strides and group mode without V scale starts.
