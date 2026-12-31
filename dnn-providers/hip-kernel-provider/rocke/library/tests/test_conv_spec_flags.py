@@ -161,7 +161,15 @@ _CPP_CASES = [
         ("DirectConvSpec", DirectConvSpec),
         ("WgradConvSpec", WgradConvSpec),
     )
-    for flag in ("chiplet_swizzle", "xcd_tiles", "prefetch_global_regs", "two_stage")
+    for flag in (
+        "chiplet_swizzle",
+        "xcd_tiles",
+        "prefetch_global_regs",
+        "two_stage",
+        "uniform_k_decode",
+        "lds_swizzle",
+        "group_fast_raster",
+    )
     if flag in annotated_bool_fields(cls)[0]
 ]
 
@@ -172,6 +180,15 @@ _CPP_CASES = [
 def test_the_cpp_binding_refuses_a_flag_that_is_not_a_bool(owner, flag, value):
     with pytest.raises(ValueError, match=rf"{owner} failed - {flag}=.*expected a bool"):
         _CPP_READERS[owner]({flag: value})
+
+
+@pytest.mark.skipif(_ENGINE is None, reason="rocke_library_engine is not built")
+@pytest.mark.parametrize("value", [True, False, 1.0, "1"], ids=str)
+def test_the_cpp_binding_refuses_a_regt_prefetch_that_is_not_an_int(value):
+    """regt_prefetch is read like out_nchw: exactly an int (True would build
+    an rtp1 kernel Python refuses)."""
+    with pytest.raises(TypeError, match=r"regt_prefetch must be an int"):
+        _CPP_READERS["ImplicitGemmConvSpec"]({"regt_prefetch": value})
 
 
 def test_the_flex_xcd_takes_its_int_forms():

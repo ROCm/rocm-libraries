@@ -624,7 +624,7 @@ def _spec_raw(idx: int):
         return _patch_spec(idx)
     if 110 <= idx <= 120:
         return _out_nchw_spec(idx)
-    if idx in _RDNA4_CFGS:
+    if idx in _RDNA4_CFGS or idx in _RDNA4_SPLIT_CFGS:
         return _rdna4_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1191,12 +1191,85 @@ def _out_nchw_spec(idx: int):
 # conv_implicit_gemm_emit.c.
 #   121: tile_k 128 (the RDNA4 tile_k axis), fp16
 #   122: config 121 in bf16
+#   123: uniform_k_decode, fp16
+#   124: uniform_k_decode, bf16, grouped (2 groups of cpg 64)
+#   125: uniform_k_decode with split_k=2 on the RDNA4 base: the decode starts
+#       at the slice's k_lo and ends at its k_hi
+#   126: uniform_k_decode on a pointwise (1x1, stride 1, pad 0) problem: rejected
+#       by both engines
+#   127: regt_prefetch 1, fp16
+#   128: regt_prefetch 1 over uniform_k_decode, bf16
+#   129: regt_prefetch 1, grouped, fp16 (the masked group-based descriptors)
+#   130: regt_prefetch 1 on gfx1250 (config 41 unsplit): rejected by both
+#       engines (gfx12 RDNA only)
+#   131: lds_swizzle, fp16
+#   132: lds_swizzle at tile_k 64, bf16
+#   133: lds_swizzle + regt_prefetch 1 + uniform_k_decode on a 128x64 tile, fp16
+#   134: lds_swizzle, grouped, fp16 (the swizzle over the group-offset tiles)
+#  135: lds_swizzle with lds_k_pad=0: rejected by both engines
+#  136: lds_swizzle + regt_prefetch 1 + uniform_k_decode at tile_k 128, fp16
+#  137: group_fast_raster, grouped, fp16 (the group on y, the M tile on z)
+#  138: group_fast_raster + uniform_k_decode + lds_swizzle + regt_prefetch 1,
+#       grouped, bf16
+#  139: group_fast_raster on an ungrouped problem: rejected by both engines
+#       (no group axis to move)
+#  140: group_fast_raster on the gfx1250 split-K binary (config 41): rejected by
+#       both engines
 _RDNA4 = dict(N=2, Hi=14, Wi=14, C=64, K=128, fy=3, fx=3, pH=1, pW=1)
+_RDNA4_GROUPED = dict(N=1, Hi=10, Wi=10, C=128, K=128, fy=3, fx=3, pH=1, pW=1, groups=2)
 _BF16 = ConvDataSpec("bf16", "bf16", "bf16")
 _RDNA4_CFGS = {
     121: (_RDNA4, dict(tile_k=128), "gfx1201"),
     122: (_RDNA4, dict(tile_k=128, data=_BF16), "gfx1201"),
+    123: (_RDNA4, dict(uniform_k_decode=True), "gfx1201"),
+    124: (_RDNA4_GROUPED, dict(uniform_k_decode=True, data=_BF16), "gfx1201"),
+    125: (_RDNA4, dict(uniform_k_decode=True, split_k=2), "gfx1201"),
+    126: (
+        dict(_RDNA4, fy=1, fx=1, pH=0, pW=0),
+        dict(uniform_k_decode=True),
+        "gfx1201",
+    ),
+    127: (_RDNA4, dict(regt_prefetch=1), "gfx1201"),
+    128: (_RDNA4, dict(regt_prefetch=1, uniform_k_decode=True, data=_BF16), "gfx1201"),
+    129: (_RDNA4_GROUPED, dict(regt_prefetch=1), "gfx1201"),
+    131: (_RDNA4, dict(lds_swizzle=True), "gfx1201"),
+    132: (_RDNA4, dict(lds_swizzle=True, tile_k=64, data=_BF16), "gfx1201"),
+    133: (
+        _RDNA4,
+        dict(
+            tile_m=128,
+            lds_swizzle=True,
+            regt_prefetch=1,
+            uniform_k_decode=True,
+        ),
+        "gfx1201",
+    ),
+    134: (_RDNA4_GROUPED, dict(lds_swizzle=True), "gfx1201"),
+    135: (_RDNA4, dict(lds_swizzle=True, lds_k_pad=0), "gfx1201"),
+    136: (
+        _RDNA4,
+        dict(tile_k=128, lds_swizzle=True, regt_prefetch=1, uniform_k_decode=True),
+        "gfx1201",
+    ),
+    137: (_RDNA4_GROUPED, dict(group_fast_raster=True), "gfx1201"),
+    138: (
+        _RDNA4_GROUPED,
+        dict(
+            group_fast_raster=True,
+            uniform_k_decode=True,
+            lds_swizzle=True,
+            regt_prefetch=1,
+            data=_BF16,
+        ),
+        "gfx1201",
+    ),
+    139: (_RDNA4, dict(group_fast_raster=True), "gfx1201"),
 }
+
+
+# Rejected configs built on the gfx1250 split-K binary (config 41) rather than
+# on the RDNA4 base: the gfx12-RDNA-only knobs refuse a gfx1250 target.
+_RDNA4_SPLIT_CFGS = (130, 140)
 
 
 def _rdna4_spec(idx: int):
@@ -1213,6 +1286,12 @@ def _rdna4_spec(idx: int):
         pipeline="mem",
         epilogue="cshuffle",
     )
+    if idx == 130:
+        spec, arch = _split_k_spec(41)
+        return replace(spec, split_k=1, regt_prefetch=1), arch
+    if idx == 140:
+        spec, arch = _split_k_spec(41)
+        return replace(spec, group_fast_raster=True), arch
     prob, kw, arch = _RDNA4_CFGS[idx]
     return ImplicitGemmConvSpec(problem=_cp(**prob), **dict(base, **kw)), arch
 

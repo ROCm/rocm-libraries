@@ -1724,6 +1724,12 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _OTHER_RUNNERS,
+        "its device cases need gfx1200 or gfx1201, which no pull-request runner has",
+        _LIBRARY,
+        "library/tests/test_conv_fwd_group_fast_raster_gpu.py",
+    ),
+    *_waiting(
+        _OTHER_RUNNERS,
         "its case follows a change of the current device, which needs two GPUs",
         _PLATFORM,
         "platform/tests/support/test_gpu.py",

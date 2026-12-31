@@ -195,6 +195,18 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
      * would name the kernel onchwTrue. */
     if(d.contains("out_nchw"))
         s.out_nchw = rocke_bind::read_int("out_nchw", d["out_nchw"]);
+    /* The uniform-decode K loop. */
+    s.uniform_k_decode
+        = dict_spec_flag(d, "ImplicitGemmConvSpec", "uniform_k_decode", s.uniform_k_decode);
+    /* The register-prefetch K loop mode: exactly an int, as
+     * ImplicitGemmConvSpec.__post_init__ takes it (True is refused). */
+    if(d.contains("regt_prefetch"))
+        s.regt_prefetch = rocke_bind::read_int("regt_prefetch", d["regt_prefetch"]);
+    /* The XOR-swizzled unpadded A/B LDS tiles. */
+    s.lds_swizzle = dict_spec_flag(d, "ImplicitGemmConvSpec", "lds_swizzle", s.lds_swizzle);
+    /* The group-fast launch raster (group on y, M tile on z). */
+    s.group_fast_raster
+        = dict_spec_flag(d, "ImplicitGemmConvSpec", "group_fast_raster", s.group_fast_raster);
     /* The wavelet load-wave count sizes the launch block and the load-wave
      * loaders; dropped, a non-default count builds a different kernel. */
     s.num_load_waves = dict_int(d, "num_load_waves", s.num_load_waves);

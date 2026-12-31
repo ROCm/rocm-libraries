@@ -393,6 +393,9 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         del fields["dy_halo_setprio"], fields["dy_halo_kouter_pad"]
         del fields["split_k_cluster"]  # cluster split-K forward, off
         del fields["out_nchw"]  # fwd/dgrad NCHW output store, off
+        # The forward RDNA4 knobs, off.
+        del fields["regt_prefetch"]
+        del fields["lds_swizzle"], fields["group_fast_raster"]
         del fields["streamk"], fields["streamk_reduction"]  # stream-K, off
         # The RDNA4 wgrad knobs, off (regt_prefetch is shared with the
         # forward conv).

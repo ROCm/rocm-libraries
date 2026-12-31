@@ -1154,6 +1154,13 @@ static void rdna4_bf16(rocke_implicit_gemm_conv_spec_t* spec)
     spec->dtype_d = "bf16";
 }
 
+/* Mirrors _RDNA4_GROUPED in conv_implicit_gemm_emit.py. */
+static void rdna4_grouped(rocke_implicit_gemm_conv_spec_t* spec)
+{
+    spec->problem = rocke_conv_problem_make(1, 10, 10, 128, 128, 3, 3, 1, 1, 1, 1, 1, 1);
+    spec->problem.groups = 2;
+}
+
 static int make_cfg_rdna4(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
 {
     rdna4_base(spec, arch);
@@ -1165,6 +1172,89 @@ static int make_cfg_rdna4(int idx, rocke_implicit_gemm_conv_spec_t* spec, const 
     case 122:
         spec->tile_k = 128;
         rdna4_bf16(spec);
+        return 0;
+    case 123: /* uniform_k_decode */
+        spec->uniform_k_decode = true;
+        return 0;
+    case 124:
+        rdna4_grouped(spec);
+        spec->uniform_k_decode = true;
+        rdna4_bf16(spec);
+        return 0;
+    case 125: /* split_k=2 */
+        spec->uniform_k_decode = true;
+        spec->split_k = 2;
+        return 0;
+    case 126: /* pointwise: rejected */
+        spec->problem = rocke_conv_problem_make(2, 14, 14, 64, 128, 1, 1, 1, 1, 0, 0, 1, 1);
+        spec->uniform_k_decode = true;
+        return 0;
+    case 127: /* regt_prefetch */
+        spec->regt_prefetch = 1;
+        return 0;
+    case 128:
+        spec->regt_prefetch = 1;
+        spec->uniform_k_decode = true;
+        rdna4_bf16(spec);
+        return 0;
+    case 129:
+        rdna4_grouped(spec);
+        spec->regt_prefetch = 1;
+        return 0;
+    case 130: /* gfx1250: rejected */
+        if(make_cfg_split_k(41, spec, arch) != 0)
+            return -1;
+        spec->split_k = 1;
+        spec->regt_prefetch = 1;
+        return 0;
+    case 131: /* lds_swizzle */
+        spec->lds_swizzle = true;
+        return 0;
+    case 132:
+        spec->lds_swizzle = true;
+        spec->tile_k = 64;
+        rdna4_bf16(spec);
+        return 0;
+    case 133:
+        spec->tile_m = 128;
+        spec->lds_swizzle = true;
+        spec->regt_prefetch = 1;
+        spec->uniform_k_decode = true;
+        return 0;
+    case 134: /* grouped */
+        rdna4_grouped(spec);
+        spec->lds_swizzle = true;
+        return 0;
+    case 135: /* lds_k_pad: rejected */
+        spec->lds_swizzle = true;
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 0;
+        return 0;
+    case 136:
+        spec->tile_k = 128;
+        spec->lds_swizzle = true;
+        spec->regt_prefetch = 1;
+        spec->uniform_k_decode = true;
+        return 0;
+    case 137: /* group_fast_raster */
+        rdna4_grouped(spec);
+        spec->group_fast_raster = true;
+        return 0;
+    case 138:
+        rdna4_grouped(spec);
+        spec->group_fast_raster = true;
+        spec->uniform_k_decode = true;
+        spec->lds_swizzle = true;
+        spec->regt_prefetch = 1;
+        rdna4_bf16(spec);
+        return 0;
+    case 139: /* ungrouped: rejected */
+        spec->group_fast_raster = true;
+        return 0;
+    case 140: /* split-K: rejected */
+        if(make_cfg_split_k(41, spec, arch) != 0)
+            return -1;
+        spec->group_fast_raster = true;
         return 0;
     default:
         return -1;

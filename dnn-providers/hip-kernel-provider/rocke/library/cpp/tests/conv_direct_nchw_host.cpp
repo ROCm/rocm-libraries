@@ -71,11 +71,18 @@ static_assert(offsetof(rocke_direct_nchw_dgrad_spec_t, tap_gemm) == 124
 /* v39 appended out_nchw to the implicit-GEMM fwd / dgrad specs (the NCHW
  * output of the direct-NCHW recipes' implicit-GEMM twins) and m_major_vec /
  * m_major_x to the cshuffle epilogue that stores it. */
-static_assert(sizeof(rocke_implicit_gemm_conv_spec_t) == 336
+static_assert(sizeof(rocke_implicit_gemm_conv_spec_t) == 352
                   && offsetof(rocke_implicit_gemm_conv_spec_t, out_nchw) == 332
                   && sizeof(rocke_dgrad_conv_spec_t) == 344
                   && offsetof(rocke_dgrad_conv_spec_t, out_nchw) == 340 && ROCKE_ABI_VERSION >= 39,
               "an implicit-GEMM conv spec moved or resized out_nchw: bump ROCKE_ABI_VERSION");
+/* v42 appended the RDNA4 forward knobs to the fwd spec after out_nchw. */
+static_assert(offsetof(rocke_implicit_gemm_conv_spec_t, uniform_k_decode) == 336
+                  && offsetof(rocke_implicit_gemm_conv_spec_t, regt_prefetch) == 340
+                  && offsetof(rocke_implicit_gemm_conv_spec_t, lds_swizzle) == 344
+                  && offsetof(rocke_implicit_gemm_conv_spec_t, group_fast_raster) == 345
+                  && ROCKE_ABI_VERSION >= 42,
+              "the fwd implicit-GEMM spec moved its RDNA4 knobs: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_cshuffle_epilogue_t) == 168
                   && offsetof(rocke_cshuffle_epilogue_t, m_major_vec) == 160
                   && offsetof(rocke_cshuffle_epilogue_t, m_major_x) == 164

@@ -334,7 +334,11 @@ absolute `k_out`. With `groups == 1` the group terms vanish (`cpg == C`,
 
 ### RDNA4 forward knobs (gfx1200 / gfx1201)
 
-- The RDNA4 AOT grid adds a tile_k 128 axis after the base geometries (wgrad register-transpose rows only; forward and dgrad keep their base grid); other arches are unchanged.
+- The RDNA4 AOT grid adds a tile_k 128 axis after the base geometries (forward, and the wgrad register-transpose rows; dgrad keeps its base grid); other arches are unchanged.
+- `uniform_k_decode` (`ukd`, gfx12 RDNA only, as are `lds_swizzle` and `group_fast_raster` below): a K loop that carries the tile's `(c0, x, y)` as scalar iteration arguments when `cpg % tile_k == 0` (no magic division per load), followed by the plain loop for the other problems; WMMA `mem`, 2-D.
+- `regt_prefetch = 1` (`rtp1`, gfx12 RDNA only): the next K tile's global loads are issued into registers before the current tile's MMAs and stored to LDS after them; tiles past the reduction end read zero. Combines with `uniform_k_decode`.
+- `lds_swizzle` (`lxs`): unpadded A/B LDS rows whose 8-element chunks are XOR-permuted per row (`lds_col_xor_params`), applied by the tile stores and the fragment reads alike; WMMA `mem`, sync loaders, `tile_k` 16..128.
+- `group_fast_raster` (`gfr`): the group on `blockIdx.y` and the M tile on `blockIdx.z` (launch grid `(N tiles, groups, M tiles)`), so the groups of one pixel tile run back to back; grouped or group-merged problems only (an ungrouped, unmerged spec is refused by both validators), not with split-K, `chiplet_swizzle` or `wavelet`.
 
 ---
 

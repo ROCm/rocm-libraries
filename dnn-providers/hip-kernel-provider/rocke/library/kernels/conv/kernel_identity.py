@@ -159,8 +159,9 @@ class KernelIdentity:
     #   wgrad: 0 = off, 3 = register-prefetch (modes 1 / 2 / 4 are not built).
     # Left out of the hash at 0.
     regt_prefetch: int = 0
-    # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
-    # decode K loop. Left out of the hash while False, like prefetch_addr.
+    # dgrad / fwd (DgradConvSpec / ImplicitGemmConvSpec.uniform_k_decode): the
+    # per-tile reduction decode K loop. Left out of the hash while False, like
+    # prefetch_addr.
     uniform_k_decode: bool = False
     # wgrad (WgradConvSpec.reg_transpose): the register-transpose operand
     # load. Left out of the hash while False, like prefetch_addr.
@@ -200,6 +201,13 @@ class KernelIdentity:
     # store. Changes the store and the problems served (see
     # identity_supports_problem). Left out of the hash at 0.
     out_nchw: int = 0
+    # fwd ImplicitGemmConvSpec.lds_swizzle: the XOR-swizzled unpadded A/B LDS
+    # tiles. Left out of the hash while False.
+    lds_swizzle: bool = False
+    # fwd ImplicitGemmConvSpec.group_fast_raster: the group on blockIdx.y and
+    # the M tile on blockIdx.z (launch grid (N tiles, groups, M tiles)). It
+    # serves grouped problems only. Left out of the hash while False.
+    group_fast_raster: bool = False
     # ---- capability: bounds which problems this binary can serve ----
     is_3d: bool = False
     is_pointwise: bool = False
@@ -322,6 +330,10 @@ class KernelIdentity:
             del fields["split_k_cluster"]
         if not fields["out_nchw"]:
             del fields["out_nchw"]
+        if not fields["lds_swizzle"]:
+            del fields["lds_swizzle"]
+        if not fields["group_fast_raster"]:
+            del fields["group_fast_raster"]
         # Same for the stream-K pair at "no stream-K".
         if fields["streamk"] == "off" and not fields["streamk_reduction"]:
             del fields["streamk"], fields["streamk_reduction"]
@@ -466,10 +478,12 @@ def _grid_fits(identity: KernelIdentity, problem: object) -> tuple[bool, str]:
         gm = max(1, identity.group_merge)
         gy = -(-int(getattr(problem, "M", 0)) // tm)
         gx = -(-(kpg * gm) // tn)
+        # group_fast_raster: the M tiles ride on z and the groups on y.
+        m_axis, g_axis = ("z", "y") if identity.group_fast_raster else ("y", "z")
         axes = (
-            ("y", gy, f"M={getattr(problem, 'M', 0)} tile_m={tm}"),
+            (m_axis, gy, f"M={getattr(problem, 'M', 0)} tile_m={tm}"),
             ("x", gx, f"kpg*Gm={kpg * gm} tile_n={tn}"),
-            ("z", groups // gm, f"groups/Gm={groups // gm}"),
+            (g_axis, groups // gm, f"groups/Gm={groups // gm}"),
         )
     elif identity.direction == "wgrad":
         gm = max(1, identity.group_merge)
@@ -659,6 +673,9 @@ def identity_supports_problem(
         ok, why = _out_nchw_fits(identity, problem)
         if not ok:
             return False, why
+    if identity.group_fast_raster and int(getattr(problem, "groups", 1)) <= 1:
+        # group_fast_raster only reorders the group axis of the launch.
+        return False, "group_fast_raster serves grouped problems only"
     gm = max(1, int(identity.group_merge))
     if gm > 1:
         ok, why = _group_merge_fits(identity, problem, gm)
@@ -912,6 +929,7 @@ IDENTITY_CAPABILITY_FIELDS = (
     "grouped",
     "x_run",
     "patch",
+    "group_fast_raster",
     "group_merge",
     "tile_m",
     "tile_n",
