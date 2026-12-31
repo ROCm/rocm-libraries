@@ -87,7 +87,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t
 
 // gesvdj params
 /*! \brief Creates a hipsolverGesvdjInfo_t object holding the parameters and results
-    of hipsolverDnXgesvdj and hipsolverDnXgesvdjBatched.
+    of gesvdj and gesvdjBatched.
 
     \details
     With the rocSOLVER backend, the object is created with max_sweeps = 100,
@@ -150,8 +150,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXgesvdjSetTolerance(hipsolverGesvd
 /*! \brief Returns the residual reached by the Jacobi algorithm.
 
     \details
-    Reports the result of the last call to hipsolverDnXgesvdj that used info.
-    Calls after hipsolverDnXgesvdjBatched return HIPSOLVER_STATUS_NOT_SUPPORTED.
+    Reports the result of the last call to gesvdj that used info.
+    Calls after gesvdjBatched return HIPSOLVER_STATUS_NOT_SUPPORTED.
     With the rocSOLVER backend, the value is copied from device memory with a
     blocking hipMemcpy, and HIPSOLVER_STATUS_INTERNAL_ERROR is returned if info
     has not been used by a computation yet.
@@ -160,7 +160,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXgesvdjSetTolerance(hipsolverGesvd
     handle          hipsolverDnHandle_t.
     @param[in]
     info            hipsolverGesvdjInfo_t.
-                    The object passed to hipsolverDnXgesvdj.
+                    The object passed to gesvdj.
     @param[out]
     residual        pointer to double on the host.
                     Returns the Frobenius norm of the off-diagonal elements of A^H*A (or A*A^H)
@@ -173,8 +173,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXgesvdjGetResidual(hipsolverDnHand
 /*! \brief Returns the number of sweeps executed by the Jacobi algorithm.
 
     \details
-    Reports the result of the last call to hipsolverDnXgesvdj that used info.
-    Calls after hipsolverDnXgesvdjBatched return HIPSOLVER_STATUS_NOT_SUPPORTED.
+    Reports the result of the last call to gesvdj that used info.
+    Calls after gesvdjBatched return HIPSOLVER_STATUS_NOT_SUPPORTED.
     With the rocSOLVER backend, the value is copied from device memory with a
     blocking hipMemcpy, and HIPSOLVER_STATUS_INTERNAL_ERROR is returned if info
     has not been used by a computation yet.
@@ -183,7 +183,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXgesvdjGetResidual(hipsolverDnHand
     handle          hipsolverDnHandle_t.
     @param[in]
     info            hipsolverGesvdjInfo_t.
-                    The object passed to hipsolverDnXgesvdj.
+                    The object passed to gesvdj.
     @param[out]
     executed_sweeps pointer to an int on the host.
                     Returns the number of sweeps (iterations) executed.
@@ -194,7 +194,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXgesvdjGetSweeps(hipsolverDnHandle
 
 // syevj params
 /*! \brief Creates a hipsolverSyevjInfo_t object holding the parameters and results
-    of hipsolverDnXsyevj, hipsolverDnXsyevjBatched, and hipsolverDnXsygvj.
+    of syevj, syevjBatched, and sygvj.
 
     \details
     With the rocSOLVER backend, the object is created with max_sweeps = 100,
@@ -236,7 +236,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXsyevjSetMaxSweeps(hipsolverSyevjI
     sort_eig        int.
                     If sort_eig is nonzero, the eigenvalues are sorted in ascending order.
                     With the rocSOLVER backend, sort_eig is only referenced by
-                    hipsolverDnXsyevjBatched; hipsolverDnXsyevj and hipsolverDnXsygvj always
+                    syevjBatched; syevj and sygvj always
                     return the eigenvalues in ascending order.
     ********************************************************************/
 HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXsyevjSetSortEig(hipsolverSyevjInfo_t info,
@@ -258,8 +258,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXsyevjSetTolerance(hipsolverSyevjI
 /*! \brief Returns the residual reached by the Jacobi algorithm.
 
     \details
-    Reports the result of the last call to hipsolverDnXsyevj or hipsolverDnXsygvj that used info.
-    Calls after hipsolverDnXsyevjBatched return HIPSOLVER_STATUS_NOT_SUPPORTED.
+    Reports the result of the last call to syevj or sygvj that used info.
+    Calls after syevjBatched return HIPSOLVER_STATUS_NOT_SUPPORTED.
     With the rocSOLVER backend, the value is copied from device memory with a
     blocking hipMemcpy, and HIPSOLVER_STATUS_INTERNAL_ERROR is returned if info
     has not been used by a computation yet.
@@ -268,7 +268,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXsyevjSetTolerance(hipsolverSyevjI
     handle          hipsolverDnHandle_t.
     @param[in]
     info            hipsolverSyevjInfo_t.
-                    The object passed to hipsolverDnXsyevj or hipsolverDnXsygvj.
+                    The object passed to syevj or sygvj.
     @param[out]
     residual        pointer to double on the host.
                     Returns the Frobenius norm of the off-diagonal elements of A
@@ -281,8 +281,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXsyevjGetResidual(hipsolverDnHandl
 /*! \brief Returns the number of sweeps executed by the Jacobi algorithm.
 
     \details
-    Reports the result of the last call to hipsolverDnXsyevj or hipsolverDnXsygvj that used info.
-    Calls after hipsolverDnXsyevjBatched return HIPSOLVER_STATUS_NOT_SUPPORTED.
+    Reports the result of the last call to syevj or sygvj that used info.
+    Calls after syevjBatched return HIPSOLVER_STATUS_NOT_SUPPORTED.
     With the rocSOLVER backend, the value is copied from device memory with a
     blocking hipMemcpy, and HIPSOLVER_STATUS_INTERNAL_ERROR is returned if info
     has not been used by a computation yet.
@@ -291,7 +291,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXsyevjGetResidual(hipsolverDnHandl
     handle          hipsolverDnHandle_t.
     @param[in]
     info            hipsolverSyevjInfo_t.
-                    The object passed to hipsolverDnXsyevj or hipsolverDnXsygvj.
+                    The object passed to syevj or sygvj.
     @param[out]
     executed_sweeps pointer to an int on the host.
                     Returns the number of sweeps (iterations) executed.
@@ -302,14 +302,15 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXsyevjGetSweeps(hipsolverDnHandle_
 
 // orgbr/ungbr
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXorgbr.
+    \brief Computes the size of the work array required by #hipsolverDnSorgbr and
+    #hipsolverDnDorgbr.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     side            hipblasSideMode_t.
                     Specifies whether to generate Q (HIPBLAS_SIDE_LEFT) or P^H
-                    (HIPBLAS_SIDE_RIGHT) from the factorization computed by hipsolverDnXgebrd.
+                    (HIPBLAS_SIDE_RIGHT) from the factorization computed by gebrd.
     @param[in]
     m               int. m >= 0.
                     The number of rows of the matrix to generate.
@@ -321,10 +322,10 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXsyevjGetSweeps(hipsolverDnHandle_
     @param[in]
     k               int. k >= 0.
                     The number of columns (if side is HIPBLAS_SIDE_LEFT) or rows (if side is
-                    HIPBLAS_SIDE_RIGHT) of the original matrix reduced by hipsolverDnXgebrd.
+                    HIPBLAS_SIDE_RIGHT) of the original matrix reduced by gebrd.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXorgbr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
@@ -333,11 +334,11 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnXsyevjGetSweeps(hipsolverDnHandle_
     tau             pointer to type. Array on the GPU of dimension
                     min(m,k) if side is HIPBLAS_SIDE_LEFT, or min(n,k) if side is
                     HIPBLAS_SIDE_RIGHT.
-                    The array that will be passed to hipsolverDnXorgbr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXorgbr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -363,14 +364,15 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgbr_bufferSize(hipsolverHandle_
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXungbr.
+    \brief Computes the size of the work array required by #hipsolverDnCungbr and
+    #hipsolverDnZungbr.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     side            hipblasSideMode_t.
                     Specifies whether to generate Q (HIPBLAS_SIDE_LEFT) or P^H
-                    (HIPBLAS_SIDE_RIGHT) from the factorization computed by hipsolverDnXgebrd.
+                    (HIPBLAS_SIDE_RIGHT) from the factorization computed by gebrd.
     @param[in]
     m               int. m >= 0.
                     The number of rows of the matrix to generate.
@@ -382,10 +384,10 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgbr_bufferSize(hipsolverHandle_
     @param[in]
     k               int. k >= 0.
                     The number of columns (if side is HIPBLAS_SIDE_LEFT) or rows (if side is
-                    HIPBLAS_SIDE_RIGHT) of the original matrix reduced by hipsolverDnXgebrd.
+                    HIPBLAS_SIDE_RIGHT) of the original matrix reduced by gebrd.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXungbr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
@@ -394,11 +396,11 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgbr_bufferSize(hipsolverHandle_
     tau             pointer to type. Array on the GPU of dimension
                     min(m,k) if side is HIPBLAS_SIDE_LEFT, or min(n,k) if side is
                     HIPBLAS_SIDE_RIGHT.
-                    The array that will be passed to hipsolverDnXungbr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXungbr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -425,14 +427,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungbr_bufferSize(hipsolverHandle_
 
 /*! @{
     \brief Generates one of the orthogonal matrices Q or P^H determined by
-    hipsolverDnXgebrd when reducing a matrix to bidiagonal form.
+    gebrd when reducing a matrix to bidiagonal form.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     side            hipblasSideMode_t.
                     Specifies whether to generate Q (HIPBLAS_SIDE_LEFT) or P^H
-                    (HIPBLAS_SIDE_RIGHT) from the factorization computed by hipsolverDnXgebrd.
+                    (HIPBLAS_SIDE_RIGHT) from the factorization computed by gebrd.
     @param[in]
     m               int. m >= 0.
                     The number of rows of the matrix to generate.
@@ -444,10 +446,10 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungbr_bufferSize(hipsolverHandle_
     @param[in]
     k               int. k >= 0.
                     The number of columns (if side is HIPBLAS_SIDE_LEFT) or rows (if side is
-                    HIPBLAS_SIDE_RIGHT) of the original matrix reduced by hipsolverDnXgebrd.
+                    HIPBLAS_SIDE_RIGHT) of the original matrix reduced by gebrd.
     @param[inout]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    On entry, the Householder vectors as returned by hipsolverDnXgebrd.
+                    On entry, the Householder vectors as returned by gebrd.
                     On exit, the computed m-by-n orthogonal matrix.
     @param[in]
     lda             int. lda >= m.
@@ -456,16 +458,16 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungbr_bufferSize(hipsolverHandle_
     tau             pointer to type. Array on the GPU of dimension
                     min(m,k) if side is HIPBLAS_SIDE_LEFT, or min(n,k) if side is
                     HIPBLAS_SIDE_RIGHT.
-                    The Householder scalars (tauq or taup) as returned by hipsolverDnXgebrd.
+                    The Householder scalars (tauq or taup) as returned by gebrd.
     @param[inout]
     work            pointer to type. Workspace array on the GPU of dimension lwork.
                     If work is null or lwork is 0, the rocSOLVER backend uses the device
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXorgbr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -498,14 +500,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgbr(hipsolverHandle_t handle,
 
 /*! @{
     \brief Generates one of the unitary matrices Q or P^H determined by
-    hipsolverDnXgebrd when reducing a matrix to bidiagonal form.
+    gebrd when reducing a matrix to bidiagonal form.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     side            hipblasSideMode_t.
                     Specifies whether to generate Q (HIPBLAS_SIDE_LEFT) or P^H
-                    (HIPBLAS_SIDE_RIGHT) from the factorization computed by hipsolverDnXgebrd.
+                    (HIPBLAS_SIDE_RIGHT) from the factorization computed by gebrd.
     @param[in]
     m               int. m >= 0.
                     The number of rows of the matrix to generate.
@@ -517,10 +519,10 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgbr(hipsolverHandle_t handle,
     @param[in]
     k               int. k >= 0.
                     The number of columns (if side is HIPBLAS_SIDE_LEFT) or rows (if side is
-                    HIPBLAS_SIDE_RIGHT) of the original matrix reduced by hipsolverDnXgebrd.
+                    HIPBLAS_SIDE_RIGHT) of the original matrix reduced by gebrd.
     @param[inout]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    On entry, the Householder vectors as returned by hipsolverDnXgebrd.
+                    On entry, the Householder vectors as returned by gebrd.
                     On exit, the computed m-by-n unitary matrix.
     @param[in]
     lda             int. lda >= m.
@@ -529,16 +531,16 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgbr(hipsolverHandle_t handle,
     tau             pointer to type. Array on the GPU of dimension
                     min(m,k) if side is HIPBLAS_SIDE_LEFT, or min(n,k) if side is
                     HIPBLAS_SIDE_RIGHT.
-                    The Householder scalars (tauq or taup) as returned by hipsolverDnXgebrd.
+                    The Householder scalars (tauq or taup) as returned by gebrd.
     @param[inout]
     work            pointer to type. Workspace array on the GPU of dimension lwork.
                     If work is null or lwork is 0, the rocSOLVER backend uses the device
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXungbr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -571,7 +573,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungbr(hipsolverHandle_t       han
 
 // orgqr/ungqr
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXorgqr.
+    \brief Computes the size of the work array required by #hipsolverDnSorgqr and
+    #hipsolverDnDorgqr.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -586,18 +589,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungbr(hipsolverHandle_t       han
                     The number of Householder reflectors that form Q.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXorgqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension k.
-                    The array that will be passed to hipsolverDnXorgqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXorgqr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -621,7 +624,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgqr_bufferSize(hipsolverHandle_
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXungqr.
+    \brief Computes the size of the work array required by #hipsolverDnCungqr and
+    #hipsolverDnZungqr.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -636,18 +640,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgqr_bufferSize(hipsolverHandle_
                     The number of Householder reflectors that form Q.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXungqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension k.
-                    The array that will be passed to hipsolverDnXungqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXungqr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -672,7 +676,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungqr_bufferSize(hipsolverHandle_
 
 /*! @{
     \brief Generates an m-by-n matrix Q with orthogonal columns, defined as the
-    product of k Householder reflectors as returned by hipsolverDnXgeqrf.
+    product of k Householder reflectors as returned by geqrf.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -687,23 +691,23 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungqr_bufferSize(hipsolverHandle_
                     The number of Householder reflectors that form Q.
     @param[inout]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    On entry, the Householder vectors as returned by hipsolverDnXgeqrf in the
+                    On entry, the Householder vectors as returned by geqrf in the
                     first k columns. On exit, the matrix Q.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension k.
-                    The Householder scalars as returned by hipsolverDnXgeqrf.
+                    The Householder scalars as returned by geqrf.
     @param[inout]
     work            pointer to type. Workspace array on the GPU of dimension lwork.
                     If work is null or lwork is 0, the rocSOLVER backend uses the device
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXorgqr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -734,7 +738,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgqr(hipsolverHandle_t handle,
 
 /*! @{
     \brief Generates an m-by-n matrix Q with unitary columns, defined as the
-    product of k Householder reflectors as returned by hipsolverDnXgeqrf.
+    product of k Householder reflectors as returned by geqrf.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -749,23 +753,23 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgqr(hipsolverHandle_t handle,
                     The number of Householder reflectors that form Q.
     @param[inout]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    On entry, the Householder vectors as returned by hipsolverDnXgeqrf in the
+                    On entry, the Householder vectors as returned by geqrf in the
                     first k columns. On exit, the matrix Q.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension k.
-                    The Householder scalars as returned by hipsolverDnXgeqrf.
+                    The Householder scalars as returned by geqrf.
     @param[inout]
     work            pointer to type. Workspace array on the GPU of dimension lwork.
                     If work is null or lwork is 0, the rocSOLVER backend uses the device
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXungqr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -796,31 +800,32 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungqr(hipsolverHandle_t       han
 
 // orgtr/ungtr
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXorgtr.
+    \brief Computes the size of the work array required by #hipsolverDnSorgtr and
+    #hipsolverDnDorgtr.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     uplo            hipblasFillMode_t.
-                    Specifies whether hipsolverDnXsytrd was called with the upper or lower
+                    Specifies whether sytrd was called with the upper or lower
                     part of the matrix stored.
     @param[in]
     n               int. n >= 0.
                     The number of rows and columns of the matrix Q.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXorgtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension n-1.
-                    The array that will be passed to hipsolverDnXorgtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXorgtr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -842,31 +847,32 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgtr_bufferSize(hipsolverHandle_
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXungtr.
+    \brief Computes the size of the work array required by #hipsolverDnCungtr and
+    #hipsolverDnZungtr.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     uplo            hipblasFillMode_t.
-                    Specifies whether hipsolverDnXhetrd was called with the upper or lower
+                    Specifies whether hetrd was called with the upper or lower
                     part of the matrix stored.
     @param[in]
     n               int. n >= 0.
                     The number of rows and columns of the matrix Q.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXungtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension n-1.
-                    The array that will be passed to hipsolverDnXungtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXungtr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -889,36 +895,36 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungtr_bufferSize(hipsolverHandle_
 
 /*! @{
     \brief Generates the n-by-n orthogonal matrix Q defined as the product of n-1
-    Householder reflectors as returned by hipsolverDnXsytrd.
+    Householder reflectors as returned by sytrd.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     uplo            hipblasFillMode_t.
-                    Specifies whether hipsolverDnXsytrd was called with the upper or lower
+                    Specifies whether sytrd was called with the upper or lower
                     part of the matrix stored.
     @param[in]
     n               int. n >= 0.
                     The number of rows and columns of the matrix Q.
     @param[inout]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    On entry, the Householder vectors as returned by hipsolverDnXsytrd.
+                    On entry, the Householder vectors as returned by sytrd.
                     On exit, the matrix Q.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension n-1.
-                    The Householder scalars as returned by hipsolverDnXsytrd.
+                    The Householder scalars as returned by sytrd.
     @param[inout]
     work            pointer to type. Workspace array on the GPU of dimension lwork.
                     If work is null or lwork is 0, the rocSOLVER backend uses the device
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXorgtr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -947,36 +953,36 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDorgtr(hipsolverHandle_t handle,
 
 /*! @{
     \brief Generates the n-by-n unitary matrix Q defined as the product of n-1
-    Householder reflectors as returned by hipsolverDnXhetrd.
+    Householder reflectors as returned by hetrd.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     uplo            hipblasFillMode_t.
-                    Specifies whether hipsolverDnXhetrd was called with the upper or lower
+                    Specifies whether hetrd was called with the upper or lower
                     part of the matrix stored.
     @param[in]
     n               int. n >= 0.
                     The number of rows and columns of the matrix Q.
     @param[inout]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    On entry, the Householder vectors as returned by hipsolverDnXhetrd.
+                    On entry, the Householder vectors as returned by hetrd.
                     On exit, the matrix Q.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension n-1.
-                    The Householder scalars as returned by hipsolverDnXhetrd.
+                    The Householder scalars as returned by hetrd.
     @param[inout]
     work            pointer to type. Workspace array on the GPU of dimension lwork.
                     If work is null or lwork is 0, the rocSOLVER backend uses the device
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXungtr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -1005,7 +1011,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungtr(hipsolverHandle_t       han
 
 // ormqr/unmqr
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXormqr.
+    \brief Computes the size of the work array required by #hipsolverDnSormqr and
+    #hipsolverDnDormqr.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1027,7 +1034,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungtr(hipsolverHandle_t       han
                     The number of Householder reflectors that form Q.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*k.
-                    The array that will be passed to hipsolverDnXormqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m if side is HIPBLAS_SIDE_LEFT, and
@@ -1035,18 +1042,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZungtr(hipsolverHandle_t       han
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension k.
-                    The array that will be passed to hipsolverDnXormqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     C               pointer to type. Array on the GPU of dimension ldc*n.
-                    The array that will be passed to hipsolverDnXormqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldc             int. ldc >= m.
                     Specifies the leading dimension of C.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXormqr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -1078,7 +1085,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormqr_bufferSize(hipsolverHandle_
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXunmqr.
+    \brief Computes the size of the work array required by #hipsolverDnCunmqr and
+    #hipsolverDnZunmqr.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1100,7 +1108,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormqr_bufferSize(hipsolverHandle_
                     The number of Householder reflectors that form Q.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*k.
-                    The array that will be passed to hipsolverDnXunmqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m if side is HIPBLAS_SIDE_LEFT, and
@@ -1108,18 +1116,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormqr_bufferSize(hipsolverHandle_
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension k.
-                    The array that will be passed to hipsolverDnXunmqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     C               pointer to type. Array on the GPU of dimension ldc*n.
-                    The array that will be passed to hipsolverDnXunmqr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldc             int. ldc >= m.
                     Specifies the leading dimension of C.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXunmqr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -1152,7 +1160,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmqr_bufferSize(hipsolverHandle_
 
 /*! @{
     \brief Multiplies a general m-by-n matrix C by the matrix Q of a QR factorization
-    as returned by hipsolverDnXgeqrf.
+    as returned by geqrf.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1174,14 +1182,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmqr_bufferSize(hipsolverHandle_
                     The number of Householder reflectors that form Q.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*k.
-                    The Householder vectors as returned by hipsolverDnXgeqrf in the first k columns.
+                    The Householder vectors as returned by geqrf in the first k columns.
     @param[in]
     lda             int. lda >= m if side is HIPBLAS_SIDE_LEFT, and
                     lda >= n if side is HIPBLAS_SIDE_RIGHT.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension k.
-                    The Householder scalars as returned by hipsolverDnXgeqrf.
+                    The Householder scalars as returned by geqrf.
     @param[inout]
     C               pointer to type. Array on the GPU of dimension ldc*n.
                     On entry, the matrix C. On exit, C is overwritten by
@@ -1195,9 +1203,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmqr_bufferSize(hipsolverHandle_
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXormqr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -1236,7 +1244,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormqr(hipsolverHandle_t  handle,
 
 /*! @{
     \brief Multiplies a general m-by-n matrix C by the matrix Q of a QR factorization
-    as returned by hipsolverDnXgeqrf.
+    as returned by geqrf.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1258,14 +1266,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormqr(hipsolverHandle_t  handle,
                     The number of Householder reflectors that form Q.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*k.
-                    The Householder vectors as returned by hipsolverDnXgeqrf in the first k columns.
+                    The Householder vectors as returned by geqrf in the first k columns.
     @param[in]
     lda             int. lda >= m if side is HIPBLAS_SIDE_LEFT, and
                     lda >= n if side is HIPBLAS_SIDE_RIGHT.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension k.
-                    The Householder scalars as returned by hipsolverDnXgeqrf.
+                    The Householder scalars as returned by geqrf.
     @param[inout]
     C               pointer to type. Array on the GPU of dimension ldc*n.
                     On entry, the matrix C. On exit, C is overwritten by
@@ -1279,9 +1287,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormqr(hipsolverHandle_t  handle,
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXunmqr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -1320,7 +1328,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmqr(hipsolverHandle_t       han
 
 // ormtr/unmtr
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXormtr.
+    \brief Computes the size of the work array required by #hipsolverDnSormtr and
+    #hipsolverDnDormtr.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1329,7 +1338,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmqr(hipsolverHandle_t       han
                     Specifies from which side to apply Q.
     @param[in]
     uplo            hipblasFillMode_t.
-                    Specifies whether hipsolverDnXsytrd was called with the upper or lower
+                    Specifies whether sytrd was called with the upper or lower
                     part of the matrix stored.
     @param[in]
     trans           hipblasOperation_t.
@@ -1343,25 +1352,25 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmqr(hipsolverHandle_t       han
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*nq, where
                     nq = m if side is HIPBLAS_SIDE_LEFT, and nq = n if side is HIPBLAS_SIDE_RIGHT.
-                    The array that will be passed to hipsolverDnXormtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= nq.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension nq-1.
-                    The array that will be passed to hipsolverDnXormtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     C               pointer to type. Array on the GPU of dimension ldc*n.
-                    The array that will be passed to hipsolverDnXormtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldc             int. ldc >= m.
                     Specifies the leading dimension of C.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXormtr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -1393,7 +1402,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormtr_bufferSize(hipsolverHandle_
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXunmtr.
+    \brief Computes the size of the work array required by #hipsolverDnCunmtr and
+    #hipsolverDnZunmtr.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1402,7 +1412,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormtr_bufferSize(hipsolverHandle_
                     Specifies from which side to apply Q.
     @param[in]
     uplo            hipblasFillMode_t.
-                    Specifies whether hipsolverDnXhetrd was called with the upper or lower
+                    Specifies whether hetrd was called with the upper or lower
                     part of the matrix stored.
     @param[in]
     trans           hipblasOperation_t.
@@ -1416,25 +1426,25 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormtr_bufferSize(hipsolverHandle_
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*nq, where
                     nq = m if side is HIPBLAS_SIDE_LEFT, and nq = n if side is HIPBLAS_SIDE_RIGHT.
-                    The array that will be passed to hipsolverDnXunmtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= nq.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension nq-1.
-                    The array that will be passed to hipsolverDnXunmtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     C               pointer to type. Array on the GPU of dimension ldc*n.
-                    The array that will be passed to hipsolverDnXunmtr.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldc             int. ldc >= m.
                     Specifies the leading dimension of C.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXunmtr,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -1467,7 +1477,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmtr_bufferSize(hipsolverHandle_
 
 /*! @{
     \brief Multiplies a general m-by-n matrix C by the orthogonal matrix Q of a
-    tridiagonal reduction as returned by hipsolverDnXsytrd.
+    tridiagonal reduction as returned by sytrd.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1476,7 +1486,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmtr_bufferSize(hipsolverHandle_
                     Specifies from which side to apply Q.
     @param[in]
     uplo            hipblasFillMode_t.
-                    Specifies whether hipsolverDnXsytrd was called with the upper or lower
+                    Specifies whether sytrd was called with the upper or lower
                     part of the matrix stored.
     @param[in]
     trans           hipblasOperation_t.
@@ -1490,13 +1500,13 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmtr_bufferSize(hipsolverHandle_
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*nq, where
                     nq = m if side is HIPBLAS_SIDE_LEFT, and nq = n if side is HIPBLAS_SIDE_RIGHT.
-                    The Householder vectors as returned by hipsolverDnXsytrd.
+                    The Householder vectors as returned by sytrd.
     @param[in]
     lda             int. lda >= nq.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension nq-1.
-                    The Householder scalars as returned by hipsolverDnXsytrd.
+                    The Householder scalars as returned by sytrd.
     @param[inout]
     C               pointer to type. Array on the GPU of dimension ldc*n.
                     On entry, the matrix C. On exit, C is overwritten by
@@ -1510,9 +1520,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmtr_bufferSize(hipsolverHandle_
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXormtr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -1551,7 +1561,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormtr(hipsolverHandle_t  handle,
 
 /*! @{
     \brief Multiplies a general m-by-n matrix C by the unitary matrix Q of a
-    tridiagonal reduction as returned by hipsolverDnXhetrd.
+    tridiagonal reduction as returned by hetrd.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1560,7 +1570,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormtr(hipsolverHandle_t  handle,
                     Specifies from which side to apply Q.
     @param[in]
     uplo            hipblasFillMode_t.
-                    Specifies whether hipsolverDnXhetrd was called with the upper or lower
+                    Specifies whether hetrd was called with the upper or lower
                     part of the matrix stored.
     @param[in]
     trans           hipblasOperation_t.
@@ -1574,13 +1584,13 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormtr(hipsolverHandle_t  handle,
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*nq, where
                     nq = m if side is HIPBLAS_SIDE_LEFT, and nq = n if side is HIPBLAS_SIDE_RIGHT.
-                    The Householder vectors as returned by hipsolverDnXhetrd.
+                    The Householder vectors as returned by hetrd.
     @param[in]
     lda             int. lda >= nq.
                     Specifies the leading dimension of A.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension nq-1.
-                    The Householder scalars as returned by hipsolverDnXhetrd.
+                    The Householder scalars as returned by hetrd.
     @param[inout]
     C               pointer to type. Array on the GPU of dimension ldc*n.
                     On entry, the matrix C. On exit, C is overwritten by
@@ -1594,9 +1604,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDormtr(hipsolverHandle_t  handle,
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXunmtr_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -1635,7 +1645,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmtr(hipsolverHandle_t  handle,
 
 // gebrd
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXgebrd.
+    \brief Computes the size of the work array required by #hipsolverDnSgebrd, #hipsolverDnDgebrd,
+    #hipsolverDnCgebrd, and #hipsolverDnZgebrd.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1647,7 +1658,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZunmtr(hipsolverHandle_t  handle,
                     The number of columns of the matrix A.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXgebrd.
+                    Returns the size of the work array required by the matching routine.
                     With the rocSOLVER backend the size is in bytes; with the cuSOLVER backend it
                     is in number of elements. Allocating lwork elements is sufficient for both.
     ********************************************************************/
@@ -1710,7 +1721,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgebrd_bufferSize(hipsolverHandle_
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work, as returned by hipsolverDnXgebrd_bufferSize.
+                    Size of work, as returned by the matching _bufferSize function.
                     The rocSOLVER backend interprets lwork as a number of bytes, the cuSOLVER
                     backend as a number of elements.
     @param[out]
@@ -1773,13 +1784,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgebrd(hipsolverHandle_t handle,
 
 // gels
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXXgels.
+    \brief Computes the size of the work array required by #hipsolverDnSSgels, #hipsolverDnDDgels,
+    #hipsolverDnCCgels, and #hipsolverDnZZgels.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     m               int. m >= 0.
-                    The number of rows of the matrix A.
+                    The number of rows of the matrix A. The cuSOLVER backend requires m >= n.
     @param[in]
     n               int. n >= 0.
                     The number of columns of the matrix A.
@@ -1788,21 +1800,21 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgebrd(hipsolverHandle_t handle,
                     The number of columns of the matrices B and X.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXXgels.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of A.
     @param[in]
     B               pointer to type. Array on the GPU of dimension ldb*nrhs.
-                    The array that will be passed to hipsolverDnXXgels.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
-    ldb             int. ldb >= m.
+    ldb             int. ldb >= max(m,n).
                     Specifies the leading dimension of B.
     @param[in]
     X               pointer to type. Array on the GPU of dimension ldx*nrhs.
-                    The array that will be passed to hipsolverDnXXgels.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldx             int. ldx >= n.
@@ -1812,7 +1824,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgebrd(hipsolverHandle_t handle,
                     Not referenced; it can be null.
     @param[out]
     lwork           pointer to size_t on the host.
-                    Returns the size in bytes of the work array required by hipsolverDnXXgels.
+                    Returns the size in bytes of the work array required by the matching routine.
     ********************************************************************/
 HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnSSgels_bufferSize(hipsolverHandle_t handle,
                                                                 int               m,
@@ -1871,14 +1883,16 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZZgels_bufferSize(hipsolverHandle_
     \brief Solves the least-squares problem min ||B - A*X|| for a general m-by-n matrix A.
 
     \details
-    The rocSOLVER backend uses a QR factorization in the working precision and
-    does not perform iterative refinement.
+    The rocSOLVER backend uses a QR factorization if m >= n, or an LQ factorization if
+    m < n, in the working precision and does not perform iterative refinement.
+    With the rocSOLVER backend, X may be the same array as B (with ldx = ldb); the solution
+    then overwrites B.
 
     @param[in]
     handle          hipsolverHandle_t.
     @param[in]
     m               int. m >= 0.
-                    The number of rows of the matrix A.
+                    The number of rows of the matrix A. The cuSOLVER backend requires m >= n.
     @param[in]
     n               int. n >= 0.
                     The number of columns of the matrix A.
@@ -1889,7 +1903,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZZgels_bufferSize(hipsolverHandle_
     A               pointer to type. Array on the GPU of dimension lda*n.
                     On entry, the m-by-n matrix A.
                     On exit, the contents of A may be overwritten. The rocSOLVER backend returns
-                    the QR factorization of A as computed by hipsolverDnXgeqrf.
+                    the QR factorization of A as computed by geqrf if m >= n, or the LQ
+                    factorization of A as computed by gelqf if m < n.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of A.
@@ -1899,21 +1914,21 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZZgels_bufferSize(hipsolverHandle_
                     The rocSOLVER backend does not modify B unless X = B, in which case the
                     solution is computed in place.
     @param[in]
-    ldb             int. ldb >= m.
+    ldb             int. ldb >= max(m,n).
                     Specifies the leading dimension of B.
     @param[out]
     X               pointer to type. Array on the GPU of dimension ldx*nrhs.
                     The n-by-nrhs solution matrix X.
     @param[in]
     ldx             int. ldx >= n.
-                    Specifies the leading dimension of X.
+                    Specifies the leading dimension of X. If X = B, ldx must equal ldb.
     @param[inout]
     work            pointer to void. Workspace array on the GPU of lwork bytes.
                     If work is null or lwork is 0, the rocSOLVER backend uses the device
                     workspace managed by the handle instead.
     @param[in]
     lwork           size_t.
-                    Size in bytes of work, as returned by hipsolverDnXXgels_bufferSize.
+                    Size in bytes of work, as returned by the matching _bufferSize function.
     @param[out]
     niters          pointer to an int on the host.
                     The number of iterations of iterative refinement performed (cuSOLVER
@@ -1987,7 +2002,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZZgels(hipsolverHandle_t handle,
 
 // geqrf
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXgeqrf.
+    \brief Computes the size of the work array required by #hipsolverDnSgeqrf, #hipsolverDnDgeqrf,
+    #hipsolverDnCgeqrf, and #hipsolverDnZgeqrf.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -1999,14 +2015,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZZgels(hipsolverHandle_t handle,
                     The number of columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXgeqrf.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of A.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXgeqrf.
+                    Returns the size of the work array required by the matching routine.
                     With the rocSOLVER backend the size is in bytes; with the cuSOLVER backend it
                     is in number of elements. Allocating lwork elements is sufficient for both.
     ********************************************************************/
@@ -2052,7 +2068,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgeqrf_bufferSize(
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work, as returned by hipsolverDnXgeqrf_bufferSize.
+                    Size of work, as returned by the matching _bufferSize function.
                     The rocSOLVER backend interprets lwork as a number of bytes, the cuSOLVER
                     backend as a number of elements.
     @param[out]
@@ -2103,7 +2119,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgeqrf(hipsolverHandle_t handle,
 
 // gesv
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXXgesv.
+    \brief Computes the size of the work array required by #hipsolverDnSSgesv, #hipsolverDnDDgesv,
+    #hipsolverDnCCgesv, and #hipsolverDnZZgesv.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -2115,25 +2132,25 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgeqrf(hipsolverHandle_t handle,
                     The number of columns of the matrices B and X.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXXgesv.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     devIpiv         pointer to an int. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXXgesv.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     B               pointer to type. Array on the GPU of dimension ldb*nrhs.
-                    The array that will be passed to hipsolverDnXXgesv.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
     @param[in]
     X               pointer to type. Array on the GPU of dimension ldx*nrhs.
-                    The array that will be passed to hipsolverDnXXgesv.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldx             int. ldx >= n.
@@ -2143,7 +2160,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgeqrf(hipsolverHandle_t handle,
                     Not referenced; it can be null.
     @param[out]
     lwork           pointer to size_t on the host.
-                    Returns the size in bytes of the work array required by hipsolverDnXXgesv.
+                    Returns the size in bytes of the work array required by the matching routine.
     ********************************************************************/
 HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnSSgesv_bufferSize(hipsolverHandle_t handle,
                                                                 int               n,
@@ -2205,6 +2222,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZZgesv_bufferSize(hipsolverHandle_
     \details
     The rocSOLVER backend factorizes A in the working precision and does not
     perform iterative refinement.
+    With the rocSOLVER backend, X may be the same array as B (with ldx = ldb); the solution
+    then overwrites B.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -2238,14 +2257,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZZgesv_bufferSize(hipsolverHandle_
                     The n-by-nrhs solution matrix X.
     @param[in]
     ldx             int. ldx >= n.
-                    Specifies the leading dimension of X.
+                    Specifies the leading dimension of X. If X = B, ldx must equal ldb.
     @param[inout]
     work            pointer to void. Workspace array on the GPU of lwork bytes.
                     If work is null or lwork is 0, the rocSOLVER backend uses the device
                     workspace managed by the handle instead.
     @param[in]
     lwork           size_t.
-                    Size in bytes of work, as returned by hipsolverDnXXgesv_bufferSize.
+                    Size in bytes of work, as returned by the matching _bufferSize function.
     @param[out]
     niters          pointer to an int on the host.
                     The number of iterations of iterative refinement performed (cuSOLVER
@@ -2319,7 +2338,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZZgesv(hipsolverHandle_t handle,
 
 // gesvd
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXgesvd.
+    \brief Computes the size of the work array required by #hipsolverDnSgesvd, #hipsolverDnDgesvd,
+    #hipsolverDnCgesvd, and #hipsolverDnZgesvd.
 
     \details
     Because jobu and jobv are not arguments of this function, the rocSOLVER backend
@@ -2337,7 +2357,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZZgesv(hipsolverHandle_t handle,
                     The number of columns of the matrix A.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXgesvd,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -2421,9 +2441,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvd_bufferSize(hipsolverHandle_
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXgesvd_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     rwork           pointer to real type. Array on the GPU of dimension min(m,n)-1.
                     On exit, the superdiagonal elements of the bidiagonal matrix that did not
@@ -2507,7 +2527,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvd(hipsolverHandle_t handle,
 
 // gesvdj
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXgesvdj.
+    \brief Computes the size of the work array required by #hipsolverDnSgesvdj, #hipsolverDnDgesvdj,
+    #hipsolverDnCgesvdj, and #hipsolverDnZgesvdj.
 
     @param[in]
     handle          hipsolverDnHandle_t.
@@ -2526,19 +2547,19 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvd(hipsolverHandle_t handle,
                     The number of columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXgesvdj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of A.
     @param[in]
     S               pointer to real type. Array on the GPU of dimension min(m,n).
-                    The array that will be passed to hipsolverDnXgesvdj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     U               pointer to type. Array on the GPU of dimension
                     ldu*m, or ldu*min(m,n) if econ is nonzero.
-                    The array that will be passed to hipsolverDnXgesvdj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldu             int. ldu >= m.
@@ -2546,14 +2567,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvd(hipsolverHandle_t handle,
     @param[in]
     V               pointer to type. Array on the GPU of dimension
                     ldv*n, or ldv*min(m,n) if econ is nonzero.
-                    The array that will be passed to hipsolverDnXgesvdj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldv             int. ldv >= n.
                     Specifies the leading dimension of V.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXgesvdj,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[in]
@@ -2673,7 +2694,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdj_bufferSize(hipsolverDnHand
     @param[in]
     lwork           int.
                     Size of work in number of elements, as returned by
-                    hipsolverDnXgesvdj_bufferSize.
+                    the matching _bufferSize function.
                     With the rocSOLVER backend, lwork is interpreted in bytes if the environment
                     variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[out]
@@ -2758,7 +2779,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdj(hipsolverDnHandle_t   hand
 
 // gesvdj_batched
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXgesvdjBatched.
+    \brief Computes the size of the work array required by #hipsolverDnSgesvdjBatched,
+    #hipsolverDnDgesvdjBatched, #hipsolverDnCgesvdjBatched, and #hipsolverDnZgesvdjBatched.
 
     @param[in]
     handle          hipsolverDnHandle_t.
@@ -2773,32 +2795,32 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdj(hipsolverDnHandle_t   hand
                     The number of columns of each matrix A_l.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n*batch_count.
-                    The array that will be passed to hipsolverDnXgesvdjBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of each A_l.
     @param[in]
     S               pointer to real type. Array on the GPU of dimension min(m,n)*batch_count.
-                    The array that will be passed to hipsolverDnXgesvdjBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     U               pointer to type. Array on the GPU of dimension ldu*m*batch_count.
-                    The array that will be passed to hipsolverDnXgesvdjBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldu             int. ldu >= m.
                     Specifies the leading dimension of each U_l.
     @param[in]
     V               pointer to type. Array on the GPU of dimension ldv*n*batch_count.
-                    The array that will be passed to hipsolverDnXgesvdjBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldv             int. ldv >= n.
                     Specifies the leading dimension of each V_l.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXgesvdjBatched,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[in]
@@ -2926,7 +2948,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t
     @param[in]
     lwork           int.
                     Size of work in number of elements, as returned by
-                    hipsolverDnXgesvdjBatched_bufferSize.
+                    the matching _bufferSize function.
                     With the rocSOLVER backend, lwork is interpreted in bytes if the environment
                     variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[out]
@@ -3013,7 +3035,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdjBatched(hipsolverDnHandle_t
 
 // gesvda_strided_batched
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXgesvdaStridedBatched.
+    \brief Computes the size of the work array required by #hipsolverDnSgesvdaStridedBatched,
+    #hipsolverDnDgesvdaStridedBatched, #hipsolverDnCgesvdaStridedBatched, and
+    #hipsolverDnZgesvdaStridedBatched.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -3031,7 +3055,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdjBatched(hipsolverDnHandle_t
                     The number of columns of each matrix A_l.
     @param[in]
     A               pointer to type. Array on the GPU of dimension strideA*batch_count.
-                    The array that will be passed to hipsolverDnXgesvdaStridedBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
@@ -3041,14 +3065,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdjBatched(hipsolverDnHandle_t
                     Stride from the start of one matrix A_l to the next one A_(l+1).
     @param[in]
     S               pointer to real type. Array on the GPU of dimension strideS*batch_count.
-                    The array that will be passed to hipsolverDnXgesvdaStridedBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     strideS         long long int. strideS >= rank.
                     Stride from the start of one vector S_l to the next one S_(l+1).
     @param[in]
     U               pointer to type. Array on the GPU of dimension strideU*batch_count.
-                    The array that will be passed to hipsolverDnXgesvdaStridedBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldu             int. ldu >= m.
@@ -3058,7 +3082,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdjBatched(hipsolverDnHandle_t
                     Stride from the start of one matrix U_l to the next one U_(l+1).
     @param[in]
     V               pointer to type. Array on the GPU of dimension strideV*batch_count.
-                    The array that will be passed to hipsolverDnXgesvdaStridedBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldv             int. ldv >= n.
@@ -3068,7 +3092,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdjBatched(hipsolverDnHandle_t
                     Stride from the start of one matrix V_l to the next one V_(l+1).
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXgesvdaStridedBatched,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[in]
@@ -3220,7 +3244,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t
     @param[in]
     lwork           int.
                     Size of work in number of elements, as returned by
-                    hipsolverDnXgesvdaStridedBatched_bufferSize.
+                    the matching _bufferSize function.
                     With the rocSOLVER backend, lwork is interpreted in bytes if the environment
                     variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[out]
@@ -3327,7 +3351,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdaStridedBatched(hipsolverHan
 
 // getrf
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXgetrf.
+    \brief Computes the size of the work array required by #hipsolverDnSgetrf, #hipsolverDnDgetrf,
+    #hipsolverDnCgetrf, and #hipsolverDnZgetrf.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -3339,14 +3364,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgesvdaStridedBatched(hipsolverHan
                     The number of columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXgetrf.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= m.
                     Specifies the leading dimension of A.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXgetrf.
+                    Returns the size of the work array required by the matching routine.
                     With the rocSOLVER backend the size is in bytes; with the cuSOLVER backend it
                     is in number of elements. Allocating lwork elements is sufficient for both.
     ********************************************************************/
@@ -3369,7 +3394,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgetrf_bufferSize(
 
     \details
     This function has no lwork argument. The rocSOLVER backend calls
-    hipsolverDnXgetrf_bufferSize internally to obtain the size of work.
+    the matching _bufferSize function internally to obtain the size of work.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -3389,7 +3414,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgetrf_bufferSize(
                     Specifies the leading dimension of A.
     @param[inout]
     work            pointer to type. Workspace array on the GPU of dimension lwork, as
-                    returned by hipsolverDnXgetrf_bufferSize.
+                    returned by the matching _bufferSize function.
                     If work is null, or the required size is 0, the rocSOLVER backend uses the
                     device workspace managed by the handle instead.
     @param[out]
@@ -3442,7 +3467,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgetrf(hipsolverHandle_t handle,
 // getrs
 /*! @{
     \brief Solves a system of n linear equations A*X = B, A^T*X = B, or A^H*X = B with a
-    general n-by-n matrix A, using its LU factorization computed by hipsolverDnXgetrf.
+    general n-by-n matrix A, using its LU factorization computed by getrf.
 
     \details
     This function has no work arguments. The rocSOLVER backend uses the device
@@ -3462,13 +3487,13 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgetrf(hipsolverHandle_t handle,
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
                     The factors L and U of the LU factorization of A, as returned by
-                    hipsolverDnXgetrf.
+                    getrf.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     devIpiv         pointer to an int. Array on the GPU of dimension n.
-                    The pivot indices returned by hipsolverDnXgetrf. If devIpiv is null, the
+                    The pivot indices returned by getrf. If devIpiv is null, the
                     rocSOLVER backend solves the system without pivoting.
     @param[inout]
     B               pointer to type. Array on the GPU of dimension ldb*nrhs.
@@ -3528,7 +3553,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgetrs(hipsolverHandle_t       han
 
 // potrf
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXpotrf.
+    \brief Computes the size of the work array required by #hipsolverDnSpotrf, #hipsolverDnDpotrf,
+    #hipsolverDnCpotrf, and #hipsolverDnZpotrf.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -3540,14 +3566,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZgetrs(hipsolverHandle_t       han
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXpotrf.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXpotrf.
+                    Returns the size of the work array required by the matching routine.
                     With the rocSOLVER backend the size is in bytes; with the cuSOLVER backend it
                     is in number of elements. Allocating lwork elements is sufficient for both.
     ********************************************************************/
@@ -3599,7 +3625,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotrf_bufferSize(hipsolverHandle_
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work, as returned by hipsolverDnXpotrf_bufferSize.
+                    Size of work, as returned by the matching _bufferSize function.
                     The rocSOLVER backend interprets lwork as a number of bytes, the cuSOLVER
                     backend as a number of elements.
     @param[out]
@@ -3714,7 +3740,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotrfBatched(hipsolverHandle_t ha
 
 // potri
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXpotri.
+    \brief Computes the size of the work array required by #hipsolverDnSpotri, #hipsolverDnDpotri,
+    #hipsolverDnCpotri, and #hipsolverDnZpotri.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -3726,14 +3753,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotrfBatched(hipsolverHandle_t ha
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXpotri.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXpotri.
+                    Returns the size of the work array required by the matching routine.
                     With the rocSOLVER backend the size is in bytes; with the cuSOLVER backend it
                     is in number of elements. Allocating lwork elements is sufficient for both.
     ********************************************************************/
@@ -3760,7 +3787,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotri_bufferSize(hipsolverHandle_
 
 /*! @{
     \brief Computes the inverse of a real symmetric (complex Hermitian) positive definite
-    matrix A using its Cholesky factorization computed by hipsolverDnXpotrf.
+    matrix A using its Cholesky factorization computed by potrf.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -3772,7 +3799,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotri_bufferSize(hipsolverHandle_
                     The number of rows and columns of the matrix A.
     @param[inout]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    On entry, the triangular factor of A as returned by hipsolverDnXpotrf.
+                    On entry, the triangular factor of A as returned by potrf.
                     On exit, the upper or lower triangular part of the inverse of A.
     @param[in]
     lda             int. lda >= n.
@@ -3783,7 +3810,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotri_bufferSize(hipsolverHandle_
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work, as returned by hipsolverDnXpotri_bufferSize.
+                    Size of work, as returned by the matching _bufferSize function.
                     The rocSOLVER backend interprets lwork as a number of bytes, the cuSOLVER
                     backend as a number of elements.
     @param[out]
@@ -3832,7 +3859,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotri(hipsolverHandle_t handle,
 /*! @{
     \brief Solves a system of n linear equations A*X = B with a real symmetric (complex
     Hermitian) positive definite matrix A, using its Cholesky factorization
-    computed by hipsolverDnXpotrf.
+    computed by potrf.
 
     \details
     This function has no work arguments. The rocSOLVER backend uses the device
@@ -3851,7 +3878,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotri(hipsolverHandle_t handle,
                     The number of right-hand sides, that is, the number of columns of B.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The triangular factor of A as returned by hipsolverDnXpotrf.
+                    The triangular factor of A as returned by potrf.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
@@ -3911,7 +3938,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotrs(hipsolverHandle_t       han
 /*! @{
     \brief Solves a batch of systems of n linear equations A_l*X_l = B_l with real
     symmetric (complex Hermitian) positive definite matrices A_l, using their
-    Cholesky factorizations computed by hipsolverDnXpotrfBatched.
+    Cholesky factorizations computed by potrfBatched.
 
     \details
     This function has no work arguments. The rocSOLVER backend uses the device
@@ -3931,7 +3958,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotrs(hipsolverHandle_t       han
     @param[in]
     A               array of pointers to type. Each pointer points to an array on the GPU of
                     dimension lda*n. The array of pointers itself must also be on the GPU.
-                    The triangular factors of A_l as returned by hipsolverDnXpotrfBatched.
+                    The triangular factors of A_l as returned by potrfBatched.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of each A_l.
@@ -3998,7 +4025,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotrsBatched(hipsolverHandle_t ha
 
 // syevd/heevd
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXsyevd.
+    \brief Computes the size of the work array required by #hipsolverDnSsyevd and
+    #hipsolverDnDsyevd.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -4014,18 +4042,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZpotrsBatched(hipsolverHandle_t ha
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXsyevd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     W               pointer to type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXsyevd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXsyevd,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -4049,7 +4077,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevd_bufferSize(hipsolverHandle_
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXheevd.
+    \brief Computes the size of the work array required by #hipsolverDnCheevd and
+    #hipsolverDnZheevd.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -4065,18 +4094,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevd_bufferSize(hipsolverHandle_
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXheevd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     W               pointer to real type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXheevd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXheevd,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -4132,9 +4161,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevd_bufferSize(hipsolverHandle_
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXsyevd_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -4196,9 +4225,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevd(hipsolverHandle_t  handle,
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXheevd_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -4229,7 +4258,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevd(hipsolverHandle_t  handle,
 
 // syevdx/heevdx
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXsyevdx.
+    \brief Computes the size of the work array required by #hipsolverDnSsyevdx and
+    #hipsolverDnDsyevdx.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -4250,7 +4280,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevd(hipsolverHandle_t  handle,
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXsyevdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
@@ -4273,15 +4303,15 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevd(hipsolverHandle_t  handle,
                     range = HIPSOLVER_EIG_RANGE_I.
     @param[out]
     nev             pointer to an int on the host.
-                    The argument that will be passed to hipsolverDnXsyevdx.
+                    The argument that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     W               pointer to type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXsyevdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXsyevdx,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -4317,7 +4347,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevdx_bufferSize(hipsolverHandle
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXheevdx.
+    \brief Computes the size of the work array required by #hipsolverDnCheevdx and
+    #hipsolverDnZheevdx.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -4338,7 +4369,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevdx_bufferSize(hipsolverHandle
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXheevdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
@@ -4361,15 +4392,15 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevdx_bufferSize(hipsolverHandle
                     range = HIPSOLVER_EIG_RANGE_I.
     @param[out]
     nev             pointer to an int on the host.
-                    The argument that will be passed to hipsolverDnXheevdx.
+                    The argument that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     W               pointer to real type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXheevdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXheevdx,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -4463,7 +4494,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevdx_bufferSize(hipsolverHandle
     @param[in]
     lwork           int.
                     Size of work in number of elements, as returned by
-                    hipsolverDnXsyevdx_bufferSize.
+                    the matching _bufferSize function.
                     With the rocSOLVER backend, lwork is interpreted in bytes if the environment
                     variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[out]
@@ -4566,7 +4597,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevdx(hipsolverHandle_t   handle
     @param[in]
     lwork           int.
                     Size of work in number of elements, as returned by
-                    hipsolverDnXheevdx_bufferSize.
+                    the matching _bufferSize function.
                     With the rocSOLVER backend, lwork is interpreted in bytes if the environment
                     variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[out]
@@ -4612,7 +4643,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevdx(hipsolverHandle_t   handle
 
 // syevj/heevj
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXsyevj.
+    \brief Computes the size of the work array required by #hipsolverDnSsyevj and
+    #hipsolverDnDsyevj.
 
     @param[in]
     handle          hipsolverDnHandle_t.
@@ -4628,18 +4660,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevdx(hipsolverHandle_t   handle
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXsyevj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     W               pointer to type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXsyevj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXsyevj,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[in]
@@ -4669,7 +4701,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevj_bufferSize(hipsolverDnHandl
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXheevj.
+    \brief Computes the size of the work array required by #hipsolverDnCheevj and
+    #hipsolverDnZheevj.
 
     @param[in]
     handle          hipsolverDnHandle_t.
@@ -4685,18 +4718,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevj_bufferSize(hipsolverDnHandl
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXheevj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     W               pointer to real type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXheevj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXheevj,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[in]
@@ -4759,9 +4792,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevj_bufferSize(hipsolverDnHandl
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXsyevj_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -4832,9 +4865,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevj(hipsolverDnHandle_t  handle
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXheevj_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -4873,7 +4906,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevj(hipsolverDnHandle_t  handle
 
 // syevj_batched/heevj_batched
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXsyevjBatched.
+    \brief Computes the size of the work array required by #hipsolverDnSsyevjBatched and
+    #hipsolverDnDsyevjBatched.
 
     @param[in]
     handle          hipsolverDnHandle_t.
@@ -4889,18 +4923,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevj(hipsolverDnHandle_t  handle
                     The number of rows and columns of each matrix A_l.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n*batch_count.
-                    The array that will be passed to hipsolverDnXsyevjBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of each A_l.
     @param[in]
     W               pointer to type. Array on the GPU of dimension n*batch_count.
-                    The array that will be passed to hipsolverDnXsyevjBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXsyevjBatched,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[in]
@@ -4935,7 +4969,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevjBatched_bufferSize(hipsolver
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXheevjBatched.
+    \brief Computes the size of the work array required by #hipsolverDnCheevjBatched and
+    #hipsolverDnZheevjBatched.
 
     @param[in]
     handle          hipsolverDnHandle_t.
@@ -4951,18 +4986,18 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevjBatched_bufferSize(hipsolver
                     The number of rows and columns of each matrix A_l.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n*batch_count.
-                    The array that will be passed to hipsolverDnXheevjBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of each A_l.
     @param[in]
     W               pointer to real type. Array on the GPU of dimension n*batch_count.
-                    The array that will be passed to hipsolverDnXheevjBatched.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXheevjBatched,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[in]
@@ -5035,7 +5070,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevjBatched_bufferSize(hipsolver
     @param[in]
     lwork           int.
                     Size of work in number of elements, as returned by
-                    hipsolverDnXsyevjBatched_bufferSize.
+                    the matching _bufferSize function.
                     With the rocSOLVER backend, lwork is interpreted in bytes if the environment
                     variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[out]
@@ -5118,7 +5153,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsyevjBatched(hipsolverDnHandle_t 
     @param[in]
     lwork           int.
                     Size of work in number of elements, as returned by
-                    hipsolverDnXheevjBatched_bufferSize.
+                    the matching _bufferSize function.
                     With the rocSOLVER backend, lwork is interpreted in bytes if the environment
                     variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[out]
@@ -5164,7 +5199,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevjBatched(hipsolverDnHandle_t 
 
 // sygvd/hegvd
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXsygvd.
+    \brief Computes the size of the work array required by #hipsolverDnSsygvd and
+    #hipsolverDnDsygvd.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -5186,25 +5222,25 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZheevjBatched(hipsolverDnHandle_t 
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXsygvd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     B               pointer to type. Array on the GPU of dimension ldb*n.
-                    The array that will be passed to hipsolverDnXsygvd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
     @param[in]
     W               pointer to type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXsygvd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXsygvd,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -5234,7 +5270,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvd_bufferSize(hipsolverHandle_
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXhegvd.
+    \brief Computes the size of the work array required by #hipsolverDnChegvd and
+    #hipsolverDnZhegvd.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -5256,25 +5293,25 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvd_bufferSize(hipsolverHandle_
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXhegvd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     B               pointer to type. Array on the GPU of dimension ldb*n.
-                    The array that will be passed to hipsolverDnXhegvd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
     @param[in]
     W               pointer to real type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXhegvd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXhegvd,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -5336,7 +5373,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvd_bufferSize(hipsolverHandle_
     @param[inout]
     B               pointer to type. Array on the GPU of dimension ldb*n.
                     On entry, the positive definite matrix B. On exit, the triangular factor
-                    of B as returned by hipsolverDnXpotrf.
+                    of B as returned by potrf.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
@@ -5349,9 +5386,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvd_bufferSize(hipsolverHandle_
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXsygvd_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -5420,7 +5457,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvd(hipsolverHandle_t  handle,
     @param[inout]
     B               pointer to type. Array on the GPU of dimension ldb*n.
                     On entry, the positive definite matrix B. On exit, the triangular factor
-                    of B as returned by hipsolverDnXpotrf.
+                    of B as returned by potrf.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
@@ -5433,9 +5470,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvd(hipsolverHandle_t  handle,
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXhegvd_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -5473,7 +5510,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvd(hipsolverHandle_t  handle,
 
 // sygvdx/hegvdx
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXsygvdx.
+    \brief Computes the size of the work array required by #hipsolverDnSsygvdx and
+    #hipsolverDnDsygvdx.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -5500,14 +5538,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvd(hipsolverHandle_t  handle,
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXsygvdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     B               pointer to type. Array on the GPU of dimension ldb*n.
-                    The array that will be passed to hipsolverDnXsygvdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldb             int. ldb >= n.
@@ -5530,15 +5568,15 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvd(hipsolverHandle_t  handle,
                     range = HIPSOLVER_EIG_RANGE_I.
     @param[out]
     nev             pointer to an int on the host.
-                    The argument that will be passed to hipsolverDnXsygvdx.
+                    The argument that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     W               pointer to type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXsygvdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXsygvdx,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -5580,7 +5618,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvdx_bufferSize(hipsolverHandle
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXhegvdx.
+    \brief Computes the size of the work array required by #hipsolverDnChegvdx and
+    #hipsolverDnZhegvdx.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -5607,14 +5646,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvdx_bufferSize(hipsolverHandle
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXhegvdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     B               pointer to type. Array on the GPU of dimension ldb*n.
-                    The array that will be passed to hipsolverDnXhegvdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldb             int. ldb >= n.
@@ -5637,15 +5676,15 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvdx_bufferSize(hipsolverHandle
                     range = HIPSOLVER_EIG_RANGE_I.
     @param[out]
     nev             pointer to an int on the host.
-                    The argument that will be passed to hipsolverDnXhegvdx.
+                    The argument that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     W               pointer to real type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXhegvdx.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXhegvdx,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -5724,7 +5763,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvdx_bufferSize(hipsolverHandle
     @param[inout]
     B               pointer to type. Array on the GPU of dimension ldb*n.
                     On entry, the positive definite matrix B. On exit, the triangular factor
-                    of B as returned by hipsolverDnXpotrf.
+                    of B as returned by potrf.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
@@ -5758,7 +5797,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvdx_bufferSize(hipsolverHandle
     @param[in]
     lwork           int.
                     Size of work in number of elements, as returned by
-                    hipsolverDnXsygvdx_bufferSize.
+                    the matching _bufferSize function.
                     With the rocSOLVER backend, lwork is interpreted in bytes if the environment
                     variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[out]
@@ -5846,7 +5885,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvdx(hipsolverHandle_t   handle
     @param[inout]
     B               pointer to type. Array on the GPU of dimension ldb*n.
                     On entry, the positive definite matrix B. On exit, the triangular factor
-                    of B as returned by hipsolverDnXpotrf.
+                    of B as returned by potrf.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
@@ -5880,7 +5919,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvdx(hipsolverHandle_t   handle
     @param[in]
     lwork           int.
                     Size of work in number of elements, as returned by
-                    hipsolverDnXhegvdx_bufferSize.
+                    the matching _bufferSize function.
                     With the rocSOLVER backend, lwork is interpreted in bytes if the environment
                     variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[out]
@@ -5932,7 +5971,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvdx(hipsolverHandle_t   handle
 
 // sygvj/hegvj
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXsygvj.
+    \brief Computes the size of the work array required by #hipsolverDnSsygvj and
+    #hipsolverDnDsygvj.
 
     @param[in]
     handle          hipsolverDnHandle_t.
@@ -5954,25 +5994,25 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvdx(hipsolverHandle_t   handle
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXsygvj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     B               pointer to type. Array on the GPU of dimension ldb*n.
-                    The array that will be passed to hipsolverDnXsygvj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
     @param[in]
     W               pointer to type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXsygvj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXsygvj,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[in]
@@ -6008,7 +6048,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvj_bufferSize(hipsolverDnHandl
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXhegvj.
+    \brief Computes the size of the work array required by #hipsolverDnChegvj and
+    #hipsolverDnZhegvj.
 
     @param[in]
     handle          hipsolverDnHandle_t.
@@ -6030,25 +6071,25 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvj_bufferSize(hipsolverDnHandl
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXhegvj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     B               pointer to type. Array on the GPU of dimension ldb*n.
-                    The array that will be passed to hipsolverDnXhegvj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
     @param[in]
     W               pointer to real type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXhegvj.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXhegvj,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     @param[in]
@@ -6116,7 +6157,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvj_bufferSize(hipsolverDnHandl
     @param[inout]
     B               pointer to type. Array on the GPU of dimension ldb*n.
                     On entry, the positive definite matrix B. On exit, the triangular factor
-                    of B as returned by hipsolverDnXpotrf.
+                    of B as returned by potrf.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
@@ -6130,9 +6171,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvj_bufferSize(hipsolverDnHandl
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXsygvj_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -6209,7 +6250,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvj(hipsolverDnHandle_t  handle
     @param[inout]
     B               pointer to type. Array on the GPU of dimension ldb*n.
                     On entry, the positive definite matrix B. On exit, the triangular factor
-                    of B as returned by hipsolverDnXpotrf.
+                    of B as returned by potrf.
     @param[in]
     ldb             int. ldb >= n.
                     Specifies the leading dimension of B.
@@ -6223,9 +6264,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsygvj(hipsolverDnHandle_t  handle
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXhegvj_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -6271,7 +6312,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvj(hipsolverDnHandle_t  handle
 
 // sytrd/hetrd
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXsytrd.
+    \brief Computes the size of the work array required by #hipsolverDnSsytrd and
+    #hipsolverDnDsytrd.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -6284,26 +6326,26 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhegvj(hipsolverDnHandle_t  handle
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXsytrd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     D               pointer to real type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXsytrd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     E               pointer to real type. Array on the GPU of dimension n-1.
-                    The array that will be passed to hipsolverDnXsytrd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension n-1.
-                    The array that will be passed to hipsolverDnXsytrd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXsytrd,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -6329,7 +6371,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsytrd_bufferSize(hipsolverHandle_
 //! @}
 
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXhetrd.
+    \brief Computes the size of the work array required by #hipsolverDnChetrd and
+    #hipsolverDnZhetrd.
 
     @param[in]
     handle          hipsolverHandle_t.
@@ -6342,26 +6385,26 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsytrd_bufferSize(hipsolverHandle_
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXhetrd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[in]
     D               pointer to real type. Array on the GPU of dimension n.
-                    The array that will be passed to hipsolverDnXhetrd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     E               pointer to real type. Array on the GPU of dimension n-1.
-                    The array that will be passed to hipsolverDnXhetrd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     tau             pointer to type. Array on the GPU of dimension n-1.
-                    The array that will be passed to hipsolverDnXhetrd.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXhetrd,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -6422,9 +6465,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhetrd_bufferSize(hipsolverHandle_
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXsytrd_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -6491,9 +6534,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnDsytrd(hipsolverHandle_t handle,
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXhetrd_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.
@@ -6526,7 +6569,8 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhetrd(hipsolverHandle_t handle,
 
 // sytrf
 /*! @{
-    \brief Computes the size of the work array required by hipsolverDnXsytrf.
+    \brief Computes the size of the work array required by #hipsolverDnSsytrf, #hipsolverDnDsytrf,
+    #hipsolverDnCsytrf, and #hipsolverDnZsytrf.
 
     \details
     This function has no uplo argument. The rocSOLVER backend computes the size
@@ -6539,14 +6583,14 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZhetrd(hipsolverHandle_t handle,
                     The number of rows and columns of the matrix A.
     @param[in]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    The array that will be passed to hipsolverDnXsytrf.
+                    The array that will be passed to the routine.
                     Not referenced by the rocSOLVER backend.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
     @param[out]
     lwork           pointer to an int on the host.
-                    Returns the size of the work array required by hipsolverDnXsytrf,
+                    Returns the size of the work array required by the matching routine,
                     in number of elements. With the rocSOLVER backend, the size is returned in
                     bytes if the environment variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
     ********************************************************************/
@@ -6598,9 +6642,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverDnZsytrf_bufferSize(
                     workspace managed by the handle instead.
     @param[in]
     lwork           int.
-                    Size of work in number of elements, as returned by hipsolverDnXsytrf_bufferSize.
-                    With the rocSOLVER backend, lwork is interpreted in bytes if the environment
-                    variable HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set.
+                    Size of work, as returned by the matching _bufferSize function. In number
+                    of elements of the matrix type (in bytes if the environment variable
+                    HIPSOLVER_BUFFERSIZE_RETURN_BYTES is set, with the rocSOLVER backend).
     @param[out]
     devInfo         pointer to an int on the GPU.
                     If devInfo = 0, successful exit.

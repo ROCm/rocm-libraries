@@ -1389,7 +1389,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverZgebrd(hipsolverHandle_t handle,
     handle          hipsolverHandle_t.
     @param[in]
     m               int. m >= 0.
-                    The number of rows of the matrix A.
+                    The number of rows of the matrix A. The cuSOLVER backend requires m >= n.
     @param[in]
     n               int. n >= 0.
                     The number of columns of the matrix A.
@@ -1483,7 +1483,7 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverZZgels_bufferSize(hipsolverHandle_t 
     handle          hipsolverHandle_t.
     @param[in]
     m               int. m >= 0.
-                    The number of rows of the matrix A.
+                    The number of rows of the matrix A. The cuSOLVER backend requires m >= n.
     @param[in]
     n               int. n >= 0.
                     The number of columns of the matrix A.
@@ -4207,8 +4207,9 @@ HIPSOLVER_EXPORT hipsolverStatus_t hipsolverZpotri_bufferSize(hipsolverHandle_t 
                     The number of rows and columns of the matrix A.
     @param[inout]
     A               pointer to type. Array on the GPU of dimension lda*n.
-                    On entry, the triangular factor returned by potrf. On exit, the inverse of
-                    A if devInfo = 0.
+                    On entry, the triangular factor returned by potrf. On exit, if devInfo = 0,
+                    the upper or lower triangular part (as selected by uplo) of the inverse of
+                    A; the other triangle is not referenced.
     @param[in]
     lda             int. lda >= n.
                     Specifies the leading dimension of A.
