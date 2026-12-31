@@ -705,9 +705,10 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetHeuristicPluginPaths_ext(
  * @brief Sets the plugin unloading mode for hipDNN.
  *
  * This function controls when plugins are unloaded from memory. By default, lazy unloading (HIPDNN_PLUGIN_UNLOAD_LAZY)
- * is used, which keeps plugins loaded until the application exits or until
- * hipdnnSetEnginePluginPaths_ext is called. This avoids expensive plugin reloading when
- * handles are frequently created and destroyed.
+ * is used, which keeps plugins loaded until the application exits or until a call to
+ * hipdnnSetEnginePluginPaths_ext or hipdnnSetHeuristicPluginPaths_ext changes the paths of that
+ * plugin type. A call that is rejected or sets the same paths changes nothing and keeps them loaded.
+ * This avoids expensive plugin reloading when handles are frequently created and destroyed.
  *
  * This function can be called at any time. When switching from lazy to eager mode (HIPDNN_PLUGIN_UNLOAD_EAGER) while
  * no handles exist, plugins will be unloaded immediately.

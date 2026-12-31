@@ -8,8 +8,9 @@
  * @brief Specifies the plugin unloading mode for hipDNN.
  *
  * This enumeration defines when plugins are unloaded from memory:
- * - HIPDNN_PLUGIN_UNLOAD_LAZY: Keeps plugins loaded until application exit or when
- *   hipdnnSetEnginePluginPaths_ext is called. This avoids expensive plugin reloading
+ * - HIPDNN_PLUGIN_UNLOAD_LAZY: Keeps plugins loaded until application exit or until a call to
+ *   hipdnnSetEnginePluginPaths_ext or hipdnnSetHeuristicPluginPaths_ext changes the paths of
+ *   that plugin type; a rejected call changes nothing. This avoids expensive plugin reloading
  *   when handles are frequently created and destroyed.
  * - HIPDNN_PLUGIN_UNLOAD_EAGER: Unloads plugins immediately when all handles are released.
  */
