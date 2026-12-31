@@ -1095,7 +1095,7 @@ void expectD64Tile(const GraphSpec& graph,
     for(const auto& [m, n] : {std::pair{128, 32}, std::pair{64, 32}, std::pair{64, 64}})
     {
         spec.blockM = m;
-        spec.blockSize = 2 * m;
+        spec.blockSize = 2 * static_cast<int64_t>(m);
         auto kernel = makeKernel(spec);
         kernel.metadata["block_n"] = static_cast<int64_t>(n);
         EXPECT_EQ(matchesKernel(PREFILL_SYMBOLS, fixture.context(), kernel, *bound),
