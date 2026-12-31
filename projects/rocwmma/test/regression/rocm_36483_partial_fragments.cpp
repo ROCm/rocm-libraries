@@ -32,12 +32,14 @@
 //      of 2 (48, K 12), and could pad matrix_a, matrix_b and the accumulator differently when
 //      their data types differ.
 // Fix: IOTile pads M and N to a power of 2 multiple of 16 for every data type, and K to a power
-//      of 2 that fills at least one register per thread. Sizes that compiled before keep their
-//      padded size.
+//      of 2 that fills at least one register per thread. Sizes that are already valid keep
+//      their size. The mapping of a fragment (GetMappingUtil_t) uses the requested fragment
+//      size, not the padded size, so a matrix tiled with padded fragments has no gaps.
 //
-// The compile-time checks on IOTile run in every pass. The device tests compare
-// load_matrix_sync, mma_sync and store_matrix_sync against a CPU reference. The memory around
-// each fragment holds values that must not be read or written.
+// The compile-time checks on IOTile and the mapping run in every pass. The device tests compare
+// load_matrix_sync, mma_sync and store_matrix_sync against a CPU reference, and copy a matrix
+// tiled with padded fragments through their mapping. The memory around each fragment or matrix
+// holds values that must not be read or written.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -119,6 +121,43 @@ namespace
     static_assert(tileIs<32u, 64u, 32u, float16_t>(32u, 64u, 32u));
     static_assert(tileIs<16u, 16u, 12u, float32_t>(16u, 16u, 16u));
 
+    // Rows and columns of a fragment in memory: matrix_a is M x K, matrix_b is K x N and the
+    // accumulator is M x N.
+    template <typename MatrixT, uint32_t M, uint32_t N, uint32_t K>
+    constexpr uint32_t fragRows()
+    {
+        return is_same_v<MatrixT, matrix_b> ? K : M;
+    }
+
+    template <typename MatrixT, uint32_t M, uint32_t N, uint32_t K>
+    constexpr uint32_t fragCols()
+    {
+        return is_same_v<MatrixT, matrix_a> ? K : N;
+    }
+
+    // The mapping of a fragment advances by the requested fragment size, also when it is padded.
+    template <typename MatrixT,
+              uint32_t M,
+              uint32_t N,
+              uint32_t K,
+              typename DataT,
+              typename LayoutT>
+    constexpr bool mapsFragmentSize()
+    {
+        using Frag = fragment<MatrixT, M, N, K, DataT, LayoutT>;
+        return is_same_v<GetMappingUtil_t<Frag>,
+                         MappingUtil<fragRows<MatrixT, M, N, K>(),
+                                     fragCols<MatrixT, M, N, K>(),
+                                     DataT,
+                                     LayoutT>>;
+    }
+
+    static_assert(mapsFragmentSize<accumulator, 32u, 8u, 32u, float32_t, row_major>());
+    static_assert(mapsFragmentSize<accumulator, 12u, 24u, 16u, float32_t, col_major>());
+    static_assert(mapsFragmentSize<matrix_a, 24u, 16u, 12u, float16_t, row_major>());
+    static_assert(mapsFragmentSize<matrix_b, 16u, 8u, 24u, float16_t, col_major>());
+    static_assert(mapsFragmentSize<matrix_a, 16u, 16u, 16u, float16_t, row_major>());
+
     // Whether the device pass of the current target has the operand type.
     template <typename InputT>
     constexpr bool isTypeVisible()
@@ -156,6 +195,16 @@ namespace
         }
     }
 
+    // A leading dimension with a gap of at least 3 elements after the given size, rounded up to
+    // a multiple of 16 bytes: the widest loads and stores access 16 bytes and need that alignment.
+    template <typename DataT>
+    constexpr uint32_t leadingDim(uint32_t size)
+    {
+        constexpr uint32_t MinGap = 3u;
+        constexpr uint32_t Align  = 16u / sizeof(DataT);
+        return (size + MinGap + Align - 1u) / Align * Align;
+    }
+
     template <typename LayoutT>
     constexpr uint32_t index(uint32_t row, uint32_t col, uint32_t ld)
     {
@@ -191,6 +240,30 @@ namespace
             mma_sync(fragC, fragA, fragB, fragC);
             store_matrix_sync(c, fragC, ldc, layoutC);
             if(threadIdx.x == 0u)
+            {
+                *ran = 1u;
+            }
+        }
+    }
+
+    // Each wave copies the tile of its block, addressed with the mapping of the fragment.
+    template <typename MatrixT,
+              uint32_t M,
+              uint32_t N,
+              uint32_t K,
+              typename DataT,
+              typename LayoutT>
+    __global__ void tileCopyKernel(DataT const* in, DataT* out, uint32_t ld, uint32_t* ran)
+    {
+        if constexpr((bool)ROCWMMA_DEVICE_COMPILE)
+        {
+            using Frag    = fragment<MatrixT, M, N, K, DataT, LayoutT>;
+            using Mapping = GetMappingUtil_t<Frag>;
+
+            Frag frag;
+            load_matrix_sync(frag, Mapping::dataCoord(in, ld), ld);
+            store_matrix_sync(Mapping::dataCoord(out, ld), frag, ld);
+            if(threadIdx.x == 0u && threadIdx.y == 0u)
             {
                 *ran = 1u;
             }
@@ -243,12 +316,12 @@ namespace
 
             // Each leading dimension has a gap, and each buffer a tail, around the fragment.
             // Inputs hold Garbage there, so reading them changes the result. The accumulator
-            // holds Sentinel there, which must not be overwritten.
-            constexpr uint32_t Gap  = 3u;
+            // holds Sentinel there, which must not be overwritten. The leading dimensions are
+            // multiples of 16 bytes, the alignment of the widest loads and stores.
             constexpr uint32_t Tail = 64u;
-            uint32_t const     lda  = (is_same_v<LayoutA, row_major> ? K : M) + Gap;
-            uint32_t const     ldb  = (is_same_v<LayoutB, row_major> ? N : K) + Gap;
-            uint32_t const     ldc  = (rowMajorC ? N : M) + Gap;
+            uint32_t const     lda  = leadingDim<InputT>(is_same_v<LayoutA, row_major> ? K : M);
+            uint32_t const     ldb  = leadingDim<InputT>(is_same_v<LayoutB, row_major> ? N : K);
+            uint32_t const     ldc  = leadingDim<ComputeT>(rowMajorC ? N : M);
 
             InputT const   garbage  = static_cast<InputT>(37.0f);
             ComputeT const sentinel = static_cast<ComputeT>(-77.0f);
@@ -353,6 +426,86 @@ namespace
                 if(!inC[idx])
                     ASSERT_EQ(double(d[idx]), double(sentinel))
                         << name() << " wrote outside the fragment at offset " << idx;
+        }
+
+        // Copies a matrix of 2 x 2 fragment tiles. Each wave loads and stores the tile at the
+        // matrix coordinate of the fragment's mapping, so with a mapping that advances by the
+        // padded size the tiles would leave gaps and reach past the matrix.
+        template <typename MatrixT,
+                  uint32_t M,
+                  uint32_t N,
+                  uint32_t K,
+                  typename DataT,
+                  typename LayoutT>
+        void runTileCopy()
+        {
+            constexpr uint32_t Tiles    = 2u;
+            constexpr uint32_t Rows     = Tiles * fragRows<MatrixT, M, N, K>();
+            constexpr uint32_t Cols     = Tiles * fragCols<MatrixT, M, N, K>();
+            constexpr bool     RowMajor = is_same_v<LayoutT, row_major>;
+            constexpr uint32_t Tail     = 64u;
+            uint32_t const     ld       = leadingDim<DataT>(RowMajor ? Cols : Rows);
+            size_t const       size     = (RowMajor ? Rows : Cols) * ld + Tail;
+
+            DataT const garbage  = static_cast<DataT>(37.0f);
+            DataT const sentinel = static_cast<DataT>(-77.0f);
+
+            std::vector<DataT> in(size, garbage);
+            std::vector<bool>  inMatrix(size, false);
+            for(uint32_t i = 0; i < Rows; ++i)
+                for(uint32_t j = 0; j < Cols; ++j)
+                {
+                    // Small integers are exact in all of the data types.
+                    in[index<LayoutT>(i, j, ld)] = static_cast<DataT>(float((i * 7u + j) % 31u));
+                    inMatrix[index<LayoutT>(i, j, ld)] = true;
+                }
+
+            DataT*    devIn  = nullptr;
+            DataT*    devOut = nullptr;
+            uint32_t* ran    = nullptr;
+            ASSERT_EQ(hipMalloc(&devIn, size * sizeof(DataT)), hipSuccess);
+            ASSERT_EQ(hipMalloc(&devOut, size * sizeof(DataT)), hipSuccess);
+            ASSERT_EQ(hipMallocManaged(&ran, sizeof(uint32_t)), hipSuccess);
+            *ran = 0u;
+            std::vector<DataT> out(size, sentinel);
+            ASSERT_EQ(hipMemcpy(devIn, in.data(), size * sizeof(DataT), hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMemcpy(devOut, out.data(), size * sizeof(DataT), hipMemcpyHostToDevice),
+                      hipSuccess);
+
+            // The block row of a wave is its X wave index, the block column its Y index.
+            int warpSize = 0;
+            ASSERT_EQ(hipDeviceGetAttribute(&warpSize, hipDeviceAttributeWarpSize, 0), hipSuccess);
+            hipLaunchKernelGGL((tileCopyKernel<MatrixT, M, N, K, DataT, LayoutT>),
+                               dim3(1),
+                               dim3(Tiles * warpSize, Tiles),
+                               0,
+                               0,
+                               devIn,
+                               devOut,
+                               ld,
+                               ran);
+            ASSERT_EQ(hipGetLastError(), hipSuccess);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            ASSERT_EQ(hipMemcpy(out.data(), devOut, size * sizeof(DataT), hipMemcpyDeviceToHost),
+                      hipSuccess);
+            ASSERT_NE(*ran, 0u);
+            EXPECT_EQ(hipFree(devIn), hipSuccess);
+            EXPECT_EQ(hipFree(devOut), hipSuccess);
+            EXPECT_EQ(hipFree(ran), hipSuccess);
+            ++mCasesRan;
+
+            std::string const name = std::to_string(M) + "x" + std::to_string(N) + "x"
+                                     + std::to_string(K) + (RowMajor ? " row" : " col");
+            for(size_t idx = 0; idx < size; ++idx)
+            {
+                double const expected = inMatrix[idx] ? double(in[idx]) : double(sentinel);
+                ASSERT_EQ(double(out[idx]), expected)
+                    << name
+                    << (inMatrix[idx] ? ": wrong element at offset "
+                                      : ": wrote outside the matrix at offset ")
+                    << idx;
+            }
         }
 
     private:
@@ -460,5 +613,22 @@ TEST_F(Rocm36483PartialFragments, Float64)
     runMma<float64_t, float64_t, 3, 5, 3>();
     runMma<float64_t, float64_t, 12, 16, 4>();
     runMma<float64_t, float64_t, 24, 16, 6>();
+    skipIfNoneRan();
+}
+
+TEST_F(Rocm36483PartialFragments, MappingTilesFragmentSize)
+{
+    // The tiles start at multiples of 16 bytes in the contiguous dimension, as the loads and
+    // stores need. Padded in N, and not padded before the fix: 32x8 is the map_util_test size.
+    runTileCopy<accumulator, 32, 8, 32, float32_t, row_major>();
+    runTileCopy<accumulator, 32, 8, 32, float16_t, col_major>();
+    // Padded in M, N or K
+    runTileCopy<accumulator, 12, 24, 16, float32_t, row_major>();
+    runTileCopy<matrix_a, 24, 16, 24, float16_t, row_major>();
+    runTileCopy<matrix_a, 24, 16, 12, float16_t, col_major>();
+    runTileCopy<matrix_b, 16, 8, 24, float16_t, row_major>();
+    runTileCopy<matrix_b, 16, 8, 16, int8_t, col_major>();
+    // Not padded
+    runTileCopy<accumulator, 16, 32, 16, float32_t, row_major>();
     skipIfNoneRan();
 }
