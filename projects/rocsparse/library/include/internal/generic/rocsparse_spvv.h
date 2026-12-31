@@ -124,8 +124,8 @@ extern "C" {
 *  \retval      rocsparse_status_invalid_size \p x and \p y have different sizes.
 *  \retval      rocsparse_status_invalid_pointer \p x, \p y, \p result, or \p buffer_size
 *               pointer is invalid.
-*  \retval      rocsparse_status_not_implemented \p compute_type is currently not
-*               supported.
+*  \retval      rocsparse_status_not_implemented the combination of \p compute_type and the data
+*               types of \p x and \p y is currently not supported.
 *
 *  \par Example
 *  \snippet example_rocsparse_spvv.cpp doc example

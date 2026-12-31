@@ -940,6 +940,48 @@ namespace TensileLite
                 }
             };
 
+            // A gfx1250 8-bit float library is built once per FAST_ACCUM variant; each
+            // variant matches only the problems that request it. Problem types without
+            // variants carry no such predicate, so they ignore the attribute.
+            struct WmmaHighPrecisionVariantEqual
+                : public Predicate_CRTP<WmmaHighPrecisionVariantEqual, ContractionProblemGemm>
+            {
+                enum
+                {
+                    HasIndex = false,
+                    HasValue = true
+                };
+                int value = 0;
+
+                WmmaHighPrecisionVariantEqual() = default;
+                WmmaHighPrecisionVariantEqual(int value)
+                    : value(value)
+                {
+                }
+
+                static std::string Type()
+                {
+                    return "WmmaHighPrecisionVariantEqual";
+                }
+
+                virtual bool operator()(ContractionProblemGemm const& problem) const override
+                {
+                    return problem.getParams().wmmaHighPrecisionVariant() == value;
+                }
+
+                virtual bool debugEval(ContractionProblemGemm const& problem,
+                                       std::ostream&                 stream) const override
+                {
+                    return debugEvalCmp(problem,
+                                        stream,
+                                        "prob",
+                                        problem.getParams().wmmaHighPrecisionVariant(),
+                                        "==",
+                                        "sol",
+                                        value);
+                }
+            };
+
             struct StrideCEqual : public Predicate_CRTP<StrideCEqual, ContractionProblemGemm>
             {
                 enum

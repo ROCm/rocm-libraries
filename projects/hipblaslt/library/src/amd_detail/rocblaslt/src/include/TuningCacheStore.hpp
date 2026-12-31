@@ -203,6 +203,7 @@ namespace TensileLite
         int32_t streamkTileScheduling = 0;
         int32_t smCountTarget         = 0;
         bool    uniformSummationOrder = false;
+        bool    fastAccum             = true;
 
         // Device identity. Entries are scoped to the device they were measured
         // on; replaying a gfx942 winner on gfx950 is meaningless.
@@ -263,6 +264,7 @@ namespace TensileLite
                             streamkTileScheduling,
                             smCountTarget,
                             uniformSummationOrder,
+                            fastAccum,
                             archName,
                             cuCount);
         }
