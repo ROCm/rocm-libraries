@@ -1596,6 +1596,39 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsTheDualwaveTileItsHeadDimBuildsOnly)
         narrow.context(), makeCdnaKernel("dualwave", 128, 0, "bf16", 64), *narrowBound));
 }
 
+TEST(TestFlydslSdpaCdnaKernelMatch, DualwaveAdmitsAsymmetricMla192x128)
+{
+    const auto admits = [](int64_t headDim,
+                           int64_t headDimV,
+                           SdpaMask mask,
+                           DataType dtype,
+                           const KernelDefinition& kernel) {
+        auto spec = cdnaSpec();
+        spec.headDim = headDim;
+        spec.valueHeadDim = headDimV;
+        spec.mask = mask;
+        spec.dataType = dtype;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto bound = matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
+        return bound.has_value() && matchesCdnaKernel(fixture.context(), kernel, *bound);
+    };
+
+    for(const auto* dtypeStr : {"bf16", "f16"})
+    {
+        const auto dtype = std::string(dtypeStr) == "bf16" ? DataType::BFLOAT16 : DataType::HALF;
+        const auto mlaNonCausal = makeCdnaKernel("dualwave", 192, 0, dtypeStr, 128, 0, 1, 0, 128);
+        const auto mlaCausal = makeCdnaKernel("dualwave", 192, 1, dtypeStr, 128, 0, 1, 0, 128);
+        const auto mlaWrongBm = makeCdnaKernel("dualwave", 192, 0, dtypeStr, 256, 0, 1, 0, 128);
+
+        EXPECT_TRUE(admits(192, 128, SdpaMask::NONE, dtype, mlaNonCausal));
+        EXPECT_TRUE(admits(192, 128, SdpaMask::TOP_LEFT_CAUSAL, dtype, mlaCausal));
+        EXPECT_FALSE(admits(192, 128, SdpaMask::NONE, dtype, mlaWrongBm));
+        EXPECT_FALSE(admits(192, 192, SdpaMask::NONE, dtype, mlaNonCausal));
+        EXPECT_FALSE(admits(192, 64, SdpaMask::NONE, dtype, mlaNonCausal));
+        EXPECT_FALSE(admits(128, 128, SdpaMask::NONE, dtype, mlaNonCausal));
+    }
+}
+
 TEST(TestFlydslSdpaCdnaKernelMatch, RunsTheOffsetZeroObjectOnlyAtOffsetZero)
 {
     const auto admits = [](SdpaMask mask, int64_t sq, int64_t skv, const KernelDefinition& kernel) {
@@ -2174,9 +2207,10 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsAnyDiagonalOnTheGenericAndDecodeObjects)
 TEST(TestFlydslSdpaCdnaKernelMatch, RunsADiagonalPastTheKeysOnlyOnTheGenericPrefillObjects)
 {
     // The generic prefill objects clamp each row's diagonal to the last key (modification
-    // 30); the dual-wave and split decode objects mask their last KV tile's padding with the
-    // diagonal alone, so they decline a diagonal that passes the keys, the dual-wave
-    // offset-0 object included (top-left with more queries than keys is offset 0).
+    // 30); split decode masks its last KV tile's padding with the diagonal alone, so it
+    // declines any diagonal that passes the keys. Dual-wave masks trailing KV padding and
+    // admits diagonals past the keys when seqLenKv >= 256 (unpadded), while declining
+    // seqLenKv < 256 so short-key graphs stay on generic BM=64.
     auto topLeft = cdnaSpec();
     topLeft.mask = SdpaMask::TOP_LEFT_CAUSAL;
     topLeft.seqLenQ = 512;
@@ -2188,16 +2222,37 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsADiagonalPastTheKeysOnlyOnTheGenericPref
     shortQuery.mask = SdpaMask::TOP_LEFT_CAUSAL;
     shortQuery.seqLenQ = 40;
     shortQuery.seqLenKv = 20;
+    auto justBelowDualwaveMin = cdnaSpec();
+    justBelowDualwaveMin.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    justBelowDualwaveMin.seqLenQ = 512;
+    justBelowDualwaveMin.seqLenKv = 255;
+
     for(const auto& [name, spec] : {std::pair{"top-left, Sq > Skv", topLeft},
                                     std::pair{"band one past the keys", band},
-                                    std::pair{"40 queries over 20 keys", shortQuery}})
+                                    std::pair{"40 queries over 20 keys", shortQuery},
+                                    std::pair{"top-left, Sq > Skv, Skv=255", justBelowDualwaveMin}})
     {
         SCOPED_TRACE(name);
         EXPECT_TRUE(cdnaAdmits(spec, makeCdnaKernel("generic", 128, 1, "bf16", 128)));
         EXPECT_FALSE(cdnaAdmits(spec, makeCdnaKernel("decode", 128, 1, "bf16", 64)));
-        EXPECT_FALSE(cdnaAdmits(spec, makeCdnaKernel("dualwave", 128, 1)));
-        EXPECT_FALSE(cdnaAdmits(spec, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
     }
+    EXPECT_TRUE(cdnaAdmits(topLeft, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_TRUE(cdnaAdmits(topLeft, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
+    EXPECT_TRUE(cdnaAdmits(band, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(cdnaAdmits(band, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
+    EXPECT_FALSE(cdnaAdmits(shortQuery, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(cdnaAdmits(shortQuery, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
+    EXPECT_FALSE(cdnaAdmits(justBelowDualwaveMin, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(
+        cdnaAdmits(justBelowDualwaveMin, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
+
+    // Padded top-left causal stays declined on dualwave even with seqLenKv >= 256.
+    auto paddedTopLeft = topLeft;
+    paddedTopLeft.batch = 2;
+    setPadding(paddedTopLeft, {512, 256}, {256, 200});
+    EXPECT_TRUE(cdnaAdmits(paddedTopLeft, makeCdnaKernel("generic", 128, 1, "bf16", 128)));
+    EXPECT_FALSE(cdnaAdmits(paddedTopLeft, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(cdnaAdmits(paddedTopLeft, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
     // The control: the same diagonals inside the keys stay on the dual-wave and decode
     // objects, and a non-causal graph with more queries than keys is no diagonal at all.
     auto inside = band;
@@ -2237,7 +2292,8 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsADiagonalThatShowsEveryKeyOnEveryNonCaus
 {
     // A band wide enough that every row sees every key binds as no mask, so the dual-wave and
     // split decode objects' non-causal builds serve it beside the generic one, and no causal
-    // object does. One key short of that, it stays on the generic causal objects alone.
+    // object does. One key short of that, it stays on the causal prefill objects (generic, and
+    // dualwave for unpadded seqLenKv >= 256) and stays off split decode.
     auto everyKey = cdnaSpec();
     everyKey.mask = SdpaMask::TOP_LEFT_CAUSAL;
     everyKey.seqLenQ = 512;
@@ -2261,16 +2317,21 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsADiagonalThatShowsEveryKeyOnEveryNonCaus
 TEST(TestFlydslSdpaCdnaKernelMatch, RunsALeftOnlyWindowOnTheGenericCausalObjects)
 {
     // A left bound alone runs on the generic causal prefill objects, whose clamp holds the
-    // diagonal past the keys (modification 30); the dual-wave objects decline any window and the
-    // split decode objects a diagonal past the keys. At one query row the diagonal is Skv - 1,
-    // inside the keys, so split decode serves it at either corner, but not under top-left
-    // padding, where a batch with fewer keys sees its diagonal pass them.
+    // diagonal past the keys (modification 30), and on unpadded dual-wave causal any_diagonal=1
+    // objects when seqLenKv >= 256; split decode declines any diagonal past the keys. At one
+    // query row the diagonal is Skv - 1, inside the keys, so split decode serves it at either
+    // corner, but not under top-left padding, where a batch with fewer keys sees its diagonal
+    // pass them.
     auto leftOnly = cdnaSpec();
     leftOnly.leftBound = 64;
     EXPECT_TRUE(cdnaAdmits(leftOnly, makeCdnaKernel("generic", 128, 1, "bf16", 128)));
     EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("generic", 128, 0, "bf16", 128)));
-    EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_TRUE(cdnaAdmits(leftOnly, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
     EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("dualwave", 128, 0)));
+    auto shortLeftOnly = leftOnly;
+    shortLeftOnly.seqLenKv = 255;
+    EXPECT_FALSE(cdnaAdmits(shortLeftOnly, makeCdnaKernel("dualwave", 128, 1)));
     EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("decode", 128, 1, "bf16", 64)));
     auto oneRow = leftOnly;
     oneRow.seqLenQ = 1;
@@ -2531,7 +2592,8 @@ TEST(TestFlydslSdpaCdnaKernelMatch, WritesAStridedLseOnlyOnTheGenericKernel)
     ASSERT_TRUE(bound.has_value());
     EXPECT_TRUE(matchesCdnaKernel(
         fixture.context(), makeCdnaKernel("generic", 128, 0, "bf16", 128), *bound));
-    EXPECT_FALSE(matchesCdnaKernel(fixture.context(), makeCdnaKernel(), *bound));
+    EXPECT_TRUE(matchesCdnaKernel(fixture.context(), makeCdnaKernel(), *bound));
+    EXPECT_EQ(flydsl_sdpa_cdna::dualwaveSignature().size(), 12U * 2U + 32U);
 }
 
 TEST(TestFlydslSdpaCdnaKernelMatch, RunsASplitObjectOnlyWithItsMergeKernel)
@@ -2705,6 +2767,79 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RanksExactAndNarrowerBucketsAboveWiderPrefer
     EXPECT_GT(scoreFor(80, 16, d96PrefBm32), scoreFor(80, 16, d128PrefBm32));
 }
 
+TEST(TestFlydslSdpaCdnaBinding, DualwaveLaunchArgsWiresVarlenLseStridesAndMla)
+{
+    flydsl_sdpa_cdna::FlydslSdpaCdnaBinding binding;
+    binding.q = 1;
+    binding.k = 2;
+    binding.v = 3;
+    binding.o = 4;
+    binding.stats = 5;
+    binding.seqLenQ = 6;
+    binding.seqLenKv = 7;
+
+    flydsl_sdpa_cdna::SdpaProblem problem;
+    problem.batch = 2;
+    problem.numHeads = 8;
+    problem.numKvHeads = 2;
+    problem.numVHeads = 2;
+    problem.seqLenQ = 200;
+    problem.seqLenKv = 333;
+    problem.headDim = 192;
+    problem.headDimV = 128;
+
+    flydsl_sdpa_cdna::ViewStrides strides;
+    strides.q = {307200, 1536, 192};
+    strides.o = {204800, 1024, 128};
+    strides.kv = {127872, 384, 192};
+    strides.v = {85248, 256, 128};
+    strides.lse = {1600, 8, 1};
+
+    const flydsl_sdpa_cdna::BiasStrides biasStrides;
+
+    int qDummy = 0;
+    int kDummy = 0;
+    int vDummy = 0;
+    int oDummy = 0;
+    int lseDummy = 0;
+    int seqQDummy = 0;
+    int seqKvDummy = 0;
+    void* const qPtr = &qDummy;
+    void* const kPtr = &kDummy;
+    void* const vPtr = &vDummy;
+    void* const oPtr = &oDummy;
+    void* const lsePtr = &lseDummy;
+    void* const seqQPtr = &seqQDummy;
+    void* const seqKvPtr = &seqKvDummy;
+    const std::array<hipdnnPluginDeviceBuffer_t, 7> buffers{{
+        {1, qPtr},
+        {2, kPtr},
+        {3, vPtr},
+        {4, oPtr},
+        {5, lsePtr},
+        {6, seqQPtr},
+        {7, seqKvPtr},
+    }};
+
+    const auto dw
+        = flydsl_sdpa_cdna::buildDualwaveLaunchArgs(binding,
+                                                    problem,
+                                                    strides,
+                                                    biasStrides,
+                                                    0.125F,
+                                                    buffers.data(),
+                                                    static_cast<uint32_t>(buffers.size()));
+    EXPECT_EQ(dw.seqLensQ, seqQPtr);
+    EXPECT_EQ(dw.seqLensKv, seqKvPtr);
+    EXPECT_EQ(dw.lse, lsePtr);
+    EXPECT_EQ(dw.lseFlag, 1);
+    EXPECT_EQ(dw.strideLseBatch, 1600);
+    EXPECT_EQ(dw.strideLseHead, 1);
+    EXPECT_EQ(dw.strideLseSeq, 8);
+    EXPECT_EQ(dw.varlenFlags, flydsl_sdpa_cdna::VARLEN_PADDED);
+    EXPECT_EQ(dw.headDim, 192);
+}
+
 TEST(TestFlydslSdpaCdnaBinding, BindsThePerBatchLengthsAndTheDiagonalsAlignment)
 {
     const auto lengths = [](const BoundTokens& bound) {
@@ -2760,10 +2895,14 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsPaddingOnlyOnObjectsThatReadEachBatchsLe
         // The plain causal compare: a top-left diagonal passes a batch's keys when it has
         // more queries than keys.
         {"DecodeTopLeft", decode(1), SdpaMask::TOP_LEFT_CAUSAL, false},
-        // The dual-wave kernel reads no per-batch lengths.
-        {"DualwaveNonCausal", makeCdnaKernel("dualwave", 128, 0), SdpaMask::NONE, false},
+        {"DualwaveNonCausal", makeCdnaKernel("dualwave", 128, 0), SdpaMask::NONE, true},
         {"DualwaveBottomRight",
          makeCdnaKernel("dualwave", 128, 1),
+         SdpaMask::BOTTOM_RIGHT_CAUSAL,
+         true},
+        {"DualwaveTopLeft", makeCdnaKernel("dualwave", 128, 1), SdpaMask::TOP_LEFT_CAUSAL, false},
+        {"DualwaveBottomRightAnyDiag0",
+         makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0),
          SdpaMask::BOTTOM_RIGHT_CAUSAL,
          false},
     };
@@ -6835,6 +6974,48 @@ TEST(TestGpuFlydslSdpaCdnaDispatch, WritesTheLseThroughItsOwnStrides)
     expectCdnaMatchesReference(spec, BF16_TOLERANCE);
 }
 
+TEST(TestGpuFlydslSdpaCdnaDispatch, DualwaveWritesStridedLseThroughItsOwnStrides)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx950", 0) != 0)
+    {
+        GTEST_SKIP() << "sdpa_cdna_dualwave ships on gfx950 only";
+    }
+    auto spec = cdnaStandardSpec();
+    spec.batch = 2;
+    spec.seqLenQ = 200;
+    spec.seqLenKv = 333;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.stats = SdpaStats::LSE;
+    spec.statsSequenceMajor = true;
+    expectCdnaMatchesReference(spec, BF16_TOLERANCE, FLYDSL_SDPA_CDNA_DUALWAVE);
+}
+
+TEST(TestGpuFlydslSdpaCdnaDispatch, DualwaveMatchesReferenceWithPaddedVarlen)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx950", 0) != 0)
+    {
+        GTEST_SKIP() << "sdpa_cdna_dualwave ships on gfx950 only";
+    }
+    auto spec = cdnaPaddedSpec();
+    spec.heads = 8;
+    spec.kvHeads = 2;
+    spec.stats = SdpaStats::LSE;
+    expectCdnaMatchesReference(spec, BF16_TOLERANCE, FLYDSL_SDPA_CDNA_DUALWAVE);
+}
+
+TEST(TestGpuFlydslSdpaCdnaDispatch, DualwaveMatchesReferenceForAsymmetricMla192x128)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx950", 0) != 0)
+    {
+        GTEST_SKIP() << "sdpa_cdna_dualwave ships on gfx950 only";
+    }
+    auto spec = cdnaStandardSpec();
+    spec.headDim = 192;
+    spec.valueHeadDim = 128;
+    spec.stats = SdpaStats::LSE;
+    expectCdnaMatchesReference(spec, BF16_TOLERANCE, FLYDSL_SDPA_CDNA_DUALWAVE);
+}
+
 // A bias in a sliding window at head dims where gfx950's default is the dual-wave kernel,
 // which takes no window: the generic kernel's bias objects serve it. A packed bias's rows move
 // as 16-byte vectors: a key length that is a multiple of 8.
@@ -10293,7 +10474,7 @@ TEST(TestFlydslSdpaCdnaCandidateSplits, HandlesSwaMlaSaturationAndChunkedWorkspa
                       256,
                       256,
                       hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16};
-        EXPECT_EQ(candidateSplits(p, decode128, 304, 1, 32767, 31744), 4);
+        EXPECT_EQ(candidateSplits(p, decode128, 304, 1, 32767, 31744), 16);
     }
     // 3. dv_split=4 MLA keeps wgPerCu=4..6 (not 2).
     {
@@ -10366,6 +10547,105 @@ TEST(TestFlydslSdpaCdnaCandidateSplits, HandlesSwaMlaSaturationAndChunkedWorkspa
                       128,
                       hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16};
         EXPECT_EQ(candidateSplits(p, decode64, 104, 1, 32767, NO_WINDOW), 9);
+    }
+    // 8. Long-KV decode (Sq=1, Skv>=2048) raises no-split cutoff to 4*CU and splits >= 2.
+    {
+        SdpaProblem p{16,
+                      64,
+                      40,
+                      40,
+                      1,
+                      4096,
+                      128,
+                      128,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16};
+        EXPECT_GE(candidateSplits(p, decode64, 256, 1, 4095, NO_WINDOW), 2);
+        EXPECT_LE(candidateSplits(p, decode64, 256, 1, 4095, NO_WINDOW), 32);
+        p.seqLenKv = 1024;
+        EXPECT_EQ(candidateSplits(p, decode64, 256, 1, 1023, NO_WINDOW), 1);
+    }
+    // 9. Narrow decode (Sq=1, blockM=32) uses effectiveSplitTile (128 on D=128 causal=1
+    //    N128, blockN otherwise) and raises cap to 64 when totalGrid <= CU.
+    {
+        const CdnaTile decode32{false, 32, true, true, 1, 0, 0, 32, false};
+        SdpaProblem p{
+            6, 4, 1, 1, 1, 1042, 256, 256, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF};
+        EXPECT_EQ(candidateSplits(p, decode32, 304, 1, 1041, NO_WINDOW), 33);
+        SdpaProblem d128{
+            6, 4, 1, 1, 1, 1042, 128, 128, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF};
+        EXPECT_EQ(candidateSplits(d128, decode32, 304, 1, 1041, NO_WINDOW), 9);
+        EXPECT_EQ(candidateSplits(d128, decode32, 304, 0, 1041, NO_WINDOW), 33);
+        const CdnaTile decode32Bucket{false, 32, true, true, 1, 0, 0, 64, true};
+        SdpaProblem d32{
+            6, 4, 1, 1, 1, 48, 32, 32, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF};
+        EXPECT_EQ(candidateSplits(d32, decode32Bucket, 304, 1, 47, NO_WINDOW), 1);
+        SdpaProblem longKv{
+            1, 16, 1, 1, 1, 3841, 64, 64, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF};
+        EXPECT_EQ(candidateSplits(longKv, decode32, 304, 1, 3840, NO_WINDOW), 64);
+    }
+}
+
+TEST(TestFlydslSdpaCdnaScore, DecodePrefersNarrowTileWhenPackedQueryFitsIn32Rows)
+{
+    const auto makeDecode
+        = [](int64_t headDim, int64_t blockM, int64_t blockN, int64_t qkMask, int priority) {
+              auto kernel
+                  = makeCdnaKernel("decode", headDim, 1, "bf16", blockM, 0, 1, 0, headDim, qkMask);
+              kernel.metadata["block_n"] = blockN;
+              kernel.priority = priority;
+              return kernel;
+          };
+
+    const auto decode64 = makeDecode(64, 64, 64, 0, 90);
+    const auto decode32 = makeDecode(64, 32, 32, 0, 89);
+    const auto decodeQkm1 = makeDecode(64, 32, 64, 1, 88);
+
+    // Sq=4, gqa=8 -> packedQ=32 <= 32: exact bm=32 bn=32 beats bm=64 and qkm1.
+    {
+        auto spec = cdnaSpec();
+        spec.headDim = 64;
+        spec.batch = 4;
+        spec.heads = 32;
+        spec.kvHeads = 4;
+        spec.seqLenQ = 4;
+        spec.seqLenKv = 1024;
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const double s32 = scoreCdnaKernel(fixture.context(), decode32);
+        const double s64 = scoreCdnaKernel(fixture.context(), decode64);
+        const double sQkm1 = scoreCdnaKernel(fixture.context(), decodeQkm1);
+        EXPECT_GT(s32, s64);
+        EXPECT_GT(s32, sQkm1);
+    }
+    // Sq=1, gqa=33 -> packedQ=33 > 32: bm=64 outranks bm=32.
+    {
+        auto spec = cdnaSpec();
+        spec.headDim = 64;
+        spec.batch = 4;
+        spec.heads = 33;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1024;
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_GT(scoreCdnaKernel(fixture.context(), decode64),
+                  scoreCdnaKernel(fixture.context(), decode32));
+    }
+    // Exact d512 (priority 110) beats d768 qkm1 (priority 100) on D=512.
+    {
+        const auto exact512 = makeDecode(512, 64, 64, 0, 110);
+        const auto bucket768 = makeDecode(768, 64, 64, 1, 100);
+        auto spec = cdnaSpec();
+        spec.headDim = 512;
+        spec.batch = 2;
+        spec.heads = 8;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1024;
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_GT(scoreCdnaKernel(fixture.context(), exact512),
+                  scoreCdnaKernel(fixture.context(), bucket768));
     }
 }
 

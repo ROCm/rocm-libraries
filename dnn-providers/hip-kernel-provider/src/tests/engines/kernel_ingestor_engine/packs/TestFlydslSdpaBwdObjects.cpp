@@ -491,6 +491,11 @@ void expectLargeRowBroadcastBias(std::string_view engine,
         // The zero-scores graph has head dim 16, which no f32-bias object serves.
         return;
     }
+    if(engine == MERGED_ENGINE && !flydslMergedShipsBiasTile(32))
+    {
+        // Head dim 16 requires a tile-32 bias object; gfx942/gfx90a merged bias ships d64/d128.
+        return;
+    }
     SCOPED_TRACE("zero scores");
     expectCase(engine, zeroScoresBroadcastBiasCase(dtype, value, engine == SPLIT_ENGINE ? 1 : 64));
 }

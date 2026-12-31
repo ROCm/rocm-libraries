@@ -97,9 +97,9 @@ POLICY_GFX12 = {
     64: (False, 1, 4, 32, "derived"),
     96: (False, 1, 8, 16),
     128: (False, 1, 8, 16, "derived"),
-    160: (False, 1, 16, 16, "tile"),
-    192: (True, 1, 12, 16, "tile"),
-    224: (True, 1, 32, 16, "tile"),
+    160: (True, 1, 8, 16, "derived"),
+    192: (True, 1, 8, 32, "derived"),
+    224: (True, 1, 8, 32, "derived"),
     256: (True, 1, 32, 48, "derived"),
     320: (True, 1, 16, 32, "derived"),
     384: (True, 1, 16, 64, "derived"),
@@ -130,7 +130,7 @@ POLICY_MFMA16 = {
 }
 POLICY_MFMA16_GFX942 = {
     **POLICY_MFMA16,
-    256: (False, 1, 4, 16, "derived"),
+    256: (True, 1, 4, 16, "derived"),
 }
 
 SCHED_STRATEGIES = (
@@ -380,7 +380,7 @@ def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **
         waves_per_eu=(
             int(pins["waves_per_eu"])
             if "waves_per_eu" in pins
-            else (2 if arch == "gfx942" and tile == 256 else None)
+            else (3 if arch == "gfx942" and tile == 256 else None)
         ),
         block_q=bq,
         split_head_dim=split,

@@ -20,6 +20,10 @@
       "type": "int"
     },
     {
+      "name": "block_n",
+      "type": "int"
+    },
+    {
       "name": "waves_per_eu",
       "type": "int"
     },

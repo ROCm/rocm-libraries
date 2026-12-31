@@ -70,8 +70,8 @@ POLICY = {
     224: (32, 16, 8),
     256: (32, 16, 8),
 }
-# gfx12-generic: keep dkdv D=64 at (32, 16, 4) to avoid bge_m3/memeff regression; D=32 inherits (16, 16, 8).
-POLICY_GFX12 = {**POLICY, 64: (32, 16, 4), 512: POLICY[256]}
+# gfx12-generic: spill-free 8-wave schedules for D=64 and D=512; D=32 inherits (16, 16, 8).
+POLICY_GFX12 = {**POLICY, 64: (32, 16, 8), 512: (16, 16, 8)}
 
 
 def chunks(hd):
@@ -187,6 +187,7 @@ class BwdDkDvKnobs:
     lds_bytes: int
     legal: bool
     illegal_reason: str = ""
+    split_q: bool = False
 
     @property
     def geometry(self):
@@ -208,6 +209,7 @@ def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **
         "waves_per_eu",
         "sched_strategy",
         "dump",
+        "split_q",
     }
     if unknown:
         raise ValueError(f"unknown fp32 dkdv knob(s) {sorted(unknown)}")
@@ -255,4 +257,5 @@ def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **
         lds_bytes=lds,
         legal=not why,
         illegal_reason="; ".join(why),
+        split_q=bool(pins.get("split_q", False)),
     )

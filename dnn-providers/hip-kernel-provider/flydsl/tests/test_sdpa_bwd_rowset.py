@@ -25,16 +25,16 @@ pytestmark = pytest.mark.quick
 
 @pytest.mark.parametrize("arch", ["gfx90a", "gfx942"])
 def test_the_row_set_has_the_documented_counts(arch: str) -> None:
-    """16-bit 288 + 24 prep + 2 reduce, fp32 104 on the 8-rung ladder + 13 at hd 512, the 72 feature rows (``bias_f32``/``u2``) and the fp32 reduce: 504,
+    """16-bit 288 + 24 prep + 2 reduce, fp32 104 on the 8-rung ladder + 13 at hd 512, the 92 feature rows (``bias_f32``/``u2``) and the fp32 reduce: 524,
     every key canonical and distinct."""
     specs = rowset.rowset(arch, rowset.load_overlay(None))
-    assert len(specs) == 504
-    assert len({s.key() for s in specs}) == 504
+    assert len(specs) == 524
+    assert len({s.key() for s in specs}) == 524
     assert all(Spec.parse(s.key()) == s for s in specs)
     by = collections.Counter((s.kernel, s.dtype == "fp32") for s in specs)
     assert by == {
         ("prep", False): 24,
-        ("dkdv", False): 144 + 40,
+        ("dkdv", False): 144 + 60,
         ("dq", False): 144 + 32,
         ("dbias_reduce", False): 2,
         ("dbias_reduce", True): 1,
@@ -60,14 +60,14 @@ def test_a_feature_row_is_gfx11s_feature_pins_on_the_perf_pins_of_the_archs_sibl
         s
         for kernel in ("dkdv", "dq")
         for s in specs_for(kernel, SDPA_BWD_GFX11_TARGET)
-        if (s.bias_f32 or s.u2) and not s.split_q
+        if (s.bias_f32 or s.u2)
     ]
-    assert len(feature) == len(gfx11) == 72
+    assert len(feature) == len(gfx11) == 92
     assert collections.Counter(
         (s.kernel, "bias_f32" if s.bias_f32 else "u2") for s in feature
     ) == {
-        ("dkdv", "bias_f32"): 8,
-        ("dkdv", "u2"): 32,
+        ("dkdv", "bias_f32"): 12,
+        ("dkdv", "u2"): 48,
         ("dq", "bias_f32"): 16,
         ("dq", "u2"): 16,
     }
@@ -91,7 +91,9 @@ def test_a_feature_row_is_gfx11s_feature_pins_on_the_perf_pins_of_the_archs_sibl
         )
         sibling = plain[(row.kernel, *row.functional[1:])]
         perf = lambda s: {
-            k: v for k, v in s.knobs.items() if k not in ("bias_f32", "u2", "store_db")
+            k: v
+            for k, v in s.knobs.items()
+            if k not in ("bias_f32", "u2", "store_db", "split_q")
         }  # noqa: E731
         assert perf(row) == perf(sibling), row.key()
 
@@ -104,7 +106,7 @@ def test_a_feature_row_without_a_sibling_is_refused() -> None:
 def test_the_knob_overlay_spells_only_the_cells_it_names() -> None:
     overlay = rowset.load_overlay(FLYDSL / "tools" / "sdpa_bwd_rowset_knobs_gfx90a.csv")
     specs = {s.key(): s for s in rowset.rowset("gfx90a", overlay)}
-    assert len(specs) == 504
+    assert len(specs) == 524
     pinned = [s for s in specs.values() if s.grid_order]
     assert pinned and all(s.kernel == "dkdv" and s.dtype != "fp32" for s in pinned)
     assert not any(s.grid_order for s in specs.values() if s.tile == 512)

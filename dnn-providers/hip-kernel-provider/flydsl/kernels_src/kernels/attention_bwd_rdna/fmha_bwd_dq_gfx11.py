@@ -98,6 +98,7 @@ from kernels.attention_bwd_rdna.fmha_common_gfx11 import (
     _write_v8,
 )  # noqa: F401  (the guarded helpers kernels_common lacks)
 from kernels.attention_bwd_rdna import fmha_common_gfx11 as cmn
+from kernels.attention_rdna4 import fmha_reduce_canonical as fmha_red
 from kernels.attention_bwd_rdna.fmha_tuning_bwd_dq_gfx11 import (  # noqa: F401
     BwdDqKnobsGfx11,
     LDS_PAD,
@@ -241,10 +242,11 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
         raise NotImplementedError(
             "split_kv supports plain non-bias non-u2 non-dump only"
         )
-    if BIAS and knobs.bias_stage != "direct":
+    if BIAS and knobs.bias_stage not in ("direct", "lds"):
         raise NotImplementedError(
-            f"bias_stage {knobs.bias_stage!r}: the gfx11 dQ reads its bias directly from global memory"
+            f"bias_stage {knobs.bias_stage!r}: expected 'direct' or 'lds'"
         )
+    BIAS_LDS = BIAS and knobs.bias_stage == "lds"
     LPT = CAUSAL and knobs.lpt_tile_order
     fastmath = fmha.FastMath(knobs.fp_mode)
     # Exponent chain of a bias object: contract only. No `nnan`/`ninf` (a -inf bias entry must reach exp2) and no `reassoc` (it would let the
@@ -276,8 +278,12 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
     RED_F32_TOTAL = NUM_WAVES * RED_F32_PER_WAVE
     RED_ALIASES_V = reduction_aliases_v(BLOCK_DMODEL, NUM_WAVES, QK_SHARDS, BLOCK_N)
     LDS_RED_SIZE = 0 if RED_ALIASES_V else RED_F32_TOTAL * 2
-    LDS_TOTAL_SIZE = LDS_KT_BASE + LDS_KT_TILE_SIZE + LDS_RED_SIZE
+    BIAS_STRIDE = BLOCK_N + LDS_PAD
+    LDS_BIAS_BASE = LDS_KT_BASE + LDS_KT_TILE_SIZE + LDS_RED_SIZE
+    LDS_BIAS_SIZE = (BLOCK_M * BIAS_STRIDE * (2 if BIAS_F32 else 1)) if BIAS_LDS else 0
+    LDS_TOTAL_SIZE = LDS_BIAS_BASE + LDS_BIAS_SIZE
     RED_BYTE0 = (LDS_V_BASE if RED_ALIASES_V else LDS_KT_BASE + LDS_KT_TILE_SIZE) * 2
+    LDS_BIAS_BYTE0 = LDS_BIAS_BASE * 2
     assert LDS_TOTAL_SIZE * 2 == knobs.lds_bytes, (LDS_TOTAL_SIZE * 2, knobs.lds_bytes)
 
     # ---- dump geometry (words of f32) ----
@@ -306,7 +312,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
     if CAUSAL:
         _cache_tag += ("causal", LPT)
     if BIAS:
-        _cache_tag += ("bias", STORE_DB)
+        _cache_tag += ("bias", STORE_DB, knobs.bias_stage)
     if BIAS_F32:
         _cache_tag += ("bias_f32",)
     if V_HEADS:
@@ -600,9 +606,9 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
             db_row_off = db_toff(q_row_in_tile, fx.Index(0))
             db_on = _q_in & (fx.Int64(a.stride_db_seq_q) != fx.Int64(0))
             if const_expr(QK_SHARDS > 1):
-                # Every shard wave of a Q tile holds the whole reduced dS tile, and the shards' copies need not be bit-identical (each wave sums the
-                # partials in its own order, and fused multiply-adds after the sum see different operands), so two waves storing one dB element
-                # race with different values. One writer per element: the shard `L.DB_WRITER_SHARD`.
+                # Every shard wave of a Q tile holds the whole reduced dS tile; restrict
+                # global dB stores to one writer per element (`L.DB_WRITER_SHARD`) to avoid
+                # redundant writes across shards.
                 db_on = db_on & (shard_id == fx.Index(L.DB_WRITER_SHARD))
 
         q_packs = []
@@ -940,20 +946,19 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
                     cmn.lds_barrier(
                         IS_GFX12
                     )  # the partials land on the V tile: every wave must be past its GEMM2 reads
-                _red = cmn.reduce_s_across_shards(
+                _red = fmha_red.reduce_s_across_shards(
                     s_accs + dp_accs,
-                    ACC,
                     lds_byte_base=_lds_byte_base,
                     byte0=RED_BYTE0,
                     wave_id=wave_id,
                     lane=lane,
-                    shard_id=shard_id,
                     q_tile_in_block=q_tile_in_block,
                     num_shards=QK_SHARDS,
                     f32_per_wave=RED_F32_PER_WAVE,
                     warp_size=WARP_SIZE,
-                    fastmath=fastmath,
-                    is_gfx12=IS_GFX12,
+                    acc=ACC,
+                    barrier_fn=lambda: cmn.lds_barrier(IS_GFX12),
+                    use_sched_barrier=False,
                 )
                 s_accs = _red[:NUM_S_ACCS]
                 dp_accs = _red[NUM_S_ACCS:]
@@ -974,34 +979,108 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
 
             # Element `st * 8 + r` is kv `kv_block_start + st * 16 + acc_row(r, klane)` of q column `lane16`.
             _kv_i32 = fx.Int32(kv_block_start)
+            if const_expr(BIAS_LDS):
+                _bias_eb = 4 if BIAS_F32 else 2
+                _bias_ty = f32_ty if BIAS_F32 else elem_type
+                _bias_zero = (
+                    fx.Float32(0.0)
+                    if BIAS_F32
+                    else _arith.TruncFOp(
+                        elem_type, fx.as_ir_value(fx.Float32(0.0))
+                    ).result
+                )
+
+                def _lds_bias_ptr(_idx):
+                    _off_b = fx.Int32(LDS_BIAS_BYTE0) + fx.Int32(_idx) * fx.Int32(
+                        _bias_eb
+                    )
+                    return _llvm.IntToPtrOp(
+                        ir.Type.parse("!llvm.ptr<3>"),
+                        _arith.AddIOp(_lds_byte_base, fx.as_ir_value(_off_b)).result,
+                    ).result
+
+                for _bi in range_constexpr(
+                    (BLOCK_M * BLOCK_N + BLOCK_SIZE - 1) // BLOCK_SIZE
+                ):
+                    _flat_b = fx.Int32(tid) + fx.Int32(_bi * BLOCK_SIZE)
+                    if _flat_b < fx.Int32(BLOCK_M * BLOCK_N):
+                        _qm_b = _flat_b // fx.Int32(BLOCK_N)
+                        _kn_b = _flat_b - _qm_b * fx.Int32(BLOCK_N)
+                        _qg_b = fx.Int32(start_q) + _qm_b
+                        _kg_b = _kv_i32 + _kn_b
+                        _ok_b = (_qg_b < seqlen_q_i32) & (_kg_b < seqlen_k_i32)
+                        _q_ld = (_qg_b < seqlen_q_i32).select(
+                            fx.Index(_qm_b), fx.Index(0)
+                        )
+                        _k_ld = (_kg_b < seqlen_k_i32).select(
+                            fx.Index(_kg_b), fx.Index(0)
+                        )
+                        _bp_g = fmha.split_ptr(
+                            b_ptr,
+                            b_tile_base,
+                            b_toff(_q_ld, fx.Index(0)) + _k_ld,
+                            _bias_ty,
+                        )
+                        _gval = (
+                            fx.as_ir_value(_pointer_load(_bias_ty, _bp_g))
+                            if _ok_b
+                            else fx.as_ir_value(_bias_zero)
+                        )
+                        _pointer_store(
+                            _gval,
+                            _lds_bias_ptr(_qm_b * fx.Int32(BIAS_STRIDE) + _kn_b),
+                        )
+                cmn.lds_barrier(IS_GFX12)
             if const_expr(BIAS):
                 # Added after the scale and before the ragged-tail mask: `sm_scale * S + bias` (natural units; `log2e` scales the exponent). A column past `seqlen_k` (tail tile) reads column 0.
                 b_f32 = []
                 for _i in range_constexpr(NUM_S_VALS):
-                    _bcol = (
-                        _kv_i32
-                        + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
-                        + kl_off
-                    )
-                    if const_expr(_MASK_STEPS):
-                        _bcol_ld = (_bcol < seqlen_k_i32).select(_bcol, fx.Int32(0))
+                    if const_expr(BIAS_LDS):
+                        _bcol_loc = (
+                            fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
+                            + kl_off
+                        )
+                        _lds_bp = _lds_bias_ptr(
+                            fx.Int32(q_row_in_tile) * fx.Int32(BIAS_STRIDE) + _bcol_loc
+                        )
+                        if const_expr(BIAS_F32):
+                            _bv = fx.Float32(_pointer_load(f32_ty, _lds_bp))
+                        else:
+                            _bv = fx.Float32(
+                                _arith.ExtFOp(
+                                    f32_ty, _pointer_load(elem_type, _lds_bp)
+                                ).result
+                            )
                     else:
-                        _bcol_ld = _bcol
-                    if const_expr(BIAS_F32):
-                        _bp = fmha.split_ptr(
-                            b_ptr, b_tile_base, b_row_off + fx.Index(_bcol_ld), f32_ty
+                        _bcol = (
+                            _kv_i32
+                            + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
+                            + kl_off
                         )
-                        _bv = fx.Float32(_pointer_load(f32_ty, _bp))
-                    else:
-                        _bp = fmha.split_ptr(
-                            b_ptr,
-                            b_tile_base,
-                            b_row_off + fx.Index(_bcol_ld),
-                            elem_type,
-                        )
-                        _bv = fx.Float32(
-                            _arith.ExtFOp(f32_ty, _pointer_load(elem_type, _bp)).result
-                        )
+                        if const_expr(_MASK_STEPS):
+                            _bcol_ld = (_bcol < seqlen_k_i32).select(_bcol, fx.Int32(0))
+                        else:
+                            _bcol_ld = _bcol
+                        if const_expr(BIAS_F32):
+                            _bp = fmha.split_ptr(
+                                b_ptr,
+                                b_tile_base,
+                                b_row_off + fx.Index(_bcol_ld),
+                                f32_ty,
+                            )
+                            _bv = fx.Float32(_pointer_load(f32_ty, _bp))
+                        else:
+                            _bp = fmha.split_ptr(
+                                b_ptr,
+                                b_tile_base,
+                                b_row_off + fx.Index(_bcol_ld),
+                                elem_type,
+                            )
+                            _bv = fx.Float32(
+                                _arith.ExtFOp(
+                                    f32_ty, _pointer_load(elem_type, _bp)
+                                ).result
+                            )
                     b_f32.append(_bv)
                     s_raw[_i] = fastmath_e.add(fx.Float32(s_raw[_i]), _bv)
             if const_expr(CAUSAL and (_MASK_STEPS or DUMP)):

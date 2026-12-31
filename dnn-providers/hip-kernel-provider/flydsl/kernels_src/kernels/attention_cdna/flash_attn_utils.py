@@ -755,7 +755,7 @@ def _rescale_value_types(traits, elem_dtype):
     return v32bf16_type, v32f32_type
 
 
-def _scale_v_p(traits, v_p, scale_scalar, elem_dtype, fm_fast):
+def _scale_v_p_vec32(traits, v_p, scale_scalar, elem_dtype, fm_fast):
     v32bf16_type, v32f32_type = _rescale_value_types(traits, elem_dtype)
     fm_fast_attr = ir.Attribute.parse("#llvm.fastmath<fast>")
     p_all = _v_p_to_vec32(v_p)
@@ -767,7 +767,12 @@ def _scale_v_p(traits, v_p, scale_scalar, elem_dtype, fm_fast):
     p_scaled_f32 = as_mlir_value(scale_vec * Vec(p_all_f32_op.result))
     p_scaled_bf16_op = llvm.FPTruncOp(v32bf16_type, p_scaled_f32)
     p_scaled_bf16_op.operation.attributes["fastmathFlags"] = fm_fast_attr
-    return _v_vec32_to_p(traits, p_scaled_bf16_op.result, elem_dtype=elem_dtype)
+    return p_all, p_scaled_bf16_op.result
+
+
+def _scale_v_p(traits, v_p, scale_scalar, elem_dtype, fm_fast):
+    _, p_scaled = _scale_v_p_vec32(traits, v_p, scale_scalar, elem_dtype, fm_fast)
+    return _v_vec32_to_p(traits, p_scaled, elem_dtype=elem_dtype)
 
 
 def _bf16_rne_pack_v8(traits, f32_vals, elem_dtype):
@@ -1318,8 +1323,13 @@ def _kv_dma_issues(traits):
 
 
 def _kv_dma_count(traits):
-    """KV DMAs a wave issues per K (or V) tile: every band, every issue."""
+    """K DMAs a wave issues per K tile: every band, every issue."""
     return traits.SMEM_D_RPT * _kv_dma_issues(traits)
+
+
+def _kv_dma_count_v(traits):
+    """V DMAs a wave issues per V tile: every band, every issue."""
+    return (traits.HEAD_DIM_V // traits.D_128B_SIZE) * _kv_dma_issues(traits)
 
 
 def _kv_dma_split(traits, d):
@@ -2450,6 +2460,7 @@ class DualwaveSwpTraits:
             self.NUM_HEADS_Q,
             self.NUM_HEADS_KV,
             self.HEAD_DIM,
+            self.HEAD_DIM_V,
             self.CAUSAL,
             self.DTYPE_STR,
             self.WAVES_PER_EU,
@@ -2491,6 +2502,7 @@ def _make_dualwave_swp_traits(
     return_lse=False,
     xcd_swizzle=False,
     num_waves=8,
+    head_dim_v=None,
 ):
     """Build gfx950 DUALWAVE_SWP compile-time layout traits.
 
@@ -2500,6 +2512,7 @@ def _make_dualwave_swp_traits(
     staging granule and BLOCK_N alone, both unchanged."""
     if num_waves not in (8, 4):
         raise ValueError(f"the dual-wave kernel runs 8 or 4 waves, got {num_waves}")
+    head_dim_v = head_dim if head_dim_v is None else int(head_dim_v)
     # Tile shape and wave geometry follow the gfx950 dual-wave 8-wave CTA.
     block_n = 64
     block_n_out = 64
@@ -2513,7 +2526,7 @@ def _make_dualwave_swp_traits(
     k_step_qk = 16
     k_steps_qk = head_dim // k_step_qk
     d_chunk = 32
-    d_chunks = head_dim // d_chunk
+    d_chunks = head_dim_v // d_chunk
     pv_k_step = 16
     pv_k_steps = k_sub_n // pv_k_step
     mfma_lane_k = 8
@@ -2531,13 +2544,14 @@ def _make_dualwave_swp_traits(
     smem_n_per_wave = smem_linear_wave // d_128b_size
     smem_n_rpt = block_n // smem_n_per_wave
     smem_d_rpt = head_dim // d_128b_size
+    smem_d_rpt_v = head_dim_v // d_128b_size
     # K/V LDS tiles are wave-linear rows with padding to avoid bank-aligned repeats.
     smem_k_pad = 16 // bf16_bytes
     smem_v_pad = 64 // bf16_bytes
     smem_k_line_stride = smem_linear_wave + smem_k_pad
     smem_v_line_stride = smem_linear_wave + smem_v_pad
     smem_k_tile_elems = smem_n_rpt * smem_d_rpt * smem_k_line_stride
-    smem_v_tile_elems = smem_n_rpt * smem_d_rpt * smem_v_line_stride
+    smem_v_tile_elems = smem_n_rpt * smem_d_rpt_v * smem_v_line_stride
     num_prefetch_k = 2
     dualwave_swp_kv_per_buffer = smem_k_tile_elems + smem_v_tile_elems
     lds_kv_total_size = num_prefetch_k * dualwave_swp_kv_per_buffer
@@ -2579,7 +2593,7 @@ def _make_dualwave_swp_traits(
         BLOCK_SIZE=block_size,
         ROWS_PER_WAVE=rows_per_wave,
         HEAD_DIM=head_dim,
-        HEAD_DIM_V=head_dim,
+        HEAD_DIM_V=head_dim_v,
         K_STEP_QK=k_step_qk,
         K_STEPS_QK=k_steps_qk,
         D_CHUNK=d_chunk,
@@ -6264,6 +6278,8 @@ class DualwaveKernelContext:
         window_lo=None,
         stride_v_n=None,
         qk_mask=False,
+        lse_strides=None,
+        varlen_flags=None,
     ):
         if isinstance(traits_or_ctx, DualwaveKernelContext):
             self.__dict__.update(traits_or_ctx.__dict__)
@@ -6296,6 +6312,9 @@ class DualwaveKernelContext:
         self.window_lo = window_lo
         self.stride_v_n = stride_v_n
         self.qk_mask = bool(qk_mask)
+        self.lse_strides = lse_strides
+        self.varlen_flags = varlen_flags
+        self.diag_shift_i32 = None
 
     def init_types_and_constants(self, head_dim_runtime=None, scaled_scores=False):
         if head_dim_runtime is None:
@@ -6304,7 +6323,7 @@ class DualwaveKernelContext:
         # Per wave, and the vmcnt budget of every wait in the pipeline: two issues a
         # band with 4 waves (modification 43).
         self.NUM_DMA_K = _kv_dma_count(traits)
-        self.NUM_DMA_V = _kv_dma_count(traits)
+        self.NUM_DMA_V = _kv_dma_count_v(traits)
 
         self.fm_fast = fx.arith.FastMathFlags.fast
         self.elem_dtype = dtype_to_elem_type(traits.DTYPE_STR)
@@ -6435,6 +6454,17 @@ class DualwaveKernelContext:
             self.seqlen_q_v = self.seq_len_v
             self.seqlen_kv_v = self.seq_len_kv_v
             self.seqlen_kv_i32 = self.seq_len_kv
+            if self.varlen_flags is not None:
+                len_q, len_kv, self.diag_shift_i32 = _load_seq_lens(
+                    self.varlen_flags,
+                    (CuSeqQ, CuSeqKv),
+                    self.batch_idx,
+                    self.seq_len,
+                    self.seq_len_kv,
+                )
+                self.seqlen_q_v = fx.Index(len_q)
+                self.seqlen_kv_v = fx.Index(len_kv)
+                self.seqlen_kv_i32 = len_kv
 
     def init_descriptors(
         self,
@@ -6479,6 +6509,8 @@ class DualwaveKernelContext:
             self.delta_i32 = fx.Int32(self.seqlen_kv_i32 - fx.Int32(self.seqlen_q_v))
         else:
             self.delta_i32 = fx.Int32(self.diag_offset)
+            if getattr(self, "diag_shift_i32", None) is not None:
+                self.delta_i32 = self.delta_i32 + self.diag_shift_i32
         self.buf_flags_i32 = fx.Int32(buffer_ops._get_buffer_flags())
         self.elem_ir = self.elem_dtype.ir_type
         view_strides = getattr(self, "view_strides", None)
@@ -6487,6 +6519,9 @@ class DualwaveKernelContext:
                 q_tensor, k_tensor, v_tensor, o_tensor, view_strides
             )
             return
+        assert (
+            traits.HEAD_DIM_V == traits.HEAD_DIM
+        ), "non-strided DualwaveKernelContext requires HEAD_DIM_V == HEAD_DIM"
         self.o_stride_n_v = self.stride_q_n_v
         self.o_head_elem_offset = self.q_head_idx * traits.HEAD_DIM
         self.q_gmem_elem_offset = (
@@ -6583,6 +6618,11 @@ class DualwaveKernelContext:
             if const_expr(self.qk_mask)
             else fx.Index(traits.HEAD_DIM)
         )
+        head_dim_v = (
+            self.head_dim_runtime_v
+            if const_expr(self.qk_mask and traits.HEAD_DIM_V == traits.HEAD_DIM)
+            else fx.Index(traits.HEAD_DIM_V)
+        )
         batch = fx.Index(self.batch_idx)
 
         def view(
@@ -6594,19 +6634,20 @@ class DualwaveKernelContext:
             rows,
             record_rows=None,
             row_skip=None,
+            dim_width=head_dim,
         ):
             base_elems = batch * fx.Index(stride_b) + head * fx.Index(stride_h)
             if row_skip is not None:
                 base_elems = base_elems + row_skip * fx.Index(stride_n)
             base_bytes = base_elems * elem_bytes
-            elems = (rows - fx.Index(1)) * fx.Index(stride_n) + head_dim
+            elems = (rows - fx.Index(1)) * fx.Index(stride_n) + dim_width
             nrec = elems * elem_bytes
             if record_rows is not None:
                 # Fewer rows readable than the layout spans, possibly none
                 # (modification 45).
                 nrec = _rows_bytes(
                     record_rows,
-                    ((record_rows - fx.Index(1)) * fx.Index(stride_n) + head_dim)
+                    ((record_rows - fx.Index(1)) * fx.Index(stride_n) + dim_width)
                     * elem_bytes,
                 )
             return _make_rebased_view(
@@ -6625,6 +6666,7 @@ class DualwaveKernelContext:
             strides["q_h"],
             self.q_head_idx,
             self.seqlen_q_v,
+            record_rows=self.seqlen_q_v if self.varlen_flags is not None else None,
         )
         self.o_div = view(
             o_tensor,
@@ -6632,7 +6674,8 @@ class DualwaveKernelContext:
             strides["o_n"],
             strides["o_h"],
             self.q_head_idx,
-            self.seqlen_q_v,
+            self.seq_len_v,
+            dim_width=head_dim_v,
         )
         self.k_div = view(
             k_tensor,
@@ -6641,14 +6684,25 @@ class DualwaveKernelContext:
             strides["kv_h"],
             self.kv_head_idx,
             self.seqlen_kv_v,
+            record_rows=self.seqlen_kv_v if self.varlen_flags is not None else None,
         )
         v_row_skip = None
-        v_record_rows = self.dualwave_v_rows() if traits.CAUSAL else None
+        v_record_rows = (
+            self.dualwave_v_rows()
+            if traits.CAUSAL
+            else (self.seqlen_kv_v if self.varlen_flags is not None else None)
+        )
         if (
             const_expr(traits.CAUSAL and traits.CROSS_SEQLEN)
             and self.window_lo is not None
         ):
-            v_lo_raw = fx.Int32(self.q_start) + fx.Int32(self.window_lo)
+            win_lo_i32 = fx.Int32(self.window_lo)
+            if getattr(self, "diag_shift_i32", None) is not None:
+                has_win = win_lo_i32 != fx.Int32(-1073741824)
+                win_lo_i32 = has_win.select(
+                    win_lo_i32 + self.diag_shift_i32, win_lo_i32
+                )
+            v_lo_raw = fx.Int32(self.q_start) + win_lo_i32
             v_lo = fx.Index((v_lo_raw > fx.Int32(0)).select(v_lo_raw, fx.Int32(0)))
             v_lo = fx.Index((v_lo < v_record_rows).select(v_lo, v_record_rows))
             v_lo = fx.Index(rocdl.readfirstlane(fx.Int32.ir_type, fx.Int32(v_lo)))
@@ -6668,6 +6722,7 @@ class DualwaveKernelContext:
             self.seqlen_kv_v,
             record_rows=v_record_rows,
             row_skip=v_row_skip,
+            dim_width=head_dim_v,
         )
         self.o_stride_n_v = fx.Index(strides["o_n"])
         self.o_head_elem_offset = fx.Index(0)
@@ -6812,7 +6867,13 @@ class DualwaveKernelContext:
                 const_expr(traits.CAUSAL and traits.CROSS_SEQLEN)
                 and self.window_lo is not None
             ):
-                lower_raw_i32 = fx.Int32(self.q_start) + fx.Int32(self.window_lo)
+                win_lo_i32 = fx.Int32(self.window_lo)
+                if getattr(self, "diag_shift_i32", None) is not None:
+                    has_win = win_lo_i32 != fx.Int32(-1073741824)
+                    win_lo_i32 = has_win.select(
+                        win_lo_i32 + self.diag_shift_i32, win_lo_i32
+                    )
+                lower_raw_i32 = fx.Int32(self.q_start) + win_lo_i32
                 lower_i32 = fx.Int32(
                     (lower_raw_i32 > fx.Int32(0)).select(lower_raw_i32, fx.Int32(0))
                 )
@@ -6836,6 +6897,11 @@ class DualwaveKernelContext:
                     self.causal_end_raw_i32 > fx.Int32(0)
                 )
             return self.q_start < self.seqlen_q_v
+        if self.varlen_flags is not None:
+            cond = (self.q_start < self.seqlen_q_v) & (self.seqlen_kv_v > fx.Index(0))
+            if const_expr(traits.CAUSAL and traits.CROSS_SEQLEN):
+                return cond & (self.causal_end_raw_i32 > fx.Int32(0))
+            return cond
         if const_expr(traits.CAUSAL and traits.CROSS_SEQLEN):
             return self.causal_end_raw_i32 > fx.Int32(0)
         return None
@@ -7070,6 +7136,26 @@ class DualwaveGemmHelper(DualwaveKernelContext):
         return v_o
 
 
+def _per_lane_lazy_scale_o(traits, v_o, m_row, m_tile_max, below, corr_fn):
+    """Per-lane lazy-rescale core shared by DualwaveSoftmaxHelper and DualwaveFp8SoftmaxHelper.
+
+    Lanes with below == True stay bit-identical to the wave-uniform skip arm so
+    another lane's growth never couples sibling rows across causal keys.
+    Uses nnan rather than the ambient fastmath because -inf is live on masked rows.
+    """
+    m_row_f = fx.Float32(m_row)
+    m_new = below.select(
+        m_row_f, fx.maxnumf(m_row, m_tile_max, fastmath=arith.FastMathFlags.nnan)
+    )
+    corr = corr_fn(m_row, m_new)
+    scale_vec = Vec.from_elements([corr], fx.Float32).broadcast_to(16)
+    scaled_accs = []
+    for dc in range_constexpr(traits.D_CHUNKS):
+        vo_dc = Vec(v_o[dc])
+        scaled_accs.append(as_mlir_value(below.select(vo_dc, vo_dc * scale_vec)))
+    return m_new, corr, scaled_accs
+
+
 class DualwaveSoftmaxHelper(DualwaveKernelContext):
     """Softmax over raw scores (modification 21).
 
@@ -7197,23 +7283,20 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
         l_row = l_row * corr + sink_w
         return m_new, l_row
 
-    def _lazy_rescale_o_rescale(self, v_o, m_row, l_row, m_tile_max, v_p):
-        # Lanes below their running max are dragged into this wave-uniform branch and
-        # m_tile_max alone would overflow them. nnan, not the ambient: -inf is live here.
-        m_new = fx.maxnumf(m_row, m_tile_max, fastmath=arith.FastMathFlags.nnan)
-        corr = self._corr(m_row, m_new)
-        scaled_accs = list(v_o)
-        self.scale_o(scaled_accs, corr)
-        out = [as_mlir_value(scaled_accs[dc]) for dc in range(self.traits.D_CHUNKS)]
-        scaled_p = _scale_v_p(
+    def _lazy_rescale_o_rescale(self, v_o, m_row, l_row, m_tile_max, v_p, below):
+        m_new, corr, out = _per_lane_lazy_scale_o(
+            self.traits, v_o, m_row, m_tile_max, below, self._corr
+        )
+        l_row_f = fx.Float32(l_row)
+        p_orig, p_scaled = _scale_v_p_vec32(
             self.traits,
             v_p,
             corr,
             elem_dtype=self.elem_dtype,
             fm_fast=self.fm_fast,
         )
-        out.append(_v_p_to_vec32(scaled_p))
-        out.append(as_mlir_value(l_row * corr))
+        out.append(as_mlir_value(below.select(Vec(p_orig), Vec(p_scaled))))
+        out.append(as_mlir_value(below.select(l_row_f, l_row_f * corr)))
         out.append(_anchor_scalar_f32(m_new))
         return out
 
@@ -7225,8 +7308,9 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
         @flyc.jit
         def _lazy_rescale_o(v_o, m_row, l_row, m_tile_max, v_p):
             c_eight_f = fx.Float32(traits.DUALWAVE_SWP_RESCALE_THRESHOLD)
-            m_diff = (m_tile_max - m_row) * self.c_sm_scale_log2e
-            below = fx.Float32(m_diff) <= c_eight_f
+            with arith.fastmath(arith.FastMathFlags.nnan):
+                m_diff = (m_tile_max - m_row) * self.c_sm_scale_log2e
+                below = fx.Float32(m_diff) <= c_eight_f
             ballot = rocdl.ballot(T.i64, as_mlir_value(below))
             all_below = (fx.Int64(ballot) == fx.Int64(_read_exec_i64())).ir_value()
             all_below = llvm.intr_expect(all_below, fx.Boolean(True).ir_value())
@@ -7242,7 +7326,9 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
             if fx.Boolean(all_below):
                 pass
             else:
-                _res = self._lazy_rescale_o_rescale(v_o, m_row, l_row, m_tile_max, v_p)
+                _res = self._lazy_rescale_o_rescale(
+                    v_o, m_row, l_row, m_tile_max, v_p, below
+                )
 
             o_out = list(_res[0 : traits.D_CHUNKS])
             vp_out = _res[traits.D_CHUNKS]
@@ -7279,7 +7365,13 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
         _apply_dualwave_causal_mask_pair(s_lo, rel_lo_i32, neg_inf_i32, pair_thresholds)
         _apply_dualwave_causal_mask_pair(s_hi, rel_hi_i32, neg_inf_i32, pair_thresholds)
         if self.window_lo is not None:
-            q_win_lo_i32 = fx.Int32(q_row_i32 + fx.Int32(self.window_lo))
+            win_lo_i32 = fx.Int32(self.window_lo)
+            if getattr(self, "diag_shift_i32", None) is not None:
+                has_win = win_lo_i32 != fx.Int32(-1073741824)
+                win_lo_i32 = has_win.select(
+                    win_lo_i32 + self.diag_shift_i32, win_lo_i32
+                )
+            q_win_lo_i32 = fx.Int32(q_row_i32 + win_lo_i32)
             col_base_lo = kv_start_i32 + lane_off_i32
             col_base_hi = col_base_lo + fx.Int32(32)
             for p in range_constexpr(len(pair_thresholds)):
@@ -7332,6 +7424,11 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
             need_mask = q_start_pos_i32 + self.delta_i32 < fx.Int32(kv_end_pos)
             if self.window_lo is not None:
                 win_lo_i32 = fx.Int32(self.window_lo)
+                if getattr(self, "diag_shift_i32", None) is not None:
+                    has_win = win_lo_i32 != fx.Int32(-1073741824)
+                    win_lo_i32 = has_win.select(
+                        win_lo_i32 + self.diag_shift_i32, win_lo_i32
+                    )
                 q_end_win_lo_i32 = (win_lo_i32 != fx.Int32(-1073741824)).select(
                     q_start_pos_i32 + fx.Int32(self.traits.BLOCK_M - 1) + win_lo_i32,
                     fx.Int32(0),
@@ -7714,18 +7811,25 @@ class DualwaveStoreHelper(DualwaveKernelContext):
 
     def _final_o_global(self, o_base, dc, g):
         idx = o_base + (dc * self.traits.D_CHUNK + 2 * g * 8)
-        if const_expr(self.qk_mask):
+        if const_expr(self.qk_mask and self.traits.HEAD_DIM_V == self.traits.HEAD_DIM):
             col = fx.Index(dc * self.traits.D_CHUNK + 2 * g * 8) + self.lane_div_32 * 8
             in_bounds = col < self.head_dim_runtime_v
             # Redirect out-of-bounds 128-bit stores past o_div's 32-bit num_records so hardware drops them.
             idx = in_bounds.select(idx, fx.Index(0x3FFFFFFF))
         return idx
 
-    def _store_final_o_128(self, v_o, dc, g, o_base):
+    def _store_final_o_128(self, v_o, dc, g, o_base, row_live=None):
+        pack = _packed_o_128_vec(
+            self.traits, v_o, dc, g, self.lane_div_32, self.elem_dtype
+        )
+        if row_live is not None:
+            c_zero_i = fx.Int32(0)
+            pack = Vec.from_elements(
+                [row_live.select(pack[i], c_zero_i) for i in range_constexpr(4)],
+                fx.Int32,
+            )
         _buffer_store_128(
-            _packed_o_128_vec(
-                self.traits, v_o, dc, g, self.lane_div_32, self.elem_dtype
-            ),
+            pack,
             self._final_o_global(o_base, dc, g),
             _o_store_reg_128=self.o_store_reg_128,
             _store_atom_128=self.store_atom_128,
@@ -7734,9 +7838,17 @@ class DualwaveStoreHelper(DualwaveKernelContext):
 
     def _store_final_o_row(self, v_o, q_row):
         o_base = self._final_o_base(q_row)
+        row_live = (
+            q_row < self.seqlen_q_v
+            if getattr(self, "varlen_flags", None) is not None
+            else None
+        )
         for dc in range_constexpr(self.traits.D_CHUNKS):
             for g in range_constexpr(2):
-                self._store_final_o_128(v_o, dc, g, o_base)
+                if row_live is not None:
+                    self._store_final_o_128(v_o, dc, g, o_base, row_live=row_live)
+                else:
+                    self._store_final_o_128(v_o, dc, g, o_base)
 
     def _store_splitk_partial_o_quad(
         self, v_o, dc, g, local_opart_row_base, opart_rsrc
@@ -7776,9 +7888,22 @@ class DualwaveStoreHelper(DualwaveKernelContext):
             lse_m_z = self.c_zero_f if sink_log2 is None else sink_log2
             lse_l_z = self.c_zero_f if sink_log2 is None else fx.Float32(1.0)
 
+        need_zero = (
+            causal_end_raw_i32 <= fx.Int32(0)
+            if const_expr(traits.CAUSAL and traits.CROSS_SEQLEN)
+            else None
+        )
+        if self.varlen_flags is not None:
+            varlen_zero = (q_start >= self.seqlen_q_v) | (
+                self.seqlen_kv_v <= fx.Index(0)
+            )
+            need_zero = varlen_zero if need_zero is None else (need_zero | varlen_zero)
+        if need_zero is None:
+            return
+
         @flyc.jit
         def _zero_o_block_if_needed():
-            if causal_end_raw_i32 <= fx.Int32(0):
+            if need_zero:
                 q_row_z = q_start + wave_q_offset + lane_mod_32
                 c_zero_i = fx.Int32(0)
                 zero_pack = Vec.from_elements(
@@ -7871,15 +7996,25 @@ class DualwaveStoreHelper(DualwaveKernelContext):
         traits = self.traits
         lse_base_i64 = fx.Int64(fx.ptrtoint(fx.get_iter(self.LSE)))
         num_heads_q = getattr(self, "num_heads_q", None)
-        lse_per_batch_elems = (
-            fx.Index(traits.NUM_HEADS_Q if num_heads_q is None else num_heads_q)
-            * self.seq_len_v
-        )
+        hq_v = fx.Index(traits.NUM_HEADS_Q if num_heads_q is None else num_heads_q)
+        if self.lse_strides is not None:
+            stride_lse_b, stride_lse_h, stride_lse_n = self.lse_strides
+            lse_per_batch_elems = (
+                (hq_v - fx.Index(1)) * fx.Index(stride_lse_h)
+                + (self.seq_len_v - fx.Index(1)) * fx.Index(stride_lse_n)
+                + fx.Index(1)
+            )
+            lse_batch_byte_off = self.batch_idx * fx.Index(stride_lse_b) * fx.Index(4)
+            lse_local = self.q_head_idx * fx.Index(stride_lse_h) + q_row * fx.Index(
+                stride_lse_n
+            )
+        else:
+            lse_per_batch_elems = hq_v * self.seq_len_v
+            lse_batch_byte_off = self.batch_idx * (lse_per_batch_elems * fx.Index(4))
+            lse_local = self.q_head_idx * self.seq_len_v + q_row
         lse_per_batch_bytes = lse_per_batch_elems * fx.Index(4)
         lse_records = _lse_records(getattr(self, "lse_on", None), lse_per_batch_bytes)
-        lse_rsrc = _make_ws_rsrc(
-            lse_base_i64, self.batch_idx * lse_per_batch_bytes, lse_records
-        )
+        lse_rsrc = _make_ws_rsrc(lse_base_i64, lse_batch_byte_off, lse_records)
         # -inf for a row no key reached (or exact sink_val when sink is active), selected
         # rather than left to a fast-math -inf + log(0) that LLVM may drop as poison
         # (modification 23). "No keys" is l == +0 (`_no_keys`), so a NaN row keeps a NaN LSE
@@ -7892,12 +8027,24 @@ class DualwaveStoreHelper(DualwaveKernelContext):
                 + fx.log(l_row, fastmath=fx.arith.FastMathFlags.none)
             ),
         )
-        lse_local = self.q_head_idx * self.seq_len_v + q_row
         # One writer per row: low half-wave + in-bounds q_row; else the dropped OOB sentinel.
         lse_off_row = (q_row < self.seqlen_q_v).select(lse_local, lse_per_batch_elems)
         lse_off = fx.Index(
             (self.lane < fx.Index(32)).select(lse_off_row, lse_per_batch_elems)
         )
+        if self.varlen_flags is not None:
+            # A padded row's LSE is -inf, on a sink build too (cuDNN >= 9.14 semantics).
+            padded_row = (
+                (self.lane < fx.Index(32))
+                & (q_row < self.seq_len_v)
+                & (q_row >= self.seqlen_q_v)
+            )
+            padded_off = padded_row.select(lse_local, lse_per_batch_elems)
+            buffer_ops.buffer_store(
+                as_mlir_value(fx.Int32(-8388608)),  # 0xFF800000, -inf
+                lse_rsrc,
+                as_mlir_value(fx.Int32(padded_off)),
+            )
         _ws_store_f32(lse_val, lse_off, lse_rsrc)
 
     def store_final_o(self, v_o, q_row, m_row=None, l_row=None, sink_val=None):
@@ -9741,76 +9888,73 @@ class DualwaveFp8SoftmaxHelper(DualwaveFp8KernelContext):
     def v_vec32_to_p(self, v_p_all):
         return _v_vec32_to_p(self.traits, v_p_all, elem_dtype=self.p_elem)
 
-    def _lazy_correction(self, v_o, m_row, m_tile_max):
-        """Monotonic: a downward rebase gives corr > 1 and repeated ones overflow."""
-        m_new, corr = self.rescale_from_tile_max(m_row, m_tile_max)
-        scaled_accs = list(v_o)
-        self.scale_o(scaled_accs, corr)
-        return (
-            m_new,
-            corr,
-            [as_mlir_value(scaled_accs[i]) for i in range(self.traits.D_CHUNKS)],
+    def _lazy_correction(self, v_o, m_row, m_tile_max, below):
+        """Monotonic and per-lane: untouched lanes stay bit-identical to the skip arm."""
+        return _per_lane_lazy_scale_o(
+            self.traits,
+            v_o,
+            m_row,
+            m_tile_max,
+            below,
+            lambda mr, mn: rocdl.exp2(
+                T.f32, as_mlir_value((mr - mn) * self.c_logit_scale)
+            ),
         )
 
-    def lazy_rescale_o(self, v_o, m_row, l_row, m_tile_max, v_p):
-        @flyc.jit
-        def _run(v_o, m_row, l_row, m_tile_max, v_p):
-            m_diff = m_tile_max - m_row
-            m_diff_scaled = m_diff * self.c_logit_scale
-            below = fx.Float32(m_diff_scaled) <= self.c_rescale_thr_f
-            ballot = rocdl.ballot(T.i64, as_mlir_value(below))
-            all_below = (fx.Int64(ballot) == fx.Int64(_read_exec_i64())).ir_value()
-            all_below = llvm.intr_expect(all_below, fx.Boolean(True).ir_value())
+    def _lazy_o_impl(self, v_o, m_row, l_row, m_tile_max, v_p=None):
+        has_vp = v_p is not None
 
-            o_out = [
-                as_mlir_value(v_o[dc]) for dc in range_constexpr(self.traits.D_CHUNKS)
-            ]
-            m_out = as_mlir_value(m_row)
-            l_out = as_mlir_value(l_row)
-            vp_out = self.v_p_to_vec32(v_p)
-            if fx.Boolean(all_below):
-                pass
-            else:
-                m_new, corr, scaled_accs = self._lazy_correction(v_o, m_row, m_tile_max)
-                o_out = [
-                    as_mlir_value(scaled_accs[dc])
-                    for dc in range_constexpr(self.traits.D_CHUNKS)
-                ]
-                vp_out = self.v_p_to_vec32(self.scale_v_p(v_p, corr))
-                l_out = as_mlir_value(l_row * corr)
-                m_out = self.anchor_scalar_f32(m_new)
-            return (o_out, m_out, l_out, self.v_vec32_to_p(vp_out))
-
-        return _run(v_o, m_row, l_row, m_tile_max, v_p)
-
-    def lazy_correct_o(self, v_o, m_row, l_row, m_tile_max):
         @flyc.jit
         def _run(v_o, m_row, l_row, m_tile_max):
-            m_diff = m_tile_max - m_row
-            m_diff_scaled = m_diff * self.c_logit_scale
-            below = fx.Float32(m_diff_scaled) <= self.c_rescale_thr_f
+            with arith.fastmath(arith.FastMathFlags.nnan):
+                m_diff = m_tile_max - m_row
+                m_diff_scaled = m_diff * self.c_logit_scale
+                below = fx.Float32(m_diff_scaled) <= self.c_rescale_thr_f
             ballot = rocdl.ballot(T.i64, as_mlir_value(below))
             all_below = (fx.Int64(ballot) == fx.Int64(_read_exec_i64())).ir_value()
             all_below = llvm.intr_expect(all_below, fx.Boolean(True).ir_value())
 
-            o_out = [
+            _res = [
                 as_mlir_value(v_o[dc]) for dc in range_constexpr(self.traits.D_CHUNKS)
             ]
-            m_out = as_mlir_value(m_row)
-            l_out = as_mlir_value(l_row)
+            if has_vp:
+                _res.append(self.v_p_to_vec32(v_p))
+            _res += [as_mlir_value(l_row), as_mlir_value(m_row)]
             if fx.Boolean(all_below):
                 pass
             else:
-                m_new, corr, scaled_accs = self._lazy_correction(v_o, m_row, m_tile_max)
-                o_out = [
-                    as_mlir_value(scaled_accs[dc])
-                    for dc in range_constexpr(self.traits.D_CHUNKS)
-                ]
-                l_out = as_mlir_value(l_row * corr)
-                m_out = self.anchor_scalar_f32(m_new)
-            return (o_out, m_out, l_out)
+                m_new, corr, scaled_accs = self._lazy_correction(
+                    v_o, m_row, m_tile_max, below
+                )
+                l_row_f = fx.Float32(l_row)
+                l_next = as_mlir_value(below.select(l_row_f, l_row_f * corr))
+                m_next = self.anchor_scalar_f32(m_new)
+                if has_vp:
+                    vp_orig = self.v_p_to_vec32(v_p)
+                    vp_scaled = self.v_p_to_vec32(self.scale_v_p(v_p, corr))
+                    vp_next = as_mlir_value(below.select(Vec(vp_orig), Vec(vp_scaled)))
+                    _res = scaled_accs + [vp_next, l_next, m_next]
+                else:
+                    _res = scaled_accs + [l_next, m_next]
+
+            d_chunks = self.traits.D_CHUNKS
+            o_out = list(_res[0:d_chunks])
+            if has_vp:
+                return (
+                    o_out,
+                    _res[d_chunks + 2],
+                    _res[d_chunks + 1],
+                    self.v_vec32_to_p(_res[d_chunks]),
+                )
+            return (o_out, _res[d_chunks + 1], _res[d_chunks])
 
         return _run(v_o, m_row, l_row, m_tile_max)
+
+    def lazy_rescale_o(self, v_o, m_row, l_row, m_tile_max, v_p):
+        return self._lazy_o_impl(v_o, m_row, l_row, m_tile_max, v_p)
+
+    def lazy_correct_o(self, v_o, m_row, l_row, m_tile_max):
+        return self._lazy_o_impl(v_o, m_row, l_row, m_tile_max)
 
 
 class DualwaveFp8StoreHelper(DualwaveFp8KernelContext):

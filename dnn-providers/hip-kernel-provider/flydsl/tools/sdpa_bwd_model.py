@@ -152,12 +152,7 @@ def serves(op: str, row: dict, graph: dict) -> bool:
         if not graph["gqa"] or not 0 < knobs.get("block_q", -1) <= PACK_MAX_BLOCK_Q:
             return False
     if slot == "dkdv" and knobs.get("split_q", -1) == 1:
-        if (
-            graph["dbias"]
-            or graph["dropout"]
-            or value_heads
-            or graph["dtype"] == "fp32"
-        ):
+        if graph["dropout"]:
             return False
         arch = graph.get("arch", "")
         if arch:
@@ -186,8 +181,59 @@ def serves(op: str, row: dict, graph: dict) -> bool:
                 and graph["seq_q"] <= 128
             ):
                 return False
-            if graph["seq_q"] * graph.get("g", 1) < 256:
+            if graph["seq_q"] * graph.get("g", 1) < 64:
                 return False
+            bq = knobs.get("block_q", -1)
+            bkv = knobs.get("block_kv", -1)
+            if bq > 0:
+                q_blocks = (graph["seq_q"] - 1) // bq + 1
+                total_q = graph.get("g", 1) * q_blocks
+                total_q_eff = (
+                    max(1, total_q // 2)
+                    if graph["cls"] == "causal"
+                    and graph.get("seq_kv") == graph["seq_q"]
+                    else total_q
+                )
+                if total_q_eff < 4:
+                    return False
+                if bkv > 0 and "seq_kv" in graph:
+                    is_gfx950 = arch.startswith("gfx950")
+                    is_gfx90a = arch.startswith("gfx90a")
+                    is_gfx11 = arch.startswith("gfx11")
+                    is_gfx12 = arch.startswith("gfx12")
+                    d_max = max(graph["qk"], graph["v"])
+                    if is_gfx90a and d_max == 160:
+                        return False
+                    cu = (
+                        256
+                        if is_gfx950
+                        else (
+                            110
+                            if is_gfx90a
+                            else (96 if is_gfx11 else (64 if is_gfx12 else 304))
+                        )
+                    )
+                    kv_blocks = (graph["seq_kv"] - 1) // bkv + 1
+                    wgs = kv_blocks  # batch=1, hk=1..8 probed with hk >= 1; full check in computeSplitQ
+                    if wgs > min(512, 2 * cu):
+                        return False
+                    target_wgs = (8 if graph["cls"] == "causal" else 4) * cu
+                    rounded_ratio = round(target_wgs / max(1, wgs))
+                    chosen = 1
+                    for c in (16, 8, 4, 2):
+                        min_total_q = 4 if c == 2 else 4 * c
+                        if rounded_ratio >= c and total_q_eff >= min_total_q:
+                            chosen = c
+                            break
+                    if (
+                        is_gfx950
+                        and graph["cls"] == "causal"
+                        and chosen == 2
+                        and d_max < 256
+                    ):
+                        chosen = 4 if total_q_eff >= 8 else 1
+                    if chosen <= 1:
+                        return False
     if slot == "dq" and knobs.get("split_kv", -1) == 1:
         if (
             graph["cls"] != "plain"
@@ -233,6 +279,8 @@ def table_stage(knobs: dict, dtype: str, arch: str) -> str:
     """
     if not knobs["has_bias"]:
         return "na"
+    if knobs.get("bias_stage", "auto") in ("direct", "lds"):
+        return knobs["bias_stage"]
     if (
         arch == SDPA_BWD_TARGET
         and dtype != "fp32"
@@ -272,20 +320,75 @@ def table_rows(kind: str, arch: str) -> list[dict]:
     entries = []
     for instance, spec in zip(instances, specs, strict=True):
         knobs = dict(instance.knobs)
-        if (
-            kind == "dkdv"
-            and instance.dtype == "fp32"
-            and family(arch, instance.dtype, kind) == "cdna"
-        ):
-            bq = knobs.get("block_q", -1)
-            bq = _CDNA_FP32_DEFAULT_BLOCK_Q if bq in (-1, None) else bq
-            final, pw_waves, ds_waves = _CDNA_FP32_DKDV_SCHEDULE[
-                (knobs["head_dim"], bq)
-            ]
-            sched = knobs.get("schedule", "auto")
-            sched = final if sched in ("auto", None) else sched
-            waves = pw_waves if sched == "pw" else ds_waves
-            knobs["block_kv"] = 16 if sched == "ds" else 16 * waves
+        if kind == "dkdv":
+            if (
+                instance.dtype == "fp32"
+                and family(arch, instance.dtype, kind) == "cdna"
+            ):
+                bq = knobs.get("block_q", -1)
+                bq = _CDNA_FP32_DEFAULT_BLOCK_Q if bq in (-1, None) else bq
+                final, pw_waves, ds_waves = _CDNA_FP32_DKDV_SCHEDULE[
+                    (knobs["head_dim"], bq)
+                ]
+                sched = knobs.get("schedule", "auto")
+                sched = final if sched in ("auto", None) else sched
+                waves = pw_waves if sched == "pw" else ds_waves
+                knobs["block_q"] = bq
+                knobs["block_kv"] = 16 if sched == "ds" else 16 * waves
+            elif family(arch, instance.dtype, kind) == "rdna":
+                from kernels.attention_bwd_rdna import (  # noqa: PLC0415
+                    fmha_tuning_bwd_dkdv_f32_gfx11 as _tun_rdna_f32,
+                    fmha_tuning_bwd_dkdv_gfx11 as _tun_rdna,
+                )
+
+                tun_mod = _tun_rdna_f32 if instance.dtype == "fp32" else _tun_rdna
+                resolved = tun_mod.bwd_dkdv_knobs(
+                    arch,
+                    spec.dtype,
+                    spec.tile,
+                    spec.cls,
+                    bool(spec.dropout),
+                    bool(spec.padded),
+                    spec.tile,
+                    spec.hdv or spec.tile,
+                    **spec.knobs,
+                )
+                knobs["block_q"] = resolved.block_q
+                knobs["block_kv"] = resolved.block_kv
+            elif arch == SDPA_BWD_TARGET and instance.dtype != "fp32":
+                from generators import _sdpa_bwd_cdna_build as _cdna  # noqa: PLC0415
+                from kernels.attention_bwd_cdna import (  # noqa: PLC0415
+                    fmha_tuning_bwd_dkdv_gfx950 as _tun_cdna,
+                )
+
+                cz = 3 if spec.cls == "causal" else 0
+                meta = _tun_cdna.BwdDkDvInputMetadata(
+                    num_heads=1,
+                    head_dim=spec.tile,
+                    head_dim_v=spec.hdv or spec.tile,
+                    causal=cz != 0,
+                    window=cz != 0,
+                    dtype_str=spec.dtype,
+                    bias=spec.cls == "bias",
+                    dropout=bool(spec.dropout),
+                )
+                fl = _cdna.floor_value(spec)
+                kw = dict(
+                    block_dmodel=spec.tile,
+                    block_dmodel_v=spec.tile,
+                    padded_head=bool(spec.padded),
+                    strides_constexpr=False,
+                )
+                if fl is not None:
+                    kw["hdim_qk_floor"] = fl
+                resolved = _cdna._pin_dkdv(
+                    spec,
+                    lambda **o: _tun_cdna.bwd_dkdv_knobs(spec.arch, **kw, **o),
+                    meta,
+                )
+                traits = resolved.build_traits(meta)
+                knobs["block_q"] = traits.BLOCK_Q
+                knobs["block_kv"] = traits.BLOCK_KV
         if kind == "dq":
             knobs["bias_stage_resolved"] = table_stage(knobs, instance.dtype, arch)
         record = {"name": instance.name, "dtype": instance.dtype, "knobs": knobs}

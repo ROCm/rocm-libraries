@@ -996,6 +996,7 @@ def test_a_u2_dispatch_name_is_the_slot_then_u2_and_no_two_ops_share_a_pack_file
     assert sorted(files) == [
         "c2.kdp.json",
         "dkdv_split_q.kdp.json",
+        "dkdv_u2_split_q.kdp.json",
         "dq_split_kv.kdp.json",
         "dq_u2.kdp.json",
         "reduce.kdp.json",

@@ -785,12 +785,12 @@ inline bool stagesBias(const bwd::SdpaBwdProblem& problem)
 /// the bias; and whether the kernel's pack_split multiply-high is exact for every packed row
 /// it can address: (Sq * G + 2 * block_q) * Sq < 2^31, the rows Sq * G plus the pad to an
 /// even tile count, at the largest query tile @p maxBlockQ of the packed objects. A graph
-/// that is not grouped has no packed span. Packing is dense only: the packed row index and
-/// the Philox counter assume every sequence is max_seqlen_q long, so padded varlen is never
+/// that is not grouped has no packed span. Packing assumes `max_seqlen_q` for the Philox
+/// counter: padded varlen without dropout is packed, while padded varlen with dropout is never
 /// packed.
 inline bool packedSpansFit(const bwd::SdpaBwdProblem& problem, int64_t maxBlockQ)
 {
-    if(problem.numHeads <= problem.numKvHeads || problem.paddingMask)
+    if(problem.numHeads <= problem.numKvHeads || (problem.paddingMask && problem.dropoutP > 0.0F))
     {
         return false;
     }
@@ -1174,7 +1174,7 @@ std::vector<unsigned char> kernargImage(const Kernargs& kernargs)
 }
 
 /// The deterministic split-Q / split-KV reduce kernel's arguments (`_PARAMS["dkdv_split_reduce"]`).
-struct SplitReduceKernargs
+struct LegacySplitReduceKernargs
 {
     void* ws = nullptr;
     void* out = nullptr;
@@ -1207,6 +1207,55 @@ struct SplitReduceKernargs
                         strideOut.seq);
     }
 };
+
+struct SplitReduceKernargs
+{
+    void* ws = nullptr;
+    void* out = nullptr;
+    int32_t numSplits = 1;
+    int32_t numBatch = 0;
+    int32_t numHead = 0;
+    int32_t seqlen = 0;
+    int32_t hdim = 0;
+    int64_t strideWsSplit = 0;
+    int64_t strideWsBatch = 0;
+    int64_t strideWsHead = 0;
+    int64_t strideWsSeq = 0;
+    bwd::Strides strideOut;
+    void* seqinfo0 = nullptr;
+    void* seqinfo1 = nullptr;
+    int32_t varlenBits = 0;
+    OffsetArgs offOut;
+
+    auto tie() const
+    {
+        return std::tie(ws,
+                        out,
+                        numSplits,
+                        numBatch,
+                        numHead,
+                        seqlen,
+                        hdim,
+                        strideWsSplit,
+                        strideWsBatch,
+                        strideWsHead,
+                        strideWsSeq,
+                        strideOut.batch,
+                        strideOut.head,
+                        strideOut.seq,
+                        seqinfo0,
+                        seqinfo1,
+                        varlenBits,
+                        offOut.offset,
+                        offOut.multiplier);
+    }
+};
+
+inline const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& legacySplitReduceSignature()
+{
+    static const auto s_signature = signatureOf<LegacySplitReduceKernargs>();
+    return s_signature;
+}
 
 inline const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& splitReduceSignature()
 {
@@ -1256,10 +1305,30 @@ inline std::optional<size_t> checkedAlignedUp(size_t value)
     return alignedUp(value);
 }
 
+/// Effective sequence length clamped to `[1, seqLen]` when a sliding window is active.
+inline int64_t effectiveWindowSpan(int64_t seqLen, int64_t windowLeft, int64_t windowRight)
+{
+    const bool hasWindow
+        = windowLeft != bwd::NO_WINDOW || (windowRight != bwd::NO_WINDOW && windowRight != 0);
+    if(!hasWindow)
+    {
+        return seqLen;
+    }
+    const int64_t leftSpan = (windowLeft != bwd::NO_WINDOW)
+                                 ? std::min(seqLen, std::max<int64_t>(0, windowLeft))
+                                 : seqLen;
+    const int64_t rightSpan = (windowRight != bwd::NO_WINDOW)
+                                  ? std::min(seqLen, std::max<int64_t>(0, windowRight))
+                                  : seqLen;
+    const int64_t windowSum = (leftSpan >= seqLen - rightSpan) ? seqLen : (leftSpan + rightSpan);
+    return std::max<int64_t>(1, std::min(seqLen, windowSum));
+}
+
 /// Deterministic split-Q count for `dkdv` (`1` means decline split_q and fall back to non-split).
 inline int32_t computeSplitQ(int64_t batch,
                              int64_t numHeads,
                              int64_t numKvHeads,
+                             int64_t numVHeads,
                              int64_t seqLenQ,
                              int64_t seqLenKv,
                              int64_t headDimQk,
@@ -1267,14 +1336,16 @@ inline int32_t computeSplitQ(int64_t batch,
                              int64_t blockQ,
                              int64_t blockKv,
                              bool causal,
-                             bool hasDbias,
+                             bool /*hasDbias*/,
                              bool dropout,
-                             bool isDense,
+                             bool /*isDense*/,
                              std::string_view arch,
-                             int32_t cuCount)
+                             int32_t cuCount,
+                             int64_t windowLeft = bwd::NO_WINDOW,
+                             int64_t windowRight = bwd::NO_WINDOW)
 {
-    if(hasDbias || dropout || !isDense || blockQ <= 0 || blockKv <= 0 || numKvHeads <= 0
-       || seqLenQ <= 0 || seqLenKv <= 0 || batch <= 0 || headDimQk <= 0 || headDimV <= 0)
+    if(dropout || blockQ <= 0 || blockKv <= 0 || numKvHeads <= 0 || numVHeads <= 0 || seqLenQ <= 0
+       || seqLenKv <= 0 || batch <= 0 || headDimQk <= 0 || headDimV <= 0)
     {
         return 1;
     }
@@ -1288,6 +1359,11 @@ inline int32_t computeSplitQ(int64_t batch,
     const bool isGfx90a = arch.rfind("gfx90a", 0) == 0;
     const bool isGfx11 = arch.rfind("gfx11", 0) == 0;
     const bool isGfx12 = arch.rfind("gfx12", 0) == 0;
+    const int64_t dMax = std::max(headDimQk, headDimV);
+    if(isGfx90a && dMax == 160)
+    {
+        return 1;
+    }
     const int64_t defaultCu = [&]() -> int64_t {
         if(isGfx950)
         {
@@ -1309,17 +1385,16 @@ inline int32_t computeSplitQ(int64_t batch,
     }();
     const int64_t resolvedCu = cuCount > 0 ? static_cast<int64_t>(cuCount) : defaultCu;
     const int64_t kvBlocks = (seqLenKv - 1) / blockKv + 1;
-    const auto wgs = bwd::detail::checkedProduct({batch, numKvHeads, kvBlocks});
-    const int64_t dMax = std::max(headDimQk, headDimV);
-    const int64_t wgsLimit
-        = (isGfx950 && dMax >= 256) ? 288 : std::min<int64_t>(512, 2 * resolvedCu);
+    const auto wgs
+        = bwd::detail::checkedProduct({batch, std::max(numKvHeads, numVHeads), kvBlocks});
+    const int64_t wgsLimit = std::min<int64_t>(512, 2 * resolvedCu);
     if(!wgs || *wgs <= 0 || *wgs > wgsLimit)
     {
         return 1;
     }
     const int64_t g = numHeads / numKvHeads;
     const auto sqG = bwd::detail::checkedProduct({seqLenQ, g});
-    if(sqG && *sqG < 256)
+    if(sqG && *sqG < 64)
     {
         return 1;
     }
@@ -1329,9 +1404,20 @@ inline int32_t computeSplitQ(int64_t batch,
     {
         return 1;
     }
-    const int64_t totalQEff
-        = (causal && seqLenQ == seqLenKv) ? std::max<int64_t>(1, *totalQ / 2) : *totalQ;
-    if(totalQEff < 8)
+    int64_t totalQEff = *totalQ;
+    const bool hasWindow
+        = windowLeft != bwd::NO_WINDOW || (windowRight != bwd::NO_WINDOW && windowRight != 0);
+    if(hasWindow)
+    {
+        const int64_t qSpan = effectiveWindowSpan(seqLenQ, windowLeft, windowRight);
+        const int64_t effQBlocks = (qSpan - 1) / blockQ + 1;
+        totalQEff = std::max<int64_t>(1, g * effQBlocks);
+    }
+    else if(causal && seqLenQ == seqLenKv)
+    {
+        totalQEff = std::max<int64_t>(1, *totalQ / 2);
+    }
+    if(totalQEff < 4)
     {
         return 1;
     }
@@ -1339,8 +1425,13 @@ inline int32_t computeSplitQ(int64_t batch,
     const int64_t roundedRatio
         = std::llround(static_cast<double>(targetWgs) / static_cast<double>(*wgs));
     constexpr int64_t MAX_WS_BYTES = 512LL * 1024 * 1024;
-    const auto perSplitElems
-        = bwd::detail::checkedProduct({batch, numKvHeads, seqLenKv, *paddedQk + *paddedV});
+    const auto kElems = bwd::detail::checkedProduct({numKvHeads, *paddedQk});
+    const auto vElems = bwd::detail::checkedProduct({numVHeads, *paddedV});
+    if(!kElems || !vElems || *kElems > std::numeric_limits<int64_t>::max() - *vElems)
+    {
+        return 1;
+    }
+    const auto perSplitElems = bwd::detail::checkedProduct({batch, seqLenKv, *kElems + *vElems});
     const auto perSplitBytes = perSplitElems
                                    ? bwd::detail::checkedProduct({*perSplitElems, int64_t{4}})
                                    : std::optional<int64_t>{};
@@ -1352,13 +1443,14 @@ inline int32_t computeSplitQ(int64_t batch,
     for(const int32_t c : {16, 8, 4, 2})
     {
         const auto c64 = static_cast<int64_t>(c);
-        if(roundedRatio >= c64 && totalQEff >= 4 * c64 && *perSplitBytes <= MAX_WS_BYTES / c64)
+        const int64_t minTotalQ = (c == 2) ? 4 : 4 * c64;
+        if(roundedRatio >= c64 && totalQEff >= minTotalQ && *perSplitBytes <= MAX_WS_BYTES / c64)
         {
             chosen = c;
             break;
         }
     }
-    if(isGfx950 && causal && chosen == 2)
+    if(isGfx950 && causal && chosen == 2 && dMax < 256)
     {
         if(totalQEff >= 8 && *perSplitBytes <= MAX_WS_BYTES / 4)
         {
@@ -1427,6 +1519,7 @@ inline int32_t computeSplitKv(int64_t batch,
 inline std::optional<size_t> splitQWorkspaceBytes(int32_t numSplits,
                                                   int64_t batch,
                                                   int64_t numKvHeads,
+                                                  int64_t numVHeads,
                                                   int64_t seqLenKv,
                                                   int64_t headDimQk,
                                                   int64_t headDimV,
@@ -1442,7 +1535,7 @@ inline std::optional<size_t> splitQWorkspaceBytes(int32_t numSplits,
     const auto dkBytes64 = bwd::detail::checkedProduct(
         {static_cast<int64_t>(numSplits), batch, numKvHeads, seqLenKv, *paddedQk, int64_t{4}});
     const auto dvBytes64 = bwd::detail::checkedProduct(
-        {static_cast<int64_t>(numSplits), batch, numKvHeads, seqLenKv, *paddedV, int64_t{4}});
+        {static_cast<int64_t>(numSplits), batch, numVHeads, seqLenKv, *paddedV, int64_t{4}});
     if(!dkBytes64 || !dvBytes64 || *dkBytes64 < 0 || *dvBytes64 < 0
        || static_cast<uint64_t>(*dkBytes64) > std::numeric_limits<size_t>::max()
        || static_cast<uint64_t>(*dvBytes64) > std::numeric_limits<size_t>::max())
@@ -1823,6 +1916,48 @@ inline std::vector<int64_t> userSuppliedUidsOf(const ScalarOperands& scalars, bo
     uids.erase(std::unique(uids.begin(), uids.end()), uids.end());
     return uids;
 }
+
+/// Split-reduce plan and kernarg snapshot for host unit tests (no device touch).
+struct FlydslSdpaBwdSplitReduceDump
+{
+    bool splitQ = false;
+    bool splitKv = false;
+    int32_t numSplits = 1;
+    std::array<unsigned int, 3> dvonlyGrid{};
+    size_t scratchBytes = 0;
+    std::optional<SplitReduceKernargs> splitReduce;
+    std::optional<SplitReduceKernargs> splitReduceDv;
+    std::optional<LegacySplitReduceKernargs> legacySplitReduce;
+    std::optional<LegacySplitReduceKernargs> legacySplitReduceDv;
+};
+
+FlydslSdpaBwdSplitReduceDump describeFlydslSdpaBwdSplitReduceForTesting(
+    bool isDkdv,
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+    const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+    const std::vector<hipdnnPluginDeviceBuffer_t>& buffers,
+    void* workspace);
+
+/// Host restore-plan snapshot for `restoreLaunches` validation without loading code objects.
+struct FlydslSdpaBwdSplitRestoreDump
+{
+    unsigned int dsinkBlockThreads = 0;
+    bool useLegacySplitReduce = false;
+    bool u2 = false;
+    bool splitQ = false;
+    bool splitKv = false;
+    int32_t numSplits = 1;
+    std::array<unsigned int, 3> dvonlyGrid{};
+    std::optional<SplitReduceKernargs> splitReduce;
+    std::optional<SplitReduceKernargs> splitReduceDv;
+    std::optional<LegacySplitReduceKernargs> legacySplitReduce;
+    std::optional<LegacySplitReduceKernargs> legacySplitReduceDv;
+};
+
+FlydslSdpaBwdSplitRestoreDump describeFlydslSdpaBwdSplitRestoreForTesting(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+    const std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes);
 
 } // namespace flydsl_sdpa_bwd_native
 

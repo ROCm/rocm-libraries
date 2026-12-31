@@ -30,7 +30,7 @@ def test_d64_qkm1_decode_merge_uses_exec_mask_not_sentinel_offset(arch: str) -> 
     """Compile shipped d64_qkm1 decode objects and assert safe EXEC-masked O stores."""
     pytest.importorskip("flydsl")
     script = f"""
-import re, shutil, subprocess, tempfile
+import os, re, shutil, subprocess, tempfile
 from generators import _flydsl_env as env
 from generators import _sdpa_cdna_build as cdna_build
 from generators._codeobject import hkp_pack_module
@@ -38,7 +38,14 @@ from generators._instances import instances_for
 
 env.prepare({arch!r})
 
-objdump = shutil.which("llvm-objdump") or "/opt/rocm/llvm/bin/llvm-objdump"
+objdump = (
+    shutil.which("llvm-objdump")
+    or (
+        os.path.join(os.environ["LLVM_BIN"], "llvm-objdump")
+        if os.environ.get("LLVM_BIN")
+        else "/opt/rocm/llvm/bin/llvm-objdump"
+    )
+)
 qkm1 = [
     inst
     for inst in instances_for("sdpa_cdna_decode", {arch!r})

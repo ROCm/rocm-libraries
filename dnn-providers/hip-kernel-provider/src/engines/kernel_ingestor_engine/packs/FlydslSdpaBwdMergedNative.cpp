@@ -153,6 +153,8 @@ constexpr std::string_view HEADS_TOKEN = "flydsl_sdpa_bwd_merged.heads";
 constexpr std::string_view KV_HEADS_TOKEN = "flydsl_sdpa_bwd_merged.kv_heads";
 constexpr std::string_view SEQ_Q_TOKEN = "flydsl_sdpa_bwd_merged.seq_q";
 constexpr std::string_view SEQ_KV_TOKEN = "flydsl_sdpa_bwd_merged.seq_kv";
+constexpr std::string_view WINDOW_LEFT_TOKEN = "flydsl_sdpa_bwd_merged.window_left";
+constexpr std::string_view WINDOW_RIGHT_TOKEN = "flydsl_sdpa_bwd_merged.window_right";
 /// The reduce launch's grid y extent; 0 when the graph's dBias is not broadcast.
 constexpr std::string_view REDUCE_PLANES_TOKEN = "flydsl_sdpa_bwd_merged.reduce_planes";
 /// 1 when the graph's bias is one row for every query row (row stride 0); consumed by the
@@ -363,6 +365,8 @@ std::optional<BoundTokens> flydslSdpaBwdMergedGraphMatches(const MatchContext& c
     bound[std::string(KV_HEADS_TOKEN)] = problem.numKvHeads;
     bound[std::string(SEQ_Q_TOKEN)] = problem.seqLenQ;
     bound[std::string(SEQ_KV_TOKEN)] = problem.seqLenKv;
+    bound[std::string(WINDOW_LEFT_TOKEN)] = problem.windowLeft;
+    bound[std::string(WINDOW_RIGHT_TOKEN)] = problem.windowRight;
     bound[std::string(REDUCE_PLANES_TOKEN)] = reducePlanes(problem);
     bound[std::string(BIAS_ROW_BROADCAST_TOKEN)]
         = int64_t{problem.biasUid != bwd::NO_UID && problem.biasStrides.seq == 0 ? 1 : 0};
@@ -496,8 +500,12 @@ double flydslSdpaBwdMergedScore(const MatchContext& context,
     {
         return base;
     }
-    const int64_t minSeq = std::min(*seqQ, *seqKv);
-    const int64_t maxSeq = std::max(*seqQ, *seqKv);
+    const auto windowLeft = tryGetBoundInt(bound, WINDOW_LEFT_TOKEN);
+    const auto windowRight = tryGetBoundInt(bound, WINDOW_RIGHT_TOKEN);
+    const int64_t effSeqKv = flydsl_sdpa_bwd_native::effectiveWindowSpan(
+        *seqKv, windowLeft.value_or(bwd::NO_WINDOW), windowRight.value_or(bwd::NO_WINDOW));
+    const int64_t minSeq = std::min(*seqQ, effSeqKv);
+    const int64_t maxSeq = std::max(*seqQ, effSeqKv);
     const int64_t mfmaRows = flydsl_sdpa::integerMetadata(kernel, "mfma_rows").value_or(-1);
 
     // gfx950 nw=2, mr=16: beats nw=4, mr=32 for tiny-S (<=128, or min<=16) and D=72/80 (tile=96, pad=1).

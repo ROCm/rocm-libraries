@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "acf5db6b-0bbb-5bfc-9c26-9b20ab943de1",
+  "id": "cba31a11-d22f-56a7-93ac-d26172aafc11",
   "name": "hipkernel:flydsl_sdpa_cdna_decode",
   "sdk_version": "1.6.0",
   "graph_match": {
@@ -24,6 +24,7 @@
   "metadata": "3ebdeb0d-adbe-50c3-b251-ea4b5710d50f",
   "knobs": [
     "block_m",
+    "block_n",
     "waves_per_eu",
     "kv_gpfetch",
     "dv_split",

@@ -83,13 +83,14 @@ POLICY = {
 POLICY_GFX12 = {
     **POLICY,
     32: (1, 8, 32, "", "staged"),
-    160: (1, 4, 16),
+    128: (1, 8, 16),
+    160: (1, 8, 16),
     192: (1, 16, 32),
-    256: (2, 16, 16),
+    256: (2, 8, 16),
     320: (4, 8, 16),
     384: (4, 8, 16, "max-memory-clause"),
     448: (4, 8, 16),
-    512: (4, 12, 16),
+    512: (4, 8, 16),
 }
 # MFMA16 (wave64): a 16-column Q / dO pack is 2 VGPRs and an accumulator 4, so no rung to 256 needs the contraction shards; 4 waves = 256 threads.
 # (contraction_shards, num_waves, block_n): measured on gfx90a with the dK/dV policy (the dQ kernel moves the total by 2-3 %: block_n 16 at
@@ -110,6 +111,7 @@ POLICY_MFMA16 = {
 }
 POLICY_MFMA16_GFX942 = {
     **POLICY_MFMA16,
+    256: (1, 4, 16),
 }
 DEFAULT_WAVES_PER_EU = 2
 # The values of a policy row's `sched_strategy`: `max-memory-clause` (AOTriton's value at hd 512) and the dK/dV knob's
@@ -125,9 +127,7 @@ SCHED_STRATEGIES = (
 )
 DEFAULT_KT_LDS_LAYOUT = "scalar"
 KT_LDS_LAYOUTS = ("scalar", "staged")
-BIAS_STAGES = (
-    "direct",
-)  # per-element global bias loads; the bias is not staged through LDS
+BIAS_STAGES = ("direct", "lds")
 FP_MODE = "noninf"  # `fmha.FastMath` mode: keeps the -inf of masked scores and the +inf LSE' of empty rows
 
 _PINS = (
@@ -188,11 +188,12 @@ class BwdDqKnobsGfx11:
         return self.block_n // 16
 
 
-def lds_bytes(tile, num_waves, shards, block_n, kt_lds_layout):
+def lds_bytes(
+    tile, num_waves, shards, block_n, kt_lds_layout, bias_stage="", bias_f32=False
+):
     """Workgroup LDS of the kernel: the K and V tiles (row-major, `tile + 4` per row), the staged K^T tile (`kt_lds_layout == "staged"`), the
-    cross-shard S/dP reduction buffer. The reduction buffer holds one private slot of `2 * (block_n / 16) * RED_LANE_F32` f32
-    (256 per wave: 8 per lane on 32 lanes, 4 per lane on 64) per wave; it lives in the V tile's storage when it fits there (V is dead once GEMM2 is done and K is not), else after the other
-    regions. No reduction (one shard) allocates none."""
+    cross-shard S/dP reduction buffer, and an optional staged bias tile (`bias_stage == "lds"`).
+    """
     k_tile = block_n * (tile + LDS_PAD)
     v_tile = block_n * (tile + LDS_PAD)
     kt_tile = tile * (block_n + LDS_PAD) if kt_lds_layout == "staged" else 0
@@ -200,7 +201,12 @@ def lds_bytes(tile, num_waves, shards, block_n, kt_lds_layout):
     if shards > 1:
         red_bytes = num_waves * 2 * (block_n // 16) * RED_LANE_F32 * 4
         red = 0 if red_bytes <= v_tile * ELEM_BYTES else red_bytes
-    return (k_tile + v_tile + kt_tile) * ELEM_BYTES + red
+    bias = 0
+    if bias_stage == "lds":
+        block_m = 16 * num_waves // shards
+        bias_elem_bytes = 4 if bias_f32 else ELEM_BYTES
+        bias = block_m * (block_n + LDS_PAD) * bias_elem_bytes
+    return (k_tile + v_tile + kt_tile) * ELEM_BYTES + red + bias
 
 
 def _fits_lds(*args, **kwargs):
@@ -306,7 +312,7 @@ def bwd_dq_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **pi
     if u2 and pins.get("dump", 0):
         why.append("u2 has no dump object")
     wpe = int(pins.get("waves_per_eu", DEFAULT_WAVES_PER_EU))
-    lds = lds_bytes(tile, nw, shards, block_n, kt) if not why else 0
+    lds = lds_bytes(tile, nw, shards, block_n, kt, stage, bias_f32) if not why else 0
     if not why and lds > LDS_CAP_BYTES:
         why.append(f"LDS {lds} B over the {LDS_CAP_BYTES} B workgroup cap")
     return BwdDqKnobsGfx11(

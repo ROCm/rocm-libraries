@@ -167,6 +167,7 @@ class BwdDkDvKnobs:
     tight_registers: bool | None = None
 
     strides_constexpr: bool | None = None
+    split_q: bool = False
 
     # Derived by `resolve`: the assigned dK/dV schedule of the (tile, geometry).
     schedule: str | None = None

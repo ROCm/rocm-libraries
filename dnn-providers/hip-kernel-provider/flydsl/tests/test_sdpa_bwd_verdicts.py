@@ -180,17 +180,13 @@ def test_declined_rows_name_a_rule_or_the_bundle(rows):
     for r in rows:
         if r["verdict"] == "declined":
             assert not any(r[c] for c in sv.SLOT_COLUMNS), r["id"]
-            assert r["rule"] in sv.RULE_CAUSE or (
-                r["rule"] == sv.NO_ROW and "check_request:hd_gt_256" in r["basis"]
-            ), r["id"]
+            assert r["rule"] in sv.RULE_CAUSE, r["id"]
         else:
             assert r["rule"] == "" and r["prep"] and r["dkdv"] and r["dq"], r["id"]
             assert r["basis"].startswith("selection:"), r["id"]
     used = {r["rule"] for r in rows if r["rule"] not in ("", sv.NO_ROW)}
     assert used == set(sv.RULE_CAUSE)
-    assert any(
-        r["rule"] == sv.NO_ROW for r in rows
-    )  # every documented decline rule has a row
+    assert not any(r["rule"] == sv.NO_ROW for r in rows)
 
 
 def test_reduce_only_for_broadcast_dbias(rows):
@@ -919,12 +915,12 @@ def test_gfx12_ids_unique_and_every_hash_is_an_installed_object(gfx12_rows):
     assert len({r["id"] for r in gfx12_rows}) == len(gfx12_rows)
     assert {r["verdict"] for r in gfx12_rows} == {"served", "declined"}
     have = sv.in_tree_hashes(arch="gfx12-generic")
-    # 738 split rows (incl. dSink prep twins and split_q/split_kv rows); the dQ manifest's companions are the 3 standalone reduces, 5 tail-zero, and 2 split_reduce objects.
+    # 762 split rows (incl. dSink prep twins and split_q/split_kv rows); the dQ manifest's companions are the 3 standalone reduces, 5 tail-zero, and 3 split_reduce objects.
     assert [len(have[k]) for k in ("prep", "dkdv", "dq", "reduce")] == [
         84,
-        356,
+        380,
         298,
-        10,
+        11,
     ]
     for r in gfx12_rows:
         for slot in sv.SLOT_COLUMNS:

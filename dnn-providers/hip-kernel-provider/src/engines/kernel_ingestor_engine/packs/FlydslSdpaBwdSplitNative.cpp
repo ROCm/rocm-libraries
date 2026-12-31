@@ -184,6 +184,8 @@ constexpr std::string_view DKDV_U2_DISPATCH_SYMBOL
 constexpr std::string_view DQ_U2_DISPATCH_SYMBOL = "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch";
 constexpr std::string_view DKDV_SPLIT_Q_DISPATCH_SYMBOL
     = "hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch";
+constexpr std::string_view DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL
+    = "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2_split_q.dispatch";
 constexpr std::string_view DQ_SPLIT_KV_DISPATCH_SYMBOL
     = "hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch";
 
@@ -259,6 +261,8 @@ constexpr std::string_view KV_HEADS_TOKEN = "flydsl_sdpa_bwd_split.kv_heads";
 constexpr std::string_view V_HEADS_TOKEN = "flydsl_sdpa_bwd_split.v_heads";
 constexpr std::string_view SEQ_Q_TOKEN = "flydsl_sdpa_bwd_split.seq_q";
 constexpr std::string_view SEQ_KV_TOKEN = "flydsl_sdpa_bwd_split.seq_kv";
+constexpr std::string_view WINDOW_LEFT_TOKEN = "flydsl_sdpa_bwd_split.window_left";
+constexpr std::string_view WINDOW_RIGHT_TOKEN = "flydsl_sdpa_bwd_split.window_right";
 /// The reduce launch's grid y extent; 0 when the graph's dBias is not broadcast.
 constexpr std::string_view REDUCE_PLANES_TOKEN = "flydsl_sdpa_bwd_split.reduce_planes";
 /// 1 when the graph has a dSink: a prep row serves it iff its `sink` is 1.
@@ -302,7 +306,8 @@ constexpr int64_t PREP_MAX_LANES_PER_ROW = 16;
 constexpr int64_t VECTOR_BYTES = 16;
 /// The dsink_reduce kernel's threads per block (`_FIXED_BLOCK` in `_sdpa_bwd_cdna_build.py`);
 /// its grid is one block per query head.
-constexpr unsigned int DSINK_REDUCE_THREADS = 64;
+constexpr unsigned int DSINK_REDUCE_THREADS = 256;
+constexpr unsigned int LEGACY_DSINK_REDUCE_THREADS = 64;
 
 constexpr std::string_view slotName(Slot slot)
 {
@@ -1004,6 +1009,8 @@ std::optional<BoundTokens> matchSplitGraph(const MatchContext& context, bool dir
     bound[std::string(V_HEADS_TOKEN)] = problem.numVHeads;
     bound[std::string(SEQ_Q_TOKEN)] = problem.seqLenQ;
     bound[std::string(SEQ_KV_TOKEN)] = problem.seqLenKv;
+    bound[std::string(WINDOW_LEFT_TOKEN)] = problem.windowLeft;
+    bound[std::string(WINDOW_RIGHT_TOKEN)] = problem.windowRight;
     bound[std::string(REDUCE_PLANES_TOKEN)] = reducePlanes(problem);
     bound[std::string(SINK_TOKEN)] = int64_t{problem.dsinkUid != bwd::NO_UID ? 1 : 0};
     bound[std::string(IS_DENSE_TOKEN)]
@@ -1272,6 +1279,8 @@ struct GraphFacts
     int64_t elementBytes = 0;
     bool sink = false;
     bool isDense = false;
+    int64_t windowLeft = bwd::NO_WINDOW;
+    int64_t windowRight = bwd::NO_WINDOW;
 };
 
 std::optional<GraphFacts> readFacts(const BoundTokens& bound)
@@ -1323,7 +1332,9 @@ std::optional<GraphFacts> readFacts(const BoundTokens& bound)
                       *planes,
                       elementBytesOf(std::get<std::string>(dtype->second)),
                       *sink != 0,
-                      tryGetBoundInt(bound, IS_DENSE_TOKEN).value_or(0) != 0};
+                      tryGetBoundInt(bound, IS_DENSE_TOKEN).value_or(0) != 0,
+                      tryGetBoundInt(bound, WINDOW_LEFT_TOKEN).value_or(bwd::NO_WINDOW),
+                      tryGetBoundInt(bound, WINDOW_RIGHT_TOKEN).value_or(bwd::NO_WINDOW)};
 }
 
 /// A launch grid.
@@ -1387,9 +1398,8 @@ std::optional<Grid> gridOf(Slot slot,
     else if(slot == Slot::DKDV)
     {
         const auto keyBlocks = blocks(facts.seqLenKv, row.blockKv);
-        const auto heads = valueOnly ? std::optional<int64_t>{facts.numVHeads}
-                                     : bwd::detail::checkedProduct(
-                                           {facts.numKvHeads, static_cast<int64_t>(numSplits)});
+        const auto heads = bwd::detail::checkedProduct(
+            {valueOnly ? facts.numVHeads : facts.numKvHeads, static_cast<int64_t>(numSplits)});
         if(!heads)
         {
             return std::nullopt;
@@ -3081,6 +3091,7 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             const int32_t ns = native::computeSplitQ(facts->batch,
                                                      facts->numHeads,
                                                      facts->numKvHeads,
+                                                     facts->numVHeads,
                                                      facts->seqLenQ,
                                                      facts->seqLenKv,
                                                      facts->headDimQk,
@@ -3092,8 +3103,14 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                                                      facts->dropout,
                                                      facts->isDense,
                                                      context.deviceProperties.gcnArchName,
-                                                     context.deviceProperties.multiProcessorCount);
+                                                     context.deviceProperties.multiProcessorCount,
+                                                     facts->windowLeft,
+                                                     facts->windowRight);
             if(ns <= 1 || !gridOf(SLOT, *facts, *row, false, ns).has_value())
+            {
+                return false;
+            }
+            if(row->u2Role != U2_NONE && !gridOf(SLOT, *facts, *row, true, ns).has_value())
             {
                 return false;
             }
@@ -3146,7 +3163,7 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         return false;
     }
     // The dV-only launch of a `dkdv_u2` row runs over the V heads.
-    return SLOT != Slot::DKDV || row->u2Role == U2_NONE
+    return SLOT != Slot::DKDV || row->u2Role == U2_NONE || row->splitQ == 1
            || gridOf(SLOT, *facts, *row, true).has_value();
 }
 
@@ -3188,9 +3205,11 @@ struct SplitPlan : native::BwdPlanCommon
     /// The prep row is the sink twin (`sink` 1): a dSink graph. Its dsink_reduce launch is
     /// one block per query head.
     bool sink = false;
+    unsigned int dsinkBlockThreads = DSINK_REDUCE_THREADS;
     Grid dsinkGrid;
     bool splitQ = false;
     bool splitKv = false;
+    bool useLegacySplitReduce = false;
     int32_t numSplits = 1;
     size_t dkWsBytes = 0;
     size_t dvWsBytes = 0;
@@ -3318,7 +3337,7 @@ SplitPlan makePlan(Slot slot,
     plan.numSplits = numSplits;
     if(slot == Slot::DKDV && plan.u2)
     {
-        const auto dvonlyGrid = gridOf(slot, facts, row, true);
+        const auto dvonlyGrid = gridOf(slot, facts, row, true, plan.numSplits);
         if(!dvonlyGrid)
         {
             native::failBadParam(ERROR_SCOPE,
@@ -3395,11 +3414,13 @@ SplitPlan makePlan(Slot slot,
     }
     if(plan.splitQ)
     {
+        const int64_t dvHeads = plan.u2 ? problem.numVHeads : problem.numKvHeads;
         const auto paddedQk = native::ceilToMultiple8(problem.headDimQk);
         const auto paddedV = native::ceilToMultiple8(problem.headDimV);
         const auto totalWs = native::splitQWorkspaceBytes(plan.numSplits,
                                                           problem.batch,
                                                           problem.numKvHeads,
+                                                          dvHeads,
                                                           problem.seqLenKv,
                                                           problem.headDimQk,
                                                           problem.headDimV,
@@ -3436,8 +3457,8 @@ SplitPlan makePlan(Slot slot,
         const auto dkSplit = dkBatch ? bwd::detail::checkedProduct({problem.batch, *dkBatch})
                                      : std::optional<int64_t>{};
         const auto dvHead = bwd::detail::checkedProduct({problem.seqLenKv, *paddedV});
-        const auto dvBatch = dvHead ? bwd::detail::checkedProduct({problem.numKvHeads, *dvHead})
-                                    : std::optional<int64_t>{};
+        const auto dvBatch
+            = dvHead ? bwd::detail::checkedProduct({dvHeads, *dvHead}) : std::optional<int64_t>{};
         const auto dvSplit = dvBatch ? bwd::detail::checkedProduct({problem.batch, *dvBatch})
                                      : std::optional<int64_t>{};
         if(!dkSplit || !dvSplit)
@@ -3451,8 +3472,8 @@ SplitPlan makePlan(Slot slot,
 
         const auto gDk = native::splitReduceGridOf(
             problem.batch, problem.numKvHeads, problem.seqLenKv, problem.headDimQk);
-        const auto gDv = native::splitReduceGridOf(
-            problem.batch, problem.numKvHeads, problem.seqLenKv, problem.headDimV);
+        const auto gDv
+            = native::splitReduceGridOf(problem.batch, dvHeads, problem.seqLenKv, problem.headDimV);
         if(!gDk || !gDv)
         {
             native::failBadParam(ERROR_SCOPE, "split_reduce launch grid exceeds its limits");
@@ -3525,6 +3546,7 @@ SplitPlan planFor(Slot slot,
         numSplits = native::computeSplitQ(facts->batch,
                                           facts->numHeads,
                                           facts->numKvHeads,
+                                          facts->numVHeads,
                                           facts->seqLenQ,
                                           facts->seqLenKv,
                                           facts->headDimQk,
@@ -3536,7 +3558,9 @@ SplitPlan planFor(Slot slot,
                                           facts->dropout,
                                           facts->isDense,
                                           context.deviceProperties.gcnArchName,
-                                          context.deviceProperties.multiProcessorCount);
+                                          context.deviceProperties.multiProcessorCount,
+                                          facts->windowLeft,
+                                          facts->windowRight);
         if(numSplits <= 1)
         {
             native::failBadParam(ERROR_SCOPE,
@@ -3627,6 +3651,10 @@ SplitPlan restoredPlan(const SavedLaunchInputs& inputs)
             const auto launch = [&] {
                 if constexpr(SOURCES)
                 {
+                    if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3)
+                    {
+                        return readFlydslSdpaBwdPrepSinkV3LaunchInputs(inputs);
+                    }
                     if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2)
                     {
                         return readFlydslSdpaBwdPrepSinkV2LaunchInputs(inputs);
@@ -3646,8 +3674,17 @@ SplitPlan restoredPlan(const SavedLaunchInputs& inputs)
         else if constexpr(SLOT == Slot::DKDV)
         {
             const auto launch = [&] {
-                if constexpr(SPLIT_REDUCE)
+                if constexpr(SPLIT_REDUCE && SOURCES)
                 {
+                    return readFlydslSdpaBwdDkdvU2SplitQLaunchInputs(inputs);
+                }
+                else if constexpr(SPLIT_REDUCE)
+                {
+                    if(inputs.dispatchSymbol
+                       == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2)
+                    {
+                        return readFlydslSdpaBwdDkdvSplitQV2LaunchInputs(inputs);
+                    }
                     return readFlydslSdpaBwdDkdvSplitQLaunchInputs(inputs);
                 }
                 else if constexpr(SOURCES)
@@ -3675,6 +3712,11 @@ SplitPlan restoredPlan(const SavedLaunchInputs& inputs)
             const auto launch = [&] {
                 if constexpr(SPLIT_REDUCE)
                 {
+                    if(inputs.dispatchSymbol
+                       == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2)
+                    {
+                        return readFlydslSdpaBwdDqSplitKvV2LaunchInputs(inputs);
+                    }
                     return readFlydslSdpaBwdDqSplitKvLaunchInputs(inputs);
                 }
                 else if constexpr(DQ_U2)
@@ -3735,6 +3777,20 @@ SplitPlan restoredPlan(const SavedLaunchInputs& inputs)
         }
         detail::refuseBwdRestore(inputs,
                                  "the saved problem cannot be launched: " + error.getMessage());
+    }
+    if constexpr(SLOT == Slot::PREP && SOURCES)
+    {
+        plan.dsinkBlockThreads
+            = (inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1
+               || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2)
+                  ? LEGACY_DSINK_REDUCE_THREADS
+                  : DSINK_REDUCE_THREADS;
+    }
+    if constexpr(SPLIT_REDUCE)
+    {
+        plan.useLegacySplitReduce
+            = inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1
+              || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1;
     }
     const auto why = proveWorkspace(plan.workspace);
     if(!why.empty())
@@ -4134,6 +4190,19 @@ struct DkdvSplitQKernargs
     }
 };
 
+struct DkdvU2SplitQKernargs
+{
+    DkdvU2Kernargs base;
+    int32_t numSplits = 1;
+    int64_t strideDkSplit = 0;
+    int64_t strideDvSplit = 0;
+
+    auto tie() const
+    {
+        return std::tuple_cat(base.tie(), std::tie(numSplits, strideDkSplit, strideDvSplit));
+    }
+};
+
 struct DqSplitKvKernargs
 {
     DqKernargs base;
@@ -4154,6 +4223,7 @@ const std::vector<KernelArgument>&
     static const auto s_dkdv = native::signatureOf<DkdvKernargs>();
     static const auto s_dkdvU2 = native::signatureOf<DkdvU2Kernargs>();
     static const auto s_dkdvSplitQ = native::signatureOf<DkdvSplitQKernargs>();
+    static const auto s_dkdvU2SplitQ = native::signatureOf<DkdvU2SplitQKernargs>();
     static const auto s_dq = native::signatureOf<DqKernargs>();
     static const auto s_dqU2 = native::signatureOf<DqU2Kernargs>();
     static const auto s_dqSplitKv = native::signatureOf<DqSplitKvKernargs>();
@@ -4165,7 +4235,7 @@ const std::vector<KernelArgument>&
     {
         if(splitAxis)
         {
-            return s_dkdvSplitQ;
+            return u2 ? s_dkdvU2SplitQ : s_dkdvSplitQ;
         }
         return u2 ? s_dkdvU2 : s_dkdv;
     }
@@ -4194,6 +4264,7 @@ struct LaunchArguments
                  DkdvKernargs,
                  DkdvU2Kernargs,
                  DkdvSplitQKernargs,
+                 DkdvU2SplitQKernargs,
                  DqKernargs,
                  DqU2Kernargs,
                  DqSplitKvKernargs>
@@ -4209,9 +4280,56 @@ struct LaunchArguments
     /// Set on the prep launch of a graph with dSink: the launch that sums the twin's per-row
     /// term into dSink, after the twin.
     std::optional<DsinkReduceKernargs> dsink;
-    std::optional<native::SplitReduceKernargs> splitReduce;
-    std::optional<native::SplitReduceKernargs> splitReduceDv;
+    using SplitReduceArgs
+        = std::variant<native::SplitReduceKernargs, native::LegacySplitReduceKernargs>;
+    std::optional<SplitReduceArgs> splitReduce;
+    std::optional<SplitReduceArgs> splitReduceDv;
 };
+
+LaunchArguments::SplitReduceArgs makeSplitReduceArgs(bool legacy,
+                                                     void* ws,
+                                                     void* out,
+                                                     int32_t numSplits,
+                                                     int32_t numBatch,
+                                                     int32_t numHead,
+                                                     int32_t seqlen,
+                                                     int32_t hdim,
+                                                     int64_t strideWsSplit,
+                                                     const bwd::Strides& wsStrides,
+                                                     const bwd::Strides& strideOut,
+                                                     void* seqinfo0,
+                                                     void* seqinfo1,
+                                                     int32_t varlenBits,
+                                                     native::OffsetArgs offOut)
+{
+    const auto fillCommon = [&](auto& r) {
+        r.ws = ws;
+        r.out = out;
+        r.numSplits = numSplits;
+        r.numBatch = numBatch;
+        r.numHead = numHead;
+        r.seqlen = seqlen;
+        r.hdim = hdim;
+        r.strideWsSplit = strideWsSplit;
+        r.strideWsBatch = wsStrides.batch;
+        r.strideWsHead = wsStrides.head;
+        r.strideWsSeq = wsStrides.seq;
+        r.strideOut = strideOut;
+    };
+    if(legacy)
+    {
+        native::LegacySplitReduceKernargs r;
+        fillCommon(r);
+        return r;
+    }
+    native::SplitReduceKernargs r;
+    fillCommon(r);
+    r.seqinfo0 = seqinfo0;
+    r.seqinfo1 = seqinfo1;
+    r.varlenBits = varlenBits;
+    r.offOut = offOut;
+    return r;
+}
 
 /// Every argument of the launch, from the plan and the execute-time buffers; touches no
 /// device. @p workspace is the caller's unshifted base: every region is at the offset
@@ -4372,59 +4490,102 @@ LaunchArguments launchArguments(const SplitPlan& plan,
             d.rtFlags = plan.runtimeFlags;
             return d;
         };
-        if(plan.u2)
-        {
-            auto d = dkdvArguments(DkdvU2Kernargs{});
-            d.numHeadV = toInt32(problem.numVHeads, "num_head_v");
-            arguments.kernel = d;
-        }
-        else if(plan.splitQ)
+        if(plan.splitQ)
         {
             if(workspace == nullptr)
             {
                 native::failBadParam(ERROR_SCOPE, "split_q needs a workspace");
             }
-            auto d = dkdvArguments(DkdvKernargs{});
             void* const dkWs = native::inWorkspace(workspace, layout.scratchOffset);
             void* const dvWs = native::inWorkspace(
                 workspace, layout.scratchOffset + native::alignedUp(plan.dkWsBytes));
-            d.dK = dkWs;
-            d.dV = dvWs;
-            d.strideDK = plan.splitDkStrides;
-            d.strideDV = plan.splitDvStrides;
             const int64_t strideDkSplit = plan.strideDkSplit;
             const int64_t strideDvSplit = plan.strideDvSplit;
-            arguments.kernel = DkdvSplitQKernargs{d, plan.numSplits, strideDkSplit, strideDvSplit};
+            const bwd::Strides wsDkStrides = plan.splitDkStrides;
+            const bwd::Strides wsDvStrides = plan.splitDvStrides;
+            if(plan.u2)
+            {
+                auto d = dkdvArguments(DkdvU2Kernargs{});
+                d.numHeadV = toInt32(problem.numVHeads, "num_head_v");
+                d.dK = dkWs;
+                d.dV = dvWs;
+                d.offDK = {};
+                d.offDV = {};
+                d.strideDK = wsDkStrides;
+                d.strideDV = wsDvStrides;
+                arguments.kernel
+                    = DkdvU2SplitQKernargs{d, plan.numSplits, strideDkSplit, strideDvSplit};
+            }
+            else
+            {
+                auto d = dkdvArguments(DkdvKernargs{});
+                d.dK = dkWs;
+                d.dV = dvWs;
+                d.offDK = {};
+                d.offDV = {};
+                d.strideDK = wsDkStrides;
+                d.strideDV = wsDvStrides;
+                arguments.kernel
+                    = DkdvSplitQKernargs{d, plan.numSplits, strideDkSplit, strideDvSplit};
+            }
 
-            native::SplitReduceKernargs redDk;
-            redDk.ws = dkWs;
-            redDk.out = buffer(plan.uids.dK);
-            redDk.numSplits = plan.numSplits;
-            redDk.numBatch = toInt32(problem.batch, "batch");
-            redDk.numHead = toInt32(problem.numKvHeads, "num_head_k");
-            redDk.seqlen = toInt32(problem.seqLenKv, "seqlen_k");
-            redDk.hdim = toInt32(problem.headDimQk, "hdim_qk");
-            redDk.strideWsSplit = strideDkSplit;
-            redDk.strideWsBatch = d.strideDK.batch;
-            redDk.strideWsHead = d.strideDK.head;
-            redDk.strideWsSeq = d.strideDK.seq;
-            redDk.strideOut = pitch(problem.dK, problem.seqLenKv, problem.headDimQk);
-            arguments.splitReduce = redDk;
+            void* const seqinfoK0 = (!plan.useLegacySplitReduce && problem.paddingMask)
+                                        ? buffer(problem.seqLenKvUid)
+                                        : unused;
+            void* const seqinfoK1 = plan.useLegacySplitReduce
+                                        ? unused
+                                        : native::offsetArgsOf(problem.ragged.k, buffer).offset;
+            const int32_t kVarlenBits
+                = plan.useLegacySplitReduce ? 0 : ((plan.varlenBits >> 8) & 0xFF);
+            const int32_t numBatch = toInt32(problem.batch, "batch");
+            const int32_t numHeadK = toInt32(problem.numKvHeads, "num_head_k");
+            const int32_t numHeadV = plan.u2 ? toInt32(problem.numVHeads, "num_head_v") : numHeadK;
+            const int32_t seqlenK = toInt32(problem.seqLenKv, "seqlen_k");
+            const native::OffsetArgs offDK = plan.useLegacySplitReduce
+                                                 ? native::OffsetArgs{}
+                                                 : native::offsetArgsOf(problem.ragged.dK, buffer);
+            const native::OffsetArgs offDV = plan.useLegacySplitReduce
+                                                 ? native::OffsetArgs{}
+                                                 : native::offsetArgsOf(problem.ragged.dV, buffer);
 
-            native::SplitReduceKernargs redDv;
-            redDv.ws = dvWs;
-            redDv.out = buffer(plan.uids.dV);
-            redDv.numSplits = plan.numSplits;
-            redDv.numBatch = toInt32(problem.batch, "batch");
-            redDv.numHead = toInt32(problem.numKvHeads, "num_head_k");
-            redDv.seqlen = toInt32(problem.seqLenKv, "seqlen_k");
-            redDv.hdim = toInt32(problem.headDimV, "hdim_vo");
-            redDv.strideWsSplit = strideDvSplit;
-            redDv.strideWsBatch = d.strideDV.batch;
-            redDv.strideWsHead = d.strideDV.head;
-            redDv.strideWsSeq = d.strideDV.seq;
-            redDv.strideOut = pitch(problem.dV, problem.seqLenKv, problem.headDimV);
-            arguments.splitReduceDv = redDv;
+            arguments.splitReduce
+                = makeSplitReduceArgs(plan.useLegacySplitReduce,
+                                      dkWs,
+                                      buffer(plan.uids.dK),
+                                      plan.numSplits,
+                                      numBatch,
+                                      numHeadK,
+                                      seqlenK,
+                                      toInt32(problem.headDimQk, "hdim_qk"),
+                                      strideDkSplit,
+                                      wsDkStrides,
+                                      pitch(problem.dK, problem.seqLenKv, problem.headDimQk),
+                                      seqinfoK0,
+                                      seqinfoK1,
+                                      kVarlenBits,
+                                      offDK);
+            arguments.splitReduceDv
+                = makeSplitReduceArgs(plan.useLegacySplitReduce,
+                                      dvWs,
+                                      buffer(plan.uids.dV),
+                                      plan.numSplits,
+                                      numBatch,
+                                      numHeadV,
+                                      seqlenK,
+                                      toInt32(problem.headDimV, "hdim_vo"),
+                                      strideDvSplit,
+                                      wsDvStrides,
+                                      pitch(problem.dV, problem.seqLenKv, problem.headDimV),
+                                      seqinfoK0,
+                                      seqinfoK1,
+                                      kVarlenBits,
+                                      offDV);
+        }
+        else if(plan.u2)
+        {
+            auto d = dkdvArguments(DkdvU2Kernargs{});
+            d.numHeadV = toInt32(problem.numVHeads, "num_head_v");
+            arguments.kernel = d;
         }
         else
         {
@@ -4536,24 +4697,37 @@ LaunchArguments launchArguments(const SplitPlan& plan,
         auto d = dqArguments(DqKernargs{});
         void* const dqWs = native::inWorkspace(workspace, layout.scratchOffset);
         d.dQ = dqWs;
+        d.offDQ = {};
         d.strideDQ = plan.splitDqStrides;
         const int64_t strideDqSplit = plan.strideDqSplit;
         arguments.kernel = DqSplitKvKernargs{d, plan.numSplits, strideDqSplit};
 
-        native::SplitReduceKernargs redDq;
-        redDq.ws = dqWs;
-        redDq.out = buffer(plan.uids.dQ);
-        redDq.numSplits = plan.numSplits;
-        redDq.numBatch = toInt32(problem.batch, "batch");
-        redDq.numHead = toInt32(problem.numHeads, "num_head_q");
-        redDq.seqlen = toInt32(problem.seqLenQ, "seqlen_q");
-        redDq.hdim = toInt32(problem.headDimQk, "hdim_qk");
-        redDq.strideWsSplit = strideDqSplit;
-        redDq.strideWsBatch = d.strideDQ.batch;
-        redDq.strideWsHead = d.strideDQ.head;
-        redDq.strideWsSeq = d.strideDQ.seq;
-        redDq.strideOut = pitch(problem.dQ, problem.seqLenQ, problem.headDimQk);
-        arguments.splitReduce = redDq;
+        void* const seqinfoQ0 = (!plan.useLegacySplitReduce && problem.paddingMask)
+                                    ? buffer(problem.seqLenQUid)
+                                    : unused;
+        void* const seqinfoQ1 = plan.useLegacySplitReduce
+                                    ? unused
+                                    : native::offsetArgsOf(problem.ragged.q, buffer).offset;
+        const int32_t qVarlenBits = plan.useLegacySplitReduce ? 0 : (plan.varlenBits & 0xFF);
+        const native::OffsetArgs offDQ = plan.useLegacySplitReduce
+                                             ? native::OffsetArgs{}
+                                             : native::offsetArgsOf(problem.ragged.dQ, buffer);
+        arguments.splitReduce
+            = makeSplitReduceArgs(plan.useLegacySplitReduce,
+                                  dqWs,
+                                  buffer(plan.uids.dQ),
+                                  plan.numSplits,
+                                  toInt32(problem.batch, "batch"),
+                                  toInt32(problem.numHeads, "num_head_q"),
+                                  toInt32(problem.seqLenQ, "seqlen_q"),
+                                  toInt32(problem.headDimQk, "hdim_qk"),
+                                  strideDqSplit,
+                                  d.strideDQ,
+                                  pitch(problem.dQ, problem.seqLenQ, problem.headDimQk),
+                                  seqinfoQ0,
+                                  seqinfoQ1,
+                                  qVarlenBits,
+                                  offDQ);
     }
     else
     {
@@ -4952,6 +5126,12 @@ public:
         {
             return {std::string(PREP_LAUNCH), std::string(DSINK_REDUCE_LAUNCH)};
         }
+        if constexpr(SLOT == Slot::DKDV && SOURCES && SPLIT_REDUCE)
+        {
+            return {std::string(DKDV_LAUNCH),
+                    std::string(DVONLY_LAUNCH),
+                    std::string(native::SPLIT_REDUCE_LAUNCH)};
+        }
         if constexpr(SLOT == Slot::DKDV && SOURCES)
         {
             return {std::string(DKDV_LAUNCH), std::string(DVONLY_LAUNCH)};
@@ -5009,6 +5189,7 @@ public:
             const int32_t ns = native::computeSplitQ(problem.batch,
                                                      problem.numHeads,
                                                      problem.numKvHeads,
+                                                     problem.numVHeads,
                                                      problem.seqLenQ,
                                                      problem.seqLenKv,
                                                      problem.headDimQk,
@@ -5020,7 +5201,9 @@ public:
                                                      problem.dropoutP > 0.0F,
                                                      !problem.ragged.any() && !problem.paddingMask,
                                                      context.deviceProperties.gcnArchName,
-                                                     context.deviceProperties.multiProcessorCount);
+                                                     context.deviceProperties.multiProcessorCount,
+                                                     problem.windowLeft,
+                                                     problem.windowRight);
             if(ns <= 1)
             {
                 return 0;
@@ -5028,6 +5211,7 @@ public:
             return native::splitQWorkspaceBytes(ns,
                                                 problem.batch,
                                                 problem.numKvHeads,
+                                                SOURCES ? problem.numVHeads : problem.numKvHeads,
                                                 problem.seqLenKv,
                                                 problem.headDimQk,
                                                 problem.headDimV)
@@ -5284,7 +5468,7 @@ public:
             {
                 if constexpr(SPLIT_REDUCE)
                 {
-                    return DKDV_SPLIT_Q_DISPATCH_SYMBOL;
+                    return SOURCES ? DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL : DKDV_SPLIT_Q_DISPATCH_SYMBOL;
                 }
                 return SOURCES ? DKDV_U2_DISPATCH_SYMBOL : DKDV_DISPATCH_SYMBOL;
             }
@@ -5526,27 +5710,25 @@ private:
                                              + " but is dispatched by the "
                                              + (SOURCES ? "dkdv_u2" : "dkdv") + " handler");
                 }
-                if constexpr(SOURCES)
-                {
-                    dkLaunch = launchKernelDefinition(kernel, std::string(DKDV_LAUNCH));
-                    auto dvonly = launchKernelDefinition(kernel, std::string(DVONLY_LAUNCH));
-                    for(const auto* launch : {&*dkLaunch, &dvonly})
-                    {
-                        requireSignatureMatch(
-                            launch->source.signature,
-                            slotSignature,
-                            launch->source.symbol,
-                            describeDescriptor("kernel", kernel.name, kernel.kernelId));
-                    }
-                    return dvonly;
-                }
                 if(plan.splitQ != SPLIT_REDUCE)
                 {
+                    const char* handlerName = "dkdv";
+                    if constexpr(SPLIT_REDUCE && SOURCES)
+                    {
+                        handlerName = "dkdv_u2_split_q";
+                    }
+                    else if constexpr(SPLIT_REDUCE)
+                    {
+                        handlerName = "dkdv_split_q";
+                    }
+                    else if constexpr(SOURCES)
+                    {
+                        handlerName = "dkdv_u2";
+                    }
                     native::failBadParam(
                         ERROR_SCOPE,
                         "kernel '" + kernel.name + "' has split_q " + (plan.splitQ ? "1" : "0")
-                            + " but is dispatched by the "
-                            + (SPLIT_REDUCE ? "dkdv_split_q" : "dkdv") + " handler");
+                            + " but is dispatched by the " + handlerName + " handler");
                 }
                 if constexpr(SPLIT_REDUCE)
                 {
@@ -5558,6 +5740,23 @@ private:
                         native::splitReduceSignature(),
                         splitReduceKernel->source.symbol,
                         describeDescriptor("kernel", kernel.name, kernel.kernelId));
+                }
+                if constexpr(SOURCES)
+                {
+                    if(!dkLaunch.has_value())
+                    {
+                        dkLaunch = launchKernelDefinition(kernel, std::string(DKDV_LAUNCH));
+                    }
+                    auto dvonly = launchKernelDefinition(kernel, std::string(DVONLY_LAUNCH));
+                    for(const auto* launch : {&*dkLaunch, &dvonly})
+                    {
+                        requireSignatureMatch(
+                            launch->source.signature,
+                            slotSignature,
+                            launch->source.symbol,
+                            describeDescriptor("kernel", kernel.name, kernel.kernelId));
+                    }
+                    return dvonly;
                 }
             }
             return std::nullopt;
@@ -5968,19 +6167,28 @@ public:
         }
         if(arguments.splitReduce.has_value())
         {
-            std::apply(
-                [&](const auto&... argument) {
-                    preparedSplit.splitReduceForStream(stream).launch(stream, argument...);
+            std::visit(
+                [&](const auto& kernargs) {
+                    std::apply(
+                        [&](const auto&... argument) {
+                            preparedSplit.splitReduceForStream(stream).launch(stream, argument...);
+                        },
+                        kernargs.tie());
                 },
-                arguments.splitReduce->tie());
+                *arguments.splitReduce);
         }
         if(arguments.splitReduceDv.has_value())
         {
-            std::apply(
-                [&](const auto&... argument) {
-                    preparedSplit.splitReduceDvForStream(stream).launch(stream, argument...);
+            std::visit(
+                [&](const auto& kernargs) {
+                    std::apply(
+                        [&](const auto&... argument) {
+                            preparedSplit.splitReduceDvForStream(stream).launch(stream,
+                                                                                argument...);
+                        },
+                        kernargs.tie());
                 },
-                arguments.splitReduceDv->tie());
+                *arguments.splitReduceDv);
         }
         if(arguments.reduce.has_value())
         {
@@ -6044,9 +6252,15 @@ public:
                 plan.problem, plan.uids, plan.scalars, plan.tile, plan.gridName};
             if constexpr(SOURCES)
             {
+                if(plan.dsinkBlockThreads == LEGACY_DSINK_REDUCE_THREADS)
+                {
+                    return SavedLaunchInputs{
+                        std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2),
+                        flydslSdpaBwdPrepSinkV2LaunchValues(launch)};
+                }
                 return SavedLaunchInputs{
-                    std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2),
-                    flydslSdpaBwdPrepSinkV2LaunchValues(launch)};
+                    std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3),
+                    flydslSdpaBwdPrepSinkV3LaunchValues(launch)};
             }
             else
             {
@@ -6064,11 +6278,23 @@ public:
                                                        plan.blockKv,
                                                        plan.gridName,
                                                        plan.numSplits};
-            if constexpr(SPLIT_REDUCE)
+            if constexpr(SPLIT_REDUCE && SOURCES)
             {
                 return SavedLaunchInputs{
-                    std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1),
-                    flydslSdpaBwdDkdvSplitQLaunchValues(launch)};
+                    std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1),
+                    flydslSdpaBwdDkdvU2SplitQLaunchValues(launch)};
+            }
+            if constexpr(SPLIT_REDUCE)
+            {
+                if(plan.useLegacySplitReduce)
+                {
+                    return SavedLaunchInputs{
+                        std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1),
+                        flydslSdpaBwdDkdvSplitQLaunchValues(launch)};
+                }
+                return SavedLaunchInputs{
+                    std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2),
+                    flydslSdpaBwdDkdvSplitQV2LaunchValues(launch)};
             }
             return SavedLaunchInputs{
                 std::string(SOURCES ? FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_V1
@@ -6087,9 +6313,15 @@ public:
                                                      plan.numSplits};
             if constexpr(SPLIT_REDUCE)
             {
+                if(plan.useLegacySplitReduce)
+                {
+                    return SavedLaunchInputs{
+                        std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1),
+                        flydslSdpaBwdDqSplitKvLaunchValues(launch)};
+                }
                 return SavedLaunchInputs{
-                    std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1),
-                    flydslSdpaBwdDqSplitKvLaunchValues(launch)};
+                    std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2),
+                    flydslSdpaBwdDqSplitKvV2LaunchValues(launch)};
             }
             const std::string_view contract = [] {
                 if constexpr(DQ_U2)
@@ -6145,6 +6377,15 @@ public:
                                         TAILZERO_LAUNCH,
                                         DSINK_REDUCE_LAUNCH,
                                         native::SPLIT_REDUCE_LAUNCH};
+        const bool isLegacySplitReduce
+            = inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1
+              || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1;
+        const std::vector<KernelArgument>* splitReduceSig = nullptr;
+        if constexpr(SPLIT_REDUCE)
+        {
+            splitReduceSig = isLegacySplitReduce ? &native::legacySplitReduceSignature()
+                                                 : &native::splitReduceSignature();
+        }
         native::requireSavedSignatures(inputs,
                                        codes,
                                        names,
@@ -6152,7 +6393,7 @@ public:
                                        DQ_U2 ? native::tailzeroHvSignature()
                                              : native::tailzeroSignature(),
                                        IS_SINK_TWIN ? &dsinkReduceSignature() : nullptr,
-                                       SPLIT_REDUCE ? &native::splitReduceSignature() : nullptr);
+                                       splitReduceSig);
 
         auto plan = restoredPlan<SLOT, SOURCES, DQ_U2, SPLIT_REDUCE>(inputs);
 
@@ -6197,7 +6438,7 @@ public:
         auto dsink = native::loadOptionalLaunch(inputs,
                                                 selected.dsinkReduce,
                                                 deviceOrdinal,
-                                                DSINK_REDUCE_THREADS,
+                                                plan.dsinkBlockThreads,
                                                 plan.dsinkGrid.x,
                                                 plan.dsinkGrid.y,
                                                 plan.dsinkGrid.z);
@@ -6826,6 +7067,8 @@ void registerFlydslSdpaBwdSplitSymbols(SymbolScope<Handle>& scope)
     addDispatch(DQ_U2_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DQ, false, true>());
     addDispatch(DKDV_SPLIT_Q_DISPATCH_SYMBOL,
                 flydslSdpaBwdSplitDispatchHandler<Slot::DKDV, false, false, false, false, true>());
+    addDispatch(DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL,
+                flydslSdpaBwdSplitDispatchHandler<Slot::DKDV, true, false, false, false, true>());
     addDispatch(DQ_SPLIT_KV_DISPATCH_SYMBOL,
                 flydslSdpaBwdSplitDispatchHandler<Slot::DQ, false, false, false, false, true>());
     scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1),
@@ -6833,6 +7076,8 @@ void registerFlydslSdpaBwdSplitSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1),
               &flydslSdpaBwdSplitDispatchHandler<Slot::PREP, true>());
     scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2),
+              &flydslSdpaBwdSplitDispatchHandler<Slot::PREP, true>());
+    scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3),
               &flydslSdpaBwdSplitDispatchHandler<Slot::PREP, true>());
     scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1),
               &flydslSdpaBwdSplitDispatchHandler<Slot::DKDV>());
@@ -6846,7 +7091,13 @@ void registerFlydslSdpaBwdSplitSymbols(SymbolScope<Handle>& scope)
               &flydslSdpaBwdSplitDispatchHandler<Slot::DQ, false, true>());
     scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1),
               &flydslSdpaBwdSplitDispatchHandler<Slot::DKDV, false, false, false, false, true>());
+    scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2),
+              &flydslSdpaBwdSplitDispatchHandler<Slot::DKDV, false, false, false, false, true>());
+    scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1),
+              &flydslSdpaBwdSplitDispatchHandler<Slot::DKDV, true, false, false, false, true>());
     scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1),
+              &flydslSdpaBwdSplitDispatchHandler<Slot::DQ, false, false, false, false, true>());
+    scope.add(std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2),
               &flydslSdpaBwdSplitDispatchHandler<Slot::DQ, false, false, false, false, true>());
 }
 
@@ -6940,6 +7191,225 @@ FlydslSdpaBwdSplitLaunchDump describeFlydslSdpaBwdSplitLaunchForTesting(
     }
     return dump;
 }
+
+namespace flydsl_sdpa_bwd_native
+{
+
+namespace
+{
+
+template <Slot SLOT, bool SOURCES, bool DQ_U2, bool SPLIT_REDUCE>
+FlydslSdpaBwdSplitRestoreDump
+    restoreDumpFor(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+                   const std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes)
+{
+    constexpr bool IS_U2 = (SLOT == Slot::DKDV && SOURCES) || DQ_U2;
+    constexpr bool IS_SINK_TWIN = (SLOT == Slot::PREP && SOURCES);
+    const std::string primaryName = []() -> std::string {
+        if constexpr(SLOT == Slot::PREP)
+        {
+            return "prep";
+        }
+        else if constexpr(SLOT == Slot::DKDV)
+        {
+            return "dkdv";
+        }
+        else
+        {
+            return "dq";
+        }
+    }();
+    const native::LaunchNames names{primaryName,
+                                    DVONLY_LAUNCH,
+                                    REDUCE_LAUNCH,
+                                    TAILZERO_LAUNCH,
+                                    DSINK_REDUCE_LAUNCH,
+                                    native::SPLIT_REDUCE_LAUNCH};
+    const bool isLegacySplitReduce
+        = inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1
+          || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1;
+    const std::vector<KernelArgument>* splitReduceSig = nullptr;
+    if constexpr(SPLIT_REDUCE)
+    {
+        splitReduceSig = isLegacySplitReduce ? &native::legacySplitReduceSignature()
+                                             : &native::splitReduceSignature();
+    }
+    native::requireSavedSignatures(inputs,
+                                   codes,
+                                   names,
+                                   signatureOfSlot(SLOT, IS_U2, IS_SINK_TWIN, SPLIT_REDUCE),
+                                   DQ_U2 ? native::tailzeroHvSignature()
+                                         : native::tailzeroSignature(),
+                                   IS_SINK_TWIN ? &dsinkReduceSignature() : nullptr,
+                                   splitReduceSig);
+
+    auto plan = restoredPlan<SLOT, SOURCES, DQ_U2, SPLIT_REDUCE>(inputs);
+    const bool dvonly = SLOT == Slot::DKDV && plan.u2;
+    const bool reduces = SLOT == Slot::DQ && plan.workspace.reduces;
+    const bool zeroesTails = plan.tailzeroMask != 0;
+    const bool dsinkReduces = plan.sink;
+    const bool splitReduces = plan.splitQ || plan.splitKv;
+    auto mutableCodes = codes;
+    const auto selected = native::selectSavedLaunches(
+        inputs, mutableCodes, dvonly, reduces, zeroesTails, names, dsinkReduces, splitReduces);
+    if(reduces)
+    {
+        plan.reduceSymbol = selected.reduce->symbol;
+    }
+
+    // Build synthetic non-null buffers backed by valid storage so host-scalar reads
+    // (seed/offset/scale) during launch-argument assembly stay in bounds.
+    alignas(16) std::array<uint8_t, 64> dummyStorage{};
+    void* const dummyPtr = dummyStorage.data();
+    std::vector<hipdnnPluginDeviceBuffer_t> buffers;
+    const auto addUid = [&](int64_t uid) {
+        if(uid != bwd::NO_UID)
+        {
+            buffers.push_back({uid, dummyPtr});
+        }
+    };
+    for(const int64_t uid : {plan.uids.q,
+                             plan.uids.k,
+                             plan.uids.v,
+                             plan.uids.o,
+                             plan.uids.dO,
+                             plan.uids.dQ,
+                             plan.uids.dK,
+                             plan.uids.dV,
+                             plan.uids.stats,
+                             plan.problem.sinkUid,
+                             plan.problem.dsinkUid,
+                             plan.problem.scaleUid,
+                             plan.problem.biasUid,
+                             plan.problem.dbiasUid,
+                             plan.problem.seqLenQUid,
+                             plan.problem.seqLenKvUid,
+                             plan.problem.seedUid,
+                             plan.problem.offsetUid,
+                             plan.problem.ragged.q.uid,
+                             plan.problem.ragged.k.uid,
+                             plan.problem.ragged.v.uid,
+                             plan.problem.ragged.o.uid,
+                             plan.problem.ragged.dO.uid,
+                             plan.problem.ragged.dQ.uid,
+                             plan.problem.ragged.dK.uid,
+                             plan.problem.ragged.dV.uid,
+                             plan.problem.ragged.stats.uid})
+    {
+        addUid(uid);
+    }
+    alignas(16) std::array<uint8_t, 16> dummyWorkspaceStorage{};
+    void* const dummyWorkspace = dummyWorkspaceStorage.data();
+    const auto arguments = launchArguments(
+        plan, buffers.data(), static_cast<uint32_t>(buffers.size()), dummyWorkspace);
+
+    FlydslSdpaBwdSplitRestoreDump dump;
+    dump.dsinkBlockThreads = plan.dsinkBlockThreads;
+    dump.useLegacySplitReduce = plan.useLegacySplitReduce;
+    dump.u2 = plan.u2;
+    dump.splitQ = plan.splitQ;
+    dump.splitKv = plan.splitKv;
+    dump.numSplits = plan.numSplits;
+    dump.dvonlyGrid = {plan.dvonlyGrid.x, plan.dvonlyGrid.y, plan.dvonlyGrid.z};
+    const auto copySplitReduce = [](const std::optional<LaunchArguments::SplitReduceArgs>& src,
+                                    std::optional<SplitReduceKernargs>& modern,
+                                    std::optional<LegacySplitReduceKernargs>& legacy) {
+        if(!src.has_value())
+        {
+            return;
+        }
+        if(const auto* m = std::get_if<SplitReduceKernargs>(&*src))
+        {
+            modern = *m;
+        }
+        else if(const auto* l = std::get_if<LegacySplitReduceKernargs>(&*src))
+        {
+            legacy = *l;
+        }
+    };
+    copySplitReduce(arguments.splitReduce, dump.splitReduce, dump.legacySplitReduce);
+    copySplitReduce(arguments.splitReduceDv, dump.splitReduceDv, dump.legacySplitReduceDv);
+    return dump;
+}
+
+} // namespace
+
+FlydslSdpaBwdSplitReduceDump describeFlydslSdpaBwdSplitReduceForTesting(
+    bool isDkdv,
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+    const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+    const std::vector<hipdnnPluginDeviceBuffer_t>& buffers,
+    void* workspace)
+{
+    const auto plan = planFor(isDkdv ? Slot::DKDV : Slot::DQ, context, bound, kernel);
+    const auto arguments
+        = launchArguments(plan, buffers.data(), static_cast<uint32_t>(buffers.size()), workspace);
+
+    FlydslSdpaBwdSplitReduceDump dump;
+    dump.splitQ = plan.splitQ;
+    dump.splitKv = plan.splitKv;
+    dump.numSplits = plan.numSplits;
+    dump.dvonlyGrid = {plan.dvonlyGrid.x, plan.dvonlyGrid.y, plan.dvonlyGrid.z};
+    if(plan.splitQ)
+    {
+        dump.scratchBytes = native::alignedUp(plan.dkWsBytes) + plan.dvWsBytes;
+    }
+    else if(plan.splitKv)
+    {
+        dump.scratchBytes = plan.dqWsBytes;
+    }
+    const auto copySplitReduce = [](const std::optional<LaunchArguments::SplitReduceArgs>& src,
+                                    std::optional<SplitReduceKernargs>& modern,
+                                    std::optional<LegacySplitReduceKernargs>& legacy) {
+        if(!src.has_value())
+        {
+            return;
+        }
+        if(const auto* m = std::get_if<SplitReduceKernargs>(&*src))
+        {
+            modern = *m;
+        }
+        else if(const auto* l = std::get_if<LegacySplitReduceKernargs>(&*src))
+        {
+            legacy = *l;
+        }
+    };
+    copySplitReduce(arguments.splitReduce, dump.splitReduce, dump.legacySplitReduce);
+    copySplitReduce(arguments.splitReduceDv, dump.splitReduceDv, dump.legacySplitReduceDv);
+    return dump;
+}
+
+FlydslSdpaBwdSplitRestoreDump describeFlydslSdpaBwdSplitRestoreForTesting(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+    const std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes)
+{
+    if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1
+       || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2
+       || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3)
+    {
+        return restoreDumpFor<Slot::PREP, true, false, false>(inputs, codes);
+    }
+    if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1
+       || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2)
+    {
+        return restoreDumpFor<Slot::DKDV, false, false, true>(inputs, codes);
+    }
+    if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1)
+    {
+        return restoreDumpFor<Slot::DKDV, true, false, true>(inputs, codes);
+    }
+    if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1
+       || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2)
+    {
+        return restoreDumpFor<Slot::DQ, false, false, true>(inputs, codes);
+    }
+    throw std::runtime_error(
+        "unsupported dispatchSymbol in describeFlydslSdpaBwdSplitRestoreForTesting: "
+        + inputs.dispatchSymbol);
+}
+
+} // namespace flydsl_sdpa_bwd_native
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 

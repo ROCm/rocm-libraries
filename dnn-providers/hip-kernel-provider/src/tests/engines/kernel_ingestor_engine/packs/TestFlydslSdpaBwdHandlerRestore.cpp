@@ -31,6 +31,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdLaunchValues.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNativeShared.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 
 /**
@@ -597,8 +598,9 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDkdvSplitQWhenWorkspaceExceedsSpan)
     std::vector<SavedKernelCode> codes;
     codes.push_back(savedKernel(
         "dkdv", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV, false, false, true)));
-    codes.push_back(savedKernel(
-        "split_reduce", flydsl_sdpa_bwd_native::splitReduceSignature(), "split_reduce_sample"));
+    codes.push_back(savedKernel("split_reduce",
+                                flydsl_sdpa_bwd_native::legacySplitReduceSignature(),
+                                "split_reduce_sample"));
 
     expectRefusal(
         [&] {
@@ -634,8 +636,9 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDkdvSplitQWhenTrailingTileExceedsSp
     std::vector<SavedKernelCode> codes;
     codes.push_back(savedKernel(
         "dkdv", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV, false, false, true)));
-    codes.push_back(savedKernel(
-        "split_reduce", flydsl_sdpa_bwd_native::splitReduceSignature(), "split_reduce_sample"));
+    codes.push_back(savedKernel("split_reduce",
+                                flydsl_sdpa_bwd_native::legacySplitReduceSignature(),
+                                "split_reduce_sample"));
 
     expectRefusal(
         [&] {
@@ -674,8 +677,9 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDkdvSplitQWhenNumSplitsOverflowsWor
     std::vector<SavedKernelCode> codes;
     codes.push_back(savedKernel(
         "dkdv", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV, false, false, true)));
-    codes.push_back(savedKernel(
-        "split_reduce", flydsl_sdpa_bwd_native::splitReduceSignature(), "split_reduce_sample"));
+    codes.push_back(savedKernel("split_reduce",
+                                flydsl_sdpa_bwd_native::legacySplitReduceSignature(),
+                                "split_reduce_sample"));
 
     expectRefusal(
         [&] {
@@ -716,8 +720,9 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDqSplitKvWhenSplitReduceGridOverflo
     std::vector<SavedKernelCode> codes;
     codes.push_back(savedKernel(
         "dq", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DQ, false, false, true)));
-    codes.push_back(savedKernel(
-        "split_reduce", flydsl_sdpa_bwd_native::splitReduceSignature(), "split_reduce_sample"));
+    codes.push_back(savedKernel("split_reduce",
+                                flydsl_sdpa_bwd_native::legacySplitReduceSignature(),
+                                "split_reduce_sample"));
 
     expectRefusal(
         [&] {
@@ -826,8 +831,9 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDqSplitKvWithABroadcastDbias)
     std::vector<SavedKernelCode> codes;
     codes.push_back(savedKernel(
         "dq", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DQ, false, false, true)));
-    codes.push_back(savedKernel(
-        "split_reduce", flydsl_sdpa_bwd_native::splitReduceSignature(), "split_reduce_sample"));
+    codes.push_back(savedKernel("split_reduce",
+                                flydsl_sdpa_bwd_native::legacySplitReduceSignature(),
+                                "split_reduce_sample"));
 
     expectRefusal(
         [&] {
@@ -859,6 +865,88 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RefusesPrepSinkV2WithCorruptSinkElementByt
                 .restoreLaunches(inputs, std::move(codes), 0);
         },
         "2 or 4");
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RefusesPrepSinkV3WithCorruptSinkElementBytes)
+{
+    auto launch = sample::prepInputs();
+    launch.problem.sinkUid = SAMPLE_SINK_UID;
+    launch.problem.dsinkUid = SAMPLE_DSINK_UID;
+    launch.problem.sinkDtype = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+    auto values = flydslSdpaBwdPrepSinkV3LaunchValues(launch);
+    values["sink_element_bytes"] = int64_t{3};
+    const SavedLaunchInputs inputs{std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3),
+                                   std::move(values)};
+    std::vector<SavedKernelCode> codes;
+    codes.push_back(savedKernel(
+        "prep", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::PREP, false, true)));
+    codes.push_back(
+        savedKernel("dsink_reduce", flydslSdpaBwdDsinkReduceSignature(), "dsink_reduce_sample"));
+
+    expectRefusal(
+        [&] {
+            handlerOf(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3)
+                .restoreLaunches(inputs, std::move(codes), 0);
+        },
+        "2 or 4");
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDkdvSplitQV2WithoutSplitReduceLaunch)
+{
+    const auto launch = sample::dkdvSplitQV2Inputs();
+    const SavedLaunchInputs inputs{
+        std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2),
+        flydslSdpaBwdDkdvSplitQV2LaunchValues(launch)};
+    std::vector<SavedKernelCode> codes;
+    codes.push_back(savedKernel(
+        "dkdv", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV, false, false, true)));
+
+    expectRefusal(
+        [&] {
+            handlerOf(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2)
+                .restoreLaunches(inputs, std::move(codes), 0);
+        },
+        "split_reduce");
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDkdvU2SplitQWithoutDvonlyOrSplitReduceLaunch)
+{
+    auto launch = sample::dkdvU2Inputs();
+    launch.numSplits = 4;
+    const SavedLaunchInputs inputs{
+        std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1),
+        flydslSdpaBwdDkdvU2SplitQLaunchValues(launch)};
+    std::vector<SavedKernelCode> codes;
+    codes.push_back(savedKernel(
+        "dkdv", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV, true, false, true)));
+    codes.push_back(savedKernel(
+        "split_reduce", flydsl_sdpa_bwd_native::splitReduceSignature(), "split_reduce_sample"));
+
+    expectRefusal(
+        [&] {
+            handlerOf(FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1)
+                .restoreLaunches(inputs, std::move(codes), 0);
+        },
+        "dvonly");
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDqSplitKvV2WithoutSplitReduceLaunch)
+{
+    const auto launch = sample::dqSplitKvV2Inputs();
+    const SavedLaunchInputs inputs{
+        std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2),
+        flydslSdpaBwdDqSplitKvV2LaunchValues(launch)};
+    std::vector<SavedKernelCode> codes;
+    codes.push_back(savedKernel(
+        "dq", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DQ, false, false, true)));
+    codes.push_back(savedKernel("tailzero", flydsl_sdpa_bwd_native::tailzeroSignature()));
+
+    expectRefusal(
+        [&] {
+            handlerOf(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2)
+                .restoreLaunches(inputs, std::move(codes), 0);
+        },
+        "split_reduce");
 }
 // ---------------------------------------------------------------------------
 // The launch set a stage saves
@@ -1142,6 +1230,146 @@ TEST(TestFlydslSdpaBwdHandlerRestore, TakesTheSingleUnnamedU2LaunchPastTheSetRul
     constexpr StageLaunches NO_TAILS{false, false};
 
     expectSetAccepted(Stage::DQ_U2, NO_TAILS);
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RestoresPrepSinkV1AndV2WithLegacyDsinkBlockThreads)
+{
+    auto launch = sample::prepInputs();
+    launch.problem.sinkUid = SAMPLE_SINK_UID;
+    launch.problem.dsinkUid = SAMPLE_DSINK_UID;
+    launch.problem.sinkDtype = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+
+    std::vector<SavedKernelCode> codes;
+    codes.push_back(savedKernel(
+        "prep", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::PREP, false, true)));
+    codes.push_back(
+        savedKernel("dsink_reduce", flydslSdpaBwdDsinkReduceSignature(), "dsink_reduce_sample"));
+
+    const auto v1Dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1),
+         flydslSdpaBwdPrepSinkLaunchValues(launch)},
+        codes);
+    EXPECT_EQ(v1Dump.dsinkBlockThreads, 64U);
+
+    const auto v2Dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2),
+         flydslSdpaBwdPrepSinkV2LaunchValues(launch)},
+        codes);
+    EXPECT_EQ(v2Dump.dsinkBlockThreads, 64U);
+
+    const auto v3Dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3),
+         flydslSdpaBwdPrepSinkV3LaunchValues(launch)},
+        codes);
+    EXPECT_EQ(v3Dump.dsinkBlockThreads, 256U);
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RestoresDkdvSplitQV1AndDqSplitKvV1WithLegacySplitReduce)
+{
+    {
+        auto launch = sample::dkdvInputs();
+        launch.problem.paddingMask = false;
+        launch.problem.seqLenQUid = flydsl_sdpa_bwd::NO_UID;
+        launch.problem.seqLenKvUid = flydsl_sdpa_bwd::NO_UID;
+        launch.problem.ragged = {};
+        launch.problem.dbiasUid = flydsl_sdpa_bwd::NO_UID;
+        launch.problem.dropoutP = 0.0F;
+        launch.problem.seedWidth = flydsl_sdpa_bwd::SeedWidth::NONE;
+        launch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
+        launch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
+        launch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
+        launch.numSplits = 4;
+        std::vector<SavedKernelCode> codes;
+        codes.push_back(savedKernel(
+            "dkdv", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV, false, false, true)));
+        codes.push_back(savedKernel("split_reduce",
+                                    flydsl_sdpa_bwd_native::legacySplitReduceSignature(),
+                                    "split_reduce_sample"));
+
+        const auto dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
+            {std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1),
+             flydslSdpaBwdDkdvSplitQLaunchValues(launch)},
+            codes);
+        EXPECT_TRUE(dump.useLegacySplitReduce);
+        EXPECT_TRUE(dump.splitQ);
+        EXPECT_EQ(dump.numSplits, 4);
+        EXPECT_TRUE(dump.legacySplitReduce.has_value());
+        EXPECT_TRUE(dump.legacySplitReduceDv.has_value());
+        EXPECT_FALSE(dump.splitReduce.has_value());
+        EXPECT_FALSE(dump.splitReduceDv.has_value());
+    }
+    {
+        auto launch = sample::dqInputs();
+        launch.problem.headDimQk = 16;
+        launch.problem.headDimV = 16;
+        launch.headDim = 16;
+        launch.problem.paddingMask = false;
+        launch.problem.seqLenQUid = flydsl_sdpa_bwd::NO_UID;
+        launch.problem.seqLenKvUid = flydsl_sdpa_bwd::NO_UID;
+        launch.problem.ragged = {};
+        launch.problem.masked = false;
+        launch.problem.biasUid = flydsl_sdpa_bwd::NO_UID;
+        launch.problem.biasElementBytes = launch.problem.elementBytes;
+        launch.problem.dbiasUid = flydsl_sdpa_bwd::NO_UID;
+        launch.problem.biasBroadcastBatch = false;
+        launch.problem.biasBroadcastHead = false;
+        launch.problem.dropoutP = 0.0F;
+        launch.problem.seedWidth = flydsl_sdpa_bwd::SeedWidth::NONE;
+        launch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
+        launch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
+        launch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
+        launch.numSplits = 8;
+        std::vector<SavedKernelCode> codes;
+        codes.push_back(savedKernel(
+            "dq", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DQ, false, false, true)));
+        codes.push_back(savedKernel("split_reduce",
+                                    flydsl_sdpa_bwd_native::legacySplitReduceSignature(),
+                                    "split_reduce_sample"));
+
+        const auto dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
+            {std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1),
+             flydslSdpaBwdDqSplitKvLaunchValues(launch)},
+            codes);
+        EXPECT_TRUE(dump.useLegacySplitReduce);
+        EXPECT_TRUE(dump.splitKv);
+        EXPECT_EQ(dump.numSplits, 8);
+        EXPECT_TRUE(dump.legacySplitReduce.has_value());
+        EXPECT_FALSE(dump.splitReduce.has_value());
+    }
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RestoresDkdvU2SplitQWithDvonlyAndSplitReduceDv)
+{
+    auto launch = sample::dkdvU2Inputs();
+    launch.numSplits = 4;
+    std::vector<SavedKernelCode> codes;
+    codes.push_back(savedKernel(
+        "dkdv", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV, true, false, true)));
+    codes.push_back(savedKernel(
+        "dvonly", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV, true, false, true)));
+    codes.push_back(savedKernel(
+        "split_reduce", flydsl_sdpa_bwd_native::splitReduceSignature(), "split_reduce_sample"));
+
+    const auto dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1),
+         flydslSdpaBwdDkdvU2SplitQLaunchValues(launch)},
+        codes);
+    EXPECT_FALSE(dump.useLegacySplitReduce);
+    EXPECT_TRUE(dump.u2);
+    EXPECT_TRUE(dump.splitQ);
+    EXPECT_EQ(dump.numSplits, 4);
+    const unsigned int expectedKvBlocks = (static_cast<unsigned int>(launch.problem.seqLenKv) - 1U)
+                                              / static_cast<unsigned int>(launch.blockKv)
+                                          + 1U;
+    EXPECT_EQ(dump.dvonlyGrid,
+              (std::array<unsigned int, 3>{
+                  static_cast<unsigned int>(launch.problem.numVHeads * launch.numSplits),
+                  expectedKvBlocks,
+                  static_cast<unsigned int>(launch.problem.batch)}));
+    ASSERT_TRUE(dump.splitReduce.has_value());
+    ASSERT_TRUE(dump.splitReduceDv.has_value());
+    EXPECT_EQ(dump.splitReduce->numHead, launch.problem.numKvHeads);
+    EXPECT_EQ(dump.splitReduceDv->numHead, launch.problem.numVHeads);
 }
 
 // ---------------------------------------------------------------------------
@@ -1899,8 +2127,10 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestore, RestoredPrepHandlerLaunchesWhatThePre
 
 TEST_F(TestGpuFlydslSdpaBwdHandlerRestore, RestoredDkdvHandlerLaunchesWhatThePreparedOneLaunches)
 {
+    auto c = plainCase();
+    c.seqQ = 48;
     expectRestoredLaunchesWhatThePreparedOneLaunches(
-        {SPLIT_ENGINE, "dkdv", plainCase(), FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1, {""}});
+        {SPLIT_ENGINE, "dkdv", c, FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1, {""}});
 }
 
 // A V with other heads than K is served by the u2 handlers. The dV-only launch of dkdv_u2 runs
@@ -1909,10 +2139,12 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestore, RestoredDkdvHandlerLaunchesWhatThePre
 TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
        RestoredDkdvU2HandlerLaunchesItsDvonlyKernelOverFewerValueHeads)
 {
+    auto c = splitValueHeadsCase(DataType::HALF, 8, 4, 2, false);
+    c.seqQ = 12;
     expectRestoredLaunchesWhatThePreparedOneLaunches(
         {SPLIT_ENGINE,
          "dkdv",
-         splitValueHeadsCase(DataType::HALF, 8, 4, 2, false),
+         c,
          FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_V1,
          {"dkdv", "dvonly"}});
 }
@@ -1920,10 +2152,12 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
 TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
        RestoredDkdvU2HandlerLaunchesItsDvonlyKernelOverMoreValueHeads)
 {
+    auto c = splitValueHeadsCase(DataType::HALF, 8, 2, 4, false);
+    c.seqQ = 12;
     expectRestoredLaunchesWhatThePreparedOneLaunches(
         {SPLIT_ENGINE,
          "dkdv",
-         splitValueHeadsCase(DataType::HALF, 8, 2, 4, false),
+         c,
          FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_V1,
          {"dkdv", "dvonly"}});
 }
@@ -1966,7 +2200,7 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestoreMerged,
 }
 
 TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
-       RestoredPrepSinkV2HandlerLaunchesWhatThePreparedOneLaunches)
+       RestoredPrepSinkV3HandlerLaunchesWhatThePreparedOneLaunches)
 {
     if(packedArchDeviceProperties().gcnArchName.rfind("gfx1250", 0) == 0)
     {
@@ -1979,12 +2213,12 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
         {SPLIT_ENGINE,
          "prep",
          c,
-         FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2,
+         FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3,
          {"prep", "dsink_reduce"}});
 }
 
 TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
-       RestoredDkdvSplitQHandlerLaunchesWhatThePreparedOneLaunches)
+       RestoredDkdvSplitQV2HandlerLaunchesWhatThePreparedOneLaunches)
 {
     if(packedArchDeviceProperties().gcnArchName.rfind("gfx1250", 0) == 0)
     {
@@ -2001,12 +2235,35 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
         {SPLIT_ENGINE,
          "dkdv",
          c,
-         FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1,
+         FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2,
          {"dkdv", "split_reduce"}});
 }
 
 TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
-       RestoredDqSplitKvHandlerLaunchesWhatThePreparedOneLaunches)
+       RestoredDkdvU2SplitQHandlerLaunchesWhatThePreparedOneLaunches)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "dkdv_u2_split_q is not shipped on gfx1250";
+    }
+    auto c = plainCase();
+    c.batch = 1;
+    c.heads = 8;
+    c.kvHeads = 1;
+    c.valueHeads = 2;
+    c.seqQ = 256;
+    c.seqKv = 128;
+    c.headDim = 64;
+    expectRestoredLaunchesWhatThePreparedOneLaunches(
+        {SPLIT_ENGINE,
+         "dkdv",
+         c,
+         FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1,
+         {"dkdv", "dvonly", "split_reduce"}});
+}
+
+TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
+       RestoredDqSplitKvV2HandlerLaunchesWhatThePreparedOneLaunches)
 {
     const auto arch = packedArchDeviceProperties().gcnArchName;
     if(arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx1250", 0) == 0)
@@ -2024,7 +2281,7 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
         {SPLIT_ENGINE,
          "dq",
          c,
-         FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1,
+         FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2,
          {"dq", "split_reduce"}});
 }
 } // namespace

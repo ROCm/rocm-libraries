@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "368111b9-6822-54e9-ac94-4e8bb8d1187c",
+  "name": "flydsl sdpa_bwd_dkdv u2_split_q dispatch",
+  "dispatch_symbol": "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2_split_q.dispatch"
+}
