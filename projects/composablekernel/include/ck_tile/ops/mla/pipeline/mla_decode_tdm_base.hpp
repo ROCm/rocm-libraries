@@ -593,8 +593,9 @@ struct MlaDecodeTdmBase
         index_t token;
         Rows rows[kTransfersPerBlock];
 
-        // past the end of any cache: the transfer fills such a row with zeros
-        static constexpr int32_t kNoRow      = -1;
+        // From this row on past the end of any cache. A transfer fills such rows with zeros, but
+        // only if none of its row numbers is less than the one before: those of a page table can
+        // be, so a transfer has either rows of the cache or this one.
         static constexpr uint32_t kCacheRows = 0x7fffffff;
 
         CK_TILE_DEVICE RowWalk(const TokenRange& range_, index_t token_)
@@ -622,8 +623,11 @@ struct MlaDecodeTdmBase
             }
             index_t i_page  = UniformDivisor(range.page_size).Quotient(token);
             index_t in_page = token - i_page * range.page_size;
+            int32_t row     = 0;
             static_for<0, kBlockTokens, 1>{}([&](auto i) {
-                int32_t row = kNoRow;
+                // A token past the range gets the row of the one before it: its P is 0.
+                if constexpr(i % kGatherRows == 0)
+                    row = static_cast<int32_t>(kCacheRows);
                 if(token + i < range.end)
                     row = LoadPageId(range, i_page) * range.page_size + in_page;
                 rows[i / kGatherRows][index_t{i % kGatherRows}] = row;
@@ -647,8 +651,9 @@ struct MlaDecodeTdmBase
         mla_tdm_load<kBoxCols, kRows>(rows, kHdimQK, num_rows, kHdimQK, lds);
     }
 
-    // Copies the block of the walk to LDS, tokens past the range as zeros: their V must not reach
-    // PV even though their P is 0, since the cache may hold NaN there.
+    // Copies the block of the walk to LDS, tokens past the range as zeros or as a token of the
+    // range: their V must not reach PV even though their P is 0, since the cache may hold NaN
+    // there.
     CK_TILE_DEVICE static void IssueTokens(const PageWalk& at, LdsBytes lds)
     {
         const TokenRange& range = at.range;
