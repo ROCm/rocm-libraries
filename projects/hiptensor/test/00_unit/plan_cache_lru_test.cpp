@@ -38,6 +38,7 @@
 #include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
 
+#include "api_test_helpers.hpp"
 #include "plan_cache.hpp"
 #include "plan_cache_file.hpp"
 #include "util.hpp"
@@ -288,6 +289,10 @@ protected:
             GTEST_SKIP() << "plan cache disabled by HIPTENSOR_DISABLE_PLAN_CACHE";
         }
     }
+
+    // The cache lines of the Composable Kernel backend are counted: it writes one when a plan
+    // runs, whatever its algorithm (other backends keep only measured selections).
+    hiptensor_test::ScopedBackend mBackend{"ck"};
 };
 
 // Writing the plan cache used to copy its LRU queue without copying the elements, so

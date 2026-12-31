@@ -51,6 +51,7 @@
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -66,11 +67,20 @@ namespace
     // The kernel the last plan took (the KernelName of the plan's log line).
     std::mutex  gKernelMutex;
     std::string gLastKernel;
+    // The source and candidate of the last KE selection ("KERNEL_RANK, ke-gemm-c1").
+    std::string gLastSelection;
 
     void logCallback(int32_t, char const*, char const* msg)
     {
         std::string const line(msg);
-        auto const        at = line.find("KernelName: ");
+        auto const        sel = line.find("KE selection: ");
+        if(sel != std::string::npos)
+        {
+            auto const       begin = sel + 14;
+            std::scoped_lock lock(gKernelMutex);
+            gLastSelection = line.substr(begin, line.find(" (", begin) - begin);
+        }
+        auto const at = line.find("KernelName: ");
         if(at != std::string::npos)
         {
             auto const       begin = at + 12;
@@ -411,6 +421,7 @@ namespace
     {
         hiptensorStatus_t planStatus = HIPTENSOR_STATUS_SUCCESS;
         std::string       kernel; // the plan's kernel
+        std::string       selection; // KE's selection log: "<source>, <candidate>"
         double            worst   = 0;
         int64_t           checked = 0;
         std::string       firstBad;
@@ -1596,6 +1607,10 @@ namespace
                             opC = HIPTENSOR_OP_IDENTITY;
         cplx alpha = {1.5, 0}, beta = {-0.5, 0};
         bool nanAB = false, nanC = false; // fill with NaN (their scale is zero)
+        // the plan preference
+        hiptensorAlgo_t      algo      = HIPTENSOR_ALGO_DEFAULT;
+        int32_t              rank      = 0;
+        hiptensorCacheMode_t cacheMode = HIPTENSOR_CACHE_MODE_PEDANTIC;
 
         std::string describe() const
         {
@@ -1622,11 +1637,13 @@ namespace
         }
     };
 
-    Outcome runContraction(ConCase const& c, uint32_t seed)
+    // `shared`: the API objects of earlier runs (their handle's plan cache), else new ones.
+    Outcome runContraction(ConCase const& c, uint32_t seed, ApiObjects* shared = nullptr)
     {
-        Outcome    outcome;
-        ApiObjects api;
-        auto       extentsOf = [&](std::vector<int32_t> const& modes) {
+        Outcome     outcome;
+        ApiObjects  own;
+        ApiObjects& api       = shared != nullptr ? *shared : own;
+        auto        extentsOf = [&](std::vector<int32_t> const& modes) {
             std::vector<int64_t> e;
             for(auto m : modes)
             {
@@ -1662,18 +1679,38 @@ namespace
             outcome.planStatus = created;
             return outcome;
         }
-        // the default workspace estimate, as the API's users take it
+        // the preference's default workspace estimate, as the API's users take it
+        hiptensorPlanPreference_t pref = nullptr;
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorCreatePlanPreference(api.handle, &pref, c.algo, HIPTENSOR_JIT_MODE_NONE));
+        CHECK_HIPTENSOR_ERROR(hiptensorPlanPreferenceSetAttribute(
+            api.handle, pref, HIPTENSOR_PLAN_PREFERENCE_KERNEL_RANK, &c.rank, sizeof(c.rank)));
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorPlanPreferenceSetAttribute(api.handle,
+                                                pref,
+                                                HIPTENSOR_PLAN_PREFERENCE_CACHE_MODE,
+                                                &c.cacheMode,
+                                                sizeof(c.cacheMode)));
         uint64_t workspaceSize = 0;
-        EXPECT_EQ(api.estimate(op, workspaceSize), HIPTENSOR_STATUS_SUCCESS);
+        EXPECT_EQ(hiptensorEstimateWorkspaceSize(
+                      api.handle, op, pref, HIPTENSOR_WORKSPACE_DEFAULT, &workspaceSize),
+                  HIPTENSOR_STATUS_SUCCESS);
         hiptensorPlan_t plan = nullptr;
         {
             std::scoped_lock lock(gKernelMutex);
             gLastKernel.clear();
+            gLastSelection.clear();
         }
-        outcome.planStatus = api.plan(op, plan, workspaceSize);
+        outcome.planStatus = hiptensorCreatePlan(api.handle, &plan, op, pref, workspaceSize);
+        static_cast<void>(hiptensorDestroyPlanPreference(pref));
+        if(plan != nullptr)
+        {
+            api.plans.push_back(plan);
+        }
         {
             std::scoped_lock lock(gKernelMutex);
-            outcome.kernel = gLastKernel;
+            outcome.kernel    = gLastKernel;
+            outcome.selection = gLastSelection;
         }
         if(outcome.planStatus != HIPTENSOR_STATUS_SUCCESS)
         {
@@ -2916,4 +2953,103 @@ TEST(KeGemm, ZeroScalesAndPaddedStrides)
             expectGemm(c, row, {});
         }
     }
+}
+
+// ------------------------------------------------------------------------------- selection
+namespace
+{
+    std::string sourceOf(Outcome const& o)
+    {
+        return o.selection.substr(0, o.selection.find(','));
+    }
+
+    std::string candidateOf(Outcome const& o)
+    {
+        auto const comma = o.selection.find(", ");
+        return comma == std::string::npos ? std::string() : o.selection.substr(comma + 2);
+    }
+} // namespace
+
+// KERNEL_RANK k takes the k-th candidate: each rank runs another kernel and matches the reference;
+// a rank past the candidates is HIPTENSOR_STATUS_INVALID_VALUE.
+TEST(KeSelection, KernelRankPicksEachCandidate)
+{
+    ConRow const          row{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F};
+    ApiObjects            probe;
+    auto                  c = gemmCase(row, 300, 280, 260, false, true);
+    std::set<std::string> seen;
+    int                   rank = 0;
+    for(; rank < 16; rank++)
+    {
+        c.rank             = rank;
+        auto const outcome = runContraction(c, 3);
+        if(outcome.planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH)
+        {
+            GTEST_SKIP() << "no f16 contractions on this device";
+        }
+        if(outcome.planStatus == HIPTENSOR_STATUS_INVALID_VALUE)
+        {
+            break;
+        }
+        ASSERT_EQ(outcome.planStatus, HIPTENSOR_STATUS_SUCCESS) << "rank " << rank;
+        EXPECT_EQ(sourceOf(outcome), rank == 0 ? "DEFAULT" : "KERNEL_RANK") << outcome.selection;
+        EXPECT_TRUE(seen.insert(candidateOf(outcome)).second) << outcome.selection;
+        EXPECT_LE(outcome.worst, 1.0) << "rank " << rank << ": " << outcome.firstBad;
+        gCases++;
+        gElements += outcome.checked;
+    }
+    EXPECT_GE(rank, 2) << "the GEMM route and the direct kernel are candidates";
+    EXPECT_LT(rank, 16);
+}
+
+// HIPTENSOR_ALGO_DEFAULT_PATIENT times the candidates and keeps the fastest in the handle's plan
+// cache: later plans of the problem take it without timing, also from a plan cache file, unless
+// the cache mode is NONE.
+TEST(KeSelection, PatientSelectionIsCached)
+{
+    ConRow const row{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F};
+    ApiObjects   api;
+    if(!api.supports(row.type))
+    {
+        GTEST_SKIP() << "no f16 tensors on this device";
+    }
+    auto c          = gemmCase(row, 320, 300, 280, true, false);
+    c.algo          = HIPTENSOR_ALGO_DEFAULT_PATIENT;
+    auto const tune = runContraction(c, 5, &api);
+    if(tune.planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH)
+    {
+        GTEST_SKIP() << "no such contractions on this device";
+    }
+    ASSERT_EQ(tune.planStatus, HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_EQ(sourceOf(tune), "AUTOTUNE") << tune.selection;
+    EXPECT_LE(tune.worst, 1.0) << tune.firstBad;
+
+    c.algo           = HIPTENSOR_ALGO_DEFAULT;
+    auto const again = runContraction(c, 6, &api);
+    ASSERT_EQ(again.planStatus, HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_EQ(sourceOf(again), "PLAN_CACHE") << again.selection;
+    EXPECT_EQ(candidateOf(again), candidateOf(tune));
+    EXPECT_LE(again.worst, 1.0) << again.firstBad;
+
+    c.cacheMode      = HIPTENSOR_CACHE_MODE_NONE;
+    auto const fresh = runContraction(c, 7, &api);
+    ASSERT_EQ(fresh.planStatus, HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_EQ(sourceOf(fresh), "DEFAULT") << fresh.selection;
+
+    // the plan cache file carries the winner to another handle
+    std::string const file = std::string(::testing::TempDir()) + "/ke_selection.plancache";
+    ASSERT_EQ(hiptensorHandleWritePlanCacheToFile(api.handle, file.c_str()),
+              HIPTENSOR_STATUS_SUCCESS);
+    ApiObjects other;
+    uint32_t   lines = 0;
+    ASSERT_EQ(hiptensorHandleReadPlanCacheFromFile(other.handle, file.c_str(), &lines),
+              HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_GE(lines, 1u);
+    c.cacheMode     = HIPTENSOR_CACHE_MODE_PEDANTIC;
+    auto const read = runContraction(c, 8, &other);
+    ASSERT_EQ(read.planStatus, HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_EQ(sourceOf(read), "PLAN_CACHE") << read.selection;
+    EXPECT_EQ(candidateOf(read), candidateOf(tune));
+    std::remove(file.c_str());
+    gCases += 4;
 }

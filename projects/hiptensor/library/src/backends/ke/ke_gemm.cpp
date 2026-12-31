@@ -233,6 +233,7 @@ namespace hiptensor
             // HIPTENSOR_KE_GEMM_CONFIG names (a development knob for measuring the others).
             int gemmConfig(GettKind kind, int64_t nM, int64_t nN, int64_t batches, int64_t cus)
             {
+                // (the GEMM solutions of one configuration don't call this)
                 if(char const* env = std::getenv("HIPTENSOR_KE_GEMM_CONFIG"))
                 {
                     int const c = std::atoi(env);
@@ -250,7 +251,9 @@ namespace hiptensor
 
             // `split`: split K over workgroups when the tiles leave CUs idle (a workspace for
             // the partial tiles), else every K in one workgroup.
-            bool planGemm(Problem const& p, bool split, GemmPlan& plan, std::string& reason)
+            // `config`: the configuration (index in kGemmTiles), or -1 for gemmConfig's.
+            bool planGemm(
+                Problem const& p, bool split, int config, GemmPlan& plan, std::string& reason)
             {
                 plan = GemmPlan{};
                 if(!planGett(p, plan.gett, reason))
@@ -275,8 +278,11 @@ namespace hiptensor
                     reason = "too small for the GEMM route";
                     return false;
                 }
-                int64_t const  cus    = std::max<int64_t>(p.device.cuCount, 1);
-                int const      config = gemmConfig(kind, g.nM, g.nN, batches, cus);
+                int64_t const cus = std::max<int64_t>(p.device.cuCount, 1);
+                if(config < 0)
+                {
+                    config = gemmConfig(kind, g.nM, g.nN, batches, cus);
+                }
                 GemmTile const tile   = gemmTile(kind, config);
                 int64_t const  tilesM = (g.nM + tile.m - 1) / tile.m;
                 int64_t const  tilesN = (g.nN + tile.n - 1) / tile.n;
@@ -485,9 +491,12 @@ namespace hiptensor
             class GemmSolution final : public ISolution
             {
             public:
-                explicit GemmSolution(bool split)
+                GemmSolution(bool split, int config)
                     : mSplit(split)
-                    , mId(makeKernelId(split ? "ke-gemm-splitk" : "ke-gemm"))
+                    , mConfig(config)
+                    , mId(makeKernelId(config >= 0 ? "ke-gemm-c" + std::to_string(config)
+                                       : split     ? std::string("ke-gemm-splitk")
+                                                   : std::string("ke-gemm")))
                 {
                 }
 
@@ -500,7 +509,7 @@ namespace hiptensor
                 {
                     GemmPlan plan;
                     Verdict  verdict;
-                    verdict.admits = planGemm(problem, mSplit, plan, verdict.reason);
+                    verdict.admits = planGemm(problem, mSplit, mConfig, plan, verdict.reason);
                     return verdict;
                 }
 
@@ -508,7 +517,7 @@ namespace hiptensor
                 {
                     GemmPlan    plan;
                     std::string reason;
-                    return planGemm(problem, mSplit, plan, reason) ? plan.workspace : 0;
+                    return planGemm(problem, mSplit, mConfig, plan, reason) ? plan.workspace : 0;
                 }
 
                 hiptensorStatus_t prepare(Problem const&              problem,
@@ -517,7 +526,7 @@ namespace hiptensor
                 {
                     GemmPlan    plan;
                     std::string reason;
-                    if(!planGemm(problem, mSplit, plan, reason))
+                    if(!planGemm(problem, mSplit, mConfig, plan, reason))
                     {
                         return HIPTENSOR_STATUS_NOT_SUPPORTED;
                     }
@@ -527,13 +536,14 @@ namespace hiptensor
 
             private:
                 bool     mSplit;
+                int      mConfig;
                 KernelId mId;
             };
         } // namespace
 
-        std::unique_ptr<ISolution> makeGemmSolution(bool split)
+        std::unique_ptr<ISolution> makeGemmSolution(bool split, int config)
         {
-            return std::make_unique<GemmSolution>(split);
+            return std::make_unique<GemmSolution>(split, config);
         }
     } // namespace ke
 } // namespace hiptensor
