@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "id": "9db76d4d-e504-4ef7-b7c3-a3ce2803a5aa",
+  "name": "hipkernel:hip_conv_dgrad_bias_fma_1d_rdna",
+  "sdk_version": "1.0.0",
+  "graph_match": {
+    "native": "hipkernel.hip_conv_dgrad_bias_fma_1d_rdna.graph_match"
+  },
+  "metadata": "f52968fd-5a5e-4f1c-808b-69aeffa272c9",
+  "sort_kernel_catalog": {
+    "default": "e46f9524-75ca-45d5-bda3-f932228f9e2e"
+  }
+}

@@ -9,8 +9,8 @@
 # / 5, at every dx-channel tile (channels_per_wave) a layer can take: fp32 weights are read in
 # place (CT_WS 1), fp16 / bf16 weights as 32-bit words (CT_WS 0). Every other problem runs on
 # the generic kernel of the same file (ConvDgradGeneric1d). The native matcher
-# (HipConvDgradFma1dRdnaNative.cpp, geometryOf) picks one variant per graph; the variants here
-# must match it.
+# (HipConvDgradFma1dRdnaNative.cpp, with ConvRdnaDgradFma1d.cpp's geometryOf) picks one variant
+# per graph; the variants here must match it.
 
 dialect: packaged
 authored_subpath: hip/conv_dgrad_fma_1d_rdna
