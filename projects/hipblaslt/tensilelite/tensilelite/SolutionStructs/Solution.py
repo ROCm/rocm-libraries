@@ -683,6 +683,46 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
   return None
 
 
+def _wmmaHiPrecRejectReason(state):
+  """Why the state cannot run WmmaHiPrec FlipNegate or DoubleStep, None when it can."""
+  pt = state["ProblemType"]
+  # gfx1250-strict has the same ISA and the same WMMAs, so it is accepted too.
+  if tuple(state["ISA"]) != (12, 5, 0) or not state["EnableMatrixInstruction"]:
+    return "gfx1250 WMMA only"
+  if not all(pt["DataType%s" % tc].is8bitFloat() or pt["DataType%s" % tc].isFloat4() for tc in ("A", "B")):
+    return "FP8/BF8/FP4 A and B only (MX allowed)"
+  if pt["DataTypeA"].isFloat4() and pt["DataTypeB"].isFloat4():
+    return "A and B must not both be FP4"
+  if not pt["ComputeDataType"].isSingle():
+    return "FP32 accumulator only"
+  if pt["Sparse"] or pt["DataType"].isComplex():
+    return "no sparse or complex"
+  if (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstB"]) != (16, 16, 1):
+    return "16x16 WMMA only"  # 32x16 exists for FP4 x FP4 only
+  if state.get("DirectToVgprA") or state.get("DirectToVgprB"):
+    return "no DirectToVgpr"
+  if state.get("UseSubtileImpl"):
+    return "no UseSubtileImpl"
+  if state.get("UseLoopModel"):
+    return "no UseLoopModel"
+  if state.get("numSubTiles", 1) > 1 or state.get("ForceUnrollSubIter") or state.get("InnerUnroll", 1) != 1:
+    return "each operand fragment must be loaded once per K step"
+  if state.get("UseF32XEmulation") or state.get("ReuseAcrossPersistent", 0):
+    return "no F32X emulation or ReuseAcrossPersistent"
+  # FlipNegate emits one main loop per wave coin, and the frame contract that orders a third LDS
+  # buffer needs a single loop. An auto TDMPlusLdsBuf (-1) has already fallen back to two buffers.
+  if state.get("WmmaHiPrec") == "FlipNegate" and state.get("TDMPlusLdsBuf", 0) == 1:
+    return "no third LDS buffer (TDMPlusLdsBuf=1) with FlipNegate"
+  # Wider wave tiles are validated for FP8 only: unscaled, or with MX block 32 on both sides.
+  if max(state["MIWaveTile"]) > 16 and not (
+      all(pt["DataType%s" % tc].isFloat8() for tc in ("A", "B"))
+      and ((pt["MXBlockA"], pt["MXBlockB"]) == (0, 0)
+           or ((pt["MXBlockA"], pt["MXBlockB"]) == (32, 32)
+               and (pt["MXBlockFreeA"], pt["MXBlockFreeB"]) == (1, 1)))):
+    return "MIWaveTile <= 16"
+  return None
+
+
 def _disableRuntimeStaggerU(state):
   state["StaggerU"] = 0
   state["StaggerUMapping"] = 0
@@ -9029,6 +9069,9 @@ class Solution(collections.abc.Mapping):
       # truthy here, so leaving an uncovered auto unresolved would take a buffer nothing asked for.
       if not state.get("UseLoopModel", False) and not girFrameSupports(state, decouplePGR):
         state["TDMPlusLdsBuf"] = 0
+      # FlipNegate cannot use the third buffer (_wmmaHiPrecRejectReason): auto keeps two.
+      if state["TDMPlusLdsBuf"] == -1 and state["WmmaHiPrec"] == "FlipNegate":
+        state["TDMPlusLdsBuf"] = 0
       # Keep two buffers for explicit interleave and the auto WTCA trial.
       autoWTCA = state["LDSSegmentInterleave"] == -1 and state.get("_WaveTileContiguousA", False)
       if (state["TDMPlusLdsBuf"] == -1 and not state.get("UseLoopModel", False)
@@ -9493,6 +9536,12 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason,
              "InitCIterWmma=1 requires EnableMatrixInstruction/HasWMMA_AccImmZero, single summation index, and not LdsInitCVgprs/ForceUnrollSubIter/Complex/Sparse")
       return
+
+    if state["WmmaHiPrec"]:
+      hiPrecReason = _wmmaHiPrecRejectReason(state)
+      if hiPrecReason:
+        reject(state, printRejectionReason, "WmmaHiPrec: %s" % hiPrecReason)
+        return
 
     # force MIArchVgpr when using WMMA
     if state["EnableMatrixInstruction"] and isaInfoMap[isa].asmCaps["HasWMMA"]:
