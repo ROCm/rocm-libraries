@@ -37,7 +37,8 @@
 //
 // Each atom describes where its operands and result live: lane `l`, element `j` of the A
 // fragment is A[aRow(l, j)][aK(l, j)] (row: M), of the B fragment B[bK(l, j)][bCol(l, j)]
-// (column: N), and of the accumulator D[dRow(l, j)][dCol(l, j)].
+// (column: N), and of the accumulator D[dRow(l, j)][dCol(l, j)]. A lane's fragment elements are
+// consecutive along K (aK(l, j) = aK(l, 0) + j), of type Elem.
 
 #ifndef HIPTENSOR_BACKENDS_KE_DEVICE_KE_MMA_HPP
 #define HIPTENSOR_BACKENDS_KE_DEVICE_KE_MMA_HPP
@@ -83,6 +84,7 @@ namespace hiptensor
                 static constexpr bool kAvailable = false;
                 static constexpr int  kWave      = 64;
                 static constexpr int  kK         = 1;
+                using Elem                       = float;
             };
 
 #if defined(HIPTENSOR_KE_MFMA)
@@ -95,6 +97,7 @@ namespace hiptensor
                 static constexpr int  kK         = 16;
                 static constexpr int  kAElems    = 4;
                 static constexpr int  kDElems    = 4;
+                using Elem                       = In;
                 using AccT                       = float;
                 using AFrag                      = Frag;
                 using DFrag                      = vec<float, 4>;
@@ -153,6 +156,7 @@ namespace hiptensor
                 static constexpr int  kK         = 4;
                 static constexpr int  kAElems    = 1;
                 static constexpr int  kDElems    = 4;
+                using Elem                       = T;
                 using AccT                       = T;
                 using AFrag                      = T;
                 using DFrag                      = vec<T, 4>;
@@ -215,6 +219,7 @@ namespace hiptensor
                 static constexpr int  kK         = 16;
                 static constexpr int  kAElems    = N;
                 static constexpr int  kDElems    = 8;
+                using Elem                       = In;
                 using AccT                       = float;
                 using AFrag                      = vec<In, N>;
                 using DFrag                      = vec<float, 8>;

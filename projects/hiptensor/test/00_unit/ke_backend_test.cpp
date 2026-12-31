@@ -1569,6 +1569,19 @@ namespace
         return y;
     }
 
+    // The result of a unary operator on an element of 16-bit data, rounded to its type (the
+    // operators of C and D).
+    double roundOpResult(double y, hiptensorDataType_t type, hiptensorOperator_t op)
+    {
+        if(op == HIPTENSOR_OP_IDENTITY)
+        {
+            return y;
+        }
+        return type == HIPTENSOR_R_16F    ? roundToCompute(y, HIPTENSOR_COMPUTE_DESC_16F)
+               : type == HIPTENSOR_R_16BF ? roundToCompute(y, HIPTENSOR_COMPUTE_DESC_16BF)
+                                          : y;
+    }
+
     // A contraction: modes 'a'.. (M), 'i'.. (N), 'p'.. (K); each tensor lists its
     // modes in its own order.
     struct ConCase
@@ -1649,12 +1662,15 @@ namespace
             outcome.planStatus = created;
             return outcome;
         }
+        // the default workspace estimate, as the API's users take it
+        uint64_t workspaceSize = 0;
+        EXPECT_EQ(api.estimate(op, workspaceSize), HIPTENSOR_STATUS_SUCCESS);
         hiptensorPlan_t plan = nullptr;
         {
             std::scoped_lock lock(gKernelMutex);
             gLastKernel.clear();
         }
-        outcome.planStatus = api.plan(op, plan);
+        outcome.planStatus = api.plan(op, plan, workspaceSize);
         {
             std::scoped_lock lock(gKernelMutex);
             outcome.kernel = gLastKernel;
@@ -1701,8 +1717,10 @@ namespace
         auto hostC = c.hasC ? fill(eC, sC, c.opC, c.nanC) : std::vector<uint8_t>();
         auto hostD = fill(eD, sD, HIPTENSOR_OP_IDENTITY, true);
 
-        std::vector<void*> dev;
-        for(auto* h : {&hostA, &hostB, &hostC, &hostD})
+        // the workspace holds NaN: what the kernels read of it they wrote first
+        std::vector<uint8_t> hostW(workspaceSize, 0xff);
+        std::vector<void*>   dev;
+        for(auto* h : {&hostA, &hostB, &hostC, &hostD, &hostW})
         {
             void* p = nullptr;
             if(!h->empty())
@@ -1733,8 +1751,8 @@ namespace
                                     c.hasC ? beta.data() : nullptr,
                                     dev[2],
                                     dev[3],
-                                    nullptr,
-                                    0,
+                                    dev[4],
+                                    workspaceSize,
                                     nullptr),
                   HIPTENSOR_STATUS_SUCCESS)
             << c.describe();
@@ -1785,7 +1803,7 @@ namespace
                 return uop == HIPTENSOR_OP_CONJ ? std::conj(x) : x;
             }
             double const y = unary(x.real(), uop);
-            return cplx(product ? roundToCompute(y, c.compute) : y, 0);
+            return cplx(product ? roundToCompute(y, c.compute) : roundOpResult(y, c.type, uop), 0);
         };
         int64_t const nOut = hiptensor_test::elementCount(eD);
         for(int64_t o = 0; o < nOut; o++)
@@ -1877,7 +1895,8 @@ namespace
         {
             return false;
         }
-        EXPECT_EQ(outcome.kernel.rfind("ke-gett", 0), 0u)
+        EXPECT_TRUE(outcome.kernel.rfind("ke-gett", 0) == 0
+                    || outcome.kernel.rfind("ke-gemm", 0) == 0)
             << c.describe() << "\nkernel: " << outcome.kernel;
         gCases++;
         gElements += outcome.checked;
@@ -2027,12 +2046,16 @@ TEST(KeContraction, LayoutPatterns)
     }
 }
 
-// Every unary operator on A, B and C (f32 and f64), and zero scales whose tensors hold NaN.
+// Every unary operator on A, B and C (f32 and f64; f16 and bf16 with a 32F compute type, which
+// keeps the operators' results of A and B in f32 and rounds C's to its type), and zero scales
+// whose tensors hold NaN.
 TEST(KeContraction, OperatorsAndZeroScales)
 {
     std::mt19937 rng(8);
     for(auto row : {ConRow{HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
-                    ConRow{HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F}})
+                    ConRow{HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F},
+                    ConRow{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F},
+                    ConRow{HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_32F}})
     {
         for(auto op : kUnaryOps)
         {
@@ -2062,21 +2085,32 @@ TEST(KeContraction, OperatorsAndZeroScales)
     }
 }
 
-// Real contractions use the target's matrix cores: MFMA on gfx9 (gfx908: f16 and f32 only), WMMA
-// for f16 and bf16 operands on gfx11 and gfx12 (not gfx125x), FMAs otherwise; the kernel name
-// says which.
-TEST(KeContraction, UsesTheMatrixCores)
+namespace
 {
-    int             device = 0;
-    hipDeviceProp_t props{};
-    CHECK_HIP_ERROR(hipGetDevice(&device));
-    CHECK_HIP_ERROR(hipGetDeviceProperties(&props, device));
-    std::string arch = props.gcnArchName;
-    arch             = arch.substr(0, arch.find(':'));
-    auto expected    = [&arch](hiptensorComputeDescriptor_t compute) -> std::string {
-        bool const f16  = compute == HIPTENSOR_COMPUTE_DESC_16F;
-        bool const bf16 = compute == HIPTENSOR_COMPUTE_DESC_16BF;
-        bool const f32  = compute == HIPTENSOR_COMPUTE_DESC_32F;
+    // The base name of the device's architecture, e.g. "gfx942".
+    std::string deviceArch()
+    {
+        int             device = 0;
+        hipDeviceProp_t props{};
+        CHECK_HIP_ERROR(hipGetDevice(&device));
+        CHECK_HIP_ERROR(hipGetDeviceProperties(&props, device));
+        std::string arch = props.gcnArchName;
+        return arch.substr(0, arch.find(':'));
+    }
+
+    // The matrix-core family the kernels use on `arch` for a real contraction row: MFMA on gfx9
+    // (gfx908: f16 and f32 operands only), WMMA for f16 and bf16 operands on gfx11 and gfx12 (not
+    // gfx125x), FMAs otherwise. The operands are of the compute type when it is 16-bit, else of
+    // the data's type.
+    std::string atomFamily(std::string const& arch, ConRow row)
+    {
+        bool const f16
+            = row.compute == HIPTENSOR_COMPUTE_DESC_16F
+              || (row.type == HIPTENSOR_R_16F && row.compute == HIPTENSOR_COMPUTE_DESC_32F);
+        bool const bf16
+            = row.compute == HIPTENSOR_COMPUTE_DESC_16BF
+              || (row.type == HIPTENSOR_R_16BF && row.compute == HIPTENSOR_COMPUTE_DESC_32F);
+        bool const f32 = !f16 && !bf16 && row.type == HIPTENSOR_R_32F;
         if(arch == "gfx90a" || arch == "gfx942" || arch == "gfx950")
         {
             return "mfma";
@@ -2090,6 +2124,22 @@ TEST(KeContraction, UsesTheMatrixCores)
             return "wmma";
         }
         return "fma";
+    }
+} // namespace
+
+// Real contractions use the target's matrix cores: MFMA on gfx9 (gfx908: f16 and f32 only), WMMA
+// for f16 and bf16 operands on gfx11 and gfx12 (not gfx125x), FMAs otherwise; the kernel name
+// says which.
+TEST(KeContraction, UsesTheMatrixCores)
+{
+    std::string const arch     = deviceArch();
+    auto              expected = [&arch](hiptensorComputeDescriptor_t compute) {
+        ConRow row{compute == HIPTENSOR_COMPUTE_DESC_16F    ? HIPTENSOR_R_16F
+                                : compute == HIPTENSOR_COMPUTE_DESC_16BF ? HIPTENSOR_R_16BF
+                                : compute == HIPTENSOR_COMPUTE_DESC_64F  ? HIPTENSOR_R_64F
+                                                                         : HIPTENSOR_R_32F,
+                   compute};
+        return atomFamily(arch, row);
     };
     std::mt19937 rng(12);
     int          checked = 0;
@@ -2357,7 +2407,7 @@ namespace
                 return uop == HIPTENSOR_OP_CONJ ? std::conj(x) : x;
             }
             double const y = unary(x.real(), uop);
-            return cplx(product ? roundToCompute(y, c.compute) : y, 0);
+            return cplx(product ? roundToCompute(y, c.compute) : roundOpResult(y, c.type, uop), 0);
         };
         auto offsetOf = [](std::map<int32_t, int64_t>& idx,
                            std::vector<int32_t> const& modes,
@@ -2685,4 +2735,185 @@ TEST(KeTrinary, NeedsTheWorkspace)
     // T = A * B: m x n of f32
     EXPECT_GE(workspace, uint64_t(8 * 6 * 4));
     EXPECT_EQ(api.plan(op, plan, workspace), HIPTENSOR_STATUS_SUCCESS);
+}
+
+// ------------------------------------------------------------------------------ the GEMM route
+namespace
+{
+    // A contraction with one mode per group: A{k, m} or A{m, k} (K or M fastest), B likewise,
+    // C and D {m, n}.
+    ConCase gemmCase(ConRow row, int64_t m, int64_t n, int64_t k, bool aAlongM, bool bAlongN)
+    {
+        ConCase c;
+        c.type    = row.type;
+        c.compute = row.compute;
+        c.extent  = {{'a', m}, {'i', n}, {'p', k}};
+        c.modesA  = aAlongM ? std::vector<int32_t>{'a', 'p'} : std::vector<int32_t>{'p', 'a'};
+        c.modesB  = bAlongN ? std::vector<int32_t>{'i', 'p'} : std::vector<int32_t>{'p', 'i'};
+        c.modesC = c.modesD = {'a', 'i'};
+        return c;
+    }
+
+    // Plans and checks `c` like expectContractionPasses, and checks that the GEMM route serves it
+    // with a kernel whose name contains each of `parts` where the device has an atom for the
+    // operands (else the direct kernel).
+    void expectGemm(ConCase const& c, ConRow row, std::vector<std::string> const& parts)
+    {
+        ApiObjects probe;
+        if(!probe.supports(c.type))
+        {
+            return;
+        }
+        auto const outcome = runContraction(c, 99);
+        if(outcome.planStatus == HIPTENSOR_STATUS_ARCH_MISMATCH)
+        {
+            return;
+        }
+        ASSERT_EQ(outcome.planStatus, HIPTENSOR_STATUS_SUCCESS) << c.describe();
+        std::string const family = atomFamily(deviceArch(), row);
+        if(family == "fma")
+        {
+            EXPECT_EQ(outcome.kernel.rfind("ke-gett|", 0), 0u) << outcome.kernel;
+        }
+        else
+        {
+            EXPECT_EQ(outcome.kernel.rfind("ke-gemm|" + family + "-", 0), 0u)
+                << c.describe() << "\nkernel: " << outcome.kernel;
+            for(auto const& part : parts)
+            {
+                EXPECT_NE(outcome.kernel.find(part), std::string::npos)
+                    << c.describe() << "\nkernel: " << outcome.kernel << "\nexpected: " << part;
+            }
+        }
+        gCases++;
+        gElements += outcome.checked;
+        EXPECT_LE(outcome.worst, 1.0) << c.describe() << "\n" << outcome.firstBad;
+    }
+
+    constexpr ConRow kGemmRows[] = {{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F},
+                                    {HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F},
+                                    {HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_16BF},
+                                    {HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_32F},
+                                    {HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                                    {HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F},
+                                    {HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_32F}};
+} // namespace
+
+// Matrices read in place along K or along M (N), with ragged edges, with and without C: every
+// real row whose data are of the operand kind.
+TEST(KeGemm, DirectOperands)
+{
+    std::mt19937 rng(31);
+    for(auto row : kGemmRows)
+    {
+        for(int layout = 0; layout < 4; layout++)
+        {
+            auto c = gemmCase(row,
+                              129 + layout * 61,
+                              197 - layout * 23,
+                              67 + layout * 40,
+                              layout & 1,
+                              layout & 2);
+            c.hasC = layout != 3;
+            SCOPED_TRACE(c.describe());
+            expectGemm(c, row, {"|direct-direct|s"});
+        }
+    }
+}
+
+// Operands that are not matrices of the operand kind are packed first: several modes per group,
+// an operator, f32 data with a 16-bit compute type.
+TEST(KeGemm, PackedOperands)
+{
+    for(auto row : kGemmRows)
+    {
+        // M and N of two modes each that no tensor merges (A{m1, k, m0}, B{n0, k, n1})
+        ConCase c;
+        c.type    = row.type;
+        c.compute = row.compute;
+        c.extent  = {{'a', 23}, {'b', 9}, {'i', 17}, {'j', 13}, {'p', 150}};
+        c.modesA  = {'b', 'p', 'a'};
+        c.modesB  = {'i', 'p', 'j'};
+        c.modesC  = {'a', 'b', 'i', 'j'};
+        c.modesD  = {'j', 'a', 'i', 'b'};
+        SCOPED_TRACE(c.describe());
+        expectGemm(c, row, {"|pack-pack|"});
+    }
+    {
+        ConRow const row{HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F};
+        auto         c = gemmCase(row, 160, 140, 120, false, true);
+        c.opA          = HIPTENSOR_OP_RELU;
+        SCOPED_TRACE(c.describe());
+        expectGemm(c, row, {"|pack-direct|"});
+    }
+    // 16-bit data with operators and a 32F compute type: the operators' results stay in f32
+    for(auto type : {HIPTENSOR_R_16F, HIPTENSOR_R_16BF})
+    {
+        ConRow const row{type, HIPTENSOR_COMPUTE_DESC_32F};
+        auto         c = gemmCase(row, 150, 140, 130, false, false);
+        c.opA          = HIPTENSOR_OP_SQRT;
+        c.opB          = HIPTENSOR_OP_LOG;
+        SCOPED_TRACE(c.describe());
+        expectContractionPasses(c, 17);
+    }
+    for(auto compute : {HIPTENSOR_COMPUTE_DESC_16F, HIPTENSOR_COMPUTE_DESC_16BF})
+    {
+        ConRow const row{HIPTENSOR_R_32F, compute};
+        auto         c = gemmCase(row, 150, 170, 130, true, false);
+        c.opB          = HIPTENSOR_OP_SIGMOID;
+        SCOPED_TRACE(c.describe());
+        expectGemm(c, row, {"|pack-pack|"});
+    }
+}
+
+// Few output tiles and a long K: the K range is split over workgroups and summed after.
+TEST(KeGemm, SplitK)
+{
+    for(auto row : {ConRow{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F},
+                    ConRow{HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                    ConRow{HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F}})
+    {
+        auto c = gemmCase(row, 40, 33, 4001, false, false);
+        SCOPED_TRACE(c.describe());
+        expectGemm(c, row, {"|direct-direct|s", "|s"});
+        ApiObjects probe;
+        if(!probe.supports(c.type))
+        {
+            continue;
+        }
+        auto const outcome = runContraction(c, 5);
+        if(outcome.planStatus == HIPTENSOR_STATUS_SUCCESS
+           && outcome.kernel.rfind("ke-gemm", 0) == 0)
+        {
+            EXPECT_EQ(outcome.kernel.find("|s1|"), std::string::npos) << outcome.kernel;
+        }
+    }
+}
+
+// Zero scales whose tensors hold NaN, and padded strides (no 16-byte loads).
+TEST(KeGemm, ZeroScalesAndPaddedStrides)
+{
+    for(auto row : {ConRow{HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F},
+                    ConRow{HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F},
+                    ConRow{HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F}})
+    {
+        for(int which = 0; which < 3; which++)
+        {
+            auto c = gemmCase(row, 140, 130, 100, which == 1, which == 2);
+            if(which == 0)
+            {
+                c.alpha = 0, c.nanAB = true;
+            }
+            else if(which == 1)
+            {
+                c.beta = 0, c.nanC = true;
+            }
+            else
+            {
+                c.padded = true;
+            }
+            SCOPED_TRACE(c.describe());
+            expectGemm(c, row, {});
+        }
+    }
 }

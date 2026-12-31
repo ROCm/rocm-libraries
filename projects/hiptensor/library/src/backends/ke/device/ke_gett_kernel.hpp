@@ -107,6 +107,19 @@ namespace hiptensor
                 return y;
             }
 
+            // The rounding of an operator's result on 16-bit data: to the data's type (the
+            // operator maps an element of the tensor to an element of its type).
+            __device__ __forceinline__ int32_t roundOfType(int32_t type, int32_t op)
+            {
+                if(op == HIPTENSOR_OP_IDENTITY || op == HIPTENSOR_OP_UNKNOWN)
+                {
+                    return static_cast<int32_t>(GettRound::None);
+                }
+                return type == HIPTENSOR_R_16F    ? static_cast<int32_t>(GettRound::F16)
+                       : type == HIPTENSOR_R_16BF ? static_cast<int32_t>(GettRound::BF16)
+                                                  : static_cast<int32_t>(GettRound::None);
+            }
+
             // Element `off` of a tensor (real: v[0]; complex: v[0] + i v[1]), transformed.
             template <typename Acc, bool Cplx>
             __device__ __forceinline__ void load(void const* p,
@@ -291,7 +304,7 @@ namespace hiptensor
                                     args.type,
                                     args.opC,
                                     args.conjC,
-                                    static_cast<int32_t>(GettRound::None),
+                                    roundOfType(args.type, args.opC),
                                     c);
                     out[0] += br * c[0] - bi * c[1];
                     out[1] += br * c[1] + bi * c[0];

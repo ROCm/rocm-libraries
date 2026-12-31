@@ -34,8 +34,9 @@
 // batched). Each workgroup computes a kGettBM x kGettBN tile of D at one L index: it stages
 // kGettBK slices of A and B in LDS, each operand transformed (opA, opB) and, with a 16-bit compute
 // type, rounded once to it, and accumulates their products in f32 (f64 for f64 data or an f64
-// compute type; complex products as four real ones). A and B are not read when alpha is zero, nor
-// C when beta is zero.
+// compute type; complex products as four real ones). C's operator result is rounded to C's type
+// on 16-bit data, as the operand operators' results are. A and B are not read when alpha is zero,
+// nor C when beta is zero.
 
 #ifndef HIPTENSOR_BACKENDS_KE_KE_GETT_HPP
 #define HIPTENSOR_BACKENDS_KE_KE_GETT_HPP
@@ -119,8 +120,9 @@ namespace hiptensor
         {
             F16  = 0, // f16 operands (f16 data, or f32 data with a 16F compute type)
             BF16 = 1, // bf16 operands (bf16 data, or f32 data with a 16BF compute type)
-            F32  = 2, // f32 operands (f32 data with a 32F compute type)
-            F64  = 3, // f64 operands (f64 data)
+            F32  = 2, // f32 operands (f32 data with a 32F compute type; 16-bit data with a 32F
+            // compute type and an operator on A or B)
+            F64 = 3, // f64 operands (f64 data)
         };
 
         // The variants of the kernel: accumulating in f64, complex data, 64-bit indexing, and
@@ -132,6 +134,26 @@ namespace hiptensor
             bool     idx64   = false;
             GettKind kind    = GettKind::F32;
         };
+
+        // A planned direct contraction: the kernel's argument block (buffers and scales unset),
+        // its variant and grid.
+        struct GettPlan
+        {
+            GettArgs            args;
+            GettVariant         variant;
+            uint32_t            tiles      = 0;
+            uint32_t            batches    = 0;
+            bool                hasC       = false;
+            hiptensorDataType_t scalarType = HIPTENSOR_R_32F;
+            std::string         arch; // the device's base name
+        };
+
+        // Plans a contraction (OpKind::Contraction) for the direct kernel: the mode groups after
+        // merging, the strides and the variant. False with `reason` set when it can't.
+        bool planGett(backend::Problem const& p, GettPlan& plan, std::string& reason);
+
+        // A host scalar of type `type` (real or complex) as (real, imaginary).
+        void readGettScalar(void const* value, hiptensorDataType_t type, double (&out)[2]);
 
         // The matrix-core family of a target (base name) for an operand kind: "mfma", "wmma",
         // or "fma" where the kernels have no atom (they then use FMAs). Matches the atoms of

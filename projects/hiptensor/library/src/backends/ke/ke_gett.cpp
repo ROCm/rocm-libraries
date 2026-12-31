@@ -155,18 +155,7 @@ namespace hiptensor
                 return p;
             }
 
-            struct GettPlan
-            {
-                GettArgs            args;
-                GettVariant         variant;
-                uint32_t            tiles      = 0;
-                uint32_t            batches    = 0;
-                bool                hasC       = false;
-                hiptensorDataType_t scalarType = HIPTENSOR_R_32F;
-                std::string         arch; // the device's base name
-            };
-
-            bool planGett(Problem const& p, GettPlan& plan, std::string& reason)
+            bool planDirect(Problem const& p, GettPlan& plan, std::string& reason)
             {
                 if(p.kind != OpKind::Contraction)
                 {
@@ -376,12 +365,17 @@ namespace hiptensor
                 plan.variant.complex = complex;
                 plan.variant.idx64   = idx64;
                 // the operands the products take: rounded to a 16-bit compute type, else the
-                // data's own
+                // data's own; 16-bit data with an operator on A or B and a 32F compute type keep
+                // the operators' results in f32
+                bool const opsAB
+                    = !(A.unaryOp == HIPTENSOR_OP_IDENTITY || A.unaryOp == HIPTENSOR_OP_UNKNOWN)
+                      || !(B.unaryOp == HIPTENSOR_OP_IDENTITY || B.unaryOp == HIPTENSOR_OP_UNKNOWN);
                 plan.variant.kind = p.compute == HIPTENSOR_COMPUTE_DESC_16F    ? GettKind::F16
                                     : p.compute == HIPTENSOR_COMPUTE_DESC_16BF ? GettKind::BF16
+                                    : type == HIPTENSOR_R_64F                  ? GettKind::F64
+                                    : opsAB                                    ? GettKind::F32
                                     : type == HIPTENSOR_R_16F                  ? GettKind::F16
                                     : type == HIPTENSOR_R_16BF                 ? GettKind::BF16
-                                    : type == HIPTENSOR_R_64F                  ? GettKind::F64
                                                                                : GettKind::F32;
                 plan.arch         = p.device.baseArch;
                 plan.tiles        = static_cast<uint32_t>(tilesM * tilesN);
@@ -417,27 +411,6 @@ namespace hiptensor
                 return std::string("ke-gett|") + atom + "|" + (plan.variant.f64 ? "f64" : "f32")
                        + "|" + (plan.variant.complex ? "c" : "r") + "|"
                        + (plan.variant.idx64 ? "idx64" : "idx32");
-            }
-
-            // A host scalar of type `type` (real or complex) as (real, imaginary).
-            void readScalar(void const* value, hiptensorDataType_t type, double (&out)[2])
-            {
-                out[0] = out[1] = 0;
-                if(type == HIPTENSOR_C_64F)
-                {
-                    std::memcpy(out, value, sizeof(double) * 2);
-                }
-                else if(type == HIPTENSOR_C_32F)
-                {
-                    float v[2];
-                    std::memcpy(v, value, sizeof(v));
-                    out[0] = v[0];
-                    out[1] = v[1];
-                }
-                else
-                {
-                    out[0] = readVal<double>(value, type);
-                }
             }
 
             // Launches a planned contraction with the arguments `args` (the plan's, with the
@@ -486,10 +459,10 @@ namespace hiptensor
                         return HIPTENSOR_STATUS_NOT_INITIALIZED;
                     }
                     GettArgs args = mPlan.args;
-                    readScalar(scalars.alpha, mPlan.scalarType, args.alpha);
+                    readGettScalar(scalars.alpha, mPlan.scalarType, args.alpha);
                     if(mPlan.hasC)
                     {
-                        readScalar(scalars.beta, mPlan.scalarType, args.beta);
+                        readGettScalar(scalars.beta, mPlan.scalarType, args.beta);
                     }
                     args.A               = buffers.A;
                     args.B               = buffers.B;
@@ -528,7 +501,7 @@ namespace hiptensor
                 {
                     GettPlan plan;
                     Verdict  verdict;
-                    verdict.admits = planGett(problem, plan, verdict.reason);
+                    verdict.admits = planDirect(problem, plan, verdict.reason);
                     return verdict;
                 }
 
@@ -543,7 +516,7 @@ namespace hiptensor
                 {
                     GettPlan    plan;
                     std::string reason;
-                    if(!planGett(problem, plan, reason))
+                    if(!planDirect(problem, plan, reason))
                     {
                         return HIPTENSOR_STATUS_NOT_SUPPORTED;
                     }
@@ -648,12 +621,12 @@ namespace hiptensor
                 second.kind    = OpKind::Contraction;
                 second.t       = {T, C, p.t[3], E, TensorArg{}};
                 std::string why;
-                if(!planGett(first, plan.first, why))
+                if(!planDirect(first, plan.first, why))
                 {
                     reason = "step 1 (T = A * B) of the trinary contraction: " + why;
                     return false;
                 }
-                if(!planGett(second, plan.second, why))
+                if(!planDirect(second, plan.second, why))
                 {
                     reason = "step 2 (E = alpha * T * C + beta * D) of the trinary contraction: "
                              + why;
@@ -696,10 +669,10 @@ namespace hiptensor
                         return HIPTENSOR_STATUS_INVALID_VALUE;
                     }
                     GettArgs second = mPlan.second.args;
-                    readScalar(scalars.alpha, mPlan.second.scalarType, second.alpha);
+                    readGettScalar(scalars.alpha, mPlan.second.scalarType, second.alpha);
                     if(hasD)
                     {
-                        readScalar(scalars.beta, mPlan.second.scalarType, second.beta);
+                        readGettScalar(scalars.beta, mPlan.second.scalarType, second.beta);
                     }
                     bool const alphaLive = second.alpha[0] != 0.0 || second.alpha[1] != 0.0;
                     bool const betaLive  = second.beta[0] != 0.0 || second.beta[1] != 0.0;
@@ -789,6 +762,31 @@ namespace hiptensor
                 KernelId mId;
             };
         } // namespace
+
+        bool planGett(Problem const& p, GettPlan& plan, std::string& reason)
+        {
+            return planDirect(p, plan, reason);
+        }
+
+        void readGettScalar(void const* value, hiptensorDataType_t type, double (&out)[2])
+        {
+            out[0] = out[1] = 0;
+            if(type == HIPTENSOR_C_64F)
+            {
+                std::memcpy(out, value, sizeof(double) * 2);
+            }
+            else if(type == HIPTENSOR_C_32F)
+            {
+                float v[2];
+                std::memcpy(v, value, sizeof(v));
+                out[0] = v[0];
+                out[1] = v[1];
+            }
+            else
+            {
+                out[0] = readVal<double>(value, type);
+            }
+        }
 
         char const* gettAtomFamily(std::string const& arch, GettKind kind)
         {
