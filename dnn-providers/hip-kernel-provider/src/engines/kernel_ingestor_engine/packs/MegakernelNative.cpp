@@ -58,6 +58,7 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
@@ -519,7 +520,7 @@ public:
         const auto& mk = dynamic_cast<const PreparedMegakernel&>(prepared);
         const auto& args = mk.launch();
         // Resolve the device as kernelForStream() does, then re-check co-residency there.
-        auto& kernel = mk.kernelForDevice(launchDeviceOrdinal(handle.getStream()));
+        auto& kernel = mk.kernelForDevice(device::launchDeviceOrdinal(handle.getStream()));
         const auto tab
             = hipdnn_plugin_sdk::findDeviceBuffer(args.tabUid, deviceBuffers, numDeviceBuffers);
         const auto glob
