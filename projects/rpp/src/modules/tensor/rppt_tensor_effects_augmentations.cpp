@@ -30,7 +30,6 @@ SOFTWARE.
 #include "dispatch/dispatch.hpp"
 #include "fog_mask.hpp"
 #include "host_tensor_executors.hpp"
-#include "kernel_dims.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
 #include "spec/channel_dropout_spec.hpp"
@@ -61,22 +60,6 @@ SOFTWARE.
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"
 #endif  // GPU_SUPPORT
-
-// Rejects ROIs larger than the spatter mask.
-static RppStatus check_spatter_roi(const RpptROI* roi, Rpp32u n, RpptRoiType roiType) {
-    if (roiType == RpptRoiType::XYWH) {
-        for (Rpp32u i = 0; i < n; i++)
-            if ((roi[i].xywhROI.roiWidth > SPATTER_MAX_WIDTH) ||
-                (roi[i].xywhROI.roiHeight > SPATTER_MAX_HEIGHT))
-                return RPP_ERROR_HIGH_SRC_DIMENSION;
-    } else if (roiType == RpptRoiType::LTRB) {
-        for (Rpp32u i = 0; i < n; i++)
-            if ((roi[i].ltrbROI.rb.x - roi[i].ltrbROI.lt.x > SPATTER_MAX_XDIM) ||
-                (roi[i].ltrbROI.rb.y - roi[i].ltrbROI.lt.y > SPATTER_MAX_YDIM))
-                return RPP_ERROR_HIGH_SRC_DIMENSION;
-    }
-    return RPP_SUCCESS;
-}
 
 /******************** gridmask ********************/
 
@@ -118,48 +101,17 @@ RppStatus rppt_spatter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
     return rpp::dispatch_dtypes<rpp::SpatterSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
-        // The ROI tensor is host memory on HOST and device memory on HIP, so each backend
-        // checks its own copy.
+        const Rpp32u seed = std::random_device{}();
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RPP_RETURN_IF_ERROR(check_spatter_roi(roiTensorPtrSrc, srcDescPtr->n, roiType));
-                return spatter_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, spatterColor, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return spatter_host_tensor(src, srcDescPtr, dst, dstDescPtr, spatterColor, seed,
+                                           roiTensorPtrSrc, roiType, handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                RpptROI roiTensorPtrSrcHost[dstDescPtr->n];
-                RPP_HIP_RETURN_IF_ERROR(hipMemcpy(roiTensorPtrSrcHost, roiTensorPtrSrc,
-                                                  dstDescPtr->n * sizeof(RpptROI),
-                                                  hipMemcpyDeviceToHost));
-                RPP_RETURN_IF_ERROR(check_spatter_roi(roiTensorPtrSrcHost, dstDescPtr->n, roiType));
-
-                std::random_device rd;
-                std::mt19937 gen(rd());
-                Rpp32u *maskLocArrHostX = nullptr, *maskLocArrHostY = nullptr;
-                RPP_HIP_RETURN_IF_ERROR(
-                    hipHostMalloc(&maskLocArrHostX, dstDescPtr->n * sizeof(Rpp32u)));
-                RPP_HIP_RETURN_IF_ERROR(
-                    hipHostMalloc(&maskLocArrHostY, dstDescPtr->n * sizeof(Rpp32u)));
-                for (int i = 0; i < dstDescPtr->n; i++) {
-                    std::uniform_int_distribution<> distribX(
-                        0, SPATTER_MAX_WIDTH - roiTensorPtrSrcHost[i].xywhROI.roiWidth);
-                    std::uniform_int_distribution<> distribY(
-                        0, SPATTER_MAX_HEIGHT - roiTensorPtrSrcHost[i].xywhROI.roiHeight);
-                    maskLocArrHostX[i] = distribX(gen);
-                    maskLocArrHostY[i] = distribY(gen);
-                }
-                RppStatus status = hip_exec_spatter_tensor(
+                return RPP_HIP_CALL(hip_exec_spatter_tensor(
                     rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, spatterColor,
-                    maskLocArrHostX, maskLocArrHostY, roiTensorPtrSrc, roiType, handle);
-                RPP_HIP_RETURN_IF_ERROR(hipHostFree(maskLocArrHostX));
-                RPP_HIP_RETURN_IF_ERROR(hipHostFree(maskLocArrHostY));
-                return status;
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                    seed, roiTensorPtrSrc, roiType, handle));
             });
     });
 }

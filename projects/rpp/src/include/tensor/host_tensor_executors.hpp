@@ -359,25 +359,10 @@ RppStatus gridmask_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rpp
 
 // -------------------- spatter --------------------
 
-RppStatus spatter_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                              RpptDescPtr dstDescPtr, RpptRGB spatterColor,
-                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                              RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus spatter_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                              RpptDescPtr dstDescPtr, RpptRGB spatterColor,
-                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                              RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus spatter_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                              RpptDescPtr dstDescPtr, RpptRGB spatterColor,
-                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                              RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus spatter_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                              RpptDescPtr dstDescPtr, RpptRGB spatterColor,
-                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                              RppLayoutParams layoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus spatter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                              RpptRGB spatterColor, Rpp32u seed, RpptROIPtr roiTensorPtrSrc,
+                              RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- noise_salt_and_pepper --------------------
 

@@ -31,8 +31,8 @@ SOFTWARE.
 #include <cstdlib>
 #include <string>
 
-// Cases the current implementation does not satisfy (known kernel defects, plus a few whose result
-// is not reproducible run to run). They are skipped so a run is green unless something new breaks.
+// Cases the current implementation does not satisfy (known kernel defects). They are skipped so a
+// run is green unless something new breaks.
 // Fixing a kernel means deleting the matching entry here in the same change.
 //
 // Set RPP_TEST_NO_SKIP_LIST=1 to run the listed cases anyway and find entries a fix made obsolete.
@@ -42,15 +42,6 @@ SOFTWARE.
 namespace rpptest {
 
 inline constexpr const char* kSkipList[] = {
-    // ---- not reproducible: the result changes from run to run -------------------
-    // spatter samples its texture at a random offset per image. The PLN1 Identity cases left
-    // running have src equal to the spatter colour, a fixed point of the blend for any offset.
-    "Image_Effects/SpatterTest.Correctness/*_ChannelBand",
-    "Image_Effects/SpatterTest.Correctness/*_U8toU8_*",
-    "Image_Effects/SpatterTest.Correctness/*_F16toF16_*",
-    "Image_Effects/SpatterTest.Correctness/*_PKD3*",
-    "Image_Effects/SpatterTest.Correctness/*_PLN3*",
-
     // ---- backend not implemented yet --------------------------------------------
     "Image_DataExchange/BayerToRgbTest.Correctness/HIP_*",
 
@@ -67,9 +58,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3toPKD3_FullRoi_2x36x55",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_FullRoi_1x45x13",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_FullRoi_1x45x13",
-    // segfaults: HOST U8/I8 planar spatter at the 13-pixel tail width
-    "Image_Effects/SpatterTest.Correctness/HOST_?8to?8_PLN?_*_1x45x13_*",
-    "Image_Effects/SpatterTest.Correctness/HOST_I8toI8_*",
     "Misc_Geometric/ConcatTest.Correctness/*_3D_AxisMiddle_*",
     "Misc_Geometric/ConcatTest.Correctness/*_4D_AxisMiddle_*",
     "Misc_Geometric/ConcatTest.Correctness/*_AxisFirst_*",

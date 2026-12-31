@@ -27,7 +27,8 @@ SOFTWARE.
  * @brief Position-dependent ops shared by the HOST and HIP spatial drivers.
  *
  * Vignette scales one source by a Gaussian gain and non-linear blend uses it to mix two sources.
- * Gridmask blacks out a rotated grid of squares, and fog blends a mask over the image.
+ * Gridmask blacks out a rotated grid of squares, fog blends a mask over the image and spatter
+ * blends a colour through one.
  */
 
 #ifndef RPP_DRIVER_SPATIAL_OPS_HPP
@@ -36,6 +37,7 @@ SOFTWARE.
 #include "driver/core/kernel_math.hpp"
 #include "driver/core/pixel_traits.hpp"
 #include "driver/core/rng.hpp"
+#include "driver/core/roi.hpp"
 #if RPP_BACKEND_HIP
 #include "driver/core/hip/vector_math.hpp"
 #endif
@@ -221,6 +223,58 @@ struct FogParams {
         return {alpha, fog, intensity[b], grey[b], scale};
     }
 };
+
+// Blends a colour over the image: inverse scales the pixel, mask weights the colour.
+struct Spatter {
+    static constexpr int kGroup = 8;
+    MaskSampler mask, inverse;
+    float color[3];  // in the working range
+
+    template <typename V, int C, int R>
+    RPP_HOST_DEVICE void operator()(V (&v)[1][C][R], int x, int y) const {
+        static_for<R>([&](auto k) {
+            const int px = x + k * Lanes<V>::kWidth;
+            const V m = mask.template at<V>(px, y), keep = inverse.template at<V>(px, y);
+            static_for<C>([&](auto c) { v[0][c][k] = v[0][c][k] * keep + m * color[c]; });
+        });
+    }
+};
+
+// Each image takes the baked masks at a random offset. Its ROI must fit them.
+struct SpatterParams {
+    static constexpr int kMaskW = 1920, kMaskH = 1080;
+    const float* mask;
+    const float* inverse;
+    float color[3];
+    Rpp32u seed;
+
+    RPP_HOST_DEVICE Spatter operator()(int b, int w, int h) const {
+        int ox, oy;
+        random_offset(seed, b, w, h, kMaskW, kMaskH, ox, oy);
+        const MaskSampler m{mask, kMaskW, kMaskH, 1.0f, 1.0f, ox, oy};
+        MaskSampler keep = m;
+        keep.data = inverse;
+        return {m, keep, {color[0], color[1], color[2]}};
+    }
+};
+
+// scale takes the colour from 0-255 to the working range. A 1-channel image takes its mean.
+inline SpatterParams spatter_params(const float* mask, const float* inverse, RpptRGB color,
+                                    int channels, float scale, Rpp32u seed) {
+    float r = color.R, g = color.G, b = color.B;
+    if (channels == 1) r = g = b = (r + g + b) / 3.0f;
+    return {mask, inverse, {r * scale, g * scale, b * scale}, seed};
+}
+
+// Whether the ROI of every one of the n images fits the spatter masks; roi is in host memory.
+inline bool spatter_rois_fit(const RpptROI* roi, RpptRoiType roiType, int n, int width,
+                             int height) {
+    for (int b = 0; b < n; b++) {
+        const RoiRect r = roi_rect(roi, b, roiType, width, height);
+        if (r.w > SpatterParams::kMaskW || r.h > SpatterParams::kMaskH) return false;
+    }
+    return true;
+}
 
 }  // namespace rpp
 

@@ -460,8 +460,7 @@ RppStatus hip_exec_shot_noise_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
 
 template <typename T>
 RppStatus hip_exec_spatter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                  RpptDescPtr dstDescPtr, RpptRGB spatterColor,
-                                  Rpp32u* maskLocArrHostX, Rpp32u* maskLocArrHostY,
+                                  RpptDescPtr dstDescPtr, RpptRGB spatterColor, Rpp32u seed,
                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                   rpp::Handle& handle);
 
