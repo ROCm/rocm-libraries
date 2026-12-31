@@ -326,20 +326,23 @@ namespace
         EXPECT_EQ(hipFree(large), hipSuccess);
     }
 
+    // Each ldm is a multiple of 16 bytes, the widest access of rocWMMA, so that the
+    // vector loads and stores of every tile are aligned.
     std::vector<LargeLdmCase> largeLdmCases()
     {
         return {
-            // Reported: row 15 at offset 4500000015
-            makeCase<16u, row_major>("Rows16RowMajorLdm300000001", 300000001u),
-            makeCase<16u, col_major>("Rows16ColMajorLdm300000001", 300000001u),
-            // 15 * ldm = 2^32 - 1: only columns 1..15 of row 15 wrap
-            makeCase<16u, row_major>("Rows16RowMajorLdm286331153", 286331153u),
+            // The reported ldm, 300000001, rounded to 16 bytes: row 15 at offset 4500000000
+            makeCase<16u, row_major>("Rows16RowMajorLdm300000000", 300000000u),
+            makeCase<16u, col_major>("Rows16ColMajorLdm300000000", 300000000u),
             // Offsets between 2^31 and 2^32: no wrap in unsigned 32-bit math, but a
             // signed 32-bit offset would be negative
             makeCase<16u, row_major>("Rows16RowMajorLdm200000000", 200000000u),
-            // Reported for 32x16 tiles: 31 * ldm = 2^32 + 27
-            makeCase<32u, row_major>("Rows32RowMajorLdm138547333", 138547333u),
-            makeCase<32u, col_major>("Rows32ColMajorLdm300000001", 300000001u),
+            // The reported 32x16 case, rounded to 16 bytes: 31 * ldm = 2^32 + 368
+            makeCase<32u, row_major>("Rows32RowMajorLdm138547344", 138547344u),
+            makeCase<32u, col_major>("Rows32ColMajorLdm300000000", 300000000u),
+            // 15 * ldm = 2^32 - 16: column 15 crosses 2^32 at row 16, so only rows
+            // 16..31 of the column wrap
+            makeCase<32u, col_major>("Rows32ColMajorLdm286331152", 286331152u),
         };
     }
 
