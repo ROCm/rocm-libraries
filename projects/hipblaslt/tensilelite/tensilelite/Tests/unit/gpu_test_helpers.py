@@ -321,13 +321,13 @@ def init_rocisa(target=None, wavesize=None):
     Always calls ri.init() because other module imports (e.g. KernelWriter)
     may have already initialized the singleton with a different target.
     """
-    import shutil
     from rocisa import rocIsa
     from tensilelite.Common.Architectures import gfxToIsa
+    from toolchain_test_helpers import cxx_compiler
     ri = rocIsa.getInstance()
     gfx_target = target if target is not None else _assembler_target()
     isa = gfxToIsa(gfx_target)
-    asmpath = shutil.which('amdclang++') or '/usr/bin/amdclang++'
+    asmpath = cxx_compiler()
     ri.init(isa, asmpath)
     ri.setKernel(isa, wavesize if wavesize is not None else WAVESIZE)
 

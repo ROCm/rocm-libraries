@@ -2126,6 +2126,60 @@ TEST_F(DAGSchedulerPassTest, GirFreeScheduleDefersDsThatWouldRequireWaitAlu) {
     EXPECT_EQ(girCount, legacyCount) << "wait-aware scheduling must not drop instructions";
 }
 
+// promoteDueLastDs (L2) must share the GIR wait-ALU eligibility gate with bestDsRead(). When a
+// stage has reached its end (due) and promoteDueLastDs is active (wmmaParentValuFirst), a GIR
+// ds_load whose address VALU would still require a strict s_wait_alu must not be force-promoted
+// ahead of independent WMMAs that age the wait out.
+TEST_F(DAGSchedulerPassTest, PromoteDueLastDsRespectsGirWaitAluGate) {
+    am.clear();
+    func = std::make_unique<Function>("gir_due_last_ds");
+    setFunctionArch(*func, arch);
+    bb = func->createBasicBlock("loop_body");
+    bb->addSuccessor(bb);
+
+    // Address VALU feeds the first WMMA and the DS load; the DS load feeds a barrier (LDS token 9)
+    // so DsSpreadPacer gives its stage an end at window 0 and marks it due as soon as it is ready.
+    createVAddInBlock(bb, arch, /*destReg=*/400, /*src0Reg=*/401, /*src1Reg=*/402);
+    createWmmaScaleF8(/*destStart=*/50, /*src0Start=*/400);
+    StinkyInstruction* ds = createMovableDsLoad(/*destReg=*/600, /*addrReg=*/400, /*ldsToken=*/9);
+    ds->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+    func->setStringMetaData(kGirFrameContractKey, "gir-frame-contract\n");
+
+    createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+
+    for (int i = 0; i < 6; ++i)
+        createWmmaScaleF8(/*destStart=*/100 + i * 16, /*src0Start=*/300 + i * 16);
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsSpread = true;
+    pfc.dagFeatures.wmmaParentValuFirst = true;
+    pfc.dagFeatures.waitAluHoldStrictCount = 2;
+    pfc.dagFeatures.girFramePipeline = true;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+
+    WaitAluTracker tracker(ctx, gfx1250InsertWaitAluOptions(/*enableESM2TrackValuVsrc=*/false));
+    WaitAluNeed dsNeed;
+    for (IRBase& ir : *bb) {
+        auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (!inst) continue;
+        if (inst == ds) {
+            dsNeed = tracker.query(*inst);
+            break;
+        }
+        tracker.commit(*inst);
+    }
+    EXPECT_TRUE((dsNeed.vaVdst < 0 || dsNeed.vaVdst > 2) &&
+                (dsNeed.vmVsrc < 0 || dsNeed.vmVsrc > 2))
+        << "promoteDueLastDs must not bypass girDsWouldWaitAlu; predicted va_vdst=" << dsNeed.vaVdst
+        << " vm_vsrc=" << dsNeed.vmVsrc << "\n"
+        << scheduleOrder(*bb);
+}
+
 // A held GIR ds_load is a candidate-specific restriction, not a FIFO-wide one. GIR waitcnt
 // insertion runs after scheduling and derives dscnt ranks from the resulting issue order, so an
 // independent later ds_load remains free to fill the current WMMA window.
@@ -2514,6 +2568,181 @@ TEST_F(DAGSchedulerPassTest, EvenSpreadFillersPlacesOneSaluPerWmmaWindow) {
     const std::vector<int> on = saluCountsBetweenWmmas(/*evenSpread=*/true);
     EXPECT_EQ(on, (std::vector<int>{1, 1, 1, 1}))
         << "each WMMA window must get exactly its quota of 1 SALU";
+}
+
+// wmmaParentValuFirst is a WmmaQueue rule (dag/AGENTS.md): in a WMMA window the VALU that feeds a
+// later WMMA goes ahead of ds_loads, but not ahead of a tensor_load.
+TEST_F(DAGSchedulerPassTest, WmmaParentValuFirstOutranksDsLoadsButNotTensorLoads) {
+    struct Order {
+        int valu, tensorLoad, dsBeforeValu;
+    };
+    auto schedule = [&](bool parentValuFirst) {
+        am.clear();
+        func = std::make_unique<Function>("parent_valu_first");
+        setFunctionArch(*func, arch);
+        bb = func->createBasicBlock("loop_body");
+        bb->addSuccessor(bb);
+
+        for (int i = 0; i < 4; ++i)
+            createWmmaScaleF8(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16);
+        StinkyInstruction* ds[3];
+        for (int i = 0; i < 3; ++i)
+            ds[i] =
+                createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/9);
+        StinkyInstruction* tensorLoad =
+            createMovableTensorLoad(bb, /*src0Reg=*/220, /*src1Reg=*/224, /*ldsToken=*/2);
+        AsmIRBuilder builder(*bb, arch);
+        StinkyInstruction* valu = builder.create(getMCIDByUOp(GFX::v_xor_b32, arch));
+        valu->addDestReg(StinkyRegister("v", 5000, 1));
+        valu->addSrcReg(StinkyRegister("v", 5000, 1));
+        valu->addSrcReg(StinkyRegister("v", 5100, 1));
+        createWmmaScaleF8(/*destStart=*/2000, /*src0Start=*/5000);
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.distributeGlobalRead = true;
+        pfc.dagFeatures.wmmaParentValuLeadWindows = 48;
+        pfc.dagFeatures.wmmaParentValuFirst = parentValuFirst;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+
+        const int valuPos = positionOf(*bb, valu);
+        const int dsBeforeValu = static_cast<int>(std::count_if(
+            std::begin(ds), std::end(ds),
+            [&](const StinkyInstruction* d) { return positionOf(*bb, d) < valuPos; }));
+        return Order{valuPos, positionOf(*bb, tensorLoad), dsBeforeValu};
+    };
+
+    const Order off = schedule(false);
+    EXPECT_EQ(off.dsBeforeValu, 3) << scheduleOrder(*bb);
+    // One ds_load still goes first, in a cycle of the window without a VALU slot.
+    const Order on = schedule(true);
+    EXPECT_EQ(on.dsBeforeValu, 1) << scheduleOrder(*bb);
+    EXPECT_LT(on.tensorLoad, on.valu) << scheduleOrder(*bb);
+}
+
+// Every rule above wmmaParentValuFirst in the priority chain (dag/AGENTS.md) still wins when a
+// ready VALU that feeds a WMMA competes with it in the same WMMA window. The WMMAs of
+// this test have a VALU slot in every cycle: with the real slots the rivals win the first cycles
+// of a window by default, and a wrong order of the rules would not show.
+TEST_F(DAGSchedulerPassTest, WmmaParentValuFirstYieldsToHigherLevels) {
+    // `valus` VALUs become ready in each window, for the WMMA
+    // `lead` windows later. createRival(i) runs after WMMA i and returns the rival once. A rival
+    // that lost comes behind all VALUs of its window or, with 6 of them, behind the last VALU of
+    // the loop.
+    auto check = [&](const char* name, int wmmas, int lead, int valus, auto&& createRival,
+                     auto&& configure, int rivalWindow = -1) {
+        am.clear();
+        func = std::make_unique<Function>("parent_valu_yields");
+        setFunctionArch(*func, arch);
+        bb = func->createBasicBlock("loop_body");
+        bb->addSuccessor(bb);
+        std::unordered_set<const StinkyInstruction*> parents;
+        const StinkyInstruction* rival = nullptr;
+        for (int i = 0; i < wmmas; ++i) {
+            for (int k = 0; k < valus && i >= lead; ++k) {
+                AsmIRBuilder builder(*bb, arch);
+                StinkyInstruction* valu = builder.create(getMCIDByUOp(GFX::v_xor_b32, arch));
+                valu->addDestReg(StinkyRegister("v", 3000 + i * 16 + k, 1));
+                valu->addSrcReg(StinkyRegister("v", 3000 + i * 16 + k, 1));
+                valu->addSrcReg(StinkyRegister("v", 5900, 1));
+                parents.insert(valu);
+            }
+            createWmmaScaleF8(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16)
+                ->coIssueWindow = 0xff;
+            if (const StinkyInstruction* r = createRival(i)) rival = r;
+        }
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.distributeGlobalRead = true;
+        pfc.dagFeatures.wmmaParentValuLeadWindows = lead;
+        pfc.dagFeatures.wmmaParentValuFirst = true;
+        configure(pfc);
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+
+        // VALUs in the window of the rival, before and after it.
+        int before = 0, after = 0, window = 0;
+        bool seen = false;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (isMatrixInstruction(*inst)) {
+                if (seen) break;
+                before = 0;
+                ++window;
+            }
+            seen |= inst == rival;
+            if (parents.count(inst) != 0) ++(seen ? after : before);
+        }
+        if (rivalWindow >= 0)
+            EXPECT_EQ(window, rivalWindow) << name << scheduleOrder(*bb);
+        else
+            EXPECT_TRUE(valus < 6 ? before == 0 : after > 0) << name << scheduleOrder(*bb);
+    };
+    using Rival = const StinkyInstruction*;
+    auto none = [](PassFeatureConfig&) {};
+    check(
+        "tensor_load", 32, 4, 6,
+        [&](int i) -> Rival {
+            return i == 1 ? createMovableTensorLoad(bb, 220, 224, /*ldsToken=*/2) : nullptr;
+        },
+        none);
+    // No barrier and tensor_load follow this prefetch, so it has no planned window.
+    check(
+        "released prefetch", 32, 4, 6,
+        [&](int i) -> Rival {
+            return i == 1 ? createGlobalPrefetchB8(bb, /*vaddrReg=*/220, /*saddrReg=*/60) : nullptr;
+        },
+        [](PassFeatureConfig& pfc) {
+            pfc.dagFeatures.prefetchLeadWmmas = 20;
+            pfc.dagFeatures.prefetchLeadMinStageWmmas = 0;
+        });
+    // The prefetch is planned 20 WMMAs before the end of the loop, so after WMMA 12, and goes
+    // behind the VALUs of that window. If the VALUs had priority, it would miss the window.
+    check(
+        "pinned prefetch", 32, 4, 8,
+        [&](int i) -> Rival {
+            if (i != 31) return nullptr;
+            createMovableDsLoad(/*destReg=*/100, /*addrReg=*/800, /*ldsToken=*/9);
+            Rival prefetch =
+                createGlobalPrefetchB8(bb, /*vaddrReg=*/1000 + 14 * 16, /*saddrReg=*/60);
+            createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+            createMovableTensorLoad(bb, 40, 44, /*ldsToken=*/9);
+            return prefetch;
+        },
+        [](PassFeatureConfig& pfc) {
+            pfc.dagFeatures.prefetchLeadWmmas = 20;
+            pfc.dagFeatures.prefetchLeadMinStageWmmas = 0;
+        },
+        /*rivalWindow=*/12);
+    check(
+        "barrier", 22, 2, 2,
+        [&](int i) -> Rival {
+            if (i == 11)
+                createMovableDsLoad(/*destReg=*/100, /*addrReg=*/1000 + 11 * 16, /*ldsToken=*/9);
+            if (i != 21) return nullptr;
+            Rival signal = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9).first;
+            createUnrelatedDsLoads(21);
+            return signal;
+        },
+        none);
+    check(
+        "last ds_load", 32, 4, 6,
+        [&](int i) -> Rival {
+            if (i != 12) return nullptr;
+            Rival ds =
+                createMovableDsLoad(/*destReg=*/100, /*addrReg=*/1000 + 12 * 16, /*ldsToken=*/9);
+            createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+            return ds;
+        },
+        [](PassFeatureConfig& pfc) { pfc.dagFeatures.dsSpread = true; });
 }
 
 // ---------------------------------------------------------------------------
@@ -4161,7 +4390,7 @@ TEST_F(DAGSchedulerPassTest, ParentValuUnlocksEarlierBlockedWmmaBeforeLaterReady
 }
 
 // MX128 splat v_perm per WMMA: each parent issues no earlier than the WMMA two
-// before its consumer (kWmmaParentValuLeadWindows): one window of lead still delays the
+// before its consumer (wmmaParentValuLeadWindows): one window of lead still delays the
 // consumer; two hide that without holding the splat VGPR longer.
 TEST_F(DAGSchedulerPassTest, ParentValuWaitsForWmmaTwoBeforeConsumer) {
     StinkyInstruction* wmma0 = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);

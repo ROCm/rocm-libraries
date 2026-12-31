@@ -114,6 +114,7 @@ struct MXMFMAData {
     std::string matrixBFmt;       ///< Per-matrix input format for B (e.g. MATRIX_FMT_FP4)
     int mxScaleASel;              ///< Matrix A scale slot selector
     int mxScaleBSel;              ///< Matrix B scale slot selector
+    bool negAcc = false;          ///< Negate only the accumulator source (neg_lo:[0,0,1])
 
     MXMFMAData(const std::string& instType_, const std::string& accType_,
                const std::string& mxScaleATypeStr_, const std::string& mxScaleBTypeStr_, int m_,

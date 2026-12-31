@@ -1,0 +1,144 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertCoexecHazardPass=8 --print-output
+#
+# With a floor of 8, a VALU that reads or writes the D of any earlier XDL WMMA gets 8 slots. Other
+# hazards keep the coIssueWindow of the WMMA.
+
+# The window of this WMMA alone gives fewer v_nops.
+# CHECK-LABEL: @read_d
+# CHECK: v_wmma_f32_16x16x64_fp8_fp8
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_add_f32
+st.func @read_d() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v200 = "st.v_add_f32"(v3, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+# CHECK-LABEL: @write_d
+# CHECK: v_wmma_f32_16x16x64_fp8_fp8
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_add_f32
+st.func @write_d() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v3 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+# Not the nearest WMMA: the two later ones fill two slots.
+# CHECK-LABEL: @older_wmma
+# CHECK: v_wmma_f32_16x16x64_fp8_fp8
+# CHECK-NEXT: v_wmma_f32_16x16x64_fp8_fp8
+# CHECK-NEXT: v_wmma_f32_16x16x64_fp8_fp8
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_add_f32
+st.func @older_wmma() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[8:15] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[100:107], v[110:117], v[8:15]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[16:23] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[100:107], v[110:117], v[16:23]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v200 = "st.v_add_f32"(v3, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+# Across a block, only the first of the VALUs waits.
+# CHECK-LABEL: @restore_after_loop
+# CHECK: v_wmma_f32_16x16x64_fp8_fp8
+# CHECK-NOT: v_nop
+# CHECK: s_cbranch_scc0
+# CHECK: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_add_f32
+st.func @restore_after_loop() {
+^loop:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  "st.s_cbranch_scc0"("loop", SCC0) { issueCycles = 1, latencyCycles = 1 }
+  Successors: ^loop, ^done
+^done:
+  v0 = "st.v_add_f32"(v0, v201) { issueCycles = 1, latencyCycles = 5 }
+  v1 = "st.v_add_f32"(v1, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+# A write to A (WAR) keeps the window of the WMMA.
+# CHECK-LABEL: @write_a
+# CHECK: v_wmma_f32_16x16x32_bf16
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_add_f32
+st.func @write_a() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+# InsertCoexecHazardPass_no_min_slots.stir has the next two functions without the floor.
+
+# A sign restore right behind the WMMA.
+# CHECK-LABEL: @restore_sign
+# CHECK: v_wmma_f32_16x16x128_fp8_fp8
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_xor_b32
+st.func @restore_sign() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v3 = "st.v_xor_b32"(s4, v3) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+# Behind another WMMA, which fills one slot.
+# CHECK-LABEL: @restore_sign_older_wmma
+# CHECK: v_wmma_f32_16x16x128_fp8_fp8
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_xor_b32
+st.func @restore_sign_older_wmma() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[100:107], v[110:117], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[8:15] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[100:107], v[110:117], v[8:15]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v3 = "st.v_xor_b32"(s4, v3) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}

@@ -26,6 +26,7 @@
 #include <hiptensor/hiptensor.h>
 
 #include <algorithm>
+#include <memory>
 
 #include "ck_tensor_limits.hpp"
 #include "common.hpp"
@@ -499,26 +500,43 @@ namespace hiptensor
             }
             CHECK_HIPTENSOR_ERROR(planStatus);
 
+            // Operand copies the timing loop cycles through when flushing caches. Copy 0 is
+            // the resource's tensors, which the first call uses and validation reads.
+            std::vector<std::pair<void*, size_t>> operands
+                = {{resource->deviceInput1().get(), test::packedBytes(extentA, dataType)},
+                   {resource->deviceInput2().get(), test::packedBytes(extentB, dataType)},
+                   {resource->deviceInput3().get(), test::packedBytes(extentC, dataType)},
+                   {resource->deviceOutput().get(), test::packedBytes(extentD, dataType)}};
+            std::vector<size_t> operandBytes;
+            for(auto const& operand : operands)
+            {
+                operandBytes.push_back(operand.second);
+            }
+            auto rotating = std::make_unique<test::RotatingBuffers>(
+                operands, test::flushCopyCount(operandBytes));
+            mBenchReport.operandCopies = rotating->copies();
+
             auto& opts = HiptensorOptions::instance();
             // Untimed cold calls (clock ramp-up, first-call JIT), then timed calls, each
             // between two events.
             mBenchReport.timing = test::timeLaunches(
-                [&]() {
-                    CHECK_HIPTENSOR_ERROR(
-                        hiptensorElementwiseTrinaryExecute(handle,
-                                                           plan,
-                                                           (void*)&alphaValue,
-                                                           resource->deviceInput1().get(),
-                                                           (void*)&betaValue,
-                                                           resource->deviceInput2().get(),
-                                                           (void*)&gammaValue,
-                                                           resource->deviceInput3().get(),
-                                                           resource->deviceOutput().get(),
-                                                           0));
+                [&](int32_t call) {
+                    CHECK_HIPTENSOR_ERROR(hiptensorElementwiseTrinaryExecute(handle,
+                                                                             plan,
+                                                                             (void*)&alphaValue,
+                                                                             rotating->get(0, call),
+                                                                             (void*)&betaValue,
+                                                                             rotating->get(1, call),
+                                                                             (void*)&gammaValue,
+                                                                             rotating->get(2, call),
+                                                                             rotating->get(3, call),
+                                                                             0));
                 },
                 opts->coldRuns(),
                 opts->hotRuns(),
                 test::minBenchMs());
+            // Free the copies before validation, which allocates a reference output.
+            rotating.reset();
             // Read after the calls: a backend may select the kernel at the first execution.
             mBenchReport.kernel = test::planKernelInfo(plan);
 
