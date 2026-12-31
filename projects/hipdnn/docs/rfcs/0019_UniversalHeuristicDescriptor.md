@@ -1861,7 +1861,8 @@ feature-semantics revision covers that half of the contract.
   read it. The one signature such an addition changes is one that branches on absence (`present`,
   `value_or_default`); that is a coverage change, like an additive descriptor revision
   ([Section 8.1](#81-descriptor-versions-and-uhd-coupling)), answered by regenerating rather than by
-  refusing.
+  refusing. A correction that changes values only for graphs that no engine serves does not bump
+  either: no shipped model could have read them.
 - **A test enforces it.** The golden FLOP and feature values sit beside an assertion on the revision, so
   changing a golden value fails until the revision and the assertion move together.
 - **A re-stamp is offline.** `uhd_gen restamp` moves a model's recorded revision forward without
