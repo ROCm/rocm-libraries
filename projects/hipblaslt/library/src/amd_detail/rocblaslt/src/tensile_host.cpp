@@ -37,6 +37,7 @@
 #include "OnlineTuner.hpp"
 #include "alpha_mode_logging.hpp"
 #include "candidate_preparation.hpp"
+#include "fast_accum_variant.hpp"
 #include "gemm_scheduling_for_test.hpp"
 #include "get_all_search_type_for_test.hpp"
 #include "grouped_predicate_problem.hpp"
@@ -2564,6 +2565,7 @@ namespace
         setOccupancyProbe(tensileProblem.setParams(), prob);
 
         tensileProblem.setParams().setUniformSummationOrder(prob.uniform_summation_order != 0);
+        tensileProblem.setParams().setFastAccum(prob.fastAccum);
 
         // set AmaxD
         tensileProblem.setOutputAmaxD(prob.amaxD != nullptr);
@@ -2923,6 +2925,7 @@ namespace
         setOccupancyProbe(tensileProblem.setParams(), prob);
 
         tensileProblem.setParams().setUniformSummationOrder(prob.uniform_summation_order != 0);
+        tensileProblem.setParams().setFastAccum(prob.fastAccum);
 
         // set E
         if(is_e_enabled(prob.epilogue))
@@ -4107,6 +4110,40 @@ namespace
         return rocblaslt_status_invalid_value;
     }
 
+    // A launch by solution index evaluates no predicate, so without this an algo found
+    // under other FAST_ACCUM or uniform-summation-order settings would run with an
+    // accumulation the descriptor no longer asks for.
+    rocblaslt_status checkFastAccumVariant(const char*                                caller,
+                                           const TensileLite::Hardware&               hardware,
+                                           const TensileLite::ContractionProblemGemm& problem,
+                                           const TensileLite::ContractionSolution&    solution)
+    {
+        const int built = solution.sizeMapping.wmmaHighPrecisionVariant;
+        switch(rocblaslt_match_fast_accum(hardware, problem, built))
+        {
+        case rocblaslt_fast_accum_match::Serves:
+            return rocblaslt_status_success;
+        case rocblaslt_fast_accum_match::NoEffect:
+        {
+            static std::atomic<bool> warned{false};
+            if(!warned.exchange(true))
+                log_error(caller,
+                          "FAST_ACCUM 0 has no effect: the device library has no precise kernels "
+                          "(gfx1250-strict, or built with TENSILELITE_FAST_ACCUM_VARIANTS OFF), "
+                          "so the Default kernel runs. Reported once.");
+            return rocblaslt_status_success;
+        }
+        case rocblaslt_fast_accum_match::OtherVariant:
+            break;
+        }
+        std::ostringstream msg;
+        msg << "the algo's solution is the " << TensileLite::WmmaHiPrec::name(built)
+            << " variant, but FAST_ACCUM and the uniform summation order request "
+            << TensileLite::WmmaHiPrec::name(problem.getParams().wmmaHighPrecisionVariant());
+        log_error(caller, msg.str());
+        return rocblaslt_status_invalid_value;
+    }
+
     // A device library built before OutputPeerD has no PeerDCheck predicate, so its
     // plain kernels match a problem that asks for a second D and would never write it.
     // Those libraries also read the flag as false, so it tells them apart.
@@ -4305,6 +4342,12 @@ TensileLite::ProblemOverride
     po.archName        = device.archName;
     po.cuCount         = device.cuCount;
 
+    // Types and devices with one kernel set ignore FAST_ACCUM, so both settings share an entry.
+    // Sparse problems never get here.
+    const bool isGfx1250 = device.archName.compare(0, 7, "gfx1250") == 0;
+    po.fastAccum         = problem.fastAccum
+                   || !rocblaslt_has_fast_accum_variants(isGfx1250, typeA, typeB, false);
+
     return po;
 }
 
@@ -4341,27 +4384,39 @@ inline bool onlineTunable(const RocblasltContractionProblem& prob)
     return tuningCacheKeyable(prob) && !prob.adaptive_sm_count && !isFusedAllToAll(prob);
 }
 
+namespace
+{
+    // The contraction at index of a single or grouped GEMM, null if there is none.
+    const TensileLite::ContractionProblemGemm*
+        gemmForTest(const std::shared_ptr<void>& gemmData, bool grouped, size_t index)
+    {
+        if(!gemmData)
+            return nullptr;
+        if(!grouped)
+            return index == 0 ? ExtractProblemGemm(gemmData) : nullptr;
+        const auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
+        return index < data->problem.gemms.size() ? &data->problem.gemms[index] : nullptr;
+    }
+}
+
 extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_scheduling_for_test(
     std::shared_ptr<void> gemmData, bool grouped, size_t index, int32_t* smCount, int32_t* mode)
 {
-    if(!gemmData || !smCount || !mode)
+    const auto* problem = gemmForTest(gemmData, grouped, index);
+    if(!problem || !smCount || !mode)
         return false;
-    const TensileLite::ContractionProblemGemm* problem = nullptr;
-    if(grouped)
-    {
-        const auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
-        if(index >= data->problem.gemms.size())
-            return false;
-        problem = &data->problem.gemms[index];
-    }
-    else
-    {
-        if(index != 0)
-            return false;
-        problem = ExtractProblemGemm(gemmData);
-    }
     *smCount = problem->getParams().smCountTarget();
     *mode    = problem->getParams().streamKTileSchedulingMode();
+    return true;
+}
+
+extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_uniform_summation_order_for_test(
+    std::shared_ptr<void> gemmData, bool grouped, size_t index, int32_t* order)
+{
+    const auto* problem = gemmForTest(gemmData, grouped, index);
+    if(!problem || !order)
+        return false;
+    *order = problem->getParams().uniformSummationOrder();
     return true;
 }
 
@@ -4416,10 +4471,10 @@ void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
 }
 
 // Likewise for the uniform-summation-order request, applied before solution
-// ranking and before each isAlgoSupported query so the selection-time filter
-// and the launch gate see the same value. OR into any value already on the
-// problem so a default-false preference cannot clear a desc- or handle-level
-// enable.
+// ranking, each isAlgoSupported query and initialize, so the selection-time
+// filter and the launch gate see the same value. 0 and 1 override what the
+// descriptor and the handle ask for; -1 goes back to it, also after an earlier
+// override.
 void applyUniformSummationOrder(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                value)
@@ -4431,10 +4486,11 @@ void applyUniformSummationOrder(std::shared_ptr<void>  gemmData,
         auto data = std::static_pointer_cast<TensileDataGemm>(gemmData);
         if(data)
         {
-            data->problem.setParams().setUniformSummationOrder(value);
+            auto& params = data->problem.setParams();
+            params.setUniformSummationOrderOverride(value);
 
             // Kept in step for the same reason as the stream-K mode above.
-            data->tuningKey.uniformSummationOrder = value;
+            data->tuningKey.uniformSummationOrder = params.uniformSummationOrder() != 0;
         }
     }
     else if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM)
@@ -4443,9 +4499,8 @@ void applyUniformSummationOrder(std::shared_ptr<void>  gemmData,
         if(data)
         {
             for(auto& g : data->problem.gemms)
-            {
-                g.setParams().setUniformSummationOrder(value);
-            }
+                g.setParams().setUniformSummationOrderOverride(value);
+            data->problem.shareFastAccum();
         }
     }
 }
@@ -6910,7 +6965,15 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         };
 
         // Before re-selection, tuning or logging act on it. The index they settle
-        // on is checked again below, before the launch state is written.
+        // on is checked again below, before the launch state is written. Re-selection
+        // would otherwise replace an algo queried under another FAST_ACCUM setting, and
+        // whether the call is refused would depend on the launch hint.
+        if(auto chosen = solutionAt(rocblaslt::algo::buildIndex(*algo)))
+        {
+            if(auto st = checkFastAccumVariant(__func__, *hardware, data->problem, *chosen);
+               st != rocblaslt_status_success)
+                return st;
+        }
         if(data->mxScaleNeed != rocblaslt_mx_scale_need::Any)
         {
             if(auto chosen = solutionAt(rocblaslt::algo::buildIndex(*algo)))
@@ -7310,6 +7373,13 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                    st != rocblaslt_status_success)
                     return st;
             }
+        }
+
+        if(auto chosen = solutionAt(*solutionIndex))
+        {
+            if(auto st = checkFastAccumVariant(__func__, *hardware, data->problem, *chosen);
+               st != rocblaslt_status_success)
+                return st;
         }
 
         data->algoIndex    = *solutionIndex;
@@ -7734,6 +7804,7 @@ rocblaslt_status groupedGemmCreate(std::vector<RocblasltContractionProblem>& pro
                 if(probs[i].epilogue != ROCBLASLT_EPILOGUE_DEFAULT)
                     enableEpilogue = true;
             }
+            tensile_probs.shareFastAccum();
             data->enableEpilogue = enableEpilogue;
             data->mxScaleNeed    = groupedMxScaleNeed(probs);
         }
@@ -7761,6 +7832,7 @@ rocblaslt_status groupedGemmCreate(std::vector<RocblasltContractionProblem>& pro
                 if(probs[i].epilogue != ROCBLASLT_EPILOGUE_DEFAULT)
                     enableEpilogue = true;
             }
+            tensile_probs.shareFastAccum();
             data.enableEpilogue = enableEpilogue;
             data.mxScaleNeed    = groupedMxScaleNeed(probs);
 
@@ -7839,6 +7911,9 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                st != rocblaslt_status_success)
                 return st;
             if(auto st = checkPeerDKernelMatch(__func__, data->problem.outputPeerD(), *solution);
+               st != rocblaslt_status_success)
+                return st;
+            if(auto st = checkFastAccumVariant(__func__, *hardware, data->problem, *solution);
                st != rocblaslt_status_success)
                 return st;
 
@@ -7931,6 +8006,9 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                st != rocblaslt_status_success)
                 return st;
             if(auto st = checkMxScaleLayout(__func__, data->mxScaleNeed, *solution);
+               st != rocblaslt_status_success)
+                return st;
+            if(auto st = checkFastAccumVariant(__func__, *hardware, data->problem.gemms[0], *solution);
                st != rocblaslt_status_success)
                 return st;
             data->algoIndex = solutionIndex;
@@ -9587,6 +9665,7 @@ rocblaslt_status getAllSolutions(std::vector<RocblasltContractionProblem>&      
         tensile_probs.gemms.push_back(ConstructTensileProblem(probs[i]));
         tensile_probs.gemms[i].setGroupedGemm(true);
     }
+    tensile_probs.shareFastAccum();
     return getAllSolutions(tensile_probs,
                            handle,
                            heuristicResults,
@@ -9974,6 +10053,9 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
             return rocblaslt_status_invalid_value;
         }
         if(auto st = checkMxScaleLayout(__func__, mxScaleNeed, *solution);
+           st != rocblaslt_status_success)
+            return st;
+        if(auto st = checkFastAccumVariant(__func__, *hardware, tensile_prob.gemms[0], *solution);
            st != rocblaslt_status_success)
             return st;
         if(!solution->deviceScalarAlphaSupported(tensile_prob.gemms))

@@ -7,6 +7,8 @@
 // byte-identical with the kernel side (fusedA2AKernArgLayout in
 // tensilelite/Components/FusedA2ALayout.py, emitted by addArg in Signature.py).
 
+#include <Tensile/FusedA2A.hpp>
+
 #include <array>
 #include <cstdint>
 #include <stdexcept>
@@ -158,17 +160,20 @@ namespace TensileLite
         }
     }
 
-    inline void checkA2AGemmBufAligned(FusedA2APeerTable const& peers, uint32_t myRank)
+    inline void checkFusedA2ABufAligned(FusedA2A                 mode,
+                                        FusedA2APeerTable const& peers,
+                                        uint32_t                 myRank)
     {
-        if(myRank < peers.size()
+        if((mode == FusedA2A::A2AGemm || mode == FusedA2A::GemmRS) && myRank < peers.size()
            && reinterpret_cast<uintptr_t>(peers[myRank][FUSED_A2A_SLOT_BUF_PTR]) % 128 != 0)
-            throw std::runtime_error("[fused-a2a] A2AGemm requires a 128-byte aligned a2aBuf.");
+            throw std::runtime_error("[fused-a2a] " + ToString(mode)
+                                     + " requires a 128-byte aligned a2aBuf.");
     }
 
-    inline void checkGemmA2AGsu(uint32_t gsu)
+    inline void checkFusedA2AGsu(FusedA2A mode, uint32_t gsu)
     {
-        if(gsu != 1)
-            throw std::runtime_error("[fused-a2a] GemmA2A requires GSU 1; got " + std::to_string(gsu)
-                                     + ".");
+        if((mode == FusedA2A::GemmA2A || mode == FusedA2A::GemmRS) && gsu != 1)
+            throw std::runtime_error("[fused-a2a] " + ToString(mode) + " requires GSU 1; got "
+                                     + std::to_string(gsu) + ".");
     }
 } // namespace TensileLite

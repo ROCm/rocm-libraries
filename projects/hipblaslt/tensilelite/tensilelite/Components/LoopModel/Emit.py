@@ -3,6 +3,7 @@
 """Emit the LoopModel prologue, steady body, and drain stages."""
 
 from rocisa.code import Module
+from rocisa.instruction import SSchedulingFence
 
 from ...Lowering.gir.nodes import (
     BlockRoleKind, block_for_role, blocks_for_role, prefetch_guard)
@@ -139,9 +140,33 @@ def _prologueGuardLadder(writer, kernel, tensorParametersA, tensorParametersB, m
   _prologueEntryGuard(writer, kernel, tensorParametersA, tensorParametersB, module, guard)
 
 
+#: The PROLOGUE block is emitted at two scaffold sites, as the legacy prologue is: the global
+#: loads and the descriptor steps between them in `setupNewTile`, the register fill after the
+#: shadow init.  Every other act kind belongs to the second site.
+_FIRST_LOAD_KINDS = frozenset({"tensor_load", "desc_enable", "region_inc", "gr_inc", "swap"})
+_PROLOGUE_FILL_KINDS = frozenset({"ds_load", "global_load", "gl2_prefetch", "guard_anchor", "wmma"})
+
+
+def loopModelFirstLoad(writer, kernel, tensorParametersA, tensorParametersB):
+  """The first load set -- chunk 0 of every operand -- at the end of `setupNewTile`.
+
+  The shadow init that follows runs while these loads are in flight.  `loopModelPrologue`
+  emits the rest of the prologue.  Without a shadow init no label separates the two sites, and
+  the scheduler would move one operand's reads, and the wait they need, ahead of the next
+  operand's load; the fence keeps the set back to back.
+  """
+  module = Module("LoopModel first load")
+  module.add(girEmitStage(
+      writer, kernel, tensorParametersA, tensorParametersB,
+      _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE), kinds=_FIRST_LOAD_KINDS))
+  if not writer.states.doShadowInit:
+    module.add(SSchedulingFence("LoopModel first load set"))
+  return module
+
+
 def loopModelPrologue(writer, kernel, tensorParametersA, tensorParametersB, module, pack, packPre,
                       open_prefetch, close_prefetch, num_iters_plr):
-  """Emit the role-selected prologue at its single scaffold site.
+  """Emit the prologue past its first load set, which `loopModelFirstLoad` already issued.
 
   ``num_iters_plr`` is the writer's prefetch-local-read iteration count. This
   function does not read it off the writer.
@@ -153,7 +178,7 @@ def loopModelPrologue(writer, kernel, tensorParametersA, tensorParametersB, modu
     pack[plrIdx] = Module()
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE)))
+      _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE), kinds=_PROLOGUE_FILL_KINDS))
   _prologueGuardLadder(writer, kernel, tensorParametersA, tensorParametersB, module,
                        open_prefetch, close_prefetch)
 
