@@ -52,6 +52,11 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_gaussian_noise` and `rppt_gaussian_noise_voxel` return `RPP_ERROR_INVALID_ARGUMENTS` for a negative mean or standard deviation, as their documented ranges require.
 - HIP `rppt_gaussian_noise`, `rppt_shot_noise` and `rppt_salt_and_pepper_noise` now process exactly `n` images. Previously they launched work for the handle's full batch size.
 - `rppt_resize_mirror_normalize` no longer clamps F16 and F32 output to [0,1] on HOST or HIP, so values outside that range are preserved. Callers that relied on the clamp now get negative values where they used to get 0. U8 and I8 output still saturates.
+- `rppt_jitter` draws its offsets with Philox4x32-7, so a given seed produces different output than before. HOST and HIP draw the same values, whatever the layout, strides or thread count. It returns `RPP_ERROR_INVALID_ARGUMENTS` for a kernel size of 0.
+- `rppt_rain` reads `slantAngle` in degrees, as documented. It was read in radians. It returns `RPP_ERROR_INVALID_ARGUMENTS` when `rainPercentage` is outside [0, 100] or an `alpha` is outside [0, 1].
+- `rppt_fog` samples its masks directly and no longer resizes them into the handle's scratch buffer or changes the handle's batch size during the call, so output can differ slightly. It returns `RPP_ERROR_INVALID_ARGUMENTS` when an `intensityFactor` is outside [0, 0.5] or a `greyFactor` is outside [0, 1].
+- `rppt_fog` and `rppt_spatter` upload their masks to the GPU once per handle. They previously copied them on every call, `rppt_spatter` with a blocking `hipMemcpy`.
+- `rppt_gridmask` returns `RPP_ERROR_INVALID_ARGUMENTS` when `tileWidth` is 0 or `gridRatio` is outside [0, 1].
 - A 2D ROI that extends past the image is now clipped to its overlap with the image. Previously, many ops moved a negative origin to 0 and kept the width and height, so they processed pixels outside the requested region.
 
 ### Resolved issues
@@ -72,6 +77,14 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_blend`, `rppt_brightness`, `rppt_color_cast`, `rppt_color_jitter`, `rppt_color_temperature`, `rppt_color_twist`, `rppt_contrast`, `rppt_exposure`, `rppt_hue`, `rppt_magnitude`, `rppt_phase` and `rppt_saturation` with I8 data now round results to the nearest value, like U8 and HOST. Previously they truncated toward zero and could differ by 1. HOST `rppt_blend` with I8 data also rounds every pixel now.
 - `rppt_gamma_correction` with F16 or F32 data now applies the power curve to the exact value. Previously both backends looked it up in a 256-entry table, so every input was cut down to one of 256 levels first.
 - HOST `rppt_threshold` with 3-channel images now applies each channel's cutoffs to that channel over a partial ROI in NHWC layout, gives the right mask over ROIs narrower than a vector in NCHW layout, and no longer writes past the end of the destination when converting NHWC to NCHW.
+- HIP `rppt_fog`, `rppt_glitch`, `rppt_gridmask`, `rppt_jitter`, `rppt_rain`, `rppt_snow` and `rppt_spatter` no longer convert the caller's LTRB ROI buffer to XYWH in place.
+- `rppt_snow` no longer turns dark pixels black on HOST in dark mode or loses a colour channel on pixels with a negative hue, and I8 results are rounded instead of truncated.
+- HIP `rppt_gridmask` no longer zeroes the whole destination, including pixels outside the ROI, off the handle's stream.
+- HIP `rppt_jitter` now clamps to the ROI's edges under a partial ROI, and HOST `rppt_jitter` now samples the last rows for kernel sizes of 5 and above.
+- `rppt_glitch` now processes 1-channel images, shifting them by the R offset. Previously HOST wrote nothing and returned `RPP_SUCCESS`, and HIP wrote past the image. HOST now picks the unshifted pixel per pixel rather than per block of pixels.
+- `rppt_fog` no longer reads the wrong mask rows on HIP with padded strides, and HOST F16 and F32 output is clamped to [0, 1].
+- `rppt_rain` now spreads drops over the whole height, clips wide drops to the image, reads its drop layer at the same position on HOST and HIP, handles planar layouts on HOST, and uses -128 as the I8 background.
+- `rppt_spatter` now applies `spatterColor.R` to the red channel and `.B` to the blue channel; they were swapped. It also places its masks correctly for LTRB ROIs, and HOST U8 and I8 planar inputs no longer crash on some widths.
 - HOST `rppt_posterize` with F16 data no longer returns wrong values for the pixels at the end of a row when the row length is not a multiple of the vector width.
 - HIP `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` no longer read the ROI tensor on the host while validating it, which crashed when the ROIs were in device memory as the API allows.
 - HIP `rppt_tensor_min` and `rppt_tensor_max` no longer read before their scratch buffer on small images, which faulted or returned wrong values, for example on a 48x36 image.

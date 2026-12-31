@@ -56,7 +56,7 @@ extern "C" {
  * dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
  * dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr) \param [in]
  * tileWidth tileWidth value for gridmask calculation = width of black square + width of spacing
- * until next black square on grid (a single Rpp32u number with tileWidth <= min(srcDescPtr->w,
+ * until next black square on grid (a single Rpp32u number with 0 < tileWidth <= min(srcDescPtr->w,
  * srcDescPtr->h) that applies to all images in the batch) \param [in] gridRatio gridRatio value for
  * gridmask calculation = black square width / tileWidth (a single Rpp32f number with 0 <= gridRatio
  * <= 1 that applies to all images in the batch) \param [in] gridAngle gridAngle value for gridmask
@@ -116,8 +116,8 @@ RppStatus rppt_spatter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
  * - A pixel is replaced with probability noiseProbability, all of its channels together, and a
  * replaced pixel takes saltValue with probability saltProbability and pepperValue otherwise. Both
  * values are in [0, 1] and are scaled to the data type's range.
- * - The noise depends only on seed, the index of the image in the batch, the position within the ROI
- * and the channel, so both backends and every layout give the same noise.
+ * - The noise depends only on seed, the index of the image in the batch, the position within the
+ * ROI and the channel, so both backends and every layout give the same noise.
  * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
  * - dstPtr depth ranges - Will be same depth as srcPtr.
  * \image html img150x150.png Sample Input
@@ -162,8 +162,8 @@ RppStatus rppt_salt_and_pepper_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, Rp
  * - Each value becomes Poisson(v / shotNoiseFactor) * shotNoiseFactor, with v on a 0 to 255 scale
  * for every data type. A factor of 0 leaves the image unchanged. Rates of 4 and above use a
  * skew-corrected normal approximation.
- * - The noise depends only on seed, the index of the image in the batch, the position within the ROI
- * and the channel, so both backends and every layout give the same noise.
+ * - The noise depends only on seed, the index of the image in the batch, the position within the
+ * ROI and the channel, so both backends and every layout give the same noise.
  * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
  * - dstPtr depth ranges - Will be same depth as srcPtr.
  * \image html img150x150.png Sample Input
@@ -198,8 +198,8 @@ RppStatus rppt_shot_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstP
  * NHWC/NCHW tensor layout.<br>
  * - Each value becomes v + sqrt(v) * (N * stdDev + mean), with v in [0, 1] and N a standard normal,
  * so darker pixels receive less noise.
- * - The noise depends only on seed, the index of the image in the batch, the position within the ROI
- * and the channel, so both backends and every layout give the same noise.
+ * - The noise depends only on seed, the index of the image in the batch, the position within the
+ * ROI and the channel, so both backends and every layout give the same noise.
  * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
  * - dstPtr depth ranges - Will be same depth as srcPtr.
  * \image html img150x150.png Sample Input
@@ -379,10 +379,10 @@ RppStatus rppt_vignette(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
  * dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
  * dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr) \param [in]
  * kernelSizeTensor kernelsize value for jitter calculation (1D tensor in pinned / HIP memory (for
- * HIP backend) or HOST memory (for HOST backend), kernelSize = 3/5/7 for optimal use) \param [in]
- * roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST backend), for
- * each image in source tensor (2D tensor of size batchSize * 4, in either format - XYWH(xy.x, xy.y,
- * roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) \param [in] roiType ROI type used
+ * HIP backend) or HOST memory (for HOST backend), kernelSize >= 1, 3/5/7 for optimal use) \param
+ * [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST backend),
+ * for each image in source tensor (2D tensor of size batchSize * 4, in either format - XYWH(xy.x,
+ * xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) \param [in] roiType ROI type used
  * (RpptRoiType::XYWH or RpptRoiType::LTRB) \param [in] rppHandle RPP HIP/HOST handle created with
  * <tt>\ref rppCreate()</tt> \param [in] executionBackend backend for execution
  * (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt>
@@ -487,7 +487,9 @@ RppStatus rppt_erase(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
  * rgbOffsets RGB offset values to use for the glitch augmentation, one set of 3 Rppi point
  * values for each image in the batch (1D tensor in pinned / HIP memory (for HIP backend) or
  * HOST memory (for HOST backend), rgbOffsets[n] holds the set for image n. For each point and
- * for each image in the batch: 0 < point.x < width, 0 < point.y < height) \param [in]
+ * for each image in the batch: 0 < point.x < width, 0 < point.y < height. Each channel is read at
+ * its offset from the pixel; where that leaves the ROI the pixel keeps its own value. A 1-channel
+ * image uses the R offset) \param [in]
  * roiTensorPtrSrc ROI data in HIP memory (for
  * HIP backend) or HOST memory (for HOST backend) for each image in source tensor (2D tensor of size
  * batchSize * 4, in either format - XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x,
