@@ -22,6 +22,7 @@
  * ************************************************************************ */
 
 #include "internal/generic/rocsparse_sptrsm.h"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_utility.hpp"
 
 #include "../conversion/rocsparse_convert_array.hpp"
@@ -680,6 +681,18 @@ try
     ROCSPARSE_CHECKARG(2, A, (A->data_type != compute_type), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(3, X, (X->data_type != compute_type), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(4, Y, (Y->data_type != compute_type), rocsparse_status_not_implemented);
+
+    // op(A) * Y = alpha * op(X) with a square A.
+    const rocsparse_operation X_op = sptrsm_descr->get_operation_X();
+    ROCSPARSE_CHECKARG_ENUM(1, X_op);
+    ROCSPARSE_CHECKARG(2, A, (!rocsparse::is_square(A)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(3,
+                       X,
+                       (rocsparse::op_num_rows(X_op, X) != rocsparse::num_rows(A)),
+                       rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(4, Y, (Y->rows != rocsparse::num_rows(A)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(
+        4, Y, (Y->cols != rocsparse::op_num_cols(X_op, X)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::sptrsm(
         handle, sptrsm_descr, A, X, Y, sptrsm_stage, buffer_size_in_bytes, buffer, p_error));

@@ -158,6 +158,16 @@ std::map<std::string, int> initAsmCaps(const IsaVersion& v, const MnemonicMap& m
     rv["Hascvtf16_fp8_sf32"] = hasMnemonic(m, "v_cvt_scalef32_f16_fp8");
     // Tests the byte_sel modifier
     rv["HasCvtFP8toF16"] = tryAsm(isaName, ws, "v_cvt_f16_fp8 v[0], v[1] byte_sel:2");
+    // Match the packed operand probes in rocisa's hardware_caps.hpp.
+    rv["HasCvtScalePkFP8toF16"] =
+        tryAsm(isaName, ws,
+               "v_cvt_scalef32_pk_f16_fp8 v0, v2, 0x3f800000 op_sel:[1,0,0,0]\n"
+               "v_cvt_scalef32_pk_f16_fp8 v1, v2, 0x3f800000 op_sel:[0,0,0,0]\n"
+               "v_cvt_scalef32_pk_f16_fp8 v3, v3, 0x3f800000");
+    rv["HasCvtPkFP8toF16"] = tryAsm(isaName, ws,
+                                    "v_cvt_pk_f16_fp8 v0, v2 op_sel:[1,0]\n"
+                                    "v_cvt_pk_f16_fp8 v1, v2 op_sel:[0,0]\n"
+                                    "v_cvt_pk_f16_fp8 v3, v3 op_sel:[0]");
 
     rv["HasLDSTrB64B16"] = hasMnemonic(m, "ds_read_b64_tr_b16");
     rv["HasGLTr8B64"] = hasMnemonic(m, "global_load_tr_b64");
@@ -343,11 +353,11 @@ std::map<std::string, int> initArchCaps(const IsaVersion& v, GfxArchID archID) {
     rv["HasMXScaleSwizzle"] = checkInList(v, {{9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
     rv["HasInvWbDevFences"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
     // The target may use non-coherent (MTYPE NC) mappings. Non-strict gfx1250
-    // excludes NC; consult concrete identity so a gfx1250v0/strict-only build
-    // stays conservative despite sharing the ISA tuple.
+    // and gfx1251 exclude NC; consult concrete identity so a gfx1250v0/strict-only
+    // build stays conservative despite sharing gfx1250's ISA tuple.
     // Tuple queries normally select gfx1250; TensileLite layers named overrides.
     const auto* archInfo = ArchHelper::getInstance().getArchInfo(archID);
-    rv["MTypeNC"] = !archInfo || archInfo->name != "gfx1250";
+    rv["MTypeNC"] = !archInfo || (archInfo->name != "gfx1250" && archInfo->name != "gfx1251");
     rv["RequiresXCntForVolatileVMEM"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
     rv["EnableXnackReplay"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
     rv["DefaultScopeIsCULocal"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});

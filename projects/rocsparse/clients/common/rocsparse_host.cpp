@@ -5780,7 +5780,25 @@ void rocsparse_host<T, I, J, A, B, C>::cooddmm(rocsparse_operation  transA,
         {
             sum += x[incx * k] * y[incy * k];
         }
-        coo_val_C[s] = b * coo_val_C[s] + a * sum;
+        if(a == static_cast<T>(0))
+        {
+            if(b == static_cast<T>(0))
+            {
+                coo_val_C[s] = static_cast<T>(0);
+            }
+            else
+            {
+                coo_val_C[s] = b * coo_val_C[s];
+            }
+        }
+        else if(b == static_cast<T>(0))
+        {
+            coo_val_C[s] = a * sum;
+        }
+        else
+        {
+            coo_val_C[s] = b * coo_val_C[s] + a * sum;
+        }
     }
 }
 
@@ -5839,7 +5857,25 @@ void rocsparse_host<T, I, J, A, B, C>::cooaosddmm(rocsparse_operation  transA,
         {
             sum += x[incx * k] * y[incy * k];
         }
-        coo_val_C[s] = b * coo_val_C[s] + a * sum;
+        if(a == static_cast<T>(0))
+        {
+            if(b == static_cast<T>(0))
+            {
+                coo_val_C[s] = static_cast<T>(0);
+            }
+            else
+            {
+                coo_val_C[s] = b * coo_val_C[s];
+            }
+        }
+        else if(b == static_cast<T>(0))
+        {
+            coo_val_C[s] = a * sum;
+        }
+        else
+        {
+            coo_val_C[s] = b * coo_val_C[s] + a * sum;
+        }
     }
 }
 
@@ -5904,7 +5940,25 @@ void rocsparse_host<T, I, J, A, B, C>::csrddmm(rocsparse_operation  transA,
             {
                 sum += x[incx * k] * y[incy * k];
             }
-            csr_val_C[at] = b * csr_val_C[at] + a * sum;
+            if(a == static_cast<T>(0))
+            {
+                if(b == static_cast<T>(0))
+                {
+                    csr_val_C[at] = static_cast<T>(0);
+                }
+                else
+                {
+                    csr_val_C[at] = b * csr_val_C[at];
+                }
+            }
+            else if(b == static_cast<T>(0))
+            {
+                csr_val_C[at] = a * sum;
+            }
+            else
+            {
+                csr_val_C[at] = b * csr_val_C[at] + a * sum;
+            }
         }
     }
 }
@@ -5969,7 +6023,25 @@ void rocsparse_host<T, I, J, A, B, C>::ellddmm(rocsparse_operation  transA,
                 {
                     sum += x[incx * k] * y[incy * k];
                 }
-                ell_val_C[at] = b * ell_val_C[at] + a * sum;
+                if(a == static_cast<T>(0))
+                {
+                    if(b == static_cast<T>(0))
+                    {
+                        ell_val_C[at] = static_cast<T>(0);
+                    }
+                    else
+                    {
+                        ell_val_C[at] = b * ell_val_C[at];
+                    }
+                }
+                else if(b == static_cast<T>(0))
+                {
+                    ell_val_C[at] = a * sum;
+                }
+                else
+                {
+                    ell_val_C[at] = b * ell_val_C[at] + a * sum;
+                }
             }
         }
     }
@@ -6033,7 +6105,25 @@ void rocsparse_host<T, I, J, A, B, C>::cscddmm(rocsparse_operation  transA,
             {
                 sum += x[incx * k] * y[incy * k];
             }
-            csr_val_C[at] = b * csr_val_C[at] + a * sum;
+            if(a == static_cast<T>(0))
+            {
+                if(b == static_cast<T>(0))
+                {
+                    csr_val_C[at] = static_cast<T>(0);
+                }
+                else
+                {
+                    csr_val_C[at] = b * csr_val_C[at];
+                }
+            }
+            else if(b == static_cast<T>(0))
+            {
+                csr_val_C[at] = a * sum;
+            }
+            else
+            {
+                csr_val_C[at] = b * csr_val_C[at] + a * sum;
+            }
         }
     }
 }
