@@ -10495,16 +10495,17 @@ class Solution(collections.abc.Mapping):
     if state["ExtraLatencyForLR"] < 0 and not (state["DirectToVgprA"] or state["DirectToVgprB"]):
       state["ExtraLatencyForLR"] = 0
 
-    # The loop model covers StaticGrid persistent loops: plain and TDM NLL
-    # PrefetchAcrossPersistent for DataParallel and StreamK, plus ReuseAcrossPersistent and
-    # combined PAP + RAP for DataParallel (RAP needs whole tiles, checked below). A StreamK
-    # work unit is a shorter run of the same loop: the scaffold sets its start address and
-    # iteration count. The dynamic work queues, and a cluster that shares loads between
-    # workgroups, have not been validated.
+    # The loop model covers StaticGrid persistent loops (clustered or not): plain and
+    # TDM NLL PrefetchAcrossPersistent for DataParallel and StreamK, plus
+    # ReuseAcrossPersistent and combined PAP + RAP for DataParallel (RAP needs whole
+    # tiles, checked below). A StreamK work unit is a shorter run of the same loop: the
+    # scaffold sets its start address and iteration count. Spatial-cluster multicast
+    # masks, cluster barriers, phantom tiles, and PAP cluster handoffs live in the
+    # scaffold and InsertClusterBarrierPass outside the loop model. Only dynamic work
+    # queues remain unsupported.
     if isPersistent(state) and state.get("UseLoopModel"):
       _unsupported = \
         "a persistent kernel without StaticGrid" if not hasStaticAssignment(state) else \
-        "a persistent kernel with ClusterDim" if clusterEnabled(state["ClusterDim"]) else \
         "PrefetchAcrossPersistent with TDMSplit" \
           if state["PrefetchAcrossPersistent"] and TDMSplit.any_split(state) else \
         "PrefetchAcrossPersistent with SuppressNoLoadLoop" \

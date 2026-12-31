@@ -20,14 +20,14 @@ def _instructions(source):
 @pytest.fixture(scope="module")
 def kernels():
     # HalfPLR x DepthU x ClusterDim x StreamK x UseLoopModel. HalfPLR needs DepthU 64 here
-    # (LoopIters > 1), and the loop model does not take a persistent cluster, so 24 of the 32
-    # forks survive: the same 12 legacy kernels as before the loop-model arm was added, plus 12
-    # that carry GIR marks, 4 of them StreamK. Some of those are shapes whose walk fully degenerates,
+    # (LoopIters > 1), so 28 of the 32 forks survive: the same 12 legacy kernels as before the
+    # loop-model arm was added, plus 16 that carry GIR marks, 8 of them StreamK. Some of those are
+    # shapes whose walk fully degenerates,
     # which used to raise an IndexError the fork loop swallowed, dropping them with no reason given.
     results = emit_kernels_from_config(_CONFIG, limit=32, arch="gfx1250", canonical=False,
                                        expected_fork_count=32)
-    assert len(results) == 24
-    assert sum("<GIR:" in src for _, src, _ in results) == 12
+    assert len(results) == 28
+    assert sum("<GIR:" in src for _, src, _ in results) == 16
     for name, _, error in results:
         assert error == 0, (name, error)
     return results
