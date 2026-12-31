@@ -243,6 +243,7 @@ size_t hardware_t::get_default_num_xcds(architecture_t arch) {
     case architecture_t::gfx1152: return 1;
     case architecture_t::gfx1153: return 1;
     case architecture_t::gfx1250: return 8;
+    case architecture_t::gfx1251: return 8;
     default:
       throw std::runtime_error(
           std::string("No default XCD count for architecture ") +
@@ -329,6 +330,7 @@ bool hardware_t::has_MALL() const {
     case architecture_t::gfx1170:
     case architecture_t::gfx1171:
     case architecture_t::gfx1250:
+    case architecture_t::gfx1251:
     case architecture_t::Count:
       // Count is not a valid architecture, this is to silence compiler warning
       return false;
@@ -352,6 +354,7 @@ bool hardware_t::has_native_TF32() const {
     case architecture_t::gfx1152:
     case architecture_t::gfx1153:
     case architecture_t::gfx1250:
+    case architecture_t::gfx1251:
     case architecture_t::Count:
       // Count is not a valid architecture, this is to silence compiler warning
       return false;

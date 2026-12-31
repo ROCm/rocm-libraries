@@ -390,10 +390,21 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
          (LdsReadSchedule::kPrefetchNextSliceMinRows > 0 &&
           BlockFmhaShape::kM0 >= LdsReadSchedule::kPrefetchNextSliceMinRows));
     // Under a mask the main-loop trips split into unmasked interior ones and masked edge ones
-    // (see run_trip). Without a mask the only edge trip is a partial last tile, which stays a
-    // branch inside the one trip body: a second copy of the trip takes registers.
-    // Without sink tokens, whose tiles lead the key range, every mask here is a band.
-    static constexpr bool kSplitEdgeTrips = !kHasSink && FmhaMask::IsMasking;
+    // (see run_trip). Without sink tokens, whose tiles lead the key range, every mask here is a
+    // band. Without a mask the only edge trip is a partial last tile: the measured family
+    // (d64 bf16 group mode with LSE, 128x64 tiles, unpadded head dims, no bias, dropout,
+    // soft-cap, quantization scale or min seqlen_q skip) splits it off too (the per-trip mask
+    // test and, on the persistent tile, the copies at its join cost more than a second copy of
+    // the trip); the others keep it a branch inside the one trip body, as a second copy of the
+    // trip takes registers (widening the family needs their registers and timings measured).
+    static constexpr bool kSplitUnmaskedEdgeTrip =
+        !FmhaMask::IsMasking && kIsGroupMode && std::is_same_v<QDataType, bf16_t> && kStoreLSE &&
+        kPadSeqLenK && !kPadHeadDimQ && !kPadHeadDimV && kM0 == 128 && kN0 == 64 &&
+        kQKHeaddim == 64 && !kHasDropout && !kHasLogitsSoftCap && !Problem::kSkipMinSeqlenQ &&
+        BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+        QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE;
+    static constexpr bool kSplitEdgeTrips =
+        !kHasSink && (FmhaMask::IsMasking || kSplitUnmaskedEdgeTrip);
     static constexpr bool kKReadsTwoSlicesAhead =
         kPrefetchNextSlice && kPlainSoftmaxTile && TileSchedule::kTwoKSlicesAheadFit;
     static constexpr bool kReadVBeforeSoftmax =
@@ -404,12 +415,12 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                   "qr_tdm_pingpong: the tile is below the rows its slice prefetch names");
     static_assert(LdsReadSchedule::kReadVBeforeSoftmaxMinRows == 0 || kReadVBeforeSoftmax,
                   "qr_tdm_pingpong: V's early read needs the rows it names and two V buffers");
-    // Split-off edge trips (the score mask) read V after the softmax: the mask's indices would
-    // otherwise share the registers of V's early slice and take a wave a SIMD from the tile.
-    // Unsplit trips keep the early read.
+    // Split-off masked edge trips (the score mask) read V after the softmax: the mask's indices
+    // would otherwise share the registers of V's early slice and take a wave a SIMD from the
+    // tile. Unsplit trips and an unmasked tile's last trip keep the early read.
     template <bool kEdgeTrip>
     static constexpr bool kReadVBeforeSoftmaxOn =
-        kReadVBeforeSoftmax && !(kEdgeTrip && kSplitEdgeTrips);
+        kReadVBeforeSoftmax && !(kEdgeTrip && kSplitEdgeTrips && FmhaMask::IsMasking);
     // P goes to PDataType right after the exps, which frees the fp32 P's registers ahead of
     // the PV gemm; the plain tiles with the slice prefetch convert under the PV WMMAs.
     static constexpr bool kEarlyPConvert =
@@ -434,21 +445,24 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static_assert(!kIsSoftmax || kBlockPerCu * Layout::kArenaBytes <= detail::kQrTdmCuLdsBytes,
                   "qr_tdm_pingpong: the resident blocks' arenas fit a CU's LDS");
     // The persistent option's grid, in workgroups, on a device of num_cus CUs: a workgroup a
-    // slot (kBlockPerCu a CU) in one round, the batches split evenly between the slots
-    // (FmhaFwdKernel::run_persistent_). Jagged batches past Policy::kRoundsMinKeys keys a
-    // batch take Policy::kRounds rounds unless uniform_lengths. A multiple of the heads.
-    CK_TILE_HOST static constexpr index_t PersistentGridSize(index_t num_cus,
-                                                             index_t num_batch,
-                                                             index_t num_head,
-                                                             index_t keys_per_batch,
-                                                             bool uniform_lengths)
+    // slot (kBlockPerCu a CU) in one round, the batches split between the slots by count (see
+    // FmhaFwdKernel::run_persistent_, which may split jagged ones by cost under
+    // PersistentBalance). A multiple of the heads.
+    CK_TILE_HOST static constexpr index_t
+    PersistentGridSize(index_t num_cus, index_t num_batch, index_t num_head)
     {
         static_assert(kPersistent,
                       "qr_tdm_pingpong: PersistentGridSize takes the persistent policy");
-        const index_t rounds =
-            keys_per_batch > Policy::kRoundsMinKeys && !uniform_lengths ? Policy::kRounds : 1;
-        const index_t slots = num_cus * kBlockPerCu * rounds;
+        const index_t slots = num_cus * kBlockPerCu;
         return num_head * min(num_batch, max(slots / num_head, index_t{1}));
+    }
+    // Whether the persistent option's runs may take batches of about equal cost
+    // (FmhaFwdKernel::run_persistent_): jagged batches, past Policy::kBalanceMinKeys keys a batch
+    // without the uniform_lengths hint.
+    CK_TILE_HOST static constexpr bool PersistentBalance(index_t keys_per_batch,
+                                                         bool uniform_lengths)
+    {
+        return keys_per_batch > Policy::kBalanceMinKeys && !uniform_lengths;
     }
     static_assert(!kPersistent || (kIsSoftmax && !FmhaMask::IsMasking && kDoubleV),
                   "qr_tdm_pingpong: the persistent option takes the unmasked double-V tile");
@@ -702,9 +716,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     }
 
     // load_tile_tdm with a 64-bit instruction directly behind the tensor load. A context
-    // save landing behind a tensor load that a 32-bit instruction follows leaves the wave
-    // unable to resume. The sched_barriers keep the scheduler from moving another
-    // instruction between the two.
+    // save landing behind a tensor load needs a v_nop there that the trap handler recognizes;
+    // with another 32-bit instruction behind, the wave cannot resume. Compilers with
+    // llvm/llvm-project#246001 place that v_nop behind every tensor load of every pipeline,
+    // ahead of the instruction here. With an older compiler this guard makes the hazard rarer
+    // and does not remove it: the sched_barriers keep the scheduler from moving another
+    // instruction between the two, but not the register allocator, whose copies can still
+    // land there.
     template <typename TDMConfig_, typename LdsTileWindow_, typename TileWindow_>
     CK_TILE_DEVICE static void IssueTileTdm(const TDMConfig_& tdm_config,
                                             LdsTileWindow_& lds_tile,
@@ -723,6 +741,18 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             return sink_v * scale_s * C_LOG2E;
         else
             return sink_v * C_LOG2E;
+    }
+
+    // The scale the exponents take. A scale of 0 (a zero descale, or a product of descales
+    // that underflows) makes every score 0, but 0 times a masked score or the initial row max
+    // (-inf) would be NaN: the smallest normal number keeps those -inf and the scores at 0.
+    // Scores that carry the scale (kScaledScores) are never multiplied by it in the exponent.
+    CK_TILE_DEVICE static float ExponentScale(float scale_s)
+    {
+        if constexpr(kScaledScores)
+            return scale_s;
+        else
+            return max(scale_s, numeric<float>::min());
     }
 
     // Initial row max: the scores' alone (a sink logit joins the row sums after the main
@@ -1749,6 +1779,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                           kM0 == BiasDramBlockWindowTmp{}.get_window_lengths()[I0] &&
                           kN0 == BiasDramBlockWindowTmp{}.get_window_lengths()[I1],
                       "wrong!");
+        scale_s = ExponentScale(scale_s);
+
         // Block GEMM
         constexpr auto gemm_0 = Policy::template GetQKBlockGemm<Problem>();
         constexpr auto gemm_1 = Policy::template GetPVBlockGemm<Problem>();
@@ -1844,8 +1876,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                              {0, 0},
                              Policy::template MakeQRegTileDistribution<Problem>());
 
+        // The LDS may hold queued writes of the workgroup that had it before: they must be in
+        // the LDS banks ahead of the wave's first transfer (see lds_flush). RunItems does it
+        // for the carried transfers.
         if constexpr(!Carry::kEnabled)
+        {
+            lds_flush(smem_arena);
             IssueTileTdm(tdm_config_q, q_lds_store_window, q_dram_window);
+        }
 
         // K tile in LDS
         // For sink: kv_load_start is 0 when there are sink tokens (we start
@@ -2282,7 +2320,23 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             SetGemmPriority<false, kEdgeTrip, TripPhase::PvGemm>();
         };
 
-        if constexpr(kSplitEdgeTrips)
+        if constexpr(kSplitEdgeTrips && !FmhaMask::IsMasking)
+        {
+            // Without a mask only the last trip can cross seqlen_k: the others run unmasked, the
+            // last one masked. Ranges of one or two trips keep the one masked loop (the split
+            // gains nothing there and measured slower).
+            if(num_total_loop <= 2)
+                for(; i_total_loops < num_total_loop; ++i_total_loops)
+                    run_trip(bool_constant<true>{});
+            for(; i_total_loops < num_total_loop - 1; ++i_total_loops)
+                run_trip(bool_constant<false>{});
+            if(i_total_loops < num_total_loop)
+            {
+                run_trip(bool_constant<true>{});
+                ++i_total_loops;
+            }
+        }
+        else if constexpr(kSplitEdgeTrips)
         {
             // A band mask leaves the masked tiles at the two ends of a block's key range: the
             // leading ones (a window's left edge), the trailing ones (the diagonal, a window's
@@ -2411,17 +2465,27 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         char* const arena = static_cast<char*>(smem_arena);
         void* const o_lds = arena + Layout::kOOffset;
 
-        const auto seqlen_k_of = [&](index_t item) { return item_views(item).at(number<1>{}); };
+        scale_s = ExponentScale(scale_s);
 
-        // items without keys: O 0, LSE -inf (log of an empty sum)
-        bool any_keys = false;
+        const auto has_rows = [&](index_t item) { return item_views(item).at(number<0>{}) > 0; };
+        // the items to run: with query rows and keys
+        const auto runs = [&](index_t item) {
+            return has_rows(item) && item_views(item).at(number<1>{}) > 0;
+        };
+
+        // Items without keys: O 0, LSE -inf (log of an empty sum). An item without query rows
+        // stores nothing: its O and LSE views have no rows, and their buffer range, taken from
+        // the row count, would not bound a store.
+        bool any_runs = false;
         for(index_t item = 0; item < num_items; ++item)
         {
-            if(seqlen_k_of(item) > 0)
+            if(runs(item))
             {
-                any_keys = true;
+                any_runs = true;
                 continue;
             }
+            if(!has_rows(item))
+                continue;
             auto views = item_views(item);
             StoreZeroOTile<OAccTile>(views.at(number<5>{}));
             if constexpr(kStoreLSE)
@@ -2433,14 +2497,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 StoreLse(views.at(number<6>{}), m, l, scale_s);
             }
         }
-        if(!any_keys)
+        if(!any_runs)
             return;
-        // the next item with keys after `item`, num_items past the last
+        // the next item to run after `item`, num_items past the last
         const auto next_item = [&](index_t item) {
             do
             {
                 ++item;
-            } while(item < num_items && seqlen_k_of(item) <= 0);
+            } while(item < num_items && !runs(item));
             return min(item, num_items);
         };
 
@@ -2503,9 +2567,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             }
         };
 
-        // the first item's transfers, into K and V buffer 0
-        index_t item = seqlen_k_of(0) > 0 ? 0 : next_item(0);
+        // the first item's transfers, into K and V buffer 0, behind the LDS writes still queued
+        // (see operator())
+        index_t item = runs(0) ? 0 : next_item(0);
         next         = item;
+        lds_flush(smem_arena);
         issue_q();
         issue_k(reinterpret_cast<KDataType*>(arena + Layout::kK0Offset));
         issue_v(reinterpret_cast<VDataType*>(arena + Layout::kV0Offset));

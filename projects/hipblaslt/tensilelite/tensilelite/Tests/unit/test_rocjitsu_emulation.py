@@ -14,9 +14,11 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import warnings
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 EMULATION = Path(__file__).parents[1] / "emulation"
 
@@ -404,10 +406,23 @@ def test_emulation_setup(tmp_path, rocm):
     assert prefix == [str(rocm / "bin" / "rocjitsu"), "--config", run_config, "--"]
     assert run_env["CU"] == "256"
     assert (run_env["PYTEST_NUM_WORKERS"], run_env["OMP_THREAD_LIMIT"]) == ("16", "6")
-    assert run_env["PYTEST_TEST_TIMEOUT"] == "7200"
+    assert run_env["PYTEST_TEST_TIMEOUT"] == "3000"
     assert run_env["PYTHONPATH"] == f"{EMULATION.resolve()}{os.pathsep}/keep"
     runtime = Path(run_env["ROCJITSU_RUNTIME_DIR"])
     assert runtime.is_dir() and runtime.stat().st_mode & 0o777 == 0o700
+
+
+@linux_only
+def test_emulation_setup_engine_threads(tmp_path, rocm):
+    env = {"ROCM_PATH": str(rocm), "AMDGPU_TARGETS": "gfx1250", "ROCJITSU_ENGINE_THREADS": "8"}
+    launcher.emulation_setup(env, 96, tmp_path)
+    assert json.loads((tmp_path / "rocjitsu-config.json").read_text())["num_threads"] == 8
+
+
+@pytest.mark.parametrize("value", ["0", "two", "-1"])
+def test_engine_threads_must_be_a_positive_integer(value):
+    with pytest.raises(SystemExit, match="ROCJITSU_ENGINE_THREADS"):
+        launcher.engine_threads({"ROCJITSU_ENGINE_THREADS": value})
 
 
 @linux_only
@@ -436,27 +451,62 @@ def test_main_requires_a_command():
         launcher.main([], {})
 
 
-def test_durations_cover_rocjitsu_slow_configs():
+def stale_duration_keys(durations, root=EMULATION.parents[2]):
+    """Recorded configs that no longer exist under `root` (keys are relative to projects/hipblaslt/tensilelite).
+
+    A stale entry appears when a pull request that edits the durations file merges after one
+    that deletes or renames a config, so failing on it would break everyone else's runs. It
+    does not change which shard a test runs in (shard_items averages only the collected
+    tests), but the longest recorded time, stale or not, is what an unrecorded test counts as
+    when longest_paired_with_shortest orders a shard. The tests below report stale entries
+    for removal, as logic/run.py reports a stale known-bugs entry.
+    """
+    return {key for key in durations if not (root / key.removeprefix("test_config[").rstrip("]")).exists()}
+
+
+def test_durations_cover_rocjitsu_full_configs():
     durations = json.loads(plugin.DEFAULT_DURATIONS.read_text())
     common = EMULATION.parent / "common"
-    slow = [p for p in common.rglob("*.yaml") if "rocjitsu_slow" in p.read_text()]
+    slow = [p for p in common.rglob("*.yaml") if "rocjitsu_full" in p.read_text()]
     assert slow  # the assertions below tie the marked set to the recorded durations
-    # The marker means "over the per-test limit under rocjitsu" (pytest.ini).
-    limit = launcher.DEFAULT_TEST_TIMEOUT
     for path in slow:
         key = f"test_config[tensilelite/Tests/common/{path.relative_to(common).as_posix()}]"
-        assert durations[key] > limit, key
-    # And every recorded config over the limit is marked.
+        if key not in durations:
+            # A marked config renamed elsewhere keeps its marker but loses its entry.
+            warnings.warn(f"{key} is marked rocjitsu_full but has no recorded duration; re-record it")
+            continue
+        assert durations[key] > launcher.SLOW_CONFIG_THRESHOLD, key
+    # And every recorded config over 45 min that still exists is marked.
     marked = {f"test_config[tensilelite/Tests/common/{p.relative_to(common).as_posix()}]" for p in slow}
-    assert {key for key, seconds in durations.items() if seconds > limit} <= marked
+    recorded_slow = {key for key, seconds in durations.items() if seconds > launcher.SLOW_CONFIG_THRESHOLD}
+    assert recorded_slow - stale_duration_keys(durations) <= marked
 
 
-def test_durations_name_existing_configs():
-    """A renamed or deleted config would otherwise turn silently into "unrecorded"."""
-    durations = json.loads(plugin.DEFAULT_DURATIONS.read_text())
-    root = EMULATION.parents[2]  # keys are relative to projects/hipblaslt/tensilelite
-    missing = [key for key in durations if not (root / key.removeprefix("test_config[").rstrip("]")).exists()]
-    assert not missing
+def test_rocjitsu_full_differs_from_rocjitsu_standard_only_by_the_slow_marker():
+    """Nothing runs rocjitsu-full yet, so keep it from drifting away from the suite that does."""
+    categories = yaml.safe_load((EMULATION.parents[2] / "test_categories.yaml").read_text())["test_categories"]
+    standard, full = dict(categories["rocjitsu-standard"]), dict(categories["rocjitsu-full"])
+    assert standard.pop("exclude_markers") == ["rocjitsu_full"]
+    assert "exclude_markers" not in full
+    for name in ("description", "labels"):
+        standard.pop(name), full.pop(name)
+    assert standard == full
+
+
+def test_durations_report_deleted_configs():
+    """Report recorded configs that no longer exist, without failing (see stale_duration_keys)."""
+    stale = stale_duration_keys(json.loads(plugin.DEFAULT_DURATIONS.read_text()))
+    if stale:
+        warnings.warn(f"{plugin.DEFAULT_DURATIONS.name} names deleted configs; remove them: {sorted(stale)}")
+
+
+def test_stale_duration_keys_finds_deleted_configs(tmp_path):
+    existing = tmp_path / "tensilelite/Tests/common/gemm/kept.yaml"
+    existing.parent.mkdir(parents=True)
+    existing.touch()
+    kept = "test_config[tensilelite/Tests/common/gemm/kept.yaml]"
+    deleted = "test_config[tensilelite/Tests/common/gemm/deleted.yaml]"
+    assert stale_duration_keys({kept: 1, deleted: 2}, root=tmp_path) == {deleted}
 
 
 @linux_only

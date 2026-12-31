@@ -132,10 +132,9 @@ For FP8 and MX the generated API tries its instances ahead of
   tile does not take the call: calls with an elementwise bias; head dims below
   the bucket's (such as d96 in the d128 bucket and d160 in the d256 one, where
   the build generates no d96 / d160 bucket) and a sink logit (`sink_ptr`)
-  without sink tokens, in the d256 bucket both under a mask only; and unmasked
-  calls and causal ones without a window whose grid fills the CUs with 128-row
-  query blocks, at d256 and, in batch mode with per-tensor or per-head scales,
-  at d128 and d64 (the rows, keys and grids of
+  without sink tokens, in the d256 bucket both under a mask only; and d256's
+  unmasked calls and causal ones without a window whose grid fills the CUs with
+  128-row query blocks (the rows, keys and grids of
   `GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID`);
 - MX at d192/128 on the query rows and grids
   `gfx125_qr_tdm_pingpong_fp8_prefill` names for the MX 64-row and 128-row
@@ -181,15 +180,17 @@ in `codegen/ops/fmha_fwd.py` holds the range of each head dim, from which
 range `qr_tdm_sched` also takes the calls of `GFX125_QR_TDM_SCHED_CALLS`: group
 mode under the unrestricted causal mask (no left window, right window 0; at D64
 one sequence or long queries), at D64 batch mode's long causal queries on small
-grids, and at D192 group mode's calls of the 64-row tiles, group mode without a
-mask on few (batch, K/V head) pairs a CU, and the masked calls of the
-128-by-128 tile. The constant holds the conditions and the bounds.
-`qr_tdm_pingpong` takes the other calls.
+grids and, without a mask, many keys a query row on small grids, and at D192
+group mode's calls of the 64-row tiles, group mode without a mask on few (batch,
+K/V head) pairs a CU, the masked calls of the 128-by-128 tile, and long keys
+(under a mask, only with several times as many keys as query rows). The constant
+holds the conditions and the bounds. `qr_tdm_pingpong` takes the other calls.
 
-At D128 `qr_tdm_pingpong` takes narrow windows in both modes and, in batch
-mode, the calls of the 64-by-128 tile above, short prefill, and masked GQA in
-head clusters; `gfx125_qr_tdm_pingpong_prefill_range` in
-`codegen/ops/fmha_fwd.py` holds the conditions and the bounds. `qr_tdm_sched`
+At D128 `qr_tdm_pingpong` takes narrow windows in both modes (in batch mode the
+wider of them up to a number of keys a CU) and, in batch mode, the calls of the
+64-by-128 tile above, short prefill, and causal GQA in head clusters on short
+queries and grids of several blocks a CU; `gfx125_qr_tdm_pingpong_prefill_range`
+in `codegen/ops/fmha_fwd.py` holds the conditions and the bounds. `qr_tdm_sched`
 takes the rest of the D128 prefill. Calls outside the generated scope (fewer
 than 128 query rows, bias, dropout, soft cap, sink, group-mode skip, d128 with
 an O layout the async O store cannot address, other head dims) run
@@ -239,8 +240,8 @@ query rows on `no_mask` (including zero-initialized `window_size_left >= 0`) or
 unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries an
 8-wave 256-by-128 tile (`GFX125_D128_SCHED_M256_N128_CONSTRAINT`, 3-slot
 210 KiB LDS ring with 1-barrier `PV(u-1)+QK(u)` execution -- unified one-sided
-`PhaseBarrier` + 3-step constant-slot unrolling on unmasked BF16 / no-LSE FP16
-and split anti-phase `LO/HI` loops on masked / LSE-storing FP16 -- split `LO->K`
+`PhaseBarrier` + 3-step constant-slot unrolling without a mask and split
+anti-phase `LO/HI` loops under one -- split `LO->K`
 / `HI->V` 4-wave TDM prefetches, depth-3 WMMA source keep-alive,
 immediate-offset `pv_k0` reuse across masked and unified unmasked `PV->QK`
 stages, and KV-stream-major workgroup mapping) on

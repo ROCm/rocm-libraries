@@ -25,7 +25,8 @@
  *
  * A workspace too small for the scratch lets the segment kernel write past it, and the reduce
  * read whatever follows; neither faults. The launch itself needs a real archive and a gfx950;
- * the grids and the bytes launch() copies are pinned by TestGfx950AttentionUnified3DGeometry.
+ * the grids and the reference image the fill sections must reproduce are pinned by
+ * TestGfx950AttentionUnified3DGeometry.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {

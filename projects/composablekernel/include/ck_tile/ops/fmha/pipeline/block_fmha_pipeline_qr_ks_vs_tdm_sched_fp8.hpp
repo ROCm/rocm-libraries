@@ -116,6 +116,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     // Merged PERHEAD/BLOCKSCALE rows fold their own head's q descale into the softmax scale.
     static constexpr bool kRowScale =
         kMergeHeads && (QScaleEnum == BlockAttentionQuantScaleEnum::PERHEAD || kBlockScale);
+    static constexpr float kMinScale = detail::kFmhaFp8MinScale;
     // Quantized modes cast P to fp8 against this fixed scale and undo it in the epilogue.
     static constexpr float kPScale = 256.0f;
     // Normalize O by the row sum of the fp8 P gemm_1 consumed, so a common rounding gain cancels.
@@ -406,9 +407,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         const index_t g       = min(row / merged.seqlen_q, merged.num_groups - 1);
         const float q_descale = merged.q_descale_ptr[g * merged.q_descale_head_stride];
         if constexpr(kBlockScale)
-            return merged.scale_s * q_descale;
+            return max(merged.scale_s * q_descale, kMinScale);
         else
-            return merged.scale_s * q_descale * merged.k_descale;
+            return max(merged.scale_s * q_descale * merged.k_descale, kMinScale);
     }
 
     // Sink logit of a merged row's head, in the units of the unmerged per-head sink_v * scale_s.
@@ -1300,7 +1301,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         // IssueMxScalesToLds issues raw async loads without an asyncmark, so s_wait_asynccnt
         // (a wait_asyncmark when the compiler has it) would not wait for them: use the counter.
         if constexpr(kMx)
-            __builtin_amdgcn_s_wait_asynccnt(0);
+        {
+            s_wait_asynccnt_hw<0>();
+        }
         s_wait_tensorcnt_barrier<kTdmIssuedAfterK0, 0>();
         if constexpr(kMx)
         {
@@ -1983,10 +1986,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     const auto col_scale = [&]() {
                         if constexpr(kKDescaleInSoftmax)
                         {
-                            // Floor: out-of-range blocks read 0, and -inf * 0 is NaN.
+                            // Out-of-range blocks read 0, which the floor lifts too.
                             KVDescales scales;
                             static_for<0, kKVScaleGroups, 1>{}(
-                                [&](auto g) { scales(g) = max(k_descales[g], 0x1p-60f); });
+                                [&](auto g) { scales(g) = max(k_descales[g], kMinScale); });
                             return scales;
                         }
                         else
@@ -2030,7 +2033,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     [&]() {
                         // Fixed boundary: the next K TDM transfer follows softmax.
                         if constexpr(kMx) // raw async scale loads, as above
-                            __builtin_amdgcn_s_wait_asynccnt(0);
+                            s_wait_asynccnt_hw<0>();
                         block_sync_lds<v_lds_insts>();
                         if constexpr(kMx)
                         {

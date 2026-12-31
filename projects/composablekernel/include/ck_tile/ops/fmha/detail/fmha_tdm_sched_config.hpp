@@ -17,6 +17,12 @@ namespace detail {
 inline constexpr float kFmhaTdmLog2e    = log2e_v<float>;
 inline constexpr float kFmhaTdmInvLog2e = static_cast<float>(1.0 / C_LOG2E);
 
+// Floor of the scales of fp8 scores in the softmax. A scale of 0 (a zero descale, a product of
+// descales that underflows) times a masked score or the initial row max (-inf) would be NaN, and
+// so would a sink logit divided by it. At this floor a product of fp8 Q and K still leaves the
+// exponent at 0, the product of two floors is a normal number, and sink logits do not overflow.
+inline constexpr float kFmhaFp8MinScale = 0x1p-60f;
+
 template <typename Geometry, typename Tails, index_t... Stages>
 CK_TILE_HOST_DEVICE constexpr bool fmha_tdm_sched_valid_qk_tails(sequence<Stages...>)
 {

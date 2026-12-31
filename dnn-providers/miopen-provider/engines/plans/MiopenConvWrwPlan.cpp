@@ -205,9 +205,6 @@ void ConvWrwPlan::execute(const HipdnnMiopenHandle& handle,
                                    << ", workspace_size=" << perfResults[0].memory);
 
             _algorithm = perfResults[0].bwd_weights_algo;
-            // Update workspace size with the actual requirement from the selected algorithm.
-            // This may differ from the initial estimate.
-            _workspaceSize = perfResults[0].memory;
         }
     }
 

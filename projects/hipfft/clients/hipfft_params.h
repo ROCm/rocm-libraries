@@ -200,6 +200,7 @@ public:
         free();
     };
 
+    // frees the plan; the Xt descriptors (test data) live as long as this object
     void free()
     {
         if(plan != INVALID_HIPFFT_PLAN_HANDLE)
@@ -207,8 +208,6 @@ public:
             hipfftDestroy(plan);
             plan = INVALID_HIPFFT_PLAN_HANDLE;
         }
-        xt_input.free();
-        xt_output.free();
     }
 
     // reports the *minimal* VRAM footprints required by hipFFT to execute the
@@ -498,7 +497,7 @@ public:
     // cheap check for single-process multi-device parameters (params must be validated)
     bool is_single_process_multi_device() const
     {
-        return mp_lib == fft_mp_lib_none && (!ifields.empty() || !ofields.empty());
+        return mp_lib == fft_mp_lib_none && uses_fields();
     }
 
     // devices used by the hipFFT plan, in that order
@@ -610,7 +609,7 @@ public:
                 }
             }
         }
-        else if(!ifields.empty() || !ofields.empty())
+        else if(uses_fields())
         {
             // count bricks per rank
             std::map<int, size_t> rank_ibrick_count;
@@ -873,27 +872,14 @@ public:
         return compute_idist() == idist && compute_odist() == odist;
     }
 
-    // call the hipFFT APIs to distribute data to multiple GPUs
-    void multi_gpu_prepare(const std::vector<hostbuf>& /* unused */,
-                           const std::vector<gpubuf>& ibuffer,
-                           std::vector<void*>&        pibuffer,
-                           std::vector<void*>&        pobuffer) override
+    // allocate the Xt descriptors, whose data pointers are the buffers of the fields' bricks
+    void alloc_brick_buffers(std::vector<void*>& ibrick_ptrs,
+                             std::vector<void*>& obrick_ptrs) override
     {
         if(!is_single_process_multi_device())
-            return;
+            throw std::logic_error("hipfft_params::alloc_brick_buffers requires single-process "
+                                   "multi-device params");
 
-        // input data is on the device - copy it back to the host so
-        // hipfftXtMemcpy can deal with it
-        hostbuf input_host;
-        input_host.alloc(ibuffer.front().size());
-        const auto hip_ret = hipMemcpy(input_host.data(),
-                                       ibuffer.front().data(),
-                                       ibuffer.front().size(),
-                                       hipMemcpyDeviceToHost);
-        if(hip_ret != hipSuccess)
-            throw hip_runtime_error("copy back to host failed", hip_ret);
-
-        // allocate data on the multiple GPUs
         for(auto io : {fft_io::fft_io_in, fft_io::fft_io_out})
         {
             if(placement == fft_placement_inplace && io == fft_io::fft_io_out)
@@ -906,59 +892,20 @@ public:
                 throw std::runtime_error("hipfftXtMalloc failed for " + fft_enum_to_string(io)
                                          + " descriptor");
         }
-        if(hipfftXtMemcpy(plan, xt_input, input_host.data(), HIPFFT_COPY_HOST_TO_DEVICE)
-           != HIPFFT_SUCCESS)
-            throw std::runtime_error("hipfftXtMemcpy failed");
         for(auto io : {fft_io::fft_io_in, fft_io::fft_io_out})
         {
-            auto&       pbuffer = (io == fft_io::fft_io_in) ? pibuffer : pobuffer;
-            const auto& xt_desc = (io == fft_io::fft_io_in) ? *xt_input : *xt_output;
-            pbuffer.clear();
-            std::copy_n(
-                xt_desc.descriptor->data, xt_desc.descriptor->nGPUs, std::back_inserter(pbuffer));
+            auto&       brick_ptrs = (io == fft_io::fft_io_in) ? ibrick_ptrs : obrick_ptrs;
+            const auto& xt_desc    = (io == fft_io::fft_io_in) ? *xt_input : *xt_output;
+            brick_ptrs.assign(xt_desc.descriptor->data,
+                              xt_desc.descriptor->data + xt_desc.descriptor->nGPUs);
         }
     }
 
-    // call the hipFFT APIs to gather the data back from the multiple GPUs
-    void multi_gpu_finalize(std::vector<hostbuf>& gathered_results_host,
-                            std::vector<gpubuf>&  obuffer,
-                            std::vector<void*>&   pobuffer) override
+    void cross_swap_brick_buffers(fft_params& other) override
     {
-        if(!is_single_process_multi_device())
-            return;
-        if(gathered_results_host.empty())
-            throw std::invalid_argument(
-                "hipfft_params::multi_gpu_finalize: given host-residing buffer does not exist.");
-        if(otype == fft_array_type_complex_planar || otype == fft_array_type_hermitian_planar)
-            throw std::logic_error("hipfft_params::multi_gpu_finalize: planar output data "
-                                   "considered by current object.");
-        auto&      output_host  = gathered_results_host.front();
-        const auto req_min_size = obuffer_sizes()[0];
-        if(output_host.size() < req_min_size)
-        {
-            std::ostringstream excpt_info;
-            excpt_info << "hipfft_params::multi_gpu_finalize: given host-residing buffer is too "
-                          "small for gathering the multi-device transform results.\n"
-                       << "Buffer size is " << output_host.size() << ", required min size is "
-                       << req_min_size << ".";
-            throw std::invalid_argument(excpt_info.str());
-        }
-
-        if(hipfftXtMemcpy(plan, output_host.data(), xt_output, HIPFFT_COPY_DEVICE_TO_HOST)
-           != HIPFFT_SUCCESS)
-            throw std::runtime_error("hipfftXtMemcpy failed");
-
-        // also leave the result on device, in obuffer (now pointed to by pobuffer), so it can be
-        // reused as a single-device input (e.g., by a round-trip inverse)
-        const auto hipret = hipMemcpy(obuffer.front().data(),
-                                      output_host.data(),
-                                      std::min(obuffer.front().size(), output_host.size()),
-                                      hipMemcpyHostToDevice);
-        if(hipret != hipSuccess)
-            throw hip_runtime_error("finalizing hipMemcpy failed", hipret);
-
-        pobuffer.clear();
-        pobuffer.push_back(obuffer.front().data());
+        auto& other_hipfft = dynamic_cast<hipfft_params&>(other);
+        std::swap(xt_input, other_hipfft.xt_output);
+        std::swap(xt_output, other_hipfft.xt_input);
     }
 
 private:

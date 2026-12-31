@@ -283,8 +283,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         // Keep both V (SRC0) and P (SRC1) slices of recent WMMAs alive across adjacent LDS reads
         // so register reuse does not trigger s_wait_alu va_vdst(0) WAR drains.
         constexpr index_t kKeepDepth = Policy::template GetWmmaSourceKeepDepth<Problem>();
-        constexpr index_t kPvW       = Schedule::kPvWmmasPerStage;
-        constexpr index_t kHalfW     = kPvW / BlockGemm::MIterPerWarp;
+        constexpr bool kKeepA    = kKeepDepth >= 1 && Policy::template KeepsPvOperandA<Problem>();
+        constexpr index_t kPvW   = Schedule::kPvWmmasPerStage;
+        constexpr index_t kHalfW = kPvW / BlockGemm::MIterPerWarp;
         [[maybe_unused]] BWarpTensor pv_keep_b;
         [[maybe_unused]] BWarpTensor pv_keep_b2;
         [[maybe_unused]] BWarpTensor pv_keep_b3;
@@ -301,7 +302,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 Policy::KeepFragmentAlive(pv_keep_b3.get_thread_buffer());
             if constexpr(kKeepDepth >= 4 && ordinal > 3)
                 Policy::KeepFragmentAlive(pv_keep_b4.get_thread_buffer());
-            if constexpr(kKeepDepth >= 1 && BlockGemm::MIterPerWarp > 1 && ordinal >= kHalfW &&
+            if constexpr(kKeepA && BlockGemm::MIterPerWarp > 1 && ordinal >= kHalfW &&
                          ordinal < kHalfW + kKeepDepth)
                 Policy::KeepFragmentAlive(pv_keep_a0.get_thread_buffer());
             constexpr index_t d_msb       = ordinal / Policy::OutputFragments::kNumN;
@@ -333,9 +334,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             if constexpr(kKeepDepth >= 2 && ordinal > 0)
                 pv_keep_b2 = pv_keep_b;
             pv_keep_b = b_warp_tensor;
-            if constexpr(kKeepDepth >= 1 && BlockGemm::MIterPerWarp > 1 && ordinal == kHalfW - 1)
+            if constexpr(kKeepA && BlockGemm::MIterPerWarp > 1 && ordinal == kHalfW - 1)
                 pv_keep_a0 = a_warp_tensor;
-            if constexpr(kKeepDepth >= 1 && ordinal == kPvW - 1)
+            if constexpr(kKeepA && ordinal == kPvW - 1)
                 pv_keep_a1 = a_warp_tensor;
         };
 
@@ -349,7 +350,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             Policy::KeepFragmentAlive(pv_keep_b3.get_thread_buffer());
         if constexpr(kKeepDepth >= 4 && kPvW > 3)
             Policy::KeepFragmentAlive(pv_keep_b4.get_thread_buffer());
-        if constexpr(kKeepDepth >= 1)
+        if constexpr(kKeepA)
             Policy::KeepFragmentAlive(pv_keep_a1.get_thread_buffer());
     }
 
@@ -1297,9 +1298,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     // 8-wave M256xN128 3-slot LDS 1-barrier pipeline (LO waves 0..3 / HI waves 4..7).
     // Pairs PV(u-1) + QK(u) (128 WMMAs, priority 2) against the peer half's Softmax (~800
     // VALU/TRANS cycles, priority 0) across one hardware barrier per 128-column KV tile over a
-    // shared 3-slot K+V LDS ring: unmasked BF16 and no-LSE FP16 run a unified one-sided
-    // PhaseBarrier + 3-step constant-slot unrolled loop (UseM256UnifiedUnroll3), while masked
-    // and LSE-storing FP16 variants run split anti-phase LO/HI loops.
+    // shared 3-slot K+V LDS ring: unmasked variants run a unified one-sided PhaseBarrier + 3-step
+    // constant-slot unrolled loop (UseM256UnifiedUnroll3), masked ones split anti-phase LO/HI
+    // loops.
     template <typename QDramBlockWindowTmp,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
@@ -1354,8 +1355,15 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         clear_tile(l);
 
         const auto q_origin = q_dram_block_window_tmp.get_window_origin();
-        const auto [k_start, k_end] =
+        const auto [k_start_raw, k_end_raw] =
             mask.GetTileRangeAlongX(q_origin.at(I0), number<kM0>{}, number<kN0>{});
+        // Pin workgroup-uniform loop bounds and LDS slot offsets once in the prologue so LLVM's
+        // UniformityAnalysis proves every "+s" inline-asm operand in k_ptr_at / v_ptr_at /
+        // mask_score_tile is wave-uniform even when run_m256_3slot is compiled out-of-line
+        // (without -mllvm -amdgpu-function-calls=false) or at lower optimization levels, without
+        // placing convergent readfirstlane intrinsics inside the hot mainloop.
+        const index_t k_start               = amd_wave_read_first_lane(k_start_raw);
+        const index_t k_end                 = amd_wave_read_first_lane(k_end_raw);
         const index_t physical_seqlen_k_end = k_end;
         const index_t num_total_loop        = integer_divide_ceil(k_end - k_start, kN0);
 
@@ -1393,26 +1401,30 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         assert(((reinterpret_cast<uintptr_t>(smem_ptrk0) | reinterpret_cast<uintptr_t>(smem_ptrk1) |
                  reinterpret_cast<uintptr_t>(smem_ptrk2)) &
                 (Policy::kKVectorByteAlignment - 1u)) == 0u);
-        VDataType* v_slots[3]         = {static_cast<VDataType* __restrict__>(smem_ptrv0),
-                                         static_cast<VDataType* __restrict__>(smem_ptrv1),
-                                         static_cast<VDataType* __restrict__>(smem_ptrv2)};
-        char* const smem_base         = static_cast<char*>(smem_ptrk0);
+        VDataType* v_slots[3]    = {static_cast<VDataType* __restrict__>(smem_ptrv0),
+                                    static_cast<VDataType* __restrict__>(smem_ptrv1),
+                                    static_cast<VDataType* __restrict__>(smem_ptrv2)};
+        char* const smem_base    = static_cast<char*>(smem_ptrk0);
+        auto uniform_smem_offset = [smem_base](const void* ptr) -> uint32_t {
+            return amd_wave_read_first_lane(
+                static_cast<uint32_t>(static_cast<const char*>(ptr) - smem_base));
+        };
         const uint32_t k_slot_offs[3] = {
-            0u,
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrk1) - smem_base),
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrk2) - smem_base)};
-        const uint32_t v_slot_offs[3] = {
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrv0) - smem_base),
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrv1) - smem_base),
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrv2) - smem_base)};
+            0u, uniform_smem_offset(smem_ptrk1), uniform_smem_offset(smem_ptrk2)};
+        const uint32_t v_slot_offs[3] = {uniform_smem_offset(smem_ptrv0),
+                                         uniform_smem_offset(smem_ptrv1),
+                                         uniform_smem_offset(smem_ptrv2)};
+        // Optimization-only "+s" barriers keep uniform offsets in SGPRs across LICM/CSE/ISel.
+        // Gate on __OPTIMIZE__ because -O0 spills locals through per-lane addrspace(5) allocas,
+        // whose reloads are unconditionally divergent in AMDGPU UniformityAnalysis.
         auto k_ptr_at = [&](uint32_t byte_off) {
-#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
             asm volatile("" : "+s"(byte_off));
 #endif
             return reinterpret_cast<KDataType*>(smem_base + byte_off);
         };
         auto v_ptr_at = [&](uint32_t byte_off) {
-#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
             asm volatile("" : "+s"(byte_off));
 #endif
             return reinterpret_cast<VDataType*>(smem_base + byte_off);
@@ -1549,7 +1561,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             {
                 ignore              = is_last_tile;
                 uint32_t k_col0_u32 = static_cast<uint32_t>(k_col0);
-#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
                 // Pin k_col0 in an SGPR so LLVM LICM cannot hoist per-column VGPR expressions
                 // across the 128-WMMA PV+QK mainloop body.
                 asm volatile("" : "+s"(k_col0_u32));
@@ -1567,7 +1579,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             else if constexpr(kHasUnevenSplits || kPadSeqLenK)
             {
                 uint32_t k_col0_u32 = static_cast<uint32_t>(k_col0);
-#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
                 asm volatile("" : "+s"(k_col0_u32));
 #endif
                 const index_t opaque_k_col0 = static_cast<index_t>(k_col0_u32);
@@ -1622,8 +1634,10 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             auto p_out = MakePForGemm1<decltype(gemm_1)>(s_new);
             // Materialize m and l alongside p_out before the scheduling fence so the HI wave's
             // row-sum reduction cannot sink across the 128-WMMA PV+QK block and keep 64 FP32
-            // exp2 temporaries live across mainloop.
-            Policy::MaterializeFragment(m.get_thread_buffer());
+            // exp2 temporaries live across mainloop. m is final since Part01 and has nothing to
+            // sink.
+            if constexpr(!Policy::template IsLowVgprBound<Problem>())
+                Policy::MaterializeFragment(m.get_thread_buffer());
             Policy::MaterializeFragment(l.get_thread_buffer());
             Policy::MaterializeFragment(p_out.get_thread_buffer());
             __builtin_amdgcn_sched_barrier(0);

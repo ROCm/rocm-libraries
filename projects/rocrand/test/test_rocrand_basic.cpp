@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2021 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -69,6 +69,81 @@ TEST_P(rocrand_basic_tests, rocrand_set_stream_test)
     ROCRAND_CHECK(rocrand_set_stream(g, NULL));
     HIP_CHECK(hipStreamDestroy(stream));
     ROCRAND_CHECK(rocrand_destroy_generator(g));
+}
+
+// A device generator is bound to the device of its stream at its first initialization or
+// generation. Later generation on a stream of another device must return an error instead of
+// faulting on state allocated on the first device.
+TEST_P(rocrand_basic_tests, rocrand_generate_other_device_test)
+{
+    int device_count = 0;
+    HIP_CHECK(hipGetDeviceCount(&device_count));
+    if(device_count < 2)
+    {
+        GTEST_SKIP() << "Requires at least 2 HIP devices";
+    }
+
+    const rocrand_rng_type rng_type = GetParam();
+    constexpr size_t       n        = 64;
+
+    HIP_CHECK(hipSetDevice(0));
+    hipStream_t   stream0 = nullptr;
+    unsigned int* output0 = nullptr;
+    HIP_CHECK(hipStreamCreateWithFlags(&stream0, hipStreamNonBlocking));
+    HIP_CHECK(hipMalloc(&output0, n * sizeof(unsigned int)));
+
+    HIP_CHECK(hipSetDevice(1));
+    hipStream_t   stream1 = nullptr;
+    unsigned int* output1 = nullptr;
+    HIP_CHECK(hipStreamCreateWithFlags(&stream1, hipStreamNonBlocking));
+    HIP_CHECK(hipMalloc(&output1, n * sizeof(unsigned int)));
+
+    rocrand_generator g = nullptr;
+
+    // Created on device 0, moved to a device-1 stream before first use: binds to device 1.
+    HIP_CHECK(hipSetDevice(0));
+    ROCRAND_CHECK(rocrand_create_generator(&g, rng_type));
+    HIP_CHECK(hipSetDevice(1));
+    ROCRAND_CHECK(rocrand_set_stream(g, stream1));
+    ROCRAND_CHECK(rocrand_generate(g, output1, n));
+    HIP_CHECK(hipStreamSynchronize(stream1));
+    ROCRAND_CHECK(rocrand_destroy_generator(g));
+
+    // Device-0 stream while device 1 is current: state is allocated on device 0, and
+    // device 1 is still current afterwards.
+    ROCRAND_CHECK(rocrand_create_generator(&g, rng_type));
+    ROCRAND_CHECK(rocrand_set_stream(g, stream0));
+    ROCRAND_CHECK(rocrand_generate(g, output0, n));
+    HIP_CHECK(hipStreamSynchronize(stream0));
+    int current_device = -1;
+    HIP_CHECK(hipGetDevice(&current_device));
+    EXPECT_EQ(current_device, 1);
+
+    // After first use, a stream of another device is rejected at generation.
+    ROCRAND_CHECK(rocrand_set_stream(g, stream1));
+    EXPECT_EQ(rocrand_generate(g, output1, n), ROCRAND_STATUS_OUT_OF_RANGE);
+    EXPECT_EQ(rocrand_initialize_generator(g), ROCRAND_STATUS_OUT_OF_RANGE);
+    // Switching back to the bound device works again.
+    ROCRAND_CHECK(rocrand_set_stream(g, stream0));
+    ROCRAND_CHECK(rocrand_generate(g, output0, n));
+    HIP_CHECK(hipStreamSynchronize(stream0));
+    ROCRAND_CHECK(rocrand_destroy_generator(g));
+
+    // The default stream belongs to the current device: used on device 0 first, then
+    // rejected after switching to device 1.
+    HIP_CHECK(hipSetDevice(0));
+    ROCRAND_CHECK(rocrand_create_generator(&g, rng_type));
+    ROCRAND_CHECK(rocrand_generate(g, output0, n));
+    HIP_CHECK(hipDeviceSynchronize());
+    HIP_CHECK(hipSetDevice(1));
+    EXPECT_EQ(rocrand_generate(g, output1, n), ROCRAND_STATUS_OUT_OF_RANGE);
+    ROCRAND_CHECK(rocrand_destroy_generator(g));
+
+    HIP_CHECK(hipFree(output1));
+    HIP_CHECK(hipStreamDestroy(stream1));
+    HIP_CHECK(hipSetDevice(0));
+    HIP_CHECK(hipFree(output0));
+    HIP_CHECK(hipStreamDestroy(stream0));
 }
 
 TEST_P(rocrand_basic_tests, rocrand_initialize_generator_test)

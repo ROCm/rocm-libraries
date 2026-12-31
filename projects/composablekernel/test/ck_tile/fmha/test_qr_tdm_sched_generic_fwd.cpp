@@ -611,8 +611,7 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256SampledReference)
     run_m256_case(
         true, mask_enum::mask_bottom_right, {0, 33024, 65792}, {0, 32768, 65536}, 33024, "_group_");
     // 3. Batch unmasked (-m generic NoMask = GenericAttentionMask<false, false>) at Q=32768,
-    //    K=16513 (N=130, R=4 -> UseM256UnifiedUnroll3 on BF16 LSE/NoLSE & FP16 NoLSE, split LO/HI
-    //    on FP16 LSE).
+    //    K=16513 (N=130, R=4 -> UseM256UnifiedUnroll3).
     run_m256_case(false, mask_enum::no_mask, {0, 32768}, {0, 16513}, 32768, "_batch_");
     // 4. Group unmasked (-m generic NoMask) with Q=[16384, 16384], K=[16513, 16513] (256 M256
     //    blocks >= num_cus, N=130, R=4).

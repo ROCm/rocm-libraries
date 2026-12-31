@@ -72,3 +72,7 @@ add_hiptensor_unit_test(reduction_keep_all_modes_test
 add_hiptensor_unit_test(reduction_output_copy_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/reduction_output_copy_test.cpp)
+
+add_hiptensor_unit_test(reduction_zero_scales_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_zero_scales_test.cpp)

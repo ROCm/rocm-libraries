@@ -75,6 +75,7 @@
     "hipkernel:Gfx942AttentionUnified3d": [
       {
         "cases": [
+          "1_8_1024_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
           "1_8_32768_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
           "1_8_8192_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
           "1_8_8192_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
@@ -233,6 +234,59 @@
         }
       }
     ],
+    "hipkernel:flydsl_sdpa_gfx1250": [
+      {
+        "cases": [
+          "1_2_384_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "1_32_512_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "1_32_512_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "1_4_512_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "1_8_2048_64_fp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
+          "1_8_288_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmenttop_left_noright_bound",
+          "1_8_32768_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
+          "1_8_8192_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "1_8_8192_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "2_16_1_128_bfp16_nhwc_decode_hkv2_skv384_causal_br",
+          "2_8_1024_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
+          "2_8_1_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "2_8_512_64_fp16_nhwc_attn_scale_value0p125_diagonal_alignmenttop_left_noright_bound",
+          "4_1_256_128_bfp16_nchw_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "4_1_4096_128_fp16_nchw_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "4_8_1_64_bfp16_nhwc_decode_hkv1_skv256_nomask"
+        ],
+        "support": {
+          "gfx1250": [
+            "linux"
+          ]
+        }
+      }
+    ],
+    "hipkernel:flydsl_sdpa_gfx1250_prefill": [
+      {
+        "cases": [
+          "1_2_384_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "1_32_512_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "1_32_512_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "1_8_2048_64_fp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
+          "1_8_288_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmenttop_left_noright_bound",
+          "1_8_32768_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
+          "1_8_8192_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "1_8_8192_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "2_16_1_128_bfp16_nhwc_decode_hkv2_skv384_causal_br",
+          "2_8_1024_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
+          "2_8_1_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "2_8_512_64_fp16_nhwc_attn_scale_value0p125_diagonal_alignmenttop_left_noright_bound",
+          "4_1_256_128_bfp16_nchw_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "4_1_4096_128_fp16_nchw_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "4_8_1_64_bfp16_nhwc_decode_hkv1_skv256_nomask"
+        ],
+        "support": {
+          "gfx1250": [
+            "linux"
+          ]
+        }
+      }
+    ],
     "hipkernel:flydsl_sdpa_rdna": [
       {
         "cases": [
@@ -270,13 +324,23 @@
           "1_4_512_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
           "1_8_2048_64_fp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
           "1_8_288_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmenttop_left_noright_bound",
+          "2_8_1024_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
+          "2_8_1_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
+          "2_8_512_64_fp16_nhwc_attn_scale_value0p125_diagonal_alignmenttop_left_noright_bound"
+        ],
+        "support": {
+          "gfx1151": [
+            "linux",
+            "windows"
+          ]
+        }
+      },
+      {
+        "cases": [
           "1_8_32768_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
           "1_8_8192_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
           "1_8_8192_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
           "2_16_1_128_bfp16_nhwc_decode_hkv2_skv384_causal_br",
-          "2_8_1024_64_bfp16_nhwc_attn_scale_value0p125_diagonal_alignmentbottom_right_right_bound0",
-          "2_8_1_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
-          "2_8_512_64_fp16_nhwc_attn_scale_value0p125_diagonal_alignmenttop_left_noright_bound",
           "4_1_256_128_bfp16_nchw_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
           "4_1_4096_128_fp16_nchw_attn_scale_value0p08839_diagonal_alignmentbottom_right_right_bound0",
           "4_8_1_64_bfp16_nhwc_decode_hkv1_skv256_nomask"
@@ -285,6 +349,9 @@
           "gfx1151": [
             "linux",
             "windows"
+          ],
+          "gfx1250": [
+            "linux"
           ]
         }
       }

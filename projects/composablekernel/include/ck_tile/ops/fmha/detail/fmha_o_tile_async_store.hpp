@@ -16,10 +16,10 @@ inline constexpr index_t kFmhaOTileAsyncStoreBytes = 16;
 // no barrier follows the staging (the staged rows are flushed to the LDS banks ahead of the
 // stores: see lds_flush). The stores have no bounds check: rows past num_valid_rows
 // are clamped to the wave's last valid row (a wave without a valid row stores nothing), and a
-// row's byte offset from o_tile_ptr is an unsigned 32-bit one
-// (FmhaFwdKernel::OTileFitsAsyncLdsStore refuses other O tensors on the host). The copies are
-// in flight on return: amd_async_global_store_from_lds_wait() comes before the LDS is written
-// again or released.
+// row's byte offset from o_tile_ptr is an unsigned 32-bit one. o_tile_ptr and the rows are
+// 16-byte aligned, as the stores are (FmhaFwdKernel::OTileFitsAsyncLdsStore refuses other O
+// tensors on the host). The copies are in flight on return:
+// amd_async_global_store_from_lds_wait() comes before the LDS is written again or released.
 template <index_t M,
           index_t N,
           index_t LdsRowElems,

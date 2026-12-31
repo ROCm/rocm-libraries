@@ -926,10 +926,10 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_c
         if constexpr(FmhaKernel::kIsPersistent)
         {
             // (group mode's seqlen_k is the batches' total)
-            dim3 grids = FmhaKernel::PersistentGridSize(args.batch,
-                                                        args.nhead_q,
-                                                        args.seqlen_k / ck_tile::max(args.batch, 1),
-                                                        args.uniform_seqlens);
+            kargs.persistent_balance = FmhaKernel::PersistentBalance(
+                args.seqlen_k / ck_tile::max(args.batch, 1), args.uniform_seqlens);
+            dim3 grids                  = FmhaKernel::PersistentGridSize(args.batch, args.nhead_q);
+            kargs.persistent_generation = FmhaKernel::PersistentGeneration(grids);
             return ck_tile::make_tuple(kargs, grids);
         }
         else

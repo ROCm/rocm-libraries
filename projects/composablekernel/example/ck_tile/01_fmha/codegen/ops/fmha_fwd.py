@@ -1299,7 +1299,7 @@ def qr_tdm_pingpong_feature_pipelines(
     return pipelines
 
 
-def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
+def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim, mode) -> bool:
     """Whether a qr_tdm_pingpong tile generates an instance of an (unpacked) pipeline: the
     rarer features run on a dispatch's last, unguarded tile, so that the instances of those
     features do not multiply by the tiles."""
@@ -1329,6 +1329,27 @@ def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
         and p.F_mask in ("no", "s_no", "causal")
         and not (fallback_only or head_pad)
         and p.F_sink == "f"
+    ):
+        return False
+    # Group mode's prefill of whole head dims with none of the above runs qr_tdm_sched: at
+    # d128 every call of the 128-row tiles (the 64-row one keeps the narrow windows), at d192
+    # the causal ones (GFX125_QR_TDM_SCHED_GROUP_CAUSAL) but for the 64-by-64 tile's, queries
+    # under 128 rows. What it does not take (a sink logit without sink tokens, an O layout
+    # past its async O store) has the head-padded or the generic-mask instances.
+    if (
+        mode == "group"
+        and not decode
+        and dtype in KernelComponentFactoryGfx125._DT_FP16_BF16
+        and not (fallback_only or head_pad)
+        and p.F_sink == "f"
+        and (
+            ((hdim, tile.F_bn1) == (128, 128) and tile.F_bm0 == 128)
+            or (
+                (hdim, tile.F_bn1) == (192, 128)
+                and p.F_mask == "causal"
+                and (tile.F_bm0, tile.F_bn0) != (64, 64)
+            )
+        )
     ):
         return False
     rare_decode = p.F_sink == "t" or (
@@ -1669,9 +1690,7 @@ class FmhaFwdKernel:
                     hdim_pair, self.F_pipeline
                 )
             elif self.F_pipeline.F_packgqa != "t":
-                calls = gfx125_qr_tdm_pingpong_fp8_prefill(
-                    hdim_pair, self.F_pipeline, self.F_mode
-                )
+                calls = gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, self.F_pipeline)
             if calls != "true":
                 constraint &= CppConstraint(calls)
         if self.F_pipeline.tag == "qr_tdm_sched":
@@ -1680,10 +1699,13 @@ class FmhaFwdKernel:
                 if self.F_pipeline.F_mask == "causal":
                     constraint = constraint & GFX125_D64_N128_GENERIC_CAUSAL_CONSTRAINT
             if int(self.F_hdim) in (128, 192):
-                max_row = self.F_tile.F_bm0 - 1
                 constraint = constraint & CppConstraint(
-                    f"{max_row} * static_cast<uint64_t>(a.stride_o) * 2 + 256 <= (uint64_t{{1}} << 32)"
+                    _async_o_store_span(self.F_tile.F_bm0, self.F_tile.F_bn1)
                 )
+        if self.F_tile.F_persistent:
+            constraint &= CppConstraint(
+                _async_o_store_span(self.F_tile.F_bm0, self.F_tile.F_bn1)
+            )
 
         if self.F_pipeline.F_packgqa != "t":
             return constraint
@@ -2592,28 +2614,13 @@ GFX125_QR_TDM_PINGPONG_FP8_TWO_BLOCKS_A_CU = (
     "1LL * a.batch * a.nhead_q * a.max_seqlen_q >= 256LL * num_cus"
 )
 # Head dims whose own-width fp8 prefill qr_tdm_pingpong takes, unmasked or under the causal
-# mask's kernel (no window): (query rows, 128-row query blocks a CU, modes, scales, extra
-# condition) of the calls. Its tile keeps more blocks resident in a CU than
-# qr_tdm_fp8_sched's, so it takes the grids that fill the CUs several times over: at d64 on
-# long queries with keys of the query's length or more, at d128 with keys of the query's
-# length only, and with descales at both. Group mode's packed grids take d256's rule alone.
-# The rows and blocks a CU are tuning bounds.
+# mask's kernel (no window), and the 128-row query blocks a CU of the grids it takes: its tile
+# keeps more blocks resident in a CU than qr_tdm_fp8_sched's. d64 and d128 stay on
+# qr_tdm_fp8_sched: which of the two is faster there depends on the compiler. The rows and
+# blocks a CU are tuning bounds.
 GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID = {
-    (64, 64): (
-        2048,
-        8,
-        ("batch",),
-        ("pertensor", "perhead"),
-        " && a.seqlen_k >= a.seqlen_q",
-    ),
-    (128, 128): (
-        128,
-        8,
-        ("batch",),
-        ("pertensor", "perhead"),
-        " && a.seqlen_q == a.seqlen_k",
-    ),
-    (256, 256): (192, 2, ("batch", "group"), ("no", "pertensor", "perhead"), ""),
+    # (hdim, hdim_v): (query rows, blocks a CU)
+    (256, 256): (192, 2),
 }
 
 # Head dims qr_tdm_pingpong serves, at every input width.
@@ -2877,7 +2884,7 @@ GFX125_QR_TDM_PINGPONG_FP8_QSCALES = ("no", "pertensor", "perhead", "blockscale"
 GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS = ((192, 128),)
 
 
-def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline, mode) -> Optional[str]:
+def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline) -> Optional[str]:
     """The calls an fp8-family qr_tdm_pingpong tile of more than 16 rows takes on an
     (unpacked) pipeline: None (it has no such instance, and qr_tdm_fp8_sched or qr_tdm takes
     the call), "true" (every call) or the instance's constraint.
@@ -2890,8 +2897,7 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline, mode) -> Optional[st
         (a.sink_ptr), which qr_tdm_fp8_sched's no-sink-token instances reject (the padded
         instances), at d256 under a mask;
       - the head dims of GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID, unmasked or under the
-        causal mask's kernel (no window), on the grids, in the modes and with the scales
-        it names."""
+        causal mask's kernel (no window), on the grids it names."""
     p = pipeline
     hdim, hdim_v = hdim_pair
     if p.F_qscale == "mx":
@@ -2909,13 +2915,15 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline, mode) -> Optional[st
             return None
         narrower = f"a.hdim_q != {hdim} || a.hdim_v != {hdim_v}"
         return narrower if p.F_sink == "t" else f"{narrower} || a.sink_ptr != nullptr"
-    rows, blocks_a_cu, modes, qscales, extra = (
-        GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID.get(hdim_pair, (0, 0, (), (), ""))
-    )
-    if mode in modes and p.F_qscale in qscales and p.F_mask in ("no", "s_no", "causal"):
+    if hdim_pair in GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID and p.F_mask in (
+        "no",
+        "s_no",
+        "causal",
+    ):
+        rows, blocks_a_cu = GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID[hdim_pair]
         return (
             f"a.max_seqlen_q >= {rows} && 1LL * a.batch * a.nhead_q * a.max_seqlen_q"
-            f" >= {128 * blocks_a_cu}LL * num_cus{extra}"
+            f" >= {128 * blocks_a_cu}LL * num_cus"
         )
     return None
 
@@ -3046,6 +3054,26 @@ def _gfx125_qr_tdm_pingpong_cluster_launch() -> str:
     return f"ck_tile::get_max_cluster_size() >= {GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER}"
 
 
+# The head-cluster tile's calls that qr_tdm_pingpong keeps from qr_tdm_sched: up to this many
+# query rows, no more keys than query rows, no left window, on a grid of this many 128-row query
+# blocks a CU or more. qr_tdm_sched, its 256-row tile included, takes the others. Tuning bounds.
+GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER_ROWS = 1024
+GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER_BLOCKS_A_CU = 4
+
+
+def _gfx125_qr_tdm_pingpong_head_cluster_grid() -> str:
+    """The calls of GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER_ROWS and _BLOCKS_A_CU, where the device
+    launches a cluster."""
+    return (
+        f"(a.window_size_left < 0"
+        f" && a.max_seqlen_q <= {GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER_ROWS}"
+        " && a.seqlen_k <= a.max_seqlen_q"
+        f" && {_LL}(get_num_blocks(128))"
+        f" >= {_LL}({GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER_BLOCKS_A_CU}) * num_cus"
+        f" && {_gfx125_qr_tdm_pingpong_cluster_launch()})"
+    )
+
+
 def _gfx125_qr_tdm_pingpong_head_clusters() -> str:
     """The head-cluster tile's GQA (_gfx125_qr_tdm_pingpong_head_cluster_ratio), where the
     device launches a cluster."""
@@ -3132,6 +3160,14 @@ GFX125_QR_TDM_PINGPONG_IDLE_GRID = (
 # d192, group mode without a mask: fewer than one (batch, K/V head) pair for every this
 # many CUs. A tuning bound.
 GFX125_D192_SCHED_GROUP_UNMASKED_CUS_A_PAIR = 4
+# d192, in either mode: this many keys a sequence or more (group mode: on average), of masked
+# calls only with this many times as many keys as query rows or more. Tuning bounds.
+GFX125_D192_SCHED_LONG_KEYS = 2048
+GFX125_D192_SCHED_MASKED_KEYS_A_QUERY = 4
+# d64 without a mask, in either mode: grids of up to this many 128-row blocks a CU, with this
+# many times as many keys as query rows or more (group mode: the average keys). Tuning bounds.
+GFX125_D64_SCHED_UNMASKED_BLOCKS_A_CU = 2
+GFX125_D64_SCHED_UNMASKED_KEYS_A_QUERY = 8
 GFX125_QR_TDM_SCHED_CALLS = {
     # (hdim, hdim_v): calls qr_tdm_sched takes outside the grids above (tuning bounds)
     (64, 64): (
@@ -3143,6 +3179,12 @@ GFX125_QR_TDM_SCHED_CALLS = {
         f" <= {_LL}({GFX125_D64_SCHED_CAUSAL_BATCH_GRID}) * num_cus"
         f" || (a.batch == 1 && {_LL}(4) * get_num_blocks(128)"
         f" <= {_LL}({GFX125_D64_SCHED_CAUSAL_ONE_SEQUENCE_GRID}) * num_cus))",
+        "t.mask_type == mask_enum::no_mask"
+        f" && {_LL}(get_num_blocks(128))"
+        f" <= {_LL}({GFX125_D64_SCHED_UNMASKED_BLOCKS_A_CU}) * num_cus"
+        f" && {_LL}(a.seqlen_k) >= {_LL}({GFX125_D64_SCHED_UNMASKED_KEYS_A_QUERY})"
+        " * a.max_seqlen_q * (t.is_group_mode ? a.batch : 1)"
+        " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr",
     ),
     (192, 128): (
         # group mode's calls of the 64-row tiles
@@ -3158,6 +3200,11 @@ GFX125_QR_TDM_SCHED_CALLS = {
         f" && {GFX125_D192_SCHED_GROUP_UNMASKED_CUS_A_PAIR} * a.batch * a.nhead_k"
         " < static_cast<ck_tile::index_t>(num_cus)"
         f" && !({GFX125_QR_TDM_PINGPONG_IDLE_GRID})",
+        # long keys (past the keys of GFX125_QR_TDM_PINGPONG_IDLE_GRID)
+        f"{_gfx125_seqlen_k_at_least(GFX125_D192_SCHED_LONG_KEYS)}"
+        " && (t.mask_type == mask_enum::no_mask"
+        f" || {_LL}(a.seqlen_k) >= {_LL}({GFX125_D192_SCHED_MASKED_KEYS_A_QUERY})"
+        " * a.max_seqlen_q * (t.is_group_mode ? a.batch : 1))",
     ),
 }
 # A window (both sides finite) of at most this many keys beside a row's own: a row's keys
@@ -3169,6 +3216,14 @@ GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW = (
     f" && a.window_size_left <= {GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_KEYS}"
     " - a.window_size_right"
 )
+# Batch mode's local windows qr_tdm_pingpong keeps from qr_tdm_sched: a row's window of one
+# 64-key trip or less on any grid, and wider ones on grids of up to _BLOCKS_A_CU 128-row query
+# blocks a CU and up to _KEYS_A_CU keys a CU (a row's window times those blocks). With more
+# work a CU, the K/V rows the 128-row tile reads once for twice the query rows outweigh the
+# blocks the 64-row tile keeps resident. Tuning bounds.
+GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_ANY_GRID_KEYS = 64
+GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_BLOCKS_A_CU = 16
+GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_KEYS_A_CU = 3072
 
 
 def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
@@ -3190,18 +3245,25 @@ def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
         # the short prefill with at least 2 (batch, head) pairs a CU
         GFX125_QR_TDM_PINGPONG_RANGE,
         # Masked GQA of whole head clusters under the 128-key-trip tile's windows. On the
-        # rows the 64-row tile ahead leaves, the head-cluster tile's calls (where the device
-        # launches a cluster); on the 64-row tile's rows, which launches none, any device up
-        # to the keys of GFX125_QR_TDM_PINGPONG_HEAD_RATIO_M64_KEYS.
+        # rows the 64-row tile ahead leaves, the head-cluster tile's calls
+        # (_gfx125_qr_tdm_pingpong_head_cluster_grid); on the 64-row tile's rows, which launches
+        # no cluster, any device and grid up to the keys of
+        # GFX125_QR_TDM_PINGPONG_HEAD_RATIO_M64_KEYS.
         "t.mask_type != mask_enum::no_mask"
         f" && ({_gfx125_qr_tdm_pingpong_long_trip_windows()})"
         f" && {_gfx125_qr_tdm_pingpong_head_cluster_ratio()}"
         f" && (({GFX125_QR_TDM_PINGPONG_M128_ROWS})"
-        f" ? {_gfx125_qr_tdm_pingpong_cluster_launch()}"
+        f" ? {_gfx125_qr_tdm_pingpong_head_cluster_grid()}"
         f" : {_gfx125_qr_tdm_pingpong_head_ratio_m64_keys()})",
     ]
+    window_keys = "(a.window_size_left + a.window_size_right + 1)"
     ranges = [
-        GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW,
+        f"{GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW} && (t.is_group_mode"
+        f" || {window_keys} <= {GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_ANY_GRID_KEYS}"
+        f" || ({_LL}(get_num_blocks(128))"
+        f" <= {_LL}({GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_BLOCKS_A_CU}) * num_cus"
+        f" && {_LL}{window_keys} * get_num_blocks(128)"
+        f" <= {_LL}({GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_KEYS_A_CU}) * num_cus))",
         "!t.is_group_mode && (" + " || ".join(f"({r})" for r in batch_mode) + ")",
     ]
     return " || ".join(f"({r})" for r in ranges)
@@ -3432,13 +3494,31 @@ GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS = 960
 GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU = 6
 
 
+# The O layouts the async O store takes (FmhaFwdKernel::OTileFitsAsyncLdsStore) at 16 bits:
+# 16-byte aligned rows. A tile's row span is the kernel's (_async_o_store_span).
+GFX125_ASYNC_O_STORE_LAYOUT = (
+    "reinterpret_cast<uintptr_t>(a.o_ptr) % 16 == 0 && a.stride_o >= 0 && "
+    "a.stride_o % 8 == 0 && a.nhead_stride_o % 8 == 0 && "
+    "(t.is_group_mode || a.batch_stride_o % 8 == 0)"
+)
+
+
+def _async_o_store_span(bm0, hdim_v) -> str:
+    """A tile's 16-bit O rows within the async O store's 32-bit byte offsets."""
+    return (
+        f"{bm0 - 1} * static_cast<uint64_t>(a.stride_o) * 2 + {2 * hdim_v}"
+        " <= (uint64_t{1} << 32)"
+    )
+
+
 def _gfx125_persistent_keys(max_keys):
     """Group mode's one-tile batches (the 64-row tile ahead takes a longest query under 128
     rows) of at most max_keys keys on average: the total packed K over the batches (a
     caller's longest length can be a bucket's bound, far above the batches' keys), without
     logical length pointers (the kernel takes a batch's query and key rows from seqstart_q /
-    seqstart_k, IsSupportedArgument) and without a sink logit (RunItems merges none), on a
-    grid of GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU queries a CU and more."""
+    seqstart_k, IsSupportedArgument) and without a sink logit (RunItems merges none), with an
+    O layout the async O store takes, on a grid of
+    GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU queries a CU and more."""
     return (
         "a.max_seqlen_q <= 128 && a.seqlen_k > 0 && "
         f"a.seqlen_k <= {max_keys}LL * a.batch"
@@ -3447,6 +3527,7 @@ def _gfx125_persistent_keys(max_keys):
         " && a.seqlen_q_ptr == nullptr && a.cu_seqlen_q_ptr == nullptr"
         " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
         " && a.sink_ptr == nullptr"
+        f" && {GFX125_ASYNC_O_STORE_LAYOUT}"
     )
 
 
@@ -3642,6 +3723,31 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         )
 
     @classmethod
+    def check_custom_tile_owner(
+        cls, dtype: str, hdims: Tuple[int, int], tile: FmhaFwdTileSize
+    ) -> None:
+        """Raise on a custom-tune tile that no pipeline takes (see check_tile_owner)."""
+        if tile.F_pipeline_tag in cls._PIPELINES_WITH_OWN_TILES:
+            return
+        if tile.F_pipeline_tag is None and (
+            dtype not in cls._DT_FP16_BF16
+            or (
+                hdims[1] == tile.F_bn1
+                and cls.is_tile_supported_by_qr_tdm_sched(tile, hdims[0])
+            )
+        ):
+            return
+        raise ValueError(
+            f"[CustomTuneFactory] no {cls.arch.name} pipeline takes the {dtype} tile "
+            f"{tile.name} at {hdims} with F_pipeline_tag {tile.F_pipeline_tag!r}: the tag must "
+            f"be one of {cls._PIPELINES_WITH_OWN_TILES}, or left out on an fp8 / mxfp8 tile and "
+            "on qr_tdm_sched's own fp16/bf16 tiles"
+        )
+
+    # bm0=64 tile for BLOCKSCALE only: no other qscale's kernel reads block_scale_size_q.
+    _QR_TDM_FP8_Q64_EXPR = "a.block_scale_size_q > 0 && a.block_scale_size_q % 128 != 0"
+
+    @classmethod
     def _qr_tdm_fp8_tiles(cls) -> dict:
         # bk0max is the head dim each tile holds, rounded up to a whole gemm0 K step: fp8
         # WMMA has K = 64 or 128 only, so d32 (-> 64), d96 (-> 128) and d160 (-> 192) take
@@ -3833,6 +3939,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                         kernel_ctx.pipeline,
                         problem_ctx.dtype,
                         problem_ctx.hdim,
+                        problem_ctx.mode,
                     )
                 ):
                     return False
@@ -3847,7 +3954,6 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     and gfx125_qr_tdm_pingpong_fp8_prefill(
                         (problem_ctx.hdim, problem_ctx.hdim_v),
                         kernel_ctx.pipeline,
-                        problem_ctx.mode,
                     )
                     is None
                 ):
@@ -3915,6 +4021,16 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     kernel_ctx.pipeline.F_mask,
                     kernel_ctx.pipeline.F_sink,
                 )
+            )
+
+        def check_qr_tdm_fp8_q64_blockscale_only(
+            problem_ctx: ProblemContext, kernel_ctx: KernelContext
+        ) -> bool:
+            # Keep the bm0=64 tile on BLOCKSCALE, the only qscale whose kernel reads
+            # block_scale_size_q.
+            return (
+                kernel_ctx.tile.F_constraint.bool_expr != cls._QR_TDM_FP8_Q64_EXPR
+                or kernel_ctx.pipeline.F_qscale == "blockscale"
             )
 
         def check_qr_tdm_sched_codegen_compatibility(
@@ -4071,13 +4187,12 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return True
             prefill = gfx125_qr_tdm_pingpong_fp8_prefill
             # Nothing is left of a pipeline whose every call a qr_tdm_pingpong tile takes.
-            if prefill(hdim_pair, pipeline, problem_ctx.mode) == "true":
+            if prefill(hdim_pair, pipeline) == "true":
                 return False
             # qr_tdm_fp8_sched takes the bucket's own head dims, which leaves qr_tdm the
             # narrower ones qr_tdm_pingpong has no instance for.
             return pipeline.tag != "qr_tdm" or (
-                prefill(hdim_pair, replace(pipeline, F_dpad="t"), problem_ctx.mode)
-                is None
+                prefill(hdim_pair, replace(pipeline, F_dpad="t")) is None
             )
 
         rules.extend(
@@ -4090,6 +4205,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 check_head_cluster_tile,
                 check_persistent_tile,
                 check_qr_tdm_fp8_sched_codegen_compatibility,
+                check_qr_tdm_fp8_q64_blockscale_only,
                 check_qr_tdm_sched_codegen_compatibility,
             ]
         )
@@ -4125,9 +4241,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         if dtype in cls._DT_FP8_FP8BF16:
             # bm0=64 tiles for block_scale_size_q not a multiple of 128 (sched needs %128, the
             # bm0=128 qr_tdm tile rejects 64 % kM0); MX keeps the plain tiles.
-            q64 = CppConstraint(
-                "a.block_scale_size_q > 0 && a.block_scale_size_q % 128 != 0"
-            )
+            q64 = CppConstraint(cls._QR_TDM_FP8_Q64_EXPR)
             result = cls._qr_tdm_fp8_tiles()
             result[(64, 64)].insert(0, FmhaFwdTileSize(64, 128, 64, 64, 128, 64, 4, 1, 1, 4, 1, 1, 16, 16, 64, 16, 16, 128, -1, q64))  # fmt: skip
             result[(128, 128)].insert(0, FmhaFwdTileSize(64, 128, 128, 128, 128, 128, 4, 1, 1, 4, 1, 1, 16, 16, 128, 16, 16, 128, -1, q64))  # fmt: skip
@@ -4194,13 +4308,9 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v}"
             )
             if hdim in (128, 192):
-                # O layouts the async O store (kUseAsyncLdsOStore) cannot address; the
-                # per-tile row-span check ((F_bm0 - 1) * ...) is added in _pipeline_constraint().
-                sched_constraint &= CppConstraint(
-                    "reinterpret_cast<uintptr_t>(a.o_ptr) % 16 == 0 && a.stride_o >= 0 && "
-                    "a.stride_o % 8 == 0 && a.nhead_stride_o % 8 == 0 && "
-                    "(t.is_group_mode || a.batch_stride_o % 8 == 0)"
-                )
+                # The async O store's (kUseAsyncLdsOStore) layouts; the per-tile row-span check
+                # (_async_o_store_span) is added in _pipeline_constraint().
+                sched_constraint &= CppConstraint(GFX125_ASYNC_O_STORE_LAYOUT)
             head_pad = "f" if hdim == 64 else "t"
             for mask, lse in itertools.product(
                 get_mask_map(mask_impl).keys(), ["t", "f"]
@@ -4366,7 +4476,8 @@ class CustomFactory(KernelComponentFactoryGfx9, CompatibilityRuleFactoryGfx9):
 # }
 # A tile may name the pipeline that owns it, "F_pipeline_tag": "qr_tdm_pingpong": an owned
 # tile pairs with that pipeline only, an unowned one with the pipelines that have no tile
-# list (check_tile_owner; on gfx125 fp16/bf16 that leaves only qr_tdm_sched's tiles).
+# list (check_tile_owner; on gfx125 fp16/bf16 that leaves only qr_tdm_sched's tiles, any
+# other unowned tile there is an error).
 # qr_tdm_sched leaves qr_tdm_pingpong its prefill range and the queries under 128 rows
 # (gfx125_qr_tdm_pingpong_prefill_range): a file with only qr_tdm_sched's tiles has no
 # kernel for such calls, so give it a qr_tdm_pingpong tile as well. Bias, dropout, soft
@@ -4536,6 +4647,18 @@ def _build_custom_tune_factory(cfg: dict):
     base = _tune_config_pick_base(target)
 
     tiles_by_dtype = _parse_tune_config_tiles(cfg.get("tiles", {}))
+    check_owner = getattr(base, "check_custom_tile_owner", None)
+    for dtype, by_hdims in tiles_by_dtype.items():
+        for hdims, tiles in by_hdims.items():
+            for tile in tiles:
+                check_tile_k_warps(tile)
+                if check_owner is not None:
+                    check_owner(dtype, hdims, tile)
+                elif tile.F_pipeline_tag is not None:
+                    raise ValueError(
+                        f"[CustomTuneFactory] tile F_pipeline_tag '{tile.F_pipeline_tag}': "
+                        f"{base.arch.name} has no pipeline with tiles of its own"
+                    )
     dtypes_whitelist = tuple(cfg.get("dtypes", ()))
     extra_rule = _make_tune_filter_rule(
         cfg.get("filters", {}), normalize_batch_skip=base.arch.name == "gfx125"
@@ -4612,7 +4735,8 @@ class Product:
         return self.rule(problem_ctx, kernel_ctx)
 
 
-# Integrations must compile qr_tdm*_sched files with fmha_fwd_source_flags.cmake's per-file flags.
+# Integrations must compile qr_tdm*_sched and qr_tdm_pingpong files with
+# fmha_fwd_source_flags.cmake's per-file flags.
 def get_product(receipt: int) -> Product:
     # Flash attention integration
     if receipt == 2:
