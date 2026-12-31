@@ -9,6 +9,7 @@
  * per-handle plugin lifecycle management and policy lookup.
  */
 
+#include "FinishesWithin.hpp"
 #include "HipdnnException.hpp"
 #include "heuristics/prediction/PredictionBuiltIn.hpp"
 #include "plugin/HeuristicPluginManager.hpp"
@@ -16,7 +17,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <future>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <memory>
@@ -200,26 +200,6 @@ TEST_F(TestHeuristicPluginResourceManager, ConcurrentFirstPolicyInfosQueriesAgre
 namespace
 {
 
-/// Runs a query on its own thread and reports whether it returned within the limit. On timeout
-/// the thread stays blocked; it is detached with the state it shares, so the suite goes on.
-template <class Query>
-bool finishesWithin(std::chrono::seconds limit, Query query)
-{
-    const auto done = std::make_shared<std::promise<void>>();
-    const auto finished = done->get_future();
-    std::thread worker([done, query = std::move(query)]() mutable {
-        query();
-        done->set_value();
-    });
-    if(finished.wait_for(limit) != std::future_status::ready)
-    {
-        worker.detach();
-        return false;
-    }
-    worker.join();
-    return true;
-}
-
 std::atomic<const HeuristicPluginResourceManager*> gReentryTarget{nullptr};
 std::vector<HeuristicPolicyInfo> gNestedPolicyInfos;
 
@@ -267,9 +247,9 @@ TEST_F(TestHeuristicPluginResourceManager, PolicyInfosQueryFromPluginGetterDoesN
     gReentryTarget.store(rm.get());
 
     const auto outer = std::make_shared<std::vector<HeuristicPolicyInfo>>();
-    ASSERT_TRUE(finishesWithin(std::chrono::seconds(30), [rm, pm, outer]() {
-        *outer = rm->getHeuristicPolicyInfos();
-    })) << "getHeuristicPolicyInfos() deadlocked when a plugin getter queried it again";
+    ASSERT_TRUE(hipdnn_backend::test_utilities::finishesWithin(
+        std::chrono::seconds(30), [rm, pm, outer]() { *outer = rm->getHeuristicPolicyInfos(); }))
+        << "getHeuristicPolicyInfos() deadlocked when a plugin getter queried it again";
 
     EXPECT_EQ(gReentryTarget.load(), nullptr);
     ASSERT_EQ(gNestedPolicyInfos.size(), expected);

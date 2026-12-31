@@ -265,7 +265,9 @@ private:
     std::unordered_map<hipdnnEnginePluginHandle_t, const EnginePlugin*> _handleToPlugin;
     std::unordered_map<int64_t, hipdnnEnginePluginHandle_t> _engineIdToHandle;
 
-    /// Guards reads and the one-time store of the two memos below. Not the class-static
+    /// Guards the check and the one-time store of the two memos below. Lookups read them after
+    /// it is released, which is safe only because a stored memo is never replaced or reset; a
+    /// future reset path would have to change that. Not the class-static
     /// getMutex(), which is already held across getOrCreatePluginManager() and
     /// would deadlock a future path that indexes while loading.
     mutable std::mutex _engineIndexMutex;
