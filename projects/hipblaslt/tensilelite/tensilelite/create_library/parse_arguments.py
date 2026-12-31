@@ -250,6 +250,15 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
         help="Build only the Default (FAST_ACCUM 1) library for gfx1250 8-bit float GEMM. "
         "By default the WmmaHiPrec FlipNegate and DoubleStep libraries that serve FAST_ACCUM 0 are built too"
     )
+    argParser.add_argument(
+        "--activation-calls",
+        dest="ActivationCalls",
+        action="store_true",
+        default=False,
+        help="In kernels that fuse every activation type, call the activation from one "
+        "store loop and keep a store loop without activation for type none, instead of "
+        "emitting a store loop per activation type"
+    )
 
     args = argParser.parse_args(input)
 
@@ -263,6 +272,7 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
     arguments["EmitMainloopTraceMarker"] = args.EmitMainloopTraceMarker
     arguments["EmitOccupancyProbe"] = args.EmitOccupancyProbe
     arguments["FastAccumVariants"] = args.FastAccumVariants
+    arguments["ActivationCalls"] = args.ActivationCalls
     if args.CmakeCxxCompiler:
         os.environ["CMAKE_CXX_COMPILER"] = args.CmakeCxxCompiler
     arguments["LogicFormat"] = args.LogicFormat

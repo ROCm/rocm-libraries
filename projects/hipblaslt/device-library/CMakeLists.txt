@@ -13,6 +13,7 @@ set(TENSILELITE_ENABLE_ASM_COMMENTS OFF CACHE STRING "Turn on asm comments when 
 set(TENSILELITE_OFFLOADBUNDLER "" CACHE STRING "Path to clang-offload-bundler.")
 set(TENSILELITE_EMIT_OCCUPANCY_PROBE OFF CACHE STRING "Emit the CU-occupancy probe in StreamK hybrid kernels.")
 set(TENSILELITE_FAST_ACCUM_VARIANTS ON CACHE STRING "Also build the gfx1250 8-bit float libraries that serve HIPBLASLT_MATMUL_DESC_FAST_ACCUM 0.")
+set(TENSILELITE_ACTIVATION_CALLS OFF CACHE STRING "Call fused activations from one store loop and keep an inline store loop for activation type none.")
 mark_as_advanced(
     TENSILELITE_BUILD_PARALLEL_LEVEL
     TENSILELITE_KEEP_BUILD_TMP
@@ -24,6 +25,7 @@ mark_as_advanced(
     TENSILELITE_OFFLOADBUNDLER
     TENSILELITE_EMIT_OCCUPANCY_PROBE
     TENSILELITE_FAST_ACCUM_VARIANTS
+    TENSILELITE_ACTIVATION_CALLS
 )
 
 set(HIPBLASLT_LIBLOGIC_PATH "" CACHE STRING "Path to library logic files (will use 'library' if unset).")
