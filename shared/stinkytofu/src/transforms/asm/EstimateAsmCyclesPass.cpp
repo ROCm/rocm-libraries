@@ -529,6 +529,29 @@ class EstimateAsmCyclesPassImpl : public Pass {
         }
     }
 
+    /// The HiPrec phase copy's primary loop head, label_WmmaHiPrecPhase_<k>_label_LoopBeginL.
+    /// Its stage labels (..._LoopBeginL_1, ..._LoopBeginL_1_2) and the peeled InitC copy
+    /// (label_InitCIterWmma_label_WmmaHiPrecPhase_..._LoopBeginL_1) do not match.
+    static bool isHiPrecCopyLoopHead(const std::string& label) {
+        constexpr std::string_view kPrefix = "label_WmmaHiPrecPhase_";
+        constexpr std::string_view kSuffix = "_label_LoopBeginL";
+        if (label.size() <= kPrefix.size() + kSuffix.size()) return false;
+        if (!std::string_view(label).starts_with(kPrefix)) return false;
+        if (!std::string_view(label).ends_with(kSuffix)) return false;
+        const std::string_view index = std::string_view(label).substr(
+            kPrefix.size(), label.size() - kPrefix.size() - kSuffix.size());
+        return std::all_of(index.begin(), index.end(), [](char c) { return c >= '0' && c <= '9'; });
+    }
+
+    /// Head of a primary K loop that the per-instruction query replays: the coin-0 loop
+    /// (label_LoopBeginL) or the HiPrec copy's loop.
+    static bool isPrimaryLoopHeadInst(StinkyInstruction* inst) {
+        if (!isLabel(*inst)) return false;
+        const LabelData* labelData = inst->getModifier<LabelData>();
+        if (labelData == nullptr) return false;
+        return labelData->label == "label_LoopBeginL" || isHiPrecCopyLoopHead(labelData->label);
+    }
+
     /// Process a single basic block to estimate asm cycles. Issue state starts
     /// empty here and is discarded when the block ends.
     void calculateMathClocksInUnrolledLoop(BasicBlock& bb, PassContext& passCtx,
@@ -544,29 +567,38 @@ class EstimateAsmCyclesPassImpl : public Pass {
 
         if (instructions.empty()) return;
 
-        CycleReplay replay;
-        replay.queue = dag::chooseReadyQueue(passCtx);
-        int const blockStart = replay.cycles;
         // Loop-body modelling runs in any basic block whose label contains label_LoopBeginL
         // (tensilelite names the block ^label_LoopBeginL, and the rocisa split adds suffixes
         // such as _CBWave0). computeEstimatedCyclesPerInstruction() also covers blocks that
         // embed that label.
-        std::size_t startIdx = 0;
-        if (scope == BlockCycleScope::Legacy &&
-            bb.getLabel().find("label_LoopBeginL") == std::string::npos &&
-            bb.getLabel() != "LoopBeginL") {
-            startIdx = instructions.size();
+        const std::string& label = bb.getLabel();
+        const bool blockIsLoop =
+            label.find("label_LoopBeginL") != std::string::npos || label == "LoopBeginL";
+        if (scope == BlockCycleScope::Legacy && !blockIsLoop) {
+            // Query over a whole function: a block that is not itself a loop can still hold
+            // several primary loops (coin-0 loop, HiPrec copy). Each one is replayed from its
+            // own head so its cycle positions exist for the cluster-barrier lead measurement.
+            // Without this, the copy's instructions get no cycle and its signal lead reads 0.
             if (perInstructionCycleQuery_) {
                 for (std::size_t i = 0; i < instructions.size(); ++i) {
-                    const LabelData* labelData = instructions[i]->getModifier<LabelData>();
-                    if (isLabel(*instructions[i]) && labelData != nullptr &&
-                        labelData->label == "label_LoopBeginL") {
-                        startIdx = i;
-                        break;
+                    if (isPrimaryLoopHeadInst(instructions[i])) {
+                        replayFromIndex(bb, passCtx, scope, instructions, i);
                     }
                 }
             }
+            return;
         }
+        replayFromIndex(bb, passCtx, scope, instructions, 0);
+    }
+
+    /// Replay \p instructions from \p startIdx with empty issue state, up to the back-edge
+    /// that closes the loop (or the end of the block).
+    void replayFromIndex(BasicBlock& bb, PassContext& passCtx, BlockCycleScope scope,
+                         const std::vector<StinkyInstruction*>& instructions,
+                         std::size_t startIdx) {
+        CycleReplay replay;
+        replay.queue = dag::chooseReadyQueue(passCtx);
+        int const blockStart = replay.cycles;
         // chooseReadyQueue is the only arch switch. A queue with no issue model
         // (anything other than CDNA5 today) leaves the total at 0.
         const bool useSchedulerTiming = replay.queue->modelsIssueTiming();
@@ -576,10 +608,13 @@ class EstimateAsmCyclesPassImpl : public Pass {
             StinkyInstruction* inst = instructions[idx];
             if (useSchedulerTiming) {
                 // A back-edge to this loop ends the unroll body. The branch itself
-                // is not part of the total.
+                // is not part of the total. The HiPrec copy's back-edge only ends its
+                // segment in the query, so the annotation output is unchanged.
                 if (scope != BlockCycleScope::EntireBlock && (isBranch(*inst) || isCall(*inst))) {
                     const LabelData* labelData = inst->getModifier<LabelData>();
-                    if (labelData != nullptr && labelData->label.find("label_LoopBeginL") == 0) {
+                    if (labelData != nullptr &&
+                        (labelData->label.find("label_LoopBeginL") == 0 ||
+                         (perInstructionCycleQuery_ && isHiPrecCopyLoopHead(labelData->label)))) {
                         break;
                     }
                 }
