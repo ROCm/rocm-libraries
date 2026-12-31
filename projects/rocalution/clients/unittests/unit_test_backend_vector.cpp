@@ -85,7 +85,7 @@ namespace
             {"Norm", {integers, integers}},
             {"Asum", {{}, integers}},
             {"Amax", {{}, integers}},
-            {"Power", {{}, {"cfloat", "cdouble", "int"}}},
+            {"Power", {{}, {"int"}}},
         };
 
         auto entry = table.find(operation);
@@ -519,11 +519,21 @@ TYPED_TEST(backend_vector, power_raises_every_entry)
     else if constexpr(is_complex_v<T>)
     {
         // Principal roots
-        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0)});
+        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0), T(4, 0), T(0, 0)});
         v->Power(0.5);
-        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2)});
+        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2), T(2, 0), T(0, 0)});
         v->Power(3);
-        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8)});
+        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8), T(8, 0), T(0, 0)});
+
+        // Real powers of a non-negative real entry, also at zero
+        using R      = typename T::value_type;
+        const R inf  = std::numeric_limits<R>::infinity();
+        auto    zero = this->vec(std::vector<T>{T(0, 0), T(4, 0)});
+        zero->Power(0);
+        EXPECT_EQ(values_of(*zero), (std::vector<T>{T(1, 0), T(1, 0)}));
+        auto inverse = this->vec(std::vector<T>{T(0, 0), T(4, 0)});
+        inverse->Power(-1);
+        EXPECT_EQ(values_of(*inverse), (std::vector<T>{T(inf, 0), T(0.25, 0)}));
     }
     else
     {
@@ -535,8 +545,8 @@ TYPED_TEST(backend_vector, power_raises_every_entry)
     }
 }
 
-// The accelerator ends the program in Power for complex and int vectors only if
-// they have entries
+// The accelerator ends the program in Power for int vectors only if they have
+// entries
 TYPED_TEST(backend_vector, updates_of_empty_vectors_leave_them_empty)
 {
     using T       = typename TypeParam::value_type;
@@ -1062,15 +1072,15 @@ TEST(backend_vector_fallback, unimplemented_operations_return_false_and_change_n
 // The accelerator has no implementation of these operations for these value
 // types and ends the program. One case per operation family.
 
-#ifdef SUPPORT_COMPLEX
-TEST(backend_vector_unsupported, complex_power_is_a_fatal_error_on_the_accelerator)
+TEST(backend_vector_unsupported, int_power_is_a_fatal_error_on_the_accelerator)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
 
-    auto v = make_vector(Backend::Accelerator, x<cfloat>());
+    auto v = make_vector(Backend::Accelerator, x<int>());
     EXPECT_FATAL_ERROR(v->Power(2.0), "hip_vector\\.cpp");
 }
 
+#ifdef SUPPORT_COMPLEX
 TEST(backend_vector_unsupported, complex_sort_is_a_fatal_error)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
@@ -1338,15 +1348,16 @@ class host_vector_binary_files : public TypedVectorTest<P>
 {
 };
 
-using BinaryFileTypes = testing::Types<float, double, int, int64_t>;
-TYPED_TEST_SUITE(host_vector_binary_files, HostOnly<BinaryFileTypes>, TypedName);
+TYPED_TEST_SUITE(host_vector_binary_files, HostOnly<NumericTypes>, TypedName);
 
 // A header line, the version as int, the size as int64_t and the entries, as
-// double for float vectors
+// double or complex double for float and complex float vectors
 TYPED_TEST(host_vector_binary_files, binary_files_round_trip_and_store_float_as_double)
 {
     using T      = typename TypeParam::value_type;
-    using Stored = std::conditional_t<std::is_floating_point_v<T>, double, T>;
+    using Stored = std::conditional_t<std::is_floating_point_v<T>,
+                                      double,
+                                      std::conditional_t<is_complex_v<T>, cdouble, T>>;
 
     const std::string    file   = temp_file("bin");
     const std::string    header = "#rocALUTION binary vector file";
