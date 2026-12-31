@@ -319,11 +319,14 @@ namespace
             constexpr uint32_t Cols   = cols<MatrixT, M, N, K>();
             constexpr bool     RowMem = memLayout<MatrixT, LayoutT>() == mem_row_major;
 
-            // Each row (row major) or column (col major) has a gap after it, and the data
-            // a tail after the last tile.
-            constexpr uint32_t Gap      = 3u;
-            constexpr uint32_t Tail     = 64u;
-            constexpr uint32_t Ld       = (RowMem ? Cols : Rows) + Gap;
+            // Each row (row major) or column (col major) has a gap of at least MinGap
+            // elements after it, and the data a tail after the last tile. The loads and
+            // stores access up to 16 bytes at a time and need that alignment, so the
+            // leading dimension is a multiple of 16 bytes.
+            constexpr uint32_t MinGap = 3u;
+            constexpr uint32_t Tail   = 64u;
+            constexpr uint32_t Align  = 16u / sizeof(DataT);
+            constexpr uint32_t Ld = ((RowMem ? Cols : Rows) + MinGap + Align - 1u) / Align * Align;
             constexpr uint32_t TileSize = (RowMem ? Rows : Cols) * Ld;
 
             auto const index = [](uint32_t row, uint32_t col) {
