@@ -45,6 +45,14 @@ namespace rocsparse
                                      const void*               beta,
                                      void*                     y);
 
+    // Returns rocsparse_status_not_implemented if sellmv does not support the types.
+    rocsparse_status sellmv_check_types(rocsparse_datatype  compute_datatype,
+                                        rocsparse_indextype sell_slice_offsets_indextype,
+                                        rocsparse_indextype sell_col_ind_indextype,
+                                        rocsparse_datatype  sell_val_datatype,
+                                        rocsparse_datatype  x_datatype,
+                                        rocsparse_datatype  y_datatype);
+
     rocsparse_status sellmv(rocsparse_handle          handle,
                             rocsparse_operation       trans,
                             int64_t                   m,
