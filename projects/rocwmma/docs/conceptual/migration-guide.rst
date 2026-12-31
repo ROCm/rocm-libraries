@@ -293,3 +293,9 @@ In summary, partial tiles are padded to the minimum MMA block dimensions to acco
       {
          frag.x[i] = frag.x[i] * (alpha + 1);
       }
+
+   ``load_matrix_sync`` and ``fill_fragment`` set the padded elements of ``matrix_a`` and ``matrix_b`` fragments to zero, because ``mma_sync`` adds their products to the result.
+   ``fill_fragment`` sets the padded elements of accumulator fragments to the fill value, which is harmless because ``store_matrix_sync`` doesn't write them.
+
+   An element-wise operation ``f`` with ``f(0) != 0`` also writes non-zero values into the padding.
+   For example, after ``frag.x[i] = frag.x[i] + 1`` on all ``frag.num_elements`` elements of a padded ``matrix_a`` or ``matrix_b`` fragment, ``mma_sync`` adds the products of the padding to the result.

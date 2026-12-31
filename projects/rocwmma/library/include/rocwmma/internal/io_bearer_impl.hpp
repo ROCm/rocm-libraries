@@ -73,9 +73,9 @@ namespace rocwmma
     }
 
     template <IOBearerTypesDecl>
-    template <typename BufferT, typename ExternDataT>
+    template <typename BufferT, typename ExternDataPtrT>
     ROCWMMA_DEVICE /* static */ inline void
-        IOBearer<IOBearerTypesImpl>::exec(BufferT&& buffer, ExternDataT* dataPtr, uint32_t ldm)
+        IOBearer<IOBearerTypesImpl>::exec(BufferT&& buffer, ExternDataPtrT dataPtr, uint32_t ldm)
     {
         // Traits
         using SchedulerTraits = scheduler_traits<Scheduler>;
