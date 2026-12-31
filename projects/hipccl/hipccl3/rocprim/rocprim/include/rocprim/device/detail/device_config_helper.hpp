@@ -153,9 +153,9 @@ struct merge_sort_block_merge_config : rocprim::detail::merge_sort_block_merge_c
 {
     constexpr merge_sort_block_merge_config()
         : rocprim::detail::merge_sort_block_merge_config_params{
-            {OddEvenBlockSize, OddEvenItemsPerThread, OddEvenSizeLimit},
-            {PartitionBlockSize, 1},
-            {MergePathBlockSize, MergePathItemsPerThread}
+              {OddEvenBlockSize, OddEvenItemsPerThread, OddEvenSizeLimit},
+              {PartitionBlockSize, 1},
+              {MergePathBlockSize, MergePathItemsPerThread}
     } {};
 };
 
@@ -212,10 +212,10 @@ struct radix_sort_onesweep_config : detail::radix_sort_onesweep_config_params
 
     constexpr radix_sort_onesweep_config()
         : radix_sort_onesweep_config_params{
-            {HistogramConfig::block_size, HistogramConfig::items_per_thread},
-            {     SortConfig::block_size,      SortConfig::items_per_thread},
-            RadixBits,
-            RadixRankAlgorithm,
+              {HistogramConfig::block_size, HistogramConfig::items_per_thread},
+              {     SortConfig::block_size,      SortConfig::items_per_thread},
+              RadixBits,
+              RadixRankAlgorithm,
     } {};
 #endif
 };
@@ -260,8 +260,8 @@ struct reduce_config : rocprim::detail::reduce_config_params
 {
     constexpr reduce_config()
         : rocprim::detail::reduce_config_params{
-            {BlockSize, ItemsPerThread, SizeLimit},
-            BlockReduceMethod
+              {BlockSize, ItemsPerThread, SizeLimit},
+              BlockReduceMethod
     } {};
 };
 
@@ -339,7 +339,7 @@ struct scan_config : ::rocprim::detail::scan_config_params
               BlockStoreMethod,
               BlockScanMethod,
               LookbackAlignment
-    } { };
+    } {};
 #endif
 };
 
@@ -409,10 +409,10 @@ struct scan_by_key_config : ::rocprim::detail::scan_by_key_config_params
 
     constexpr scan_by_key_config()
         : ::rocprim::detail::scan_by_key_config_params{
-            {BlockSize, ItemsPerThread, SizeLimit},
-            BlockLoadMethod,
-            BlockStoreMethod,
-            BlockScanMethod
+              {BlockSize, ItemsPerThread, SizeLimit},
+              BlockLoadMethod,
+              BlockStoreMethod,
+              BlockScanMethod
     } {};
 #endif
 };
@@ -598,17 +598,17 @@ struct segmented_radix_sort_config : public detail::segmented_radix_sort_config_
 
     constexpr segmented_radix_sort_config()
         : detail::segmented_radix_sort_config_params{
-            RadixBits,
-            SortConfig(),
-            {warp_sort_config::partitioning_allowed,
-                warp_sort_config::logical_warp_size_small,
-                warp_sort_config::items_per_thread_small,
-                warp_sort_config::block_size_small,
-                warp_sort_config::partitioning_threshold,
-                warp_sort_config::logical_warp_size_medium,
-                warp_sort_config::items_per_thread_medium,
-                warp_sort_config::block_size_medium},
-            EnableUnpartitionedWarpSort
+              RadixBits,
+              SortConfig(),
+              {warp_sort_config::partitioning_allowed,
+                  warp_sort_config::logical_warp_size_small,
+                  warp_sort_config::items_per_thread_small,
+                  warp_sort_config::block_size_small,
+                  warp_sort_config::partitioning_threshold,
+                  warp_sort_config::logical_warp_size_medium,
+                  warp_sort_config::items_per_thread_medium,
+                  warp_sort_config::block_size_medium},
+              EnableUnpartitionedWarpSort
     }
     {}
 #endif
@@ -659,8 +659,8 @@ struct transform_config : public detail::transform_config_params
 
     constexpr transform_config()
         : detail::transform_config_params{
-            {BlockSize, ItemsPerThread, SizeLimit},
-            LoadType
+              {BlockSize, ItemsPerThread, SizeLimit},
+              LoadType
     }
     {}
 #endif
@@ -692,8 +692,8 @@ struct transform_pointer_config : public detail::transform_config_params
 
     constexpr transform_pointer_config()
         : detail::transform_config_params{
-            {BlockSize, ItemsPerThread, SizeLimit},
-            LoadType
+              {BlockSize, ItemsPerThread, SizeLimit},
+              LoadType
     }
     {}
 #endif
@@ -862,8 +862,8 @@ struct adjacent_difference_config : public detail::adjacent_difference_config_pa
 
     constexpr adjacent_difference_config()
         : detail::adjacent_difference_config_params{
-            {BlockSize, ItemsPerThread, SizeLimit},
-            BlockLoadMethod, BlockStoreMethod
+              {BlockSize, ItemsPerThread, SizeLimit},
+              BlockLoadMethod, BlockStoreMethod
     } {};
 #endif
 };
@@ -937,11 +937,11 @@ struct batch_memcpy_config : public detail::batch_memcpy_config_params
 
     constexpr batch_memcpy_config()
         : detail::batch_memcpy_config_params{
-            {NonBlevBlockSize, NonBlevItemsPerThread, SizeLimit},
-            TlevItemsPerThread,
-            {   BlevBlockSize,    BlevItemsPerThread, SizeLimit},
-            WlevSizeThreshold,
-            BlevSizeThreshold
+              {NonBlevBlockSize, NonBlevItemsPerThread, SizeLimit},
+              TlevItemsPerThread,
+              {   BlevBlockSize,    BlevItemsPerThread, SizeLimit},
+              WlevSizeThreshold,
+              BlevSizeThreshold
     } {};
 #endif
 };
@@ -955,9 +955,10 @@ constexpr batch_memcpy_config_params batch_memcpy_config_params_base()
     constexpr unsigned int item_scale
         = ::rocprim::detail::ceiling_div<unsigned int>(sizeof(Value), sizeof(int));
 
+    // Buffers per thread don't depend on the item size, and 16 of them exceed the
+    // shared memory limit.
     return batch_memcpy_config_params{
-        {limit_block_size<256U, sizeof(Value), ROCPRIM_WARP_SIZE_64>::value,
-         ::rocprim::max(1u, 16u / item_scale)},
+        {limit_block_size<256U, sizeof(Value), ROCPRIM_WARP_SIZE_64>::value, 2},
         ::rocprim::max(1u, 16u / item_scale),
         {limit_block_size<256U, sizeof(Value), ROCPRIM_WARP_SIZE_64>::value,
          ::rocprim::max(1u, 16u / item_scale)},
@@ -1051,11 +1052,11 @@ struct select_config : public detail::partition_config_params
 
     constexpr select_config()
         : detail::partition_config_params{
-            {BlockSize, ItemsPerThread, SizeLimit},
-            KeyBlockLoadMethod,
-            ValueBlockLoadMethod,
-            FlagBlockLoadMethod,
-            BlockScanMethod
+              {BlockSize, ItemsPerThread, SizeLimit},
+              KeyBlockLoadMethod,
+              ValueBlockLoadMethod,
+              FlagBlockLoadMethod,
+              BlockScanMethod
     } {};
 #endif
 };
@@ -1137,11 +1138,11 @@ struct reduce_by_key_config : public detail::reduce_by_key_config_params
 
     constexpr reduce_by_key_config()
         : detail::reduce_by_key_config_params{
-            {BlockSize, ItemsPerThread, SizeLimit},
-            LoadKeysMethod,
-            LoadValuesMethod,
-            ScanAlgorithm,
-            TilesPerBlock
+              {BlockSize, ItemsPerThread, SizeLimit},
+              LoadKeysMethod,
+              LoadValuesMethod,
+              ScanAlgorithm,
+              TilesPerBlock
     } {};
 #endif
 };
@@ -1172,7 +1173,7 @@ constexpr reduce_by_key_config_params reduce_by_key_config_params_base()
 
     constexpr auto large_config = reduce_by_key_config_params{
         {limit_block_size<256U, items_per_thread * size_memory_per_item, ROCPRIM_WARP_SIZE_64>::
- value, items_per_thread},
+             value, items_per_thread},
         block_load_method::block_load_transpose,
         block_load_method::block_load_transpose,
         block_scan_algorithm::using_warp_scan,
@@ -1214,10 +1215,10 @@ struct nth_element_config : public detail::nth_element_config_params
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
     constexpr nth_element_config()
         : detail::nth_element_config_params{
-            StopRecursionSize,
-            NumberOfBuckets,
-            RadixRankAlgorithm,
-            {BlockSize, ItemsPerThread, ROCPRIM_GRID_SIZE_LIMIT}
+              StopRecursionSize,
+              NumberOfBuckets,
+              RadixRankAlgorithm,
+              {BlockSize, ItemsPerThread, ROCPRIM_GRID_SIZE_LIMIT}
     }
     {}
 #endif
@@ -1261,8 +1262,8 @@ struct non_trivial_runs_config : public detail::non_trivial_runs_config_params
 
     constexpr non_trivial_runs_config()
         : detail::non_trivial_runs_config_params{
-            {BlockSize, ItemsPerThread},
-            LoadInputMethod, BlockScanAlgorithm
+              {BlockSize, ItemsPerThread},
+              LoadInputMethod, BlockScanAlgorithm
     } {};
 #endif // DOXYGEN_DOCUMENTATION_BUILD
 };
@@ -1330,7 +1331,7 @@ struct find_first_of_config : public detail::find_first_of_config_params
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
     constexpr find_first_of_config()
         : detail::find_first_of_config_params{
-            {BlockSize, ItemsPerThread, 0}
+              {BlockSize, ItemsPerThread, 0}
     }
     {}
 #endif
@@ -1346,7 +1347,7 @@ struct adjacent_find_config : public detail::adjacent_find_config_params
 #ifndef DOXYGEN_DOCUMENTATION_BUILD
     constexpr adjacent_find_config()
         : detail::adjacent_find_config_params{
-            {BlockSize, ItemsPerThread, ROCPRIM_GRID_SIZE_LIMIT}
+              {BlockSize, ItemsPerThread, ROCPRIM_GRID_SIZE_LIMIT}
     }
     {}
 #endif // DOXYGEN_DOCUMENTATION_BUILD
@@ -1402,7 +1403,7 @@ struct search_config : public detail::search_config_params
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
     constexpr search_config()
         : detail::search_config_params{
-            MaxSharedKeyBytes, {BlockSize, ItemsPerThread, ROCPRIM_GRID_SIZE_LIMIT}
+              MaxSharedKeyBytes, {BlockSize, ItemsPerThread, ROCPRIM_GRID_SIZE_LIMIT}
     }
     {}
 #endif
@@ -1427,8 +1428,8 @@ struct search_n_config : public detail::search_n_config_params
 #ifndef DOXYGEN_DOCUMENTATION_BUILD
     constexpr search_n_config()
         : detail::search_n_config_params{
-            {BlockSize, ItemsPerThread, ROCPRIM_GRID_SIZE_LIMIT},
-            Threshold
+              {BlockSize, ItemsPerThread, ROCPRIM_GRID_SIZE_LIMIT},
+              Threshold
     }
     {}
 #endif
@@ -1478,7 +1479,7 @@ struct merge_config : public detail::merge_config_params
 
     constexpr merge_config()
         : detail::merge_config_params{
-            {BlockSize, ItemsPerThread}
+              {BlockSize, ItemsPerThread}
     } {};
 
 #endif
