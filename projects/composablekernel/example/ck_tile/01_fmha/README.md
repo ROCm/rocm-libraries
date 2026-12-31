@@ -240,8 +240,8 @@ query rows on `no_mask` (including zero-initialized `window_size_left >= 0`) or
 unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries an
 8-wave 256-by-128 tile (`GFX125_D128_SCHED_M256_N128_CONSTRAINT`, 3-slot
 210 KiB LDS ring with 1-barrier `PV(u-1)+QK(u)` execution -- unified one-sided
-`PhaseBarrier` + 3-step constant-slot unrolling on unmasked BF16 / no-LSE FP16
-and split anti-phase `LO/HI` loops on masked / LSE-storing FP16 -- split `LO->K`
+`PhaseBarrier` + 3-step constant-slot unrolling without a mask and split
+anti-phase `LO/HI` loops under one -- split `LO->K`
 / `HI->V` 4-wave TDM prefetches, depth-3 WMMA source keep-alive,
 immediate-offset `pv_k0` reuse across masked and unified unmasked `PV->QK`
 stages, and KV-stream-major workgroup mapping) on
