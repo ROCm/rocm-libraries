@@ -48,6 +48,25 @@
 #  20  fp16, 3x3 s1 PAD 1, K=6, 1x3 waves, 4x3 tiles, 6x16 tile, ck 32
 #  rejected by both engines:
 #  21  fwd_smallk_wmma 1x7 with column PAD 7 (outside 0..KW-1)
+#  register-staged path (gfx1201: no TDM, 16x16x16 WMMA):
+#  22  smallc bf16, 3x3 s1, C=3, 1x1 waves of 2x8 tiles, 8x16 tile, 2 tiles
+#      per block, k_fast
+#  23  smallc fp16, 3x3 s2, C=4, 2x2 waves of 2x2 tiles, 4x16 tile
+#  24  smallc bf16, 3x3 s1, C=16 (tap-major), 2x2 waves of 2x2 tiles, 4x16
+#      tile, 4 tiles per block, k_fast
+#  25  smallc fp16, 3x3 s1, C=24 (tap-major, upper lane half of the last step
+#      past the reduction), K=40, 1x2 waves of 2x2 tiles, 4x16 tile
+#  26  smallk bf16, 3x3 s1, K=3, 1x3 waves, 2x3 tiles, 6x16 tile, ck 64,
+#      prefetch
+#  27  smallk fp16, 3x3 s1, K=4, C=200, 1x4 waves, 3x3 tiles, ck 32, one slot
+#  28  smallk bf16, 1x7 column PAD 3, K=1, 1x2 waves, 1x4 tiles, 1x122 tile,
+#      ck 32, prefetch
+#  rejected by both engines:
+#  29  smallc tdm_store on gfx1201
+#  30  smallc k_fast on gfx1250
+#  31  smallc C=16 on gfx1250
+#  32  smallk 3 stages on gfx1201
+#  33  smallc on gfx1100 (no TDM and no register-staged layout)
 from _emit_common import run_emit
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_fwd_small_wmma import (
@@ -257,10 +276,96 @@ def _spec(idx: int):
             ck=32,
         ),
         21: K(problem=_p(K=1, KW=7, PAD=0, pad_w=7, C=32, Kout=1, H=1, W=300)),
+        22: C(
+            problem=_p(),
+            waves_k=1,
+            waves_p=1,
+            tiles_k=2,
+            tiles_p=8,
+            out_h=8,
+            out_w=16,
+            tiles_per_block=2,
+            k_fast=True,
+        ),
+        23: C(
+            problem=_p(C=4, S=2, dtype="fp16"),
+            waves_k=2,
+            waves_p=2,
+            tiles_k=2,
+            tiles_p=2,
+            out_h=4,
+            out_w=16,
+        ),
+        24: C(
+            problem=_p(C=16),
+            waves_k=2,
+            waves_p=2,
+            tiles_k=2,
+            tiles_p=2,
+            out_h=4,
+            out_w=16,
+            tiles_per_block=4,
+            k_fast=True,
+        ),
+        25: C(
+            problem=_p(C=24, Kout=40, dtype="fp16"),
+            waves_k=1,
+            waves_p=2,
+            tiles_k=2,
+            tiles_p=2,
+            out_h=4,
+            out_w=16,
+        ),
+        26: K(
+            problem=_p(C=64, Kout=3),
+            waves_c=1,
+            waves_p=3,
+            tiles_c=2,
+            tiles_p=3,
+            out_h=6,
+            out_w=16,
+            ck=64,
+            prefetch=True,
+        ),
+        27: K(
+            problem=_p(C=200, Kout=4, dtype="fp16"),
+            waves_c=1,
+            waves_p=4,
+            tiles_c=3,
+            tiles_p=3,
+            out_h=6,
+            out_w=16,
+            ck=32,
+            stages=1,
+        ),
+        28: K(
+            problem=_p(K=1, KW=7, PAD=0, pad_w=3, C=32, Kout=1, H=1, W=300),
+            waves_c=1,
+            waves_p=2,
+            tiles_c=1,
+            tiles_p=4,
+            out_h=1,
+            out_w=122,
+            ck=32,
+            prefetch=True,
+        ),
+        29: C(problem=_p(C=4), tdm_store=True),
+        30: C(problem=_p(C=4), k_fast=True),
+        31: C(problem=_p(C=16)),
+        32: K(problem=_p(C=64, Kout=4), stages=3),
+        33: C(problem=_p()),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")
-    return cfgs[idx], ("gfx950" if idx == 13 else "gfx1250")
+    if idx == 13:
+        arch = "gfx950"
+    elif idx == 33:
+        arch = "gfx1100"
+    elif 22 <= idx <= 32 and idx not in (30, 31):
+        arch = "gfx1201"
+    else:
+        arch = "gfx1250"
+    return cfgs[idx], arch
 
 
 def _build(spec, arch):

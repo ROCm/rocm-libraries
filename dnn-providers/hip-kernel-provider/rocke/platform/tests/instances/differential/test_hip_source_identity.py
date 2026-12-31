@@ -93,13 +93,8 @@ FAMILIES_WITHOUT_HIP_LOWERING = {
     "has split wait counters",
     "conv_direct_dw_fwd_wmma": "s_waitcnt where a target has split wait counters",
     "conv_direct_dw_wgrad_wmma": "s_waitcnt where a target has split wait counters",
-    "conv_direct_fwd_gstream_wmma": "tile.tensor_load_to_lds",
-    "conv_direct_fwd_tapouter_wmma": "tile.tensor_load_to_lds",
-    "conv_direct_fwd_wmma": "tile.tensor_load_to_lds; s_waitcnt where a target "
-    "has split wait counters",
     "conv_direct_grouped_wgrad_wmma": "tile.global_load_async_to_lds",
     "conv_direct_wgrad_wmma": "tile.tensor_load_to_lds; tile.global_load_async_to_lds",
-    "conv_fwd_small_wmma": "tile.tensor_load_to_lds",
     "conv_winograd_fused_1d_wmma": "tile.global_load_async_to_lds; s_waitcnt where "
     "a target has split wait counters",
     "gfx1151_wmma_fmha_decode": "math.exp2_fast; the bf16 WMMA atoms",

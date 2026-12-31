@@ -7,6 +7,7 @@
  * listed in rocke/instance_conv_fwd_wmma_gate_internal.h).
  */
 #include "rocke/instance_conv_fwd_wmma_gate_internal.h"
+#include "rocke/instance_conv_wmma_rdna_internal.h" /* rocke_rdna_wmma_frag, _ok */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -42,14 +43,19 @@ const char* rocke_wmma_fwd_op_id(rocke_ir_builder_t* b,
     return op->op_id;
 }
 
-bool rocke_wmma_fwd_gate(const rocke_direct_conv_problem_t* p,
-                         const char* arch,
-                         const char* name,
-                         int wave_size,
-                         bool per_axis_pad,
-                         const rocke_archtarget_t** target_out,
-                         char* reason,
-                         size_t reason_cap)
+namespace
+{
+
+/* wmma_fwd_gate with its register_staged switch. */
+bool gate_impl(const rocke_direct_conv_problem_t* p,
+               const char* arch,
+               const char* name,
+               int wave_size,
+               bool per_axis_pad,
+               bool register_staged,
+               const rocke_archtarget_t** target_out,
+               char* reason,
+               size_t reason_cap)
 {
     char msg[512];
     const rocke_archtarget_t* target = rocke_archtarget_from_gfx(arch);
@@ -66,7 +72,9 @@ bool rocke_wmma_fwd_gate(const rocke_direct_conv_problem_t* p,
         rocke_spec_set_reason(reason, reason_cap, msg);
         return false;
     }
-    if(!target->memory.has_tdm)
+    const bool staged
+        = register_staged && !target->memory.has_tdm && rocke_rdna_wmma_frag(target) > 0;
+    if(!target->memory.has_tdm && !staged)
     {
         snprintf(msg, sizeof msg, "no TDM on %s", arch);
         rocke_spec_set_reason(reason, reason_cap, msg);
@@ -80,14 +88,19 @@ bool rocke_wmma_fwd_gate(const rocke_direct_conv_problem_t* p,
         return false;
     }
     const char* ab = rocke_wmma_ab_dtype(dtype);
-    if(!rocke_mma_catalog_has_shape(rocke_archtarget_mma(target),
-                                    "wmma",
-                                    ab,
-                                    ab,
-                                    "fp32",
-                                    ROCKE_FWD_WMMA_M,
-                                    ROCKE_FWD_WMMA_N,
-                                    ROCKE_FWD_WMMA_K))
+    if(staged)
+    {
+        if(!rocke_rdna_wmma_ok(target, arch, dtype, reason, reason_cap))
+            return false;
+    }
+    else if(!rocke_mma_catalog_has_shape(rocke_archtarget_mma(target),
+                                         "wmma",
+                                         ab,
+                                         ab,
+                                         "fp32",
+                                         ROCKE_FWD_WMMA_M,
+                                         ROCKE_FWD_WMMA_N,
+                                         ROCKE_FWD_WMMA_K))
     {
         snprintf(msg,
                  sizeof msg,
@@ -105,6 +118,32 @@ bool rocke_wmma_fwd_gate(const rocke_direct_conv_problem_t* p,
     if(per_axis_pad)
         return !rocke_direct_conv_pad_w_reason(p, "", reason, reason_cap);
     return !rocke_direct_conv_one_padding_reason(p, "", reason, reason_cap);
+}
+
+} // namespace
+
+bool rocke_wmma_fwd_gate(const rocke_direct_conv_problem_t* p,
+                         const char* arch,
+                         const char* name,
+                         int wave_size,
+                         bool per_axis_pad,
+                         const rocke_archtarget_t** target_out,
+                         char* reason,
+                         size_t reason_cap)
+{
+    return gate_impl(p, arch, name, wave_size, per_axis_pad, false, target_out, reason, reason_cap);
+}
+
+bool rocke_wmma_fwd_gate_staged(const rocke_direct_conv_problem_t* p,
+                                const char* arch,
+                                const char* name,
+                                int wave_size,
+                                bool per_axis_pad,
+                                const rocke_archtarget_t** target_out,
+                                char* reason,
+                                size_t reason_cap)
+{
+    return gate_impl(p, arch, name, wave_size, per_axis_pad, true, target_out, reason, reason_cap);
 }
 
 bool rocke_wmma_fwd_limits_ok(const rocke_direct_conv_problem_t* p,

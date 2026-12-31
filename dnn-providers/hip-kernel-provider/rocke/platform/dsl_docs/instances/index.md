@@ -56,8 +56,8 @@ lives with them. `pooling.py` is a platform instance documented in `instances/sm
 | `conv_dgrad_smallc_wmma.py` | `DgradSmallcWmmaSpec` (gfx1250 small-C stem dgrad) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_dgrad_wmma.py` | `DirectDgradWmmaSpec` (gfx1250 dgrad) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_dgrad_pp_mfma.py` | `DgradPpMfmaSpec` (gfx950 LDS-DMA ping-pong dgrad, dense and grouped) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_fwd_wmma.py` | `DirectFwdWmmaSpec` (gfx1250 forward) | `library/kernels/conv/docs/convolution.md` |
-| `conv_fwd_small_wmma.py` | `FwdSmallcWmmaSpec`, `FwdSmallkWmmaSpec` (gfx1250 forward, tiny C / K) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_fwd_wmma.py` | `DirectFwdWmmaSpec` (gfx1250 forward; register-staged on gfx12 RDNA) | `library/kernels/conv/docs/convolution.md` |
+| `conv_fwd_small_wmma.py` | `FwdSmallcWmmaSpec`, `FwdSmallkWmmaSpec` (gfx1250 forward, tiny C / K; register-staged on gfx12 RDNA) | `library/kernels/conv/docs/convolution.md` |
 | `conv_fwd_small_mfma.py` | `FwdSmallcMfmaSpec`, `FwdSmallkMfmaSpec` (gfx950 forward, tiny C / K) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_pp_mfma.py` | `FwdPpMfmaSpec` (gfx950 LDS-DMA ping-pong forward, "same" or valid padding) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_pp_mfma.py` | `PpMfmaSpec` (the ping-pong pipeline the two specs above share) | `library/kernels/conv/docs/convolution.md` |
@@ -68,8 +68,9 @@ lives with them. `pooling.py` is a platform instance documented in `instances/sm
 | `conv_direct_nchw_dw_fwd.py`, `conv_direct_nchw_dw_bwd.py` | `DirectNchwDwFwdSpec`, `DirectNchwDwDgradSpec`, `DirectNchwDwWgradSpec` (gfx950 native-NCHW depthwise) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_nchw_patch.py` | `DirectNchwPatchFwdSpec`, `DirectNchwPatchDgradSpec`, `DirectNchwPatchWgradSpec` (gfx950 native-NCHW strided patches) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_dw_fwd_wmma.py` | `DwFwdWmmaSpec` (gfx1250 Toeplitz WMMA depthwise forward) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_fwd_gstream_wmma.py` | `FwdGstreamWmmaSpec` (gfx1250 small-group forward) | `library/kernels/conv/docs/convolution.md` |
-| `conv_direct_fwd_tapouter_wmma.py` | `DirectFwdTapOuterSpec` (gfx1250 forward of large dilations) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_fwd_gstream_wmma.py` | `FwdGstreamWmmaSpec` (gfx1250 small-group forward; register-staged on gfx12 RDNA) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_fwd_tapouter_wmma.py` | `DirectFwdTapOuterSpec` (gfx1250 forward of large dilations; register-staged on gfx12 RDNA) | `library/kernels/conv/docs/convolution.md` |
+| `conv_wmma_rdna.py` | `RdnaWmmaAtom`, `rdna_wmma_atom`, `rdna_wmma_reason` (the 16x16x16 atom and register-staged LDS accesses of the WMMA forward families on gfx12 RDNA) | `library/kernels/conv/docs/convolution.md` |
 | `conv_winograd_fwd.py`, `conv_winograd_fwd_rt.py`, `conv_winograd_gemm_wmma.py`, `conv_winograd_gen.py`, `conv_winograd_fused_1d_wmma.py`, `conv_winograd_select.py` | `WinogradFwdSpec`, `WinogradMergedSpec`, `RtFilterSpec` / `RtPrescaleSpec` / `RtInputSpec` / `RtOutputSpec` (shape-generic, AOT), `WinogradGemmWmmaSpec`, `WinogradGemmReduceSpec`, `WinogradGenSpec`, `FusedWino1DSpec`; plan selector `select_winograd` (gfx1250 Winograd forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_wgrad_tiled.py` | `DirectWgradTiledSpec` (direct wgrad, atomics; 16-bit dW `dw16` / `pk16` / `slab`, `WgradSlabFoldSpec`, `l64`) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_dw_wgrad.py` | `DwWgradLdsSpec` (incl. `lane_ch`, `xcd_pair`), `DwWgradColsSpec`, `DwWgradFoldSpec` (depthwise wgrad) | `library/kernels/conv/docs/convolution.md` |
@@ -278,8 +279,8 @@ From `helpers/README.md`:
 | conv_dgrad_smallc_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, `ds_read_tr16_b128` |
 | conv_direct_dgrad_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, `ds_read_tr16_b128` |
 | conv_direct_dgrad_pp_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `ds_read_tr16_b64`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
-| conv_direct_fwd_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, split barriers, `permlane16` |
-| conv_fwd_small_wmma (smallc / smallk) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds` |
+| conv_direct_fwd_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, split barriers, `permlane16`, register-staged buffer loads / stores (gfx12 RDNA) |
+| conv_fwd_small_wmma (smallc / smallk) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, register-staged buffer loads / stores (gfx12 RDNA) |
 | conv_fwd_small_mfma (smallc / smallk) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), buffer loads with sentinel offsets |
 | conv_direct_fwd_pp_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
 | conv_direct_fwd_flex_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `permlane32_swap`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
@@ -289,8 +290,8 @@ From `helpers/README.md`:
 | conv_direct_wgrad_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds`, `global_load_async_to_lds`, `ds_read_tr16_b128` |
 | conv_direct_grouped_wgrad_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `global_load_async_to_lds`, `ds_read_tr16_b128` |
 | conv_direct_dw_wgrad_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), buffer loads with sentinel offsets |
-| conv_direct_fwd_gstream_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` halo ring, `s_setprio` |
-| conv_direct_fwd_tapouter_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, `s_setprio` |
+| conv_direct_fwd_gstream_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` halo ring, `s_setprio`, register-staged buffer loads / stores (gfx12 RDNA) |
+| conv_direct_fwd_tapouter_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, `s_setprio`, register-staged buffer loads / stores (gfx12 RDNA) |
 | conv_winograd (fwd / fwd_rt / gemm_wmma / gen / fused_1d_wmma) | yes (buffer) | - | - | - | - | yes | - | TDM `tensor_load_to_lds` / `tensor_store_from_lds` (K3), `chiplet_transform_chunked_runtime` (`helpers.grid`), `global_load_async_to_lds`, `ds_read_tr16_b128` (fused 1-D) |
 | conv_direct_wgrad (tiled / dw / gather) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), kernel attr `lds_alias_scopes` |
 | conv_direct_wgrad (gfx1250 image / small-C; depthwise) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` (image `tdm_stages`), `buffer_atomic_fadd_f32` two-stage scratch |

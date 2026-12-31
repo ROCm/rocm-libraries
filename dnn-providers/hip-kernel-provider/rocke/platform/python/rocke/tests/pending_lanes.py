@@ -1345,6 +1345,7 @@ PENDING: tuple[PendingTest, ...] = (
         "build it",
         _LIBRARY,
         "library/tests/test_attention_dense_gfx950_binding.py",
+        "library/tests/test_conv_fwd_direct_rdna.py",
         "library/tests/test_dgrad_smallc_mfma.py",
         "library/tests/test_attention_dense_gfx942_binding.py",
         "library/tests/test_attention_dense_paged_launch.py",
@@ -1726,6 +1727,7 @@ PENDING: tuple[PendingTest, ...] = (
         _OTHER_RUNNERS,
         "its device cases need gfx1200 or gfx1201, which no pull-request runner has",
         _LIBRARY,
+        "library/tests/test_conv_fwd_direct_rdna_gpu.py",
         "library/tests/test_conv_fwd_group_fast_raster_gpu.py",
     ),
     *_waiting(

@@ -26,6 +26,16 @@
 #  11  phase_split at stride 1
 #  12  cpg 16 != kpg 32
 #  13  column padding 0 with PAD 1
+#  register-staged path (gfx1201: no TDM, two 16x16x16 WMMAs per k-step):
+#  14  bf16, cpg 8, 2/2/1/2/8/4/2
+#  15  fp16, cpg 16, stride 2, one LDS slot, 2/4/2/1/16/4/1
+#  16  bf16, cpg 32, 2/4/1/1/16/8/2
+#  17  bf16, cpg 64, 4/2/1/2/16/4/2
+#  18  fp16, cpg 56 (the last k-step reads the zeroed row skew), 8/1/1/2/16/4/2
+#  19  bf16, cpg 16, pf_depth 2, 2/2/2/1/16/8/2
+#  rejected by both engines:
+#  20  gfx1201, stride 2 phase_split
+#  21  gfx1201, 3 stages
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_gstream_wmma import (
     FwdGstreamWmmaSpec,
@@ -104,6 +114,14 @@ def _spec(idx: int):
         11: (S(problem=_p(16, 8), **_k(2, 2, 2, 2, 16, 4, 2, True)), "gfx1250"),
         12: (S(problem=_p(16, 8, k=32)), "gfx1250"),
         13: (S(problem=_p(16, 8, pad_w=0)), "gfx1250"),
+        14: (S(problem=_p(8, 8), **_k(2, 2, 1, 2, 8, 4, 2)), "gfx1201"),
+        15: (S(problem=_p(16, 8, 2, "fp16"), **_k(2, 4, 2, 1, 16, 4, 1)), "gfx1201"),
+        16: (S(problem=_p(32, 8), **_k(2, 4, 1, 1, 16, 8, 2)), "gfx1201"),
+        17: (S(problem=_p(64, 4), **_k(4, 2, 1, 2, 16, 4, 2)), "gfx1201"),
+        18: (S(problem=_p(56, 4, dtype="fp16"), **_k(8, 1, 1, 2, 16, 4, 2)), "gfx1201"),
+        19: (S(problem=_p(16, 8), **_k(2, 2, 2, 1, 16, 8, 2, pd=2)), "gfx1201"),
+        20: (S(problem=_p(16, 8, 2), **_k(2, 2, 2, 2, 16, 4, 2, True)), "gfx1201"),
+        21: (S(problem=_p(16, 8), **_k(2, 2, 1, 2, 16, 4, 3)), "gfx1201"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

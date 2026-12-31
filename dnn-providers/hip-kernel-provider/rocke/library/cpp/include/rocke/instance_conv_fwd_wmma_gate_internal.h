@@ -4,7 +4,8 @@
  * rocke/instance_conv_fwd_wmma_gate_internal.h -- PRIVATE capability gate
  * and shared facts of the C++ ports of the wave32 WMMA forward convolutions.
  * Declares no public API. Its users, as in Python:
- *   - rocke_wmma_fwd_gate: conv_direct_fwd_wmma.cpp, conv_fwd_small_wmma.cpp,
+ *   - rocke_wmma_fwd_gate_staged (each family has a register-staged gfx12
+ *     RDNA path): conv_direct_fwd_wmma.cpp, conv_fwd_small_wmma.cpp,
  *     conv_direct_fwd_gstream_wmma.cpp, conv_direct_fwd_tapouter_wmma.cpp;
  *   - rocke_wmma_fwd_limits_ok (the validator tail): conv_direct_fwd_wmma.cpp,
  *     conv_direct_fwd_gstream_wmma.cpp, conv_direct_fwd_tapouter_wmma.cpp;
@@ -26,6 +27,8 @@
  *   wmma_fwd_op(dtype, arch)             rocke_wmma_fwd_op_id
  *   wmma_fwd_gate(p, arch, name, wave,   rocke_wmma_fwd_gate
  *                 per_axis_pad=...)
+ *   wmma_fwd_gate(...,                   rocke_wmma_fwd_gate_staged
+ *                 register_staged=True)
  *   wmma_fwd_limits_reason(p, sched,     rocke_wmma_fwd_limits_ok
  *                          n_blocks)
  *   wmma_fwd_tensor_bytes_reason(p)      rocke_wmma_fwd_tensor_bytes_ok
@@ -77,6 +80,19 @@ bool rocke_wmma_fwd_gate(const rocke_direct_conv_problem_t* p,
                          const rocke_archtarget_t** target_out,
                          char* reason,
                          size_t reason_cap);
+
+/* wmma_fwd_gate(..., register_staged=True): as rocke_wmma_fwd_gate, and a
+ * wave32 target without TDM qualifies when its family has a register-staged
+ * layout (gfx12 RDNA, rocke/instance_conv_wmma_rdna_internal.h) and the
+ * 16x16x16 atom (the kernel stages its tiles through registers there). */
+bool rocke_wmma_fwd_gate_staged(const rocke_direct_conv_problem_t* p,
+                                const char* arch,
+                                const char* name,
+                                int wave_size,
+                                bool per_axis_pad,
+                                const rocke_archtarget_t** target_out,
+                                char* reason,
+                                size_t reason_cap);
 
 /* wmma_fwd_limits_reason: the checks a forward validator ends with -- a known
  * scheduler strategy (`sched` NULL: none), i32 byte offsets into X, W and Y of

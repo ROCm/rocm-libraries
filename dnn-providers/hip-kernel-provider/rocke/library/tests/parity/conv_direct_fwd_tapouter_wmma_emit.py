@@ -27,6 +27,14 @@
 #  10  cpg 12
 #  11  tdm_split 3
 #  12  column padding 1 with PAD 2
+#  register-staged path (gfx1201: no TDM, 16x16x16 WMMA):
+#  13  bf16, dilation 12, 1/8/4/2/32/32/2
+#  14  fp16, dilation 6, groups 2 (cpg 32 / kpg 48), 2/4/4/2/16/32/2
+#  15  bf16, dilation 24, one LDS slot, 1/8/2/4/16/32/1
+#  16  fp16, dilation 2, ck 16, prefetch, 2/4/4/2/8/16/2
+#  rejected by both engines:
+#  17  gfx1201, tdm_split 2
+#  18  gfx1201, 3 stages
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_tapouter_wmma import (
     DirectFwdTapOuterSpec,
@@ -103,6 +111,18 @@ def _spec(idx: int):
         10: (S(problem=_p(2, c=12)), "gfx1250"),
         11: (S(problem=_p(2), tdm_split=3), "gfx1250"),
         12: (S(problem=_p(2, pad_w=1)), "gfx1250"),
+        13: (S(problem=_p(12), **_k(1, 8, 4, 2, 32, 32, 2)), "gfx1201"),
+        14: (
+            S(problem=_p(6, "fp16", g=2, c=32, k=48), **_k(2, 4, 4, 2, 16, 32, 2)),
+            "gfx1201",
+        ),
+        15: (S(problem=_p(24), **_k(1, 8, 2, 4, 16, 32, 1)), "gfx1201"),
+        16: (
+            S(problem=_p(2, "fp16"), **_k(2, 4, 4, 2, 8, 16, 2, prefetch=True)),
+            "gfx1201",
+        ),
+        17: (S(problem=_p(2), **_k(1, 8, 4, 2, 16, 32, 2, tdm_split=2)), "gfx1201"),
+        18: (S(problem=_p(2), **_k(1, 8, 4, 2, 16, 32, 3)), "gfx1201"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,7 @@
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_emit_params */
 #include "rocke/instance_conv_fwd_wmma_gate_internal.h" /* rocke_wmma_fwd_gate */
 #include "rocke/instance_conv_fwd_wmma_tdm_internal.h" /* rocke_fwd_tdm_descriptor_3d */
+#include "rocke/instance_conv_wmma_rdna_internal.h" /* rocke_rdna_*, ROCKE_RDNA_* */
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
@@ -291,9 +293,26 @@ bool rocke_fwd_gstream_wmma_is_valid_spec(const rocke_fwd_gstream_wmma_spec_t* s
         arch = "gfx1250";
     const rocke_direct_conv_problem_t* p = &spec->problem;
     const rocke_archtarget_t* target = NULL;
-    if(!rocke_wmma_fwd_gate(
+    if(!rocke_wmma_fwd_gate_staged(
            p, arch, "direct_fwd_gstream_wmma", spec->wave_size, false, &target, reason, reason_cap))
         return false;
+    const bool tdm = target->memory.has_tdm;
+    if(!tdm)
+    {
+        /* gfx12 RDNA: each 32-wide k-step is two 16x16x16 WMMAs over the two
+         * 8-element halves of every lane's fragment (the lane halves split
+         * K). The halo is staged through registers. */
+        if(spec->phase_split)
+            ROCKE_SPEC_FAIL(reason, reason_cap, "phase_split needs TDM");
+        if(spec->stages != 1 && spec->stages != 2)
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "stages must be 1 or 2 without TDM (register-staged bands)");
+        if(rocke_fwd_gstream_wmma_block_c(spec) % 8 != 0)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "block channels %d must be a multiple of 8",
+                            rocke_fwd_gstream_wmma_block_c(spec));
+    }
     if(p->stride != 1 && p->stride != 2)
         ROCKE_SPEC_FAIL(reason, reason_cap, "stride %d not in (1, 2)", p->stride);
     if(p->dil_h != 1 || p->dil_w != 1)
@@ -329,7 +348,7 @@ bool rocke_fwd_gstream_wmma_is_valid_spec(const rocke_fwd_gstream_wmma_spec_t* s
     if(spec->pf_depth < 1 || (spec->pf_depth > 1 && !spec->prefetch))
         ROCKE_SPEC_FAIL(
             reason, reason_cap, "pf_depth %d: >= 1, and > 1 only with prefetch", spec->pf_depth);
-    if(spec->stages < 2 || spec->walk < 1)
+    if((tdm && spec->stages < 2) || spec->walk < 1)
         ROCKE_SPEC_FAIL(reason, reason_cap, "stages must be >= 2 and walk >= 1");
     const int tw = spec->tile_w;
     if(tw < 1 || gs_block_p(spec) % tw != 0)
@@ -351,7 +370,7 @@ bool rocke_fwd_gstream_wmma_is_valid_spec(const rocke_fwd_gstream_wmma_spec_t* s
                         reason_cap,
                         "%d threads per block",
                         rocke_fwd_gstream_wmma_threads_per_block(spec));
-    if(gs_x_pitch(spec) > 0xFFFF || gs_halo_w(spec) > 0xFFFF || gs_halo_h(spec) > 0xFFFF)
+    if(tdm && (gs_x_pitch(spec) > 0xFFFF || gs_halo_w(spec) > 0xFFFF || gs_halo_h(spec) > 0xFFFF))
         ROCKE_SPEC_FAIL(reason, reason_cap, "tile too wide for a TDM descriptor");
     if(!rocke_archtarget_fits_lds(target, rocke_fwd_gstream_wmma_lds_bytes(spec)))
         ROCKE_SPEC_FAIL(reason,
@@ -363,8 +382,26 @@ bool rocke_fwd_gstream_wmma_is_valid_spec(const rocke_fwd_gstream_wmma_spec_t* s
         const int TM = spec->tiles_k, TN = spec->tiles_p;
         const int nks = (int)gs_k_steps(spec).size();
         const int b_sets = gs_share_b(spec) ? TN : TM * TN;
-        const int vgprs
+        int vgprs
             = 8 * TM * TN + 8 * TM * nks + 8 * b_sets * (spec->prefetch ? 1 + spec->pf_depth : 1);
+        if(!tdm)
+        {
+            /* halo_vecs: 16-byte runs of one band's halo (the register-staged
+             * loads), the block's channels plus the row skew when the last
+             * k-step reads it. */
+            const bool past = !gs_span16(spec) && p->cpg % ROCKE_FWD_WMMA_K != 0;
+            const long long halo_vecs
+                = (long long)gs_halo_h(spec) * gs_halo_w(spec)
+                  * ((past ? gs_x_pitch(spec) : rocke_fwd_gstream_wmma_block_c(spec)) / 8);
+            vgprs
+                += 4
+                   * (int)rocke_ceil_div(halo_vecs, rocke_fwd_gstream_wmma_threads_per_block(spec));
+            if(vgprs > ROCKE_FWD_GSTREAM_RDNA_VGPR_BUDGET)
+                ROCKE_SPEC_FAIL(reason,
+                                reason_cap,
+                                "~%d VGPRs of weights, accumulators, fragments and loads",
+                                vgprs);
+        }
         if(vgprs > ROCKE_FWD_GSTREAM_VGPR_BUDGET)
             ROCKE_SPEC_FAIL(
                 reason, reason_cap, "~%d VGPRs of weights, accumulators and fragments", vgprs);
@@ -400,6 +437,183 @@ struct gs_sub_col
     V sw, w_start, w_ext;
 };
 
+/* _walk_staged: the walk without TDM. Band it + 1's halo is loaded into
+ * registers (16-byte buffer loads; a masked lane reads past the tensor and
+ * gets 0, the padding) before band it is multiplied, and stored after it to
+ * the other slot (two slots) or, past a barrier, over the only one. */
+void walk_staged(rocke_ir_builder_t* b,
+                 V tid,
+                 int THREADS,
+                 int HALO_H,
+                 int HALO_W,
+                 int CH,
+                 int XP,
+                 long SLOT,
+                 int NS,
+                 int S,
+                 int PAD,
+                 int TH,
+                 V n_bands,
+                 V c_H,
+                 V c_W,
+                 V xs_n,
+                 V xs_h,
+                 V xs_w,
+                 V w0,
+                 V c_base,
+                 V x_rsrc,
+                 V lds,
+                 const rocke_type_t* io_type,
+                 V task0,
+                 V n_it,
+                 const std::function<std::vector<V>(V)>& multiply,
+                 const std::function<void(V, const std::vector<V>&)>& epilogue,
+                 bool past_ch)
+{
+    V c0 = ci(b, 0);
+    V c1 = ci(b, 1);
+    V c2 = ci(b, 2);
+    V c8 = ci(b, 8);
+    V oob = ci(b, ROCKE_RDNA_OOB_VOFF);
+    /* With past_ch the last k-step reads the row skew past the block's
+     * channels (zero weights there): it is written with zeros too. */
+    const int C8 = (past_ch ? XP : CH) / 8;
+    const int n_v = HALO_H * HALO_W * C8;
+    struct task_t
+    {
+        V row, col_ok, part, loff;
+    };
+    std::vector<task_t> tasks;
+    for(int j = 0; j < n_v; j += THREADS)
+    {
+        V v = rocke_b_add(b, tid, ci(b, j));
+        if(j + THREADS > n_v)
+            v = rocke_b_smin(b, v, ci(b, n_v - 1)); /* repeats the last task */
+        V c8i;
+        {
+            V x = rocke_b_mod(b, v, ci(b, C8));
+            c8i = rocke_b_mul(b, x, c8);
+        }
+        V cell = rocke_b_div(b, v, ci(b, C8));
+        V row = rocke_b_div(b, cell, ci(b, HALO_W));
+        V wx;
+        {
+            V x = rocke_b_mod(b, cell, ci(b, HALO_W));
+            wx = rocke_b_add(b, w0, x);
+        }
+        V col_ok;
+        {
+            V x = rocke_b_cmp_ge(b, wx, c0);
+            V y = rocke_b_cmp_lt(b, wx, c_W);
+            col_ok = rocke_b_land(b, x, y);
+        }
+        if(past_ch)
+        {
+            V x = rocke_b_cmp_lt(b, c8i, ci(b, CH));
+            col_ok = rocke_b_land(b, col_ok, x);
+        }
+        V part;
+        {
+            V x = rocke_b_mul(b, wx, xs_w);
+            V y = rocke_b_add(b, c_base, c8i);
+            part = rocke_b_add(b, x, y);
+        }
+        V loff;
+        {
+            V x = rocke_b_mul(b, cell, ci(b, XP));
+            loff = rocke_b_add(b, x, c8i);
+        }
+        tasks.push_back(task_t{row, col_ok, part, loff});
+    }
+
+    /* _load(task): band task's halo (zeros for a task past the walk). */
+    auto load = [&](V task) -> std::vector<V> {
+        V ok_t;
+        {
+            V x = rocke_b_add(b, task0, n_it);
+            ok_t = rocke_b_cmp_lt(b, task, x);
+        }
+        V n = rocke_b_div(b, task, n_bands);
+        V h0;
+        {
+            V x = rocke_b_mod(b, task, n_bands);
+            V y = rocke_b_mul(b, x, ci(b, TH * S));
+            h0 = rocke_b_sub(b, y, ci(b, PAD));
+        }
+        V nb = rocke_b_mul(b, n, xs_n);
+        std::vector<V> vals;
+        for(const task_t& t : tasks)
+        {
+            V hx = rocke_b_add(b, h0, t.row);
+            V ok;
+            {
+                V x = rocke_b_land(b, ok_t, t.col_ok);
+                V p1 = rocke_b_cmp_ge(b, hx, c0);
+                V p2 = rocke_b_cmp_lt(b, hx, c_H);
+                V y = rocke_b_land(b, p1, p2);
+                ok = rocke_b_land(b, x, y);
+            }
+            V off;
+            {
+                V x = rocke_b_mul(b, hx, xs_h);
+                V y = rocke_b_add(b, x, t.part);
+                off = rocke_b_add(b, nb, y);
+            }
+            V boff = rocke_b_mul(b, off, c2);
+            V vo = rocke_b_select(b, ok, boff, oob);
+            vals.push_back(rocke_b_buffer_load_vN(b, x_rsrc, vo, c0, io_type, 8));
+        }
+        return vals;
+    };
+    auto store = [&](const std::vector<V>& vals, V slot) {
+        V base = rocke_b_mul(b, slot, ci(b, SLOT));
+        for(size_t i = 0; i < tasks.size(); ++i)
+        {
+            V a = rocke_b_add(b, base, tasks[i].loff);
+            V idx[2] = {c0, a};
+            rocke_b_smem_store_vN(b, lds, idx, 2, vals[i], 8);
+        }
+    };
+
+    {
+        std::vector<V> vals = load(task0);
+        store(vals, c0);
+    }
+    rocke_b_sync_lds_only(b);
+    rocke_for_t loop = rocke_b_scf_for(b, c0, n_it, c1, "it");
+    if(!rocke_ir_builder_ok(b))
+        return;
+    rocke_b_region_enter(b, loop.body);
+    {
+        V it = loop.iv;
+        V task = rocke_b_add(b, task0, it);
+        std::vector<V> vals;
+        {
+            V x = rocke_b_add(b, task, c1);
+            vals = load(x);
+        }
+        V slot = NS > 1 ? rocke_b_mod(b, it, ci(b, NS)) : c0;
+        std::vector<V> accs;
+        {
+            V sb = rocke_b_mul(b, slot, ci(b, SLOT));
+            accs = multiply(sb);
+        }
+        if(NS > 1)
+        {
+            V other = rocke_b_sub(b, c1, slot);
+            store(vals, other);
+        }
+        else
+        {
+            rocke_b_sync_lds_only(b);
+            store(vals, c0);
+        }
+        rocke_b_sync_lds_only(b);
+        epilogue(task, accs);
+    }
+    rocke_b_region_leave(b);
+}
+
 } // namespace
 
 rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
@@ -411,8 +625,14 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
     const int KW = p->KW;
     const int S = p->stride, PAD = p->PAD;
     const int CPG = p->cpg;
-    const char* wmma_op = rocke_wmma_fwd_op_id(
-        b, rocke_direct_conv_problem_dtype(p), arch, "build_fwd_gstream_wmma");
+    /* Without TDM (gfx12 RDNA): register-staged bands, and every 32-wide
+     * k-step as two 16x16x16 WMMAs over the fragments' 8-element halves. */
+    const bool TDM = rocke_archtarget_from_gfx(arch)->memory.has_tdm;
+    const char* wmma_op
+        = TDM ? rocke_wmma_fwd_op_id(
+                    b, rocke_direct_conv_problem_dtype(p), arch, "build_fwd_gstream_wmma")
+              : rocke_rdna_wmma_op_id(
+                    b, rocke_direct_conv_problem_dtype(p), arch, "build_fwd_gstream_wmma");
     if(wmma_op == NULL)
         return NULL;
 
@@ -661,7 +881,9 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
         }
     }
     V zero8 = rocke_b_zero_vec(b, io_type, 8);
-    std::vector<std::vector<V>> afrag;
+    /* A fragment per (m, k-step): one 16-element vector with TDM, the two
+     * 8-element halves (lo, hi) without. */
+    std::vector<std::vector<std::pair<V, V>>> afrag;
     for(int m = 0; m < TM; ++m)
     {
         V row;
@@ -683,7 +905,7 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
             row = rocke_b_select(b, row_ok, z, c0);
         }
         V row_base = rocke_b_mul(b, row, ci(b, TAPS));
-        std::vector<V> frags;
+        std::vector<std::pair<V, V>> frags;
         for(size_t ks = 0; ks < KSTEPS.size(); ++ks)
         {
             const gs_kstep& k = KSTEPS[ks];
@@ -754,7 +976,10 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
                 lo = rocke_b_select(b, keep, lo, zero8);
                 hi = rocke_b_select(b, keep, hi, zero8);
             }
-            frags.push_back(rocke_b_vec_concat(b, lo, hi));
+            if(TDM)
+                frags.push_back({rocke_b_vec_concat(b, lo, hi), (V)NULL});
+            else
+                frags.push_back({lo, hi});
         }
         afrag.push_back(frags);
     }
@@ -838,9 +1063,20 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
     else
         m_choff.assign(TM, c0);
 
-    auto bfrags = [&](V slot_base, size_t ks) -> std::vector<V> {
+    /* _read16(addr): one B fragment, as the A fragments. */
+    auto read16 = [&](V addr) -> std::pair<V, V> {
+        if(TDM)
+            return {rocke_fwd_lds_frag16(b, lds, addr, NULL, 0, c0, c8, io_type), (V)NULL};
+        V idx_lo[2] = {c0, addr};
+        V lo = rocke_b_smem_load_vN(b, lds, idx_lo, 2, io_type, 8);
+        V a8 = rocke_b_add(b, addr, c8);
+        V idx_hi[2] = {c0, a8};
+        V hi = rocke_b_smem_load_vN(b, lds, idx_hi, 2, io_type, 8);
+        return {lo, hi};
+    };
+    auto bfrags = [&](V slot_base, size_t ks) -> std::vector<std::pair<V, V>> {
         const ks_off_t& ko = ks_off[ks];
-        std::vector<V> out;
+        std::vector<std::pair<V, V>> out;
         std::vector<std::pair<int, int>> sets;
         if(SHARE_B)
             for(int tn = 0; tn < TN; ++tn)
@@ -858,7 +1094,7 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
                 addr = rocke_b_add(b, addr, m_choff[mt.first]);
             V s = ci(b, ko.stat);
             V a = rocke_b_add(b, addr, s);
-            out.push_back(rocke_fwd_lds_frag16(b, lds, a, NULL, 0, c0, c8, io_type));
+            out.push_back(read16(a));
         }
         return out;
     };
@@ -939,6 +1175,78 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
         }
     };
 
+    if(!TDM)
+    {
+        V x_rsrc = rocke_b_buffer_rsrc(b, Xp, prm.A_bytes);
+        /* _multiply(slot_base): the band's WMMAs, two 16x16x16 per k-step. */
+        auto multiply = [&](V slot_base) -> std::vector<V> {
+            V z = rocke_b_zero_vec_f32(b, 8);
+            std::vector<V> accs(TM * TN, z);
+            rocke_b_s_setprio(b, 1);
+            const size_t NKS = KSTEPS.size();
+            const size_t PD = spec->prefetch ? (size_t)spec->pf_depth : 0;
+            std::vector<std::vector<std::pair<V, V>>> queue;
+            for(size_t j = 0; j < std::min(PD, NKS); ++j)
+                queue.push_back(bfrags(slot_base, j));
+            for(size_t ks = 0; ks < NKS; ++ks)
+            {
+                std::vector<std::pair<V, V>> bf;
+                if(PD)
+                {
+                    bf = queue.front();
+                    queue.erase(queue.begin());
+                    if(ks + PD < NKS)
+                        queue.push_back(bfrags(slot_base, ks + PD));
+                }
+                else
+                    bf = bfrags(slot_base, ks);
+                for(int h = 0; h < 2; ++h) /* the fragments' two 8-element halves */
+                    for(int m = 0; m < TM; ++m)
+                        for(int tn = 0; tn < TN; ++tn)
+                        {
+                            const int i = m * TN + tn;
+                            const int bi = SHARE_B ? tn : i;
+                            V af = h ? afrag[m][ks].second : afrag[m][ks].first;
+                            V bv = h ? bf[bi].second : bf[bi].first;
+                            accs[i] = rocke_b_mma(b, wmma_op, af, bv, accs[i], NULL, 0);
+                        }
+            }
+            rocke_b_s_setprio(b, 0);
+            return accs;
+        };
+        walk_staged(b,
+                    tid,
+                    THREADS,
+                    HALO_H,
+                    HALO_W,
+                    CH,
+                    XP,
+                    SLOT,
+                    NS,
+                    S,
+                    PAD,
+                    TH,
+                    n_bands,
+                    c_H,
+                    c_W,
+                    xs_n,
+                    xs_h,
+                    xs_w,
+                    w0,
+                    c_base,
+                    x_rsrc,
+                    lds,
+                    io_type,
+                    task0,
+                    n_it,
+                    multiply,
+                    epilogue,
+                    !SPAN16 && CPG % ROCKE_FWD_WMMA_K != 0);
+        if(!rocke_ir_builder_ok(b))
+            return NULL;
+        return b->kernel;
+    }
+
     /* ---- the walk. */
     for(int st = 0; st < NS - 1; ++st)
     {
@@ -975,12 +1283,12 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
         rocke_b_s_setprio(b, 1);
         const size_t NKS = KSTEPS.size();
         const size_t PD = spec->prefetch ? (size_t)spec->pf_depth : 0;
-        std::vector<std::vector<V>> queue;
+        std::vector<std::vector<std::pair<V, V>>> queue;
         for(size_t j = 0; j < std::min(PD, NKS); ++j)
             queue.push_back(bfrags(slot_base, j));
         for(size_t ks = 0; ks < NKS; ++ks)
         {
-            std::vector<V> bf;
+            std::vector<std::pair<V, V>> bf;
             if(PD)
             {
                 bf = queue.front();
@@ -995,7 +1303,8 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
                 {
                     const int i = m * TN + tn;
                     const int bi = SHARE_B ? tn : i;
-                    accs[i] = rocke_b_mma(b, wmma_op, afrag[m][ks], bf[bi], accs[i], NULL, 0);
+                    accs[i] = rocke_b_mma(
+                        b, wmma_op, afrag[m][ks].first, bf[bi].first, accs[i], NULL, 0);
                 }
         }
         rocke_b_s_setprio(b, 0);

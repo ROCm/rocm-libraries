@@ -47,6 +47,10 @@ extern "C" {
 
 /* GSTREAM_VGPR_BUDGET (conv_direct_fwd_gstream_wmma.py). */
 #define ROCKE_FWD_GSTREAM_VGPR_BUDGET 448
+/* GSTREAM_RDNA_VGPR_BUDGET: the register-staged (gfx12 RDNA, no TDM) path's
+ * budget -- the 256 architectural VGPRs of a lane, less the addresses and loop
+ * state the estimate leaves out. */
+#define ROCKE_FWD_GSTREAM_RDNA_VGPR_BUDGET 224
 
 /* ===================================================================== *
  *  FwdGstreamWmmaSpec
