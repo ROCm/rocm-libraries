@@ -2566,6 +2566,84 @@ TYPED_TEST(local_matrix, iterative_solves_of_other_formats_fall_back_to_csr)
 
 // Dense operations
 
+template <typename P>
+class local_matrix_qr : public TypedBackendTest<P>
+{
+protected:
+    using T = typename P::value_type;
+
+    static constexpr T small_subdiagonal = std::is_same_v<real_t<T>, float> ? T(1e-4) : T(1e-9);
+
+    void check_solve_and_inverse(const Csr<T>& ref, const std::vector<T>& expected)
+    {
+        const int n = ref.n;
+        auto      A = make_local_matrix(P::backend, ref, {DENSE, 1});
+        auto      b = make_local_vector(P::backend, ref.apply(expected));
+        auto      x = make_local_vector(P::backend, std::vector<T>(n));
+        A->QRDecompose();
+        A->QRSolve(*b, x.get());
+        expect_near(values_of(*x), expected);
+
+        auto inverse = make_local_matrix(P::backend, ref, {DENSE, 1});
+        inverse->Invert();
+        std::vector<T> identity(n * n, T(0));
+        for(int i = 0; i < n; ++i)
+        {
+            identity[i * n + i] = T(1);
+        }
+        expect_near(dense_product(dense(csr_of(*inverse)), dense(ref), n, n, n), identity);
+    }
+};
+
+TYPED_TEST_SUITE(local_matrix_qr, WithBackends<FloatingTypes>, TypedName);
+
+TYPED_TEST(local_matrix_qr, distinguishes_a_small_subdiagonal_from_zero)
+{
+    using T = typename TypeParam::value_type;
+    using R = real_t<T>;
+    // The small nonzero entry gives a reflector whose coefficient rounds to 2.
+    // With a zero entry or one whose square underflows, no reflection is applied.
+    for(T entry : {T(0), T(std::numeric_limits<R>::min()), this->small_subdiagonal})
+    {
+        SCOPED_TRACE(entry);
+        this->check_solve_and_inverse(from_dense<T>(2, 2, {1, 0, entry, 1}), {1, T(1) - entry});
+    }
+
+    // Here only the square of the normalized tail underflows. The factorization
+    // did reflect the column, so the solve must reflect the right-hand side too.
+    const R scale = std::ldexp(R(1), std::numeric_limits<R>::max_exponent / 3);
+    this->check_solve_and_inverse(from_dense<T>(2, 2, {scale, 0, 1 / scale, scale}), {1, 1});
+
+    // Each squared tail entry rounds the running norm up by one ulp. Adding
+    // the leading 1 last instead rounds beta up enough to overflow beta * b[0].
+    const R eps   = std::numeric_limits<R>::epsilon();
+    const R t     = R(1.5) * std::sqrt(eps);
+    const R large = std::ldexp(R(1) + eps, std::numeric_limits<R>::max_exponent - 1);
+    this->check_solve_and_inverse(from_dense<T>(3, 3, {1, 0, 0, t, 1, 0, t, -1, 1}),
+                                  {large, -t * large, -2 * t * large});
+}
+
+TYPED_TEST(local_matrix_qr, applies_the_adjoint_of_q_to_the_right_hand_side)
+{
+    using T = typename TypeParam::value_type;
+    // For complex T the entries have different phases, including below the diagonal.
+    const auto ref = from_dense(3, 3, from_ints<T>({6, 1, -2, -2, 7, 1, 1, 2, 8}));
+    this->check_solve_and_inverse(ref, from_ints<T>({1, -2, 3}));
+}
+
+TYPED_TEST(local_matrix_qr, spai_recovers_the_inverse_on_a_lower_triangular_pattern)
+{
+    using T = typename TypeParam::value_type;
+    // The exact inverse fits the pattern. SPAI solves the first column by QR.
+    for(T entry : {this->small_subdiagonal, from_int<T>(1)})
+    {
+        SCOPED_TRACE(entry);
+        auto A = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 0, entry, 1}));
+        A->SPAI();
+        expect_near(dense(csr_of(*A)), std::vector<T>{1, 0, -entry, 1});
+    }
+}
+
 TEST_P(local_matrix_formats, qr_decomposition_solves_and_inverts)
 {
     for_each_type<RealTypes>([&](auto type) {
@@ -3776,6 +3854,41 @@ TEST_P(local_matrix_formats, reads_rocsparseio_files_of_the_other_precision)
     });
 }
 
+TEST(local_matrix_DeathTest, write_file_csr_rejects_the_row_limit_before_fallback)
+{
+    // In DEBUG_MODE, AllocateCOO itself checks the matrix by converting it to CSR.
+    // Keep the backing matrix small and report the row limit to the public writer.
+    struct RowLimitMatrix final : LocalMatrix<double>
+    {
+        int64_t GetM(void) const override
+        {
+            return std::numeric_limits<int>::max();
+        }
+    };
+
+    RowLimitMatrix A;
+    A.AllocateCOO("A", 1, 1, 1);
+
+    const std::string file = temp_file("csr");
+    std::ofstream     out(file, std::ios::binary);
+    out.put('X');
+    out.close();
+    ASSERT_TRUE(out);
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    EXPECT_LOGGED_EXIT(A.WriteFileCSR(file),
+                       "WriteFileCSR: invalid matrix sizes.*Fatal error - the program will be "
+                       "terminated.*File: [^;]*local_matrix\\.cpp;");
+#pragma GCC diagnostic pop
+
+    std::ifstream in(file, std::ios::binary);
+    EXPECT_EQ(in.get(), 'X');
+    EXPECT_EQ(in.get(), EOF);
+    in.close();
+    std::remove(file.c_str());
+}
+
 TEST(local_matrix_DeathTest, write_file_rsio_failure_ends_the_program)
 {
     for_each_type<RealTypes>([&](auto type) {
@@ -3868,6 +3981,46 @@ TYPED_TEST(local_matrix, read_file_mtx_reads_a_hand_written_file)
     ref.end_row();
     expect_matrix(*A, ref, csr_format, this->backend());
     EXPECT_EQ(A->GetNnz(), 4);
+}
+
+TEST(local_matrix_DeathTest, read_file_mtx_rejects_an_invalid_column_at_import)
+{
+    const std::string file = temp_file("mtx");
+    std::ofstream     out(file);
+    out << "%%MatrixMarket matrix coordinate real general\n"
+           "2 2 1\n"
+           "1 3 1\n";
+    out.close();
+    ASSERT_TRUE(out);
+
+    LocalMatrix<double> A;
+    EXPECT_LOGGED_EXIT(A.ReadFileMTX(file), "ReadFileMTX: invalid matrix data.*Fatal error");
+    std::remove(file.c_str());
+}
+
+TYPED_TEST(local_matrix, read_file_mtx_expands_a_symmetric_file)
+{
+    using T = typename TypeParam::value_type;
+
+    const std::string file = temp_file("mtx");
+    std::ofstream     out(file);
+    out << "%%MatrixMarket matrix coordinate real symmetric\n"
+           "3 3 5\n"
+           "1 1 2\n"
+           "2 1 -1\n"
+           "2 2 3\n"
+           "3 2 -1\n"
+           "3 3 4\n";
+    out.close();
+    ASSERT_TRUE(out);
+
+    auto A = empty_local_matrix<T>(this->backend());
+    A->ReadFileMTX(file);
+    std::remove(file.c_str());
+
+    const auto ref = from_dense<T>(3, 3, {2, -1, 0, -1, 3, -1, 0, -1, 4});
+    expect_matrix(*A, ref, csr_format, this->backend());
+    EXPECT_EQ(A->GetNnz(), 7);
 }
 
 // The AMG setup of a matrix in another format runs on a CSR copy, with a warning,
