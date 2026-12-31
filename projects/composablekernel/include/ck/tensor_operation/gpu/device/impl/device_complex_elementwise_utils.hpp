@@ -250,13 +250,16 @@ int complex_elementwise_load_width(const ComplexElementwisePlan& plan,
 //
 // Throws std::runtime_error, before anything runs, for a plan that make_complex_elementwise_plan
 // would not have filled and for a null pointer. A plan without elements does nothing.
+//
+// Returns what every CK launch returns, so that an operation with several kernels can add the
+// times up: the average time of one run in milliseconds with time_kernel_ set, and 0 without.
 template <typename R, typename Op>
-void launch_complex_elementwise(const StreamConfig& stream_config,
-                                const ComplexElementwisePlan& plan,
-                                const complex_t<R>* p_x,
-                                complex_t<R>* p_y0,
-                                complex_t<R>* p_y1,
-                                const Op& op)
+float launch_complex_elementwise(const StreamConfig& stream_config,
+                                 const ComplexElementwisePlan& plan,
+                                 const complex_t<R>* p_x,
+                                 complex_t<R>* p_y0,
+                                 complex_t<R>* p_y1,
+                                 const Op& op)
 {
     if(!complex_elementwise_plan_is_runnable(plan))
     {
@@ -265,7 +268,7 @@ void launch_complex_elementwise(const StreamConfig& stream_config,
     }
     if(plan.total == 0)
     {
-        return;
+        return 0;
     }
     // A null pointer would stop the program with a memory fault on the device.
     if(p_x == nullptr || p_y0 == nullptr || p_y1 == nullptr)
@@ -295,19 +298,19 @@ void launch_complex_elementwise(const StreamConfig& stream_config,
     const dim3 grid(static_cast<unsigned>(std::min(kMaxGrid, (num_items + kBlock - 1) / kBlock)));
     const dim3 block(static_cast<unsigned>(kBlock));
 
-    launch_and_time_kernel(stream_config,
-                           wide_load    ? kernel_complex_elementwise<R, Op, V, true>
-                           : width == V ? kernel_complex_elementwise<R, Op, V, false>
-                                        : kernel_complex_elementwise<R, Op, 1, false>,
-                           grid,
-                           block,
-                           0,
-                           p_x,
-                           p_y0,
-                           p_y1,
-                           plan,
-                           divisors,
-                           op);
+    return launch_and_time_kernel(stream_config,
+                                  wide_load    ? kernel_complex_elementwise<R, Op, V, true>
+                                  : width == V ? kernel_complex_elementwise<R, Op, V, false>
+                                               : kernel_complex_elementwise<R, Op, 1, false>,
+                                  grid,
+                                  block,
+                                  0,
+                                  p_x,
+                                  p_y0,
+                                  p_y1,
+                                  plan,
+                                  divisors,
+                                  op);
 }
 
 } // namespace device

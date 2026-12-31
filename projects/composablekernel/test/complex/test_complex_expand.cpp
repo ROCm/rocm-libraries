@@ -696,6 +696,53 @@ TYPED_TEST(ComplexExpandDevice, OperatorWithoutBatch)
     EXPECT_EQ(bad, 0);
 }
 
+// An operation with several kernels adds the times of its launches, so the launch gives its
+// time back as every CK launch does. With time_kernel_ the kernel runs many times; the output
+// must be the same as after one run.
+TYPED_TEST(ComplexExpandDevice, ReturnsTheKernelTime)
+{
+    using T                 = TypeParam;
+    using C                 = complex_t<T>;
+    constexpr std::size_t n = 64;
+    std::vector<C> b(n), y0(n), y1(n);
+    for(std::size_t i = 0; i < n; ++i)
+    {
+        b[i] = C{static_cast<T>(i + 1), static_cast<T>(-2 * static_cast<int>(i))};
+    }
+    ck::DeviceMem b_dev(sizeof(C) * n), y0_dev(sizeof(C) * n), y1_dev(sizeof(C) * n);
+    b_dev.ToDevice(b.data());
+    const C* x_ptr = static_cast<const C*>(b_dev.GetDeviceBuffer());
+    C* y0_ptr      = static_cast<C*>(y0_dev.GetDeviceBuffer());
+    C* y1_ptr      = static_cast<C*>(y1_dev.GetDeviceBuffer());
+
+    ComplexElementwisePlan plan;
+    ASSERT_TRUE(make_complex_elementwise_plan({64}, {1}, {1}, plan));
+    const ComplexExpand<T> op{C{T{2}, T{-3}}, true, false};
+
+    const float untimed =
+        launch_complex_elementwise(StreamConfig{nullptr, false}, plan, x_ptr, y0_ptr, y1_ptr, op);
+    EXPECT_FLOAT_EQ(untimed, 0.f);
+    const float timed =
+        launch_complex_elementwise(StreamConfig{nullptr, true}, plan, x_ptr, y0_ptr, y1_ptr, op);
+#if CK_TIME_KERNEL
+    EXPECT_GT(timed, 0.f);
+#else
+    EXPECT_FLOAT_EQ(timed, 0.f);
+#endif
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    y0_dev.FromDevice(y0.data());
+    y1_dev.FromDevice(y1.data());
+
+    long bad = 0;
+    for(std::size_t i = 0; i < n; ++i)
+    {
+        C e0, e1;
+        op(e0, e1, b[i]);
+        bad += same_bits(y0[i], e0) && same_bits(y1[i], e1) ? 0 : 1;
+    }
+    EXPECT_EQ(bad, 0);
+}
+
 // The launch refuses a plan that make_complex_elementwise_plan would not have filled, and null
 // pointers, before anything runs: with such a plan the kernel writes only a part of the output
 // and reports no error. The outputs stay as they were.
