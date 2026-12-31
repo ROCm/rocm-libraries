@@ -38,6 +38,8 @@
 
 #include <gtest/gtest.h>
 
+#include "api_test_helpers.hpp"
+
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -58,9 +60,13 @@ namespace
     }
 } // namespace
 
+// The tensor size limits of the Composable Kernel backend (2 GiB per tensor), which the KE backend
+// doesn't share: it indexes larger tensors with 64-bit offsets.
 class TensorSizeLimitTest : public ::testing::Test
 {
 protected:
+    hiptensor_test::ScopedBackend mBackend{"ck"};
+
     void SetUp() override
     {
         auto status = hiptensorCreate(&mHandle);

@@ -55,8 +55,13 @@ namespace hiptensor
             constexpr int kCkPriority = 10;
             constexpr int kKePriority = 30;
 
-            // The backend that serves plans unless HIPTENSOR_BACKEND names another one.
+            // The backend that serves plans unless HIPTENSOR_BACKEND names another one: KE in a
+            // library built with it (the Composable Kernel backend serves what it declines).
+#ifdef HIPTENSOR_ENABLE_KE_BACKEND
+            constexpr char const* kDefaultBackend = kKeBackendName;
+#else
             constexpr char const* kDefaultBackend = kCkBackendName;
+#endif
 
             // Backend names the environment may use, built or not.
             constexpr char const* kKnownBackends[] = {kCkBackendName, kKeBackendName};

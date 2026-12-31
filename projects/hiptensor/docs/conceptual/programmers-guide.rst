@@ -51,18 +51,18 @@ The solution layer reaches kernels only through a backend interface (``library/s
 created, hipTensor selects the backend that serves the problem and lets that backend prepare the plan. Executing the
 plan launches the prepared kernels of that backend on the caller's stream. Plan-cache entries are keyed by backend.
 
-The Composable Kernel backend (``library/src/backends/ck``) is always built and is the default. The KE backend
-(``library/src/backends/ke``), hipTensor's own kernel engine, is built by default (``-DHIPTENSOR_ENABLE_KE_BACKEND=OFF``
-leaves it out) and serves plans only when it is selected. These environment variables, read at every plan creation
-and workspace estimate, select the backend:
+The KE backend (``library/src/backends/ke``), hipTensor's own kernel engine, is built by default and is the default
+backend; the Composable Kernel backend (``library/src/backends/ck``) is always built and serves the problems KE
+declines. A library built with ``-DHIPTENSOR_ENABLE_KE_BACKEND=OFF`` uses the Composable Kernel backend alone. These
+environment variables, read at every plan creation and workspace estimate, select the backend:
 
 .. list-table::
 
     *   -   **Variable**
         -   **Description**
     *   -   ``HIPTENSOR_BACKEND``
-        -   ``auto`` (default), ``ck``, or ``ke``: the backend that serves plans. ``auto`` selects the Composable
-            Kernel backend. Other values make ``hiptensorCreatePlan`` and ``hiptensorEstimateWorkspaceSize`` return
+        -   ``auto`` (default), ``ck``, or ``ke``: the backend that serves plans. ``auto`` selects the KE backend
+            (the Composable Kernel backend in a library built without it). Other values make ``hiptensorCreatePlan`` and ``hiptensorEstimateWorkspaceSize`` return
             ``HIPTENSOR_STATUS_INVALID_VALUE``.
     *   -   ``HIPTENSOR_BACKEND_FALLBACK``
         -   ``1`` (default) or ``0``. When the selected backend declines a problem, or isn't built, the Composable
