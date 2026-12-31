@@ -23,6 +23,10 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 * Fixed wrong eigenvalues in STEDCJ, and therefore in SYEVDJ/HEEVDJ and SYGVDJ/HEGVDJ, when two
   nearly equal eigenvalues of the merged blocks were not deflated (the deflation criterion is now
   that of LAPACK's xLAED2).
+* GECON could return a wrong estimate for n larger than the wavefront size (a race in its LACN2
+  iteration)
+* GECON caused a memory access fault for n > 480 when the handle was in device pointer mode (the mode
+  set by `rocsolver_create_handle`)
 
 ### Known issues
 ### Upcoming changes

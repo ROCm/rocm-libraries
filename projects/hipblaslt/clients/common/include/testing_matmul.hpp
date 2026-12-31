@@ -3046,7 +3046,7 @@ void testing_matmul_with_bias(const Arguments& arg,
         return;
     }
 
-    int64_t rotating  = arg.rotating * 1024 * 1024;
+    int64_t rotating  = static_cast<int64_t>(arg.rotating) * 1024 * 1024;
 
     std::vector<int64_t> M(gemm_count), N(gemm_count), K(gemm_count), lda(gemm_count),
         ldb(gemm_count), ldc(gemm_count), ldd(gemm_count), lde(gemm_count);
@@ -3399,6 +3399,11 @@ void testing_matmul_with_bias(const Arguments& arg,
         }
     }
 
+    if(arg.fast_accum == 0 && arg.use_ext && arg.use_ext_setproblem)
+    {
+        HIPBLASLT_FAIL("fast_accum 0 needs a matmul descriptor, which this C++ API path has not");
+        return;
+    }
     if(arg.uniform_check_inject && arg.uniform_check == hipblaslt_uniform_check::none)
     {
         HIPBLASLT_FAIL("uniform_check_inject requires uniform_check");
@@ -3807,6 +3812,13 @@ void testing_matmul_with_bias(const Arguments& arg,
             matmul[0][i], HIPBLASLT_MATMUL_DESC_TRANSA, &transA, sizeof(int32_t)));
         CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
             matmul[0][i], HIPBLASLT_MATMUL_DESC_TRANSB, &transB, sizeof(int32_t)));
+
+        if(arg.fast_accum >= 0)
+        {
+            const int8_t fastAccum = static_cast<int8_t>(arg.fast_accum);
+            CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                matmul[0][i], HIPBLASLT_MATMUL_DESC_FAST_ACCUM, &fastAccum, sizeof(fastAccum)));
+        }
 
         // Forward CLI knobs from hipblaslt-bench into the matmul descriptor.
         {
@@ -5575,6 +5587,13 @@ void testing_matmul_with_bias(const Arguments& arg,
                                                 sizeof(void*)),
                 HIPBLAS_STATUS_SUCCESS);
 
+            if(arg.fast_accum >= 0)
+            {
+                const int8_t fastAccum = static_cast<int8_t>(arg.fast_accum);
+                CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                    matmul[b][i], HIPBLASLT_MATMUL_DESC_FAST_ACCUM, &fastAccum, sizeof(fastAccum)));
+            }
+
             // Forward CLI knobs from hipblaslt-bench into the matmul descriptor.
             {
                 int32_t dyn = hipblaslt_bench_options::streamk_tile_scheduling_mode();
@@ -6096,8 +6115,8 @@ void testing_matmul_with_bias(const Arguments& arg,
                     validIndices.push_back(keyOfIndex(hipblaslt_ext::getIndexFromAlgo(a.algo)));
                     continue;
                 }
-                // An algo with no UID (a JIT or local kernel, or a non-TensileLite
-                // algo) cannot be selected by UID.
+                // An algo with no UID (a JIT kernel, a local kernel that kept no
+                // UID, or a non-TensileLite algo) cannot be selected by UID.
                 const uint64_t uid = hipblaslt_ext::getUidFromAlgo(handle, a.algo);
                 if(uid != 0)
                     validIndices.push_back(uid);
@@ -6466,8 +6485,8 @@ void testing_matmul_with_bias(const Arguments& arg,
             // The checks after the selection decide whether no solution passes, skips or fails.
             if(byUid)
                 hipblaslt_cerr << "MatmulAlgoUid: no algo from getAllAlgos() has a SolutionUID, "
-                                  "so --solution_uid 0 has nothing to search (each one is a JIT, "
-                                  "local or rocRoller kernel)"
+                                  "so --solution_uid 0 has nothing to search (each one is a JIT "
+                                  "kernel, a local kernel without a UID or a rocRoller kernel)"
                                << std::endl;
         }
         else

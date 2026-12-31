@@ -19,9 +19,18 @@ import bisect
 
 import rocisa
 from rocisa.code import Label
-from rocisa.instruction import BranchInstruction, GirActionKind, Instruction, TensorLoadToLds
+from rocisa.instruction import BranchInstruction, GirActionKind, SSchedulingFence, TensorLoadToLds
 
 from .Components.TDMFuse import liveGroups, tdmStashedMembers, tdmWaveSeparated
+# Seam helpers so the contract walk sees through a LogicalLeaf (eager trial path):
+# an eager-flipped ds_read / tensor_load is a rocisa.LogicalLeaf, not a rocisa
+# Instruction, so a bare isinstance() would skip it and drop its GIR action (the
+# lazy path, which converts the whole tree later, keeps it). sched_is_instruction
+# counts a leaf as a schedulable instruction; sched_rocisa_view unwraps a leaf to
+# the rocisa instruction it stands in for, for concrete-class isinstance checks.
+# The setGirActionData / getGirActionData / setMemToken calls below already work on
+# a leaf (they forward to the wrapped rocisa inst and mirror onto its logical form).
+from .ir import sched_is_instruction, sched_rocisa_view
 
 _LDS_OPERAND = {"A": 0, "B": 1, "MXSA": 2, "MXSB": 3}
 _LDS_GENERATION = 0
@@ -41,8 +50,8 @@ def girFrameSupports(state, decoupled) -> bool:
   which derives the waits, and the token barrier planner, which strips the barriers
   StinkyTofu fences instead. Tokens equal buffer indices only on the plain rotation, so
   split halves, decoupled sides, the PAP bank bit and sparse metadata are out; MX scales
-  rotate with their data tiles and are declared like them. Split-K waves (LocalSplitU,
-  WaveSplitK) reduce through LDS, which the contract does not model. The ring advances
+  rotate with their data tiles and are declared like them. Split-K waves (WaveSplitK)
+  reduce through LDS, which the contract does not model. The ring advances
   once per trip only with one emitted loop body.
   """
   problemType = state["ProblemType"]
@@ -51,7 +60,7 @@ def girFrameSupports(state, decoupled) -> bool:
     and state["PrefetchGlobalRead"] == 2 \
     and state["enableTDMA"] and state["enableTDMB"] \
     and state["NumThreads"] > state["WavefrontSize"] \
-    and state["LocalSplitU"] == 1 and not state.get("WaveSplitK") \
+    and not state.get("WaveSplitK") \
     and not decoupled and not state["TDMSplit"] \
     and not state["PrefetchAcrossPersistent"] and state["1LDSBuffer"] != 1 \
     and not problemType["Sparse"] \
@@ -113,7 +122,7 @@ def girTagTensorLoads(writer, module, tcs, tokens) -> None:
   assert len(tokens) == 1, "a rotating-buffer TDM load names one buffer, got tokens %s" % tokens
   accesses = [_access(writer, tc, True, tokens[0]) for tc in tcs]
   for item in module.flatitems():
-    if isinstance(item, TensorLoadToLds):
+    if isinstance(sched_rocisa_view(item), TensorLoadToLds):
       item.setGirActionData(0, 0, GirActionKind.Tensor, accesses)
 
 
@@ -145,16 +154,30 @@ def girTagBranch(writer, inst, targetLabelName, sets=None, requires=None,
   inst.setGirActionData(0, _EDGE_KEY_BASE + len(writer.girEdges) - 1, GirActionKind.Other, [])
 
 
+def _insertGuardAnchor(parent, beforeItem, actionId):
+  """Insert a GIR guard-anchor scheduling fence before `beforeItem` (or at the end of `parent`)."""
+  fence = SSchedulingFence("GIR guard anchor")
+  fence.setGirActionData(actionId, actionId, GirActionKind.Other, [])
+  if beforeItem is None:
+    parent.add(fence)
+  else:
+    items = list(parent.items())
+    items.insert(parent.findIndex(beforeItem), fence)
+    parent.setItems(items)
+
+
 def finalizeGirContract(module, ring, edges):
   """Number every declared action in program order and return the frame contract.
 
-  Every action is its own anchor. An edge record applies where it enters a block, and
-  StinkyTofu carries an edge's source past blocks that declare no action, so an edge's
-  target label, or its fall-through, is anchored on the first declared action or branch
-  after it: StinkyTofu may drop other instructions, such as the expert-scheduling
-  setreg, before the frame analysis runs. Each edge source is a branch, the last
-  instruction of its block. Returns None when nothing was declared: StinkyTofu refuses
-  a contract with no actions.
+  Every action is its own anchor. An edge record applies where it enters a block, so an
+  edge's target label, or its fall-through, is anchored on the first declared action or
+  branch in that block (StinkyTofu may drop other instructions, such as the
+  expert-scheduling setreg, before the frame analysis runs). When a target or fall-through
+  block ends at the next label without any declared action or branch, a scheduling fence
+  (`GIR guard anchor`) is inserted into that block so StinkyTofu sees it as its own GIR
+  block instead of absorbing it into its predecessor. Each edge source is a branch, the
+  last instruction of its block. Returns None when nothing was declared: StinkyTofu
+  refuses a contract with no actions.
   """
   targets = {edge["target"] for edge in edges}
   nextId = 1
@@ -166,14 +189,23 @@ def finalizeGirContract(module, ring, edges):
   pendingLabels = []
   pendingFallthroughs = []
   for position, item in enumerate(module.flatitems()):
-    if not isinstance(item, Instruction):
-      if isinstance(item, Label) and item.getLabelName() in targets:
-        pendingLabels.append(item.getLabelName())
-        labelPositions[item.getLabelName()] = position
+    if not sched_is_instruction(item):
+      if isinstance(item, Label):
+        if pendingLabels or pendingFallthroughs:
+          _insertGuardAnchor(item.parent or module, item, nextId)
+          for label in pendingLabels:
+            labelAnchors[label] = nextId
+          for source in pendingFallthroughs:
+            fallthroughAnchors[source] = nextId
+          pendingLabels, pendingFallthroughs = [], []
+          nextId += 1
+        if item.getLabelName() in targets:
+          pendingLabels.append(item.getLabelName())
+          labelPositions[item.getLabelName()] = position
       continue
     data = item.getGirActionData()
     anchors = (pendingLabels or pendingFallthroughs) \
-      and (data is not None or isinstance(item, BranchInstruction))
+      and (data is not None or isinstance(sched_rocisa_view(item), BranchInstruction))
     if data is None and not anchors:
       continue
     kind = GirActionKind(data["kind"]) if data else GirActionKind.Other
@@ -195,6 +227,13 @@ def finalizeGirContract(module, ring, edges):
       edgeSources.append((nextId, position, edge))
       if edge["fallthroughRequires"]:
         pendingFallthroughs.append(nextId)
+    nextId += 1
+  if (pendingLabels or pendingFallthroughs) and nextId > 1:
+    _insertGuardAnchor(module, None, nextId)
+    for label in pendingLabels:
+      labelAnchors[label] = nextId
+    for source in pendingFallthroughs:
+      fallthroughAnchors[source] = nextId
     nextId += 1
   if nextId == 1:
     return None
