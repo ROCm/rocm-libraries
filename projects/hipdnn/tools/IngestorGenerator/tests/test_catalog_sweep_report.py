@@ -292,7 +292,7 @@ _SHIPPED = {
 # spec of the cut cells, the bias part the tile sweep of the bias cells.
 _ARM = {
     "gfx950": dict(plain=1352, bias=640),
-    "gfx942": dict(plain=256, bias=44),
+    "gfx942": dict(plain=260, bias=44),
 }
 
 

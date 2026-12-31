@@ -1391,6 +1391,50 @@ TEST_F(TestGpuMiopenConvPlanBuilder, GetMaxWorkspaceSizeHonorsLimitWhenBenchmark
     EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_handle, graph, settings), 1u);
 }
 
+TEST_F(TestMiopenConvPlanBuilder, GetMaxWorkspaceSizeHonorsExplicitZeroLimitWithoutQueryingMiopen)
+{
+    for(const auto& builder :
+        {createValidConvFwdGraph(), createValidConvBwdGraph(), createValidConvWrwGraph()})
+    {
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+        HipdnnMiopenSettings settings;
+        settings.setDefaultWorkspaceSize(4096);
+        settings.setWorkspaceSizeLimit(0);
+        EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings), 0u);
+
+        settings.setBenchmarkingEnabled(true);
+        EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings), 0u);
+    }
+}
+
+TEST_F(TestMiopenConvPlanBuilder, GetMaxWorkspaceSizeHonorsExplicitZeroDefaultWithoutQueryingMiopen)
+{
+    for(const auto& builder :
+        {createValidConvFwdGraph(), createValidConvBwdGraph(), createValidConvWrwGraph()})
+    {
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+        HipdnnMiopenSettings settings;
+        settings.setDefaultWorkspaceSize(0);
+        EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings), 0u);
+
+        settings.setBenchmarkingEnabled(true);
+        EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings), 0u);
+    }
+}
+
+TEST_F(TestMiopenConvPlanBuilder, GetMaxWorkspaceSizeRejectsUnsupportedGraphWithExplicitZeroLimit)
+{
+    const auto builder = createValidBatchnormInferenceGraph();
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    HipdnnMiopenSettings settings;
+    settings.setWorkspaceSizeLimit(0);
+    EXPECT_THROW(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
 TEST_F(TestGpuMiopenConvPlanBuilder, DefaultWorkspaceSizeIsRangeMaxWhenBenchmarking)
 {
     const auto builder = createLargeConvFwdGraph();

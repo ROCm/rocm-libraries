@@ -718,6 +718,20 @@ def _tdm_ring_depth(trait: "TraitSpec") -> int:
     return trait.tdm_depth if (bool(trait.tdm) and trait.tdm_depth >= 3) else 0
 
 
+# The pipelines the WMMA path builds, and the traits it refuses (see the WMMA
+# block of ``is_valid_spec`` for why). The GEMM dispatcher's support check reads
+# both, so dispatch and this validator cannot disagree on a WMMA spec.
+WMMA_PIPELINES: Tuple[str, ...] = ("mem", "wmma_v1")
+WMMA_REFUSED_TRAITS: Tuple[str, ...] = (
+    "preshuffle_b",
+    "direct_to_lds",
+    "dtl_prefetch",
+    "active_tile_skip",
+    "chiplet_swizzle",
+    "lds_swizzle",
+)
+
+
 def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return `(ok, reason)`. The same predicate CK's dispatcher uses
     to drop unbuildable configs from a sweep.
@@ -816,7 +830,7 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
                 f"{m}x{n}x{k}" for (m, n, k) in sorted(supported_atoms)
             )
             return False, f"WMMA path supports only {supported} (got {atom}) on {arch}"
-        if spec.trait.pipeline not in ("mem", "wmma_v1"):
+        if spec.trait.pipeline not in WMMA_PIPELINES:
             return False, (
                 f"WMMA path supports only the 'mem' or 'wmma_v1' pipeline "
                 f"(got {spec.trait.pipeline!r}) on {arch}"
@@ -847,15 +861,8 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
         # LDS write -- silently inert rather than silently wrong. It is bit-exact
         # on the CDNA MFMA path, hence family scope rather than a global gate.
         # Every WMMA target is affected: gfx1151 returns wrong outputs with it too.
-        for flag, label in (
-            (spec.trait.preshuffle_b, "preshuffle_b"),
-            (spec.trait.direct_to_lds, "direct_to_lds"),
-            (spec.trait.dtl_prefetch, "dtl_prefetch"),
-            (spec.trait.active_tile_skip, "active_tile_skip"),
-            (spec.trait.chiplet_swizzle, "chiplet_swizzle"),
-            (spec.trait.lds_swizzle, "lds_swizzle"),
-        ):
-            if flag:
+        for label in WMMA_REFUSED_TRAITS:
+            if getattr(spec.trait, label):
                 return False, f"WMMA path does not support {label} on {arch}"
 
     # An element width for the A/B load-vector picker: one of the element sizes.

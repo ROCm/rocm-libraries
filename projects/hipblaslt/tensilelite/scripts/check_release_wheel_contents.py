@@ -153,7 +153,11 @@ def validate(
         if bound_clients:
             problems.append("wheel must not contain client bindings: " + ", ".join(bound_clients))
 
-        for module in ("_tensilelite_client_binding.py", "tensilelite_configure_client.py"):
+        for module in (
+            "_tensilelite_client_binding.py",
+            "tensilelite_configure_client.py",
+            "tensilelite_verify_stinky_elf_text.py",
+        ):
             if module not in names:
                 problems.append(f"missing top-level module: {module}")
         expected_headers = {f"tensilelite/Source/{name}" for name in _HEADERS}

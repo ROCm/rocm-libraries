@@ -73,11 +73,13 @@ WEAVE_UNIT_BLOCK = 'block'
 PRELOOP_GR_CLUSTER_SIZE = 6
 
 def _checkout_tile(pool, numRegs, tag):
-    """Check out one VGPR tile as a single contiguous, min(numRegs, 4)-aligned block (b128-aligned when numRegs >= 4)."""
+    """Check out one VGPR tile as a single contiguous block: 4-aligned when it is whole b128s, else even-aligned (or 1 for a single VGPR)."""
     from .Kernel import RegisterTileInfo
-    # min(): full b128 tiles get 4-VGPR alignment; smaller tiles aren't padded
-    # up to 4 (which would waste registers and can break occupancy).
-    align = min(numRegs, DS_B128_VGPRS)
+    # Whole-b128 tiles get 4-VGPR alignment; smaller tiles aren't padded up to 4
+    # (which would waste registers and can break occupancy).  A tile that is not
+    # whole b128s (fp6: 6) only needs the even start every VGPR tuple does;
+    # 4-alignment would pad each to 8.
+    align = DS_B128_VGPRS if numRegs % DS_B128_VGPRS == 0 else min(numRegs, 2)
     base = pool.checkOutAligned(numRegs, align, tag=tag)
     tile = RegisterTileInfo(pool)
     for k in range(numRegs):
@@ -7586,6 +7588,15 @@ class LogicalScheduler:
         savedLookahead = writer.states.subtileWeaveLookahead
         savedPairCounter = writer.states.subtileWeavePairCounter
         savedEmitted = writer.states.subtileWeaveEmitted
+        # Store setup can borrow input descriptors and LDS write registers.
+        # Keep it after the loop if that loop still issues global reads or
+        # advances their pointers.
+        allowStoreInitHoist = not any(
+            em.opType in ("gr", "gr_inc") and em.instructions
+            for partition in fusedEmitted
+            for cell in partition
+            for em in cell
+        )
         try:
             # An empty group dict selects paired-store generation without placing
             # producers. The planner fills each captured gap after generation.
@@ -7611,7 +7622,8 @@ class LogicalScheduler:
             _twoPass = weaveGroups is not None and self._wovenCachelineAlignOn()
             writer.states.subtileKeepHoistedWriteIndices = _twoPass
             writer.states.subtileHoistedCleanupDeferred = False
-            storeModule = writer.buildSubtileFusedStore(kernel, writer.tPA, writer.tPB)
+            storeModule = writer.buildSubtileFusedStore(
+                kernel, writer.tPA, writer.tPB, allowStoreInitHoist=allowStoreInitHoist)
             if weaveGroups is not None:
                 _mfmaLatency = int(writer.states.archCaps.get("MfmaToAccReadLatency", 0))
                 # In pack-lease mode a second emit pass below rebuilds the store; the
@@ -7645,7 +7657,8 @@ class LogicalScheduler:
                     writer.states.subtilePairPackSlot = _packSlot0
                     writer.states.subtileKeepHoistedWriteIndices = False
                     writer.states.subtileHoistedCleanupDeferred = False
-                    storeModule = writer.buildSubtileFusedStore(kernel, writer.tPA, writer.tPB)
+                    storeModule = writer.buildSubtileFusedStore(
+                        kernel, writer.tPA, writer.tPB, allowStoreInitHoist=allowStoreInitHoist)
                     self._pinToPass1 = True
                     self._activePackPlan = _packPlan
                     try:

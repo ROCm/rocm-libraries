@@ -23,6 +23,7 @@
 
 #include "internal/generic/rocsparse_dense_to_sparse.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -346,7 +347,7 @@ namespace rocsparse
                  << ", j_type: " << rocsparse::enum_utils::to_string(j_type_)
                  << ", t_type: " << rocsparse::enum_utils::to_string(t_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -397,6 +398,10 @@ try
     ROCSPARSE_CHECKARG(1, mat_A, (mat_A->batch_count != 1), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(2, mat_B, (mat_B->batch_count != 1), rocsparse_status_not_implemented);
 
+    // The conversion keeps the shape of the matrix, up to the padding of a blocked target.
+    ROCSPARSE_CHECKARG(
+        2, mat_B, (!rocsparse::is_conversion_shape(mat_A, mat_B)), rocsparse_status_invalid_size);
+
     rocsparse::dense_to_sparse_t f;
     if(mat_B->format == rocsparse_format_csc)
     {
@@ -408,6 +413,10 @@ try
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::dense_to_sparse_find(
             &f, mat_B->row_type, mat_B->col_type, mat_B->data_type));
     }
+
+    // The values are copied without a conversion.
+    ROCSPARSE_CHECKARG(
+        2, mat_B, (mat_B->data_type != mat_A->data_type), rocsparse_status_not_implemented);
 
     RETURN_IF_ROCSPARSE_ERROR(f(handle, mat_A, mat_B, alg, buffer_size, temp_buffer));
 
