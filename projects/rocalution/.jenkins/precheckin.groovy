@@ -137,7 +137,7 @@ ci: {
 
     // The FindHIP shim of ROCm 7.18 compiles HIP sources with CXX (ROCM-34140)
     String defaultBuildCommand = './install.sh -c --compiler=/opt/rocm/bin/amdclang++'
-    String hostBuildCommand = './install.sh -c --host --compiler=/opt/rocm/bin/amdclang++'
+    String hostBuildCommand = 'bash scripts/test_install_build_type.sh && ./install.sh -c --host --compiler=/opt/rocm/bin/amdclang++'
     String mpiBuildCommand = './install.sh -c --host --mpi=on --no-openmp --compiler=/opt/rocm/bin/amdclang++'
 
     // Keep these sequential. Each buildProject posts the job's single GitHub

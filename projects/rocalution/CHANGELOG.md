@@ -4,7 +4,11 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 
 ## (Unreleased) rocALUTION 4.2.0
 
+### Changed
+* Linux `Release` builds now strip the host symbol table (`.symtab`) and any host DWARF debug sections from each shared library by default, including `librocalution_hip.so` when the HIP backend is enabled. Dynamic exports (`.dynsym`) are unchanged. To keep the symbols and debug information, pass `-DROCALUTION_STRIP_SYMBOLS=OFF` to CMake. AddressSanitizer builds and TheRock builds with sanitizers or split debug info skip stripping.
+
 ### Resolved issues
+* Fixed `install.sh --relwithdebinfo` (`-k`) dropping the requested build type. CMake now configures `RelWithDebInfo` instead of falling back to `Release`.
 * The `LU` direct solver now reports a fatal error during `Build()` on a zero pivot instead of returning an invalid solution. LU still runs without pivoting.
 * Fixed `ReadFileCSR()` computing the row offset count in 32-bit arithmetic for files written before rocALUTION 3.0. `ReadFileCSR()` and `WriteFileCSR()` now reject matrices with `INT_MAX` or more rows, even for empty matrices and newer file versions.
 * Fixed `ReadFileCSR()` expecting 64-bit row offsets in files with exactly `INT_MAX` nonzeros. `WriteFileCSR()` stores 32-bit offsets at this boundary.
