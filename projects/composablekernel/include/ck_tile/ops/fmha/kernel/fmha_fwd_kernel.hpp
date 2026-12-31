@@ -2140,13 +2140,10 @@ struct FmhaFwdKernel
         return true;
     }
 
-    // the device's CUs, asked once (a test's topology override comes first)
+    // the current device's CUs (cached a device; a test's topology override comes first)
     CK_TILE_HOST static ck_tile::index_t NumCus()
     {
-        if(HasFmhaFwdTestTopologyOverride())
-            return static_cast<ck_tile::index_t>(GetFmhaFwdCuXccTopology().first);
-        static const ck_tile::index_t num_cus = static_cast<ck_tile::index_t>(get_num_cus());
-        return num_cus;
+        return static_cast<ck_tile::index_t>(GetFmhaFwdCuXccTopology().first);
     }
 
     // A persistent pipeline's grid, the workgroups along x: the pipeline sizes it for the
