@@ -352,7 +352,8 @@ validParameters = { # we need to make sure this matches develop
     # True: a 64-bit sgpr pair base per tensor (GL2PrefetchBase{A,B,...}) plus a
     # 32-bit vgpr offset per load. Halves the address vgprs and advances the
     # address with scalar instead of vector adds, but each lane's byte offset
-    # from the base (within one prefetch tile) must fit in 32 bits.
+    # from the base (within one prefetch tile) is signed and must fit in 31 bits
+    # (GL2PrefetchSAddrOffsetLimitCheck).
     # Forced off when PrefetchGL2 == 0, and on for FusedA2A=A2AGemm with PrefetchGL2.
     "PrefetchGL2SAddr": [False, True],
     # MatrixInstruction Only
@@ -1262,6 +1263,17 @@ validParameters = { # we need to make sure this matches develop
     "ConvertAfterDS": [False, True],
     # Force disable shadow init to release more sgpr in preloop
     "ForceDisableShadowInit": [False, True],
+    # WmmaHiPrec (gfx1250 FP8/BF8/FP4 WMMA): signs of the WMMA operands and accumulators along the
+    # K chain, flipped in the loop and restored before the epilogue (the result is unchanged):
+    # 0: off
+    # FlipNegate: C-negate on every WMMA (neg_lo:[0,0,1]) and the sign of one operand flipped on
+    #     alternate K steps, so the accumulator sign alternates along each accumulator chain. Each
+    #     wave draws a random coin per tile that picks which of the two phases it starts with
+    # DoubleStep: every K step runs each WMMA twice with C-negate: once as is (C = P - C) and,
+    #     after one operand's sign is flipped, once more (C = -P - C), so each step leaves C - 2P and
+    #     its two roundings land on accumulators of opposite sign. The accumulators are scaled by
+    #     -0.5 before the epilogue. 2x the WMMA work.
+    "WmmaHiPrec": [0, "FlipNegate", "DoubleStep"],
     # Use WMMA/MFMA with src C=0 to initialize C accumulators (skipping v_mov initC).
     # -1: auto-detect
     #  0: force disable
@@ -1508,9 +1520,9 @@ validParameters = { # we need to make sure this matches develop
     # Remap clusters onto the two AIDs (4 XCCs and one GL2 each) so that each GL2 reads
     # one operand once and only the other operand is duplicated across GL2s.
     # -2: Read each cluster's XCC from MSG_RTN_GET_SE_AID_ID (requires strict round-robin dispatch).
-    #     Persistent DataParallel spatial clusters remap every tile, reading the XCC once
-    #     per kernel; StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels are not
-    #     remapped.
+    #     Persistent StaticGrid spatial clusters (DataParallel and StreamK) remap every tile,
+    #     reading the XCC once per kernel; ReuseAcrossPersistent and SpaceFillingAlgo
+    #     kernels are not remapped.
     # -1: Disabled
     "ClusterAIDMapping": list(range(-2, 0)),
     # Enable PLR 0.5 to save vgprs

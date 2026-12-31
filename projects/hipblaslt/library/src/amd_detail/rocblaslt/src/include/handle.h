@@ -495,6 +495,9 @@ struct _rocblaslt_matmul_desc
     // HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT (hipblasLtInt4Encoding_t).
     int32_t int4_encoding_a_ext = 0;
 
+    // HIPBLASLT_MATMUL_DESC_FAST_ACCUM: 1 = default accumulation, 0 = precise.
+    int8_t fast_accum = 1;
+
     // Added this new bias_stride parameter to capture the stride in bias vector to get unique bias vector for each batch in strided batch case. 
     // Default value is 0 which means same bias vector will be used across all batches (broadcast).
     int32_t bias_stride = 0;
@@ -556,6 +559,7 @@ struct _rocblaslt_matmul_desc
         this->streamk_tile_scheduling_ext = src.streamk_tile_scheduling_ext;
         this->uniform_summation_order = src.uniform_summation_order;
         this->int4_encoding_a_ext     = src.int4_encoding_a_ext;
+        this->fast_accum              = src.fast_accum;
         this->bias_stride             = src.bias_stride;
         this->alpha_batch_stride      = src.alpha_batch_stride;
         this->beta_batch_stride       = src.beta_batch_stride;
@@ -635,10 +639,10 @@ inline bool adaptive_sm_count_applies(const _rocblaslt_handle*      handle,
                handle->sm_count_target);
 }
 
-// Resolve the effective uniform-summation-order request for a matmul launch
-// using first-on-wins precedence (C++ preference true, then desc==1, then
-// handle==1). 0 on desc/pref means inherit. There is no per-GEMM opt-out
-// when the handle is on.
+// The uniform summation order that a matmul launch asks for: the first value
+// that is not -1 of the C++ preference, the descriptor and the handle. -1 means
+// inherit; 0 or 1 replaces the value of the next level, so 0 turns the order off
+// for this GEMM also when the handle is on.
 inline int32_t effective_uniform_summation_order(const _rocblaslt_handle*      handle,
                                                  const _rocblaslt_matmul_desc* desc,
                                                  int32_t                       pref_uso = -1)

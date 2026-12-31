@@ -249,6 +249,8 @@ struct Arguments
     float   skip_slow_solution_ratio;
     // Uniform-order request for the client handle: -1=unspecified, 0=off, 1=on.
     int32_t uniform_summation_order;
+    // HIPBLASLT_MATMUL_DESC_FAST_ACCUM of the client descriptors: -1=unspecified, 0, 1.
+    int32_t fast_accum;
     // Directions in which the inputs are made uniform and D is checked to be bitwise uniform.
     hipblaslt_uniform_check uniform_check;
     // Self-test of uniform_check: flips one bit of one element of D for the check, which must fail
@@ -401,6 +403,7 @@ struct Arguments
     OPER(use_gpu_timer) SEP          \
     OPER(skip_slow_solution_ratio) SEP\
     OPER(uniform_summation_order) SEP\
+    OPER(fast_accum) SEP             \
     OPER(uniform_check) SEP          \
     OPER(uniform_check_inject) SEP   \
     OPER(gsu_vector) SEP             \
