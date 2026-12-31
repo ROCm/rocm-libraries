@@ -44,15 +44,23 @@
                        ((ARG__) > rocsparse::indextype_max(TYPE__) / (SCALE__)), \
                        rocsparse_status_invalid_size)
 
+// The last offset is NNZ__ + BASE__
+#define ROCSPARSE_CHECKARG_OFFSET_RANGE(ITH__, NNZ__, TYPE__, BASE__)                          \
+    ROCSPARSE_CHECKARG(                                                                        \
+        ITH__,                                                                                 \
+        NNZ__,                                                                                 \
+        ((NNZ__) > rocsparse::indextype_max(TYPE__) - ((BASE__) == rocsparse_index_base_one)), \
+        rocsparse_status_invalid_size)
+
 // MAJOR__ indexes the pointer array, MINOR__ is stored in the index array
-#define ROCSPARSE_CHECKARG_COMPRESSED_RANGE(                                 \
-    IMAJ__, MAJOR__, IMIN__, MINOR__, INNZ__, NNZ__, PTR_TYPE__, IND_TYPE__) \
-    do                                                                       \
-    {                                                                        \
-        ROCSPARSE_CHECKARG_INDEX_RANGE(IMAJ__, MAJOR__, PTR_TYPE__);         \
-        ROCSPARSE_CHECKARG_INDEX_RANGE(IMAJ__, MAJOR__, IND_TYPE__);         \
-        ROCSPARSE_CHECKARG_INDEX_RANGE(IMIN__, MINOR__, IND_TYPE__);         \
-        ROCSPARSE_CHECKARG_INDEX_RANGE(INNZ__, NNZ__, PTR_TYPE__);           \
+#define ROCSPARSE_CHECKARG_COMPRESSED_RANGE(                                         \
+    IMAJ__, MAJOR__, IMIN__, MINOR__, INNZ__, NNZ__, PTR_TYPE__, IND_TYPE__, BASE__) \
+    do                                                                               \
+    {                                                                                \
+        ROCSPARSE_CHECKARG_INDEX_RANGE(IMAJ__, MAJOR__, PTR_TYPE__);                 \
+        ROCSPARSE_CHECKARG_INDEX_RANGE(IMAJ__, MAJOR__, IND_TYPE__);                 \
+        ROCSPARSE_CHECKARG_INDEX_RANGE(IMIN__, MINOR__, IND_TYPE__);                 \
+        ROCSPARSE_CHECKARG_OFFSET_RANGE(INNZ__, NNZ__, PTR_TYPE__, BASE__);          \
     } while(false)
 
 namespace
@@ -2359,7 +2367,8 @@ try
     ROCSPARSE_CHECKARG_ENUM(8, col_ind_type);
     ROCSPARSE_CHECKARG_ENUM(9, idx_base);
     ROCSPARSE_CHECKARG_ENUM(10, data_type);
-    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(1, rows, 2, cols, 3, nnz, row_ptr_type, col_ind_type);
+    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(
+        1, rows, 2, cols, 3, nnz, row_ptr_type, col_ind_type, idx_base);
 
     *descr = new _rocsparse_spmat_descr;
 
@@ -2436,7 +2445,8 @@ try
     ROCSPARSE_CHECKARG_ENUM(8, col_ind_type);
     ROCSPARSE_CHECKARG_ENUM(9, idx_base);
     ROCSPARSE_CHECKARG_ENUM(10, data_type);
-    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(1, rows, 2, cols, 3, nnz, row_ptr_type, col_ind_type);
+    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(
+        1, rows, 2, cols, 3, nnz, row_ptr_type, col_ind_type, idx_base);
 
     rocsparse_spmat_descr new_descr = new _rocsparse_spmat_descr;
 
@@ -2515,7 +2525,8 @@ try
     ROCSPARSE_CHECKARG_ENUM(8, row_ind_type);
     ROCSPARSE_CHECKARG_ENUM(9, idx_base);
     ROCSPARSE_CHECKARG_ENUM(10, data_type);
-    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(2, cols, 1, rows, 3, nnz, col_ptr_type, row_ind_type);
+    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(
+        2, cols, 1, rows, 3, nnz, col_ptr_type, row_ind_type, idx_base);
     *descr = new _rocsparse_spmat_descr;
 
     (*descr)->init = true;
@@ -2585,7 +2596,8 @@ try
     ROCSPARSE_CHECKARG_ENUM(8, row_ind_type);
     ROCSPARSE_CHECKARG_ENUM(9, idx_base);
     ROCSPARSE_CHECKARG_ENUM(10, data_type);
-    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(2, cols, 1, rows, 3, nnz, col_ptr_type, row_ind_type);
+    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(
+        2, cols, 1, rows, 3, nnz, col_ptr_type, row_ind_type, idx_base);
 
     rocsparse_spmat_descr new_descr = new _rocsparse_spmat_descr;
 
@@ -2923,8 +2935,15 @@ try
     ROCSPARSE_CHECKARG_ENUM(10, sell_col_ind_type);
     ROCSPARSE_CHECKARG_ENUM(11, idx_base);
     ROCSPARSE_CHECKARG_ENUM(12, data_type);
-    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(
-        1, rows, 2, cols, 5, sell_colval_size, sell_slice_offsets_type, sell_col_ind_type);
+    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(1,
+                                        rows,
+                                        2,
+                                        cols,
+                                        5,
+                                        sell_colval_size,
+                                        sell_slice_offsets_type,
+                                        sell_col_ind_type,
+                                        idx_base);
 
     *descr = new _rocsparse_spmat_descr;
 
@@ -3006,8 +3025,15 @@ try
     ROCSPARSE_CHECKARG_ENUM(10, sell_col_ind_type);
     ROCSPARSE_CHECKARG_ENUM(11, idx_base);
     ROCSPARSE_CHECKARG_ENUM(12, data_type);
-    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(
-        1, rows, 2, cols, 5, sell_colval_size, sell_slice_offsets_type, sell_col_ind_type);
+    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(1,
+                                        rows,
+                                        2,
+                                        cols,
+                                        5,
+                                        sell_colval_size,
+                                        sell_slice_offsets_type,
+                                        sell_col_ind_type,
+                                        idx_base);
 
     rocsparse_spmat_descr new_descr = new _rocsparse_spmat_descr;
 
@@ -3099,7 +3125,7 @@ try
     ROCSPARSE_CHECKARG_SCALED_RANGE(1, brows, block_dim, col_ind_type);
     ROCSPARSE_CHECKARG_SCALED_RANGE(2, bcols, block_dim, col_ind_type);
     ROCSPARSE_CHECKARG_INDEX_RANGE(5, block_dim, col_ind_type);
-    ROCSPARSE_CHECKARG_INDEX_RANGE(3, bnnz, row_ptr_type);
+    ROCSPARSE_CHECKARG_OFFSET_RANGE(3, bnnz, row_ptr_type, idx_base);
 
     *descr = new _rocsparse_spmat_descr;
 
@@ -3183,7 +3209,7 @@ try
     ROCSPARSE_CHECKARG_SCALED_RANGE(1, brows, block_dim, col_ind_type);
     ROCSPARSE_CHECKARG_SCALED_RANGE(2, bcols, block_dim, col_ind_type);
     ROCSPARSE_CHECKARG_INDEX_RANGE(5, block_dim, col_ind_type);
-    ROCSPARSE_CHECKARG_INDEX_RANGE(3, bnnz, row_ptr_type);
+    ROCSPARSE_CHECKARG_OFFSET_RANGE(3, bnnz, row_ptr_type, idx_base);
 
     rocsparse_spmat_descr new_descr = new _rocsparse_spmat_descr;
 
@@ -4306,7 +4332,7 @@ try
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
 
-    const int64_t brows = (descr->rows + descr->block_dim - 1) / descr->block_dim;
+    const int64_t brows = descr->rows / descr->block_dim + (descr->rows % descr->block_dim != 0);
 
     ROCSPARSE_CHECKARG(1,
                        bell_col_ind,
@@ -4594,7 +4620,7 @@ try
                            nnz,
                            exceeds_dense_size(nnz, descr->rows, descr->cols),
                            rocsparse_status_invalid_size);
-        ROCSPARSE_CHECKARG_INDEX_RANGE(1, nnz, descr->row_type);
+        ROCSPARSE_CHECKARG_OFFSET_RANGE(1, nnz, descr->row_type, descr->idx_base);
         descr->nnz = nnz;
         break;
     }
@@ -4604,7 +4630,7 @@ try
                            nnz,
                            exceeds_dense_size(nnz, descr->rows, descr->cols),
                            rocsparse_status_invalid_size);
-        ROCSPARSE_CHECKARG_INDEX_RANGE(1, nnz, descr->col_type);
+        ROCSPARSE_CHECKARG_OFFSET_RANGE(1, nnz, descr->col_type, descr->idx_base);
         descr->nnz = nnz;
         break;
     }
@@ -5596,7 +5622,8 @@ try
     ROCSPARSE_CHECKARG_ENUM(8, col_ind_type);
     ROCSPARSE_CHECKARG_ENUM(9, idx_base);
     ROCSPARSE_CHECKARG_ENUM(10, data_type);
-    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(1, rows, 2, cols, 3, nnz, row_ptr_type, col_ind_type);
+    ROCSPARSE_CHECKARG_COMPRESSED_RANGE(
+        1, rows, 2, cols, 3, nnz, row_ptr_type, col_ind_type, idx_base);
 
     *descr = new _rocsparse_spmat_descr;
 

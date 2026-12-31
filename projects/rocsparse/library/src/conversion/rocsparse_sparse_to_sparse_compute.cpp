@@ -956,10 +956,7 @@ FUNCTION_CONVERT(bsr, bsr)
         RETURN_ROCSPARSE_ERROR_IF(rocsparse_status_not_implemented,
                                   source_->descr->storage_mode != rocsparse_storage_mode_sorted);
 
-        // The intermediate CSR matrix must fit the 32-bit index types of the source.
-        RETURN_ROCSPARSE_ERROR_IF(rocsparse_status_type_mismatch,
-                                  source_->col_type == rocsparse_indextype_i32
-                                      && std::max(m, n) > std::numeric_limits<int32_t>::max());
+        // The intermediate CSR matrix must fit the 32-bit row offsets of the source.
         RETURN_ROCSPARSE_ERROR_IF(rocsparse_status_type_mismatch,
                                   source_->row_type == rocsparse_indextype_i32
                                       && source_->nnz * source_->block_dim * source_->block_dim

@@ -61,16 +61,21 @@ namespace
     void*   p = dummy;
 
     template <typename D, typename F, typename... Args>
-    rocsparse_status make(F create, Args... args)
+    rocsparse_status make_base(rocsparse_index_base base, F create, Args... args)
     {
-        D                      A = nullptr;
-        const rocsparse_status status
-            = create(&A, args..., rocsparse_index_base_zero, rocsparse_datatype_f32_r);
+        D                      A      = nullptr;
+        const rocsparse_status status = create(&A, args..., base, rocsparse_datatype_f32_r);
         if(status == ok)
         {
             EXPECT_EQ(rocsparse_destroy_spmat_descr(A), ok);
         }
         return status;
+    }
+
+    template <typename D, typename F, typename... Args>
+    rocsparse_status make(F create, Args... args)
+    {
+        return make_base<D>(rocsparse_index_base_zero, create, args...);
     }
 
     struct sizes
@@ -294,4 +299,76 @@ TEST(descr_index_range, set_nnz)
 
     EXPECT_EQ(set_nnz(8, rocsparse_create_sell_descr, 4, 4, zero, 2, 8, p, p, p, i32, i32), ok);
     EXPECT_EQ(set_nnz(9, rocsparse_create_sell_descr, 4, 4, zero, 2, 8, p, p, p, i32, i32), bad);
+}
+
+TEST(descr_index_range, base_one)
+{
+    // The last offset is nnz + 1 with base one, so nnz = INT32_MAX does not fit 32-bit offsets.
+    constexpr rocsparse_index_base b1   = rocsparse_index_base_one;
+    constexpr int64_t              big  = 100000;
+    constexpr int64_t              zero = 0;
+
+    for(int64_t nnz : {max32 - 1, max32})
+    {
+        const rocsparse_status expected = nnz < max32 ? ok : bad;
+        SCOPED_TRACE(nnz);
+
+        EXPECT_EQ(make_base<rocsparse_spmat_descr>(
+                      b1, rocsparse_create_csr_descr, big, big, nnz, p, p, p, i32, i32),
+                  expected);
+        EXPECT_EQ(make_base<rocsparse_const_spmat_descr>(
+                      b1, rocsparse_create_const_csr_descr, big, big, nnz, p, p, p, i32, i32),
+                  expected);
+        EXPECT_EQ(
+            make_base<rocsparse_spmat_descr>(
+                b1, rocsparse_create_csr_descr_SWDEV_453599, big, big, nnz, p, p, p, i32, i32),
+            expected);
+        EXPECT_EQ(make_base<rocsparse_spmat_descr>(
+                      b1, rocsparse_create_csc_descr, big, big, nnz, p, p, p, i32, i32),
+                  expected);
+        EXPECT_EQ(make_base<rocsparse_const_spmat_descr>(
+                      b1, rocsparse_create_const_csc_descr, big, big, nnz, p, p, p, i32, i32),
+                  expected);
+        EXPECT_EQ(make_base<rocsparse_spmat_descr>(
+                      b1, rocsparse_create_bsr_descr, big, big, nnz, dir, one, p, p, p, i32, i32),
+                  expected);
+        EXPECT_EQ(
+            make_base<rocsparse_const_spmat_descr>(
+                b1, rocsparse_create_const_bsr_descr, big, big, nnz, dir, one, p, p, p, i32, i32),
+            expected);
+        EXPECT_EQ(make_base<rocsparse_spmat_descr>(
+                      b1, rocsparse_create_sell_descr, big, big, zero, one, nnz, p, p, p, i32, i32),
+                  expected);
+        EXPECT_EQ(
+            make_base<rocsparse_const_spmat_descr>(
+                b1, rocsparse_create_const_sell_descr, big, big, zero, one, nnz, p, p, p, i32, i32),
+            expected);
+
+        EXPECT_EQ(make_base<rocsparse_spmat_descr>(
+                      b1, rocsparse_create_csr_descr, big, big, nnz, p, p, p, i64, i32),
+                  ok);
+        EXPECT_EQ(make_base<rocsparse_spmat_descr>(
+                      b1, rocsparse_create_bsr_descr, big, big, nnz, dir, one, p, p, p, i64, i32),
+                  ok);
+
+        rocsparse_spmat_descr A = nullptr;
+        ASSERT_EQ(rocsparse_create_csr_descr(
+                      &A, big, big, zero, p, p, p, i32, i32, b1, rocsparse_datatype_f32_r),
+                  ok);
+        EXPECT_EQ(rocsparse_spmat_set_nnz(A, nnz), expected);
+        EXPECT_EQ(rocsparse_destroy_spmat_descr(A), ok);
+
+        ASSERT_EQ(rocsparse_create_csc_descr(
+                      &A, big, big, zero, p, p, p, i32, i32, b1, rocsparse_datatype_f32_r),
+                  ok);
+        EXPECT_EQ(rocsparse_spmat_set_nnz(A, nnz), expected);
+        EXPECT_EQ(rocsparse_destroy_spmat_descr(A), ok);
+
+        ASSERT_EQ(
+            rocsparse_create_bsr_descr(
+                &A, big, big, zero, dir, one, p, p, p, i32, i32, b1, rocsparse_datatype_f32_r),
+            ok);
+        EXPECT_EQ(rocsparse_spmat_set_nnz(A, nnz), expected);
+        EXPECT_EQ(rocsparse_destroy_spmat_descr(A), ok);
+    }
 }
