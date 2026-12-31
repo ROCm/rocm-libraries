@@ -10495,14 +10495,15 @@ class Solution(collections.abc.Mapping):
     if state["ExtraLatencyForLR"] < 0 and not (state["DirectToVgprA"] or state["DirectToVgprB"]):
       state["ExtraLatencyForLR"] = 0
 
-    # The loop model covers DataParallel/StaticGrid persistent loops: plain, TDM NLL
-    # PrefetchAcrossPersistent, ReuseAcrossPersistent, and combined PAP + RAP.
-    # StreamK splits a tile in K, and a cluster shares loads between workgroups; neither
-    # has been validated with it.
+    # The loop model covers StaticGrid persistent loops: plain and TDM NLL
+    # PrefetchAcrossPersistent for DataParallel and StreamK, plus ReuseAcrossPersistent and
+    # combined PAP + RAP for DataParallel (RAP needs whole tiles, checked below). A StreamK
+    # work unit is a shorter run of the same loop: the scaffold sets its start address and
+    # iteration count. The dynamic work queues, and a cluster that shares loads between
+    # workgroups, have not been validated.
     if isPersistent(state) and state.get("UseLoopModel"):
       _unsupported = \
-        "a persistent kernel other than DataParallel/StaticGrid" \
-          if not (isPersistentDataParallel(state) and hasStaticAssignment(state)) else \
+        "a persistent kernel without StaticGrid" if not hasStaticAssignment(state) else \
         "a persistent kernel with ClusterDim" if clusterEnabled(state["ClusterDim"]) else \
         "PrefetchAcrossPersistent with TDMSplit" \
           if state["PrefetchAcrossPersistent"] and TDMSplit.any_split(state) else \
