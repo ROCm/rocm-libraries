@@ -31,6 +31,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvFwdPack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseDeclarativeMatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestHipConvFwdFmaIgemmRdnaPack.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestHipConvDgradFma2dRdnaPack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDensePersistent.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950AttentionDenseMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDenseGeometry.cpp
@@ -287,6 +288,7 @@ target_sources(hip_kernel_provider_census_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdModelBinding.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestHipConvFwdFmaIgemmRdnaPacks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestHipConvDgradFma2dRdnaPacks.cpp
 )
 
 # Every (engine, architecture key) the product root binds an L1 model under, read from the
