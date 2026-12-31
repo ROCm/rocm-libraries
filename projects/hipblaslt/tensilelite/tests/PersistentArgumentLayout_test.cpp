@@ -466,15 +466,15 @@ TEST(PersistentArgumentLayout, PersistentCustomDescriptorMatchesCompleteNormalBu
             auto missing = inputs;
             missing.ws = nullptr;
             if(k != 0)
-                EXPECT_THROW(solution.generateCustomCall<true>(problem, missing, device, launch), std::runtime_error);
+                EXPECT_THROW(solution.generateCustomCall<true>(problem, missing, device, launch, GSUSettings{}), std::runtime_error);
             else
-                EXPECT_NO_THROW(solution.generateCustomCall<true>(problem, missing, device, launch));
+                EXPECT_NO_THROW(solution.generateCustomCall<true>(problem, missing, device, launch, GSUSettings{}));
             missing = inputs;
             missing.Synchronizer = nullptr;
-            EXPECT_THROW(solution.generateCustomCall<true>(problem, missing, device, launch), std::runtime_error);
+            EXPECT_THROW(solution.generateCustomCall<true>(problem, missing, device, launch, GSUSettings{}), std::runtime_error);
             auto invalid = launch;
             invalid.argsVersion = 1;
-            EXPECT_THROW(solution.generateCustomCall<true>(problem, inputs, device, invalid), std::runtime_error);
+            EXPECT_THROW(solution.generateCustomCall<true>(problem, inputs, device, invalid, GSUSettings{}), std::runtime_error);
         }
     }
 }

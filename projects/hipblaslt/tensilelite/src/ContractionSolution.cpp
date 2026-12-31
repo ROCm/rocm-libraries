@@ -2592,6 +2592,23 @@ namespace TensileLite
         const bool isHybridDynamic
             = mode == StreamK::WorkAssignment::Hybrid && streamK5EffectiveDynamic(problem, hardware);
 
+        if(mode == StreamK::WorkAssignment::StaticGrid && usesStreamKSpatialCluster())
+        {
+            // A spatial cluster launch supplies its own two-tile split. Same words as
+            // singleCallArgs packs for the generated kernel.
+            auto const&                      schedule = launch.clusterSchedule;
+            StreamK::Static::KernelArguments args;
+            StreamK::Static::calculateMagicDivision(
+                args,
+                itersPerTile,
+                kGranularity,
+                StreamK::usePerTileSplit(*this, problem, launch, schedule.blocks, itersPerTile));
+            args.grid       = static_cast<uint32_t>(launch.grid);
+            args.itersPerWG = schedule.split.args.itersPerWG;
+            args.skTiles    = schedule.split.args.skTiles;
+            return {args};
+        }
+
         if(mode != StreamK::WorkAssignment::DynamicWorkQueue && !isHybridDynamic)
             return {StreamK::Static::calculateKernelArgs(
                 numTiles,
@@ -2731,21 +2748,6 @@ namespace TensileLite
         uint32_t autoGsuVal = calculateAutoGSU(problem, &hardware);
         uint32_t gsu = problem.getParams().gsu() > 0 ? problem.getParams().gsu() : autoGsuVal;
         const auto resolvedAccumulation = gsuSettings.globalAccumulation;
-
-        if(usesStreamKSpatialCluster())
-        {
-            // Same tree-reduction words as singleCallArgs packs for the generated kernel.
-            const size_t clusterItersPerTile
-                = std::max(size_t{1}, problem.getItersPerTile(sizeMapping));
-            skMagicNumberItersPerTile = magicNumberAlg2(
-                StreamK::paddedItersPerTile(clusterItersPerTile, skKGranularity()),
-                &skMagicShiftItersPerTile);
-            if(StreamK::usePerTileSplit(
-                   *this, problem, launch, launch.clusterSchedule.blocks, clusterItersPerTile))
-                skMagicShiftItersPerTile |= StreamK::Slot2Bits::UniformSummationOrderBit;
-            skItersPerWG = launch.clusterSchedule.split.args.itersPerWG;
-            skTotalTiles = launch.clusterSchedule.split.args.skTiles;
-        }
 
         rv.workGroupSize.x = customKernel.threads.x;
         rv.workGroupSize.y = customKernel.threads.y;
