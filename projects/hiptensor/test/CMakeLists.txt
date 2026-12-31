@@ -528,6 +528,7 @@ set(_HIPTENSOR_HOST_TESTS
   api_exception_test
   batched_contraction_test
   bench_perf_model_test
+  check_error_test
   create_plan_args_test
   compute_descriptor_test
   concurrency_test

@@ -30,6 +30,9 @@ Full documentation for hipTensor is available at [rocm.docs.amd.com/projects/hip
 ### Removed
 * Removed the `BenchmarkContraction.sh`, `BenchmarkPermutation.sh`, and `BenchmarkReduction.sh` scripts. `scripts/performance/hiptensor_bench.py` replaces them.
 
+### Removed
+* Removed the `CHECK_HIP_ERROR` and `CHECK_HIPTENSOR_ERROR` macros and their header, `hiptensor/internal/hiptensor_utility.hpp`, from the library's headers: `hiptensor.h` no longer defines them. They were error checks of the samples and tests, which now define them in a header of their own, and they declared a local `status`, so that `CHECK_HIPTENSOR_ERROR(status)` checked an uninitialized copy instead of the caller's variable. Applications that used them need their own checks. `hiptensor.h` still includes `hip/hip_runtime.h`, `hip/hip_complex.h`, and `stdio.h`.
+
 ### Optimized
 
 ### Resolved issues
