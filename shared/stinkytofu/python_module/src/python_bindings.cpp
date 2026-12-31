@@ -59,12 +59,19 @@
 namespace nb = nanobind;
 using namespace stinkytofu;
 
+void init_vreg_table(nb::module_& m);
+// VRegTableBinding.cpp: raise the exception of a VRegTable the pipeline cannot place, and read back
+// the placement it made.
+void checkVRegPlacement(const StinkyAsmModule& module);
+nb::object vregPlacementOf(const StinkyAsmModule& module);
+
 // Forward declaration for logical count bindings
 void init_logical_count(nb::module_& m);
 
 NB_MODULE(_stinkytofu, m) {
     BackendRegistry::registerAllBackends();
     AllocationRulesRegistry::registerAll();
+    init_vreg_table(m);
     m.doc() = "StinkyTofu: High-Level IR for AMDGPU Assembly Generation (internal C++ module)";
 
     // ========================================================================
@@ -90,8 +97,23 @@ NB_MODULE(_stinkytofu, m) {
              "Get uint64 metadata from function by key")
         .def("setMetaDataU64", &StinkyAsmModule::setMetaDataU64, nb::arg("key"), nb::arg("value"),
              "Set uint64 metadata on the function by key")
-        .def("runOptimizationPipeline", &StinkyAsmModule::runOptimizationPipeline,
-             "Run the optimization pipeline on this module")
+        .def(
+            "runOptimizationPipeline",
+            [](StinkyAsmModule& self) {
+                // The pipeline's VRegPlacementPass can only stop the process when it cannot place
+                // a VRegTable, so the placement is tried here first, where it can raise.
+                checkVRegPlacement(self);
+                self.runOptimizationPipeline();
+            },
+            "Run the optimization pipeline on this module. When the entry function carries a "
+            "VRegTable that cannot be placed, or a virtual operand without a VRegTable to place, "
+            "raises VRegAllocationError, VRegTableError or VRegInternalError before any pass "
+            "runs and leaves the module unchanged.")
+        .def("getVRegPlacement", &vregPlacementOf,
+             "The placement the pipeline gave the entry function's VRegTable: {'starts' (one per "
+             "virtual register, in id order), 'high_water': (vgpr, sgpr), 'vgpr_resource_count', "
+             "'pressure': (vgpr, sgpr), 'budget': (vgpr, sgpr)}, as VRegTable.verify_placement() "
+             "returns it; None before the pipeline ran or without a VRegTable.")
         .def("setPluginDataI64", &StinkyAsmModule::setPluginDataI64, nb::arg("key"),
              nb::arg("value"), "Set an integer plugin data value accessible by plugin passes")
         .def("getPluginDataI64", &StinkyAsmModule::getPluginDataI64, nb::arg("key"),
@@ -239,10 +261,8 @@ NB_MODULE(_stinkytofu, m) {
     // Left-path entry point for KernelWriter-style Python code: build a
     // LogicalModule, then call lower_logical_module(...) to get back a
     // StinkyAsmModule ready for .emitAssembly() / .runOptimizationPipeline().
-    // Mirrors the right path (toStinkyTofuModule for rocisa::Module). The
-    // returned StinkyAsmModule borrows the LogicalInstructions from @p module
-    // for IR-list membership but does NOT own them: keep @p module alive for
-    // as long as the returned asm module is in use.
+    // Mirrors the right path (toStinkyTofuModule for rocisa::Module). Lowering
+    // works on copies of the input LogicalInstructions.
     m.def(
         "lower_logical_module",
         [](PyLogicalModule& module, std::array<int, 3> arch, const nb::object& options_obj) {
@@ -281,9 +301,8 @@ NB_MODULE(_stinkytofu, m) {
         "Run the standard logical-IR lowering pipeline on @p module and "
         "return the resulting StinkyAsmModule. @p arch is "
         "[major, minor, stepping] (e.g. [12, 5, 0] for gfx1250) and is used "
-        "to look up the per-arch logical-to-asm mnemonic map. Keep @p module "
-        "alive while using the returned StinkyAsmModule (it borrows "
-        "LogicalInstruction nodes from it for IR-list membership). "
+        "to look up the per-arch logical-to-asm mnemonic map. "
+        "The source module is not modified and need not outlive the result. "
         "Optional @p options dict sets ModuleOptions fields (same keys as "
         "toStinkyTofuModule: CloneList, OptLevel, wavefrontSize, etc.).");
 

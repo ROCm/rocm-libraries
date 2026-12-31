@@ -24,13 +24,14 @@ from rocisa.code import Module, Label, RegSet
 from rocisa.container import DSModifiers, ContinuousRegister
 from rocisa.instruction import DSLoadB128, DSLoadB32, DSLoadB64, DSStoreB128, \
     DSStoreB32, DSStoreB64, SAndB32, SCBranchSCC0, SCmpEQU32, SMovB32, SNop, SWaitCnt, \
-    VAddF32, VAddI32, VAddU32, VAndB32, VLShiftLeftAddU32, VMovB32, VMulLOU32, VAddF64
+    VAddF32, VAddI32, VAddU32, VAndB32, VLShiftLeftAddU32, VLShiftRightB32, VMovB32, VMulLOU32, VXorB32, VAddF64
 from rocisa.functions import vectorStaticDivide
 from copy import deepcopy
 from ..Common import log2, ceilDivide, DataDirection
 from ..Component import Component
 from ..ExecutionPolicy import isPersistent
 from ..KernelWriterModules import *
+from ..SolutionStructs.segment_interleave import SEG
 from ..AsmStoreState import StoreState, VectorDataTypes
 #import abc
 
@@ -135,6 +136,90 @@ class LSUOn(LSU):
                 return idxGrp, off0, off1
         return None
 
+    # VGPR budget (in registers) for the store-data groups the local write rotates through. The
+    # group count is budget // regsPerStore: 8 groups for ds_store_b128, 16 for ds_store_b64.
+    # Only vgprs already free in the pool are taken (preventOverflow), so the pool never grows here.
+    maxLocalWriteVgprs = 32
+
+    @staticmethod
+    def checkOutVgprPreferNoOverflow(writer, size, alignment=1, tag="_untagged_"):
+        """Try to check out vgprs without overflowing the pool; fall back to normal checkout."""
+        try:
+            return writer.vgprPool.checkOutAligned(size, alignment, tag, preventOverflow=True)
+        except RuntimeError:
+            return writer.vgprPool.checkOutAligned(size, alignment, tag, preventOverflow=False)
+
+    @staticmethod
+    def checkOutLocalWriteVgprs(writer, regsPerStore, numAddr, maxBufs):
+        """Check out the local write vgprs: 1 to maxBufs store-data groups and the LDS address.
+
+        Returns (storeBufs, addr). The order matters because the pool is first-fit: the mandatory
+        store group goes first since it has the strictest alignment, and the address could otherwise
+        split the only aligned hole left and make the pool grow. The optional groups go last, and
+        only take vgprs already free in the pool (preventOverflow makes the checkout raise, leaving
+        the pool untouched, when nothing fits).
+        """
+        tag  = "accLSUVgprRes"
+        bufs = [LSUOn.checkOutVgprPreferNoOverflow(writer, regsPerStore, regsPerStore, tag)]
+        addr = LSUOn.checkOutVgprPreferNoOverflow(writer, numAddr, tag="addr")
+        while len(bufs) < maxBufs:
+            try:
+                bufs.append(writer.vgprPool.checkOutAligned(regsPerStore, regsPerStore, tag, preventOverflow=True))
+            except RuntimeError:
+                break
+        return bufs, addr
+
+    @staticmethod
+    def localWriteSchedule(numStores, numBufs, regsPerStore):
+        """Order the acc->vgpr copies and the ds_stores of the local write.
+
+        Returns a list of (kind, storeIdx, bufIdx, waitStates), kind being "copy" (regsPerStore
+        instructions) or "store". Copies run ahead of the stores so that a store does not directly
+        follow the copies it depends on: min(numBufs, 2) stores ahead for up to three buffers, and
+        numBufs - 1 stores ahead beyond that, so the copies keep up with the stores. A copy only
+        reuses the buffer of a store already issued. waitStates is what is still missing, before a
+        store, of the 2 wait states required between the last copy into a vgpr and its read.
+        """
+        requiredWaitStates = 2
+        copyAhead = max(min(numBufs, 2), numBufs - 1)
+        schedule  = []
+        copyEnd   = {} # storeIdx -> wait states elapsed when its copies were done
+        elapsed   = 0
+        copied    = 0
+        for s in range(numStores):
+            while copied < min(s + copyAhead, numStores):
+                schedule.append(("copy", copied, copied % numBufs, 0))
+                elapsed += regsPerStore
+                copyEnd[copied] = elapsed
+                copied += 1
+            waitStates = max(0, requiredWaitStates - (elapsed - copyEnd[s]))
+            schedule.append(("store", s, s % numBufs, waitStates))
+            elapsed += waitStates + 1
+        return schedule
+
+    @staticmethod
+    def ldsLayout(isa, dataPerWave, numWaves, lsu, ldsNumBytes, ldsOffset=0):
+        """Return (mode, waveStride, ldsStride) for the LocalSplitU reduction scratch.
+
+        On gfx1250, LDS has 64 KiB segments and two read ports (even vs odd waves). When the
+        entire reduction scratch fits in a single 64 KiB segment, both ports collide in segment 0.
+        If the kernel already allocates enough LDS to place the odd-port waves in segment 1, we
+        separate the two ports:
+          - "wave": numWaves == 2 (port == wave_id). wave_id 0 uses seg0, wave_id 1 uses seg1.
+          - "lsu4": numWaves == 1 and lsu == 4 (port == lsu_id & 1). The piece that writer w stores
+            for reader d goes to segment (w ^ d) & 1, so both ports use different segments at every
+            store and load step while each reader still loads, and sums, writers 0, 1, 2, 3 in order.
+          - "default": lsu_id outer, wave_id inner (used when scratch already spans >1 segment or
+            when separating would exceed ldsNumBytes).
+        """
+        totalBytes = dataPerWave * numWaves * lsu
+        if tuple(isa) == (12, 5, 0) and ldsOffset == 0 and totalBytes <= SEG:
+            if numWaves == 2 and SEG + dataPerWave * lsu <= ldsNumBytes:
+                return "wave", SEG, dataPerWave
+            if numWaves == 1 and lsu == 4 and SEG + 2 * dataPerWave <= ldsNumBytes:
+                return "lsu4", dataPerWave, dataPerWave
+        return "default", dataPerWave, dataPerWave * numWaves
+
     ##############################################################################
     # LocalSplitU: Local Write, Read, and Reduction
     ##############################################################################
@@ -179,17 +264,20 @@ class LSUOn(LSU):
         if self.LSUelementsPerLSUWave:
             assert (numTotalAccVgprLdsReduction%kernel["LocalSplitU"]) == 0, "AccVgprLdsRedcution % LSU != 0"
         numTotalAccVgprLdsReduction = numTotalAccVgprLdsReduction // kernel["LocalSplitU"]
-        self.accVgprLdsReduction    = writer.vgprPool.checkOutAligned(numTotalAccVgprLdsReduction, 4, "LsuReduction")
+        self.accVgprLdsReduction    = self.checkOutVgprPreferNoOverflow(writer, numTotalAccVgprLdsReduction, 4, "LsuReduction")
         module.add(RegSet("v", "vgprLsuReduction", self.accVgprLdsReduction))
         module.addComment0("Size of vgprLsuReduction is %u"%(numTotalAccVgprLdsReduction))
+        # The accumulators stay in [oldValuCStart, +numVgprValu) until the last local write below has
+        # copied them to LDS; after that they are dead and can hold the reduction temporaries.
+        oldValuCStart = writer.states.c.startVgprValu
         writer.states.c.startVgprValu = self.accVgprLdsReduction
 
         # Local Read VGPR idx
         localReadVgprIdx = 0
 
-        lsu_id = writer.vgprPool.checkOut(1,"lsu_id")
-        wave_id = writer.vgprPool.checkOut(1,"wave_id")
-        tmpVgpr = writer.vgprPool.checkOutAligned(2, 2, tag="LSUOn_writeReadReduction_tmpVgpr")
+        lsu_id = self.checkOutVgprPreferNoOverflow(writer, 1, tag="lsu_id")
+        wave_id = self.checkOutVgprPreferNoOverflow(writer, 1, tag="wave_id")
+        tmpVgpr = self.checkOutVgprPreferNoOverflow(writer, 2, 2, tag="LSUOn_writeReadReduction_tmpVgpr")
         tmpVgprRes = ContinuousRegister(tmpVgpr, 2)
 
         module.add(vectorStaticDivide(wave_id, "Serial", \
@@ -237,7 +325,9 @@ class LSUOn(LSU):
             assert numAccVgpr > 0,"startLSUaccIdxSet=%u,endLSUaccIdxSet=%u,numAccIdx=%u"%(startLSUaccIdxSet,endLSUaccIdxSet,numAccIdx)
 
             dataPerWave = numAccVgpr * kernel["WavefrontSize"] * 4
-            ldsStride   = dataPerWave * numWaves
+            ldsMode, waveStride, ldsStride = self.ldsLayout(
+                kernel["ISA"], dataPerWave, numWaves, kernel["LocalSplitU"],
+                kernel["LdsNumBytes"], ldsOffsetLSU)
             # Prepare Write/Read instruction info
             if bytesPerVector % 16 == 0:
                 DSStoreBX    = DSStoreB128
@@ -255,28 +345,45 @@ class LSUOn(LSU):
                 numInstPerVW = bytesPerVector // 4
                 regsPerStore = 1
 
-            accVgprRes = writer.vgprPool.checkOutAligned(regsPerStore, 4, "accLSUVgprRes")
-
             regsPerVector = self.LSUfullVws[0] * regsPerElem
             maxOffset = (kernel["LocalSplitU"] -1) * ldsStride + ((numVgprPerLSU // regsPerVector -1) * numInstPerVW + (numInstPerVW -1)) * regsPerStore * (bpr * kernel["WavefrontSize"])
-            numAddr = maxOffset // maxLDSConstOffset + 1
-            addr = writer.vgprPool.checkOut(numAddr,"addr")
+            numAddr = 2 if ldsMode == "lsu4" else (maxOffset // maxLDSConstOffset + 1)
+            numStorePerLSU  = numVgprPerLSU // regsPerStore
+            numStores       = kernel["LocalSplitU"] * numStorePerLSU
+            storeBufs, addr = self.checkOutLocalWriteVgprs(writer, regsPerStore, numAddr, \
+                                                min(self.maxLocalWriteVgprs // regsPerStore, numStores))
             with writer.allocTmpSgpr(1, tag="LSUOn_writeReadReduction_tmpSgprInfo") as tmpSgprInfo:
                 tmpSgpr = tmpSgprInfo.idx
-                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(dataPerWave), \
-                    comment="dataPerWave (%d)"%dataPerWave))
+                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(waveStride), \
+                    comment="waveStride (%d)"%waveStride))
                 module.add(VAndB32(vgpr(addr), hex(kernel["WavefrontSize"]-1), vgpr("Serial"), \
                     comment="initial addr"))
                 module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(wave_id), \
-                    comment="tmp = waveId * dataPerWave"))
+                    comment="tmp = waveId * waveStride"))
                 module.add(VLShiftLeftAddU32(dst=vgpr(addr), shiftHex=log2(regsPerStore * bpr), src0=vgpr(addr), src1=vgpr(tmpVgpr), \
                     comment="addr = initial addr + tmp"))
-                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(ldsStride), \
-                    comment="ldsStride = waveNum * dataPerWave (%d)"%ldsStride))
-                module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(lsu_id), \
-                    comment="tmp = (waveNum * dataPerWave) * lsu_id"))
-                module.add(VAddU32(vgpr(addr), vgpr(tmpVgpr), vgpr(addr), \
-                    comment="addr += tmp"))
+                if ldsMode == "lsu4":
+                    module.add(VLShiftRightB32(dst=vgpr(tmpVgpr), shiftHex=1, src=vgpr(lsu_id), \
+                        comment="lsu_id >> 1"))
+                    module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(dataPerWave), \
+                        comment="dataPerWave (%d)"%dataPerWave))
+                    module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(tmpVgpr), \
+                        comment="tmp = (lsu_id >> 1) * dataPerWave"))
+                    module.add(VAddU32(vgpr(addr), vgpr(tmpVgpr), vgpr(addr), \
+                        comment="addr += tmp"))
+                    module.add(VAndB32(vgpr(tmpVgpr), 1, vgpr(lsu_id), \
+                        comment="lsu_id & 1"))
+                    module.add(VLShiftLeftAddU32(dst=vgpr(addr), shiftHex=log2(SEG), src0=vgpr(tmpVgpr), src1=vgpr(addr), \
+                        comment="addr+0 += (lsu_id & 1) * 64K, for even readers"))
+                    module.add(VXorB32(dst=vgpr(addr+1), src0=hex(SEG), src1=vgpr(addr), \
+                        comment="addr+1 = addr+0 ^ 64K, for odd readers"))
+                else:
+                    module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(ldsStride), \
+                        comment="ldsStride (%d)"%ldsStride))
+                    module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(lsu_id), \
+                        comment="tmp = ldsStride * lsu_id"))
+                    module.add(VAddU32(vgpr(addr), vgpr(tmpVgpr), vgpr(addr), \
+                        comment="addr += tmp"))
                 if ldsOffsetLSU:
                     module.add(VAddU32(vgpr(addr), hex(ldsOffsetLSU), vgpr(addr), \
                         comment="addr += LdsOffsetLSU (scratch after PAP banks)"))
@@ -286,24 +393,40 @@ class LSUOn(LSU):
                 module.add(writer._syncThreads(kernel, "pre-lsu local write"))
 
             # # Do Local Write
-            for lsu in range(kernel["LocalSplitU"]):
-                for i in range(numVgprPerLSU // regsPerStore):
-                    for r in range(regsPerStore):
-                        srcIdx   = neededAccVGPRIdx[lsu][i*regsPerStore + r]
-                        readInst = writer.accVgprReadWriteFunction(kernel, srcIdx, True)
-                        srcVgpr  = writer.accVgprReadWriteIndex(kernel, srcIdx)
-                        module.add(readInst(dst=vgpr(accVgprRes+r),
-                                            src=srcVgpr,
-                                            comment="copy acc[%u] to vreg[%u], LSU%u will process" % (srcIdx, accVgprRes+r, lsu)))
-                    
-                    module.add(SNop(waitState=1, comment="2 wait states required before reading vgpr"))
-                    dstIdx = lsu * (numVgprPerLSU // regsPerStore) + i
-                    module.add(DSStoreBX(dstAddr=vgpr(addr), src=vgpr(accVgprRes, regsPerStore), \
-                            ds=DSModifiers(offset=(dstIdx * regsPerStore * (bpr * kernel["WavefrontSize"]))), \
-                            comment="arch[%d]"%dstIdx))
+            def copyToStoreBuf(dstIdx, buf):
+                lsu, i = divmod(dstIdx, numStorePerLSU)
+                for r in range(regsPerStore):
+                    srcIdx   = neededAccVGPRIdx[lsu][i*regsPerStore + r]
+                    readInst = writer.accVgprReadWriteFunction(kernel, srcIdx, True)
+                    srcVgpr  = writer.accVgprReadWriteIndex(kernel, srcIdx)
+                    module.add(readInst(dst=vgpr(buf+r),
+                                        src=srcVgpr,
+                                        comment="copy acc[%u] to vreg[%u], LSU%u will process" % (srcIdx, buf+r, lsu)))
+
+            for kind, dstIdx, bufIdx, waitStates in self.localWriteSchedule(numStores, len(storeBufs), regsPerStore):
+                buf = storeBufs[bufIdx]
+                if kind == "copy":
+                    copyToStoreBuf(dstIdx, buf)
+                    continue
+                if waitStates > 0:
+                    module.add(SNop(waitState=waitStates-1, comment="2 wait states required before reading vgpr"))
+                storeAddr = addr + ((dstIdx // numStorePerLSU) & 1) if ldsMode == "lsu4" else addr
+                module.add(DSStoreBX(dstAddr=vgpr(storeAddr), src=vgpr(buf, regsPerStore), \
+                        ds=DSModifiers(offset=(dstIdx * regsPerStore * (bpr * kernel["WavefrontSize"]))), \
+                        comment="arch[%d]"%dstIdx))
 
             # Release local write resource
-            writer.vgprPool.checkIn(accVgprRes)
+            for buf in storeBufs:
+                writer.vgprPool.checkIn(buf)
+            # Keep the original allocation for plain solutions, including BF16.
+            # MultipleBufferSingleKernel still reads the accumulators below (codeAccVgprRead).
+            if kernel.get("WmmaHiPrec", 0) and reUseIdx == kernel["LocalSplitUReuseLDS"] - 1 \
+               and kernel["MIArchVgpr"] and oldValuCStart >= 0 \
+               and kernel["GlobalSplitUAlgorithm"] != "MultipleBufferSingleKernel":
+                # Every accumulator is now in LDS: hand the old ValuC range back to the pool.
+                # Nothing after this reads the accumulators there: ValuC moves to the reduction
+                # result, and a persistent loop initializes C again for the next tile.
+                writer.vgprPool.add(oldValuCStart, writer.states.c.numVgprValu, "ValuC after LSU local write")
 
             module.addComment1("LocalSplitU: local read %d/%d"%(reUseIdx+1,kernel["LocalSplitUReuseLDS"]))
 
@@ -312,8 +435,8 @@ class LSUOn(LSU):
                 tmpSgpr = tmpSgprInfo.idx
                 module.add(VAndB32(vgpr(addr), hex(kernel["WavefrontSize"]-1), vgpr("Serial"), \
                     comment="initial addr"))
-                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(dataPerWave), \
-                    comment="wave offset (%d)"%dataPerWave))
+                module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(waveStride), \
+                    comment="wave offset (%d)"%waveStride))
                 module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(tmpSgpr), src1=vgpr(wave_id), \
                     comment="wave offset = wave_id * wave offset"))
                 module.add(VLShiftLeftAddU32(dst=vgpr(addr), shiftHex=log2(regsPerStore * bpr), src0=vgpr(addr), src1=vgpr(tmpVgpr), \
@@ -327,26 +450,39 @@ class LSUOn(LSU):
                 if ldsOffsetLSU:
                     module.add(VAddU32(dst=vgpr(addr), src0=hex(ldsOffsetLSU), src1=vgpr(addr), \
                         comment="addr += LdsOffsetLSU (scratch after PAP banks)"))
-                for i in range(1,numAddr):
-                    module.add(VAddU32(vgpr(addr+i), maxLDSConstOffset*i, vgpr(addr), \
-                    comment="addr += maxLDSConstOffset*%u"%(i)))
+                if ldsMode == "lsu4":
+                    module.add(VAndB32(vgpr(tmpVgpr), 1, vgpr(lsu_id), \
+                        comment="lsu_id & 1"))
+                    module.add(VLShiftLeftAddU32(dst=vgpr(addr), shiftHex=log2(SEG), src0=vgpr(tmpVgpr), src1=vgpr(addr), \
+                        comment="addr+0 = base + (lsu_id & 1) * 64K"))
+                    module.add(VXorB32(dst=vgpr(addr+1), src0=hex(SEG), src1=vgpr(addr), \
+                        comment="addr+1 = addr+0 ^ 64K"))
+                else:
+                    for i in range(1,numAddr):
+                        module.add(VAddU32(vgpr(addr+i), maxLDSConstOffset*i, vgpr(addr), \
+                        comment="addr += maxLDSConstOffset*%u"%(i)))
 
             module.add(SWaitCnt(dscnt=0, comment="wait for all writes"))
             module.add(writer._syncThreads(kernel, "post-lsu local write"))
             module.add(Label("localSplitULocalRead_%d"%(reUseIdx+1), ""))
 
             moduleReduction = Module("LocalSplitU_Reduction")
-            inLoopTmpVgpr   = writer.vgprPool.checkOutAligned(numVgprPerLSU*(kernel["LocalSplitU"]-1), 4, "TempLsuReduction")
+            inLoopTmpVgpr   = self.checkOutVgprPreferNoOverflow(writer, numVgprPerLSU*(kernel["LocalSplitU"]-1), 4, "TempLsuReduction")
 
             # Do Local Read
             for i in range(0, numVgprPerLSU // regsPerVector):
                 for v in range(numInstPerVW):
                     for r in range(0, kernel["LocalSplitU"]):
                         regIdx = (i * numInstPerVW + v) * regsPerStore
-                        offset = r * ldsStride + regIdx * (bpr * kernel["WavefrontSize"])
-                        num = offset // maxLDSConstOffset
-                        offset -= num * maxLDSConstOffset
-                        srcvgpr = vgpr(addr+num)
+                        if ldsMode == "lsu4":
+                            num = r & 1
+                            offset = (r >> 1) * dataPerWave + regIdx * (bpr * kernel["WavefrontSize"])
+                            srcvgpr = vgpr(addr+num)
+                        else:
+                            offset = r * ldsStride + regIdx * (bpr * kernel["WavefrontSize"])
+                            num = offset // maxLDSConstOffset
+                            offset -= num * maxLDSConstOffset
+                            srcvgpr = vgpr(addr+num)
                         if r == 0:
                             vgprStr = "LsuReduction+%u"%(localReadVgprIdx)
                         else:

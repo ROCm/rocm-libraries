@@ -18,6 +18,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -69,6 +71,8 @@ namespace
         // Further calls, one per entry, with these shapes (each no larger than in groups);
         // needs !fixedM and !fixedN.
         std::vector<std::vector<GroupShape>> reruns;
+        // Before each further call, set {FAST_ACCUM, uniform summation order}; one per rerun.
+        std::vector<std::pair<int8_t, int32_t>> rerunSettings;
         // Before each further call, leave an error the caller has not read, which the call
         // must neither fail on nor clear.
         bool callerErrorPending = false;
@@ -1004,8 +1008,24 @@ namespace
 
             // New shapes go straight into the device arrays the layouts point to; the
             // heuristic is not run again.
-            for(const auto& shapes : tc.reruns)
+            for(size_t rerun = 0; rerun < tc.reruns.size(); rerun++)
             {
+                const auto& shapes = tc.reruns[rerun];
+                if(!tc.rerunSettings.empty())
+                {
+                    const auto& [fastAccum, order] = tc.rerunSettings.at(rerun);
+                    ASSERT_EQ(hipblasLtMatmulDescSetAttribute(desc,
+                                                              HIPBLASLT_MATMUL_DESC_FAST_ACCUM,
+                                                              &fastAccum,
+                                                              sizeof(fastAccum)),
+                              HIPBLAS_STATUS_SUCCESS);
+                    ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                                  desc,
+                                  HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT,
+                                  &order,
+                                  sizeof(order)),
+                              HIPBLAS_STATUS_SUCCESS);
+                }
                 for(int g = 0; g < groups; g++)
                 {
                     m[g] = shapes[g].m;
@@ -1294,6 +1314,57 @@ namespace
         tc.groups = {{64, 64, 32}, {48, 32, 64}, {96, 80, 16}, {32, 16, 32}};
         tc.reruns = {{{16, 64, 8}, {48, 0, 64}, {5, 3, 0}, {32, 16, 31}}};
         run(tc);
+    }
+
+    // FAST_ACCUM and the uniform summation order change between calls, so each call builds its
+    // launch setup again. FP16 has one kernel for every setting, so none is refused.
+    TEST_F(GroupedMatmul, smoke_AccumulationSettingsChangeBetweenCalls)
+    {
+        Case tc;
+        tc.opA           = HIPBLAS_OP_T;
+        tc.groups        = {{64, 64, 32}, {48, 32, 64}, {96, 80, 16}};
+        tc.reruns        = {tc.groups, tc.groups, tc.groups, tc.groups};
+        tc.rerunSettings = {{1, 0}, {0, 0}, {0, 0}, {1, 1}};
+        run(tc);
+    }
+
+    // The launch setup holds the kernel arguments of one accumulation variant, so a call may reuse
+    // it only under the settings it was built with. The API log says which calls reused it. The
+    // logger reads its environment once per process, hence the new process.
+    TEST_F(GroupedMatmul, smoke_LaunchSetupFollowsTheAccumulationSettings)
+    {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        const auto log = std::filesystem::path(::testing::TempDir()) / "grouped_launch_reuse.log";
+        {
+            test_env::ScopedEnv level("HIPBLASLT_LOG_LEVEL", nullptr);
+            test_env::ScopedEnv mask("HIPBLASLT_LOG_MASK", "16");
+            test_env::ScopedEnv file("HIPBLASLT_LOG_FILE", log.string().c_str());
+            const auto launchWithEverySetting = [&] {
+                Case tc;
+                tc.opA    = HIPBLAS_OP_T;
+                tc.groups = {{64, 64, 32}, {48, 32, 64}};
+                tc.reruns.assign(5, tc.groups);
+                tc.rerunSettings = {{0, 0}, {0, 0}, {1, 0}, {0, 0}, {0, 1}};
+                run(tc);
+                TearDown(); // std::exit skips it
+                std::exit(HasFailure() ? 1 : 0);
+            };
+            EXPECT_EXIT(launchWithEverySetting(), ::testing::ExitedWithCode(0), "");
+        }
+        std::ifstream in(log);
+        std::string   reused;
+        bool          logged = false;
+        for(std::string line; std::getline(in, line); logged = true)
+            if(const auto at = line.find("reuse"); at != std::string::npos)
+                if(const auto digit = line.find_first_of("01", at); digit != std::string::npos)
+                    reused += line[digit];
+        in.close(); // Windows does not remove an open file
+        std::filesystem::remove(log);
+        ASSERT_TRUE(logged) << "the new process wrote no API log";
+        if(reused.empty())
+            GTEST_SKIP() << "No grouped solution in the loaded library";
+        // run() calls once, captures the same call again, and then makes the five reruns.
+        EXPECT_EQ(reused, "0101000") << "one digit per call, 1 if it reused the launch setup";
     }
 
     // An error the caller left unread is not the record pack's launch failure: each call

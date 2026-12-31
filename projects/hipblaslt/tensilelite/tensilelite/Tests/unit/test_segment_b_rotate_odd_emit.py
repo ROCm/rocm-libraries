@@ -3,13 +3,13 @@
 
 import copy
 import re
-import shutil
 
 import pytest
 
 from tensilelite.Common.GlobalParameters import defaultSolution, globalParameters
 from tensilelite.Common.ValidParameters import validParameters
 from tensilelite.SolutionStructs.Solution import Solution
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -79,7 +79,7 @@ def _emit_asm(iim, assembler, miwt1, vwb, rotate, pad):
         for kernel in generateKernelObjectsFromSolutions([sol]):
             ri = rocisa.rocIsa.getInstance()
             ri.init(tuple(kernel["ISA"]),
-                    shutil.which("amdclang++") or "/usr/bin/amdclang++")
+                    cxx_compiler())
             ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
             kernel.duplicate = False
             kernel["BaseName"] = getKernelFileBase(False, kernel)

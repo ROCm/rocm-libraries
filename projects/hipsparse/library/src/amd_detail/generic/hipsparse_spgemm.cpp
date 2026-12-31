@@ -49,6 +49,11 @@ struct hipsparseSpGEMMDescr
 
 hipsparseStatus_t hipsparseSpGEMM_createDescr(hipsparseSpGEMMDescr_t* descr)
 {
+    if(descr == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     *descr = new hipsparseSpGEMMDescr;
     return HIPSPARSE_STATUS_SUCCESS;
 }

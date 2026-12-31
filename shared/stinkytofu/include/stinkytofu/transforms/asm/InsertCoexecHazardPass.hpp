@@ -33,7 +33,10 @@ class Pass;
 /// each consumer, scan back for an overlapping XDL/TRANS producer, and space them by
 /// VALU-pipe co-execution slots.
 ///
+/// \p minWmmaDToValuSlots > 0: a VALU that reads or writes the D of any earlier XDL WMMA gets at
+/// least that many slots, whatever the coIssueWindow of the WMMA says.
+///
 /// Per-function pass; run over all functions via createFunctionToModuleAdaptor.
-STINKYTOFU_EXPORT std::unique_ptr<Pass> createInsertCoexecHazardPass();
+STINKYTOFU_EXPORT std::unique_ptr<Pass> createInsertCoexecHazardPass(int minWmmaDToValuSlots = 0);
 
 }  // namespace stinkytofu

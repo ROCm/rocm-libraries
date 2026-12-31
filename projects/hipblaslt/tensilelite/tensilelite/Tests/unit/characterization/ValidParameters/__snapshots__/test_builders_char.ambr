@@ -1482,6 +1482,7 @@
     'WmmaFactorK',
     'WmmaFactorM',
     'WmmaFactorN',
+    'WmmaHiPrec',
     'WmmaInnerOrder',
     'WmmaOuterOrder',
     'WorkAssignment',
@@ -3296,6 +3297,15 @@
         2,
       ]),
       'len': 17,
+      'type': 'list',
+    }),
+    'WmmaHiPrec': dict({
+      'head': list([
+        0,
+        'FlipNegate',
+        'DoubleStep',
+      ]),
+      'len': 3,
       'type': 'list',
     }),
     'WmmaInnerOrder': dict({
