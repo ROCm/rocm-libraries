@@ -13,6 +13,7 @@ bottom-right causal one. Covers every unified candidate: ``unified_2d``, ``unifi
 
 from __future__ import annotations
 
+import re
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -30,6 +31,7 @@ from dispatch.attention.common import (
     attention_band,
     normalize_band,
 )
+from rocke.helpers.attention_band import I32_FAR
 
 NO_MASK = AttentionMaskType.NO_MASK
 TOP_LEFT = AttentionMaskType.TOP_LEFT_CAUSAL
@@ -499,17 +501,77 @@ class TestBandNormalization(unittest.TestCase):
         d = attention_problem(_req(mask_type=BOTTOM_RIGHT))
         self.assertTrue(d.default_mask)
 
+    def test_right_bound_past_i32_far_folds_to_unbounded(self):
+        """``right_bound >= I32_FAR`` (2**30) is past every key; the kernels reject
+        it (``q + right_bound`` would overflow i32), so dispatch serves it as -1."""
+        for name in ("unified_2d", "unified_3d"):
+            _, base = _CASES[name]
+            for kw in (
+                dict(mask_type=NO_MASK),
+                dict(mask_type=SLIDING_WINDOW, sliding_window=256),
+            ):
+                for right in (I32_FAR, 2**31 - 1):
+                    with self.subTest(case=name, right_bound=right, **kw):
+                        req = _req(**base, **kw, right_bound=right)
+                        band = attention_band(req)
+                        self.assertIsNone(band.right_bound)
+                        self.assertEqual(band.kernel_right_bound, -1)
+                        self.assertEqual(attention_problem(req).right_bound, -1)
+                with self.subTest(case=name, right_bound=I32_FAR - 1, **kw):
+                    kept = attention_band(_req(**base, **kw, right_bound=I32_FAR - 1))
+                    self.assertEqual(kept.kernel_right_bound, I32_FAR - 1)
+
     def test_invalid_bands_are_rejected_with_a_reason(self):
-        bad = {
-            "names a band": dict(mask_type=SLIDING_WINDOW),
-            "right_bound must be": dict(mask_type=NO_MASK, right_bound=-2),
-            "diagonal_alignment must be": dict(mask_type=NO_MASK, diagonal_alignment=2),
-            "applies only to NO_MASK": dict(mask_type=BOTTOM_RIGHT, right_bound=8),
-        }
-        for needle, kw in bad.items():
-            with self.subTest(needle=needle):
+        bad = [
+            ("names a band", dict(mask_type=SLIDING_WINDOW)),
+            ("right_bound must be", dict(mask_type=NO_MASK, right_bound=-2)),
+            (
+                "diagonal_alignment must be",
+                dict(mask_type=NO_MASK, diagonal_alignment=2),
+            ),
+            ("applies only to NO_MASK", dict(mask_type=BOTTOM_RIGHT, right_bound=8)),
+        ]
+        # A window at or past I32_FAR (2**30) is past every key, and the kernels'
+        # i32 window terms would overflow: refused on gfx942 and gfx950, whatever
+        # the mask kind.
+        for arch in ("gfx942", "gfx950"):
+            for mask_type in (NO_MASK, SLIDING_WINDOW, TOP_LEFT, BOTTOM_RIGHT):
+                for window in (I32_FAR, 2**31 - 1):
+                    bad.append(
+                        (
+                            re.escape(
+                                "sliding_window must be < 1073741824 (2**30): a "
+                                "larger bound is past every key and would overflow "
+                                "the i32 band arithmetic; use 0 for no window, got "
+                                f"{window}"
+                            ),
+                            dict(
+                                arch=arch,
+                                dtype="fp16",
+                                mask_type=mask_type,
+                                sliding_window=window,
+                            ),
+                        )
+                    )
+        for needle, kw in bad:
+            with self.subTest(needle=needle, **kw):
                 with self.assertRaisesRegex(ValueError, needle):
                     dispatch_attention(_req(**kw))
+
+    def test_largest_window_below_i32_far_is_kept(self):
+        """The window cap starts at I32_FAR: one key less is a window like any
+        other, on gfx942 and gfx950."""
+        for arch in ("gfx942", "gfx950"):
+            with self.subTest(arch=arch):
+                req = _req(
+                    arch=arch,
+                    dtype="fp16",
+                    mask_type=SLIDING_WINDOW,
+                    sliding_window=I32_FAR - 1,
+                    right_bound=0,
+                )
+                self.assertEqual(attention_band(req).left_bound, I32_FAR - 1)
+                self.assertEqual(attention_problem(req).sliding_window, I32_FAR - 1)
 
     def test_causal_kinds_accept_an_explicit_zero_right_bound(self):
         for mask in (TOP_LEFT, BOTTOM_RIGHT):
@@ -873,6 +935,10 @@ class TestBandOffGfx950(unittest.TestCase):
                 dict(mask_type=NO_MASK, right_bound=16),
                 dict(mask_type=NO_MASK, sliding_window=256, right_bound=64),
                 dict(mask_type=SLIDING_WINDOW, sliding_window=256),
+                # The I32_FAR fold runs after this arch gate: folded first, these
+                # would take the legacy causal body here.
+                dict(mask_type=NO_MASK, right_bound=2**31 - 1),
+                dict(mask_type=NO_MASK, sliding_window=256, right_bound=I32_FAR),
             ):
                 with self.subTest(arch=arch, **kw):
                     with self.assertRaisesRegex(ValueError, "gfx950 only"):

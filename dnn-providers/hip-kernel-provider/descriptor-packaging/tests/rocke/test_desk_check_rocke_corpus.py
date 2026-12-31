@@ -51,6 +51,27 @@ _MATCHER_FIELDS = ("batch", "head_size")
 _ROCKE_EXAMPLE = [root / "rocKE" for root in _EXAMPLES]
 
 
+def _kernel_kinds(kdp):
+    """The authored source kinds of every kernel of one bundle."""
+    kinds = set()
+    for kernel in _kernels(_read(kdp)):
+        sources = kernel.get("sources") or {None: kernel["kernel_source"]}
+        kinds.update(source["kind"] for source in sources.values())
+    return kinds
+
+
+def _rocke_bundles(rocke_root):
+    """The bundles under `rocke_root` whose kernels rocKE produces. An engine's
+    folder may also carry a helper bundle another producer compiles (the conv
+    dgrad table-upload kernel is `hip`), which has no rocKE spec to check."""
+    bundles = [
+        kdp for kdp in _require_bundles(rocke_root) if _kernel_kinds(kdp) == {"rocke"}
+    ]
+    if not bundles:
+        pytest.skip(f"{rocke_root} carries no rocKE-produced bundle")
+    return bundles
+
+
 def _kernels(shipped_kdp):
     return shipped_kdp["kernelDescriptors"]
 
@@ -356,12 +377,15 @@ class TestCliEndToEnd:
 @pytest.mark.quick
 @pytest.mark.parametrize("rocke_root", _ROCKE_EXAMPLE, ids=_ROOT_IDS)
 def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
-    """rocKE specs and hipDNN KMDs spell dtype in two DELIBERATE vocabularies:
+    """rocKE specs and hipDNN KMDs may spell dtype in two DELIBERATE vocabularies:
     `spec.dtype` is the builder's Python spelling ("bf16"), `metadata.dtype` the
     hipDNN DataType enum name ("BF16" here, "BFLOAT16"/"HALF" in the gfx950 dense
     bundle -- data_types.fbs:6-26), and a raw string compare false-positives on
-    every rocKE kernel that ships."""
-    for kdp in _require_bundles(rocke_root):
+    every rocKE kernel that ships. The conv AOT bundles keep the builder spelling
+    in `metadata.dtype` too (their kernel matchers compare it against it), which
+    the drift check must accept as well."""
+    differing = 0
+    for kdp in _rocke_bundles(rocke_root):
         kernels = _kernels(_read(kdp))
         # A multi-launch kernel (RFC 0017 section 15.1) has `sources`, not `kernel_source`;
         # every launch of one kernel carries the variant's spec, so the first one serves.
@@ -370,12 +394,14 @@ def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
         )
         spec = source["spec"]
         meta = kernels[0]["metadata"]
-        # The premise: two different spellings of one type (bf16/BF16,
-        # fp16/FP16, ...). A failure here means the bundle changed and the
-        # regression needs re-grounding.
-        assert spec["dtype"] != meta["dtype"], kdp
-        assert spec["dtype"].upper() == meta["dtype"], kdp
+        if spec["dtype"] != meta["dtype"]:
+            # Two different spellings of one type (bf16/BF16, fp16/FP16, ...).
+            assert spec["dtype"].upper() == meta["dtype"], kdp
+            differing += 1
         assert metadata_spec_drift(kernels, ("dtype",)) == [], kdp
+    # The premise: at least one tracked bundle spells the two differently. A failure
+    # here means the bundles changed and the regression needs re-grounding.
+    assert differing > 0, rocke_root
 
 
 @pytest.mark.quick
@@ -383,7 +409,7 @@ def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
 def test_real_rocke_example_passes_out_of_the_box(rocke_root):
     """The CLI, run exactly as an agent runs it at RUNBOOK §4's host boundary,
     against the real rocKE bundles this repository ships."""
-    for kdp in _require_bundles(rocke_root):
+    for kdp in _rocke_bundles(rocke_root):
         proc = _run_cli(str(kdp))
         assert proc.returncode == 0, str(kdp) + proc.stdout + proc.stderr
         assert "metadata/authored-spec drift: none" in proc.stdout, kdp

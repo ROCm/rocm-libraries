@@ -35,7 +35,8 @@ tuple, so editing one processor's cases changes only its cohort.
 Inputs are NHWC, weights KYXC with C/groups channels, and outputs NHWK.
 
 The gfx942 current adapter uses an explicit 64x64x64 implicit-GEMM configuration;
-there is no registered production forward instance list for that processor.
+it is not enrolled in that processor's production forward instance list
+(`gfx942_fwd.json`).
 The gfx950 adapter requests `algorithm="implicit_gemm"` from production dispatch,
 builds the selected instance, and uses its production launch plan. This keeps
 implicit-GEMM coverage even when default dispatch prefers a direct depthwise
@@ -59,8 +60,11 @@ The separate gradient suite runs the dgrad and wgrad cases in
 grouped/strided/dilated geometry and odd channels. gfx950 dgrad uses production
 implicit-GEMM selection except for its K=33 cases, which, like all gfx942 dgrad
 cases, are explicitly configured. All wgrad cases are explicit
-configurations because no wgrad instance lists are registered. They cover atomic
-split-K, two-stage workspace reduction, and gfx950 merged groups. Each execution
+configurations: gfx942 and gfx950 register wgrad instance lists
+(`gfx942_wgrad.json`, the packaged gfx942 wgrad engine's catalog, and
+`gfx950_wgrad.json`), but these cases pin their kernels rather than take the
+dispatcher's pick, so they keep covering atomic split-K, two-stage workspace
+reduction, and gfx950 merged groups whatever those lists select. Each execution
 is checked against a live float64 NumPy oracle at a normalized max-error limit
 of 0.05, with three repetitions, immutable-buffer checks, and state reset. Their
 `implementations/implicit_gemm_dgrad.py` and `implicit_gemm_wgrad.py` modules
@@ -87,19 +91,9 @@ while the accumulation and random corpus differ from Torch's implementation.
 Analytic grouping and spatial cases validate the oracle independently of rocKE's
 geometry helpers.
 
-Optional `qualify --torch-reference` also runs CPU
-`torch.nn.functional.conv2d` in float64 and float32, using the same quantized
-inputs with explicit NHWC/KYXC to NCHW/KCYX conversion. Torch rounds its own
-outputs through float32 to FP16/BF16. The NumPy–Torch gap is diagnostic.
-Qualification uses the largest baseline error
-against any enabled oracle, with the same frozen NumPy scale, to set the
-comparison budget. Per-case Torch version, implementation, answer digests,
-oracle disagreement, and baseline errors are authenticated by the manifest lock.
-Torch is imported only when this option is requested; a missing installation
-fails qualification rather than skipping the check. No Torch answers or
-dependency are needed by replay or installed CI. Reference worker interpreters
-block Torch imports even when it is installed. The optional oracle checks are
-excluded from installation and normal pytest discovery.
+Qualification uses the baseline error against the NumPy oracle, with its
+frozen scale, to set the comparison budget; per-case baseline errors are
+authenticated by the manifest lock.
 
 For independent reference R, qualified baseline O, and current output N, define
 S = max(max(abs(R)), 1). S is recorded in the locked manifest. Both offline and
@@ -133,9 +127,7 @@ atomic workspaces need initialization rather than indiscriminate NaN poisoning.
 
 Follow [Adding or updating a pinned GPU reference](../../reference_common/docs/gpu-reference-workflow.md)
 for the authoritative snapshot, qualification, candidate verification, DVC
-publication, and installation procedure. Select operation `conv`. The workflow
-includes optional offline CPU Torch cross-checks and requires a separate
-Torch-free verification environment.
+publication, and installation procedure. Select operation `conv`.
 
 Adding geometries changes the locked cohort and requires a replacement bundle
 qualified over the complete resulting cohort. The multi-tile and odd-channel

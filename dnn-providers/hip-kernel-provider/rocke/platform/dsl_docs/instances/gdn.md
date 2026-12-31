@@ -37,8 +37,6 @@ Sections below cover both decode gate kinds:
 - [Thread mapping](#thread-mapping)
 - [Registry and tile selection](#registry-and-tile-selection)
 - [Dispatch](#dispatch)
-- [Coverage](#coverage)
-- [Failure modes](#failure-modes)
 
 The gated delta rule itself -- the four-line recurrence, why the `v_new` term
 makes it a *delta* rule, the precision and cross-lane reduction choices, and
@@ -84,13 +82,13 @@ boundary. `lower_bound` controls the fused KDA sigmoid gate.
 The remaining spec fields carry head geometry, `dtype`, `state_dtype`,
 `use_qk_l2norm`, the two fusion flags `fuse_conv` and `fuse_out_norm`, and
 three tiling knobs: `num_warps`, `warp_threads_k` and `blocks_per_v_dim`.
-`simple=True` selects the one-thread-per-state-row reference body. Eleven
+`simple=True` selects the one-thread-per-state-row reference body. Twelve
 performance knobs (`state_load_hint`, `state_store_hint`, `dpp_reduce`,
 `xcd_remap`, `stream_rows`, `interleave_cols`, `conv_once`, `norm_gate_once`,
-`out_lds`, `waves_per_eu`, `row_loads`) change how the warp-tiled body
-computes (the two state hints and `waves_per_eu` also apply to the reference
-body); each defaults to the code emitted before it existed, and `auto` turns
-on a stack of them per case (`row_loads`, the single-wave `fuse_conv`
+`out_lds`, `state_saddr`, `waves_per_eu`, `row_loads`) change how the
+warp-tiled body computes (the two state hints and `waves_per_eu` also apply to
+the reference body); each defaults to the code emitted before it existed, and
+`auto` turns on a stack of them per case (`row_loads`, the single-wave `fuse_conv`
 load order, is never in it). Their rules live in
 [`ALGORITHM.md` §4.10](../../../library/builders/gfx950/gdn/ALGORITHM.md).
 

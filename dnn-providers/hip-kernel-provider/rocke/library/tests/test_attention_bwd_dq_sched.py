@@ -515,9 +515,8 @@ def test_llvm_hint_calls_equal_the_model(arch, sched):
 
 def _compile(kernel, arch):
     pytest.importorskip("rocke.runtime.comgr")
-    from ._attention_bwd_resources import compile_or_skip, pin_production_comgr
+    from ._attention_bwd_resources import compile_or_skip
 
-    pin_production_comgr()
     return compile_or_skip(kernel, arch=arch, capture_ir_text=True, backend="python")
 
 
@@ -585,29 +584,20 @@ def test_resource_gate_per_value(arch, sched, var):
     """The dQ kernel's resource gate (as
     ``test_attention_bwd_dq.test_zero_scratch_no_spills_and_no_key_loop_agpr_copies``:
     no scratch, no spills, the register budgets, LDS within the plan, no
-    SGPR-margin warning, no AGPR copy in the key loops except under the AGPR
-    reservation lever) for every legal value, head size and problem class."""
+    AGPR copy in the key loops except under the AGPR reservation lever) for
+    every legal value, head size and problem class."""
     pytest.importorskip("rocke.runtime.comgr")
-    from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
-        current_flavor,
-        evaluate_resource_gate,
-        find_objdump,
-    )
+    from ._attention_bwd_resources import require_gate_tools
 
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the key-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
+    require_gate_tools(arch)  # before any kernel is compiled
+    from ._attention_bwd_resources import evaluate_resource_gate, gate_findings
+
     facts = attn_bwd_arch_facts(arch)
     failures, n = [], 0
     for row in VALUE_ROWS:
         if row[0] != arch or row[-1] != var or not _legal(row, sched):
             continue
         art = _compile(_kernel(row, sched), arch)
-        if flavor != GATE_FLAVOR or not comgr_is_production(comgr_version()):
-            pytest.skip(f"resource gate needs {GATE_FLAVOR} + production comgr")
         r = validate_attn_bwd_dq_spec(_spec(*row, sched), arch)
         tile = {}
         if r.agpr_alloc == (0, 0):
@@ -616,11 +606,10 @@ def test_resource_gate_per_value(arch, sched, var):
             art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes,
             ir_text=art.llvm_text, **tile,
         )  # fmt: skip
-        if not res.valid:
-            pytest.skip(f"gate not valid here ({res.flavor}, {comgr})")
         n += 1
-        if res.failures or res.warnings:
-            failures.append((row, res.failures, res.warnings))
+        bad = gate_findings(res, __file__)
+        if bad:
+            failures.append((row, bad))
         if res.resources.lds_bytes > dq_lds_plan(r, arch).total_bytes:
             failures.append((row, "LDS above the plan"))
         if tile:

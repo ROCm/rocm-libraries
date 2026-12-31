@@ -22,6 +22,7 @@
 #include "tests/common/TestWorkarounds.hpp"
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -148,11 +149,11 @@ protected:
         _handle = std::make_unique<HipdnnMiopenHandle>();
 
         auto param = GetParam();
-        auto& convTestCase = param.convTestCase;
+        const auto& convTestCase = param.convTestCase;
         auto& activTestCase = param.activTestCase;
-        auto& layout = param.layout;
+        const auto& layout = param.layout;
 
-        auto isVirtual = [&param](TypeKey key) {
+        const auto isVirtual = [&param](TypeKey key) {
             return std::find(param.virtualTensors.begin(), param.virtualTensors.end(), key)
                    != param.virtualTensors.end();
         };
@@ -169,7 +170,7 @@ protected:
                                    param.dataTypes[TypeKey::X],
                                    convTestCase.xDims,
                                    generateStrides(convTestCase.xDims, layout.strideOrder));
-        auto xTensorAttr = std::make_shared<TensorAttributes>(std::move(xTensorAttrObj));
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(std::move(xTensorAttrObj));
         xTensorAttr->set_is_virtual(isVirtual(TypeKey::X));
 
         auto wTensorAttrObj
@@ -177,7 +178,7 @@ protected:
                                    param.dataTypes[TypeKey::W],
                                    convTestCase.wDims,
                                    generateStrides(convTestCase.wDims, param.layout.strideOrder));
-        auto wTensorAttr = std::make_shared<TensorAttributes>(std::move(wTensorAttrObj));
+        const auto wTensorAttr = std::make_shared<TensorAttributes>(std::move(wTensorAttrObj));
         wTensorAttr->set_is_virtual(isVirtual(TypeKey::W));
 
         ConvFpropAttributes convAttrs;
@@ -187,7 +188,7 @@ protected:
         convAttrs.set_dilation(convTestCase.convDilation);
         convAttrs.set_compute_data_type(param.dataTypes[TypeKey::CONV_COMPUTE]);
 
-        auto yConvTensorAttr = _graphObj.conv_fprop(xTensorAttr, wTensorAttr, convAttrs);
+        const auto yConvTensorAttr = _graphObj.conv_fprop(xTensorAttr, wTensorAttr, convAttrs);
         yConvTensorAttr->set_data_type(param.dataTypes[TypeKey::Y_CONV]);
         yConvTensorAttr->set_dim(convTestCase.yDims);
         yConvTensorAttr->set_stride(generateStrides(convTestCase.yDims, layout.strideOrder));
@@ -204,7 +205,8 @@ protected:
                                        param.dataTypes[TypeKey::BIAS],
                                        biasDims,
                                        generateStrides(biasDims, layout.strideOrder));
-            auto biasTensorAttr = std::make_shared<TensorAttributes>(std::move(biasTensorAttrObj));
+            const auto biasTensorAttr
+                = std::make_shared<TensorAttributes>(std::move(biasTensorAttrObj));
             biasTensorAttr->set_is_virtual(isVirtual(TypeKey::BIAS));
 
             PointwiseAttributes biasAttrs;
@@ -251,7 +253,7 @@ protected:
             activAttrs.set_softplus_beta(activTestCase.softplusBeta.value());
         }
 
-        auto yTensorAttr = _graphObj.pointwise(
+        const auto yTensorAttr = _graphObj.pointwise(
             param.op == FusedOp::CBA ? yBiasTensorAttr : yConvTensorAttr, activAttrs);
         yTensorAttr->set_data_type(param.dataTypes[TypeKey::Y]);
         yTensorAttr->set_dim(convTestCase.yDims);
@@ -259,7 +261,7 @@ protected:
         yTensorAttr->set_output(true);
         yTensorAttr->set_is_virtual(isVirtual(TypeKey::Y));
 
-        auto status = _graphObj.validate();
+        const auto status = _graphObj.validate();
         ASSERT_TRUE(status.is_good());
 
         _isApplicable = param.isApplicable;
@@ -858,7 +860,7 @@ TEST_P(TestGpuMiopenConvFwdBiasActivPlanBuilder, IsApplicableGetWorkspaceSizeAnd
 {
     auto [graphBuffer, serErr] = _graphObj.to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
-    auto graph = GraphWrapper(graphBuffer.data(), graphBuffer.size());
+    const auto graph = GraphWrapper(graphBuffer.data(), graphBuffer.size());
     const MockEngineConfig mockEngineConfig;
 
     // Per ROCm/rocm-libraries#6979: when this case expects an applicable engine
@@ -890,7 +892,7 @@ INSTANTIATE_TEST_SUITE_P(,
 TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsupportedGraph)
 {
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -898,7 +900,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
         EXPECT_FALSE(applicable);
     }
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -906,7 +908,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
         EXPECT_FALSE(applicable);
     }
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -914,7 +916,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
         EXPECT_FALSE(applicable);
     }
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidConvBwdGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidConvBwdGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -922,7 +924,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
         EXPECT_FALSE(applicable);
     }
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidConvWrwGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidConvWrwGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -933,7 +935,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
 
 TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForOverrideShapeEnabledGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidConvFwdBiasActivGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidConvFwdBiasActivGraph(
         {4, 4, 4, 4},
         {64, 16, 4, 1},
         {4, 4, 1, 1},
@@ -998,7 +1000,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, GetWorkspaceSizeThrowsForWrongNode
 
 TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, GetWorkspaceSizeThrowsForUnsupportedGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -1033,7 +1035,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, BuildPlanThrowsForWrongNodeCountGr
 
 TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, BuildPlanThrowsForUnsupportedGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     HipdnnMiopenContext ctx;
@@ -1060,7 +1062,7 @@ flatbuffers::FlatBufferBuilder editCbaTensor(
     const std::function<void(hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT&)>& edit)
 {
     return mutateGraph(source, [&](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
-        for(auto& tensor : graph.tensors)
+        for(const auto& tensor : graph.tensors)
         {
             if(tensor->name == name)
             {
@@ -1095,6 +1097,49 @@ struct GraphWithDeclinedTensors
     const char* reason;
 };
 
+flatbuffers::FlatBufferBuilder cbaGraphWithInputAboveSizeLimit(bool withBias)
+{
+    const std::vector<int64_t> xDims = {1, 1, 46341, 46341};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const std::vector<int64_t> yDims = {1, 1, 23171, 23171};
+    const auto xStrides = generateStrides(xDims);
+    const auto wStrides = generateStrides(wDims);
+    const auto yStrides = generateStrides(yDims);
+    return withBias
+               ? createValidConvFwdBiasActivGraph(
+                     xDims, xStrides, wDims, wStrides, yDims, yStrides, {0, 0}, {0, 0}, {2, 2})
+               : createValidConvFwdActivGraph(
+                     xDims, xStrides, wDims, wStrides, yDims, yStrides, {0, 0}, {0, 0}, {2, 2});
+}
+
+flatbuffers::FlatBufferBuilder cbaGraphWithOutputAboveSizeLimit(bool withBias)
+{
+    const std::vector<int64_t> xDims = {1, 1, 40000, 40000};
+    const std::vector<int64_t> wDims = {2, 1, 1, 1};
+    const std::vector<int64_t> yDims = {1, 2, 40000, 40000};
+    const auto xStrides = generateStrides(xDims);
+    const auto wStrides = generateStrides(wDims);
+    const auto yStrides = generateStrides(yDims);
+    return withBias
+               ? createValidConvFwdBiasActivGraph(xDims, xStrides, wDims, wStrides, yDims, yStrides)
+               : createValidConvFwdActivGraph(xDims, xStrides, wDims, wStrides, yDims, yStrides);
+}
+
+// Descending input strides put the zero-extent dim outermost so packedStridesInLayoutOrder would
+// multiply HUGE_DIM * HUGE_DIM before reaching dim 0, overflowing int64_t into wrappedOutputStrides
+// if the saturatingExtent guard in checkOutputMatchesFusedDescriptor were omitted.
+flatbuffers::FlatBufferBuilder cbaGraphWithZeroExtentOutputOverflowingDims()
+{
+    constexpr int64_t HUGE_DIM = int64_t{1} << 40;
+    const std::vector<int64_t> dims = {0, HUGE_DIM, HUGE_DIM, 1};
+    const std::vector<int64_t> inputStrides = {4, 3, 2, 1};
+    const std::vector<int64_t> wrappedOutputStrides = {0, HUGE_DIM, 1, 1};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const auto wStrides = generateStrides(wDims);
+    return createValidConvFwdActivGraph(
+        dims, inputStrides, wDims, wStrides, dims, wrappedOutputStrides);
+}
+
 // Graphs that pass the node-level checks of isApplicable and are declined by the tensor checks,
 // with the decline reason of each.
 std::vector<GraphWithDeclinedTensors> graphsWithDeclinedTensors()
@@ -1104,6 +1149,13 @@ std::vector<GraphWithDeclinedTensors> graphsWithDeclinedTensors()
                       test_conv_common::FLOAT_BIAS_ON_HALF_GRAPH_REASON});
     graphs.push_back({cbaGraphWithFinalOutputLayoutMismatch(),
                       "Fused convolution output must be packed in the same layout as the input"});
+    graphs.push_back({cbaGraphWithInputAboveSizeLimit(/*withBias=*/true),
+                      "Convolution forward: tensor x has more than 2147483647 elements"});
+    graphs.push_back({cbaGraphWithOutputAboveSizeLimit(/*withBias=*/false),
+                      "Convolution forward: tensor y has more than 2147483647 elements"});
+    graphs.push_back(
+        {cbaGraphWithZeroExtentOutputOverflowingDims(),
+         "Fused convolution output has dims whose element count reaches the 64-bit limit"});
     return graphs;
 }
 
@@ -1128,6 +1180,36 @@ TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, DeclinesFinalOutpu
 {
     const auto builder = cbaGraphWithFinalOutputLayoutMismatch();
     EXPECT_FALSE(isCbaGraphApplicable(builder));
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, DeclinesForwardSizeAboveLimit)
+{
+    for(const bool withBias : {false, true})
+    {
+        SCOPED_TRACE(withBias ? "CBA" : "CA");
+        EXPECT_FALSE(isCbaGraphApplicable(cbaGraphWithInputAboveSizeLimit(withBias)));
+        EXPECT_FALSE(isCbaGraphApplicable(cbaGraphWithOutputAboveSizeLimit(withBias)));
+    }
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, AcceptsForwardSizeAtLimit)
+{
+    constexpr int64_t MAX_ELEMENTS = std::numeric_limits<int32_t>::max();
+    const std::vector<int64_t> dims = {1, 1, MAX_ELEMENTS, 1};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const auto strides = generateStrides(dims);
+    const auto wStrides = generateStrides(wDims);
+
+    EXPECT_TRUE(isCbaGraphApplicable(
+        createValidConvFwdBiasActivGraph(dims, strides, wDims, wStrides, dims, strides)));
+    EXPECT_TRUE(isCbaGraphApplicable(
+        createValidConvFwdActivGraph(dims, strides, wDims, wStrides, dims, strides)));
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability,
+     DeclinesZeroExtentOutputWithOverflowingDims)
+{
+    EXPECT_FALSE(isCbaGraphApplicable(cbaGraphWithZeroExtentOutputOverflowingDims()));
 }
 
 // isApplicable must apply the handle-free checks before consulting the device.

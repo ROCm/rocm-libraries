@@ -8,9 +8,7 @@ gfx12) with ``uniform_k_decode``, ``regt_prefetch``, ``lds_swizzle``,
 bf16, and verifies its output with ``rocke.run_manifest --verify`` against the
 numpy fp32 reference. No torch.
 
-Skipped without a gfx11 / gfx12 RDNA device. Run it as a script, not under
-pytest, in a process that has touched HIP:
-    python3 rocke/library/tests/test_conv_fwd_rdna_numeric.py
+Skipped without a gfx11 / gfx12 RDNA device. The launches run in a subprocess.
 """
 
 from __future__ import annotations
@@ -32,9 +30,8 @@ from kernels.common.conv_implicit_gemm import (
     implicit_gemm_conv_grid,
     is_valid_spec,
 )
-from rocke.core.arch import ArchTarget
 from rocke.helpers import compile_kernel, make_conv_manifest, write_artifact
-from rocke.runtime.hip_module import get_device_arch
+from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.subprocess_launcher import (
     rocke_python_command,
     rocke_subprocess_env,
@@ -43,19 +40,8 @@ from rocke.tests.subprocess_launcher import (
 pytestmark = pytest.mark.gpu
 
 _LIBDIR = pathlib.Path(__file__).resolve().parents[1]  # the library root
-_RDNA_FAMILIES = ("gfx11_rdna", "gfx12_rdna")
-
-
-def _device_is_rdna(arch) -> bool:
-    if not arch:
-        return False
-    try:
-        return ArchTarget.from_gfx(arch).target_family in _RDNA_FAMILIES
-    except Exception:  # an arch the catalogue does not know
-        return False
-
-
-ARCH = get_device_arch(0)
+# The device arches of the gfx11 and gfx12 RDNA families the knobs are built for.
+_RDNA_ARCHES = ("gfx1100", "gfx1101", "gfx1102", "gfx1151", "gfx1200", "gfx1201")
 
 _DENSE = dict(N=2, Hi=14, Wi=14, C=64, K=128, Y=3, X=3, pH=1, pW=1)
 _GROUPED = dict(N=1, Hi=10, Wi=10, C=128, K=128, Y=3, X=3, pH=1, pW=1, groups=2)
@@ -164,9 +150,6 @@ def build_case(arch: str, dtype: str, problem: dict, overrides: dict, out_dir):
     return pathlib.Path(paths["hsaco"]), pathlib.Path(paths["manifest"])
 
 
-@unittest.skipUnless(
-    _device_is_rdna(ARCH), f"needs a gfx11 / gfx12 RDNA device (found {ARCH})"
-)
 class TestFwdRdnaKnobsNumeric(unittest.TestCase):
     def _verify(self, hsaco, manifest):
         env = rocke_subprocess_env(python_paths=[_LIBDIR])
@@ -183,22 +166,15 @@ class TestFwdRdnaKnobsNumeric(unittest.TestCase):
         return r.returncode, r.stdout + r.stderr
 
     def test_cases_match_the_numpy_reference(self):
-        checked = 0
+        arch = current_device_arch_in(_RDNA_ARCHES, subject="the RDNA forward knobs")
         for dtype in ("fp16", "bf16"):
             for case, problem, overrides in _CASES:
-                with self.subTest(arch=ARCH, dtype=dtype, case=case):
+                with self.subTest(arch=arch, dtype=dtype, case=case):
                     with tempfile.TemporaryDirectory(prefix="rocke_fwd_rdna_") as d:
-                        try:
-                            hsaco, manifest = build_case(
-                                ARCH, dtype, problem, overrides, d
-                            )
-                        except ValueError as why:
-                            self.skipTest(str(why))
+                        hsaco, manifest = build_case(arch, dtype, problem, overrides, d)
                         rc, out = self._verify(hsaco, manifest)
                         self.assertEqual(rc, 0, f"{case} {dtype}:\n{out[-2000:]}")
                         self.assertIn("bad=0", out)
-                        checked += 1
-        self.assertGreater(checked, 0, "no case was verified")
 
 
 if __name__ == "__main__":

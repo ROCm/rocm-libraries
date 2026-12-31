@@ -11,6 +11,7 @@
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -571,6 +572,198 @@ inline void validateNoRaggedTensor(const hipdnn_data_sdk::utilities::ITensor* te
     {
         validateNoRaggedTensor(*tensor, errorPrefix, name);
     }
+}
+
+/**
+ * @brief Allocation-free element access to a host tensor addressed as [b, h, s, d].
+ *
+ * Built once on the calling thread: it fetches the host pointer (read-only for a const element
+ * type, so an input keeps the read-only migration of `getHostValue`), copies strides 1-3, and
+ * resolves each batch's base through `ITensor::getIndex(b)`, which honours a ragged tensor's
+ * per-batch origins. `at()` is then plain arithmetic, safe to call from worker threads, and
+ * addresses the same element as `getHostValue({b, h, s, d})`.
+ *
+ * A batch with no elements (a zero-length ragged batch, or a tensor with an empty dim) has no
+ * addressable base and must not be accessed.
+ *
+ * @tparam T Element type; `const` for an operand that is only read.
+ */
+template <typename T>
+class HostTensorAccessor
+{
+public:
+    using ValueType = std::remove_const_t<T>;
+    using TensorType = std::conditional_t<std::is_const_v<T>,
+                                          const hipdnn_data_sdk::utilities::TensorBase<ValueType>,
+                                          hipdnn_data_sdk::utilities::TensorBase<ValueType>>;
+
+    static constexpr std::size_t RANK = 4;
+
+    /// A rank-4 tensor, indexed by its own dims.
+    explicit HostTensorAccessor(TensorType& tensor)
+        : HostTensorAccessor(tensor, nullptr)
+    {
+    }
+
+    /// A rank 1-4 tensor right-aligned to `target` ([B, H, S, D]): a missing leading dim or a
+    /// dim of size 1 always reads index 0. Throws std::invalid_argument for a ragged tensor, a
+    /// negative target dim, or a tensor dim that is neither the target's nor 1.
+    static HostTensorAccessor broadcastTo(TensorType& tensor,
+                                          const std::array<int64_t, RANK>& target)
+    {
+        return HostTensorAccessor(tensor, &target);
+    }
+
+    T& at(int64_t b, int64_t h, int64_t s, int64_t d) const
+    {
+        return _data[_batchBases[static_cast<std::size_t>(b)] + (h * _strides[0])
+                     + (s * _strides[1]) + (d * _strides[2])];
+    }
+
+private:
+    HostTensorAccessor(TensorType& tensor, const std::array<int64_t, RANK>* target)
+    {
+        const auto& dims = tensor.dims();
+        const auto& strides = tensor.strides();
+        const auto rank = dims.size();
+        if(target == nullptr ? rank != RANK : (rank < 1 || rank > RANK))
+        {
+            throw std::invalid_argument("HostTensorAccessor: unsupported tensor rank "
+                                        + std::to_string(rank));
+        }
+
+        // Tensor axis i sits at axis (missing + i) of [b, h, s, d].
+        const std::size_t missing = RANK - rank;
+        if(target != nullptr)
+        {
+            validateBroadcast(tensor, *target, missing);
+        }
+        [[maybe_unused]] std::array<int64_t, RANK> extents = {1, 1, 1, 1};
+        for(std::size_t axis = std::max<std::size_t>(missing, 1); axis < RANK; ++axis)
+        {
+            const auto i = axis - missing;
+            if(target != nullptr && dims[i] == 1)
+            {
+                continue;
+            }
+            _strides[axis - 1] = strides[i];
+            extents[axis] = target != nullptr ? (*target)[axis] : dims[i];
+        }
+
+        // A broadcast batch reads tensor batch 0; a tensor with no batch axis has base 0.
+        const auto batch = target != nullptr ? (*target)[0] : dims[0];
+        const bool batchBroadcast = missing > 0 || (target != nullptr && dims[0] == 1);
+        const auto ragged = tensor.raggedIterationInfo();
+        const auto isEmptyBatch = [&](int64_t source) {
+            return tensor.elementCount() == 0
+                   || (ragged.has_value()
+                       && ragged->lengths[static_cast<std::size_t>(source)] == 0);
+        };
+        _batchBases.assign(static_cast<std::size_t>(batch), 0);
+        for(int64_t b = 0; b < batch && missing == 0; ++b)
+        {
+            const auto source = batchBroadcast ? 0 : b;
+            if(!isEmptyBatch(source))
+            {
+                _batchBases[static_cast<std::size_t>(b)] = tensor.getIndex(source);
+            }
+        }
+
+        _data = tensor.memory().hostData();
+
+#ifndef NDEBUG
+        // Every offset at() can form must lie inside the tensor's element space.
+        for(int64_t b = 0; b < batch; ++b)
+        {
+            const auto source = batchBroadcast ? 0 : b;
+            if(isEmptyBatch(source))
+            {
+                continue;
+            }
+            auto minOffset = _batchBases[static_cast<std::size_t>(b)];
+            auto maxOffset = minOffset;
+            for(std::size_t axis = 1; axis < RANK; ++axis)
+            {
+                auto extent = extents[axis];
+                if(ragged.has_value() && missing == 0 && static_cast<int>(axis) == ragged->seqAxis)
+                {
+                    extent = ragged->lengths[static_cast<std::size_t>(source)];
+                }
+                const auto span = (extent - 1) * _strides[axis - 1];
+                minOffset += std::min<int64_t>(0, span);
+                maxOffset += std::max<int64_t>(0, span);
+            }
+            if(minOffset < 0 || static_cast<std::size_t>(maxOffset) >= tensor.elementSpace())
+            {
+                const auto offset = minOffset < 0 ? minOffset : maxOffset;
+                throw std::out_of_range("HostTensorAccessor: offset " + std::to_string(offset)
+                                        + " is out of range for tensor with "
+                                        + std::to_string(tensor.elementSpace()) + " elements");
+            }
+        }
+#endif
+    }
+
+    /// A broadcast source is dense, every target dim is non-negative, and each tensor dim,
+    /// right-aligned to `target`, equals the target dim or is 1.
+    static void validateBroadcast(const TensorType& tensor,
+                                  const std::array<int64_t, RANK>& target,
+                                  std::size_t missing)
+    {
+        if(tensor.raggedIterationInfo().has_value())
+        {
+            throw std::invalid_argument("HostTensorAccessor: a ragged tensor cannot be broadcast");
+        }
+        for(std::size_t axis = 0; axis < RANK; ++axis)
+        {
+            if(target[axis] < 0)
+            {
+                throw std::invalid_argument("HostTensorAccessor: broadcast target dim "
+                                            + std::to_string(axis) + " is negative ("
+                                            + std::to_string(target[axis]) + ")");
+            }
+        }
+        const auto& dims = tensor.dims();
+        for(std::size_t i = 0; i < dims.size(); ++i)
+        {
+            const auto want = target[missing + i];
+            if(dims[i] != want && dims[i] != 1)
+            {
+                throw std::invalid_argument("HostTensorAccessor: tensor dim " + std::to_string(i)
+                                            + " (" + std::to_string(dims[i])
+                                            + ") is neither the broadcast target ("
+                                            + std::to_string(want) + ") nor 1");
+            }
+        }
+    }
+
+    T* _data = nullptr;
+    std::vector<int64_t> _batchBases;
+    std::array<int64_t, RANK - 1> _strides = {0, 0, 0};
+};
+
+/// A read-only accessor for an optional operand; empty for a null tensor.
+template <typename T>
+std::optional<HostTensorAccessor<const T>>
+    makeOptionalReader(const hipdnn_data_sdk::utilities::TensorBase<T>* tensor)
+{
+    if(tensor == nullptr)
+    {
+        return std::nullopt;
+    }
+    return HostTensorAccessor<const T>(*tensor);
+}
+
+/// A writable accessor for an optional output; empty for a null tensor.
+template <typename T>
+std::optional<HostTensorAccessor<T>>
+    makeOptionalWriter(hipdnn_data_sdk::utilities::TensorBase<T>* tensor)
+{
+    if(tensor == nullptr)
+    {
+        return std::nullopt;
+    }
+    return HostTensorAccessor<T>(*tensor);
 }
 
 } // namespace hipdnn_test_sdk::detail

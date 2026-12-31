@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 /* Native C counterpart of lds_barrier_keep_vmem_emit.py (config table must
  * match). */
+#include "parity_stdio.h"
 #include "rocke/helper_helpers.asm.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -45,6 +46,7 @@ static void build(rocke_ir_builder_t* b, const char* target)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index 0..%d> [ll|ir|verify]\n", argv[0], NUM_ARCHES - 1);

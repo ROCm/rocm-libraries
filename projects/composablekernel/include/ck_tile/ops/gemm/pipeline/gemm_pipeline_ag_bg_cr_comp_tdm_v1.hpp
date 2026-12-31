@@ -9,6 +9,33 @@
 
 namespace ck_tile {
 
+namespace detail {
+// A TDM pipeline's block GEMM: Policy::GetBlockGemm<Problem>(), or GetBlockGemm<Problem, true>()
+// (the fp8 16x16x128 WMMA with 16-byte per-lane K chunks) for a policy that declares
+// kWmmaK1PerLane16 and kReadAhead (comp_tdm_v3's) with either set. A policy's flags are not
+// visible inside its own static member functions, hence the pipeline-side selection.
+template <typename Policy, typename = void>
+struct tdm_wmma_k16 : std::false_type
+{
+};
+template <typename Policy>
+struct tdm_wmma_k16<Policy,
+                    std::void_t<decltype(Policy::kWmmaK1PerLane16), decltype(Policy::kReadAhead)>>
+    : std::bool_constant<Policy::kWmmaK1PerLane16 || Policy::kReadAhead>
+{
+};
+template <typename Policy, typename Problem, bool = tdm_wmma_k16<Policy>::value>
+struct tdm_block_gemm
+{
+    using type = remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem>())>;
+};
+template <typename Policy, typename Problem>
+struct tdm_block_gemm<Policy, Problem, true>
+{
+    using type = remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem, true>())>;
+};
+} // namespace detail
+
 //  A Tile Window: global memory
 //  B Tile Window: global memory
 //  C Distributed tensor: register
@@ -93,8 +120,10 @@ struct BaseGemmPipelineAgBgCrCompTDM
 template <typename Problem, typename Policy = GemmPipelineAgBgCrCompTDMDefaultPolicy<false>>
 struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Problem>
 {
-    using Base             = BaseGemmPipelineAgBgCrCompTDM<Problem>;
-    using PipelineImplBase = GemmPipelineAgBgCrImplBase<Problem, Policy>;
+    using Base                   = BaseGemmPipelineAgBgCrCompTDM<Problem>;
+    static constexpr bool kWideA = detail::gemm_wide_a_v<typename Problem::Traits>;
+    static constexpr bool kWideB = detail::gemm_wide_b_v<typename Problem::Traits>;
+    using PipelineImplBase       = GemmPipelineAgBgCrImplBase<Problem, Policy, kWideA, kWideB>;
 
     using AsDataType     = remove_cvref_t<typename Problem::AsDataTypeTuple>;
     using BsDataType     = remove_cvref_t<typename Problem::BsDataTypeTuple>;
@@ -117,6 +146,9 @@ struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Proble
     static constexpr auto is_a_load_tr_v = bool_constant<PipelineImplBase::is_a_load_tr>{};
     static constexpr auto is_b_load_tr_v = bool_constant<PipelineImplBase::is_b_load_tr>{};
 
+    static_assert(!Problem::LargeTensors,
+                  "TDM pipelines do not take LargeTensors: WideA / WideB do its job, "
+                  "rebasing each tile at a 64-bit row offset past 2^31");
     static_assert(!std::is_same_v<BDataType, pk_int4_t>, "Not implemented");
 
     /**
@@ -218,7 +250,7 @@ struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Proble
     static constexpr index_t BPackedSize =
         ck_tile::numeric_traits<remove_cvref_t<BDataType>>::PackedSize;
 
-    using BlockGemm = remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem>())>;
+    using BlockGemm = typename detail::tdm_block_gemm<Policy, Problem>::type;
     using I0        = number<0>;
     using I1        = number<1>;
     using I2        = number<2>;

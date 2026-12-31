@@ -15,6 +15,8 @@ We expose only what the GEMM kernel needs:
 - `Runtime.load_module(blob)` returns a `Module` with `get_function`.
 - `Module.launch(fn, grid, block, args_bytes)` issues a launch.
 - `Runtime.event()` / `Event.record()` / `Event.elapsed_to(other)` for timing.
+- `Runtime.capture_graph(stream, enqueue)` records a stream's work into a
+  `Graph`, and `Graph.launch(stream)` replays it with one host call.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ HIP_LAUNCH_PARAM_END = ctypes.c_void_p(3)
 
 hipMemcpyHostToDevice = 1
 hipMemcpyDeviceToHost = 2
+hipMemcpyDeviceToDevice = 3
 
 
 class HipError(RuntimeError):
@@ -185,6 +188,10 @@ _hipDrvLaunchKernelEx = _b(
 )
 _hipMalloc = _b("hipMalloc", ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t)
 _hipFree = _b("hipFree", ctypes.c_void_p)
+_hipHostMalloc = _b(
+    "hipHostMalloc", ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint
+)
+_hipHostFree = _b("hipHostFree", ctypes.c_void_p)
 _hipMemcpy = _b(
     "hipMemcpy", ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
 )
@@ -196,11 +203,31 @@ _hipMemcpyAsync = _b(
     ctypes.c_int,
     ctypes.c_void_p,
 )
+_hipMemcpy2DAsync = _b(
+    "hipMemcpy2DAsync",
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_size_t,
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_void_p,
+)
 _hipMemset = _b("hipMemset", ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t)
 _hipMemsetAsync = _b(
     "hipMemsetAsync",
     ctypes.c_void_p,
     ctypes.c_int,
+    ctypes.c_size_t,
+    ctypes.c_void_p,
+)
+_hipMemset2DAsync = _b(
+    "hipMemset2DAsync",
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_size_t,
     ctypes.c_size_t,
     ctypes.c_void_p,
 )
@@ -218,10 +245,19 @@ _hipStreamWaitValue32 = _b(
     ctypes.c_uint,
     ctypes.c_uint32,
 )
+_hipMemGetInfo = _b(
+    "hipMemGetInfo", ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)
+)
 _hipDeviceSynchronize = _b("hipDeviceSynchronize")
 _hipStreamSynchronize = _b("hipStreamSynchronize", ctypes.c_void_p)
 _hipStreamCreate = _b("hipStreamCreate", ctypes.POINTER(ctypes.c_void_p))
+_hipStreamCreateWithFlags = _b(
+    "hipStreamCreateWithFlags", ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint
+)
 _hipStreamDestroy = _b("hipStreamDestroy", ctypes.c_void_p)
+_hipStreamWaitEvent = _b(
+    "hipStreamWaitEvent", ctypes.c_void_p, _HipEventHandle, ctypes.c_uint
+)
 _hipStreamIsCapturing = _b(
     "hipStreamIsCapturing", ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
 )
@@ -236,6 +272,19 @@ _hipEventElapsedTime = _b(
     _HipEventHandle,
     _HipEventHandle,
 )
+_hipStreamBeginCapture = _b("hipStreamBeginCapture", ctypes.c_void_p, ctypes.c_int)
+_hipStreamEndCapture = _b(
+    "hipStreamEndCapture", ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+)
+_hipGraphInstantiateWithFlags = _b(
+    "hipGraphInstantiateWithFlags",
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.c_void_p,
+    ctypes.c_ulonglong,
+)
+_hipGraphLaunch = _b("hipGraphLaunch", ctypes.c_void_p, ctypes.c_void_p)
+_hipGraphExecDestroy = _b("hipGraphExecDestroy", ctypes.c_void_p)
+_hipGraphDestroy = _b("hipGraphDestroy", ctypes.c_void_p)
 
 
 # hipError values relevant to event-based launch fencing. Kept here (not
@@ -245,6 +294,11 @@ HIP_ERROR_NOT_FOUND = 500
 HIP_ERROR_NOT_READY = 600
 # hipStreamCaptureStatus: the stream is not being captured.
 HIP_STREAM_CAPTURE_STATUS_NONE = 0
+# hipStreamCreateWithFlags: no implicit ordering against the null stream.
+HIP_STREAM_NON_BLOCKING = 1
+# hipStreamCaptureMode: while a capture runs, a call that would wait on the
+# device (hipStreamSynchronize, hipMalloc, ...) fails, from any thread.
+HIP_STREAM_CAPTURE_MODE_GLOBAL = 0
 
 
 def _check(s: int, where: str) -> None:
@@ -379,6 +433,26 @@ def get_device_num_cus(device: int = 0) -> Optional[int]:
     except (AttributeError, OSError):
         return None
     return int(v.value) if rc == 0 and v.value > 0 else None
+
+
+def _device_memory_info() -> tuple[int, int] | None:
+    """``(free, total)`` bytes of HIP's current device (``hipMemGetInfo``), or
+    ``None`` if the runtime cannot be queried."""
+    free, total = ctypes.c_size_t(0), ctypes.c_size_t(0)
+    try:
+        rc = _hipMemGetInfo(ctypes.byref(free), ctypes.byref(total))
+    except (AttributeError, OSError):
+        return None
+    return (int(free.value), int(total.value)) if rc == 0 else None
+
+
+def get_device_total_memory() -> int | None:
+    """Total bytes of HIP's current device (``hipMemGetInfo``), or ``None`` if the
+    runtime cannot be queried. It is fixed for the device, so a test that needs a
+    large allocation decides on it whether the device can run the case and gets
+    the same answer whatever else runs on the device."""
+    info = _device_memory_info()
+    return None if info is None else info[1]
 
 
 # Per-device ``clusterLaunch`` answers; a device's capability does not change
@@ -732,6 +806,56 @@ class Event:
         _check(_hipEventDestroy(self.handle), "hipEventDestroy")
 
 
+class Graph:
+    """A replayable recording of the work queued on one stream: an instantiated
+    HIP graph (``hipGraphExec_t``), made by :meth:`Runtime.capture_graph`.
+
+    :meth:`launch` queues every recorded operation again, in the recorded
+    order, with one host call. A replay reuses the recorded arguments, so it
+    reads and writes the same device addresses as the capture named. The graph
+    holds the ``enqueue`` callable it was captured from, and so whatever that
+    references (the args buffers of :meth:`Runtime.prepare_launch` callables,
+    for example), until :meth:`destroy`.
+    """
+
+    def __init__(self, handle: int, enqueue: Callable[[], None]) -> None:
+        self._handle: int | None = handle
+        self._enqueue: Callable[[], None] | None = enqueue
+
+    @property
+    def destroyed(self) -> bool:
+        """Whether :meth:`destroy` has released the graph."""
+        return self._handle is None
+
+    def launch(self, stream: int) -> None:
+        """Queue one replay on ``stream`` (``hipGraphLaunch``), any stream,
+        the null stream included. The host does not wait.
+
+        Raises ``RuntimeError`` for a destroyed graph and :class:`HipError`
+        when HIP refuses the launch."""
+        if self._handle is None:
+            raise RuntimeError(
+                "Graph.launch failed - graph=destroyed, expected a graph that "
+                "Graph.destroy has not released (capture it again)"
+            )
+        _check(
+            _hipGraphLaunch(
+                ctypes.c_void_p(self._handle), ctypes.c_void_p(int(stream))
+            ),
+            "hipGraphLaunch",
+        )
+
+    def destroy(self) -> None:
+        """Release the graph (``hipGraphExecDestroy``) and the ``enqueue`` it
+        holds. Wait for its queued replays first (:meth:`Runtime.wait_stream`
+        on their streams): what ``enqueue`` kept alive may back them. A second
+        call does nothing."""
+        if self._handle is None:
+            return
+        handle, self._handle, self._enqueue = self._handle, None, None
+        _check(_hipGraphExecDestroy(ctypes.c_void_p(handle)), "hipGraphExecDestroy")
+
+
 class Runtime:
     # Per-stream FIFO of ``(refs_tuple, completion_event_or_None)``
     # entries: a backend-agnostic, stream-scoped **lifetime manager**.
@@ -828,6 +952,18 @@ class Runtime:
     def free(self, ptr: int) -> None:
         _check(_hipFree(ctypes.c_void_p(ptr)), "hipFree")
 
+    def host_alloc(self, nbytes: int) -> int:
+        """``nbytes`` of page-locked host memory (``hipHostMalloc``, default
+        flags). Release it with :meth:`host_free`;
+        :func:`rocke.runtime.host_buffers.pinned_empty` wraps both."""
+        ptr = ctypes.c_void_p(0)
+        _check(_hipHostMalloc(ctypes.byref(ptr), nbytes, 0), f"hipHostMalloc({nbytes})")
+        return int(ptr.value)
+
+    def host_free(self, ptr: int) -> None:
+        """Release a :meth:`host_alloc` block (``hipHostFree``)."""
+        _check(_hipHostFree(ctypes.c_void_p(ptr)), "hipHostFree")
+
     def memcpy_h2d(self, dst: int, src_buf: ctypes.Array, nbytes: int) -> None:
         _check(
             _hipMemcpy(ctypes.c_void_p(dst), src_buf, nbytes, hipMemcpyHostToDevice),
@@ -840,8 +976,63 @@ class Runtime:
             "hipMemcpyD2H",
         )
 
+    def memcpy2d_d2d_async(
+        self,
+        dst: int,
+        dst_pitch: int,
+        src: int,
+        src_pitch: int,
+        width: int,
+        height: int,
+        stream: int = 0,
+    ) -> None:
+        """Queue a copy of ``height`` rows of ``width`` bytes from device address
+        ``src`` to device address ``dst`` on ``stream`` (``hipMemcpy2DAsync``):
+        row ``r`` starts ``r * src_pitch`` bytes past ``src`` and lands
+        ``r * dst_pitch`` bytes past ``dst``; each pitch is at least ``width``.
+        Ordered against the stream's launches by FIFO alone, as
+        :meth:`memset_async` is."""
+        _check(
+            _hipMemcpy2DAsync(
+                ctypes.c_void_p(dst),
+                dst_pitch,
+                ctypes.c_void_p(src),
+                src_pitch,
+                width,
+                height,
+                hipMemcpyDeviceToDevice,
+                ctypes.c_void_p(stream),
+            ),
+            "hipMemcpy2DAsyncD2D",
+        )
+
     def memset(self, ptr: int, value: int, nbytes: int) -> None:
         _check(_hipMemset(ctypes.c_void_p(ptr), value, nbytes), "hipMemset")
+
+    def memset2d_async(
+        self,
+        ptr: int,
+        pitch: int,
+        value: int,
+        width: int,
+        height: int,
+        stream: int = 0,
+    ) -> None:
+        """Queue a fill of ``height`` rows of ``width`` bytes with byte ``value``
+        on ``stream`` (``hipMemset2DAsync``): row ``r`` starts ``r * pitch``
+        bytes past ``ptr``, and ``pitch`` is at least ``width``. Ordered as
+        :meth:`memset_async` is."""
+        _check(
+            _hipMemset2DAsync(
+                ctypes.c_void_p(ptr),
+                pitch,
+                value,
+                width,
+                height,
+                ctypes.c_void_p(stream),
+            ),
+            "hipMemset2DAsync",
+        )
 
     def memset_async(self, ptr: int, value: int, nbytes: int, stream: int = 0) -> None:
         """Queue a fill on ``stream`` instead of draining the device for it.
@@ -888,9 +1079,14 @@ class Runtime:
         if not bucket:
             self._pending_args.pop(s, None)
 
-    def create_stream(self) -> int:
-        """A new HIP stream (``hipStreamCreate``), as the int handle every
-        launch and wait takes. Destroy it with :meth:`destroy_stream`.
+    def create_stream(self, *, non_blocking: bool = False) -> int:
+        """A new HIP stream, as the int handle every launch and wait takes.
+        Destroy it with :meth:`destroy_stream`.
+
+        By default (``hipStreamCreate``) its work is ordered against the null
+        stream (stream 0) both ways. With ``non_blocking`` it is not
+        (``hipStreamNonBlocking``): it runs alongside stream 0, and only
+        explicit waits (:meth:`stream_wait_event`) order the two.
 
         A launch on it is not mapped to torch's current stream, as one on
         stream 0 is (``torch_interop.resolve_stream``), so a caller that does
@@ -898,7 +1094,15 @@ class Runtime:
         """
         _ensure_hip_init()
         handle = ctypes.c_void_p(0)
-        _check(_hipStreamCreate(ctypes.byref(handle)), "hipStreamCreate")
+        if non_blocking:
+            _check(
+                _hipStreamCreateWithFlags(
+                    ctypes.byref(handle), HIP_STREAM_NON_BLOCKING
+                ),
+                "hipStreamCreateWithFlags",
+            )
+        else:
+            _check(_hipStreamCreate(ctypes.byref(handle)), "hipStreamCreate")
         return int(handle.value)
 
     def destroy_stream(self, stream: int) -> None:
@@ -912,6 +1116,15 @@ class Runtime:
             self.wait_stream(stream)
         finally:
             _check(_hipStreamDestroy(ctypes.c_void_p(int(stream))), "hipStreamDestroy")
+
+    def stream_wait_event(self, stream: int, event: Event) -> None:
+        """Make work queued on ``stream`` after this call wait until ``event``
+        (recorded on any stream) completes (``hipStreamWaitEvent``). The host
+        does not block: this is the device-side fork / join between streams."""
+        _check(
+            _hipStreamWaitEvent(ctypes.c_void_p(int(stream)), event.handle, 0),
+            "hipStreamWaitEvent",
+        )
 
     def stream_sync(self, stream: int) -> None:
         """``hipStreamSynchronize(stream)`` -- the cheap per-stream drain.
@@ -1025,6 +1238,67 @@ class Runtime:
         h = _HipEventHandle()
         _check(_hipEventCreate(ctypes.byref(h)), "hipEventCreate")
         return Event(h)
+
+    def capture_graph(self, stream: int, enqueue: Callable[[], None]) -> Graph:
+        """Record what ``enqueue()`` queues on ``stream`` into a :class:`Graph`,
+        without running it (``hipStreamBeginCapture`` / ``hipStreamEndCapture`` /
+        ``hipGraphInstantiateWithFlags``).
+
+        ``stream`` is a stream of :meth:`create_stream`; the null stream cannot
+        be captured and is refused with ``ValueError`` before HIP is called.
+        While ``enqueue`` runs, ``stream`` records instead of executing:
+        ``enqueue`` queues its kernel launches there (:meth:`prepare_launch`
+        callables) and must not wait on the device. HIP refuses a wait
+        (``hipStreamSynchronize``, ``hipMalloc``, a blocking ``hipMemcpy``)
+        from any thread during the capture, which then raises
+        :class:`HipError`.
+
+        When ``enqueue`` raises, the capture is ended, what it recorded is
+        discarded, and the exception propagates; ``stream`` executes again,
+        except after a HIP refusal inside the capture (a wait, as above): HIP
+        can then leave ``stream`` in its invalidated capture state, where later
+        work on it fails, so destroy it (:meth:`destroy_stream`) rather than
+        reuse it. Release the returned graph with :meth:`Graph.destroy`."""
+        if int(stream) == 0:
+            raise ValueError(
+                "capture_graph failed - stream=0, expected a stream of "
+                "Runtime.create_stream (the null stream cannot be captured)"
+            )
+        handle = ctypes.c_void_p(int(stream))
+        _check(
+            _hipStreamBeginCapture(handle, HIP_STREAM_CAPTURE_MODE_GLOBAL),
+            "hipStreamBeginCapture",
+        )
+        recorded = ctypes.c_void_p(0)
+        try:
+            enqueue()
+        except BaseException:
+            # End the capture whatever its state; the original exception is the
+            # one worth reporting. An invalidated capture fails to end and leaves
+            # that status for hipGetLastError: clear it, or the next caller that
+            # checks it reports this capture's failure as its own.
+            if _hipStreamEndCapture(handle, ctypes.byref(recorded)) != HIP_SUCCESS:
+                _hipGetLastError()
+            if recorded.value:
+                _hipGraphDestroy(recorded)
+            raise
+        _check(
+            _hipStreamEndCapture(handle, ctypes.byref(recorded)), "hipStreamEndCapture"
+        )
+        executable = ctypes.c_void_p(0)
+        instantiated = _hipGraphInstantiateWithFlags(
+            ctypes.byref(executable), recorded, 0
+        )
+        # The executable graph is independent of the recording it was made from.
+        released = _hipGraphDestroy(recorded)
+        _check(instantiated, "hipGraphInstantiateWithFlags")
+        # Own the executable before the last check, so a failed release of the
+        # recording cannot leak it.
+        graph = Graph(int(executable.value), enqueue)
+        if released != HIP_SUCCESS:
+            graph.destroy()
+            _check(released, "hipGraphDestroy")
+        return graph
 
     @staticmethod
     def _enqueue(
@@ -1308,8 +1582,8 @@ class Runtime:
         be safely freed by the Python frame's normal cleanup; no
         :attr:`_pending_args` bookkeeping is needed for the launch.
 
-        Empirical cost on ROCm 7 / MI355X: ~0.3 us per call vs
-        ~43 us for the event-based fence. Mirrors CK Tile's
+        Measured on ROCm 7 / gfx950, it costs a small fraction of the
+        event-based fence. Mirrors CK Tile's
         ``launch_kernel`` post-amble (``hipStreamSynchronize(stream_id_)``).
 
         Raises :class:`GpuCheckFailed` after the wait when a

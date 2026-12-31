@@ -34,6 +34,7 @@ from ..Common.Constants import INDEX_CHARS
 from ..Common.DataType import DataType
 from ..Common.ScaleAlphaVec import VALID_SCALE_ALPHA_VEC_MODES, scaleAlphaVectorMode
 from ..Common.Utilities import assignParameterWithDefault, printWarning, print2, printExit
+from ..Components.FusedA2ALayout import FUSED_A2A_MAX_RANKS
 
 
 class ProblemSizeRange:
@@ -270,7 +271,6 @@ class ExactDict(Problem):
                 % (self.sizes, problemType["TotalIndices"], len(self.sizes)))
 
     if problemType and isFusedA2A(problemType):
-      from ..Components.Signature import FUSED_A2A_MAX_RANKS
       mode = problemType["FusedA2A"]
       if self.world is None:
         raise RuntimeError("FusedA2A=%s problem %s must set 'world'" % (mode, list(self.sizes)))
@@ -613,6 +613,10 @@ _validGEMMTypes = [
     ("D", "D", "D", "D"),
     ("C", "C", "C", "C"),
     ("Z", "Z", "Z", "Z"),
+    ("CH", "CH", "CH", "C"),
+    ("CH", "CH", "C", "C"),
+    ("CBF", "CBF", "CBF", "C"),
+    ("CBF", "CBF", "C", "C"),
     ("H", "H", "H", "S"),
     ("H", "H", "S", "S"),
     ("B", "B", "B", "S"),
@@ -746,6 +750,10 @@ _validGEMMTypes = [
 # *_TiToTc_BH*.yaml where Ti, To, and Tc are the data types of A/B, C/D, and computation, respectively.
 # The name of the library logic files for non-HPA (HPA=F) types is: *_TiB*.yaml.
 _HPATypes = [
+    ("CH", "CH", "CH", "C"),
+    ("CH", "CH", "C", "C"),
+    ("CBF", "CBF", "CBF", "C"),
+    ("CBF", "CBF", "C", "C"),
     ("H", "H", "S", "S"),
     ("H", "H", "H", "S"),
     ("B", "B", "B", "S"),

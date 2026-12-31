@@ -66,6 +66,11 @@ def base_version(identity: str) -> Optional[str]:
     return match["base"] if match else None
 
 
+def is_therock_package_version(value: str) -> bool:
+    """Return whether value has TheRock's release or development version form."""
+    return _RELEASE_IDENTITY_RE.fullmatch(value) is not None
+
+
 def manifest_identity(root: Path) -> Optional[str]:
     """Return the root's TheRock release identity, or None if it has none."""
     try:
@@ -76,7 +81,7 @@ def manifest_identity(root: Path) -> Optional[str]:
     if not isinstance(value, str):
         return None
     value = value.strip()
-    return value if _RELEASE_IDENTITY_RE.fullmatch(value) else None
+    return value if is_therock_package_version(value) else None
 
 
 def info_version(root: Path) -> Optional[str]:

@@ -18,11 +18,15 @@
  *   4  fp16 output, wg_M=64, wg_N=576, gfx942
  *   5  bf16 output, wg_M=32, wg_N=72, gfx950
  *   6  fp16 output, custom tile_m=8, tile_n=32, wg_M=64, wg_N=576, gfx950
+ *   7  fp16 output, ws_replicas=1 (fold elided), wg_M=64, wg_N=576, gfx950
+ *   8  bf16 output, ws_replicas=4, wg_M=32, wg_N=72, gfx950
+ *   9  bf16 output, ws_replicas=1 (fold elided), wg_M=64, wg_N=576, gfx950
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_wgrad_workspace_reduce.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -103,6 +107,14 @@ static int make_cfg(int idx, rocke_wgrad_reduce_spec_t* spec, const char** arch)
         spec->ws_replicas = 4;
         spec->problem_short = "N1H4W4C8_K32Y3X3";
         return 0;
+    case 9:
+        /* ws_replicas=1 at bf16: the wide-dW tiled wgrad's pure cast. */
+        spec->wg_M = 64;
+        spec->wg_N = 576;
+        spec->dtype_d = "bf16";
+        spec->ws_replicas = 1;
+        spec->problem_short = "N1H4W4C64_K64Y3X3";
+        return 0;
     default:
         return -1;
     }
@@ -110,6 +122,7 @@ static int make_cfg(int idx, rocke_wgrad_reduce_spec_t* spec, const char** arch)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

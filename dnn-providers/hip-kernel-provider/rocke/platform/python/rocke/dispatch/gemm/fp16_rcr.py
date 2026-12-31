@@ -9,7 +9,6 @@ from dataclasses import asdict
 from typing import Callable, Sequence, Tuple
 
 from ...core.arch import ArchTarget
-from ...helpers.manifest import gemm_args_signature
 from ...helpers.spec import ceil_div_grid
 from ...instances.common.gemm_universal import (
     DataSpec,
@@ -35,6 +34,7 @@ from .common import (
     RDNA_WMMA_GEMM_ARCHES,
     GemmRequest,
     apply_split_k,
+    rcr_args_signature,
     rcr_request_errors,
 )
 from .support import (
@@ -208,7 +208,7 @@ def _make_candidate(
         capability=Capability(arches=arches, dtypes=("fp16",), layouts=("RCR",)),
         _supports=support,
         select_spec=select,
-        signature=lambda _spec: gemm_args_signature(),
+        signature=rcr_args_signature,
         grid=_grid,
         block=lambda spec: (int(spec.block_size), 1, 1),
         sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),

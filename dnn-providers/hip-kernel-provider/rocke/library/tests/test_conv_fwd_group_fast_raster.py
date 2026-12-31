@@ -95,6 +95,14 @@ class TestSpec(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn(why, msg)
 
+    def test_validator_refuses_an_ungrouped_unmerged_problem(self):
+        """No group axis to move; identity_supports_problem never serves it."""
+        flat = ConvProblem(N=2, Hi=14, Wi=14, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+        ok, msg = is_valid_spec(_spec(flat, group_fast_raster=True), _WMMA)
+        self.assertFalse(ok)
+        self.assertIn("grouped or group-merged problems only", msg)
+        self.assertTrue(is_valid_spec(_spec(flat), _WMMA)[0])
+
     def test_grid_refuses_bad_group_merge(self):
         """A merge factor that is not a positive divisor of the group count
         would silently drop group slices or give a non-integer grid axis."""
@@ -149,6 +157,15 @@ class TestRdnaOnlyKnobs(unittest.TestCase):
                 self.assertIn(knob, why)
         self.assertIsNone(fwd_rdna_knob_reason(_spec(), ArchTarget.from_gfx("gfx950")))
 
+    def test_an_unresolved_target_refuses(self):
+        """No target means no proof the knob's paths are built: refused."""
+        from kernels.common.conv_implicit_gemm import fwd_rdna_knob_reason
+
+        for kw in (*({k: True} for k in self._KNOBS), dict(regt_prefetch=1)):
+            why = fwd_rdna_knob_reason(_spec(**kw), None)
+            self.assertIn("only on the gfx11 and gfx12 RDNA targets (got None)", why)
+        self.assertIsNone(fwd_rdna_knob_reason(_spec(), None))
+
 
 class TestIdentity(unittest.TestCase):
     def test_label_round_trip_and_hash(self):
@@ -168,6 +185,29 @@ class TestIdentity(unittest.TestCase):
         ok, why = identity_supports_problem(ident, dense, llvm_flavor="llvm24")
         self.assertFalse(ok)
         self.assertIn("grouped", why)
+
+    def test_grid_cap_names_the_launch_axes(self):
+        """The M tiles ride on z and the groups on y under group_fast_raster."""
+        from kernels.common.conv_implicit_gemm import is_valid_spec_for_problem
+        from kernels.conv.kernel_identity import _grid_fits
+
+        # 2100 x 2100 outputs at tile_m 64: 68907 M tiles, over the 65535 cap.
+        big = ConvProblem(
+            N=1, Hi=2100, Wi=2100, C=128, K=128, Y=3, X=3, pH=1, pW=1, groups=2
+        )
+        for gfr, axis in ((False, "y"), (True, "z")):
+            ident = KernelIdentity.from_label(
+                _label(tags=("gfr",) if gfr else ("ukd",))
+            )
+            ok, why = _grid_fits(ident, big)
+            self.assertFalse(ok)
+            self.assertIn(f"grid {axis} ", why)
+            self.assertIn("M=", why)
+            ok, why = is_valid_spec_for_problem(
+                _spec(big, group_fast_raster=gfr), big, _WMMA
+            )
+            self.assertFalse(ok)
+            self.assertIn(f"gridDim.{axis} cap", why)
 
 
 class TestAot(unittest.TestCase):

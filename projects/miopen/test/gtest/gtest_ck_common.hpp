@@ -24,6 +24,7 @@
  *
  *******************************************************************************/
 #include <gtest/gtest_common.hpp>
+#include <miopen/stringutils.hpp>
 
 #if MIOPEN_USE_COMPOSABLEKERNEL
 #define WORAROUND_ISSUE_2533 1
@@ -36,7 +37,11 @@ static inline bool IsDeviceSupportedForCK()
 {
 #if MIOPEN_USE_COMPOSABLEKERNEL
 #if WORAROUND_ISSUE_2533
-    return IsTestSupportedByDevice(Gpu::gfx908 | Gpu::gfx90A | Gpu::gfx94X);
+    if(miopen::StartsWith(get_handle().GetDeviceName(), "gfx1103"))
+        return false;
+    return IsTestSupportedByDevice(Gpu::gfx908 | Gpu::gfx90A | Gpu::gfx94X | Gpu::gfx950 |
+                                   Gpu::gfx110X | Gpu::gfx115X | Gpu::gfx117X | Gpu::gfx120X |
+                                   Gpu::gfx125X);
 #else
     return true;
 #endif

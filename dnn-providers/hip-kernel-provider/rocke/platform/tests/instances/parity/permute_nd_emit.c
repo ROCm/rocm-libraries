@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_permute_nd.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -96,6 +97,7 @@ static int make_spec(int idx, rocke_permute_spec_t* spec)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index 0..5> [mode]\n", argv[0]);

@@ -4,7 +4,7 @@
  * tests/parity/smoothquant_emit.c -- C-side emitter for the smoothquant parity
  * harness. Selects one of the sampled SmoothQuantSpec configs by argv[1] (the
  * config index), builds the spec, lowers via rocke_build_smoothquant(b, spec,
- * arch) then rocke_lower_kernel_to_llvm (arch gfx950, flavor AUTO), and prints
+ * arch) then rocke_lower_kernel_to_llvm (the config's arch, flavor AUTO), and prints
  * the .ll to stdout so the output can be byte-compared with the Python emitter
  * smoothquant_emit.py.
  *
@@ -14,16 +14,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_smoothquant.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
 #include "rocke/lower_llvm.h"
 #include "rocke/verify.h"
 
-/* Build the SmoothQuantSpec for config `idx`. Returns 0 or -1. */
-static int make_spec(int idx, rocke_smoothquant_spec_t* s)
+/* Build the SmoothQuantSpec for config `idx` and set *arch to the target it
+ * builds for. Returns 0 or -1. */
+static int make_spec(int idx, rocke_smoothquant_spec_t* s, const char** arch)
 {
     rocke_smoothquant_spec_init(s, 0);
+    *arch = "gfx950";
     switch(idx)
     {
     case 0: /* N1024 f16->i8 b256 v4 */
@@ -68,6 +71,23 @@ static int make_spec(int idx, rocke_smoothquant_spec_t* s)
         s->block_size = 256;
         s->vec = 2;
         break;
+    /* gfx942 converts to the FNUZ encodings: fp8e4m3 clamps to 240, not 448. */
+    case 6: /* gfx942 N512 f16->fp8e4m3 b128 v4 */
+        s->n_per_block = 512;
+        s->dtype = "f16";
+        s->out_dtype = "fp8e4m3";
+        s->block_size = 128;
+        s->vec = 4;
+        *arch = "gfx942";
+        break;
+    case 7: /* gfx942 N1024 bf16->bf8e5m2 b64 v2 */
+        s->n_per_block = 1024;
+        s->dtype = "bf16";
+        s->out_dtype = "bf8e5m2";
+        s->block_size = 64;
+        s->vec = 2;
+        *arch = "gfx942";
+        break;
     default:
         return -1;
     }
@@ -76,9 +96,10 @@ static int make_spec(int idx, rocke_smoothquant_spec_t* s)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..5> [mode]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..7> [mode]\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);
@@ -91,7 +112,8 @@ int main(int argc, char** argv)
     }
 
     rocke_smoothquant_spec_t spec;
-    if(make_spec(idx, &spec) != 0)
+    const char* arch = NULL;
+    if(make_spec(idx, &spec, &arch) != 0)
     {
         fprintf(stderr, "unknown config index %d\n", idx);
         return 2;
@@ -111,7 +133,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    rocke_kernel_def_t* kernel = rocke_build_smoothquant(&b, &spec, "gfx950");
+    rocke_kernel_def_t* kernel = rocke_build_smoothquant(&b, &spec, arch);
     if(kernel == NULL || !rocke_ir_builder_ok(&b))
     {
         fprintf(stderr, "build failed for config %d: %s\n", idx, rocke_ir_builder_error(&b));
@@ -155,7 +177,7 @@ int main(int argc, char** argv)
         char err[ROCKE_ERR_MSG_CAP];
         err[0] = 0;
         rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
-            kernel, ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &llvm_text, err, sizeof err);
+            kernel, ROCKE_LLVM_FLAVOR_AUTO, arch, &llvm_text, err, sizeof err);
         if(st != ROCKE_OK || !llvm_text)
         {
             fprintf(stderr, "lower failed: status=%d err=%s\n", (int)st, err);

@@ -44,6 +44,7 @@ __all__ = [
     "conv_desc_names",
     "conv_direct_arg_names",
     "conv_direct_args_signature",
+    "conv_direct_output_dtype",
     "conv_direct_transform_signature",
     "conv_fwd_problem_block",
     "conv_manifest_args_signature",
@@ -513,18 +514,43 @@ def conv_args_signature(
     )
 
 
+def conv_direct_output_dtype(dtype: str, direction: str = "fwd") -> str:
+    """Element type of a direct kernel's output ``D`` for activation / filter
+    element type ``dtype``: the wgrad kernel accumulates dW through fp32
+    atomics, so its ``D`` is always ``fp32``; every other direction writes
+    ``dtype``."""
+    return "fp32" if direction == "wgrad" else dtype
+
+
+def conv_direct_output_is_16bit(spec: Any) -> bool:
+    """Whether a direct wgrad ``spec``'s ``D`` is the 16-bit dW rather than the
+    fp32 one: ``dw16`` stores it whole and ``pk16`` adds packed 16-bit pairs
+    into it (``emit_direct_params(d16=, d16_atomic=)``). Specs without either
+    knob (every other family, the ``slab`` fold's fp32 scratch) keep fp32."""
+    return bool(getattr(spec, "dw16", False) or getattr(spec, "pk16", False))
+
+
 def conv_direct_args_signature(
-    dtype: str = "fp16", *, direction: str = "fwd"
+    dtype: str = "fp16",
+    *,
+    direction: str = "fwd",
+    dw16: bool = False,
+    spec: Any = None,
 ) -> List[Dict[str, Any]]:
     """Direct grouped-conv AOT launch signature.
 
-    ``dtype`` is the activation/filter element type (``fp16`` or ``bf16``).
-    The wgrad kernel accumulates dW through fp32 atomics, so its ``D`` is
-    always ``fp32``.
+    ``dtype`` is the activation/filter element type (``fp16`` or ``bf16``);
+    ``D`` carries :func:`conv_direct_output_dtype`, or ``dtype`` for a wgrad
+    kernel whose ``D`` is the 16-bit dW: ``dw16``, or a ``spec`` that
+    :func:`conv_direct_output_is_16bit` says is one (keying the signature on
+    the spec keeps it in step with the kernel's own parameters).
     """
-    dtype_d = "fp32" if direction == "wgrad" else dtype
+    d16 = dw16 or (spec is not None and conv_direct_output_is_16bit(spec))
     return _conv_signature(
-        conv_direct_arg_names(direction=direction), dtype, dtype, dtype_d
+        conv_direct_arg_names(direction=direction),
+        dtype,
+        dtype,
+        dtype if d16 else conv_direct_output_dtype(dtype, direction),
     )
 
 

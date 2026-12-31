@@ -46,14 +46,17 @@ sys.path.insert(0, str(PROVIDER / "descriptor-packaging" / "python"))
 from hkp_pack import provenance_sidecar  # noqa: E402
 
 MANIFEST_NAME = "manifest.json"
-# The companion roles that have no pin (``generators/gen_sdpa_bwd_tailzero.py`` is their provenance): the tail-zero object and its V-head variant.
-TAILZERO_ROLES = ("tailzero", "tailzero_hv")
+# The companion roles that have no pin (``generators/gen_sdpa_bwd_tailzero.py`` and ``generators/_sdpa_bwd_split_reduce.py``): the tail-zero objects and the split_q/split_kv reduce objects.
+UNPINNED_COMPANION_ROLES = ("tailzero", "tailzero_hv", "split_reduce")
 REFERENCE_CSV = Path(__file__).resolve().parent / "data" / "sdpa_bwd_reference.csv"
 # The split content directories whose objects are their S1 pins byte for byte, and each one's reference.
 PIN_REFERENCE_CSVS = {
     "gfx11-generic": Path(__file__).resolve().parent
     / "data"
     / "sdpa_bwd_gfx11_reference.csv",
+    "gfx12-generic": Path(__file__).resolve().parent
+    / "data"
+    / "sdpa_bwd_gfx12_reference.csv",
     "gfx90a": Path(__file__).resolve().parent
     / "data"
     / "sdpa_bwd_gfx90a_reference.csv",
@@ -337,14 +340,29 @@ def _pin_problems(
     return problems
 
 
-def test_merged_rows_are_the_reference_rows() -> None:
+@pytest.mark.parametrize(
+    ("arch", "reference_csv"),
+    [
+        ("gfx950", REFERENCE_CSV),
+        ("gfx942", PIN_REFERENCE_CSVS["gfx942"]),
+        ("gfx90a", PIN_REFERENCE_CSVS["gfx90a"]),
+    ],
+)
+def test_merged_rows_are_the_reference_rows(arch: str, reference_csv: Path) -> None:
     # A re-pinned sha256 under an unchanged Spec does not change the op's inputs digest,
     # so --check cannot stale the shipped descriptors; this compares the rows with the reference.
-    manifests = sorted(CONTENT.glob(f"sdpa_bwd_merged/gfx950/{MANIFEST_NAME}"))
+    manifests = sorted(CONTENT.glob(f"sdpa_bwd_merged/{arch}/{MANIFEST_NAME}"))
     if not manifests:
-        pytest.skip(f"no sdpa_bwd_merged content under {CONTENT}")
-    reference = _reference_rows(REFERENCE_CSV, "merged,")
-    problems = _pin_problems(manifests, reference, _exception_pins(EXCEPTIONS_CSV))
+        pytest.skip(f"no sdpa_bwd_merged {arch} content under {CONTENT}")
+    reference = _reference_rows(reference_csv, "merged,")
+    if arch == "gfx950":
+        problems = _pin_problems(manifests, reference, _exception_pins(EXCEPTIONS_CSV))
+    else:
+        problems = [
+            problem
+            for path in manifests
+            for problem in _arch_pin_problems(path, reference)
+        ]
     assert not problems, "rows differ from the reference:\n" + "\n".join(problems)
 
 
@@ -362,8 +380,26 @@ def test_split_rows_are_the_reference_rows(op: str) -> None:
     assert not problems, "rows differ from the reference:\n" + "\n".join(problems)
 
 
+@pytest.mark.parametrize("arch", ["gfx950", *PIN_REFERENCE_CSVS])
+def test_dsink_reduce_objects_are_the_reference_pins(arch: str) -> None:
+    # The dSink reduce is no slot op: a sink-twin prep row names its object by path (``gen_descriptors.COMPANION_ONLY_OPS``), so
+    # its rows are checked here against the sweep's pins, row for row and byte for byte.
+    path = CONTENT / "sdpa_bwd_dsink_reduce" / arch / MANIFEST_NAME
+    if not path.is_file():
+        pytest.skip(f"no sdpa_bwd_dsink_reduce {arch} content under {CONTENT}")
+    ref_csv = REFERENCE_CSV if arch == "gfx950" else PIN_REFERENCE_CSVS[arch]
+    reference = _reference_rows(ref_csv, "dsink_reduce,")
+    problems = _pin_problems([path], reference, _exception_pins(EXCEPTIONS_CSV))
+    for record in json.loads(path.read_text(encoding="utf-8"))["instances"]:
+        if reference.get(record["spec"]) not in (None, record["sha256"]):
+            problems.append(
+                f"{record['spec']}: ships {record['sha256']}, the pin is {reference[record['spec']]}"
+            )
+    assert not problems, "rows differ from the reference:\n" + "\n".join(problems)
+
+
 def _arch_pin_problems(manifest_path: Path, reference: dict[str, str]) -> list[str]:
-    """Where a gfx11-generic, gfx90a or gfx942 manifest differs from its S1 reference: every row and companion is a reference spec,
+    """Where a gfx11-generic, gfx12-generic, gfx90a or gfx942 manifest differs from its S1 reference: every row and companion is a reference spec,
     ships the reference's sha256 (such an object is its pin byte for byte; a combined row is gated against its pin), and no reference
     spec of the op's kinds is missing.
 
@@ -375,7 +411,7 @@ def _arch_pin_problems(manifest_path: Path, reference: dict[str, str]) -> list[s
     pinned_companions = [
         c
         for c in manifest.get("companions", [])
-        if c["spec"].split(",")[0] not in TAILZERO_ROLES
+        if c["spec"].split(",")[0] not in UNPINNED_COMPANION_ROLES
     ]
     for record in [*manifest["instances"], *pinned_companions]:
         spec = record["spec"]
@@ -402,6 +438,35 @@ def _arch_pin_problems(manifest_path: Path, reference: dict[str, str]) -> list[s
     return problems
 
 
+def test_split_reduce_companion_is_unpinned_while_unknown_companion_fails(
+    tmp_path: Path,
+) -> None:
+    manifest_path = tmp_path / MANIFEST_NAME
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "instances": [],
+                "companions": [
+                    {"spec": "split_reduce,f16,dkdv;arch=gfx942", "sha256": "0" * 64}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _arch_pin_problems(manifest_path, {}) == []
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "instances": [],
+                "companions": [{"spec": "unknown_companion,f16", "sha256": "0" * 64}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    problems = _arch_pin_problems(manifest_path, {})
+    assert problems == ["unknown_companion,f16: not a reference row"]
+
+
 @pytest.mark.parametrize("arch", PIN_REFERENCE_CSVS)
 @pytest.mark.parametrize("op", SPLIT_KINDS)
 def test_split_rows_are_the_arch_reference_pins(op: str, arch: str) -> None:
@@ -418,6 +483,7 @@ def test_split_rows_are_the_arch_reference_pins(op: str, arch: str) -> None:
     assert not problems, "rows differ from the reference:\n" + "\n".join(problems)
 
 
+@pytest.mark.quick
 def test_an_arch_row_that_is_not_its_pin_is_refused(tmp_path: Path) -> None:
     path = tmp_path / MANIFEST_NAME
     path.write_text(
@@ -440,6 +506,35 @@ def test_an_arch_row_that_is_not_its_pin_is_refused(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("op", SPLIT_KINDS)
+def test_a_gfx12_row_that_is_not_its_pin_is_refused(op: str, tmp_path: Path) -> None:
+    """The installed gfx12-generic manifest, with one object's sha256 changed and one row added outside the reference, is refused for both."""
+    path = CONTENT / op / "gfx12-generic" / MANIFEST_NAME
+    if not path.is_file():
+        pytest.skip(f"no {op} gfx12-generic content under {CONTENT}")
+    kinds = [SPLIT_KINDS[op]] + (["dbias_reduce,"] if op == "sdpa_bwd_dq" else [])
+    reference = {
+        spec: sha
+        for kind in kinds
+        for spec, sha in _reference_rows(
+            PIN_REFERENCE_CSVS["gfx12-generic"], kind
+        ).items()
+    }
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert manifest["instances"], f"{op} gfx12-generic ships no rows"
+    tuned = dict(manifest["instances"][-1], spec="tuned-not-a-pin")
+    pinned = manifest["instances"][0]
+    manifest["instances"][0] = dict(pinned, sha256="0" * 64)
+    manifest["instances"].append(tuned)
+    refused = tmp_path / MANIFEST_NAME
+    refused.write_text(json.dumps(manifest), encoding="utf-8")
+    assert _arch_pin_problems(refused, reference) == [
+        f"{pinned['spec']}: ships {'0' * 64}, the pin is {reference[pinned['spec']]}",
+        "tuned-not-a-pin: not a reference row",
+    ]
+
+
+@pytest.mark.quick
 def test_a_gfx11_tailzero_companion_needs_no_pin_and_a_tuned_row_still_does(
     tmp_path: Path,
 ) -> None:
@@ -473,6 +568,7 @@ def test_a_gfx11_tailzero_companion_needs_no_pin_and_a_tuned_row_still_does(
     ]
 
 
+@pytest.mark.quick
 def test_an_arch_combined_row_needs_its_pin_and_a_green_gate_but_not_the_pin_bytes(
     tmp_path: Path,
 ) -> None:
@@ -550,6 +646,7 @@ def _synthetic_split_op(
 EXCEPTION_SHA = "e" * 64
 
 
+@pytest.mark.quick
 def test_row_check_accepts_built_rows_and_gated_combined_rows(tmp_path: Path) -> None:
     # A plain row ships the build's bytes, so only a combined row's pin facts are checked.
     manifests, reference = _synthetic_split_op(
@@ -558,6 +655,7 @@ def test_row_check_accepts_built_rows_and_gated_combined_rows(tmp_path: Path) ->
     assert _pin_problems(manifests, reference, {}) == []
 
 
+@pytest.mark.quick
 def test_row_check_accepts_a_stored_pinned_exception_by_its_shipped_object(
     tmp_path: Path,
 ) -> None:
@@ -572,6 +670,7 @@ def test_row_check_accepts_a_stored_pinned_exception_by_its_shipped_object(
     assert _pin_problems(manifests, reference, {"dq,bf16,1": EXCEPTION_SHA}) == []
 
 
+@pytest.mark.quick
 @pytest.mark.parametrize(
     "row",
     [
@@ -591,6 +690,7 @@ def test_row_check_refuses_a_stored_pinned_exception_that_is_not_its_pin(
     assert problems and "a pinned exception ships" in problems[0], problems
 
 
+@pytest.mark.quick
 def test_row_check_accepts_a_standalone_pinned_exception_that_ships_its_pin(
     tmp_path: Path,
 ) -> None:
@@ -600,6 +700,7 @@ def test_row_check_accepts_a_standalone_pinned_exception_that_ships_its_pin(
     assert _pin_problems(manifests, reference, {"dq,bf16,1": EXCEPTION_SHA}) == []
 
 
+@pytest.mark.quick
 @pytest.mark.parametrize(
     "row",
     [
@@ -616,6 +717,7 @@ def test_row_check_refuses_a_standalone_pinned_exception_that_is_not_its_pin(
     assert problems and "a standalone pinned exception ships" in problems[0], problems
 
 
+@pytest.mark.quick
 @pytest.mark.parametrize(
     "row, diagnostic",
     [
@@ -631,6 +733,7 @@ def test_row_check_refuses(tmp_path: Path, row: dict, diagnostic: str) -> None:
     assert problems and diagnostic in problems[0], problems
 
 
+@pytest.mark.quick
 def test_row_check_refuses_a_missing_row(tmp_path: Path) -> None:
     manifests, reference = _synthetic_split_op(tmp_path, [{}])
     reference["dq,bf16,99"] = "a" * 64
@@ -639,6 +742,7 @@ def test_row_check_refuses_a_missing_row(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.quick
 def test_row_check_refuses_a_row_outside_the_reference(tmp_path: Path) -> None:
     manifests, reference = _synthetic_split_op(tmp_path, [{}, {}])
     del reference["dq,bf16,1"]

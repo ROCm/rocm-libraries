@@ -72,6 +72,7 @@ _BASELINE: Dict[str, Any] = dict(
     split_k_cluster=0,
     two_stage=False,
     ws_replicas=0,
+    ws_store=False,
     streamk="off",
     streamk_reduction="",
     group_merge=1,
@@ -79,7 +80,12 @@ _BASELINE: Dict[str, Any] = dict(
     prefetch_global_regs=False,
     regt_prefetch=0,
     uniform_k_decode=False,
+    reg_transpose=False,
+    regt_addr_step=False,
+    wmma_atomic_pair=False,
+    x_run=False,
     patch=False,
+    dtl=False,
     tap_outer_k=False,
     dy_halo=0,
     dy_halo_setprio=0,
@@ -108,6 +114,7 @@ _BASELINE: Dict[str, Any] = dict(
     async_chunk_a=0,
     async_chunk_b=0,
     knobs="",
+    out_nchw=0,
 )
 
 # Direct conv is not a GEMM: its identities zero the GEMM fields, so those are
@@ -276,12 +283,18 @@ _TAGS: Tuple[_Tag, ...] = (
     _num(("split_k_cluster",), "skc"),
     _Tag(("two_stage",), "2stage"),
     _num(("ws_replicas",), "wsr"),
+    _Tag(("ws_store",), "wsst"),
     _num(("group_merge",), "gm"),
     _Tag(("prefetch_addr",), "pfa"),
     _Tag(("prefetch_global_regs",), "pgr"),
     _num(("regt_prefetch",), "rtp"),
     _Tag(("uniform_k_decode",), "ukd"),
+    _Tag(("reg_transpose",), "regt"),
+    _Tag(("regt_addr_step",), "ras"),
+    _Tag(("wmma_atomic_pair",), "apr"),
+    _Tag(("x_run",), "xrun"),
     _Tag(("patch",), "patch"),
+    _Tag(("dtl",), "dtl"),
     _Tag(("tap_outer_k",), "tapk"),
     _num(("dy_halo",), "halo"),
     _num(("dy_halo_setprio",), "hprio"),
@@ -289,6 +302,7 @@ _TAGS: Tuple[_Tag, ...] = (
     _num(("halo_max_wo",), "hwo"),
     _num(("max_sub_gemms",), "msg"),
     _num(("block_h",), "bh"),
+    _num(("out_nchw",), "onchw"),
 )
 
 _WAVE = _num(("wave_size",), "wave")

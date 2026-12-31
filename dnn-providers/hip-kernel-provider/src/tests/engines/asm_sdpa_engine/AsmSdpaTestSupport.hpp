@@ -76,7 +76,7 @@ struct AsmKernelTocEntry
 
 /// Every cfg_fmha_fwd row for @p arch, keyed as SdpaFwdPlanBuilder looks it up: a gfx942
 /// row once under MI300/ and once under MI308/, a gfx950 row once without a variant.
-/// Defined in AsmSdpaConfigHelpers.cpp, which includes the forward registry.
+/// Defined in AsmSdpaFwdLaunchLimitRows.cpp, which includes the forward registry.
 std::vector<AsmKernelTocEntry> getFwdKernelTocEntries(const std::string& arch);
 
 /// One cfg_fmha_fwd row's launch limit as the generated table records it.

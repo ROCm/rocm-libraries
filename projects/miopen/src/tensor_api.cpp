@@ -244,22 +244,20 @@ extern "C" miopenStatus_t miopenSetTensorCastType(miopenTensorDescriptor_t tenso
 }
 
 extern "C" miopenStatus_t miopenGetTensorCastType(miopenTensorDescriptor_t tensorDesc,
-                                                  miopenDataType_t& cast_type)
+                                                  bool* isSet,
+                                                  miopenDataType_t* cast_type)
 {
     if(miopen::IsLoggingFunctionCalls())
     {
         MIOPEN_LOG_FUNCTION(tensorDesc);
     }
     return miopen::try_([&] {
+        auto& is_set      = miopen::deref(isSet);
+        auto& cast_out    = miopen::deref(cast_type);
         const auto c_type = miopen::deref(tensorDesc).GetCastType();
+        is_set            = c_type.has_value();
         if(c_type)
-        {
-            cast_type = *c_type;
-        }
-        else
-        {
-            cast_type = miopen::deref(tensorDesc).GetType();
-        }
+            cast_out = *c_type;
     });
 }
 

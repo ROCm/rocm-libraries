@@ -11,26 +11,21 @@ serving both kernels. GPU (gfx950): 3x3 stride 1
 with image edges on every side, several tiles per block with and without the
 window prefetch and a partial output-channel block; the small-K kernel with
 edges, stride 2, several channel steps, K 1..8 and a 1x7 filter with its own
-column padding -- checked numerically against torch's forward convolution.
+column padding -- checked numerically against a float64 numpy reference of
+the stored operands.
 
 Run:
-    PYTHONPATH=rocke/platform/python:rocke/library <torch-python> -m pytest \\
+    PYTHONPATH=rocke/platform/python:rocke/library python -m pytest \\
         rocke/library/tests/test_fwd_small_mfma.py -v
 """
 
 from __future__ import annotations
 
-import ctypes
-import importlib.util
 import unittest
 
+import pytest
 from rocke.runtime.hip_module import get_device_arch
-
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
-if _HAS_TORCH:
-    import torch
-
-    torch.cuda.is_available()
+from rocke.tests.lanes import BUILD_VARIANT, arch_skip_reason, import_or_skip_until
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_fwd_small_mfma import (
@@ -41,6 +36,8 @@ from kernels.common.conv_fwd_small_mfma import (
     fwd_smallc_mfma_reason,
     fwd_smallk_mfma_reason,
 )
+
+from ._direct_conv_numeric import direct_fwd_peak_error
 
 GPU_ARCH = get_device_arch(0)
 
@@ -191,9 +188,7 @@ class TestSmallSpecs(unittest.TestCase):
         """The C++ engine's validator, kernel name, grid and LDS size match
         Python's over the AOT grid and a few rejected specs (the byte-identity
         gate only covers the IR of specs both engines build)."""
-        import pytest
-
-        eng = pytest.importorskip("rocke_library_engine")
+        eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
         from kernels.conv.direct_aot_jobs import (
             DIRECT_CAPABILITIES,
             _knob_grid,
@@ -299,9 +294,7 @@ class TestSmallSpecs(unittest.TestCase):
     def test_binding_rejects_bad_input(self):
         """A rejected spec returns the rejection (no grid is computed); a
         missing, mistyped or partial problem raises."""
-        import pytest
-
-        eng = pytest.importorskip("rocke_library_engine")
+        eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
         from kernels.conv.engine_bridge import (
             conv_direct_fwd_smallc_mfma_spec_to_dict,
             conv_direct_fwd_smallk_mfma_spec_to_dict,
@@ -791,6 +784,104 @@ def _check_small_plans(problem, variant, plans, rejected):
     return mine
 
 
+def test_patch_mode_is_validated_and_default_off():
+    base = dict(tiles_k=2, out_h=2, out_w=64)
+    ok = FwdSmallcMfmaSpec(
+        problem=_cpu_problem(N=1, H=64, W=64, C=3, K=128, KH=4, S=4, PAD=0),
+        patch=True,
+        **base,
+    )
+    assert fwd_smallc_mfma_reason(ok) is None
+    assert ok.lds_bytes() == 0 and "_pt_" in ok.kernel_name() + "_"
+    plain = FwdSmallcMfmaSpec(problem=ok.problem, **base)
+    assert "_pt" not in plain.kernel_name()
+    # not a patch problem (stride != filter), odd channel run, nt / quad without patch
+    p3 = _cpu_problem(N=1, H=64, W=64, C=3, K=128, KH=3, S=2, PAD=1)
+    assert "patch mode" in fwd_smallc_mfma_reason(
+        FwdSmallcMfmaSpec(problem=p3, patch=True, **base)
+    )
+    assert "patch-mode" in fwd_smallc_mfma_reason(
+        FwdSmallcMfmaSpec(problem=ok.problem, nt=True, **base)
+    )
+    assert "patch mode" in fwd_smallc_mfma_reason(
+        FwdSmallcMfmaSpec(
+            problem=ok.problem, patch=True, quad=True, tiles_k=2, out_h=2, out_w=64
+        )
+    )
+
+
+def test_patch_vgpr_estimate_counts_the_loaded_fragments():
+    """Patch mode has no window offsets but holds a tile's B fragments (two
+    8-byte loads per pixel tile and step) from their loads to its MFMAs, and
+    with prefetch the next tile's too: the estimate counts them."""
+    problem = _cpu_problem(N=1, H=64, W=64, C=3, K=128, KH=4, S=4, PAD=0)
+    big = dict(patch=True, nt=True, waves_k=1, waves_p=1, out_h=2, out_w=64)
+    big |= dict(tiles_k=8, tiles_p=8)
+    # 256 accumulators + 64 weights + 4 offsets + 64 fragments
+    assert fwd_smallc_mfma_reason(FwdSmallcMfmaSpec(problem=problem, **big)) is None
+    # prefetch: + 64 (the windowed model said 344 here)
+    spec = FwdSmallcMfmaSpec(problem=problem, prefetch=True, tiles_per_block=2, **big)
+    assert fwd_smallc_mfma_reason(spec) == (
+        "~452 VGPRs of accumulators, weights and offsets"
+    )
+
+
+def test_patch_vgpr_estimate_on_both_engines():
+    """The C++ mirror counts the patch fragments alike."""
+    eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
+    from kernels.conv.engine_bridge import conv_direct_fwd_smallc_mfma_spec_to_dict
+
+    problem = _cpu_problem(N=1, H=64, W=64, C=3, K=128, KH=4, S=4, PAD=0)
+    base = dict(patch=True, waves_k=1, waves_p=1, out_h=2, out_w=64)
+    for knobs in (
+        dict(tiles_k=8, tiles_p=8),
+        dict(tiles_k=8, tiles_p=8, tiles_per_block=2, prefetch=True),
+        dict(tiles_k=8, tiles_p=4, tiles_per_block=4, prefetch=True),
+    ):
+        spec = FwdSmallcMfmaSpec(problem=problem, **(base | knobs))
+        why = fwd_smallc_mfma_reason(spec)
+        ok, why_cpp, *_ = eng.conv_direct_fwd_smallc_mfma_describe(
+            conv_direct_fwd_smallc_mfma_spec_to_dict(spec), "gfx950"
+        )
+        assert ok == (why is None), (knobs, why, why_cpp)
+        assert why is None or why_cpp == why, (knobs, why, why_cpp)
+
+
+@pytest.mark.parametrize(
+    "prob, knobs, expect",
+    (
+        # K % 8 (quad too: each 16-byte store is masked on its own) and
+        # tiles_k % 2 (quad: 4)
+        (dict(K=68, KH=4, S=4, C=3), dict(tiles_k=2), "K % 8"),
+        (dict(K=68, KH=4, S=4, C=3), dict(tiles_k=4, quad=True), "K % 8"),
+        (
+            dict(K=64, KH=4, S=4, C=3),
+            dict(tiles_k=2, quad=True),
+            "tiles_k % 2 (quad: 4)",
+        ),
+        (dict(K=64, KH=4, S=4, C=3), dict(tiles_k=3), "tiles_k % 2"),
+        # KH*KW*C % 8 (which also implies KW*C % 4 for the square patch problems)
+        (dict(K=64, KH=3, S=3, C=4), dict(tiles_k=2), "KH*KW*C % 8"),
+        (dict(K=64, KH=2, S=2, C=1), dict(tiles_k=2), "KH*KW*C % 8"),
+    ),
+)
+def test_patch_mode_refuses_misaligned_k_and_channel_runs(prob, knobs, expect):
+    problem = _cpu_problem(N=1, H=64, W=64, PAD=0, **prob)
+    knobs = dict(patch=True, out_h=2, out_w=64) | knobs
+    why = fwd_smallc_mfma_reason(FwdSmallcMfmaSpec(problem=problem, **knobs))
+    assert why is not None and "patch mode needs" in why and expect in why, why
+    # the aligned neighbour of each row is accepted
+    ok = _cpu_problem(N=1, H=64, W=64, PAD=0, K=64, KH=4, S=4, C=3)
+    assert (
+        fwd_smallc_mfma_reason(
+            FwdSmallcMfmaSpec(
+                problem=ok, patch=True, tiles_k=4, out_h=2, out_w=64, quad=True
+            )
+        )
+        is None
+    )
+
+
 def test_small_mfma_is_served_from_the_cache(tmp_path):
     """The small-C stems and the small-K layers get their MFMA kernels from a
     gfx950 cache, with the launch the knobs make on the request; a filter or a
@@ -848,9 +939,7 @@ def test_small_mfma_is_served_from_the_cache(tmp_path):
 
 def _gpu_skip() -> str:
     if GPU_ARCH != "gfx950":
-        return f"needs gfx950 (got {GPU_ARCH!r})"
-    if not _HAS_TORCH:
-        return "torch not importable"
+        return arch_skip_reason(("gfx950",), f"needs gfx950 (got {GPU_ARCH!r})")
     return ""
 
 
@@ -900,6 +989,39 @@ _SMALLC_CASES = (
     ),
     (dict(H=20, W=150, K=32), dict(waves_k=2, waves_p=2, out_h=1, out_w=64)),
 )
+# ``patch`` (stride == filter, no padding): no LDS window, 8-byte fragment loads.
+_PATCH_CASES = (
+    (
+        dict(N=2, H=64, W=60, K=96, KH=4, S=4, PAD=0),
+        dict(patch=True, tiles_k=2, out_h=2, out_w=64),
+    ),
+    (
+        dict(N=3, H=50, W=70, K=128, KH=4, S=4, PAD=0, dtype="fp16"),
+        dict(
+            patch=True,
+            nt=True,
+            quad=True,
+            tiles_k=8,
+            out_h=2,
+            out_w=64,
+            tiles_per_block=3,
+            prefetch=True,
+        ),
+    ),
+    # W * C odd (C 3, W 67, H 37: neither a multiple of the stride): every
+    # other input row starts 2 bytes past an 8-byte boundary, so the 8-byte
+    # fragment loads run unaligned; the dropped last column and row are read
+    # by no patch.
+    (
+        dict(N=2, H=37, W=67, K=64, KH=4, S=4, PAD=0),
+        dict(patch=True, tiles_k=2, out_h=2, out_w=64),
+    ),
+    # quad with K % 16 != 0 (K 72: the last 16-channel run half past K)
+    (
+        dict(N=1, H=37, W=67, K=72, KH=4, S=4, PAD=0, dtype="fp16"),
+        dict(patch=True, quad=True, tiles_k=4, out_h=2, out_w=64),
+    ),
+)
 _SMALLK_CASES = (
     (dict(C=64, K=4, H=33, W=27), dict(out_h=8, out_w=8)),
     (
@@ -922,56 +1044,26 @@ _SMALLK_CASES = (
 )
 
 
+@pytest.mark.gpu
 @unittest.skipUnless(not _gpu_skip(), _gpu_skip() or "no GPU")
 class TestSmallGpu(unittest.TestCase):
     def _check(self, spec, build):
-        from kernels.common.conv_abi import conv_direct_args_signature
-        from kernels.common.conv_args import ConvArgs
         from rocke import compile_kernel
-        from rocke.runtime.hip_module import Runtime
-        from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
-        p = spec.problem
         art = compile_kernel(build(spec, GPU_ARCH), arch=GPU_ARCH)
-        td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
-        torch.manual_seed(0)
-        x = torch.empty(p.N, p.H, p.W, p.total_c).uniform_(-1, 1).to(td)
-        w = torch.empty(p.total_k, p.KH, p.KW, p.cpg).uniform_(-1, 1).to(td)
-        y = torch.zeros(p.N, p.Ho, p.Wo, p.total_k, dtype=td)
-        rt = Runtime()
-
-        def u8(t):
-            return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
-
-        bufs = [rt.alloc(t.nbytes) for t in (x, w, y)]
-        try:
-            rt.memcpy_h2d(bufs[0], u8(x), x.nbytes)
-            rt.memcpy_h2d(bufs[1], u8(w), w.nbytes)
-            rt.memset(bufs[2], 0x7F, y.nbytes)  # poison: every element is written
-            vals = ConvArgs.from_problem(p, direction="fwd").to_launch_values(
-                *(int(v) for v in bufs), x.nbytes, w.nbytes, y.nbytes
-            )
-            grid, block = spec.launch_geometry()
-            KernelLauncher(
-                hsaco=art.hsaco,
-                kernel_name=art.kernel_name,
-                signature=conv_direct_args_signature(p.dtype, direction="fwd"),
-            )(vals, config=LaunchConfig(grid=grid, block=block, fence=True))
-            rt.memcpy_d2h(u8(y), bufs[2], y.nbytes)
-        finally:
-            for v in bufs:
-                rt.free(v)
-        ref = torch.nn.functional.conv2d(
-            x.float().permute(0, 3, 1, 2),
-            w.float().permute(0, 3, 1, 2),
-            stride=p.stride,
-            padding=(p.PAD, p.PAD_W),
-        ).permute(0, 2, 3, 1)
-        err = float((y.float() - ref).abs().max() / ref.abs().max())
+        grid, block = spec.launch_geometry()
+        err = direct_fwd_peak_error(art, spec.problem, grid=grid, block=block)
         self.assertLess(err, 1e-2, f"{spec}: rel err {err:.3g}")
 
     def test_smallc(self):
         for pkw, knobs in _SMALLC_CASES:
+            with self.subTest(problem=pkw, knobs=knobs):
+                spec = FwdSmallcMfmaSpec(problem=_problem(**pkw), **knobs)
+                self.assertIsNone(fwd_smallc_mfma_reason(spec, GPU_ARCH))
+                self._check(spec, build_fwd_smallc_mfma)
+
+    def test_smallc_patch(self):
+        for pkw, knobs in _PATCH_CASES:
             with self.subTest(problem=pkw, knobs=knobs):
                 spec = FwdSmallcMfmaSpec(problem=_problem(**pkw), **knobs)
                 self.assertIsNone(fwd_smallc_mfma_reason(spec, GPU_ARCH))

@@ -12,15 +12,17 @@ from __future__ import annotations
 
 import hashlib
 import time
+from pathlib import Path
 
 import pytest
 
 from benchmarks.common import attention_bwd_compile as bc
+from kernels.common import attention_bwd_cache as ac
 from kernels.common.attention_bwd import AttnBwdSpec, validate_attn_bwd_spec
 
 from ._compiler_test_utils import skip_where_compiler_refuses_option
 
-TC = bc.Toolchain("llvm22", "/x/libamd_comgr.so.3", "7.2", "abcdef012345")
+TC = bc.Toolchain("llvm22", "/x/libamd_comgr.so.3", "1c9b04d70bd8", "abcdef012345")
 
 
 def _spec(**kw):
@@ -31,7 +33,8 @@ def _spec(**kw):
 
 # --------------------------------------------------------------------------- source hash
 def test_source_files_cover_the_lowering_and_the_kernels():
-    rel = {p.relative_to(bc._ROOT).as_posix() for p in bc.source_files()}
+    rel = {name for name, _ in ac.source_entries()}
+    assert len(rel) == len(bc.source_files())
     for must in (
         "platform/python/rocke/core/lower_llvm.py",
         "platform/python/rocke/helpers/compile.py",
@@ -62,6 +65,44 @@ def test_source_hash_is_line_ending_neutral_and_content_sensitive(tmp_path):
     assert len(bc.backward_source_hash()) == 16
 
 
+def test_source_hash_does_not_depend_on_the_install_layout(tmp_path, monkeypatch):
+    """The sources of an installed test tree (the rocke package beside the
+    Python install, the kernels under tests/library) hash like the same
+    sources in the source tree: entries are named by their source paths."""
+    src = tmp_path / "src"
+    inst = {
+        "platform/python/rocke": tmp_path / "prefix/python/rocke",
+        "library/kernels": tmp_path / "prefix/tests/library/kernels",
+    }
+    for label, d in inst.items():
+        for root in (src / label, d):
+            (root / "core").mkdir(parents=True, exist_ok=True)
+            (root / "core" / "m.py").write_bytes(f"x = {label!r}\n".encode())
+    want = bc.backward_source_hash(src)
+    monkeypatch.setattr(
+        ac,
+        "_source_roots",
+        lambda root=None: (
+            tuple((k, Path(root) / k) for k in inst) if root else tuple(inst.items())
+        ),
+    )
+    assert ac.backward_source_hash() == want
+    assert [n for n, _ in ac.source_entries()] == [n for n, _ in ac.source_entries(src)]
+
+
+def test_imported_packages_are_the_hashed_roots():
+    """The roots are the imported rocke and kernels packages, so their code is
+    never mistaken for a test's monkeypatch, wherever they are installed."""
+    import rocke
+
+    roots = dict(ac._source_roots())
+    assert roots["platform/python/rocke"] == Path(rocke.__file__).resolve().parent
+    assert roots["library/kernels"] == Path(ac.__file__).resolve().parents[1]
+    from rocke.core.llvm_profile import measured_flavor_for_llvm
+
+    assert not ac._foreign(measured_flavor_for_llvm)
+
+
 # --------------------------------------------------------------------------- keys
 def test_entry_key_covers_spec_arch_flavor_comgr_and_sources():
     s = _spec()
@@ -71,13 +112,13 @@ def test_entry_key_covers_spec_arch_flavor_comgr_and_sources():
                      source_hash="h"),
         bc.entry_key("main", s, arch="gfx950", toolchain=TC, source_hash="h"),
         bc.entry_key("main", s, arch="gfx942",
-                     toolchain=bc.Toolchain("llvm20", TC.comgr_path, TC.comgr_rocm,
+                     toolchain=bc.Toolchain("llvm20", TC.comgr_path, TC.llvm_commit,
                                             TC.comgr_sha), source_hash="h"),
         bc.entry_key("main", s, arch="gfx942",
-                     toolchain=bc.Toolchain("llvm22", TC.comgr_path, "7.1",
+                     toolchain=bc.Toolchain("llvm22", TC.comgr_path, "d6f6cb691863",
                                             TC.comgr_sha), source_hash="h"),
         bc.entry_key("main", s, arch="gfx942",
-                     toolchain=bc.Toolchain("llvm22", TC.comgr_path, TC.comgr_rocm,
+                     toolchain=bc.Toolchain("llvm22", TC.comgr_path, TC.llvm_commit,
                                             "000000000000"), source_hash="h"),
         bc.entry_key("main", s, arch="gfx942", toolchain=TC, source_hash="g"),
     ]  # fmt: skip
@@ -99,7 +140,7 @@ def test_cache_roundtrip_and_rejects_foreign_or_corrupt_entries(tmp_path):
     # another comgr or flavor never sees the entry (different key) ...
     other = bc.CompileCache(
         tmp_path,
-        toolchain=bc.Toolchain("llvm22", TC.comgr_path, "7.1", TC.comgr_sha),
+        toolchain=bc.Toolchain("llvm22", TC.comgr_path, "d6f6cb691863", TC.comgr_sha),
         source_hash="h",
     )
     assert other.read("main", s, "gfx942") is None
@@ -154,7 +195,7 @@ def test_batch_deadline_and_toolchain_mismatch(tmp_path, fake_compile, monkeypat
     assert res[0].error == "deadline" and not fake_compile
     # a pool worker reports its own toolchain; a result from another comgr
     # than the cache's is rejected, not written
-    other = bc.Toolchain("llvm22", TC.comgr_path, TC.comgr_rocm, "ffffffffffff")
+    other = bc.Toolchain("llvm22", TC.comgr_path, TC.llvm_commit, "ffffffffffff")
     monkeypatch.setattr(bc, "_WORKER_TOOLCHAIN", other)
     out = bc._compile_task("main", _spec(scheduler_strategy="max-ilp"), "gfx942")
     assert out["comgr"] == other.comgr

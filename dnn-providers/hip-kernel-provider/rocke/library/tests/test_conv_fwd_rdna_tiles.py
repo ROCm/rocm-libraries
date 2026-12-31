@@ -207,12 +207,13 @@ class TestFwdRdnaGrid(unittest.TestCase):
         n_knob = sum(1 for r in _fwd_rdna_knob_rows(arch) if r[2] == 128)
         self.assertEqual(len(jobs), len(plain) + n_knob)
 
-    def test_tile_k_128_axis_is_rdna_forward_only_and_appended(self):
+    def test_tile_k_128_axis_is_rdna_only_and_appended(self):
         from kernels.conv.aot_jobs import (
             CACHE_TILE_K,
             CACHE_WGRAD_DEEPK_GEOMETRIES,
             _geometries,
             _grid_axes,
+            _wgrad_regt_listed_geometries,
         )
         from rocke.core.arch import ArchTarget
 
@@ -233,7 +234,19 @@ class TestFwdRdnaGrid(unittest.TestCase):
                         if tuple(g[:5]) not in CACHE_WGRAD_DEEPK_GEOMETRIES
                     ]
                     deep = [i for i, g in enumerate(geos) if g[2] == 128]
-                    self.assertEqual(bool(deep), rdna and direction == "fwd")
+                    if arch == "gfx950" and direction == "dgrad":
+                        # gfx950 dgrad has tile_k 128 geometries of its own.
+                        continue
+                    # Forward walks the axis on both RDNA families, wgrad on
+                    # gfx12 RDNA only; dgrad stays off it.
+                    walks = ("fwd", "wgrad") if arch == "gfx1201" else ("fwd",)
+                    self.assertEqual(bool(deep), rdna and direction in walks)
+                    if direction == "wgrad":
+                        # wgrad only at its register-transpose geometries.
+                        for i in deep:
+                            self.assertIn(
+                                tuple(geos[i][:6]), _wgrad_regt_listed_geometries()
+                            )
                     if deep:
                         # One contiguous block after every geometry of the
                         # base product (the direction's tile and warp axes at

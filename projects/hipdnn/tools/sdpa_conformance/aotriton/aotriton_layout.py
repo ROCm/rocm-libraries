@@ -13,6 +13,7 @@ FLASH_TESTS = VENDOR / "modules" / "flash" / "tests"
 GPU_LEASE_PATH = VENDOR / "python" / "pytest-gpu-lease"
 SHIM = AOTRITON_DIR / "shim"
 PACKED_TESTS = SDPA_ROOT / "tests"
+ADVERSARIAL_TESTS = SDPA_ROOT / "adversarial"
 LOCK = AOTRITON_DIR / "vendor.lock.json"
 
 # The plugin module lives in AOTRITON_DIR itself; its name is the `-p` argument.
