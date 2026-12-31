@@ -666,11 +666,15 @@ void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
 
     if(s_recursionDepth > 0 || UserCallbackSink::isCallbackRunningOnThisThread())
     {
-        // Recursion detected - print to stderr instead of logging further
-        std::cerr << "[hipDNN] WARNING: Recursive logging detected. Message dropped to prevent "
-                     "an endless loop ["
-                  << spdlog::level::to_string_view(toSpdlogLevel(severity)).data() << "]: " << msg
-                  << '\n';
+        // Recursion detected - print to stderr instead of logging further. Written as one string
+        // so that warnings from several threads do not mix within a line.
+        std::string warning = "[hipDNN] WARNING: Recursive logging detected. Message dropped to "
+                              "prevent an endless loop [";
+        warning += spdlog::level::to_string_view(toSpdlogLevel(severity)).data();
+        warning += "]: ";
+        warning += msg;
+        warning += '\n';
+        std::cerr << warning;
         return;
     }
 

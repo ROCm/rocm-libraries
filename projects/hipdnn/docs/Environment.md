@@ -669,7 +669,7 @@ Error setUserLogCallback(hipdnnUserLogCallback_t callback,
 
 #### Calling hipDNN from a Callback
 
-A callback, in either mode, may call only `setUserLogCallback()` and the backend functions `hipdnnGetErrorString()`, `hipdnnPeekLastErrorString_ext()`, `hipdnnVersionString_ext()`, `hipdnnBackendGetGlobalLogLevel_ext()`, and `hipdnnSetUserLogCallback_ext()`. Any other hipDNN function can wait for a lock that is held while a message is logged, and then neither thread can continue.
+A callback, in either mode, may call only the backend functions `hipdnnGetErrorString()`, `hipdnnPeekLastErrorString_ext()`, `hipdnnVersionString_ext()`, `hipdnnBackendGetGlobalLogLevel_ext()`, and `hipdnnSetUserLogCallback_ext()`. Any other hipDNN function, including the frontend `setUserLogCallback()`, can wait for a lock that is held while a message is logged, and then the callback never returns. To change or remove a callback from inside a callback, use `hipdnnSetUserLogCallback_ext()`.
 
 Messages logged by these calls are not delivered to any callback and are not written to the log file. Each one is printed to stderr with the warning `Recursive logging detected`, so that a callback cannot trigger itself.
 

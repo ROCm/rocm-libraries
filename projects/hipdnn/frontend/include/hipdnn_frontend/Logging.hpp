@@ -182,11 +182,11 @@ enum class LogCallbackMode
  * - After this function returns, user can safely destroy data referenced by userHandle
  *
  * Calling hipDNN from a callback:
- * - A callback, in either mode, may call only setUserLogCallback() and the backend functions
- *   hipdnnGetErrorString(), hipdnnPeekLastErrorString_ext(), hipdnnVersionString_ext(),
+ * - A callback, in either mode, may call only the backend functions hipdnnGetErrorString(),
+ *   hipdnnPeekLastErrorString_ext(), hipdnnVersionString_ext(),
  *   hipdnnBackendGetGlobalLogLevel_ext() and hipdnnSetUserLogCallback_ext(). Any other hipDNN
- *   function can wait for a lock that is held while a message is logged, and then neither thread
- *   can continue.
+ *   function, including setUserLogCallback(), can wait for a lock that is held while a message is
+ *   logged, and then the callback never returns.
  * - Messages logged by these calls are not delivered to any callback and are not written to the
  *   log file. Each one is printed to stderr with a warning instead, so that a callback cannot
  *   trigger itself.
