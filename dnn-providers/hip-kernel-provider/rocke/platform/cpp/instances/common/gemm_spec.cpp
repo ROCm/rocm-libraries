@@ -1528,8 +1528,8 @@ int rocke_gemm_direct_a_fragment_vgprs(const rocke_gemm_universal_spec_t* spec, 
  * thread copies to LDS, and one offset per A load, B load and B store. */
 int rocke_gemm_direct_a_held_vgprs(const rocke_gemm_universal_spec_t* spec, bool local_prefetch)
 {
-    const int b_vectors = spec->tile.tile_n * spec->tile.tile_k
-                          / (8 * spec->tile.warp_m * spec->wave_size);
+    const int b_vectors
+        = spec->tile.tile_n * spec->tile.tile_k / (8 * spec->tile.warp_m * spec->wave_size);
     const int offsets = rocke_gemm_tile_mfmas_per_warp_m(&spec->tile)
                             * rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile)
                         + 2 * b_vectors;
