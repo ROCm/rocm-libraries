@@ -666,6 +666,28 @@ struct DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3
                 // Clamp to 128: higher split counts degrade accuracy because
                 // inter-split accumulation uses data type (e.g. F16) not compute type (F32).
                 this->k_batch_ = std::min(this->k_batch_, index_t{128});
+
+                this->k_batch_ = largest_supported_k_batch(this->k_batch_, [&](index_t k_batch) {
+                    return is_supported_once_workspace_attached<DeviceOp>(
+                        Argument{p_in_grid,
+                                 p_wei_grid,
+                                 p_out_grid,
+                                 b_g_n_c_wis_lengths,
+                                 b_g_n_c_wis_strides,
+                                 e_g_k_c_xs_lengths,
+                                 e_g_k_c_xs_strides,
+                                 a_g_n_k_wos_lengths,
+                                 a_g_n_k_wos_strides,
+                                 conv_filter_strides,
+                                 conv_filter_dilations,
+                                 input_left_pads,
+                                 input_right_pads,
+                                 in_element_op,
+                                 wei_element_op,
+                                 out_element_op,
+                                 k_batch,
+                                 stride_overflow_in});
+                });
             }
             else
             {

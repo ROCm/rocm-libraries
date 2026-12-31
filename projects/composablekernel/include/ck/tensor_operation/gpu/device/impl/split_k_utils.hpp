@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
+#include <cmath>
+#include <iostream>
 #include <numeric>
 #include <hip/hip_runtime.h>
 #include "ck/utility/env.hpp"
@@ -18,6 +20,48 @@ namespace device {
 inline constexpr index_t clamp_gemm_k_batch(index_t k_batch) noexcept
 {
     return k_batch < 1 ? index_t{1} : k_batch;
+}
+
+/// The instance's IsSupportedArgument for an argument built while choosing k_batch.
+///
+/// The caller attaches the workspace only after the argument is built, and some instances reject a
+/// null workspace pointer outright. That rejection says nothing about k_batch, so the probe is
+/// judged as if the workspace were attached. IsSupportedArgument only tests the pointer for null;
+/// it never dereferences it.
+template <typename DeviceOp, typename Argument>
+bool is_supported_once_workspace_attached(Argument arg)
+{
+    arg.p_workspace_ = &arg;
+    return DeviceOp::IsSupportedArgument(arg);
+}
+
+/// Makes an auto-deduced k_batch (split_k < 0) one the instance supports.
+///
+/// The occupancy-based deduction depends on the device's CU count and on the kernel's register
+/// use, so the same problem can deduce a different k_batch on another device or after a compiler
+/// change. An instance can reject some k_batch > 1 (for example when each split leaves too few K
+/// loops for the pipeline's prefetch stages), so the deduced value alone can make a problem that
+/// the instance supports at k_batch 1 unsupported under split_k = -1.
+///
+/// is_supported(k) must answer the instance's own IsSupportedArgument for the argument built with
+/// k_batch = k. Returns the deduced k_batch if supported; otherwise the largest smaller supported
+/// k_batch. If k_batch 1 is not supported either, the deduced value is returned unchanged, so an
+/// instance rejected for reasons unrelated to k_batch behaves as before.
+template <typename IsSupported>
+index_t largest_supported_k_batch(index_t deduced_k_batch, IsSupported&& is_supported)
+{
+    if(deduced_k_batch <= 1 || is_supported(deduced_k_batch) || !is_supported(index_t{1}))
+    {
+        return deduced_k_batch;
+    }
+    for(index_t k_batch = deduced_k_batch - 1; k_batch > 1; --k_batch)
+    {
+        if(is_supported(k_batch))
+        {
+            return k_batch;
+        }
+    }
+    return 1;
 }
 
 struct DeviceProperties
