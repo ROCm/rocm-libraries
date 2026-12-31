@@ -520,9 +520,12 @@ namespace
     }
 } // namespace
 
+// The default backend (KE, which passes what it declines to the Composable Kernel backend; the
+// Composable Kernel backend alone in a library built without KE) serves every operation.
 TEST(BackendSeamTest, DefaultBackendServesEveryOperation)
 {
     ScopedEnvironmentVariable backend("HIPTENSOR_BACKEND", nullptr);
+    ScopedEnvironmentVariable fallback("HIPTENSOR_BACKEND_FALLBACK", nullptr);
     ScopedEnvironmentVariable ab("HIPTENSOR_BACKEND_AB", nullptr);
     for(auto op : allOps)
     {
@@ -535,7 +538,9 @@ TEST(BackendSeamTest, DefaultBackendServesEveryOperation)
             EXPECT_TRUE(op == Op::Contraction || op == Op::ContractionTrinary) << opName(op);
             continue;
         }
-        EXPECT_TRUE(log.contains(servedBy("ck", op))) << opName(op) << "\n" << log.all();
+        EXPECT_TRUE(log.contains(servedBy("ke", op)) || log.contains(servedBy("ck", op)))
+            << opName(op) << "\n"
+            << log.all();
     }
 }
 

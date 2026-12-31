@@ -61,6 +61,7 @@
 #include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
 
+#include "api_test_helpers.hpp"
 #include "data_types.hpp"
 #include "plan_cache_file.hpp"
 #include "util.hpp"
@@ -1035,6 +1036,9 @@ protected:
             GTEST_SKIP() << "plan cache disabled by HIPTENSOR_DISABLE_PLAN_CACHE";
         }
     }
+
+    // Incremental autotuning is the Composable Kernel backend's.
+    hiptensor_test::ScopedBackend mBackend{"ck"};
 };
 
 // Incremental autotuning with one plan shared by all threads. Each thread makes one call
@@ -1708,7 +1712,9 @@ TEST(ConcurrencyPlanCreationTest, ConcurrentBruteForceSelection)
 // every candidate.
 TEST(ConcurrencyWorkspaceTest, ConcurrentWorkspaceEstimate)
 {
-    ScaleContraction  opCase;
+    // the candidate list of the Composable Kernel backend
+    hiptensor_test::ScopedBackend backend{"ck"};
+    ScaleContraction              opCase;
     hiptensorHandle_t handle = nullptr;
     ASSERT_EQ(hiptensorCreate(&handle), HIPTENSOR_STATUS_SUCCESS);
     ScopeExit cleanup{[&] {
