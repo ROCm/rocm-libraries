@@ -448,3 +448,50 @@ def test_post_processor_preserves_depthu_when_not_in_all_groups(monkeypatch) -> 
     # Verify DepthU is preserved in fork_params
     assert "DepthU" in fork_params, \
         "DepthU should be preserved in fork_params when not in all MI groups"
+
+
+# ---------------------------------------------------------------------------
+# Tests: level-2 granularity reference ignores useless LSU > 1 candidates
+# ---------------------------------------------------------------------------
+
+
+def _gfx1250_bbs_tn_designer(tmp_path: Path, size: tuple, mi_filter: int = 2) -> MIDesign:
+    """MIDesign for gfx1250 BBS_TN (MI K = 32) with level-2 filtering enabled."""
+    cfg = _base_template()
+    cfg.update(ARCH="gfx1250", TRANSA="T", TRANSB="N", MI_FILTER=mi_filter, Sizes=[list(size)])
+
+    validate_input_config(cfg)
+    apply_input_config_defaults(cfg)
+    get_gemm_problem(cfg)
+    cfg["GemmProblem"] = cfg["GemmProblems"][0]
+
+    mi_log = tmp_path / "MI_finder_log"
+    mi_log.mkdir(parents=True, exist_ok=True)
+    return MIDesign(str(mi_log), cfg)
+
+
+@pytest.mark.cg_components
+@pytest.mark.parametrize("size", [(2560, 32, 1, 16), (2560, 32, 1, 64)])
+def test_level2_keeps_lsu1_when_small_k(tmp_path: Path, size: tuple) -> None:
+    """Small K: LSU=4 candidates (K < MI_K * LSU) must not prune every LSU=1 MI.
+
+    Their inflated granularity used to be the level-2 reference, which left a
+    single LSU=4 MI and made sampling hit MaxIterationsReached.
+    """
+    d = _gfx1250_bbs_tn_designer(tmp_path, size)
+    cands, _ = d._find_mi_for_size(d._valid_mfmas, d._smallest_M, d._smallest_N, size)
+
+    lsus = {c.LSU for c in cands}
+    assert 1 in lsus, f"LSU=1 MIs pruned for {size}: LSUs kept = {sorted(lsus)}"
+    assert len(cands) > 1
+
+
+@pytest.mark.cg_components
+def test_level2_large_k_unchanged(tmp_path: Path) -> None:
+    """K large enough for every LSU: the useful reference equals the global one (LSU=1 only survives)."""
+    size = (4096, 64, 1, 512)
+    d = _gfx1250_bbs_tn_designer(tmp_path, size)
+    cands, _ = d._find_mi_for_size(d._valid_mfmas, d._smallest_M, d._smallest_N, size)
+
+    assert cands
+    assert {c.LSU for c in cands} == {1}

@@ -17,6 +17,10 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 * Fixed LANGE, which did not set the norm to zero when m = 0 or n = 0, could overflow or underflow
   in the Frobenius norm (now accumulated with scaling), and ignored complex elements with a NaN
   real part.
+* GECON could return a wrong estimate for n larger than the wavefront size (a race in its LACN2
+  iteration)
+* GECON caused a memory access fault for n > 480 when the handle was in device pointer mode (the mode
+  set by `rocsolver_create_handle`)
 
 ### Known issues
 ### Upcoming changes

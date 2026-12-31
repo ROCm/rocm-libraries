@@ -170,4 +170,12 @@ namespace rocsparse
                            rocsparse_order                         order_C,
                            const rocsparse::spmm_default_alg_info* alg_info,
                            void*                                   temp_buffer);
+
+    // Returns rocsparse_status_not_implemented if cscmm does not support the types.
+    rocsparse_status cscmm_check_types(rocsparse_datatype  compute_datatype,
+                                       rocsparse_indextype csc_col_ptr_indextype,
+                                       rocsparse_indextype csc_row_ind_indextype,
+                                       rocsparse_datatype  csc_val_datatype,
+                                       rocsparse_datatype  dense_B_datatype,
+                                       rocsparse_datatype  dense_C_datatype);
 }

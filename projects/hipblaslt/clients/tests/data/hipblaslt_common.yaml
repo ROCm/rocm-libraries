@@ -647,6 +647,7 @@ Arguments:
   - adaptive: c_bool
   - algo: c_uint32
   - solution_index: c_int32
+  - solution_uid: c_uint64
   - requested_solution_num: c_int32
   - a_type: hipDataType
   - b_type: hipDataType
@@ -722,6 +723,7 @@ Arguments:
   - use_gpu_timer: c_bool
   - skip_slow_solution_ratio: c_float
   - uniform_summation_order: c_int32
+  - fast_accum: c_int32
   - uniform_check: hipblaslt_uniform_check
   - uniform_check_inject: c_int8
   - gsu_vector: c_int32*32
@@ -829,6 +831,7 @@ Defaults:
   adaptive: false
   algo: 0
   solution_index: -1
+  solution_uid: 0
   requested_solution_num: 1
   initialization: rand_int
   category: nightly
@@ -871,6 +874,7 @@ Defaults:
   use_gpu_timer: false
   skip_slow_solution_ratio: 0.0
   uniform_summation_order: -1
+  fast_accum: -1
   uniform_check: none
   uniform_check_inject: 0
   gsu_vector: 0

@@ -24,9 +24,10 @@
  * decodes, so this header is arch-neutral; only the gfx942 catalog ships these grids.
  *
  * A decode maps a CTA's work index to the (query block, query head, batch) it computes, and
- * each is a bijection onto the work space only where its legality holds. hq_minor_swz at a
- * head count that is not a multiple of the XCD count drops and repeats work items with a
- * success status, so the matcher, prepare() and restore all refuse such a launch here. A
+ * each is a bijection onto the work space only where its legality holds. hq_minor_swz and
+ * xcd_local at a head count that is not a multiple of the XCD count drop and repeat work
+ * items with a success status, so the matcher, prepare() and restore all refuse such a
+ * launch here. A
  * persistent grid other than exactly num_persistent CTAs skips or repeats work items too,
  * so its CTA count comes only from the candidate's baked value.
  *
@@ -37,7 +38,8 @@ namespace hip_kernel_provider::kernel_ingestor_engine::attention_dense
 {
 
 /// The XCDs the hardware round-robins workgroups over (`chiplet_num_xcds`, at its default in
-/// every shipped spec). hq_minor_swz gives each one a band of Hq / this many heads.
+/// every shipped spec). hq_minor_swz and xcd_local give each one a band of Hq / this many
+/// heads, and xcd_local also an equal share of the CTAs.
 inline constexpr int64_t CHIPLET_NUM_XCDS = 8;
 
 /// The persistent decode's fast division is exact for dividends below 2^30
@@ -61,7 +63,8 @@ enum class AttentionDensePersistDecode
     QB_MAJOR,
     HKV_MAJOR,
     BT_HKV_MINOR,
-    HQ_MINOR_SWZ
+    HQ_MINOR_SWZ,
+    XCD_LOCAL
 };
 
 /// The extents a persistent decode divides by in its grid-stride loop.
@@ -130,6 +133,8 @@ inline std::string_view persistDecodeName(AttentionDensePersistDecode decode)
         return "bt_hkv_minor";
     case AttentionDensePersistDecode::HQ_MINOR_SWZ:
         return "hq_minor_swz";
+    case AttentionDensePersistDecode::XCD_LOCAL:
+        return "xcd_local";
     default:
         break;
     }
@@ -183,14 +188,20 @@ inline std::optional<AttentionDenseGridOrder> parseNonpersistDecode(std::string_
     return order;
 }
 
+/// Every persist_decode parsePersistDecode() accepts (the runtime-shape ones of
+/// `PERSIST_DECODES`), in AttentionDensePersistDecode order.
+inline constexpr std::array<AttentionDensePersistDecode, 5> RUNTIME_PERSIST_DECODES{
+    AttentionDensePersistDecode::QB_MAJOR,
+    AttentionDensePersistDecode::HKV_MAJOR,
+    AttentionDensePersistDecode::BT_HKV_MINOR,
+    AttentionDensePersistDecode::HQ_MINOR_SWZ,
+    AttentionDensePersistDecode::XCD_LOCAL};
+
 /// A `persist_decode` with fast-division divisors; `auto`, gqa_pair and gqa_pair_2phase
 /// are refused.
 inline std::optional<AttentionDensePersistDecode> parsePersistDecode(std::string_view name)
 {
-    for(const auto decode : {AttentionDensePersistDecode::QB_MAJOR,
-                             AttentionDensePersistDecode::HKV_MAJOR,
-                             AttentionDensePersistDecode::BT_HKV_MINOR,
-                             AttentionDensePersistDecode::HQ_MINOR_SWZ})
+    for(const auto decode : RUNTIME_PERSIST_DECODES)
     {
         if(name == persistDecodeName(decode))
         {
@@ -213,6 +224,7 @@ inline std::vector<AttentionDenseFastDivDivisor> fastDivDivisors(AttentionDenseP
     case AttentionDensePersistDecode::BT_HKV_MINOR:
         return {D::BATCH, D::NUM_QUERY_HEADS};
     case AttentionDensePersistDecode::HQ_MINOR_SWZ:
+    case AttentionDensePersistDecode::XCD_LOCAL:
         return {D::NQB, D::NUM_QUERY_HEADS, D::GQA};
     default:
         break;
@@ -290,6 +302,7 @@ inline int64_t fastDivDividendBound(AttentionDensePersistDecode decode,
  * shape, and the dividend bound `fastdiv_kernargs` raises on:
  *   - hq_minor_swz (either grid): Hq a multiple of CHIPLET_NUM_XCDS; on the persistent
  *     grid also num_persistent, and an even query-block count under balance_causal;
+ *   - xcd_local: Hq and num_persistent multiples of CHIPLET_NUM_XCDS;
  *   - persistent: num_persistent positive and the dividend bound below 2^30.
  *
  * Callers must have validated the extents as positive and Hq as a multiple of Hkv.
@@ -313,10 +326,13 @@ inline std::optional<std::string> gridIllegality(const AttentionDenseGrid& grid,
     {
         return "num_persistent must be positive, got " + std::to_string(grid.numPersistent);
     }
+    // hq_minor_swz and xcd_local both give each XCD a band of Hq / CHIPLET_NUM_XCDS heads
+    // and num_persistent / CHIPLET_NUM_XCDS CTAs (`heads_and_ctas_split_over_xcds`).
+    const bool headsAndCtasSplitOverXcds
+        = shape.numQueryHeads % CHIPLET_NUM_XCDS == 0 && grid.numPersistent % CHIPLET_NUM_XCDS == 0;
     if(grid.decode == AttentionDensePersistDecode::HQ_MINOR_SWZ)
     {
-        if(shape.numQueryHeads % CHIPLET_NUM_XCDS != 0
-           || grid.numPersistent % CHIPLET_NUM_XCDS != 0)
+        if(!headsAndCtasSplitOverXcds)
         {
             return "hq_minor_swz needs num_query_heads (" + std::to_string(shape.numQueryHeads)
                    + ") and num_persistent (" + std::to_string(grid.numPersistent)
@@ -328,6 +344,14 @@ inline std::optional<std::string> gridIllegality(const AttentionDenseGrid& grid,
                    "without a sliding window, got "
                    + std::to_string(queryBlocks(shape));
         }
+    }
+    if(grid.decode == AttentionDensePersistDecode::XCD_LOCAL && !headsAndCtasSplitOverXcds)
+    {
+        return "xcd_local needs num_query_heads and num_persistent divisible by "
+               "chiplet_num_xcds "
+               + std::to_string(CHIPLET_NUM_XCDS) + ", got num_query_heads "
+               + std::to_string(shape.numQueryHeads) + ", num_persistent "
+               + std::to_string(grid.numPersistent);
     }
     const int64_t bound = fastDivDividendBound(grid.decode, shape);
     if(bound >= FASTDIV_DIVIDEND_LIMIT)

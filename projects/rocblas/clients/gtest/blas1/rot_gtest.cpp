@@ -417,6 +417,6 @@ namespace
         }
     }
 
-    INSTANTIATE_TEST_SUITE_P(quick, quick_rotg_special_values, testing::Values(0));
+    INSTANTIATE_STANDALONE_TEST_SUITE(quick_rotg_special_values);
 
 } // namespace
