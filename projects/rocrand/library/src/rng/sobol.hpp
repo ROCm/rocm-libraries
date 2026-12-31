@@ -725,6 +725,10 @@ public:
         //   on specific data types (e.g. uchar) and architectures (e.g. gfx908).
         if constexpr(system_type::is_device())
         {
+            // Clear any error left pending by an earlier, unrelated HIP call, so that the check
+            // after the launch only reports a failure of this launch.
+            (void)hipGetLastError();
+
             generate_sobol_kernel<output_per_thread,
                                   Scrambled,
                                   engine_type,

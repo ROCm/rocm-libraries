@@ -23,6 +23,7 @@
 
 #include "internal/generic/rocsparse_v2_spmv.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -242,6 +243,7 @@ public:
     {
     private:
         int64_t                      count;
+        int64_t                      z_size; // Common size of the z vectors
         rocsparse_const_dnvec_descr  gamma_vec;
         rocsparse_const_dnvec_descr* z_vecs;
 
@@ -255,6 +257,7 @@ public:
     public:
         extra_vectors()
             : count(0)
+            , z_size(0)
             , gamma_vec(nullptr)
             , z_vecs(nullptr)
             , gamma_device_array(nullptr)
@@ -274,6 +277,12 @@ public:
         int64_t get_count() const
         {
             return count;
+        }
+
+        // Recorded by set(), so that the z descriptors are not read again later.
+        int64_t get_z_size() const
+        {
+            return z_size;
         }
 
         rocsparse_const_dnvec_descr get_gamma_vec() const
@@ -358,6 +367,7 @@ public:
             }
 
             count     = 0;
+            z_size    = 0;
             gamma_vec = nullptr;
             z_vecs    = nullptr;
         }
@@ -376,6 +386,7 @@ public:
             }
 
             count     = num_extras;
+            z_size    = z_vecs_in[0]->size;
             gamma_vec = gamma_vec_in;
             z_vecs    = new rocsparse_const_dnvec_descr[count];
 
@@ -628,6 +639,8 @@ namespace rocsparse
         const rocsparse_spmv_alg  alg       = spmv_descr->get_alg();
 
         RETURN_IF_ROCSPARSE_ERROR((rocsparse::check_spmv_alg(format, alg)));
+        RETURN_IF_ROCSPARSE_ERROR(
+            (rocsparse::spmv_check_types(mat, x, y, spmv_descr->get_compute_datatype())));
 
         // Pass gamma dnvec and dnvec descriptors for z vectors only if enabled
         const int64_t num_extra
@@ -1112,6 +1125,16 @@ try
                        rocsparse::enum_utils::is_invalid(descr->get_scalar_datatype()),
                        rocsparse_status_invalid_value);
 
+    // y = alpha * op(A) * x + beta * y
+    ROCSPARSE_CHECKARG(3,
+                       x,
+                       (x->size != rocsparse::op_num_cols(descr->get_operation(), mat)),
+                       rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(4,
+                       y,
+                       (y->size != rocsparse::op_num_rows(descr->get_operation(), mat)),
+                       rocsparse_status_invalid_size);
+
     switch(mat->format)
     {
     case rocsparse_format_coo:
@@ -1128,6 +1151,10 @@ try
         case rocsparse_v2_spmv_stage_compute:
         case rocsparse_v2_spmv_stage_analysis:
         {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::check_spmv_alg(mat->format, descr->get_alg()));
+            RETURN_IF_ROCSPARSE_ERROR(
+                rocsparse::spmv_check_types(mat, x, y, descr->get_compute_datatype()));
+
             buffer_size_in_bytes[0] = 0;
             return rocsparse_status_success;
             // LCOV_EXCL_START
@@ -1202,6 +1229,22 @@ try
                        descr,
                        rocsparse::enum_utils::is_invalid(descr->get_scalar_datatype()),
                        rocsparse_status_invalid_value);
+
+    //
+    // y = alpha * op(A) * x + beta * y + sum_i gamma_i * z_i
+    //
+    ROCSPARSE_CHECKARG(4,
+                       x,
+                       (x->size != rocsparse::op_num_cols(descr->get_operation(), mat)),
+                       rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(6,
+                       y,
+                       (y->size != rocsparse::op_num_rows(descr->get_operation(), mat)),
+                       rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(1,
+                       descr,
+                       (descr->extras.is_enabled() && descr->extras.get_z_size() != y->size),
+                       rocsparse_status_invalid_size);
 
     //
     // Validate the stage.

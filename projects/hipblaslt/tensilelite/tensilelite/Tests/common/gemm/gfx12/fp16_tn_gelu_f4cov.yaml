@@ -1,0 +1,108 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# F4 coverage (logical-IR migration): a gfx1250 fp16 TN GEMM with an inline
+# half-compute GELU epilogue, to exercise exp-coefficient encoding on the
+# trial (eager-leaf) route and compare the coefficient against the lazy route.
+#
+# Why fp16 + ActivationComputeDataType=h:
+#   Activation.getExpModule has two shapes. The f32 path emits the log2e coefficient
+#   as an inline v_mul_f32 literal; the half path loads it via s_mov_b32 into an sgpr
+#   read by v_mul[_pk]_f16, then v_exp_f16. The defer/trial path marks the exp for the
+#   C++ LogicalPeepholePass (MarkExpCoeffForPeephole) and the pass rewrites the
+#   coefficient to its getMagic() hex. Before the F4 fix the peephole handled only
+#   the f32 (VExpF32) shape, so the half coefficient stayed an un-hexed decimal and
+#   the trial asm diverged from the lazy path (which runs Python ConvertCoeffToHex).
+#   DestDataType=h makes ActivationComputeDataType=h legal (Problem.py requires it to
+#   equal ComputeDataType or DestDataType), which pins getExpModule onto the half path.
+#
+# GELU is composite (0.5*x*(1+tanh(...)) -> getTanhModule -> getExpModule), so the
+# exp is emitted and needCombine=True. On gfx1250 (non-subtile) the trial flip
+# logicalizes the activation math and the C++ peephole does the fuse-then-hex.
+# ActivationFuncCall=False keeps GELU inline even with ActivationType=hipblaslt_all.
+#
+# In the GELU block, both the lazy and trial routes must load 0x3dc53dc5 for
+# the packed FP16 exp coefficient, not a decimal literal. Compare the coefficient
+# independently of whole-kernel differences such as redundant moves.
+# Single-solution, non-subtile; a correctness/coverage config, not a perf one.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # F4 half-gelu coverage, gfx1250 only
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: True
+  BoundsCheck: 0
+  PrintSolutionRejectionReason: True
+  ValidationMaxToPrint: 4
+  ValidationPrintValids: False
+  DataInitTypeA: 3
+  DataInitTypeB: 2
+  DataInitTypeC: 0
+  DataInitTypeD: 2
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  PrintLevel: 1
+  NumWarmups: 1
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: True
+  Architecture: gfx1250
+
+BenchmarkProblems:
+  -
+    - # ProblemType - fp16 TN, half activation compute
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      ActivationComputeDataType: h
+      Activation: True
+      ActivationType: hipblaslt_all
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - ActivationFuncCall: [False]
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - DepthU: [64]
+        - TransposeLDS: [-1]
+        - LDSTrInst: [False]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [0]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [3]
+        - PrefetchLocalRead: [0]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - DirectToVgprSparseMetadata: [false]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - WavefrontSize: [32]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - SourceSwap: [True]
+        - UseLoopModel: [False]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 128]
+        - ActivationArgs:
+          - [Enum: gelu]

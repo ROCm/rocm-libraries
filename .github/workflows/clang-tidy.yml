@@ -124,7 +124,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: ROCm/TheRock
-          ref: 751be1d134c944d71b14aea7c2b795c31763e39b # 2026-12-18
+          ref: bce82c3babea62217cab433b53aabdf74aa02e33 # 2026-12-29
           path: TheRock
 
       - name: Install base dependencies

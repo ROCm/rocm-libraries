@@ -34,6 +34,9 @@ namespace rocisa
         bool removeDupAssign = true;
         bool getCycles       = true;
         int  numWaves        = 0; // is used when getCycles is true
+        // Keep register resolution and graph statistics, but let logical lowering
+        // remove duplicate assignments once it can see both native ops and leaves.
+        bool deferDupAssign = false;
 
         bool doOpt() const
         {
@@ -97,10 +100,7 @@ namespace rocisa
     void macroToInstruction(std::shared_ptr<Module>& module);
     void compositeToInstruction(std::shared_ptr<Module>& module);
     void convertTextVariablesToRegisters(std::shared_ptr<Module> module);
-    Graph buildGraph(
-        std::shared_ptr<Module>               module,
-        int                                   vgprMax,
-        int                                   sgprMax); // Return value is std::move()d
+    Graph resolveRegistersAndBuildGraph(std::shared_ptr<Module> module, int vgprMax, int sgprMax);
     void removeDuplicateAssignment(Graph& graph);
 
     int getCycles(std::shared_ptr<Module> module, int numWaves);
