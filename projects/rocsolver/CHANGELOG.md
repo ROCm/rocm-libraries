@@ -15,6 +15,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
   iteration)
 * GECON caused a memory access fault for n > 480 when the handle was in device pointer mode (the mode
   set by `rocsolver_create_handle`)
+* Fixed `rocblas_status_internal_error` in batched functions when one kernel launch has 2^31 or more
+  threads, for example in SYEVD for n = 256 and batch_count >= 16384, and in GEQRF for n = 128 and
+  batch_count >= 16514
 
 ### Known issues
 ### Upcoming changes

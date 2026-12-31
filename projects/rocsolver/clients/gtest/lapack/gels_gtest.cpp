@@ -91,6 +91,15 @@ const vector<gels_params_B> large_matrix_sizeB_range = {
     {1000, 'N'},
 };
 
+// for weekly_lapack tests
+// (small matrices in a batch that needs more than 2^31 threads in one launch)
+const vector<gels_params_A> large_batch_sizeA_range = {
+    {1, 2049, 1, 2049, 0},
+};
+const vector<gels_params_B> large_batch_sizeB_range = {
+    {1, 'N'},
+};
+
 Arguments gels_setup_arguments(gels_tuple tup, bool outofplace)
 {
     gels_params_A matrix_sizeA = std::get<0>(tup);
@@ -139,6 +148,17 @@ protected:
 
         arg.singular = 0;
         testing_gels<BATCHED, STRIDED, T>(arg);
+    }
+};
+
+class GELS_LARGE_BATCH : public GELS
+{
+protected:
+    void run_tests()
+    {
+        Arguments arg = gels_setup_arguments(GetParam(), false);
+        arg.batch_count = 65535;
+        testing_gels<false, true, float>(arg);
     }
 };
 
@@ -252,6 +272,16 @@ TEST_P(GELS, strided_batched__double_complex)
 {
     run_tests<false, true, rocblas_double_complex>();
 }
+
+TEST_P(GELS_LARGE_BATCH, strided_batched__float)
+{
+    run_tests();
+}
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         GELS_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_sizeA_range),
+                                 ValuesIn(large_batch_sizeB_range)));
 
 INSTANTIATE_TEST_SUITE_P(daily_lapack,
                          GELS,

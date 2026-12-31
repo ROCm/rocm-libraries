@@ -354,7 +354,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
     // the sub-blocks initial positions
     rocblas_int* psA = nsA + n;
     // workspace for solvers
-    S* W = WA + bid * (2 + n * n);
+    S* W = WA + rocblas_stride(bid) * (2 + rocblas_stride(n) * n);
     /* --------------------------------------------------- */
 
     // temporary arrays in shared memory
@@ -511,7 +511,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
     // roots of secular equations
     S* evs = z + n;
     // updated eigenvectors after merges
-    S* vecs = vecsA + bid * 2 * (n * n);
+    S* vecs = vecsA + rocblas_stride(bid) * 2 * (rocblas_stride(n) * n);
     // temp values during the merges
     S* temps = vecs + (n * n);
     /* --------------------------------------------------- */
@@ -825,7 +825,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
     // roots of secular equations
     S* evs = z + n;
     // updated eigenvectors after merges
-    S* vecs = vecsA + bid * 2 * (n * n);
+    S* vecs = vecsA + rocblas_stride(bid) * 2 * (rocblas_stride(n) * n);
     // temp values during the merges
     S* temps = vecs + (n * n);
     /* --------------------------------------------------- */
@@ -1105,7 +1105,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
     // roots of secular equations
     S* evs = z + n;
     // updated eigenvectors after merges
-    S* vecs = vecsA + bid * 2 * (n * n);
+    S* vecs = vecsA + rocblas_stride(bid) * 2 * (rocblas_stride(n) * n);
     // temp values during the merges
     S* temps = vecs + (n * n);
     /* --------------------------------------------------- */
@@ -1371,7 +1371,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDCJ_BDIM)
     // roots of secular equations
     S* evs = z + n;
     // updated eigenvectors after merges
-    S* vecs = vecsA + bid * 2 * (n * n);
+    S* vecs = vecsA + rocblas_stride(bid) * 2 * (rocblas_stride(n) * n);
     /* --------------------------------------------------- */
 
     // temporary arrays in shared memory
@@ -1593,10 +1593,10 @@ void rocsolver_stedcj_getMemorySize(const rocblas_evect evect,
     s1 = sizeof(S) * (n * n + 2) * batch_count;
 
     // extra requirements for original eigenvectors of small independent blocks
-    *size_tempvect = (n * n) * batch_count * sizeof(S);
-    *size_tempgemm = 2 * (n * n) * batch_count * sizeof(S);
+    *size_tempvect = (rocblas_stride(n) * n) * batch_count * sizeof(S);
+    *size_tempgemm = 2 * (rocblas_stride(n) * n) * batch_count * sizeof(S);
     if(COMPLEX)
-        s2 = n * n * batch_count * sizeof(S);
+        s2 = (rocblas_stride(n) * n) * batch_count * sizeof(S);
     else
         s2 = 0;
     if(BATCHED && !COMPLEX)

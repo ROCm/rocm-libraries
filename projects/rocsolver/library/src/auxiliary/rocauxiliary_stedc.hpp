@@ -318,7 +318,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM) stedc_divide_kernel(const I 
 //--------------------------------------------------------------------------------------//
 /** STEDC_SOLVE_KERNEL implements the solver phase of the DC algorithm to
    compute the eigenvalues/eigenvectors of the 'blks' different sub-blocks of a matrix.
-        - Call this kernel with batch_count groups in y, and 'blks' groups in x.
+        - Call this kernel with batch_count groups in z, and 'blks' groups in x.
           Groups are single-thread **/
 template <typename S, typename I>
 ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM) stedc_solve_kernel(const I levs,
@@ -340,7 +340,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM) stedc_solve_kernel(const I l
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // sub-block id
     I sid = hipBlockIdx_x;
     // thread index
@@ -373,13 +373,13 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM) stedc_solve_kernel(const I l
 //--------------------------------------------------------------------------------------//
 /** STEDC_UPDATE_SPLITS updates merge block related parts of a splits struct for each
     level of merge.
-        - This kernel is to be called with 1 group in x and batch_count groups in y.
+        - This kernel is to be called with 1 group in x and batch_count groups in z.
         - Size of groups is set to STEDC_BDIM. **/
 template <typename I>
 ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
     stedc_update_splits(const I levs, const I k, const I n, I* splitsA)
 {
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     I* splits = splitsA + bid * get_splits_size(n);
     I* em = ptr_em(n, splits);
     I* msz = ptr_msz(n, splits);
@@ -445,7 +445,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 //--------------------------------------------------------------------------------------//
 /** STEDC_MERGEPREPARE_DEFLATEZERO_KERNEL finds and stores tolerances and performs
     deflation of zero values
-        - Call this kernel with batch_count groups in y, and as many groups as half of the
+        - Call this kernel with batch_count groups in z, and as many groups as half of the
           unmerged sub-blocks in current level in x. Each group works with a merge of a pair
           of sub-blocks. Groups are size STEDC_BDIM **/
 template <typename S, typename I>
@@ -466,7 +466,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // merge sub-block id
     I sid = hipBlockIdx_x;
 
@@ -582,7 +582,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 
 //--------------------------------------------------------------------------------------//
 /** STEDC_MERGEPREPARE_SORTD_KERNEL sorts D array and construct map of original positions
-        - Call this kernel with n groups in x and batch_count groups in y.
+        - Call this kernel with n groups in x and batch_count groups in z.
         Groups are size STEDC_BDIM **/
 template <typename S, typename I>
 ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
@@ -595,7 +595,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // group id
     I gid = hipBlockIdx_x;
 
@@ -697,7 +697,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 
 //--------------------------------------------------------------------------------------//
 /** STEDC_MERGEPREPARE_SETCANDFLAGS_KERNEL fills cand[] array with deflation candidate flags
-        - Call this kernel with ((n - 1)/STEDC_BDIM+1) groups in x and batch_count groups in y.
+        - Call this kernel with ((n - 1)/STEDC_BDIM+1) groups in x and batch_count groups in z.
         Groups are size STEDC_BDIM **/
 template <typename S, typename I>
 ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
@@ -710,7 +710,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
 
     // select batch instance to work with
     S* D = DD + bid * strideD;
@@ -759,7 +759,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 
 //--------------------------------------------------------------------------------------//
 /** STEDC_MERGEPREPARE_DEFLATECOUNT_KERNEL fills dcount[] array with number of deflations for each base point
-        - Call this kernel with ((n - 1)/STEDC_BDIM+1) groups in x and batch_count groups in y.
+        - Call this kernel with ((n - 1)/STEDC_BDIM+1) groups in x and batch_count groups in z.
         Groups are size STEDC_BDIM **/
 template <typename S, typename I>
 ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
@@ -772,7 +772,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
 
     // select batch instance to work with
     S* D = DD + bid * strideD;
@@ -839,7 +839,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 
 //--------------------------------------------------------------------------------------//
 /** STEDC_MERGEPREPARE_DEFLATEAPPLY_KERNEL applies deflations and saves c/s values used to rotate C vectors
-        - Call this kernel with ((n - 1)/STEDC_BDIM+1) groups in x and batch_count groups in y.
+        - Call this kernel with ((n - 1)/STEDC_BDIM+1) groups in x and batch_count groups in z.
         Groups are size STEDC_BDIM **/
 template <typename S, typename I>
 ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
@@ -852,7 +852,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
 
     // select batch instance to work with
     S* D = DD + bid * strideD;
@@ -914,7 +914,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 
 //--------------------------------------------------------------------------------------//
 /** STEDC_MERGEROTATE_KERNEL performs rotation of vectors corresponding to deflations
-        - Call this kernel with batch_count groups in y, and n (matrix size) groups in x.
+        - Call this kernel with batch_count groups in z, and n (matrix size) groups in x.
         - Each group will deal with one deflation group, groups that don't correspond to
           a deflation group will do nothing **/
 template <typename S, typename I>
@@ -930,7 +930,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
 
     S* C = load_ptr_batch<S>(CC, bid, shiftC, strideC);
 
@@ -1024,7 +1024,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // group id
     I gid = hipBlockIdx_x;
 
@@ -1151,7 +1151,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     I eid = hipBlockIdx_x;
 
     // select batch instance to work with
@@ -1165,7 +1165,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
     S* evs = ptr_evs(n, tmpz);
     S* cd = ptr_cd(n, tmpz);
 
-    S* tempgemm = tempgemmA + bid * get_tempgemm_size(n);
+    S* tempgemm = tempgemmA + rocblas_stride(bid) * get_tempgemm_size(n);
     S* etmpd = ptr_etmpd(n, tempgemm);
 
     I dd = ndd[eid];
@@ -2285,7 +2285,7 @@ __device__ I laed4_alt(I n,
 //--------------------------------------------------------------------------------------//
 /** STEDC_MERGEVALUES_KERNEL solves the secular equation for every pair of sub-blocks
     that need to be merged.
-        - Call this kernel with batch_count groups in y, and as many groups in x as needed
+        - Call this kernel with batch_count groups in z, and as many groups in x as needed
           to cover n (i.e. n_groups_x * groups_size_x >= n). Workgroup size depends on whether
           the reference secular equation solver is used (defaulting to STEDC_SOLVE_BDIM in
           this case) or warpSize (otherwise). **/
@@ -2307,7 +2307,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_SOLVE_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
 
     // temporary arrays in global memory
     I* splits = splitsA + bid * get_splits_size(n);
@@ -2319,7 +2319,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_SOLVE_BDIM)
     S* r1p = ptr_r1p(n, tmpz);
     S* evs = ptr_evs(n, tmpz);
     // updated eigenvectors after merges
-    S* tempgemm = tempgemmA + bid * get_tempgemm_size(n);
+    S* tempgemm = tempgemmA + rocblas_stride(bid) * get_tempgemm_size(n);
     S* etmpd = ptr_etmpd(n, tempgemm);
 
 #if defined(ROCSOLVER_USE_REFERENCE_SECULAR_EQUATIONS_SOLVER)
@@ -2385,7 +2385,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // value id
     I eid = hipBlockIdx_x;
 
@@ -2401,7 +2401,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
     S* tmpz = tmpzA + bid * get_tmpz_size(n);
     S* z = ptr_cz(n, tmpz);
     // updated eigenvectors after merges
-    S* tempgemm = tempgemmA + bid * get_tempgemm_size(n);
+    S* tempgemm = tempgemmA + rocblas_stride(bid) * get_tempgemm_size(n);
     S* etmpd = ptr_etmpd(n, tempgemm);
 
     I sz = nsz[eid];
@@ -2446,7 +2446,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 //--------------------------------------------------------------------------------------//
 /** STEDC_MERGEVECTORS_KERNEL prepares vectors from the secular equation for
     every pair of sub-blocks that need to be merged.
-        - Call this kernel with batch_count groups in y, and n groups in x.
+        - Call this kernel with batch_count groups in z, and n groups in x.
           Each group works with a column. Groups are size STEDC_BDIM.
         - If a group has an id larger than the actual number of columns it will do nothing. **/
 template <bool USEGEMM, typename S, typename I>
@@ -2463,7 +2463,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // eigenvalue id
     I eid = hipBlockIdx_x;
     // thread id
@@ -2482,7 +2482,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
     S* tmpz = tmpzA + bid * get_tmpz_size(n);
     S* z = ptr_cz(n, tmpz);
     // updated eigenvectors after merges
-    S* tempgemm = tempgemmA + bid * get_tempgemm_size(n);
+    S* tempgemm = tempgemmA + rocblas_stride(bid) * get_tempgemm_size(n);
     S* vecs = ptr_vecs(n, tempgemm);
     S* etmpd = ptr_etmpd(n, tempgemm);
 
@@ -2582,7 +2582,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 
 //--------------------------------------------------------------------------------------//
 /** STEDC_MERGEUPDATE_KERNEL updates vectors and values after a merge is done.
-        - Call this kernel with batch_count groups in y, and n groups in x.
+        - Call this kernel with batch_count groups in z, and n groups in x.
           Each group works with a column. Groups are size STEDC_BDIM. **/
 template <typename S, typename I>
 ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
@@ -2600,7 +2600,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
 {
     // threads and groups indices
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // eigenvalue id
     I eid = hipBlockIdx_x;
 
@@ -2617,7 +2617,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
     S* tmpz = tmpzA + bid * get_tmpz_size(n);
     S* evs = ptr_evs(n, tmpz);
     // updated eigenvectors after merges
-    S* tempgemm = tempgemmA + bid * get_tempgemm_size(n);
+    S* tempgemm = tempgemmA + rocblas_stride(bid) * get_tempgemm_size(n);
     S* vecs = ptr_vecs(n, tempgemm);
 
     I p1 = nps[eid];
@@ -2642,7 +2642,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM) stedc_copyD(const I n,
                                                                 const rocblas_stride strideDout)
 {
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
 
     S* Din = DDin + bid * strideDin;
     S* Dout = DDout + bid * strideDout;
@@ -2683,7 +2683,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM) stedc_copyC(const I n,
                                                                 const rocblas_stride strideCout)
 {
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // group id
     I gid = hipBlockIdx_x;
 
@@ -2728,7 +2728,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM) stedc_reshuffleC(const I n,
                                                                      I* splitsA)
 {
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // group id
     I gid = hipBlockIdx_x;
 
@@ -2785,7 +2785,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM) stedc_sort(const I n,
 )
 {
     // batch instance id
-    I bid = hipBlockIdx_y;
+    I bid = hipBlockIdx_z;
     // group id
     I gid = hipBlockIdx_x;
 
@@ -3129,7 +3129,7 @@ rocblas_status rocsolver_stedc_template(rocblas_handle handle,
 
         // 2. solve phase
         //-----------------------------
-        ROCSOLVER_LAUNCH_KERNEL((stedc_solve_kernel<S>), dim3(blks, batch_count), dim3(64), (I)0,
+        ROCSOLVER_LAUNCH_KERNEL((stedc_solve_kernel<S>), dim3(blks, 1, batch_count), dim3(64), (I)0,
                                 stream, levs, n, D + shiftD, strideD, E + shiftE, strideE, V, (I)0,
                                 ldv, strideV, info, (S*)work_stack, splits, eps, ssfmin, ssfmax);
 
@@ -3139,69 +3139,69 @@ rocblas_status rocsolver_stedc_template(rocblas_handle handle,
         for(I k = 0; k < levs; ++k)
         {
             I n_merges = static_cast<I>(1) << (levs - k - 1);
-            ROCSOLVER_LAUNCH_KERNEL(stedc_update_splits, dim3(1, batch_count), dim3(STEDC_BDIM),
+            ROCSOLVER_LAUNCH_KERNEL(stedc_update_splits, dim3(1, 1, batch_count), dim3(STEDC_BDIM),
                                     (I)0, stream, levs, k, n, splits);
 
             // a. prepare secular equations
             ROCSOLVER_LAUNCH_KERNEL((stedc_mergePrepare_DeflateZero_kernel<S>),
-                                    dim3(n_merges, batch_count), dim3(STEDC_BDIM), (I)0, stream, k,
-                                    n, D + shiftD, strideD, E + shiftE, strideE, V, (I)0, ldv,
+                                    dim3(n_merges, 1, batch_count), dim3(STEDC_BDIM), (I)0, stream,
+                                    k, n, D + shiftD, strideD, E + shiftE, strideE, V, (I)0, ldv,
                                     strideV, tmpz, splits, eps);
 
-            ROCSOLVER_LAUNCH_KERNEL((stedc_mergePrepare_SortD_kernel<S>), dim3(n, batch_count),
+            ROCSOLVER_LAUNCH_KERNEL((stedc_mergePrepare_SortD_kernel<S>), dim3(n, 1, batch_count),
                                     dim3(STEDC_BDIM), (I)0, stream, k, n, D + shiftD, strideD, tmpz,
                                     splits);
             I numgrps_deflate = ceildiv(n, STEDC_BDIM);
             ROCSOLVER_LAUNCH_KERNEL((stedc_mergePrepare_SetCandFlags_kernel<S>),
-                                    dim3(numgrps_deflate, batch_count), dim3(STEDC_BDIM), (I)0,
+                                    dim3(numgrps_deflate, 1, batch_count), dim3(STEDC_BDIM), (I)0,
                                     stream, k, n, D + shiftD, strideD, tmpz, splits);
             ROCSOLVER_LAUNCH_KERNEL((stedc_mergePrepare_DeflateCount_kernel<S>),
-                                    dim3(numgrps_deflate, batch_count), dim3(STEDC_BDIM), (I)0,
+                                    dim3(numgrps_deflate, 1, batch_count), dim3(STEDC_BDIM), (I)0,
                                     stream, k, n, D + shiftD, strideD, tmpz, splits);
             ROCSOLVER_LAUNCH_KERNEL((stedc_mergePrepare_DeflateApply_kernel<S>),
-                                    dim3(numgrps_deflate, batch_count), dim3(STEDC_BDIM), (I)0,
+                                    dim3(numgrps_deflate, 1, batch_count), dim3(STEDC_BDIM), (I)0,
                                     stream, k, n, D + shiftD, strideD, tmpz, splits);
 
-            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeRotate_kernel<S>), dim3(n, batch_count),
+            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeRotate_kernel<S>), dim3(n, 1, batch_count),
                                     dim3(STEDC_BDIM), (I)0, stream, k, n, V, (I)0, ldv, strideV,
                                     tmpz, splits);
 
-            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeValues_SortDZ_kernel<S>), dim3(n, batch_count),
+            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeValues_SortDZ_kernel<S>), dim3(n, 1, batch_count),
                                     dim3(STEDC_BDIM), (I)0, stream, k, n, D + shiftD, strideD, tmpz,
                                     splits);
-            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeValues_copyD_kernel<S>), dim3(n, batch_count),
+            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeValues_copyD_kernel<S>), dim3(n, 1, batch_count),
                                     dim3(STEDC_BDIM), (I)0, stream, k, n, D + shiftD, strideD, tmpz,
                                     tempgemm, splits);
 
-            ROCSOLVER_LAUNCH_KERNEL(stedc_copyC<S>, dim3(n, batch_count), dim3(STEDC_BDIM), (I)0,
+            ROCSOLVER_LAUNCH_KERNEL(stedc_copyC<S>, dim3(n, 1, batch_count), dim3(STEDC_BDIM), (I)0,
                                     stream, n, V, (I)0, ldv, strideV, ptr_vecs(n, tempgemm), (I)0,
                                     n, get_tempgemm_size(n));
 
-            ROCSOLVER_LAUNCH_KERNEL(stedc_reshuffleC<S>, dim3(n, batch_count), dim3(STEDC_BDIM),
+            ROCSOLVER_LAUNCH_KERNEL(stedc_reshuffleC<S>, dim3(n, 1, batch_count), dim3(STEDC_BDIM),
                                     (I)0, stream, n, ptr_vecs(n, tempgemm), (I)0, n,
                                     get_tempgemm_size(n), V, (I)0, ldv, strideV, splits);
 
 #if defined(ROCSOLVER_USE_REFERENCE_SECULAR_EQUATIONS_SOLVER)
             I numgrps_solve = ceildiv(n, STEDC_SOLVE_BDIM);
             ROCSOLVER_LAUNCH_KERNEL((stedc_mergeValues_Solve_kernel<S>),
-                                    dim3(numgrps_solve, batch_count), dim3(STEDC_SOLVE_BDIM), (I)0,
-                                    stream, k, n, D + shiftD, strideD, E + shiftE, strideE, tmpz,
-                                    tempgemm, splits, eps, ssfmin, ssfmax);
+                                    dim3(numgrps_solve, 1, batch_count), dim3(STEDC_SOLVE_BDIM),
+                                    (I)0, stream, k, n, D + shiftD, strideD, E + shiftE, strideE,
+                                    tmpz, tempgemm, splits, eps, ssfmin, ssfmax);
 #else
             const hipDeviceProp_t* props = rocblas_internal_get_device_prop(handle);
-            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeValues_Solve_kernel<S>), dim3(n, batch_count),
+            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeValues_Solve_kernel<S>), dim3(n, 1, batch_count),
                                     dim3(props->warpSize), 0, stream, k, n, D + shiftD, strideD,
                                     E + shiftE, strideE, tmpz, tempgemm, splits, eps, ssfmin, ssfmax);
 #endif
 
-            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeValues_Rescale_kernel<S>), dim3(n, batch_count),
+            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeValues_Rescale_kernel<S>), dim3(n, 1, batch_count),
                                     dim3(STEDC_BDIM), (I)0, stream, k, n, D + shiftD, strideD,
                                     E + shiftE, strideE, tmpz, tempgemm, splits, eps, ssfmin, ssfmax);
 
             // c. find merged eigenvectors
             ROCSOLVER_LAUNCH_KERNEL((stedc_mergeVectors_kernel<STEDC_EXTERNAL_GEMM, S>),
-                                    dim3(n, batch_count), dim3(STEDC_BDIM), (I)0, stream, k, n, V,
-                                    (I)0, ldv, strideV, tmpz, tempgemm, splits);
+                                    dim3(n, 1, batch_count), dim3(STEDC_BDIM), (I)0, stream, k, n,
+                                    V, (I)0, ldv, strideV, tmpz, tempgemm, splits);
 
             if(STEDC_EXTERNAL_GEMM)
             {
@@ -3273,7 +3273,7 @@ rocblas_status rocsolver_stedc_template(rocblas_handle handle,
             }
 
             // d. update level
-            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeUpdate_kernel<S>), dim3(n, batch_count),
+            ROCSOLVER_LAUNCH_KERNEL((stedc_mergeUpdate_kernel<S>), dim3(n, 1, batch_count),
                                     dim3(STEDC_BDIM), 0, stream, k, n, D + shiftD, strideD, V, 0,
                                     ldv, strideV, tmpz, tempgemm, splits);
         }
@@ -3304,15 +3304,15 @@ rocblas_status rocsolver_stedc_template(rocblas_handle handle,
                                     ldc, strideC, tempgemm);
         }
 
-        ROCSOLVER_LAUNCH_KERNEL(stedc_copyD, dim3(1, batch_count), dim3(STEDC_BDIM), 0, stream, n,
-                                D + shiftD, strideD, tmpz, n);
+        ROCSOLVER_LAUNCH_KERNEL(stedc_copyD, dim3(1, 1, batch_count), dim3(STEDC_BDIM), 0, stream,
+                                n, D + shiftD, strideD, tmpz, n);
 
-        ROCSOLVER_LAUNCH_KERNEL(stedc_copyC<T>, dim3(n, batch_count), dim3(STEDC_BDIM), 0, stream,
-                                n, C, shiftC, ldc, strideC, (T*)tempgemm, 0, n, n * n);
+        ROCSOLVER_LAUNCH_KERNEL(stedc_copyC<T>, dim3(n, 1, batch_count), dim3(STEDC_BDIM), 0,
+                                stream, n, C, shiftC, ldc, strideC, (T*)tempgemm, 0, n, n * n);
 
-        ROCSOLVER_LAUNCH_KERNEL(stedc_sort<T>, dim3(n, batch_count), dim3(STEDC_BDIM), 0, stream, n,
-                                tmpz, n, D + shiftD, strideD, (T*)tempgemm, 0, n, n * n, C, shiftC,
-                                ldc, strideC);
+        ROCSOLVER_LAUNCH_KERNEL(stedc_sort<T>, dim3(n, 1, batch_count), dim3(STEDC_BDIM), 0, stream,
+                                n, tmpz, n, D + shiftD, strideD, (T*)tempgemm, 0, n, n * n, C,
+                                shiftC, ldc, strideC);
     }
 
     return rocblas_status_success;

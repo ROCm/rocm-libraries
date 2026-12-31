@@ -150,7 +150,7 @@ ROCSOLVER_KERNEL void cholqr_cleannr_q_kernel(const I m,
     {
         T* W = load_ptr_batch(WA, b, shiftW, strideW);
         T* Q = load_ptr_batch(QA, b, shiftQ, strideQ);
-        T* A = AA + b * m * n;
+        T* A = AA + rocblas_stride(b) * m * n;
         I end = infoA[b];
         I nr = nrA[b];
 
