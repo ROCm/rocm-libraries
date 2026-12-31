@@ -3049,7 +3049,7 @@ s_mul_hi_u32 s89, s[sgprStrideD1J], 128            // hi(128*St); s89 dead in st
 s_add_u32 s[sgprSrdD+0], s87, s[sgprAsyncScratch]  // SrdD = B + 128*StrideD1J (Nhi base)
 s_addc_u32 s[sgprSrdD+1], s88, s89
 
-s_wait_dscnt 20                                    // wait B0 staging ds_store done before drain
+s_wait_dscnt 16                                    // wait B0 staging ds_store done before drain
 s_wait_alu depctr_va_vdst(0)
 s_barrier_signal -1
 s_barrier_wait -1
