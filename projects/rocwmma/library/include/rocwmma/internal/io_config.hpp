@@ -29,6 +29,7 @@
 #include "broadcast.hpp"
 #include "io_bounds_ctrl.hpp"
 #include "io_layout.hpp"
+#include "io_scheduler.hpp"
 #include "io_shape.hpp"
 #include "io_tile.hpp"
 #include "io_traits.hpp"
@@ -63,7 +64,7 @@ namespace rocwmma
     //! @param IOTraits meta-properties for input and output of the fragment
     //! @param MappingUtil global mapping utility for current fragment
     //! @param PackUtil utility for packing / unpacking fragment data
-    //! @param Broadcaster utility for broadcasting a scalar element to the entire vector
+    //! @param Broadcaster utility for broadcasting a scalar element to the vector of the wave
     //! @param Filler fills in-bound fragment data with a scalar element and padding with 0
     //! @param Loader issues load instructions for raw fragment data
     //! @param PostLoadXForm handler to transform from memory to register layout
@@ -100,8 +101,11 @@ namespace rocwmma
         using MappingUtil
             = MappingUtil<IOShape::BlockHeight, IOShape::BlockWidth, DataT, DataLayoutT>;
 
+        // A cooperative fragment holds only the share of the block of one wave.
+        static constexpr uint32_t WaveCount = scheduler_traits<Scheduler>::WaveCount;
+
         using PackUtil    = PackUtil<DataT>;
-        using Broadcaster = Broadcast<DataT, IOTraits::UnpackedSize>;
+        using Broadcaster = Broadcast<DataT, IOTraits::UnpackedSize / WaveCount>;
 
         // When loading for Mma, we need to replace clipped areas with 0's to ensure correctness.
         using IOBoundsCtrlLoad = conditional_t<
@@ -155,13 +159,16 @@ namespace rocwmma
     template <uint32_t FragM, uint32_t FragN, uint32_t FragK, typename DataT, typename Scheduler>
     struct IOConfig<accumulator, FragM, FragN, FragK, DataT, void, Scheduler>
     {
+        // A cooperative fragment holds only the share of the block of one wave.
+        static constexpr uint32_t WaveCount = scheduler_traits<Scheduler>::WaveCount;
+
         using IOTile  = IOTile<FragM, FragN, FragK, DataT>;
         using IOShape = IOShape<accumulator, IOTile::BlockM, IOTile::BlockN, IOTile::BlockK>;
         using IOLayout
             = IOLayoutInt<accumulator, IOShape::BlockDim, IOShape::KDim, DataT, void, Scheduler>;
         using IOTraits    = IOTraits<IOShape::BlockDim, IOShape::KDim, DataT>;
         using PackUtil    = PackUtil<DataT>;
-        using Broadcaster = Broadcast<DataT, IOTraits::UnpackedSize>;
+        using Broadcaster = Broadcast<DataT, IOTraits::UnpackedSize / WaveCount>;
 
         // Accumulator padding is never added to the result, so it is filled like the rest.
         static constexpr bool IOBoundsCtrlFillRequired = false;
