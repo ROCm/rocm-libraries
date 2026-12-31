@@ -553,6 +553,19 @@ inline bool isExecRegType(RegType t) {
     return t == RegType::EXEC || t == RegType::EXEC_LO || t == RegType::EXEC_HI;
 }
 
+/// Whether \p inst writes EXEC. The parsers keep an unindexed special register such as exec_lo as
+/// its name, so a destination can be a register or a string.
+inline bool writesExec(const StinkyInstruction& inst) {
+    if (inst.is(InstFlag::IF_ImplicitWriteEXEC)) return true;
+    for (const StinkyRegister& d : inst.getDestRegs()) {
+        if (d.dataType == StinkyRegister::Type::Register && isExecRegType(d.reg.type)) return true;
+        if (d.dataType == StinkyRegister::Type::LiteralString &&
+            isExecRegType(stringToRegType(d.literalValue)))
+            return true;
+    }
+    return false;
+}
+
 /// A source register is implicit (not printed) when it was added solely for dependency tracking.
 inline bool isImplicitSrc(const StinkyRegister& reg, const StinkyInstruction& inst) {
     if (reg.dataType != StinkyRegister::Type::Register) return false;
