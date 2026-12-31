@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import wraps
 
 from .values import IRTypeError, TransformRefused
 from .expr import (
@@ -541,6 +542,25 @@ def rewrite_operation(
     return rewrite(program, apply)
 
 
+def _memo_by_node(compute):
+    """Memoize a node predicate by node identity, for the length of one rewrite.
+
+    A rewrite asks about nodes it is still building and drops the ones it replaces. The entry
+    holds its node: on ``id`` alone, a new node allocated at a dropped node's address would take
+    the dropped node's answer.
+    """
+    entries = {}
+
+    @wraps(compute)
+    def lookup(node):
+        entry = entries.get(id(node))
+        if entry is None:
+            entry = entries[id(node)] = (node, compute(node))
+        return entry[1]
+
+    return lookup
+
+
 def _operation_map(body):
     result = {}
 
@@ -712,14 +732,10 @@ def _defer_loops(
     if not identities:
         return program
 
-    selected = {}
-
+    @_memo_by_node
     def selected_unit(node):
-        key = id(node)
-        if key not in selected:
-            present = _operation_identities(node)
-            selected[key] = bool(present) and present <= identities
-        return selected[key]
+        present = _operation_identities(node)
+        return bool(present) and present <= identities
 
     def edit_body(body, active_region=None):
         output = []
@@ -767,14 +783,10 @@ def _hoist_region(
     if not identities:
         return program
 
-    selected = {}
-
+    @_memo_by_node
     def selected_unit(node):
-        key = id(node)
-        if key not in selected:
-            present = _operation_identities(node)
-            selected[key] = bool(present) and present <= identities
-        return selected[key]
+        present = _operation_identities(node)
+        return bool(present) and present <= identities
 
     def edit_body(body, active_region=None):
         output = []
@@ -854,13 +866,8 @@ def _unroll_runs(
 ) -> Program:
     """Unroll and sort consecutive structural runs of selected operations."""
 
-    selected = {}
-
+    @_memo_by_node
     def selection_status(node):
-        key = id(node)
-        cached = selected.get(key, ...)
-        if cached is not ...:
-            return cached
         if isinstance(node, (Movement, Compute)):
             result = bool(selector(node))
         else:
@@ -878,7 +885,6 @@ def _unroll_runs(
                     break
             if result is not False:
                 result = True if found else None
-        selected[key] = result
         return result
 
     def selected_unit(node):
@@ -936,13 +942,9 @@ def _schedule_runs(
 
     if not callable(selector) or not callable(schedule):
         raise IRTypeError("_schedule_runs expects callable selector and schedule")
-    selected = {}
 
+    @_memo_by_node
     def selection_status(node):
-        key = id(node)
-        cached = selected.get(key, ...)
-        if cached is not ...:
-            return cached
         if isinstance(node, (Movement, Compute)):
             result = bool(selector(node))
         else:
@@ -960,7 +962,6 @@ def _schedule_runs(
                     break
             if result is not False:
                 result = True if found else None
-        selected[key] = result
         return result
 
     def selected_unit(node):

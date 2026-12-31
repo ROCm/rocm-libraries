@@ -23,9 +23,11 @@ import inspect
 import subprocess
 import sys
 import tensilelite.LoopModel.loopir as loopir
+from tensilelite.LoopModel.loopir.functional import _memo_by_node
 import ast
 from pathlib import Path
 from types import SimpleNamespace
+import weakref
 
 
 # Real MXFP8 16x16x128 geometry (fp8, 1B): wave M/N-fan = 8 MI, TDMSplit region 2 -> in-region fan
@@ -4713,3 +4715,17 @@ def test_a_fused_group_may_pair_a_split_member_with_an_unsplit_one(monkeypatch):
                         lambda state, tc: ({"A": 2, "B": 4}[tc], None))
     assert "DIFFERENT REGION COUNTS (A=2, B=4)" in validator.fusedRegionRejection(
         _tdm_split_state(TDMFuse=1))
+
+
+def test_node_memo_keeps_the_nodes_it_answered_for():
+    """The memo is keyed on ``id``. A rewrite drops nodes while it runs, and a new node at a freed
+    address must not take the old answer."""
+    class Node:
+        pass
+
+    lookup = _memo_by_node(lambda node: object())
+    node = Node()
+    answer, alive = lookup(node), weakref.ref(node)
+    assert lookup(node) is answer
+    del node
+    assert alive() is not None and lookup(alive()) is answer
