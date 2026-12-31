@@ -157,6 +157,13 @@ namespace rocsparse
                                     const void*               coo_col_ind,
                                     void*                     temp_buffer);
 
+    // Returns rocsparse_status_not_implemented if coomm does not support the types.
+    rocsparse_status coomm_check_types(rocsparse_datatype  compute_datatype,
+                                       rocsparse_indextype coo_row_ind_indextype,
+                                       rocsparse_datatype  coo_val_datatype,
+                                       rocsparse_datatype  dense_B_datatype,
+                                       rocsparse_datatype  dense_C_datatype);
+
     rocsparse_status coomm(rocsparse_handle          handle,
                            rocsparse_operation       trans_A,
                            rocsparse_operation       trans_B,
