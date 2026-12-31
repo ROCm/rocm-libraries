@@ -274,7 +274,7 @@ namespace rocsparse
                  << ", x_type: " << rocsparse::enum_utils::to_string(x_type_)
                  << ", y_type: " << rocsparse::enum_utils::to_string(y_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -340,6 +340,9 @@ try
 
     ROCSPARSE_CHECKARG(2, x, (x->batch_count != 1), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(3, y, (y->batch_count != 1), rocsparse_status_not_implemented);
+
+    // The sparse and the dense vector have the same size.
+    ROCSPARSE_CHECKARG(3, y, (y->size != x->size), rocsparse_status_invalid_size);
 
     rocsparse::spvv_t f;
     RETURN_IF_ROCSPARSE_ERROR(

@@ -44,12 +44,57 @@ bool instructionRealizes(GirActionKind kind, const StinkyInstruction& inst) {
     return false;
 }
 
+bool areDisjointLoops(const std::vector<const Loop*>& candidates) {
+    for (size_t i = 0; i < candidates.size(); ++i)
+        for (size_t j = i + 1; j < candidates.size(); ++j)
+            if (candidates[i]->contains(candidates[j]->headerBB) ||
+                candidates[j]->contains(candidates[i]->headerBB))
+                return false;
+    return true;
+}
+
+std::vector<BasicBlock*> loopBlocksInRPO(
+    const Loop& loop, const std::unordered_map<const BasicBlock*, size_t>& blockPos) {
+    std::vector<BasicBlock*> postOrder;
+    std::unordered_set<const BasicBlock*> visited;
+    std::function<void(BasicBlock*)> dfs = [&](BasicBlock* bb) {
+        if (!bb || !loop.contains(bb) || !visited.insert(bb).second) return;
+        for (BasicBlock* succ : bb->getSuccessors())
+            if (loop.contains(succ)) dfs(succ);
+        postOrder.push_back(bb);
+    };
+    dfs(loop.headerBB);
+    std::reverse(postOrder.begin(), postOrder.end());
+    if (postOrder.size() < loop.bodyBBs.size()) {
+        std::vector<BasicBlock*> rest;
+        for (BasicBlock* bb : loop.bodyBBs)
+            if (!visited.contains(bb)) rest.push_back(bb);
+        std::sort(rest.begin(), rest.end(), [&](const BasicBlock* a, const BasicBlock* b) {
+            return blockPos.at(a) < blockPos.at(b);
+        });
+        postOrder.insert(postOrder.end(), rest.begin(), rest.end());
+    }
+    return postOrder;
+}
+
+std::optional<uint64_t> loopGirAnchor(
+    const Loop& loop, const std::vector<Loop>& loops,
+    const std::unordered_map<const BasicBlock*, uint64_t>& girBlockOf,
+    const std::unordered_map<const BasicBlock*, size_t>& blockPos) {
+    if (auto it = girBlockOf.find(loop.headerBB); it != girBlockOf.end()) return it->second;
+    for (BasicBlock* bb : loopBlocksInRPO(loop, blockPos)) {
+        if (containingLoop(loops, bb) != &loop) continue;
+        if (auto it = girBlockOf.find(bb); it != girBlockOf.end()) return it->second;
+    }
+    return std::nullopt;
+}
+
 GirFrame advanceFrame(const GirFrame& input, BasicBlock* from, BasicBlock* to,
                       const std::vector<Loop>& loops,
-                      const std::unordered_map<int, const Loop*>& genLoops,
+                      const std::unordered_map<int, std::vector<const Loop*>>& genLoops,
                       const GirFrameContract& contract) {
     GirFrame result = input;
-    for (const auto& [genId, loop] : genLoops) {
+    for (const auto& [genId, targetLoops] : genLoops) {
         const int ring = contract.generations.at(genId).ring;
         // A back edge runs from inside the loop INTO the header.  Treating every edge out of the
         // latch as one rotated the loop's EXIT too, so a single-block loop handed its drain a
@@ -57,11 +102,17 @@ GirFrame advanceFrame(const GirFrame& input, BasicBlock* from, BasicBlock* to,
         // The back edge rotates by its relative `incoming`, applied in `advanceNode`. Keep the
         // setPhase here: a frame's identity is which generations appear in it, not only their
         // values, so dropping the call changes the node even when the phase would not.
-        const bool backEdge = to == loop->headerBB && loop->contains(from);
-        if (backEdge)
-            result.setPhase(genId, result.phaseOf(genId) % ring);
-        else if (to == loop->headerBB)
-            result.setPhase(genId, contract.generations.at(genId).entry % ring);
+        for (const Loop* loop : targetLoops) {
+            const bool backEdge = to == loop->headerBB && loop->contains(from);
+            if (backEdge) {
+                result.setPhase(genId, result.phaseOf(genId) % ring);
+                break;
+            }
+            if (to == loop->headerBB) {
+                result.setPhase(genId, contract.generations.at(genId).entry % ring);
+                break;
+            }
+        }
     }
     return result;
 }
@@ -522,16 +573,32 @@ BasicBlock* GirFrameAnalysis::Result::girSkipSource(const BasicBlock* block) con
         return found != girBlockOf.end() && found->second == anchor;
     };
 
+    // Scope to the `inGroup`-connected component containing `block`: cloned realizations of one
+    // GIR loop share an anchor across disjoint arms, so another clone's exit must not leak into
+    // this realization's skip-source check.
+    std::unordered_set<const BasicBlock*> component{block};
+    std::deque<BasicBlock*> compWork{const_cast<BasicBlock*>(block)};
+    while (!compWork.empty()) {
+        BasicBlock* cur = compWork.front();
+        compWork.pop_front();
+        for (BasicBlock* pred : cur->getPredecessors())
+            if (inGroup(pred) && component.insert(pred).second) compWork.push_back(pred);
+        for (BasicBlock* succ : cur->getSuccessors())
+            if (inGroup(succ) && component.insert(succ).second) compWork.push_back(succ);
+    }
+
     // Walk the GIR block from where it is ENTERED, refusing `block`. Starting anywhere else would
     // call the group's own entry skippable, since leaving by the exit trivially avoids it.
     std::deque<BasicBlock*> work;
     std::unordered_set<const BasicBlock*> seen{block};
     for (const auto& [candidate, candidateAnchor] : girBlockOf) {
-        if (candidateAnchor != anchor || candidate == block) continue;
+        if (candidateAnchor != anchor || candidate == block || !component.contains(candidate))
+            continue;
         auto* entry = const_cast<BasicBlock*>(candidate);
         const auto& predecessors = entry->getPredecessors();
-        if (!predecessors.empty() && std::none_of(predecessors.begin(), predecessors.end(),
-                                                  [&](BasicBlock* pred) { return !inGroup(pred); }))
+        if (!predecessors.empty() &&
+            std::none_of(predecessors.begin(), predecessors.end(),
+                         [&](BasicBlock* pred) { return !component.contains(pred); }))
             continue;
         if (seen.insert(entry).second) work.push_back(entry);
     }
@@ -542,7 +609,7 @@ BasicBlock* GirFrameAnalysis::Result::girSkipSource(const BasicBlock* block) con
         work.pop_front();
         for (BasicBlock* successor : node->getSuccessors()) {
             if (successor == block) continue;
-            if (!inGroup(successor)) {
+            if (!component.contains(successor)) {
                 escapes = true;  // an agent left the GIR block without running `block`
                 continue;
             }
@@ -676,9 +743,14 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     for (const GirFrameRequiresSpec& need : result.contract.requires_) {
         auto destinations = anchorEntries.find(need.destinationAction);
         if (destinations == anchorEntries.end()) continue;
-        for (BasicBlock* block : destinations->second)
-            requiredValues[block][need.sourceAction][need.genId].insert(need.values.begin(),
-                                                                        need.values.end());
+        const std::set<int> values(need.values.begin(), need.values.end());
+        for (BasicBlock* block : destinations->second) {
+            auto [stored, inserted] =
+                requiredValues[block][need.sourceAction].emplace(need.genId, values);
+            if (!inserted && stored->second != values)
+                STINKY_UNREACHABLE(
+                    "GirFrameAnalysis: conflicting REQUIRES values for physical block");
+        }
     }
 
     for (const GirFrameIncomingSpec& incoming : result.contract.incomings) {
@@ -715,8 +787,18 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         }
     }
 
+    std::unordered_map<const BasicBlock*, size_t> blockPos;
+    for (BasicBlock& block : function) blockPos.emplace(&block, blockPos.size());
+    const auto sortLoops = [&](const std::set<const Loop*>& loopSet) {
+        std::vector<const Loop*> out(loopSet.begin(), loopSet.end());
+        std::sort(out.begin(), out.end(), [&](const Loop* a, const Loop* b) {
+            return blockPos.at(a->headerBB) < blockPos.at(b->headerBB);
+        });
+        return out;
+    };
+
     const auto& loops = AM.getResult<LoopAnalysis>(function);
-    std::unordered_map<int, const Loop*> genLoops;
+    std::unordered_map<int, std::vector<const Loop*>> genLoops;
     for (const auto& [genId, _gen] : result.contract.generations) {
         std::unordered_map<const Loop*, size_t> votes;
         bool realizedHere = false;
@@ -749,21 +831,64 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         }
         // An INCOMING names its destination block, so it says which loop rotates this generation
         // exactly; the vote only counts where accesses happen to sit, and an unequal split across
-        // two loops is a silent majority rather than an error.
-        std::set<const Loop*> byIncoming;
+        // two loops is a silent majority rather than an error. When one logical GIR loop was
+        // cloned into multiple pairwise-disjoint physical loops, all clones share the same
+        // destinationAction anchor and map together.
+        std::map<uint64_t, std::set<const Loop*>> relByDest;
+        std::map<uint64_t, std::set<const Loop*>> allByDest;
         for (const GirFrameIncomingSpec& in : result.contract.incomings) {
             if (in.genId != genId) continue;
             auto destinations = anchorEntries.find(in.destinationAction);
             if (destinations == anchorEntries.end()) continue;
-            for (BasicBlock* block : destinations->second)
-                if (const Loop* loop = containingLoop(loops, block)) byIncoming.insert(loop);
+            for (BasicBlock* block : destinations->second) {
+                const Loop* loop = containingLoop(loops, block);
+                if (!loop) continue;
+                allByDest[in.destinationAction].insert(loop);
+                if (in.relative) relByDest[in.destinationAction].insert(loop);
+            }
         }
-        if (byIncoming.size() == 1) {
-            genLoops[genId] = *byIncoming.begin();
+        const auto singleDisjointGroup =
+            [&](const std::map<uint64_t, std::set<const Loop*>>& byDest)
+            -> std::vector<const Loop*> {
+            if (byDest.size() != 1) return {};
+            std::vector<const Loop*> group = sortLoops(byDest.begin()->second);
+            return areDisjointLoops(group) ? group : std::vector<const Loop*>{};
+        };
+
+        std::vector<const Loop*> resolved = singleDisjointGroup(relByDest);
+        if (resolved.empty()) resolved = singleDisjointGroup(allByDest);
+        if (!resolved.empty()) {
+            genLoops[genId] = std::move(resolved);
         } else if (chosen && !tied) {
-            genLoops[genId] = chosen;
+            genLoops[genId] = {chosen};
         } else if (!votes.empty()) {
-            STINKY_UNREACHABLE("GirFrameAnalysis: generation maps ambiguously to ST loops");
+            // Cloned realizations without an INCOMING inside the loop still tie identically on
+            // votes; accept them only when every top-voted loop is pairwise disjoint and carries
+            // the same GIR loop anchor.
+            std::set<const Loop*> topSet;
+            for (const Loop& candidate : loops) {
+                auto vote = votes.find(&candidate);
+                if (vote != votes.end() && vote->second == best) topSet.insert(&candidate);
+            }
+            std::vector<const Loop*> topLoops = sortLoops(topSet);
+            std::optional<uint64_t> sharedAnchor;
+            bool sameAnchor = topLoops.size() >= 2 && areDisjointLoops(topLoops);
+            for (const Loop* loop : topLoops) {
+                if (!sameAnchor) break;
+                const std::optional<uint64_t> anchor =
+                    loopGirAnchor(*loop, loops, result.girBlockOf, blockPos);
+                if (!anchor) {
+                    sameAnchor = false;
+                } else if (!sharedAnchor) {
+                    sharedAnchor = anchor;
+                } else if (*sharedAnchor != *anchor) {
+                    sameAnchor = false;
+                }
+            }
+            if (sameAnchor)
+                genLoops[genId] = std::move(topLoops);
+            else
+                STINKY_UNREACHABLE("GirFrameAnalysis: generation maps ambiguously to ST loops");
         } else if (std::any_of(result.contract.incomings.begin(), result.contract.incomings.end(),
                                [genId](const GirFrameIncomingSpec& in) {
                                    return in.genId == genId && in.relative;
@@ -774,6 +899,31 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
             STINKY_UNREACHABLE("GirFrameAnalysis: rotating generation maps to no ST loop");
         }
     }
+
+    // Record cloned realizations of a single GIR loop (2+ pairwise-disjoint loops sharing one GIR
+    // anchor) so downstream barrier placement can verify cross-clone workgroup barrier lockstep.
+    std::map<uint64_t, std::set<const Loop*>> loopsByAnchor;
+    for (const Loop& loop : loops) {
+        const std::optional<uint64_t> anchor =
+            loopGirAnchor(loop, loops, result.girBlockOf, blockPos);
+        if (anchor) loopsByAnchor[*anchor].insert(&loop);
+    }
+    std::vector<std::pair<size_t, GirClonedLoopGroup>> orderedCloneGroups;
+    for (const auto& [anchor, groupSet] : loopsByAnchor) {
+        if (groupSet.size() < 2) continue;
+        std::vector<const Loop*> groupLoops = sortLoops(groupSet);
+        if (!areDisjointLoops(groupLoops)) continue;
+        GirClonedLoopGroup group;
+        group.anchor = anchor;
+        for (const Loop* loop : groupLoops)
+            group.realizations.push_back(loopBlocksInRPO(*loop, blockPos));
+        orderedCloneGroups.emplace_back(blockPos.at(groupLoops.front()->headerBB),
+                                        std::move(group));
+    }
+    std::sort(orderedCloneGroups.begin(), orderedCloneGroups.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (auto& [_pos, group] : orderedCloneGroups)
+        result.clonedLoopGroups.push_back(std::move(group));
 
     for (const Loop& loop : loops) result.backEdges.emplace(loop.latchBB, loop.headerBB);
 

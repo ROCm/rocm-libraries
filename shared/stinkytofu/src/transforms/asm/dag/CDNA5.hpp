@@ -136,10 +136,6 @@ inline const CDNA5Config& cdna5ConfigForArch(const std::array<int, 3>& arch) {
 
 using WmmaQueueWindow = WmmaQueueTimeline::Window;
 
-// A VALU feeding a WMMA is placed this many matrix windows before that consumer. Queue-fill
-// profitability uses the same effective consumer position instead of maintaining a second lead.
-inline constexpr int kWmmaParentValuLeadWindows = 2;
-
 // Predict the consecutive WMMAs a queue reset can issue before the hardware queue fills. The
 // issue cycles (including blocked scale cycles) retire older entries while the burst is forming,
 // so the answer is deliberately not just `queueDepth`. It runs the same timeline model as the
@@ -404,7 +400,7 @@ static std::vector<BarrierTokenGroup> groupBarrierTokens(
 //      non-WMMA node with a smaller DAG id (preload / double-buffer).
 //  (1b) WMMA-parent VALU — a VALU/transcendental with a direct matrix DAG
 //      successor is an ordinary valuQueue candidate. A DAG-only edge from the
-//      WMMA two before its first consumer (kWmmaParentValuLeadWindows) holds it to that
+//      WMMA wmmaParentValuLeadWindows() (default 2) before its first consumer holds it to that
 //      WMMA's window (onInitRegion), so it does not hold its VGPR longer.
 //  (2) DS / VGPR latency — block WMMA until modeled ds_load latency for WMMA
 //      src VGPRs has decayed; seed from the BB prefix before each region.
@@ -478,6 +474,14 @@ class CDNA5ReadyQueue : public ReadyQueue {
     bool regionNoDsSpread_ = false;
     bool dsSpreadOn() const {
         return getPassContext().getPassFeatureConfig().dagFeatures.dsSpread && !regionNoDsSpread_;
+    }
+    // Windows before its first matrix consumer a WMMA-parent VALU may issue (dagFeatures).
+    int wmmaParentValuLeadWindows() const {
+        return std::max(
+            0, getPassContext().getPassFeatureConfig().dagFeatures.wmmaParentValuLeadWindows);
+    }
+    bool wmmaParentValuFirst() const {
+        return getPassContext().getPassFeatureConfig().dagFeatures.wmmaParentValuFirst;
     }
     int dsReadQueueDepth() const {
         const int cfg = getPassContext().getPassFeatureConfig().dagFeatures.dsReadQueueDepth;
@@ -1108,6 +1112,7 @@ class CDNA5ReadyQueue : public ReadyQueue {
     bool promotePrefetchAddressValu();
     bool promotePrefetchAtWindow();
     bool promoteWmmaQueueFill();
+    bool promoteWmmaParentValu();
     void decideWmmaQueueFill();
     bool loopHeadQueueFillPolicyAllowsBurst();
     bool issuableNow(DAGNode* node) const;
@@ -1972,6 +1977,7 @@ void CDNA5ReadyQueue::decidePromote() {
         {PlacementLevel::Prefetch, &CDNA5ReadyQueue::promotePrefetchAddressValu},
         {PlacementLevel::Prefetch, &CDNA5ReadyQueue::promotePrefetchAtWindow},
         {PlacementLevel::WmmaQueue, &CDNA5ReadyQueue::promoteWmmaQueueFill},
+        {PlacementLevel::WmmaQueue, &CDNA5ReadyQueue::promoteWmmaParentValu},
     };
     static_assert(std::is_sorted(std::begin(kRules), std::end(kRules),
                                  [](const auto& a, const auto& b) { return a.first < b.first; }),
@@ -2065,13 +2071,15 @@ bool CDNA5ReadyQueue::issuableNow(DAGNode* node) const {
 // is above the WMMA queue, so the load issues through the non-WMMA phase instead of waiting out
 // a queue fill. The best dsReadPriority wins, matching the load the phases would pick.
 bool CDNA5ReadyQueue::promoteDueLastDs() {
-    // This L2 rule accompanies an enabled loop queue-fill policy. It remains above the L4 fill
-    // across the loop, including after the initial burst has completed.
-    if (!loopQueueFillPolicy_.value_or(false)) return false;
+    // This L2 rule accompanies the L4 rules: an enabled loop queue-fill policy, or
+    // wmmaParentValuFirst. It remains above the L4 fill across the loop, including after the
+    // initial burst has completed.
+    if (!loopQueueFillPolicy_.value_or(false) && !wmmaParentValuFirst()) return false;
     DAGNode* due = nullptr;
     for (DAGNode* n : localReadQueue) {
         if (!dsSpread_.due(n->id, wmmaIssuedCountThisRegion_)) continue;
-        if (!dsWarClear(n) || !issuableNow(n) || dsReadInflight_.full()) continue;
+        if (!dsWarClear(n) || !issuableNow(n) || girDsWouldWaitAlu(n) || dsReadInflight_.full())
+            continue;
         if (!due || n->dsReadPriority < due->dsReadPriority) due = n;
     }
     if (!due) return false;
@@ -2108,7 +2116,7 @@ bool CDNA5ReadyQueue::loopHeadQueueFillPolicyAllowsBurst() {
             continue;
         const int window =
             std::max(0, wmmaPosByNode_[consumer] -
-                            (ds.dsConsumerThroughValu ? kWmmaParentValuLeadWindows : 0));
+                            (ds.dsConsumerThroughValu ? wmmaParentValuLeadWindows() : 0));
         if (window < firstConsumerWindow ||
             (window == firstConsumerWindow && consumer < firstConsumer)) {
             firstConsumerWindow = window;
@@ -2167,6 +2175,28 @@ bool CDNA5ReadyQueue::promoteWmmaQueueFill() {
     if (loopHeadBalanceHoldsWmma() || coexecSpacingHoldsWmma(best, hasPickableNonWmma))
         return false;
     promote(PromotePhase::Wmma, best);
+    return true;
+}
+
+// wmmaParentValuFirst: a WMMA cannot issue before the VALU that prepares its operand, so holding
+// that VALU back empties the WMMA queue. Inside a WMMA window with a free VALU slot it goes ahead
+// of ds_loads and fillers. A tensor_load or prefetch that is the next pickable non-WMMA keeps its
+// own schedule, as in promoteWmmaQueueFill().
+bool CDNA5ReadyQueue::promoteWmmaParentValu() {
+    if (!wmmaParentValuFirst() || coIssueCyclePos_ >= activeWmmaLatency_ || !isValuPickable())
+        return false;
+    DAGNode* due = nullptr;
+    for (DAGNode* n : valuQueue) {
+        if (!n->feedsWmma || !issuableNow(n)) continue;
+        due = n;
+        break;
+    }
+    if (!due) return false;
+    DAGNode* smallest = nullptr;
+    int kind = -1;
+    findSmallestPickableNonWmma(bestDsRead(), &smallest, &kind);
+    if (kind == kGlobalRead || kind == kPrefetch) return false;
+    promote(PromotePhase::NonWmmaFill, due, kValu);
     return true;
 }
 
@@ -3312,7 +3342,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     regionNodeId_.clear();
 
     // A VALU feeding a WMMA (splat v_perm) issues no earlier than the WMMA
-    // kWmmaParentValuLeadWindows before its first consumer: a v_perm in the window right before
+    // wmmaParentValuLeadWindows before its first consumer: a v_perm in the window right before
     // its consumer delays it; one window earlier hides that. A DAG-only edge: the VALU stays an
     // ordinary valuQueue candidate.
     {
@@ -3332,7 +3362,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                 if (isMatrixInstruction(*deps.dag.nodes[succ].inst))
                     firstConsumer = std::min(firstConsumer, succ);
             if (firstConsumer == UINT_MAX || wmmaPos[firstConsumer] <= 0) continue;
-            const int lead = std::max(0, wmmaPos[firstConsumer] - kWmmaParentValuLeadWindows);
+            const int lead = std::max(0, wmmaPos[firstConsumer] - wmmaParentValuLeadWindows());
             deps.requestedConstraints.emplace_back(
                 const_cast<StinkyInstruction*>(deps.dag.nodes[wmmaIds[lead]].inst),
                 const_cast<StinkyInstruction*>(deps.dag.nodes[n].inst));
