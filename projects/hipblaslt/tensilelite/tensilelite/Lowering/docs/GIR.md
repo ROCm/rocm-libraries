@@ -439,7 +439,8 @@ emits. It uses the merge that Theta supplies. It does not add a rule.
 
 | KernelWriter call | Emits |
 | --- | --- |
-| `loopModelPrologue` | The prologue role, at its one scaffold site |
+| `loopModelFirstLoad` | The prologue role's global loads and descriptor steps, at the end of `setupNewTile` |
+| `loopModelPrologue` | The rest of the prologue role, then the prefetch guard ladder, after the shadow init |
 | `loopModelSteadyIter` | One steady substep of the steady chain |
 | `loopModelDrainIter` | One drain substep |
 

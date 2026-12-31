@@ -19,13 +19,13 @@ at zero.
 """
 
 import re
-import shutil
 import subprocess
 
 import pytest
 import yaml
 
 from config_harness import emit_kernels_from_config
+from toolchain_test_helpers import cxx_compiler_or_skip
 
 
 pytestmark = pytest.mark.unit
@@ -101,9 +101,7 @@ def _emit_one(tmp_path, config, name):
 
 def _assemble(tmp_path, asm, name="tf_asm"):
     # the gfx1250 assembler accepts the kernel (SGPR pair alignment, operand types); skipped without amdclang++
-    cxx = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
-    if not shutil.which(cxx):
-        pytest.skip("amdclang++ unavailable")
+    cxx = cxx_compiler_or_skip()
     src = tmp_path / (name + ".s")
     src.write_text(asm)
     res = subprocess.run([cxx, "-x", "assembler", "--target=amdgcn-amd-amdhsa", "-mcode-object-version=4", "-c", "-Xclangas",
@@ -373,14 +371,18 @@ def test_fold_gsu(tmp_path, gsu):
     _check_borrow_pairs(asm)
     for tag in (CEIL,
                 "// TailFolding: split start = start k-tile * DU, in the K dim field",
-                "// TailFolding: numIterL = ceil(SizesSum / DepthU(128))",
-                "// TailFolding: numIter = ceil(SizesSum / DepthU(128))",
                 "// TailFolding: last K index from the split start"):
         assert tag in asm, tag
     assert "label_TailLoopBeginL" not in asm
     # the fold is added to the k-tile count before GSU distributes it
     assert asm.index(CEIL) < asm.index("tensor_load_to_lds")
-    assert "numIterL = SizesSum / DepthU" not in asm and "numIter = SizesSum / DepthU" not in asm
+    # the TDM start offset and the GL2 prefetch start both take the folded count (calculateGsuNumIter)
+    for label in ("TDM_GSUC_", "GL2PrefetchGSUC"):
+        blocks = re.findall(r"^label_%s\w*:.*?^label_%s\w*_End\w*:" % (label, label), asm, re.M | re.S)
+        assert blocks, label
+        for block in blocks:
+            assert "// TailFolding: numIter = ceil(SizesSum / DepthU(128))" in block, label
+    assert "numIter = SizesSum / DepthU" not in asm
 
 
 @pytest.mark.parametrize("pgl", [1, 2])
