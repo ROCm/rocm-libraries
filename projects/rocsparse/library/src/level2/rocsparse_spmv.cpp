@@ -23,6 +23,7 @@
 
 #include "internal/generic/rocsparse_spmv.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -258,6 +259,84 @@ rocsparse_status rocsparse::check_spmv_alg(rocsparse_format format, rocsparse_sp
     // LCOV_EXCL_STOP
 }
 
+rocsparse_status rocsparse::spmv_check_types(rocsparse_const_spmat_descr mat,
+                                             rocsparse_const_dnvec_descr x,
+                                             rocsparse_const_dnvec_descr y,
+                                             rocsparse_datatype          compute_datatype)
+{
+    ROCSPARSE_ROUTINE_TRACE;
+
+    switch(mat->format)
+    {
+    case rocsparse_format_coo:
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::coomv_check_types(
+            compute_datatype, mat->row_type, mat->data_type, x->data_type, y->data_type));
+        return rocsparse_status_success;
+    }
+    case rocsparse_format_coo_aos:
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::coomv_aos_check_types(
+            compute_datatype, mat->row_type, mat->data_type, x->data_type, y->data_type));
+        return rocsparse_status_success;
+    }
+    case rocsparse_format_csr:
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrmv_check_types(compute_datatype,
+                                                               mat->row_type,
+                                                               mat->col_type,
+                                                               mat->data_type,
+                                                               x->data_type,
+                                                               y->data_type));
+        return rocsparse_status_success;
+    }
+    case rocsparse_format_csc:
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscmv_check_types(compute_datatype,
+                                                               mat->col_type,
+                                                               mat->row_type,
+                                                               mat->data_type,
+                                                               x->data_type,
+                                                               y->data_type));
+        return rocsparse_status_success;
+    }
+    case rocsparse_format_bsr:
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::bsrmv_check_types(compute_datatype,
+                                                               mat->row_type,
+                                                               mat->col_type,
+                                                               mat->data_type,
+                                                               x->data_type,
+                                                               y->data_type));
+        return rocsparse_status_success;
+    }
+    case rocsparse_format_ell:
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::ellmv_check_types(
+            compute_datatype, mat->col_type, mat->data_type, x->data_type, y->data_type));
+        return rocsparse_status_success;
+    }
+    case rocsparse_format_sell:
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::sellmv_check_types(compute_datatype,
+                                                                mat->row_type,
+                                                                mat->col_type,
+                                                                mat->data_type,
+                                                                x->data_type,
+                                                                y->data_type));
+        return rocsparse_status_success;
+    }
+        // LCOV_EXCL_START
+    case rocsparse_format_bell:
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
+    }
+    }
+
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
+    // LCOV_EXCL_STOP
+}
+
 rocsparse_status rocsparse::spmv_alg2csrmv_alg(rocsparse_spmv_alg    spmv_alg,
                                                rocsparse::csrmv_alg& target)
 {
@@ -405,6 +484,7 @@ namespace rocsparse
         static constexpr bool fallback_algorithm = true;
 
         RETURN_IF_ROCSPARSE_ERROR((rocsparse::check_spmv_alg(mat->format, alg)));
+        RETURN_IF_ROCSPARSE_ERROR((rocsparse::spmv_check_types(mat, x, y, alpha_type)));
 
         switch(mat->format)
         {
@@ -855,6 +935,12 @@ try
     ROCSPARSE_CHECKARG(4, x, (x->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(6, y, (y->init == false), rocsparse_status_not_initialized);
     // LCOV_EXCL_STOP
+
+    // y = alpha * op(A) * x + beta * y
+    ROCSPARSE_CHECKARG(
+        4, x, (x->size != rocsparse::op_num_cols(trans, mat)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(
+        6, y, (y->size != rocsparse::op_num_rows(trans, mat)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spmv(handle,
                                               trans,

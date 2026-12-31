@@ -22,6 +22,7 @@
  * ************************************************************************ */
 
 #include "../precond/csrildlt0/rocsparse_csrildlt0.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_spildlt0_descr.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -265,6 +266,9 @@ try
                        buffer,
                        (buffer == nullptr) && (buffer_size_in_bytes != 0),
                        rocsparse_status_invalid_pointer);
+
+    // The factorization is defined for a square matrix only.
+    ROCSPARSE_CHECKARG(2, A, (!rocsparse::is_square(A)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spildlt0(
         handle, spildlt0_descr, P, spildlt0_stage, buffer_size_in_bytes, buffer));
