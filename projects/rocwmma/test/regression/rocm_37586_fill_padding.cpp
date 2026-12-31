@@ -369,6 +369,17 @@ namespace
             return is_same_v<MatrixT, matrix_a> ? K : N;
         }
 
+        // Leading dimension of the data: the row (row major) or column (col major) length,
+        // plus a gap of at least 3 elements, rounded up to a multiple of 16 bytes. The loads
+        // and stores access up to 16 bytes at a time and need that alignment.
+        template <typename InputT>
+        static constexpr uint32_t leadingDim(uint32_t length)
+        {
+            constexpr uint32_t MinGap = 3u;
+            constexpr uint32_t Align  = 16u / sizeof(InputT);
+            return (length + MinGap + Align - 1u) / Align * Align;
+        }
+
         template <typename MatrixT,
                   typename InputT,
                   typename ComputeT,
@@ -378,11 +389,19 @@ namespace
                   typename LayoutT>
         void runFillLoad(float value, layout_t layout, bool padded)
         {
-            constexpr uint32_t Rows = rows<MatrixT, M, N, K>();
-            constexpr uint32_t Cols = cols<MatrixT, M, N, K>();
-            uint32_t const     ldm  = layout == mem_row_major ? Cols : Rows;
+            constexpr uint32_t Rows   = rows<MatrixT, M, N, K>();
+            constexpr uint32_t Cols   = cols<MatrixT, M, N, K>();
+            bool const         rowMem = layout == mem_row_major;
+            uint32_t const     ldm    = leadingDim<InputT>(rowMem ? Cols : Rows);
 
-            DeviceBuffer<InputT> data(std::vector<InputT>(Rows * Cols, static_cast<InputT>(value)));
+            // The value in the matrix, and garbage in the gaps, which the load must not read
+            // into the fragment.
+            std::vector<InputT> host((rowMem ? Rows : Cols) * ldm, static_cast<InputT>(37.0f));
+            for(uint32_t i = 0; i < Rows; ++i)
+                for(uint32_t j = 0; j < Cols; ++j)
+                    host[rowMem ? i * ldm + j : j * ldm + i] = static_cast<InputT>(value);
+
+            DeviceBuffer<InputT> data(host);
             Result const         result
                 = launch(fillLoadKernel<MatrixT, InputT, ComputeT, M, N, K, LayoutT>,
                          static_cast<InputT>(value),
@@ -419,11 +438,13 @@ namespace
                   typename LayoutT>
         void runFillStore(float value, layout_t layout)
         {
-            constexpr uint32_t Rows = rows<MatrixT, M, N, K>();
-            constexpr uint32_t Cols = cols<MatrixT, M, N, K>();
-            uint32_t const     ldm  = layout == mem_row_major ? Cols : Rows;
+            constexpr uint32_t Rows     = rows<MatrixT, M, N, K>();
+            constexpr uint32_t Cols     = cols<MatrixT, M, N, K>();
+            bool const         rowMem   = layout == mem_row_major;
+            uint32_t const     ldm      = leadingDim<InputT>(rowMem ? Cols : Rows);
+            InputT const       sentinel = static_cast<InputT>(-1.0f);
 
-            DeviceBuffer<InputT> data(std::vector<InputT>(Rows * Cols, static_cast<InputT>(-1.0f)));
+            DeviceBuffer<InputT> data(std::vector<InputT>((rowMem ? Rows : Cols) * ldm, sentinel));
             Result const         result
                 = launch(fillStoreKernel<MatrixT, InputT, ComputeT, M, N, K, LayoutT>,
                          static_cast<InputT>(value),
@@ -436,18 +457,28 @@ namespace
             }
 
             std::vector<InputT> const stored = data.read();
+            std::vector<bool>         inMatrix(stored.size(), false);
             uint32_t                  errors = 0u;
             for(uint32_t i = 0; i < Rows; ++i)
                 for(uint32_t j = 0; j < Cols; ++j)
                 {
-                    double const actual
-                        = double(stored[layout == mem_row_major ? i * ldm + j : j * ldm + i]);
+                    size_t const idx    = rowMem ? i * ldm + j : j * ldm + i;
+                    inMatrix[idx]       = true;
+                    double const actual = double(stored[idx]);
                     if(actual != double(value) && errors++ < 8u)
                     {
                         ADD_FAILURE() << M << "x" << N << "x" << K << " " << layoutName<LayoutT>()
                                       << " stored with " << layoutName(layout) << ": row=" << i
                                       << ", col=" << j << ": " << actual << " != " << value;
                     }
+                }
+            // The padding must not be stored into the gaps.
+            for(size_t idx = 0; idx < stored.size(); ++idx)
+                if(!inMatrix[idx] && double(stored[idx]) != double(sentinel) && errors++ < 8u)
+                {
+                    ADD_FAILURE() << M << "x" << N << "x" << K << " " << layoutName<LayoutT>()
+                                  << " stored with " << layoutName(layout)
+                                  << " wrote outside the matrix at offset " << idx;
                 }
             EXPECT_EQ(errors, 0u);
         }
