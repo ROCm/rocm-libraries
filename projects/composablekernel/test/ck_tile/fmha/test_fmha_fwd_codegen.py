@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
 from itertools import product
 from pathlib import Path
@@ -3612,63 +3613,80 @@ class TestGfx125V128Codegen(unittest.TestCase):
             prefix="fmha-occupancy-contract-"
         ) as directory:
             root = Path(directory)
-            for key, kernel in candidates.items():
+            compile_jobs = []
+            for idx, (key, kernel) in enumerate(candidates.items()):
+                diagnostic = (
+                    asm_diag if kernel.F_pipeline.tag == "qr_tdm_asm" else sched_diag
+                )
                 for changed in (False, True):
-                    with self.subTest(config=key, changed_occupancy=changed):
-                        rendered = (
-                            replace(
-                                kernel,
-                                F_tile=replace(
-                                    kernel.F_tile,
-                                    F_occupancy=kernel.F_tile.F_occupancy + 1,
-                                ),
-                            )
-                            if changed
-                            else kernel
-                        ).render()
-                        diagnostic = (
-                            asm_diag
-                            if kernel.F_pipeline.tag == "qr_tdm_asm"
-                            else sched_diag
+                    rendered = (
+                        replace(
+                            kernel,
+                            F_tile=replace(
+                                kernel.F_tile,
+                                F_occupancy=kernel.F_tile.F_occupancy + 1,
+                            ),
                         )
-                        self.assertIn(diagnostic, rendered)
-                        source = root / "generated.cpp"
-                        source.write_text(rendered)
-                        result = subprocess.run(
-                            [
-                                str(_HIP_HOST_CXX),
-                                "-x",
-                                "hip",
-                                "--offload-host-only",
-                                "-nogpuinc",
-                                "-nogpulib",
-                                "-include",
-                                str(hip_wrapper),
-                                "-std=c++20",
-                                "-DUSE_NEW_UNIFIED_FRAMEWORK=0",
-                                "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
-                                "-I",
-                                str(_CK_ROOT / "include"),
-                                "-I",
-                                str(_CK_ROOT),
-                                "-I",
-                                str(_CK_ROOT / "library" / "include"),
-                                "-I",
-                                str(_FMHA_EXAMPLE_DIR),
-                                "-I",
-                                str(_ROCM_ROOT / "include"),
-                                "-fsyntax-only",
-                                str(source),
-                            ],
-                            capture_output=True,
-                            text=True,
-                            timeout=60,
-                        )
-                        if changed:
-                            self.assertNotEqual(result.returncode, 0)
-                            self.assertIn(diagnostic, result.stderr)
-                        else:
-                            self.assertEqual(result.returncode, 0, result.stderr)
+                        if changed
+                        else kernel
+                    ).render()
+                    source = root / f"generated_{idx}_{int(changed)}.cpp"
+                    source.write_text(rendered)
+                    compile_jobs.append((key, changed, diagnostic, rendered, source))
+
+            def _syntax_check(source):
+                return subprocess.run(
+                    [
+                        str(_HIP_HOST_CXX),
+                        "-x",
+                        "hip",
+                        "--offload-host-only",
+                        "-nogpuinc",
+                        "-nogpulib",
+                        "-include",
+                        str(hip_wrapper),
+                        "-std=c++20",
+                        "-DUSE_NEW_UNIFIED_FRAMEWORK=0",
+                        "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
+                        "-I",
+                        str(_CK_ROOT / "include"),
+                        "-I",
+                        str(_CK_ROOT),
+                        "-I",
+                        str(_CK_ROOT / "library" / "include"),
+                        "-I",
+                        str(_FMHA_EXAMPLE_DIR),
+                        "-I",
+                        str(_ROCM_ROOT / "include"),
+                        "-fsyntax-only",
+                        str(source),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+
+            avail_cpus = (
+                len(os.sched_getaffinity(0))
+                if hasattr(os, "sched_getaffinity")
+                else (os.cpu_count() or 1)
+            )
+            max_workers = max(1, min(8, len(compile_jobs), avail_cpus))
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                results = list(
+                    executor.map(_syntax_check, (job[4] for job in compile_jobs))
+                )
+
+            for (key, changed, diagnostic, rendered, _), result in zip(
+                compile_jobs, results
+            ):
+                with self.subTest(config=key, changed_occupancy=changed):
+                    self.assertIn(diagnostic, rendered)
+                    if changed:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(diagnostic, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_cmake_family_esm2_exact_scope(self):
