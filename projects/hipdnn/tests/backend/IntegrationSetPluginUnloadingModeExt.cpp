@@ -204,7 +204,7 @@ class IntegrationRejectedPluginPathsUnloadingMode : public ::testing::TestWithPa
 protected:
     void SetUp() override
     {
-        // Heuristic handles also load engine plugins, so both domains get a known path.
+        // Heuristic handles also load engine plugins, so the engine path is always set first.
         ASSERT_EQ(setOnePath(ENGINE_DOMAIN, ENGINE_DOMAIN.library().c_str()),
                   HIPDNN_STATUS_SUCCESS);
         ASSERT_EQ(setOnePath(GetParam(), GetParam().library().c_str()), HIPDNN_STATUS_SUCCESS);
