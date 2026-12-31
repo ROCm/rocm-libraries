@@ -81,6 +81,40 @@ def _tokensMisname(kernel):
 _LOWERED_ISAS = frozenset({(12, 5, 0), (12, 5, 1)})
 _OWNED_ISAS = frozenset({(12, 5, 0)})
 
+#: The families written without the loop model whose LDS buffers GIR can order, with the
+#: PrefetchGlobalRead levels it can order each at, less the kernels `_whyNotOwn` refuses. A kernel
+#: with three buffers has its own rule, `_girOrdersThreeBuffers`.
+_OWNED_PGR = {Families.TDM2_PAP: (1, 2), Families.TDM2_EPS: (1,)}
+
+
+def _whyNotOwn(state, family):
+    """Why GIR cannot order the two LDS buffers of `state`, a kernel of `family` written without the
+    loop model at StinkyTofu O3, or None when it can.
+
+    PrefetchAcrossPersistent fills the next tile's first buffer in the last no-load loop, and that
+    tile branches past its own first fill. GIR sees the two tiles as one region without the edge
+    between them. The fence and the storage wait it places for the first fill lie behind the join of
+    both paths, so they serve the tile that was prefetched as well. HalfPLR emits that fill once for
+    all copies of its loop body, behind the loop: which buffer it writes depends on the copy that
+    jumps to it, and the region ends before it. So does ReuseAcrossPersistent's.
+
+    The frame analysis does not count the waves of WaveSplitK, and the accesses of fused
+    all-to-all's election ticket name no buffer."""
+    from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
+    if tuple(state["ISA"]) not in _OWNED_ISAS:
+        return "GIR was not tried as the owner of a kernel on this ISA"
+    if family not in _OWNED_PGR or not state.get("PrefetchAcrossPersistent"):
+        return "GIR cannot order the %s family yet" % family
+    if state["PrefetchGlobalRead"] not in _OWNED_PGR[family]:
+        return "GIR cannot order the %s family at PrefetchGlobalRead %s" \
+            % (family, state["PrefetchGlobalRead"])
+    for parameter in ("HalfPLR", "ReuseAcrossPersistent"):
+        if state.get(parameter):
+            return "GIR cannot order PrefetchAcrossPersistent with %s yet" % parameter
+    if state.get("WaveSplitK") or isFusedA2A(state["ProblemType"]):
+        return "GIR does not follow the waves of WaveSplitK or the ticket of fused all-to-all"
+    return None
+
 
 def requestedMode(state):
     """The mode `state`'s GirFrameMode parameter asks for, or None when it leaves the choice (-1)."""
@@ -101,7 +135,7 @@ def whyNot(state, mode):
         return None if mode == OWN else "no memory token can order three LDS buffers"
     family = Families.classify(state)
     if mode == OWN:
-        return "GIR cannot order the %s family yet" % family
+        return _whyNotOwn(state, family)
     if family not in LOWERED_FAMILIES:
         return "the GIR frame recorder does not describe the %s family yet" % family
     if tuple(state["ISA"]) not in _LOWERED_ISAS:
@@ -113,14 +147,17 @@ def whyNot(state, mode):
 
 def selectMode(state):
     """The mode of `state`, a settled solution or kernel: the one it asks for, else the first of
-    Lower and Own that it can be written in, else Off. `StinkyTofuGirFrameMode` "off" overrides
-    both, for comparing code."""
-    if forcedMode() == OFF:
+    Lower and Own that it can be written in, else Off. `StinkyTofuGirFrameMode` overrides that for
+    comparing code: "off" for every kernel, and "lower" keeps one on tokens that Lower cannot take
+    but tokens can order."""
+    forced = forcedMode()
+    if forced == OFF:
         return OFF
     requested = requestedMode(state)
     if requested is not None:
         return requested
-    return next((mode for mode in (LOWER, OWN) if whyNot(state, mode) is None), OFF)
+    order = (LOWER, OFF, OWN) if forced == LOWER else (LOWER, OWN)
+    return next((mode for mode in order if whyNot(state, mode) is None), OFF)
 
 
 def girFrameMode(kernel):

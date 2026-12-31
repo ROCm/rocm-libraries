@@ -407,24 +407,25 @@ _SWAPS[2] = Recorder.ActionRecord(Recorder.NOTE, buffers=(LDS_TOKEN,))
 def test_a_legacy_kernel_gir_owns_strips_only_the_barriers_between_gir_s_first_and_last_action():
     """GIR's frame contract describes a legacy kernel's LDS accesses only from GIR's first action
     on, so a barrier before that action stays, as do one after the last action, a cluster-scope
-    barrier and a scaffold-owned sync. An instruction that only notes its buffers is no action."""
+    barrier, the local barrier of a cluster handshake and a scaffold-owned sync. An instruction that only notes its buffers is no action."""
     use_isa("gfx1250", 32)
     tileStart, inLoop, escape, tail = (SBarrier(comment=comment) for comment in
                                        ("tile start", "loop", "escape", "tail loop"))
     cluster = SBarrier(True, True, True, "cluster wait")
+    handshake = _seq(SBarrier(comment="handshake"), SBarrier(True, False, True, "cluster signal"))
     owned = Module(SCAFFOLD_OWNED_SYNC)
     owned.add(escape)
     root = Module("kernelBody")
     root.add(_girAction(2))
     root.add(tileStart)
-    root.add(_seq(_girAction(0), inLoop, owned, cluster, _girAction(1)))
+    root.add(_seq(_girAction(0), inLoop, owned, _seq(cluster), handshake, _girAction(1)))
     root.add(tail)
     root.add(_girAction(2))
 
     assert cluster.clusterScope and not inLoop.clusterScope
     assert stripGirFencedBarriers(root, _SWAPS) == 1
     assert [barrier.comment for barrier in _barriers(root)] \
-        == ["tile start", "escape", "cluster wait", "tail loop"]
+        == ["tile start", "escape", "cluster wait", "handshake", "cluster signal", "tail loop"]
 
 
 def test_the_pass_preserves_pgr1_tdm_synchronization():

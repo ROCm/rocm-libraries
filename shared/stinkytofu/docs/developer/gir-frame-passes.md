@@ -136,12 +136,14 @@ TensileLite's solution parameter `GirFrameMode` asks for one of them. Left at
 -1, it picks the first that fits (`selectMode` in
 `Components/GirFrame/Mode.py`): Lower for a two-buffer kernel whose LDS
 accesses the GIR frame recorder describes (the families `Mode.LOWERED_FAMILIES`
-lists, less the kernels `Mode.whyNot` refuses), Own for a UseLoopModel kernel
-and for one with three LDS buffers (`tdm3`), and Off for the others.
+lists, less the kernels `Mode.whyNot` refuses), Own for a UseLoopModel kernel,
+for one with three LDS buffers (`tdm3`) and for PrefetchAcrossPersistent in a
+spatial cluster, whose fill of the next tile carries the token of a buffer it
+does not write, and Off for the others.
 `Mode.whyNot` says which modes a kernel can have, and a solution that asks for
 another is rejected with that reason. The `StinkyTofuGirFrameMode` global
 overrides the choice for comparing code: it forces Off, or keeps every kernel
-it can on tokens. The contract of a kernel written without the loop model is
+that tokens can order on tokens. The contract of a kernel written without the loop model is
 derived from the LDS-address swaps the recorder marked; see [Contracts from the
 TensileLite
 recorder](gir-frame-contract.md#28-contracts-from-the-tensilelite-recorder).

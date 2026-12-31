@@ -261,3 +261,54 @@ def test_an_owned_tdm3_kernel_keeps_a_fill_in_flight_through_its_main_loop(probl
     entry = src.index("\nlabel_openLoopL:")
     assert "s_wait_tensorcnt 0" not in src[entry:src.index("s_barrier_signal", entry)]
     assert "s_wait_tensorcnt 0" in src[src.index("\nlabel_toPGR1:"):]
+
+
+def _emitOwned(entries):
+    """`(name, source, kernel)` of every kernel of `entries` that GIR orders."""
+    owned = []
+    for entry in entries:
+        for base, src, err, kernel in emit_kernels_from_config(
+                entry.config, limit=entry.limit, arch="gfx1250", canonical=False,
+                problem_index=entry.problem, with_kernels=True):
+            assert err == 0, base
+            if Mode.ownsLegacyLds(kernel):
+                owned.append((base, src, kernel))
+    return owned
+
+
+@pytest.fixture(scope="module")
+def ownedPap():
+    kernels = _emitOwned(corpus.OWNED_PAP)
+    assert {(Families.classify(kernel), kernel["PrefetchGlobalRead"]) for _, _, kernel in kernels} \
+        == {(Families.TDM2_PAP, 1), (Families.TDM2_PAP, 2), (Families.TDM2_EPS, 1)}
+    return kernels
+
+
+def test_an_owned_pap_kernel_orders_the_first_fill_on_both_paths_into_the_tile(ownedPap):
+    # The tile before may have issued the first fill, in which case this one branches past its own.
+    # The wait and the fence ahead of the first read must therefore lie behind the join.
+    for base, src, _ in ownedPap:
+        assert "s_cbranch_scc1 label_SK_PrefetchPrimed" in src, base
+        joined = src.index("\nlabel_SK_PrefetchPrimedMerge:")
+        ahead = src[joined:src.index("\nds_load", joined)]
+        assert "GIR fence (RAW)" in ahead, base
+        assert "s_wait_tensorcnt" in ahead[:ahead.index("GIR fence (RAW)")], base
+
+
+def test_an_owned_cluster_pap_kernel_drains_its_waves_before_it_signals_the_cluster(ownedPap):
+    # The signal lets a peer workgroup write this one's LDS, and wave 0 posts it for all: they must
+    # have met after their reads.
+    for base, src, kernel in ownedPap:
+        assert kernel["ClusterBarrier"], base
+        end = src.index("\nlabel_PersistentMC_SkipPapSignal")
+        handshake = src[src.rindex("s_cbranch_scc1 label_PersistentSkipPrefetch", 0, end):end]
+        order = re.findall(r"^s_(?:wait_dscnt 0|barrier_(?:signal|wait) -\d)", handshake, re.M)
+        assert order == ["s_wait_dscnt 0", "s_barrier_signal -1", "s_barrier_wait -1",
+                         "s_barrier_signal -3"], base
+
+
+def test_a_forced_lower_keeps_on_tokens_what_tokens_can_order():
+    digests = [corpus.digestManifest(corpus.OWNED_PAP[:1], tokens=False, overrides=_mode(mode))
+               for mode in ("off", "lower")]
+    assert corpus.modeChanges(*digests) == {("off", "off"): len(digests[0]["kernels"])}
+    assert corpus.compareDigests(*digests, asmOnly=True) == []

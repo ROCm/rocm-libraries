@@ -516,7 +516,8 @@ globalParameters["StinkyTofuMemTokenDumpDir"] = ""
 
 # Overrides the GIR frame mode (the solution parameter GirFrameMode, Components/GirFrame/Mode.py) of
 # every kernel, for comparing code only. "off" has StinkyTofu read no GIR frame contract, "lower" lets
-# it derive the memory tokens from the contract where it can; both take the third LDS buffer from a
+# it derive the memory tokens from the contract where it can and keeps the writer's tokens where they
+# can order the kernel; both take the third LDS buffer from a
 # kernel written without the loop model. "off" also leaves a UseLoopModel kernel without the LDS
 # barriers its writer leaves to GIR, so it races on hardware: do not run it (Mode.warnForcedLoopModel).
 globalParameters["StinkyTofuGirFrameMode"] = ""

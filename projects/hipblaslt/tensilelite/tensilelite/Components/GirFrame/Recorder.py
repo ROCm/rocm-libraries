@@ -55,7 +55,7 @@ cursor. They are kept; the plain cursor is a fill candidate for this reason.
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from .. import TDMSplit as _tdm_split
 from ..DecouplePGR import (DCP_THICK_GATE_TOKENS, dcpLdsSide, decoupledSingleBuffered,
@@ -162,6 +162,8 @@ class LdsTokenState:
     dcpTokenGate: bool = False
     readIdx: int = 0
     tensorIdx: int = 0
+    # The buffer a TDM fill writes where `tensorIdx` names another (`tensorTagged`).
+    fillIdx: Optional[int] = None
     writeIdx: int = 0
     directToLdsIdx: int = 0
     # Under the DCP token gate, the read and tensor cursors of each side.
@@ -513,19 +515,20 @@ class LdsCursor:
         self.states.ldsTokens.lockReadSwap = True
 
     @contextmanager
-    def tensorTagged(self, token):
+    def tensorTagged(self, token, buffer):
         """Tag the tensor loads issued inside the block with `token`, then restore the cursor.
 
         A PAP prefetch group writes the bank its own token names, not the one the tensor cursor
-        holds, and the cursor is the same afterwards.
+        holds, and the cursor is the same afterwards. `buffer` is the bank the group does write,
+        which StinkyTofu is told: a spatial cluster's `token` names another.
         """
         t = self.states.ldsTokens
-        previous = t.tensorIdx
-        t.tensorIdx = token
+        previous = t.tensorIdx, t.fillIdx
+        t.tensorIdx, t.fillIdx = token, buffer
         try:
             yield
         finally:
-            t.tensorIdx = previous
+            t.tensorIdx, t.fillIdx = previous
 
     def resetForTailLoop(self):
         """Point every cursor at buffer 0 before tail-loop codegen."""
@@ -689,10 +692,12 @@ class GirFrameRecorder:
         # not rotate: two of its writes never conflict across waves, while a read of it still may.
         crossAgent = kernel["NumThreads"] // kernel["WavefrontSize"] > 1 \
             and (rotating or role not in (WRITE, FILL))
+        fillIdx = self.states.ldsTokens.fillIdx
+        slots = (fillIdx,) if rotating and role == FILL and fillIdx is not None else tokens
         accesses = tuple({"is_write": role in (WRITE, FILL), "operand": OPERANDS.index(member),
                           "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
-                          "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}
-                         for member in members for token in tokens)
+                          "absolute": self.storages.slotOf(int(slot)), "cross_agent": crossAgent}
+                         for member in members for slot in slots)
         action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating,
                                               storage=storage.kind, ahead=ahead,
                                               buffers=tuple(int(t) for t in tokens) or None))

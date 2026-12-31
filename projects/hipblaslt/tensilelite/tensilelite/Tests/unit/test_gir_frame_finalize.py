@@ -869,6 +869,19 @@ def test_a_workgroup_barrier_left_between_gir_s_actions_refuses_the_hand_over():
     assert all(inst.getMemToken() is None for inst in insts)
 
 
+def test_the_barrier_of_a_cluster_handshake_stays_where_gir_places_the_fences():
+    """Every wave has to finish its reads before one of them signals the cluster."""
+    use_isa("gfx1250", 32)
+    drain = SBarrier(comment="handshake")
+    handshake = _module("handshake", drain, SBarrier(True, False, True, "cluster signal"))
+    alone = _module("other", SBarrier(comment="planner barrier"))
+    handshakes = Finalize.clusterHandshakeBarriers(_module("body", alone, handshake))
+    assert list(handshakes) == [id(drain)]
+    frame, insts = _withLoopBarrier(drain)
+    Finalize.handOver(frame, handshakes)
+    assert all(inst.getMemToken() is None for inst in insts)
+
+
 def _fencing(rec):
     """A writer that keeps its barriers, with an action log that can name more."""
     log = Recorder.ActionLog()

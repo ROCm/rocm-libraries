@@ -4,7 +4,8 @@
 # without TDM, PGR1 with the StreamK tile loop, three LDS buffers with MX scales, at
 # PrefetchLocalRead 2, and with LocalSplitU 2 on four and on two waves, ExpandPointerSwap with the
 # StreamK tile loop, PrefetchAcrossPersistent at PrefetchLocalRead 0 with PrefetchGL2, a sparse
-# operand without TDM, and one LDS buffer. One problem each, a bf16 TN GEMM (MXF8 for the three LDS
+# operand without TDM, one LDS buffer, and ExpandPointerSwap with PrefetchAcrossPersistent in a
+# spatial cluster. One problem each, a bf16 TN GEMM (MXF8 for the three LDS
 # buffers with MX scales, fp16 for the sparse operand) with the production defaults otherwise (TDM
 # on A and B, four waves, ScheduleIterAlg 4).
 # Read by legacy_gir_corpus.py.
@@ -431,3 +432,33 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [512, 512, 1, 512]
+
+  # tdm2_eps with PrefetchAcrossPersistent in a spatial cluster: a cluster handshake lies ahead of the
+  # next tile's fill, behind the second loop copy.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [1]
+        - ExpandPointerSwap: [True]
+        - StaggerU: [0]
+        - TileProcessingStrategy: ["DataParallel"]
+        - WorkAssignment: ["StaticGrid"]
+        - ClusterDim: [[2, 2]]
+        - PrefetchAcrossPersistent: [1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]

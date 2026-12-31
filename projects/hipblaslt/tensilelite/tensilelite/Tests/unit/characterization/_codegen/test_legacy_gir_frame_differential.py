@@ -22,7 +22,7 @@ import warnings
 import pytest
 
 from config_harness import emit_kernels_from_config
-from legacy_gir_corpus import CORPUS_CONFIG, MANIFEST, entryName
+from legacy_gir_corpus import CORPUS_CONFIG, MANIFEST, OWNED_PAP, entryName
 from tensilelite.Components.GirFrame import Families
 from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 
@@ -30,7 +30,7 @@ pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
             if any(family in (Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM3)
-                   for family, _ in entry.expect)]
+                   for family, _ in entry.expect)] + list(OWNED_PAP)
 
 
 def _emit(config, problem, limit, directory):

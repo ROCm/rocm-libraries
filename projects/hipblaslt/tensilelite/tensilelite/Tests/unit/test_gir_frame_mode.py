@@ -21,6 +21,11 @@ TDM3 = {"UseLoopModel": False, "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_Stink
         "ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0}}
 TDM2_PGR2 = dict(TDM3, NumLdsBlk=2)
 FUSED_A2A = dict(TDM3["ProblemType"], FusedA2A="A2AGemm")
+#: PrefetchAcrossPersistent, and the same in a spatial cluster, where the fill of the next tile
+#: carries the token of a buffer it does not write.
+PAP = dict(TDM2_PGR2, PrefetchAcrossPersistent=True, TileProcessingStrategy="DataParallel",
+           WorkAssignment="StaticGrid", ClusterDim=[1, 1])
+CLUSTER_PAP = dict(PAP, ClusterDim=[2, 1])
 
 
 #: Why a kernel of a recorded family keeps its writer's tokens: the recorder was not tried on it.
@@ -72,15 +77,32 @@ def test_a_family_the_recorder_does_not_describe_yet_keeps_its_writer_s_tokens()
 @pytest.mark.parametrize("overrides, mode", [
     ({}, Mode.LOWER),
     # The fill of the next tile carries the token of a buffer it does not write.
+    ({"ClusterDim": [2, 1]}, Mode.OWN),
     ({"HalfPLR": True}, Mode.OFF),
-    ({"ClusterDim": [2, 1]}, Mode.OFF),
     # It lies behind the region StinkyTofu analyses.
     ({"ReuseAcrossPersistent": 1}, Mode.OFF),
 ])
 def test_a_prefetch_across_persistent_whose_token_names_its_buffer_is_lowered(overrides, mode):
-    kernel = dict(TDM2_PGR2, PrefetchAcrossPersistent=True, TileProcessingStrategy="DataParallel",
-                  WorkAssignment="StaticGrid", ClusterDim=[1, 1])
-    assert Mode.girFrameMode(dict(kernel, **overrides)) == mode
+    assert Mode.girFrameMode(dict(PAP, **overrides)) == mode
+
+
+@pytest.mark.parametrize("overrides, mode", [
+    ({"PrefetchGlobalRead": 1}, Mode.OWN),
+    ({"PrefetchGlobalRead": 1, "ExpandPointerSwap": True}, Mode.OWN),
+    ({"ExpandPointerSwap": True}, Mode.OFF),
+    ({"HalfPLR": True}, Mode.OFF),
+    ({"ReuseAcrossPersistent": 1}, Mode.OFF),
+    ({"WaveSplitK": True}, Mode.OFF),
+    ({"ProblemType": FUSED_A2A}, Mode.OFF),
+    # Own waits for hardware to check it on.
+    ({"ISA": (12, 5, 1)}, Mode.OFF),
+    ({"_ScheduleIterAlg": 3}, Mode.OFF),
+])
+def test_gir_orders_the_cluster_prefetch_it_can(overrides, mode):
+    kernel = dict(CLUSTER_PAP, **overrides)
+    assert Mode.girFrameMode(kernel) == mode
+    assert Mode.ownsLegacyLds(kernel) == (mode == Mode.OWN)
+    assert (Mode.whyNot(kernel, Mode.OWN) is None) == (mode == Mode.OWN)
 
 
 @pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [
@@ -92,6 +114,7 @@ def test_a_kernel_no_contract_describes_yet_keeps_its_writer_s_tokens(overrides)
 
 @pytest.mark.parametrize("kernel, mode", [
     (TDM2_PGR2, Mode.OFF), (TDM2_PGR2, Mode.LOWER), (TDM3, Mode.OWN), (LOOP_MODEL, Mode.OWN),
+    (PAP, Mode.OWN), (CLUSTER_PAP, Mode.OFF),
     (LEGACY, Mode.OFF),
 ])
 def test_a_solution_gets_the_mode_it_asks_for(kernel, mode):
@@ -104,6 +127,10 @@ def test_a_solution_gets_the_mode_it_asks_for(kernel, mode):
     (LOOP_MODEL, Mode.OFF, "loop-model writer"), (LOOP_MODEL, Mode.LOWER, "loop-model writer"),
     (TDM3, Mode.OFF, "three LDS buffers"), (TDM3, Mode.LOWER, "three LDS buffers"),
     (TDM2_PGR2, Mode.OWN, "tdm2_pgr2"),
+    (dict(TDM2_PGR2, ExpandPointerSwap=True), Mode.OWN, "tdm2_eps"),
+    (CLUSTER_PAP, Mode.LOWER, "token"), (dict(CLUSTER_PAP, ISA=(12, 5, 1)), Mode.OWN, "ISA"),
+    (dict(CLUSTER_PAP, HalfPLR=True), Mode.OWN, "HalfPLR"),
+    (dict(CLUSTER_PAP, ReuseAcrossPersistent=1), Mode.OWN, "ReuseAcrossPersistent"),
     (dict(TDM2_PGR2, PrefetchGlobalReadA=1), Mode.LOWER, "dcp"),
     (dict(TDM2_PGR2, PrefetchAcrossPersistent=True, HalfPLR=True), Mode.LOWER, "token"),
     (dict(TDM2_PGR2, _ScheduleIterAlg=3), Mode.LOWER, "O3"),
@@ -183,6 +210,8 @@ def test_a_forced_lower_leaves_what_it_cannot_lower(monkeypatch, value):
     _force(monkeypatch, value)
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
     assert Mode.girFrameMode(LEGACY) == Mode.OFF
+    # Tokens can order it, but they cannot order a kernel the loop-model writer wrote.
+    assert Mode.girFrameMode(CLUSTER_PAP) == Mode.OFF
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
     assert not Mode.keepsLegacyTripleBuffer(TDM3)
 

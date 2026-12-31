@@ -65,7 +65,7 @@ CORPUS_CONFIG = os.path.join(_DESIGNED, "legacy_gir_corpus.yaml")
 
 Entry = collections.namedtuple("Entry", "config problem limit expect overrides", defaults=(None,))
 
-_NONE, _SK = Families.NOT_PERSISTENT, Families.STREAM_K
+_NONE, _SK, _DP = Families.NOT_PERSISTENT, Families.STREAM_K, Families.DATA_PARALLEL
 
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
 #: global overrides it emits with)`, one problem of `CORPUS_CONFIG` each: the production shape,
@@ -84,6 +84,18 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 8, 1, {(Families.TDM3, _NONE)}),
     Entry(CORPUS_CONFIG, 9, 1, {(Families.TDM3, _NONE)}),
     Entry(CORPUS_CONFIG, 10, 1, {(Families.TDM3, _NONE)}),
+)
+
+#: The kernels with two LDS buffers that GIR orders, since a fill of theirs carries the token of a
+#: buffer it does not write: PrefetchAcrossPersistent with a cluster handshake ahead of that fill,
+#: at PGR1, at both levels, and with ExpandPointerSwap.
+OWNED_PAP = (
+    Entry(os.path.join(_DESIGNED, "streamk_pap_cluster_multicast.yaml"), 0, 4,
+          {(Families.TDM2_PAP, _DP)}),
+    Entry("tensilelite/Tests/common/streamk/gfx1250/"
+          "data_parallel_static_mxf8_pap_cluster_multicast_ext.yaml", 0, 8,
+          {(Families.TDM2_PAP, _DP)}),
+    Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_EPS, _DP)}),
 )
 
 
