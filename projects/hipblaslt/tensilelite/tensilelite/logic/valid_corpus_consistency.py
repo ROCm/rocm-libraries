@@ -396,6 +396,64 @@ def find_rocroller_macrotile_violations(
     return violations
 
 
+def find_missing_fast_accum_variants(
+    files: Sequence[Path], logic_root: Path
+) -> List[str]:
+    """A gfx1250 Default logic file whose A and B are both 8-bit float needs a
+    ``_WHPFN`` and a ``_WHPDS`` file next to it (see ``WmmaHighPrecisionVariants``).
+    Without them a FAST_ACCUM 0 request can find no kernel, which shows up only
+    at run time. ``utilities/seed_fast_accum_logic.py`` creates both.
+
+    A variant file without its Default file is reported too. The solutions of the
+    files may differ, since each variant is tuned on its own."""
+    from ..Common.DataType import DataType
+    from ..WmmaHighPrecisionVariants import HIGH_PRECISION_VARIANTS, hasVariants, placeholderSuffix
+
+    violations: List[str] = []
+    for yaml_path in files:
+        tag = re.search(r"_WHP[A-Z]+$", yaml_path.stem)
+        if tag:
+            default = yaml_path.with_name(yaml_path.stem[: tag.start()] + yaml_path.suffix)
+            if not default.is_file():
+                try:
+                    where = yaml_path.relative_to(logic_root)
+                except ValueError:
+                    where = yaml_path
+                violations.append(f"FAST_ACCUM 0 logic without its Default file: {where} needs {default.name}")
+            continue
+        try:
+            arch = load_logic_gfx_arch(yaml_path)
+            if arch != GFX1250:
+                continue
+            raw = load_logic_problem_type(yaml_path) or {}
+        except (OSError, RuntimeError):
+            continue
+        types = [raw.get(f"DataType{tc}", raw.get("DataType")) for tc in ("A", "B")]
+        if None in types:
+            continue
+        problem_type = {
+            "DataTypeA": DataType(types[0]),
+            "DataTypeB": DataType(types[1]),
+            "Sparse": raw.get("Sparse", 0),
+        }
+        if not hasVariants(problem_type, arch):
+            continue
+        names = [
+            f"{yaml_path.stem}{placeholderSuffix(v)}{yaml_path.suffix}" for v in HIGH_PRECISION_VARIANTS
+        ]
+        missing = [name for name in names if not yaml_path.with_name(name).is_file()]
+        if missing:
+            try:
+                where = yaml_path.relative_to(logic_root)
+            except ValueError:
+                where = yaml_path
+            violations.append(
+                f"Missing FAST_ACCUM 0 logic: {where} needs {', '.join(missing)} next to it; "
+                "create them with utilities/seed_fast_accum_logic.py"
+            )
+    return violations
+
+
 def check_corpus_invariants(
     logic_root: Path,
     files: Optional[Sequence[Path]] = None,
@@ -427,6 +485,7 @@ def check_corpus_invariants(
         find_sibling_device_names_violations(files, resolved_root)
         + find_range_sibling_violations(files, resolved_root)
         + find_rocroller_macrotile_violations(files, resolved_root)
+        + find_missing_fast_accum_variants(files, resolved_root)
     )
 
 
