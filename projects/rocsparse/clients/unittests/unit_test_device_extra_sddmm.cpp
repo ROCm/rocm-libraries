@@ -71,6 +71,10 @@ namespace
         // Only check the dense algorithm entry points that run before any
         // rocBLAS call instead of computing.
         bool dense_checks = false;
+        // Upload NaN as the initial values of C (padding excluded).
+        bool nan_C = false;
+        // Put NaN in the first column of A and infinity in the first row of B.
+        bool nonfinite_AB = false;
     };
 
     std::string describe(const SddmmCase& c)
@@ -78,10 +82,14 @@ namespace
         return "fmt=" + std::to_string(static_cast<int>(c.fmt))
                + " opA=" + std::to_string(static_cast<int>(c.opA))
                + " opB=" + std::to_string(static_cast<int>(c.opB))
-               + " order_A=" + std::to_string(static_cast<int>(c.order_A)) + " order_B="
-               + std::to_string(static_cast<int>(c.order_B)) + " m=" + std::to_string(c.m)
-               + " n=" + std::to_string(c.n) + " k=" + std::to_string(c.k) + " device="
-               + std::to_string(c.device) + " base=" + std::to_string(static_cast<int>(c.base));
+               + " order_A=" + std::to_string(static_cast<int>(c.order_A))
+               + " order_B=" + std::to_string(static_cast<int>(c.order_B))
+               + " m=" + std::to_string(c.m) + " n=" + std::to_string(c.n)
+               + " k=" + std::to_string(c.k) + " device=" + std::to_string(c.device)
+               + " base=" + std::to_string(static_cast<int>(c.base)) + " alpha=("
+               + std::to_string(c.alpha.real()) + "," + std::to_string(c.alpha.imag()) + ") beta=("
+               + std::to_string(c.beta.real()) + "," + std::to_string(c.beta.imag()) + ") nan_C="
+               + std::to_string(c.nan_C) + " nonfinite_AB=" + std::to_string(c.nonfinite_AB);
     }
 
     // One stored entry of C in the order of the device value array.
@@ -145,9 +153,10 @@ namespace
     template <typename T, typename I, typename J>
     void run_sddmm(rocsparse_handle handle, const SddmmCase& c)
     {
-        SCOPED_TRACE(describe(c));
         const rocsparse_datatype dt = rocsparse_ut::dt_of<T>();
-        Rng                      rng(c.seed * 31 + static_cast<uint64_t>(c.m * 7 + c.n * 3 + c.k));
+        SCOPED_TRACE(describe(c) + " datatype=" + std::to_string(static_cast<int>(dt)) + " I="
+                     + std::to_string(sizeof(I) * 8) + " J=" + std::to_string(sizeof(J) * 8));
+        Rng rng(c.seed * 31 + static_cast<uint64_t>(c.m * 7 + c.n * 3 + c.k));
 
         // Pattern and initial values of C.
         Csr P = c.empty_C ? csr_with_row_lengths<T>(
@@ -206,20 +215,28 @@ namespace
         }
 
         // Dense operands.
-        const Dense   A_logical = random_dense<T>(c.m, c.k, rng);
-        const Dense   B_logical = random_dense<T>(c.k, c.n, rng);
-        const Dense   A_stored  = apply_op(A_logical, c.opA);
-        const Dense   B_stored  = apply_op(B_logical, c.opB);
-        const int64_t ldA       = min_ld(A_stored, c.order_A) + c.ld_pad;
-        const int64_t ldB       = min_ld(B_stored, c.order_B) + c.ld_pad;
-        DevBuf<T>     dA        = up_raw<T>(store_dense<T>(A_stored, c.order_A, ldA));
-        DevBuf<T>     dB        = up_raw<T>(store_dense<T>(B_stored, c.order_B, ldB));
+        Dense A_logical = random_dense<T>(c.m, c.k, rng);
+        Dense B_logical = random_dense<T>(c.k, c.n, rng);
+        if(c.nonfinite_AB)
+        {
+            for(int64_t i = 0; i < A_logical.rows; ++i)
+                A_logical.v[static_cast<size_t>(i * A_logical.cols)] = cplx(std::nan(""), 0.0);
+            for(int64_t j = 0; j < B_logical.cols; ++j)
+                B_logical.v[static_cast<size_t>(j)] = cplx(INFINITY, 0.0);
+        }
+        const Dense   A_stored = apply_op(A_logical, c.opA);
+        const Dense   B_stored = apply_op(B_logical, c.opB);
+        const int64_t ldA      = min_ld(A_stored, c.order_A) + c.ld_pad;
+        const int64_t ldB      = min_ld(B_stored, c.order_B) + c.ld_pad;
+        DevBuf<T>     dA       = up_raw<T>(store_dense<T>(A_stored, c.order_A, ldA));
+        DevBuf<T>     dB       = up_raw<T>(store_dense<T>(B_stored, c.order_B, ldB));
         ASSERT_TRUE(dA.ptr && dB.ptr);
 
         // Sparse C.
         std::vector<cplx> init_vals(entries.size());
         for(size_t i = 0; i < entries.size(); ++i)
-            init_vals[i] = entries[i].val;
+            init_vals[i] = (c.nan_C && entries[i].row >= 0) ? cplx(std::nan(""), std::nan(""))
+                                                            : entries[i].val;
         DevBuf<T> dval = up_val<T>(init_vals);
         ASSERT_TRUE(dval.ptr);
 
@@ -402,14 +419,22 @@ namespace
         for(size_t i = 0; i < entries.size(); ++i)
         {
             const Entry& e = entries[i];
-            want[i]        = (e.row < 0)
-                                 ? e.val
-                                 : to_c<T>(alpha.h) * prod.at(e.row, e.col) + to_c<T>(beta.h) * e.val;
+            if(e.row < 0)
+                want[i] = e.val;
+            else if(to_c<T>(alpha.h) == cplx(0.0, 0.0))
+                want[i] = to_c<T>(beta.h) * e.val;
+            else if(to_c<T>(beta.h) == cplx(0.0, 0.0))
+                want[i] = to_c<T>(alpha.h) * prod.at(e.row, e.col);
+            else
+                want[i] = to_c<T>(alpha.h) * prod.at(e.row, e.col) + to_c<T>(beta.h) * e.val;
         }
         expect_vec_equal<T>(dval.host(), want, "C val");
-        // The dense inputs are not modified.
-        expect_dense_equal<T>(dA.host(), A_stored, c.order_A, ldA, "A");
-        expect_dense_equal<T>(dB.host(), B_stored, c.order_B, ldB, "B");
+        // The dense inputs are not modified. close() rejects non-finite values.
+        if(!c.nonfinite_AB)
+        {
+            expect_dense_equal<T>(dA.host(), A_stored, c.order_A, ldA, "A");
+            expect_dense_equal<T>(dB.host(), B_stored, c.order_B, ldB, "B");
+        }
     }
 
     template <typename T, typename I, typename J>
@@ -511,6 +536,75 @@ TEST_F(ExtraSddmm, scalars_and_empty_pattern)
         if(HasFatalFailure())
             return;
     }
+}
+
+// With beta == 0, C is overwritten without being read, so NaN in C must not
+// propagate into the result.
+TEST_F(ExtraSddmm, beta_zero_ignores_nan_in_C)
+{
+    uint64_t seed = 1000;
+    for(SddmmFmt f : all_fmts)
+        for(bool device : {false, true})
+            for(const cplx& a : {cplx(2.0, 0.0), cplx(0.0, 0.0)})
+            {
+                SddmmCase c;
+                c.fmt    = f;
+                c.device = device;
+                c.alpha  = a;
+                c.beta   = cplx(0.0, 0.0);
+                c.nan_C  = true;
+                c.seed   = seed++;
+                run_sddmm<float, int32_t, int32_t>(handle, c);
+                if(HasFatalFailure())
+                    return;
+                c.seed = seed++;
+                run_sddmm<rocsparse_double_complex, int64_t, int64_t>(handle, c);
+                if(HasFatalFailure())
+                    return;
+            }
+}
+
+// With alpha == 0, NaN or infinity in A and B must not reach C.
+TEST_F(ExtraSddmm, alpha_zero_ignores_nonfinite_A_and_B)
+{
+    uint64_t seed = 1200;
+    for(SddmmFmt f : all_fmts)
+        for(bool device : {false, true})
+            for(const cplx& b : {cplx(0.0, 0.0), cplx(0.5, 0.0)})
+            {
+                SddmmCase c;
+                c.fmt          = f;
+                c.device       = device;
+                c.alpha        = cplx(0.0, 0.0);
+                c.beta         = b;
+                c.nonfinite_AB = true;
+                c.seed         = seed++;
+                run_sddmm<float, int32_t, int32_t>(handle, c);
+                if(HasFatalFailure())
+                    return;
+                c.seed = seed++;
+                run_sddmm<rocsparse_double_complex, int64_t, int64_t>(handle, c);
+                if(HasFatalFailure())
+                    return;
+            }
+}
+
+// A beta with a zero real part still scales C.
+TEST_F(ExtraSddmm, imaginary_beta_scales_C)
+{
+    uint64_t seed = 1100;
+    for(SddmmFmt f : all_fmts)
+        for(bool device : {false, true})
+        {
+            SddmmCase c;
+            c.fmt    = f;
+            c.device = device;
+            c.beta   = cplx(0.0, 1.0);
+            c.seed   = seed++;
+            run_sddmm<rocsparse_double_complex, int64_t, int64_t>(handle, c);
+            if(HasFatalFailure())
+                return;
+        }
 }
 
 TEST_F(ExtraSddmm, dense_algorithm_without_blas)
@@ -631,7 +725,8 @@ TEST_F(ExtraSddmm, argument_errors)
     EXPECT_EQ(buffer_size.set<LAST>(nullptr)(), rocsparse_status_invalid_pointer);
 
     // Compute type different from the type of the operands, invalid algorithm.
-    EXPECT_EQ(sddmm.set<COMPUTE_TYPE>(rocsparse_datatype_f64_r)(), rocsparse_status_invalid_value);
+    EXPECT_EQ(sddmm.set<COMPUTE_TYPE>(rocsparse_datatype_f64_r)(),
+              rocsparse_status_not_implemented);
     EXPECT_EQ(sddmm.set<ALGORITHM>(static_cast<rocsparse_sddmm_alg>(99))(),
               rocsparse_status_invalid_value);
 }
