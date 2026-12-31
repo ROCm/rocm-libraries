@@ -23,9 +23,8 @@ Target missing ranges:
 All tests are pure-assert (no syrupy snapshots) and CPU-only.
 """
 
-import shutil
-
 import pytest
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -46,7 +45,7 @@ import tensilelite.KernelWriter  # noqa: F401
 def _init_rocisa(version=(9, 4, 2), wave64=True):
     """Initialise rocisa singleton for *version*.  Idempotent."""
     ri = rocisa.rocIsa.getInstance()
-    asmpath = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+    asmpath = cxx_compiler()
     ri.init(version, asmpath)
     ri.setKernel(version, 64 if wave64 else 32)
     return ri

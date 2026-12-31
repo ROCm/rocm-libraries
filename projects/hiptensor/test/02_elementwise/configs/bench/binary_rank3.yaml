@@ -1,0 +1,27 @@
+---
+# Elementwise binary operations of rank 3 with output permutations of every class (identity,
+# stride-1 kept, reversed and general), at a size larger than the L2 cache and one that fits in it
+# (run with cache flushing to measure memory bandwidth).
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+Alphas:
+  - 1.0
+Gammas:
+  - 1.0
+Lengths:
+  - [512, 256, 256]
+  - [128, 64, 64]
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_ADD]
+Permuted Dims:
+  - [0, 1, 2]
+  - [0, 2, 1]
+  - [2, 1, 0]
+  - [1, 2, 0]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...

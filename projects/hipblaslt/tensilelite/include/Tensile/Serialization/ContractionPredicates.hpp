@@ -84,6 +84,7 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::StrideBMultiple>(),
                      Base::template Pair<Predicates::Contraction::TensorBytesLessThan>(),
                      Base::template Pair<Predicates::Contraction::MXScalesPreSwizzled>(),
+                     Base::template Pair<Predicates::Contraction::WmmaHighPrecisionVariantEqual>(),
                      Base::template Pair<Predicates::Contraction::StrideCEqual>(),
                      Base::template Pair<Predicates::Contraction::StrideDEqual>(),
                      Base::template Pair<Predicates::Contraction::LDCEqualsLDD>(),
@@ -148,6 +149,7 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::SwizzleTensorB>(),
                      Base::template Pair<Predicates::Contraction::FusedA2AEqual>(),
                      Base::template Pair<Predicates::Contraction::GemmA2AShape>(),
+                     Base::template Pair<Predicates::Contraction::GemmRSShape>(),
                      Base::template Pair<Predicates::Contraction::A2AGemmShape>(),
                      Base::template Pair<Predicates::Contraction::MXBlockA>(),
                      Base::template Pair<Predicates::Contraction::MXBlockB>(),
@@ -281,6 +283,12 @@ namespace TensileLite
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::TensorBytesLessThan, IO>
             : public AutoMappingTraits<Predicates::Contraction::TensorBytesLessThan, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::WmmaHighPrecisionVariantEqual, IO>
+            : public AutoMappingTraits<Predicates::Contraction::WmmaHighPrecisionVariantEqual, IO>
         {
         };
 
@@ -734,6 +742,12 @@ namespace TensileLite
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::GemmA2AShape, IO>
             : public AutoMappingTraits<Predicates::Contraction::GemmA2AShape, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::GemmRSShape, IO>
+            : public AutoMappingTraits<Predicates::Contraction::GemmRSShape, IO>
         {
         };
 
