@@ -52,6 +52,16 @@ RPP_HOST_DEVICE inline float4 wmax(float4 x, float lo) {
     return make_float4(fmaxf(x.x, lo), fmaxf(x.y, lo), fmaxf(x.z, lo), fmaxf(x.w, lo));
 }
 
+RPP_HOST_DEVICE inline float4 wmin(float4 x, float hi) {
+    return make_float4(fminf(x.x, hi), fminf(x.y, hi), fminf(x.z, hi), fminf(x.w, hi));
+}
+
+// p[i] per lane, i truncated to an index.
+RPP_HOST_DEVICE inline float4 load_at(const float* p, float4 i) {
+    return make_float4(p[static_cast<int>(i.x)], p[static_cast<int>(i.y)], p[static_cast<int>(i.z)],
+                       p[static_cast<int>(i.w)]);
+}
+
 // a where x < t, else b.
 RPP_HOST_DEVICE inline float4 vselect_lt(float4 x, float t, float4 a, float4 b) {
     return make_float4(x.x < t ? a.x : b.x, x.y < t ? a.y : b.y, x.z < t ? a.z : b.z,

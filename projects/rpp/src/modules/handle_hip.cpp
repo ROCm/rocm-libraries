@@ -149,6 +149,9 @@ struct HandleImpl {
     // image kernels; this tracks how many floats it currently holds).
     size_t audioScratchBufferSize = 0;
 
+    // Device copies made by DeviceConstant, keyed by their host table.
+    std::map<const Rpp32f*, Rpp32f*> constants;
+
     // A host handle must not initialize HIP. The GPU-facing Handle constructor
     // initializes ctx explicitly after constructing this backend-neutral state.
     HandleImpl() = default;
@@ -270,6 +273,12 @@ void Handle::rpp_destroy_object_gpu() {
         this->impl->rocfft_initialized = false;
     }
 
+    for (auto it = this->impl->constants.begin(); it != this->impl->constants.end();
+         it = this->impl->constants.erase(it)) {
+        auto status = hipFree(it->second);
+        if (status != hipSuccess) RPP_THROW_HIP_STATUS(status, "hipFree failed for a constant");
+    }
+
     auto& memory = this->GetInitHandle()->mem;
     // A failed HIP release leaves the handle available for another destroy attempt.
     // Never release an allocation twice or discard the remaining allocation state.
@@ -364,6 +373,20 @@ std::size_t Handle::GetMaxComputeUnits() {
 
 RppStatus Handle::EnsureAudioScratchBuffer(size_t requiredFloats) {
     return this->impl->EnsureAudioScratchBuffer(requiredFloats);
+}
+
+const Rpp32f* Handle::DeviceConstant(const Rpp32f* host, size_t count) {
+    const auto found = this->impl->constants.find(host);
+    if (found != this->impl->constants.end()) return found->second;
+    Rpp32f* device = nullptr;
+    const size_t bytes = count * sizeof(Rpp32f);
+    if (hipMalloc(&device, bytes) != hipSuccess) return nullptr;
+    if (hipMemcpy(device, host, bytes, hipMemcpyHostToDevice) != hipSuccess) {
+        (void)hipFree(device);
+        return nullptr;
+    }
+    this->impl->constants.emplace(host, device);
+    return device;
 }
 
 namespace {

@@ -27,11 +27,6 @@ SOFTWARE.
 
 #include "rppdefs.h"
 
-#define FOG_MAX_HEIGHT 1080
-#define FOG_MAX_WIDTH 1920
-#define FOG_MAX_XDIM 1919
-#define FOG_MAX_YDIM 1079
-
 #define SPATTER_MAX_WIDTH 1920
 #define SPATTER_MAX_HEIGHT 1080
 #define SPATTER_MAX_XDIM 1919

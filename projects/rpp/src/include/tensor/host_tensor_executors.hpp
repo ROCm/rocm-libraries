@@ -470,25 +470,11 @@ RppStatus erase_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDe
 
 // -------------------- fog --------------------
 
-RppStatus fog_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                          RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask, Rpp32f* fogIntensityMask,
-                          Rpp32f* intensityFactor, Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
-                          RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus fog_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                          RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask, Rpp32f* fogIntensityMask,
-                          Rpp32f* intensityFactor, Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
-                          RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus fog_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                          RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask, Rpp32f* fogIntensityMask,
-                          Rpp32f* intensityFactor, Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
-                          RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus fog_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                          RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask, Rpp32f* fogIntensityMask,
-                          Rpp32f* intensityFactor, Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
-                          RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus fog_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                          const Rpp32f* masks, const Rpp32f* intensityFactor,
+                          const Rpp32f* grayFactor, Rpp32u seed, RpptROIPtr roiTensorPtrSrc,
+                          RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- rain --------------------
 

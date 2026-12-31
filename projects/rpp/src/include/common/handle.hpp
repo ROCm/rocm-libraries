@@ -127,6 +127,9 @@ struct Handle : rppHandle {
     std::size_t m_MaxMemoryAllocSizeCached = 0;
     std::size_t GetMaxMemoryAllocSize();
     RppStatus EnsureAudioScratchBuffer(size_t requiredFloats);
+    // A device copy of a constant host table, uploaded on first use and kept until the handle is
+    // destroyed; null if it cannot be made.
+    const Rpp32f* DeviceConstant(const Rpp32f* host, size_t count);
 
     // Other
     std::string GetDeviceName();

@@ -27,7 +27,7 @@ SOFTWARE.
  * @brief Position-dependent ops shared by the HOST and HIP spatial drivers.
  *
  * Vignette scales one source by a Gaussian gain and non-linear blend uses it to mix two sources.
- * Gridmask blacks out a rotated grid of squares.
+ * Gridmask blacks out a rotated grid of squares, and fog blends a mask over the image.
  */
 
 #ifndef RPP_DRIVER_SPATIAL_OPS_HPP
@@ -35,6 +35,7 @@ SOFTWARE.
 
 #include "driver/core/kernel_math.hpp"
 #include "driver/core/pixel_traits.hpp"
+#include "driver/core/rng.hpp"
 #if RPP_BACKEND_HIP
 #include "driver/core/hip/vector_math.hpp"
 #endif
@@ -147,6 +148,79 @@ inline GridmaskParams gridmask_params(Rpp32u tileWidth, float ratio, float angle
     return {{std::cos(angle) * inverse, std::sin(angle) * inverse, translate.x * inverse,
              translate.y * inverse, ratio}};
 }
+
+// A single-channel width x height mask under the image. ROI pixel (x, y) takes the mask value
+// nearest to ((x + ox + 0.5) * sx, (y + oy + 0.5) * sy), clamped to the mask.
+struct MaskSampler {
+    const float* data;
+    int width, height;
+    float sx, sy;
+    int ox, oy;
+
+    // The values of the Lanes<V>::kWidth pixels from (x, y).
+    template <typename V>
+    RPP_HOST_DEVICE V at(int x, int y) const {
+        int row = static_cast<int>((y + oy + 0.5f) * sy);
+        row = row < height - 1 ? row : height - 1;
+        const V col = (Lanes<V>::x(x + ox) + 0.5f) * sx;
+        return load_at(data + row * width, wmin(col, width - 1.0f));
+    }
+};
+
+// A random offset per image that keeps a w x h window inside spanW x spanH.
+RPP_HOST_DEVICE inline void random_offset(Rpp32u seed, int b, int w, int h, int spanW, int spanH,
+                                          int& ox, int& oy) {
+    const RngBlock r = philox4x32({{0, 0, 0, 0}}, seed, static_cast<Rpp32u>(b));
+    ox = spanW > w ? static_cast<int>(r.w[0] % static_cast<Rpp32u>(spanW - w + 1)) : 0;
+    oy = spanH > h ? static_cast<int>(r.w[1] % static_cast<Rpp32u>(spanH - h + 1)) : 0;
+}
+
+// Lifts colour pixels towards grey, then blends them towards the fog's intensity mask by its alpha
+// mask plus alphaOffset.
+struct Fog {
+    static constexpr int kGroup = 8;
+    MaskSampler alpha, intensity;
+    float alphaOffset, grey;
+    float scale;  // from the intensity mask's 0-255 units to the working range
+
+    template <typename V, int C, int R>
+    RPP_HOST_DEVICE void operator()(V (&v)[1][C][R], int x, int y) const {
+        static_for<R>([&](auto k) {
+            const int px = x + k * Lanes<V>::kWidth;
+            const V a = wmin(wmax(alpha.template at<V>(px, y) + alphaOffset, 0.0f), 1.0f);
+            const V fog = intensity.template at<V>(px, y) * scale;
+            if constexpr (C == 3) {
+                const V lift =
+                    (v[0][0][k] * 0.299f + v[0][1][k] * 0.587f + v[0][2][k] * 0.114f) * grey;
+                static_for<C>([&](auto c) { v[0][c][k] = v[0][c][k] * (1.0f - grey) + lift; });
+            }
+            static_for<C>([&](auto c) { v[0][c][k] = v[0][c][k] + (fog - v[0][c][k]) * a; });
+        });
+    }
+};
+
+// The masks, alpha then intensity, are stretched over the whole image; each image takes them at a
+// random offset of up to the image size less its ROI.
+struct FogParams {
+    static constexpr int kMaskW = 1920, kMaskH = 1080;
+    const float* masks;
+    const float* intensity;  // per image
+    const float* grey;       // per image
+    Rpp32u seed;
+    int imageW, imageH;
+    float scale;
+
+    RPP_HOST_DEVICE Fog operator()(int b, int w, int h) const {
+        int ox, oy;
+        random_offset(seed, b, w, h, imageW, imageH, ox, oy);
+        const float sx = static_cast<float>(kMaskW) / imageW;
+        const float sy = static_cast<float>(kMaskH) / imageH;
+        const MaskSampler alpha{masks, kMaskW, kMaskH, sx, sy, ox, oy};
+        MaskSampler fog = alpha;
+        fog.data += kMaskW * kMaskH;
+        return {alpha, fog, intensity[b], grey[b], scale};
+    }
+};
 
 }  // namespace rpp
 

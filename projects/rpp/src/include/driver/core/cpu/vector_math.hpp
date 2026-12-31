@@ -95,6 +95,10 @@ inline vfloat8 wmax(vfloat8 a, float b) {
 inline vfloat8 wfloor(vfloat8 x) {
     return {_mm256_floor_ps(x.v)};
 }
+// p[i] per lane, i truncated to an index.
+inline vfloat8 load_at(const float* p, vfloat8 i) {
+    return {_mm256_i32gather_ps(p, _mm256_cvttps_epi32(i.v), 4)};
+}
 inline vfloat8 wabs(vfloat8 x) {
     return {_mm256_andnot_ps(_mm256_set1_ps(-0.0f), x.v)};
 }

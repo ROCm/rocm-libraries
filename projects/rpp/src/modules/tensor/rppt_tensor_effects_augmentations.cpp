@@ -27,7 +27,6 @@ SOFTWARE.
 #include <random>
 #include <type_traits>
 
-#include "api_helpers.hpp"
 #include "dispatch/dispatch.hpp"
 #include "fog_mask.hpp"
 #include "host_tensor_executors.hpp"
@@ -509,90 +508,23 @@ RppStatus rppt_fog(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr, Rpp
                    RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::FogSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::FogSpec>(views, handle.GetBatchSize(), intensityFactor, grayFactor));
     return rpp::dispatch_dtypes<rpp::FogSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
-
-        // Descriptors for the original fog masks and for the masks resized to the batch's
-        // max size; the alpha and intensity masks are resized together as a batch of 2.
-        RpptDesc fogMaskSrcDesc;
-        RpptDescPtr fogMaskSrcDescPtr = &fogMaskSrcDesc;
-        set_fog_mask_descriptor(fogMaskSrcDescPtr, 2, FOG_MAX_HEIGHT, FOG_MAX_WIDTH, 1);
-        RpptDesc fogMaskDstDesc;
-        RpptDescPtr fogMaskDstDescPtr = &fogMaskDstDesc;
-        set_fog_mask_descriptor(fogMaskDstDescPtr, 2, srcDescPtr->h, srcDescPtr->w, 1);
-        RpptInterpolationType interpolationType = RpptInterpolationType::NEAREST_NEIGHBOR;
-
+        const Rpp32u seed = std::random_device{}();
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RpptImagePatchPtr internalDstImgSizes = reinterpret_cast<RpptImagePatch*>(
-                    handle.GetInitHandle()->mem.mcpu.scratchBufferHost);
-                RpptROI* internalRoiTensorPtrSrc =
-                    reinterpret_cast<RpptROI*>(internalDstImgSizes + 2);
-                for (Rpp32s i = 0; i < 2; i++) {
-                    internalDstImgSizes[i] = {srcDescPtr->w, srcDescPtr->h};
-                    internalRoiTensorPtrSrc[i].xywhROI = {{0, 0}, 1920, 1080};
-                }
-                Rpp32f* resizedFogAlphaMaskPtr =
-                    reinterpret_cast<Rpp32f*>(internalRoiTensorPtrSrc + 2);
-                Rpp32f* resizedFogIntensityMaskPtr =
-                    resizedFogAlphaMaskPtr + (srcDescPtr->h * srcDescPtr->w);
-                const size_t batchSize = handle.GetBatchSize();
-                handle.SetBatchSize(2);
-                const RppStatus resizeStatus = rppt_resize(
-                    &fogMask_1920_1080[0], fogMaskSrcDescPtr, resizedFogAlphaMaskPtr,
-                    fogMaskDstDescPtr, internalDstImgSizes, interpolationType,
-                    internalRoiTensorPtrSrc, RpptRoiType::XYWH, rppHandle, RPP_HOST_BACKEND);
-                handle.SetBatchSize(batchSize);
-                RPP_RETURN_IF_ERROR(resizeStatus);
-
-                return fog_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, resizedFogAlphaMaskPtr,
-                    resizedFogIntensityMaskPtr, intensityFactor, grayFactor, roiTensorPtrSrc,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return fog_host_tensor(src, srcDescPtr, dst, dstDescPtr, fogMask_1920_1080,
+                                       intensityFactor, grayFactor, seed, roiTensorPtrSrc, roiType,
+                                       handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                RpptImagePatchPtr internalDstImgSizes = reinterpret_cast<RpptImagePatch*>(
-                    handle.GetInitHandle()->mem.mgpu.scratchBufferPinned.floatmem);
-                RpptROI* internalRoiTensorPtrSrc =
-                    reinterpret_cast<RpptROI*>(internalDstImgSizes + 2);
-                for (Rpp32s i = 0; i < 2; i++) {
-                    internalDstImgSizes[i] = {srcDescPtr->w, srcDescPtr->h};
-                    internalRoiTensorPtrSrc[i].xywhROI = {{0, 0}, 1920, 1080};
-                }
-
-                Rpp32u maskSize = FOG_MAX_HEIGHT * FOG_MAX_WIDTH;
-                Rpp32u maskSizeInBytes = maskSize * sizeof(Rpp32f);
-                Rpp32f* d_fogAlphaMaskPtr = reinterpret_cast<Rpp32f*>(
-                    handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem);
-                Rpp32f* d_resizedFogAlphaMaskPtr = d_fogAlphaMaskPtr + (2 * maskSize);
-                Rpp32f* d_resizedFogIntensityMaskPtr =
-                    d_resizedFogAlphaMaskPtr + (srcDescPtr->h * srcDescPtr->w);
-                RPP_HIP_RETURN_IF_ERROR(hipMemcpyAsync(d_fogAlphaMaskPtr, &fogMask_1920_1080[0],
-                                                       maskSizeInBytes * 2, hipMemcpyHostToDevice,
-                                                       handle.GetStream()));
-                const size_t batchSize = handle.GetBatchSize();
-                handle.SetBatchSize(2);
-                const RppStatus resizeStatus = rppt_resize(
-                    d_fogAlphaMaskPtr, fogMaskSrcDescPtr, d_resizedFogAlphaMaskPtr,
-                    fogMaskDstDescPtr, internalDstImgSizes, interpolationType,
-                    internalRoiTensorPtrSrc, RpptRoiType::XYWH, rppHandle, RPP_HIP_BACKEND);
-                handle.SetBatchSize(batchSize);
-                RPP_RETURN_IF_ERROR(resizeStatus);
-                RPP_HIP_RETURN_IF_ERROR(hipStreamSynchronize(handle.GetStream()));
-
-                Rpp32u* maskLocOffsetX = reinterpret_cast<Rpp32u*>(internalRoiTensorPtrSrc + 2);
-                Rpp32u* maskLocOffsetY = maskLocOffsetX + srcDescPtr->n;
-                return hip_exec_fog_tensor(
-                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr,
-                    d_resizedFogAlphaMaskPtr, d_resizedFogIntensityMaskPtr, intensityFactor,
-                    grayFactor, maskLocOffsetX, maskLocOffsetY, roiTensorPtrSrc, roiType, handle);
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                return RPP_HIP_CALL(hip_exec_fog_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, fogMask_1920_1080,
+                    intensityFactor, grayFactor, seed, roiTensorPtrSrc, roiType, handle));
             });
     });
 }
