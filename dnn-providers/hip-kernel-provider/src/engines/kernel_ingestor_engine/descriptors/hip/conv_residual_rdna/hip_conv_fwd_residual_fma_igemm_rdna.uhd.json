@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "ac099f4d-09b9-42f0-b375-0776680e8884",
+  "name": "hip_conv_fwd_residual_fma_igemm_rdna selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.hip_conv_fwd_residual_fma_igemm_rdna.score"
+  }
+}

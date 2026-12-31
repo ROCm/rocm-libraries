@@ -29,6 +29,8 @@ namespace
 {
 
 constexpr std::string_view B_UID_VALUE = "b.uid";
+constexpr std::string_view R_UID_VALUE = "r.uid";
+constexpr std::string_view RESIDUAL_AFTER_ACTIVATION_VALUE = "residual_after_activation";
 constexpr std::string_view ACTIVATION_VALUE = "activation";
 constexpr std::array<std::string_view, 3> ACTIVATION_PARAMETER_VALUES{
     "activation.p0", "activation.p1", "activation.p2"};
@@ -179,6 +181,32 @@ bool isChannelBias(const data_objects::TensorAttributes& bias,
     return strides->Get(1) == 1;
 }
 
+/// A device tensor of the output's dims, strides and dtype: what the kernels read at the
+/// output's offsets.
+bool isResidual(const data_objects::TensorAttributes& residual,
+                const data_objects::TensorAttributes& output)
+{
+    if(residual.virtual_() || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&residual)
+       || residual.data_type() != output.data_type() || !sameDims(residual, output))
+    {
+        return false;
+    }
+    const auto* strides = residual.strides();
+    const auto* outputStrides = output.strides();
+    if(strides == nullptr || outputStrides == nullptr || strides->size() != outputStrides->size())
+    {
+        return false;
+    }
+    for(flatbuffers::uoffset_t i = 0; i < strides->size(); ++i)
+    {
+        if(strides->Get(i) != outputStrides->Get(i))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 std::optional<ConvEpilogueMatch> matchConvBiasActivation(const MatchContext& context)
@@ -303,6 +331,221 @@ std::optional<ConvEpilogueMatch> matchConvBiasActivation(const MatchContext& con
     }
     matched.problem = *problem;
     return matched;
+}
+
+std::optional<ConvResidualMatch> matchConvResidual(const MatchContext& context)
+{
+    // conv, then a chain of two or three pointwise nodes: [ADD(bias)], ADD(residual) and an
+    // optional activation before or after it.
+    const uint32_t nodes = context.graph.nodeCount();
+    if(nodes < 2 || nodes > 4)
+    {
+        return std::nullopt;
+    }
+    const data_objects::ConvolutionFwdAttributes* conv = nullptr;
+    std::vector<const data_objects::PointwiseAttributes*> pointwise;
+    for(uint32_t i = 0; i < nodes; ++i)
+    {
+        const auto& node = context.graph.getNodeWrapper(i);
+        // As in matchConvBiasActivation: the convolution and the activation must ask for fp32;
+        // the ADDs' compute type is not checked (the kernels add in fp32).
+        if(node.attributesType() == data_objects::NodeAttributes::ConvolutionFwdAttributes
+           && node.computeDataType() == data_objects::DataType::FLOAT)
+        {
+            conv = &node.attributesAs<data_objects::ConvolutionFwdAttributes>();
+        }
+        else if(node.attributesType() == data_objects::NodeAttributes::PointwiseAttributes)
+        {
+            const auto& attributes = node.attributesAs<data_objects::PointwiseAttributes>();
+            if(attributes.operation() != data_objects::PointwiseMode::ADD
+               && node.computeDataType() != data_objects::DataType::FLOAT)
+            {
+                return std::nullopt;
+            }
+            pointwise.push_back(&attributes);
+        }
+    }
+    if(conv == nullptr || pointwise.size() != nodes - 1)
+    {
+        return std::nullopt;
+    }
+
+    // Walk the chain from the convolution output: each step is the one pointwise node that reads
+    // the previous output.
+    struct Step
+    {
+        const data_objects::PointwiseAttributes* node;
+        /// The other operand of an ADD.
+        std::optional<int64_t> operand;
+    };
+    std::vector<Step> chain;
+    std::vector<int64_t> intermediates{conv->y_tensor_uid()};
+    int64_t current = conv->y_tensor_uid();
+    while(true)
+    {
+        const data_objects::PointwiseAttributes* next = nullptr;
+        for(const auto* node : pointwise)
+        {
+            const bool reads = node->in_0_tensor_uid() == current
+                               || (node->in_1_tensor_uid() && *node->in_1_tensor_uid() == current);
+            if(reads)
+            {
+                if(next != nullptr)
+                {
+                    return std::nullopt;
+                }
+                next = node;
+            }
+        }
+        if(next == nullptr)
+        {
+            break;
+        }
+        if(next->in_2_tensor_uid().has_value())
+        {
+            return std::nullopt;
+        }
+        Step step{next, std::nullopt};
+        if(next->operation() == data_objects::PointwiseMode::ADD)
+        {
+            if(!next->in_1_tensor_uid().has_value())
+            {
+                return std::nullopt;
+            }
+            const int64_t in0 = next->in_0_tensor_uid();
+            const int64_t in1 = *next->in_1_tensor_uid();
+            if((in0 == current) == (in1 == current))
+            {
+                return std::nullopt;
+            }
+            step.operand = in0 == current ? in1 : in0;
+        }
+        else if(next->in_1_tensor_uid().has_value() || next->in_0_tensor_uid() != current)
+        {
+            return std::nullopt;
+        }
+        chain.push_back(step);
+        current = next->out_0_tensor_uid();
+        intermediates.push_back(current);
+        if(chain.size() > pointwise.size())
+        {
+            return std::nullopt;
+        }
+    }
+    if(chain.size() != pointwise.size())
+    {
+        return std::nullopt;
+    }
+    // The last output is what the kernel stores.
+    intermediates.pop_back();
+
+    ConvResidualMatch matched;
+    auto& epilogue = matched.epilogue;
+    epilogue.conv = conv;
+    epilogue.yUid = current;
+    epilogue.x = findTensor(context, conv->x_tensor_uid());
+    epilogue.w = findTensor(context, conv->w_tensor_uid());
+    epilogue.y = findTensor(context, epilogue.yUid);
+    if(epilogue.x == nullptr || epilogue.w == nullptr || epilogue.y == nullptr)
+    {
+        return std::nullopt;
+    }
+    for(const int64_t uid : intermediates)
+    {
+        const auto* tensor = findTensor(context, uid);
+        if(tensor == nullptr || !isFusedIntermediate(*tensor, *epilogue.y))
+        {
+            return std::nullopt;
+        }
+    }
+
+    const ConvAttributes attributes{conv->conv_mode(),
+                                    conv->stride(),
+                                    conv->dilation(),
+                                    conv->pre_padding(),
+                                    conv->post_padding()};
+    const auto problem = convProblem(*epilogue.x, *epilogue.w, *epilogue.y, attributes);
+    if(!problem)
+    {
+        return std::nullopt;
+    }
+    epilogue.problem = *problem;
+
+    // A bias only as the first step, one residual, at most one activation.
+    bool haveResidual = false;
+    bool haveActivation = false;
+    for(size_t i = 0; i < chain.size(); ++i)
+    {
+        const auto& step = chain[i];
+        if(!step.operand)
+        {
+            std::optional<Activation> activation;
+            if(!haveActivation)
+            {
+                activation = activationOf(*step.node);
+            }
+            if(!activation)
+            {
+                return std::nullopt;
+            }
+            epilogue.activation = *activation;
+            haveActivation = true;
+            // A residual not met yet is added after the activation.
+            matched.residualAfterActivation = !haveResidual;
+            continue;
+        }
+        const auto* operand = findTensor(context, *step.operand);
+        if(operand == nullptr)
+        {
+            return std::nullopt;
+        }
+        if(i == 0 && isChannelBias(*operand, *problem, epilogue.x->dims()->size()))
+        {
+            epilogue.bUid = step.operand;
+            epilogue.b = operand;
+        }
+        else if(!haveResidual && isResidual(*operand, *epilogue.y))
+        {
+            matched.rUid = *step.operand;
+            matched.r = operand;
+            haveResidual = true;
+        }
+        else
+        {
+            return std::nullopt;
+        }
+    }
+    if(!haveResidual)
+    {
+        return std::nullopt;
+    }
+    if(!haveActivation)
+    {
+        // The kernels apply IDENTITY; where the residual goes does not matter then.
+        epilogue.activation = Activation{};
+        matched.residualAfterActivation = false;
+    }
+    return matched;
+}
+
+void addResidualLaunchValues(MetadataValues& values, int64_t rUid, bool residualAfterActivation)
+{
+    values[std::string(R_UID_VALUE)] = rUid;
+    values[std::string(RESIDUAL_AFTER_ACTIVATION_VALUE)] = int64_t{residualAfterActivation ? 1 : 0};
+}
+
+std::vector<std::string_view> residualLaunchValueNames()
+{
+    return {R_UID_VALUE, RESIDUAL_AFTER_ACTIVATION_VALUE};
+}
+
+ResidualLaunchInputs readResidualLaunchValues(const SavedLaunchInputs& inputs)
+{
+    ResidualLaunchInputs residual;
+    residual.rUid = requireLaunchInt(inputs, R_UID_VALUE);
+    residual.residualAfterActivation
+        = requireLaunchInt(inputs, RESIDUAL_AFTER_ACTIVATION_VALUE, 0, 1) == 1;
+    return residual;
 }
 
 void addEpilogueLaunchValues(MetadataValues& values,

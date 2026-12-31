@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "id": "b2a911c0-0e90-4372-a7e3-e4a631202cf0",
+  "name": "hipkernel:hip_conv_fwd_residual_fma_igemm_rdna",
+  "sdk_version": "1.0.0",
+  "graph_match": {
+    "native": "hipkernel.hip_conv_fwd_residual_fma_igemm_rdna.graph_match"
+  },
+  "metadata": "f0aedc69-2723-486a-be93-d53b1d524872",
+  "sort_kernel_catalog": {
+    "default": "ac099f4d-09b9-42f0-b375-0776680e8884"
+  }
+}

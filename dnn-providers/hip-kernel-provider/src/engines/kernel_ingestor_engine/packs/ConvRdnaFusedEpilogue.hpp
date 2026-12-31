@@ -22,8 +22,9 @@
  * @file ConvRdnaFusedEpilogue.hpp
  * @brief The epilogue the fused RDNA forward convolution engines apply to the convolution result
  *        before the one store: an optional per-output-channel bias ADD and a forward activation,
- *        the graph `conv_fprop -> [pointwise ADD(bias) ->] pointwise activation`. Matching that
- *        graph, the activation the kernels take, and the epilogue half of a saved launch.
+ *        the graph `conv_fprop -> [pointwise ADD(bias) ->] pointwise activation`, and a residual
+ *        ADD before or after the activation. Matching those graphs, the activation the kernels
+ *        take, and the epilogue half of a saved launch.
  *
  * The kernels add the bias and apply the activation in fp32, with the formulas and unset-attribute
  * defaults of hipDNN's pointwise reference, and round once.
@@ -82,6 +83,47 @@ struct ConvEpilogueMatch
 /// rules for which convolutions its kernel serves.
 std::optional<ConvEpilogueMatch>
     matchConvBiasActivation(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
+
+/// A matched graph that ends in a residual ADD: the epilogue of matchConvBiasActivation (its
+/// activation IDENTITY when the graph has none), the residual, and where it is added.
+struct ConvResidualMatch
+{
+    ConvEpilogueMatch epilogue;
+    /// A tensor of the output's dims, strides and dtype.
+    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* r = nullptr;
+    int64_t rUid = 0;
+    /// The residual is added to the activation output, else to its input.
+    bool residualAfterActivation = false;
+};
+
+/// Matches `conv_fprop -> [ADD(bias) ->] ADD(residual) [-> activation]` and
+/// `conv_fprop -> [ADD(bias) ->] activation -> ADD(residual)`, every ADD in either operand order,
+/// with the rules of matchConvBiasActivation for the convolution, the intermediates, the bias and
+/// the activation. The residual is a device tensor of the output's dims, strides and dtype.
+std::optional<ConvResidualMatch>
+    matchConvResidual(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
+
+/// Adds the residual values of a saved launch: `r.uid` and `residual_after_activation` (0 or 1).
+void addResidualLaunchValues(hipdnn_plugin_sdk::ingestor::MetadataValues& values,
+                             int64_t rUid,
+                             bool residualAfterActivation);
+
+/// The names addResidualLaunchValues writes.
+std::vector<std::string_view> residualLaunchValueNames();
+
+/// The residual half of a saved launch.
+struct ResidualLaunchInputs
+{
+    int64_t rUid = 0;
+    bool residualAfterActivation = false;
+};
+
+/// Reads the values addResidualLaunchValues wrote.
+///
+/// @throws HipdnnPluginException with a load refusal when a value is missing, of another type or
+///         out of range.
+ResidualLaunchInputs
+    readResidualLaunchValues(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs);
 
 /// Adds the epilogue values of a saved launch: `b.uid` (only with a bias), `activation` (the
 /// hipDNN pointwise mode name, e.g. `RELU_FWD`) and `activation.p0` to `activation.p2`.
