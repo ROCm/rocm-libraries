@@ -1806,9 +1806,11 @@ bool CDNA5ReadyQueue::findSmallestPickableNonWmma(DAGNode* pickedDS, DAGNode** o
                 break;
             }
         }
-        // Out of a WMMA window activeWmmaLatency_ is 0, so the comparison below is false for
-        // every wait and would drop the ds_load; it waits for the credit instead.
-        const bool outOfWmmaWindow = activeWmmaLatency_ <= 0;
+        // Out of a WMMA window (before any WMMA, after a reset, or once coIssueCyclePos_
+        // has reached activeWmmaLatency_), the window budget check below is false for every
+        // wait and would drop the ds_load; let it wait for the credit instead.
+        const bool outOfWmmaWindow =
+            activeWmmaLatency_ <= 0 || coIssueCyclePos_ >= activeWmmaLatency_;
         const bool fitsSchedulingBudget =
             dsCreditWait == 0 || outOfWmmaWindow ||
             (schedulingPos < activeWmmaLatency_ &&
