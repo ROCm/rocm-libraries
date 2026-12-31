@@ -39,8 +39,8 @@ SOFTWARE.
 namespace rpp {
 
 /**
- * @brief Tuning of pixelwise_hip for the params functor MakeOp: only the thread block shape, 16x16 by default.
- * Each thread handles 8 adjacent pixels of one row.
+ * @brief Tuning of pixelwise_hip for the params functor MakeOp: only the thread block shape, 16x16
+ * by default. Each thread handles 8 adjacent pixels of one row.
  *
  * To override, specialize in the operator's kernel file and derive from HipBlockShape<X, Y>.
  *
@@ -55,10 +55,9 @@ template <typename Op>
 struct HipOpOnStoredValues : std::false_type {};
 
 // Applies op to the first n (at most 8) pixels moved from s to d as stored elements.
-template <typename T, bool SrcPkd3, bool DstPkd3, typename Full,
-          typename Op>
-__device__ __forceinline__ void apply_stored8(Full full, const Op& op, T* s, uint sC, T* d,
-                                               uint dC, int n) {
+template <typename T, bool SrcPkd3, bool DstPkd3, typename Full, typename Op>
+__device__ __forceinline__ void apply_stored8(Full full, const Op& op, T* s, uint sC, T* d, uint dC,
+                                              int n) {
     T in[24], out[24];
     load_row8<3, SrcPkd3>(full, s, sC, n, [&](T* p, uint step) {
         if constexpr (SrcPkd3)
@@ -115,20 +114,29 @@ __global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH,
             const auto op = makeOp(id_z);
             constexpr float kOffset = PixelTraits<T>::kOffset;
             constexpr bool kClamp = !StoresUnclamped<std::decay_t<decltype(op)>>::value;
-            for (int k = 0; k < 2; k++) {
-                float4 r = v.f8[0].f4[k] + kOffset, g = v.f8[1].f4[k] + kOffset,
-                       b = v.f8[2].f4[k] + kOffset;
-                op(r, g, b);
-                v.f8[0].f4[k] = from_working<T, kClamp>(r);
-                v.f8[1].f4[k] = from_working<T, kClamp>(g);
-                v.f8[2].f4[k] = from_working<T, kClamp>(b);
+            if constexpr (PixelwiseToOneChannel<std::decay_t<decltype(op)>>::value) {
+                d_float8 one;
+                for (int k = 0; k < 2; k++)
+                    one.f4[k] = from_working<T, kClamp>(op(
+                        v.f8[0].f4[k] + kOffset, v.f8[1].f4[k] + kOffset, v.f8[2].f4[k] + kOffset));
+                store_row8<1, false>(full, dst + dstIdx, 0, n,
+                                     [&](T* p, uint) { rpp_hip_pack_float8_and_store8(p, &one); });
+            } else {
+                for (int k = 0; k < 2; k++) {
+                    float4 r = v.f8[0].f4[k] + kOffset, g = v.f8[1].f4[k] + kOffset,
+                           b = v.f8[2].f4[k] + kOffset;
+                    op(r, g, b);
+                    v.f8[0].f4[k] = from_working<T, kClamp>(r);
+                    v.f8[1].f4[k] = from_working<T, kClamp>(g);
+                    v.f8[2].f4[k] = from_working<T, kClamp>(b);
+                }
+                store_row8<3, DstPkd3>(full, dst + dstIdx, dstNCH.y, n, [&](T* p, uint step) {
+                    if constexpr (DstPkd3)
+                        rpp_hip_pack_float24_pln3_and_store24_pkd3(p, &v);
+                    else
+                        rpp_hip_pack_float24_pln3_and_store24_pln3(p, step, &v);
+                });
             }
-            store_row8<3, DstPkd3>(full, dst + dstIdx, dstNCH.y, n, [&](T* p, uint step) {
-                if constexpr (DstPkd3)
-                    rpp_hip_pack_float24_pln3_and_store24_pkd3(p, &v);
-                else
-                    rpp_hip_pack_float24_pln3_and_store24_pln3(p, step, &v);
-            });
         }
     });
 }
@@ -150,7 +158,7 @@ RppStatus pixelwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc
     const RoiTensor rois = roi_tensor(roi, roiType, srcDesc);
     hipStream_t stream = handle.GetStream();
     const bool srcPkd3 = srcDesc->layout == RpptLayout::NHWC;
-    const bool dstPkd3 = dstDesc->layout == RpptLayout::NHWC;
+    const bool dstPkd3 = dstDesc->c == 3 && dstDesc->layout == RpptLayout::NHWC;
 
     if (srcPkd3 && dstPkd3)
         pixelwise_hip_kernel<T, true, true>

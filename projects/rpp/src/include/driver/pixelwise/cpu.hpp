@@ -54,6 +54,7 @@ struct HostPixelVec {
     using IO = HostPixelIO<T>;
     static constexpr int kPixels = IO::kStep3 / 3, kRegs = IO::kStep3 / 24, kSpill = 0;
     static constexpr bool kClamp = !StoresUnclamped<Op>::value;
+    static constexpr bool kOne = PixelwiseToOneChannel<Op>::value;
 
     template <bool SrcPkd3, bool DstPkd3>
     static void step(const Op& op, T* s, Rpp32u sC, T* d, Rpp32u dC) {
@@ -62,17 +63,24 @@ struct HostPixelVec {
             IO::load_pkd3(s, p);
         else
             IO::load_pln3(s, s + sC, s + 2 * sC, p);
-        for (int k = 0; k < kRegs; k++) {
-            vfloat8 r{p[k]}, g{p[kRegs + k]}, b{p[2 * kRegs + k]};
-            op(r, g, b);
-            p[k] = r.v;
-            p[kRegs + k] = g.v;
-            p[2 * kRegs + k] = b.v;
+        if constexpr (kOne) {
+            static_assert(IO::kStep == kPixels, "one plane store covers the step");
+            for (int k = 0; k < kRegs; k++)
+                p[k] = op(vfloat8{p[k]}, vfloat8{p[kRegs + k]}, vfloat8{p[2 * kRegs + k]}).v;
+            IO::template store<kClamp>(d, p);
+        } else {
+            for (int k = 0; k < kRegs; k++) {
+                vfloat8 r{p[k]}, g{p[kRegs + k]}, b{p[2 * kRegs + k]};
+                op(r, g, b);
+                p[k] = r.v;
+                p[kRegs + k] = g.v;
+                p[2 * kRegs + k] = b.v;
+            }
+            if constexpr (DstPkd3)
+                IO::template store_pkd3<kClamp>(d, p);
+            else
+                IO::template store_pln3<kClamp>(d, d + dC, d + 2 * dC, p);
         }
-        if constexpr (DstPkd3)
-            IO::template store_pkd3<kClamp>(d, p);
-        else
-            IO::template store_pln3<kClamp>(d, d + dC, d + 2 * dC, p);
     }
 };
 
@@ -111,7 +119,11 @@ struct HostPixelRow {
     template <bool SrcPkd3, bool DstPkd3>
     static void row(Op op, T* s, Rpp32u sC, T* d, Rpp32u dC, int width) {
         constexpr bool kClamp = !StoresUnclamped<Op>::value;
-        constexpr int kSpill = (SrcPkd3 || DstPkd3) ? Vec::kSpill : 0;
+        constexpr bool kOne = PixelwiseToOneChannel<Op>::value;
+        // A one-channel destination can be the last buffer row a PKD3 load would read past.
+        constexpr int kSpill = kOne                 ? (SrcPkd3 ? IO::kOverread3 : 0)
+                               : SrcPkd3 || DstPkd3 ? Vec::kSpill
+                                                    : 0;
         int x = 0;
         for (; 3 * (x + Vec::kPixels) + kSpill <= 3 * width; x += Vec::kPixels)
             Vec::template step<SrcPkd3, DstPkd3>(op, s + (SrcPkd3 ? 3 * x : x), sC,
@@ -121,18 +133,22 @@ struct HostPixelRow {
             T* sp = s + (SrcPkd3 ? 3 * x : x);
             T* dp = d + (DstPkd3 ? 3 * x : x);
             float r = IO::to_float(sp[0]), g = IO::to_float(sp[si]), b = IO::to_float(sp[2 * si]);
-            op(r, g, b);
-            dp[0] = IO::template from_float<kClamp>(r);
-            dp[di] = IO::template from_float<kClamp>(g);
-            dp[2 * di] = IO::template from_float<kClamp>(b);
+            if constexpr (kOne) {
+                dp[0] = IO::template from_float<kClamp>(op(r, g, b));
+            } else {
+                op(r, g, b);
+                dp[0] = IO::template from_float<kClamp>(r);
+                dp[di] = IO::template from_float<kClamp>(g);
+                dp[2 * di] = IO::template from_float<kClamp>(b);
+            }
         }
     }
 };
 
 // Applies makeOp(i)(r, g, b) to every pixel of image i's ROI (the whole image when roiTensor is
 // null), for every image of the batch; the result is written at the dst origin. 3-channel images
-// only, any NCHW/NHWC pair. The op takes its three channels by reference, as float (scalar tail)
-// and vfloat8, in T's working range.
+// only, any NCHW/NHWC pair (PixelwiseToOneChannel ops write one channel instead). The op takes its
+// three channels by reference, as float (scalar tail) and vfloat8, in T's working range.
 template <typename T, typename MakeOp>
 RppStatus pixelwise_host(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
                          RpptROIPtr roiTensor, RpptRoiType roiType, Handle& handle,
@@ -140,7 +156,7 @@ RppStatus pixelwise_host(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDes
     using Op = decltype(makeOp(0));
     using Row = HostPixelRow<T, Op>;
     const bool srcPkd3 = srcDesc->layout == RpptLayout::NHWC;
-    const bool dstPkd3 = dstDesc->layout == RpptLayout::NHWC;
+    const bool dstPkd3 = dstDesc->c == 3 && dstDesc->layout == RpptLayout::NHWC;
     const Rpp32u srcH = srcDesc->strides.hStride, dstH = dstDesc->strides.hStride;
     const Rpp32u srcC = srcDesc->strides.cStride, dstC = dstDesc->strides.cStride;
 

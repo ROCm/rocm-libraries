@@ -44,6 +44,11 @@ SOFTWARE.
 
 namespace rpp {
 
+// Pixelwise ops that reduce a pixel to one value set this: V operator()(V r, V g, V b), written to
+// a one-channel destination.
+template <typename Op>
+struct PixelwiseToOneChannel : std::false_type {};
+
 // How a pixel type maps onto the working range op formulas use, shared by HOST and HIP.
 //   kMax    : top of the working range, 255 for integer types and 1 for float types.
 //   kOffset : added on load and removed on store; I8 works in the U8 range.
