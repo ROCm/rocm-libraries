@@ -39,6 +39,8 @@ function print_log_header(){
 #run verification tests
 time example/ck_tile/01_fmha/script/smoke_test_fwd.sh
 time example/ck_tile/01_fmha/script/smoke_test_bwd.sh
+#one split-KV case with ALiBi; the test build holds no other split-KV ALiBi kernel
+build/bin/tile_example_fmha_fwd -prec=bf16 -mode=0 -b=1 -h=2 -d=128 -s=100 -s_k=300 -bias=a -lse=1 -num_splits=2 -kname=1 -v=1
 
 #run performance benchmarks
 export fmha_fwd_log="perf_fmha_fwd_$GPU_arch.log"

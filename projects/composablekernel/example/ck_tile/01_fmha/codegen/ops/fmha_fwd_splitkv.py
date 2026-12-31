@@ -1381,7 +1381,10 @@ def get_fwd_splitkv_blobs(
                     mask_impl=mask_impl,
                 )
                 if kernel_filter != "":
-                    if not fnmatch.fnmatch(k.name, kernel_filter):
+                    if not any(
+                        fnmatch.fnmatch(k.name, pattern)
+                        for pattern in kernel_filter.split("|")
+                    ):
                         continue
                 if optdim_list != [-1]:
                     if hdim not in optdim_list:

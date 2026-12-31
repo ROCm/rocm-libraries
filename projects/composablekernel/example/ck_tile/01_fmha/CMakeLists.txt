@@ -141,8 +141,9 @@ elseif(BUILD_TESTING)
   # The split-KV entry says *logits* rather than *_nlogits* so that the soft-cap
   # instances are built too: SplitKvSinkSoftCap needs a soft cap and a sink on the
   # same split, and without these instances it would report success while
-  # skipping every case that matters. The split-KV filter takes one pattern, so this
-  # also pulls in the soft-cap instances without a sink, for 524 more instances.
+  # skipping every case that matters. The split-KV filter takes | alternatives; this
+  # also pulls in the soft-cap instances without a sink, for 524 more instances. The
+  # second pattern is the one ALiBi instance that script/run_full_test.sh runs.
   set(FMHA_FWD_DEFAULT_FILTER "*_nlogits*_nskip*")
   if(FMHA_FWD_HAS_GFX125 AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
     string(JOIN "|" FMHA_FWD_DEFAULT_FILTER
@@ -151,7 +152,7 @@ elseif(BUILD_TESTING)
       "*_fp8*_nlogits*_nbias*_nskip*"
       "*_mxfp8*_nlogits*_nbias*_nskip*")
   endif()
-  list(APPEND FMHA_FWD_CODE_GEN_COMMON_ARGS --filter "${FMHA_FWD_DEFAULT_FILTER},*@*logits*_nbias*,*,*_nlogits*_nskip*_pagedkv*")
+  list(APPEND FMHA_FWD_CODE_GEN_COMMON_ARGS --filter "${FMHA_FWD_DEFAULT_FILTER},*@*logits*_nbias*|*_d128_bf16_batch_b64x*_pssk_nlogits_alibi_nmask_lse_*_npagedkv_nsink*,*,*_nlogits*_nskip*_pagedkv*")
 endif()
 
 # generate a list of kernels, but not actually emit files at config sta
