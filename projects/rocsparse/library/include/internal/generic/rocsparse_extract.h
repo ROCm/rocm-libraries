@@ -62,6 +62,7 @@ extern "C" {
    *
    *  \retval      rocsparse_status_success the operation completed successfully.
    *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
+   *  \retval      rocsparse_status_invalid_size \p source and \p target have different shapes.
    *  \retval      rocsparse_status_invalid_value if \p stage is invalid.
    *  \retval      rocsparse_status_invalid_pointer \p descr, \p source, \p target, or \p buffer_size_in_bytes
    *               pointer is invalid.
@@ -239,6 +240,7 @@ rocsparse_status
    *
    *  \retval      rocsparse_status_success the operation completed successfully.
    *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
+   *  \retval      rocsparse_status_invalid_size \p source and \p target have different shapes.
    *  \retval      rocsparse_status_invalid_value if \p stage is invalid.
    *  \retval      rocsparse_status_invalid_pointer \p descr, \p source, \p target, or \p buffer
    *               pointer is invalid.

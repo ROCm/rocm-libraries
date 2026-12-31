@@ -19,7 +19,7 @@ import bisect
 
 import rocisa
 from rocisa.code import Label
-from rocisa.instruction import BranchInstruction, GirActionKind, TensorLoadToLds
+from rocisa.instruction import BranchInstruction, GirActionKind, SSchedulingFence, TensorLoadToLds
 
 from .Components.TDMFuse import liveGroups, tdmStashedMembers, tdmWaveSeparated
 # Seam helpers so the contract walk sees through a LogicalLeaf (eager trial path):
@@ -154,16 +154,30 @@ def girTagBranch(writer, inst, targetLabelName, sets=None, requires=None,
   inst.setGirActionData(0, _EDGE_KEY_BASE + len(writer.girEdges) - 1, GirActionKind.Other, [])
 
 
+def _insertGuardAnchor(parent, beforeItem, actionId):
+  """Insert a GIR guard-anchor scheduling fence before `beforeItem` (or at the end of `parent`)."""
+  fence = SSchedulingFence("GIR guard anchor")
+  fence.setGirActionData(actionId, actionId, GirActionKind.Other, [])
+  if beforeItem is None:
+    parent.add(fence)
+  else:
+    items = list(parent.items())
+    items.insert(parent.findIndex(beforeItem), fence)
+    parent.setItems(items)
+
+
 def finalizeGirContract(module, ring, edges):
   """Number every declared action in program order and return the frame contract.
 
-  Every action is its own anchor. An edge record applies where it enters a block, and
-  StinkyTofu carries an edge's source past blocks that declare no action, so an edge's
-  target label, or its fall-through, is anchored on the first declared action or branch
-  after it: StinkyTofu may drop other instructions, such as the expert-scheduling
-  setreg, before the frame analysis runs. Each edge source is a branch, the last
-  instruction of its block. Returns None when nothing was declared: StinkyTofu refuses
-  a contract with no actions.
+  Every action is its own anchor. An edge record applies where it enters a block, so an
+  edge's target label, or its fall-through, is anchored on the first declared action or
+  branch in that block (StinkyTofu may drop other instructions, such as the
+  expert-scheduling setreg, before the frame analysis runs). When a target or fall-through
+  block ends at the next label without any declared action or branch, a scheduling fence
+  (`GIR guard anchor`) is inserted into that block so StinkyTofu sees it as its own GIR
+  block instead of absorbing it into its predecessor. Each edge source is a branch, the
+  last instruction of its block. Returns None when nothing was declared: StinkyTofu
+  refuses a contract with no actions.
   """
   targets = {edge["target"] for edge in edges}
   nextId = 1
@@ -176,9 +190,18 @@ def finalizeGirContract(module, ring, edges):
   pendingFallthroughs = []
   for position, item in enumerate(module.flatitems()):
     if not sched_is_instruction(item):
-      if isinstance(item, Label) and item.getLabelName() in targets:
-        pendingLabels.append(item.getLabelName())
-        labelPositions[item.getLabelName()] = position
+      if isinstance(item, Label):
+        if pendingLabels or pendingFallthroughs:
+          _insertGuardAnchor(item.parent or module, item, nextId)
+          for label in pendingLabels:
+            labelAnchors[label] = nextId
+          for source in pendingFallthroughs:
+            fallthroughAnchors[source] = nextId
+          pendingLabels, pendingFallthroughs = [], []
+          nextId += 1
+        if item.getLabelName() in targets:
+          pendingLabels.append(item.getLabelName())
+          labelPositions[item.getLabelName()] = position
       continue
     data = item.getGirActionData()
     anchors = (pendingLabels or pendingFallthroughs) \
@@ -204,6 +227,13 @@ def finalizeGirContract(module, ring, edges):
       edgeSources.append((nextId, position, edge))
       if edge["fallthroughRequires"]:
         pendingFallthroughs.append(nextId)
+    nextId += 1
+  if (pendingLabels or pendingFallthroughs) and nextId > 1:
+    _insertGuardAnchor(module, None, nextId)
+    for label in pendingLabels:
+      labelAnchors[label] = nextId
+    for source in pendingFallthroughs:
+      fallthroughAnchors[source] = nextId
     nextId += 1
   if nextId == 1:
     return None
