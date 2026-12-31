@@ -139,6 +139,7 @@ struct Arguments
 
     uint32_t algo;
     int32_t  solution_index;
+    uint64_t solution_uid; // 0 selects every solution when algo_method is 3
     int32_t  requested_solution_num;
 
     hipDataType          a_type;
@@ -240,7 +241,7 @@ struct Arguments
     // API related
     bool    use_ext;
     bool    use_ext_setproblem;
-    int     algo_method; // 0 for getheuristic, 1 for get all algos, 2 for algo index
+    int algo_method; // 0 for getheuristic, 1 for get all algos, 2 for algo index, 3 for algo uid
     int     api_method; // 0 for c, 1 for mix, 2 for cpp, 3 for the grouped C API
     bool    use_user_args;
     int32_t rotating;
@@ -248,6 +249,8 @@ struct Arguments
     float   skip_slow_solution_ratio;
     // Uniform-order request for the client handle: -1=unspecified, 0=off, 1=on.
     int32_t uniform_summation_order;
+    // HIPBLASLT_MATMUL_DESC_FAST_ACCUM of the client descriptors: -1=unspecified, 0, 1.
+    int32_t fast_accum;
     // Directions in which the inputs are made uniform and D is checked to be bitwise uniform.
     hipblaslt_uniform_check uniform_check;
     // Self-test of uniform_check: flips one bit of one element of D for the check, which must fail
@@ -324,6 +327,7 @@ struct Arguments
     OPER(adaptive) SEP               \
     OPER(algo) SEP                   \
     OPER(solution_index) SEP         \
+    OPER(solution_uid) SEP           \
     OPER(requested_solution_num) SEP \
     OPER(a_type) SEP                 \
     OPER(b_type) SEP                 \
@@ -399,6 +403,7 @@ struct Arguments
     OPER(use_gpu_timer) SEP          \
     OPER(skip_slow_solution_ratio) SEP\
     OPER(uniform_summation_order) SEP\
+    OPER(fast_accum) SEP             \
     OPER(uniform_check) SEP          \
     OPER(uniform_check_inject) SEP   \
     OPER(gsu_vector) SEP             \

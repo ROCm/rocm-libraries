@@ -60,12 +60,11 @@ inline bool isVGPR(const StinkyRegister& reg) {
     return reg.dataType == StinkyRegister::Type::Register && reg.reg.type == RegType::V;
 }
 
-/// VOP1 narrow converts `v_cvt_f32_bf16`, `v_cvt_f32_f16`, `v_cvt_f16_f32`,
-/// `v_cvt_pk_f32_bf8`, `v_cvt_pk_f32_fp8`: `_e32` uses a 7-bit field for the
+/// VOP1 narrow converts: `_e32` uses a 7-bit field for the
 /// **in-bank** VGPR index (0..255 per MODE VGPR MSBs). Physical VGPRs 0..1023
 /// map to **logical** indices `phys % 256` within the current 256-register
-/// group. Most narrow converts use **sources** for `_e32` vs `_e64`; `v_cvt_f16_f32`
-/// uses the **destination** (verified with `llvm-mc -show-encoding` on gfx1250).
+/// group. Most narrow converts use **sources** for `_e32` vs `_e64`; the scalar
+/// `v_cvt_f16_*` converts use the **destination** (verified on gfx1250).
 /// Virtual registers (pending allocation) skip this rule.
 inline bool vgprOperandExceedsVop1CvtE32IndexLimit(const StinkyRegister& reg) {
     if (!isVGPR(reg) || isPseudoReg(reg)) return false;
@@ -79,19 +78,21 @@ inline bool vgprOperandExceedsVop1CvtE32IndexLimit(const StinkyRegister& reg) {
     return lastInGroup > 127u;
 }
 
-inline bool isVcvtNarrowSrcBankFamily(const char* mnemonic) {
+inline bool isVcvtNarrowBankFamily(const char* mnemonic) {
     if (!mnemonic) return false;
     return std::strcmp(mnemonic, "v_cvt_f32_bf16") == 0 ||
            std::strcmp(mnemonic, "v_cvt_f32_f16") == 0 ||
            std::strcmp(mnemonic, "v_cvt_f16_f32") == 0 ||
+           std::strcmp(mnemonic, "v_cvt_f16_fp8") == 0 ||
+           std::strcmp(mnemonic, "v_cvt_pk_f16_fp8") == 0 ||
            std::strcmp(mnemonic, "v_cvt_pk_f32_bf8") == 0 ||
            std::strcmp(mnemonic, "v_cvt_pk_f32_fp8") == 0;
 }
 
-/// `v_cvt_f16_f32` alone promotes on the **destination** VGPR bank index; the
-/// other narrow converts in `isVcvtNarrowSrcBankFamily` use **sources**.
-inline bool isVcvtF16F32DestBankPromotion(const char* mnemonic) {
-    return mnemonic && std::strcmp(mnemonic, "v_cvt_f16_f32") == 0;
+/// The scalar FP16 destinations use the narrow field; packed FP16 does not.
+inline bool isVcvtDestBankPromotion(const char* mnemonic) {
+    return std::strcmp(mnemonic, "v_cvt_f16_f32") == 0 ||
+           std::strcmp(mnemonic, "v_cvt_f16_fp8") == 0;
 }
 
 /// True if the operand is VCC, vcc_lo, or vcc_hi (vector condition code).
@@ -196,8 +197,8 @@ inline bool parseLiteralStringToInt(const std::string& s, int32_t& out) {
 ///      abs(vSrc)`). clamp/omod are not counted: the emitter does not print them.
 ///   2) `v_cvt_f32_bf16` / `v_cvt_f32_f16` / `v_cvt_pk_*`, **when (1) did not
 ///   apply**: any **source** VGPR whose **logical** index (`phys % 256`, plus
-///   `num`) spans above **127** requires `_e64` (8 B). **`v_cvt_f16_f32` uses the
-///   destination** VGPR for this rule instead (src index is ignored).
+///   `num`) spans above **127** requires `_e64` (8 B). Scalar **`v_cvt_f16_*`
+///   uses the destination** VGPR for this rule instead.
 ///   3) `v_cndmask_b32` / `v_add_co_ci_u32` with three sources: 8 B if the last
 ///   source is not
 ///      VCC; 4 B if the last source is VCC.
@@ -228,8 +229,8 @@ int getEffectiveBaseSizeInBytesImpl(const StinkyInstruction& inst) {
         }
         for (const StinkyRegister& s : srcs)
             if (s.isRegister() && (s.reg.isAbs || s.reg.isMinus)) return 8;
-        if (isVcvtNarrowSrcBankFamily(mnemonic)) {
-            if (isVcvtF16F32DestBankPromotion(mnemonic)) {
+        if (isVcvtNarrowBankFamily(mnemonic)) {
+            if (isVcvtDestBankPromotion(mnemonic)) {
                 const auto& destRegs = inst.getDestRegs();
                 if (!destRegs.empty() && vgprOperandExceedsVop1CvtE32IndexLimit(destRegs[0]))
                     return 8;

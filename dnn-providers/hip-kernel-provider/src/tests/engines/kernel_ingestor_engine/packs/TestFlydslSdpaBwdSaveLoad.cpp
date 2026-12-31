@@ -175,6 +175,15 @@ protected:
         : FlydslSdpaBwdDevice(SPLIT_OPS)
     {
     }
+
+    void SetUp() override
+    {
+        FlydslSdpaBwdDevice::SetUp();
+        if(!IsSkipped() && deviceArch().rfind("gfx1250", 0) == 0)
+        {
+            GTEST_SKIP() << "prep sink_v2 / dsink_reduce is not shipped on gfx1250";
+        }
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -1560,6 +1569,10 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAFloat32GraphWithADsink)
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQ)
 {
+    if(deviceArch().rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "dkdv_split_q is not shipped on gfx1250";
+    }
     auto c = plainCase();
     c.batch = 1;
     c.heads = 8;
@@ -1581,6 +1594,10 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQ)
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQUnequalPaddedHeadDims)
 {
+    if(deviceArch().rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "dkdv_split_q is not shipped on gfx1250";
+    }
     auto c = plainCase();
     c.batch = 1;
     c.heads = 8;
@@ -1611,9 +1628,9 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQUnequal
 TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDqSplitKv)
 {
     const auto arch = deviceArch();
-    if(arch.rfind("gfx950", 0) == 0)
+    if(arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx1250", 0) == 0)
     {
-        GTEST_SKIP() << "dq_split_kv is not used on gfx950";
+        GTEST_SKIP() << "dq_split_kv is not used on " << arch;
     }
     auto c = plainCase();
     c.batch = 1;

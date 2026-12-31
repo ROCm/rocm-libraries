@@ -407,9 +407,8 @@ INSTANTIATE_TEST_SUITE_P(Standard,
                              return std::string(info.param.name);
                          });
 
-// Host only: the lane skips exactly the architectures off the FlyDSL SDPA content list, so a
-// device FlyDSL ships nothing for fails no case. gfx1250 and gfx1251 are gfx12 parts outside the
-// gfx12-generic family; a prefix test would take them.
+// Host only: this lane covers the shared RDNA/CDNA engines. gfx1250 and gfx1251 are outside
+// the gfx12-generic family; a prefix test would incorrectly include them.
 TEST(IntegrationFlydslSdpaFrontendLane, ServesExactlyTheShippedArchitectures)
 {
     using frontend_sdpa_detail::flydslSdpaArches;
@@ -424,8 +423,7 @@ TEST(IntegrationFlydslSdpaFrontendLane, ServesExactlyTheShippedArchitectures)
         EXPECT_EQ(arch.rfind("gfx", 0), 0U) << arch;
         EXPECT_TRUE(flydslSdpaServes(arch)) << arch;
     }
-    for(const char* arch :
-        {"gfx1250", "gfx1251", "gfx1030", "gfx908", "gfx12", "gfx11", "gfx120", ""})
+    for(const char* arch : {"gfx1251", "gfx1030", "gfx908", "gfx12", "gfx11", "gfx120", ""})
     {
         EXPECT_FALSE(flydslSdpaServes(arch)) << arch;
     }

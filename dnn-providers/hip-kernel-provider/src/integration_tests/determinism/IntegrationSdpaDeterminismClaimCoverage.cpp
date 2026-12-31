@@ -109,8 +109,8 @@ std::vector<ClaimedEngine> claimedEngines()
     engines.push_back({"hipkernel:flydsl_sdpa_cdna_dualwave", {"gfx950"}});
 #endif
 #ifdef HKP_DETERMINISM_FLYDSL_SDPA_RDNA_DECODE
-    // Same RDNA family targets as sdpa_rdna.
-    engines.push_back({"hipkernel:flydsl_sdpa_rdna_decode", {"gfx1100", "gfx1201"}});
+    // RDNA generic family targets plus concrete gfx1250 (sdpa_rdna_decode/gfx1250.SOURCE.md).
+    engines.push_back({"hipkernel:flydsl_sdpa_rdna_decode", {"gfx1100", "gfx1201", "gfx1250"}});
 #endif
 #ifdef HKP_DETERMINISM_FLYDSL_BWD_MERGED
     // _instances.py (SDPA_BWD_TARGET = "gfx950").
@@ -120,9 +120,9 @@ std::vector<ClaimedEngine> claimedEngines()
     // _instances.py (SDPA_BWD_TARGET = "gfx950", reused for fp32 on gfx942/gfx90a;
     // SDPA_BWD_GFX11_TARGET = "gfx11-generic", run token gfx1100;
     // SDPA_BWD_GFX12_TARGET = "gfx12-generic", run token gfx1201;
-    // SDPA_BWD_CDNA9_TARGETS = ("gfx942", "gfx90a")).
-    engines.push_back(
-        {"hipkernel:flydsl_sdpa_bwd_split", {"gfx950", "gfx942", "gfx90a", "gfx1100", "gfx1201"}});
+    // SDPA_BWD_CDNA9_TARGETS = ("gfx942", "gfx90a"), plus concrete gfx1250.
+    engines.push_back({"hipkernel:flydsl_sdpa_bwd_split",
+                       {"gfx950", "gfx942", "gfx90a", "gfx1100", "gfx1201", "gfx1250"}});
 #endif
     return engines;
 }
