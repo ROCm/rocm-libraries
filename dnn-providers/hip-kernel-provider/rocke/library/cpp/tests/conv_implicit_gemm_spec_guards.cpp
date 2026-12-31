@@ -176,7 +176,6 @@ void rtp_gfx942(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
     *arch = "gfx942";
     s->wave_size = 64;
     s->tile_k = 64;
-    s->warp_tile_k = 32;
     s->regt_prefetch = 1;
 }
 void gfr_split_k(rocke_implicit_gemm_conv_spec_t* s, const char**)
