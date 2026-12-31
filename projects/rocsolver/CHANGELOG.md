@@ -12,6 +12,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 ### Removed
 ### Optimized
+
+* GECON needs less workspace for batches (the workspace is sized for one matrix)
+
 ### Resolved issues
 
 * GECON could return a wrong estimate for n larger than the wavefront size (a race in its LACN2

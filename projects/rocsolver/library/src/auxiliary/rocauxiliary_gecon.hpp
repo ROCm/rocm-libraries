@@ -153,14 +153,17 @@ void rocsolver_gecon_getMemorySize(const I n,
         return;
     }
 
-    // need n elements of type T per batch for v vector
-    *size_work_v = sizeof(T) * n * batch_count;
+    // the matrices of the batch are processed one after another (on the stream of the handle),
+    // so the vectors and the workspace of the solves are sized for one matrix and reused
 
-    // need n elements of type T per batch for x vector
-    *size_work_x = sizeof(T) * n * batch_count;
+    // need n elements of type T for v vector
+    *size_work_v = sizeof(T) * n;
 
-    // need n elements of type I per batch for isgn vector (only used by real types, not complex)
-    *size_work_isgn = rocblas_is_complex<T> ? 0 : sizeof(I) * n * batch_count;
+    // need n elements of type T for x vector
+    *size_work_x = sizeof(T) * n;
+
+    // need n elements of type I for isgn vector (only used by real types, not complex)
+    *size_work_isgn = rocblas_is_complex<T> ? 0 : sizeof(I) * n;
 
     // Scalars are reused across batches (not allocated per batch)
     // need one S (real) scalar for estimate
@@ -175,10 +178,10 @@ void rocsolver_gecon_getMemorySize(const I n,
     // need one rocblas_int scalar for jump state
     *size_scalar_jump = sizeof(rocblas_int);
 
-    // workspace for trsm (solving triangular systems directly)
-    rocsolver_trsm_mem<false, false, T, I>(rocblas_side_left, rocblas_operation_none, n, (I)1,
-                                           batch_count, size_work_trsm_1, size_work_trsm_2,
-                                           size_work_trsm_3, size_work_trsm_4, optim_mem);
+    // workspace for trsm (solving triangular systems directly, one matrix at a time)
+    rocsolver_trsm_mem<false, false, T, I>(rocblas_side_left, rocblas_operation_none, n, (I)1, (I)1,
+                                           size_work_trsm_1, size_work_trsm_2, size_work_trsm_3,
+                                           size_work_trsm_4, optim_mem);
 }
 
 template <typename T, typename I, typename S>
@@ -295,9 +298,10 @@ rocblas_status rocsolver_gecon_template(rocblas_handle handle,
         }
 
         // get workspace pointers for this batch
-        T* v = work_v + size_t(batch) * n;
-        T* x = work_x + size_t(batch) * n;
-        I* isgn = work_isgn + size_t(batch) * n;
+        // (the vectors are reused for each matrix of the batch)
+        T* v = work_v;
+        T* x = work_x;
+        I* isgn = work_isgn;
         S* d_est = scalar_est; // reuse single scalar for all batches
         const S* d_anorm = anorm + batch;
         I* d_max_idx = scalar_max_idx; // reuse single scalar
