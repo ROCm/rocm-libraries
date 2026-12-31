@@ -1721,7 +1721,12 @@ TEST(GirFrameAnalysisTest, PredecessorPromotionRerunsDownstreamCounterflow) {
     a->addModifier<GirActionData>(
         GirActionData{1, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, false}}});
     createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 32, 40);
-    createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 48, 56);
+    AsmIRBuilder shortBuilder(*shortPath, GfxArchID::Gfx1250);
+    StinkyInstruction* shortAnchor =
+        shortBuilder.create(getMCIDByUOp(GFX::s_nop, GfxArchID::Gfx1250));
+    shortAnchor->addModifier<GirActionData>(GirActionData{4, 4, GirActionKind::Other, {}});
+    StinkyInstruction* fullLoad = createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 48, 56);
+    fullLoad->addModifier<GirActionData>(GirActionData{5, 5, GirActionKind::Tensor, {}});
     createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 64, 72);
     createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 80, 88);
 
@@ -1936,6 +1941,76 @@ TEST(GirFrameAnalysisDeathTest, AnActionNoInstructionRealizesIsFatal) {
     registerAllAnalyses(analyses);
     EXPECT_DEATH((void)analyses.getResult<GirFrameAnalysis>(function),
                  "none of its instructions performs that access");
+}
+
+// Two REQUIRES records for the same `(block, sourceAction, genId)` with different value sets used
+// to be unioned together, silently widening a guard constraint (e.g. when an unanchored empty GIR
+// block forwarded two incompatible edges onto one pair). Match INCOMING and treat a conflicting
+// duplicate as fatal instead.
+TEST(GirFrameAnalysisDeathTest, ConflictingRequiresForPhysicalBlockIsFatal) {
+    constexpr const char* kConflictingRequiresContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=3 entry=0\n"
+        "incoming  dst=1 src=0 gen=0 value=1\n"
+        "requires  dst=2 src=1 gen=0 values=1\n"
+        "requires  dst=2 src=1 gen=0 values=2\n";
+
+    Function function("conflicting_requires");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* mid = function.createBasicBlock("mid");
+    BasicBlock* sink = function.createBasicBlock("sink");
+    function.addEdge(entry, mid);
+    function.addEdge(mid, sink);
+
+    StinkyInstruction* produce = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    produce->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, false}}});
+    AsmIRBuilder midBuilder(*mid, GfxArchID::Gfx1250);
+    StinkyInstruction* anchor = midBuilder.create(getMCIDByUOp(GFX::s_nop, GfxArchID::Gfx1250));
+    anchor->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
+    StinkyInstruction* consume = createDsReadB128InBlock(sink, GfxArchID::Gfx1250, 0, 20);
+    consume->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Ds, {GirAccessData{false, 0, 2, -1, 0, 0, false}}});
+    function.setStringMetaData(kGirFrameContractKey, kConflictingRequiresContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_DEATH((void)analyses.getResult<GirFrameAnalysis>(function),
+                 "conflicting REQUIRES values for physical block");
+}
+
+TEST(GirFrameAnalysisTest, IdenticalDuplicateRequiresIsAccepted) {
+    constexpr const char* kDuplicateRequiresContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=3 entry=0\n"
+        "incoming  dst=1 src=0 gen=0 value=1\n"
+        "requires  dst=2 src=1 gen=0 values=1\n"
+        "requires  dst=2 src=1 gen=0 values=1\n";
+
+    Function function("duplicate_requires");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* mid = function.createBasicBlock("mid");
+    BasicBlock* sink = function.createBasicBlock("sink");
+    function.addEdge(entry, mid);
+    function.addEdge(mid, sink);
+
+    StinkyInstruction* produce = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    produce->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, false}}});
+    AsmIRBuilder midBuilder(*mid, GfxArchID::Gfx1250);
+    StinkyInstruction* anchor = midBuilder.create(getMCIDByUOp(GFX::s_nop, GfxArchID::Gfx1250));
+    anchor->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
+    StinkyInstruction* consume = createDsReadB128InBlock(sink, GfxArchID::Gfx1250, 0, 20);
+    consume->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Ds, {GirAccessData{false, 0, 2, -1, 0, 0, false}}});
+    function.setStringMetaData(kGirFrameContractKey, kDuplicateRequiresContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    EXPECT_FALSE(frames.frames(sink).empty());
 }
 
 // The plan coverage answers, per hazard, which fences stand on its paths and whether any path is
@@ -2221,6 +2296,369 @@ TEST(GirFrameAnalysisTest, AFenceNeverStandsInASeamOnlySomeAgentsEnter) {
     // would never arrive.
     EXPECT_EQ(barriers(guarded), 0) << "a rendezvous inside the seam desynchronizes the workgroup";
     EXPECT_EQ(barriers(head), 1);
+}
+
+TEST(GirFrameAnalysisTest, ClonedRotatingLoopMapsBothRealizationsAndPassesLockstep) {
+    constexpr const char* kRingThreeContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=3 entry=0\n"
+        "incoming  dst=3 src=0 gen=0 value=0\n"
+        "incoming  dst=3 src=3 gen=0 value=1 relative=1\n";
+
+    Function function("cloned_rotating_loop");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* prologue = function.createBasicBlock("prologue");
+    BasicBlock* dispatch = function.createBasicBlock("dispatch");
+    BasicBlock* copy = function.createBasicBlock("loop_coin1");
+    BasicBlock* loop = function.createBasicBlock("loop_coin0");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(prologue, dispatch);
+    function.addEdge(dispatch, copy);
+    function.addEdge(dispatch, loop);
+    function.addEdge(copy, copy);
+    function.addEdge(copy, exit);
+    function.addEdge(loop, loop);
+    function.addEdge(loop, exit);
+
+    // Prologue fills generations 0 and 1 of the 3-buffer ring.
+    StinkyInstruction* p0 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 0, 8);
+    p0->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 3, -1, 0, 0, true}}});
+    StinkyInstruction* p1 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 16, 24);
+    p1->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 3, -1, 0, 1, true}}});
+
+    // Dispatch carries no GIR action (wave-parity branch, mirroring WmmaHiPrecPhase).
+    AsmIRBuilder dispatchBuilder(*dispatch, GfxArchID::Gfx1250);
+    dispatchBuilder.create(getMCIDByUOp(GFX::s_cbranch_scc1, GfxArchID::Gfx1250));
+
+    // Populate both loop clones with identical memory-op sequences and opposite-step non-memory
+    // VALU interrupting WMMA lead (mirroring FlipNegate v_xor_b32 placement).
+    auto populateClone = [&](BasicBlock* bb, bool valuBetweenWmma) {
+        StinkyInstruction* read0 = createDsReadB128InBlock(bb, GfxArchID::Gfx1250, 0, 20);
+        read0->addModifier<GirActionData>(
+            GirActionData{3, 3, GirActionKind::Ds, {GirAccessData{false, 0, 3, 0, 0, -1, true}}});
+        AsmIRBuilder builder(*bb, GfxArchID::Gfx1250);
+        for (int i = 0; i < 2; ++i) {
+            StinkyInstruction* wmma =
+                builder.create(getMCIDByUOp(GFX::v_wmma_f32_16x16x16_bf16, GfxArchID::Gfx1250));
+            wmma->addDestReg(StinkyRegister("v", 40 + i * 24, 8));
+            wmma->addSrcReg(StinkyRegister("v", 48 + i * 24, 8));
+            wmma->addSrcReg(StinkyRegister("v", 56 + i * 24, 8));
+            wmma->addSrcReg(StinkyRegister("v", 40 + i * 24, 8));
+            if (valuBetweenWmma && i == 0) createVAddInBlock(bb, GfxArchID::Gfx1250, 120, 121, 122);
+        }
+        StinkyInstruction* copyNext = createTensorLoadInBlock(bb, GfxArchID::Gfx1250, 0, 8);
+        copyNext->addModifier<GirActionData>(GirActionData{
+            4, 3, GirActionKind::Tensor, {GirAccessData{true, 0, 3, 0, 2, -1, true}}});
+        if (!valuBetweenWmma) createVAddInBlock(bb, GfxArchID::Gfx1250, 120, 121, 122);
+        builder.create(getMCIDByUOp(GFX::s_cbranch_scc1, GfxArchID::Gfx1250));
+    };
+    populateClone(copy, /*valuBetweenWmma=*/true);
+    populateClone(loop, /*valuBetweenWmma=*/false);
+
+    StinkyInstruction* drain = createDsReadB128InBlock(exit, GfxArchID::Gfx1250, 4, 24);
+    drain->addModifier<GirActionData>(
+        GirActionData{5, 5, GirActionKind::Ds, {GirAccessData{false, 0, 3, 0, 0, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingThreeContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    EXPECT_EQ(frames.frames(copy).size(), 3U);
+    EXPECT_EQ(frames.frames(loop).size(), 3U);
+    ASSERT_EQ(frames.clonedLoopGroups.size(), 1U);
+    ASSERT_EQ(frames.clonedLoopGroups[0].realizations.size(), 2U);
+    EXPECT_EQ(frames.clonedLoopGroups[0].realizations[0].front(), copy);
+    EXPECT_EQ(frames.clonedLoopGroups[0].realizations[1].front(), loop);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    createGirFencePlacementPass()->run(function, context, analyses);
+    createStinkyBuildImplicitDependencyPass()->run(function, context, analyses);
+    insertGirFrameWaits(function, context, analyses);
+
+    const auto barrierWaits = [](BasicBlock* bb) {
+        int count = 0;
+        for (IRBase& node : *bb)
+            if (auto* inst = dyn_cast<StinkyInstruction>(&node))
+                if (isBarrierWait(*inst)) ++count;
+        return count;
+    };
+    EXPECT_GT(barrierWaits(copy), 0);
+    EXPECT_EQ(barrierWaits(copy), barrierWaits(loop));
+}
+
+TEST(GirFrameAnalysisTest, ClonedInnerLoopInsidePersistentOuterLoopResolvesByRelativeIncoming) {
+    constexpr const char* kPersistentClonedContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=2 entry=0\n"
+        "incoming  dst=3 src=0 gen=0 value=0\n"
+        "incoming  dst=3 src=3 gen=0 value=1 relative=1\n"
+        "incoming  dst=5 src=3 gen=0 value=0\n";
+
+    Function function("persistent_cloned_inner_loop");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* outerPrologue = function.createBasicBlock("outer_prologue");
+    BasicBlock* dispatch = function.createBasicBlock("dispatch");
+    BasicBlock* copy = function.createBasicBlock("inner_coin1");
+    BasicBlock* loop = function.createBasicBlock("inner_coin0");
+    BasicBlock* outerEpilogue = function.createBasicBlock("outer_epilogue");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(entry, outerPrologue);
+    function.addEdge(outerPrologue, dispatch);
+    function.addEdge(dispatch, copy);
+    function.addEdge(dispatch, loop);
+    function.addEdge(copy, copy);
+    function.addEdge(copy, outerEpilogue);
+    function.addEdge(loop, loop);
+    function.addEdge(loop, outerEpilogue);
+    function.addEdge(outerEpilogue, outerPrologue);
+    function.addEdge(outerEpilogue, exit);
+
+    StinkyInstruction* pre = createTensorLoadInBlock(outerPrologue, GfxArchID::Gfx1250, 0, 8);
+    pre->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, true}}});
+
+    for (BasicBlock* bb : {copy, loop}) {
+        StinkyInstruction* rd = createDsReadB128InBlock(bb, GfxArchID::Gfx1250, 0, 20);
+        rd->addModifier<GirActionData>(
+            GirActionData{3, 3, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+        StinkyInstruction* wr = createTensorLoadInBlock(bb, GfxArchID::Gfx1250, 0, 8);
+        wr->addModifier<GirActionData>(GirActionData{
+            4, 3, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+    }
+
+    StinkyInstruction* drain = createDsReadB128InBlock(outerEpilogue, GfxArchID::Gfx1250, 4, 24);
+    drain->addModifier<GirActionData>(
+        GirActionData{5, 5, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kPersistentClonedContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    EXPECT_EQ(frames.frames(copy).size(), 2U);
+    EXPECT_EQ(frames.frames(loop).size(), 2U);
+    ASSERT_EQ(frames.clonedLoopGroups.size(), 1U);
+    ASSERT_EQ(frames.clonedLoopGroups[0].realizations.size(), 2U);
+    EXPECT_EQ(frames.clonedLoopGroups[0].realizations[0].front(), copy);
+    EXPECT_EQ(frames.clonedLoopGroups[0].realizations[1].front(), loop);
+}
+
+TEST(GirFrameAnalysisTest, DistinctLoopsTyingOnGenerationStillAbortAsAmbiguous) {
+    constexpr const char* kNoIncomingContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=2 entry=0\n";
+
+    Function function("ambiguous_distinct_loops");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* loopA = function.createBasicBlock("loop_a");
+    BasicBlock* loopB = function.createBasicBlock("loop_b");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(entry, loopA);
+    function.addEdge(loopA, loopA);
+    function.addEdge(loopA, loopB);
+    function.addEdge(loopB, loopB);
+    function.addEdge(loopB, exit);
+
+    // Distinct GIR anchors (1 vs 2) with identical vote count must remain an ambiguity error.
+    StinkyInstruction* a = createDsReadB128InBlock(loopA, GfxArchID::Gfx1250, 0, 20);
+    a->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* b = createDsReadB128InBlock(loopB, GfxArchID::Gfx1250, 0, 20);
+    b->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kNoIncomingContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_DEATH((void)analyses.getResult<GirFrameAnalysis>(function),
+                 "generation maps ambiguously to ST loops");
+}
+
+TEST(GirFrameAnalysisTest, GirSkipSourceIsolatesClonedMultiBlockRealizations) {
+    Function function("cloned_skip_source");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* dispatch = function.createBasicBlock("dispatch");
+    BasicBlock* head0 = function.createBasicBlock("head0");
+    BasicBlock* guarded0 = function.createBasicBlock("guarded0");
+    BasicBlock* join0 = function.createBasicBlock("join0");
+    BasicBlock* head1 = function.createBasicBlock("head1");
+    BasicBlock* guarded1 = function.createBasicBlock("guarded1");
+    BasicBlock* join1 = function.createBasicBlock("join1");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(dispatch, head0);
+    function.addEdge(dispatch, head1);
+    function.addEdge(head0, guarded0);
+    function.addEdge(head0, join0);
+    function.addEdge(guarded0, join0);
+    function.addEdge(join0, head0);
+    function.addEdge(join0, exit);
+    function.addEdge(head1, guarded1);
+    function.addEdge(head1, join1);
+    function.addEdge(guarded1, join1);
+    function.addEdge(join1, head1);
+    function.addEdge(join1, exit);
+
+    auto tagDiamond = [&](BasicBlock* head, BasicBlock* guarded, BasicBlock* join) {
+        AsmIRBuilder hb(*head, GfxArchID::Gfx1250);
+        StinkyInstruction* br = hb.create(getMCIDByUOp(GFX::s_cbranch_scc1, GfxArchID::Gfx1250));
+        br->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Tensor, {}});
+        StinkyInstruction* seam = createDsReadB128InBlock(guarded, GfxArchID::Gfx1250, 0, 20);
+        seam->addModifier<GirActionData>(
+            GirActionData{2, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+        StinkyInstruction* tail = createDsReadB128InBlock(join, GfxArchID::Gfx1250, 8, 28);
+        tail->addModifier<GirActionData>(
+            GirActionData{3, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    };
+    tagDiamond(head0, guarded0, join0);
+    tagDiamond(head1, guarded1, join1);
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    EXPECT_EQ(frames.girSkipSource(guarded0), head0);
+    EXPECT_EQ(frames.girSkipSource(join0), nullptr);
+    EXPECT_EQ(frames.girSkipSource(head0), nullptr);
+    EXPECT_EQ(frames.girSkipSource(guarded1), head1);
+    EXPECT_EQ(frames.girSkipSource(join1), nullptr);
+    EXPECT_EQ(frames.girSkipSource(head1), nullptr);
+}
+
+TEST(GirFrameAnalysisTest, ClonedLoopLockstepRejectsAsymmetricBarrierCount) {
+    Function function("cloned_loop_count_mismatch");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* dispatch = function.createBasicBlock("dispatch");
+    BasicBlock* loop0 = function.createBasicBlock("loop0");
+    BasicBlock* loop1 = function.createBasicBlock("loop1");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(dispatch, loop0);
+    function.addEdge(dispatch, loop1);
+    function.addEdge(loop0, loop0);
+    function.addEdge(loop0, exit);
+    function.addEdge(loop1, loop1);
+    function.addEdge(loop1, exit);
+
+    // Clone 0 has RAW + WAR (2 barriers); clone 1 has only the read (0 barriers).
+    StinkyInstruction* w0 = createTensorLoadInBlock(loop0, GfxArchID::Gfx1250, 0, 8);
+    w0->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+    StinkyInstruction* r0 = createDsReadB128InBlock(loop0, GfxArchID::Gfx1250, 0, 20);
+    r0->addModifier<GirActionData>(
+        GirActionData{2, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+
+    StinkyInstruction* r1 = createDsReadB128InBlock(loop1, GfxArchID::Gfx1250, 0, 20);
+    r1->addModifier<GirActionData>(
+        GirActionData{2, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_DEATH(createGirFencePlacementPass()->run(function, context, analyses),
+                 "cloned GIR loops broke workgroup barrier lockstep");
+}
+
+TEST(GirFrameAnalysisTest, ClonedLoopLockstepRejectsSameCountShiftedDischargeCut) {
+    Function function("cloned_loop_signature_mismatch");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* dispatch = function.createBasicBlock("dispatch");
+    BasicBlock* loop0 = function.createBasicBlock("loop0");
+    BasicBlock* loop1 = function.createBasicBlock("loop1");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(dispatch, loop0);
+    function.addEdge(dispatch, loop1);
+    function.addEdge(loop0, loop0);
+    function.addEdge(loop0, exit);
+    function.addEdge(loop1, loop1);
+    function.addEdge(loop1, exit);
+
+    // Two independent buffers (operand 0 = actions 1/2, operand 1 = actions 3/4). Both clones
+    // share anchor 1 and emit 2 barriers per trip, each legal in isolation, but barrier #0 in
+    // loop0 discharges operand 0 while barrier #0 in loop1 discharges operand 1.
+    auto emitPair = [](BasicBlock* bb, int op, uint64_t writeAction, uint64_t readAction) {
+        StinkyInstruction* wr =
+            createTensorLoadInBlock(bb, GfxArchID::Gfx1250, op * 16, op * 16 + 8);
+        wr->addModifier<GirActionData>(GirActionData{
+            writeAction, 1, GirActionKind::Tensor, {GirAccessData{true, op, 1, -1, 0, 0, true}}});
+        StinkyInstruction* rd =
+            createDsReadB128InBlock(bb, GfxArchID::Gfx1250, op * 4, 20 + op * 4);
+        rd->addModifier<GirActionData>(GirActionData{
+            readAction, 1, GirActionKind::Ds, {GirAccessData{false, op, 1, -1, 0, 0, true}}});
+    };
+    emitPair(loop0, /*op=*/0, /*writeAction=*/1, /*readAction=*/2);
+    emitPair(loop0, /*op=*/1, /*writeAction=*/3, /*readAction=*/4);
+    emitPair(loop1, /*op=*/1, /*writeAction=*/3, /*readAction=*/4);
+    emitPair(loop1, /*op=*/0, /*writeAction=*/1, /*readAction=*/2);
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_DEATH(createGirFencePlacementPass()->run(function, context, analyses),
+                 "discharge signatures differ");
+}
+
+TEST(GirFrameAnalysisTest, SharedFenceActionDoesNotBleedTokensAcrossClonedBlocks) {
+    Function function("cloned_fence_action_tokens");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* dispatch = function.createBasicBlock("dispatch");
+    BasicBlock* arm0 = function.createBasicBlock("arm0");
+    BasicBlock* arm1 = function.createBasicBlock("arm1");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(dispatch, arm0);
+    function.addEdge(dispatch, arm1);
+    function.addEdge(arm0, exit);
+    function.addEdge(arm1, exit);
+
+    auto buildArm = [](BasicBlock* bb, int operand) -> StinkyInstruction* {
+        StinkyInstruction* wr = createTensorLoadInBlock(bb, GfxArchID::Gfx1250, 0, 8);
+        wr->addModifier<GirActionData>(
+            GirActionData{static_cast<uint64_t>(operand * 2 + 1),
+                          1,
+                          GirActionKind::Tensor,
+                          {GirAccessData{true, operand, 1, -1, 0, 0, true}}});
+        AsmIRBuilder builder(*bb, GfxArchID::Gfx1250);
+        StinkyInstruction* barrier =
+            builder.create(getMCIDByUOp(GFX::s_barrier_wait, GfxArchID::Gfx1250));
+        barrier->addSrcReg(StinkyRegister(-1));
+        barrier->addModifier<GirActionData>(GirActionData{10, 1, GirActionKind::Other, {}});
+        StinkyInstruction* rd = createDsReadB128InBlock(bb, GfxArchID::Gfx1250, 0, 20);
+        rd->addModifier<GirActionData>(
+            GirActionData{static_cast<uint64_t>(operand * 2 + 2),
+                          1,
+                          GirActionKind::Ds,
+                          {GirAccessData{false, operand, 1, -1, 0, 0, true}}});
+        return barrier;
+    };
+    StinkyInstruction* barrier0 = buildArm(arm0, /*operand=*/0);
+    StinkyInstruction* barrier1 = buildArm(arm1, /*operand=*/1);
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createStinkyBuildImplicitDependencyPass()->run(function, context, analyses);
+
+    const auto* tok0 = barrier0->getModifier<MemTokenData>();
+    const auto* tok1 = barrier1->getModifier<MemTokenData>();
+    ASSERT_NE(tok0, nullptr);
+    ASSERT_NE(tok1, nullptr);
+    ASSERT_EQ(tok0->tokens.size(), 1U);
+    ASSERT_EQ(tok1->tokens.size(), 1U);
+    EXPECT_NE(tok0->tokens[0], tok1->tokens[0])
+        << "shared GirActionKind::Fence actionId must not bleed memory tokens across cloned blocks";
 }
 
 constexpr const char* kPrunedStateContract =
