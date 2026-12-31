@@ -262,10 +262,46 @@ if(HIPTENSOR_ENABLE_KE_BACKEND)
         ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke/ke_reduce_kernels.cpp
     )
     target_compile_definitions(hiptensor_core PRIVATE HIPTENSOR_ENABLE_KE_BACKEND)
+
+    # Its JIT: kernels specialized at plan creation, compiled with hipRTC from the device headers
+    # embedded in the library, kept in a kernel cache (kpack/kernel_cache.hpp).
+    if(HIPTENSOR_ENABLE_KE_JIT)
+        find_package(hiprtc REQUIRED CONFIG PATHS ${ROCM_PATH} /opt/rocm)
+        find_file(HIPTENSOR_HIP_LIBRARY_TYPES_H hip/library_types.h
+                  HINTS ${ROCM_PATH}/include /opt/rocm/include)
+        if(NOT HIPTENSOR_HIP_LIBRARY_TYPES_H)
+            message(FATAL_ERROR "HIPTENSOR_ENABLE_KE_JIT needs hip/library_types.h")
+        endif()
+        set(_ke_dir ${CMAKE_CURRENT_SOURCE_DIR}/backends/ke)
+        file(GLOB _ke_device_headers RELATIVE ${_ke_dir} CONFIGURE_DEPENDS ${_ke_dir}/device/*.hpp)
+        set(_ke_embedded
+            ke_args.hpp=${_ke_dir}/ke_args.hpp
+            hiptensor/hiptensor_types.h=${PROJECT_SOURCE_DIR}/library/include/hiptensor/hiptensor_types.h
+            hip/library_types.h=${HIPTENSOR_HIP_LIBRARY_TYPES_H})
+        foreach(_h ${_ke_device_headers})
+            list(APPEND _ke_embedded ${_h}=${_ke_dir}/${_h})
+        endforeach()
+        set(_ke_jit_headers ${CMAKE_CURRENT_BINARY_DIR}/ke_jit_headers.cpp)
+        hiptensor_embed_files(${_ke_jit_headers} hiptensor::ke::jit ${_ke_embedded})
+        set(HIPTENSOR_KE_JIT_SOURCES
+            ${_ke_dir}/ke_jit.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/backends/kpack/kernel_cache.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/backends/kpack/rtc.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/backends/kpack/sha256.cpp
+            ${_ke_jit_headers})
+        hiptensor_set_host_only_sources(${HIPTENSOR_KE_JIT_SOURCES})
+        target_sources(hiptensor_ke PRIVATE ${HIPTENSOR_KE_JIT_SOURCES})
+        target_compile_definitions(hiptensor_ke PRIVATE HIPTENSOR_ENABLE_KE_JIT)
+        target_link_libraries(hiptensor_ke PRIVATE hiprtc::hiprtc)
+    endif()
 endif()
 
 # Create shared library for production use
 create_hiptensor_shared_library()
+
+if(HIPTENSOR_ENABLE_KE_BACKEND AND HIPTENSOR_ENABLE_KE_JIT)
+    target_link_libraries(hiptensor PRIVATE hiprtc::hiprtc)
+endif()
 
 # The rocKE backend's kernel packs (built at build time, installed next to the library), and
 # its JIT

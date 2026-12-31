@@ -49,57 +49,12 @@
 
 #include "../common/backend.hpp"
 
+#include "ke_args.hpp"
+
 namespace hiptensor
 {
     namespace ke
     {
-        // Kept and reduced dimensions one launch addresses (after merging contiguous modes).
-        inline constexpr int kRedMaxDims = 8;
-        // Threads per workgroup.
-        inline constexpr int kRedBlock = 256;
-
-        struct ReduceArgs
-        {
-            void const* A    = nullptr;
-            void const* C    = nullptr;
-            void*       D    = nullptr;
-            void*       work = nullptr; // split > 1: split * nOut partial results
-            // the scales, as the host read them; set at execution
-            double  alpha = 0;
-            double  beta  = 0;
-            int64_t nOut  = 0; // D's elements
-            int64_t nRed  = 0; // reduced elements per output
-            // kept dimensions (D's fastest first): extents and the strides of A, C and D
-            int64_t keptExtent[kRedMaxDims]  = {};
-            int64_t keptStrideA[kRedMaxDims] = {};
-            int64_t keptStrideC[kRedMaxDims] = {};
-            int64_t keptStrideD[kRedMaxDims] = {};
-            // reduced dimensions (A's fastest first): extents and A's strides
-            int64_t redExtent[kRedMaxDims]  = {};
-            int64_t redStrideA[kRedMaxDims] = {};
-            // floor(x / extent) == umulhi(x, magic) >> shift for x < 2^31 (32-bit indexing
-            // only; magic 0 for an extent of 1)
-            uint32_t keptMagic[kRedMaxDims] = {};
-            uint32_t keptShift[kRedMaxDims] = {};
-            uint32_t redMagic[kRedMaxDims]  = {};
-            uint32_t redShift[kRedMaxDims]  = {};
-            int32_t  keptRank               = 0;
-            int32_t  redRank                = 0;
-            // hiptensorDataType_t of A, C and D; hiptensorOperator_t of opA, opC, opReduce
-            int32_t typeA    = 0;
-            int32_t typeC    = 0;
-            int32_t typeD    = 0;
-            int32_t opA      = 0;
-            int32_t opC      = 0;
-            int32_t opReduce = 0;
-            // threads per output (1 to 32, a power of two), outputs per workgroup
-            int32_t group          = 1;
-            int32_t groupsPerBlock = kRedBlock;
-            // slices of the reduced elements, and the elements per slice
-            int32_t split    = 1;
-            int64_t sliceLen = 0;
-        };
-
         // The variants of the kernels: computing in f64, and 64-bit indexing (an output count or
         // a reduced count of 2^31 or more).
         struct ReduceVariant

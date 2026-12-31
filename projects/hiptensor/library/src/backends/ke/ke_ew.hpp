@@ -45,58 +45,12 @@
 
 #include <hip/hip_runtime_api.h>
 
+#include "ke_args.hpp"
+
 namespace hiptensor
 {
     namespace ke
     {
-        // Dimensions one launch addresses (after merging contiguous modes), inputs per launch.
-        inline constexpr int kEwMaxDims   = 8;
-        inline constexpr int kEwMaxInputs = 3;
-        // Threads per workgroup.
-        inline constexpr int kEwBlock = 256;
-        // Tile edge of the tiled kernel, in elements, by compute type.
-        inline constexpr int kEwTileF32 = 64;
-        inline constexpr int kEwTileF64 = 32;
-
-        // The kernel argument: one block passed by value. Dimension 0 is the output's fastest.
-        struct EwArgs
-        {
-            void const* in[kEwMaxInputs] = {};
-            void*       out              = nullptr;
-            // The scales of the inputs (alpha, beta, gamma in the operation's slots), as the
-            // host read them; set at execution.
-            double  scale[kEwMaxInputs] = {};
-            int64_t n                   = 0; // output elements
-            int64_t extent[kEwMaxDims]  = {};
-            // stride[i][d]: input i (0 .. nin - 1), then the output at index kEwMaxInputs
-            int64_t stride[kEwMaxInputs + 1][kEwMaxDims] = {};
-            // floor(x / extent[d]) == umulhi(x, magic[d]) >> shift[d] for x < 2^31 (32-bit
-            // indexing only; magic 0 for an extent of 1)
-            uint32_t magic[kEwMaxDims] = {};
-            uint32_t shift[kEwMaxDims] = {};
-            int32_t  rank              = 0;
-            int32_t  nin               = 0;
-            // hiptensorDataType_t of each input and of the output
-            int32_t inType[kEwMaxInputs] = {};
-            int32_t outType              = 0;
-            // hiptensorOperator_t: the unary operator of each input, the binary operators
-            int32_t unaryOp[kEwMaxInputs] = {};
-            int32_t opAB                  = 0;
-            int32_t opABC                 = 0;
-
-            // The tiled kernel only: the tile's dimensions (A: the output's fastest, B: the
-            // staged inputs' fastest), the inputs read through LDS (bit i: input i, contiguous
-            // along B), the tiles along A and B, and the other dimensions, which index the
-            // workgroups past the tiles of one plane.
-            int32_t dimA                 = 0;
-            int32_t dimB                 = 0;
-            int32_t stagedMask           = 0;
-            int32_t nbatch               = 0;
-            int32_t batchDim[kEwMaxDims] = {};
-            int64_t tilesA               = 0;
-            int64_t tilesB               = 0;
-        };
-
         // The variants of the kernel: computing in f64, and 64-bit indexing (an element count or a
         // tensor span of 2^31 elements or more).
         struct EwVariant

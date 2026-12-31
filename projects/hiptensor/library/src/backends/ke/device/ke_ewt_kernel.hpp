@@ -36,9 +36,9 @@
 #ifndef HIPTENSOR_BACKENDS_KE_DEVICE_KE_EWT_KERNEL_HPP
 #define HIPTENSOR_BACKENDS_KE_DEVICE_KE_EWT_KERNEL_HPP
 
-#include <hip/hip_runtime.h>
+#include "ke_rtc.hpp"
 
-#include "../ke_ew.hpp"
+#include "../ke_args.hpp"
 #include "ke_ops.hpp"
 #include "ke_types.hpp"
 

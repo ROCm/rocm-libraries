@@ -29,9 +29,9 @@
 #ifndef HIPTENSOR_BACKENDS_KE_DEVICE_KE_REDUCE_KERNEL_HPP
 #define HIPTENSOR_BACKENDS_KE_DEVICE_KE_REDUCE_KERNEL_HPP
 
-#include <hip/hip_runtime.h>
+#include "ke_rtc.hpp"
 
-#include "../ke_reduce.hpp"
+#include "../ke_args.hpp"
 #include "ke_ops.hpp"
 #include "ke_types.hpp"
 
@@ -134,7 +134,7 @@ namespace hiptensor
         template <typename C, bool Idx64>
         __global__ __launch_bounds__(kRedBlock) void reduceKernel(ReduceArgs args)
         {
-            using Index = typename std::conditional<Idx64, uint64_t, uint32_t>::type;
+            using Index = conditional_t<Idx64, uint64_t, uint32_t>;
 
             int const   group = args.group;
             int const   lane  = static_cast<int>(threadIdx.x) % group;
@@ -202,7 +202,7 @@ namespace hiptensor
         template <typename C, bool Idx64>
         __global__ __launch_bounds__(kRedBlock) void reduceFinalKernel(ReduceArgs args)
         {
-            using Index = typename std::conditional<Idx64, uint64_t, uint32_t>::type;
+            using Index = conditional_t<Idx64, uint64_t, uint32_t>;
 
             Index const o = static_cast<Index>(blockIdx.x) * kRedBlock + threadIdx.x;
             if(o >= static_cast<Index>(args.nOut))

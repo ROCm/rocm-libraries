@@ -212,14 +212,16 @@ namespace hiptensor_test
             return op;
         }
 
-        // hiptensorCreatePlan with the default preference; the plan is owned when created.
+        // hiptensorCreatePlan with the default preference (and JIT mode `jit`); the plan is owned
+        // when created.
         hiptensorStatus_t plan(hiptensorOperationDescriptor_t op,
                                hiptensorPlan_t&               plan,
-                               uint64_t                       workspaceLimit = 0)
+                               uint64_t                       workspaceLimit = 0,
+                               hiptensorJitMode_t             jit = HIPTENSOR_JIT_MODE_NONE)
         {
             hiptensorPlanPreference_t pref = nullptr;
-            CHECK_HIPTENSOR_ERROR(hiptensorCreatePlanPreference(
-                handle, &pref, HIPTENSOR_ALGO_DEFAULT, HIPTENSOR_JIT_MODE_NONE));
+            CHECK_HIPTENSOR_ERROR(
+                hiptensorCreatePlanPreference(handle, &pref, HIPTENSOR_ALGO_DEFAULT, jit));
             plan        = nullptr;
             auto status = hiptensorCreatePlan(handle, &plan, op, pref, workspaceLimit);
             static_cast<void>(hiptensorDestroyPlanPreference(pref));

@@ -171,6 +171,14 @@ if(HIPTENSOR_ENABLE_KE_BACKEND)
         ${HIPTENSOR_COMMON_TEST_SOURCES}
         ${CMAKE_CURRENT_SOURCE_DIR}/ke_backend_test.cpp
         )
+    if(HIPTENSOR_ENABLE_KE_JIT)
+        # The KE JIT and its kernel cache (the test reads the cache files: kpack's SHA-256).
+        add_hiptensor_unit_test(ke_jit_test DEVICE_SKIP_ONLY NO_INSTALL_ENTRIES
+            ${HIPTENSOR_COMMON_TEST_SOURCES}
+            ${CMAKE_CURRENT_SOURCE_DIR}/ke_jit_test.cpp
+            ${PROJECT_SOURCE_DIR}/library/src/backends/kpack/sha256.cpp
+            )
+    endif()
 endif()
 
 # The rocKE backend's kernels through the public API (HIPTENSOR_BACKEND=rocke, no fallback).

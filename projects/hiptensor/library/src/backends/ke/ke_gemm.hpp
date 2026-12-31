@@ -49,72 +49,12 @@
 #include "../common/backend.hpp"
 #include "ke_gett.hpp"
 
+#include "ke_args.hpp"
+
 namespace hiptensor
 {
     namespace ke
     {
-        // Threads per workgroup of the GEMM kernel and of the split-K final kernel.
-        inline constexpr int kGemmBlock = 256;
-
-        // A configuration of the GEMM kernel: the workgroup tile (M x N), the K step and the LDS
-        // buffers of the K steps (2: the next step is stored while the current one is
-        // multiplied; 1: one buffer, a smaller footprint for more workgroups per CU).
-        struct GemmTile
-        {
-            int m;
-            int n;
-            int k;
-            int buffers;
-        };
-
-        // The configurations per operand kind (index GettKind). The planner takes kGemmLarge, or
-        // kGemmSmall when the large tiles would not give every CU a workgroup; the others are
-        // candidates for tuning (HIPTENSOR_KE_GEMM_CONFIG, a development knob, names one).
-        inline constexpr int      kGemmConfigs                = 4;
-        inline constexpr GemmTile kGemmTiles[4][kGemmConfigs] = {
-            // f16
-            {{128, 128, 32, 1}, {128, 128, 16, 2}, {128, 64, 32, 1}, {256, 128, 16, 1}},
-            // bf16
-            {{128, 128, 32, 1}, {128, 128, 16, 2}, {128, 64, 32, 1}, {256, 128, 16, 1}},
-            // f32
-            {{128, 128, 16, 1}, {256, 128, 16, 1}, {128, 128, 8, 2}, {128, 64, 16, 1}},
-            // f64
-            {{128, 64, 16, 1}, {64, 64, 16, 1}, {128, 128, 8, 1}, {64, 128, 16, 1}},
-        };
-
-        inline constexpr int kGemmLarge[4] = {0, 0, 0, 2};
-        inline constexpr int kGemmSmall[4] = {2, 2, 3, 1};
-
-        constexpr GemmTile gemmTile(GettKind kind, int config)
-        {
-            return kGemmTiles[static_cast<int>(kind)][config];
-        }
-
-        struct GemmArgs
-        {
-            // D, C, the scales, the M and N groups with C's and D's strides, the batch modes
-            // (lStride[2], [3]: C, D; [0], [1]: A, B when read in place), nM, nN, nK and the
-            // operator of C, as the direct kernel takes them
-            GettArgs out;
-            // the operand matrices (A, B or their packs in the workspace): element (m, k) of A at
-            // m * aStrideM + k * aStrideK, (n, k) of B at n * bStrideN + k * bStrideK
-            void const* a        = nullptr;
-            void const* b        = nullptr;
-            int64_t     aStrideM = 0, aStrideK = 0;
-            int64_t     bStrideN = 0, bStrideK = 0;
-            // a packed operand's batch stride (its batch offset is l * stride); -1: read in place
-            // (out.lStride[0] or [1])
-            int64_t aBatch = -1, bBatch = -1;
-            // operands read with 16-byte loads (contiguous along M or K, aligned)
-            int32_t aVector = 0, bVector = 0;
-            int64_t tilesM = 0;
-            // split-K: the workgroups along z each take kChunk of K (a multiple of the K step)
-            // and add their partial tile to `partial` ([split][L][M][N], the accumulation type)
-            int32_t split   = 1;
-            int64_t kChunk  = 0;
-            void*   partial = nullptr;
-        };
-
         struct GemmVariant
         {
             GettKind kind   = GettKind::F32;

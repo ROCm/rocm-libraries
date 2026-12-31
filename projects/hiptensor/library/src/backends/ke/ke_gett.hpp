@@ -49,82 +49,12 @@
 
 #include "../common/backend.hpp"
 
+#include "ke_args.hpp"
+
 namespace hiptensor
 {
     namespace ke
     {
-        // Dimensions of each mode group after merging contiguous modes (L: batch).
-        inline constexpr int kGettMaxDims  = 8;
-        inline constexpr int kGettMaxBatch = 4;
-        // Tile of D per workgroup, K slice per step, threads per workgroup.
-        inline constexpr int kGettBM    = 64;
-        inline constexpr int kGettBN    = 64;
-        inline constexpr int kGettBK    = 16;
-        inline constexpr int kGettBlock = 256;
-
-        // How operands are rounded before their products: not at all, or once to f16 or bf16
-        // (a 16-bit compute type).
-        enum class GettRound : int32_t
-        {
-            None = 0,
-            F16  = 1,
-            BF16 = 2,
-        };
-
-        // One mode group: extents (fastest first) and their magic divisors (32-bit indexing).
-        struct GettGroup
-        {
-            int32_t  rank                 = 0;
-            int64_t  extent[kGettMaxDims] = {};
-            uint32_t magic[kGettMaxDims]  = {};
-            uint32_t shift[kGettMaxDims]  = {};
-        };
-
-        struct GettArgs
-        {
-            void const* A = nullptr;
-            void const* B = nullptr;
-            void const* C = nullptr;
-            void*       D = nullptr;
-            // the scales (real, imaginary), as the host read them; set at execution
-            double alpha[2] = {};
-            double beta[2]  = {};
-            // hiptensorDataType_t of the tensors (one type), the operand rounding
-            int32_t type  = 0;
-            int32_t round = 0;
-            // unary operators (real data) or conjugation flags (complex data)
-            int32_t   opA = 0, opB = 0, opC = 0;
-            int32_t   conjA = 0, conjB = 0, conjC = 0;
-            GettGroup m, n, k;
-            // strides: M of A, C, D; N of B, C, D; K of A, B
-            int64_t mStrideA[kGettMaxDims] = {}, mStrideC[kGettMaxDims] = {},
-                    mStrideD[kGettMaxDims] = {};
-            int64_t nStrideB[kGettMaxDims] = {}, nStrideC[kGettMaxDims] = {},
-                    nStrideD[kGettMaxDims] = {};
-            int64_t kStrideA[kGettMaxDims] = {}, kStrideB[kGettMaxDims] = {};
-            // batch modes: extents and the strides of A, B, C and D
-            int32_t lRank                     = 0;
-            int64_t lExtent[kGettMaxBatch]    = {};
-            int64_t lStride[4][kGettMaxBatch] = {};
-            int64_t nM = 0, nN = 0, nK = 0;
-            int64_t tilesN
-                = 0; // tiles of D along N (the workgroup index is tileM * tilesN + tileN)
-            // A is read with consecutive threads along M (its fastest mode is an M mode), else
-            // along K; B along N, else along K
-            int32_t aAlongM = 0, bAlongN = 0;
-        };
-
-        // The operand kinds of real contractions (device/ke_mma.hpp): the matrix-core atom of
-        // the target for that kind, or FMAs where it has none.
-        enum class GettKind : int32_t
-        {
-            F16  = 0, // f16 operands (f16 data, or f32 data with a 16F compute type)
-            BF16 = 1, // bf16 operands (bf16 data, or f32 data with a 16BF compute type)
-            F32  = 2, // f32 operands (f32 data with a 32F compute type; 16-bit data with a 32F
-            // compute type and an operator on A or B)
-            F64 = 3, // f64 operands (f64 data)
-        };
-
         // The variants of the kernel: accumulating in f64, complex data, 64-bit indexing, and
         // for real data the operand kind.
         struct GettVariant

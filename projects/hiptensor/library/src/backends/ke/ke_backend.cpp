@@ -36,6 +36,10 @@
 #include "ke_ew.hpp"
 #include "ke_ew_plan.hpp"
 #include "ke_gemm.hpp"
+#ifdef HIPTENSOR_ENABLE_KE_JIT
+#include "ke_jit.hpp"
+#include "logger.hpp"
+#endif
 #include "ke_gett.hpp"
 #include "ke_reduce.hpp"
 
@@ -420,13 +424,21 @@ namespace hiptensor
                        + (plan.variant.idx64 ? "idx64" : "idx32");
             }
 
+            // The kernel name of a specialized elementwise launch.
+            std::string jitKey(EwPlan const& plan)
+            {
+                return std::string("ke-ewj|") + (plan.variant.f64 ? "f64" : "f32") + "|"
+                       + (plan.variant.idx64 ? "idx64" : "idx32");
+            }
+
             class EwPrepared final : public IPrepared
             {
             public:
-                EwPrepared(EwPlan plan, hiptensorDataType_t scalarType)
+                EwPrepared(EwPlan plan, hiptensorDataType_t scalarType, hipFunction_t jit = nullptr)
                     : mPlan(std::move(plan))
                     , mScalarType(scalarType)
-                    , mId(makeKernelId(specKey(mPlan)))
+                    , mJit(jit)
+                    , mId(makeKernelId(jit != nullptr ? jitKey(mPlan) : specKey(mPlan)))
                 {
                 }
 
@@ -474,14 +486,22 @@ namespace hiptensor
                     {
                         return HIPTENSOR_STATUS_SUCCESS;
                     }
-                    return launchEwPlan(mPlan, args, cfg.stream) == hipSuccess
-                               ? HIPTENSOR_STATUS_SUCCESS
-                               : HIPTENSOR_STATUS_HIP_ERROR;
+                    hipError_t const status
+                        = mJit != nullptr
+#ifdef HIPTENSOR_ENABLE_KE_JIT
+                              ? launchJitElementwise(mJit, args, mPlan.grid, cfg.stream)
+#else
+                              ? hipErrorInvalidValue
+#endif
+                              : launchEwPlan(mPlan, args, cfg.stream);
+                    return status == hipSuccess ? HIPTENSOR_STATUS_SUCCESS
+                                                : HIPTENSOR_STATUS_HIP_ERROR;
                 }
 
             private:
                 EwPlan              mPlan;
                 hiptensorDataType_t mScalarType;
+                hipFunction_t       mJit; // the specialized kernel, else the AOT one
                 KernelId            mId;
             };
 
@@ -524,7 +544,30 @@ namespace hiptensor
                     {
                         return HIPTENSOR_STATUS_NOT_SUPPORTED;
                     }
-                    out = std::make_unique<EwPrepared>(std::move(plan), problem.scalarType);
+                    hipFunction_t jit = nullptr;
+#ifdef HIPTENSOR_ENABLE_KE_JIT
+                    if(context.plan != nullptr && jitRequested(context.plan->mPref))
+                    {
+                        JitKernel   kernel;
+                        std::string why;
+                        std::string msg;
+                        if(jitElementwise(plan, problem.device, kernel, why))
+                        {
+                            jit = kernel.function;
+                            msg = "KE JIT: " + kernel.how
+                                  + (kernel.how == "compiled"
+                                         ? " (" + std::to_string(int(kernel.compileMs)) + " ms)"
+                                         : std::string())
+                                  + ": " + kernel.specKey;
+                        }
+                        else
+                        {
+                            msg = "KE JIT: declined: " + why;
+                        }
+                        Logger::instance()->logHeuristics("hiptensorCreatePlan", msg.c_str());
+                    }
+#endif
+                    out = std::make_unique<EwPrepared>(std::move(plan), problem.scalarType, jit);
                     return HIPTENSOR_STATUS_SUCCESS;
                 }
 
@@ -556,6 +599,25 @@ namespace hiptensor
                     }
                     return verdict;
                 }
+
+#ifdef HIPTENSOR_ENABLE_KE_JIT
+                bool hasKernelCache() const override
+                {
+                    return true;
+                }
+
+                hiptensorStatus_t writeKernelCache(DeviceKey const& device,
+                                                   char const*      fileName) const override
+                {
+                    return writeJitCache(device, fileName);
+                }
+
+                hiptensorStatus_t readKernelCache(DeviceKey const& device,
+                                                  char const*      fileName) override
+                {
+                    return readJitCache(device, fileName);
+                }
+#endif
 
                 void enumerate(Problem const&                 problem,
                                std::vector<ISolution const*>& out) const override
