@@ -76,9 +76,14 @@ EXAMPLES = (
 EXPECTED_SKIPS = {
     "gfx950": {"softcap_sinks": "no gfx950 forward kernel serves softcap"},
     "gfx942": {"softcap_sinks": "no gfx942 forward kernel serves softcap"},
-    # RDNA serves and runs every example (softcap and sinks included).
+    # gfx1151 serves and runs every example (softcap and sinks included).
     "gfx1151": {},
-    "gfx1150": {},
+    # gfx1150 runs every forward, but the backward does not target it
+    # (``_attention_bwd_caps.BWD_ARCHES``).
+    "gfx1150": dict.fromkeys(
+        ("bwd_dense", "bwd_varlen", "train_step", "graph_train"),
+        "gfx1150 has no backward kernel",
+    ),
 }
 
 _SEQ_STEPS = (384, 512, 768, 1024)
