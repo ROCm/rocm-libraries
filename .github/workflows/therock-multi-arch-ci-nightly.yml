@@ -122,11 +122,11 @@ jobs:
       baseline_repository: "ROCm/rocm-libraries"
       baseline_release_type: "ci"
       amdgpu_families: "gfx94X-dcgpu"
-      # Alias expanding to every measurable rocm-libraries project in TheRock's
-      # coverage allowlist (configure_coverage_ci.py). Tracks the registry, so
-      # newly onboarded projects are picked up automatically and the ones whose
-      # instrumented build is blocked/unsupported stay excluded without edits here.
-      projects_to_test: "rocm_libraries_all"
+      # Projects from TheRock's coverage allowlist (configure_coverage_ci.py).
+      # Not the rocm_libraries_all alias: it includes hipTensor, whose
+      # instrumented libhiptensor.so doesn't link yet (R_X86_64_PC32
+      # relocation out of range), and one failed build skips every report.
+      projects_to_test: "hipdnn,rocrand,hiprand"
       test_type: "standard"
       # Build the rocm-libraries commit under test instead of TheRock's pinned
       # submodule (an empty value makes fetch_sources.py clone the pin).
