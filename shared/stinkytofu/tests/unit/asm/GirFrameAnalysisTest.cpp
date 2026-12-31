@@ -3116,3 +3116,55 @@ TEST(GirFrameAnalysisTest, PromotionDoesNotDrainSharedForkBlock) {
     EXPECT_TRUE(drainHasBarrier);
     EXPECT_TRUE(drainHasTensorWait0);
 }
+
+// When a preceding block already executes `s_wait_tensorcnt 0` (e.g. preserved under
+// DisableWaitCntRemoval), the wait planner credits it and needs no local tensor wait before the
+// consumer's RAW barrier. Tensor wait does not synchronize waves, so GirFencePlacementPass must
+// preserve the cross-agent RAW barrier AND not abort at its post-shrink check.
+TEST(GirFrameAnalysisTest, PreexistingTensorWaitStillPreservesCrossAgentRawBarrierWithoutAbort) {
+    constexpr const char* kContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=2 entry=0\n"
+        "incoming  dst=1 src=0 gen=0 value=0 relative=0\n";
+
+    Function function("preexisting_tensor_wait_raw_barrier");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* drain = function.createBasicBlock("drain");
+    function.addEdge(entry, drain);
+
+    StinkyInstruction* producer = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    producer->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+    AsmIRBuilder entryBuilder(*entry, GfxArchID::Gfx1250);
+    StinkyInstruction* priorWait =
+        entryBuilder.create(getMCIDByUOp(GFX::s_wait_tensorcnt, GfxArchID::Gfx1250));
+    priorWait->addSrcReg(StinkyRegister(0));
+    SWaitTensorCntData waitData;
+    waitData.tlcnt = 0;
+    priorWait->addModifier<SWaitTensorCntData>(waitData);
+
+    StinkyInstruction* consumer = createDsReadB128InBlock(drain, GfxArchID::Gfx1250, 0, 20);
+    consumer->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createGirFencePlacementPass()->run(function, context, analyses);
+    insertGirFrameWaits(function, context, analyses);
+
+    bool drainHasBarrier = false;
+    bool drainHasTensorWait = false;
+    for (IRBase& node : *drain) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst) continue;
+        if (isBarrierWait(*inst)) drainHasBarrier = true;
+        if (inst->getModifier<SWaitTensorCntData>() != nullptr) drainHasTensorWait = true;
+    }
+    EXPECT_TRUE(drainHasBarrier);
+    EXPECT_FALSE(drainHasTensorWait);
+}
