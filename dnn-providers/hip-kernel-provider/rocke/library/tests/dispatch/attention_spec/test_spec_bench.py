@@ -5,6 +5,9 @@
 
 ``run()`` is replaced by a stand-in where a row needs a launch; the isolated
 child is exercised on a spec the dispatcher declines, which needs no device.
+Baselines registered only in ``sys.modules`` run in this process
+(``in_process_baselines``); the process split itself is tested with a
+baseline module on disk, which a child process can import.
 """
 
 from __future__ import annotations
@@ -229,7 +232,20 @@ class _Fake:
 
 
 @pytest.fixture
-def fake_baselines(monkeypatch):
+def in_process_baselines(monkeypatch):
+    """Run a row's baselines in this process instead of a child process, so
+    baselines registered only in ``sys.modules`` load."""
+
+    def run_here(job, opts, row, *, gpu, timeout):
+        return B.bench_baselines(
+            job, opts, arch=row["target"]["arch"], rocke_us=row["us"]
+        )
+
+    monkeypatch.setattr(B, "_run_baselines", run_here)
+
+
+@pytest.fixture
+def fake_baselines(monkeypatch, in_process_baselines):
     module = types.ModuleType("fake_attention_baselines")
     module.FAST = _Fake("fast", us=5.0)
     module.ALL = lambda: [
@@ -296,7 +312,9 @@ class _SetupFake(_Fake):
             raise RuntimeError("no device")
 
 
-def test_baseline_setup_runs_before_the_rocke_lane(monkeypatch):
+def test_the_rocke_lane_never_loads_a_baseline(monkeypatch, in_process_baselines):
+    """``bench_rocke`` sets up and runs no baseline; ``bench_baselines`` calls
+    every ``setup()`` before any baseline runs, and reports a failed one."""
     import dispatch.attention_spec.run as R
 
     events: list[str] = []
@@ -311,10 +329,13 @@ def test_baseline_setup_runs_before_the_rocke_lane(monkeypatch):
 
     monkeypatch.setattr(R, "run", run)
     opts = B.Options(**{**_OPTS.__dict__, "baselines": (f"{module.__name__}:ALL",)})
-    row = B.bench_one(_job(), opts)
-    assert events == ["setup first", "setup broken", "rocke"]
-    assert row["baselines"]["first"]["status"] == "ok"
-    broken = row["baselines"]["broken"]
+    row = B.bench_rocke(_job(), opts)
+    assert events == ["rocke"] and row["baselines"] == {}
+    events.clear()
+    lanes = B.bench_baselines(_job(), opts, arch="gfx950", rocke_us=10.0)
+    assert events == ["setup first", "setup broken"]
+    assert lanes["first"]["status"] == "ok"
+    broken = lanes["broken"]
     assert (
         broken["status"] == "error"
         and broken["reason"] == "setup: RuntimeError: no device"
@@ -323,6 +344,102 @@ def test_baseline_setup_runs_before_the_rocke_lane(monkeypatch):
     events.clear()
     B.bench_one(dataclasses.replace(_job(), run_baselines=False), opts)
     assert events == ["rocke"]
+
+
+_PID_BASELINE = """
+import os, sys
+from pathlib import Path
+from benchmarks.common.attention_baselines import BaselineResult
+
+LOG = Path(__file__).with_name("events.log")
+with LOG.open("a") as fh:
+    fh.write(f"import {os.getpid()}\\n")
+
+
+class _Pid:
+    name = "pid"
+
+    def setup(self):
+        with LOG.open("a") as fh:
+            fh.write(f"setup {os.getpid()}\\n")
+
+    def supports(self, spec, direction, arch):
+        return True, ""
+
+    def run(self, spec, direction, **kw):
+        assert kw["inputs"].arrays["q"].shape
+        return BaselineResult(status="ok", us=20.0, kernel_name=str(os.getpid()))
+
+
+PID = _Pid()
+"""
+
+
+@pytest.fixture
+def pid_baseline(tmp_path, monkeypatch):
+    """A baseline module on disk (``pid_baseline:PID``) that logs the process
+    that imports it and reports the process it ran in as its kernel name."""
+    (tmp_path / "pid_baseline.py").write_text(_PID_BASELINE)
+    monkeypatch.syspath_prepend(str(tmp_path))  # children inherit sys.path
+    opts = B.Options(**{**_OPTS.__dict__, "baselines": ("pid_baseline:PID",)})
+    return opts, tmp_path / "events.log"
+
+
+def test_baselines_run_in_their_own_process(monkeypatch, pid_baseline):
+    """The rocKE lane runs here (``bench_one``); the baseline is imported, set
+    up and run in another process, on the rocKE lane's inputs."""
+    import os
+
+    import dispatch.attention_spec.run as R
+
+    monkeypatch.setattr(R, "run", _fake_run(us=10.0))
+    opts, log = pid_baseline
+    row = B.bench_one(_job(inputs={"seed": 3}), opts)
+    lane = row["baselines"]["pid"]
+    assert lane["status"] == "ok" and lane["speedup"] == pytest.approx(2.0)
+    child = lane["kernel_name"]
+    assert child != str(os.getpid())
+    assert log.read_text().split() == ["import", child, "setup", child]
+    assert "pid_baseline" not in sys.modules
+
+
+def test_the_isolated_rocke_child_imports_no_baseline(monkeypatch, pid_baseline):
+    """An isolated row runs two children: only the baselines one imports the
+    baseline module (the rocKE child would otherwise bind torch's runtime)."""
+    opts, log = pid_baseline
+    job = B.Job("x", load_spec({**_BASE, "dropout": {"p": 0.1}}), "fwd")
+    row = B._run_isolated(job, opts, gpu=None, timeout=300)
+    assert (row["status"], row["detail"]) == ("na", "declined")
+    lane = row["baselines"]["pid"]
+    assert lane["status"] == "ok" and lane["speedup"] is None
+    child = lane["kernel_name"]
+    assert log.read_text().split() == ["import", child, "setup", child]
+
+
+def test_a_failed_baselines_process_fails_each_lane(monkeypatch):
+    """A baselines process that crashes or times out gives every baseline an
+    ``error`` lane, keyed by the loaded names (else by the import paths)."""
+    calls = []
+
+    def fake_child(payload, gpu, timeout):
+        lane = json.loads(payload)["lane"]
+        calls.append((lane, gpu, timeout))
+        if lane == "rocke":
+            return {**_row("x", 10.0), "target": {"arch": "gfx950"}}, None
+        return None, ("crash", "exit -11: Segfault")
+
+    monkeypatch.setattr(B, "_run_child", fake_child)
+    opts = B.Options(
+        **{**_OPTS.__dict__, "baselines": ("m:ALL",), "baseline_names": ("a", "b")}
+    )
+    row = B._run_isolated(_job(), opts, gpu="1", timeout=30)
+    assert calls == [("rocke", "1", 30), ("baselines", "1", 30)]
+    assert set(row["baselines"]) == {"a", "b"}
+    for lane in row["baselines"].values():
+        assert lane["status"] == "error"
+        assert lane["reason"] == "baselines crash: exit -11: Segfault"
+    unnamed = B.Options(**{**_OPTS.__dict__, "baselines": ("m:ALL",)})
+    assert set(B._run_isolated(_job(), unnamed, None, 30)["baselines"]) == {"m:ALL"}
 
 
 def test_baselines_run_when_the_rocke_lane_fails(monkeypatch, fake_baselines):
@@ -365,16 +482,32 @@ def test_summary_shares_a_specs_lanes_with_its_fastest_configuration():
     assert report["wins"]["b"] == {"wins": 1, "losses": 0, "compared": 1}
 
 
-def test_baselines_path_goes_on_the_import_path(monkeypatch, tmp_path, fake_baselines):
-    monkeypatch.setattr(
-        B, "run_jobs", lambda jobs, o, **k: [_row(j.name, 1.0) for j in jobs]
-    )
+def test_baselines_path_goes_on_the_import_path(monkeypatch, tmp_path):
+    """``--baselines-path`` reaches the child that loads the baselines (this
+    process imports none) and their names key the lanes of a failed process."""
+    (tmp_path / "pid_baseline.py").write_text(_PID_BASELINE)
+    seen = {}
+
+    def fake_run_jobs(jobs, o, **k):
+        seen["names"] = o.baseline_names
+        return [_row(j.name, 1.0) for j in jobs]
+
+    monkeypatch.setattr(B, "run_jobs", fake_run_jobs)
     monkeypatch.setattr(sys, "path", list(sys.path))
     f = str(EXAMPLES / "train_step.json")
-    argv = [f, "--arch", "gfx950", "--baseline", f"{fake_baselines}:FAST"]
+    argv = [f, "--arch", "gfx950", "--baseline", "pid_baseline:PID"]
     assert B.main([*argv, "--baselines-path", str(tmp_path)]) == 0
     assert str(tmp_path) in sys.path
+    assert seen["names"] == ("pid",)
+    assert "pid_baseline" not in sys.modules
     assert B.BASELINES_PATH.name == "scripts"
+
+
+def test_a_baseline_that_does_not_load_fails_fast(tmp_path, capsys):
+    f = str(EXAMPLES / "train_step.json")
+    for bad in ("no_such_baseline_module:X", "nocolon"):
+        assert B.main([f, "--arch", "gfx950", "--baseline", bad]) == 2
+        assert "error: --baseline:" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(

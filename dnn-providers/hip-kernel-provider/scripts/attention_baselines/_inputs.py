@@ -146,9 +146,9 @@ _TORCH_DTYPES = {
 
 
 class TorchBaseline:
-    """A baseline on torch: ``setup`` initializes torch's HIP runtime before
-    rocKE's (the harness calls it first; in the other order torch finds no
-    device)."""
+    """A baseline on torch: ``setup`` initializes torch's HIP runtime (the
+    harness calls it first in the baselines' own process; torch finds no
+    device when another HIP runtime initialized first)."""
 
     def setup(self) -> None:
         import torch

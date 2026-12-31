@@ -22,6 +22,9 @@ Modes:
 
 Each (spec, direction, configuration) runs in its own child process (a crash or
 hang costs one row; ``--no-isolate`` runs in process), spread over ``--gpus``.
+Its baselines run in a second child process, never beside the rocKE lane: a
+torch baseline would make rocKE compile with torch's bundled COMGR
+(:func:`bench_one`).
 Timing is ``--batches`` batches of ``--iters`` launches after ``--warmup``: when
 ``--batches > 1`` the first batch is discarded and ``us`` is the median of the
 rest; ``--batches 1`` keeps that single batch. ``--timing graph`` replays one
@@ -540,9 +543,15 @@ class Options:
     baselines: tuple[str, ...] = ()
     mode: str = "prod"
     timing: str = "events"
+    # The loaded baselines' names (lane keys), for the lanes of a baselines
+    # process that timed out or crashed; else those lanes use ``baselines``.
+    baseline_names: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
-        return dataclasses.asdict(self) | {"baselines": list(self.baselines)}
+        return dataclasses.asdict(self) | {
+            "baselines": list(self.baselines),
+            "baseline_names": list(self.baseline_names),
+        }
 
 
 def _job_options(job: Job, opts: Options) -> Options:
@@ -668,9 +677,9 @@ def _lane(row_us, result, flops: float) -> dict[str, Any]:
 
 def _setup_baselines(opts: Options) -> list[tuple[Any, str | None]]:
     """``(baseline, setup error)`` for each baseline of ``opts``, after calling
-    its optional ``setup()``. Runs before the rocKE lane launches anything: a
-    library with its own HIP runtime (torch's) must initialize first to see the
-    device."""
+    its optional ``setup()``. Runs first in the baselines' own process, before
+    anything there touches a HIP runtime: a library with its own HIP runtime
+    (torch's) must initialize first to see the device."""
     from benchmarks.common.attention_baselines import load_baselines
 
     out = []
@@ -687,7 +696,13 @@ def _setup_baselines(opts: Options) -> list[tuple[Any, str | None]]:
 
 
 def _baseline_lanes(
-    job, row, opts, flops, seed: int, baselines: list[tuple[Any, str | None]]
+    job,
+    opts,
+    arch: str | None,
+    rocke_us: float | None,
+    flops,
+    seed: int,
+    baselines: list[tuple[Any, str | None]],
 ) -> dict[str, Any]:
     """One lane per baseline, each run on the inputs the rocKE lane ran on
     (:func:`dispatch.attention_spec.run.baseline_inputs`, built once)."""
@@ -695,7 +710,7 @@ def _baseline_lanes(
     from dispatch.attention_spec.run import baseline_inputs
 
     lanes = {}
-    spec, arch = job.spec, row["target"]["arch"]
+    spec = job.spec
     shared: dict[str, Any] = {}
 
     def inputs():
@@ -722,22 +737,53 @@ def _baseline_lanes(
             result = BaselineResult(
                 status="error", reason=f"{type(exc).__name__}: {exc}"
             )
-        lanes[baseline.name] = _lane(row["us"], result, flops)
+        lanes[baseline.name] = _lane(rocke_us, result, flops)
     return lanes
 
 
-def bench_one(job: Job, opts: Options) -> dict[str, Any]:
-    """Run ``job`` in this process; one row. Its baselines run whatever the
-    rocKE lane's outcome (unless a sweep runs them on another configuration)."""
+def bench_rocke(job: Job, opts: Options) -> dict[str, Any]:
+    """The rocKE lane of ``job`` in this process: one row, ``baselines`` empty.
+    Loads no baseline (see :func:`bench_one` for why)."""
     opts = _job_options(job, opts)
     row = _row_skeleton(job, opts)
     flops = spec_attention_flops(job.spec, job.direction)
-    seed = _effective_seed(job.spec, opts)
-    baselines = _setup_baselines(opts) if opts.baselines and job.run_baselines else None
-    _rocke_lane(job, opts, row, flops, seed)
-    if baselines is not None:
-        row["baselines"] = _baseline_lanes(job, row, opts, flops, seed, baselines)
+    _rocke_lane(job, opts, row, flops, _effective_seed(job.spec, opts))
     return row
+
+
+def bench_baselines(
+    job: Job, opts: Options, *, arch: str | None, rocke_us: float | None
+) -> dict[str, Any]:
+    """The baseline lanes of ``job`` in this process, against a rocKE lane on
+    ``arch`` that took ``rocke_us``. Each baseline's ``setup()`` runs first."""
+    opts = _job_options(job, opts)
+    baselines = _setup_baselines(opts)
+    flops = spec_attention_flops(job.spec, job.direction)
+    seed = _effective_seed(job.spec, opts)
+    return _baseline_lanes(job, opts, arch, rocke_us, flops, seed, baselines)
+
+
+def bench_one(job: Job, opts: Options) -> dict[str, Any]:
+    """Run ``job``'s rocKE lane in this process, then its baselines in a child
+    process of their own; one row. The baselines run whatever the rocKE lane's
+    outcome (unless a sweep runs them on another configuration).
+
+    The two never share a process. A torch baseline loads torch's bundled HIP
+    runtime and COMGR, and rocKE then binds those
+    (:mod:`rocke.runtime.runtime_coexistence`), so its kernels would compile
+    with torch's compiler, which may be older than the installed one and
+    refuse an option a kernel needs. And torch finds no device when another HIP
+    runtime initialized first."""
+    row = bench_rocke(job, opts)
+    _add_baselines(job, opts, row, gpu=None, timeout=None)
+    return row
+
+
+def _add_baselines(
+    job: Job, opts: Options, row: dict[str, Any], *, gpu, timeout
+) -> None:
+    if opts.baselines and job.run_baselines:
+        row["baselines"] = _run_baselines(job, opts, row, gpu=gpu, timeout=timeout)
 
 
 def _rocke_lane(job: Job, opts: Options, row: dict[str, Any], flops, seed) -> None:
@@ -808,9 +854,13 @@ def _rocke_lane(job: Job, opts: Options, row: dict[str, Any], flops, seed) -> No
 # ------------------------------------------------------------ isolation
 
 
-def _child_payload(job: Job, opts: Options) -> str:
+def _child_payload(job: Job, opts: Options, lane: str = "rocke", **extra) -> str:
+    """The ``--child`` input: ``lane`` ``rocke`` runs :func:`bench_rocke`,
+    ``baselines`` runs :func:`bench_baselines` with ``extra`` (``arch``,
+    ``rocke_us``)."""
     return json.dumps(
         {
+            "lane": lane,
             "name": job.name,
             "spec": job.spec.to_json(),
             "direction": job.direction,
@@ -821,14 +871,25 @@ def _child_payload(job: Job, opts: Options) -> str:
             "num_cus": job.num_cus,
             "run_baselines": job.run_baselines,
             "options": opts.to_json(),
+            **extra,
         }
     )
 
 
 def _child_main() -> int:
     payload = json.loads(sys.stdin.read())
+    if payload["lane"] == "load_baselines":
+        from benchmarks.common.attention_baselines import load_baselines
+
+        try:
+            out = {"names": [b.name for b in load_baselines(payload["baselines"])]}
+        except Exception as exc:  # noqa: BLE001  # reported by the parent
+            out = {"error": f"{type(exc).__name__}: {exc}"}
+        sys.stdout.write("\n" + json.dumps(out) + "\n")
+        return 0
     options = payload["options"]
     options["baselines"] = tuple(options["baselines"])
+    options["baseline_names"] = tuple(options["baseline_names"])
     job = Job(
         payload["name"],
         load_input(payload["spec"]),
@@ -840,8 +901,13 @@ def _child_main() -> int:
         payload.get("num_cus"),
         payload.get("run_baselines", True),
     )
-    row = bench_one(job, Options(**options))
-    sys.stdout.write("\n" + json.dumps(row) + "\n")
+    if payload["lane"] == "baselines":
+        out = bench_baselines(
+            job, Options(**options), arch=payload["arch"], rocke_us=payload["rocke_us"]
+        )
+    else:
+        out = bench_rocke(job, Options(**options))
+    sys.stdout.write("\n" + json.dumps(out) + "\n")
     return 0
 
 
@@ -861,8 +927,11 @@ def _child_pythonpath() -> str:
     return os.pathsep.join(entries)
 
 
-def _run_isolated(job: Job, opts: Options, gpu: str | None, timeout: float | None):
-    row = None
+def _run_child(
+    payload: str, gpu: str | None, timeout: float | None
+) -> tuple[dict[str, Any] | None, tuple[str, str] | None]:
+    """Run one ``--child`` process on ``payload``: ``(its JSON result, None)``,
+    or ``(None, (detail, reason))`` on a ``timeout`` or ``crash``."""
     env = dict(os.environ)
     env["PYTHONPATH"] = _child_pythonpath()
     if gpu is not None:
@@ -870,7 +939,7 @@ def _run_isolated(job: Job, opts: Options, gpu: str | None, timeout: float | Non
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "benchmarks.common.attention_spec_bench", "--child"],
-            input=_child_payload(job, opts),
+            input=payload,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -878,27 +947,66 @@ def _run_isolated(job: Job, opts: Options, gpu: str | None, timeout: float | Non
             env=env,
         )
     except subprocess.TimeoutExpired:
+        return None, ("timeout", f"no result within {timeout}s")
+    for line in reversed(proc.stdout.splitlines()):
+        if line.startswith("{"):
+            try:
+                return json.loads(line), None
+            except json.JSONDecodeError:
+                continue
+    tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+    return None, (
+        "crash",
+        f"exit {proc.returncode}: " + (tail[-1] if tail else "no output"),
+    )
+
+
+def _run_baselines(
+    job: Job, opts: Options, row: dict[str, Any], *, gpu, timeout
+) -> dict[str, Any]:
+    """``row``'s baseline lanes, from a child process that runs nothing of
+    rocKE's on the device (see :func:`bench_one`)."""
+    payload = _child_payload(
+        job, opts, "baselines", arch=row["target"]["arch"], rocke_us=row["us"]
+    )
+    lanes, failure = _run_child(payload, gpu, timeout)
+    if lanes is not None:
+        return lanes
+    from benchmarks.common.attention_baselines import BaselineResult
+
+    detail, reason = failure  # type: ignore[misc]
+    result = BaselineResult(status="error", reason=f"baselines {detail}: {reason}")
+    return {
+        name: _lane(row["us"], result, 0.0)
+        for name in (opts.baseline_names or opts.baselines)
+    }
+
+
+def _run_isolated(job: Job, opts: Options, gpu: str | None, timeout: float | None):
+    """``job``'s row: its rocKE lane in one child process, then its baselines
+    in another (:func:`bench_one`)."""
+    row, failure = _run_child(_child_payload(job, opts), gpu, timeout)
+    if row is None:
+        detail, reason = failure  # type: ignore[misc]
         row = _row_skeleton(job, opts)
-        row.update(detail="timeout", reason=f"no result within {timeout}s")
-    else:
-        for line in reversed(proc.stdout.splitlines()):
-            if line.startswith("{"):
-                try:
-                    row = json.loads(line)
-                    break
-                except json.JSONDecodeError:
-                    continue
-        if row is None:
-            tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-            row = _row_skeleton(job, opts)
-            row.update(
-                detail="crash",
-                reason=f"exit {proc.returncode}: "
-                + (tail[-1] if tail else "no output"),
-            )
+        row.update(detail=detail, reason=reason)
+    _add_baselines(job, opts, row, gpu=gpu, timeout=timeout)
     if gpu is not None:
         row["gpu"] = gpu
     return row
+
+
+def load_baselines_in_child(paths: Sequence[str]) -> list[str]:
+    """The names of the baselines at ``paths``, loaded in a child process so
+    that this one (which may run the rocKE lane) never imports a baseline's
+    module; ``ValueError`` names a path that does not load."""
+    payload = json.dumps({"lane": "load_baselines", "baselines": list(paths)})
+    out, failure = _run_child(payload, None, None)
+    if out is None:
+        raise ValueError(f"--baseline: loading the baselines failed: {failure[1]}")  # type: ignore[index]
+    if "error" in out:
+        raise ValueError(f"--baseline: {out['error']}")
+    return list(out["names"])
 
 
 def parse_gpu_ids(spec: str | None) -> list[str]:
@@ -1323,9 +1431,14 @@ def _parser() -> argparse.ArgumentParser:
         "--timeout",
         type=float,
         default=None,
-        help="seconds per row (default 600; isolated only)",
+        help="seconds per child process: a row's rocKE lane, and its baselines "
+        "(default 600; isolated only)",
     )
-    p.add_argument("--no-isolate", action="store_true", help="run in this process")
+    p.add_argument(
+        "--no-isolate",
+        action="store_true",
+        help="run the rocKE lane in this process (baselines still run in a child)",
+    )
     p.add_argument("--out", help="JSONL rows (appended)")
     p.add_argument("--summary", help="write the summary JSON here")
     p.add_argument("--csv", help="write one CSV line per row here")
@@ -1475,12 +1588,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.list_only:
         return _list_only(jobs, opts, args.json, unconverted=unconverted)
     if opts.baselines:
-        from benchmarks.common.attention_baselines import load_baselines
-
         if args.baselines_path and args.baselines_path not in sys.path:
             sys.path.insert(0, args.baselines_path)  # children inherit sys.path
-
-        load_baselines(opts.baselines)  # fail fast on a bad path
+        try:  # fail fast on a bad path, without importing a baseline here
+            names = load_baselines_in_child(opts.baselines)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        opts = dataclasses.replace(opts, baseline_names=tuple(names))
     timeout = 600.0 if args.timeout is None else (args.timeout or None)
     sink = open(args.out, "a", encoding="utf-8") if args.out else None
     try:

@@ -13,15 +13,18 @@ the scale, mask band and softcap, and the float64 reference
 baselines by import path (``--baseline package.module:attr``); ``attr`` is a
 baseline, a list of them, or a zero-argument callable returning either.
 
-A baseline may also have ``setup()``: the harness calls it in the row's
-child before the rocKE lane launches anything, so a library with its own HIP
-runtime (torch) initializes first; it does not see the device when rocKE's
-runtime is up before it. A ``setup`` failure is reported in the lane.
+The harness runs a row's baselines in a child process of their own, never in
+the process of its rocKE run: a torch baseline loads torch's bundled HIP
+runtime and COMGR, which rocKE would then bind and compile with. A baseline may
+also have ``setup()``: the harness calls it first in that process, before
+anything there touches a HIP runtime, so a library with its own HIP runtime
+(torch) initializes first; it does not see the device when another runtime is
+up before it. A ``setup`` failure is reported in the lane.
 
-The harness runs a row's baselines in the same isolated child as its rocKE
-run, after it, whether or not the rocKE run succeeded, and reports each as a
-lane of the row (``us``, ``tflops``, ``spread_pct``, ``max_abs``,
-``mean_err``, ``rms_err``, ``status``) with the rocKE speedup over it. A sweep
+The baselines run after the rocKE run, whether or not it succeeded, on the
+same device, and each is reported as a lane of the row (``us``, ``tflops``,
+``spread_pct``, ``max_abs``, ``mean_err``, ``rms_err``, ``status``) with the
+rocKE speedup over it. A sweep
 runs them once per spec and direction (on its first configuration); the
 summary compares each spec's fastest configuration against them.
 
