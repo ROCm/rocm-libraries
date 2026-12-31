@@ -1168,6 +1168,28 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelGridRoundsToClustersAndBloc
     }
 }
 
+// 3 x 9 real tiles make 2 x 9 blocks of 2 x 1. A grid covering every real tile
+// launches all 18 clusters unless a CU cap or a fixed grid holds it lower.
+TEST(PersistentLaunchSummaryTest, ClusterDataParallelWholeTileGridCoversPaddedBlocks)
+{
+    AnalyticalEnv       env;
+    ContractionSolution solution;
+    initStreamKSolution(solution, 3);
+    solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
+    solution.sizeMapping.clusterDim = TensileLite::dim3(2, 1, 1);
+    auto problem = makeGemmProblem(3 * 128, 9 * 128, 64);
+    auto launch  = solution.resolvePersistentSettings(problem, env.device);
+    ASSERT_EQ(launch.selectedGrid, 27u);
+    EXPECT_EQ(launch.grid, 36u);
+
+    solution.sizeMapping.CUOccupancy = 2;
+    env.device.persistentMaxCUs = 30;
+    EXPECT_EQ(solution.resolvePersistentSettings(problem, env.device).grid, 30u);
+
+    env.device.persistentFixedGrid = 27;
+    EXPECT_EQ(solution.resolvePersistentSettings(problem, env.device).grid, 26u);
+}
+
 // ---------------------------------------------------------------------------
 // PrefetchAcrossPersistent synchronizes the next-tile multicast handoff, so
 // clusters can keep processing multiple spatial blocks.
