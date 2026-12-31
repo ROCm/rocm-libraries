@@ -215,10 +215,16 @@ struct ABTransferThreadTiles
             constexpr auto kfold = (ABK1Number * MN0 * sizeof(LDSTypeAB) > 128)
                                        ? 1
                                        : 128 / (ABK1Number * MN0 * sizeof(LDSTypeAB));
-            constexpr auto KThreadReadPerm =
-                (kfold * K0PerThreadWrite / K0PerThreadRead) > 1
-                    ? KThreadRead / (kfold * K0PerThreadWrite / K0PerThreadRead)
-                    : KThreadRead;
+            // The number of writing threads must be divisible by the size of the permutation.
+            // Otherwise the descriptor would cover only a part of the tile, and LDS would be
+            // allocated for that part only. For example, 6 threads (BlockSize = 96, KPerBlock = 48)
+            // need 2 instead of 4.
+            constexpr index_t KThreadReadPerm =
+                math::gcd(static_cast<index_t>(
+                              (kfold * K0PerThreadWrite / K0PerThreadRead) > 1
+                                  ? KThreadRead / (kfold * K0PerThreadWrite / K0PerThreadRead)
+                                  : KThreadRead),
+                          static_cast<index_t>(KThreadWrite / kfold));
 
             // 1<=mpair<=n0
             constexpr auto mpair = (ABK1Number * MNPerWmma * sizeof(LDSTypeAB) > 128)
