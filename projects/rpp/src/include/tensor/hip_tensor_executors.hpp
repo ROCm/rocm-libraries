@@ -426,8 +426,9 @@ RppStatus hip_exec_non_linear_blend_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr s
 template <typename T>
 RppStatus hip_exec_rain_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
                                Rpp32f rainPercentage, Rpp32u rainWidth, Rpp32u rainHeight,
-                               Rpp32f slantAngle, Rpp32f* alpha, RpptROIPtr roiTensorPtrSrc,
-                               RpptRoiType roiType, rpp::Handle& handle);
+                               Rpp32f slantAngle, const Rpp32f* alpha, Rpp32u seed,
+                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                               rpp::Handle& handle);
 
 // -------------------- ricap --------------------
 

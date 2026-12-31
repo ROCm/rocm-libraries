@@ -27,12 +27,15 @@ SOFTWARE.
  * @brief Position-dependent ops shared by the HOST and HIP spatial drivers.
  *
  * Vignette scales one source by a Gaussian gain and non-linear blend uses it to mix two sources.
- * Gridmask blacks out a rotated grid of squares, fog blends a mask over the image and spatter
- * blends a colour through one.
+ * Gridmask blacks out a rotated grid of squares, fog blends a mask over the image, spatter
+ * blends a colour through one and rain blends in a layer of drops.
  */
 
 #ifndef RPP_DRIVER_SPATIAL_OPS_HPP
 #define RPP_DRIVER_SPATIAL_OPS_HPP
+
+#include <cmath>
+#include <vector>
 
 #include "driver/core/kernel_math.hpp"
 #include "driver/core/pixel_traits.hpp"
@@ -274,6 +277,68 @@ inline bool spatter_rois_fit(const RpptROI* roi, RpptRoiType roiType, int n, int
         if (r.w > SpatterParams::kMaskW || r.h > SpatterParams::kMaskH) return false;
     }
     return true;
+}
+
+// Blends a layer of drops, the size of the image and read at ROI-local positions, over the image.
+struct Rain {
+    static constexpr int kGroup = 8;
+    MaskSampler layer;  // in the working range, 0 where no drop fell
+    float alpha;
+
+    template <typename V, int C, int R>
+    RPP_HOST_DEVICE void operator()(V (&v)[1][C][R], int x, int y) const {
+        static_for<R>([&](auto k) {
+            const V drop = layer.template at<V>(x + k * Lanes<V>::kWidth, y);
+            static_for<C>([&](auto c) { v[0][c][k] = v[0][c][k] + (drop - v[0][c][k]) * alpha; });
+        });
+    }
+};
+
+struct RainParams {
+    const float* layer;
+    int width, height;
+    const float* alpha;  // per image
+
+    RPP_HOST_DEVICE Rain operator()(int b, int, int) const {
+        return {{layer, width, height, 1.0f, 1.0f, 0, 0}, alpha[b]};
+    }
+};
+
+// A width x height layer with slanted drops of dropWidth x dropHeight pixels of value `value`,
+// covering about percentage * 0.4% of the pixels per pixel of a drop. Drops start where the whole
+// slant fits, when it can, and are clipped to the layer.
+inline std::vector<float> rain_layer(int width, int height, float percentage, Rpp32u dropWidth,
+                                     Rpp32u dropHeight, float slantDegrees, float value,
+                                     Rpp32u seed) {
+    std::vector<float> layer(static_cast<std::size_t>(width) * height, 0.0f);
+    if (dropWidth == 0 || dropHeight == 0) return layer;
+    const Rpp32u drops = static_cast<Rpp32u>(percentage * 0.004f * height * width);
+    const float slant = std::sin(slantDegrees * 0.01745329252f) * dropHeight;
+    const float step = slant / dropHeight;
+
+    int xLow = slant < 0 ? static_cast<int>(std::ceil(wmin(-slant, static_cast<float>(width)))) : 0;
+    const float xRoom = width - std::fabs(slant);
+    Rpp32u xCount = xRoom >= 1.0f ? static_cast<Rpp32u>(xRoom) : 0;
+    if (xCount == 0) {
+        xLow = 0;
+        xCount = width;
+    }
+    const Rpp32u yCount = dropHeight < static_cast<Rpp32u>(height) ? height - dropHeight : height;
+    const int rows = dropHeight < static_cast<Rpp32u>(height) ? dropHeight : height;
+
+    for (Rpp32u i = 0; i < drops; i++) {
+        const RngBlock r = philox4x32({{i, 0, 0, 0}}, seed, 0);
+        const int xStart = xLow + static_cast<int>(r.w[0] % xCount);
+        const int yStart = static_cast<int>(r.w[1] % yCount);
+        for (int j = 0; j < rows && yStart + j < height; j++) {
+            const long long x = xStart + static_cast<long long>(std::floor(j * step));
+            const long long x0 = x > 0 ? x : 0;
+            const long long x1 = x + dropWidth < width ? x + dropWidth : width;
+            float* row = layer.data() + static_cast<std::size_t>(yStart + j) * width;
+            for (long long k = x0; k < x1; k++) row[k] = value;
+        }
+    }
+    return layer;
 }
 
 }  // namespace rpp

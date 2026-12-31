@@ -49,24 +49,23 @@ Description
 Expression
   dst = (background - src) * alpha + src
 
-  with background = 0 for U8/F16/F32 and -127 (0x81) for I8.
+  with background = 0 for U8/F16/F32 and -128 for I8.
 
 Per-type form
   Native intensity units (no normalization). U8/I8 round to nearest and clamp
   ([0,255] / [-128,127]); F16/F32 clamp to [0,1].
 
 Scope
-  Restricted to rainPercentage == 0: the kernel seeds its drop generator with
-  std::random_device (src/modules/tensor/cpu/kernel/rain.cpp:
-  create_rain_layer), so any rainPercentage > 0 is non-deterministic. The
-  public header does not specify the per-element blend, so the model mirrors
-  the kernel.
+  Restricted to rainPercentage == 0: the op seeds its drops with a new
+  std::random_device value on every call, so any rainPercentage > 0 is not
+  reproducible. The public header does not specify the per-element blend, so
+  the model mirrors the kernel.
 */
 
 namespace rain_detail {
 
 inline double blend_store(double v, DType dt, double alpha) {
-    const double bg = (dt == DType::I8) ? -127.0 : 0.0;
+    const double bg = (dt == DType::I8) ? -128.0 : 0.0;
     const float out = (static_cast<float>(bg) - static_cast<float>(v)) * static_cast<float>(alpha) +
                       static_cast<float>(v);
     switch (dt) {

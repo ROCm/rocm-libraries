@@ -33,6 +33,13 @@ struct RainSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
+    static RppStatus check(const DescView* d, Rpp32f rainPercentage, const Rpp32f* alpha) {
+        if (!(rainPercentage >= 0.0f && rainPercentage <= 100.0f))
+            return RPP_ERROR_INVALID_ARGUMENTS;
+        for (Rpp32u i = 0; i < d[0].n; i++)
+            if (!(alpha[i] >= 0.0f && alpha[i] <= 1.0f)) return RPP_ERROR_INVALID_ARGUMENTS;
+        return RPP_SUCCESS;
+    }
 };
 
 }  // namespace rpp

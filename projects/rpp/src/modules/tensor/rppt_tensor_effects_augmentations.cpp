@@ -489,22 +489,24 @@ RppStatus rppt_rain(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                     RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::RainSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::RainSpec>(views, handle.GetBatchSize(), rainPercentage, alpha));
     return rpp::dispatch_dtypes<rpp::RainSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        const Rpp32u seed = std::random_device{}();
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
                 return rain_host_tensor(src, srcDescPtr, dst, dstDescPtr, rainPercentage, rainWidth,
-                                        rainHeight, slantAngle, alpha, roiTensorPtrSrc, roiType,
-                                        get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                                        handle);
+                                        rainHeight, slantAngle, alpha, seed, roiTensorPtrSrc,
+                                        roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_rain_tensor(
                     rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, rainPercentage,
-                    rainWidth, rainHeight, slantAngle, alpha, roiTensorPtrSrc, roiType, handle));
+                    rainWidth, rainHeight, slantAngle, alpha, seed, roiTensorPtrSrc, roiType,
+                    handle));
             });
     });
 }
