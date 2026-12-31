@@ -596,11 +596,11 @@ TEST(BackendSeamTest, UnknownSelectionIsRefused)
     }
 }
 
-// The rocKE (KE) backend serves the problem, or declines it (or is not built into the library) and
-// the fallback backend serves it.
+// The KE backend serves the problem, or declines it (or is not built into the library) and the
+// fallback backend serves it.
 TEST(BackendSeamTest, DeclinedProblemsFallBack)
 {
-    for(std::string const name : {"rocke", "ke"})
+    for(std::string const name : {"ke"})
     {
         ScopedEnvironmentVariable backend("HIPTENSOR_BACKEND", name.c_str());
         ScopedEnvironmentVariable fallback("HIPTENSOR_BACKEND_FALLBACK", nullptr);
@@ -627,7 +627,7 @@ TEST(BackendSeamTest, DeclinedProblemsFallBack)
 
 TEST(BackendSeamTest, DeclinedProblemsAreNotSupportedWithoutFallback)
 {
-    for(std::string const name : {"rocke", "ke"})
+    for(std::string const name : {"ke"})
     {
         ScopedEnvironmentVariable backend("HIPTENSOR_BACKEND", name.c_str());
         ScopedEnvironmentVariable fallback("HIPTENSOR_BACKEND_FALLBACK", "0");
@@ -727,7 +727,7 @@ TEST(BackendSeamTest, KernelCacheCalls)
 TEST(BackendSeamTest, ContractionEstimatesNeedAPreference)
 {
     ScopedEnvironmentVariable ab("HIPTENSOR_BACKEND_AB", nullptr);
-    for(char const* backend : {"ck", "rocke", "ke"})
+    for(char const* backend : {"ck", "ke"})
     {
         ScopedEnvironmentVariable selected("HIPTENSOR_BACKEND", backend);
         ApiObjects                api;

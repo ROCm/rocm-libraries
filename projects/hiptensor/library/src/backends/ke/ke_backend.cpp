@@ -76,8 +76,8 @@ namespace hiptensor
             }
 
             // The data type rows of the API's elementwise operations that KE serves: those of
-            // cuTENSOR 2.x that the rocKE backend served (ta, tb, tc: the inputs in the slots the
-            // operation has; td: the output; sc: the scalars).
+            // cuTENSOR 2.x (ta, tb, tc: the inputs in the slots the operation has; td: the
+            // output; sc: the scalars).
             //  - permutation: f16 data with f16 or f32 scalars, f32 with f32, f64 with f64; bf16
             //    into bf16 with bf16 or f32 scalars; f32 into f64 with f64 scalars;
             //  - binary (D of C's type): f16 or bf16 data with scalars of the data type or f32,

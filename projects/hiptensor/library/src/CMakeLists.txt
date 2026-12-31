@@ -217,33 +217,8 @@ set(HIPTENSOR_CORE_SOURCES
    ${CMAKE_CURRENT_SOURCE_DIR}/backends/ck/ck_backend.cpp
 )
 
-# The rocKE backend is optional; the Composable Kernel backend is always built and stays the
-# default backend.
-if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
-    list(APPEND HIPTENSOR_CORE_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/backends/kpack/runtime.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_autotune.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_backend.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_plan.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_runtime.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_select.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_select_model.cpp
-    )
-    if(HIPTENSOR_ENABLE_ROCKE_JIT)
-        list(APPEND HIPTENSOR_CORE_SOURCES
-            ${CMAKE_CURRENT_SOURCE_DIR}/backends/kpack/codeobject.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/backends/kpack/comgr.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_gett_jit.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/backends/rocke/rocke_jit.cpp
-        )
-    endif()
-endif()
-
 hiptensor_set_host_only_sources(${HIPTENSOR_CORE_SOURCES})
 add_hiptensor_component(hiptensor_core ${HIPTENSOR_CORE_SOURCES})
-if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
-    target_compile_definitions(hiptensor_core PRIVATE HIPTENSOR_ENABLE_ROCKE_BACKEND)
-endif()
 
 # The KE backend: its kernels are compiled for every target of GPU_TARGETS
 # (backends/ke/ke_*_kernels.cpp); its planner is host code.
@@ -304,14 +279,6 @@ if(HIPTENSOR_ENABLE_KE_BACKEND AND HIPTENSOR_ENABLE_KE_JIT)
     target_link_libraries(hiptensor PRIVATE hiprtc::hiprtc)
 endif()
 
-# The rocKE backend's kernel packs (built at build time, installed next to the library), and
-# its JIT
-if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
-    hiptensor_add_rocke_pack(hiptensor)
-    if(HIPTENSOR_ENABLE_ROCKE_JIT)
-        hiptensor_add_rocke_jit(hiptensor hiptensor_core)
-    endif()
-endif()
 
 # Host-side CPU reference + stateless data-type helpers, built as a static library for the
 # test suite only.

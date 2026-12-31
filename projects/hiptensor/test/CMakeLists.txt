@@ -474,11 +474,6 @@ if(HIPTENSOR_TEST_AMD_SMI)
 endif()
 set(HIPTENSOR_COMMON_TEST_SOURCES $<TARGET_OBJECTS:hiptensor_test_common_objects>)
 
-# The rocKE suites on tensors of 2 GiB and more (tens of GiB of device and host memory): they run
-# in their own test, one test at a time, and every other rocKE test filters them out.
-set(HIPTENSOR_ROCKE_TEST_LARGE_SUITES
-    "*RockeLargeIndex.*:*RockeLargeContraction.*:*RockeHugeContraction.*:*RockeHugeTensor.*")
-
 add_subdirectory(00_unit)
 add_subdirectory(01_contraction)
 add_subdirectory(02_elementwise)
@@ -819,53 +814,6 @@ if(HIPTENSOR_ENABLE_KE_BACKEND)
         file(APPEND "${INSTALL_TEST_FILE}"
              "set_tests_properties(\"ke_jit_test quick\" PROPERTIES SKIP_REGULAR_EXPRESSION \"unsupported host device\")\n")
     endif()
-endif()
-
-# rocKE tests, emitted once under quick like the host tests. They are skipped only on an
-# unsupported host device (the shared main()'s, and rocKE's own on a device that is not a rocKE
-# target): the HIPTENSOR_STATUS_ARCH_MISMATCH that some cases expect, printed with a failure,
-# would otherwise report the failure as a skip. The selection model test reads the models
-# installed next to it (rocke_select). The cases on tensors of 2 GiB and more (tens of GiB of
-# device and host memory, HIPTENSOR_ROCKE_TEST_LARGE_SUITES) run only in full, one test at a
-# time.
-if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
-    function(_hiptensor_emit_rocke_test test_name command environment)
-        file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"${test_name}\" ${command})\n")
-        file(APPEND "${INSTALL_TEST_FILE}"
-             "set_tests_properties(\"${test_name}\" PROPERTIES SKIP_REGULAR_EXPRESSION \"unsupported host device\")\n")
-        if(NOT environment STREQUAL "")
-            file(APPEND "${INSTALL_TEST_FILE}"
-                 "set_tests_properties(\"${test_name}\" PROPERTIES ENVIRONMENT \"${environment}\")\n")
-        endif()
-    endfunction()
-    set(_hiptensor_rocke_large "${HIPTENSOR_ROCKE_TEST_LARGE_SUITES}")
-    _hiptensor_emit_rocke_test("rocke_backend_test quick"
-                               "\"../rocke_backend_test\" --gtest_filter=-${_hiptensor_rocke_large}" "")
-    _hiptensor_emit_rocke_test("rocke_backend_test_large full"
-                               "\"../rocke_backend_test\" --gtest_filter=${_hiptensor_rocke_large}" "")
-    file(APPEND "${INSTALL_TEST_FILE}"
-         "set_tests_properties(\"rocke_backend_test_large full\" PROPERTIES RUN_SERIAL TRUE)\n")
-    _hiptensor_emit_rocke_test("rocke_select_model_test quick" "\"../rocke_select_model_test\""
-                               "HIPTENSOR_ROCKE_TEST_SELECT_MODEL_DIR=rocke_select")
-    _hiptensor_emit_rocke_test("rocke_backend_test_f64_route quick"
-                               "\"../rocke_backend_test\" --gtest_filter=*RockeContraction*"
-                               "HIPTENSOR_ROCKE_CONTRACTION_ROUTE=f64")
-    if(HIPTENSOR_ENABLE_ROCKE_JIT)
-        _hiptensor_emit_rocke_test("rocke_jit_test quick" "\"../rocke_jit_test\"" "")
-        _hiptensor_emit_rocke_test("rocke_gett_jit_test quick" "\"../rocke_gett_jit_test\"" "")
-        _hiptensor_emit_rocke_test("rocke_backend_test_jit quick"
-                                   "\"../rocke_backend_test\" --gtest_filter=-${_hiptensor_rocke_large}"
-                                   "HIPTENSOR_ROCKE_TEST_JIT=1;HIPTENSOR_ROCKE_JIT=all")
-    endif()
-    rocm_install(
-        DIRECTORY "${HIPTENSOR_ROCKE_SELECT_MODEL_DIR}/"
-        DESTINATION "${CMAKE_INSTALL_BINDIR}/${PROJECT_NAME}/rocke_select"
-        COMPONENT tests
-        FILES_MATCHING
-        PATTERN "*.model"
-        PATTERN "*.check"
-        PATTERN "tools" EXCLUDE
-    )
 endif()
 
 # ffm-quick / ffm-full: device only. ffm-quick uses emulation/quick, ffm-full

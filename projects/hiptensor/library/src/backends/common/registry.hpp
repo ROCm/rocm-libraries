@@ -67,7 +67,7 @@ namespace hiptensor
 
         // Backend selection from the environment, read at every plan creation and workspace
         // estimate:
-        //   HIPTENSOR_BACKEND=auto|ck|rocke       the backend that serves plans (auto: the default
+        //   HIPTENSOR_BACKEND=auto|ck|ke          the backend that serves plans (auto: the default
         //                                         backend, Composable Kernel)
         //   HIPTENSOR_BACKEND_FALLBACK=1|0        when the selected backend declines a problem,
         //                                         the Composable Kernel backend serves it (default 1)

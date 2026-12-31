@@ -301,9 +301,9 @@ def test_plan_cache_file_per_library_build(tmp_path, monkeypatch):
 
 
 def test_bench_environment():
-    args = argparse.Namespace(freq=True, freq_all=False, backend='rocke')
+    args = argparse.Namespace(freq=True, freq_all=False, backend='ke')
     env = hiptensor_bench.bench_environment(args, 'HIPTENSOR')
-    assert env['HIPTENSOR_BENCH_FREQ'] == '1' and env['HIPTENSOR_BACKEND'] == 'rocke'
+    assert env['HIPTENSOR_BENCH_FREQ'] == '1' and env['HIPTENSOR_BACKEND'] == 'ke'
 
 
 def test_gemm_key_and_commands():

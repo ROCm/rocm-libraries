@@ -88,7 +88,7 @@ namespace hiptensor_test
         bool        mHadPrevious = false;
     };
 
-    // Makes the plans created while it lives use one backend ("ck" or "rocke"), whatever
+    // Makes the plans created while it lives use one backend ("ck" or "ke"), whatever
     // HIPTENSOR_BACKEND and HIPTENSOR_BACKEND_AB select for the rest of the process. For tests of
     // one backend's own behaviour (the Composable Kernel backend's tensor size limits, for
     // example), which the other backend does not share.

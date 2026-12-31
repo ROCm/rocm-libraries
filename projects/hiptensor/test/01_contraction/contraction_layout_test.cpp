@@ -783,7 +783,7 @@ namespace
     struct SharedBufferCase
     {
         bool        trinary;
-        char const* backend; // "ck" or "rocke"
+        char const* backend; // "ck" or "ke"
     };
 
     std::string caseName(SharedBufferCase const& sc)
@@ -946,8 +946,8 @@ INSTANTIATE_TEST_SUITE_P(SharedBuffer,
                          SharedBufferContractionTest,
                          ::testing::Values(SharedBufferCase{false, "ck"},
                                            SharedBufferCase{true, "ck"},
-                                           SharedBufferCase{false, "rocke"},
-                                           SharedBufferCase{true, "rocke"}),
+                                           SharedBufferCase{false, "ke"},
+                                           SharedBufferCase{true, "ke"}),
                          [](::testing::TestParamInfo<SharedBufferCase> const& info) {
                              return caseName(info.param);
                          });

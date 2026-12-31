@@ -185,7 +185,7 @@ TEST(PlanCacheKey, SeparatesBackends)
 {
     Reduction reduction;
     auto*     desc = reduction();
-    EXPECT_NE(planCacheKey(desc, kCk), planCacheKey(desc, "rocke"));
-    EXPECT_NE(planCacheKey(desc, "rocke"), planCacheKey(desc, "rocke-jit"));
+    EXPECT_NE(planCacheKey(desc, kCk), planCacheKey(desc, "ke"));
+    EXPECT_NE(planCacheKey(desc, "ke"), planCacheKey(desc, "ke-jit"));
     EXPECT_EQ(planCacheKey(desc, kCk), planCacheKey(desc, kCk));
 }

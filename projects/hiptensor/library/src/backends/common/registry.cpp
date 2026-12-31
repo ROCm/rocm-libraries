@@ -38,9 +38,6 @@
 #ifdef HIPTENSOR_ENABLE_KE_BACKEND
 #include "backends/ke/ke_backend.hpp"
 #endif
-#ifdef HIPTENSOR_ENABLE_ROCKE_BACKEND
-#include "backends/rocke/rocke_backend.hpp"
-#endif
 #include "data_types.hpp"
 #include "handle.hpp"
 #include "logger.hpp"
@@ -55,16 +52,14 @@ namespace hiptensor
         namespace
         {
             // Registry priorities: only order backends that the selection does not name.
-            constexpr int kCkPriority    = 10;
-            constexpr int kRockePriority = 20;
-            constexpr int kKePriority    = 30;
+            constexpr int kCkPriority = 10;
+            constexpr int kKePriority = 30;
 
             // The backend that serves plans unless HIPTENSOR_BACKEND names another one.
             constexpr char const* kDefaultBackend = kCkBackendName;
 
             // Backend names the environment may use, built or not.
-            constexpr char const* kKnownBackends[]
-                = {kCkBackendName, kRockeBackendName, kKeBackendName};
+            constexpr char const* kKnownBackends[] = {kCkBackendName, kKeBackendName};
 
             bool isKnownBackend(std::string const& name)
             {
@@ -512,11 +507,6 @@ namespace hiptensor
         BackendRegistry::BackendRegistry()
         {
             add(ckbackend::makeCkBackend(), kCkPriority);
-#ifdef HIPTENSOR_ENABLE_ROCKE_BACKEND
-            add(rockebackend::makeRockeBackend(), kRockePriority);
-#else
-            static_cast<void>(kRockePriority);
-#endif
 #ifdef HIPTENSOR_ENABLE_KE_BACKEND
             add(ke::makeKeBackend(), kKePriority);
 #else
@@ -574,7 +564,7 @@ namespace hiptensor
                 {
                     if(!isKnownBackend(name))
                     {
-                        error = "HIPTENSOR_BACKEND=" + *value + ": expected auto, ck, rocke or ke";
+                        error = "HIPTENSOR_BACKEND=" + *value + ": expected auto, ck or ke";
                         return HIPTENSOR_STATUS_INVALID_VALUE;
                     }
                     policy.primary = name;
@@ -611,7 +601,7 @@ namespace hiptensor
                     if(!isKnownBackend(primary) || !isKnownBackend(shadow))
                     {
                         error = "HIPTENSOR_BACKEND_AB=" + *value
-                                + ": expected <primary>,<shadow> with backends ck, rocke or ke";
+                                + ": expected <primary>,<shadow> with backends ck or ke";
                         return HIPTENSOR_STATUS_INVALID_VALUE;
                     }
                     policy.primary = primary;
