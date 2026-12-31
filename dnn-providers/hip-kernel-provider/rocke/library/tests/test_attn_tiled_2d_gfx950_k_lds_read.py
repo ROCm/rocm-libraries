@@ -38,6 +38,7 @@ from kernels.gfx950.attention_tiled_2d import (
     build_unified_attention_2d_tiled,
 )
 from rocke.tests.engines import lower_with_engine
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 from ._attn_tiled_2d_gfx950_qk_paths import FP8_K_IN_LDS, QK_PATHS
 
@@ -373,7 +374,7 @@ def test_cpp_engine_emits_the_same_llvm_ir(path):
     # The C++ builder serves these kernels without Python; it must read and
     # scale fp8 K exactly as the Python builder does. Developer builds only:
     # CI does not build the rocke_engine binding.
-    engine = pytest.importorskip("rocke_engine")
+    engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
     spec = UnifiedAttention2DTiledSpec(**_BASE, **QK_PATHS[path], **FP8_K_IN_LDS)
     expected = lower_with_engine(
         build_unified_attention_2d_tiled(spec, arch="gfx950"), "gfx950", engine="python"
@@ -383,20 +384,16 @@ def test_cpp_engine_emits_the_same_llvm_ir(path):
     )
 
 
-@pytest.mark.parametrize("knob", ["use_kq_lds_pad", "use_kq_xor_swizzle"])
-def test_cpp_engine_refuses_the_python_only_k_knobs(knob):
-    # The C++ builder has neither the KQ slab pad nor the KQ XOR swizzle (a
-    # probe knob the Python builder reads off a spec subclass); it refuses each
-    # rather than lower an unpadded, unswizzled K read. Developer builds only
-    # (see the module note).
-    engine = pytest.importorskip("rocke_engine")
+def test_cpp_engine_refuses_the_python_only_k_knob():
+    # The C++ builder has no KQ XOR swizzle (a probe knob the Python builder
+    # reads off a spec subclass); it refuses it rather than lower an unswizzled
+    # K read. Developer builds only (see the module note).
+    knob = "use_kq_xor_swizzle"
+    engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
     spec = UnifiedAttention2DTiledSpec(
         **_BASE, **_TRANSPOSED, **_LAID_OUT_K_PAD, use_q_reread=True
     )
-    knobs = asdict(spec) | {
-        "use_kq_lds_pad": knob == "use_kq_lds_pad",
-        "use_kq_xor_swizzle": knob == "use_kq_xor_swizzle",
-    }
+    knobs = asdict(spec) | {"use_kq_xor_swizzle": True}
     message = (
         f"rocke_engine tiled-2d: {knob}=True is not implemented in the C++ "
         "engine; build this spec with the Python engine or set it to False"

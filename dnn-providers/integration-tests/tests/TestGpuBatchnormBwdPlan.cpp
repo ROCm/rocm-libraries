@@ -38,12 +38,7 @@ constexpr int64_t DBIAS_UID = 6;
 constexpr int64_t MEAN_UID = 7;
 constexpr int64_t INV_VARIANCE_UID = 8;
 
-using FloatPlanBuilder = GpuBatchnormBwdPlanBuilder<DataType::FLOAT,
-                                                    DataType::FLOAT,
-                                                    DataType::FLOAT,
-                                                    DataType::FLOAT,
-                                                    DataType::FLOAT,
-                                                    DataType::FLOAT>;
+using FloatPlanBuilder = GpuBatchnormBwdPlanBuilder;
 
 template <typename Dy, typename X, typename Dx>
 void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims,
@@ -53,8 +48,8 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims,
     const auto strides = generateStrides(dims, layout.strideOrder);
     auto builder = createValidBatchnormBwdGraph(
         strides, dims, useSavedStats, nativeTypeToDataType<X>(), DataType::FLOAT, DataType::FLOAT);
-    auto graph = UnPackGraph(builder.GetBufferPointer());
-    for(auto& tensor : graph->tensors)
+    const auto graph = UnPackGraph(builder.GetBufferPointer());
+    for(const auto& tensor : graph->tensors)
     {
         if(tensor->uid == DY_UID)
         {
@@ -150,24 +145,16 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims,
 
 TEST(TestGpuBatchnormBwdPlanBuilder, PlanConstructionAndApplicability)
 {
-    auto builder
+    const auto builder
         = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph({12, 4, 2, 1}, {2, 3, 2, 2});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuBatchnormBwdPlanBuilder<DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT>
-        planBuilder;
+    const GpuBatchnormBwdPlanBuilder planBuilder;
 
     EXPECT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-    auto plan = planBuilder.buildNodePlan(graph, graph.getNode(0));
-    const bool hasExpectedType
-        = dynamic_cast<GpuBatchnormBwdPlan<float, float, float, float, float, float>*>(plan.get())
-          != nullptr;
+    const auto plan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+    const bool hasExpectedType = dynamic_cast<GpuBatchnormBwdPlan*>(plan.get()) != nullptr;
     EXPECT_TRUE(hasExpectedType);
 
     auto tensorMap = graph.getTensorMap();
@@ -181,7 +168,7 @@ class TestGpuBatchnormBwdPlanRequiredTensor : public testing::TestWithParam<int6
 
 TEST_P(TestGpuBatchnormBwdPlanRequiredTensor, MissingTensorIsNotApplicable)
 {
-    auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
+    const auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     auto tensorMap = graph.getTensorMap();
@@ -203,8 +190,8 @@ TEST_P(TestGpuBatchnormBwdPlanRequiredTensor, RaggedTensorIsNotApplicable)
         builder.GetBufferPointer(), builder.GetSize());
     ASSERT_TRUE(FloatPlanBuilder().isApplicable(denseGraph.getNode(0), denseGraph.getTensorMap()));
 
-    auto graph = UnPackGraph(builder.GetBufferPointer());
-    for(auto& tensor : graph->tensors)
+    const auto graph = UnPackGraph(builder.GetBufferPointer());
+    for(const auto& tensor : graph->tensors)
     {
         if(tensor->uid == GetParam())
         {
@@ -228,8 +215,8 @@ TEST_P(TestGpuBatchnormBwdPlanRequiredTensor, RuntimePassByValueTensorIsNotAppli
     ASSERT_TRUE(
         FloatPlanBuilder().isApplicable(deviceGraph.getNode(0), deviceGraph.getTensorMap()));
 
-    auto graph = UnPackGraph(builder.GetBufferPointer());
-    for(auto& tensor : graph->tensors)
+    const auto graph = UnPackGraph(builder.GetBufferPointer());
+    for(const auto& tensor : graph->tensors)
     {
         if(tensor->uid == GetParam())
         {
@@ -247,14 +234,14 @@ TEST_P(TestGpuBatchnormBwdPlanRequiredTensor, RuntimePassByValueTensorIsNotAppli
 
 TEST_P(TestGpuBatchnormBwdPlanRequiredTensor, MissingTensorThrowsOnBuild)
 {
-    auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1},
-                                                {2, 3, 4, 4},
-                                                true,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                {},
-                                                GetParam());
+    const auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1},
+                                                      {2, 3, 4, 4},
+                                                      true,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      {},
+                                                      GetParam());
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -265,26 +252,20 @@ class TestGpuBatchnormBwdPlanRequiredTensorType : public testing::TestWithParam<
 {
 };
 
-TEST_P(TestGpuBatchnormBwdPlanRequiredTensorType, MismatchedTypeIsNotApplicable)
+TEST_P(TestGpuBatchnormBwdPlanRequiredTensorType, TypeOutsideRuleIsNotApplicable)
 {
-    auto builder = createValidBatchnormBwdGraph(
-        {48, 16, 4, 1}, {2, 3, 4, 4}, true, DataType::FLOAT, DataType::FLOAT, DataType::HALF);
+    const auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
-    const auto halfBuilder = createValidBatchnormBwdGraph(
-        {48, 16, 4, 1}, {2, 3, 4, 4}, true, DataType::HALF, DataType::HALF, DataType::HALF);
-    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper halfGraph(
-        halfBuilder.GetBufferPointer(), halfBuilder.GetSize());
+    // The same operand as an INT8 tensor, a type the shared rule accepts for no role.
+    const auto int8Builder = createValidBatchnormBwdGraph(
+        {48, 16, 4, 1}, {2, 3, 4, 4}, true, DataType::INT8, DataType::INT8, DataType::INT8);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper int8Graph(
+        int8Builder.GetBufferPointer(), int8Builder.GetSize());
     auto tensorMap = graph.getTensorMap();
-    tensorMap[GetParam()] = halfGraph.getTensorMap().at(GetParam());
+    tensorMap[GetParam()] = int8Graph.getTensorMap().at(GetParam());
 
-    const GpuBatchnormBwdPlanBuilder<DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::HALF,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT>
-        planBuilder;
+    const GpuBatchnormBwdPlanBuilder planBuilder;
     ASSERT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
     EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), tensorMap));
 }
@@ -293,13 +274,58 @@ INSTANTIATE_TEST_SUITE_P(AllRequiredOperands,
                          TestGpuBatchnormBwdPlanRequiredTensorType,
                          testing::Values(X_UID, DY_UID, DX_UID, SCALE_UID, DSCALE_UID, DBIAS_UID));
 
-TEST(TestGpuBatchnormBwdPlanBuilder, OptionalStatisticsTypeMismatchIsNotApplicable)
+TEST(TestGpuBatchnormBwdPlanBuilder, ScaleDscaleDbiasShareOneType)
 {
-    auto builder = createValidBatchnormBwdGraph(
-        {48, 16, 4, 1}, {2, 3, 4, 4}, true, DataType::FLOAT, DataType::FLOAT, DataType::HALF);
+    const auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
-    EXPECT_FALSE(FloatPlanBuilder().isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const auto halfBuilder = createValidBatchnormBwdGraph(
+        {48, 16, 4, 1}, {2, 3, 4, 4}, true, DataType::FLOAT, DataType::HALF, DataType::FLOAT);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper halfGraph(
+        halfBuilder.GetBufferPointer(), halfBuilder.GetSize());
+
+    // One of the three as HALF while the others stay FLOAT breaks the tie.
+    for(const auto uid : {SCALE_UID, DSCALE_UID, DBIAS_UID})
+    {
+        auto tensorMap = graph.getTensorMap();
+        tensorMap[uid] = halfGraph.getTensorMap().at(uid);
+        EXPECT_FALSE(FloatPlanBuilder().isApplicable(graph.getNode(0), tensorMap)) << uid;
+    }
+
+    // All three as HALF is a valid combination.
+    auto tensorMap = graph.getTensorMap();
+    for(const auto uid : {SCALE_UID, DSCALE_UID, DBIAS_UID})
+    {
+        tensorMap[uid] = halfGraph.getTensorMap().at(uid);
+    }
+    EXPECT_TRUE(FloatPlanBuilder().isApplicable(graph.getNode(0), tensorMap));
+}
+
+TEST(TestGpuBatchnormBwdPlanBuilder, SavedStatisticsShareOneType)
+{
+    const auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+    const auto halfBuilder = createValidBatchnormBwdGraph(
+        {48, 16, 4, 1}, {2, 3, 4, 4}, true, DataType::FLOAT, DataType::FLOAT, DataType::HALF);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper halfGraph(
+        halfBuilder.GetBufferPointer(), halfBuilder.GetSize());
+    const auto int8Builder = createValidBatchnormBwdGraph(
+        {48, 16, 4, 1}, {2, 3, 4, 4}, true, DataType::FLOAT, DataType::FLOAT, DataType::INT8);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper int8Graph(
+        int8Builder.GetBufferPointer(), int8Builder.GetSize());
+
+    // Mean as HALF with the inverse variance FLOAT breaks the tie.
+    auto tensorMap = graph.getTensorMap();
+    tensorMap[MEAN_UID] = halfGraph.getTensorMap().at(MEAN_UID);
+    EXPECT_FALSE(FloatPlanBuilder().isApplicable(graph.getNode(0), tensorMap));
+
+    // Both as HALF is valid; the statistics type does not have to be the scale's.
+    tensorMap[INV_VARIANCE_UID] = halfGraph.getTensorMap().at(INV_VARIANCE_UID);
+    EXPECT_TRUE(FloatPlanBuilder().isApplicable(graph.getNode(0), tensorMap));
+
+    // Both as INT8 is outside the rule.
+    EXPECT_FALSE(FloatPlanBuilder().isApplicable(int8Graph.getNode(0), int8Graph.getTensorMap()));
 }
 
 class TestGpuBatchnormBwdPlanSavedStatistic : public testing::TestWithParam<int64_t>
@@ -314,7 +340,7 @@ TEST_P(TestGpuBatchnormBwdPlanSavedStatistic, IncompleteSavedStatisticsAreNotApp
     ASSERT_TRUE(
         FloatPlanBuilder().isApplicable(completeGraph.getNode(0), completeGraph.getTensorMap()));
 
-    auto graph = UnPackGraph(builder.GetBufferPointer());
+    const auto graph = UnPackGraph(builder.GetBufferPointer());
     auto* attributes = graph->nodes[0]->attributes.AsBatchnormBackwardAttributes();
     ASSERT_NE(attributes, nullptr);
     if(GetParam() == MEAN_UID)
@@ -338,24 +364,29 @@ INSTANTIATE_TEST_SUITE_P(BothStatistics,
                          TestGpuBatchnormBwdPlanSavedStatistic,
                          testing::Values(MEAN_UID, INV_VARIANCE_UID));
 
-TEST(TestGpuBatchnormBwdPlanBuilder, ComputeTypeMismatchIsNotApplicable)
+TEST(TestGpuBatchnormBwdPlanBuilder, ComputeTypeFollowsTheRule)
 {
-    auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
-    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
-        builder.GetBufferPointer(), builder.GetSize());
-    const GpuBatchnormBwdPlanBuilder<DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::DOUBLE>
-        planBuilder;
-    EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
+    const auto isApplicableWithCompute = [&](DataType computeType) {
+        const auto graph = UnPackGraph(builder.GetBufferPointer());
+        graph->nodes[0]->compute_data_type = computeType;
+        flatbuffers::FlatBufferBuilder modified;
+        modified.Finish(Graph::Pack(modified, graph.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper(
+            modified.GetBufferPointer(), modified.GetSize());
+        return FloatPlanBuilder().isApplicable(wrapper.getNode(0), wrapper.getTensorMap());
+    };
+
+    EXPECT_TRUE(isApplicableWithCompute(DataType::FLOAT));
+    EXPECT_TRUE(isApplicableWithCompute(DataType::DOUBLE));
+    EXPECT_TRUE(isApplicableWithCompute(DataType::HALF));
+    EXPECT_TRUE(isApplicableWithCompute(DataType::BFLOAT16));
+    EXPECT_FALSE(isApplicableWithCompute(DataType::INT32));
 }
 
 TEST(TestGpuBatchnormBwdPlanBuilder, WrongAttributesTypeIsRejectedAndThrowsOnBuild)
 {
-    auto builder = createValidRMSNormGraph();
+    const auto builder = createValidRMSNormGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const FloatPlanBuilder planBuilder;
@@ -366,13 +397,13 @@ TEST(TestGpuBatchnormBwdPlanBuilder, WrongAttributesTypeIsRejectedAndThrowsOnBui
 
 TEST(TestGpuBatchnormBwdPlanBuilder, PeerStatisticsAreNotApplicable)
 {
-    auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1},
-                                                {2, 3, 4, 4},
-                                                true,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                {MEAN_UID});
+    const auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1},
+                                                      {2, 3, 4, 4},
+                                                      true,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      {MEAN_UID});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     EXPECT_FALSE(FloatPlanBuilder().isApplicable(graph.getNode(0), graph.getTensorMap()));
@@ -382,17 +413,17 @@ TEST(TestGpuBatchnormBwdPlanBuilder, UnsupportedMetadataValidationIsDeferredToOp
 {
     const FloatPlanBuilder planBuilder;
 
-    auto rankBuilder = createValidBatchnormBwdGraph({3, 1}, {2, 3});
+    const auto rankBuilder = createValidBatchnormBwdGraph({3, 1}, {2, 3});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper rankGraph(
         rankBuilder.GetBufferPointer(), rankBuilder.GetSize());
     EXPECT_TRUE(planBuilder.isApplicable(rankGraph.getNode(0), rankGraph.getTensorMap()));
 
-    auto unpackedBuilder = createValidBatchnormBwdGraph({24, 8, 1}, {2, 3, 4});
+    const auto unpackedBuilder = createValidBatchnormBwdGraph({24, 8, 1}, {2, 3, 4});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper unpackedGraph(
         unpackedBuilder.GetBufferPointer(), unpackedBuilder.GetSize());
     EXPECT_TRUE(planBuilder.isApplicable(unpackedGraph.getNode(0), unpackedGraph.getTensorMap()));
 
-    auto layoutBuilder = createValidBatchnormBwdGraph({60, 5, 15, 1}, {2, 3, 4, 5});
+    const auto layoutBuilder = createValidBatchnormBwdGraph({60, 5, 15, 1}, {2, 3, 4, 5});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper layoutGraph(
         layoutBuilder.GetBufferPointer(), layoutBuilder.GetSize());
     EXPECT_TRUE(planBuilder.isApplicable(layoutGraph.getNode(0), layoutGraph.getTensorMap()));
@@ -400,7 +431,7 @@ TEST(TestGpuBatchnormBwdPlanBuilder, UnsupportedMetadataValidationIsDeferredToOp
 
 TEST(TestGpuBatchnormBwdPlanBuilder, MismatchedShapeValidationIsDeferredToOperation)
 {
-    auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
+    const auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const FloatPlanBuilder planBuilder;
@@ -421,8 +452,8 @@ TEST(TestGpuBatchnormBwdPlanBuilder, MismatchedShapeValidationIsDeferredToOperat
 TEST(TestGpuBatchnormBwdPlanBuilder, InconsistentOperandLayoutValidationIsDeferredToOperation)
 {
     const std::vector<int64_t> dims{2, 3, 4, 5};
-    auto nchwBuilder = createValidBatchnormBwdGraph({60, 20, 5, 1}, dims);
-    auto nhwcBuilder = createValidBatchnormBwdGraph({60, 1, 15, 3}, dims);
+    const auto nchwBuilder = createValidBatchnormBwdGraph({60, 20, 5, 1}, dims);
+    const auto nhwcBuilder = createValidBatchnormBwdGraph({60, 1, 15, 3}, dims);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper nchwGraph(
         nchwBuilder.GetBufferPointer(), nchwBuilder.GetSize());
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper nhwcGraph(
@@ -435,10 +466,10 @@ TEST(TestGpuBatchnormBwdPlanBuilder, InconsistentOperandLayoutValidationIsDeferr
 
 TEST(TestGpuBatchnormBwdPlan, MissingVariantPackTensorsThrow)
 {
-    auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
+    const auto builder = createValidBatchnormBwdGraph({48, 16, 4, 1}, {2, 3, 4, 4});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
-    auto plan = FloatPlanBuilder().buildNodePlan(graph, graph.getNode(0));
+    const auto plan = FloatPlanBuilder().buildNodePlan(graph, graph.getNode(0));
     std::unordered_map<int64_t, void*> completeVariantPack;
     for(int64_t uid = X_UID; uid <= INV_VARIANCE_UID; ++uid)
     {
@@ -455,7 +486,7 @@ TEST(TestGpuBatchnormBwdPlan, MissingVariantPackTensorsThrow)
 
 TEST(TestGpuBatchnormBwdPlan, ExecutorIsApplicable)
 {
-    auto builder
+    const auto builder
         = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph({12, 4, 2, 1}, {2, 3, 2, 2});
     hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
 
@@ -463,20 +494,18 @@ TEST(TestGpuBatchnormBwdPlan, ExecutorIsApplicable)
 }
 
 template <typename Types>
-class TestGpuBatchnormBwdPlanExecute : public testing::Test
+class TestGpuBatchnormBwdPlanExecuteDevice : public testing::Test
 {
 };
 
+// A sample of the Dy/X/Dx combinations; the rule accepts every reference float storage type, and
+// TestGpuBatchnormDataTypeAgreementDevice samples the rest.
 using RegisteredBatchnormBwdTypes = testing::Types<std::tuple<float, float, float>,
                                                    std::tuple<half, half, half>,
-                                                   std::tuple<bfloat16, bfloat16, bfloat16>,
-                                                   std::tuple<half, half, float>,
-                                                   std::tuple<bfloat16, bfloat16, float>,
-                                                   std::tuple<float, bfloat16, bfloat16>,
-                                                   std::tuple<float, half, half>>;
-TYPED_TEST_SUITE(TestGpuBatchnormBwdPlanExecute, RegisteredBatchnormBwdTypes, );
+                                                   std::tuple<float, bfloat16, bfloat16>>;
+TYPED_TEST_SUITE(TestGpuBatchnormBwdPlanExecuteDevice, RegisteredBatchnormBwdTypes, );
 
-TYPED_TEST(TestGpuBatchnormBwdPlanExecute, ExecutorMatchesCpuReference)
+TYPED_TEST(TestGpuBatchnormBwdPlanExecuteDevice, ExecutorMatchesCpuReference)
 {
     SKIP_IF_NO_DEVICES();
     using Dy = std::tuple_element_t<0, TypeParam>;

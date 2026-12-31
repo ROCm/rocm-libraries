@@ -5,13 +5,16 @@
  * around the gfx950 MFMA split-K forward: the split-K admission gate, the
  * NULL pipeline / epilogue refusals, the LDS budget that charges compv4 one
  * A/B tile, and the refusal of a split with fp32 output (TF32 on MFMA, plain
- * fp32 on gfx1250 WMMA, two-stage or cluster).
+ * fp32 on gfx1250 WMMA, two-stage or cluster); around the register-prefetch
+ * K loop (prefetch_global_regs): the K loops it does not rewrite, WMMA and the
+ * per-operand limit on carried loads; and around the patch GEMM (patch) and its
+ * DMA-staged K loop (dtl).
  *
  * CI checks the parity configs of conv_implicit_gemm_emit with the Python
  * engine only (the canonical golden), and the pybind tests that compare the
  * two engines skip where rocke_engine is not built, so without this test the
  * C++ verdicts on these specs run in no CI lane. It takes the specs from the
- * C parity emitter itself (configs 66..85), so the two cannot drift, and
+ * C parity emitter itself (configs 66..108), so the two cannot drift, and
  * checks that rocke_implicit_gemm_conv_is_valid_spec gives the verdict and
  * the reason text Python's is_valid_spec gives, that an accepted spec builds
  * and lowers, and that the builder refuses a rejected one.
@@ -30,6 +33,7 @@
 #define main conv_implicit_gemm_emit_main
 #include "conv_implicit_gemm_emit.c"
 #undef main
+#include "rocke/instance_conv_implicit_gemm_internal.h"
 
 namespace
 {
@@ -75,7 +79,7 @@ void run_refused(const Refused& r)
         ++g_failures;
         return;
     }
-    printf("ok   refused %s (%s): %s\n", r.label, arch, reason);
+    printf("ok   refused %s (%s): %s\n", r.label, arch != NULL ? arch : "NULL", reason);
 }
 
 void ukd_3d(rocke_implicit_gemm_conv_spec_t* s, const char**)
@@ -112,6 +116,31 @@ void lxs_tile_k_48(rocke_implicit_gemm_conv_spec_t* s, const char**)
 {
     s->lds_swizzle = true;
     s->tile_k = 48;
+}
+/* The paths that would ignore the swizzle's XOR. */
+void lxs_async_dma(rocke_implicit_gemm_conv_spec_t* s, const char**)
+{
+    s->lds_swizzle = true;
+    s->async_dma = true;
+}
+void lxs_wavelet(rocke_implicit_gemm_conv_spec_t* s, const char**)
+{
+    s->lds_swizzle = true;
+    s->pipeline = "wavelet";
+}
+void lxs_gfx950(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
+{
+    *arch = "gfx950";
+    s->wave_size = 64;
+    s->tile_k = 64;
+    s->warp_tile_k = 32;
+    s->lds_swizzle = true;
+}
+/* A NULL arch means gfx950, so it never admits an RDNA4 knob. */
+void lxs_null_arch(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
+{
+    lxs_gfx950(s, arch);
+    *arch = NULL;
 }
 void gfr_wavelet(rocke_implicit_gemm_conv_spec_t* s, const char**)
 {
@@ -151,6 +180,18 @@ void gfr_split_k(rocke_implicit_gemm_conv_spec_t* s, const char**)
     s->group_fast_raster = true;
     s->split_k = 2;
 }
+void gfr_split_k_cluster(rocke_implicit_gemm_conv_spec_t* s, const char**)
+{
+    s->group_fast_raster = true;
+    s->split_k = 2;
+    s->split_k_cluster = 2;
+}
+void ukd_patch(rocke_implicit_gemm_conv_spec_t* s, const char**)
+{
+    s->problem = rocke_conv_problem_make(1, 16, 8, 128, 64, 2, 1, 2, 1, 0, 0, 1, 1);
+    s->patch = true;
+    s->uniform_k_decode = true;
+}
 
 void run(const Case& c)
 {
@@ -186,7 +227,7 @@ void run(const Case& c)
         char* ll = NULL;
         char err[512] = {0};
         const rocke_status_t st = rocke_conv_implicit_gemm_lower_to_llvm(
-            &spec, arch, ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &spec, arch, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
         if(st != ROCKE_OK || ll == NULL || ll[0] == '\0')
         {
             fprintf(stderr, "FAIL config %d: lowering failed (%d: %s)\n", c.idx, (int)st, err);
@@ -253,14 +294,82 @@ int main()
         {84, k_fp32_split},
         /* 85: config 84 in the cluster form, which folds with the same cast */
         {85, "split-K forward folds through the cluster: dtype_d must be fp16 or bf16 (got fp32)"},
-        /* 91, 95, 100, 105: the RDNA4 forward knobs' rejected parity configs */
-        {91, "uniform_k_decode does not support the pointwise fast path"},
-        {95, "regt_prefetch (fwd) is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},
-        {100, "lds_swizzle sets the LDS layout itself (no lds_layout / lds_k_pad)"},
-        {105, "group_fast_raster is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},
+        /* 86..97: the register-prefetch K loop (prefetch_global_regs) */
+        {86, nullptr},
+        {87, nullptr},
+        {88, nullptr},
+        {89, nullptr},
+        {90, nullptr},
+        {91, nullptr},
+        {92, nullptr},
+        {93,
+         "prefetch_global_regs is not supported with async_dma: the direct global->LDS "
+         "ping-pong has its own K loop"},
+        {94,
+         "prefetch_global_regs is not supported with unroll_k: the double-buffered K loop "
+         "has its own prefetch"},
+        {95, "WMMA conv does not support prefetch_global_regs on gfx1250"},
+        {96,
+         "prefetch_global_regs carries at most 32 global loads per thread per operand; the A "
+         "tile needs 64 (use a wider vector or a smaller tile)"},
+        {97, nullptr},
+        /* 98..108: the patch GEMM, its DMA-staged K loop (dtl), chiplet_swizzle on
+         * it and the 16-element LDS K-row pad */
+        {98, nullptr},
+        {99, nullptr},
+        {100, nullptr},
+        {101, nullptr},
+        {102, nullptr},
+        {103, nullptr},
+        {104, nullptr},
+        {105, nullptr},
+        {106, "dtl is built on the patch GEMM only"},
+        {107, "dtl has its own K loop (no async_dma / unroll_k / pgr)"},
+        {108,
+         "patch serves width-folded patch embeddings only (2-D, ungrouped, X == 1, no padding "
+         "or dilation, sH >= Y)"},
+        /* 126, 130, 135, 139, 140: the RDNA4 forward knobs' rejected parity configs */
+        {126, "uniform_k_decode does not support the pointwise fast path"},
+        {130, "regt_prefetch (fwd) is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},
+        {135, "lds_swizzle sets the LDS layout itself (no lds_layout / lds_k_pad)"},
+        {139, "group_fast_raster serves grouped or group-merged problems only"},
+        {140, "group_fast_raster is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},
     };
     for(const Case& c : cases)
         run(c);
+
+    /* dtl names the arch: no 16-byte DRAM->LDS DMA on gfx942 (config 100 is an
+     * accepted dtl spec; is_valid_spec itself refuses gfx942 earlier, on the
+     * MFMA atom, so the gate is checked directly). arch-free validate passes. */
+    {
+        rocke_implicit_gemm_conv_spec_t spec;
+        const char* arch = "gfx950";
+        char reason[512] = {0};
+        if(make_cfg(100, &spec, &arch) != 0 || !spec.dtl)
+        {
+            fprintf(stderr, "FAIL dtl arch gate: config 100 is not a dtl spec\n");
+            ++g_failures;
+        }
+        else if(rocke_conv_fwd_dtl_reason(&spec, NULL, reason, sizeof(reason))
+                || rocke_conv_fwd_dtl_reason(&spec, "gfx950", reason, sizeof(reason)))
+        {
+            fprintf(stderr, "FAIL dtl arch gate: refused on gfx950/arch-free: %s\n", reason);
+            ++g_failures;
+        }
+        else if(!rocke_conv_fwd_dtl_reason(&spec, "gfx942", reason, sizeof(reason))
+                || strcmp(reason,
+                          "dtl: gfx942 has no 16-byte DRAM->LDS DMA (the dtl K loop is "
+                          "buffer_load_dwordx4 ... lds)")
+                       != 0)
+        {
+            fprintf(stderr, "FAIL dtl arch gate: gfx942 gave \"%s\"\n", reason);
+            ++g_failures;
+        }
+        else
+        {
+            printf("ok   dtl on gfx942: %s\n", reason);
+        }
+    }
     const Refused refused[] = {
         {"ukd_3d", ukd_3d, "uniform_k_decode does not support 3-D convolution"},
         {"ukd_group_merge", ukd_group_merge, "uniform_k_decode does not support group_merge"},
@@ -276,6 +385,10 @@ int main()
         {"gfr_split_k",
          gfr_split_k,
          "group_fast_raster does not support split-K (z carries the slice)"},
+        {"gfr_split_k_cluster",
+         gfr_split_k_cluster,
+         "group_fast_raster does not support split-K (z carries the slice)"},
+        {"ukd_patch", ukd_patch, "uniform_k_decode does not support the patch GEMM"},
         {"gfr_gfx950",
          gfr_gfx950,
          "group_fast_raster is enabled only on the gfx12 RDNA targets (got gfx950)"},
@@ -285,6 +398,14 @@ int main()
         {"ukd_gfx1151",
          ukd_gfx1151,
          "uniform_k_decode is enabled only on the gfx12 RDNA targets (got gfx11_rdna)"},
+        {"lxs_async_dma", lxs_async_dma, "WMMA conv does not support async_dma on gfx1201"},
+        {"lxs_wavelet", lxs_wavelet, "lds_swizzle is wired for the WMMA mem pipeline only"},
+        {"lxs_gfx950",
+         lxs_gfx950,
+         "lds_swizzle is enabled only on the gfx12 RDNA targets (got gfx950)"},
+        {"lxs_null_arch",
+         lxs_null_arch,
+         "lds_swizzle is enabled only on the gfx12 RDNA targets (got gfx950)"},
         {"lxs_gfx1250",
          lxs_gfx1250,
          "lds_swizzle is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},

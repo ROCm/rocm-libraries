@@ -8,13 +8,21 @@ degree and a reduction path. The kernel builders and the benchmark (JIT
 sweep and ``--run-from-cache``) all call :func:`resolve_conv_split_k`, so a
 degree requested as ``split_k=-1`` (auto) comes out the same wherever it is
 resolved -- the benchmark times the degree a builder would build, and a
-builder never re-derives it from different inputs. (The grouped-convolution
-dispatcher serves registered instance lists and registers no wgrad instances,
-so it does not resolve a wgrad degree.)
+builder never re-derives it from different inputs. The grouped-convolution
+dispatcher's AOT wgrad instances resolve their launch degree the same way,
+through :func:`resolve_wgrad_identity_split_k` (gfx942's, the packaged gfx942
+wgrad engine's catalog, through ``dispatch.grouped_convolution.resolve_wgrad_split_k``,
+which also calls this module): the catalog bakes only whether an instance is
+split-capable at all (1 or 2, never the real swept degree), so the production
+degree for a split-capable instance is always resolved from the request's
+shape, not replayed from that placeholder.
 
 An auto degree comes from the split-K cost model
-(:mod:`kernels.conv.split_k_planner`) on arches that have one. This module
-contributes what is conv-specific:
+(:mod:`kernels.conv.split_k_planner`) on arches that have one (gfx950 is the
+only fitted one, so a gfx950 auto degree never takes the CK-formula fallback
+below: its 16-bit atomic cap of :data:`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` for
+wgrad is applied as the cost model's packed-atomic reduction limit, and on
+the override path). This module contributes what is conv-specific:
 
 * the GEMM each direction launches: ``kpg x Z*Y*X*cpg x N*[Do*]Ho*Wo`` for
   wgrad, widened by ``group_merge`` (a merged tile covers that many groups'
@@ -22,7 +30,8 @@ contributes what is conv-specific:
 * the reductions the kernels can build, with their limits: the packed 16-bit
   atomic needs an even dW row and an even store vector
   (:func:`wgrad_atomic_epilogue_available`) and accumulates rounding error with
-  the degree (:data:`ATOMIC_16BIT_MAX_SPLIT_K`); a merged tile reduces through
+  the degree (:data:`ATOMIC_16BIT_MAX_SPLIT_K`; wgrad on gfx950:
+  :data:`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K`); a merged tile reduces through
   the workspace only; the workspace must fit the i32 ``ws_bytes`` kernarg;
   on WMMA (wave32) the workspace path needs the arch's float global atomics
   (gfx1250), and the packed atomic needs neither cshuffle nor an even store
@@ -44,13 +53,15 @@ atomic whenever it can be built, else the workspace, else no split. The kernel
 builders and the benchmark, which used to feed the CK formula unmerged
 per-group dims, get it on the launched geometry (merged dims, launched group
 count). The CK-formula auto degree of a 16-bit dtype is also held to
-:data:`ATOMIC_16BIT_MAX_SPLIT_K` on the packed atomic: dgrad, which has no
+:data:`ATOMIC_16BIT_MAX_SPLIT_K` (wgrad on gfx950:
+:data:`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K`) on the packed atomic: dgrad, which has no
 workspace, comes down to it; a wgrad request free to pick its reduction moves to
 the workspace above it (else it comes down to it, as for ``override``).
 
 ``override`` forces the degree of an auto request: ``1`` forces no split, an
 integer ``n >= 2`` forces that degree, held to what the kernel can build --
-including :data:`ATOMIC_16BIT_MAX_SPLIT_K` for the packed 16-bit atomic (a
+including the packed 16-bit atomic's cap (:func:`wgrad_atomic_16bit_max_split_k`
+for wgrad, :data:`ATOMIC_16BIT_MAX_SPLIT_K` for dgrad) (a
 wgrad request free to pick its reduction moves to the workspace above it). An
 explicit ``split_k`` is never overridden. The resolver reads no environment, so
 a spec resolves the same way in every process; the benchmark maps its
@@ -94,29 +105,79 @@ from kernels.common.conv_implicit_gemm_wgrad import (
     wgrad_atomic_epilogue_available,
     wgrad_two_stage_available,
     wgrad_wmma_split_k_available,
+    wgrad_ws_replicas,
+    wgrad_ws_store_split_k,
 )
 from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nbytes
 
 __all__ = [
     "ATOMIC_16BIT_MAX_SPLIT_K",
     "FWD_SPLIT_K_ARCHS",
+    "WGRAD_ATOMIC_16BIT_CAPPED_ARCHS",
+    "WGRAD_ATOMIC_16BIT_MAX_SPLIT_K",
     "MAX_WGRAD_WS_BYTES",
     "WGRAD_ASSUMED_WAVES_PER_CU",
     "WGRAD_TARGET_WAVES_PER_CU",
     "ConvSplitK",
     "parse_split_k_override",
     "resolve_conv_split_k",
+    "resolve_wgrad_identity_split_k",
     "select_split_k_wgrad",
+    "wgrad_atomic_16bit_max_split_k",
 ]
 
 # Highest degree the planner gives the packed bf16/fp16 atomic reduction. Each
 # slice rounds its partial into the 16-bit output, so the error grows with the
-# degree: on the gfx950 wgrad corpus the verify gate fails broadly from 256 on,
-# while the f32 workspace reduction passes at every degree. An override is held
-# to it too, and so is the CK-formula fallback of both dgrad and wgrad (wgrad
-# moves to the workspace first where one fits); only an explicit degree is the
-# caller's own.
+# degree. An override is held to it too, and so is the CK-formula fallback of
+# both dgrad and wgrad (wgrad moves to the workspace first where one fits);
+# only an explicit degree is the caller's own. wgrad on the arches of
+# :data:`WGRAD_ATOMIC_16BIT_CAPPED_ARCHS` holds to the tighter
+# :data:`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` instead
+# (:func:`wgrad_atomic_16bit_max_split_k`); dgrad and every other arch keep
+# this one.
 ATOMIC_16BIT_MAX_SPLIT_K = 128
+
+# wgrad's own packed-atomic cap on gfx950, the only arch it has evidence for.
+# PRECAUTIONARY: no failing case below the old cap of 128 has been reproduced.
+# A forced-degree verify sweep on gfx950 (benchmark_implicit_gemm_conv.py
+# --direction wgrad --split-k N --two-stage never --verify, a sample of the
+# tile grid, against a float64 reference at the 5e-2 peak-relative bound, on
+# the benchmark's signed U(-1, 1) inputs) on
+# n128c24H192W192_k24R3S3_p1q1_u1v1_l1j1_g1 and nearby shapes shows the error
+# growing with the degree: fp16 and bf16 both pass 32, 64 and 128 (bf16 uses
+# most of the bound at 128) and bf16 fails from 256 on. An earlier report of a
+# failure at 128 was not reproduced, so 64 is a margin below the first measured
+# failure, not a measured boundary. Remaining risk: tiles outside the sample,
+# larger reductions and other data distributions can sit closer to the bound;
+# same-sign inputs (no cancellation) have a bf16 worst case of
+# gamma_d = d*u / (1 - d*u), u = 2**-8: past 5e-2 from degree 13 (the bound
+# atomic_rounding_degree_cap uses) and 5x over it at 64 (first-order d*u = 0.25;
+# exact gamma_64 = 0.333), so the cap is no bound for them
+# (wgrad_split_k_planner_case_study.md, Finding 4).
+# The performance cost of the cap -- the two-stage workspace (or a lower
+# degree) instead of the atomic at 65..128 -- is NOT measured: no A/B of
+# workspace against atomic has been run, and the kernels are not re-swept
+# against the previous cap of 128. It is scoped by
+# arch (:func:`wgrad_atomic_16bit_max_split_k`), not lowered in the shared
+# ATOMIC_16BIT_MAX_SPLIT_K, so dgrad and the gfx942/gfx1250/gfx90a wgrad
+# degrees are unchanged. On gfx950 it covers every wgrad resolution path of
+# :func:`_resolve_wgrad` -- the cost model's atomic reduction, an override,
+# and the CK-formula fallback -- so a JIT builder, the benchmark and the AOT
+# catalog's :func:`resolve_wgrad_identity_split_k` resolve the same degree.
+# gfx950_wgrad.json is unaffected: its split_k field bakes only
+# "split-capable" (1 vs 2), never the degree. The C++ mirror is
+# WGRAD_ATOMIC_16BIT_MAX_SPLIT_K in the provider's
+# packs/ConvWgradAotGeometry.hpp (a gfx950-only pack).
+WGRAD_ATOMIC_16BIT_MAX_SPLIT_K = 64
+WGRAD_ATOMIC_16BIT_CAPPED_ARCHS = frozenset({"gfx950"})
+
+
+def wgrad_atomic_16bit_max_split_k(arch: str) -> int:
+    """The packed 16-bit atomic's degree cap for a wgrad on ``arch``."""
+    if arch in WGRAD_ATOMIC_16BIT_CAPPED_ARCHS:
+        return WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
+    return ATOMIC_16BIT_MAX_SPLIT_K
+
 
 # ws_bytes is an i32 kernarg, so a two-stage workspace above this overflows it.
 MAX_WGRAD_WS_BYTES = (1 << 31) - 4
@@ -139,13 +200,14 @@ WGRAD_ASSUMED_WAVES_PER_CU = 2
 # round-robin by flat workgroup id, so this is the modulus a grouped launch has
 # to stay aligned to -- see the snap in select_split_k_wgrad. RDNA parts have a
 # single shader-engine group and want no snap at all.
+# The gfx12 RDNA targets (wave32, WMMA): the one place the list is spelled.
+_GFX12_RDNA_ARCHS: tuple[str, ...] = ("gfx1200", "gfx1201", "gfx12-generic")
+
 _ARCH_NUM_XCDS: dict[str, int] = {
     "gfx942": 8,
     "gfx950": 8,
     "gfx1151": 1,
-    "gfx1201": 1,
-    "gfx1200": 1,
-    "gfx12-generic": 1,
+    **dict.fromkeys(_GFX12_RDNA_ARCHS, 1),
     "gfx1100": 1,
     "gfx11-generic": 1,
 }
@@ -174,6 +236,13 @@ class WgradSplitPolicy:
       A cap of 1 turns the automatic split off for that dtype; an explicit
       degree still launches it. The general cap is for fp32 dW, whose atomic
       rounding is negligible at any degree here.
+    * ``small_grid_tiles`` / ``small_grid_target_ctas`` -- an ungrouped launch
+      of fewer than ``small_grid_tiles`` CTAs at split_k = 1 fills to
+      ``small_grid_target_ctas`` instead of ``target_ctas`` (0: off).
+    * ``grouped_ck_formula`` -- a grouped launch takes the grouped CK formula
+      of :func:`select_split_k_wgrad` (a waves-per-CU target, then the XCD
+      snap) instead of ``grouped_target_ctas``, under this policy's degree
+      cap.
     """
 
     target_ctas: int
@@ -181,6 +250,9 @@ class WgradSplitPolicy:
     min_slice_k: int
     max_degree: int
     max_degree_by_dtype: tuple[tuple[str, int], ...] = ()
+    small_grid_tiles: int = 0
+    small_grid_target_ctas: int = 0
+    grouped_ck_formula: bool = False
     grouped_min_slice_k: int | None = None
 
     def degree_cap(self, dtype_d: str) -> int:
@@ -235,6 +307,42 @@ _WGRAD_SPLIT_POLICY: dict[str, WgradSplitPolicy] = {
         max_degree_by_dtype=(("bf16", atomic_rounding_degree_cap(7)),),
     ),
 }
+
+
+def _gfx12_rdna_wgrad_split_policy(arch: str) -> WgradSplitPolicy:
+    """The gfx12 RDNA (gfx1200 / gfx1201 / gfx12-generic) wgrad split-K policy.
+
+    The CK formula (two CTAs per CU, no slice-depth floor) for an ungrouped
+    launch, except that a launch of fewer than ``num_cus / 4`` tiles fills to
+    one CTA per CU: measured on gfx1201 over the swept split-K degree curves
+    of ungrouped wgrad rows, one CTA per CU lands nearer the best degree on
+    small base grids, while from 16 tiles up halving the degree lost (deep-K,
+    narrow-dW rows). The same thresholds are used for gfx1200 (32 CUs) and
+    gfx12-generic (64 CUs, the larger of the two parts; see
+    :data:`rocke.helpers.split_k.ARCH_NUM_CUS`). Grouped launches keep the
+    grouped CK formula. The 16-bit packed-atomic accuracy caps are those of
+    every policy (:func:`atomic_rounding_degree_cap`); the f32 workspace has
+    none.
+    """
+    cus = arch_num_cus(arch)
+    return WgradSplitPolicy(
+        target_ctas=WGRAD_ASSUMED_WAVES_PER_CU * cus,
+        grouped_target_ctas=0,
+        min_slice_k=1,
+        max_degree=MAX_GRID_DIM_Z,
+        max_degree_by_dtype=(
+            ("bf16", atomic_rounding_degree_cap(7)),
+            ("fp16", atomic_rounding_degree_cap(10)),
+        ),
+        small_grid_tiles=cus // 4,
+        small_grid_target_ctas=cus,
+        grouped_ck_formula=True,
+    )
+
+
+_WGRAD_SPLIT_POLICY.update(
+    {arch: _gfx12_rdna_wgrad_split_policy(arch) for arch in _GFX12_RDNA_ARCHS}
+)
 
 # Per-dtype overrides of _WGRAD_SPLIT_POLICY, keyed by (arch, dW dtype).
 #
@@ -437,9 +545,17 @@ def select_split_k_wgrad(
     if policy is not None:
         if isinstance(groups, bool) or not isinstance(groups, int) or groups < 1:
             raise ValueError(f"groups must be a positive integer (got {groups!r})")
+    # A policy that keeps the grouped CK formula caps it below instead.
+    policy_cap = None
+    if policy is not None and groups > 1 and policy.grouped_ck_formula:
+        policy_cap = min(wg_K // policy.min_slice_k, policy.degree_cap(dtype_d))
+        policy = None
+    if policy is not None:
         n_groups = groups
         target = policy.grouped_target_ctas if n_groups > 1 else policy.target_ctas
         grid_no_split = base_grid * n_groups
+        if n_groups == 1 and grid_no_split < policy.small_grid_tiles:
+            target = policy.small_grid_target_ctas
         min_slice = (
             policy.grouped_min_slice_k
             if n_groups > 1 and policy.grouped_min_slice_k is not None
@@ -489,6 +605,8 @@ def select_split_k_wgrad(
     # group count against the z limit, pulls the snapped value straight back
     # down to an arbitrary number.
     cap = max(1, min(wg_K, MAX_GRID_DIM_Z // int(groups)))
+    if policy_cap is not None:
+        cap = max(1, min(cap, policy_cap))
     split_k = min(split_k, cap)
 
     xcds = _ARCH_NUM_XCDS.get(base_arch, _DEFAULT_NUM_XCDS)
@@ -603,9 +721,11 @@ def _operand_bytes(dtype: str) -> int:
     return 4 if dtype in ("fp32", "tf32") else 2
 
 
-def _atomic_reduction(dtype: str) -> SplitKReduction:
+def _atomic_reduction(
+    dtype: str, max_split_k: int = ATOMIC_16BIT_MAX_SPLIT_K
+) -> SplitKReduction:
     if _is_16bit(dtype):
-        return SplitKReduction("atomic", dtype, max_split_k=ATOMIC_16BIT_MAX_SPLIT_K)
+        return SplitKReduction("atomic", dtype, max_split_k=max_split_k)
     return SplitKReduction("atomic", "fp32")
 
 
@@ -629,7 +749,8 @@ def _resolve_wgrad(
     num_xcds: int | None,
 ) -> ConvSplitK:
     gm = max(1, group_merge)
-    ws_replicas = ws_replicas if ws_replicas > 0 else _DEFAULT_WS_REPLICAS
+    ws_replicas = wgrad_ws_replicas(ws_replicas)
+    atomic_16bit_cap = wgrad_atomic_16bit_max_split_k(arch)
     grid_groups = max(1, p.groups // gm)
     z_cap = MAX_GRID_DIM_Z // grid_groups
     # Merged tiles cannot use the packed atomic: its epilogue has no way to
@@ -686,7 +807,7 @@ def _resolve_wgrad(
             raise ValueError(
                 f"wgrad split-K cannot be built with the packed atomic: {atomic_why}"
             )
-        over_cap = atomic_cap and _is_16bit(dtype) and degree > ATOMIC_16BIT_MAX_SPLIT_K
+        over_cap = atomic_cap and _is_16bit(dtype) and degree > atomic_16bit_cap
         # A free reduction takes the packed atomic when it can, unless the
         # degree is past the atomic's limit and the workspace can take it.
         use_atomic = reduction == "atomic" or (
@@ -695,11 +816,11 @@ def _resolve_wgrad(
         if use_atomic:
             if over_cap:
                 return ConvSplitK(
-                    ATOMIC_16BIT_MAX_SPLIT_K,
+                    atomic_16bit_cap,
                     False,
                     requested,
                     f"{source}: atomic, held to the 16-bit atomic limit "
-                    f"{ATOMIC_16BIT_MAX_SPLIT_K}",
+                    f"{atomic_16bit_cap}",
                 )
             return ConvSplitK(degree, False, requested, f"{source}: atomic")
         if ws_ok:
@@ -747,7 +868,7 @@ def _resolve_wgrad(
 
     reductions = []
     if reduction in ("auto", "atomic") and atomic_ok:
-        reductions.append(_atomic_reduction(dtype))
+        reductions.append(_atomic_reduction(dtype, atomic_16bit_cap))
     if reduction in ("auto", "workspace") and ws_ok:
         reductions.append(
             SplitKReduction(
@@ -998,8 +1119,10 @@ def resolve_conv_split_k(
         override: forces the degree of an auto request (``split_k=-1``):
             ``None`` resolves automatically, ``1`` forces no split, ``n >= 2``
             forces ``n`` held to what the kernel can build (the gridDim.z
-            budget, the reductions available, and
-            :data:`ATOMIC_16BIT_MAX_SPLIT_K` for the packed 16-bit atomic).
+            budget, the reductions available, and the packed 16-bit
+            atomic's cap: :func:`wgrad_atomic_16bit_max_split_k` for wgrad
+            -- :data:`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` on gfx950 -- and
+            :data:`ATOMIC_16BIT_MAX_SPLIT_K` for dgrad).
             Ignored for an explicit ``split_k``. Not part of the spec, so a
             caller that builds or caches a kernel puts the resolved degree on
             the spec. See :func:`parse_split_k_override`.
@@ -1044,6 +1167,136 @@ def resolve_conv_split_k(
         num_cus=num_cus,
         num_xcds=num_xcds,
     )
+
+
+def wgrad_uses_packed_16bit_atomic(identity) -> bool:
+    """Whether an implicit-GEMM wgrad instance reduces through the packed
+    16-bit atomic: a single-stage instance with a split-K epilogue
+    (``split_k > 1``) and an fp16 or bf16 dW. The one predicate behind the
+    ``allow_16bit_atomic_split_k`` opt-out, read by the dispatcher
+    (``dispatch.grouped_convolution._admits``) and the AOT adapter
+    (``_implicit_plan``); the provider's KDPs state it per kernel as the
+    ``atomic_16bit_split_k`` knob, derived from this function. The C++
+    ``usesPacked16BitAtomic`` (``split_k > 1`` and not ``two_stage``) omits
+    only the dtype term: its parseAotInstance admits fp16 and bf16 kernels
+    only, so that term always holds there. A catalog that adds an fp32-dW instance
+    must add the dtype term on the C++ side too."""
+    return (
+        identity.split_k > 1
+        and not identity.two_stage
+        and identity.dtype_d in ("fp16", "bf16")
+    )
+
+
+def resolve_wgrad_identity_split_k(identity, problem: ConvProblem) -> int:
+    """The split-K degree an AOT-cached implicit-GEMM wgrad instance runs
+    ``problem`` at.
+
+    ``identity.split_k`` only says whether the binary carries a split-K
+    epilogue at all (the ``sk`` tag of :mod:`kernels.conv.kernel_label`): 1
+    means a plain direct store -- held to degree 1, no resolver call, since
+    a non-``two_stage`` instance with no epilogue has no split add to run at
+    any other degree; > 1 means split-capable, baked uniformly as 2
+    regardless of what degree the catalog's source sweep actually used (the
+    real swept degree is the ``@split_k=N`` launch annotation
+    :func:`~kernels.conv.kernel_label.decode` strips before the identity is
+    built -- ``ks``/``ks_count`` are pure launch-time kernargs, so the one
+    compiled binary accepts any degree). A split-capable instance's
+    production degree is instead resolved here from ``problem``'s real shape,
+    through the exact cost model and reduction path its own builder
+    (:func:`~kernels.common.conv_implicit_gemm_wgrad.build_implicit_gemm_conv_wgrad`
+    for the packed atomic, :func:`~kernels.common.conv_implicit_gemm_wgrad_two_stage.build_implicit_gemm_conv_wgrad_two_stage`
+    for the workspace reduction) calls on ``spec.split_k == -1`` -- never
+    replayed from the catalog's 1-or-2 placeholder, and never the other
+    reduction's parameters (a ``two_stage`` instance always splits and never
+    has a packed-atomic epilogue to gate on; a non-``two_stage`` one is never
+    forced to split).
+
+    The one function every AOT-cache reader (:mod:`dispatch.grouped_convolution`,
+    :mod:`benchmarks.common.benchmark_implicit_gemm_conv`) calls instead of
+    replaying the catalog's 1-or-2 placeholder -- so a cached instance
+    launches at the same degree wherever it is dispatched from.
+    """
+    if identity.two_stage:
+        resolved = resolve_conv_split_k(
+            "wgrad",
+            problem,
+            arch=identity.arch,
+            dtype=identity.dtype_d,
+            tile_m=identity.tile_m,
+            tile_n=identity.tile_n,
+            tile_k=identity.tile_k,
+            block_size=identity.warp_m * identity.warp_n * identity.wave_size,
+            group_merge=identity.group_merge,
+            ws_replicas=identity.ws_replicas,
+            reduction="workspace",
+            epilogue=None,
+            allow_unsplit=False,
+        )
+        degree = _positive_degree(resolved.split_k, identity)
+        # Duck-typed: an identity that predates the field has no ws_store.
+        if getattr(identity, "ws_store", False):
+            # A ws-store binary plain-stores K-slice s into slab s: at most
+            # its ws_replicas slabs (and WS_STORE_MAX_SPLIT), or two slices
+            # race on one slab.
+            degree = wgrad_ws_store_split_k(degree, identity.ws_replicas)
+        # The binary is Stage 1 of the workspace reduction: it must split, and
+        # its workspace must fit the i32 ws_bytes kernarg at this replica count.
+        if not resolved.two_stage or degree < 2:
+            raise ValueError(
+                f"two-stage wgrad instance resolved to no workspace split "
+                f"({resolved.reason}) for {identity!r}"
+            )
+        replicas = wgrad_ws_replicas(identity.ws_replicas)
+        ws_bytes = wgrad_workspace_nbytes(problem, replicas)
+        if ws_bytes > MAX_WGRAD_WS_BYTES:
+            raise ValueError(
+                f"two-stage wgrad workspace of {ws_bytes} bytes exceeds the i32 "
+                f"ws_bytes limit {MAX_WGRAD_WS_BYTES}"
+            )
+        return degree
+    if identity.split_k == 1:
+        return 1
+    if identity.split_k < 1:
+        # A single-stage binary with a split-K epilogue bakes the packed atomic
+        # and accumulates into dW; resolving an unset (-1) or zero split_k to
+        # degree 1 would run it on an unzeroed dW, so it is refused.
+        raise ValueError(
+            f"single-stage wgrad instance needs split_k 1 or > 1, got "
+            f"{identity.split_k} for {identity!r}"
+        )
+    resolved = resolve_conv_split_k(
+        "wgrad",
+        problem,
+        arch=identity.arch,
+        dtype=identity.dtype_d,
+        tile_m=identity.tile_m,
+        tile_n=identity.tile_n,
+        tile_k=identity.tile_k,
+        block_size=identity.warp_m * identity.warp_n * identity.wave_size,
+        group_merge=identity.group_merge,
+        reduction="atomic",
+        epilogue=identity.epilogue,
+        allow_unsplit=True,
+    )
+    degree = _positive_degree(resolved.split_k, identity)
+    # The binary's epilogue is the packed atomic: a split must reduce through
+    # it, never through a workspace the single-stage instance has no Stage 2 for.
+    if resolved.two_stage:
+        raise ValueError(
+            f"single-stage wgrad instance resolved to the workspace reduction "
+            f"({resolved.reason}) for {identity!r}"
+        )
+    return degree
+
+
+def _positive_degree(split_k: int, identity) -> int:
+    """Reject a resolver result below 1 instead of clamping it to a valid degree."""
+    if split_k < 1:
+        raise ValueError(
+            f"split-K resolver returned a nonpositive degree {split_k} for {identity!r}"
+        )
+    return split_k
 
 
 # A benchmark resolves the same (problem, kernel) once per binary and degree

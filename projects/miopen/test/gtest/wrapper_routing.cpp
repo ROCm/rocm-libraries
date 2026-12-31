@@ -18,6 +18,8 @@
 #ifdef MIOPEN_ENABLE_HIPDNN_WRAPPER
 
 #include "../../src/private/hipdnn_graph.hpp"
+#include "../../src/private/hipdnn_types.hpp"
+#include "../../src/private/lru_cache.hpp"
 #include "../../src/private/routing.hpp"
 
 #include <miopen/logger.hpp>
@@ -248,18 +250,37 @@ TEST_P(CPU_WrapperRoutingForwardingSet_NONE, EmptySetMatchesNothing)
 // so the addition is deliberate rather than silent. It cannot check that the new entry
 // point has a HipdnnShim test; the checklist above kForwardingEntries in
 // src/private/routing.cpp requires one, so review must check.
-TEST_P(CPU_WrapperRoutingForwardingSet_NONE, DefaultSetIsTheConvolutionFamily)
+TEST_P(CPU_WrapperRoutingForwardingSet_NONE, DefaultSetIsConvolutionAndBatchnorm)
 {
-    EXPECT_EQ(DefaultForwardingSet().size(), 4u);
+    EXPECT_EQ(DefaultForwardingSet().size(), 17u);
     EXPECT_TRUE(IsInForwardingSet("miopenConvolutionForward"));
     EXPECT_TRUE(IsInForwardingSet("miopenConvolutionBackwardData"));
     EXPECT_TRUE(IsInForwardingSet("miopenConvolutionBackwardWeights"));
     EXPECT_TRUE(IsInForwardingSet("miopenConvolutionBiasActivationForward"));
 
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormalizationForwardTraining"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormalizationForwardTraining_V2"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormalizationForwardTraining_V3"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormForwardTrainingActivation"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormForwardTrainingActivation_V2"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormalizationForwardInference"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormalizationForwardInference_V2"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormalizationForwardInferenceInvVariance"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormForwardInferenceActivationInvVariance"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormForwardInferenceActivation"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormalizationBackward"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormalizationBackward_V2"));
+    EXPECT_TRUE(IsInForwardingSet("miopenBatchNormBackwardActivation"));
+
     // The bias-only entry points are standalone bias kernels rather than
     // convolutions, so they stay on the MIOpen path.
     EXPECT_FALSE(IsInForwardingSet("miopenConvolutionForwardBias"));
     EXPECT_FALSE(IsInForwardingSet("miopenConvolutionBackwardBias"));
+
+    // Deriving a batchnorm descriptor runs nothing, and fusion-plan batchnorm
+    // state lives inside the fusion plan, which is not forwarded.
+    EXPECT_FALSE(IsInForwardingSet("miopenDeriveBNTensorDescriptor"));
+    EXPECT_FALSE(IsInForwardingSet("miopenCreateOpBatchNormForward"));
 
     EXPECT_FALSE(IsInForwardingSet("miopenSetTensorDescriptor"));
     EXPECT_FALSE(IsInForwardingSet("miopenCreate"));
@@ -317,10 +338,14 @@ INSTANTIATE_TEST_SUITE_P(
 using CPU_WrapperRoutingResolveDefault_NONE = ::testing::TestWithParam<int>;
 
 // Kept separate from the injected-set cases so the difference between "the logic
-// works" and "this build forwards these four names" stays explicit.
-TEST_P(CPU_WrapperRoutingResolveDefault_NONE, DefaultSetRoutesTheConvolutionFamily)
+// works" and "this build forwards these names" stays explicit.
+TEST_P(CPU_WrapperRoutingResolveDefault_NONE, DefaultSetRoutesConvolutionAndBatchnorm)
 {
     EXPECT_EQ(ResolveRoute(ForwardingMode::Enabled, "miopenConvolutionForward"), Route::Hipdnn);
+    EXPECT_EQ(ResolveRoute(ForwardingMode::Enabled, "miopenBatchNormalizationForwardTraining"),
+              Route::Hipdnn);
+    EXPECT_EQ(ResolveRoute(ForwardingMode::Enabled, "miopenDeriveBNTensorDescriptor"),
+              Route::Miopen);
     EXPECT_EQ(ResolveRoute(ForwardingMode::Enabled, "miopenSetTensorDescriptor"), Route::Miopen);
     EXPECT_EQ(ResolveRoute(ForwardingMode::Disabled, "miopenConvolutionForward"), Route::Miopen);
 }
@@ -414,6 +439,11 @@ TEST_P(CPU_WrapperRoutingDisabledSetReport_NONE, MatchesNothingWhenAskedAboutNul
 {
     EXPECT_FALSE(ParseDisabled("*").set.Contains(nullptr));
     EXPECT_FALSE(ParseDisabled("miopenCreate").set.Contains(nullptr));
+}
+
+TEST_P(CPU_WrapperRoutingDisabledSetReport_NONE, IsTriviallyDestructible)
+{
+    EXPECT_TRUE(std::is_trivially_destructible_v<DisabledSet>);
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingDisabledSetReport_NONE, ::testing::Values(0));
@@ -1214,9 +1244,11 @@ public:
                 return &entry.second;
         return nullptr;
     }
-    void Insert(const hipdnn::PlanKey& key, std::shared_ptr<FakeGraph> graph)
+    std::optional<std::shared_ptr<FakeGraph>> Insert(const hipdnn::PlanKey& key,
+                                                     std::shared_ptr<FakeGraph> graph)
     {
         entries_.emplace_back(key, std::move(graph));
+        return std::nullopt;
     }
     size_t Size() const { return entries_.size(); }
 
@@ -1514,6 +1546,520 @@ TEST_P(CPU_WrapperRoutingReentry_NONE, AnEndThatCannotBeMarkedFailsTheCall)
     hipdnn::ClearForwardedFailure();
 }
 
+namespace graph_eviction {
+
+// Reports, when destroyed, whether `mutex` was held. try_lock runs on another thread: calling it
+// on a mutex this thread already owns is undefined, and a blocking lock would hang the test.
+struct TrackedGraph
+{
+    std::mutex* mutex           = nullptr;
+    bool* destroyed             = nullptr;
+    bool* lockHeldAtDestruction = nullptr;
+
+    ~TrackedGraph()
+    {
+        if(mutex == nullptr)
+            return;
+        bool acquired = false;
+        std::thread([&] {
+            acquired = mutex->try_lock();
+            if(acquired)
+                mutex->unlock();
+        }).join();
+        *lockHeldAtDestruction = !acquired;
+        *destroyed             = true;
+    }
+};
+
+struct KeyHash
+{
+    size_t operator()(const hipdnn::PlanKey& key) const
+    {
+        size_t seed = std::hash<const void*>{}(key.handle);
+        for(const int64_t value : key.problem)
+            seed ^= static_cast<size_t>(value) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        return seed;
+    }
+};
+
+} // namespace graph_eviction
+
+// A full cache drops its oldest graph when the next one is cached. Destroying a graph runs
+// plugin code, which must not happen while the wrapper holds its plan lock, as for
+// ReleaseHandle: a plugin that called back into the wrapper from there would wait on a lock
+// its own thread holds.
+TEST_P(CPU_WrapperRoutingReentry_NONE, AGraphEvictedByTheNextBuildIsDestroyedAfterTheLockIsReleased)
+{
+    using Graph = graph_eviction::TrackedGraph;
+    miopen::wrapper::LruCache<hipdnn::PlanKey, std::shared_ptr<Graph>, graph_eviction::KeyHash>
+        cache(1);
+    std::mutex mutex;
+    bool destroyed   = false;
+    bool lockHeld    = false;
+    const auto build = [](Graph&) { return 0; };
+
+    hipdnn::PlanKey first;
+    first.problem = {1};
+    hipdnn::PlanKey second;
+    second.problem = {2};
+
+    // The result is dropped at once, so the cache holds the only reference to the graph.
+    hipdnn::AcquireGraphWith<Graph>(
+        cache,
+        mutex,
+        first,
+        [&](Graph& graph) {
+            graph.mutex                 = &mutex;
+            graph.destroyed             = &destroyed;
+            graph.lockHeldAtDestruction = &lockHeld;
+            return true;
+        },
+        build,
+        graph_steps::FailureOf);
+    ASSERT_FALSE(destroyed);
+
+    hipdnn::AcquireGraphWith<Graph>(
+        cache, mutex, second, [](Graph&) { return true; }, build, graph_steps::FailureOf);
+
+    ASSERT_TRUE(destroyed) << "the first graph was not evicted";
+    EXPECT_FALSE(lockHeld) << "the evicted graph was destroyed while the plan lock was held";
+}
+
+// The graph is created before the build, so when the build fails it is dropped on the way out,
+// and then it is the only reference. It must go after the lock is released too.
+TEST_P(CPU_WrapperRoutingReentry_NONE, AGraphFromAFailedBuildIsDestroyedAfterTheLockIsReleased)
+{
+    const graph_steps::SilencedStderr silenced;
+    using Graph = graph_eviction::TrackedGraph;
+    miopen::wrapper::LruCache<hipdnn::PlanKey, std::shared_ptr<Graph>, graph_eviction::KeyHash>
+        cache(1);
+    std::mutex mutex;
+    bool destroyed = false;
+    bool lockHeld  = false;
+    hipdnn::PlanKey key;
+    key.problem = {1};
+
+    const auto result = hipdnn::AcquireGraphWith<Graph>(
+        cache,
+        mutex,
+        key,
+        [&](Graph& graph) {
+            graph.mutex                 = &mutex;
+            graph.destroyed             = &destroyed;
+            graph.lockHeldAtDestruction = &lockHeld;
+            return true;
+        },
+        [](Graph&) { return 1; },
+        graph_steps::FailureOf);
+
+    ASSERT_EQ(result.second, miopenStatusBadParm);
+    ASSERT_EQ(result.first, nullptr);
+    ASSERT_TRUE(destroyed) << "the graph of the failed build was not destroyed";
+    EXPECT_FALSE(lockHeld) << "the graph was destroyed while the plan lock was held";
+    hipdnn::ClearForwardedFailure();
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, AcquireGraphSkipsCachingWhenShouldCacheIsFalse)
+{
+    graph_steps::Acquire acquire;
+    const auto result = hipdnn::AcquireGraphWith<graph_steps::FakeGraph>(
+        acquire.cache,
+        acquire.mutex,
+        acquire.key,
+        acquire.populate,
+        [&](graph_steps::FakeGraph&) {
+            ++acquire.builds;
+            return 0;
+        },
+        graph_steps::FailureOf,
+        [] { return false; });
+
+    EXPECT_EQ(result.second, miopenStatusSuccess);
+    EXPECT_NE(result.first, nullptr);
+    EXPECT_EQ(acquire.builds, 1);
+    EXPECT_EQ(acquire.cache.Size(), 0u);
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, RunGraphStopsWhenPrepareFails)
+{
+    std::mutex mutex;
+    int workspaceQueries = 0;
+    int executions       = 0;
+    int recordedEnds     = 0;
+
+    const miopenStatus_t status = hipdnn::RunGraphWith(
+        mutex,
+        nullptr,
+        0,
+        []() -> std::optional<miopenStatus_t> { return miopenStatusInternalError; },
+        [&](int64_t& out) {
+            ++workspaceQueries;
+            out = 0;
+            return 0;
+        },
+        [](size_t) -> void* { return nullptr; },
+        [&](void*) {
+            ++executions;
+            return 0;
+        },
+        [&] {
+            ++recordedEnds;
+            return true;
+        },
+        graph_steps::FailureOf);
+
+    EXPECT_EQ(status, miopenStatusInternalError);
+    EXPECT_EQ(workspaceQueries, 0);
+    EXPECT_EQ(executions, 0);
+    EXPECT_EQ(recordedEnds, 0);
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, WarnUndersizedWorkspaceLogsOnceWithBothSizesAndHonorsLogFlag)
+{
+    std::atomic<bool> warned{false};
+    std::ostringstream silent;
+    hipdnn::WarnUndersizedWorkspaceTo(64, 4096, /*log=*/false, silent, warned);
+    EXPECT_TRUE(silent.str().empty());
+    EXPECT_FALSE(warned.load());
+
+    std::ostringstream first;
+    hipdnn::WarnUndersizedWorkspaceTo(64, 4096, /*log=*/true, first, warned);
+    EXPECT_NE(first.str().find("Warning"), std::string::npos) << first.str();
+    EXPECT_NE(first.str().find("64"), std::string::npos) << first.str();
+    EXPECT_NE(first.str().find("4096"), std::string::npos) << first.str();
+    EXPECT_TRUE(warned.load());
+
+    std::ostringstream second;
+    hipdnn::WarnUndersizedWorkspaceTo(128, 8192, /*log=*/true, second, warned);
+    EXPECT_TRUE(second.str().empty());
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, RunGraphCallsOnFallbackOnlyWhenCallerWorkspaceIsTooSmall)
+{
+    std::mutex mutex;
+    void* const callerBuf = reinterpret_cast<void*>(0x1000);
+    void* const handleBuf = reinterpret_cast<void*>(0x2000);
+    int fallbackCalls     = 0;
+    size_t lastProvided   = 999;
+    size_t lastNeeded     = 999;
+
+    const auto invoke = [&](void* callerPtr, size_t callerSz, int64_t needed) {
+        return hipdnn::RunGraphWith(
+            mutex,
+            callerPtr,
+            callerSz,
+            []() -> std::optional<miopenStatus_t> { return std::nullopt; },
+            [&](int64_t& out) {
+                out = needed;
+                return 0;
+            },
+            [&](size_t provided, size_t req) {
+                ++fallbackCalls;
+                lastProvided = provided;
+                lastNeeded   = req;
+            },
+            [&](size_t) -> void* { return handleBuf; },
+            [](void*) { return 0; },
+            [] { return true; },
+            graph_steps::FailureOf);
+    };
+
+    // Caller buffer large enough: no fallback.
+    EXPECT_EQ(invoke(callerBuf, 1024, 1024), miopenStatusSuccess);
+    EXPECT_EQ(fallbackCalls, 0);
+
+    // Non-null undersized caller buffer: fallback fires with exact sizes.
+    EXPECT_EQ(invoke(callerBuf, 128, 1024), miopenStatusSuccess);
+    EXPECT_EQ(fallbackCalls, 1);
+    EXPECT_EQ(lastProvided, 128u);
+    EXPECT_EQ(lastNeeded, 1024u);
+
+    // Null caller buffer when workspace is needed: reports 0 provided.
+    EXPECT_EQ(invoke(nullptr, 512, 2048), miopenStatusSuccess);
+    EXPECT_EQ(fallbackCalls, 2);
+    EXPECT_EQ(lastProvided, 0u);
+    EXPECT_EQ(lastNeeded, 2048u);
+
+    // Zero workspace needed: no fallback even with null caller buffer.
+    EXPECT_EQ(invoke(nullptr, 0, 0), miopenStatusSuccess);
+    EXPECT_EQ(fallbackCalls, 2);
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, WorkspaceBufferRetainsCapturePinnedBuffersUntilDestroy)
+{
+    hipdnn::WorkspaceBufferState state;
+    uintptr_t nextAddr = 0x10000;
+    int allocs         = 0;
+    int syncs          = 0;
+    std::vector<void*> freed;
+
+    const auto alloc = [&](size_t) -> void* {
+        ++allocs;
+        void* p = reinterpret_cast<void*>(nextAddr);
+        nextAddr += 0x10000;
+        return p;
+    };
+    const auto sync = [&] { ++syncs; };
+    const auto free = [&](void* p) { freed.push_back(p); };
+
+    // Initial non-capturing allocation of 1024 bytes -> P1.
+    ASSERT_TRUE(state.Ensure(1024, /*capturing=*/false, alloc, sync, free));
+    void* const p1 = state.buffer;
+    EXPECT_EQ(allocs, 1);
+    EXPECT_FALSE(state.pinnedForCapture);
+
+    // Capturing reuse within 1024 bytes: zero alloc/sync/free, pins P1.
+    ASSERT_TRUE(state.Ensure(512, /*capturing=*/true, alloc, sync, free));
+    EXPECT_EQ(state.buffer, p1);
+    EXPECT_EQ(allocs, 1);
+    EXPECT_EQ(syncs, 0);
+    EXPECT_TRUE(freed.empty());
+    EXPECT_TRUE(state.pinnedForCapture);
+
+    // Capturing growth above 1024 bytes: fails without touching alloc/sync/free.
+    EXPECT_FALSE(state.Ensure(2048, /*capturing=*/true, alloc, sync, free));
+    EXPECT_EQ(state.buffer, p1);
+    EXPECT_EQ(allocs, 1);
+    EXPECT_EQ(syncs, 0);
+    EXPECT_TRUE(freed.empty());
+
+    // Non-capturing growth to 2048 bytes: retains P1 in retiredCaptureBuffers instead of freeing.
+    ASSERT_TRUE(state.Ensure(2048, /*capturing=*/false, alloc, sync, free));
+    void* const p2 = state.buffer;
+    EXPECT_NE(p2, p1);
+    EXPECT_EQ(allocs, 2);
+    EXPECT_EQ(syncs, 0);
+    EXPECT_TRUE(freed.empty());
+    ASSERT_EQ(state.retiredCaptureBuffers.size(), 1u);
+    EXPECT_EQ(state.retiredCaptureBuffers[0], p1);
+    EXPECT_FALSE(state.pinnedForCapture);
+
+    // Non-capturing growth to 4096 bytes while P2 was never captured: syncs and frees P2
+    // immediately.
+    ASSERT_TRUE(state.Ensure(4096, /*capturing=*/false, alloc, sync, free));
+    void* const p3 = state.buffer;
+    EXPECT_EQ(syncs, 1);
+    ASSERT_EQ(freed.size(), 1u);
+    EXPECT_EQ(freed[0], p2);
+
+    // Destroy syncs once and frees both P3 and retained P1.
+    state.Destroy(sync, free);
+    EXPECT_EQ(syncs, 2);
+    ASSERT_EQ(freed.size(), 3u);
+    EXPECT_EQ(freed[1], p3);
+    EXPECT_EQ(freed[2], p1);
+    EXPECT_EQ(state.buffer, nullptr);
+    EXPECT_TRUE(state.retiredCaptureBuffers.empty());
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE,
+       RunGraphUnderCaptureSkipsRecordEndAndRejectsGrowthWithUnsupportedOp)
+{
+    const graph_steps::SilencedStderr silenced;
+    std::mutex mutex;
+    int fallbackWarnings = 0;
+    int recordedEnds     = 0;
+    int executions       = 0;
+
+    // Pre-warmed buffer fits during capture: runs execute, skips warning and skips recordEnd.
+    const miopenStatus_t okStatus = hipdnn::RunGraphWith(
+        mutex,
+        nullptr,
+        0,
+        /*capturing=*/true,
+        []() -> std::optional<miopenStatus_t> { return std::nullopt; },
+        [](int64_t& out) {
+            out = 1024;
+            return 0;
+        },
+        [&](size_t, size_t) { ++fallbackWarnings; },
+        [](size_t) -> void* { return reinterpret_cast<void*>(0x2000); },
+        [&](void*) {
+            ++executions;
+            return 0;
+        },
+        [&] {
+            ++recordedEnds;
+            return true;
+        },
+        graph_steps::FailureOf);
+    EXPECT_EQ(okStatus, miopenStatusSuccess);
+    EXPECT_EQ(executions, 1);
+    EXPECT_EQ(fallbackWarnings, 0);
+    EXPECT_EQ(recordedEnds, 0);
+
+    // Buffer too small during capture: returns miopenStatusUnsupportedOp without executing or
+    // warning.
+    const miopenStatus_t failStatus = hipdnn::RunGraphWith(
+        mutex,
+        nullptr,
+        0,
+        /*capturing=*/true,
+        []() -> std::optional<miopenStatus_t> { return std::nullopt; },
+        [](int64_t& out) {
+            out = 2048;
+            return 0;
+        },
+        [&](size_t, size_t) { ++fallbackWarnings; },
+        [](size_t) -> void* { return nullptr; },
+        [&](void*) {
+            ++executions;
+            return 0;
+        },
+        [&] {
+            ++recordedEnds;
+            return true;
+        },
+        graph_steps::FailureOf);
+    EXPECT_EQ(failStatus, miopenStatusUnsupportedOp);
+    EXPECT_EQ(executions, 1);
+    EXPECT_EQ(fallbackWarnings, 0);
+    EXPECT_EQ(recordedEnds, 0);
+    hipdnn::ClearForwardedFailure();
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE,
+       CaptureWarmupStateRequiresWarmupUnlessEngineSupportsFirstExecuteCapture)
+{
+    hipdnn::CaptureWarmupState engineNeedsWarmup;
+    EXPECT_FALSE(engineNeedsWarmup.ReadyForCapture());
+    engineNeedsWarmup.MarkWarmedUp();
+    EXPECT_TRUE(engineNeedsWarmup.ReadyForCapture());
+
+    hipdnn::CaptureWarmupState engineCaptureSafe;
+    engineCaptureSafe.captureSafeOnFirstExecute = true;
+    EXPECT_TRUE(engineCaptureSafe.ReadyForCapture());
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, PlanKeyDistinguishesReusedHandleAddressByHandleStateId)
+{
+    auto* const reusedHandle = reinterpret_cast<miopenHandle_t>(0x12340);
+    const hipdnn::PlanKey firstKey{
+        reusedHandle, 1, {static_cast<int64_t>(hipdnn::GraphKind::ConvFprop), 1, 2}, false};
+    const hipdnn::PlanKey reusedKey{
+        reusedHandle, 2, {static_cast<int64_t>(hipdnn::GraphKind::ConvFprop), 1, 2}, false};
+
+    EXPECT_FALSE(firstKey == reusedKey);
+
+    miopen::wrapper::LruCache<hipdnn::PlanKey, int, hipdnn::PlanKeyHash> cache(4);
+    cache.Insert(firstKey, 101);
+    EXPECT_EQ(cache.Find(reusedKey), nullptr);
+    cache.Insert(reusedKey, 202);
+    ASSERT_NE(cache.Find(firstKey), nullptr);
+    ASSERT_NE(cache.Find(reusedKey), nullptr);
+    EXPECT_EQ(*cache.Find(firstKey), 101);
+    EXPECT_EQ(*cache.Find(reusedKey), 202);
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE,
+       GraphSupportsCaptureOnFirstExecuteWithChecksEngineIdAndBehaviorNotes)
+{
+    struct FakeStatus
+    {
+        bool ok;
+        bool is_good() const { return ok; }
+    };
+    struct FakeGraph
+    {
+        bool engineIdOk = true;
+        bool notesOk    = true;
+        std::vector<int> notes;
+
+        FakeStatus get_execution_plan_engine_id(int64_t& id) const
+        {
+            id = 42;
+            return {engineIdOk};
+        }
+
+        FakeStatus get_behavior_notes_for_engine(int64_t id, std::vector<int>& out) const
+        {
+            EXPECT_EQ(id, 42);
+            out = notes;
+            return {notesOk};
+        }
+    };
+
+    constexpr int kCaptureNote = 7;
+
+    FakeGraph badEngine;
+    badEngine.engineIdOk = false;
+    badEngine.notes      = {kCaptureNote};
+    EXPECT_FALSE(hipdnn::GraphSupportsCaptureOnFirstExecuteWith(badEngine, kCaptureNote));
+
+    FakeGraph badNotes;
+    badNotes.notesOk = false;
+    badNotes.notes   = {kCaptureNote};
+    EXPECT_FALSE(hipdnn::GraphSupportsCaptureOnFirstExecuteWith(badNotes, kCaptureNote));
+
+    FakeGraph withoutNote;
+    withoutNote.notes = {1, 2, 3};
+    EXPECT_FALSE(hipdnn::GraphSupportsCaptureOnFirstExecuteWith(withoutNote, kCaptureNote));
+
+    FakeGraph withNote;
+    withNote.notes = {1, kCaptureNote, 3};
+    EXPECT_TRUE(hipdnn::GraphSupportsCaptureOnFirstExecuteWith(withNote, kCaptureNote));
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE,
+       LookupCaptureReadyGraphRejectsMissingEvictedAndUnwarmedEntries)
+{
+    struct FakeCachedGraph
+    {
+        hipdnn::CaptureWarmupState warmup;
+    };
+
+    const graph_steps::SilencedStderr silenced;
+    std::mutex mutex;
+    miopen::wrapper::
+        LruCache<hipdnn::PlanKey, std::shared_ptr<FakeCachedGraph>, hipdnn::PlanKeyHash>
+            cache(2);
+    auto* const handle = reinterpret_cast<miopenHandle_t>(0x1000);
+    const hipdnn::PlanKey keyA{handle, 1, {1}, false};
+    const hipdnn::PlanKey keyB{handle, 1, {2}, false};
+    const hipdnn::PlanKey keyC{handle, 1, {3}, false};
+
+    // 1. Cold cache miss rejected.
+    auto [missGraph, missStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyA);
+    EXPECT_EQ(missGraph, nullptr);
+    EXPECT_EQ(missStatus, miopenStatusUnsupportedOp);
+
+    // 2. Cached graph whose engine lacks capture-safe-on-first-execute and is un-warmed rejected.
+    auto entryA = std::make_shared<FakeCachedGraph>();
+    cache.Insert(keyA, entryA);
+    auto [coldGraph, coldStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyA);
+    EXPECT_EQ(coldGraph, nullptr);
+    EXPECT_EQ(coldStatus, miopenStatusUnsupportedOp);
+
+    // 3. After warm-up, the same cached graph succeeds under capture.
+    entryA->warmup.MarkWarmedUp();
+    auto [warmGraph, warmStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyA);
+    EXPECT_EQ(warmGraph, entryA);
+    EXPECT_EQ(warmStatus, miopenStatusSuccess);
+
+    // 4. Engine marked captureSafeOnFirstExecute succeeds even before warm-up.
+    auto entryB                              = std::make_shared<FakeCachedGraph>();
+    entryB->warmup.captureSafeOnFirstExecute = true;
+    cache.Insert(keyB, entryB);
+    auto [safeGraph, safeStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyB);
+    EXPECT_EQ(safeGraph, entryB);
+    EXPECT_EQ(safeStatus, miopenStatusSuccess);
+
+    // 5. Inserting a third entry into a 2-slot LRU evicts keyA, which capture then rejects.
+    auto entryC = std::make_shared<FakeCachedGraph>();
+    entryC->warmup.MarkWarmedUp();
+    cache.Insert(keyC, entryC);
+    auto [evictedGraph, evictedStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyA);
+    EXPECT_EQ(evictedGraph, nullptr);
+    EXPECT_EQ(evictedStatus, miopenStatusUnsupportedOp);
+
+    hipdnn::ClearForwardedFailure();
+}
+
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingReentry_NONE, ::testing::Values(0));
 
 // ---------------------------------------------------------------------------
@@ -1608,6 +2154,36 @@ TEST_P(CPU_WrapperRoutingReentryMacro_NONE, AnEntryPointServedByMiopenIsNotRejec
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingReentryMacro_NONE, ::testing::Values(0));
+
+class CPU_WrapperHipdnnTypes_NONE : public ::testing::TestWithParam<int>
+{
+};
+
+TEST_P(CPU_WrapperHipdnnTypes_NONE, TranslatesHipdnnErrors)
+{
+    namespace fe = hipdnn_frontend;
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::GRAPH_NOT_SUPPORTED, ""}),
+              miopenStatusUnsupportedOp);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::UNSUPPORTED_GRAPH_FORMAT, ""}),
+              miopenStatusUnsupportedOp);
+    EXPECT_EQ(
+        hipdnn::TranslateHipdnnError({fe::ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, ""}),
+        miopenStatusUnsupportedOp);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::INVALID_VALUE, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::ATTRIBUTE_NOT_SET, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::SHAPE_DEDUCTION_FAILED, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::INVALID_TENSOR_NAME, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::INVALID_VARIANT_PACK, ""}),
+              miopenStatusBadParm);
+    EXPECT_EQ(hipdnn::TranslateHipdnnError({fe::ErrorCode::HIPDNN_BACKEND_ERROR, ""}),
+              miopenStatusInternalError);
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperHipdnnTypes_NONE, ::testing::Values(0));
 
 } // namespace
 

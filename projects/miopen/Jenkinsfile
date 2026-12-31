@@ -141,22 +141,6 @@ def ensureUtils() {
     }
 }
 
-def runDbSyncJob(def flags, def gpu_family)
-{
-    script {
-        withWorkingDir {
-            utils.buildHipClangJob(dvc_pull: true,
-                                setup_flags: "-DMIOPEN_TEST_DBSYNC=1" + flags,
-                                make_targets: 'test_db_sync',
-                                execute_cmd: './bin/test_db_sync',
-                                needs_gpu:false,
-                                build_install: true,
-                                gpu_family: gpu_family
-                                )
-        }
-    }
-}
-
 def runBuildAndSingleGtestJob(Map conf=[:])
 {
     def flags = conf.get('flags', '')
@@ -329,10 +313,6 @@ pipeline {
             name: "DATATYPE_BF16",
             defaultValue: true,
             description: "")
-        booleanParam(
-            name: "DBSYNC_TEST",
-            defaultValue: true,
-            description: "Control DB Sync test execution in Full Tests")
         string(name: "DOCKER_IMAGE_OVERRIDE",
             defaultValue: '',
             description: "Specify a custom Docker image to use for CI for debugging")
@@ -405,7 +385,7 @@ pipeline {
             steps {
                 script {
                     ensureUtils()
-                    parallel utils.fullTestStages(params, env, this.&rocmnode, this.&withWorkingDir, this.&runDbSyncJob, this.&runBuildAndSingleGtestJob)
+                    parallel utils.fullTestStages(params, env, this.&rocmnode, this.&withWorkingDir, this.&runBuildAndSingleGtestJob)
                 }
             }
         }

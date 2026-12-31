@@ -14,6 +14,7 @@
 # No-GPU behavior: returns 0 (success) when no GPU is detected, running
 # non-GPU portions only.
 # =============================================================================
+
 find_package(hipdnn_frontend CONFIG REQUIRED)
 find_package(hip REQUIRED)
 find_package(Threads REQUIRED)
@@ -27,6 +28,15 @@ target_link_libraries(
         hip::host
         Threads::Threads
         example_provider_compile_options
+)
+
+# Prefer the adjacent build/install tree lib/ directory ahead of ROCm toolchain paths so
+# installed or wheel-bundled hipDNN libraries cannot shadow freshly built dependencies.
+set_target_properties(
+    hipdnn_example_provider_sample
+    PROPERTIES
+        INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+        BUILD_WITH_INSTALL_RPATH ${CMAKE_INSTALL_RPATH_USE_LINK_PATH}
 )
 
 add_test(NAME hipdnn_example_provider_sample COMMAND hipdnn_example_provider_sample)

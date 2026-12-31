@@ -100,6 +100,9 @@ struct ExecutionContext
     mutable float generic_search_worst_time = std::numeric_limits<float>::max();
     mutable float generic_search_best_time  = std::numeric_limits<float>::max();
 
+    // Include the fallbacks required by the problem's strides in attached kernel manifests.
+    bool attach_strided_transpose_kernels = false;
+
     inline const Handle& GetStream() const { return *stream; }
     inline void SetStream(const Handle* stream_) { stream = stream_; }
 

@@ -47,6 +47,9 @@
 #define FSW_SMALLC_RDNA_VEC_MAX_C 32
 #define FSW_SMALLC_RDNA_VEC_LOAD_BATCH 4
 #define FSW_SMALLK_MAX_K 8
+/* conv_fwd_small_wmma.SMALL_WMMA_MAX_GRID_DIM: the hardware cap on gridDim.y, the
+ * direct family's (ROCKE_DCONV_MAX_GRID_DIM). */
+#define FSW_MAX_GRID_DIM ROCKE_DCONV_MAX_GRID_DIM
 
 /* _common_shape_reason(p, square): the problem shapes small C and small K
  * both serve (square=false: small K, rectangular filters too). On failure
@@ -395,17 +398,6 @@ bool rocke_fwd_smallc_wmma_is_valid_spec(const rocke_fwd_smallc_wmma_spec_t* spe
         rocke_spec_set_reason(reason, reason_cap, msg);
         return false;
     }
-    if(spec->k_fast)
-    {
-        int grid[3];
-        rocke_fwd_smallc_wmma_grid(spec, grid);
-        if(grid[1] > 65535)
-        {
-            snprintf(msg, sizeof msg, "%d tile groups > 65535 (grid y)", grid[1]);
-            rocke_spec_set_reason(reason, reason_cap, msg);
-            return false;
-        }
-    }
     if(!rocke_archtarget_fits_lds(target, rocke_fwd_smallc_wmma_lds_bytes(spec)))
     {
         snprintf(msg,
@@ -456,6 +448,22 @@ bool rocke_fwd_smallc_wmma_is_valid_spec(const rocke_fwd_smallc_wmma_spec_t* spe
     }
     if(rocke_scheduler_strategy_reason(spec->sched, reason, reason_cap))
         return false;
+    {
+        /* Grid Y (ceil(total_k / block_k), or the tile groups with k_fast)
+         * must fit the hardware cap. */
+        int grid[3];
+        rocke_fwd_smallc_wmma_grid(spec, grid);
+        if(grid[1] > FSW_MAX_GRID_DIM)
+        {
+            snprintf(msg,
+                     sizeof msg,
+                     "grid Y %d exceeds the hardware cap of %d",
+                     grid[1],
+                     FSW_MAX_GRID_DIM);
+            rocke_spec_set_reason(reason, reason_cap, msg);
+            return false;
+        }
+    }
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }

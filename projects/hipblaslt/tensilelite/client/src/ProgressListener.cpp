@@ -92,6 +92,12 @@ namespace TensileLite
             {
                 m_reporter->report(ResultKey::BiasType, "None");
             }
+            m_reporter->report(
+                ResultKey::ScaleAlphaVecType,
+                problem.useScaleAlphaVec()
+                    ? rocisa::toString(
+                        problem.tensors()[ContractionProblemGemm::TENSOR::SCALEALPHAVEC].dataType())
+                    : std::string("None"));
             if(problem.useScaleAlphaVec() || problem.useBias())
             {
                 m_reporter->report(ResultKey::FactorDim, problem.getParams().factorDim());

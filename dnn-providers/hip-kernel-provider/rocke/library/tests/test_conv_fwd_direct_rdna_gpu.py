@@ -32,9 +32,11 @@ import ctypes
 import unittest
 
 import numpy as np
+import pytest
 from rocke.core.arch import ArchTarget
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.runtime.hip_module import get_device_arch
+from rocke.tests.lanes import arch_skip_reason
 
 from kernels.common.conv_direct_fwd_gstream_wmma import (
     FwdGstreamWmmaSpec,
@@ -65,15 +67,15 @@ GPU_ARCH = get_device_arch(0)
 
 
 def _gpu_skip() -> str:
-    if GPU_ARCH is None:
-        return "no GPU"
-    try:
-        target = ArchTarget.from_gfx(GPU_ARCH)
-    except KeyError:
-        return f"rocke does not model {GPU_ARCH!r}"
-    if target.target_family != "gfx12_rdna":
-        return f"needs a gfx12 RDNA GPU (got {GPU_ARCH!r})"
-    return ""
+    if GPU_ARCH is not None:
+        try:
+            if ArchTarget.from_gfx(GPU_ARCH).target_family == "gfx12_rdna":
+                return ""
+        except KeyError:
+            pass  # a device rocke does not model
+    return arch_skip_reason(
+        ("gfx1200", "gfx1201"), f"needs a gfx12 RDNA GPU (got {GPU_ARCH!r})"
+    )
 
 
 def _p(
@@ -444,6 +446,7 @@ _SMALLK_CASES = (
 )
 
 
+@pytest.mark.gpu
 @unittest.skipUnless(not _gpu_skip(), _gpu_skip() or "no GPU")
 class TestFwdDirectRdnaGpu(unittest.TestCase):
     def _check(self, spec, build, reason):

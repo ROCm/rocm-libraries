@@ -1,14 +1,15 @@
 {
   "aliases": {},
+  "fingerprint": "8c157c3685a195a6b6de742f61b467bd0021a82dc0a8df12a07f0652467822aa",
   "flavors": {
     "llvm20": {
       "cases": {
         "conv_direct_fwd_tapouter_wmma/gfx1201/bf16_dil12": {
           "arch": "gfx1201",
-          "bytes": 49831,
+          "bytes": 51802,
           "family": "conv_direct_fwd_tapouter_wmma",
           "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk1_wp8_tk4_tp2_tw32_ck32_st2_bf16",
-          "sha256": "10a7ea86b16d43496722692e9a899e50947f4dfc98dd373acfbdc4c99f6b91e9",
+          "sha256": "8697d5eb2cd89db014a442f3f1eaee4dc618b4ae255109b4e2155bf2c3a8afcc",
           "status": "ok"
         }
       },
@@ -27,10 +28,10 @@
       "cases": {
         "conv_direct_fwd_tapouter_wmma/gfx1201/bf16_dil12": {
           "arch": "gfx1201",
-          "bytes": 49964,
+          "bytes": 51935,
           "family": "conv_direct_fwd_tapouter_wmma",
           "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk1_wp8_tk4_tp2_tw32_ck32_st2_bf16",
-          "sha256": "a6d998744dfb610b573bd7ec3268b965707a98a7c4606f7ae29b69dcbf1f7bce",
+          "sha256": "e42dc31f637bb1189db7bb954ecf82d4d1b110a8d57f1e682f6eef2d4a8ffe13",
           "status": "ok"
         }
       },
@@ -49,26 +50,26 @@
       "cases": {
         "conv_direct_fwd_tapouter_wmma/gfx1201/bf16_dil12": {
           "arch": "gfx1201",
-          "bytes": 50028,
+          "bytes": 51999,
           "family": "conv_direct_fwd_tapouter_wmma",
           "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk1_wp8_tk4_tp2_tw32_ck32_st2_bf16",
-          "sha256": "a6581f66415cd0272c0bbb0e904fbdb0de8ac9f1e99ba9207acf8fcd1881c276",
+          "sha256": "439d70d089ef14cc0f0f8944d0dc885f1ea07b7bcd9fd215bfd36b3d62ff6c8f",
           "status": "ok"
         },
         "conv_direct_fwd_tapouter_wmma/gfx1250/bf16_dil12": {
           "arch": "gfx1250",
-          "bytes": 167573,
+          "bytes": 170712,
           "family": "conv_direct_fwd_tapouter_wmma",
           "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk2_wp2_tk4_tp4_tw16_ck128_st2_bf16",
-          "sha256": "6b58dc1d9a991d84d07249d2f11f87aadf36167119c411ce0c46940b36f1b9cd",
+          "sha256": "866eb198628b486509165abc1fdf65f881efaca76e73a9713f0b2bef16218e07",
           "status": "ok"
         },
         "conv_direct_fwd_tapouter_wmma/gfx1250/fp16_dil36_st3_pf": {
           "arch": "gfx1250",
-          "bytes": 91905,
+          "bytes": 94203,
           "family": "conv_direct_fwd_tapouter_wmma",
           "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p36_dil36x36_wk2_wp4_tk4_tp2_tw16_ck64_st3_pf",
-          "sha256": "6a57861c03b09bfabe32dcb37760dd99e705b960734aa8a21e0d9f465bce05bc",
+          "sha256": "19782e9bc8309dbf6233c29eac1552c7c9acd2bb37ffed71d72970d33c1a0f20",
           "status": "ok"
         }
       },
@@ -78,26 +79,26 @@
       "cases": {
         "conv_direct_fwd_tapouter_wmma/gfx1201/bf16_dil12": {
           "arch": "gfx1201",
-          "bytes": 50028,
+          "bytes": 51989,
           "family": "conv_direct_fwd_tapouter_wmma",
           "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk1_wp8_tk4_tp2_tw32_ck32_st2_bf16",
-          "sha256": "a6581f66415cd0272c0bbb0e904fbdb0de8ac9f1e99ba9207acf8fcd1881c276",
+          "sha256": "2c5335f85d2a5aa065cfb6a6b3353c505730d7b401519afc9ee9fa27000ce5eb",
           "status": "ok"
         },
         "conv_direct_fwd_tapouter_wmma/gfx1250/bf16_dil12": {
           "arch": "gfx1250",
-          "bytes": 167573,
+          "bytes": 170702,
           "family": "conv_direct_fwd_tapouter_wmma",
           "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk2_wp2_tk4_tp4_tw16_ck128_st2_bf16",
-          "sha256": "6b58dc1d9a991d84d07249d2f11f87aadf36167119c411ce0c46940b36f1b9cd",
+          "sha256": "a908ef74e484acd0df42f063c73ac44737b49bddfecbdc4278d6abcc911ebb55",
           "status": "ok"
         },
         "conv_direct_fwd_tapouter_wmma/gfx1250/fp16_dil36_st3_pf": {
           "arch": "gfx1250",
-          "bytes": 91905,
+          "bytes": 94193,
           "family": "conv_direct_fwd_tapouter_wmma",
           "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p36_dil36x36_wk2_wp4_tk4_tp2_tw16_ck64_st3_pf",
-          "sha256": "6a57861c03b09bfabe32dcb37760dd99e705b960734aa8a21e0d9f465bce05bc",
+          "sha256": "1826a257c34233d0242a97faa92aa426943964822d8477d612332977e26ea7f2",
           "status": "ok"
         }
       },

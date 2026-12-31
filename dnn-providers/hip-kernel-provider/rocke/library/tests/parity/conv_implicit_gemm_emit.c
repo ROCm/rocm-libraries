@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_implicit_gemm.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -800,7 +801,330 @@ static int make_cfg_tf32_split_k(int idx, rocke_implicit_gemm_conv_spec_t* spec,
     return 0;
 }
 
-/* The RDNA4 forward knobs (gfx1201 WMMA 16x16x16, wave32), configs 86..:
+/* The register-prefetch K loop (prefetch_global_regs) on gfx950, built on
+ * config 66 unsplit. Keep in lockstep with _pgr_spec() in
+ * conv_implicit_gemm_emit.py.
+ *   86: mem/cshuffle
+ *   87: compv3/cshuffle, 128x64x64 tile, 4x2 warps, 32x32x16 warp tile
+ *   88: compv4/cshuffle, 128x128x64 tile, bf16
+ *   89: compv3/default (vector_size_c=1), 32x32x32 tile, 2x1 warps
+ *   90: basic/cshuffle, grouped (groups=2), 4-wide vectors
+ *   91: split_k=2 (the slice bounds of the loop)
+ *   92: depthwise group_merge=8, 64x64x64 tile, 32x32x16 warp tile, widths
+ *       derived (the merged B descriptor, scalar B loads)
+ *   93: async_dma: rejected by both engines
+ *   94: unroll_k: rejected by both engines
+ *   95: gfx1250 WMMA (config 41 unsplit): rejected by both engines
+ *   96: scalar A loads on a 256-row tile (64 loads per thread): rejected by
+ *       both engines
+ *   97: scalar A loads on a 128-row tile (32 loads per thread, the limit) */
+static int make_cfg_pgr(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    if(idx == 95)
+    {
+        if(make_cfg_split_k(41, spec, arch) != 0)
+            return -1;
+        spec->split_k = 1;
+        spec->prefetch_global_regs = true;
+        return 0;
+    }
+    if(make_cfg_split_k_mfma(66, spec, arch) != 0)
+        return -1;
+    spec->split_k = 1;
+    spec->prefetch_global_regs = true;
+    const bool wt32 = idx == 87 || idx == 92;
+    if(wt32)
+    {
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+    }
+    switch(idx)
+    {
+    case 86:
+        return 0;
+    case 87:
+        spec->problem = rocke_conv_problem_make(2, 12, 12, 128, 96, 3, 3, 1, 1, 1, 1, 1, 1);
+        spec->tile_m = 128;
+        spec->tile_n = 64;
+        spec->warp_m = 4;
+        spec->warp_n = 2;
+        spec->pipeline = "compv3";
+        return 0;
+    case 88:
+        spec->tile_m = 128;
+        spec->tile_n = 128;
+        spec->pipeline = "compv4";
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+        return 0;
+    case 89:
+        spec->problem = rocke_conv_problem_make(1, 9, 9, 64, 40, 3, 3, 1, 1, 1, 1, 1, 1);
+        spec->tile_k = 32;
+        spec->warp_n = 1;
+        spec->pipeline = "compv3";
+        spec->epilogue = "default";
+        spec->vector_size_c = 1;
+        return 0;
+    case 90:
+        spec->problem = rocke_conv_problem_make(1, 10, 10, 128, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+        spec->problem.groups = 2;
+        spec->pipeline = "basic";
+        spec->vector_size_a = 4;
+        spec->vector_size_b = 4;
+        spec->vector_size_c = 4;
+        return 0;
+    case 91:
+        spec->split_k = 2;
+        return 0;
+    case 92:
+        spec->problem = rocke_conv_problem_make(2, 14, 14, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+        spec->problem.groups = 64;
+        spec->tile_m = 64;
+        spec->tile_n = 64;
+        spec->has_vector_size_a = false;
+        spec->vector_size_a = 0;
+        spec->has_vector_size_b = false;
+        spec->vector_size_b = 0;
+        spec->has_vector_size_c = false;
+        spec->vector_size_c = 0;
+        spec->group_merge = 8;
+        return 0;
+    case 93:
+        spec->async_dma = true;
+        return 0;
+    case 94:
+        spec->unroll_k = true;
+        return 0;
+    case 96:
+    case 97:
+        spec->tile_m = (idx == 96) ? 256 : 128;
+        spec->tile_n = 64;
+        spec->vector_size_a = 1;
+        spec->vector_size_b = 1;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+/* gfx950 forward knobs: the width-folded patch GEMM (patch), its DMA-staged
+ * two-stage K loop (dtl), the XCD-grouped tile order on it (chiplet_swizzle)
+ * and the 16-element LDS K-row pad (lds_k_pad=16). Keep in lockstep with
+ * _patch_dtl_spec() in conv_implicit_gemm_emit.py (which lists what each
+ * index covers). */
+static int make_cfg_patch_dtl(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    *spec = rocke_implicit_gemm_conv_spec_default();
+    spec->problem = rocke_conv_problem_make(1, 16, 8, 128, 64, 2, 1, 2, 1, 0, 0, 1, 1);
+    spec->tile_m = 32;
+    spec->tile_n = 32;
+    spec->tile_k = 64;
+    spec->warp_m = 2;
+    spec->warp_n = 2;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 32;
+    spec->pipeline = "mem";
+    spec->epilogue = "cshuffle";
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 8;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 8;
+    spec->has_vector_size_c = true;
+    spec->vector_size_c = 8;
+    spec->patch = true;
+    *arch = "gfx950";
+
+    const bool bf16 = idx == 99 || idx == 101 || idx == 105;
+    if(bf16)
+    {
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+    }
+    if(idx == 99 || idx == 101)
+    {
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+    }
+    if(idx == 104 || idx == 105)
+    {
+        spec->problem = rocke_conv_problem_make(1, 16, 16, 128, 128, 3, 3, 1, 1, 1, 1, 1, 1);
+        spec->problem.groups = 2;
+        spec->patch = false;
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 16;
+    }
+    switch(idx)
+    {
+    case 98:
+        spec->chiplet_swizzle = true;
+        return 0;
+    case 99:
+        spec->tile_m = 64;
+        spec->tile_n = 64;
+        spec->pipeline = "compv4";
+        spec->chiplet_swizzle = true;
+        spec->prefetch_global_regs = true;
+        return 0;
+    case 100:
+        spec->chiplet_swizzle = true;
+        spec->dtl = true;
+        return 0;
+    case 101:
+        spec->tile_m = 64;
+        spec->tile_n = 64;
+        spec->chiplet_swizzle = true;
+        spec->dtl = true;
+        return 0;
+    case 102:
+        spec->tile_m = 64;
+        spec->tile_n = 64;
+        spec->tile_k = 32;
+        spec->pipeline = "compv3";
+        return 0;
+    case 103:
+        spec->tile_m = 64;
+        spec->tile_n = 64;
+        spec->tile_k = 32;
+        spec->dtl = true;
+        return 0;
+    case 104:
+        spec->tile_n = 64;
+        spec->warp_m = 1;
+        spec->warp_n = 4;
+        return 0;
+    case 105:
+        spec->tile_m = 16;
+        spec->tile_n = 16;
+        spec->warp_m = 1;
+        spec->warp_n = 1;
+        spec->pipeline = "compv3";
+        spec->prefetch_global_regs = true;
+        return 0;
+    case 106:
+        spec->patch = false;
+        spec->dtl = true;
+        return 0;
+    case 107:
+        spec->dtl = true;
+        spec->prefetch_global_regs = true;
+        return 0;
+    case 108:
+        spec->problem = rocke_conv_problem_make(1, 16, 16, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+/* The forward patch-embedding GEMM (patch) on gfx950: config 66 unsplit on a
+ * width-folded 4x4 stride-4 patch embedding (X == 1, Y == sH == 4, C 64). Its
+ * B load reads the filter rows through the runtime filter stride. Mirrors
+ * _patch_spec() in conv_implicit_gemm_emit.py.
+ *   109: mem/cshuffle, 32x32x64 tile, 2x2 warps, 16x16x32 warp tile */
+static int make_cfg_patch(rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    if(make_cfg_split_k_mfma(66, spec, arch) != 0)
+        return -1;
+    spec->split_k = 1;
+    spec->patch = true;
+    spec->problem = rocke_conv_problem_make(2, 32, 8, 64, 64, 4, 1, 4, 1, 0, 0, 1, 1);
+    return 0;
+}
+
+/* NCHW output (out_nchw) on gfx950 MFMA, a 3x3 pad-1 problem. Keep in
+ * lockstep with _out_nchw_spec() in conv_implicit_gemm_emit.py (which lists
+ * what each index covers). */
+static int make_cfg_out_nchw(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    if(idx == 119)
+    {
+        if(make_cfg_split_k(41, spec, arch) != 0)
+            return -1;
+        spec->split_k = 1;
+        spec->out_nchw = 8;
+        return 0;
+    }
+    *spec = rocke_implicit_gemm_conv_spec_default();
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+    spec->tile_m = 64;
+    spec->tile_n = 64;
+    spec->tile_k = 64;
+    spec->warp_m = 2;
+    spec->warp_n = 2;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 32;
+    spec->pipeline = "mem";
+    spec->epilogue = "cshuffle";
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 8;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 8;
+    spec->has_vector_size_c = true;
+    spec->vector_size_c = 8;
+    spec->out_nchw = 8;
+    *arch = "gfx950";
+    if(idx == 111 || idx == 112)
+    {
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+    }
+    switch(idx)
+    {
+    case 110:
+        return 0;
+    case 111:
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+        spec->problem = rocke_conv_problem_make(1, 16, 16, 128, 128, 3, 3, 1, 1, 1, 1, 1, 1);
+        spec->problem.groups = 2;
+        spec->pipeline = "compv3";
+        spec->out_nchw = 4;
+        return 0;
+    case 112:
+        spec->tile_m = 128;
+        spec->warp_m = 4;
+        spec->pipeline = "compv4";
+        spec->out_nchw = 2;
+        return 0;
+    case 113:
+        spec->out_nchw = 1;
+        return 0;
+    case 114:
+        spec->tile_m = 32;
+        spec->tile_n = 32;
+        return 0;
+    case 115:
+        spec->out_nchw = 3;
+        return 0;
+    case 116:
+        spec->epilogue = "default";
+        spec->vector_size_c = 1;
+        return 0;
+    case 117:
+        spec->split_k = 2;
+        return 0;
+    case 118:
+        spec->problem = rocke_conv_problem_make(1, 16, 8, 128, 64, 2, 1, 2, 1, 0, 0, 1, 1);
+        spec->patch = true;
+        return 0;
+    case 120:
+        spec->problem
+            = rocke_conv_problem_make_3d(2, 4, 16, 16, 64, 64, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+/* The RDNA4 forward knobs (gfx1201 WMMA 16x16x16, wave32), configs 121..:
  * make_cfg_rdna4 mirrors _RDNA4_CFGS / _rdna4_spec() in
  * conv_implicit_gemm_emit.py. Base: a 64x64x32 tile over 2x2 waves, mem
  * pipeline, cshuffle epilogue, on the cpg-64 problem. Returns -1 past the
@@ -842,81 +1166,81 @@ static int make_cfg_rdna4(int idx, rocke_implicit_gemm_conv_spec_t* spec, const 
     rdna4_base(spec, arch);
     switch(idx)
     {
-    case 86: /* tile_k 128 */
+    case 121: /* tile_k 128 */
         spec->tile_k = 128;
         return 0;
-    case 87:
+    case 122:
         spec->tile_k = 128;
         rdna4_bf16(spec);
         return 0;
-    case 88: /* uniform_k_decode */
+    case 123: /* uniform_k_decode */
         spec->uniform_k_decode = true;
         return 0;
-    case 89:
+    case 124:
         rdna4_grouped(spec);
         spec->uniform_k_decode = true;
         rdna4_bf16(spec);
         return 0;
-    case 90: /* split_k=2 */
+    case 125: /* split_k=2 */
         spec->uniform_k_decode = true;
         spec->split_k = 2;
         return 0;
-    case 91: /* pointwise: rejected */
+    case 126: /* pointwise: rejected */
         spec->problem = rocke_conv_problem_make(2, 14, 14, 64, 128, 1, 1, 1, 1, 0, 0, 1, 1);
         spec->uniform_k_decode = true;
         return 0;
-    case 92: /* regt_prefetch */
+    case 127: /* regt_prefetch */
         spec->regt_prefetch = 1;
         return 0;
-    case 93:
+    case 128:
         spec->regt_prefetch = 1;
         spec->uniform_k_decode = true;
         rdna4_bf16(spec);
         return 0;
-    case 94:
+    case 129:
         rdna4_grouped(spec);
         spec->regt_prefetch = 1;
         return 0;
-    case 95: /* gfx1250: rejected */
+    case 130: /* gfx1250: rejected */
         if(make_cfg_split_k(41, spec, arch) != 0)
             return -1;
         spec->split_k = 1;
         spec->regt_prefetch = 1;
         return 0;
-    case 96: /* lds_swizzle */
+    case 131: /* lds_swizzle */
         spec->lds_swizzle = true;
         return 0;
-    case 97:
+    case 132:
         spec->lds_swizzle = true;
         spec->tile_k = 64;
         rdna4_bf16(spec);
         return 0;
-    case 98:
+    case 133:
         spec->tile_m = 128;
         spec->lds_swizzle = true;
         spec->regt_prefetch = 1;
         spec->uniform_k_decode = true;
         return 0;
-    case 99: /* grouped */
+    case 134: /* grouped */
         rdna4_grouped(spec);
         spec->lds_swizzle = true;
         return 0;
-    case 100: /* lds_k_pad: rejected */
+    case 135: /* lds_k_pad: rejected */
         spec->lds_swizzle = true;
         spec->has_lds_k_pad = true;
         spec->lds_k_pad = 0;
         return 0;
-    case 101:
+    case 136:
         spec->tile_k = 128;
         spec->lds_swizzle = true;
         spec->regt_prefetch = 1;
         spec->uniform_k_decode = true;
         return 0;
-    case 102: /* group_fast_raster */
+    case 137: /* group_fast_raster */
         rdna4_grouped(spec);
         spec->group_fast_raster = true;
         return 0;
-    case 103:
+    case 138:
         rdna4_grouped(spec);
         spec->group_fast_raster = true;
         spec->uniform_k_decode = true;
@@ -924,10 +1248,10 @@ static int make_cfg_rdna4(int idx, rocke_implicit_gemm_conv_spec_t* spec, const 
         spec->regt_prefetch = 1;
         rdna4_bf16(spec);
         return 0;
-    case 104: /* ungrouped */
+    case 139: /* ungrouped: rejected */
         spec->group_fast_raster = true;
         return 0;
-    case 105: /* split-K: rejected */
+    case 140: /* split-K: rejected */
         if(make_cfg_split_k(41, spec, arch) != 0)
             return -1;
         spec->group_fast_raster = true;
@@ -969,7 +1293,27 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
         if(make_cfg_tf32_split_k(idx, spec, arch) != 0)
             return -1;
     }
-    else if(idx >= 86)
+    else if(idx >= 86 && idx <= 97)
+    {
+        if(make_cfg_pgr(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 98 && idx <= 108)
+    {
+        if(make_cfg_patch_dtl(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx == 109)
+    {
+        if(make_cfg_patch(spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 110 && idx <= 120)
+    {
+        if(make_cfg_out_nchw(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 121)
     {
         if(make_cfg_rdna4(idx, spec, arch) != 0)
             return -1;
@@ -986,6 +1330,7 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

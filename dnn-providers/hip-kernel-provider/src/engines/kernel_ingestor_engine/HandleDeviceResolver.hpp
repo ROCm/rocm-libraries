@@ -61,7 +61,7 @@ public:
 
         const std::lock_guard<std::mutex> lock(_mutex);
 
-        auto it = _properties.find(deviceId);
+        const auto it = _properties.find(deviceId);
         if(it != _properties.end())
         {
             return it->second;
@@ -77,8 +77,8 @@ public:
                     + hipGetErrorString(status));
         }
 
-        // Memory facts tell apart boards that share an arch and CU count (e.g. MI300X,
-        // MI325X, MI308X), which a UHD trained on a merged corpus needs.
+        // Memory, compute, cache and partition facts tell apart boards and partition modes
+        // sharing an arch (e.g. MI300X/MI325X/MI308X, SPX/CPX), which a UHD needs.
         hipdnn_plugin_sdk::ingestor::DeviceProperties resolved;
         resolved.gcnArchName = properties.gcnArchName;
         resolved.warpSize = properties.warpSize;
@@ -87,6 +87,13 @@ public:
         resolved.memoryBusWidth = properties.memoryBusWidth;
         resolved.memoryClockRate = properties.memoryClockRate;
         resolved.sharedMemPerBlock = properties.sharedMemPerBlock;
+        resolved.clockRate = properties.clockRate;
+        resolved.l2CacheSize = properties.l2CacheSize;
+        resolved.regsPerBlock = properties.regsPerBlock;
+        const int queriedXccs = queryXcdCount(deviceId);
+        resolved.xcdCount = queriedXccs > 0 ? queriedXccs : 0;
+        const int queriedPhysicalCus = queryPhysicalCuCount(deviceId);
+        resolved.physicalMultiProcessorCount = queriedPhysicalCus > 0 ? queriedPhysicalCus : 0;
 
         return _properties.emplace(deviceId, std::move(resolved)).first->second;
     }
@@ -109,6 +116,18 @@ protected:
                                              hipdnn_plugin_sdk::ingestor::DeviceId deviceId) const
     {
         return hipGetDeviceProperties(properties, deviceId);
+    }
+
+    /// Test seam: lets a test supply XCD count without real hardware.
+    virtual int queryXcdCount(hipdnn_plugin_sdk::ingestor::DeviceId deviceId) const
+    {
+        return hipdnn_plugin_sdk::queryDeviceXcdCount(deviceId);
+    }
+
+    /// Test seam: lets a test supply physical CU count without real hardware.
+    virtual int queryPhysicalCuCount(hipdnn_plugin_sdk::ingestor::DeviceId deviceId) const
+    {
+        return hipdnn_plugin_sdk::queryDevicePhysicalCuCount(deviceId);
     }
 
 private:

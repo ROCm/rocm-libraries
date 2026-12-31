@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_direct_fwd_wmma.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -371,66 +372,96 @@ static int make_cfg(int idx, rocke_direct_fwd_wmma_spec_t* s, const char** arch)
         knobs(s, 2, 2, 2, 4, 128, 1, 64, 2);
         s->poly_view = true;
         return 0;
-    /* The register-staged path (gfx1201). */
     case 51:
+        s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
+        knobs(s, 2, 4, 4, 4, 16, 1, 32, 2);
+        s->pingpong = true;
+        s->row_ring = true;
+        s->sched = "iterative-ilp";
+        return 0;
+    case 52:
+        s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "fp16");
+        knobs(s, 2, 4, 4, 4, 32, 1, 64, 2);
+        s->pingpong = true;
+        s->tap_ring = true;
+        s->sched = "iterative-ilp";
+        return 0;
+    case 53:
+        s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
+        knobs(s, 2, 4, 4, 4, 16, 1, 32, 2);
+        s->pingpong = true;
+        s->row_ring = true;
+        s->pp_group = 2;
+        s->sched = "iterative-ilp";
+        return 0;
+    case 54:
+        s->problem = make_problem(3, 1, 2, 1, 64, 96, 1, 1, "bf16");
+        knobs(s, 2, 4, 4, 4, 16, 1, 32, 2);
+        s->phase_split = true;
+        s->pingpong = true;
+        s->row_ring = true;
+        s->sched = "iterative-ilp";
+        return 0;
+    /* The register-staged path (gfx1201). */
+    case 55:
         s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
         knobs(s, 1, 8, 4, 4, 16, 1, 16, 1);
         *arch = "gfx1201";
         return 0;
-    case 52:
+    case 56:
         s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "fp16");
         knobs(s, 1, 8, 2, 4, 16, 1, 16, 2);
         *arch = "gfx1201";
         return 0;
-    case 53:
+    case 57:
         s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
         knobs(s, 1, 8, 2, 2, 8, 4, 16, 2);
         *arch = "gfx1201";
         return 0;
-    case 54:
+    case 58:
         s->problem = make_problem(3, 1, 1, 8, 4, 4, 1, 1, "bf16");
         knobs(s, 1, 8, 2, 2, 16, 2, 32, 1);
         s->pack_groups = 8;
         *arch = "gfx1201";
         return 0;
-    case 55:
+    case 59:
         s->problem = make_problem_1d(11, 5, 25, 1, 64, 96, "fp16");
         knobs(s, 1, 4, 2, 4, 256, 1, 16, 2);
         *arch = "gfx1201";
         return 0;
-    case 56:
+    case 60:
         s->problem = make_problem(3, 1, 2, 1, 64, 96, 1, 1, "bf16");
         knobs(s, 1, 8, 4, 2, 16, 1, 16, 1);
         *arch = "gfx1201";
         return 0;
-    case 57:
+    case 61:
         s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "fp16");
         knobs(s, 1, 7, 4, 2, 28, 1, 16, 1);
         pf(s);
         *arch = "gfx1201";
         return 0;
-    case 58:
+    case 62:
         s->problem = make_problem(3, 2, 1, 1, 64, 96, 1, 2, "bf16");
         knobs(s, 1, 8, 2, 4, 16, 1, 16, 2);
         *arch = "gfx1201";
         return 0;
-    case 59:
+    case 63:
         s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
         knobs(s, 1, 8, 4, 4, 16, 1, 16, 3);
         *arch = "gfx1201";
         return 0;
-    case 60:
+    case 64:
         s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
         knobs(s, 1, 8, 4, 4, 16, 1, 16, 2);
         s->split_barrier = true;
         *arch = "gfx1201";
         return 0;
-    case 61:
+    case 65:
         s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
         knobs(s, 1, 8, 4, 4, 16, 1, 16, 2);
         *arch = "gfx1100";
         return 0;
-    case 62:
+    case 66:
         s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
         knobs(s, 1, 8, 4, 4, 16, 1, 16, 2);
         return 0;
@@ -441,6 +472,7 @@ static int make_cfg(int idx, rocke_direct_fwd_wmma_spec_t* s, const char** arch)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

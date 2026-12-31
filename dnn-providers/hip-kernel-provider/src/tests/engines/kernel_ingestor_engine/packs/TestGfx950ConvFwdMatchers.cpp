@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/ConvFwdAotTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
 
 namespace
@@ -27,110 +29,7 @@ namespace
 
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 using namespace hipdnn_plugin_sdk::ingestor;
-namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
-
-struct TensorSpec
-{
-    std::vector<int64_t> dims;
-    std::vector<int64_t> strides;
-    data_objects::DataType dtype = data_objects::DataType::HALF;
-    bool isVirtual = false;
-    bool passByValue = false;
-    bool constant = false;
-    bool omitDims = false;
-    bool omitStrides = false;
-    std::optional<int64_t> raggedOffset = std::nullopt;
-    int64_t alignment = 16;
-};
-
-struct GraphSpec
-{
-    std::array<TensorSpec, 3> tensors{{{{2, 32, 14, 14}, {6272, 1, 448, 32}},
-                                       {{32, 32, 3, 3}, {288, 1, 96, 32}},
-                                       {{2, 32, 14, 14}, {6272, 1, 448, 32}}}};
-    std::vector<int64_t> stride{1, 1};
-    std::vector<int64_t> dilation{1, 1};
-    std::vector<int64_t> prePadding{1, 1};
-    std::vector<int64_t> postPadding{1, 1};
-    data_objects::DataType computeType = data_objects::DataType::FLOAT;
-    data_objects::ConvMode mode = data_objects::ConvMode::CROSS_CORRELATION;
-    bool omitStride = false;
-    bool omitTensor = false;
-    bool overrideShapes = false;
-    unsigned int nodeCount = 1;
-    int64_t xUid = 1;
-    int64_t wUid = 2;
-    int64_t yUid = 3;
-};
-
-flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec = {})
-{
-    flatbuffers::FlatBufferBuilder builder;
-    std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
-    for(size_t i = 0; i < spec.tensors.size(); ++i)
-    {
-        if(spec.omitTensor && i == 0)
-        {
-            continue;
-        }
-        const auto& tensor = spec.tensors[i];
-        const auto dims = tensor.omitDims ? flatbuffers::Offset<flatbuffers::Vector<int64_t>>()
-                                          : builder.CreateVector(tensor.dims);
-        const auto strides = tensor.omitStrides
-                                 ? flatbuffers::Offset<flatbuffers::Vector<int64_t>>()
-                                 : builder.CreateVector(tensor.strides);
-        const auto value = tensor.constant
-                               ? builder.CreateStruct(data_objects::Float16Value(1.0F)).Union()
-                               : flatbuffers::Offset<void>();
-        data_objects::TensorAttributesBuilder tensorBuilder(builder);
-        tensorBuilder.add_uid(static_cast<int64_t>(i + 1));
-        tensorBuilder.add_data_type(tensor.dtype);
-        tensorBuilder.add_dims(dims);
-        tensorBuilder.add_strides(strides);
-        tensorBuilder.add_virtual_(tensor.isVirtual);
-        tensorBuilder.add_is_runtime_pass_by_value(tensor.passByValue);
-        tensorBuilder.add_alignment(tensor.alignment);
-        if(tensor.constant)
-        {
-            tensorBuilder.add_value_type(data_objects::TensorValue::Float16Value);
-            tensorBuilder.add_value(value);
-        }
-        if(tensor.raggedOffset)
-        {
-            tensorBuilder.add_ragged_offset_tensor_uid(*tensor.raggedOffset);
-        }
-        tensors.push_back(tensorBuilder.Finish());
-    }
-    const auto attributes = data_objects::CreateConvolutionFwdAttributesDirect(
-        builder,
-        spec.xUid,
-        spec.wUid,
-        spec.yUid,
-        &spec.prePadding,
-        &spec.postPadding,
-        spec.omitStride ? nullptr : &spec.stride,
-        &spec.dilation,
-        spec.mode);
-    std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
-    nodes.reserve(spec.nodeCount);
-    for(unsigned int i = 0; i < spec.nodeCount; ++i)
-    {
-        nodes.push_back(
-            data_objects::CreateNodeDirect(builder,
-                                           "gfx950_conv_fwd_test",
-                                           spec.computeType,
-                                           data_objects::NodeAttributes::ConvolutionFwdAttributes,
-                                           attributes.Union()));
-    }
-    const auto tensorVector = builder.CreateVector(tensors);
-    const auto nodeVector = builder.CreateVector(nodes);
-    data_objects::GraphBuilder graphBuilder(builder);
-    graphBuilder.add_tensors(tensorVector);
-    graphBuilder.add_nodes(nodeVector);
-    graphBuilder.add_is_override_shape_enabled(spec.overrideShapes);
-    builder.Finish(graphBuilder.Finish());
-    return builder;
-}
+using namespace hip_kernel_provider::kernel_ingestor_engine::conv_fwd_aot_test;
 
 KernelDefinition smokeKernel(int64_t tileK = 64, const std::string& dtype = "fp16")
 {
@@ -169,57 +68,6 @@ KernelDefinition smokeKernel(int64_t tileK = 64, const std::string& dtype = "fp1
                        {"block_w", int64_t{0}},
                        {"block_waves", int64_t{0}}};
     return kernel;
-}
-
-/// A complete forward problem, so one description yields a graph and the kernels
-/// compiled for it. groups divides c and k; the filter holds c / groups channels.
-struct ConvShape
-{
-    int64_t n = 2;
-    int64_t c = 32;
-    int64_t k = 32;
-    int64_t groups = 32;
-    int64_t h = 14;
-    int64_t w = 14;
-    int64_t y = 3;
-    int64_t x = 3;
-    int64_t sH = 1;
-    int64_t sW = 1;
-    int64_t pH = 1;
-    int64_t pW = 1;
-    int64_t dH = 1;
-    int64_t dW = 1;
-};
-
-ConvShape depthwiseShape(
-    int64_t groups, int64_t h, int64_t w, int64_t filter, int64_t stride, int64_t pad)
-{
-    ConvShape shape;
-    shape.c = shape.k = shape.groups = groups;
-    shape.h = h;
-    shape.w = w;
-    shape.y = shape.x = filter;
-    shape.sH = shape.sW = stride;
-    shape.pH = shape.pW = pad;
-    return shape;
-}
-
-GraphSpec convSpec(const ConvShape& shape)
-{
-    const auto cpg = shape.c / shape.groups;
-    const auto ho = (shape.h + 2 * shape.pH - ((shape.y - 1) * shape.dH + 1)) / shape.sH + 1;
-    const auto wo = (shape.w + 2 * shape.pW - ((shape.x - 1) * shape.dW + 1)) / shape.sW + 1;
-    GraphSpec spec;
-    spec.tensors[0].dims = {shape.n, shape.c, shape.h, shape.w};
-    spec.tensors[0].strides = {shape.h * shape.w * shape.c, 1, shape.w * shape.c, shape.c};
-    spec.tensors[1].dims = {shape.k, cpg, shape.y, shape.x};
-    spec.tensors[1].strides = {shape.y * shape.x * cpg, 1, shape.x * cpg, cpg};
-    spec.tensors[2].dims = {shape.n, shape.k, ho, wo};
-    spec.tensors[2].strides = {ho * wo * shape.k, 1, wo * shape.k, shape.k};
-    spec.stride = {shape.sH, shape.sW};
-    spec.dilation = {shape.dH, shape.dW};
-    spec.prePadding = spec.postPadding = {shape.pH, shape.pW};
-    return spec;
 }
 
 /// An implicit-GEMM kernel compiled for exactly @p shape; cshuffle serves any K / groups.
@@ -282,213 +130,7 @@ KernelDefinition stdKernel(const ConvShape& shape, int64_t blockW = 4, int64_t b
 
 // ---- hipkernel:Gfx950ConvFwdAot: shape-generic AOT instances ----
 
-constexpr PackSymbols GFX950_CONV_FWD_AOT{"hipkernel:Gfx950ConvFwdAot",
-                                          "hipkernel.gfx950_conv_fwd_aot.graph_match",
-                                          "",
-                                          "hipkernel.gfx950_conv_fwd_aot.kernel_match",
-                                          "hipkernel.gfx950_conv_fwd_aot.score",
-                                          "hipkernel.gfx950_conv_fwd_aot.dispatch",
-                                          "gfx950_conv_fwd.x.uid",
-                                          "gfx950_conv_fwd.w.uid",
-                                          "gfx950_conv_fwd.y.uid"};
-
-struct AotWidths
-{
-    int64_t a = 8;
-    int64_t b = 8;
-    int64_t c = 8;
-};
-
-/// An instance as make_conv_aot_config.py emits it: tuning and capability fields only,
-/// no problem extents.
-KernelDefinition aotKernel(AotWidths widths = {},
-                           int64_t grouped = 1,
-                           const std::string& dtype = "fp16",
-                           int64_t tileM = 64,
-                           int64_t tileN = 64)
-{
-    KernelDefinition kernel;
-    kernel.name = "aot_instance";
-    kernel.source.kind = KernelSourceKind::KPACK;
-    kernel.metadata = {{"dtype", dtype},
-                       {"layout", std::string("NHWC")},
-                       {"tile_m", tileM},
-                       {"tile_n", tileN},
-                       {"tile_k", int64_t{64}},
-                       {"warp_m", int64_t{2}},
-                       {"warp_n", int64_t{2}},
-                       {"warp_tile_m", int64_t{32}},
-                       {"warp_tile_n", int64_t{32}},
-                       {"warp_tile_k", int64_t{16}},
-                       {"wave_size", int64_t{64}},
-                       {"pipeline", std::string("mem")},
-                       {"epilogue", std::string("cshuffle")},
-                       {"vector_size_a", widths.a},
-                       {"vector_size_b", widths.b},
-                       {"vector_size_c", widths.c},
-                       {"unroll_k", int64_t{0}},
-                       {"async_dma", int64_t{0}},
-                       {"async_chunk_a", int64_t{0}},
-                       {"async_chunk_b", int64_t{0}},
-                       {"grouped", grouped},
-                       {"instance_id", std::string(40, 'a')},
-                       // The descriptor loader completes these from their KMD defaults.
-                       {"kernel_family", int64_t{0}},
-                       {"direct_variant", std::string("none")},
-                       {"filter_h", int64_t{0}},
-                       {"filter_w", int64_t{0}},
-                       {"stride_h", int64_t{0}},
-                       {"stride_w", int64_t{0}},
-                       {"pad_h", int64_t{0}},
-                       {"pad_w", int64_t{0}},
-                       {"dilation_h", int64_t{0}},
-                       {"dilation_w", int64_t{0}},
-                       {"block_w", int64_t{0}},
-                       {"block_waves", int64_t{0}},
-                       {"block_h", int64_t{0}},
-                       {"unroll_rows", int64_t{0}},
-                       {"block_q", int64_t{0}},
-                       {"block_groups", int64_t{0}},
-                       {"double_buffer", int64_t{0}},
-                       {"cpg", int64_t{0}},
-                       {"kpg", int64_t{0}},
-                       {"tile_h", int64_t{0}},
-                       {"tile_w", int64_t{0}},
-                       {"tile_k_out", int64_t{0}},
-                       {"ck", int64_t{0}},
-                       {"waves_m", int64_t{0}},
-                       {"waves_n", int64_t{0}},
-                       {"atom", std::string("none")},
-                       {"swizzle_wgm", int64_t{0}},
-                       {"iglp", int64_t{-1}},
-                       {"waves_per_eu", int64_t{0}},
-                       {"group_merge", int64_t{1}},
-                       {"split_c", int64_t{1}},
-                       {"prefetch_rows", int64_t{0}},
-                       {"w_fold", int64_t{0}}};
-    return kernel;
-}
-
-/// A direct depthwise instance as make_conv_aot_config.py emits it: the identity's
-/// placeholders in the implicit-GEMM fields, then what the binary compiles in. A
-/// "same"-padded square filter, as the direct sweep builds.
-KernelDefinition aotDirectKernel(const std::string& variant,
-                                 int64_t filter = 3,
-                                 int64_t stride = 1,
-                                 int64_t blockW = 4,
-                                 int64_t blockWaves = 1,
-                                 const std::string& dtype = "fp16")
-{
-    auto kernel = aotKernel({0, 0, 0}, 0, dtype, 0, 0);
-    for(const auto* field :
-        {"tile_k", "warp_m", "warp_n", "warp_tile_m", "warp_tile_n", "warp_tile_k"})
-    {
-        kernel.metadata[field] = int64_t{0};
-    }
-    kernel.metadata["pipeline"] = std::string("direct");
-    kernel.metadata["epilogue"] = std::string("direct");
-    kernel.metadata["kernel_family"] = int64_t{1};
-    kernel.metadata["direct_variant"] = variant;
-    kernel.metadata["filter_h"] = kernel.metadata["filter_w"] = filter;
-    kernel.metadata["stride_h"] = kernel.metadata["stride_w"] = stride;
-    kernel.metadata["pad_h"] = kernel.metadata["pad_w"] = (filter - 1) / 2;
-    kernel.metadata["dilation_h"] = kernel.metadata["dilation_w"] = int64_t{1};
-    kernel.metadata["block_w"] = variant == "spatial" ? int64_t{0} : blockW;
-    kernel.metadata["block_waves"] = blockWaves;
-    return kernel;
-}
-
-/// A tiled, col, grouped or non-grouped instance as make_conv_aot_config.py emits it:
-/// aotDirectKernel's placeholders and compiled values, block_w and block_waves cleared,
-/// then @p knobs. The values are knobs of rocKE's direct sweep for the variant.
-KernelDefinition aotVariantKernel(const std::string& variant,
-                                  int64_t filter,
-                                  int64_t stride,
-                                  int64_t pad,
-                                  const std::vector<std::pair<const char*, MetadataValue>>& knobs)
-{
-    auto kernel = aotDirectKernel(variant, filter, stride, 0, 0);
-    kernel.metadata["pad_h"] = kernel.metadata["pad_w"] = pad;
-    for(const auto& [field, value] : knobs)
-    {
-        kernel.metadata[field] = value;
-    }
-    return kernel;
-}
-
-KernelDefinition aotTiledKernel(int64_t filter = 3, int64_t stride = 1)
-{
-    return aotVariantKernel("tiled",
-                            filter,
-                            stride,
-                            (filter - 1) / 2,
-                            {{"block_w", int64_t{7}},
-                             {"block_h", int64_t{2}},
-                             {"block_waves", int64_t{1}},
-                             {"unroll_rows", int64_t{1}}});
-}
-
-KernelDefinition aotColKernel(int64_t filter = 5, int64_t stride = 2, int64_t pad = 0)
-{
-    return aotVariantKernel(
-        "col",
-        filter,
-        stride,
-        pad,
-        {{"block_w", int64_t{2}}, {"block_h", int64_t{8}}, {"block_waves", int64_t{1}}});
-}
-
-KernelDefinition aotGroupedKernel(int64_t cpg = 8)
-{
-    return aotVariantKernel("grouped",
-                            3,
-                            1,
-                            1,
-                            {{"block_h", int64_t{16}},
-                             {"block_q", int64_t{16}},
-                             {"block_groups", int64_t{4}},
-                             {"double_buffer", int64_t{1}},
-                             {"cpg", cpg},
-                             {"kpg", cpg}});
-}
-
-KernelDefinition aotNongroupedKernel(int64_t stride = 1)
-{
-    return aotVariantKernel("nongrouped",
-                            3,
-                            stride,
-                            1,
-                            {{"tile_h", int64_t{8}},
-                             {"tile_w", int64_t{32}},
-                             {"tile_k_out", int64_t{64}},
-                             {"ck", int64_t{16}},
-                             {"waves_m", int64_t{2}},
-                             {"waves_n", int64_t{2}},
-                             {"atom", std::string("32x32x16")},
-                             {"swizzle_wgm", int64_t{8}},
-                             {"iglp", int64_t{0}},
-                             {"waves_per_eu", int64_t{0}}});
-}
-
-ConvShape denseShape(int64_t c, int64_t k, int64_t h, int64_t w, int64_t stride = 1)
-{
-    ConvShape shape;
-    shape.groups = 1;
-    shape.c = c;
-    shape.k = k;
-    shape.h = h;
-    shape.w = w;
-    shape.sH = shape.sW = stride;
-    return shape;
-}
-
-ConvShape groupedShape(int64_t groups, int64_t cpg)
-{
-    ConvShape shape;
-    shape.groups = groups;
-    shape.c = shape.k = groups * cpg;
-    return shape;
-}
+constexpr const PackSymbols& GFX950_CONV_FWD_AOT = GFX950_FWD.pack;
 
 TEST(TestGfx950ConvFwdAotKernelMatcher, OneInstanceServesEveryShapeItsCapabilitiesAdmit)
 {
@@ -509,6 +151,61 @@ TEST(TestGfx950ConvFwdAotKernelMatcher, OneInstanceServesEveryShapeItsCapabiliti
         ASSERT_TRUE(matchesGraph(GFX950_CONV_FWD_AOT, fixture.context()));
         EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), instance));
     }
+}
+
+// A label-carried implicit-GEMM instance (instance_id a rocKE label, block_q a catalog
+// ordinal >= 1) launches exactly as its base instance; without an ordinal it is refused.
+TEST(TestGfx950ConvFwdAotKernelMatcher, ALabelCarriedInstanceServesAsItsBase)
+{
+    ConvShape shape;
+    shape.groups = 1;
+    shape.c = 12;
+    shape.k = 18;
+    const GraphFixture fixture(buildGraph(convSpec(shape)), gfx950Properties());
+    for(const AotWidths widths : {AotWidths{4, 4, 2}, AotWidths{8, 8, 2}})
+    {
+        const auto base = aotKernel(widths);
+        auto label = base;
+        label.metadata["instance_id"] = implicitLabelOf(base);
+        label.metadata["block_q"] = int64_t{3};
+        EXPECT_EQ(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label),
+                  matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), base));
+        label.metadata["block_q"] = int64_t{0};
+        EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label));
+    }
+}
+
+// A label-carried instance is read from its parsed label, not from substrings of it: a
+// label that does not parse, a tile K other than the descriptor's tile_k, or a split-K
+// degree without the label's own 2stage tag (or the tag without a degree) is refused.
+TEST(TestGfx950ConvFwdAotKernelMatcher, ALabelCarriedInstanceIsReadFromItsParsedLabel)
+{
+    ConvShape shape;
+    shape.groups = 1;
+    shape.c = 64;
+    shape.k = 64;
+    const GraphFixture fixture(buildGraph(convSpec(shape)), gfx950Properties());
+    const auto base = aotKernel({8, 8, 8});
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), base));
+    const auto labelled = [&](const std::string& id, int64_t degree) {
+        auto label = base;
+        label.metadata["instance_id"] = id;
+        label.metadata["block_q"] = int64_t{3};
+        label.metadata["split_c"] = degree;
+        return matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label);
+    };
+    EXPECT_TRUE(labelled(implicitLabelOf(base), 1));
+    EXPECT_FALSE(labelled("fwd-implicit_gemm-test-label", 1));
+    // t64x64x32 names another tile K than the descriptor's tile_k (64).
+    auto otherTile = base;
+    otherTile.metadata["tile_k"] = int64_t{32};
+    EXPECT_FALSE(labelled(implicitLabelOf(otherTile), 1));
+    // 2stage and the degree come together.
+    EXPECT_FALSE(labelled(implicitLabelOf(base, "-sk2-2stage"), 1));
+    EXPECT_FALSE(labelled(implicitLabelOf(base), 2));
+    EXPECT_TRUE(labelled(implicitLabelOf(base, "-sk2-2stage"), 2));
+    // A tag is a whole token: "x2stage" is not 2stage.
+    EXPECT_FALSE(labelled(implicitLabelOf(base, "-x2stage"), 2));
 }
 
 TEST(TestGfx950ConvFwdAotKernelMatcher, BakedWidthsMustDivideThePerGroupChannelRuns)
@@ -1020,6 +717,13 @@ TEST(TestGfx950ConvFwdAotDirectKernelMatcher, EachVariantStatesOnlyItsOwnKnobs)
             SCOPED_TRACE(field);
             auto kernel = base;
             kernel.metadata[field] = value;
+            // block_q of a variant that does not read it is the catalog ordinal that keeps
+            // label-carried twins of one spec apart: the kernel is that spec.
+            if(std::string_view(field) == "block_q")
+            {
+                EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel));
+                continue;
+            }
             EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel));
         }
         // Every field is required; the loader completes omitted ones from the KMD.
@@ -1120,6 +824,178 @@ TEST(TestGfx950ConvFwdAotDispatch, EveryDirectVariantPassesTheContractAndReaches
             EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
         }
     }
+}
+
+// Each operand may be packed NCHW (W as KCYX) on its own or with the others; the problem
+// token carries each one's layout (1 NCHW) after the dtype.
+TEST(TestGfx950ConvFwdAotGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLayouts)
+{
+    for(const auto& layouts : std::vector<std::array<bool, 3>>{
+            {false, false, false}, {true, false, false}, {false, true, false}, {true, true, true}})
+    {
+        const GraphFixture fixture(buildGraph(withNchw(GraphSpec{}, layouts)), gfx950Properties());
+        const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        const auto& values = std::get<std::vector<int64_t>>(bound->at("_gfx950_conv_fwd.problem"));
+        ASSERT_EQ(values.size(), 21U);
+        for(size_t i = 0; i < layouts.size(); ++i)
+        {
+            EXPECT_EQ(values[18 + i], layouts[i] ? 1 : 0) << i;
+        }
+    }
+    // A padded NCHW row is neither layout.
+    auto padded = withNchw(GraphSpec{}, {true, false, false});
+    padded.tensors[0].strides = {7168, 224, 16, 1};
+    const GraphFixture fixture(buildGraph(padded), gfx950Properties());
+    EXPECT_FALSE(matchesGraph(GFX950_CONV_FWD_AOT, fixture.context()));
+}
+
+// A filter covering its whole unpadded NCHW input is the same bytes as a 1x1 conv on
+// C * H * W channels: gfx950 and gfx942 plan that view (NHWC layouts, so no transposes).
+TEST(TestGfx950ConvFwdAotGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
+{
+    auto shape = denseShape(32, 64, 7, 7);
+    shape.y = shape.x = 7;
+    shape.pH = shape.pW = 0;
+    const auto spec = withNchw(convSpec(shape), {true, true, true});
+    const auto valuesOf = [&](const PackSymbols& pack, const char* arch, const char* token) {
+        const GraphFixture fixture(buildGraph(spec), deviceProperties(arch));
+        const auto bound = matchesGraph(pack, fixture.context());
+        EXPECT_TRUE(bound) << arch;
+        return bound ? std::get<std::vector<int64_t>>(bound->at(token)) : std::vector<int64_t>{};
+    };
+    const auto viewed = valuesOf(GFX950_CONV_FWD_AOT, "gfx950", "_gfx950_conv_fwd.problem");
+    ASSERT_EQ(viewed.size(), 21U);
+    // n, c, k, hi, wi, y, x, strides, pads, dilations, groups.
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
+              (std::vector<int64_t>{2, int64_t{32} * 49, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    // X and W read as NHWC; Y (1x1 image) is NHWC either way.
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
+              (std::vector<int64_t>{0, 0, 0}));
+    const auto gfx942 = valuesOf(GFX942_FWD.pack, "gfx942", "_gfx942_conv_fwd.problem");
+    ASSERT_EQ(gfx942.size(), 21U);
+    EXPECT_EQ((std::vector<int64_t>(gfx942.begin() + 3, gfx942.end())),
+              (std::vector<int64_t>(viewed.begin() + 3, viewed.end())));
+    // Padding, or a filter smaller than the image, is no full window.
+    auto padded = shape;
+    padded.pH = padded.pW = 1;
+    padded.h = padded.w = 5;
+    const GraphFixture fixture(buildGraph(withNchw(convSpec(padded), {true, true, true})),
+                               deviceProperties("gfx950"));
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    EXPECT_EQ(std::get<std::vector<int64_t>>(bound->at("_gfx950_conv_fwd.problem"))[4], 32);
+}
+
+// An NCHW operand runs through an NHWC copy in the caller's workspace, each copy aligned
+// to 256 bytes; a kernel serves such a graph only where the engine ships the transposes
+// in the kernel's archive.
+TEST(TestGfx950ConvFwdAotDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace)
+{
+    // A process-wide registry files transposes by archive: this test's own.
+    const std::string archive = "test_gfx950_conv_fwd_nchw.kpack";
+    auto direct = aotDirectKernel("std");
+    direct.source.library = archive;
+    // Depthwise 96 x 14x14, 3x3: X and Y 2x96x14x14 (75264 bytes each), W 96x1x3x3 (1728).
+    const auto shape = depthwiseShape(96, 14, 14, 3, 1, 1);
+    const GraphFixture fixture(buildGraph(withNchw(convSpec(shape), {true, true, true})),
+                               gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    const auto& handler = dispatchHandler(GFX950_CONV_FWD_AOT);
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), direct, *bound));
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, direct), 0U);
+
+    hip_kernel_provider::kernel_ingestor_engine::registerNativeIngestorSymbols();
+    const auto prepare
+        = KernelPrepareRegistry::resolve(std::string(GFX950_CONV_FWD_AOT.kernelMatcher));
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        auto transpose = aotNchwTransposeKernel(width, archive);
+        // A transpose is never matched itself.
+        EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), transpose, *bound));
+        transpose.prepared = prepare(transpose);
+        transpose.preparedBy = prepare;
+    }
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), direct, *bound));
+    // X at 0, then Y at 75264. A depthwise filter [96, 1, 3, 3] is the same bytes in KCYX
+    // and KYXC, so it needs no copy.
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, direct), 75264U + 75264U);
+    try
+    {
+        handler.prepare(fixture.context(), *bound, direct);
+        FAIL() << "Preparation loaded a kernel from a missing archive";
+    }
+    catch(const std::exception& error)
+    {
+        // The contract checks passed; the convolution kernel's own load is what fails,
+        // ahead of the transposes (TestConvNchwTranspose prepares those).
+        const std::string message = error.what();
+        EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
+    }
+}
+
+// A split-C kernel's fp32 partial sums start the workspace; the NHWC copies of the NCHW
+// operands follow them, each aligned to 256 bytes, so a copy never overlaps a partial sum.
+TEST(TestGfx950ConvFwdAotDispatch, NchwCopiesFollowASplitCKernelsPartialSums)
+{
+    const std::string archive = "test_gfx950_conv_fwd_nchw_split_c.kpack";
+    // fwd-direct_nongrouped f3x3 p1 s1 split_c=16 (TestGfx950ConvFwdGeometry.cpp's
+    // SplitCLaunchesItsConvPassAndFoldOverAWorkspace): 1605632 bytes of partial sums on
+    // 1 x 512 x 7x7 -> 512.
+    auto split = aotVariantKernel("nongrouped",
+                                  3,
+                                  1,
+                                  1,
+                                  {{"tile_h", int64_t{12}},
+                                   {"tile_w", int64_t{16}},
+                                   {"tile_k_out", int64_t{32}},
+                                   {"ck", int64_t{32}},
+                                   {"waves_m", int64_t{1}},
+                                   {"waves_n", int64_t{4}},
+                                   {"atom", std::string("16x16x32")},
+                                   {"swizzle_wgm", int64_t{8}},
+                                   {"iglp", int64_t{0}},
+                                   {"waves_per_eu", int64_t{0}},
+                                   {"split_c", int64_t{16}}});
+    split.source.library = archive;
+    auto shape = denseShape(512, 512, 7, 7);
+    shape.n = 1;
+    // A split-C kernel runs through the split-C handler only.
+    (void)dispatchHandler(GFX950_CONV_FWD_AOT);
+    const auto* splitHandler
+        = DispatchRegistry<Handle>::resolve("hipkernel.gfx950_conv_fwd_aot.split_c_dispatch");
+    ASSERT_NE(splitHandler, nullptr);
+    const auto& handler = *splitHandler;
+    const GraphFixture nhwc(buildGraph(convSpec(shape)), gfx950Properties());
+    const auto nhwcBound = matchesGraph(GFX950_CONV_FWD_AOT, nhwc.context());
+    ASSERT_TRUE(nhwcBound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, nhwc.context(), split, *nhwcBound));
+    EXPECT_EQ(handler.workspaceBytes(nhwc.context(), *nhwcBound, split), 1605632U);
+
+    hip_kernel_provider::kernel_ingestor_engine::registerNativeIngestorSymbols();
+    const auto prepare
+        = KernelPrepareRegistry::resolve(std::string(GFX950_CONV_FWD_AOT.kernelMatcher));
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        auto transpose = aotNchwTransposeKernel(width, archive);
+        transpose.prepared = prepare(transpose);
+        transpose.preparedBy = prepare;
+    }
+    // X and Y NCHW, 1 x 512 x 7x7 (50176 bytes each): X's copy at 1605632, Y's at 1655808.
+    const GraphFixture fixture(buildGraph(withNchw(convSpec(shape), {true, false, true})),
+                               gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), split, *bound));
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, split), 1655808U + 50176U);
+    // W NCHW too (KCYX, 512 x 512 x 3x3, 4718592 bytes): its copy sits between X's and Y's.
+    const GraphFixture all(buildGraph(withNchw(convSpec(shape), {true, true, true})),
+                           gfx950Properties());
+    const auto allBound = matchesGraph(GFX950_CONV_FWD_AOT, all.context());
+    ASSERT_TRUE(allBound);
+    EXPECT_EQ(handler.workspaceBytes(all.context(), *allBound, split),
+              1655808U + 4718592U + 50176U);
 }
 
 } // namespace

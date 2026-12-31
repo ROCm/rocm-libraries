@@ -62,6 +62,7 @@ from kernels.common.conv_direct_fwd_wmma import (
     _tdm_ring_wait,
 )
 from kernels.common.conv_direct_grouped import (
+    DIRECT_MAX_GRID_DIM,
     DirectConvProblem,
     _io_type,
     _trunc_f32,
@@ -96,6 +97,9 @@ SMALLC_RDNA_VEC_MAX_C = 32
 # 16-byte window loads a lane holds before its LDS stores (tap-major path).
 SMALLC_RDNA_VEC_LOAD_BATCH = 4
 SMALLK_MAX_K = 8
+# Hardware cap on gridDim.y (the direct family's, DIRECT_MAX_GRID_DIM): the small-C
+# grid Y is ceil(total_k / block_k), or the tile groups with k_fast.
+SMALL_WMMA_MAX_GRID_DIM = DIRECT_MAX_GRID_DIM
 
 
 def _common_reason(
@@ -338,8 +342,6 @@ def fwd_smallc_reason(spec: FwdSmallcWmmaSpec, arch: str = "gfx1250") -> str | N
         return "window too large for one TDM tile"
     if spec.threads_per_block > target.limits.max_threads_per_block:
         return f"{spec.threads_per_block} threads per block"
-    if spec.k_fast and spec.grid()[1] > 65535:
-        return f"{spec.grid()[1]} tile groups > 65535 (grid y)"
     if not target.fits_lds(spec.lds_bytes()):
         return f"LDS {spec.lds_bytes()} B > {target.lds_capacity_bytes}"
     if not tdm:
@@ -349,7 +351,13 @@ def fwd_smallc_reason(spec: FwdSmallcWmmaSpec, arch: str = "gfx1250") -> str | N
     vgprs = 8 * spec.tiles_k * (spec.tiles_p + spec.steps) + 8 * spec.tiles_p
     if tdm and vgprs > SMALL_WMMA_VGPR_BUDGET:
         return f"~{vgprs} VGPRs of accumulators and fragments"
-    return scheduler_strategy_reason(spec.sched)
+    why = scheduler_strategy_reason(spec.sched)
+    if why:
+        return why
+    grid_y = spec.grid()[1]
+    if grid_y > SMALL_WMMA_MAX_GRID_DIM:
+        return f"grid Y {grid_y} exceeds the hardware cap of {SMALL_WMMA_MAX_GRID_DIM}"
+    return None
 
 
 def is_valid_fwd_smallc_spec(

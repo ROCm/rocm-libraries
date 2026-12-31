@@ -120,9 +120,14 @@ class SlotProgramPlan : public IPlan<THandle>
 {
 public:
     /// @param alignedSharedBytes The shared region, already rounded by alignSharedWorkspace().
-    SlotProgramPlan(std::vector<SlotStage<THandle>> stages, size_t alignedSharedBytes)
+    /// @param savedGraph Optional copy of the serialized FlatBuffer operation graph retained for
+    ///        kind-3 slot-program serialization when the engine opts in.
+    SlotProgramPlan(std::vector<SlotStage<THandle>> stages,
+                    size_t alignedSharedBytes,
+                    std::shared_ptr<const std::vector<uint8_t>> savedGraph = {})
         : _stages(std::move(stages))
         , _alignedSharedBytes(alignedSharedBytes)
+        , _savedGraph(std::move(savedGraph))
     {
         for(const auto& stage : _stages)
         {
@@ -164,10 +169,23 @@ public:
         return _stages;
     }
 
+    /// The size of the aligned shared region that every stage's workspace follows.
+    size_t alignedSharedBytes() const
+    {
+        return _alignedSharedBytes;
+    }
+
+    /// Serialized FlatBuffer operation graph retained for kind-3 plan serialization, or null.
+    const std::shared_ptr<const std::vector<uint8_t>>& savedGraph() const
+    {
+        return _savedGraph;
+    }
+
 private:
     std::vector<SlotStage<THandle>> _stages;
     size_t _alignedSharedBytes;
     size_t _maxScratchBytes = 0;
+    std::shared_ptr<const std::vector<uint8_t>> _savedGraph;
 };
 
 } // namespace hipdnn_plugin_sdk::ingestor

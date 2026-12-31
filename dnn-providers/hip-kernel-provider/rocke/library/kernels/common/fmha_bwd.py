@@ -28,7 +28,7 @@ from typing import Tuple
 from rocke.core.ir import KernelDef
 from rocke.helpers.attention import apply_attention_mask, warp_xor_reduce_sum
 from rocke.helpers.io import load_lane_slice_f32
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from ._fmha_common import FmhaCommonSpec, FmhaKernelBuilder, validate_common_spec
 from ._fmha_warp_body import WARP_SIZE
 
@@ -62,6 +62,10 @@ class FmhaBwdSpec:
     # parity; H=256 workloads that are atomic-engine-bound see the
     # biggest relative improvement.
     output_grad_dtype: str = "f32"
+
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
 
     def kernel_name(self) -> str:
         s = self.common.shape

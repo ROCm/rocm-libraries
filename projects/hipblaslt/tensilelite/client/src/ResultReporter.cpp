@@ -68,10 +68,12 @@ namespace TensileLite
                 if(str == myStr)
                 {
                     level = myVal;
-                    break;
+                    return stream;
                 }
             }
 
+            // Not the name of a level: fail the read and leave the level as it was.
+            stream.setstate(std::ios_base::failbit);
             return stream;
         }
     } // namespace Client

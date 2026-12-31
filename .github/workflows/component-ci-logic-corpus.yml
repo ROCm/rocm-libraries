@@ -16,9 +16,12 @@ name: "Component CI: hipBLASLt Logic Corpus"
 #   build targets is otherwise checked by nothing before merge, and it cannot
 #   be strict without failing local builds over someone else's stale entry.
 #   Here it covers the architectures whose logic the change touched, or the
-#   whole corpus when a validator or the known-bugs list changed, or on a
-#   manual run. The whole corpus takes about 35 minutes on this runner, and
-#   the job about 45 with setup.
+#   whole corpus when a validator, the code it decides with, or the
+#   known-bugs list changed, or on a manual or daily run. The whole corpus
+#   takes about 35 minutes on this runner, and the job about 45 with setup.
+# - The daily run checks the whole corpus on develop. It catches a change to
+#   code that --check-all depends on further down than the trigger list in
+#   component_ci.py names, within a day rather than before merge.
 # - The few TensileLite unit tests that still read the corpus, selected by
 #   their @needs_logic_corpus marker, with the corpus required so a skip
 #   cannot pass for green. SolutionUID uniqueness is one of them.
@@ -27,6 +30,15 @@ name: "Component CI: hipBLASLt Logic Corpus"
 
 on:
   workflow_call:
+    inputs:
+      diff_base:
+        description: >-
+          The commit Configure CI diffed HEAD against (component_ci.py's
+          diff_base). Empty checks the whole corpus.
+        type: string
+        default: ""
+  schedule:
+    - cron: "30 8 * * *"
 
 permissions:
   contents: read
@@ -34,6 +46,8 @@ permissions:
 jobs:
   linux:
     name: Linux
+    # Forks get no daily run.
+    if: github.event_name != 'schedule' || github.repository == 'ROCm/rocm-libraries'
     runs-on: ubuntu-24.04
     # Leaves room over a whole-corpus run for runner variance and corpus growth.
     timeout-minutes: 90
@@ -46,15 +60,17 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          # HEAD is the merge commit, so HEAD^ is the base tip and the diff
-          # below is what this change did (as in component_ci.py).
+          # Enough for a pull request, whose diff base is HEAD^. A push's base
+          # can be older and is fetched below.
           fetch-depth: 2
           # The corpus under test, TensileLite itself, the check wrapper in
           # scripts/, and what the rocisa build reads outside tensilelite/ (the
           # root CMake modules, origami and stinkytofu). Parent-directory files
-          # such as tox.ini are included with them.
+          # such as tox.ini are included with them. .github/scripts lists the
+          # changed files.
           sparse-checkout: |
             .github/actions
+            .github/scripts
             cmake
             projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic
             projects/hipblaslt/scripts
@@ -83,12 +99,20 @@ jobs:
       - name: Install tox
         run: python -m pip install tox
 
-      # A manual run leaves the list unset, which checks the whole corpus.
+      # The same diff that selected this lane. With no base (a manual run, a
+      # new branch, a force push) the list stays unset, which checks the whole
+      # corpus.
       - name: List changed files
-        if: github.event_name != 'workflow_dispatch'
+        if: inputs.diff_base != ''
+        env:
+          DIFF_BASE: ${{ inputs.diff_base }}
+        # component_ci.py writes no list when it cannot fetch the base.
         run: |
-          git diff --name-only --no-renames HEAD^ HEAD > "${RUNNER_TEMP}/changed_files.txt"
-          echo "LOGIC_CORPUS_CHANGED_FILES=${RUNNER_TEMP}/changed_files.txt" >> "${GITHUB_ENV}"
+          python "${GITHUB_WORKSPACE}/.github/scripts/component_ci.py" \
+            --diff-base="${DIFF_BASE}" --changed-files="${RUNNER_TEMP}/changed_files.txt"
+          if [ -f "${RUNNER_TEMP}/changed_files.txt" ]; then
+            echo "LOGIC_CORPUS_CHANGED_FILES=${RUNNER_TEMP}/changed_files.txt" >> "${GITHUB_ENV}"
+          fi
 
       # PATH must include the ROCm toolchain: TensileLogic and the rocisa
       # build both look up amdclang++ there.

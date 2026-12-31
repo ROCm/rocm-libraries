@@ -37,7 +37,6 @@ _KNOBS = (
     ("lxs", dict(lds_swizzle=True), ("lxs",)),
     ("lxs_tk128", dict(lds_swizzle=True, tile_k=128), ("lxs",)),
     ("gfr", dict(group_fast_raster=True, groups=2), ("gfr",)),
-    ("gfr_ungrouped", dict(group_fast_raster=True), ("gfr",)),
     (
         "all",
         dict(
@@ -56,6 +55,7 @@ _P3D = ConvProblem(
     N=2, Hi=8, Wi=8, C=64, K=128, Y=3, X=3, pH=1, pW=1, Di=8, Z=3, sD=1, pD=1, dD=1
 )
 _PDW = ConvProblem(N=2, Hi=14, Wi=14, C=32, K=32, Y=3, X=3, pH=1, pW=1, groups=32)
+_PPATCH = ConvProblem(N=1, Hi=16, Wi=8, C=128, K=64, Y=2, X=1, sH=2, sW=1)
 
 # Specs both validators refuse: (label, spec overrides, arch, reason text).
 # Each case is refused by its own knob's check (the reason pins which), not by
@@ -85,6 +85,13 @@ _REFUSED = (
         ),
         _ARCH,
         "uniform_k_decode does not support group_merge",
+    ),
+    (
+        # patch has its own A/B addressing, which the uniform loop would bypass.
+        "ukd_patch",
+        dict(uniform_k_decode=True, patch=True, problem=_PPATCH),
+        _ARCH,
+        "uniform_k_decode does not support the patch GEMM",
     ),
     ("rtp2", dict(regt_prefetch=2), _ARCH, "regt_prefetch (fwd) must be 0 or 1"),
     (
@@ -117,6 +124,31 @@ _REFUSED = (
         _ARCH,
         "lds_swizzle needs tile_k in 16/32/64/128 (got 48)",
     ),
+    # The paths that would ignore the swizzle's XOR.
+    (
+        "lxs_async_dma",
+        dict(lds_swizzle=True, async_dma=True),
+        _ARCH,
+        "does not support async_dma",
+    ),
+    (
+        "lxs_wavelet",
+        dict(lds_swizzle=True, pipeline="wavelet"),
+        _ARCH,
+        "lds_swizzle is wired for the WMMA mem pipeline only",
+    ),
+    (
+        "lxs_mfma",
+        dict(lds_swizzle=True, wave_size=64, tile_k=64, warp_tile_k=32),
+        "gfx950",
+        "lds_swizzle is enabled only on the gfx12 RDNA targets",
+    ),
+    (
+        "lxs_unknown_arch",
+        dict(lds_swizzle=True),
+        "gfx9999",
+        "unknown gfx target",
+    ),
     (
         "gfr_wavelet",
         dict(group_fast_raster=True, pipeline="wavelet"),
@@ -124,8 +156,22 @@ _REFUSED = (
         "group_fast_raster does not support the wavelet pipeline",
     ),
     (
+        # No group axis to move: the binary would only swap grid axes and the
+        # dispatcher never serves it.
+        "gfr_ungrouped",
+        dict(group_fast_raster=True),
+        _ARCH,
+        "group_fast_raster serves grouped or group-merged problems only",
+    ),
+    (
         "gfr_split_k",
         dict(group_fast_raster=True, groups=2, split_k=2),
+        _ARCH,
+        "group_fast_raster does not support split-K",
+    ),
+    (
+        "gfr_split_k_cluster",
+        dict(group_fast_raster=True, groups=2, split_k=2, split_k_cluster=2),
         _ARCH,
         "group_fast_raster does not support split-K",
     ),

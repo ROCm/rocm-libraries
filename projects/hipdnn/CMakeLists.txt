@@ -62,9 +62,12 @@ else()
     message(STATUS "hipDNN: SDPA support disabled")
 endif()
 
-# Gates the generic kernel ingestor (RFC 0017: Universal Kernel Descriptors), set by
-# TheRock's THEROCK_FLAG_HIPDNN_ENABLE_KERNEL_INGESTOR.
-option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor (RFC 0017)" OFF)
+# Gates the generic kernel ingestor (RFC 0017: Universal Kernel Descriptors). ON by default
+# (ALMIOPEN-3077): hip-kernel-provider serves its HIP MLOps engines from it. Configure with
+# -DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF to build without it. TheRock's
+# THEROCK_FLAG_HIPDNN_ENABLE_KERNEL_INGESTOR can only turn the option ON, so with this
+# default it no longer changes a TheRock build.
+option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor (RFC 0017)" ON)
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     message(STATUS "hipDNN: kernel ingestor enabled")
     add_compile_definitions(HIPDNN_ENABLE_KERNEL_INGESTOR)
@@ -251,8 +254,16 @@ else()
     message(WARNING "Clang-Tidy is disabled - some build issues may be missed.")
 endif()
 
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE CACHE BOOL
-                                                 "Add paths to linker search and installed rpath"
+# Under TheRock, therock_global_post_subproject.cmake assigns $ORIGIN-relative INSTALL_RPATHs.
+# Disabling link-path appending avoids leaking absolute build-tree paths into shipped artifacts,
+# while standalone and superbuilds keep it ON to locate external ROCm runtime libraries.
+if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hipdnn_default_rpath_use_link_path FALSE)
+else()
+    set(_hipdnn_default_rpath_use_link_path TRUE)
+endif()
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ${_hipdnn_default_rpath_use_link_path}
+    CACHE BOOL "Add paths to linker search and installed rpath"
 )
 
 include(cmake/Dependencies.cmake)

@@ -26,6 +26,8 @@ from __future__ import annotations
 import importlib.util
 import unittest
 
+from rocke.tests.lanes import BUILD_VARIANT, skip_until_reason
+
 from kernels.common.conv_direct_fwd_gstream_wmma import (
     FwdGstreamWmmaSpec,
     build_fwd_gstream_wmma,
@@ -336,6 +338,14 @@ _REFUSED = (
         "k_fast is the RDNA raster",
     ),
     (
+        # k_fast puts the tile groups on grid Y: 65536 of 8x32 output pixels.
+        "smallc_k_fast_grid_y",
+        FwdSmallcWmmaSpec(problem=_p(N=65536, H=8, W=32, cpg=1, kpg=8), k_fast=True),
+        fwd_smallc_reason,
+        _ARCH,
+        "grid Y 65536 exceeds the hardware cap of 65535",
+    ),
+    (
         "smallk_three_stages",
         FwdSmallkWmmaSpec(problem=_p(H=32, W=40, cpg=64, kpg=4), stages=3),
         fwd_smallk_reason,
@@ -448,7 +458,12 @@ class TestRdnaAotGrid(unittest.TestCase):
                         self.assertNotEqual(knobs.get("stages"), 1, (variant, knobs))
 
 
-@unittest.skipUnless(_HAS_ENGINE, "rocke_library_engine extension not importable")
+@unittest.skipUnless(
+    _HAS_ENGINE,
+    skip_until_reason(
+        BUILD_VARIANT, reason="rocke_library_engine extension not importable"
+    ),
+)
 class TestRdnaCrossEngine(unittest.TestCase):
     """Both engines build the same register-staged kernels and refuse the same
     specs with the same reasons."""
@@ -526,6 +541,18 @@ class TestRdnaCrossEngine(unittest.TestCase):
         for label, spec, reason, arch, _text in _REFUSED:
             with self.subTest(case=label):
                 self._check_describe(spec, reason, arch)
+
+    def test_describe_agrees_on_the_k_fast_grid(self):
+        """k_fast moves the channel blocks to grid X, so more of them than the
+        grid Y cap are admitted; the default raster refuses them."""
+        kw = dict(problem=_p(N=1, H=4, W=4, cpg=1, kpg=16 * 65536), waves_k=1)
+        kf = FwdSmallcWmmaSpec(tiles_k=1, k_fast=True, **kw)
+        base = FwdSmallcWmmaSpec(tiles_k=1, **kw)
+        self.assertIsNone(fwd_smallc_reason(kf, _ARCH))
+        self.assertEqual(kf.grid(), (65536, 1, 1))
+        self.assertIn("grid Y 65536", fwd_smallc_reason(base, _ARCH))
+        for spec in (kf, base):
+            self._check_describe(spec, fwd_smallc_reason, _ARCH)
 
     def test_bodies_lower_identically(self):
         from rocke.core import backend as bk

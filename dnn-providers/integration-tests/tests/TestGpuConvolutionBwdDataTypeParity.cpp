@@ -1,0 +1,153 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#include <gtest/gtest.h>
+
+#include <set>
+#include <string>
+#include <vector>
+
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_test_sdk/utilities/ReferenceDataTypeRules.hpp>
+#include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+
+#include "ConvolutionBackwardTypedGraphTestUtils.hpp"
+#include "ReferenceDataTypeTestUtils.hpp"
+
+using namespace hipdnn_flatbuffers_sdk::data_objects;
+using namespace hipdnn_integration_tests::test_utils;
+using namespace hipdnn_integration_tests::test_utils::reference_types;
+using hipdnn_test_sdk::utilities::reference_rules::acceptsConvolutionBwd;
+
+// Both executors accept a convolution backward data graph exactly when the shared rule accepts
+// its data types, so neither can drift from the other or from the rule. A combination is (dy, w,
+// dx, compute).
+TEST(TestGpuConvolutionBwdDataTypeParity, BothExecutorsFollowRule)
+{
+    const auto accepted = expectExecutorsFollowRule(
+        {commonProbedTypes(), commonProbedTypes(), commonProbedTypes(), commonProbedTypes()},
+        [](const TypeCombo& combo) {
+            return createTypedConvBwdGraph(combo[0], combo[1], combo[2], combo[3]);
+        },
+        [](const TypeCombo& combo) {
+            return acceptsConvolutionBwd({combo[0], combo[1], combo[2], combo[3]});
+        });
+
+    // The probe reaches the accepted set, not only declines: five storage types in each of
+    // three roles (FLOAT, HALF, BFLOAT16 and two fp8 types) and four compute types.
+    EXPECT_EQ(accepted, 5U * 5U * 5U * 4U);
+}
+
+namespace
+{
+
+// One graph on both executors from the same random operands; dx must agree within the tolerance
+// for its type and compute type. A combination is (dy, w, dx, compute).
+void expectBwdExecutorsAgree(DataType dy, DataType w, DataType dx, DataType compute)
+{
+    SCOPED_TRACE(describe({dy, w, dx, compute}));
+    const auto graph = createTypedConvBwdGraph(dy, w, dx, compute);
+    const auto tolerance = convAgreementTolerance(dx, compute);
+    AgreementOptions options;
+    options.atol = tolerance.atol;
+    options.rtol = tolerance.rtol;
+    expectExecutorsAgree(graph, {ConvBwdTypedUids::DX}, options);
+}
+
+// One combination to compare on both executors, named by its types (dy, w, dx, compute).
+struct BwdAgreementCase
+{
+    const char* name;
+    DataType dy;
+    DataType w;
+    DataType dx;
+    DataType compute;
+};
+
+// A sample of the combinations the rule accepts, one HipRTC compile each: the CPU and GPU
+// references compute the same dx. The standard tier keeps the fewest that still cover every data
+// type (FLOAT, DOUBLE, HALF, BFLOAT16 and the four fp8 types, as storage or compute); the
+// comprehensive tier runs the rest.
+const std::vector<BwdAgreementCase> STANDARD_AGREEMENT_CASES = {
+    {"Float_Float_Float_Double",
+     DataType::FLOAT,
+     DataType::FLOAT,
+     DataType::FLOAT,
+     DataType::DOUBLE},
+    // HALF and BFLOAT16 compute accumulate in that type on both sides, as the node asks. The CPU
+    // used to accumulate these in FLOAT whatever the node said.
+    {"E5M2_E4M3Fnuz_BFloat16_BFloat16",
+     DataType::FP8_E5M2,
+     DataType::FP8_E4M3_FNUZ,
+     DataType::BFLOAT16,
+     DataType::BFLOAT16},
+    {"E4M3_E5M2_Half_Float",
+     DataType::FP8_E4M3,
+     DataType::FP8_E5M2,
+     DataType::HALF,
+     DataType::FLOAT},
+    {"Half_Half_E5M2Fnuz_Float",
+     DataType::HALF,
+     DataType::HALF,
+     DataType::FP8_E5M2_FNUZ,
+     DataType::FLOAT},
+};
+
+const std::vector<BwdAgreementCase> COMPREHENSIVE_AGREEMENT_CASES = {
+    {"Float_Float_Float_Float", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT},
+    {"Half_Half_Half_Float", DataType::HALF, DataType::HALF, DataType::HALF, DataType::FLOAT},
+    {"BFloat16_BFloat16_BFloat16_Float",
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::FLOAT},
+    {"Half_BFloat16_Float_Float",
+     DataType::HALF,
+     DataType::BFLOAT16,
+     DataType::FLOAT,
+     DataType::FLOAT},
+    {"Half_Half_Half_Half", DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF},
+    {"BFloat16_BFloat16_BFloat16_BFloat16",
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::BFLOAT16},
+    {"E4M3Fnuz_E5M2Fnuz_Float_Float",
+     DataType::FP8_E4M3_FNUZ,
+     DataType::FP8_E5M2_FNUZ,
+     DataType::FLOAT,
+     DataType::FLOAT},
+    {"Float_Float_E4M3_Float",
+     DataType::FLOAT,
+     DataType::FLOAT,
+     DataType::FP8_E4M3,
+     DataType::FLOAT},
+};
+
+std::string agreementCaseName(const testing::TestParamInfo<BwdAgreementCase>& info)
+{
+    return info.param.name;
+}
+
+} // namespace
+
+class TestGpuConvolutionBwdDataTypeAgreementDevice : public testing::TestWithParam<BwdAgreementCase>
+{
+};
+
+TEST_P(TestGpuConvolutionBwdDataTypeAgreementDevice, ExecutorsAgree)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto& param = GetParam();
+    expectBwdExecutorsAgree(param.dy, param.w, param.dx, param.compute);
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuConvolutionBwdDataTypeAgreementDevice,
+                         testing::ValuesIn(STANDARD_AGREEMENT_CASES),
+                         agreementCaseName);
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuConvolutionBwdDataTypeAgreementDevice,
+                         testing::ValuesIn(COMPREHENSIVE_AGREEMENT_CASES),
+                         agreementCaseName);

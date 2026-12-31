@@ -27,7 +27,7 @@ describes the files, the directories the generator rewrites and the claim rule.
 | Axes, legality, shape catalog, ceilings, activations, value domains, trimmed products (`TRIMS`) | `reference-data-scripts/conv_fwd_plan.py` |
 | R set: corpus pick, selection rule, provenance | `reference-data-scripts/conv_fwd_corpus.json` |
 | Level rules, graph templates, sweep writer, purpose tags, trims | `reference-data-scripts/generate_conv_fwd_bundles.py` |
-| Bundles | `integration-test-bundles/<level>/ConvolutionFwd/Default` and `ConvolutionFwdPointwise/Default` and `Variant2` in every level; `Variant3` in quick, PR and nightly; `Variant4` to `Variant6` in quick and PR |
+| Bundles | `integration-test-bundles/<level>/ConvolutionFwd/Default` and `ConvolutionFwdPointwise/Default`, `Variant2` and `Variant5` in every level; `Variant3` in quick, PR and nightly; `Variant4` and `Variant6` in quick and PR; `Variant7` in PR |
 
 Every sweep case records the plan items it implements (`metadata.plan_items`),
 its `purpose` (§4.2) and its size class. That is the traceability in both
@@ -151,6 +151,7 @@ or materialised. The topologies are the bundle directories:
 | `add_relu` | `Variant4` | conv → add(residual) → relu |
 | `bias_add_relu` | `Variant5` | conv → bias add → add(residual) → relu |
 | `act_add` | `Variant6` | conv → relu → add(residual) (activation before the add) |
+| `scaled_res_add_bias_relu` | `Variant7` | conv → mul(res, alpha2) → add → add(bias) → relu |
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
@@ -158,7 +159,7 @@ or materialised. The topologies are the bundle directories:
 | F26 | Activation | `relu_fwd`: plain, lower clip, upper clip (ReLU6), clamp (lower and upper), leaky (`relu_lower_clip_slope`). Also `sigmoid_fwd`, `tanh_fwd`, `elu_fwd` (α = 1), `gelu_fwd`, `gelu_approx_tanh_fwd`, `swish_fwd` (β = 1), `softplus_fwd` (β = 1), `identity` | ready | Q |
 | F27 | Scale | multiply by a scalar (compile-time constant 0.5 and runtime pass-by-value); per-channel scale (folded batch norm) | ready | PR |
 | F28 | Residual add | add a second full-size tensor (ResNet shortcut) | ready | Q |
-| F29 | Chains | the six topologies above | ready | Q |
+| F29 | Chains | the seven topologies above | ready | Q |
 | F30 | Outputs | conv y virtual vs materialised as a second output | ready | PR |
 | F31 | Fused intermediate type | virtual conv y in fp32 vs in the io type | ready | PR |
 
@@ -219,12 +220,13 @@ The sweep draws its shapes from six sets:
 A feature that only ever runs at toy size misses the bugs that appear when the
 engine switches to a different solver or tiling at realistic channel counts and
 spatial sizes. Each level therefore raises the size ceiling: PR retests every
-feature small, nightly retests it at medium size, and full adds stress.
+feature small, nightly retests it at medium size, and full adds stress (X4 fp16 runs at PR: its
+output varies from run to run and only the dynamic tolerance grades it).
 
 | Level | Per-case ceiling (fp32) | Shape sets of the level's own cases |
 |---|---|---|
 | quick | ≤ 20 MFLOP, ≤ 1 MB | S; 3D at 16×8×4, 16×8×8, 8×8×4 and 8×4×4 |
-| PR | ≤ 200 MFLOP, ≤ 16 MB | S, H, R, plus three M cases (M2, M9, M11); M2 and M9 exceed the ceiling by design |
+| PR | ≤ 200 MFLOP, ≤ 16 MB | S, H, R, plus three M cases (M2, M9, M11) and the two X4 fp16 cases; M2 and M9 exceed the ceiling by design, X4 exceeds the FLOP ceiling (0.46 GFLOP) |
 | nightly | ≤ 8 GFLOP, ≤ 64 MB | S, L, M, R, H, A |
 | full | none | S, L, R, X |
 
@@ -502,13 +504,13 @@ that holds its graph; the levels cascade.
 | F13 `conv_mode` | S3 | 1 per rank | × core (rank × layout × dtype) | — (T11) |
 | F15–F16 layout, strides | — | 1 case each | rank × dtype, 2 mixes and 3 stride kinds; E1–E14 × every core dtype (§3.6) | paired with every S shape |
 | F19–F20 types | fp8 e4m3, double | each extra type and mixed pair once | × rank × layout | F20 paired with every S shape; F19 — (T11) |
-| F21 values | uniform | + zero, const, large | + tiny, × rank × dtype; A1, A2 (long accumulation) | × core; paired with every S shape; X4 |
+| F21 values | uniform | + zero, const, large | + tiny, × rank × dtype; A1, A2 (long accumulation) | × core; paired with every S shape; X4 fp32 and bf16 |
 | F35 | — | 1 case | × rank × dtype | — (T11) |
 | H hazards | — | each H once (2D) | each H × every pair (2D); 1D, 3D × 2 pairs (H15–H18: batch 1, 32, 64 and C 4) | — |
 | Model (M) | — | M2, M9, M11 | M1–M12 × every pair of its rank | — |
 | Corpus (R) | — | 30 graphs (one per signature that fits) | 60 graphs (realistic size, every model) | 47 graphs (production size) |
-| Stress | — | — | — | X1–X4 (X3 fp16 and bf16) |
-| Fusion core (6 topologies × 18) | 1 per cell; ReLU family rotated; core matrix: `act` and `bias_act` with plain `relu` on S3 × every 2-D and 3-D layout × dtype cell; sigmoid on `act` (S3, 2-D, fp16 channels-first, the form MIOpen executes) | `act`, `bias_act`: 2× core; the others 1×; all 13 activations over the cells | `act` and `bias_act`: every S shape × every pair, activation rotated; the other four topologies: from quick and PR (T9) | `act`: the executed activations × core and × every S and L shape (T8); `bias_act`: activation × core; the other four topologies: from quick and PR (T9) |
+| Stress | — | X4 fp16 (channels-first and channels-last) | — | X1, X2, X4 fp32 and bf16; X3 fp16 and bf16 |
+| Fusion core (7 topologies) | 6 topologies × 18 (1 per cell; ReLU family rotated); core matrix: `act` and `bias_act` with plain `relu` on S3 × every 2-D and 3-D layout × dtype cell; sigmoid on `act` (S3, 2-D, fp16 channels-first, the form MIOpen executes) | `act`, `bias_act`: 2× core; `scale_bias_act`, `add_relu`, `bias_add_relu`, `act_add`: 1× (all 13 activations over the cells); `scaled_res_add_bias_relu`: 12 cases (S3 × 2-D/3-D `cl` × fp32/fp16/bf16 × `alpha2` ∈ {0.5, 2.0}) | `act` and `bias_act`: every S shape × every pair, activation rotated; `bias_add_relu`: 13 cases; the other three topologies: from quick and PR (T9) | `act`: the executed activations × core and × every S and L shape (T8); `bias_act`: activation × core; `bias_add_relu`: every S shape once; the other three topologies: from quick and PR (T9) |
 | F26 zero lower clip, zero slope | — | `relu_clip0` and `relu_slope0` × `act`, `bias_act` × S2 2-D × (channels-first, fp32 and fp16) | — | — |
 | Fusion features F25–F31 | — | each variant once | each variant × rank (`bias_act`, `scale_bias_act`, `act`) | — |
 | Fusion at size | — | — | every L shape once per `act` and `bias_act`; M2, M3, M6, M9 × every pair | — |
@@ -518,14 +520,14 @@ Cases generated (own level / cumulative):
 
 | Level | Plain conv | Fused | Own | Cumulative | Claim | Probe | Regression |
 |---|---|---|---|---|---|---|---|
-| quick | 40 | 133 | **173** | 173 | 83 | 90 | 0 |
-| PR | 193 | 172 | **365** | 538 | 179 | 186 | 0 |
-| nightly | 1,376 | 1,020 | **2,396** | 2,934 | 1,260 | 1,134 | 2 |
-| full | 965 | 909 | **1,874** | 4,808 | 1,254 | 620 | 0 |
+| quick | 40 | 133 | **173** | 173 | 101 | 72 | 0 |
+| PR | 195 | 184 | **379** | 552 | 208 | 171 | 0 |
+| nightly | 1,376 | 1,033 | **2,409** | 2,961 | 1,272 | 1,135 | 2 |
+| full | 963 | 973 | **1,936** | 4,897 | 1,314 | 622 | 0 |
 
-By size class: quick S 173. PR S 314, H 18, M 3, R 30. Nightly S 1,613, L 385,
-M 122, H 162, A 12, E 42, R 60. Full S 976, L 831, R 47, X 20. 552 distinct conv
-geometries in all. The trims T8, T9, T11 and T12 (§4.3) remove 3,798 of the
+By size class: quick S 173. PR S 326, H 18, M 3, R 30, X 2. Nightly S 1,626, L 385,
+M 122, H 162, A 12, E 42, R 60. Full S 1,040, L 831, R 47, X 18. 552 distinct conv
+geometries in all. The trims T8, T9, T11 and T12 (§4.3) remove 3,721 of the
 generated synthetic cases, 879 duplicate graphs are merged into the case that
 holds the same graph, and the R set adds 137. Counts are those of the generator;
 `generate_conv_fwd_bundles.py --report` prints them again, with the trimmed and
@@ -546,14 +548,14 @@ writes the reasons into `metadata.notes`:
 
 | Probe class | Items |
 |---|---|
-| Unsupported feature | F13 `CONVOLUTION`; F11 asymmetric padding; F19 fp8, int8, double; F1 4D spatial; F26 non-ReLU activation except `sigmoid` and `tanh` in `act`; F26 ReLU with a nonzero lower clip or a slope (`relu_lo`, `relu_leaky`); F27–F29 scale, residual and chains beyond conv → bias → activation |
+| Unsupported feature | F13 `CONVOLUTION`; F11 asymmetric padding; F19 fp8, int8, double; F1 4D spatial; F26 non-ReLU activation except `sigmoid` and `tanh` in `act`; F26 ReLU with a nonzero lower clip or a slope (`relu_lo`, `relu_leaky`); F27–F29 unexecuted topologies (`scale_bias_act`, `add_relu`, `act_add`) |
 | Awkward combination | F15 mixed layouts; F16 non-packed strides; F20 mixed precision and compute type; F25 bias variants; F30 materialised conv output; F31 io-type intermediate; F35 override shape |
 | Value domain | F21 zero, const, large, tiny |
 | Hazard | every H shape; X3 (F18) |
 
 Everything else is a `claim`: ranks 1–3, both layouts, fp32, fp16 and bf16, the
 S, L, M, R and A shapes, per-channel bias, plain ReLU, ReLU6, clamp, zero lower
-clip and zero slope, `sigmoid` and `tanh` in `act`, and X1, X2, X4.
+clip and zero slope, `sigmoid` and `tanh` in `act`, `bias_add_relu`, `scaled_res_add_bias_relu`, and X1, X2, X4.
 When an engine adds a probe feature, the run reports `unclaimed_support`; the
 plan then moves those cases to `claim` and the generator is edited, not the
 bundles.
@@ -589,7 +591,7 @@ decision, not an omission: a reviewer can see what was traded and why.
 | T6 | Hazard shapes × every layout and dtype in 1D and 3D | ~500 | Hazards act on C, K, N, G and spatial extent. The layout and dtype multiply compile work, not hazard coverage. | 2D × every pair; 1D and 3D × two pairs (nightly). | A hazard is found that depends on rank. |
 | T7 | Any 3-way product beyond activation × layout × dtype | not counted | Pairwise coverage catches the large majority of interaction faults at a fraction of the cases. | Pairwise (§4 rules). | A 3-way fault is found. Add that triple, not the whole product. |
 | T8 | Activation × every S and L shape on `act` in full, for the activations no engine executes: ReLU lower clip, leaky ReLU, elu, gelu, gelu-tanh, swish, softplus, identity | 1,776 | No engine executed one of these graphs on gfx942 or gfx90a (§4.5), so each case repeats the same decline. | Each activation keeps all 18 core cells on `act` and on `bias_act`, and about 70 cases over about 65 distinct tensor shapes in quick, PR and nightly. | An engine executes the activation: add it to `EXECUTED_ACTS` in `conv_fwd_plan.py`, which restores its full product. |
-| T9 | Plain repeats of `scale_bias_act`, `add_relu`, `bias_add_relu` and `act_add` in nightly and full | 476 | No engine executed a graph of these topologies on gfx942 or gfx90a (§4.5) except fp32 `add_relu`, which MIOpen accepts and computes wrongly (ALMIOPEN-3009); the quick and PR cases reach that defect too. | Each topology's 18 core cells in quick and PR (run by every level through the cascade); the F27 scale variants. | An engine executes the topology: remove it from `UNEXECUTED_TOPOLOGIES`. |
+| T9 | Plain repeats of `scale_bias_act`, `add_relu` and `act_add` in nightly and full | 352 | No engine executed a graph of these three topologies on gfx942 or gfx90a (§4.5) except fp32 `add_relu`, which MIOpen accepts and computes wrongly (ALMIOPEN-3009); the quick and PR cases reach that defect too. | Each topology's 18 core cells in quick and PR (run by every level through the cascade); the F27 scale variants. | An engine executes the topology: remove it from `UNEXECUTED_TOPOLOGIES`. |
 | T11 | F13 `CONVOLUTION`, F19 extra types and F35 override shape, each paired with every S shape in full | 198 | No engine executes these features, and no reference can judge F13 or F19 (§6); each pairing repeats one decline. | Each feature × core in nightly (F13 18 cases, F19 36, F35 9). | An engine claims the feature; for F13 and F19 the reference fixes of §6 must land too. |
 | T12 | The geometry classes S24–S46 (and L24–L46) crossed with the fused topologies or with the feature probes, in nightly and full | 1,348 | They are geometry classes: they select solver paths of the convolution itself. An epilogue is element-wise (T1) and a layout or type feature is per tensor (T2, T4), so neither depends on which geometry class runs underneath. | Each class in plain conv in every level from PR up, over every layout × dtype pair in nightly and at medium size (L) in nightly and full; the fused topologies and features keep their cover on S1–S23. | A defect is found whose trigger needs one of these classes together with a fusion or a feature, or an engine picks fused kernels by geometry class. |
 
@@ -659,11 +661,13 @@ gfx942 the `act` topology executed only ReLU, ReLU6, clamp, sigmoid and tanh;
 `bias_act` executed only in fp32, because the generator typed the bias node
 `float` while the bias tensor had the io type and MIOpen requires the two to
 match (the generator now types the bias node by its bias tensor);
-`scale_bias_act`, `bias_add_relu` and `act_add` never executed. gfx90a declined
-every fused graph. On both architectures F13, F19 and F35 never executed.
+`scale_bias_act`, `bias_add_relu` and `act_add` never executed in that baseline run. gfx90a declined
+every fused graph. On both architectures F13, F19 and F35 never executed. (`MIOPEN_ENGINE` now
+executes `bias_add_relu` and `scaled_res_add_bias_relu`, so both are removed from `UNEXECUTED_TOPOLOGIES` / `T9`.)
 
 **The current set.** All 4,766 cases at `e84e21ad0f`, serial, with the MIOpen
-plugin:
+plugin and the engine TOML of that commit, which still graded float forward (three fixed
+classes, 592 distinct float cases) and X4 fp16 with overrides:
 
 | Architecture | OK | Skipped | Failed | Crashed | Wall time |
 |---|---|---|---|---|---|
@@ -677,9 +681,15 @@ ones. The skips cover three fp16 F25 bias variants MIOpen accepts: full-size and
 scalar biases are read as per-channel (ALMIOPEN-3009 / 3014), and a bias as the
 add's first operand runs but no reference implements that order (ALMIOPEN-3227).
 X4 fp16 (accumulation length 18,432) varies run to run by up to 0.17 against the
-GPU reference, so it has an interim fp16 class at atol 0.2 until the dynamic
-tolerance of ALMIOPEN-3187. No claim case fails on either architecture. Claims are
-harvested from these runs: 2,448 on gfx942 and 1,698 on gfx90a.
+GPU reference; the dynamic fp16 tolerance (MIOpen's `lambda` of 12) covers it, so it has no
+override, and its two cases (channels-first and channels-last) run at the PR level. No claim case
+failed in these runs on either architecture. Claims are harvested from these runs: 2,448 on
+gfx942 and 1,698 on gfx90a.
+
+The overrides are removed. At `4eb07180` the MIOpen conv bundle tiers pass without them on gfx942
+(MI308X): quick 329 of 1,087, standard 1,251 of 5,708, comprehensive 3,270 of 10,806 and the full
+conv tier without X3 and F20 1,309 of 1,925, 0 failed; on gfx90a (MI250) the full conv tier without
+X3 and F20 passes 832 of 1,925, 0 failed.
 
 ---
 
@@ -754,7 +764,7 @@ live sweep case, so no level that runs without `dvc pull` will lose coverage.
 | Item | Rule |
 |---|---|
 | Verification | `auto`: golden → GPU reference → CPU reference. See [Verification modes](../running-tests.md#verification-modes). |
-| Tolerance | `hipdnn_test_sdk/utilities/TestTolerances.hpp` `conv::getToleranceFwd`. The maximum across graph nodes is used as atol and as rtol. Overrides go in the engine TOML. The fp32 default (1e-5, 1e-5) is below the numerical floor of a long reduction: the absolute error between two correct fp32 implementations grows with the accumulation length A = C/G × filter volume (observed on gfx942: 5e-5 at A ≤ 1,152; 1.9e-4 at A ≈ 4,600; 8e-3 at A ≈ 440,000). Every engine that runs L, M, H, A and X shapes in fp32 needs a tolerance class per A. Calibrate it from observed error; never loosen it to make a case pass. The MIOpen engine TOML carries such fp32 classes; they stay until the dynamic tolerance of #15481 merges, and are removed then. |
+| Tolerance | Fp32, fp16 and bf16 outputs take the convolution dynamic tolerance (see [tolerances.md](../tolerances.md)), which sizes the band from the accumulation length A = C/G × filter volume and the data. An output the model does not describe (both operands filled with one constant, such as the 12 float F21const cases; a pointwise mode with no known slope; the other exits listed in tolerances.md) takes `hipdnn_test_sdk/utilities/TestTolerances.hpp` `conv::getToleranceFwd`, whose maximum across graph nodes is used as atol and as rtol. Overrides go in the engine TOML. A fixed fp32 band (1e-5, 1e-5) is below the numerical floor of a long reduction: the absolute error between two correct fp32 implementations grows with A (observed on gfx942: 5e-5 at A ≤ 1,152; 1.9e-4 at A ≈ 4,600; 8e-3 at A ≈ 440,000). That is why the dynamic tolerance grades fp32 forward and the MIOpen engine TOML no longer carries fp32 classes per A. |
 | Support claims | Enforced. See [support-claim-enforcement.md](../support-claim-enforcement.md). The sidecars hold `claim` and `regression` cases; the harvest that keeps probes out is outside the repository (§4.2). |
 
 These features need reference or harness work before their cases can be judged

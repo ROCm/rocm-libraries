@@ -71,21 +71,26 @@
 #  49  fp16, 3x3 s2, phase_split + row_ring, 2x5 waves, tile_w 40, 3 stages,
 #      prefetch + iterative-ilp
 #  50  bf16, 3x3 s2, row_ring, four images of 8-wide tiles, 3 stages
+#  pingpong + ring (stride 1):
+#  51  bf16, pingpong + row_ring, 2x4 waves, 4x4 tiles, tile_w 16, 2 stages
+#  52  fp16, pingpong + tap_ring, 2x4 waves, 4x4 tiles, tile_w 32, 2 stages
+#  53  bf16, pingpong + row_ring, pp_group 2, iterative-ilp
+#  54  bf16, stride 2, phase_split + pingpong + row_ring, iterative-ilp
 #  register-staged path (gfx1201: no TDM, 16x16x16 WMMA, ck 16):
-#  51  bf16, 1x8 waves of 4x4 tiles, one LDS slot
-#  52  fp16, 1x8 waves of 2x4 tiles, two LDS slots
-#  53  bf16, four images of 8-wide tiles, two slots
-#  54  bf16, pack_groups 8 (groups 8, cpg = kpg = 4), ck 32, one slot
-#  55  fp16, 1x11 dilation 5 on a 1-D signal (column PAD 25), one output
+#  55  bf16, 1x8 waves of 4x4 tiles, one LDS slot
+#  56  fp16, 1x8 waves of 2x4 tiles, two LDS slots
+#  57  bf16, four images of 8-wide tiles, two slots
+#  58  bf16, pack_groups 8 (groups 8, cpg = kpg = 4), ck 32, one slot
+#  59  fp16, 1x11 dilation 5 on a 1-D signal (column PAD 25), one output
 #      row per block (tile_w 256)
-#  56  bf16, stride 2, 1x8 waves of 4x2 tiles, one slot
-#  57  fp16, 1x7 waves of 4x2 tiles, tile_w 28, prefetch + iterative-ilp
-#  58  bf16, dilation 1x2 (PAD 2), two slots
+#  60  bf16, stride 2, 1x8 waves of 4x2 tiles, one slot
+#  61  fp16, 1x7 waves of 4x2 tiles, tile_w 28, prefetch + iterative-ilp
+#  62  bf16, dilation 1x2 (PAD 2), two slots
 #  rejected by both engines:
-#  59  gfx1201, 3 stages
-#  60  gfx1201, split_barrier
-#  61  gfx1100 (no TDM and no register-staged layout)
-#  62  gfx1250, ck 16
+#  63  gfx1201, 3 stages
+#  64  gfx1201, split_barrier
+#  65  gfx1100 (no TDM and no register-staged layout)
+#  66  gfx1250, ck 16
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_wmma import (
     DirectFwdWmmaSpec,
@@ -481,10 +486,88 @@ def _spec(idx: int):
             ),
             "gfx1250",
         ),
-        51: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 1)), "gfx1201"),
-        52: (S(problem=_p(dtype="fp16"), **_k(1, 8, 2, 4, 16, 1, 16, 2)), "gfx1201"),
-        53: (S(problem=_p(), **_k(1, 8, 2, 2, 8, 4, 16, 2)), "gfx1201"),
+        51: (
+            S(
+                problem=_p(),
+                **_k(
+                    2,
+                    4,
+                    4,
+                    4,
+                    16,
+                    1,
+                    32,
+                    2,
+                    pingpong=True,
+                    row_ring=True,
+                    sched="iterative-ilp",
+                ),
+            ),
+            "gfx1250",
+        ),
+        52: (
+            S(
+                problem=_p(dtype="fp16"),
+                **_k(
+                    2,
+                    4,
+                    4,
+                    4,
+                    32,
+                    1,
+                    64,
+                    2,
+                    pingpong=True,
+                    tap_ring=True,
+                    sched="iterative-ilp",
+                ),
+            ),
+            "gfx1250",
+        ),
+        53: (
+            S(
+                problem=_p(),
+                **_k(
+                    2,
+                    4,
+                    4,
+                    4,
+                    16,
+                    1,
+                    32,
+                    2,
+                    pingpong=True,
+                    row_ring=True,
+                    pp_group=2,
+                    sched="iterative-ilp",
+                ),
+            ),
+            "gfx1250",
+        ),
         54: (
+            S(
+                problem=_p(stride=2),
+                **_k(
+                    2,
+                    4,
+                    4,
+                    4,
+                    16,
+                    1,
+                    32,
+                    2,
+                    phase_split=True,
+                    pingpong=True,
+                    row_ring=True,
+                    sched="iterative-ilp",
+                ),
+            ),
+            "gfx1250",
+        ),
+        55: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 1)), "gfx1201"),
+        56: (S(problem=_p(dtype="fp16"), **_k(1, 8, 2, 4, 16, 1, 16, 2)), "gfx1201"),
+        57: (S(problem=_p(), **_k(1, 8, 2, 2, 8, 4, 16, 2)), "gfx1201"),
+        58: (
             S(
                 problem=_p(groups=8, cpg=4, kpg=4),
                 **_k(1, 8, 2, 2, 16, 2, 32, 1),
@@ -492,29 +575,29 @@ def _spec(idx: int):
             ),
             "gfx1201",
         ),
-        55: (
+        59: (
             S(
                 problem=_p1d(11, 5, 25, dtype="fp16"),
                 **_k(1, 4, 2, 4, 256, 1, 16, 2),
             ),
             "gfx1201",
         ),
-        56: (S(problem=_p(stride=2), **_k(1, 8, 4, 2, 16, 1, 16, 1)), "gfx1201"),
-        57: (
+        60: (S(problem=_p(stride=2), **_k(1, 8, 4, 2, 16, 1, 16, 1)), "gfx1201"),
+        61: (
             S(problem=_p(dtype="fp16"), **_k(1, 7, 4, 2, 28, 1, 16, 1), **PF),
             "gfx1201",
         ),
-        58: (
+        62: (
             S(problem=_p(PAD=2, dil_w=2), **_k(1, 8, 2, 4, 16, 1, 16, 2)),
             "gfx1201",
         ),
-        59: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 3)), "gfx1201"),
-        60: (
+        63: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 3)), "gfx1201"),
+        64: (
             S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 2), split_barrier=True),
             "gfx1201",
         ),
-        61: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 2)), "gfx1100"),
-        62: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 2)), "gfx1250"),
+        65: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 2)), "gfx1100"),
+        66: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 2)), "gfx1250"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

@@ -1,0 +1,20 @@
+{
+  "claims": {
+    "MIOPEN_ENGINE": [
+      {
+        "cases": [
+          "1_16_4_4_fp16_nchw_abs",
+          "1_16_4_4_fp16_nchw_identity",
+          "1_16_4_4_fp32_nchw_abs",
+          "1_16_4_4_fp32_nchw_identity"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
+  "version": 1
+}

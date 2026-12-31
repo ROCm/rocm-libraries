@@ -238,13 +238,15 @@ def build_fmha_bwd_dkdv_f32_gfx950_module_primary(meta, knobs, runtime_axes=()):
     def exchange(ops, L, S, Pd):
         return (S, Pd) if PW else layer.exchange(ops, L, S, Pd)
 
-    def tile_cut(kv0, k_len, q_len, window_left, window_right):
+    def tile_cut(kv0, k_len, q_len, window_left, window_right, varlen_bits=0):
         """(first q tile, q tile count, `-right` bound, left bound) of the workgroup's KV rows. A (q, kv) element is live iff `kv - right <= q <= kv + left`
         (the sentinels resolve against this sequence's lengths); the tile range is the 16-bit family's cut with the axes swapped (a KV block's q range).
         """
         if not CAUSAL:
             return None, (q_len + fx.Int32(BQ - 1)) // fx.Int32(BQ), None, None
-        left, right = fmha.resolve_window(window_left, window_right, q_len, k_len)
+        left, right = fmha.resolve_window(
+            window_left, window_right, q_len, k_len, varlen_bits
+        )
         reg = fmha.decompose_causal_regions(
             kv0, k_len, q_len, right, left, BLOCK_KV, BQ, fx.Boolean(True)
         )
@@ -453,7 +455,9 @@ def build_fmha_bwd_dkdv_f32_gfx950_module_primary(meta, knobs, runtime_axes=()):
         kv_col = kv_row0 + L.m if (CAUSAL or DROPOUT or BIAS) else None
         kv_col_in = fx.min(kv_col, k_last) if BIAS else None
         # a workgroup whose KV block starts past this sequence runs no tile (uniform) and stores nothing
-        t0, n_tiles, lo, left = tile_cut(kv0, k_len, q_len, window_left, window_right)
+        t0, n_tiles, lo, left = tile_cut(
+            kv0, k_len, q_len, window_left, window_right, varlen_bits
+        )
         ntile = fx.Index((kv0 < k_len).select(n_tiles, I32(0)))
         rng = Philox.for_arch("gfx950") if DROPOUT else None
         seed = fmha.philox_seed_value(philox_seed_ptr) if DROPOUT else None

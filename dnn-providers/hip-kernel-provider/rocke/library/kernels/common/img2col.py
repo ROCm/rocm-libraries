@@ -23,7 +23,9 @@ What we cover today:
 * Dtype ``f16`` (matches the upstream CK Tile example, which only
   instantiates ``half_t``).
 * 2D spatial conv (``NHWC + KRSC``, single group ``G == 1``). 1D / 3D
-  / multi-group is a v2 extension.
+  / multi-group is a v2 extension; :func:`is_valid_spec` refuses 3-D and
+  grouped problems as ``NOT_YET_IMPLEMENTED:`` (an emitter shortcut, not a
+  hardware limit).
 * Padding ``pH`` / ``pW`` and dilation ``dH`` / ``dW`` from
   :class:`ConvProblem`.
 
@@ -57,6 +59,7 @@ from rocke.helpers.tensor_view import (
 )
 from rocke.helpers.transforms import TensorDescriptor, unmerge_magic
 from kernels.common.conv_implicit_gemm import ConvProblem, make_a_descriptor
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
 
 
 DType = Literal["f16"]
@@ -129,6 +132,19 @@ def is_valid_spec(spec: Img2ColSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     wave_size = target.wave_size
     if spec.dtype != "f16":
         return False, f"unsupported dtype {spec.dtype!r} (only f16 in v1)"
+    # Grouped and 3-D problems are shortcuts of this v1 emitter, not hardware
+    # limits, hence the NOT_YET_IMPLEMENTED marker.
+    if spec.problem.groups != 1:
+        groups = spec.problem.groups
+        return False, (
+            f"NOT_YET_IMPLEMENTED: groups {groups} unsupported (img2col covers "
+            "single-group convolution only)"
+        )
+    if spec.problem.is_3d:
+        return False, (
+            f"NOT_YET_IMPLEMENTED: img2col failed - is_3d={spec.problem.is_3d}, "
+            "expected a 2-D problem (img2col covers 2-D convolution only)"
+        )
     if spec.vec_k not in (1, 2, 4, 8):
         return False, f"vec_k must be one of {{1, 2, 4, 8}} (got {spec.vec_k})"
     if spec.block_tile_k % spec.vec_k != 0:
@@ -357,9 +373,6 @@ def img2col_grid(spec: Img2ColSpec) -> Tuple[int, int, int]:
     )
 
 
-_HIP_GRID_AXIS_CAP = 65535
-
-
 def img2col_block_tile_m_for_M(M: int, *, default: int = 8) -> int:
     """Pick a ``block_tile_m`` that keeps ``grid_y`` under the HIP cap (P85).
 
@@ -374,7 +387,7 @@ def img2col_block_tile_m_for_M(M: int, *, default: int = 8) -> int:
     ``TransformConvFwdToGemm::GetSplitImageInfo`` autotune table.
     """
     for cand in (default, 16, 32, 64, 128, 256):
-        if (M + cand - 1) // cand <= _HIP_GRID_AXIS_CAP:
+        if (M + cand - 1) // cand <= HIP_GRID_YZ_MAX:
             return cand
     return 256
 

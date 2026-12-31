@@ -9,17 +9,18 @@
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceBatchnorm.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/BatchnormRules.hpp>
 #include <optional>
 #include <variant>
 
 namespace hipdnn_test_sdk::detail
 {
 
-template <typename MeanVarianceDataType>
 struct BatchnormTrainParams
 {
     BatchnormTrainParams() = default;
@@ -42,7 +43,9 @@ struct BatchnormTrainParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* nextRunningMeanAttributes
         = nullptr,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* nextRunningVarianceAttributes
-        = nullptr)
+        = nullptr,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : xTensor(unpackTensorAttributes(xAttributes))
         , scaleTensor(unpackTensorAttributes(scaleAttributes))
         , biasTensor(unpackTensorAttributes(biasAttributes))
@@ -73,6 +76,7 @@ struct BatchnormTrainParams
               nextRunningVarianceAttributes != nullptr
                   ? std::make_optional(unpackTensorAttributes(*nextRunningVarianceAttributes))
                   : std::nullopt)
+        , computeType(computeDataType)
     {
     }
 
@@ -90,17 +94,17 @@ struct BatchnormTrainParams
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> nextRunningMeanTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>
         nextRunningVarianceTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename XDataType,
-          typename ScaleBiasDataType,
-          typename MeanVarianceDataType,
-          typename OutputDataType,
-          typename ComputeDataType>
+// The tensor data types are read at run time: every operand is loaded into a compute-type copy,
+// the training runs on those in the node's compute type, and each output is stored back in its
+// own type.
 class BatchnormTrainPlan : public IGraphNodePlanExecutor
 {
 public:
-    BatchnormTrainPlan(BatchnormTrainParams<MeanVarianceDataType>&& params)
+    explicit BatchnormTrainPlan(BatchnormTrainParams&& params)
         : _params(std::move(params))
     {
     }
@@ -129,56 +133,10 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        auto shallowXTensor
-            = createShallowTensor<XDataType>(_params.xTensor, variantPack.at(_params.xTensor.uid));
-        auto shallowScaleTensor = createShallowTensor<ScaleBiasDataType>(
-            _params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
-        auto shallowBiasTensor = createShallowTensor<ScaleBiasDataType>(
-            _params.biasTensor, variantPack.at(_params.biasTensor.uid));
-        auto shallowYTensor = createShallowTensor<OutputDataType>(
-            _params.yTensor, variantPack.at(_params.yTensor.uid));
-
         // Extract epsilon from pass-by-value tensor (cast to double)
         const double epsilon
             = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
                 _params.epsilonTensor, variantPack, "Epsilon");
-
-        // Optional batch statistics tensors
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>> mean;
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>> invVariance;
-        hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* meanPtr = nullptr;
-        hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* invVariancePtr = nullptr;
-
-        if(_params.meanTensor.has_value())
-        {
-            mean = createShallowTensor<MeanVarianceDataType>(
-                _params.meanTensor.value(), variantPack.at(_params.meanTensor.value().uid));
-            meanPtr = mean.get();
-        }
-
-        if(_params.invVarianceTensor.has_value())
-        {
-            invVariance = createShallowTensor<MeanVarianceDataType>(
-                _params.invVarianceTensor.value(),
-                variantPack.at(_params.invVarianceTensor.value().uid));
-            invVariancePtr = invVariance.get();
-        }
-
-        // Optional momentum and running statistics tensors
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>>
-            prevRunningMean;
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>>
-            prevRunningVariance;
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>>
-            nextRunningMean;
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>>
-            nextRunningVariance;
-        hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* prevRunningMeanPtr = nullptr;
-        hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* prevRunningVariancePtr
-            = nullptr;
-        hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* nextRunningMeanPtr = nullptr;
-        hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* nextRunningVariancePtr
-            = nullptr;
 
         // Extract momentum from pass-by-value tensor if present (cast to double)
         double momentumValue = 0.1;
@@ -188,78 +146,122 @@ public:
                 _params.momentumTensor.value(), variantPack, "Momentum");
         }
 
-        if(_params.prevRunningMeanTensor.has_value())
-        {
-            prevRunningMean = createShallowTensor<MeanVarianceDataType>(
-                _params.prevRunningMeanTensor.value(),
-                variantPack.at(_params.prevRunningMeanTensor.value().uid));
-            prevRunningMeanPtr = prevRunningMean.get();
-        }
-        if(_params.prevRunningVarianceTensor.has_value())
-        {
-            prevRunningVariance = createShallowTensor<MeanVarianceDataType>(
-                _params.prevRunningVarianceTensor.value(),
-                variantPack.at(_params.prevRunningVarianceTensor.value().uid));
-            prevRunningVariancePtr = prevRunningVariance.get();
-        }
-        if(_params.nextRunningMeanTensor.has_value())
-        {
-            nextRunningMean = createShallowTensor<MeanVarianceDataType>(
-                _params.nextRunningMeanTensor.value(),
-                variantPack.at(_params.nextRunningMeanTensor.value().uid));
-            nextRunningMeanPtr = nextRunningMean.get();
-        }
-        if(_params.nextRunningVarianceTensor.has_value())
-        {
-            nextRunningVariance = createShallowTensor<MeanVarianceDataType>(
-                _params.nextRunningVarianceTensor.value(),
-                variantPack.at(_params.nextRunningVarianceTensor.value().uid));
-            nextRunningVariancePtr = nextRunningVariance.get();
-        }
+        visitComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
+            using Tensor = ComputeTypeTensor<ComputeType>;
+            using TensorView = hipdnn_data_sdk::utilities::TensorBase<ComputeType>;
 
-        utilities::CpuFpReferenceBatchnorm::fwdTraining(*shallowXTensor,
-                                                        *shallowScaleTensor,
-                                                        *shallowBiasTensor,
-                                                        *shallowYTensor,
-                                                        epsilon,
-                                                        momentumValue,
-                                                        meanPtr,
-                                                        invVariancePtr,
-                                                        prevRunningMeanPtr,
-                                                        prevRunningVariancePtr,
-                                                        nextRunningMeanPtr,
-                                                        nextRunningVariancePtr);
+            auto x = Tensor::load(_params.xTensor, variantPack.at(_params.xTensor.uid));
+            auto scale = Tensor::load(_params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
+            auto bias = Tensor::load(_params.biasTensor, variantPack.at(_params.biasTensor.uid));
+            auto y = Tensor::output(_params.yTensor, variantPack.at(_params.yTensor.uid));
+
+            // Optional batch statistics tensors
+            std::optional<Tensor> mean;
+            std::optional<Tensor> invVariance;
+            TensorView* meanPtr = nullptr;
+            TensorView* invVariancePtr = nullptr;
+            if(_params.meanTensor.has_value())
+            {
+                const auto& attributes = _params.meanTensor.value();
+                mean.emplace(Tensor::output(attributes, variantPack.at(attributes.uid)));
+                meanPtr = &mean->tensor();
+            }
+            if(_params.invVarianceTensor.has_value())
+            {
+                const auto& attributes = _params.invVarianceTensor.value();
+                invVariance.emplace(Tensor::output(attributes, variantPack.at(attributes.uid)));
+                invVariancePtr = &invVariance->tensor();
+            }
+
+            // Optional running statistics tensors
+            std::optional<Tensor> prevRunningMean;
+            std::optional<Tensor> prevRunningVariance;
+            std::optional<Tensor> nextRunningMean;
+            std::optional<Tensor> nextRunningVariance;
+            const TensorView* prevRunningMeanPtr = nullptr;
+            const TensorView* prevRunningVariancePtr = nullptr;
+            TensorView* nextRunningMeanPtr = nullptr;
+            TensorView* nextRunningVariancePtr = nullptr;
+            if(_params.prevRunningMeanTensor.has_value())
+            {
+                const auto& attributes = _params.prevRunningMeanTensor.value();
+                prevRunningMean.emplace(Tensor::load(attributes, variantPack.at(attributes.uid)));
+                prevRunningMeanPtr = &prevRunningMean->tensor();
+            }
+            if(_params.prevRunningVarianceTensor.has_value())
+            {
+                const auto& attributes = _params.prevRunningVarianceTensor.value();
+                prevRunningVariance.emplace(
+                    Tensor::load(attributes, variantPack.at(attributes.uid)));
+                prevRunningVariancePtr = &prevRunningVariance->tensor();
+            }
+            if(_params.nextRunningMeanTensor.has_value())
+            {
+                const auto& attributes = _params.nextRunningMeanTensor.value();
+                nextRunningMean.emplace(Tensor::output(attributes, variantPack.at(attributes.uid)));
+                nextRunningMeanPtr = &nextRunningMean->tensor();
+            }
+            if(_params.nextRunningVarianceTensor.has_value())
+            {
+                const auto& attributes = _params.nextRunningVarianceTensor.value();
+                nextRunningVariance.emplace(
+                    Tensor::output(attributes, variantPack.at(attributes.uid)));
+                nextRunningVariancePtr = &nextRunningVariance->tensor();
+            }
+
+            utilities::CpuFpReferenceBatchnorm::
+                fwdTraining<ComputeType, ComputeType, ComputeType, ComputeType, ComputeType>(
+                    x.tensor(),
+                    scale.tensor(),
+                    bias.tensor(),
+                    y.tensor(),
+                    epsilon,
+                    momentumValue,
+                    meanPtr,
+                    invVariancePtr,
+                    prevRunningMeanPtr,
+                    prevRunningVariancePtr,
+                    nextRunningMeanPtr,
+                    nextRunningVariancePtr);
+
+            y.store(_params.yTensor, variantPack.at(_params.yTensor.uid));
+            if(mean.has_value())
+            {
+                const auto& attributes = _params.meanTensor.value();
+                mean->store(attributes, variantPack.at(attributes.uid));
+            }
+            if(invVariance.has_value())
+            {
+                const auto& attributes = _params.invVarianceTensor.value();
+                invVariance->store(attributes, variantPack.at(attributes.uid));
+            }
+            if(nextRunningMean.has_value())
+            {
+                const auto& attributes = _params.nextRunningMeanTensor.value();
+                nextRunningMean->store(attributes, variantPack.at(attributes.uid));
+            }
+            if(nextRunningVariance.has_value())
+            {
+                const auto& attributes = _params.nextRunningVarianceTensor.value();
+                nextRunningVariance->store(attributes, variantPack.at(attributes.uid));
+            }
+        });
     }
 
 private:
-    BatchnormTrainParams<MeanVarianceDataType> _params;
+    BatchnormTrainParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType XDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleBiasDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType MeanVarianceDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType OutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class BatchnormTrainPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using XDataType = utilities::DataTypeToNative<XDataTypeEnum>;
-    using ScaleBiasDataType = utilities::DataTypeToNative<ScaleBiasDataTypeEnum>;
-    using MeanVarianceDataType = utilities::DataTypeToNative<MeanVarianceDataTypeEnum>;
-    using OutputDataType = utilities::DataTypeToNative<OutputDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_BatchnormAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -273,65 +275,44 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->epsilon_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), XDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleBiasDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->bias_tensor_uid(), ScaleBiasDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->y_tensor_uid(), OutputDataTypeEnum);
-
-        // Optional batch statistics tensors
+        // Every optional tensor the node names must be in the graph. The data types of these
+        // are checked by the rule below; momentum can be any type (it is cast to double during
+        // extraction).
         if(nodeAttributes->mean_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->mean_tensor_uid());
-            CHECK_OPTIONAL_TENSOR_TYPE(
-                tensorMap, nodeAttributes->mean_tensor_uid(), MeanVarianceDataTypeEnum);
         }
-
         if(nodeAttributes->inv_variance_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_variance_tensor_uid());
-            CHECK_OPTIONAL_TENSOR_TYPE(
-                tensorMap, nodeAttributes->inv_variance_tensor_uid(), MeanVarianceDataTypeEnum);
         }
-
-        // Momentum can be any type - will be cast to double during extraction
-        if(nodeAttributes->momentum_tensor_uid())
+        if(nodeAttributes->momentum_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->momentum_tensor_uid());
         }
-
-        // Optional running mean/variance tensors
-        if(nodeAttributes->prev_running_mean_tensor_uid())
+        if(nodeAttributes->prev_running_mean_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->prev_running_mean_tensor_uid());
-            CHECK_OPTIONAL_TENSOR_TYPE(tensorMap,
-                                       nodeAttributes->prev_running_mean_tensor_uid(),
-                                       MeanVarianceDataTypeEnum);
         }
-
-        if(nodeAttributes->prev_running_variance_tensor_uid())
+        if(nodeAttributes->prev_running_variance_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap,
                                          nodeAttributes->prev_running_variance_tensor_uid());
-            CHECK_OPTIONAL_TENSOR_TYPE(tensorMap,
-                                       nodeAttributes->prev_running_variance_tensor_uid(),
-                                       MeanVarianceDataTypeEnum);
         }
-
-        if(nodeAttributes->next_running_mean_tensor_uid())
+        if(nodeAttributes->next_running_mean_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->next_running_mean_tensor_uid());
-            CHECK_OPTIONAL_TENSOR_TYPE(tensorMap,
-                                       nodeAttributes->next_running_mean_tensor_uid(),
-                                       MeanVarianceDataTypeEnum);
         }
-
-        if(nodeAttributes->next_running_variance_tensor_uid())
+        if(nodeAttributes->next_running_variance_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap,
                                          nodeAttributes->next_running_variance_tensor_uid());
-            CHECK_OPTIONAL_TENSOR_TYPE(tensorMap,
-                                       nodeAttributes->next_running_variance_tensor_uid(),
-                                       MeanVarianceDataTypeEnum);
+        }
+
+        if(!utilities::reference_rules::acceptsBatchnormTrain(
+               utilities::reference_rules::batchnormTrainDataTypes(node, tensorMap)))
+        {
+            return false;
         }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
@@ -389,25 +370,21 @@ public:
             // NOLINTEND(bugprone-unchecked-optional-access)
         }
 
-        BatchnormTrainParams<MeanVarianceDataType> params(
-            *tensorMap.at(nodeAttributes->x_tensor_uid()),
-            *tensorMap.at(nodeAttributes->scale_tensor_uid()),
-            *tensorMap.at(nodeAttributes->bias_tensor_uid()),
-            *tensorMap.at(nodeAttributes->y_tensor_uid()),
-            *tensorMap.at(nodeAttributes->epsilon_tensor_uid()),
-            mean,
-            invVariance,
-            momentum,
-            prevRunningMean,
-            prevRunningVariance,
-            nextRunningMean,
-            nextRunningVariance);
+        BatchnormTrainParams params(*tensorMap.at(nodeAttributes->x_tensor_uid()),
+                                    *tensorMap.at(nodeAttributes->scale_tensor_uid()),
+                                    *tensorMap.at(nodeAttributes->bias_tensor_uid()),
+                                    *tensorMap.at(nodeAttributes->y_tensor_uid()),
+                                    *tensorMap.at(nodeAttributes->epsilon_tensor_uid()),
+                                    mean,
+                                    invVariance,
+                                    momentum,
+                                    prevRunningMean,
+                                    prevRunningVariance,
+                                    nextRunningMean,
+                                    nextRunningVariance,
+                                    node.compute_data_type());
 
-        return std::make_unique<BatchnormTrainPlan<XDataType,
-                                                   ScaleBiasDataType,
-                                                   MeanVarianceDataType,
-                                                   OutputDataType,
-                                                   ComputeDataType>>(std::move(params));
+        return std::make_unique<BatchnormTrainPlan>(std::move(params));
     }
 };
 

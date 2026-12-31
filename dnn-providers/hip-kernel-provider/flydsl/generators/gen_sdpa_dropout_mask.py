@@ -8,7 +8,7 @@
 Writes ``<content>/sdpa_dropout_mask/<arch>/<instance>.hsaco`` for the one row of
 ``_instances.sdpa_dropout_mask_instances()``, its ``manifest.json`` and
 ``<content>/sdpa_dropout_mask/<arch>.SOURCE.md``. One object per target: gfx11-generic (the RDNA
-prefill engine drops there), gfx12-generic (aiw), gfx90a, gfx942 and gfx950 (CDNA).
+prefill engine drops there), gfx12-generic (aiw), gfx90a, gfx942 and gfx950 (CDNA), and gfx1250.
 
 The kernel (``kernels_src/kernels/dropout_mask/sdpa_dropout_mask.py``) draws the attention
 kernels' counters through the same ``attention_rdna4/philox.py`` and writes the keep mask as
@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
+from . import _gfx1250_env
+from . import _gfx1250_parallel
+from . import _parallel
 from ._codeobject import (
     GeneratorError,
     arg_records,
@@ -33,16 +35,16 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
+from ._gfx1250_codeobject import verify_launch, verify_target
 from ._instances import Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
-from ._parallel import compile_all
 from ._sdpa_rdna_build import verify_layout
 
 OP = "sdpa_dropout_mask"
 
 # The targets whose attention objects drop, and so the ones a dump is written for.
-TARGETS = ("gfx11-generic", "gfx12-generic", "gfx90a", "gfx942", "gfx950")
+TARGETS = ("gfx11-generic", "gfx12-generic", "gfx90a", "gfx942", "gfx950", "gfx1250")
 
 _SEMANTIC_ARG_NAMES = (
     "MASK",
@@ -71,11 +73,10 @@ _EXPECTED_SIGNATURE = (
 _GRID_RULE = "counters_over_block_threads"
 
 
-def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
+def _build_one(kernel_module, instance: Instance) -> bytes:
     import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
     import flydsl.expr as fx  # noqa: PLC0415
 
-    env.set_dump_dir(dump_dir)
     launch = kernel_module.build_sdpa_dropout_mask_module(
         block_threads=instance.knobs["block_threads"]
     )
@@ -87,27 +88,38 @@ def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
     # Placeholders only: every value is a runtime argument, and COMPILE_ONLY never
     # dispatches through the null pointers.
     null = flyc.from_c_void_p(fx.Uint8, 0)
-    flyc.compile(launch, null, null, null, 0, 0, 1, 1, 1, fx.Stream(None))
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob
+    cf = flyc.compile(
+        launch, null, null, null, 0, 0, 1, 1, 1, fx.Stream(None), compile_only=True
+    )
+    return hsaco_from_compiled(cf, instance.name)
 
 
 def _compile(task: tuple) -> bytes:
     """One instance's code object, in a ``_parallel`` worker or this process."""
     from kernels.dropout_mask import sdpa_dropout_mask  # noqa: PLC0415
 
-    instance, keep_ir = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(sdpa_dropout_mask, instance, dump_dir)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    instance, arch, keep_ir = task
+    if arch == _gfx1250_env.TARGET:
+        _gfx1250_env.set_dump_dir(
+            keep_ir / instance.name if keep_ir is not None else None
+        )
+    try:
+        return _build_one(sdpa_dropout_mask, instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
 def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
-    env.assert_flydsl_version()
-    env.prepare(arch)
+    is_gfx1250 = arch == _gfx1250_env.TARGET
+    if is_gfx1250:
+        _gfx1250_env.prepare(arch)
+        provenance = _gfx1250_env.provenance(arch)
+        compile_all = _gfx1250_parallel.compile_all
+    else:
+        env.assert_flydsl_version()
+        env.prepare(arch)
+        provenance = env.provenance(arch)
+        compile_all = _parallel.compile_all
 
     op_dir = out_root / OP / arch
     op_dir.mkdir(parents=True, exist_ok=True)
@@ -116,7 +128,7 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
     records: list[dict] = []
     blobs = compile_all(
         _compile,
-        [(instance, keep_ir) for instance in instances],
+        [(instance, arch, keep_ir) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
@@ -132,11 +144,19 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
             where,
             repr(instance.name),
         )
-        verify_generic(blob, arch, where)
+        launch_metadata: dict = {}
+        if is_gfx1250:
+            verify_target(blob, described, where)
+            launch_metadata = verify_launch(
+                blob, described["symbol"], instance.knobs["block_threads"], where
+            )
+        else:
+            verify_generic(blob, arch, where)
 
         (op_dir / filename).write_bytes(blob)
 
         record = instance.to_record()
+        record.update(launch_metadata)
         record.update(
             {
                 "file": filename,
@@ -154,7 +174,7 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
         )
         records.append(record)
 
-    write_op_manifest(op_dir, arch, OP, env.provenance(arch), records)
+    write_op_manifest(op_dir, arch, OP, provenance, records)
     source_md = refresh_source_md(op_dir)
     print(f"wrote {len(records)} object(s) to {op_dir}")
     print(f"refreshed {source_md}")
@@ -180,12 +200,12 @@ def main(argv: list[str] | None = None) -> int:
         "--keep-ir",
         type=Path,
         default=None,
-        help="keep the IR dump under this directory (debugging)",
+        help="keep the IR dump under this directory (gfx1250 debugging)",
     )
     args = parser.parse_args(argv)
     try:
         generate(args.arch, args.out_dir, args.keep_ir)
-    except (GeneratorError, env.FlydslEnvError) as exc:
+    except (GeneratorError, env.FlydslEnvError, _gfx1250_env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

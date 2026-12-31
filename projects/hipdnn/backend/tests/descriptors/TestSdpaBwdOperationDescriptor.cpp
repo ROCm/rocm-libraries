@@ -43,7 +43,7 @@ public:
     void setAllAttributesExcept(std::initializer_list<hipdnnBackendAttributeName_t> skip = {}) const
     {
         auto desc = getDescriptor();
-        auto setIf = [&](hipdnnBackendAttributeName_t attr, auto& tensor) {
+        const auto setIf = [&](hipdnnBackendAttributeName_t attr, auto& tensor) {
             if(std::find(skip.begin(), skip.end(), attr) == skip.end())
             {
                 desc->setAttribute(attr, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &tensor);
@@ -71,6 +71,9 @@ public:
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_SCALE_EXT, _dropoutScaleDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_SCALE_INV_EXT, _dropoutScaleInvDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DBIAS_EXT, _dbiasDesc);
+        setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_SINK_TOKEN_EXT, _sinkTokenDesc);
+        setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DSINK_TOKEN_EXT, _dsinkTokenDesc);
+        setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_RNG_DUMP_EXT, _rngDumpDesc);
         // Compute data type
         if(std::find(skip.begin(), skip.end(), HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT) == skip.end())
         {
@@ -110,6 +113,9 @@ protected:
     std::unique_ptr<HipdnnBackendDescriptor> _dropoutScaleDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _dropoutScaleInvDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _dbiasDesc = nullptr;
+    std::unique_ptr<HipdnnBackendDescriptor> _sinkTokenDesc = nullptr;
+    std::unique_ptr<HipdnnBackendDescriptor> _dsinkTokenDesc = nullptr;
+    std::unique_ptr<HipdnnBackendDescriptor> _rngDumpDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _unfinalizedTensor = nullptr;
 
     void SetUp() override
@@ -152,6 +158,9 @@ protected:
         _dropoutScaleDesc = createFinalizedTensor(K_SDPA_BWD_TENSOR_DROPOUT_SCALE_UID);
         _dropoutScaleInvDesc = createFinalizedTensor(K_SDPA_BWD_TENSOR_DROPOUT_SCALE_INV_UID);
         _dbiasDesc = createFinalizedTensor(K_SDPA_BWD_TENSOR_DBIAS_UID);
+        _sinkTokenDesc = createFinalizedTensor(K_SDPA_BWD_TENSOR_SINK_TOKEN_UID);
+        _dsinkTokenDesc = createFinalizedTensor(K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID);
+        _rngDumpDesc = createFinalizedTensor(K_SDPA_BWD_TENSOR_RNG_DUMP_UID);
         _unfinalizedTensor = createDescriptor<TensorDescriptor>();
     }
 };
@@ -162,7 +171,7 @@ protected:
 
 TEST_F(TestSdpaBwdOperationDescriptor, CreateDescriptor)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NE(desc, nullptr);
     ASSERT_FALSE(desc->isFinalized());
     ASSERT_EQ(desc->getType(), HIPDNN_BACKEND_OPERATION_SDPA_BWD_DESCRIPTOR_EXT);
@@ -178,7 +187,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, FinalizeWithRequiredAttributes)
 TEST_F(TestSdpaBwdOperationDescriptor, DoubleFinalizeThrows)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->finalize());
 }
 
@@ -213,7 +222,7 @@ INSTANTIATE_TEST_SUITE_P(RequiredAttributes,
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorQ)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_qDesc));
 
@@ -223,7 +232,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorQ)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorK)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_K_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_kDesc));
 
@@ -233,7 +242,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorK)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorV)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_V_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_vDesc));
 
@@ -243,7 +252,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorV)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorO)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_O_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_oDesc));
 
@@ -253,7 +262,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorO)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDo)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_DO_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_doDesc));
 
@@ -263,7 +272,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDo)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorStats)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_STATS_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_statsDesc));
 
@@ -273,7 +282,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorStats)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDq)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_DQ_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_dqDesc));
 
@@ -283,7 +292,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDq)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDk)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_DK_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_dkDesc));
 
@@ -293,7 +302,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDk)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDv)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_DV_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_dvDesc));
 
@@ -307,7 +316,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDv)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorScale)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_scaleDesc));
     ASSERT_TRUE(desc->getData().scale_tensor_uid.has_value());
@@ -317,7 +326,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorScale)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorAttnMask)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_ATTN_MASK_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -329,7 +338,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorAttnMask)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorSeqLenQ)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_SEQ_LEN_Q_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -339,7 +348,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorSeqLenQ)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorSeqLenKv)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_SEQ_LEN_KV_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -349,7 +358,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorSeqLenKv)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorSeed)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_SEED_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_seedDesc));
     ASSERT_NE(desc->getSeedDesc(), nullptr);
@@ -357,7 +366,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorSeed)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorOffset)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_OFFSET_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -367,7 +376,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorOffset)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDropoutMask)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_MASK_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -377,7 +386,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDropoutMask)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDropoutScale)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_SCALE_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -387,7 +396,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDropoutScale)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDropoutScaleInv)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_SCALE_INV_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -397,10 +406,43 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDropoutScaleInv)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDbias)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_DBIAS_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_dbiasDesc));
     ASSERT_NE(desc->getDBiasDesc(), nullptr);
+}
+
+TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorSinkToken)
+{
+    const auto desc = getDescriptor();
+    ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_SINK_TOKEN_EXT,
+                                       HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                       1,
+                                       &_sinkTokenDesc));
+    ASSERT_NE(desc->getSinkTokenDesc(), nullptr);
+    ASSERT_EQ(desc->getData().sink_token_tensor_uid, K_SDPA_BWD_TENSOR_SINK_TOKEN_UID);
+}
+
+TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDsinkToken)
+{
+    const auto desc = getDescriptor();
+    ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_DSINK_TOKEN_EXT,
+                                       HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                       1,
+                                       &_dsinkTokenDesc));
+    ASSERT_NE(desc->getDsinkTokenDesc(), nullptr);
+    ASSERT_EQ(desc->getData().dsink_token_tensor_uid, K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID);
+}
+
+TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorRngDump)
+{
+    const auto desc = getDescriptor();
+    ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_RNG_DUMP_EXT,
+                                       HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                       1,
+                                       &_rngDumpDesc));
+    ASSERT_NE(desc->getRngDumpDesc(), nullptr);
+    ASSERT_EQ(desc->getData().rng_dump_tensor_uid, K_SDPA_BWD_TENSOR_RNG_DUMP_UID);
 }
 
 // =============================================================================
@@ -409,7 +451,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDbias)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetCausalMask)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     bool val = true;
     ASSERT_NO_THROW(
         desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_CAUSAL_MASK_EXT, HIPDNN_TYPE_BOOLEAN, 1, &val));
@@ -418,7 +460,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetCausalMask)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAlibiMask)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     bool val = true;
     ASSERT_NO_THROW(
         desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_ALIBI_MASK_EXT, HIPDNN_TYPE_BOOLEAN, 1, &val));
@@ -427,7 +469,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAlibiMask)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetPaddingMask)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     bool val = true;
     ASSERT_NO_THROW(
         desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_PADDING_MASK_EXT, HIPDNN_TYPE_BOOLEAN, 1, &val));
@@ -436,11 +478,20 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetPaddingMask)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetCausalMaskBottomRight)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     bool val = true;
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_SDPA_BWD_CAUSAL_MASK_BOTTOM_RIGHT_EXT, HIPDNN_TYPE_BOOLEAN, 1, &val));
     ASSERT_TRUE(desc->getData().causal_mask_bottom_right);
+}
+
+TEST_F(TestSdpaBwdOperationDescriptor, SetIsDeterministicAlgorithm)
+{
+    const auto desc = getDescriptor();
+    bool val = true;
+    ASSERT_NO_THROW(desc->setAttribute(
+        HIPDNN_ATTR_SDPA_BWD_IS_DETERMINISTIC_ALGORITHM_EXT, HIPDNN_TYPE_BOOLEAN, 1, &val));
+    ASSERT_TRUE(desc->getData().is_deterministic_algorithm);
 }
 
 // =============================================================================
@@ -449,7 +500,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetCausalMaskBottomRight)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetDropoutProbability)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     float val = 0.1f;
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_SDPA_BWD_DROPOUT_PROBABILITY_EXT, HIPDNN_TYPE_FLOAT, 1, &val));
@@ -459,7 +510,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetDropoutProbability)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAttnScaleValue)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     float val = 0.125f;
     ASSERT_NO_THROW(
         desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_ATTN_SCALE_VALUE_EXT, HIPDNN_TYPE_FLOAT, 1, &val));
@@ -469,7 +520,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAttnScaleValue)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetLeftBound)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t val = 10;
     ASSERT_NO_THROW(
         desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_LEFT_BOUND_EXT, HIPDNN_TYPE_INT64, 1, &val));
@@ -479,7 +530,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetLeftBound)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetRightBound)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t val = 20;
     ASSERT_NO_THROW(
         desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_RIGHT_BOUND_EXT, HIPDNN_TYPE_INT64, 1, &val));
@@ -487,9 +538,31 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetRightBound)
     ASSERT_EQ(desc->getData().right_bound.value(), 20);
 }
 
+TEST_F(TestSdpaBwdOperationDescriptor, SetMaxTotalSeqLenQ)
+{
+    const auto desc = getDescriptor();
+    int64_t val = 4096;
+    ASSERT_NO_THROW(desc->setAttribute(
+        HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_Q_EXT, HIPDNN_TYPE_INT64, 1, &val));
+    ASSERT_TRUE(desc->getData().max_total_seq_len_q.has_value());
+    ASSERT_EQ(desc->getData().max_total_seq_len_q.value(), 4096);
+    ASSERT_FALSE(desc->getData().max_total_seq_len_kv.has_value());
+}
+
+TEST_F(TestSdpaBwdOperationDescriptor, SetMaxTotalSeqLenKv)
+{
+    const auto desc = getDescriptor();
+    int64_t val = 8192;
+    ASSERT_NO_THROW(desc->setAttribute(
+        HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_KV_EXT, HIPDNN_TYPE_INT64, 1, &val));
+    ASSERT_TRUE(desc->getData().max_total_seq_len_kv.has_value());
+    ASSERT_EQ(desc->getData().max_total_seq_len_kv.value(), 8192);
+    ASSERT_FALSE(desc->getData().max_total_seq_len_q.has_value());
+}
+
 TEST_F(TestSdpaBwdOperationDescriptor, SetDiagonalAlignment)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto val = HIPDNN_DIAGONAL_ALIGNMENT_BOTTOM_RIGHT_EXT;
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_SDPA_BWD_DIAGONAL_ALIGNMENT_EXT, HIPDNN_TYPE_DIAGONAL_ALIGNMENT_EXT, 1, &val));
@@ -498,7 +571,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetDiagonalAlignment)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetOperationName)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     const std::string name = "my_bwd_op";
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
                                        HIPDNN_TYPE_CHAR,
@@ -512,7 +585,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetOperationName)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetComputeDataType)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto computeType = HIPDNN_DATA_FLOAT;
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &computeType));
@@ -526,7 +599,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetComputeDataType)
 TEST_F(TestSdpaBwdOperationDescriptor, SetAttributeOnFinalizedThrows)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(
             HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_qDesc),
@@ -539,7 +612,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAttributeOnFinalizedThrows)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorFailsWrongType)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, HIPDNN_TYPE_FLOAT, 1, &_qDesc),
         HIPDNN_STATUS_BAD_PARAM);
@@ -547,7 +620,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorFailsWrongType)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorFailsWrongElementCount)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(
             HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 2, &_qDesc),
@@ -556,7 +629,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorFailsWrongElementCount)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorFailsNullPointer)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(
             HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, nullptr),
@@ -565,7 +638,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorFailsNullPointer)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorFailsNotFinalized)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                                   1,
@@ -575,7 +648,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorFailsNotFinalized)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAttributeUnsupportedNameThrows)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t dummy = 0;
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, &dummy),
@@ -584,7 +657,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAttributeUnsupportedNameThrows)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetOptionalTensorWrongTypeThrows)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t dummy = 0;
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT, HIPDNN_TYPE_INT64, 1, &dummy),
@@ -593,7 +666,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetOptionalTensorWrongTypeThrows)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetOptionalTensorWrongElementCountThrows)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                                   2,
@@ -603,7 +676,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetOptionalTensorWrongElementCountThrows)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetOptionalScalarWrongTypeThrows)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t val = 0;
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(
@@ -613,7 +686,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetOptionalScalarWrongTypeThrows)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetOptionalScalarWrongElementCountThrows)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     float val = 0.5f;
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(
@@ -623,7 +696,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetOptionalScalarWrongElementCountThrows)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetDiagonalAlignmentWrongElementCount)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto val = HIPDNN_DIAGONAL_ALIGNMENT_TOP_LEFT_EXT;
     ASSERT_THROW_HIPDNN_STATUS(desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_DIAGONAL_ALIGNMENT_EXT,
                                                   HIPDNN_TYPE_DIAGONAL_ALIGNMENT_EXT,
@@ -634,7 +707,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetDiagonalAlignmentWrongElementCount)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetComputeDataTypeWrongElementCount)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto computeType = HIPDNN_DATA_FLOAT;
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(
@@ -649,7 +722,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetComputeDataTypeWrongElementCount)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorQ)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT,
@@ -665,7 +738,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorQ)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorK)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_K_EXT,
@@ -681,7 +754,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorK)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorV)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_V_EXT,
@@ -697,7 +770,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorV)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorO)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_O_EXT,
@@ -713,7 +786,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorO)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorDo)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_DO_EXT,
@@ -729,7 +802,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorDo)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorStats)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_STATS_EXT,
@@ -745,7 +818,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorStats)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorDq)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_DQ_EXT,
@@ -761,7 +834,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorDq)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorDk)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_DK_EXT,
@@ -777,7 +850,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorDk)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorDv)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_DV_EXT,
@@ -798,7 +871,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetOptionalTensorSetReturnsCount1)
 {
     // All optional tensors are set via makeFinalized()
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     // Scale tensor (set)
     hipdnnBackendDescriptor_t result = nullptr;
@@ -816,7 +889,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetOptionalTensorSetReturnsCount1)
 TEST_F(TestSdpaBwdOperationDescriptor, GetOptionalTensorUnsetReturnsCount0)
 {
     // Build with required-only attributes, no optional tensors
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_qDesc);
     desc->setAttribute(
@@ -850,6 +923,9 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetOptionalTensorUnsetReturnsCount0)
         HIPDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_SCALE_EXT,
         HIPDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_SCALE_INV_EXT,
         HIPDNN_ATTR_OPERATION_SDPA_BWD_DBIAS_EXT,
+        HIPDNN_ATTR_OPERATION_SDPA_BWD_SINK_TOKEN_EXT,
+        HIPDNN_ATTR_OPERATION_SDPA_BWD_DSINK_TOKEN_EXT,
+        HIPDNN_ATTR_OPERATION_SDPA_BWD_RNG_DUMP_EXT,
     };
 
     for(const auto attr : optionalTensorAttrs)
@@ -868,7 +944,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetOptionalTensorUnsetReturnsCount0)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetAllBooleanAttributes)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
 
     bool trueVal = true;
@@ -903,9 +979,45 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetAllBooleanAttributes)
     EXPECT_TRUE(result);
 }
 
+TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetIsDeterministicAlgorithm)
+{
+    const auto desc = getDescriptor();
+    setAllAttributesExcept({});
+    bool val = true;
+    desc->setAttribute(
+        HIPDNN_ATTR_SDPA_BWD_IS_DETERMINISTIC_ALGORITHM_EXT, HIPDNN_TYPE_BOOLEAN, 1, &val);
+    desc->finalize();
+
+    bool result = false;
+    int64_t count = 0;
+    desc->getAttribute(HIPDNN_ATTR_SDPA_BWD_IS_DETERMINISTIC_ALGORITHM_EXT,
+                       HIPDNN_TYPE_BOOLEAN,
+                       1,
+                       &count,
+                       &result);
+    ASSERT_EQ(count, 1);
+    EXPECT_TRUE(result);
+}
+
+TEST_F(TestSdpaBwdOperationDescriptor, GetIsDeterministicAlgorithmDefaultsToFalse)
+{
+    makeFinalized();
+    const auto desc = getDescriptor();
+
+    bool result = true;
+    int64_t count = 0;
+    desc->getAttribute(HIPDNN_ATTR_SDPA_BWD_IS_DETERMINISTIC_ALGORITHM_EXT,
+                       HIPDNN_TYPE_BOOLEAN,
+                       1,
+                       &count,
+                       &result);
+    ASSERT_EQ(count, 1);
+    EXPECT_FALSE(result);
+}
+
 TEST_F(TestSdpaBwdOperationDescriptor, GetCausalMask)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     bool val = true;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_CAUSAL_MASK_EXT, HIPDNN_TYPE_BOOLEAN, 1, &val);
     setAllAttributesExcept();
@@ -926,7 +1038,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetCausalMask)
 TEST_F(TestSdpaBwdOperationDescriptor, GetComputeDataType)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnDataType_t result = HIPDNN_DATA_DOUBLE;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -937,7 +1049,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetComputeDataType)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetComputeDataTypeHalf)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT});
     auto computeType = HIPDNN_DATA_HALF;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
@@ -957,7 +1069,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetComputeDataTypeHalf)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetDropoutProbability)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     float dropoutProb = 0.5f;
     desc->setAttribute(
@@ -975,7 +1087,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetDropoutProbability)
 TEST_F(TestSdpaBwdOperationDescriptor, GetDropoutProbabilityUnsetReturnsCount0)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     // dropout_probability is not explicitly set via makeFinalized, but setAllAttributesExcept
     // does not set optional scalars either, so it should be unset
     int64_t count = 99;
@@ -986,7 +1098,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetDropoutProbabilityUnsetReturnsCount0)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetAttnScaleValue)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     float attnScale = 1.5f;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_ATTN_SCALE_VALUE_EXT, HIPDNN_TYPE_FLOAT, 1, &attnScale);
@@ -1003,7 +1115,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetAttnScaleValue)
 TEST_F(TestSdpaBwdOperationDescriptor, GetAttnScaleValueUnsetReturnsCount0)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t count = 99;
     desc->getAttribute(
         HIPDNN_ATTR_SDPA_BWD_ATTN_SCALE_VALUE_EXT, HIPDNN_TYPE_FLOAT, 1, &count, nullptr);
@@ -1016,7 +1128,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetAttnScaleValueUnsetReturnsCount0)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetLeftBound)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     int64_t leftBound = 10;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_LEFT_BOUND_EXT, HIPDNN_TYPE_INT64, 1, &leftBound);
@@ -1031,7 +1143,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetLeftBound)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetRightBound)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     int64_t rightBound = 20;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_RIGHT_BOUND_EXT, HIPDNN_TYPE_INT64, 1, &rightBound);
@@ -1047,7 +1159,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetRightBound)
 TEST_F(TestSdpaBwdOperationDescriptor, GetLeftBoundUnsetReturnsCount0)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t count = 99;
     desc->getAttribute(HIPDNN_ATTR_SDPA_BWD_LEFT_BOUND_EXT, HIPDNN_TYPE_INT64, 1, &count, nullptr);
     ASSERT_EQ(count, 0);
@@ -1056,9 +1168,67 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetLeftBoundUnsetReturnsCount0)
 TEST_F(TestSdpaBwdOperationDescriptor, GetRightBoundUnsetReturnsCount0)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t count = 99;
     desc->getAttribute(HIPDNN_ATTR_SDPA_BWD_RIGHT_BOUND_EXT, HIPDNN_TYPE_INT64, 1, &count, nullptr);
+    ASSERT_EQ(count, 0);
+}
+
+TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetMaxTotalSeqLenQ)
+{
+    const auto desc = getDescriptor();
+    setAllAttributesExcept({});
+    int64_t val = 4096;
+    desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_Q_EXT, HIPDNN_TYPE_INT64, 1, &val);
+    desc->finalize();
+
+    int64_t result = 0;
+    int64_t count = 0;
+    desc->getAttribute(
+        HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_Q_EXT, HIPDNN_TYPE_INT64, 1, &count, &result);
+    ASSERT_EQ(count, 1);
+    EXPECT_EQ(result, 4096);
+
+    // The KV twin is a distinct attribute and stays unset.
+    count = 99;
+    desc->getAttribute(
+        HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_KV_EXT, HIPDNN_TYPE_INT64, 1, &count, nullptr);
+    ASSERT_EQ(count, 0);
+}
+
+TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetMaxTotalSeqLenKv)
+{
+    const auto desc = getDescriptor();
+    setAllAttributesExcept({});
+    int64_t val = 8192;
+    desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_KV_EXT, HIPDNN_TYPE_INT64, 1, &val);
+    desc->finalize();
+
+    int64_t result = 0;
+    int64_t count = 0;
+    desc->getAttribute(
+        HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_KV_EXT, HIPDNN_TYPE_INT64, 1, &count, &result);
+    ASSERT_EQ(count, 1);
+    EXPECT_EQ(result, 8192);
+
+    count = 99;
+    desc->getAttribute(
+        HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_Q_EXT, HIPDNN_TYPE_INT64, 1, &count, nullptr);
+    ASSERT_EQ(count, 0);
+}
+
+TEST_F(TestSdpaBwdOperationDescriptor, GetMaxTotalSeqLenUnsetReturnsCount0)
+{
+    makeFinalized();
+    const auto desc = getDescriptor();
+
+    int64_t count = 99;
+    desc->getAttribute(
+        HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_Q_EXT, HIPDNN_TYPE_INT64, 1, &count, nullptr);
+    ASSERT_EQ(count, 0);
+    count = 99;
+    desc->getAttribute(
+        HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_KV_EXT, HIPDNN_TYPE_INT64, 1, &count, nullptr);
     ASSERT_EQ(count, 0);
 }
 
@@ -1068,7 +1238,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetRightBoundUnsetReturnsCount0)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetDiagonalAlignment)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     auto diagAlign = HIPDNN_DIAGONAL_ALIGNMENT_BOTTOM_RIGHT_EXT;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_DIAGONAL_ALIGNMENT_EXT,
@@ -1091,7 +1261,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetDiagonalAlignment)
 TEST_F(TestSdpaBwdOperationDescriptor, GetDiagonalAlignmentDefault)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto result = static_cast<hipdnnDiagonalAlignment_t>(-1);
     int64_t count = 0;
     desc->getAttribute(HIPDNN_ATTR_SDPA_BWD_DIAGONAL_ALIGNMENT_EXT,
@@ -1109,7 +1279,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetDiagonalAlignmentDefault)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetOperationName)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     const std::string name = "sdpa_bwd_test";
     desc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
@@ -1137,7 +1307,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetOperationName)
 
 TEST_F(TestSdpaBwdOperationDescriptor, GetAttributeOnUnfinalizedThrows)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_THROW_HIPDNN_STATUS(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT,
@@ -1151,7 +1321,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetAttributeOnUnfinalizedThrows)
 TEST_F(TestSdpaBwdOperationDescriptor, GetAttributeUnsupportedNameThrows)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t dummy = 0;
     int64_t count = 0;
     ASSERT_THROW_HIPDNN_STATUS(
@@ -1166,8 +1336,8 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetAttributeUnsupportedNameThrows)
 TEST_F(TestSdpaBwdOperationDescriptor, BuildNode)
 {
     makeFinalized();
-    auto desc = getDescriptor();
-    auto node = desc->buildNode();
+    const auto desc = getDescriptor();
+    const auto node = desc->buildNode();
 
     ASSERT_NE(node, nullptr);
     ASSERT_EQ(node->compute_data_type, DataType::FLOAT);
@@ -1188,7 +1358,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, BuildNode)
 
 TEST_F(TestSdpaBwdOperationDescriptor, BuildNodeWithNonDefaultScalars)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
 
     // Set non-default scalar/enum attributes
@@ -1217,7 +1387,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, BuildNodeWithNonDefaultScalars)
 
     desc->finalize();
 
-    auto node = desc->buildNode();
+    const auto node = desc->buildNode();
     ASSERT_NE(node, nullptr);
 
     const auto* attrs = node->attributes.AsSdpaBackwardAttributes();
@@ -1237,7 +1407,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, BuildNodeWithNonDefaultScalars)
 
 TEST_F(TestSdpaBwdOperationDescriptor, BuildNodePreservesName)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     const std::string name = "bwd_node_name";
     desc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
@@ -1246,7 +1416,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, BuildNodePreservesName)
                        name.c_str());
     desc->finalize();
 
-    auto node = desc->buildNode();
+    const auto node = desc->buildNode();
     ASSERT_NE(node, nullptr);
     EXPECT_EQ(node->name, "bwd_node_name");
 }
@@ -1258,11 +1428,11 @@ TEST_F(TestSdpaBwdOperationDescriptor, BuildNodePreservesName)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptors)
 {
     makeFinalized();
-    auto desc = getDescriptor();
-    auto tensors = desc->getTensorDescriptors();
+    const auto desc = getDescriptor();
+    const auto tensors = desc->getTensorDescriptors();
 
-    // 9 required + 10 optional tensors
-    ASSERT_EQ(tensors.size(), 19u);
+    // 9 required + 13 optional tensors
+    ASSERT_EQ(tensors.size(), 22u);
 
     // Build UID->tensor map and verify every expected UID is present
     std::unordered_map<int64_t, std::shared_ptr<TensorDescriptor>> tensorByUid;
@@ -1329,6 +1499,9 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptors)
         K_SDPA_BWD_TENSOR_DROPOUT_SCALE_UID,
         K_SDPA_BWD_TENSOR_DROPOUT_SCALE_INV_UID,
         K_SDPA_BWD_TENSOR_DBIAS_UID,
+        K_SDPA_BWD_TENSOR_SINK_TOKEN_UID,
+        K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID,
+        K_SDPA_BWD_TENSOR_RNG_DUMP_UID,
     };
     for(const auto uid : optionalUids)
     {
@@ -1338,7 +1511,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptors)
 
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsRequiredOnly)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_qDesc);
     desc->setAttribute(
@@ -1361,7 +1534,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsRequiredOnly)
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
     desc->finalize();
 
-    auto tensors = desc->getTensorDescriptors();
+    const auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 9u);
 
     // Build UID->tensor map and verify dims/strides for each required tensor
@@ -1429,6 +1602,9 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsRequiredOnly)
         K_SDPA_BWD_TENSOR_DROPOUT_SCALE_UID,
         K_SDPA_BWD_TENSOR_DROPOUT_SCALE_INV_UID,
         K_SDPA_BWD_TENSOR_DBIAS_UID,
+        K_SDPA_BWD_TENSOR_SINK_TOKEN_UID,
+        K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID,
+        K_SDPA_BWD_TENSOR_RNG_DUMP_UID,
     };
     for(const auto uid : optionalUids)
     {
@@ -1439,10 +1615,10 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsRequiredOnly)
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsOrder)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     auto tensors = desc->getTensorDescriptors();
-    ASSERT_EQ(tensors.size(), 19u);
+    ASSERT_EQ(tensors.size(), 22u);
 
     EXPECT_EQ(tensors[0], desc->getQDesc());
     EXPECT_EQ(tensors[1], desc->getKDesc());
@@ -1463,6 +1639,9 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsOrder)
     EXPECT_EQ(tensors[16], desc->getDropoutScaleDesc());
     EXPECT_EQ(tensors[17], desc->getDropoutScaleInvDesc());
     EXPECT_EQ(tensors[18], desc->getDBiasDesc());
+    EXPECT_EQ(tensors[19], desc->getSinkTokenDesc());
+    EXPECT_EQ(tensors[20], desc->getDsinkTokenDesc());
+    EXPECT_EQ(tensors[21], desc->getRngDumpDesc());
 }
 
 // =============================================================================
@@ -1472,7 +1651,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsOrder)
 TEST_F(TestSdpaBwdOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     ASSERT_NE(desc->getQDesc(), nullptr);
     ASSERT_NE(desc->getKDesc(), nullptr);
@@ -1493,6 +1672,9 @@ TEST_F(TestSdpaBwdOperationDescriptor, FinalizePreservesTensorReferences)
     ASSERT_NE(desc->getDropoutScaleDesc(), nullptr);
     ASSERT_NE(desc->getDropoutScaleInvDesc(), nullptr);
     ASSERT_NE(desc->getDBiasDesc(), nullptr);
+    ASSERT_NE(desc->getSinkTokenDesc(), nullptr);
+    ASSERT_NE(desc->getDsinkTokenDesc(), nullptr);
+    ASSERT_NE(desc->getRngDumpDesc(), nullptr);
 
     ASSERT_EQ(desc->getQDesc()->getData().uid, K_SDPA_BWD_TENSOR_Q_UID);
     ASSERT_EQ(desc->getKDesc()->getData().uid, K_SDPA_BWD_TENSOR_K_UID);
@@ -1514,6 +1696,9 @@ TEST_F(TestSdpaBwdOperationDescriptor, FinalizePreservesTensorReferences)
     ASSERT_EQ(desc->getDropoutScaleInvDesc()->getData().uid,
               K_SDPA_BWD_TENSOR_DROPOUT_SCALE_INV_UID);
     ASSERT_EQ(desc->getDBiasDesc()->getData().uid, K_SDPA_BWD_TENSOR_DBIAS_UID);
+    ASSERT_EQ(desc->getSinkTokenDesc()->getData().uid, K_SDPA_BWD_TENSOR_SINK_TOKEN_UID);
+    ASSERT_EQ(desc->getDsinkTokenDesc()->getData().uid, K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID);
+    ASSERT_EQ(desc->getRngDumpDesc()->getData().uid, K_SDPA_BWD_TENSOR_RNG_DUMP_UID);
 }
 
 // =============================================================================
@@ -1523,8 +1708,8 @@ TEST_F(TestSdpaBwdOperationDescriptor, FinalizePreservesTensorReferences)
 TEST_F(TestSdpaBwdOperationDescriptor, ToString)
 {
     makeFinalized();
-    auto desc = getDescriptor();
-    auto str = desc->toString();
+    const auto desc = getDescriptor();
+    const auto str = desc->toString();
     ASSERT_FALSE(str.empty());
     ASSERT_NE(str.find("SdpaBwdOperationDescriptor"), std::string::npos);
     ASSERT_NE(str.find("q_uid="), std::string::npos);
@@ -1543,9 +1728,9 @@ protected:
 
     void SetUp() override
     {
-        auto makeTensor = [this](int64_t uid,
-                                 const std::vector<int64_t>& dims,
-                                 const std::vector<int64_t>& strides) {
+        const auto makeTensor = [this](int64_t uid,
+                                       const std::vector<int64_t>& dims,
+                                       const std::vector<int64_t>& strides) {
             TensorAttributesT attrs;
             attrs.uid = uid;
             attrs.data_type = DataType::FLOAT;
@@ -1584,7 +1769,7 @@ protected:
                    toVec(K_SDPA_BWD_TENSOR_DV_STRIDES));
 
         // Optional tensors
-        auto makeScalarTensor = [this](int64_t uid) {
+        const auto makeScalarTensor = [this](int64_t uid) {
             TensorAttributesT attrs;
             attrs.uid = uid;
             attrs.data_type = DataType::FLOAT;
@@ -1603,6 +1788,9 @@ protected:
         makeScalarTensor(K_SDPA_BWD_TENSOR_DROPOUT_SCALE_UID);
         makeScalarTensor(K_SDPA_BWD_TENSOR_DROPOUT_SCALE_INV_UID);
         makeScalarTensor(K_SDPA_BWD_TENSOR_DBIAS_UID);
+        makeScalarTensor(K_SDPA_BWD_TENSOR_SINK_TOKEN_UID);
+        makeScalarTensor(K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID);
+        makeScalarTensor(K_SDPA_BWD_TENSOR_RNG_DUMP_UID);
     }
 
     static SdpaBackwardAttributesT createRequiredOnlyAttrs()
@@ -1633,6 +1821,12 @@ protected:
         attrs.dropout_scale_tensor_uid = K_SDPA_BWD_TENSOR_DROPOUT_SCALE_UID;
         attrs.dropout_scale_inv_tensor_uid = K_SDPA_BWD_TENSOR_DROPOUT_SCALE_INV_UID;
         attrs.dbias_tensor_uid = K_SDPA_BWD_TENSOR_DBIAS_UID;
+        attrs.sink_token_tensor_uid = K_SDPA_BWD_TENSOR_SINK_TOKEN_UID;
+        attrs.dsink_token_tensor_uid = K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID;
+        attrs.rng_dump_tensor_uid = K_SDPA_BWD_TENSOR_RNG_DUMP_UID;
+        attrs.is_deterministic_algorithm = true;
+        attrs.max_total_seq_len_q = 4096;
+        attrs.max_total_seq_len_kv = 8192;
         attrs.alibi_mask = true;
         attrs.causal_mask = true;
         attrs.padding_mask = true;
@@ -1664,8 +1858,8 @@ protected:
 
 TEST_F(TestSdpaBwdOperationFromNode, FromNodeRequiredOnly)
 {
-    auto node = createRequiredOnlyNode();
-    auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
+    const auto node = createRequiredOnlyNode();
+    const auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
 
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
@@ -1692,24 +1886,30 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeRequiredOnly)
     EXPECT_EQ(desc->getDropoutScaleDesc(), nullptr);
     EXPECT_EQ(desc->getDropoutScaleInvDesc(), nullptr);
     EXPECT_EQ(desc->getDBiasDesc(), nullptr);
+    EXPECT_EQ(desc->getSinkTokenDesc(), nullptr);
+    EXPECT_EQ(desc->getDsinkTokenDesc(), nullptr);
+    EXPECT_EQ(desc->getRngDumpDesc(), nullptr);
 
     // Optional scalars should be unset
     EXPECT_FALSE(desc->getData().dropout_probability.has_value());
     EXPECT_FALSE(desc->getData().attn_scale_value.has_value());
     EXPECT_FALSE(desc->getData().left_bound.has_value());
     EXPECT_FALSE(desc->getData().right_bound.has_value());
+    EXPECT_FALSE(desc->getData().max_total_seq_len_q.has_value());
+    EXPECT_FALSE(desc->getData().max_total_seq_len_kv.has_value());
 
     // Bool defaults
     EXPECT_FALSE(desc->getData().alibi_mask);
     EXPECT_FALSE(desc->getData().causal_mask);
     EXPECT_FALSE(desc->getData().padding_mask);
     EXPECT_FALSE(desc->getData().causal_mask_bottom_right);
+    EXPECT_FALSE(desc->getData().is_deterministic_algorithm);
 }
 
 TEST_F(TestSdpaBwdOperationFromNode, FromNodeAllFields)
 {
-    auto node = createAllNode();
-    auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
+    const auto node = createAllNode();
+    const auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
 
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
@@ -1736,6 +1936,9 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeAllFields)
     EXPECT_NE(desc->getDropoutScaleDesc(), nullptr);
     EXPECT_NE(desc->getDropoutScaleInvDesc(), nullptr);
     EXPECT_NE(desc->getDBiasDesc(), nullptr);
+    EXPECT_NE(desc->getSinkTokenDesc(), nullptr);
+    EXPECT_NE(desc->getDsinkTokenDesc(), nullptr);
+    EXPECT_NE(desc->getRngDumpDesc(), nullptr);
 
     // Scalar fields
     EXPECT_TRUE(desc->getData().alibi_mask);
@@ -1750,6 +1953,11 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeAllFields)
     EXPECT_EQ(desc->getData().left_bound.value(), 5);
     ASSERT_TRUE(desc->getData().right_bound.has_value());
     EXPECT_EQ(desc->getData().right_bound.value(), 15);
+    EXPECT_TRUE(desc->getData().is_deterministic_algorithm);
+    ASSERT_TRUE(desc->getData().max_total_seq_len_q.has_value());
+    EXPECT_EQ(desc->getData().max_total_seq_len_q.value(), 4096);
+    ASSERT_TRUE(desc->getData().max_total_seq_len_kv.has_value());
+    EXPECT_EQ(desc->getData().max_total_seq_len_kv.value(), 8192);
     EXPECT_EQ(desc->getData().diagonal_alignment, DiagonalAlignment::BOTTOM_RIGHT);
 }
 
@@ -1757,12 +1965,12 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodePreservesNameAndComputeType)
 {
     auto node = createRequiredOnlyNode(DataType::HALF);
     node.name = "my_bprop_node";
-    auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
+    const auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
 
     ASSERT_NE(desc, nullptr);
     EXPECT_EQ(desc->getComputeDataType(), DataType::HALF);
 
-    auto rebuiltNode = desc->buildNode();
+    const auto rebuiltNode = desc->buildNode();
     EXPECT_EQ(rebuiltNode->name, "my_bprop_node");
     EXPECT_EQ(rebuiltNode->compute_data_type, DataType::HALF);
 }
@@ -1770,7 +1978,7 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodePreservesNameAndComputeType)
 TEST_F(TestSdpaBwdOperationFromNode, FromNodeFailsMissingRequiredTensor)
 {
     _tensorMap.erase(K_SDPA_BWD_TENSOR_Q_UID);
-    auto node = createRequiredOnlyNode();
+    const auto node = createRequiredOnlyNode();
 
     ASSERT_THROW_HIPDNN_STATUS(SdpaBwdOperationDescriptor::fromNode(node, _tensorMap),
                                HIPDNN_STATUS_INTERNAL_ERROR);
@@ -1781,6 +1989,7 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeOptionalTensorUidSetButMissingInMap
     // Set scale_tensor_uid in the node attributes, but remove it from tensor map
     _tensorMap.erase(K_SDPA_BWD_TENSOR_SCALE_UID);
 
+    // NOLINTNEXTLINE(misc-const-correctness) Set(T&&) does not accept a const lvalue
     auto allAttrs = createAllAttrs();
     NodeT node;
     node.compute_data_type = DataType::FLOAT;
@@ -1788,7 +1997,7 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeOptionalTensorUidSetButMissingInMap
 
     // The implementation uses findOptional which returns nullptr when UID is set
     // but not in the map. This is handled gracefully: the optional desc is just null.
-    auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
+    const auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
     EXPECT_EQ(desc->getScaleDesc(), nullptr);
@@ -1796,10 +2005,10 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeOptionalTensorUidSetButMissingInMap
 
 TEST_F(TestSdpaBwdOperationFromNode, FromNodeRoundTrip)
 {
-    auto node = createAllNode();
-    auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
+    const auto node = createAllNode();
+    const auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    auto rebuiltNode = desc->buildNode();
+    const auto rebuiltNode = desc->buildNode();
     ASSERT_NE(rebuiltNode, nullptr);
     ASSERT_EQ(rebuiltNode->attributes.type, NodeAttributes::SdpaBackwardAttributes);
 
@@ -1821,12 +2030,20 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeRoundTrip)
     ASSERT_TRUE(attrs->dropout_probability.has_value());
     EXPECT_FLOAT_EQ(attrs->dropout_probability.value(), 0.5f);
     EXPECT_EQ(attrs->diagonal_alignment, DiagonalAlignment::BOTTOM_RIGHT);
+    EXPECT_EQ(attrs->sink_token_tensor_uid, K_SDPA_BWD_TENSOR_SINK_TOKEN_UID);
+    EXPECT_EQ(attrs->dsink_token_tensor_uid, K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID);
+    EXPECT_EQ(attrs->rng_dump_tensor_uid, K_SDPA_BWD_TENSOR_RNG_DUMP_UID);
+    EXPECT_TRUE(attrs->is_deterministic_algorithm);
+    ASSERT_TRUE(attrs->max_total_seq_len_q.has_value());
+    EXPECT_EQ(attrs->max_total_seq_len_q.value(), 4096);
+    ASSERT_TRUE(attrs->max_total_seq_len_kv.has_value());
+    EXPECT_EQ(attrs->max_total_seq_len_kv.value(), 8192);
 }
 
 TEST_F(TestSdpaBwdOperationFromNode, FromNodeTensorReferencesMatchMap)
 {
-    auto node = createRequiredOnlyNode();
-    auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
+    const auto node = createRequiredOnlyNode();
+    const auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
 
     EXPECT_EQ(desc->getQDesc(), _tensorMap[K_SDPA_BWD_TENSOR_Q_UID]);
     EXPECT_EQ(desc->getKDesc(), _tensorMap[K_SDPA_BWD_TENSOR_K_UID]);
