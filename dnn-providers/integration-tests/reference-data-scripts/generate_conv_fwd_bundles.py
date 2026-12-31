@@ -14,6 +14,7 @@ sweep per topology under ``integration-test-bundles/<level>/``:
     ConvolutionFwdPointwise/Variant4        conv -> add(residual) -> relu
     ConvolutionFwdPointwise/Variant5        conv -> bias -> add(residual) -> relu
     ConvolutionFwdPointwise/Variant6        conv -> relu -> add(residual)
+    ConvolutionFwdPointwise/Variant7        conv -> mul(res, alpha2) -> add -> add(bias) -> relu
 
 Each directory gets ``graph.template.json``, ``sweep.json`` and a ``support.json``
 (existing claims are kept; claims are harvested with ``--write-support-claims``,
@@ -76,6 +77,9 @@ UIDS = {
     "add_relu": dict(y=0, t1=1, out=2, res=3, w=4, x=5),
     "bias_add_relu": dict(y=0, t1=1, t2=2, out=3, bias=4, res=5, w=6, x=7),
     "act_add": dict(y=0, t1=1, out=2, res=3, w=4, x=5),
+    "scaled_res_add_bias_relu": dict(
+        y=0, sz=1, t1=2, t2=3, out=4, scale=5, res=6, bias=7, w=8, x=9
+    ),
 }
 NAMES = dict(
     y="ConvolutionFprop_0::Y", w="w", x="x", bias="bias", scale="scale", res="residual"
@@ -223,6 +227,18 @@ def template(topo):
         nodes.append(_pw("Pointwise_1", "relu_fwd", u["y"], None, u["t1"]))
         nodes.append(_pw("Pointwise_2", "add", u["t1"], u["res"], u["out"]))
         inter = {u["t1"]: "Pointwise_1::OUT_0"}
+    elif topo == "scaled_res_add_bias_relu":
+        nodes.append(_pw("Pointwise_1", "mul", u["res"], u["scale"], u["sz"]))
+        nodes.append(_pw("Pointwise_2", "add", u["y"], u["sz"], u["t1"]))
+        nodes.append(
+            _pw("Pointwise_3", "add", u["t1"], u["bias"], u["t2"], compute=BIAS_COMPUTE)
+        )
+        nodes.append(_pw("Pointwise_4", "relu_fwd", u["t2"], None, u["out"]))
+        inter = {
+            u["sz"]: "Pointwise_1::OUT_0",
+            u["t1"]: "Pointwise_2::OUT_0",
+            u["t2"]: "Pointwise_3::OUT_0",
+        }
 
     tensors = []
     for role, uid in u.items():
@@ -230,7 +246,7 @@ def template(topo):
             tensors.append(_tensor(uid, NAMES["y"], y_virtual))
         elif role == "out":
             tensors.append(_tensor(uid, f"Pointwise_{len(nodes) - 1}::OUT_0", False))
-        elif role in ("t1", "t2"):
+        elif role in ("sz", "t1", "t2"):
             tensors.append(_tensor(uid, inter[uid], True))
         else:
             tensors.append(_tensor(uid, NAMES[role], False))
@@ -273,7 +289,13 @@ def placeholders(node):
 
 def _seed(case_id, uid):
     return (
-        int(hashlib.sha1(f"{case_id}/{uid}".encode()).hexdigest()[:8], 16) % (2**31 - 1)
+        int(
+            hashlib.sha1(
+                f"{case_id}/{uid}".encode(), usedforsecurity=False
+            ).hexdigest()[:8],
+            16,
+        )
+        % (2**31 - 1)
         + 1
     )
 
@@ -304,7 +326,7 @@ def tensor_specs(c):
         return spec
     spec[u["y"]] = (yd, packed_y, c["inter_t"])
     spec[u["out"]] = (yd, y_strides, c["yt"])
-    for role in ("t1", "t2"):
+    for role in ("sz", "t1", "t2"):
         if role in u:
             spec[u[role]] = (yd, packed_y, c["inter_t"])
     if "bias" in u:
@@ -313,8 +335,11 @@ def tensor_specs(c):
         ]
         spec[u["bias"]] = (dims, P.strides(dims, c["yl"]), c["bias_t"])
     if "scale" in u:
-        dims = _channel_dims(c) if c["scale"] == "channel" else [1] * (r + 2)
-        spec[u["scale"]] = (dims, P.strides(dims, c["yl"]), c["xt"])
+        if c["topo"] == "scaled_res_add_bias_relu":
+            spec[u["scale"]] = ([1], [1], "float")
+        else:
+            dims = _channel_dims(c) if c["scale"] == "channel" else [1] * (r + 2)
+            spec[u["scale"]] = (dims, P.strides(dims, c["yl"]), c["xt"])
     if "res" in u:
         spec[u["res"]] = (yd, packed_y, c["yt"])
     return spec
@@ -386,12 +411,23 @@ def case_values(c):
     patches = []
     if topo in P.HAS_SCALE:
         if c["scale"] == "const":
-            patches.append(
-                {
-                    "uid": u["scale"],
-                    "set": {"value": SCALE_CONST, "value_type": VALUE_TYPE[c["xt"]]},
-                }
-            )
+            if topo == "scaled_res_add_bias_relu":
+                patches.append(
+                    {
+                        "uid": u["scale"],
+                        "set": {"value": c["scale_val"], "value_type": "Float32Value"},
+                    }
+                )
+            else:
+                patches.append(
+                    {
+                        "uid": u["scale"],
+                        "set": {
+                            "value": SCALE_CONST,
+                            "value_type": VALUE_TYPE[c["xt"]],
+                        },
+                    }
+                )
         elif c["scale"] == "runtime":
             patches.append(
                 {"uid": u["scale"], "set": {"is_runtime_pass_by_value": True}}
@@ -420,6 +456,8 @@ def case_id(c):
         parts.append(f"x{c['xl']}w{c['wl']}y{c['yl']}")
     if c["topo"] in P.HAS_ACT_PLACEHOLDERS:
         parts.append(c["act"])
+    if c.get("scale_val") is not None:
+        parts.append(f"alpha2_{str(c['scale_val']).replace('.', 'p')}")
     return "_".join(p for p in parts if p)
 
 
@@ -631,6 +669,8 @@ def rules(lv):
         add(v_type(b.S("S3", 2, P1), "fp8_e4m3"))
         add(v_type(b.S("S3", 2, P1), "double"))
         for ti, topo in enumerate(P.FUSED):
+            if topo == "scaled_res_add_bias_relu":
+                continue
             for r in P.RANKS:
                 sids = b.sids(r, P.S_QUICK)
                 for j, pair in enumerate(P.PAIRS):
@@ -673,6 +713,24 @@ def rules(lv):
         for i, m in enumerate(P.M_PR):
             add(b.M(m, P.PAIRS[(2 * i + 2) % 6]))
         for ti, topo in enumerate(P.FUSED):
+            if topo == "scaled_res_add_bias_relu":
+                for r in P.RANKS:
+                    if r == 1:
+                        continue
+                    for pair in P.PAIRS:
+                        if pair[0] != "cl":
+                            continue
+                        for alpha2 in (0.5, 2.0):
+                            add(
+                                fuse(
+                                    b.S("S3", r, pair),
+                                    topo,
+                                    act="relu",
+                                    scale="const",
+                                    scale_val=alpha2,
+                                )
+                            )
+                continue
             rounds = 2 if topo in P.HAS_ACT_PLACEHOLDERS else 1
             for rd in range(rounds):
                 for r in P.RANKS:

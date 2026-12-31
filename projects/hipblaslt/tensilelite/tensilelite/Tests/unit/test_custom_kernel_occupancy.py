@@ -10,8 +10,6 @@ Also tests the print2-gated CUOccupancy<=0 warning in processKernelSource.
 
 import io
 from importlib.resources import files
-import os
-import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +27,7 @@ from tensilelite.OccupancyMeasure import (
 )
 
 from logic_corpus import needs_logic_corpus, require_asm_full_root
+from toolchain_test_helpers import cxx_compiler_or_skip
 
 try:
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly as _KWA
@@ -587,9 +586,7 @@ class TestGetSourceFileStringCustomKernelPath:
         """
         from rocisa import rocIsa
 
-        asm_path = shutil.which("amdclang++") or "/usr/bin/amdclang++"
-        if not os.path.exists(asm_path):
-            pytest.skip(f"amdclang++ not found at {asm_path}; cannot init rocisa")
+        asm_path = cxx_compiler_or_skip()
 
         ti = rocIsa.getInstance()
         ti.init(self._ISA, asm_path)

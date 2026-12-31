@@ -536,11 +536,6 @@ namespace rocalution
     ItILU0<OperatorType, VectorType, ValueType>::~ItILU0()
     {
         log_debug(this, "ItILU0::ItILU0()", "destructor");
-        if(this->history_ != nullptr)
-        {
-            delete[] this->history_;
-            this->history_ = nullptr;
-        }
         this->Clear();
     }
 
@@ -690,6 +685,10 @@ namespace rocalution
     void ItILU0<OperatorType, VectorType, ValueType>::Clear(void)
     {
         log_debug(this, "ItILU0::Clear()", this->build_);
+
+        delete[] this->history_;
+        this->history_ = nullptr;
+        this->niter_   = 0;
 
         this->ItILU0_.Clear();
         DISPATCH_OPERATOR_ANALYSE_STRATEGY(this->solver_descr_, this->ItILU0_, LUAnalyseClear);
