@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "527028ed-9850-4708-8c07-7f424ba9e53e",
+  "name": "hip_conv_dgrad_bias_fma_3d_rdna selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.hip_conv_dgrad_bias_fma_3d_rdna.score"
+  }
+}

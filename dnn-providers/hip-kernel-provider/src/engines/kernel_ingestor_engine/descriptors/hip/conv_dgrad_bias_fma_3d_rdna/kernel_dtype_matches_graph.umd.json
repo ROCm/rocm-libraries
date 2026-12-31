@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "e3d70f7c-0d28-4139-8cbf-6d995a8c0b93",
+  "name": "kernel dtype matches the graph's dtype",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.hip_conv_dgrad_bias_fma_3d_rdna.kernel_match"
+}
