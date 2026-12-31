@@ -546,9 +546,9 @@ RppStatus rppt_jpeg_compression_distortion(RppPtr_t srcPtr, RpptDescPtr srcDescP
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return jpeg_compression_distortion_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, qualityTensor, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return jpeg_compression_distortion_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                               qualityTensor, roiTensorPtrSrc,
+                                                               roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_jpeg_compression_distortion(

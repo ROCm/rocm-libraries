@@ -787,28 +787,10 @@ RppStatus concat_host_tensor(T* srcPtr1, T* srcPtr2, RpptGenericDescPtr srcPtr1G
 
 // -------------------- jpeg_compression_distortion --------------------
 
-RppStatus jpeg_compression_distortion_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
-                                                  Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                                  Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc,
-                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
-                                                  rpp::Handle& handle);
-
-RppStatus jpeg_compression_distortion_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                                  Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                                  Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc,
-                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
-                                                  rpp::Handle& handle);
-
-RppStatus jpeg_compression_distortion_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                                  Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                                  Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc,
-                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
-                                                  rpp::Handle& handle);
-
-RppStatus jpeg_compression_distortion_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr,
-                                                  Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
-                                                  Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc,
-                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
+template <typename T>
+RppStatus jpeg_compression_distortion_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                                  RpptDescPtr dstDescPtr, Rpp32s* qualityTensor,
+                                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                                   rpp::Handle& handle);
 
 // -------------------- tensor_binary_operation --------------------
