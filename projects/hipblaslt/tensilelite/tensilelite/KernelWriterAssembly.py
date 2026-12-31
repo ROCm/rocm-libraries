@@ -2206,10 +2206,12 @@ class KernelWriterAssembly(KernelWriter):
           module.add(self.defineSgpr(f"tdm{_tc}LdsSplitIncs", 1))
     # A DU split's region walk saturates the folded K extent at zero, which loses the extent the
     # walk back owes (TdmRegion._tailFoldRegionKDim); hold it for the length of the walk.
-    for _tc in ("A", "B"):
-      _save = tailFoldRegionKSave(self, kernel, _tc)
-      if _save:
-        module.add(self.defineSgpr(_save, 1))
+    # Deduplicate by save name: a fused set (e.g. TDMFuse=0 `{A, B}`) shares one physical
+    # descriptor and needs only one save SGPR for the set owner.
+    for _save in dict.fromkeys(
+        s for _tc in ("A", "B") if (s := tailFoldRegionKSave(self, kernel, _tc))
+    ):
+      module.add(self.defineSgpr(_save, 1))
 
     if kernel["enableTDMMetadata"]:
       module.add(self.defineSgpr("tdmMetadataGroup0", 4, 4))
