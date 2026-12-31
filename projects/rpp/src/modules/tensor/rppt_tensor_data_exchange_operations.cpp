@@ -109,9 +109,8 @@ RppStatus rppt_color_to_greyscale(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPt
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return color_to_greyscale_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, channelWeights,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return color_to_greyscale_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                      channelWeights, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_color_to_greyscale_tensor(

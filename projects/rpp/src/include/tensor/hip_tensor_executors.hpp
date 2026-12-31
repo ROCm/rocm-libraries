@@ -317,7 +317,7 @@ RppStatus hip_exec_bayer_to_rgb_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
 
 template <typename T>
 RppStatus hip_exec_color_to_greyscale_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* channelWeights,
+                                             RpptDescPtr dstDescPtr, const Rpp32f* channelWeights,
                                              rpp::Handle& handle);
 
 // -------------------- copy --------------------

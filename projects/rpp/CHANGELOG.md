@@ -66,6 +66,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_transpose` returns `RPP_ERROR_INVALID_ARGUMENTS` when `permTensor` is not a permutation.
 - `rppt_normalize` with U8 or I8 output now rounds to nearest and saturates, and computes I8 on the stored values. `stdDevTensor` receives the standard deviation on both backends; HOST previously left `scale / stddev` there. A zero standard deviation gives an output of `shift`.
 - `rppt_normalize` returns `RPP_ERROR_INVALID_SRC_DIMS` or `RPP_ERROR_INVALID_DST_DIMS` unless both descriptors have 2 to 5 dimensions, the same rank and a unit innermost stride, and `RPP_ERROR_LAYOUT_MISMATCH` for differing layouts other than a 3D NHWC source written as NCHW.
+- HIP `rppt_color_to_greyscale` now processes exactly `n` images. Previously it launched work for the handle's full batch size.
 - A 2D ROI that extends past the image is now clipped to its overlap with the image. Previously, many ops moved a negative origin to 0 and kept the width and height, so they processed pixels outside the requested region.
 
 ### Resolved issues
