@@ -5,6 +5,8 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ## (Unreleased) rocALUTION 4.2.0
 
 ### Resolved issues
+* Fixed `LocalMatrix::ZeroBlockPermutation()` treating an explicitly stored zero on the diagonal as nonzero. It now moves that row to the last block just as it does for a missing diagonal, including when used by `DiagJacobiSaddlePointPrecond`.
+* Fixed `LocalMatrix::Permute()` on HIP selecting a column permutation kernel with too little storage when the longest CSR row moved to the last position. This could corrupt the matrix or cause a GPU memory fault.
 * The `LU` direct solver now reports a fatal error during `Build()` on a zero pivot instead of returning an invalid solution. LU still runs without pivoting.
 * Fixed `ReadFileCSR()` computing the row offset count in 32-bit arithmetic for files written before rocALUTION 3.0. `ReadFileCSR()` and `WriteFileCSR()` now reject matrices with `INT_MAX` or more rows, even for empty matrices and newer file versions.
 * Fixed `ReadFileCSR()` expecting 64-bit row offsets in files with exactly `INT_MAX` nonzeros. `WriteFileCSR()` stores 32-bit offsets at this boundary.
