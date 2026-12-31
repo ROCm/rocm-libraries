@@ -460,7 +460,7 @@ namespace rocwmma
         if(isInf)
         {
             retval             = false;
-            max_relative_error = std::numeric_limits<TypeA>::infinity();
+            max_relative_error = std::numeric_limits<double>::infinity();
         }
         else if(isNaN)
         {
@@ -549,7 +549,7 @@ namespace rocwmma
         if(isInf)
         {
             retval             = false;
-            max_relative_error = std::numeric_limits<TypeA>::infinity();
+            max_relative_error = std::numeric_limits<double>::infinity();
         }
         else if(isNaN)
         {

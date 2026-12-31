@@ -3,11 +3,15 @@
 
 #include "stinkytofu/transforms/asm/RegionClonePass.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,9 +24,11 @@
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/ir/asm/AsmSetSymbolMap.hpp"
+#include "stinkytofu/ir/asm/StinkyAsmDirectives.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/asm/StinkyRegister.hpp"
+#include "stinkytofu/support/ErrorHandling.hpp"
 
 // Enable per-pass debug logging via PassManagerDebugConfig::addDebugOnly("RegionClonePass")
 // or `StinkyTofuDebugPass: "RegionClonePass"` in YAML.
@@ -393,21 +399,22 @@ void rewriteLabelRefsInBB(BasicBlock& bb, const std::string& oldLabel,
     }
 }
 
-/// Redirect pre-region forward entries from origStartBB to firstClonedBB.
-/// Loop-back branches (from BBs after origStartBB) are intentionally untouched.
+/// Redirect every forward entry of the region, i.e. every edge into origStartBB from a block in
+/// front of it, to firstClonedBB. The entry need not be the physical predecessor: the dispatch of a
+/// WmmaHiPrecPhase copy branches over the copy, whose tail then precedes the region but does not
+/// enter it. Back-edges (from origStartBB or later blocks) stay.
 void rerouteEntryPredToClonedRegion(Function& func, BasicBlock* origStartBB,
                                     BasicBlock* firstClonedBB, BasicBlock* prevPhysicalPred,
                                     const std::string& origStartLabel,
                                     const std::string& firstClonedLabel) {
-    if (!prevPhysicalPred) return;
-
     for (BasicBlock* bb = prevPhysicalPred; bb; bb = bb->getPrev()) {
         rewriteLabelRefsInBB(*bb, origStartLabel, firstClonedLabel);
+        const auto& succs = bb->getSuccessors();
+        if (std::find(succs.begin(), succs.end(), origStartBB) == succs.end()) continue;
+        bb->removeSuccessor(origStartBB);
+        origStartBB->removePredecessor(bb);
+        func.addEdge(bb, firstClonedBB);
     }
-
-    prevPhysicalPred->removeSuccessor(origStartBB);
-    origStartBB->removePredecessor(prevPhysicalPred);
-    func.addEdge(prevPhysicalPred, firstClonedBB);
 }
 
 //----------------------------------------------------------------------
@@ -585,6 +592,552 @@ bool cloneOneRegion(Function& func, const CloneSpec& spec, size_t jobIdx, const 
     return true;
 }
 
+bool regCovers(const StinkyRegister& r, RegType type, int idx) {
+    if (idx < 0 || !r.isRegister() || r.reg.type != type) return false;
+    const int lo = static_cast<int>(r.reg.idx);
+    return idx >= lo && idx < lo + std::max<int>(1, r.reg.num);
+}
+
+bool readsSgpr(const StinkyInstruction& inst, int idx) {
+    for (const auto& s : inst.getSrcRegs())
+        if (regCovers(s, RegType::S, idx)) return true;
+    return false;
+}
+
+bool writesSgpr(const StinkyInstruction& inst, int idx) {
+    for (const auto& d : inst.getDestRegs())
+        if (regCovers(d, RegType::S, idx)) return true;
+    return false;
+}
+
+bool hiPrecWritesScc(const StinkyInstruction& inst) {
+    if (inst.is(InstFlag::IF_ImplicitWriteSCC)) return true;
+    for (const auto& d : inst.getDestRegs())
+        if (d.isRegister() && d.reg.type == RegType::SCC) return true;
+    return false;
+}
+
+bool hiPrecReadsScc(const StinkyInstruction& inst) {
+    if (inst.is(InstFlag::IF_ImplicitReadSCC)) return true;
+    for (const auto& s : inst.getSrcRegs())
+        if (s.isRegister() && s.reg.type == RegType::SCC) return true;
+    return false;
+}
+
+/// True when any CFG path starting right after \p toggle reads SCC before another non-erased
+/// instruction writes it. Erased toggles do not kill SCC because they are removed too. A path that
+/// leaves \p func with SCC unwritten counts as a read: the code behind it is not visible here.
+bool hiPrecSccLiveAfter(Function& func, StinkyInstruction* toggle,
+                        const std::unordered_set<const StinkyInstruction*>& erasedToggles) {
+    BasicBlock* startBB = toggle->getParent();
+    if (startBB == nullptr) return true;
+
+    std::unordered_set<const BasicBlock*> visited;
+    std::vector<std::pair<BasicBlock*, BasicBlock::iterator>> work;
+    work.emplace_back(startBB, std::next(BasicBlock::iterator(toggle)));
+
+    while (!work.empty()) {
+        auto [bb, it] = work.back();
+        work.pop_back();
+        bool killed = false;
+        StinkyInstruction* lastInst = nullptr;
+        for (; it != bb->end(); ++it) {
+            auto* inst = dyn_cast<StinkyInstruction>(&*it);
+            if (inst == nullptr || isPseudoInst(inst) || erasedToggles.count(inst)) continue;
+            lastInst = inst;
+            if (hiPrecReadsScc(*inst)) return true;
+            if (hiPrecWritesScc(*inst) || isEndOfFunction(*inst)) {
+                killed = true;
+                break;
+            }
+            if (isBranch(*inst)) {
+                const std::string target = getBranchTarget(*inst);
+                BasicBlock* tb = target.empty() ? nullptr : findBlockByLabel(func, target);
+                if (tb == nullptr) return true;
+                if (visited.insert(tb).second) work.emplace_back(tb, tb->begin());
+                if (!isConditionalBranch(*inst)) {
+                    killed = true;
+                    break;
+                }
+            }
+        }
+        if (killed) continue;
+        for (BasicBlock* succ : bb->getSuccessors()) {
+            if (visited.insert(succ).second) work.emplace_back(succ, succ->begin());
+        }
+        const bool fallsThrough =
+            lastInst == nullptr || !((isBranch(*lastInst) && !isConditionalBranch(*lastInst)) ||
+                                     isEndOfFunction(*lastInst));
+        if (fallsThrough) {
+            if (bb->getNext() == nullptr) return true;
+            if (visited.insert(bb->getNext()).second)
+                work.emplace_back(bb->getNext(), bb->getNext()->begin());
+        }
+    }
+    return false;
+}
+
+// The value of an integer literal operand, given as an int or as a numeric string
+// (rocisa passes hex literals such as "0x80808080" as strings).
+std::optional<int32_t> hiPrecLiteral(const StinkyRegister& r) {
+    if (r.dataType == StinkyRegister::Type::LiteralInt) return r.getLiteralInt();
+    if (r.dataType != StinkyRegister::Type::LiteralString) return std::nullopt;
+    const std::string text = r.getLiteralString();
+    char* end = nullptr;
+    const long long v = std::strtoll(text.c_str(), &end, 0);
+    if (text.empty() || *end != '\0' || v < INT32_MIN || v > UINT32_MAX) return std::nullopt;
+    return static_cast<int32_t>(static_cast<uint32_t>(v));
+}
+
+//----------------------------------------------------------------------
+// WmmaHiPrecPhase: loop versioning for WmmaHiPrec FlipNegate
+//----------------------------------------------------------------------
+//
+// FlipNegate seeds sgprHiPrecParity with the wave's coin (0 or the flip literal) and every K step
+// XORs the flipped operand with it, then toggles it (s_xor parity, parity, <flip>). The phase is
+// fixed for the whole loop, so the recipe gives the loop one copy per coin, each with the phase
+// folded in:
+//
+//     dispatch: s_cmp_eq_u32 parity, 0 ; s_cbranch_scc1 loop     (coin 0 -> the original)
+//     copy:     loop with parity == flip: XORs of the steps where the mask is 0 removed,
+//               the others keep reading parity (it holds the flip value) ; s_branch exit
+//     loop:     the original with parity == 0: XORs of the steps where the mask is 0 removed,
+//               the others XOR with the flip literal
+//
+// In both versions the step toggles are removed: parity keeps the coin through the loop, which
+// is the value the original has at every exit when each exit follows an even number of toggles
+// (checked: every branch leaving the loop or the InitCIterWmma head, and every back-edge, must
+// see an even count; otherwise the recipe changes nothing). The InitCIterWmma head right before
+// the loop (its peeled first steps) is part of the region and is copied too.
+//
+// With the scheduler on, the backend runs this recipe before it, so each version is scheduled and
+// gets its memory waits with its own XORs. InitCIterWmma then peels a head for both versions.
+// Without the scheduler it runs with the other jobs. Both are before the ALU wait / hazard passes,
+// so removing VALUs here is safe.
+
+constexpr const char* kHiPrecPhaseName = "WmmaHiPrecPhase";
+constexpr const char* kHiPrecParitySym = "sgprHiPrecParity";
+
+/// The numeric SGPR bound to \p name by `.set`, -1 when missing or bound to different values.
+int hiPrecSymIdx(Function& func, const char* name) {
+    int idx = -1;
+    for (BasicBlock& bb : func) {
+        for (IRBase& node : bb) {
+            auto* d = dyn_cast<AsmDirective>(&node);
+            if (d == nullptr || d->kind != AsmDirectiveKind::SET || d->symbol != name) continue;
+            const std::string& v = d->value;
+            char* end = nullptr;
+            const long n = std::strtol(v.c_str(), &end, 0);
+            if (v.empty() || end == nullptr || *end != '\0') continue;  // UNDEF etc.
+            if (idx >= 0 && idx != n) return -1;
+            idx = static_cast<int>(n);
+        }
+    }
+    return idx;
+}
+
+const std::string* labelOf(const StinkyInstruction& inst) {
+    if (!isLabel(inst)) return nullptr;
+    const auto* ld = inst.getModifier<LabelData>();
+    return ld ? &ld->label : nullptr;
+}
+
+/// True when a path that leaves \p pred for a block other than \p target reads one of \p vgprs
+/// before writing it, inside the loop or after it. An EXEC write on such a path counts as a read: a
+/// later write may then cover only some of the flipped lanes. Code outside the function the pass
+/// runs on (the scheduled region) is not seen: whoever enables the move has to rule that out.
+bool readOnOtherPath(BasicBlock* pred, BasicBlock* target,
+                     const std::unordered_set<uint32_t>& vgprs) {
+    std::unordered_map<BasicBlock*, std::unordered_set<uint32_t>> seen;
+    std::vector<std::pair<BasicBlock*, std::unordered_set<uint32_t>>> work;
+    for (BasicBlock* succ : pred->getSuccessors())
+        if (succ != target) work.emplace_back(succ, vgprs);
+    while (!work.empty()) {
+        auto [bb, live] = std::move(work.back());
+        work.pop_back();
+        auto& done = seen[bb];
+        for (uint32_t v : done) live.erase(v);
+        done.insert(live.begin(), live.end());
+        for (IRBase& node : *bb) {
+            if (live.empty()) break;
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr || isPseudoInst(inst)) continue;
+            auto anyReg = [&](const StinkyRegister& r, auto&& fn) {
+                if (!r.isRegister() || r.reg.type != RegType::V) return false;
+                for (uint32_t k = 0; k < std::max<uint32_t>(1, r.reg.num); ++k)
+                    if (fn(r.reg.idx + k)) return true;
+                return false;
+            };
+            for (const StinkyRegister& r : inst->getSrcRegs())
+                if (anyReg(r, [&](uint32_t v) { return live.count(v) != 0; })) return true;
+            if (writesExec(*inst)) return true;
+            for (const StinkyRegister& r : inst->getDestRegs())
+                anyReg(r, [&](uint32_t v) {
+                    live.erase(v);
+                    return false;
+                });
+        }
+        if (live.empty()) continue;
+        for (BasicBlock* succ : bb->getSuccessors()) work.emplace_back(succ, live);
+    }
+    return false;
+}
+
+/// Move the operand-flip XORs a block starts with into the blocks that run before it.
+///
+/// The copy flips the FIRST K step of each stage, so its XORs sit between the stage start and the
+/// stage's first WMMAs, and the DAG scheduler cannot move them out: it schedules one block at a
+/// time. The stage before has already loaded the operand and has no XOR of its own, so the XORs
+/// can co-issue with its WMMAs instead. At most \p maxPerBlock XORs leave each block, the ones in
+/// front in program order, i.e. those the earliest WMMAs read.
+///
+/// An XOR `v ^= parity` leaves its block only when nothing in front of it in the block touches v or
+/// writes EXEC (it would flip other lanes in the block before), and only when every predecessor is
+/// in the copy. It is then executed once on every path into the block. It also runs when a
+/// predecessor goes elsewhere: to another stage or out of the loop. So nothing is moved when such a
+/// path reads an operand first (readOnOtherPath), e.g. a no-load loop. The XORs of the loop header
+/// go both into the back-edge block and into \p entryBB, the new block in front of the copy.
+size_t hoistFlipXors(const std::vector<BasicBlock*>& copyBBs, BasicBlock* entryBB, int parity,
+                     int maxPerBlock) {
+    const std::unordered_set<BasicBlock*> copySet(copyBBs.begin(), copyBBs.end());
+    std::vector<std::pair<BasicBlock*, std::vector<StinkyInstruction*>>> plan;
+    for (BasicBlock* bb : copyBBs) {
+        const auto& preds = bb->getPredecessors();
+        if (preds.empty() || !std::all_of(preds.begin(), preds.end(), [&](BasicBlock* p) {
+                return p == entryBB || copySet.count(p) != 0;
+            }))
+            continue;
+        std::unordered_set<uint32_t> touched;
+        std::vector<StinkyInstruction*> xors;
+        for (IRBase& node : *bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr || isPseudoInst(inst)) continue;
+            if (static_cast<int>(xors.size()) >= maxPerBlock || writesExec(*inst)) break;
+            const auto& dests = inst->getDestRegs();
+            const bool flips =
+                inst->getUnifiedOpcode() == GFX::v_xor_b32 && readsSgpr(*inst, parity) &&
+                dests.size() == 1 && dests[0].isRegister() && dests[0].reg.type == RegType::V &&
+                dests[0].reg.num == 1 &&
+                std::any_of(inst->getSrcRegs().begin(), inst->getSrcRegs().end(),
+                            [&](const StinkyRegister& r) {
+                                return regCovers(r, RegType::V, static_cast<int>(dests[0].reg.idx));
+                            });
+            if (flips && touched.count(dests[0].reg.idx) == 0) xors.push_back(inst);
+            auto touch = [&](const StinkyRegister& r) {
+                if (!r.isRegister() || r.reg.type != RegType::V) return;
+                for (uint32_t k = 0; k < std::max<uint32_t>(1, r.reg.num); ++k)
+                    touched.insert(r.reg.idx + k);
+            };
+            for (const auto& r : inst->getSrcRegs()) touch(r);
+            for (const auto& r : dests) touch(r);
+        }
+        if (!xors.empty()) plan.emplace_back(bb, std::move(xors));
+    }
+
+    for (const auto& [bb, xors] : plan) {
+        std::unordered_set<uint32_t> operands;
+        for (const StinkyInstruction* x : xors) operands.insert(x->getDestRegs()[0].reg.idx);
+        for (BasicBlock* pred : bb->getPredecessors())
+            if (readOnOtherPath(pred, bb, operands)) return 0;
+    }
+
+    // Planned on the untouched blocks, so an XOR is moved over one block boundary only.
+    size_t moved = 0;
+    for (auto& [bb, xors] : plan) {
+        // A branch to the next block makes two edges from one predecessor: flip once, not twice.
+        std::unordered_set<BasicBlock*> done;
+        for (BasicBlock* pred : bb->getPredecessors()) {
+            if (!done.insert(pred).second) continue;
+            // In front of the branches that end the block.
+            BasicBlock::iterator pos = pred->end();
+            for (auto it = pred->begin(); it != pred->end(); ++it) {
+                auto* inst = dyn_cast<StinkyInstruction>(&*it);
+                if (inst != nullptr && isBranch(*inst)) {
+                    if (pos == pred->end()) pos = it;
+                } else {
+                    pos = pred->end();
+                }
+            }
+            for (StinkyInstruction* x : xors) pred->insertIR(pos, x->clone());
+        }
+        for (StinkyInstruction* x : xors) bb->eraseIR(BasicBlock::iterator(x));
+        moved += xors.size();
+    }
+    return moved;
+}
+
+bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId, size_t& jobIdx,
+                      int preResolvedParity = -1, int hoistXors = 0) {
+    auto fail = [&](const std::string& why) {
+        PASS_DEBUG(std::cerr << "[RegionClonePass] " << kHiPrecPhaseName << " (" << label
+                             << "): " << why << "; recipe off\n");
+        return false;
+    };
+    const int parity =
+        preResolvedParity >= 0 ? preResolvedParity : hiPrecSymIdx(func, kHiPrecParitySym);
+    if (parity < 0) return fail("sgprHiPrecParity not found");
+    BasicBlock* loopBB = findBlockByLabel(func, label);
+    if (loopBB == nullptr) return fail("no loop label");
+    if (isWaveDispatchBlock(loopBB, loopBB->getNext()))
+        return fail("wave-split loop is not supported");
+    BasicBlock* startBB = loopBB;
+    if (BasicBlock* prev = loopBB->getPrev();
+        prev != nullptr && prev->getLabel().rfind("label_InitCIterWmma_", 0) == 0)
+        startBB = prev;
+
+    std::vector<BasicBlock*> region;
+    bool closed = false;
+    for (BasicBlock* bb = startBB; bb != nullptr && !closed; bb = bb->getNext()) {
+        region.push_back(bb);
+        closed = bb != startBB || startBB == loopBB ? terminatorClosesLoop(bb, label) : false;
+    }
+    if (!closed) return fail("no back-edge");
+    BasicBlock* exitBB = region.back()->getNext();
+    if (exitBB == nullptr || exitBB->getLabel().empty()) return fail("no labelled loop exit");
+    std::unordered_set<BasicBlock*> regionSet(region.begin(), region.end());
+
+    // Walk the region in program order. rel = toggles seen since the segment start (mod 2);
+    // the InitCIterWmma head and the loop each start at the coin value (rel 0).
+    enum Action { None, XorRel0, XorRel1, Toggle };
+    std::vector<StinkyInstruction*> seq;
+    std::vector<Action> act;
+    std::map<std::string, int> labelRel;
+    std::vector<std::pair<std::string, int>> branches;
+    std::optional<int32_t> flip;
+    StinkyRegister parityReg;
+    bool haveParityReg = false;
+    bool sccKnown = false;
+    int rel = 0;
+    for (BasicBlock* bb : region) {
+        if (bb == loopBB) rel = 0;
+        if (!bb->getLabel().empty()) labelRel[bb->getLabel()] = rel;
+        for (IRBase& node : *bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr) continue;
+            if (const std::string* l = labelOf(*inst)) {
+                labelRel[*l] = rel;
+                continue;
+            }
+            if (isPseudoInst(inst)) continue;
+            if (!sccKnown) {
+                // The dispatch clobbers SCC before the region: it must be dead there.
+                if (hiPrecReadsScc(*inst) || isBranch(*inst)) return fail("SCC live at the start");
+            }
+            Action a = None;
+            if (writesSgpr(*inst, parity)) {
+                const auto& srcs = inst->getSrcRegs();
+                std::optional<int32_t> lit;
+                for (const auto& r : srcs)
+                    if (auto v = hiPrecLiteral(r); v && *v != 0) lit = v;
+                if (inst->getUnifiedOpcode() != GFX::s_xor_b32 || !lit || srcs.size() != 2 ||
+                    !readsSgpr(*inst, parity))
+                    return fail("a parity write is not a literal toggle");
+                if (flip && *flip != *lit) return fail("the step toggles use different literals");
+                flip = lit;
+                if (!haveParityReg) {
+                    parityReg = inst->getDestRegs()[0];
+                    haveParityReg = true;
+                }
+                a = Toggle;
+                rel ^= 1;
+            } else if (readsSgpr(*inst, parity)) {
+                if (inst->getUnifiedOpcode() != GFX::v_xor_b32)
+                    return fail("parity read by something other than v_xor_b32");
+                // An XOR with mask 0 is erased below, so it must leave its register unchanged.
+                const auto& d = inst->getDestRegs();
+                const auto& s = inst->getSrcRegs();
+                if (d.size() != 1 || std::find(s.begin(), s.end(), d[0]) == s.end())
+                    return fail("a flip is not in place");
+                a = rel ? XorRel1 : XorRel0;
+            }
+            if (!sccKnown && a != Toggle) sccKnown = hiPrecWritesScc(*inst);
+            if (isBranch(*inst)) branches.emplace_back(getBranchTarget(*inst), rel);
+            seq.push_back(inst);
+            act.push_back(a);
+        }
+    }
+    if (!flip || !haveParityReg) return fail("no step toggle in the loop");
+    if (!sccKnown) return fail("SCC not rewritten in the region");
+    std::unordered_set<const StinkyInstruction*> erasedToggles;
+    std::vector<StinkyInstruction*> toggleList;
+    for (size_t i = 0; i < seq.size(); ++i)
+        if (act[i] == Toggle) {
+            erasedToggles.insert(seq[i]);
+            toggleList.push_back(seq[i]);
+        }
+    for (StinkyInstruction* toggle : toggleList)
+        if (hiPrecSccLiveAfter(func, toggle, erasedToggles))
+            return fail("SCC from a step toggle is live");
+    for (const auto& [target, r] : branches) {
+        auto it = labelRel.find(target);
+        const int want = it == labelRel.end() ? 0 : it->second;  // leaving: even toggles
+        if (r != want) return fail("odd toggles at a branch to " + target);
+    }
+    if (rel != 0) return fail("odd toggles at the loop end");
+    // Only the region start may be entered from outside, and only by the last instruction of a
+    // block: the dispatch below takes over no other branch.
+    const std::string startLabel = startBB->getLabel();
+    for (BasicBlock& bb : func) {
+        if (regionSet.count(&bb)) continue;
+        for (IRBase& node : bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr || !isBranch(*inst)) continue;
+            const std::string t = getBranchTarget(*inst);
+            if (t != startLabel && labelRel.count(t))
+                return fail("a branch enters the loop at " + t);
+            if (t == startLabel && inst != bb.getTerminator())
+                return fail("a branch inside a block enters the loop");
+        }
+    }
+
+    // The blocks that enter the region from outside, before the copy changes the CFG.
+    std::vector<BasicBlock*> entering;
+    for (BasicBlock* p : startBB->getPredecessors())
+        if (!regionSet.count(p)) entering.push_back(p);
+
+    // A branch into the middle of a region BB has no CFG edge to add; refuse it.
+    std::unordered_set<std::string> regionBBLabels;
+    for (BasicBlock* bb : region)
+        if (!bb->getLabel().empty()) regionBBLabels.insert(bb->getLabel());
+    for (const auto& [target, r] : branches) {
+        (void)r;
+        if (labelRel.count(target) && !regionBBLabels.count(target))
+            return fail("branch to a mid-block label " + target);
+    }
+
+    // Copy: one BB per region BB, placed before the region start, every label kept
+    // (renamed). The copy gets the same CFG edges CFGBuilderPass would build (branch
+    // targets and fall-through), so WaitDataflow sees the copy's own back-edge.
+    const std::string tag = std::string(kHiPrecPhaseName) + "_" + std::to_string(jobIdx++);
+    const std::string labelPrefix = "label_" + tag + "_";
+    std::map<std::string, std::string> labelMap;
+    for (const auto& [l, r] : labelRel) {
+        (void)r;
+        labelMap[l] = labelPrefix + l;
+    }
+    std::vector<BasicBlock*> copyBBs;
+    for (size_t i = 0; i < region.size(); ++i) {
+        const std::string name = region[i]->getLabel().empty()
+                                     ? labelPrefix + "bb" + std::to_string(i)
+                                     : labelMap[region[i]->getLabel()];
+        BasicBlock* cb = func.createBasicBlockBefore(startBB, name);
+        insertLabelAtStart(*cb, name, archId);
+        copyBBs.push_back(cb);
+    }
+    std::unordered_set<BasicBlock*> copySet(copyBBs.begin(), copyBBs.end());
+    std::vector<StinkyInstruction*> copySeq;
+    for (size_t i = 0; i < region.size(); ++i) {
+        BasicBlock* bb = region[i];
+        BasicBlock* cb = copyBBs[i];
+        AsmIRBuilder builder(*cb, archId);
+        bool first = true;
+        for (IRBase& node : *bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst != nullptr) {
+                if (const std::string* l = labelOf(*inst)) {
+                    // A block's own label is emitted by insertLabelAtStart.
+                    if (!(first && *l == bb->getLabel()))
+                        builder.createLabel(labelMap[*l], /*alignment=*/1);
+                    first = false;
+                    continue;
+                }
+                first = false;
+                if (isPseudoInst(inst)) continue;
+            }
+            IRBase* cloned = node.clone();
+            if (cloned == nullptr) continue;
+            cb->appendIR(cloned);
+            if (auto* ci = dyn_cast<StinkyInstruction>(cloned)) copySeq.push_back(ci);
+        }
+    }
+    if (copySeq.size() != seq.size()) {
+        // The copy is already in the function and cannot be undone, so do not go on.
+        STINKY_UNREACHABLE("RegionClonePass: the WmmaHiPrec loop copy does not match its region");
+    }
+    rewriteInternalBranches(copyBBs, labelMap);
+
+    // CFG edges of the copy: branch targets, then fall-through to the next copy BB.
+    for (size_t i = 0; i < copyBBs.size(); ++i) {
+        BasicBlock* cb = copyBBs[i];
+        StinkyInstruction* term = nullptr;
+        for (IRBase& node : *cb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr || isPseudoInst(inst)) continue;
+            term = inst;
+            if (!isBranch(*inst)) continue;
+            const std::string target = getBranchTarget(*inst);
+            if (target.empty()) continue;
+            if (BasicBlock* tb = findBlockByLabel(func, target)) func.addEdge(cb, tb);
+        }
+        const bool fallsThrough =
+            term == nullptr ||
+            !((isBranch(*term) && !isConditionalBranch(*term)) || isEndOfFunction(*term));
+        if (fallsThrough && i + 1 < copyBBs.size()) func.addEdge(cb, copyBBs[i + 1]);
+    }
+    appendBranchTo(func, *copyBBs.back(), exitBB, exitBB->getLabel(), archId);
+
+    // Fold the phase in: the original runs with parity 0, the copy with parity == flip.
+    const StinkyRegister flipLit(static_cast<int>(*flip));
+    size_t removed = 0;
+    for (size_t i = 0; i < seq.size(); ++i) {
+        for (int version = 0; version < 2; ++version) {
+            StinkyInstruction* inst = version == 0 ? seq[i] : copySeq[i];
+            const bool maskZero =
+                (act[i] == XorRel0 && version == 0) || (act[i] == XorRel1 && version == 1);
+            if (act[i] == Toggle || maskZero) {
+                BasicBlock* bb = inst->getParent();
+                bb->eraseIR(BasicBlock::iterator(inst));
+                ++removed;
+            } else if (version == 0 && act[i] == XorRel1) {
+                for (size_t s = 0; s < inst->getSrcRegs().size(); ++s)
+                    if (regCovers(inst->getSrcRegs()[s], RegType::S, parity))
+                        inst->setSrcReg(s, flipLit);
+            }
+        }
+    }
+
+    // Dispatch before the copy: coin 0 skips it.
+    const std::string dispLabel = "label_" + tag + "_dispatch";
+    BasicBlock* disp = func.createBasicBlockBefore(copyBBs.front(), dispLabel);
+    insertLabelAtStart(*disp, dispLabel, archId);
+    {
+        AsmIRBuilder builder(*disp, archId);
+        StinkyInstruction* cmp = builder.create(getMCIDByUOp(GFX::s_cmp_eq_u32, archId));
+        cmp->addDestReg(StinkyRegister::getSCCRegister());
+        cmp->addSrcReg(parityReg);
+        cmp->addSrcReg(StinkyRegister(0));
+        cmp->addModifier<CommentData>(CommentData{"WmmaHiPrec: wave coin 0 ?"});
+        StinkyInstruction* br = builder.create(getMCIDByUOp(GFX::s_cbranch_scc1, archId));
+        br->addSrcReg(StinkyRegister(startLabel));
+        br->addModifier<LabelData>(LabelData{startLabel});
+        br->addModifier<CommentData>(CommentData{"WmmaHiPrec: coin 0 runs the original loop"});
+    }
+    for (BasicBlock& bb : func)
+        if (&bb != disp && !copySet.count(&bb) && !regionSet.count(&bb))
+            rewriteLabelRefsInBB(bb, startLabel, dispLabel);
+    for (BasicBlock* bb : entering) {
+        bb->removeSuccessor(startBB);
+        startBB->removePredecessor(bb);
+        func.addEdge(bb, disp);
+    }
+    func.addEdge(disp, startBB);
+    size_t hoisted = 0;
+    if (hoistXors > 0) {
+        const std::string entryLabel = "label_" + tag + "_entry";
+        BasicBlock* entry = func.createBasicBlockBefore(copyBBs.front(), entryLabel);
+        insertLabelAtStart(*entry, entryLabel, archId);
+        func.addEdge(disp, entry);
+        func.addEdge(entry, copyBBs.front());
+        hoisted = hoistFlipXors(copyBBs, entry, parity, hoistXors);
+    } else {
+        func.addEdge(disp, copyBBs.front());
+    }
+    PASS_DEBUG(std::cerr << "[RegionClonePass] " << kHiPrecPhaseName << " (" << label
+                         << "): 2 versions, " << removed << " instruction(s) removed, " << hoisted
+                         << " XOR(s) hoisted\n");
+    return true;
+}
+
 //----------------------------------------------------------------------
 // Pass driver
 //----------------------------------------------------------------------
@@ -593,7 +1146,11 @@ class RegionClonePass : public StinkyInstPass {
    public:
     static char ID;
 
-    explicit RegionClonePass(std::vector<CloneSpec> cloneList) : cloneList_(std::move(cloneList)) {}
+    explicit RegionClonePass(std::vector<CloneSpec> cloneList, int hiPrecParitySgpr = -1,
+                             int hiPrecHoistXors = 0)
+        : cloneList_(std::move(cloneList)),
+          hiPrecParitySgpr_(hiPrecParitySgpr),
+          hiPrecHoistXors_(hiPrecHoistXors) {}
 
     const char* getName() const override {
         return "RegionClonePass";
@@ -615,20 +1172,48 @@ class RegionClonePass : public StinkyInstPass {
         // kernel compiled in this process and makes otherwise identical emits differ.
         int gateSerial = 0;
         size_t jobIdx = 0;
+        std::vector<std::string> phaseLoops;
         for (const CloneSpec& spec : cloneList_) {
-            const auto regions = findRegions(func, spec.startLabel);
-            if (regions.empty()) continue;
+            if (spec.name == kHiPrecPhaseName) {
+                phaseLoops.push_back(spec.startLabel);
+                continue;
+            }
+            // If WmmaHiPrecPhase already cloned this loop before scheduling, apply this
+            // spec (e.g. InitCIterWmma) to both the original loop and its phase copy.
+            std::vector<std::string> targets = {spec.startLabel};
+            const std::string phasePrefix = std::string("label_") + kHiPrecPhaseName + "_";
+            const std::string phaseSuffix = "_" + spec.startLabel;
+            for (BasicBlock& bb : func) {
+                const std::string& l = bb.getLabel();
+                if (l.size() > phasePrefix.size() + phaseSuffix.size() &&
+                    l.rfind(phasePrefix, 0) == 0 &&
+                    l.compare(l.size() - phaseSuffix.size(), phaseSuffix.size(), phaseSuffix) ==
+                        0) {
+                    targets.push_back(l);
+                }
+            }
+            for (const std::string& targetLabel : targets) {
+                const auto regions = findRegions(func, targetLabel);
+                if (regions.empty()) continue;
 
-            PASS_DEBUG(std::cerr << "[RegionClonePass] spec '" << spec.name << "' (from "
-                                 << spec.startLabel << "): " << regions.size() << " region(s)\n");
+                PASS_DEBUG(std::cerr << "[RegionClonePass] spec '" << spec.name << "' (from "
+                                     << targetLabel << "): " << regions.size() << " region(s)\n");
 
-            for (const auto& region : regions) {
-                if (cloneOneRegion(func, spec, jobIdx++, region, archId, insertedSymbolic,
-                                   gateSerial)) {
-                    mutated = true;
+                CloneSpec targetSpec = spec;
+                targetSpec.startLabel = targetLabel;
+                for (const auto& region : regions) {
+                    if (cloneOneRegion(func, targetSpec, jobIdx++, region, archId, insertedSymbolic,
+                                       gateSerial)) {
+                        mutated = true;
+                    }
                 }
             }
         }
+
+        // After InitCIterWmma (when run late) or before scheduling (when run early).
+        for (const std::string& l : phaseLoops)
+            if (cloneHiPrecPhase(func, l, archId, jobIdx, hiPrecParitySgpr_, hiPrecHoistXors_))
+                mutated = true;
 
         if (insertedSymbolic) {
             std::vector<SymbolicOperandFix> fixes;
@@ -640,13 +1225,21 @@ class RegionClonePass : public StinkyInstPass {
 
    private:
     std::vector<CloneSpec> cloneList_;
+    int hiPrecParitySgpr_ = -1;
+    int hiPrecHoistXors_ = 0;
 };
 
 char RegionClonePass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
-std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList) {
-    return std::make_unique<RegionClonePass>(std::move(cloneList));
+int findHiPrecParitySgpr(Function& func) {
+    return hiPrecSymIdx(func, kHiPrecParitySym);
+}
+
+std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList, int hiPrecParitySgpr,
+                                            int hiPrecHoistXors) {
+    return std::make_unique<RegionClonePass>(std::move(cloneList), hiPrecParitySgpr,
+                                             hiPrecHoistXors);
 }
 }  // namespace stinkytofu

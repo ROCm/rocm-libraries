@@ -899,7 +899,7 @@ namespace TensileLite
         }
 
         // Contractions.ProblemType.FromOriginalState reads FusedA2A as one of
-        // Disabled, GemmA2A or A2AGemm, and a missing key as Disabled.
+        // Disabled, GemmA2A, A2AGemm or GemmRS, and a missing key as Disabled.
         FusedA2A fusedA2AMode(Dict const& d)
         {
             if(!d.has("FusedA2A"))
@@ -911,7 +911,7 @@ namespace TensileLite
                 if(ToString(mode) == name)
                     return mode;
             }
-            throw std::runtime_error("FusedA2A must be Disabled, GemmA2A or A2AGemm");
+            throw std::runtime_error("FusedA2A must be Disabled, GemmA2A, A2AGemm or GemmRS");
         }
 
         // Contractions.ProblemType.FromOriginalState.
@@ -1131,6 +1131,10 @@ namespace TensileLite
             rv.push_back(withValue<UseScaleCDCheck>(r.useScaleCD));
             rv.push_back(withValue<UseScaleAlphaVecCheck>(r.useScaleAlphaVec));
             rv.push_back(withValue<Sparse>(r.sparse));
+            // Mirrors ProblemType.predicates(): only sparse problem types carry a
+            // metadata layout, so only they emit the predicate.
+            if(r.sparse)
+                rv.push_back(withValue<MetadataLayout>(r.metadataLayout));
             rv.push_back(withValue<F32XdlMathOpEqual>(r.f32XdlMathOp));
             rv.push_back(withValue<SupportDeviceUserArguments>(r.supportDeviceUserArguments));
             rv.push_back(withValue<SwizzleTensorA>(r.swizzleTensorA));
@@ -1446,6 +1450,21 @@ namespace TensileLite
                 bool const gfx1250 = isa[0].integer() == 12 && isa[1].integer() == 5;
                 rv.push_back(withValue<GemmA2AShape>(std::array<int64_t, 3>{
                     state.integer("MacroTile0"), gfx1250 ? 16 : 19, gfx1250 ? 16 : 14}));
+            }
+            else if(problemType.record.fusedA2A == FusedA2A::GemmRS)
+            {
+                std::vector<int64_t> clusterDim{1, 1};
+                if(auto const* dim = state.find("ClusterDim"))
+                    clusterDim = dim->integers();
+                if(clusterDim.size() < 2)
+                    state["ClusterDim"].fail("a list of 2 values");
+                rv.push_back(
+                    withValue<GemmRSShape>(std::array<int64_t, 6>{state.integer("MacroTile0"),
+                                                                  state.integer("MacroTile1"),
+                                                                  clusterDim[0],
+                                                                  clusterDim[1],
+                                                                  16,
+                                                                  16}));
             }
 
             // Exact-size custom kernels record the M/N/K window they won.
