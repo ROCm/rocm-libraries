@@ -3350,9 +3350,8 @@ rocke_status_t rocke_wmma_fmha_decode_grid(const rocke_wmma_fmha_decode_spec_t* 
     int64_t n;
     const int threads = rocke_wmma_fmha_decode_block_size(spec);
     if(threads == 0
-       || !positive_product({batch, num_splits, pack_groups, spec->dv_split, row_tiles},
-                            INT32_MAX,
-                            &n))
+       || !positive_product(
+           {batch, num_splits, pack_groups, spec->dv_split, row_tiles}, INT32_MAX, &n))
         return ROCKE_ERR_VALUE;
     grid[0] = (int)n;
     grid[1] = 1;
@@ -3439,8 +3438,7 @@ rocke_status_t rocke_wmma_fmha_decode_launch_plan(const rocke_wmma_fmha_decode_s
         return ROCKE_ERR_VALUE;
     const auto& p = *problem;
     if(p.batch <= 0 || p.seqlen_q <= 0 || p.seqlen_k <= 0 || p.num_cus <= 0 || p.window_left < -1
-       || p.window_right < -1
-       || (int64_t)p.batch * p.num_query_heads > INT32_MAX / p.seqlen_q
+       || p.window_right < -1 || (int64_t)p.batch * p.num_query_heads > INT32_MAX / p.seqlen_q
        || rocke_wmma_fmha_decode_bucket(p.head_dim_q, p.head_dim_v) != spec->head_size)
         return ROCKE_ERR_VALUE;
     const int splits = policy != NULL ? policy->num_splits : 0;
@@ -3493,14 +3491,16 @@ rocke_status_t rocke_wmma_fmha_decode_launch_plan(const rocke_wmma_fmha_decode_s
     auto& main = plan.stages[0];
     main.kind = ROCKE_WMMA_FMHA_DECODE_MAIN;
     plan.stage_count = 1;
-    if(rocke_wmma_fmha_decode_grid(&s, p.batch, groups, tiles, plan.num_splits, main.grid, main.block)
+    if(rocke_wmma_fmha_decode_grid(
+           &s, p.batch, groups, tiles, plan.num_splits, main.grid, main.block)
        != ROCKE_OK)
         return ROCKE_ERR_VALUE;
     if(plan.num_splits > 1 && !plan.fused)
     {
         auto& next = plan.stages[plan.stage_count++];
         next.kind = ROCKE_WMMA_FMHA_DECODE_MERGE;
-        if(rocke_wmma_fmha_decode_merge_grid(p.batch, p.num_query_heads, p.seqlen_q, next.grid, next.block)
+        if(rocke_wmma_fmha_decode_merge_grid(
+               p.batch, p.num_query_heads, p.seqlen_q, next.grid, next.block)
            != ROCKE_OK)
             return ROCKE_ERR_VALUE;
     }
@@ -3514,7 +3514,8 @@ rocke_status_t rocke_wmma_fmha_decode_launch_plan(const rocke_wmma_fmha_decode_s
                                         p.seqlen_q,
                                         p.head_dim_v,
                                         plan.num_splits,
-                                        &w) != ROCKE_OK)
+                                        &w)
+       != ROCKE_OK)
         return ROCKE_ERR_VALUE;
     plan.workspace_bytes = w.bytes;
     plan.ws_o = {w.ws_o, w.ws_lse - w.ws_o};

@@ -35,7 +35,8 @@ def main():
         b, hq, hk, hv, sq, sk, dq, dv, br, wl, wr, cus = problem
         bucket = wmma_fmha_decode_bucket(head_dim_q=dq, head_dim_v=dv)
         spec = resolve_wmma_fmha_decode_spec(
-            WmmaFmhaDecodeSpec(head_size=bucket, dtype=dtype, num_waves=waves), arch=arch
+            WmmaFmhaDecodeSpec(head_size=bucket, dtype=dtype, num_waves=waves),
+            arch=arch,
         )
         plan = decode_launch_plan(
             spec,
@@ -62,7 +63,9 @@ def main():
             f"     {{{plan.num_splits}, {str(plan.fused).lower()}, "
             f"{plan.grid[0]}, {plan.block[0]}, {merge_x}, {merge_threads},"
         )
-        offsets = ", ".join(str(ws[key]) for key in ("ws_o", "ws_lse", "ws_cnt", "bytes"))
+        offsets = ", ".join(
+            str(ws[key]) for key in ("ws_o", "ws_lse", "ws_cnt", "bytes")
+        )
         print("      {" + offsets + "}}},")
     print("};")
 

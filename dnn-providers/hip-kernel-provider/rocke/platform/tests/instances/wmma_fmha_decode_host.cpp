@@ -196,9 +196,10 @@ static void test_num_splits(void)
     const int empty[][3] = {{0, 8, 1}, {1, 0, 1}, {INT32_MAX, INT32_MAX, 0}};
     for(const auto& dims : empty)
     {
-        check_int("empty num_splits status",
-                  rocke_wmma_fmha_decode_num_splits(&s, dims[0], dims[1], dims[2], 8192, 60, 0, 0, &out),
-                  ROCKE_OK);
+        check_int(
+            "empty num_splits status",
+            rocke_wmma_fmha_decode_num_splits(&s, dims[0], dims[1], dims[2], 8192, 60, 0, 0, &out),
+            ROCKE_OK);
         check_int("empty num_splits", out, 32);
     }
     /* An unresolved spec has no dv_split: rejected, as Python raises. */
@@ -317,7 +318,8 @@ static void check_plan(const rocke_wmma_fmha_decode_spec_t& spec,
         {
             check_stage(plan.stages[0], ROCKE_WMMA_FMHA_DECODE_MAIN, want.grid_x, want.block_x);
             if(count == 2)
-                check_stage(plan.stages[1], ROCKE_WMMA_FMHA_DECODE_MERGE, want.merge_x, want.merge_block_x);
+                check_stage(
+                    plan.stages[1], ROCKE_WMMA_FMHA_DECODE_MERGE, want.merge_x, want.merge_block_x);
         }
         const auto& w = want.workspace;
         check_int("workspace bytes", plan.workspace_bytes, w.bytes);
@@ -326,12 +328,18 @@ static void check_plan(const rocke_wmma_fmha_decode_spec_t& spec,
         check_int("ws_lse offset", plan.ws_lse.offset, w.ws_lse);
         check_int("ws_lse bytes", plan.ws_lse.bytes, w.ws_cnt - w.ws_lse);
         check_int("ws_cnt offset", plan.ws_cnt.offset, w.ws_cnt);
-        check_int("ws_cnt bytes (reserved even for separate merge)", plan.ws_cnt.bytes, w.bytes - w.ws_cnt);
+        check_int("ws_cnt bytes (reserved even for separate merge)",
+                  plan.ws_cnt.bytes,
+                  w.bytes - w.ws_cnt);
         check_int("zero counter once", plan.zero_counter_once, want.fused);
     }
     if(g_failures != before)
-        fprintf(stderr, "  while planning %s D%d, %d CUs, split/merge policy %d/%d\n",
-                arch, spec.head_size, problem.num_cus, policy ? policy->num_splits : 0,
+        fprintf(stderr,
+                "  while planning %s D%d, %d CUs, split/merge policy %d/%d\n",
+                arch,
+                spec.head_size,
+                problem.num_cus,
+                policy ? policy->num_splits : 0,
                 policy ? policy->merge_policy : 0);
 }
 
@@ -374,7 +382,8 @@ static void test_explicit_decode_plan(void)
         {{0, ROCKE_WMMA_FMHA_DECODE_MERGE_SEPARATE}, {4, false, 4, 128, 6, 64, {0, 768, 864, 868}}},
         {{1, ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO}, {1, false, 1, 128, 0, 0, {0, 0, 0, 0}}},
         {{2, ROCKE_WMMA_FMHA_DECODE_MERGE_FUSED}, {2, true, 2, 128, 0, 0, {0, 384, 432, 436}}},
-        {{64, ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO}, {64, false, 64, 128, 6, 64, {0, 12288, 13824, 13828}}},
+        {{64, ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO},
+         {64, false, 64, 128, 6, 64, {0, 12288, 13824, 13828}}},
     };
     for(const auto& c : cases)
         check_plan(spec, "gfx11-generic", p, &c.policy, c.want);
@@ -392,7 +401,8 @@ static void expect_plan_error(const char* what,
     plan.workspace_bytes = 1234;
     unsigned char before[sizeof plan];
     memcpy(before, &plan, sizeof plan);
-    check_int(what, rocke_wmma_fmha_decode_launch_plan(spec, arch, problem, policy, &plan),
+    check_int(what,
+              rocke_wmma_fmha_decode_launch_plan(spec, arch, problem, policy, &plan),
               ROCKE_ERR_VALUE);
     if(memcmp(before, &plan, sizeof plan) != 0)
     {
@@ -410,7 +420,8 @@ static void test_invalid_decode_plan(void)
     expect_plan_error("null spec", nullptr, arch, &p);
     expect_plan_error("null arch", &spec, nullptr, &p);
     expect_plan_error("null problem", &spec, arch, nullptr);
-    check_int("null output", rocke_wmma_fmha_decode_launch_plan(&spec, arch, &p, nullptr, nullptr),
+    check_int("null output",
+              rocke_wmma_fmha_decode_launch_plan(&spec, arch, &p, nullptr, nullptr),
               ROCKE_ERR_VALUE);
     expect_plan_error("non-WMMA arch", &spec, "gfx950", &p);
     auto bad_spec = resolved(128, "gfx12-generic");
@@ -455,7 +466,8 @@ static void test_invalid_decode_plan(void)
     Problem bad = p;
     const rocke_wmma_fmha_decode_policy_t unsplit = {1, ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO};
     bad.seqlen_q = 0;
-    expect_plan_error("forced unsplit still requires valid dimensions", &spec, arch, &bad, &unsplit);
+    expect_plan_error(
+        "forced unsplit still requires valid dimensions", &spec, arch, &bad, &unsplit);
     bad = p;
     bad.window_left = INT32_MAX;
     auto packed = spec;
@@ -469,9 +481,13 @@ static void test_invalid_decode_plan(void)
     expect_plan_error("packed row ceil overflows", &spec, arch, &bad);
 
     const rocke_wmma_fmha_decode_policy_t policies[] = {
-        {-1, ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO}, {65, ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO},
-        {2, -1}, {2, 99}, {1, ROCKE_WMMA_FMHA_DECODE_MERGE_FUSED},
-        {1, ROCKE_WMMA_FMHA_DECODE_MERGE_SEPARATE}, {5, ROCKE_WMMA_FMHA_DECODE_MERGE_FUSED},
+        {-1, ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO},
+        {65, ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO},
+        {2, -1},
+        {2, 99},
+        {1, ROCKE_WMMA_FMHA_DECODE_MERGE_FUSED},
+        {1, ROCKE_WMMA_FMHA_DECODE_MERGE_SEPARATE},
+        {5, ROCKE_WMMA_FMHA_DECODE_MERGE_FUSED},
         {0, ROCKE_WMMA_FMHA_DECODE_MERGE_FUSED}, /* selector picks more than four splits */
     };
     for(const auto& policy : policies)
@@ -486,7 +502,10 @@ static void test_decode_product_boundaries(void)
      * Allocation is NOT performed; the corresponding byte ranges need I64. */
     constexpr int b = INT32_MAX / (2 * (8 + 1));
     rocke_wmma_fmha_decode_problem_t p = {b, 1, 1, 1, 1, 8192, 16, 8, true, -1, 0, 4};
-    check_plan(spec, "gfx11-generic", p, &two,
+    check_plan(spec,
+               "gfx11-generic",
+               p,
+               &two,
                {2, true, 2 * b, 128, 0, 0, {0, 64LL * b, 72LL * b, 76LL * b}});
     ++p.batch;
     expect_plan_error("partial element offsets exceed I32", &spec, "gfx11-generic", &p, &two);
@@ -503,9 +522,11 @@ static void test_decode_product_boundaries(void)
               rocke_wmma_fmha_decode_num_splits(&spec, big, big, 16, 8192, 4, 0, 0, &n),
               ROCKE_ERR_VALUE);
     check_int("I64 decode grid overflow",
-              rocke_wmma_fmha_decode_grid(&spec, big, big, 8, 2, grid, block), ROCKE_ERR_VALUE);
+              rocke_wmma_fmha_decode_grid(&spec, big, big, 8, 2, grid, block),
+              ROCKE_ERR_VALUE);
     check_int("I64 merge grid overflow",
-              rocke_wmma_fmha_decode_merge_grid(big, big, 16, grid, block), ROCKE_ERR_VALUE);
+              rocke_wmma_fmha_decode_merge_grid(big, big, 16, grid, block),
+              ROCKE_ERR_VALUE);
     rocke_wmma_fmha_decode_workspace_t ws;
     check_int("I64 workspace row overflow",
               rocke_wmma_fmha_decode_workspace(&spec, big, big, big, big, 8, 8, 2, &ws),

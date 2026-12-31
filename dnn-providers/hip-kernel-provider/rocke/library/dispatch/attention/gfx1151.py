@@ -585,7 +585,8 @@ def _wmma_request_refusal(req: AttentionRequest) -> Optional[str]:
     if (
         req.arch == "gfx1201"
         and req.diagonal_alignment is not None
-        and mask_type in (
+        and mask_type
+        in (
             AttentionMaskType.TOP_LEFT_CAUSAL,
             AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
         )

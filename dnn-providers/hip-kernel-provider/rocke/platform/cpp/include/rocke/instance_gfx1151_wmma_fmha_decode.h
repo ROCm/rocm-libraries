@@ -245,7 +245,7 @@ typedef struct rocke_wmma_fmha_decode_problem
     int head_dim_q; /* actual widths served by spec->head_size, not padded widths */
     int head_dim_v;
     bool bottom_right;
-    int window_left;  /* -1 = unbounded */
+    int window_left; /* -1 = unbounded */
     int window_right; /* -1 = unbounded */
     int num_cus; /* physical CUs, as in decode_launch_plan; NOT HIP multiProcessorCount */
 } rocke_wmma_fmha_decode_problem_t;
@@ -259,7 +259,7 @@ enum
 
 typedef struct rocke_wmma_fmha_decode_policy
 {
-    int num_splits;   /* 0 = selector, 1 = unsplit, 2..64 = explicit split count */
+    int num_splits; /* 0 = selector, 1 = unsplit, 2..64 = explicit split count */
     int merge_policy; /* MERGE_AUTO or, for multiple splits, MERGE_FUSED / MERGE_SEPARATE */
 } rocke_wmma_fmha_decode_policy_t;
 
