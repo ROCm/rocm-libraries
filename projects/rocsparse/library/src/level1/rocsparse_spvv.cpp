@@ -274,7 +274,7 @@ namespace rocsparse
                  << ", x_type: " << rocsparse::enum_utils::to_string(x_type_)
                  << ", y_type: " << rocsparse::enum_utils::to_string(y_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
