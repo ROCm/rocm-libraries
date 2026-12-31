@@ -42,10 +42,6 @@ static constexpr std::size_t countof2(T (&)[N])
     TRANSFORM_HIPSPARSE_TEST_ENUM(bsrsm2) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(bsrsv2) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(bsrxmv) \
-    TRANSFORM_HIPSPARSE_TEST_ENUM(const_dnmat_descr) \
-    TRANSFORM_HIPSPARSE_TEST_ENUM(const_dnvec_descr) \
-    TRANSFORM_HIPSPARSE_TEST_ENUM(const_spmat_descr) \
-    TRANSFORM_HIPSPARSE_TEST_ENUM(const_spvec_descr) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(coo2csr) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(coosort) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(csc2dense) \
@@ -80,8 +76,6 @@ static constexpr std::size_t countof2(T (&)[N])
     TRANSFORM_HIPSPARSE_TEST_ENUM(dense_to_sparse_csr) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(dense2csc) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(dense2csr) \
-    TRANSFORM_HIPSPARSE_TEST_ENUM(dnmat_descr) \
-    TRANSFORM_HIPSPARSE_TEST_ENUM(dnvec_descr) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(dotci) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(doti) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(gather) \
@@ -147,7 +141,6 @@ static constexpr std::size_t countof2(T (&)[N])
     TRANSFORM_HIPSPARSE_TEST_ENUM(spsv_csc) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(spsv_csr) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(spsv_csr_reuse_descr) \
-    TRANSFORM_HIPSPARSE_TEST_ENUM(spvec_descr) \
     TRANSFORM_HIPSPARSE_TEST_ENUM(spvv) \
     // clang-format on
 

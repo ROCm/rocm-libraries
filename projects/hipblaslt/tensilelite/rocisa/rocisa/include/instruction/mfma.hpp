@@ -159,6 +159,7 @@ namespace rocisa
             , reuseB(other.reuseB)
             , negAcc(other.negAcc)
         {
+            acc2_imm = other.acc2_imm;
         }
 
         std::shared_ptr<Item> clone() const override
@@ -633,6 +634,8 @@ namespace rocisa
         // gfx1250 WMMA matrix-reuse hints (see MFMAInstruction).
         bool                               reuseA = false;
         bool                               reuseB = false;
+        // Negate only the accumulator input (see MFMAInstruction::negAcc).
+        bool                               negAcc = false;
         // gfx1250 MX scale-select (matrix_a_scale:N / matrix_b_scale:N). Selects which MX
         // scale slot the WMMA reads: 0 = default (lower half-wave), 1 = partner (upper
         // half-wave). Used by the MXS TileSpan optimization to read the partner block's
@@ -735,9 +738,11 @@ namespace rocisa
             , block(other.block)
             , reuseA(other.reuseA)
             , reuseB(other.reuseB)
+            , negAcc(other.negAcc)
             , mxScaleASel(other.mxScaleASel)
             , mxScaleBSel(other.mxScaleBSel)
         {
+            acc2_imm = other.acc2_imm;
         }
 
         std::shared_ptr<Item> clone() const override
@@ -1032,6 +1037,8 @@ namespace rocisa
                 reuseStr += " matrix_a_reuse";
             if(reuseB)
                 reuseStr += " matrix_b_reuse";
+            if(negAcc)
+                reuseStr += " neg_lo:[0,0,1]"; // the assembler accepts it only after the reuse hints
             // The scale operands are part of the MX instruction's syntax on every target;
             // without them the text is not valid assembly.
             if(!mxsa || !mxsb)
