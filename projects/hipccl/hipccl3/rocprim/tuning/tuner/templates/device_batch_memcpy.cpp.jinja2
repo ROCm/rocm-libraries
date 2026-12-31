@@ -1,0 +1,42 @@
+{% extends "common/base.cpp.jinja2" %}
+
+{% block benchmarking_include %}
+#include "benchmark_device_batch_memcpy.hpp"
+{% endblock %}
+
+{% block config_constructor -%}
+rocprim::batch_memcpy_config<{{ config.block_size_x }}, {{ config.ipt }}, {{ config.tlev_ipt }}, {{ config.blev_block_size }}, {{ config.blev_ipt }}, {{ config.wlev_size_threshold }}, {{ config.blev_size_threshold }}>
+{%- endblock %}
+
+{% block type_definitions %}
+using value_type = {{ value_type }};
+{% endblock %}
+
+{% block benchmark_type %}
+{% endblock %}
+
+{% block benchmark_queue %}
+    // Buffer mixes matching benchmark_device_batch_memcpy.cpp (thread-, warp- and
+    // block-level only, and all three), so confgen can compare them to the baseline.
+    // Only uint32_t sizes, the size type doesn't select the config.
+    {% if algo_name == "batch_memcpy" %}
+    // memcpy uses one config for every item type, so tune on all aligned item sizes.
+    #define QUEUE_CASES(size, align)                                                                       \
+        executor.queue<device_batch_memcpy_benchmark<size, align, uint32_t, true, 100000, 0, 0, config>>("batch_memcpy");   \
+        executor.queue<device_batch_memcpy_benchmark<size, align, uint32_t, true, 0, 100000, 0, config>>("batch_memcpy");   \
+        executor.queue<device_batch_memcpy_benchmark<size, align, uint32_t, true, 0, 0, 1000, config>>("batch_memcpy");     \
+        executor.queue<device_batch_memcpy_benchmark<size, align, uint32_t, true, 1000, 1000, 1000, config>>("batch_memcpy");
+    QUEUE_CASES(1, 1)
+    QUEUE_CASES(2, 2)
+    QUEUE_CASES(4, 4)
+    QUEUE_CASES(8, 8)
+    #undef QUEUE_CASES
+    {% else %}
+    constexpr unsigned int size  = sizeof(value_type);
+    constexpr unsigned int align = alignof(value_type);
+    executor.queue<device_batch_memcpy_benchmark<size, align, uint32_t, false, 100000, 0, 0, config>>("batch_copy");
+    executor.queue<device_batch_memcpy_benchmark<size, align, uint32_t, false, 0, 100000, 0, config>>("batch_copy");
+    executor.queue<device_batch_memcpy_benchmark<size, align, uint32_t, false, 0, 0, 1000, config>>("batch_copy");
+    executor.queue<device_batch_memcpy_benchmark<size, align, uint32_t, false, 1000, 1000, 1000, config>>("batch_copy");
+    {% endif %}
+{% endblock %}

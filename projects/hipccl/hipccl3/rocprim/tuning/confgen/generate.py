@@ -25,6 +25,7 @@ MERGE_SORT_MAX_MERGE_TILE = 1024
 # Benchmarks whose name differs from the tuned algorithm (see benchmark/CMakeLists.txt).
 BENCHMARK_NAMES = {
     "device_adjacent_difference_inplace": ["device_adjacent_difference"],
+    "device_batch_copy": ["device_batch_memcpy"],
     "device_lower_bound": ["device_binary_search"],
     "device_upper_bound": ["device_binary_search"],
     "device_run_length_encode_non_trivial": [
