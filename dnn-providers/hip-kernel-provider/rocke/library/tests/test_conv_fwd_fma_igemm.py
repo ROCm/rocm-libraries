@@ -5,7 +5,7 @@
 CPU: the spec validator, the kernel names, the launch grid, the launch
 signature against the kernel's parameters, the C++ engine's agreement with
 Python on the emitted LLVM IR and on the specs it rejects, and the cases and
-the plan of the benchmark driver. GPU (gfx11 /
+the plan of the benchmark driver. GPU (gfx103x, gfx11 and
 gfx12): 1-D, 2-D and 3-D layers with stride, dilation, padding, groups and
 depthwise, partial tiles on every axis, both layouts, the three element
 types and output-channel tiles, and the fused bias / activation / residual
@@ -156,6 +156,8 @@ class TestConvFwdFmaIgemmEngine(unittest.TestCase):
         from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         for arch, knobs in (
+            ("gfx10-3-generic", dict(dtype="fp16", tile_n=32)),
+            ("gfx1031", dict(dtype="bf16", channels_last=False, **_TAILS[3])),
             ("gfx1151", dict()),
             ("gfx1151", dict(dtype="fp16", tile_n=64, has_bias=True)),
             (
@@ -270,7 +272,22 @@ def _device_arch() -> str:
 _DEVICE_ARCH = _device_arch()
 
 
-def _gpu_skip(archs=("gfx1100", "gfx1150", "gfx1151", "gfx1200", "gfx1201")) -> str:
+def _gpu_skip(
+    archs=(
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1033",
+        "gfx1034",
+        "gfx1035",
+        "gfx1036",
+        "gfx1100",
+        "gfx1150",
+        "gfx1151",
+        "gfx1200",
+        "gfx1201",
+    ),
+) -> str:
     if not _DEVICE_ARCH:
         return "no GPU"
     if _DEVICE_ARCH not in archs:

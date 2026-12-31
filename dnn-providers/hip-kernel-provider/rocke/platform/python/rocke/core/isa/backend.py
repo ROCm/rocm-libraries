@@ -443,6 +443,17 @@ _GFX1250_WMMA_FP8 = {
 }
 
 
+class Gfx103RdnaBackend(ISABackend):
+    """RDNA 2 scalar FMA with the gfx9/10 split wait counter and RDNA buffer format."""
+
+    @property
+    def buffer_rsrc_word3(self) -> int:
+        return 0x31014000
+
+    def _emit_named_mma(self, lowerer, op) -> None:
+        raise NotImplementedError("RDNA 2 has no matrix instructions")
+
+
 class Gfx11RdnaBackend(ISABackend):
     """RDNA3 / RDNA3.5 (gfx11, e.g. gfx1151). **wave32**, **WMMA**
     (no MFMA), and a distinct ``s_waitcnt`` layout from gfx9/10. Datalayout +
@@ -719,6 +730,7 @@ BACKEND_REGISTRY: Dict[str, Callable[[ArchTarget], ISABackend]] = {
     "gfx942": Gfx9MfmaBackend,
     "gfx950": Gfx950Backend,
     "gfx1250": Gfx1250Backend,
+    "gfx10-3-generic": Gfx103RdnaBackend,
     "gfx11-generic": Gfx11RdnaBackend,
     "gfx12-generic": Gfx12RdnaBackend,
 }

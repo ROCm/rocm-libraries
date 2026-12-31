@@ -7,6 +7,7 @@
     "pinnedBy": "compiler/amd-llvm submodule of ROCm/TheRock main at 4bed01044 (the compiler TheRock builds hipDNN with); packer exercised with TheRock e8958f6709fa (run 37549184513) compiler: AMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git 7667f52dd687899256a3285ab0bce3c53bc73394)"
   },
   "generics": {
+    "gfx10-3-generic": ["gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036"],
     "gfx11-generic": ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"],
     "gfx12-generic": ["gfx1200", "gfx1201"]
   }

@@ -5577,6 +5577,30 @@ static const rocke_arch_target_t k_target_gfx1250 = {
     .limits = {.max_threads_per_block = 1024, .vgprs = 256, .agprs = 0, .sgprs = 106},
 };
 
+static constexpr rocke_arch_target_t k_target_rdna2_generic = {
+    .gfx = "gfx10-3-generic",
+    .family = "rdna",
+    .target_family = "gfx10_rdna",
+    .wave_size = 32,
+    .lds_capacity_bytes = 65536,
+    .vmcnt_bits = 6,
+    .mma = {},
+    .memory = {
+        .has_async_lds = false,
+        .has_async_global_lds = false,
+        .has_ds_read_tr = false,
+        .has_tdm = false,
+        .buffer_load_max_dwords = 4,
+        .async_lds_max_dwords = 0,
+        .has_scalar_data_prefetch = false,
+        .has_global_prefetch = false,
+        .has_cluster_launch = false,
+        .has_multicast_load = false,
+        .has_global_float_atomic_add = false,
+    },
+    .limits = {.max_threads_per_block = 1024, .vgprs = 256, .agprs = 0, .sgprs = 106},
+};
+
 static constexpr rocke_arch_target_t k_target_gfx11_generic = {
     .gfx = "gfx11-generic",
     .family = "rdna",
@@ -5638,6 +5662,13 @@ static constexpr rocke_arch_target_t facts_of(rocke_arch_target_t generic, const
     return generic;
 }
 
+static constexpr rocke_arch_target_t k_target_gfx1030 = facts_of(k_target_rdna2_generic, "gfx1030");
+static constexpr rocke_arch_target_t k_target_gfx1031 = facts_of(k_target_rdna2_generic, "gfx1031");
+static constexpr rocke_arch_target_t k_target_gfx1032 = facts_of(k_target_rdna2_generic, "gfx1032");
+static constexpr rocke_arch_target_t k_target_gfx1033 = facts_of(k_target_rdna2_generic, "gfx1033");
+static constexpr rocke_arch_target_t k_target_gfx1034 = facts_of(k_target_rdna2_generic, "gfx1034");
+static constexpr rocke_arch_target_t k_target_gfx1035 = facts_of(k_target_rdna2_generic, "gfx1035");
+static constexpr rocke_arch_target_t k_target_gfx1036 = facts_of(k_target_rdna2_generic, "gfx1036");
 static constexpr rocke_arch_target_t k_target_gfx1100 = facts_of(k_target_gfx11_generic, "gfx1100");
 static constexpr rocke_arch_target_t k_target_gfx1101 = facts_of(k_target_gfx11_generic, "gfx1101");
 static constexpr rocke_arch_target_t k_target_gfx1102 = facts_of(k_target_gfx11_generic, "gfx1102");
@@ -5655,7 +5686,8 @@ static constexpr rocke_arch_target_t k_target_gfx1201 = facts_of(k_target_gfx12_
  * =========================================================================
  *
  * Python known_arches() returns tuple(sorted(specs)); sorted() on the gfx
- * strings yields: "gfx11-generic", "gfx1100" .. "gfx1154", "gfx12-generic",
+ * strings yields "gfx10-3-generic", "gfx1030" .. "gfx1036",
+ * "gfx11-generic", "gfx1100" .. "gfx1154", "gfx12-generic",
  * "gfx1200", "gfx1201", "gfx1250", "gfx908", "gfx90a", "gfx942", "gfx950".
  * ('-' (0x2D) < digits, so a generic name sorts before its family's
  * processors; digits < letters so "gfx908" sorts before "gfx90a"; '0' < '4' so
@@ -5683,6 +5715,14 @@ static const rocke_ati_gemm_caps_t k_gemm_gfx950 = {
 };
 
 const rocke_ati_arch_row_t rocke_ati_arch_registry[] = {
+    {"gfx10-3-generic", &k_target_rdna2_generic, NULL},
+    {"gfx1030", &k_target_gfx1030, "gfx10-3-generic"},
+    {"gfx1031", &k_target_gfx1031, "gfx10-3-generic"},
+    {"gfx1032", &k_target_gfx1032, "gfx10-3-generic"},
+    {"gfx1033", &k_target_gfx1033, "gfx10-3-generic"},
+    {"gfx1034", &k_target_gfx1034, "gfx10-3-generic"},
+    {"gfx1035", &k_target_gfx1035, "gfx10-3-generic"},
+    {"gfx1036", &k_target_gfx1036, "gfx10-3-generic"},
     {"gfx11-generic", &k_target_gfx11_generic, NULL, &k_gemm_rdna},
     {"gfx1100", &k_target_gfx1100, "gfx11-generic"},
     {"gfx1101", &k_target_gfx1101, "gfx11-generic"},
@@ -5708,9 +5748,10 @@ const rocke_ati_arch_row_t rocke_ati_arch_registry[] = {
 const int rocke_ati_arch_registry_len = K_NUM(rocke_ati_arch_registry) - 1;
 
 const char* const rocke_ati_known_arches[] = {
-    "gfx11-generic", "gfx1100", "gfx1101", "gfx1102",       "gfx1103", "gfx1150", "gfx1151",
-    "gfx1152",       "gfx1153", "gfx1154", "gfx12-generic", "gfx1200", "gfx1201", "gfx1250",
-    "gfx908",        "gfx90a",  "gfx942",  "gfx950",        NULL,
+    "gfx10-3-generic", "gfx1030",       "gfx1031", "gfx1032", "gfx1033",       "gfx1034", "gfx1035",
+    "gfx1036",         "gfx11-generic", "gfx1100", "gfx1101", "gfx1102",       "gfx1103", "gfx1150",
+    "gfx1151",         "gfx1152",       "gfx1153", "gfx1154", "gfx12-generic", "gfx1200", "gfx1201",
+    "gfx1250",         "gfx908",        "gfx90a",  "gfx942",  "gfx950",        NULL,
 };
 
 static_assert(K_NUM(rocke_ati_known_arches) == K_NUM(rocke_ati_arch_registry),
@@ -5718,6 +5759,17 @@ static_assert(K_NUM(rocke_ati_known_arches) == K_NUM(rocke_ati_arch_registry),
 
 /* Mirror of arch_specs.json "generic_targets": each catalogued LLVM generic
  * processor followed by the concrete processors that load its code objects. */
+static const char* const k_generic_gfx103_members[] = {
+    "gfx1030",
+    "gfx1031",
+    "gfx1032",
+    "gfx1033",
+    "gfx1034",
+    "gfx1035",
+    "gfx1036",
+    NULL,
+};
+
 static const char* const k_generic_gfx11_members[] = {
     "gfx1100",
     "gfx1101",
@@ -5738,6 +5790,7 @@ static const char* const k_generic_gfx12_members[] = {
 };
 
 const rocke_ati_generic_row_t rocke_ati_generic_targets[] = {
+    {"gfx10-3-generic", k_generic_gfx103_members},
     {"gfx11-generic", k_generic_gfx11_members},
     {"gfx12-generic", k_generic_gfx12_members},
     {NULL, NULL}, /* terminator */

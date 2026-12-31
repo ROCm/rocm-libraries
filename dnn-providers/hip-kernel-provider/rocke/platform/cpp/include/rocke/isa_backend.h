@@ -61,7 +61,8 @@ typedef enum rocke_isa_kind
     ROCKE_ISA_GFX950, /* gfx950 (CDNA4); historical byte-identical default */
     ROCKE_ISA_GFX11_RDNA, /* gfx11 / gfx1151 / gfx11-generic (RDNA3/3.5 WMMA)  */
     ROCKE_ISA_GFX12_RDNA, /* gfx12 / gfx1201 (RDNA4 WMMA, 8-wide fragments)    */
-    ROCKE_ISA_GFX1250 /* gfx1250 (GFX12 model, K=32 f16/bf16 + K=64 fp8)   */
+    ROCKE_ISA_GFX1250, /* gfx1250 (GFX12 model, K=32 f16/bf16 + K=64 fp8)   */
+    ROCKE_ISA_GFX103_RDNA /* gfx10-3-generic (RDNA 2 scalar FMA) */
 } rocke_isa_kind_t;
 
 /* The s_waitcnt field layout family. Mirrors the two encoder functions in

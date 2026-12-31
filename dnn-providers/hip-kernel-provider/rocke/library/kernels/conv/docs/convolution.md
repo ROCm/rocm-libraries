@@ -1733,8 +1733,8 @@ otherwise NC[D]HW with KC[Z]YX), `tile_n` and the fused tail (`has_bias`,
 `has_residual` requires `has_act`. `conv_fwd_fma_igemm_grid` gives the launch
 grid and `conv_fwd_fma_igemm_signature` the launch signature.
 
-`library/dispatch/conv_fwd_fma_igemm.py` selects the kernel on the gfx11 and
-gfx12 targets: `tile_n` is the narrowest of 32, 64 and 128 that holds the
+`library/dispatch/conv_fwd_fma_igemm.py` selects the kernel on gfx1030 through
+gfx1036 and the gfx11 and gfx12 targets. `tile_n` is the narrowest of 32, 64 and 128 that holds the
 output channels of one group (128 past that). On gfx1151, gfx1100 and gfx1201
 the time of a launch does not grow with its workgroups while there are no more
 of them than the device has multiprocessors, so there a narrower tile is also

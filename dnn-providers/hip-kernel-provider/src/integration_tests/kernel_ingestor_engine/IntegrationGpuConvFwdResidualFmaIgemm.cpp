@@ -58,7 +58,16 @@ constexpr const char* ENGINE_NAME = "hipkernel:ConvFwdResidualFmaIgemm";
 
 // The targets the bundle declares in configs/conv_fwd_residual_fma_igemm.yaml;
 // the engine is not offered on any other device.
-constexpr std::array<std::string_view, 3> SERVED_TARGETS{"gfx1100", "gfx1151", "gfx1201"};
+constexpr std::array<std::string_view, 10> SERVED_TARGETS{"gfx1030",
+                                                          "gfx1031",
+                                                          "gfx1032",
+                                                          "gfx1033",
+                                                          "gfx1034",
+                                                          "gfx1035",
+                                                          "gfx1036",
+                                                          "gfx1100",
+                                                          "gfx1151",
+                                                          "gfx1201"};
 
 constexpr int64_t X_UID = 1;
 constexpr int64_t W_UID = 2;
@@ -452,8 +461,7 @@ protected:
             });
         if(!served)
         {
-            GTEST_SKIP() << ENGINE_NAME << " ships for gfx1100, gfx1151 and gfx1201 only, not "
-                         << arch;
+            GTEST_SKIP() << ENGINE_NAME << " is not packaged for " << arch;
         }
     }
 

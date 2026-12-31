@@ -92,6 +92,18 @@ static const rocke_ll_isa_backend_t LL_BACKEND_GFX950
 static const rocke_ll_isa_backend_t LL_BACKEND_GFX942 = {.gfx = "gfx942", LL_BACKEND_CDNA_DEFAULTS};
 static const rocke_ll_isa_backend_t LL_BACKEND_GFX908 = {.gfx = "gfx908", LL_BACKEND_CDNA_DEFAULTS};
 static const rocke_ll_isa_backend_t LL_BACKEND_GFX90A = {.gfx = "gfx90a", LL_BACKEND_CDNA_DEFAULTS};
+// RDNA 2 uses RDNA buffer descriptors and the gfx9/10 split wait counter.
+static const rocke_ll_isa_backend_t LL_BACKEND_GFX103_GENERIC = {
+    .gfx = "gfx10-3-generic",
+    .datalayout = NULL,
+    .triple = NULL,
+    .buffer_rsrc_word3 = ROCKE_LL_BUFFER_RSRC_WORD3_RDNA,
+    .encode_waitcnt = rocke_ll_encode_waitcnt_gfx9_10,
+    .kind = ROCKE_LL_ISA_RDNA,
+    .has_async_lds_counter = false,
+    .emits_legacy_s_waitcnt = true,
+    .emit_lds_barrier_drain = rocke_ll_emit_lds_barrier_drain_legacy,
+};
 static const rocke_ll_isa_backend_t LL_BACKEND_GFX11_GENERIC
     = {.gfx = "gfx11-generic", LL_BACKEND_RDNA_DEFAULTS};
 static const rocke_ll_isa_backend_t LL_BACKEND_GFX12_GENERIC
@@ -133,6 +145,7 @@ static const rocke_ll_isa_backend_t* const LL_BACKENDS[] = {
     &LL_BACKEND_GFX942,
     &LL_BACKEND_GFX950,
     &LL_BACKEND_GFX1250,
+    &LL_BACKEND_GFX103_GENERIC,
     &LL_BACKEND_GFX11_GENERIC,
     &LL_BACKEND_GFX12_GENERIC,
 };
