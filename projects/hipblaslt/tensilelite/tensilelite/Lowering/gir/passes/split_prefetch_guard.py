@@ -112,8 +112,12 @@ class SplitPrefetchGuardPass(Pass):
         pred = Pred("T", "==", Bound(const=gen), _SCAFFOLD_LABEL["prefetch_guard"])
         with CfgEdit(prog) as cfg:
             # The join ends the prologue's LoopIR body: it takes over the terminator and the
-            # prologue's handoff; the entry and both arms are interior to that body.
-            join = cfg.split(entry.label, keep=head, stem=_JOIN_BLOCK, tail_body=rest,
+            # prologue's handoff; the entry and both arms are interior to that body. When the
+            # prologue has no trailing reads (e.g. PLR == 0), anchor the join too so
+            # `_anchor_actions` does not forward across it and collapse arm->join and join->exit
+            # guard constraints onto the same `(dst, src, gen)` edge.
+            join = cfg.split(entry.label, keep=head, stem=_JOIN_BLOCK,
+                             tail_body=rest or [Mark("guard_anchor", {})],
                              block_role=BlockRole.join(gen))
             # `role` names WHICH AGENTS run the block, and this guard is the scalar trip count:
             # every wave takes the same arm.  Narrowing it would read as a path some waves skip.
