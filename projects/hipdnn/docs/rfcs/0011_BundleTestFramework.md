@@ -810,7 +810,7 @@ For `--verification-mode`, `--golden-data-dir`, and `--validator`, the CLI flag 
 
 ### CI Integration
 
-[`.github/workflows/hipdnn-superbuild-ci.yml`](../../../../.github/workflows/hipdnn-superbuild-ci.yml) runs `dvc pull --recursive dnn-providers/integration-tests/integration-test-bundles` in its Windows and Linux lanes, before CMake configure. The step fails when the pull produces no `.bin` file, so a lane cannot pass with no golden data. The lanes then run `ctest --test-dir build --output-on-failure`, which runs every registered test, including `hipdnn_golden_data_tests` and the provider lanes of `hipdnn_integration_tests`. No workflow sets `--verification-mode`, so CI uses `auto`.
+[`.github/workflows/component-ci-hipdnn-superbuild.yml`](../../../../.github/workflows/component-ci-hipdnn-superbuild.yml) runs `dvc pull --recursive dnn-providers/integration-tests/integration-test-bundles` in its Windows and Linux lanes, before CMake configure. The step fails when the pull produces no `.bin` file, so a lane cannot pass with no golden data. The lanes then run `ctest --test-dir build --output-on-failure`, which runs every registered test, including `hipdnn_golden_data_tests` and the provider lanes of `hipdnn_integration_tests`. No workflow sets `--verification-mode`, so CI uses `auto`.
 
 Tiers are determined by the top-level folder (see [Folder Convention](#folder-convention)), following the same [tier cascade](../../../../dnn-providers/integration-tests/docs/running-tests.md#how-tiers-cascade) as all other integration tests. [`test_categories.yaml`](../../../../dnn-providers/integration-tests/test_categories.yaml) sets the tier labels for `hipdnn_golden_data_tests`. Each provider's `test_categories_integration.yaml` sets them for its lane.
 

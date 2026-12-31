@@ -65,7 +65,7 @@ Link the CI, superbuild, and release-artifact runs that back this validation.
 | Evidence | Link | Status |
 |---|---|---|
 | TheRock multi-arch CI hipdnn test step (`<gpu-family>`) | `<job log URL>` | `<Passed; e.g. 100% tests passed, 0 failed out of N>` |
-| hipDNN Superbuild CI | `<actions run URL>` | `<Passed>` |
+| Component CI: hipDNN Superbuild | `<actions run URL>` | `<Passed>` |
 | Final TheRock / release artifact run | `<actions run URL>` | `<Passed / TBD>` |
 | Final sample run artifact / log | `<actions run URL>` | `<Passed / TBD>` |
 

@@ -788,7 +788,7 @@ it on the web without a checkout. A compact overview recovers most of that:
 options claimed per GPU family, engine and target, small enough to render on GitHub. The
 overview **is committed**, but it is refreshed on its own, not in the commit that changes the
 sidecars it reflects. Regenerating it in every claim change made every open claim PR conflict on
-it whenever one merged, so it may lag develop; every `hipdnn-superbuild-ci` Linux run uploads a
+it whenever one merged, so it may lag develop; every `component-ci-hipdnn-superbuild` Linux run uploads a
 current render in its `hipdnn-support-matrix` artifact, and `feature_matrix.py --check` says
 whether the committed copy is behind. Reviewers who want the per-graph detail regenerate the
 full matrix locally; `render_support_matrix.py --overview-only` gives its per-target graph
@@ -803,7 +803,7 @@ counts alone.
   `.pre-commit-config.yaml` hides `integration-test-bundles/` from every hook, so a commit
   that changes only sidecars triggers neither. The `hipdnn_support_matrix_renderer_python_tests`
   and `hipdnn_support_features_python_tests` ctests cover that case: they run in
-  `hipdnn-superbuild-ci` on every change under `dnn-providers/` and render the real tree.
+  `component-ci-hipdnn-superbuild` on every change under `dnn-providers/` and render the real tree.
 
 Claim *correctness* is enforced separately by `verify-support-claims` (§9.3) and by the
 integration tests themselves (§4).

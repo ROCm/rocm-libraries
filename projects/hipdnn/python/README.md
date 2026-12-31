@@ -128,7 +128,7 @@ discoverable through ROCm wheels, `ROCM_PATH`, or the platform loader path.
 
 ## Testing the Wheel
 
-The `hipDNN Superbuild CI` workflow validates the wheel end-to-end inside the
+The `Component CI: hipDNN Superbuild` workflow validates the wheel end-to-end inside the
 matching Linux and Windows superbuild jobs after installing the superbuild
 outputs into the ROCm SDK path. The workflow calls
 `projects/hipdnn/python/download_third_party_deps.py` to download and verify

@@ -68,7 +68,7 @@ exclude: |
     # check-added-large-files' limit. The exclusion also hides the support.json
     # sidecars from the RFC 0015 hooks below; the real tree is checked instead
     # by test_render_support_matrix.py, which runs as a ctest in
-    # hipdnn-superbuild-ci on every change under dnn-providers/.
+    # component-ci-hipdnn-superbuild on every change under dnn-providers/.
     dnn-providers/integration-tests/integration-test-bundles/.*|
     # Generated files (see rocrand/tools/ _generator.cpp files)
     projects/rocrand/library/.*constants\.(cpp|h)|

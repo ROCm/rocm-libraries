@@ -933,7 +933,7 @@ The zero-tests guard applies only when bundles are enabled **and** you gave
 
 ## In CI
 
-- `.github/workflows/hipdnn-superbuild-ci.yml` runs `dvc pull --recursive` on
+- `.github/workflows/component-ci-hipdnn-superbuild.yml` runs `dvc pull --recursive` on
   the bundle tree before configuring (Linux and Windows lanes) and fails the lane
   when the pull produces no golden blob. It then configures with
   `-DROCM_LIBS_ENABLE_ROOT_CTEST=ON` and runs `ctest --test-dir build
