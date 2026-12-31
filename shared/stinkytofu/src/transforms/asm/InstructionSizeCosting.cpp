@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 #include "stinkytofu/ir/asm/AsmSetSymbolMap.hpp"
+#include "stinkytofu/ir/asm/OperandHalves.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmDirectives.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
@@ -93,6 +94,25 @@ inline bool isVcvtNarrowBankFamily(const char* mnemonic) {
 inline bool isVcvtDestBankPromotion(const char* mnemonic) {
     return std::strcmp(mnemonic, "v_cvt_f16_f32") == 0 ||
            std::strcmp(mnemonic, "v_cvt_f16_fp8") == 0;
+}
+
+/// True16: in the compact (`_e32`) VOP1/VOP2/VOPC encodings a 16-bit (`.l` / `.h`) VGPR
+/// operand has a 7-bit in-bank index plus the half-select bit, so it can only name
+/// v0..v127 of the current 256-VGPR group. A 16-bit VGPR operand above that forces `_e64`
+/// (8 B) for every compact VALU instruction (`v_exp_f16`, `v_rcp_f16`, `v_mul_f16`,
+/// `v_min_f16`, ...), not only the narrow converts. The halves come from the
+/// `True16Modifiers` the emitter prints; virtual registers (pending allocation) skip
+/// this rule.
+inline bool true16VgprOperandNeedsE64(const StinkyInstruction& inst) {
+    if (inst.getModifier<True16Modifiers>() == nullptr) return false;
+    bool needsE64 = false;
+    auto check = [&](uint32_t idx, HighBitSel half) {
+        if (half == HighBitSel::NONE || (idx & StinkyRegister::kVirtualBit) != 0) return;
+        if ((idx % 256u) > 127u) needsE64 = true;
+    };
+    forEachVgprHalf(inst, OperandSide::Src, check);
+    forEachVgprHalf(inst, OperandSide::Dst, check);
+    return needsE64;
 }
 
 /// True if the operand is VCC, vcc_lo, or vcc_hi (vector condition code).
@@ -239,6 +259,8 @@ int getEffectiveBaseSizeInBytesImpl(const StinkyInstruction& inst) {
                     if (vgprOperandExceedsVop1CvtE32IndexLimit(s)) return 8;
             }
         }
+        // 2b) any 16-bit (.l / .h) VGPR operand above v127 of its bank -> _e64 (8 B).
+        if (true16VgprOperandNeedsE64(inst)) return 8;
         // v_cndmask_b32 / v_add_co_ci_u32: 3 sources; 4 bytes iff last source is
         // VCC, else 8 bytes.
         if (mnemonic && srcs.size() >= 3 &&
