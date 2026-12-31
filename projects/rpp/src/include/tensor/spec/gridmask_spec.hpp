@@ -33,6 +33,11 @@ struct GridmaskSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
+    static RppStatus check(const DescView*, Rpp32u tileWidth, Rpp32f gridRatio) {
+        if (tileWidth == 0 || !(gridRatio >= 0.0f && gridRatio <= 1.0f))
+            return RPP_ERROR_INVALID_ARGUMENTS;
+        return RPP_SUCCESS;
+    }
 };
 
 }  // namespace rpp

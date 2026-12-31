@@ -44,6 +44,10 @@ RPP_HOST_DEVICE inline float4 wsqrt(float4 x) {
     return make_float4(sqrtf(x.x), sqrtf(x.y), sqrtf(x.z), sqrtf(x.w));
 }
 
+RPP_HOST_DEVICE inline float4 wfloor(float4 x) {
+    return make_float4(floorf(x.x), floorf(x.y), floorf(x.z), floorf(x.w));
+}
+
 RPP_HOST_DEVICE inline float4 wmax(float4 x, float lo) {
     return make_float4(fmaxf(x.x, lo), fmaxf(x.y, lo), fmaxf(x.z, lo), fmaxf(x.w, lo));
 }

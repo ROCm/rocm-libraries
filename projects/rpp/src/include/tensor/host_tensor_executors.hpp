@@ -351,29 +351,11 @@ RppStatus color_to_greyscale_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, 
 
 // -------------------- gridmask --------------------
 
-RppStatus gridmask_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                               RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
-                               Rpp32f gridAngle, RpptUintVector2D translateVector,
-                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                               RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus gridmask_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                               RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
-                               Rpp32f gridAngle, RpptUintVector2D translateVector,
-                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                               RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus gridmask_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                               RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
-                               Rpp32f gridAngle, RpptUintVector2D translateVector,
-                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                               RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus gridmask_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                               RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
-                               Rpp32f gridAngle, RpptUintVector2D translateVector,
-                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                               RppLayoutParams layoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus gridmask_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                               Rpp32u tileWidth, Rpp32f gridRatio, Rpp32f gridAngle,
+                               RpptUintVector2D translateVector, RpptROIPtr roiTensorPtrSrc,
+                               RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- spatter --------------------
 

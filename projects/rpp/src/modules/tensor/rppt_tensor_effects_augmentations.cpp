@@ -104,7 +104,8 @@ RppStatus rppt_gridmask(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
                         RppBackend executionBackend) {
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::GridmaskSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::GridmaskSpec>(views, handle.GetBatchSize(), tileWidth, gridRatio));
     return rpp::dispatch_dtypes<rpp::GridmaskSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
@@ -113,21 +114,12 @@ RppStatus rppt_gridmask(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
             [&] {
                 return gridmask_host_tensor(src, srcDescPtr, dst, dstDescPtr, tileWidth, gridRatio,
                                             gridAngle, translateVector, roiTensorPtrSrc, roiType,
-                                            get_layout_params(srcDescPtr->layout, srcDescPtr->c),
                                             handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                using T = typename decltype(s)::type;
-                const int fill = std::is_same_v<T, Rpp8s> ? -128 : 0;
-                RPP_HIP_RETURN_IF_ERROR(
-                    hipMemset(dst, fill, dstDescPtr->n * dstDescPtr->strides.nStride * sizeof(T)));
-                return hip_exec_gridmask_tensor(rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst),
-                                                dstDescPtr, tileWidth, gridRatio, gridAngle,
-                                                translateVector, roiTensorPtrSrc, roiType, handle);
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                return RPP_HIP_CALL(hip_exec_gridmask_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, tileWidth,
+                    gridRatio, gridAngle, translateVector, roiTensorPtrSrc, roiType, handle));
             });
     });
 }

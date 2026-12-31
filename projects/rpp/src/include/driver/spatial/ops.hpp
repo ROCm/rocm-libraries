@@ -24,16 +24,17 @@ SOFTWARE.
 
 /**
  * @file ops.hpp
- * @brief Gaussian-gain ops shared by the HOST and HIP spatial drivers.
+ * @brief Position-dependent ops shared by the HOST and HIP spatial drivers.
  *
- * Derives the Gaussian from the ROI dimensions and per-image parameters.
- * Vignette scales one source by the gain. Non-linear blend uses it to mix two sources.
+ * Vignette scales one source by a Gaussian gain and non-linear blend uses it to mix two sources.
+ * Gridmask blacks out a rotated grid of squares.
  */
 
 #ifndef RPP_DRIVER_SPATIAL_OPS_HPP
 #define RPP_DRIVER_SPATIAL_OPS_HPP
 
 #include "driver/core/kernel_math.hpp"
+#include "driver/core/pixel_traits.hpp"
 #if RPP_BACKEND_HIP
 #include "driver/core/hip/vector_math.hpp"
 #endif
@@ -91,9 +92,7 @@ struct NonLinearBlend {
     RPP_HOST_DEVICE void operator()(V (&v)[2][C][R], int x, int y) const {
         static_for<R>([&](auto k) {
             const V g = gain(Lanes<V>::x(x + k * Lanes<V>::kWidth), y);
-            static_for<C>([&](auto c) {
-                v[0][c][k] = (v[0][c][k] - v[1][c][k]) * g + v[1][c][k];
-            });
+            static_for<C>([&](auto c) { v[0][c][k] = (v[0][c][k] - v[1][c][k]) * g + v[1][c][k]; });
         });
     }
 };
@@ -105,6 +104,49 @@ struct NonLinearBlendParams {
         return {{w / 2, h / 2, -0.5f / (sigma * sigma)}};
     }
 };
+
+// Blacks out the pixels whose grid coordinates both fall in the first `ratio` of their tile: the
+// ROI-local position rotated, then shifted, in tile units.
+struct Gridmask {
+    static constexpr int kGroup = 8;
+    float cosine, sine;  // of the grid angle, over the tile width
+    float tx, ty;        // the translation, in tiles
+    float ratio;         // black square width over tile width
+
+    template <typename V, int C, int R>
+    RPP_HOST_DEVICE void operator()(V (&v)[1][C][R], int x, int y) const {
+        const float rowX = -tx + y * -sine, rowY = -ty + y * cosine;
+        const V zero = Lanes<V>::splat(0.0f);
+        static_for<R>([&](auto k) {
+            const V col = Lanes<V>::x(x + k * Lanes<V>::kWidth);
+            const V gx = col * cosine + rowX, gy = col * sine + rowY;
+            const V fx = gx - wfloor(gx), fy = gy - wfloor(gy);
+            static_for<C>([&](auto c) {
+                const V p = v[0][c][k];
+                v[0][c][k] = vselect_lt(fx, ratio, vselect_lt(fy, ratio, zero, p), p);
+            });
+        });
+    }
+};
+
+// Kept pixels are copies, so float values outside [0, 1] stay as they are.
+template <>
+struct StoresUnclamped<Gridmask> : std::true_type {};
+
+// Every image takes the same grid.
+struct GridmaskParams {
+    Gridmask op;
+    RPP_HOST_DEVICE Gridmask operator()(int, int, int) const {
+        return op;
+    }
+};
+
+inline GridmaskParams gridmask_params(Rpp32u tileWidth, float ratio, float angle,
+                                      RpptUintVector2D translate) {
+    const float inverse = 1.0f / static_cast<float>(tileWidth);
+    return {{std::cos(angle) * inverse, std::sin(angle) * inverse, translate.x * inverse,
+             translate.y * inverse, ratio}};
+}
 
 }  // namespace rpp
 
