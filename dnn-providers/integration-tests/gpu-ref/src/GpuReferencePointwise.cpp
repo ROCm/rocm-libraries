@@ -39,6 +39,40 @@ std::vector<int64_t> makeBroadcastStrides(const std::vector<int64_t>& inputDims,
     return bcastStrides;
 }
 
+// The run-time typed entry points check what the template ones check at compile time: the output
+// rank the kernels address, that every input broadcasts to the output, and that the compute type is
+// one the kernels do arithmetic in.
+void checkLaunch(const std::vector<int64_t>& outputDims,
+                 std::initializer_list<const std::vector<int64_t>*> inputDims)
+{
+    if(outputDims.size() > GpuReferencePointwise::MAX_DIMS)
+    {
+        throw std::invalid_argument("Pointwise operations have a max dimension of "
+                                    + std::to_string(GpuReferencePointwise::MAX_DIMS));
+    }
+    for(const auto* dims : inputDims)
+    {
+        if(!hipdnn_data_sdk::utilities::areDimensionsBroadcastCompatible(*dims, outputDims))
+        {
+            throw std::invalid_argument("Pointwise operations require input tensor dimensions "
+                                        "to be broadcastable to dimensions of output tensor.");
+        }
+    }
+}
+
+void checkComputeType(hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    if(computeType != DataType::FLOAT && computeType != DataType::DOUBLE
+       && computeType != DataType::HALF && computeType != DataType::BFLOAT16)
+    {
+        throw std::invalid_argument(
+            std::string("Pointwise supports only double, float, half, and bfloat16 compute data "
+                        "types, got ")
+            + hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(computeType));
+    }
+}
+
 } // namespace
 
 // --- Kernel launchers ---
@@ -304,6 +338,128 @@ void GpuReferencePointwise::launchTernary(
     std::memcpy(args.outputStrides, outputStrides.data(), outputStrides.size() * sizeof(int64_t));
 
     detail::launchKernel1d(kernel.function(), numBlocks, BLOCK_SIZE, &args, sizeof(args));
+}
+
+// --- Run-time typed entry points ---
+
+void GpuReferencePointwise::computeUnary(
+    hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+    hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+    hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+    const void* inputPtr,
+    const std::vector<int64_t>& inputDims,
+    const std::vector<int64_t>& inputStrides,
+    void* outputPtr,
+    const std::vector<int64_t>& outputDims,
+    const std::vector<int64_t>& outputStrides,
+    const float lowerClip,
+    const float upperClip,
+    const float lowerSlope,
+    const float swishBeta,
+    const float eluAlpha,
+    const float softplusBeta)
+{
+    checkLaunch(outputDims, {&inputDims});
+    checkComputeType(computeType);
+
+    auto defines = detail::buildDefines(outputType, inputType, computeType, BLOCK_SIZE);
+
+    launchUnary(operation,
+                inputPtr,
+                inputDims,
+                inputStrides,
+                outputPtr,
+                outputDims,
+                outputStrides,
+                defines,
+                lowerClip,
+                upperClip,
+                lowerSlope,
+                swishBeta,
+                eluAlpha,
+                softplusBeta);
+}
+
+void GpuReferencePointwise::computeBinary(
+    hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+    hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+    hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+    hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+    const void* input0Ptr,
+    const std::vector<int64_t>& input0Dims,
+    const std::vector<int64_t>& input0Strides,
+    const void* input1Ptr,
+    const std::vector<int64_t>& input1Dims,
+    const std::vector<int64_t>& input1Strides,
+    void* outputPtr,
+    const std::vector<int64_t>& outputDims,
+    const std::vector<int64_t>& outputStrides,
+    const float lowerClip,
+    const float upperClip,
+    const float lowerSlope)
+{
+    checkLaunch(outputDims, {&input0Dims, &input1Dims});
+    checkComputeType(computeType);
+
+    auto defines
+        = detail::buildDefines(outputType, input0Type, input1Type, computeType, BLOCK_SIZE);
+
+    launchBinary(operation,
+                 input0Ptr,
+                 input0Dims,
+                 input0Strides,
+                 input1Ptr,
+                 input1Dims,
+                 input1Strides,
+                 outputPtr,
+                 outputDims,
+                 outputStrides,
+                 defines,
+                 lowerClip,
+                 upperClip,
+                 lowerSlope);
+}
+
+void GpuReferencePointwise::computeTernary(
+    hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+    hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+    hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+    hipdnn_flatbuffers_sdk::data_objects::DataType maskType,
+    hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+    const void* input0Ptr,
+    const std::vector<int64_t>& input0Dims,
+    const std::vector<int64_t>& input0Strides,
+    const void* input1Ptr,
+    const std::vector<int64_t>& input1Dims,
+    const std::vector<int64_t>& input1Strides,
+    const void* maskPtr,
+    const std::vector<int64_t>& maskDims,
+    const std::vector<int64_t>& maskStrides,
+    void* outputPtr,
+    const std::vector<int64_t>& outputDims,
+    const std::vector<int64_t>& outputStrides)
+{
+    checkLaunch(outputDims, {&input0Dims, &input1Dims, &maskDims});
+
+    auto defines
+        = detail::buildTernaryDefines(outputType, input0Type, input1Type, maskType, BLOCK_SIZE);
+
+    launchTernary(operation,
+                  input0Ptr,
+                  input0Dims,
+                  input0Strides,
+                  input1Ptr,
+                  input1Dims,
+                  input1Strides,
+                  maskPtr,
+                  maskDims,
+                  maskStrides,
+                  outputPtr,
+                  outputDims,
+                  outputStrides,
+                  defines);
 }
 
 } // namespace hipdnn_gpu_ref

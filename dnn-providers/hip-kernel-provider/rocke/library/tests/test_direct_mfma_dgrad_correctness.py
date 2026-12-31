@@ -389,9 +389,10 @@ class TestDirectMfmaDgradCachedNumeric(unittest.TestCase):
                         bad, 0, f"{label}: {bad}/{out.size} elements outside tolerance"
                     )
 
-    # Fills a kernel cache and runs every fused plan of each shape: about half
-    # a minute on gfx942, so CI places it as a weighed shard key.
-    @pytest.mark.rocke_shard_cost(25)
+    # Fills a kernel cache and runs every fused plan of each shape: rough gfx942
+    # CI seconds, so the CI shards and their workers place it by cost
+    # (rocke.tests.ctest_shard).
+    @pytest.mark.rocke_shard_cost(11)
     def test_cached_binaries_on_adversarial_shapes(self):
         for label, shape in _SHAPES:
             self._check_shape(label, shape)

@@ -27,8 +27,8 @@
 // hiptensorCreatePlan returns HIPTENSOR_STATUS_NOT_SUPPORTED for tensors the kernels cannot
 // address: tensors whose elements span 2^31 bytes or more (from their lengths and strides), the
 // intermediate A * B tensor of a trinary contraction past that size, and f64 elementwise
-// operations, including reductions that keep the rank, with an input laid out differently from
-// the output past 2^29 bytes. Most cases also check that tensors just below the limit are planned.
+// operations with an input laid out differently from the output past 2^29 bytes. Most cases also
+// check that tensors just below the limit are planned.
 //
 // The tests create descriptors and plans only. No tensor memory is allocated: plan creation of
 // permutations, elementwise operations and reductions does not allocate, and contractions are
@@ -336,19 +336,16 @@ TEST_F(TensorSizeLimitTest, F64TransposedPermutationLimit)
     EXPECT_EQ(permutation({8192, 8192}, HIPTENSOR_R_64F, false), HIPTENSOR_STATUS_SUCCESS);
 }
 
-// A reduction whose output keeps the rank of A runs as an elementwise operation, so an f64 one
-// with a transposed output is limited to 2^29 bytes per tensor as well; with the input's layout
-// the same size is planned.
-TEST_F(TensorSizeLimitTest, F64SameRankReductionWithTransposedOutputLimit)
+// A reduction whose output keeps every mode of A does not run on the elementwise kernels, so the
+// f64 limit of 2^29 bytes for transposed elementwise operations does not apply to it.
+TEST_F(TensorSizeLimitTest, F64SameRankReductionWithTransposedOutputIsPlanned)
 {
     auto status = reduction({8192, 8192}, {'m', 'n'}, {8192, 8192}, {'n', 'm'}, HIPTENSOR_R_64F);
     if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
     {
         GTEST_SKIP() << "f64 tensors are not supported on this device";
     }
-    EXPECT_EQ(status, HIPTENSOR_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(reduction({8192, 8191}, {'m', 'n'}, {8191, 8192}, {'n', 'm'}, HIPTENSOR_R_64F),
-              HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
     EXPECT_EQ(reduction({8192, 8192}, {'m', 'n'}, {8192, 8192}, {'m', 'n'}, HIPTENSOR_R_64F),
               HIPTENSOR_STATUS_SUCCESS);
 }

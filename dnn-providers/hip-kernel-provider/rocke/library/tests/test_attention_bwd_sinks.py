@@ -217,7 +217,11 @@ def test_null_and_split_slice_sinks():
     assert ns.emits_g4 is False and SK.AtomicWorkspaceSink.emits_g4 is True
     ns.begin_head(b, b.const_i32(0))
     ns.finish(b)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(
+        ValueError,
+        match=r"dQ sink consume failed - sink=NullSink, expected a sink that takes dQ "
+        r"fragments \(split-dQ mode emits no G4\)",
+    ):
         ns.consume(b, [], b.const_i32(0), b.const_i32(0))
     with pytest.raises(NotImplementedError):
         SK.SplitSliceSink()

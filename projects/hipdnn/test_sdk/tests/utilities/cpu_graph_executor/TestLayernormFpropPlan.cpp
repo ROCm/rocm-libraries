@@ -10,6 +10,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceLayernorm.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
+#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/Seeds.hpp>
 #include <hipdnn_test_sdk/utilities/TestTolerances.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormFpropPlan.hpp>
@@ -76,7 +77,7 @@ TEST_F(TestLayernormFpropPlan, ExecutePlan)
                                    hipdnn_data_sdk::utilities::LAYERNORM_DEFAULT_EPSILON,
                                    normalizedDimCount);
 
-    LayernormFpropPlan<float, float, float, float, float> fpropPlan(std::move(params));
+    LayernormFpropPlan fpropPlan(std::move(params));
     fpropPlan.execute(variantPack);
 
     const CpuFpReferenceValidation<float> cpuRefOutputValidation(tolerance, tolerance);
@@ -123,7 +124,7 @@ TEST_F(TestLayernormFpropPlan, ExecutePlanWithRuntimeEpsilonFromPack)
         *runtimeWrapper.getTensorMap().at(runtimeAttrs.bias_tensor_uid()),
         normalizedDimCount);
     const std::unordered_map<int64_t, void*> runtimeVariantPack = runtimeBundle.toHostVariantPack();
-    LayernormFpropPlan<float, float, float, float, float> runtimePlan(std::move(runtimeParams));
+    LayernormFpropPlan runtimePlan(std::move(runtimeParams));
     runtimePlan.execute(runtimeVariantPack);
 
     // Baked-epsilon reference graph with the same seed and equal epsilon value.
@@ -150,7 +151,7 @@ TEST_F(TestLayernormFpropPlan, ExecutePlanWithRuntimeEpsilonFromPack)
         *bakedWrapper.getTensorMap().at(bakedAttrs.bias_tensor_uid()),
         normalizedDimCount);
     const std::unordered_map<int64_t, void*> bakedVariantPack = bakedBundle.toHostVariantPack();
-    LayernormFpropPlan<float, float, float, float, float> bakedPlan(std::move(bakedParams));
+    LayernormFpropPlan bakedPlan(std::move(bakedParams));
     bakedPlan.execute(bakedVariantPack);
 
     const CpuFpReferenceValidation<float> cpuRefOutputValidation(tolerance, tolerance);
@@ -211,7 +212,7 @@ TEST_F(TestLayernormFpropPlan, ExecutePlanOnePaddedNormalizedDimCount2)
                                    hipdnn_data_sdk::utilities::LAYERNORM_DEFAULT_EPSILON,
                                    normalizedDimCount);
 
-    LayernormFpropPlan<float, float, float, float, float> fpropPlan(std::move(params));
+    LayernormFpropPlan fpropPlan(std::move(params));
     fpropPlan.execute(variantPack);
 
     const CpuFpReferenceValidation<float> cpuRefOutputValidation(tolerance, tolerance);
@@ -308,7 +309,7 @@ TEST_F(TestLayernormFpropPlan, ExecutePlanTrainingPhase)
                                    meanPtr,
                                    invVariancePtr);
 
-    LayernormFpropPlan<float, float, float, float, float> fpropPlan(std::move(params));
+    LayernormFpropPlan fpropPlan(std::move(params));
     fpropPlan.execute(variantPack);
 
     const CpuFpReferenceValidation<float> cpuRefOutputValidation(tolerance, tolerance);
@@ -346,18 +347,11 @@ TEST(TestLayernormFpropPlanBuilder, PlanConstruction)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const LayernormFpropPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT>
-        patient;
+    const LayernormFpropPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
-    const bool result
-        = dynamic_cast<LayernormFpropPlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<LayernormFpropPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -376,24 +370,10 @@ TEST(TestLayernormFpropPlanBuilder, IsApplicable)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const LayernormFpropPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT>
-        floatPlanBuilder;
+    const LayernormFpropPlanBuilder floatPlanBuilder;
 
     EXPECT_TRUE(
         floatPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
-
-    const LayernormFpropPlanBuilder<DataType::FLOAT,
-                                    DataType::HALF,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(
-        badTypesPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
     auto tensorMapCopy = graphWrapper.getTensorMap();
     tensorMapCopy.erase(5);
@@ -416,18 +396,11 @@ TEST(TestLayernormFpropPlanBuilder, PlanConstructionTrainingPhase)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const LayernormFpropPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT>
-        patient;
+    const LayernormFpropPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
-    const bool result
-        = dynamic_cast<LayernormFpropPlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<LayernormFpropPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -447,22 +420,132 @@ TEST(TestLayernormFpropPlanBuilder, IsApplicableTrainingPhase)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const LayernormFpropPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT>
-        floatPlanBuilder;
+    const LayernormFpropPlanBuilder floatPlanBuilder;
 
     EXPECT_TRUE(
         floatPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
-    const LayernormFpropPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::HALF,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT>
-        badMeanTypePlanBuilder;
-    EXPECT_FALSE(
-        badMeanTypePlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
+    // A statistic the node names must be in the graph
+    const auto meanUid
+        = graphWrapper.getNode(0).attributes_as_LayernormAttributes()->mean_tensor_uid().value();
+    auto tensorMapCopy = graphWrapper.getTensorMap();
+    tensorMapCopy.erase(meanUid);
+    EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrapper.getNode(0), tensorMapCopy));
+}
+
+template <typename XT, typename ScaleBiasT, typename StatsT, typename ComputeT>
+struct LayernormFpropPlanTypes
+{
+    using X = XT;
+    using ScaleBias = ScaleBiasT;
+    using Stats = StatsT;
+    using Compute = ComputeT;
+};
+
+// Mixed storage types, and every compute type the rule accepts: the plan converts operands at
+// run time and must match the reference instantiated on those storage types.
+using LayernormFpropMixedTypes
+    = ::testing::Types<LayernormFpropPlanTypes<half, float, float, float>,
+                       LayernormFpropPlanTypes<bfloat16, float, float, float>,
+                       LayernormFpropPlanTypes<half, half, half, float>,
+                       LayernormFpropPlanTypes<float, float, half, float>,
+                       LayernormFpropPlanTypes<half, half, half, half>,
+                       LayernormFpropPlanTypes<bfloat16, bfloat16, bfloat16, bfloat16>,
+                       LayernormFpropPlanTypes<float, float, float, double>>;
+
+template <class T>
+class LayernormFpropPlanTyped : public ::testing::Test
+{
+};
+
+TYPED_TEST_SUITE(LayernormFpropPlanTyped, LayernormFpropMixedTypes, );
+
+TYPED_TEST(LayernormFpropPlanTyped, ExecutePlanMatchesTypedReference)
+{
+    using XType = typename TypeParam::X;
+    using ScaleBiasType = typename TypeParam::ScaleBias;
+    using StatsType = typename TypeParam::Stats;
+    using ComputeType = typename TypeParam::Compute;
+
+    const std::vector<int64_t> dims = {6, 3, 8, 8};
+    const int64_t normalizedDimCount = 3;
+    const unsigned int seed = getGlobalTestSeed();
+    const auto graph = buildLayernormFpropGraph(nativeTypeToDataType<XType>(),
+                                                nativeTypeToDataType<ScaleBiasType>(),
+                                                nativeTypeToDataType<StatsType>(),
+                                                nativeTypeToDataType<ComputeType>(),
+                                                dims,
+                                                normalizedDimCount,
+                                                TensorLayout::NHWC,
+                                                true);
+    auto [serializedGraph, serErr] = graph->to_binary();
+    ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
+    const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
+    const INodeWrapper& node = graphWrapper.getNodeWrapper(0);
+    LayernormFpropTensorBundle planTensorBundle(node, graphWrapper.getTensorMap(), seed);
+    LayernormFpropTensorBundle directTensorBundle(node, graphWrapper.getTensorMap(), seed);
+
+    const auto& attributes
+        = node.attributesAs<hipdnn_flatbuffers_sdk::data_objects::LayernormAttributes>();
+    const auto& tensorMap = graphWrapper.getTensorMap();
+
+    // The rule accepts this node and the plan builder applies to it
+    const LayernormFpropPlanBuilder builder;
+    ASSERT_TRUE(builder.isApplicable(graphWrapper.getNode(0), tensorMap));
+
+    LayernormFpropParams params(*tensorMap.at(attributes.x_tensor_uid()),
+                                *tensorMap.at(attributes.y_tensor_uid()),
+                                *tensorMap.at(attributes.epsilon_tensor_uid()),
+                                *tensorMap.at(attributes.scale_tensor_uid()),
+                                *tensorMap.at(attributes.bias_tensor_uid()),
+                                normalizedDimCount,
+                                tensorMap.at(attributes.mean_tensor_uid().value()),
+                                tensorMap.at(attributes.inv_variance_tensor_uid().value()),
+                                graphWrapper.getNode(0).compute_data_type());
+
+    const std::unordered_map<int64_t, void*> variantPack = planTensorBundle.toHostVariantPack();
+
+    const auto shallowXTensor = createShallowTensor<XType>(
+        params.xTensor, directTensorBundle.getTensor(attributes.x_tensor_uid()).rawHostData());
+    const auto shallowScaleTensor = createShallowTensor<ScaleBiasType>(
+        params.scaleTensor,
+        directTensorBundle.getTensor(attributes.scale_tensor_uid()).rawHostData());
+    const auto shallowBiasTensor = createShallowTensor<ScaleBiasType>(
+        params.biasTensor,
+        directTensorBundle.getTensor(attributes.bias_tensor_uid()).rawHostData());
+    const auto shallowYTensor = createShallowTensor<XType>(
+        params.yTensor, directTensorBundle.getTensor(attributes.y_tensor_uid()).rawHostData());
+    const auto shallowMeanTensor = createShallowTensor<StatsType>(
+        params.meanTensor.value(),
+        directTensorBundle.getTensor(attributes.mean_tensor_uid().value()).rawHostData());
+    const auto shallowInvVarianceTensor = createShallowTensor<StatsType>(
+        params.invVarianceTensor.value(),
+        directTensorBundle.getTensor(attributes.inv_variance_tensor_uid().value()).rawHostData());
+
+    // The epsilon the graph bakes is a float
+    const auto epsilon = static_cast<double>(static_cast<float>(LAYERNORM_DEFAULT_EPSILON));
+    CpuFpReferenceLayernorm::fprop<XType, ScaleBiasType, XType, StatsType, ComputeType>(
+        *shallowXTensor,
+        shallowScaleTensor.get(),
+        shallowBiasTensor.get(),
+        *shallowYTensor,
+        epsilon,
+        normalizedDimCount,
+        shallowMeanTensor.get(),
+        shallowInvVarianceTensor.get());
+
+    LayernormFpropPlan fpropPlan(std::move(params));
+    fpropPlan.execute(variantPack);
+
+    // The same arithmetic on the same values: the results are identical
+    const CpuFpReferenceValidation<XType> yValidation(0.0, 0.0);
+    EXPECT_TRUE(yValidation.allClose(directTensorBundle.getTensor(attributes.y_tensor_uid()),
+                                     planTensorBundle.getTensor(attributes.y_tensor_uid())));
+    const CpuFpReferenceValidation<StatsType> statsValidation(0.0, 0.0);
+    EXPECT_TRUE(
+        statsValidation.allClose(directTensorBundle.getTensor(attributes.mean_tensor_uid().value()),
+                                 planTensorBundle.getTensor(attributes.mean_tensor_uid().value())));
+    EXPECT_TRUE(statsValidation.allClose(
+        directTensorBundle.getTensor(attributes.inv_variance_tensor_uid().value()),
+        planTensorBundle.getTensor(attributes.inv_variance_tensor_uid().value())));
 }

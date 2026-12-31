@@ -22,12 +22,28 @@
 
 from .ExecutionPolicy import isPersistent
 from .AsmAddressCalculation import AddrCalculation
-from .Common import DataDirection, isSubtileMultiDU
+from .Common import DataDirection, isSubtileMultiDU, lsuPublishedVgprs
 from .Common.DataType import DataType
 
 from math import ceil, trunc, modf
 from dataclasses import dataclass, field
 from typing import Optional
+
+def _storeLsu(kernel, writer):
+    """The LocalSplitU count as the store sees it.
+
+    The classic split store gives each group its own slice of the output, so
+    the groups' values arrive packed in one block of reduced VGPRs and the
+    store has to walk that block.  The subtile path does the same when its
+    reduction publishes to VGPRs (Subtile/SubtileLsu.emitLsuTileReduction).
+    Where the reduction instead leaves its result in the accumulators it came
+    from, the store is the unsplit store in every respect, so it reports 1
+    however many groups the kernel ran.
+    """
+    if kernel["UseSubtileImpl"] and not lsuPublishedVgprs(writer):
+        return 1
+    return kernel["LocalSplitU"]
+
 
 @dataclass
 class VectorUnit:
@@ -72,7 +88,7 @@ class StoreState:
     class StoreConstConfig:
         def __init__(self, kernelWriter, kernel, ss, gwvw, edge, beta, atomic, isWorkspace=False):
             self.gwvw = gwvw
-            self.lsu = kernel["LocalSplitU"]
+            self.lsu = _storeLsu(kernel, kernelWriter)
 
             if ss.optSingleColVgpr:
                 # use one vgpr (allocated in ss.sharedColDVgprs) for all addressing
@@ -141,10 +157,12 @@ class StoreState:
 
     # StoreState constructor:
     def __init__(self, kernelWriter, kernel, gwvw, edge, beta, atomic, elements, vectorDataTypes, dim, isWorkspace=False,
-                 emitGateResidual=False):
+                 emitGateResidual=False, fusedRSRecv=False):
         self.kernelWriter = kernelWriter
+        # FusedA2A=GemmRS RECV pass: a receive-slot staging block per element.
+        self.fusedRSRecv = fusedRSRecv
         self.kernel = kernel
-        self.lsu = kernel["LocalSplitU"]
+        self.lsu = _storeLsu(kernel, kernelWriter)
         self.lsuStartVgprOffset = 0
         self.factorDim = dim
         self.vectorDataTypes = vectorDataTypes
@@ -409,6 +427,10 @@ class StoreState:
         if kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel":
             self.numVgprsPerElement += self.cfg.numVgprsPerAddr   # addrGSUSyncVgprs
 
+        self.numVgprsPerRecv = int(ceil(kernel["ProblemType"]["DestDataType"].numBytes() * gwvw / 4))
+        if self.fusedRSRecv:
+            self.numVgprsPerElement += self.numVgprsPerRecv
+
         # Calculate align
         self.align = 1
         # align adjustment
@@ -418,6 +440,8 @@ class StoreState:
             self.align = max(self.align, self.cfg.numVgprPerValuC*gwvw)
         if int(ceil(self.cfg.numVgprsPerDataPerVI * gwvw)) > 1:
             self.align = max(self.align, int(ceil(self.cfg.numVgprsPerDataPerVI * gwvw)))
+        if self.fusedRSRecv:
+            self.align = max(self.align, self.numVgprsPerRecv)
 
     ##############################################################################
     # Setup data structures to feed store loops:
@@ -467,7 +491,7 @@ class StoreState:
                 coordOffset1  = eIdx1 * (self.kernel["WavefrontSize"] // matrixInstN) * MFMAContinuousOutputs
                 coordOffset1 += bIdx1 * matrixInstN
                 # Subtile kernels: successive wave tiles step by MIBShape1 (not MIBShape1 * MIWaveGroup[1]).
-                wtStep1 = matrixInstN * matrixInstBN if kernel.get("UseSubtileImpl") else matrixInstN * matrixInstBN * kernel["MIWaveGroup"][1]
+                wtStep1 = matrixInstN * matrixInstBN if kernel.get("UseSubtileImpl") or kernel.get("_WaveTileContiguousB") else matrixInstN * matrixInstBN * kernel["MIWaveGroup"][1]
                 coordOffset1 += wtIdex * wtStep1
                 coordOffset1  = coordOffset1 * vectorWidth + vc1
             else: # mac instruction
@@ -494,7 +518,13 @@ class StoreState:
                 remain_d0    = remain_d0 // matrixInstBM
                 wtIdex       = remain_d0 % kernel["MIWaveTile"][0]
 
-                coordOffset0  = eIdx0 * (self.kernel["WavefrontSize"] // matrixInstM) * MFMAContinuousOutputs
+                # v_wmma_f64_16x16x4_f64 (MI430): C/D[m,n] = 32*(m%8)+16*(m/8)+n.
+                # Consecutive VGPRs hold consecutive m-rows (stride 1), so the per-eIdx0
+                # step in the M direction is 1, not WavefrontSize//matrixInstM (=2).
+                isWmmaF64 = kw.states.asmCaps.get("HasWMMA_V3_f64", False) and \
+                            kernel["ProblemType"]["DataType"].isDouble()
+                eIdx0Step = 1 if isWmmaF64 else (self.kernel["WavefrontSize"] // matrixInstM) * MFMAContinuousOutputs
+                coordOffset0  = eIdx0 * eIdx0Step
                 coordOffset0 += bIdx0 * matrixInstM
                 # Contiguous wave tiles own a block of rows, so successive
                 # wave tiles step by MIBShape0 (not MIBShape0 * MIWaveGroup[0]).
@@ -557,7 +587,7 @@ class StoreState:
 
             #print "Edge=", edge, element
             sumIdx = 0
-            if kernel["LocalSplitU"] > 1:
+            if self.lsu > 1:
                 if len(self.elementSumIdx) == 0:
                     sumIdx = kw.states.c.startVgprValu // self.cfg.numVgprPerValuC + elementStartIdx * gwvw
                 else:
@@ -816,6 +846,7 @@ class StoreState:
         self.elementAddr              = []
         self.elementDataE             = []
         self.elementDataGate          = []
+        self.elementDataRecv          = []
         self.elementData              = []  # VGPR to use for element data, needed for atomic or beta
         self.elementDataBias          = []
         self.elementDataScaleAVec     = []
@@ -863,7 +894,7 @@ class StoreState:
 
             #print "Edge=", edge, element
             sumIdx = 0
-            if kernel["LocalSplitU"] > 1:
+            if self.lsu > 1:
                 if len(self.elementSumIdx) == 0:
                     sumIdx = kw.states.c.startVgprValu // self.cfg.numVgprPerValuC + elementStartIdx * gwvw
                 else:
@@ -966,6 +997,10 @@ class StoreState:
             else:
                 dataGate = 0
             self.elementDataGate.append(dataGate)
+
+            if self.fusedRSRecv:
+                self.elementDataRecv.append(kw.vgprPool.checkOutAligned(self.numVgprsPerRecv, self.numVgprsPerRecv,
+                    "fused-RS recv data for ei=%u" % elementIdx, preventOverflow=False))
 
             if (kernel["ProblemType"]["UseScaleAB"] == "Vector") and isSingleKernel:
                 if coordOffset0 in scaleAVecVgprMap:

@@ -235,8 +235,8 @@ void printHelp(const char* program)
         << "                         count against it ahead of the source shares.\n"
         << "  --per-combination <n>  First-pass problems per categorical combination\n"
         << "                         (default 50). Where a declaration weights the values\n"
-        << "                         of a parameter (sdpa_fwd, sdpa_bwd) it is the mean\n"
-        << "                         over the combinations of the unweighted parameters,\n"
+        << "                         of a parameter it is the mean over the combinations\n"
+        << "                         of the unweighted parameters,\n"
         << "                         split among the combinations by weight. A combination\n"
         << "                         may get none (--count, the regime and form floors and\n"
         << "                         the quotas reach it), but every declared value some\n"
@@ -257,9 +257,8 @@ void printHelp(const char* program)
         << "  --kdp-root <path>      A *.kdp.json pack, or a directory of them (repeatable)\n"
         << "  --model-shapes <csv>   Recorded shapes as q.<parameter> columns (repeatable). A\n"
         << "                         file with no column for a parameter the operation lists\n"
-        << "                         in model_shape_defaults (form, layout, scale, window,\n"
-        << "                         value_head_dim) reads every row as the listed value\n"
-        << "                         (plain, bshd, ...)\n"
+        << "                         in model_shape_defaults reads every row as that\n"
+        << "                         parameter's default\n"
         << "  --model-share <f>      Share of the corpus per source; a share of 0\n"
         << "  --kernel-share <f>     excludes that source rather than deferring it. With\n"
         << "  --sweep-share <f>      --count, each served edge kept and one sweep graph\n"
@@ -697,6 +696,7 @@ nlohmann::json deliveredAnchoredShare(const std::vector<hipdnn_corpus_gen::PoolE
                              {"refused_by_oracle", tally.refusedByOracle},
                              {"admitted", tally.admitted},
                              {"held", tally.held},
+                             {"repeated", tally.repeated},
                              {"delivered", deliveredOf[i]}};
     }
     return nlohmann::json{
@@ -723,7 +723,9 @@ std::string whyNeverAdmitted(const hipdnn_corpus_gen::ArchetypeTally& tally,
         = kept ? " (--keep may have left out every combination it fits)" : "";
     if(tally.drawn == 0)
     {
-        return "no explored combination it fits was given points" + keepNote;
+        return tally.repeated > 0
+                   ? std::string("every draw repeated a point its combination had already judged")
+                   : "no explored combination it fits was given points" + keepNote;
     }
     const auto constraintRefusals
         = tally.refusedByConstraints > 0
@@ -1256,6 +1258,7 @@ nlohmann::json reportSearchAccount(const hipdnn_corpus_gen::ProblemCorpus& corpu
               << " found a foothold by drawing\n";
     return nlohmann::json{{"oracle_queries", corpus.constraintAdmissions},
                           {"searched", account.searched},
+                          {"pooled_shapes", account.pooledShapes},
                           {"seed_checks", account.seedChecks},
                           {"seeds_accepted", account.seedsAccepted},
                           {"draw_checks", account.drawChecks},

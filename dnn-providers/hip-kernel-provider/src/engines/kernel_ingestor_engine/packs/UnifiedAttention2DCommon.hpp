@@ -26,7 +26,10 @@
 
 #include "compilation/KpackKernelLoader.hpp"
 #include "core/Handle.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
+#include "engines/kernel_ingestor_engine/helpers/MetadataFillProgram.hpp"
+#include "engines/kernel_ingestor_engine/helpers/UnifiedAttentionMetadataSections.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGraphMatch.hpp"
 
@@ -80,8 +83,8 @@ struct Unified2DGraphArch
     std::string_view engineName;
     const UnifiedAttentionArchTraits* traits = nullptr;
     BoundTokenNames tokens;
-    /// Whether decode (seqlen_q 1) of a head pair is the split-KV engine's.
-    bool (*decodeHandedOff)(int64_t numQueryHeads, int64_t numKvHeads) = nullptr;
+    /// Whether decode (seqlen_q 1) of a head size and head pair is the split-KV engine's.
+    bool (*decodeHandedOff)(int64_t headSize, int64_t numQueryHeads, int64_t numKvHeads) = nullptr;
     /// The split-KV engine's name as its decline line spells it.
     std::string_view decodeEngineLabel;
     /// Whether a graph asking for a mask other than the bottom-right causal band is declined
@@ -198,12 +201,13 @@ inline std::optional<BoundTokens> graphMatches(const MatchContext& context,
     // built: there the 2D kernel runs one under-filled Q block per sequence while the
     // split-KV kernel splits the keys across CTAs. No select_path crossover is replayed: the
     // boundary is this static rule.
-    if(problem.seqLenQ == 1 && arch.decodeHandedOff(problem.numQueryHeads, problem.numKvHeads))
+    if(problem.seqLenQ == 1
+       && arch.decodeHandedOff(problem.headSize, problem.numQueryHeads, problem.numKvHeads))
     {
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{arch.engineName, "decode"})
-                               << "decode (seqlen_q 1) with a GQA group of " << *ratio
-                               << " is served by the split-KV " << arch.decodeEngineLabel
-                               << " engine");
+                               << "decode (seqlen_q 1) at head size " << problem.headSize
+                               << " with a GQA group of " << *ratio << " is served by the split-KV "
+                               << arch.decodeEngineLabel << " engine");
         return std::nullopt;
     }
 
@@ -271,9 +275,9 @@ inline std::string errorPrefix(std::string_view label)
  * @brief Kernel-scoped applicability: does THIS candidate's baked metadata fit?
  *
  * One binary serves any sequence length and batch of its configuration: batch, seqlen_q and
- * seqlen_kv reach the kernel as runtime arguments and in the staged tables, so the metadata
- * carries no shape and none is compared. What a candidate does bake, and what this checks
- * against the graph:
+ * seqlen_kv reach the kernel as runtime arguments and in the metadata the fill kernel writes, so
+ * the metadata carries no shape and none is compared. What a candidate does bake, and what this
+ * checks against the graph:
  *
  *   - dtype, head_size, the arch's head facts (Unified2DArch::headsMatch), the mask kind and
  *     the sliding window;
@@ -294,15 +298,13 @@ bool kernelMatches(const MatchContext& context,
     }
     const auto& attributes = *attributesPtr;
 
-    const auto* q = findTensor(context, attributes.q_tensor_uid());
-    const auto* k = findTensor(context, attributes.k_tensor_uid());
-    // problemFor reads dims without checking them, so a direct caller (not behind
-    // graph_match) must not reach it with a malformed operand.
-    if(q == nullptr || k == nullptr || !isWellFormedOperand(*q) || !isWellFormedOperand(*k))
+    // Checked, since a direct caller (not behind graph_match) may pass a malformed operand.
+    const auto read = readProblem(context, attributes.q_tensor_uid(), attributes.k_tensor_uid());
+    if(!read.has_value())
     {
         return false;
     }
-    const auto problem = problemFor(*q, *k);
+    const auto& problem = *read;
 
     // Before any comparison that could divide by it.
     const auto candidate = arch.candidateFor(kernel);
@@ -415,13 +417,15 @@ public:
                       UnifiedAttentionBinding binding,
                       SdpaShape problem,
                       UnifiedAttentionWorkspaceLayout layout,
-                      std::vector<unsigned char> workspaceImage,
+                      MetadataFillPlan fillPlan,
+                      std::string fillArch,
                       int64_t slidingWindow)
         : _code(std::move(code))
         , _binding(binding)
         , _problem(problem)
         , _layout(layout)
-        , _workspaceImage(std::move(workspaceImage))
+        , _fillPlan(fillPlan)
+        , _fillArch(std::move(fillArch))
         , _slidingWindow(slidingWindow)
     {
     }
@@ -446,9 +450,17 @@ public:
         return _layout;
     }
 
-    const std::vector<unsigned char>& workspaceImage() const
+    /// What the metadata fill kernel writes on every launch. Immutable, so concurrent launches
+    /// of one plan share it.
+    const MetadataFillPlan& fillPlan() const
     {
-        return _workspaceImage;
+        return _fillPlan;
+    }
+
+    /// The architecture name the fill kernel was prepared under, as the device reports it.
+    const std::string& fillArch() const
+    {
+        return _fillArch;
     }
 
     /// The variant's window, which the kernel reads as a kernarg.
@@ -462,7 +474,8 @@ private:
     UnifiedAttentionBinding _binding;
     SdpaShape _problem;
     UnifiedAttentionWorkspaceLayout _layout;
-    std::vector<unsigned char> _workspaceImage;
+    MetadataFillPlan _fillPlan;
+    std::string _fillArch;
     int64_t _slidingWindow = 0;
 };
 
@@ -472,13 +485,12 @@ inline SdpaShape boundProblem(const MatchContext& context,
                               const UnifiedAttentionBinding& binding,
                               std::string_view label)
 {
-    const auto* q = findTensor(context, binding.q);
-    const auto* k = findTensor(context, binding.k);
-    if(q == nullptr || k == nullptr || !isWellFormedOperand(*q) || !isWellFormedOperand(*k))
+    const auto problem = readProblem(context, binding.q, binding.k);
+    if(!problem.has_value())
     {
         refuse(label, "the bound Q or K tensor is missing or malformed");
     }
-    return problemFor(*q, *k);
+    return *problem;
 }
 
 /// The layout for a candidate's @p blockSize over @p problem, or a refusal that says which rule
@@ -563,16 +575,17 @@ public:
         }
         const auto layout = requireLayout(candidate.blockSize, problem, kernel, _arch.graph.label);
 
-        // The host-side metadata is built before the code object is loaded, so a graph the
-        // tables cannot describe is refused by name without touching an archive.
-        auto image = unifiedAttentionWorkspaceImage(
-            problem.batch, problem.seqLenQ, problem.seqLenKv, candidate.blockSize);
-        if(!image.has_value() || image->size() != layout.totalBytes)
-        {
-            refuse(_arch.graph.label,
-                   "kernel '" + hipdnn_plugin_sdk::ingestor::toString(kernel.kernelId)
-                       + "' cannot stage paged-KV metadata for this graph");
-        }
+        // The fill sections are checked before the code object is loaded, so a graph the
+        // metadata cannot describe is refused by name without touching an archive. Their
+        // offsets come from the same layout the kernel reads, so none can lie outside the
+        // workspace.
+        const auto fillPlan = unifiedAttentionIdentityFillPlan(
+            layout,
+            problem.batch,
+            problem.seqLenQ,
+            problem.seqLenKv,
+            errorPrefix(_arch.graph.label) + "kernel '"
+                + hipdnn_plugin_sdk::ingestor::toString(kernel.kernelId) + "' ");
 
         auto code = buildIngestorKernelCode(
             _kpackLoader, context, kernel, unified2DKernelSignature(candidate.emitLse));
@@ -592,8 +605,19 @@ public:
         code.setBlockSize(geometry.blockX, 1, 1);
         code.setGridSize(geometry.gridX, geometry.gridY, geometry.gridZ);
 
-        return std::make_unique<PreparedUnified2D>(
-            std::move(code), binding, problem, layout, std::move(*image), candidate.slidingWindow);
+        // The fill kernel is compiled and loaded here, at plan build, after the attention
+        // kernel's loader, so launch() never compiles and never allocates; a build that cannot
+        // compile it is refused with the reason.
+        std::string fillArch = context.deviceProperties.gcnArchName;
+        static_cast<void>(metadataFillPrograms().prepare(context.deviceId, fillArch));
+
+        return std::make_unique<PreparedUnified2D>(std::move(code),
+                                                   binding,
+                                                   problem,
+                                                   layout,
+                                                   fillPlan,
+                                                   std::move(fillArch),
+                                                   candidate.slidingWindow);
     }
 
     void launch(const Handle& handle,
@@ -605,12 +629,12 @@ public:
         const auto& preparedUnified = dynamic_cast<const PreparedUnified2D&>(prepared);
         const auto& binding = preparedUnified.binding();
         const auto& layout = preparedUnified.layout();
-        const auto& image = preparedUnified.workspaceImage();
+        hipStream_t stream = handle.getStream();
 
         if(workspace == nullptr)
         {
             refuse(_arch.graph.label,
-                   "launched without the " + std::to_string(image.size())
+                   "launched without the " + std::to_string(layout.totalBytes)
                        + "-byte workspace workspaceBytes() asked for");
         }
 
@@ -623,19 +647,28 @@ public:
         const auto o
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, deviceBuffers, numDeviceBuffers);
 
-        // One copy of the whole image, on the handle's stream so the kernel launched next
-        // sees it. The image is immutable, and a pageable source is staged by the runtime
-        // before the call returns, so concurrent launches of one plan share it safely.
-        hipStream_t stream = handle.getStream();
-        const hipError_t copied
-            = hipMemcpyAsync(workspace, image.data(), image.size(), hipMemcpyHostToDevice, stream);
-        if(copied != hipSuccess)
+        // The attention kernel and the stats buffer are resolved first: that is where a handle
+        // from another architecture is refused, before anything is enqueued, and it loads this
+        // device's attention module on first use. The fill function for the same device then
+        // comes from bytes prepare() compiled.
+        const auto& kernel = preparedUnified.kernelForStream(stream);
+        void* statsPtr = nullptr;
+        if(binding.stats != NO_STATS)
         {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                errorPrefix(_arch.graph.label)
-                    + "staging the paged-KV metadata failed: " + hipGetErrorString(copied));
+            statsPtr = hipdnn_plugin_sdk::findDeviceBuffer(
+                           binding.stats, deviceBuffers, numDeviceBuffers)
+                           .ptr;
         }
+
+        // The block table, sequence lengths and query offsets are written by one fill launch on
+        // the handle's stream, so the kernel launched next sees them. It reads no host memory,
+        // so a captured replay needs nothing the plan owns, and the plan is immutable, so
+        // concurrent launches of one plan share it safely.
+        launchMetadataFillOnStream(device::launchDeviceOrdinal(stream),
+                                   preparedUnified.fillArch(),
+                                   preparedUnified.fillPlan(),
+                                   workspace,
+                                   stream);
 
         auto* const base = static_cast<unsigned char*>(workspace);
         void* const blockTables = base + layout.blockTablesOffset;
@@ -652,36 +685,33 @@ public:
         const auto& p = preparedUnified.problem();
         // The kernarg list, which an LSE-on kernel ends with the stats output.
         const auto launchWith = [&](auto... statsArgument) {
-            preparedUnified.kernelForStream(stream).launch(
-                stream,
-                o.ptr,
-                q.ptr,
-                k.ptr,
-                v.ptr,
-                unused,
-                blockTables,
-                seqLens,
-                unused,
-                unused,
-                queryStartLen,
-                binding.scale,
-                neutralScale,
-                neutralScale,
-                neutralScale,
-                noSoftcap,
-                static_cast<int32_t>(p.batch),
-                static_cast<int32_t>(layout.blocksPerSeq),
-                noQqBiasStride,
-                static_cast<int32_t>(p.numQueryHeads),
-                static_cast<int32_t>(p.numKvHeads),
-                static_cast<int32_t>(preparedUnified.slidingWindow()),
-                statsArgument...);
+            kernel.launch(stream,
+                          o.ptr,
+                          q.ptr,
+                          k.ptr,
+                          v.ptr,
+                          unused,
+                          blockTables,
+                          seqLens,
+                          unused,
+                          unused,
+                          queryStartLen,
+                          binding.scale,
+                          neutralScale,
+                          neutralScale,
+                          neutralScale,
+                          noSoftcap,
+                          static_cast<int32_t>(p.batch),
+                          static_cast<int32_t>(layout.blocksPerSeq),
+                          noQqBiasStride,
+                          static_cast<int32_t>(p.numQueryHeads),
+                          static_cast<int32_t>(p.numKvHeads),
+                          static_cast<int32_t>(preparedUnified.slidingWindow()),
+                          statsArgument...);
         };
         if(binding.stats != NO_STATS)
         {
-            const auto stats = hipdnn_plugin_sdk::findDeviceBuffer(
-                binding.stats, deviceBuffers, numDeviceBuffers);
-            launchWith(stats.ptr);
+            launchWith(statsPtr);
             return;
         }
         launchWith();

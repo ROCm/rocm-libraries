@@ -40,7 +40,14 @@ from rocke.numeric.gated_delta import gated_delta_recurrence  # noqa: E402
 from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E402
 from rocke.runtime.device_array import DeviceArray  # noqa: E402
 
-from builders.common.kda_host import dense_inputs, initial_state, score  # noqa: E402
+from builders.common.kda_host import (  # noqa: E402
+    check_dense_inputs,
+    check_device_numel,
+    check_i32_index_span,
+    dense_inputs,
+    initial_state,
+    score,
+)
 from builders.gfx942.kda.hostpack import (  # noqa: E402
     pack_initial_state,
     pack_v_partitions,
@@ -86,6 +93,24 @@ def run_fused(spec, q, k, g, beta, v, o, ht, scale, bh, nc, h0=None, stream=0):
     ``[BH*NC, C*DV]``, and ``h0``/``ht`` are ``[BH, DV, DK]`` fp32 (the state
     kept transposed, which is the orientation both of its consumers want).
     """
+    check_i32_index_span(
+        bh=bh,
+        nc=nc,
+        chunk=spec.tile.chunk,
+        head_k=spec.head_k,
+        head_v=spec.head_v,
+    )
+    C, DK, DV, nt = spec.tile.chunk, spec.head_k, spec.head_v, bh * nc
+    check_device_numel(
+        q=(q, nt * C * DK, spec.dtype),
+        k=(k, nt * C * DK, spec.dtype),
+        g=(g, nt * C * DK, "fp32"),
+        beta=(beta, nt * C, "fp32"),
+        v=(v, nt * C * DV, spec.dtype),
+        o=(o, nt * C * DV, spec.dtype),
+        ht=(ht, bh * DV * DK, "fp32"),
+        h0=(h0, bh * DV * DK, "fp32"),
+    )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_fused_grid(spec, bh),
@@ -122,6 +147,22 @@ class PartitionedLaunch:
     back unpacked."""
 
     def __init__(self, spec, q, k, v, g, beta, h0=None):
+        # Checked before packing: V partitions multiply the stream count
+        # (BH * parts), and the kernel is compiled against the spec's dims.
+        DV = int(v.shape[-1])
+        if DV <= 0 or DV % spec.head_v:
+            raise ValueError(
+                f"logical head_v ({DV}) must be a positive multiple of the "
+                f"partition head_v ({spec.head_v})"
+            )
+        B_, H_, T_ = check_dense_inputs(spec.head_k, DV, q, k, v, g, beta, h0)
+        check_i32_index_span(
+            bh=B_ * H_ * (DV // spec.head_v),
+            tseq=T_,
+            chunk=spec.tile.chunk,
+            head_k=spec.head_k,
+            head_v=spec.head_v,
+        )
         self.batch, self.heads, self.tokens, self.head_k = q.shape
         self.head_v = v.shape[-1]
         packed = pack_v_partitions(spec.tile.chunk, spec.head_v, q, k, v, g, beta)

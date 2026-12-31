@@ -1,0 +1,164 @@
+{
+  "version": "1.0",
+  "id": "81c33bbd-7692-532d-b416-a6eed6106ff1",
+  "name": "hipkernel:gfx1250_sdpa_grouped_bwd",
+  "arch": [
+    "gfx1250"
+  ],
+  "matchers": [
+    "8cdfc426-a037-586f-84d7-f80913a7a288"
+  ],
+  "engine": "283f0865-6948-510e-a906-bd4a9363a504",
+  "dispatch": "c7a574cf-a1cc-5fd3-9a06-be5a78a0c858",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "283f0865-6948-510e-a906-bd4a9363a504",
+          "kmd_id": "3a725b95-c5c0-5534-ac12-9908f6e65705",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "module",
+            "tier"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "d060a965-5a4a-5a99-95ab-d9e9463ad0ab",
+      "name": "gfx1250_sdpa_grouped_bwd.short_mha",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250ShortMhaBackward.hip",
+        "entry": "hkp_short_mha_bwd_4",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-fdenormal-fp-math=ieee"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250ShortMhaBackward",
+        "tier": "short_mha"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "2b229a49-cc10-58cc-8bad-ad42a8e1b406",
+      "name": "gfx1250_sdpa_grouped_bwd.single_visible",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SingleVisibleBackward.hip",
+        "entry": "hkp_single_visible_key",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-fdenormal-fp-math=ieee"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SingleVisibleBackward",
+        "tier": "single_visible"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "3400b857-f981-5f12-bb60-bda0d317f36e",
+      "name": "gfx1250_sdpa_grouped_bwd.fp32_bias_partials",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250Fp32Backward.hip",
+        "entry": "hkp_fp32_bwd_key",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250Fp32Backward",
+        "tier": "bias_partials"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ce2eefa2-d811-5ff7-9acb-14fe45eefc3f",
+      "name": "gfx1250_sdpa_grouped_bwd.fp32_row_delta",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250Fp32Backward.hip",
+        "entry": "hkp_fp32_bwd_key",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250Fp32Backward",
+        "tier": "row_delta"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "fc070104-0fd8-5e80-820c-728c9e7df3de",
+      "name": "gfx1250_sdpa_grouped_bwd.fp32_scalar",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250Fp32Backward.hip",
+        "entry": "hkp_fp32_bwd_key",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250Fp32Backward",
+        "tier": "scalar"
+      },
+      "priority": 0
+    }
+  ]
+}

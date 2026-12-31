@@ -2,10 +2,13 @@
 // SPDX-License-Identifier:  MIT
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
+#include <limits>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -13,7 +16,11 @@
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_frontend.hpp>
+#include <hipdnn_frontend/node/CustomOpNode.hpp>
+#include <hipdnn_frontend/node/PointwiseNode.hpp>
+#include <hipdnn_frontend/node/RMSNormBackwardNode.hpp>
 #include <hipdnn_test_sdk/constants/ConvFpropConstants.hpp>
+#include <hipdnn_test_sdk/constants/RMSNormBackwardConstants.hpp>
 #include <hipdnn_test_sdk/utilities/IntegrationTestFixture.hpp>
 #include <hipdnn_test_sdk/utilities/LiftingTestHelpers.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
@@ -560,6 +567,201 @@ TEST_F(IntegrationGraphLifting, BuildSerializeWithoutPlanThenFreshBuildExecutes)
 
     const auto execResult = executeConvFpropOnDeviceBundle(*lifted, _handle);
     EXPECT_EQ(execResult.code, ErrorCode::OK) << execResult.err_msg;
+}
+
+// Use plain GTest tests: graph-only serialization does not require a device or handle.
+TEST(IntegrationGraphSerialization, PreservesCountedMetadataInBinaryAndJson)
+{
+    using namespace std::string_literals;
+    const auto graphName = "graph\0name\0"s;
+    const auto nodeName = "node\0name\0"s;
+    const auto tensorName = "tensor\0name\0"s;
+    const auto customOpId = "example\0custom\0"s;
+
+    Graph graph;
+    graph.set_name(graphName)
+        .set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+    const auto input = Graph::tensor(TensorAttributes()
+                                         .set_name(tensorName)
+                                         .set_dim({4, 8})
+                                         .set_stride({8, 1})
+                                         .set_data_type(DataType::FLOAT));
+    CustomOpAttributes attributes;
+    attributes.set_name(nodeName).set_custom_op_id(customOpId);
+    auto outputs = graph.custom_op({input}, 1, attributes);
+    ASSERT_EQ(outputs.size(), 1u);
+    outputs[0]->set_output(true).set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
+
+    auto [binary, binaryErr] = graph.to_binary();
+    ASSERT_TRUE(binaryErr.is_good()) << binaryErr.get_message();
+    TestableGraphLifting binaryGraph;
+    const auto binaryLift = binaryGraph.from_binary(binary);
+    ASSERT_TRUE(binaryLift.is_good()) << binaryLift.get_message();
+
+    auto [json, jsonErr] = graph.to_json();
+    ASSERT_TRUE(jsonErr.is_good()) << jsonErr.get_message();
+    EXPECT_NE(json.find(R"("graph\u0000name\u0000")"), std::string::npos);
+    EXPECT_NE(json.find(R"("node\u0000name\u0000")"), std::string::npos);
+    EXPECT_NE(json.find(R"("tensor\u0000name\u0000")"), std::string::npos);
+    EXPECT_NE(json.find(R"("example\u0000custom\u0000")"), std::string::npos);
+    TestableGraphLifting jsonGraph;
+    const auto jsonLift = jsonGraph.from_json(json);
+    ASSERT_TRUE(jsonLift.is_good()) << jsonLift.get_message();
+
+    for(const auto* lifted : {&binaryGraph, &jsonGraph})
+    {
+        SCOPED_TRACE(lifted == &binaryGraph ? "binary" : "JSON");
+        EXPECT_EQ(lifted->get_name(), graphName);
+        const auto& nodes = lifted->getSubNodes();
+        ASSERT_EQ(nodes.size(), 1u);
+        const auto* node = dynamic_cast<const CustomOpNode*>(nodes[0].get());
+        ASSERT_NE(node, nullptr);
+        EXPECT_EQ(node->attributes.get_name(), nodeName);
+        EXPECT_EQ(node->attributes.get_custom_op_id(), customOpId);
+        const auto& inputs = node->attributes.get_inputs();
+        ASSERT_EQ(inputs.size(), 1u);
+        ASSERT_NE(inputs[0], nullptr);
+        EXPECT_EQ(inputs[0]->get_name(), tensorName);
+    }
+}
+
+TEST(IntegrationGraphSerialization, PreservesRmsNormBackwardDbiasInBinaryAndJson)
+{
+    for(const bool computeDbias : {false, true})
+    {
+        SCOPED_TRACE(computeDbias ? "with dBias" : "without dBias");
+        Graph graph;
+        graph.set_io_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT)
+            .set_intermediate_data_type(DataType::FLOAT);
+        const auto makeInput = [](const auto& dims, const auto& strides) {
+            return Graph::tensor(TensorAttributes()
+                                     .set_dim(toVec(dims))
+                                     .set_stride(toVec(strides))
+                                     .set_data_type(DataType::FLOAT));
+        };
+        const auto dy
+            = makeInput(K_RMSNORMBACKWARD_TENSOR_DY_DIMS, K_RMSNORMBACKWARD_TENSOR_DY_STRIDES);
+        const auto x
+            = makeInput(K_RMSNORMBACKWARD_TENSOR_X_DIMS, K_RMSNORMBACKWARD_TENSOR_X_STRIDES);
+        const auto scale = makeInput(K_RMSNORMBACKWARD_TENSOR_SCALE_DIMS,
+                                     K_RMSNORMBACKWARD_TENSOR_SCALE_STRIDES);
+        const auto invRms = makeInput(K_RMSNORMBACKWARD_TENSOR_INV_RMS_DIMS,
+                                      K_RMSNORMBACKWARD_TENSOR_INV_RMS_STRIDES);
+        RMSNormBackwardAttributes attributes;
+        attributes.set_compute_dbias(computeDbias);
+        auto [dx, dscale, dbias] = graph.rmsnorm_backward(dy, x, scale, invRms, attributes);
+        dx->set_output(true);
+        dscale->set_output(true);
+        if(computeDbias)
+        {
+            ASSERT_NE(dbias, nullptr);
+            dbias->set_uid(K_RMSNORMBACKWARD_TENSOR_DBIAS_UID).set_output(true);
+        }
+
+        auto [binary, binaryErr] = graph.to_binary();
+        ASSERT_TRUE(binaryErr.is_good()) << binaryErr.get_message();
+        TestableGraphLifting binaryGraph;
+        const auto binaryLift = binaryGraph.from_binary(binary);
+        ASSERT_TRUE(binaryLift.is_good()) << binaryLift.get_message();
+
+        auto [json, jsonErr] = graph.to_json();
+        ASSERT_TRUE(jsonErr.is_good()) << jsonErr.get_message();
+        TestableGraphLifting jsonGraph;
+        const auto jsonLift = jsonGraph.from_json(json);
+        ASSERT_TRUE(jsonLift.is_good()) << jsonLift.get_message();
+
+        for(const auto* lifted : {&binaryGraph, &jsonGraph})
+        {
+            SCOPED_TRACE(lifted == &binaryGraph ? "binary" : "JSON");
+            const auto& nodes = lifted->getSubNodes();
+            ASSERT_EQ(nodes.size(), 1u);
+            const auto* node = dynamic_cast<const RMSNormBackwardNode*>(nodes[0].get());
+            ASSERT_NE(node, nullptr);
+            EXPECT_EQ(node->attributes.get_compute_dbias(), computeDbias);
+            const auto& liftedDbias = node->attributes.get_dbias();
+            if(computeDbias)
+            {
+                ASSERT_NE(liftedDbias, nullptr);
+                EXPECT_EQ(liftedDbias->get_uid(), K_RMSNORMBACKWARD_TENSOR_DBIAS_UID);
+            }
+            else
+            {
+                EXPECT_EQ(liftedDbias, nullptr);
+            }
+        }
+    }
+}
+
+TEST(IntegrationGraphSerialization, RejectsNonFinitePointwiseValuesInJsonButPreservesThemInBinary)
+{
+    constexpr auto K_INFINITY = std::numeric_limits<float>::infinity();
+    constexpr auto K_NAN = std::numeric_limits<float>::quiet_NaN();
+    for(const float clip : {K_NAN, K_INFINITY, -K_INFINITY})
+    {
+        SCOPED_TRACE(clip);
+        Graph graph;
+        graph.set_io_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT)
+            .set_intermediate_data_type(DataType::FLOAT);
+        const auto input = Graph::tensor(
+            TensorAttributes().set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT));
+        PointwiseAttributes attributes;
+        attributes.set_mode(PointwiseMode::RELU_FWD).set_relu_lower_clip(clip);
+        graph.pointwise(input, attributes)->set_output(true);
+
+        auto [json, jsonErr] = graph.to_json();
+        EXPECT_EQ(jsonErr.code, ErrorCode::HIPDNN_BACKEND_ERROR) << jsonErr.get_message();
+        EXPECT_TRUE(json.empty());
+
+        auto [binary, binaryErr] = graph.to_binary();
+        ASSERT_TRUE(binaryErr.is_good()) << binaryErr.get_message();
+        TestableGraphLifting lifted;
+        const auto binaryLift = lifted.from_binary(binary);
+        ASSERT_TRUE(binaryLift.is_good()) << binaryLift.get_message();
+        const auto& nodes = lifted.getSubNodes();
+        ASSERT_EQ(nodes.size(), 1u);
+        const auto* node = dynamic_cast<const PointwiseNode*>(nodes[0].get());
+        ASSERT_NE(node, nullptr);
+        const auto liftedClip = node->attributes.get_relu_lower_clip();
+        ASSERT_TRUE(liftedClip.has_value());
+        if(std::isnan(clip))
+        {
+            EXPECT_TRUE(std::isnan(*liftedClip));
+        }
+        else
+        {
+            EXPECT_TRUE(std::isinf(*liftedClip));
+            EXPECT_EQ(std::signbit(*liftedClip), std::signbit(clip));
+        }
+    }
+}
+
+TEST(IntegrationGraphSerialization, JsonDeserializeRejectsMissingRequiredNodeGroups)
+{
+    using Json = nlohmann::json;
+    const auto source = buildConvFpropGraph();
+    auto [json, jsonErr] = source->to_json();
+    ASSERT_TRUE(jsonErr.is_good()) << jsonErr.get_message();
+    const auto valid = Json::parse(json);
+
+    Graph baseline;
+    const auto baselineResult = baseline.deserialize(nullptr, valid.dump());
+    ASSERT_TRUE(baselineResult.is_good()) << baselineResult.get_message();
+
+    for(const char* group : {"inputs", "outputs", "parameters"})
+    {
+        SCOPED_TRACE(group);
+        auto graph = valid;
+        ASSERT_EQ(graph.at("nodes").at(0).erase(group), 1u);
+
+        TestableGraphLifting lifted;
+        const auto result = lifted.deserialize(nullptr, graph.dump());
+        EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR) << result.get_message();
+        EXPECT_TRUE(lifted.getSubNodes().empty());
+    }
 }
 
 } // namespace

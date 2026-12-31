@@ -645,7 +645,7 @@ TEST(TestHipMlopsBatchnormInferenceDevice, SameShapePlansLaunchWithTheirOwnLower
     EXPECT_EQ(options(firstParams), options(secondParams));
 
     hip_kernel_provider::core::Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
     Handle handle;
     const auto engineId
         = hipdnn_data_sdk::utilities::engineNameToId(std::string(BATCHNORM_INFERENCE_ENGINE.name));

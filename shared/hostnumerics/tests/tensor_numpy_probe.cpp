@@ -6,8 +6,9 @@
 #include <cstdint>
 #include <iostream>
 #include <numeric>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
+
+#include <roc/hostnumerics/tensor.hpp>
 
 namespace {
 using namespace roc::hostnumerics;

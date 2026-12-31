@@ -204,7 +204,8 @@ def _set_all_gp(monkeypatch):
 
 def _write_ini(tmp_path, monkeypatch, pt, pt_dict, problem_sizes=None,
                forBenchmark=False, libraryFile="/lib/TensileLibrary.yaml",
-               codeObjectFiles=None, biasTypeArgs="", factorDimArgs=None,
+               codeObjectFiles=None, biasTypeArgs="", scaleAlphaVecTypeArgs="",
+               factorDimArgs=None,
                activationArgs="", icacheFlushArgs="", probSolMap=None,
                extra_gp=None):
     """Call writeClientConfigIni with a real ContractionsProblemType and return content."""
@@ -230,6 +231,7 @@ def _write_ini(tmp_path, monkeypatch, pt, pt_dict, problem_sizes=None,
         forBenchmark=forBenchmark,
         problemSizes=problem_sizes,
         biasTypeArgs=biasTypeArgs,
+        scaleAlphaVecTypeArgs=scaleAlphaVecTypeArgs,
         factorDimArgs=factorDimArgs,
         activationArgs=activationArgs,
         icacheFlushArgs=icacheFlushArgs,
@@ -488,6 +490,7 @@ class TestWriteClientConfigIniPlain:
                 forBenchmark=False,
                 problemSizes=ProblemSizesMockDummy(),
                 biasTypeArgs="",
+                scaleAlphaVecTypeArgs="",
                 factorDimArgs=factor_dim,
                 activationArgs="",
                 icacheFlushArgs="",
@@ -516,6 +519,7 @@ class TestWriteClientConfigIniPlain:
             forBenchmark=False,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=factor_dim,
             activationArgs="",
             icacheFlushArgs="",
@@ -793,6 +797,7 @@ class TestWriteClientConfig:
                 solutions=None,
                 problemSizes=ProblemSizesMockDummy(),
                 biasTypeArgs="",
+                scaleAlphaVecTypeArgs="",
                 factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
                 activationArgs="",
                 icacheFlushArgs="",
@@ -819,6 +824,7 @@ class TestWriteClientConfig:
             solutions=None,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
             activationArgs="",
             icacheFlushArgs="",
@@ -849,6 +855,7 @@ class TestWriteClientConfig:
             solutions=None,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
             activationArgs="",
             icacheFlushArgs="",
@@ -877,6 +884,7 @@ class TestWriteClientConfig:
             solutions=None,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
             activationArgs="",
             icacheFlushArgs="",
@@ -907,6 +915,7 @@ class TestWriteClientConfig:
             solutions=None,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
             activationArgs="",
             icacheFlushArgs="",
@@ -1091,3 +1100,19 @@ class TestWorldFilter:
         content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
                              extra_gp={"WorldFilter": [2, 4]})
         assert "world-filter=2\nworld-filter=4\n" in content
+
+
+class TestA2AStagingKeep:
+    def test_a2a_gemm_emits_keep(self, tmp_path, monkeypatch):
+        ptDict = dict(_PLAIN_GEMM_PT_DICT, FusedA2A="A2AGemm")
+        pt = _make_problem_type(ptDict)
+        content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
+                             extra_gp={"A2AStagingKeep": True})
+        assert "a2a-staging-keep=True\n" in content
+
+    def test_gemm_a2a_ignores_keep(self, tmp_path, monkeypatch):
+        ptDict = dict(_PLAIN_GEMM_PT_DICT, FusedA2A="GemmA2A")
+        pt = _make_problem_type(ptDict)
+        content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
+                             extra_gp={"A2AStagingKeep": True})
+        assert "a2a-staging-keep" not in content

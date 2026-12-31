@@ -203,7 +203,7 @@ public:
                 // path - this functor body runs once per output row, on every worker
                 // thread.
                 thread_local std::vector<ComputeDataType> s_acc;
-                s_acc.assign(static_cast<size_t>(outputN), ComputeDataType{0});
+                s_acc.assign(static_cast<size_t>(outputN), static_cast<ComputeDataType>(0.0F));
 
                 for(int64_t kIdx = 0; kIdx < hiddenK; ++kIdx)
                 {
@@ -230,7 +230,7 @@ public:
                 // self-contained dot product and no scratch row is needed.
                 for(int64_t nIdx = 0; nIdx < outputN; ++nIdx)
                 {
-                    ComputeDataType s{0};
+                    auto s = static_cast<ComputeDataType>(0.0F);
                     const WeightDataType* wCol = wExpert + nIdx * weightStride2;
                     for(int64_t kIdx = 0; kIdx < hiddenK; ++kIdx)
                     {

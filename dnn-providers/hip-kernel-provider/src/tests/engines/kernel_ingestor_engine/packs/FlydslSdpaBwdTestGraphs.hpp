@@ -423,6 +423,27 @@ inline void addRagged(SdpaBwdGraph& graph, std::string_view name, int64_t multip
     throw std::out_of_range("addRagged: no ragged role named " + std::string(name));
 }
 
+/// @p spec padded, with the tensors named in @p names ragged (multiplier @p multiplier), each
+/// with an offset tensor of its own; a ragged Q brings ragged stats packed (H, T).
+inline SdpaBwdSpec raggedOf(const SdpaBwdSpec& spec,
+                            const std::vector<std::string>& names
+                            = {"q", "k", "v", "o", "do", "dq", "dk", "dv"},
+                            int64_t multiplier = 1)
+{
+    return spec.withEdit([names, multiplier](SdpaBwdGraph& g) {
+        addSeqLens(g);
+        for(const auto& name : names)
+        {
+            addRagged(g, name, multiplier);
+            if(name == "q")
+            {
+                addRagged(g, "stats");
+                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
+            }
+        }
+    });
+}
+
 /// Sets dropout probability @p probability with INT32 or INT64 seed and offset tensors
 /// (1, 1, 1, 1), device or, with @p passByValue, carrying a baked value.
 inline void addDropout(SdpaBwdGraph& graph,

@@ -21,6 +21,7 @@ The following table lists all operations currently supported in hipDNN:
 | Convolution Dgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Forward | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Forward + (Bias) + Activation<sup>4</sup> | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Fused graph<sup>2,3,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
+| Convolution Forward + Residual Add + Bias + ReLU<sup>4</sup> | FP16, BFP16, FP32 | NHWC, NDHWC | Fused graph<sup>2,3</sup>, Non-deterministic only, FP32 on CDNA only |
 | Convolution Wgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Pointwise Activation (standalone) | FP16, FP32 | Rank 1-4, any dimension order | Single-node graph<sup>7</sup> |
 | Pointwise Unary Elementwise (standalone) | FP16, FP32 | Rank 1-5, any dense dimension order | Single-node graph |
@@ -74,6 +75,16 @@ The following table lists all operations currently supported in hipDNN:
     - Packed in the input's layout; strides of unit dimensions are included in the comparison
 - Pass-by-value tensors are not supported
 
+### Convolution Forward + Residual Add + Bias + ReLU
+- 4-node graph: `ConvolutionFwd -> ADD(z) -> ADD(bias) -> RELU_FWD` or `ConvolutionFwd -> ADD(bias) -> ADD(z) -> RELU_FWD` (both ADD orders supported, with implicit unit scales `alpha1 = alpha2 = 1.0`).
+- 5-node scaled residual graph: `ConvolutionFwd -> MUL(z, alpha2) -> ADD -> ADD(bias) -> RELU_FWD` (either ADD order, commutative `MUL`/`ADD` operand slots, any valid topological node order), where `alpha1 = 1.0` and `alpha2` is a compile-time constant scalar (`FLOAT`, `HALF`, `BFP16`, or finite `DOUBLE` within float range; `alpha2` dtype may differ from IO dtype).
+- Default (non-deterministic) engine only (`MIOPEN_ENGINE`); declined by `MIOPEN_ENGINE_DETERMINISTIC`.
+- Layout: 2D canonical packed `NHWC` and 3D canonical packed `NDHWC` (`x`, `w`, `z`, `y`).
+- Data types: `FP16`, `BFP16`, `FP32` on supported CDNA architectures (`gfx908`, `gfx942`, `gfx950`); `FP16` and `BFP16` on supported RDNA architectures (FP32 requires CDNA). All external tensor buffers (`x`, `w`, `z`, `bias`, `y`) share one data type; virtual intermediates use `FP32` or the IO data type.
+- Compute types: `FP32` on Convolution Forward and ReLU; `FP32` or IO data type on both ADD nodes and the optional MUL node.
+- Activation: plain `RELU_FWD` only (no upper clip, non-zero lower clip, or leaky slope).
+- Bias operand: per-channel `[1, K, 1, 1]` (2D) or `[1, K, 1, 1, 1]` (3D), or right-aligned lower-rank `[K, 1, ...]` with unit channel stride when `K > 1`.
+- Size limits: positive `int32_t`-bounded dims/strides, fewer than `2^31` elements per tensor, and at most 2 GiB per external tensor. Runtime pass-by-value, non-`alpha2` pass-by-value, ragged, and override-shape graphs are declined.
 ## Operation Notes
 
 > [!NOTE]
@@ -83,13 +94,13 @@ The following table lists all operations currently supported in hipDNN:
 > **Convolution Operations:** Currently, only cross-correlation convolutions are supported. True mathematical convolution (with kernel flipping) is not yet implemented. In practice, cross-correlation is the standard operation used in modern deep learning frameworks. Pass-by-value tensors are not supported.
 
 > [!NOTE]
-> **Convolution Applicability:** The plugin declines the convolution graphs below. A declined graph falls to another engine, or no engine is found for it. These are limits of the plugin's MIOpen-backed convolution engines, not errors in the graph: for graphs of these kinds MIOpen can return wrong output or fault. The rules are conservative and also decline some graphs MIOpen computes correctly. The data type, layout, packing and size rules apply to the plain Convolution Forward, Dgrad and Wgrad rows; the fused row is subject to the last rule only.
+> **Convolution Applicability:** The plugin declines the convolution graphs below. A declined graph falls to another engine, or no engine is found for it. These are limits of the plugin's MIOpen-backed convolution engines, not errors in the graph: for graphs of these kinds MIOpen can return wrong output or fault. The rules are conservative and also decline some graphs MIOpen computes correctly. The data type, layout and packing rules apply to the plain Convolution Forward, Dgrad and Wgrad rows; the size rule applies to the plain and fused Convolution Forward rows and the plain Dgrad row; the fused row is subject to the size rule and the last rule only.
 > - **Data type (plain Convolution Forward, Dgrad and Wgrad):** the three tensors (`x`, `w`, `y`; `dy`, `w`, `dx`; `x`, `dy`, `dw`) must share one data type, FP32, FP16 or BFP16.
 > - **Layout (plain Convolution Forward, Dgrad and Wgrad):** the three tensors must share one layout: all channels-first (NCL, NCHW, NCDHW) or all channels-last (NLC, NHWC, NDHWC). A packed tensor is judged by its exact canonical strides, including those of extent-1 dimensions; a non-packed tensor is judged by its stride order. Forward also accepts three packed tensors whose strides, read in one layout's order, never increase, extent-1 dimensions included: for example a 1x1 convolution on an `[N, C, 1, 1]` channels-first input with a channels-last output, or a batch-1 input sliced from a wider channel dimension.
-> - **Packing, plain Convolution Forward:** a non-packed tensor (the strides do not address exactly the element count) is declined in a grouped convolution and in a 3D channels-last convolution. Any tensor, packed or not, is declined when its strides may let two elements share an address (a zero, negative or overlapping stride; the check is conservative). Other non-packed tensors, such as padded rows or a channel slice, are accepted.
-> - **Packing, plain Convolution Dgrad and Wgrad:** a channels-first non-packed tensor is accepted; a channels-last non-packed tensor is declined.
-> - **Size, plain Convolution Dgrad:** `dy` and `dx` must each have at most 2^31 - 1 elements.
-> - **Fused Convolution Forward + (Bias) + Activation:** none of the rules above is applied to its `x`, `w` and `y`. The graph is declined when the bias operand does not meet the requirements under Detailed Requirements (dims, channel stride and data type), or when the final activation output does not have the data type of `x` and the dims of the convolution output, packed in the same layout as `x`. An ADD with any other operand, for example a residual of the output's shape, is not treated as a bias and the graph is declined.
+> - **Packing, plain Convolution Forward:** a non-packed tensor (its elements do not fill one dense block without gaps or overlaps) is declined in a grouped convolution and in a 3D channels-last convolution. In a grouped convolution a packed tensor is also declined when its strides are not the canonical ones of a layout, extent-1 dimensions included, for example a batch-1 slice of a wider tensor. Any tensor, packed or not, is declined when its strides may let two elements share an address (a zero, negative or overlapping stride; the check is conservative). Other non-packed tensors, such as padded rows or a channel slice, are accepted.
+> - **Packing, plain Convolution Dgrad and Wgrad:** a non-packed tensor is declined in a grouped convolution and when it is channels-last. As for Forward, any tensor, packed or not, is declined when its strides may let two elements share an address. Other channels-first non-packed tensors of an ungrouped convolution, such as padded rows or a channel slice, are accepted.
+> - **Size, Convolution Forward (plain and fused) and plain Convolution Dgrad:** `x` and `y` (forward) and `dy` and `dx` (backward data) must each have at most 2^31 - 1 elements. On `gfx125*` and `gfx120*`, plain Convolution Forward also declines small-grid graphs whose MIOpen naive-kernel spatial tiling would exceed the hardware `gridDim.y` limit (`65535` tiles on `gfx125*`, `65536` on `gfx120*`, when the naive grid size is below 32).
+> - **Fused Convolution Forward + (Bias) + Activation:** the data type, layout and packing rules above are not applied to its `x`, `w` and `y`, while the 2^31 - 1 element size limit applies to `x` and `y`. A grouped convolution is accepted here, and runs only where a MIOpen fused solver handles groups (the Composable Kernel ones); otherwise there is no engine. The graph is declined when the bias operand does not meet the requirements under Detailed Requirements (dims, channel stride and data type), or when the final activation output does not have the data type of `x` and the dims of the convolution output, packed in the same layout as `x`. An ADD with any other operand, for example a residual of the output's shape, is not treated as a bias and the graph is declined.
 
 > [!NOTE]
 > **Fused Operations:**
@@ -100,6 +111,7 @@ The following table lists all operations currently supported in hipDNN:
 >   - **Batchnorm Inference + DReLU + Backward:** Combines batchnorm inference, activation backward (DReLU), and batchnorm backward
 >   - **Batchnorm Training + Activation:** Combines batchnorm training with forward activation
 >   - **Convolution Forward + (Bias) + Activation:** Combines convolution forward, optional bias addition, and forward activation
+>   - **Convolution Forward + Residual Add + Bias + ReLU:** Combines 2D NHWC or 3D NDHWC convolution forward, optional compile-time scalar residual scaling (`MUL(z, alpha2)`), residual tensor addition, per-channel bias addition (either ADD order), and plain ReLU activation
 
 > [!NOTE]
 > **Activation Functions (fused):** Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip; a batchnorm fusion needs the upper clip, see the ReLU parameters note below). Leaky ReLU (non-zero `relu_lower_clip_slope`), Sigmoid and Tanh are **not** supported when fused onto a producer op; use a standalone activation node for those.

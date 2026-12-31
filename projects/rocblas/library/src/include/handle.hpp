@@ -43,9 +43,12 @@
 
 // forward declare hipblaslt handle
 typedef void* hipblasLtHandle_t;
+struct rocblas_hipblaslt_plan_cache;
 
 // forcing early cleanup
 extern "C" ROCBLAS_EXPORT void rocblas_shutdown();
+
+ROCBLAS_NO_EXPORT const char* read_env(const char* env_var);
 
 // Round up size to the nearest MIN_CHUNK_SIZE
 constexpr size_t roundup_device_memory_size(size_t size)
@@ -101,18 +104,12 @@ enum class Processor : int
     gfx1171 = 1171,
     gfx1200 = 1200,
     gfx1201 = 1201,
-    gfx1250 = 1250
+    gfx1250 = 1250,
+    gfx1251 = 1251
 };
 
 // helper function in handle.cpp
 static rocblas_status free_existing_device_memory(rocblas_handle);
-
-// helper function in handle.cpp
-// for_new_handle is true only while constructing a handle. Only then are the
-// ROCBLAS_DEVICE_MEMORY_SIZE and thread-local overrides applied. A later restore
-// always gives the rocBLAS-managed architecture default and must not consume the
-// one-shot thread-local size meant for the next handle.
-static rocblas_status allocate_default_managed_device_memory(rocblas_handle, bool for_new_handle);
 
 // declare data packet methods for internal API
 ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
@@ -309,8 +306,8 @@ public:
     bool isDefaultHipBLASLtArch()
     {
         int gfx_arch = getArch();
-        if(gfx_arch == 1200 || gfx_arch == 1201 || gfx_arch == 1250 || gfx_arch == 950
-           || gfx_arch == 942 || gfx_arch == 1170 || gfx_arch == 1171)
+        if(gfx_arch == 1200 || gfx_arch == 1201 || gfx_arch == 1250 || gfx_arch == 1251
+           || gfx_arch == 950 || gfx_arch == 942 || gfx_arch == 1170 || gfx_arch == 1171)
         {
             return true;
         }
@@ -475,7 +472,6 @@ public:
     friend rocblas_status(::rocblas_get_device_memory_size)(_rocblas_handle*, size_t*);
     friend rocblas_status(::rocblas_set_device_memory_size)(_rocblas_handle*, size_t);
     friend rocblas_status(::free_existing_device_memory)(rocblas_handle);
-    friend rocblas_status(::allocate_default_managed_device_memory)(rocblas_handle, bool);
     friend rocblas_status(::rocblas_set_workspace)(_rocblas_handle*, void*, size_t);
     friend bool(::rocblas_is_managing_device_memory)(_rocblas_handle*);
     friend bool(::rocblas_is_user_managing_device_memory)(_rocblas_handle*);
@@ -624,6 +620,11 @@ private:
     // hipBLASLt handle is created at handle creation time and remains in effect for the life of the handle.
     std::shared_ptr<hipblasLtHandle_t> hipblasLtHandle;
     int                                hipblasltEnvVar = -1;
+
+    // hipBLASLt objects kept for repeated GEMM problems. hipblaslt_host.cpp defines the type; a
+    // shared_ptr, unlike a unique_ptr, can be destroyed in handle.cpp where the type is incomplete
+    std::shared_ptr<rocblas_hipblaslt_plan_cache> hipblaslt_plan_cache;
+    friend struct rocblas_hipblaslt_plan_cache;
 
     // used in constructor initialization list
     int       getActiveDevice();

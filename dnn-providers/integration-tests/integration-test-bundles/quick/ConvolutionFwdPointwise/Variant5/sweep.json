@@ -149,7 +149,7 @@
         "plan_items": [
           "S7"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1298850104,
         "inputs": {
@@ -177,8 +177,7 @@
             "hi": 1.0,
             "seed": 1061587269
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -329,7 +328,7 @@
         "plan_items": [
           "S8"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 800233666,
         "inputs": {
@@ -357,8 +356,7 @@
             "hi": 1.0,
             "seed": 1178008200
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -509,7 +507,7 @@
         "plan_items": [
           "S9"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 283221980,
         "inputs": {
@@ -537,8 +535,7 @@
             "hi": 1.0,
             "seed": 1454603008
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -689,7 +686,7 @@
         "plan_items": [
           "S1"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1644825061,
         "inputs": {
@@ -717,8 +714,7 @@
             "hi": 1.0,
             "seed": 768173352
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -869,7 +865,7 @@
         "plan_items": [
           "S2"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 212920388,
         "inputs": {
@@ -897,8 +893,7 @@
             "hi": 1.0,
             "seed": 33474364
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -1049,7 +1044,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 274434725,
         "inputs": {
@@ -1077,8 +1072,7 @@
             "hi": 1.0,
             "seed": 839084386
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -1249,7 +1243,7 @@
         "plan_items": [
           "S7"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 2125751879,
         "inputs": {
@@ -1277,8 +1271,7 @@
             "hi": 1.0,
             "seed": 2102471094
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -1449,7 +1442,7 @@
         "plan_items": [
           "S8"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 841460012,
         "inputs": {
@@ -1477,8 +1470,7 @@
             "hi": 1.0,
             "seed": 598156
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -1649,7 +1641,7 @@
         "plan_items": [
           "S9"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1362679758,
         "inputs": {
@@ -1677,8 +1669,7 @@
             "hi": 1.0,
             "seed": 1204156617
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -1849,7 +1840,7 @@
         "plan_items": [
           "S1"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1774765267,
         "inputs": {
@@ -1877,8 +1868,7 @@
             "hi": 1.0,
             "seed": 2141901881
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -2049,7 +2039,7 @@
         "plan_items": [
           "S2"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 156190818,
         "inputs": {
@@ -2077,8 +2067,7 @@
             "hi": 1.0,
             "seed": 914804235
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -2249,7 +2238,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 2040791184,
         "inputs": {
@@ -2277,8 +2266,7 @@
             "hi": 1.0,
             "seed": 159356760
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -2469,7 +2457,7 @@
         "plan_items": [
           "S8"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 833200284,
         "inputs": {
@@ -2497,8 +2485,7 @@
             "hi": 1.0,
             "seed": 1047673711
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -2689,7 +2676,7 @@
         "plan_items": [
           "S9"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1601034517,
         "inputs": {
@@ -2717,8 +2704,7 @@
             "hi": 1.0,
             "seed": 1404183048
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -2909,7 +2895,7 @@
         "plan_items": [
           "S1"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 126723724,
         "inputs": {
@@ -2937,8 +2923,7 @@
             "hi": 1.0,
             "seed": 84586783
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -3129,7 +3114,7 @@
         "plan_items": [
           "S2"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 364902558,
         "inputs": {
@@ -3157,8 +3142,7 @@
             "hi": 1.0,
             "seed": 1995768670
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -3349,7 +3333,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 841608984,
         "inputs": {
@@ -3377,8 +3361,7 @@
             "hi": 1.0,
             "seed": 7502307
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     },
     {
@@ -3569,7 +3552,7 @@
         "plan_items": [
           "S4"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 97643742,
         "inputs": {
@@ -3597,8 +3580,7 @@
             "hi": 1.0,
             "seed": 722949057
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       }
     }
   ]

@@ -26,7 +26,7 @@
 #include <hipdnn_test_sdk/utilities/RaggedLayoutTestSupport.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedSdpaDensifyTestGraphs.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaRaggedFwdSignatureKey.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaRaggedFwdPlan.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -181,23 +181,19 @@ void expectSameOutputs(const std::pair<std::vector<T>, std::vector<float>>& nati
 
 } // namespace
 
-// The native ragged registry holds all-BF16 and FP8 E4M3 -> BF16 only, so with BF16 data the
+// The native ragged rule accepts all-BF16 and FP8 E4M3 -> BF16 only, so with BF16 data the
 // unbiased arm runs SdpaRaggedFwdPlan and the zero-bias arm runs the dense rewrite.
 TEST(TestRaggedSdpaDensify, ZeroBiasThroughTheRewriteEqualsTheNativeRaggedPlan)
 {
     using hipdnn_data_sdk::types::bfloat16;
 
     // The unbiased graph is the native plan's; the biased one is not (it takes the rewrite).
-    const auto builders = hipdnn_test_sdk::detail::SdpaRaggedFwdSignatureKey::getPlanBuilders();
-    const auto builderIt = builders.find(hipdnn_test_sdk::detail::SdpaRaggedFwdSignatureKey(
-        DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16));
-    ASSERT_NE(builderIt, builders.end());
+    const hipdnn_test_sdk::detail::SdpaRaggedFwdPlanBuilder builder;
     for(const bool bias : {false, true})
     {
         const auto graph = raggedGraph(false, bias, /*ragged=*/true, DataType::BFLOAT16);
         const GraphWrapper wrapper(graph.data(), graph.size());
-        EXPECT_EQ(builderIt->second->isApplicable(wrapper.getNode(0), wrapper.getTensorMap()),
-                  !bias)
+        EXPECT_EQ(builder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()), !bias)
             << (bias ? "zero-bias graph" : "unbiased graph");
     }
 
@@ -1319,4 +1315,118 @@ TEST(TestRaggedSdpaDensify, RaggedBackwardWithSinkEqualsDensePaddedBackward)
         EXPECT_NEAR(dSink[static_cast<size_t>(h)], dSinkRef.getHostValue(0, h, 0, 0), 1e-5F)
             << "head " << h;
     }
+}
+
+TEST(TestRaggedSdpaDensify, CuSeqLenDenseRewriteParityForHalfAndFloat)
+{
+    constexpr int64_t CU_Q_UID = 200;
+    constexpr int64_t CU_KV_UID = 201;
+    constexpr int64_t SEQ_Q_UID = 202;
+    constexpr int64_t SEQ_KV_UID = 203;
+
+    const auto makeCuGraph
+        = [&](DataType dt, bool paddingMask, bool cuQ, bool cuKv, bool seqQ, bool seqKv) {
+              return editGraph(raggedGraph(false, false, /*ragged=*/true, dt), [&](GraphT& g) {
+                  auto* attrs = g.nodes.front()->attributes.AsSdpaAttributes();
+                  attrs->padding_mask = paddingMask;
+                  const auto add = [&](int64_t uid, int64_t bDim) {
+                      auto t = std::make_unique<TensorAttributesT>();
+                      t->uid = uid;
+                      t->data_type = DataType::INT32;
+                      t->dims = {bDim, 1, 1, 1};
+                      t->strides = {1, 1, 1, 1};
+                      g.tensors.push_back(std::move(t));
+                  };
+                  if(cuQ)
+                  {
+                      add(CU_Q_UID, B + 1);
+                      attrs->cu_seq_len_q_tensor_uid = CU_Q_UID;
+                  }
+                  if(cuKv)
+                  {
+                      add(CU_KV_UID, B + 1);
+                      attrs->cu_seq_len_kv_tensor_uid = CU_KV_UID;
+                  }
+                  if(seqQ)
+                  {
+                      add(SEQ_Q_UID, B);
+                      attrs->seq_len_q_tensor_uid = SEQ_Q_UID;
+                  }
+                  if(seqKv)
+                  {
+                      add(SEQ_KV_UID, B);
+                      attrs->seq_len_kv_tensor_uid = SEQ_KV_UID;
+                  }
+              });
+          };
+
+    // Validation: padding_mask == false, single-side cu_seq_len, and same-side seq_len + cu_seq_len
+    // are declined by densify.
+    EXPECT_FALSE(hipdnn_test_sdk::detail::densifyRaggedSdpaGraph(
+                     makeCuGraph(DataType::FLOAT, false, true, true, false, false).data(),
+                     makeCuGraph(DataType::FLOAT, false, true, true, false, false).size())
+                     .has_value());
+    EXPECT_FALSE(hipdnn_test_sdk::detail::densifyRaggedSdpaGraph(
+                     makeCuGraph(DataType::FLOAT, true, true, false, false, false).data(),
+                     makeCuGraph(DataType::FLOAT, true, true, false, false, false).size())
+                     .has_value());
+    EXPECT_FALSE(hipdnn_test_sdk::detail::densifyRaggedSdpaGraph(
+                     makeCuGraph(DataType::FLOAT, true, true, false, true, true).data(),
+                     makeCuGraph(DataType::FLOAT, true, true, false, true, true).size())
+                     .has_value());
+
+    const auto runParity = [&](auto typeTag, DataType dt) {
+        using T = decltype(typeTag);
+        const auto toT = [](const std::vector<float>& values) {
+            std::vector<T> out;
+            out.reserve(values.size());
+            for(const float x : values)
+            {
+                out.push_back(static_cast<T>(x));
+            }
+            return out;
+        };
+        auto q = toT(packedValues(10, H * D, 21));
+        auto k = toT(packedValues(13, H * D, 22));
+        auto v = toT(packedValues(13, H * D, 23));
+        auto qOffsets = Q_TOKENS;
+        auto kvOffsets = KV_TOKENS;
+        std::vector<int32_t> seqQ = {2, 3};
+        std::vector<int32_t> seqKv = {3, 4};
+        std::vector<int32_t> cuQ = {0, 2, 5};
+        std::vector<int32_t> cuKv = {0, 3, 7};
+
+        const auto runOne = [&](bool cuQFlag, bool cuKvFlag) {
+            const auto g = makeCuGraph(dt, true, cuQFlag, cuKvFlag, !cuQFlag, !cuKvFlag);
+            std::vector<T> o(10 * H * D, static_cast<T>(0.0F));
+            std::vector<float> lse(10 * H, 0.0F);
+            const std::unordered_map<int64_t, void*> pack = {
+                {Q, q.data()},
+                {K, k.data()},
+                {V, v.data()},
+                {O, o.data()},
+                {STATS, lse.data()},
+                {Q_OFFSETS, qOffsets.data()},
+                {KV_OFFSETS, kvOffsets.data()},
+                {cuQFlag ? CU_Q_UID : SEQ_Q_UID, cuQFlag ? cuQ.data() : seqQ.data()},
+                {cuKvFlag ? CU_KV_UID : SEQ_KV_UID, cuKvFlag ? cuKv.data() : seqKv.data()},
+            };
+            CpuReferenceGraphExecutor executor;
+            EXPECT_TRUE(executor.isApplicable(const_cast<uint8_t*>(g.data()), g.size()));
+            executor.execute(const_cast<uint8_t*>(g.data()), g.size(), pack);
+            return std::make_pair(o, lse);
+        };
+
+        const auto ref = runOne(false, false);
+        for(const auto [cuQFlag, cuKvFlag] :
+            {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}})
+        {
+            const auto got = runOne(cuQFlag, cuKvFlag);
+            EXPECT_EQ(got.first, ref.first) << "cuQ=" << cuQFlag << " cuKv=" << cuKvFlag;
+            EXPECT_EQ(got.second, ref.second) << "cuQ=" << cuQFlag << " cuKv=" << cuKvFlag;
+        }
+    };
+
+    runParity(hipdnn_data_sdk::types::half{}, DataType::HALF);
+    runParity(float{}, DataType::FLOAT);
 }

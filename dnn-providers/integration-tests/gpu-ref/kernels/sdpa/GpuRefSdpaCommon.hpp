@@ -17,13 +17,15 @@ namespace sdpa_common
 // This batch's valid length (cuDNN seq_len_q / seq_len_kv). Lengths outside [0, full] are an
 // invalid graph that the CPU reference rejects; a kernel cannot throw, so it clamps.
 __device__ inline long long
-    liveLength(const int* lens, long long stride, long long b, long long full)
+    liveLength(const int* lens, long long stride, long long b, long long full, int isCumulative = 0)
 {
     if(lens == nullptr)
     {
         return full;
     }
-    long long len = static_cast<long long>(lens[b * stride]);
+    const long long len = isCumulative != 0 ? static_cast<long long>(lens[(b + 1) * stride])
+                                                  - static_cast<long long>(lens[b * stride])
+                                            : static_cast<long long>(lens[b * stride]);
     return len < 0 ? 0 : (len > full ? full : len);
 }
 

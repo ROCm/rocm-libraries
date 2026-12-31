@@ -1432,24 +1432,53 @@ class TestDirectConvBf16Correctness(unittest.TestCase):
 # them (rocke.tests.ctest_shard); the other cases take a few seconds each.
 _DGRAD_SHARD_COSTS = {"dg_32c_N2H8W8_g8": 24, "dg_asym_cpg16_kpg32_g4": 34}
 
+# Every (dtype, shape) dgrad case, in parametrize order.
+_DGRAD_CASES: tuple[tuple[str, _Shape], ...] = (
+    *(("fp16", shape) for shape in _DGRAD_SHAPES),
+    *(("bf16", shape) for shape in _BF16_DGRAD_SHAPES),
+)
+
+# The slow (kpg=32) cases that run only in the comprehensive tier, in
+# rocke_library_conv_dgrad_sweep_gpu_pytest: the pull-request entries deselect
+# them (-m 'not exhaustive') to keep the standard shards inside their time
+# budget. Each slow shape and each dtype keeps one slow case in every pull
+# request: fp16 on the asymmetric shape, bf16 on the 32-channel one.
+_DGRAD_COMPREHENSIVE_CASES = frozenset(
+    {("bf16", "dg_asym_cpg16_kpg32_g4"), ("fp16", "dg_32c_N2H8W8_g8")}
+)
+
 
 def _dgrad_case(dtype: str, shape: _Shape):
     """One dgrad case as a pytest param. The id leads with the dtype: the shard
     key of a case is its module and its id, so the fp16 and bf16 runs of a
     shape stay two keys."""
+    marks = []
     cost = _DGRAD_SHARD_COSTS.get(shape.id)
-    return pytest.param(
-        dtype,
-        shape,
-        id=f"{dtype}-{shape.id}",
-        marks=[pytest.mark.rocke_shard_cost(cost)] if cost else [],
-    )
+    if cost:
+        marks.append(pytest.mark.rocke_shard_cost(cost))
+    if (dtype, shape.id) in _DGRAD_COMPREHENSIVE_CASES:
+        marks.append(pytest.mark.exhaustive)
+    return pytest.param(dtype, shape, id=f"{dtype}-{shape.id}", marks=marks)
 
 
 def test_dgrad_shard_costs_name_dgrad_shapes():
     """A renamed shape id cannot silently drop its shard cost."""
     shape_ids = {s.id for s in (*_DGRAD_SHAPES, *_BF16_DGRAD_SHAPES)}
     assert set(_DGRAD_SHARD_COSTS) <= shape_ids
+
+
+def test_dgrad_comprehensive_cases_leave_every_slow_shape_and_dtype_a_standard_case():
+    """The comprehensive set names real cases, and the pull-request tier still
+    runs every slow shape and every dtype on a slow shape."""
+    cases = {(dtype, shape.id) for dtype, shape in _DGRAD_CASES}
+    assert _DGRAD_COMPREHENSIVE_CASES <= cases
+    standard_slow = {
+        (dtype, shape_id)
+        for dtype, shape_id in cases - _DGRAD_COMPREHENSIVE_CASES
+        if shape_id in _DGRAD_SHARD_COSTS
+    }
+    assert {shape_id for _, shape_id in standard_slow} == set(_DGRAD_SHARD_COSTS)
+    assert {dtype for dtype, _ in standard_slow} == {dtype for dtype, _ in _DGRAD_CASES}
 
 
 @pytest.mark.skipif(bool(_SKIP_REASON), reason=_SKIP_REASON or "no GPU")
@@ -1460,8 +1489,7 @@ class TestDirectConvDgradCorrectness:
 
     @pytest.mark.parametrize(
         ("dtype", "shape"),
-        [_dgrad_case("fp16", shape) for shape in _DGRAD_SHAPES]
-        + [_dgrad_case("bf16", shape) for shape in _BF16_DGRAD_SHAPES],
+        [_dgrad_case(dtype, shape) for dtype, shape in _DGRAD_CASES],
     )
     def test_dgrad(self, dtype: str, shape: _Shape):
         passed, reason = _run_dgrad_one(GPU_ARCH, shape, dtype)
@@ -1750,6 +1778,9 @@ def _run_nongrouped_spec(
 class TestDirectConvNongroupedCorrectness(unittest.TestCase):
     """Correctness sweep for the non-grouped (groups == 1) direct-conv family."""
 
+    # Every non-grouped case: rough gfx942 CI seconds, so the CI shards and
+    # their workers place it by cost (rocke.tests.ctest_shard).
+    @pytest.mark.rocke_shard_cost(4)
     def test_nongrouped(self):
         for case in _NG_CASES:
             with self.subTest(case=case.id):

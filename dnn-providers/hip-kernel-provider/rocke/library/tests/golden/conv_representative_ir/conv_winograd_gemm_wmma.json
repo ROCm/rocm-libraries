@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "3425edad6eeff6976c0d189ea009c880d135be4ab6fb59fdb70dba791817752c",
+  "fingerprint": "20525bff60d379f529979323927b98c703e24b98fbec9fadd6b686a7650daec9",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -79,26 +79,26 @@
       "cases": {
         "conv_winograd_gemm_wmma/gfx1250/bf16_sk_direct_taps2": {
           "arch": "gfx1250",
-          "bytes": 182479,
+          "bytes": 182469,
           "family": "conv_winograd_gemm_wmma",
           "kernel_name": "wino_gemm_wmma_wm2_wn4_fm8_fn4_tk64_st2_ptdm_direct_sk_pf_x8_siterative-ilp_taps2_bf16",
-          "sha256": "9caa8c122f719785de72db5e5502434230f9c515a3397f5fd07dbaeccb4c530c",
+          "sha256": "4ac2ada02429624da46b2328a0bc043041879ff707b3f5a4a0962c0ba08e50fd",
           "status": "ok"
         },
         "conv_winograd_gemm_wmma/gfx1250/fp16_default": {
           "arch": "gfx1250",
-          "bytes": 215314,
+          "bytes": 215304,
           "family": "conv_winograd_gemm_wmma",
           "kernel_name": "wino_gemm_wmma_wm2_wn4_fm8_fn4_tk128_st2_ptdm_tdm_pf_x8_siterative-ilp",
-          "sha256": "66b9e707ff05183ee67d0edac14781c6b6b23b0428dfa3b53ff30d7d3967d88d",
+          "sha256": "c45538116a45698faca4b63478e29df6c8820275496f51c5b1aa7fadc4d4e04e",
           "status": "ok"
         },
         "conv_winograd_gemm_wmma/gfx1250/reduce_fp16": {
           "arch": "gfx1250",
-          "bytes": 4594,
+          "bytes": 4584,
           "family": "conv_winograd_gemm_wmma",
           "kernel_name": "wino_gemm_reduce",
-          "sha256": "0c4a167b30b9380433c6d24a16037b3f2a25aefea5c1818c23ba7a68d9e05eb0",
+          "sha256": "4cd0f20bc4bcb480367072b8087a66875ab54edd40b20f964eaac46e91b0db4d",
           "status": "ok"
         }
       },

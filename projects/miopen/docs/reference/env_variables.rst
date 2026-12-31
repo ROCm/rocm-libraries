@@ -82,7 +82,7 @@ MIOpen reads them once per process. For more information, see
       - **Value**
 
     * - | ``MIOPEN_HIPDNN_FORWARDING``
-        | Sends the supported convolution functions to hipDNN. All other functions still run in MIOpen.
+        | Sends the supported convolution and batch normalization functions to hipDNN. All other functions still run in MIOpen.
       - | 0: Disable (default)
         | 1: Enable
 

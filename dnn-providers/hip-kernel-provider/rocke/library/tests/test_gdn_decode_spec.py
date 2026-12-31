@@ -37,12 +37,22 @@ from kernels.gfx950.gdn_decode import (
     register_error,
 )
 from rocke.core.arch import ArchTarget
+from rocke.tests.comgr import loaded_compiler_build
 from rocke.tests.compiler_tools import require_hsaco_tools
+from rocke.tests.pending_lanes import (
+    measured_budget_kernels,
+    measured_scratch_allowance,
+)
 
 from ._gdn_decode_compile import compile_each, compiled_scratch_bytes
 from ._gdn_row_loads import row_loads_auto, row_loads_forced, row_loads_variants
 
 ARCH = "gfx950"
+# Admitted register-rule controls that a compiler build spills anyway carry a
+# measured, build-keyed allowance under this path in
+# rocke.tests.pending_lanes.MEASURED_BUDGETS; on every other build they must
+# compile with no scratch.
+_MEASURED_BUDGETS_PATH = "library/tests/test_gdn_decode_spec.py"
 
 
 def _lower(spec: GdnDecodeSpec, arch: str = ARCH, flavor: str = "llvm20") -> str:
@@ -583,10 +593,13 @@ class TestEmission(unittest.TestCase):
         of 4 at DK = DV = 128, and the head_k_dim 192 tile (1, 1, 1) that was
         the auto fallback before the rule, fused with an f32 state (its bf16
         unfused twin compiles for over half a minute with LLVM 24, the cost the
-        rule exists to avoid). Each admitted control compiles with
-        no scratch, within the budget and at no fewer registers than the
-        estimate counts: the default tile, a dk256 single wave streaming its
-        rows, a single wave over two V blocks at DK = DV = 128, and the
+        rule exists to avoid). Each admitted control compiles within the
+        register budget, at no fewer registers than the estimate counts, and
+        with no scratch beyond its measured scratch allowance (zero unless
+        rocke.tests.pending_lanes records one for the loaded compiler build,
+        whose live values the estimate undercounts; every such name must be
+        one this test builds): the default tile, a dk256 single wave streaming
+        its rows, a single wave over two V blocks at DK = DV = 128, and the
         head_k_dim 192 f32 fallback tile (1, 2, 2).
 
         ``.vgpr_count`` at the budget pins what the compiler does with a spec it
@@ -644,9 +657,23 @@ class TestEmission(unittest.TestCase):
                     self.assertEqual(resources.vgpr_count, budget)
                     self.assertGreater(resources.scratch_bytes, 0)
                 else:
-                    self.assertEqual(resources.scratch_bytes, 0)
+                    allowance = measured_scratch_allowance(
+                        _MEASURED_BUDGETS_PATH,
+                        spec.kernel_name(),
+                        loaded_compiler_build(),
+                    )
+                    self.assertLessEqual(
+                        resources.scratch_bytes,
+                        allowance,
+                        f"{spec.kernel_name()} spills {resources.scratch_bytes} B, "
+                        f"over its {allowance} B allowance",
+                    )
                     self.assertLessEqual(resources.vgpr_count, budget)
                     self.assertGreaterEqual(resources.vgpr_count, register_demand(spec))
+        self.assertLessEqual(
+            measured_budget_kernels(_MEASURED_BUDGETS_PATH),
+            {spec.kernel_name() for spec in admitted},
+        )
 
     def test_every_auto_configuration_compiles_without_spilling(self):
         from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode

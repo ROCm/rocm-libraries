@@ -273,7 +273,7 @@ Every rank of a group does the following on its own handle:
 
 #. Allocate its flag region, of ``hipblasLtExperimentalDeviceCommFlagBytes`` bytes, make the
    regions of all ranks addressable from every rank (HIP IPC, RCCL symmetric windows or rocSHMEM),
-   and register them once with ``hipblasLtExperimentalSetDeviceComm``.
+   and register them once with ``hipblasLtExperimentalSetDeviceComm_v2``.
 #. Create a fusion descriptor with ``hipblasLtExperimentalFusionCreate``, add the epilogue or
    prologue stage, and set its attributes with ``hipblasLtExperimentalFusionSetAttribute``.
 #. Attach the descriptor to the matmul descriptor through
@@ -281,6 +281,20 @@ Every rank of a group does the following on its own handle:
    ``HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE``, then call
    ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblasLtMatmul`` as usual. Every rank of the group
    launches the same matmul.
+
+An epilogue may instead set ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED``: its kernel may then
+retire before this rank's receive buffer is full, so the next work on the stream can overlap the
+tail of the transfer. The caller follows every such matmul with one
+``hipblasLtExperimentalDeviceCommWait`` on the same handle, channel and stream, and until that
+wait it neither reads the receive buffer nor writes D. No rank starts another collective on the
+channel until every rank's wait has completed on the device, for example after each rank
+synchronizes its stream and the ranks meet at a host barrier. Either both are captured or neither
+is, and the wait runs after the matmul. If the capture that holds the matmul is invalidated, capture
+the wait into a new graph on the same stream and destroy that graph without launching it; this
+frees the channel. The library does not detect a missing wait; without it, a
+later collective that uses the channel's flags through another handle can hang. Operations in
+flight at the same time need distinct channels; on different streams they also need disjoint SDMA
+queue sets.
 
 The two attributes are experimental values of ``hipblasLtMatmulDescAttributes_t`` (see
 `Experimental enumerators`_). ``clients/samples/30_hipblaslt_a2a_sdma`` runs the whole sequence
@@ -306,6 +320,8 @@ only with ``-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS=ON`` (the sample also needs
 .. doxygenstruct:: hipblasLtExperimentalSdmaQueue_t
     :members:
 
+.. doxygenenum:: hipblasLtExperimentalPeerRelation_t
+
 .. doxygentypedef:: hipblasLtExperimentalFusionDescriptor_t
 
 .. doxygendefine:: HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD
@@ -314,7 +330,9 @@ only with ``-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS=ON`` (the sample also needs
 
 .. doxygenfunction:: hipblasLtExperimentalDeviceCommFlagBytes
 
-.. doxygenfunction:: hipblasLtExperimentalSetDeviceComm
+.. doxygenfunction:: hipblasLtExperimentalSetDeviceComm_v2
+
+.. doxygenfunction:: hipblasLtExperimentalDeviceCommWait
 
 .. doxygenfunction:: hipblasLtExperimentalFusionCreate
 

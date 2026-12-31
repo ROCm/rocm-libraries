@@ -54,7 +54,7 @@ Graph buildMxMatmulGraph(const MatmulTestCase& tc,
 
     auto aAttr
         = makeTensorAttributes("a", inType, aDims, generateInputStrideOrder(aDims, tc.transA));
-    auto aTensor = std::make_shared<TensorAttributes>(std::move(aAttr));
+    const auto aTensor = std::make_shared<TensorAttributes>(std::move(aAttr));
 
     std::vector<int64_t> scaleADims = aDims;
     scaleADims.back() = scaleK;
@@ -62,15 +62,15 @@ Graph buildMxMatmulGraph(const MatmulTestCase& tc,
                                            DataType::FP8_E8M0,
                                            scaleADims,
                                            generateInputStrideOrder(scaleADims, transScaleA));
-    auto scaleATensor = std::make_shared<TensorAttributes>(std::move(scaleAAttr));
+    const auto scaleATensor = std::make_shared<TensorAttributes>(std::move(scaleAAttr));
 
     BlockScaleDequantizeAttributes deqA;
     deqA.set_block_size(32);
-    auto yA = g.block_scale_dequantize(aTensor, scaleATensor, deqA);
+    const auto yA = g.block_scale_dequantize(aTensor, scaleATensor, deqA);
 
     auto bAttr
         = makeTensorAttributes("b", inType, bDims, generateInputStrideOrder(bDims, tc.transB));
-    auto bTensor = std::make_shared<TensorAttributes>(std::move(bAttr));
+    const auto bTensor = std::make_shared<TensorAttributes>(std::move(bAttr));
 
     std::vector<int64_t> scaleBDims = bDims;
     scaleBDims[scaleBDims.size() - 2] = scaleK;
@@ -78,14 +78,14 @@ Graph buildMxMatmulGraph(const MatmulTestCase& tc,
                                            DataType::FP8_E8M0,
                                            scaleBDims,
                                            generateInputStrideOrder(scaleBDims, transScaleB));
-    auto scaleBTensor = std::make_shared<TensorAttributes>(std::move(scaleBAttr));
+    const auto scaleBTensor = std::make_shared<TensorAttributes>(std::move(scaleBAttr));
 
     BlockScaleDequantizeAttributes deqB;
     deqB.set_block_size(std::vector<int32_t>{32, 1});
-    auto yB = g.block_scale_dequantize(bTensor, scaleBTensor, deqB);
+    const auto yB = g.block_scale_dequantize(bTensor, scaleBTensor, deqB);
 
     const MatmulAttributes matmulAttrs;
-    auto d = g.matmul(yA, yB, matmulAttrs);
+    const auto d = g.matmul(yA, yB, matmulAttrs);
     d->set_output(true);
 
     return g;
@@ -105,7 +105,7 @@ protected:
         ASSERT_EQ(hipInit(0), hipSuccess);
         ASSERT_EQ(hipGetDevice(&_deviceId), hipSuccess);
 
-        auto pluginPath = std::filesystem::weakly_canonical(
+        const auto pluginPath = std::filesystem::weakly_canonical(
             hipdnn_data_sdk::utilities::getCurrentExecutableDirectory() / PLUGIN_PATH);
         const std::string pluginPathStr = pluginPath.string();
         const std::array<const char*, 1> paths = {pluginPathStr.c_str()};
@@ -167,7 +167,7 @@ TEST_F(IntegrationGpuMxMatmulSupported, AcceptsSupportedConfig)
 
     auto g = buildMxMatmulGraph(MatmulTestCase{{32, 128}, {128, 32}, true, false, 0});
 
-    auto result = g.build(_handle);
+    const auto result = g.build(_handle);
 
     EXPECT_EQ(result.code, ErrorCode::OK) << "err_msg: " << result.err_msg;
 }
@@ -184,7 +184,7 @@ TEST_F(IntegrationGpuMxMatmulSupported, AcceptsKContiguousConfig)
                                 /*transScaleB=*/true,
                                 DataType::BFLOAT16);
 
-    auto result = g.build(_handle);
+    const auto result = g.build(_handle);
 
     EXPECT_EQ(result.code, ErrorCode::OK) << "err_msg: " << result.err_msg;
 }
@@ -198,7 +198,7 @@ TEST_P(IntegrationGpuMxMatmulUnsupported, RejectsUnsupportedConfig)
                                                     DataType::BFLOAT16)
                                : buildMxMatmulGraph(param.params);
 
-    auto result = g.build(_handle);
+    const auto result = g.build(_handle);
 
     EXPECT_EQ(result.code, ErrorCode::GRAPH_NOT_SUPPORTED);
 }

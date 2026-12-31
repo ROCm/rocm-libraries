@@ -129,6 +129,23 @@ class DataType:
         return self.value == DataTypeEnum.ComplexDouble.value
     def isSingleComplex(self):
         return self.value == DataTypeEnum.ComplexFloat.value
+    def isComplexHalf(self):
+        return self.value == DataTypeEnum.ComplexHalf.value
+    def isComplexBFloat16(self):
+        return self.value == DataTypeEnum.ComplexBFloat16.value
+    def isLowPrecisionComplex(self):
+        return self.isComplexHalf() or self.isComplexBFloat16()
+    def matrixInstructionInputType(self):
+        """Real instruction operand type used to emulate complex matrix operations."""
+        if self.isSingleComplex():
+            return DataType(DataTypeEnum.Float)
+        if self.isDoubleComplex():
+            return DataType(DataTypeEnum.Double)
+        if self.isComplexHalf():
+            return DataType(DataTypeEnum.Half)
+        if self.isComplexBFloat16():
+            return DataType(DataTypeEnum.BFloat16)
+        return self
     def isDouble(self):
         return self.value == DataTypeEnum.Double.value
     def isSingle(self):

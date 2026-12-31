@@ -29,6 +29,8 @@
 
 #include "client_utility.hpp"
 
+#include <cmath>
+#include <limits>
 #include <vector>
 
 #include "../../library/src/include/check_numerics_matrix.hpp"
@@ -160,6 +162,23 @@ namespace
 
         result = 1.0 / T(1.0, 0.0);
         EXPECT_EQ(result, T(1.0, 0.0));
+
+        // complex-real multiplication and division act component by component
+        R denorm = std::numeric_limits<R>::denorm_min();
+        R inf    = std::numeric_limits<R>::infinity();
+
+        result = T(0, 2 * denorm) / denorm;
+        EXPECT_EQ(std::real(result), R(0));
+        EXPECT_EQ(std::imag(result), R(2));
+
+        result = T(inf, 1) * R(2);
+        EXPECT_EQ(std::real(result), inf);
+        EXPECT_EQ(std::imag(result), R(2));
+
+        // operator== does not distinguish -0 from +0, so check the sign bits
+        result = T(-R(0), -R(0)) * R(2);
+        EXPECT_TRUE(std::real(result) == 0 && std::signbit(std::real(result)));
+        EXPECT_TRUE(std::imag(result) == 0 && std::signbit(std::imag(result)));
 
         int exact_zeros = 0;
         for(int i = 0; i < 10; i++)

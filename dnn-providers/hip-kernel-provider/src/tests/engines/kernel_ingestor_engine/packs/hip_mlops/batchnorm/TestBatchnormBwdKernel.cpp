@@ -136,8 +136,10 @@ TEST(TestBatchnormBwdKernel, BuildDefaultSetsCorrectDefines)
 
     const auto deviceProps = createTestDeviceProps();
     const std::vector<std::string> capturedOptions
-        = buildBatchnormBwdKernel(
-              params, std::string(deviceProps.gcnArchName), defaultBatchnormBwdConfig(params))
+        = buildBatchnormBwdKernel(params,
+                                  std::string(deviceProps.gcnArchName),
+                                  deviceProps.warpSize,
+                                  defaultBatchnormBwdConfig(params))
               .options;
 
     const auto hasOption = [&](const std::string& opt) {
@@ -196,8 +198,8 @@ TEST(TestBatchnormBwdKernel, BuildWithUnsupportedDimensionThrows)
 
     const BatchnormBwdParams params(attr, graph.getTensorMap());
 
-    EXPECT_THROW(static_cast<void>(
-                     buildBatchnormBwdKernel(params, "gfx942", defaultBatchnormBwdConfig(params))),
+    EXPECT_THROW(static_cast<void>(buildBatchnormBwdKernel(
+                     params, "gfx942", 64, defaultBatchnormBwdConfig(params))),
                  hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
@@ -244,7 +246,7 @@ TEST(TestBatchnormBwdKernelConfig, BuildTakesTheWorkgroupSizeOfTheConfig)
 {
     const auto graph = createBwdGraph();
 
-    const auto build = buildBatchnormBwdKernel(graph.params, "gfx942", {1, 256, 1});
+    const auto build = buildBatchnormBwdKernel(graph.params, "gfx942", 64, {1, 256, 1});
 
     EXPECT_EQ(build.variant, 1);
     EXPECT_TRUE(hasBuildOption(build, "-DHIP_PLUGIN_BN_VARIANT=1"));
@@ -260,7 +262,7 @@ TEST(TestBatchnormBwdKernelConfig, BuildTakesTheVectorSizeOfTheConfig)
 {
     const auto graph = createBwdGraph();
 
-    const auto build = buildBatchnormBwdKernel(graph.params, "gfx942", {2, 0, 4});
+    const auto build = buildBatchnormBwdKernel(graph.params, "gfx942", 64, {2, 0, 4});
 
     // NCHW vectorizes the spatial dimension: 50176 / 4 values over workgroups of 1024
     EXPECT_EQ(build.variant, 2);

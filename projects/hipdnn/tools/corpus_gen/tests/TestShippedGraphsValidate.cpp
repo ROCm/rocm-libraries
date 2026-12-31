@@ -299,9 +299,9 @@ TEST(TestShippedGraphsValidate, EverySdpaFormBuildsAGraphTheFrontendValidates)
 {
     // The sweep above reaches a form only by chance; this builds each declared one over a GQA
     // shape at every declared element type (fp8 included: the declaration's own list, so a type
-    // it gains is validated here without an edit), mask and diagonal anchor the declaration
-    // admits, with and without the training forward's statistics, at the default layout, scale
-    // and window.
+    // it gains is validated here without an edit) and sink type, mask and diagonal anchor the
+    // declaration admits, with and without the training forward's statistics, at the default
+    // layout, scale and window.
     for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
     {
         const auto metadata = test::shippedOperation(operation);
@@ -311,58 +311,77 @@ TEST(TestShippedGraphsValidate, EverySdpaFormBuildsAGraphTheFrontendValidates)
         const auto* dtypes = metadata.find("dtype");
         ASSERT_NE(dtypes, nullptr) << operation;
         ASSERT_FALSE(dtypes->values.empty()) << operation;
+        const auto* sinkTypes = metadata.find("sink_dtype");
+        ASSERT_NE(sinkTypes, nullptr) << operation;
 
         size_t built = 0;
         for(const auto& value : form->values)
         {
             for(const auto& dtype : dtypes->values)
             {
-                for(const bool causal : {true, false})
+                for(const auto& sinkType : sinkTypes->values)
                 {
-                    for(const auto* alignment : {"top_left", "bottom_right"})
+                    for(const bool causal : {true, false})
                     {
-                        for(const bool stats : {true, false})
+                        for(const auto* alignment : {"top_left", "bottom_right"})
                         {
-                            const ProblemPoint point{{"batch", int64_t{2}},
-                                                     {"heads", int64_t{4}},
-                                                     {"heads_kv", int64_t{2}},
-                                                     {"seqlen_q", int64_t{16}},
-                                                     {"seqlen_k", int64_t{32}},
-                                                     {"head_dim", int64_t{64}},
-                                                     {"is_causal", causal},
-                                                     {"alignment", std::string(alignment)},
-                                                     {"generate_stats", stats},
-                                                     {"dtype", dtype},
-                                                     {"form", value},
-                                                     {"layout", std::string("bshd")},
-                                                     {"scale", std::string("inv_sqrt_d")},
-                                                     {"window", std::string("none")},
-                                                     {"value_head_dim", std::string("same")}};
-                            // The declaration pins the anchor where it makes no difference.
-                            if(!detail::satisfiesConstraints(metadata, point))
+                            for(const bool stats : {true, false})
                             {
-                                continue;
+                                const ProblemPoint point{{"batch", int64_t{2}},
+                                                         {"heads", int64_t{4}},
+                                                         {"heads_kv", int64_t{2}},
+                                                         {"seqlen_q", int64_t{16}},
+                                                         {"seqlen_k", int64_t{32}},
+                                                         {"head_dim", int64_t{64}},
+                                                         {"is_causal", causal},
+                                                         {"alignment", std::string(alignment)},
+                                                         {"generate_stats", stats},
+                                                         {"dtype", dtype},
+                                                         {"form", value},
+                                                         {"sink_dtype", sinkType},
+                                                         {"layout", std::string("bshd")},
+                                                         {"scale", std::string("inv_sqrt_d")},
+                                                         {"window", std::string("none")},
+                                                         {"value_head_dim", std::string("same")}};
+                                // The declaration pins the anchor where it makes no difference,
+                                // and the sink type outside the sink forms.
+                                if(!detail::satisfiesConstraints(metadata, point))
+                                {
+                                    continue;
+                                }
+                                auto where = operation;
+                                where.append(" ").append(detail::describe(point));
+                                const auto result = buildGraphFor(metadata, point);
+                                ASSERT_TRUE(result.ok()) << where << ": " << result.error;
+                                hipdnn_frontend::graph::Graph graph;
+                                const auto restored = graph.deserialize(result.bytes);
+                                ASSERT_TRUE(restored.is_good())
+                                    << where << ": deserialize: " << restored.get_message();
+                                const auto valid = graph.validate();
+                                EXPECT_TRUE(valid.is_good())
+                                    << where << ": validate: " << valid.get_message();
+                                ++built;
                             }
-                            auto where = operation;
-                            where.append(" ").append(detail::describe(point));
-                            const auto result = buildGraphFor(metadata, point);
-                            ASSERT_TRUE(result.ok()) << where << ": " << result.error;
-                            hipdnn_frontend::graph::Graph graph;
-                            const auto restored = graph.deserialize(result.bytes);
-                            ASSERT_TRUE(restored.is_good())
-                                << where << ": deserialize: " << restored.get_message();
-                            const auto valid = graph.validate();
-                            EXPECT_TRUE(valid.is_good())
-                                << where << ": validate: " << valid.get_message();
-                            ++built;
                         }
                     }
                 }
             }
         }
-        // Three admitted mask and anchor pairs, every declared element type, two statistics
-        // settings.
-        EXPECT_EQ(built, form->values.size() * dtypes->values.size() * 6U) << operation;
+        // Three admitted mask and anchor pairs per form but alibi, which takes one (causal,
+        // top-left: SEM-021), every declared element type, two statistics settings; and the sink
+        // forms once more at each 16-bit type, with the sink in Q's type.
+        const size_t maskPairs = (form->values.size() * 3U) - 2U;
+        const auto sinkForms = static_cast<size_t>(
+            std::count_if(form->values.begin(), form->values.end(), [](const std::string& name) {
+                return name == "sink" || name == "dsink";
+            }));
+        const auto halfTypes = static_cast<size_t>(std::count_if(
+            dtypes->values.begin(), dtypes->values.end(), [](const std::string& name) {
+                return name == "fp16" || name == "bf16";
+            }));
+        EXPECT_EQ(built,
+                  (maskPairs * dtypes->values.size() * 2U) + (sinkForms * 3U * halfTypes * 2U))
+            << operation;
     }
 }
 

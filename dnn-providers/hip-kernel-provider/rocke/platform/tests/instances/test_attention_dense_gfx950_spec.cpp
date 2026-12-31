@@ -114,6 +114,7 @@ const Field fields[] = {B(batch, Integer),
                         F(emit_lse, Boolean),
                         F(right_bound, Integer),
                         F(kv_segments, Integer),
+                        F(use_additive_bias, Boolean),
                         F(kv_storage_dtype, String),
                         F(lds_num_buffers, Integer),
                         F(lds_k_row_pad, Integer),
@@ -129,7 +130,9 @@ const Field fields[] = {B(batch, Integer),
                         O(iglp_mode, OptInt),
                         F(pv_loop_order, String),
                         F(causal_diag_split, Boolean),
-                        F(o_store_width, Integer)};
+                        F(o_store_width, Integer),
+                        F(scalar_dma_offset, Boolean),
+                        F(scalar_mask_key, Boolean)};
 #undef B
 #undef F
 #undef O
@@ -261,7 +264,7 @@ void check_case(const jd_val_t* c, const jd_val_t* root, rocke_arena_t* arena)
                 get(e, "resolved_persist_decode")));
     CHECK(eqstr(rocke_attention_dense_spec_resolved_nonpersist_decode(&s.base, s.right_bound != 0),
                 get(e, "resolved_nonpersist_decode")));
-    rocke_gfx950_dense_fields_t names{};
+    rocke_attention_dense_fields_t names{};
     CHECK(rocke_gfx950_attention_dense_runtime_param_fields(&s, &names) == ROCKE_OK);
     strings(names.names, names.count, get(e, "runtime_param_fields"));
     CHECK(rocke_gfx950_attention_dense_shape_kernarg_fields(&s, &names) == ROCKE_OK);
@@ -324,7 +327,7 @@ void check_case(const jd_val_t* c, const jd_val_t* root, rocke_arena_t* arena)
             CHECK(eqstr(sig[i].name, get(signature->arr[i], "name")));
             CHECK(eqstr(sig[i].type, get(signature->arr[i], "type")));
         }
-    rocke_gfx950_dense_runtime_args_t args{};
+    rocke_attention_dense_runtime_args_t args{};
     bool runtime_ok = rocke_gfx950_attention_dense_runtime_args(&s, &args, reason, sizeof(reason));
     const auto* expected_args = get(e, "runtime_args");
     CHECK(expected_args && runtime_ok == (expected_args->kind != JD_NULL));
@@ -405,6 +408,50 @@ void check_vectors(const char* text)
         }
     rocke_arena_destroy(&arena);
 }
+void check_scalar_dma_offset_rejections()
+{
+    auto make_base = []() {
+        Spec s = rocke_gfx950_attention_dense_spec_default();
+        s.base.batch = 1;
+        s.base.seqlen_q = 512;
+        s.base.seqlen_kv = 512;
+        s.base.num_query_heads = 8;
+        s.base.num_kv_heads = 2;
+        s.base.head_size = 128;
+        s.scalar_dma_offset = true;
+        return s;
+    };
+    auto expect_reject = [](const char* label, const Spec& s, const char* expected_needle) {
+        where = std::string("scalar_dma_offset reject: ") + label;
+        char reason[512] = {};
+        CHECK(!rocke_gfx950_attention_dense_spec_validate(&s, reason, sizeof(reason)));
+        CHECK(std::strstr(reason, "scalar_dma_offset") != nullptr);
+        CHECK(std::strstr(reason, expected_needle) != nullptr);
+        char support_reason[512] = {};
+        CHECK(!rocke_gfx950_supports_attention_dense(
+            &s, "gfx950", support_reason, sizeof(support_reason)));
+    };
+
+    {
+        Spec s = make_base();
+        s.base.paged = true;
+        s.base.block_size = 16;
+        s.base.num_kv_blocks = 64;
+        expect_reject("paged", s, "paged=True");
+    }
+    {
+        Spec s = make_base();
+        s.base.persistent = true;
+        s.base.num_persistent = 16;
+        s.wide_lds_dma = true;
+        expect_reject("wide_lds_dma", s, "wide_lds_dma=True");
+    }
+    {
+        Spec s = make_base();
+        s.kv_storage_dtype = "fp8e4m3";
+        expect_reject("fp8e4m3", s, "fp8e4m3");
+    }
+}
 } // namespace
 int main(int argc, char** argv)
 {
@@ -425,6 +472,8 @@ int main(int argc, char** argv)
         return 2;
     }
     check_vectors(input.empty() ? vectors : input.c_str());
+    if(input.empty())
+        check_scalar_dma_offset_rejections();
     if(failures)
     {
         std::fprintf(stderr, "gfx950 spec: %d failures\n", failures);

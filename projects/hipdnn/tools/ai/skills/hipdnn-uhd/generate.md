@@ -73,9 +73,9 @@ binding decides everything below:
   separately.
 - **Operation**: the corpus_gen operation (`projects/hipdnn/tools/corpus_gen/operations/`)
   whose graph the engine serves -- not its name. For a descriptor engine, the one its UED's
-  graph matcher accepts (the native symbol in `graph_match.native`, plus any `scope: graph`
-  UMD); for an opaque engine, those of the plan builders it registers. When unsure, a census
-  run names them ([corpus-facets.md](corpus-facets.md)).
+  graph matcher accepts (its `graph_match`, either a `native` symbol or a `nodes` pattern,
+  plus any `scope: graph` UMD); for an opaque engine, those of the plan builders it
+  registers. When unsure, a census run names them ([corpus-facets.md](corpus-facets.md)).
 - **Closed shape set**: listed `coverage: pack` in
   `projects/hipdnn/tools/corpus_gen/operations/engines.json`.
 
@@ -111,8 +111,10 @@ binding decides everything below:
    With an engine the gain grows slowly past 8 threads (a FlyDSL `sdpa_fwd` set on gfx1100:
    3.9 times faster at 8, 4.7 at 16). A search past a minute prints a progress line to stderr
    once a minute.
-   Pass `--per-combination 150` for `sdpa_fwd` only: its default first pass is too small to
-   hold every form evenly at `--count 2000` ([corpus-facets.md](corpus-facets.md), §2). Pass
+   Pass `--per-combination 150` for `sdpa_fwd` and `sdpa_bwd`: their default first pass is too
+   small to hold every form evenly at `--count 2000` (the backward's `scale_tensor` and `alibi`,
+   declared with one scale and one mask, held 147 and 148 against an even share of about 182 at
+   seed 1; [corpus-facets.md](corpus-facets.md), §2). Pass
    `--max-bytes 4294967296` (4 GiB) for `sdpa_fwd` and `sdpa_bwd`: the archetypes past 32768
    tokens (long-context decode, video DiT attention) and the 32-head head_dim 256 ones are past
    the default 256 MiB, so a default set holds none of them (video) or few.
@@ -145,6 +147,15 @@ binding decides everything below:
    ```
    `<stage dir>` is any new directory (scratch will do); the collection moves into the store
    below.
+   Collection measures 100 graphs per `hipdnn_bench` process by default (`--bench-batch`),
+   for an L1 measurement and an L2 sweep alike, so the engine's setup is paid once per
+   batch rather than per graph (MIOpen loading its CK grouped-convolution library costs
+   seconds to minutes per process on gfx1151). Leave it on: a graph the batch fails, the
+   graph it crashed or stalled on, or a sweep that timed no candidate, is measured again
+   alone, and the graphs after a crash go to a fresh batch, so a failure stays pinned to its
+   graph (`uhd_gen` README, `--bench-batch`). Only
+   `--bench-batch 1` runs one process per graph. Point `--plugin-dir` at the engine's
+   plugin library rather than the directory, so the bench loads no other provider.
    `--descriptor-tree` is the ONE tree the engine loads while it is measured
    (`HIPDNN_DESCRIPTOR_DIR`), so it is the tree the build installs for it: a descriptor
    engine's per-arch root; for an opaque engine, the directory its provider's

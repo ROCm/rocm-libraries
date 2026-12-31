@@ -5,13 +5,17 @@
 // the Stream-K grid solve.
 //
 // SOURCE OF TRUTH:
+//   the origami sequence that
 //   projects/hipblaslt/library/src/amd_detail/rocblaslt/src/rocroller/
 //       runtime_args_selection.cpp  ::  chooseStreamKGridSize
+//   ran before it called this port. It now calls rocRollerStreamKGrid itself,
+//   with origami's model of the handle's device, so the JIT path and the
+//   rocRoller-off launch share one implementation.
 //
-// That function is what the rocRoller JIT path actually launches with, and it
-// cannot be called from here: it needs a JIT-compiled GemmKernel. So this file
-// carries a verbatim transcription of its struct-building and its two origami
-// calls, parameterised on plain values instead of `gemm` / `prob`. The test
+// chooseStreamKGridSize cannot be called from here: it needs a JIT-compiled
+// GemmKernel. So this file keeps a verbatim transcription of that earlier
+// struct-building and its two origami calls, parameterised on plain values
+// instead of `gemm` / `prob`. The test
 // then asserts that the port and the transcription build field-identical
 // origami::problem_t and origami::config_t objects, and return the same grid.
 //
@@ -78,8 +82,9 @@ namespace
         size_t               elementSizeAcc; // bytes
     };
 
-    // Transcribed line for line from chooseStreamKGridSize. Do not tidy it:
-    // divergence from the original is the bug this file exists to catch.
+    // Transcribed line for line from chooseStreamKGridSize as it was before it
+    // called the port. Do not tidy it: divergence from that sequence is the
+    // bug this file exists to catch.
     //
     // out_problem / out_config receive the two structs exactly as the original
     // builds them, before select_reduction overwrites reduction_strategy.
@@ -135,8 +140,8 @@ namespace
 
     // CPU-only: get_hardware_for_arch() derives everything from origami's
     // per-arch constant tables and never touches HIP, so this test needs no
-    // device. (get_hardware_for_device(0), which chooseStreamKGridSize itself
-    // uses, would.)
+    // device. (get_hardware_for_device, which builds the model the rocRoller
+    // JIT path passes for the handle's device, would.)
     origami::hardware_t makeGfx950Hardware()
     {
         return origami::hardware_t::get_hardware_for_arch(

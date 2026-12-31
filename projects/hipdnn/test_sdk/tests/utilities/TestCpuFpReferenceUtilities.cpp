@@ -2,14 +2,24 @@
 // SPDX-License-Identifier:  MIT
 
 #include <gtest/gtest.h>
+#include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
+#include <hipdnn_data_sdk/utilities/ShallowRaggedTensor.hpp>
+#include <hipdnn_data_sdk/utilities/ShallowTensor.hpp>
+#include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedSdpaTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <set>
+#include <stdexcept>
+#include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 using namespace hipdnn_test_sdk::detail;
@@ -900,3 +910,281 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorWithScratchStopsOnFalse
 
     EXPECT_EQ(visits.load(), 4);
 }
+
+// ============================================================================
+// HostTensorAccessor
+// ============================================================================
+
+namespace
+{
+
+using hipdnn_data_sdk::utilities::ShallowRaggedTensor;
+using hipdnn_data_sdk::utilities::Tensor;
+using hipdnn_data_sdk::utilities::TensorBase;
+
+using Index4 = std::array<int64_t, 4>;
+
+constexpr Index4 BROADCAST_TARGET = {2, 3, 4, 5};
+
+// Every element of the element space holds its own offset, so a read identifies the element it
+// addressed.
+void fillWithOffsets(TensorBase<float>& tensor)
+{
+    auto* data = tensor.memory().hostData();
+    for(size_t i = 0; i < tensor.elementSpace(); ++i)
+    {
+        data[i] = static_cast<float>(i);
+    }
+    tensor.memory().markHostModified();
+}
+
+template <typename Visit>
+void forEachIndex(const Index4& extents, Visit visit)
+{
+    for(int64_t b = 0; b < extents[0]; ++b)
+    {
+        for(int64_t h = 0; h < extents[1]; ++h)
+        {
+            for(int64_t s = 0; s < extents[2]; ++s)
+            {
+                for(int64_t d = 0; d < extents[3]; ++d)
+                {
+                    visit(b, h, s, d);
+                }
+            }
+        }
+    }
+}
+
+// The element of `tensor` that position `index` of [B, H, S, D] reads: the tensor's dims
+// right-align to the target, and a size-1 dim reads index 0.
+float broadcastSource(const TensorBase<float>& tensor, const Index4& index)
+{
+    const auto& dims = tensor.dims();
+    const auto missing = index.size() - dims.size();
+    std::vector<int64_t> source(dims.size());
+    for(size_t i = 0; i < dims.size(); ++i)
+    {
+        source[i] = dims[i] == 1 ? 0 : index[missing + i];
+    }
+    return tensor.getHostValue(source);
+}
+
+std::string dimsToString(const std::vector<int64_t>& dims)
+{
+    std::string text;
+    for(const auto dim : dims)
+    {
+        text += (text.empty() ? "" : ", ") + std::to_string(dim);
+    }
+    return "[" + text + "]";
+}
+
+// A token-major [B, H, S, D] ragged tensor over `backing` with the given per-batch sequence
+// lengths; every element holds its own offset.
+ShallowRaggedTensor<float> makeOffsetRagged(std::vector<float>& backing,
+                                            const std::vector<int64_t>& dims,
+                                            const std::vector<int64_t>& seqLens)
+{
+    namespace ragged = hipdnn_test_sdk::utilities;
+    const int64_t seqStride = ragged::raggedHeads(dims) * dims[3];
+    const auto cum = ragged::cumTokens(seqLens);
+    backing.resize(static_cast<size_t>(cum.back() * seqStride));
+    for(size_t i = 0; i < backing.size(); ++i)
+    {
+        backing[i] = static_cast<float>(i);
+    }
+    return {backing.data(),
+            dims,
+            ragged::raggedStrides(dims),
+            hipdnn_data_sdk::utilities::SDPA_SEQ_AXIS,
+            ragged::makeRaggedOffsetAux(cum, seqStride)};
+}
+
+} // namespace
+
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorReadsNonPackedStridesLikeGetHostValue)
+{
+    // [B, H, S, D] stored token-major (BSHD) with the head dim padded from 5 to 7.
+    const std::vector<int64_t> dims{2, 3, 4, 5};
+    const int64_t paddedD = 7;
+    const int64_t tokenStride = int64_t{3} * paddedD;
+    Tensor<float> tensor(dims,
+                         std::vector<int64_t>{int64_t{4} * tokenStride, paddedD, tokenStride, 1});
+    fillWithOffsets(tensor);
+    ASSERT_FALSE(tensor.isPacked());
+
+    const HostTensorAccessor<const float> accessor(tensor);
+    forEachIndex({2, 3, 4, 5}, [&](int64_t b, int64_t h, int64_t s, int64_t d) {
+        EXPECT_EQ(accessor.at(b, h, s, d), tensor.getHostValue(b, h, s, d))
+            << "at (" << b << ", " << h << ", " << s << ", " << d << ")";
+    });
+}
+
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorWritesAreVisibleThroughGetHostValue)
+{
+    Tensor<float> tensor({1, 2, 3, 4});
+    tensor.fillWithValue(0.0f);
+
+    const HostTensorAccessor<float> writer(tensor);
+    writer.at(0, 1, 2, 3) = 5.0f;
+    EXPECT_EQ(tensor.getHostValue(0, 1, 2, 3), 5.0f);
+    EXPECT_EQ(tensor.getHostValue(0, 1, 2, 2), 0.0f);
+
+    const Tensor<float>& readOnly = tensor;
+    const HostTensorAccessor<const float> reader(readOnly);
+    static_assert(std::is_same_v<decltype(reader.at(0, 0, 0, 0)), const float&>);
+    EXPECT_EQ(reader.at(0, 1, 2, 3), 5.0f);
+    EXPECT_EQ(reader.at(0, 1, 2, 2), 0.0f);
+}
+
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorBroadcastToReadsRightAlignedElements)
+{
+    // Each shape right-aligns to [B, H, S, D] = [2, 3, 4, 5]; a missing or size-1 dim reads
+    // index 0.
+    std::vector<Tensor<float>> tensors;
+    tensors.emplace_back(std::vector<int64_t>{5});
+    tensors.emplace_back(std::vector<int64_t>{1});
+    tensors.emplace_back(std::vector<int64_t>{4, 1});
+    tensors.emplace_back(std::vector<int64_t>{3, 1, 5}, std::vector<int64_t>{1, 1, 3});
+    tensors.emplace_back(std::vector<int64_t>{1, 3, 4, 1});
+    tensors.emplace_back(std::vector<int64_t>{2, 1, 4, 5});
+    tensors.emplace_back(std::vector<int64_t>{2, 3, 4, 5});
+
+    for(auto& tensor : tensors)
+    {
+        SCOPED_TRACE("dims " + dimsToString(tensor.dims()));
+        fillWithOffsets(tensor);
+        const auto accessor
+            = HostTensorAccessor<const float>::broadcastTo(tensor, BROADCAST_TARGET);
+        forEachIndex(BROADCAST_TARGET, [&](int64_t b, int64_t h, int64_t s, int64_t d) {
+            EXPECT_EQ(accessor.at(b, h, s, d), broadcastSource(tensor, {b, h, s, d}))
+                << "at (" << b << ", " << h << ", " << s << ", " << d << ")";
+        });
+    }
+}
+
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorRejectsUnsupportedRanks)
+{
+    // The explicit constructor takes rank 4 only; broadcastTo takes rank 1 to 4.
+    const Tensor<float> rank3({2, 3, 4});
+    EXPECT_THROW((void)HostTensorAccessor<const float>(rank3), std::invalid_argument);
+
+    const Tensor<float> rank5({1, 2, 3, 4, 5});
+    EXPECT_THROW((void)HostTensorAccessor<const float>(rank5), std::invalid_argument);
+    EXPECT_THROW((void)HostTensorAccessor<const float>::broadcastTo(rank5, BROADCAST_TARGET),
+                 std::invalid_argument);
+
+    const Tensor<float> rank0(std::vector<int64_t>{});
+    ASSERT_TRUE(rank0.dims().empty());
+    EXPECT_THROW((void)HostTensorAccessor<const float>::broadcastTo(rank0, BROADCAST_TARGET),
+                 std::invalid_argument);
+}
+
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorBroadcastToRejectsMismatchedDims)
+{
+    // Against [B, H, S, D] = [2, 3, 4, 5], each has one dim that is neither equal nor 1: D = 6,
+    // and a rank-4 batch of 3.
+    const Tensor<float> wrongInner({4, 6});
+    const Tensor<float> wrongBatch({3, 3, 4, 5});
+    EXPECT_THROW((void)HostTensorAccessor<const float>::broadcastTo(wrongInner, BROADCAST_TARGET),
+                 std::invalid_argument);
+    EXPECT_THROW((void)HostTensorAccessor<const float>::broadcastTo(wrongBatch, BROADCAST_TARGET),
+                 std::invalid_argument);
+}
+
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorBroadcastToRejectsNegativeTargetDims)
+{
+    // Every dim of the tensor broadcasts, so only the target can be wrong.
+    Tensor<float> ones({1, 1, 1, 1});
+    ones.fillWithValue(1.0f);
+    for(const auto& target :
+        {Index4{-1, 3, 4, 5}, Index4{2, -3, 4, 5}, Index4{2, 3, -4, 5}, Index4{2, 3, 4, -5}})
+    {
+        SCOPED_TRACE("target [" + std::to_string(target[0]) + ", " + std::to_string(target[1])
+                     + ", " + std::to_string(target[2]) + ", " + std::to_string(target[3]) + "]");
+        EXPECT_THROW((void)HostTensorAccessor<const float>::broadcastTo(ones, target),
+                     std::invalid_argument);
+    }
+}
+
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorReadsRaggedTensorAtPerBatchOrigins)
+{
+    // Batch 1 is empty, and batch 2 starts after batch 0's three tokens rather than at a full
+    // [H, S, D] block.
+    const std::vector<int64_t> dims{3, 2, 4, 3};
+    const std::vector<int64_t> seqLens{3, 0, 2};
+    std::vector<float> backing;
+    const auto ragged = makeOffsetRagged(backing, dims, seqLens);
+    ASSERT_TRUE(ragged.raggedIterationInfo().has_value());
+
+    const HostTensorAccessor<const float> accessor(ragged);
+    for(int64_t b = 0; b < dims[0]; ++b)
+    {
+        for(int64_t s = 0; s < seqLens[static_cast<size_t>(b)]; ++s)
+        {
+            for(int64_t h = 0; h < dims[1]; ++h)
+            {
+                for(int64_t d = 0; d < dims[3]; ++d)
+                {
+                    EXPECT_EQ(accessor.at(b, h, s, d), ragged.getHostValue(b, h, s, d))
+                        << "at (" << b << ", " << h << ", " << s << ", " << d << ")";
+                }
+            }
+        }
+    }
+}
+
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorBroadcastToRejectsRaggedTensor)
+{
+    const std::vector<int64_t> dims{2, 2, 4, 3};
+    std::vector<float> backing;
+    const auto ragged = makeOffsetRagged(backing, dims, {4, 2});
+    ASSERT_TRUE(ragged.raggedIterationInfo().has_value());
+
+    // The dims equal the target, so only raggedness can be rejected.
+    const Index4 target = {2, 2, 4, 3};
+    EXPECT_THROW((void)HostTensorAccessor<const float>::broadcastTo(ragged, target),
+                 std::invalid_argument);
+}
+
+// A tensor with an empty dim has no addressable element: the accessor resolves no batch base and
+// range-checks no offset, so it builds in every build type. In a debug build, resolving a base
+// would fail getIndex's bounds check (the element space is 0), and the range check would see a
+// negative span along the empty dim.
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorAcceptsZeroElementTensors)
+{
+    // No element is ever read, so the tensors have no backing store.
+    const hipdnn_data_sdk::utilities::ShallowTensor<float> emptyHeads(
+        nullptr, std::vector<int64_t>{2, 0, 3, 4}, std::vector<int64_t>{0, 12, 4, 1});
+    ASSERT_EQ(emptyHeads.elementCount(), 0u);
+    EXPECT_NO_THROW((void)HostTensorAccessor<const float>(emptyHeads));
+
+    // A rank-2 [S, D] source with S = 0 broadcast to [B, H, 0, D].
+    const hipdnn_data_sdk::utilities::ShallowTensor<float> emptySeq(
+        nullptr, std::vector<int64_t>{0, 5}, std::vector<int64_t>{5, 1});
+    ASSERT_EQ(emptySeq.elementCount(), 0u);
+    const Index4 target = {2, 3, 0, 5};
+    EXPECT_NO_THROW((void)HostTensorAccessor<const float>::broadcastTo(emptySeq, target));
+}
+
+#ifndef NDEBUG
+// ShallowTensor does not reject negative strides. With the head-dim stride -1, at(0, 0, 0, d)
+// addresses base - d, before the tensor's first element, so the debug range check rejects the
+// view when the accessor is built.
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorRejectsOffsetsBeforeTheBaseInDebugBuilds)
+{
+    std::array<float, 3> buffer = {0.0f, 1.0f, 2.0f};
+    const hipdnn_data_sdk::utilities::ShallowTensor<float> reversed(
+        buffer.data() + 2, std::vector<int64_t>{1, 1, 1, 3}, std::vector<int64_t>{3, 3, 3, -1});
+    try
+    {
+        (void)HostTensorAccessor<const float>(reversed);
+        ADD_FAILURE() << "expected std::out_of_range";
+    }
+    catch(const std::out_of_range& e)
+    {
+        EXPECT_NE(std::string(e.what()).find("offset -2"), std::string::npos) << e.what();
+    }
+}
+#endif

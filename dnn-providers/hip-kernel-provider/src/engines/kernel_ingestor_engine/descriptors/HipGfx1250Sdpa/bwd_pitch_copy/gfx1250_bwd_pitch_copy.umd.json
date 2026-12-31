@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "5b6e9462-b62a-5093-8e53-ed94935d6de4",
+  "name": "gfx1250 bwd pitch copy kernel match",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.gfx1250_bwd_pitch_copy.kernel_match"
+}

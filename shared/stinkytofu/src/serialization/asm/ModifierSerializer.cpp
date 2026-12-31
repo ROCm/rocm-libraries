@@ -572,6 +572,12 @@ bool serializeVisit(const LabelData& mod, std::ostream& os) {
     return true;
 }
 
+// NoDsSpreadData: a presence flag; the field keeps the dict non-empty for the parser.
+bool serializeVisit(const NoDsSpreadData& /*mod*/, std::ostream& os) {
+    os << ", mod.no_ds_spread = { set = true }";
+    return true;
+}
+
 // CallTargetData
 bool serializeVisit(const CallTargetData& mod, std::ostream& os) {
     os << ", mod.call_targets = { callees = " << stringVectorToBracketForm(mod.callees) << " }";
@@ -593,7 +599,8 @@ bool ModifierSerializer::serialize(const Modifier& mod, std::ostream& os) {
                           DPPModifiers, VOP3Modifiers, VOP3PModifiers, True16Modifiers, EXEC, VCC,
                           SWaitCntData, SWaitTensorCntData, SWaitAsyncCntData, SWaitStoreCntData,
                           SDelayAluData, SWaitAluData, MFMAModifiers, MatrixFmtModifiers,
-                          MemTokenData, LabelData, CallTargetData, GirActionData>(mod, os);
+                          MemTokenData, LabelData, CallTargetData, GirActionData, NoDsSpreadData>(
+        mod, os);
 }
 
 /*
@@ -782,6 +789,8 @@ void deserializeVisit(StinkyInstruction* inst, const std::string& attrKey,
                                     static_cast<uint16_t>(getInt(fields, "alignment", 1))));
     } else if (attrKey == "mod.call_targets") {
         inst->addModifier(CallTargetData(getStrVector(fields, "callees")));
+    } else if (attrKey == "mod.no_ds_spread") {
+        if (getBool(fields, "set", true)) inst->addModifier(NoDsSpreadData{});
     }
     // mod.sdwa, mod.true16: no deserialize support yet
 }

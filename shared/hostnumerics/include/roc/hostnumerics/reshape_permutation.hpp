@@ -4,12 +4,13 @@
 #pragma once
 
 #include <cstddef>
-#include <roc/hostnumerics/layout.hpp>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/shape.hpp>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
+
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/shape.hpp>
 
 namespace roc::hostnumerics {
 

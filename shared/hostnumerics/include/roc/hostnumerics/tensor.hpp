@@ -10,18 +10,19 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/layout.hpp>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/scalar_storage.hpp>
-#include <roc/hostnumerics/shape.hpp>
-#include <roc/hostnumerics/storage_size.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/scalar_storage.hpp>
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/storage_size.hpp>
 
 namespace roc::hostnumerics {
 namespace detail {
@@ -264,6 +265,15 @@ class Tensor {
     // Inserts a singleton dimension without copying storage.
     Tensor expandDims(size_t axis) const;
 
+    // Fixes one coordinate and removes its axis without copying storage.
+    // For example, selecting index 2 on axis 1 of [4, 3, 5] gives a [4, 5]
+    // view of x[:, 2, :]. Empty views retain the original offset.
+    Tensor select(size_t axis, size_t index) const;
+
+    // Returns a view with source axis destinationToSource[d] at axis d.
+    // For example, {1, 0} transposes a matrix without moving its values.
+    Tensor permute(const Permutation& destinationToSource) const;
+
     // Follows NumPy's trailing-axis broadcasting rules. Expanded axes have
     // stride zero. The view is writable, so a write changes every coordinate
     // that addresses the same element.
@@ -273,7 +283,7 @@ class Tensor {
     // represents 2^-127. Existing logical elements retain their encodings.
     Tensor copyWithZeroPadding(Shape shape) const;
 
-    // destinationToSource[d] names the source dimension copied to destination dimension d.
+    // Materializes permute(destinationToSource) in last-dimension-fastest order.
     Tensor copyWithPermutedDimensions(const Permutation& destinationToSource) const;
 
     // Converts logical values according to options. Matching scalar types preserve

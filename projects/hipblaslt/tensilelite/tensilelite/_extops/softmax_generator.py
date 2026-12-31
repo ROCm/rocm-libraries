@@ -39,14 +39,15 @@ from contextlib import contextmanager
 import os.path
 
 from ..Common.Utilities import _global_ti
-from ..Common.Architectures import detectGlobalCurrentArch, gfxToIsa
+from ..Common.Architectures import codeObjectVersionFor, detectGlobalCurrentArch, gfxToIsa
+from ..Common.Constants import coVersionMap
 from ..Common.Capabilities import applyArchCapOverrides, makeIsaInfoMap
 from ..Common.DataType import DataType
 from ..Common.GlobalParameters import restoreDefaultGlobalParameters, assignGlobalParameters
 from ..Common.RegisterPool import allocTmpGpr
 from ..Common.Types import IsaVersion
 from ..SgprHazards import withSgprHazardWaits
-from ..Toolchain.Validators import ToolchainDefaults, validateToolchain
+from ..Toolchain.Validators import ToolchainDefaults, deviceEnumeratorCandidates, validateToolchain
 
 def record_num_calls(f):
     @wraps(f)
@@ -80,7 +81,7 @@ def asm_func(func_name: str, module: Module):
 
 @contextmanager
 def auto_exec_scope(sgpr_pool: RegisterPool, module: Module, wavefront_size: int):
-    SMovBX = ri.SMovB64 if wavefront_size == 64 else ri.SMovB32
+    SMovBX = ri.SMovMask
     laneSGPRCount = 2 if wavefront_size == 64 else 1
     try:
         tmp_exec_reg_idx = sgpr_pool.checkOutAligned(laneSGPRCount, laneSGPRCount)
@@ -108,8 +109,8 @@ class SoftmaxKernelGenerator:
         self.num_workitems = num_workitems
         self.wavefront_size = wavefront_size
         self.laneSGPRCount = 2 if wavefront_size == 64 else 1
-        self.SMovBX = ri.SMovB64 if wavefront_size == 64 else ri.SMovB32
-        self.SAndBX = ri.SAndB64 if wavefront_size == 64 else ri.SAndB32
+        self.SMovBX = ri.SMovMask
+        self.SAndBX = ri.SAndMask
         self.srdUpperValue = SrdUpperValue(isa)
         self.sgpr_pool = RegisterPool(18, RegisterType.Sgpr, True)
         self.vgpr_pool = RegisterPool(10, RegisterType.Vgpr, True)
@@ -541,8 +542,7 @@ class SoftmaxKernelGenerator:
         mod.add(ri.VMulF32(vgpr(data_reg_idx), 1.0 / log(2), vgpr(data_reg_idx)))
         mod.add(ri.VExpF32(vgpr(data_reg_idx), vgpr(data_reg_idx)))
 
-        if _global_ti.getArchCaps()["TransOpWait"]:
-            mod.add(ri.SNop(waitState=0, comment="1 wait states"))
+        mod.add(ri.SNopTransOpWait(comment="1 wait states"))
 
         return mod
 
@@ -556,8 +556,7 @@ class SoftmaxKernelGenerator:
 
         mod.add(ri.VRcpF32(vgpr(sum_reg_idx), vgpr(sum_reg_idx)))
 
-        if _global_ti.getArchCaps()["TransOpWait"]:
-            mod.add(ri.SNop(waitState=0, comment="1 wait states"))
+        mod.add(ri.SNopTransOpWait(comment="1 wait states"))
 
         mod.add(ri.VMulF32(vgpr(data_reg_idx), vgpr(data_reg_idx), vgpr(sum_reg_idx)))
         return mod
@@ -706,9 +705,10 @@ class KernelMeta:
             '.args': [arg.to_dict() for arg in self.args]
         }
 
-def meta_str(kernels: Tuple[KernelMeta]):
+def meta_str(kernels: Tuple[KernelMeta], codeObjectVersion: str):
     beg = '.amdgpu_metadata\n---'
-    content_str = yaml.dump({'amdhsa.version': [1, 1], 'amdhsa.kernels': [kernel.to_dict() for kernel in kernels]})
+    version = [1, 1] if codeObjectVersion == "4" else [1, 2]
+    content_str = yaml.dump({'amdhsa.version': version, 'amdhsa.kernels': [kernel.to_dict() for kernel in kernels]})
     end = '.end_amdgpu_metadata'
     return '\n'.join([beg, content_str, end])
 
@@ -735,7 +735,7 @@ if __name__ == '__main__':
 
     if any([not i for i in (arch, toolchain_path, isa)]):
         restoreDefaultGlobalParameters()
-        enumerator = validateToolchain(ToolchainDefaults.DEVICE_ENUMERATOR)
+        enumerator = deviceEnumeratorCandidates()
         # `arch` is the compile target for this kernel, so it has to be the name
         # the device reported: gfx1250 and gfx1250-strict share an ISA, and
         # deriving the name back from it would build for gfx1250 on either --
@@ -760,10 +760,14 @@ if __name__ == '__main__':
     func_name = softmax.func_name
     meta = KernelMeta(func_name, softmax.vgpr_pool.size(), softmax.sgpr_pool.size(), 0, softmax.lds_usage_byte, waveFrontSize, 256, 8, args)
     meta.update_args_offsets()
-    k_str = '\n'.join([kernel_header(func_name, arch, xnack),
+    # The directive overrides the assembler flag, so the version and the
+    # amdhsa.version metadata both come from here.
+    codeObjectVersion = codeObjectVersionFor(coVersionMap["default"], arch)
+    k_str = '\n'.join([f'.amdhsa_code_object_version {codeObjectVersion}',
+                       kernel_header(func_name, arch, xnack),
                        withSgprHazardWaits(str(kernel_body), _global_ti.getArchCaps()),
                        kernel_rodata(func_name, isa),
-                       meta_str((meta,))])
+                       meta_str((meta,), codeObjectVersion)])
 
     with open(output_path, 'w') as f:
         f.write(k_str)

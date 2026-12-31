@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
+
 #include "BatchnormGraphUtils.hpp"
 #include "BatchnormTensorBundles.hpp"
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
@@ -24,16 +26,27 @@ using namespace hipdnn_sdk_test_utils;
 class TestBatchnormBwdPlan : public ::testing::Test
 {
 protected:
+    template <typename T>
     static void
         initTensorValues(hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& tensorAttr,
                          DataType dataType,
-                         const Tensor<float>& tensor,
+                         const Tensor<T>& tensor,
                          int64_t uid)
     {
         tensorAttr.data_type = dataType;
         tensorAttr.dims = tensor.dims();
         tensorAttr.strides = tensor.strides();
         tensorAttr.uid = uid;
+    }
+
+    template <typename T>
+    static bool sameBytes(const Tensor<T>& expected, const Tensor<T>& actual)
+    {
+        return expected.elementSpace() == actual.elementSpace()
+               && std::memcmp(expected.memory().hostData(),
+                              actual.memory().hostData(),
+                              expected.elementSpace() * sizeof(T))
+                      == 0;
     }
 };
 
@@ -58,7 +71,7 @@ TEST_F(TestBatchnormBwdPlan, ExecutePlan)
     initTensorValues(params.dscaleTensor, DataType::FLOAT, planTensorBundle.dscaleTensor, 7);
     initTensorValues(params.dbiasTensor, DataType::FLOAT, planTensorBundle.dbiasTensor, 8);
 
-    BatchnormBwdPlan<float, float, float, float, float, float> bwdPlan(std::move(params));
+    BatchnormBwdPlan bwdPlan(std::move(params));
 
     std::unordered_map<int64_t, void*> variantPack;
     variantPack[1] = planTensorBundle.dyTensor.memory().hostData();
@@ -118,19 +131,11 @@ TEST(TestBatchnormBwdPlanBuilder, PlanConstruction)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const BatchnormBwdPlanBuilder<DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT>
-        bwdPlanBuilder;
+    const BatchnormBwdPlanBuilder bwdPlanBuilder;
 
     const auto builtPlan = bwdPlanBuilder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<BatchnormBwdPlan<float, float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<BatchnormBwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -151,7 +156,7 @@ TEST_F(TestBatchnormBwdPlan, ExecutePlanNoStats)
     initTensorValues(params.dscaleTensor, DataType::FLOAT, planTensorBundle.dscaleTensor, 7);
     initTensorValues(params.dbiasTensor, DataType::FLOAT, planTensorBundle.dbiasTensor, 8);
 
-    BatchnormBwdPlan<float, float, float, float, float, float> bwdPlan(std::move(params));
+    BatchnormBwdPlan bwdPlan(std::move(params));
 
     std::unordered_map<int64_t, void*> variantPack;
     variantPack[1] = planTensorBundle.dyTensor.memory().hostData();
@@ -207,26 +212,92 @@ TEST(TestBatchnormBwdPlanBuilder, IsApplicable)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
-    const BatchnormBwdPlanBuilder<DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT>
-        floatPlanBuilder;
+    const BatchnormBwdPlanBuilder patient;
 
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    const BatchnormBwdPlanBuilder<DataType::FLOAT,
-                                  DataType::HALF,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT,
-                                  DataType::FLOAT>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(badTypesPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    // Any reference float storage type is applicable, not only the one the graph was built with.
+    BatchnormBwdTensorBundle<hipdnn_data_sdk::types::half, float, float> halfBundle(
+        dims, 1, TensorLayout::NCHW);
+    auto halfGraphTuple = buildBatchnormBwdGraph(
+        halfBundle, DataType::HALF, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT);
+    auto [halfSerialized, halfSerErr] = std::get<0>(halfGraphTuple)->to_binary();
+    ASSERT_TRUE(halfSerErr.is_good()) << halfSerErr.get_message();
+    const GraphWrapper halfWrap(halfSerialized.data(), halfSerialized.size());
+    EXPECT_TRUE(patient.isApplicable(halfWrap.getNode(0), halfWrap.getTensorMap()));
+
+    // Scale, dscale and dbias share one type: a HALF scale beside FLOAT dscale and dbias is
+    // outside the rule.
+    const auto* attributes = graphWrap.getNode(0).attributes_as_BatchnormBackwardAttributes();
+    ASSERT_NE(attributes, nullptr);
+    BatchnormBwdTensorBundle<float, hipdnn_data_sdk::types::half, float> scaleHalfBundle(
+        dims, 1, TensorLayout::NCHW);
+    auto scaleHalfTuple = buildBatchnormBwdGraph(
+        scaleHalfBundle, DataType::FLOAT, DataType::HALF, DataType::FLOAT, DataType::FLOAT);
+    auto [scaleHalfSerialized, scaleHalfSerErr] = std::get<0>(scaleHalfTuple)->to_binary();
+    ASSERT_TRUE(scaleHalfSerErr.is_good()) << scaleHalfSerErr.get_message();
+    const GraphWrapper scaleHalfWrap(scaleHalfSerialized.data(), scaleHalfSerialized.size());
+    auto tieBroken = graphWrap.getTensorMap();
+    tieBroken[attributes->scale_tensor_uid()]
+        = scaleHalfWrap.getTensorMap().at(attributes->scale_tensor_uid());
+    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tieBroken));
 
     auto tensorMapCopy = graphWrap.getTensorMap();
     tensorMapCopy.erase(4);
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), tensorMapCopy));
+    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
+}
+
+// dy, x and dx are HALF and the parameters, statistics and compute are FLOAT: the plan loads dy
+// and x into FLOAT copies, runs the FLOAT kernel and stores dx back as HALF. That is the
+// arithmetic of the kernel run on the HALF tensors directly with FLOAT compute, so the outputs
+// match bit for bit.
+TEST_F(TestBatchnormBwdPlan, ExecutePlanHalfStorageFloatComputeIsBitIdentical)
+{
+    using Half = hipdnn_data_sdk::types::half;
+    const std::vector<int64_t> dims = {4, 3, 8, 8};
+    const unsigned int seed = getGlobalTestSeed();
+    BatchnormBwdTensorBundle<Half, float, float> planTensorBundle(dims, seed, TensorLayout::NHWC);
+    BatchnormBwdTensorBundle<Half, float, float> directTensorBundle(dims, seed, TensorLayout::NHWC);
+
+    BatchnormBwdParams params;
+    initTensorValues(params.dyTensor, DataType::HALF, planTensorBundle.dyTensor, 1);
+    initTensorValues(params.xTensor, DataType::HALF, planTensorBundle.xTensor, 2);
+    params.meanTensor.emplace();
+    initTensorValues(*params.meanTensor, DataType::FLOAT, planTensorBundle.meanTensor, 3);
+    params.invVarianceTensor.emplace();
+    initTensorValues(
+        *params.invVarianceTensor, DataType::FLOAT, planTensorBundle.invVarianceTensor, 4);
+    initTensorValues(params.scaleTensor, DataType::FLOAT, planTensorBundle.scaleTensor, 5);
+    initTensorValues(params.dxTensor, DataType::HALF, planTensorBundle.dxTensor, 6);
+    initTensorValues(params.dscaleTensor, DataType::FLOAT, planTensorBundle.dscaleTensor, 7);
+    initTensorValues(params.dbiasTensor, DataType::FLOAT, planTensorBundle.dbiasTensor, 8);
+    params.computeType = DataType::FLOAT;
+
+    BatchnormBwdPlan bwdPlan(std::move(params));
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[1] = planTensorBundle.dyTensor.memory().hostData();
+    variantPack[2] = planTensorBundle.xTensor.memory().hostData();
+    variantPack[3] = planTensorBundle.meanTensor.memory().hostData();
+    variantPack[4] = planTensorBundle.invVarianceTensor.memory().hostData();
+    variantPack[5] = planTensorBundle.scaleTensor.memory().hostData();
+    variantPack[6] = planTensorBundle.dxTensor.memory().hostData();
+    variantPack[7] = planTensorBundle.dscaleTensor.memory().hostData();
+    variantPack[8] = planTensorBundle.dbiasTensor.memory().hostData();
+
+    CpuFpReferenceBatchnorm::backward<Half, Half, float, float, Half, float>(
+        directTensorBundle.dyTensor,
+        directTensorBundle.xTensor,
+        directTensorBundle.scaleTensor,
+        directTensorBundle.dxTensor,
+        directTensorBundle.dscaleTensor,
+        directTensorBundle.dbiasTensor,
+        &directTensorBundle.meanTensor,
+        &directTensorBundle.invVarianceTensor);
+
+    bwdPlan.execute(variantPack);
+
+    EXPECT_TRUE(sameBytes(directTensorBundle.dxTensor, planTensorBundle.dxTensor));
+    EXPECT_TRUE(sameBytes(directTensorBundle.dscaleTensor, planTensorBundle.dscaleTensor));
+    EXPECT_TRUE(sameBytes(directTensorBundle.dbiasTensor, planTensorBundle.dbiasTensor));
 }

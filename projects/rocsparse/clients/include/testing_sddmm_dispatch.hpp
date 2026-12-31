@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -572,6 +572,12 @@ public:
             rocsparse_matrix_factory<C, I, J> matrix_factory(
                 arg, arg.timing ? false : type, full_rank);
             traits::sparse_initialization(matrix_factory, hC, M, N, base);
+        }
+
+        // With beta == 0 the values of C must not be read.
+        if(*h_beta == static_cast<T>(0))
+        {
+            rocsparse_init_nan(hC.val.data(), hC.val.size());
         }
 
         device_sparse_matrix<C> dC(hC);

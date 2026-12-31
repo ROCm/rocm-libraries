@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <string>
@@ -32,20 +33,32 @@
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
+#include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
 
+#include "compilation/IKernelCompiler.hpp"
+#include "compilation/KernelCompileOptions.hpp"
+#include "compilation/KpackKernelLoader.hpp"
+#include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
+#include "engines/kernel_ingestor_engine/IngestorLaunchRestore.hpp"
+#include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaDropout.hpp"
+#include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 
 /**
  * @file FlydslSdpaBwdNativeShared.hpp
  * @brief What every FlyDSL SDPA backward native handler computes the same way, whatever the
  *        launch it makes: the workspace layout, the window values, the dBias reduce launch and
- *        its arguments, the seed's workspace binding and upload, and the kernel argument
- *        machinery (signature, image).
+ *        its arguments, the tail-zero launch and its arguments, the seed's workspace binding
+ *        and upload, the kernel argument machinery (signature, image), the build of a launch
+ *        beside the primary one, and the restore steps of a handler that makes one or more
+ *        launches (the launch-set check, the selection of each saved launch by name, its load,
+ *        and the report of what a prepared dispatch launches).
  *
- * A handler owns its kernel's argument struct and fills it from these values; one launch per
- * handler, the by-symbol dBias reduce a second launch of the same code object. The workspace
- * layout is the one place every region's size and offset is decided, with checked arithmetic.
+ * A handler owns its kernel's argument struct and fills it from these values; it makes one
+ * launch, or several: the dV-only launch beside a `dkdv_u2` dK-only one, the dBias reduce
+ * launch and the tail-zero launch beside a dq or merged one, each a launch of its own. The workspace layout is the one place every region's size
+ * and offset is decided, with checked arithmetic.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::flydsl_sdpa_bwd_native
 {
@@ -55,9 +68,12 @@ namespace bwd = flydsl_sdpa_bwd;
 using bwd::detail::INT32_LIMIT;
 using bwd::detail::launchAxisFits;
 
-/// The largest y or z extent of a launch grid; the same limit as `GRID_YZ_LIMIT` in
-/// FlydslSdpaAiwNative.cpp.
+/// The largest y extent of a launch grid (and dBias reduce planes); the same limit as
+/// `GRID_YZ_LIMIT` in FlydslSdpaAiwNative.cpp.
 constexpr int64_t GRID_YZ_LIMIT = 65535;
+/// The largest z extent (batch) of a split-backward launch grid, matching HIP's historical
+/// gridDimZ <= 65536 bound and AOTriton's batch-on-z launch.
+constexpr int64_t GRID_Z_LIMIT = 65536;
 
 /// The mask sentinels the kernel resolves per sequence (`fmha_common_gfx1201.py`,
 /// WINDOW_TOPLEFT and WINDOW_BOTRIGHT).
@@ -102,10 +118,15 @@ constexpr std::string_view BLOCK_M_FIELD = "block_m";
 /// The symbol of the row's dBias reduce kernel, which its `dbias_reduce` launch names too;
 /// empty on a row without one.
 constexpr std::string_view REDUCE_SYMBOL_FIELD = "reduce_symbol";
+constexpr std::string_view SPLIT_Q_FIELD = "split_q";
+constexpr std::string_view SPLIT_KV_FIELD = "split_kv";
 
 /// The launch names every row's `sources` carry besides the kernel's own.
 constexpr std::string_view REDUCE_LAUNCH = "dbias_reduce";
 constexpr std::string_view TAILZERO_LAUNCH = "tailzero";
+constexpr std::string_view SPLIT_REDUCE_LAUNCH = "split_reduce";
+constexpr unsigned int SPLIT_REDUCE_THREADS = 256;
+constexpr int64_t SPLIT_REDUCE_VECTOR = 4;
 
 /// The graph classes an object is built for: `causal` serves every masked graph, `bias`
 /// every bias graph (masked graphs with a bias are declined by the matcher), `plain` the rest.
@@ -208,8 +229,9 @@ struct Window
 /// sentinel of its alignment for both bounds, which the kernel resolves against each
 /// sequence's own lengths. Every other mask passes literals: cuDNN's right bound plus the
 /// diagonal offset, clamped to the key length; cuDNN's left bound less one and less the
-/// offset, clamped to the query length plus the offset's magnitude. A side the graph leaves
-/// unbounded is its clamp, and both clamps keep every value int32-safe.
+/// offset, clamped to the query length plus the offset's magnitude. Under padding_mask with
+/// bottom-right alignment, bounds are alignment-relative (offset 0) with clamps widened to
+/// seqLenQ + seqLenKv so the kernel's per-sequence shift keeps unbounded sides unbounded.
 inline Window windowFor(const bwd::SdpaBwdProblem& problem)
 {
     if(!problem.masked)
@@ -221,9 +243,12 @@ inline Window windowFor(const bwd::SdpaBwdProblem& problem)
         const int32_t sentinel = problem.alignBottomRight ? WINDOW_BOTRIGHT : WINDOW_TOPLEFT;
         return {sentinel, sentinel};
     }
-    const int64_t offset = problem.diagonalOffset;
-    const int64_t leftClamp = problem.seqLenQ + (offset < 0 ? -offset : offset);
-    const int64_t rightClamp = problem.seqLenKv;
+    const bool perSeqBottomRight = problem.paddingMask && problem.alignBottomRight;
+    const int64_t offset = perSeqBottomRight ? int64_t{0} : problem.diagonalOffset;
+    const int64_t leftClamp = perSeqBottomRight ? problem.seqLenQ + problem.seqLenKv
+                                                : problem.seqLenQ + (offset < 0 ? -offset : offset);
+    const int64_t rightClamp
+        = perSeqBottomRight ? problem.seqLenQ + problem.seqLenKv : problem.seqLenKv;
 
     int64_t left = leftClamp;
     if(problem.windowLeft != bwd::NO_WINDOW && problem.windowLeft <= leftClamp + 1 + offset)
@@ -271,13 +296,19 @@ inline bwd::Strides rowStatsStrides(bwd::Strides strides, int64_t rows)
 }
 
 /// The `varlen_bits` of one side: the individual lengths of the `seq_len` tensor with the
-/// token positions the side's element offsets give (`VARLEN_SEQUSED_PACKED_SIDE`, 0x15), or
-/// the lengths alone with implied positions (`VARLEN_SEQUSED_CACHE_SIDE`, 0x04). Bits 0..7
-/// are the Q side, bits 8..15 the K side; the lengths go in `seqinfo_q0` / `seqinfo_k0` and
-/// the offsets of a ragged side in `seqinfo_q1` / `seqinfo_k1`. A graph without padding_mask
-/// passes 0. The stats' layout is not a bit: the kernels take its strides.
+/// token positions the side's element offsets give (`VARLEN_SIDE_ARRAY`, 0x15), or
+/// the lengths alone with implied positions (`VARLEN_SIDE_LENGTHS`, 0x04). Bits 0..7
+/// are the Q side, bits 8..15 the K side; bit 18 (`VARLEN_BOTRIGHT_WINDOW_SHIFT`) requests
+/// per-sequence bottom-right window shifting for padded non-causal windows. The lengths go in
+/// `seqinfo_q0` / `seqinfo_k0` and the offsets of a ragged side in `seqinfo_q1` / `seqinfo_k1`. A
+/// graph without padding_mask passes 0. The stats' layout is not a bit: the kernels take its strides.
 constexpr int32_t VARLEN_SIDE_ARRAY = 0x15;
 constexpr int32_t VARLEN_SIDE_LENGTHS = 0x04;
+constexpr int32_t VARLEN_BOTRIGHT_WINDOW_SHIFT = 1 << 18;
+/// Bit 19 of `varlen_bits` signals `prep_sink` and `dsink_reduce` that `sink` and `dSink` are
+/// `FLOAT` rather than the kernel's 16-bit I/O dtype. Bits 0..4 and 8..12 belong to Q/K
+/// addressing and bit 16 to AIW, so bit 19 is collision-free.
+constexpr int32_t VARLEN_SINK_F32 = 1 << 19;
 
 inline int32_t varlenBitsOf(const bwd::SdpaBwdProblem& problem)
 {
@@ -287,7 +318,10 @@ inline int32_t varlenBitsOf(const bwd::SdpaBwdProblem& problem)
     }
     const int32_t qSide = problem.ragged.q.ragged() ? VARLEN_SIDE_ARRAY : VARLEN_SIDE_LENGTHS;
     const int32_t kSide = problem.ragged.k.ragged() ? VARLEN_SIDE_ARRAY : VARLEN_SIDE_LENGTHS;
-    return qSide | (kSide << 8);
+    const bool perSeqBottomRight
+        = problem.paddingMask && problem.alignBottomRight && problem.masked
+          && (problem.windowLeft != bwd::NO_WINDOW || problem.windowRight != 0);
+    return qSide | (kSide << 8) | (perSeqBottomRight ? VARLEN_BOTRIGHT_WINDOW_SHIFT : 0);
 }
 
 /// One tensor's offset arguments: the INT32 `[B + 1]` offset array and its multiplier, the
@@ -1043,32 +1077,39 @@ inline bwd::SdpaBwdProblem
     failBadParam(scope, "the graph no longer matches [" + decline.cause + "]: " + decline.detail);
 }
 
-/**
- * @brief Fills what every engine's plan takes from the graph the same way: the tensor uids, the
- *        window, the dropout threshold and scale, the runtime flags, the varlen bits and the
- *        scalar operands.
- *
- * `plan.problem` is set before the call. @p tile is the kernel's head-dim tile: a head dim
- * below it sets RT_FLAG_PADDED.
- */
-inline void bindGraphOperands(BwdPlanCommon& plan,
-                              const hipdnn_plugin_sdk::ingestor::MatchContext& context,
-                              int64_t tile)
+/// The tensor uids the backward node of @p context binds.
+inline Uids uidsOf(const hipdnn_plugin_sdk::ingestor::MatchContext& context)
 {
-    const auto& problem = plan.problem;
     const auto& attributes
         = context.graph.getNodeWrapper(0)
               .attributesAs<hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes>();
-    plan.uids = Uids{attributes.q_tensor_uid(),
-                     attributes.k_tensor_uid(),
-                     attributes.v_tensor_uid(),
-                     attributes.o_tensor_uid(),
-                     attributes.do_tensor_uid(),
-                     attributes.dq_tensor_uid(),
-                     attributes.dk_tensor_uid(),
-                     attributes.dv_tensor_uid(),
-                     attributes.stats_tensor_uid()};
+    return Uids{attributes.q_tensor_uid(),
+                attributes.k_tensor_uid(),
+                attributes.v_tensor_uid(),
+                attributes.o_tensor_uid(),
+                attributes.do_tensor_uid(),
+                attributes.dq_tensor_uid(),
+                attributes.dk_tensor_uid(),
+                attributes.dv_tensor_uid(),
+                attributes.stats_tensor_uid()};
+}
 
+/**
+ * @brief Fills what every engine's plan takes from the problem the same way: the tensor uids,
+ *        the window, the dropout threshold and scale, the runtime flags, the varlen bits and the
+ *        scalar operands.
+ *
+ * `plan.problem` is set before the call. @p tile is the kernel's head-dim tile: a head dim
+ * below it sets RT_FLAG_PADDED. The values come from a graph at prepare and from a saved plan
+ * at restore, so the plan is the same function of either.
+ */
+inline void bindProblemOperands(BwdPlanCommon& plan,
+                                const Uids& uids,
+                                const ScalarOperands& scalars,
+                                int64_t tile)
+{
+    const auto& problem = plan.problem;
+    plan.uids = uids;
     plan.window = windowFor(problem);
     if(problem.dropoutP > 0.0F)
     {
@@ -1079,8 +1120,7 @@ inline void bindGraphOperands(BwdPlanCommon& plan,
     plan.runtimeFlags
         = (paddedHead ? RT_FLAG_PADDED : 0) | (problem.dropoutP > 0.0F ? RT_FLAG_DROPOUT : 0);
     plan.varlenBits = varlenBitsOf(problem);
-
-    plan.scalars = scalarOperandsOf(context.graph.getTensorMap(), problem);
+    plan.scalars = scalars;
 }
 
 /// The tail-zero arguments over the outputs at @p dQ, @p dK and @p dV and the lengths at
@@ -1133,6 +1173,659 @@ std::vector<unsigned char> kernargImage(const Kernargs& kernargs)
     return image;
 }
 
+/// The deterministic split-Q / split-KV reduce kernel's arguments (`_PARAMS["dkdv_split_reduce"]`).
+struct SplitReduceKernargs
+{
+    void* ws = nullptr;
+    void* out = nullptr;
+    int32_t numSplits = 1;
+    int32_t numBatch = 0;
+    int32_t numHead = 0;
+    int32_t seqlen = 0;
+    int32_t hdim = 0;
+    int64_t strideWsSplit = 0;
+    int64_t strideWsBatch = 0;
+    int64_t strideWsHead = 0;
+    int64_t strideWsSeq = 0;
+    bwd::Strides strideOut;
+
+    auto tie() const
+    {
+        return std::tie(ws,
+                        out,
+                        numSplits,
+                        numBatch,
+                        numHead,
+                        seqlen,
+                        hdim,
+                        strideWsSplit,
+                        strideWsBatch,
+                        strideWsHead,
+                        strideWsSeq,
+                        strideOut.batch,
+                        strideOut.head,
+                        strideOut.seq);
+    }
+};
+
+inline const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& splitReduceSignature()
+{
+    static const auto s_signature = signatureOf<SplitReduceKernargs>();
+    return s_signature;
+}
+
+struct SplitReduceGrid
+{
+    unsigned int x = 1;
+    unsigned int y = 1;
+};
+
+inline std::optional<SplitReduceGrid>
+    splitReduceGridOf(int64_t batch, int64_t heads, int64_t seqlen, int64_t hdim)
+{
+    const int64_t nvec = (hdim + SPLIT_REDUCE_VECTOR - 1) / SPLIT_REDUCE_VECTOR;
+    const auto work = bwd::detail::checkedProduct({seqlen, nvec});
+    const auto planes = bwd::detail::checkedProduct({batch, heads});
+    if(!work || !planes)
+    {
+        return std::nullopt;
+    }
+    const int64_t x = (*work + SPLIT_REDUCE_THREADS - 1) / SPLIT_REDUCE_THREADS;
+    if(x > INT32_LIMIT || !launchAxisFits(x, SPLIT_REDUCE_THREADS) || *planes > GRID_YZ_LIMIT)
+    {
+        return std::nullopt;
+    }
+    return SplitReduceGrid{static_cast<unsigned int>(x), static_cast<unsigned int>(*planes)};
+}
+
+inline std::optional<int64_t> ceilToMultiple8(int64_t value)
+{
+    if(value < 0 || value > std::numeric_limits<int64_t>::max() - 7)
+    {
+        return std::nullopt;
+    }
+    return ((value + 7) / 8) * 8;
+}
+
+inline std::optional<size_t> checkedAlignedUp(size_t value)
+{
+    if(value > std::numeric_limits<size_t>::max() - (WORKSPACE_ALIGNMENT - 1))
+    {
+        return std::nullopt;
+    }
+    return alignedUp(value);
+}
+
+/// Deterministic split-Q count for `dkdv` (`1` means decline split_q and fall back to non-split).
+inline int32_t computeSplitQ(int64_t batch,
+                             int64_t numHeads,
+                             int64_t numKvHeads,
+                             int64_t seqLenQ,
+                             int64_t seqLenKv,
+                             int64_t headDimQk,
+                             int64_t headDimV,
+                             int64_t blockQ,
+                             int64_t blockKv,
+                             bool causal,
+                             bool hasDbias,
+                             bool dropout,
+                             bool isDense,
+                             std::string_view arch,
+                             int32_t cuCount)
+{
+    if(hasDbias || dropout || !isDense || blockQ <= 0 || blockKv <= 0 || numKvHeads <= 0
+       || seqLenQ <= 0 || seqLenKv <= 0 || batch <= 0 || headDimQk <= 0 || headDimV <= 0)
+    {
+        return 1;
+    }
+    const auto paddedQk = ceilToMultiple8(headDimQk);
+    const auto paddedV = ceilToMultiple8(headDimV);
+    if(!paddedQk || !paddedV || *paddedQk > std::numeric_limits<int64_t>::max() - *paddedV)
+    {
+        return 1;
+    }
+    const bool isGfx950 = arch.rfind("gfx950", 0) == 0;
+    const bool isGfx90a = arch.rfind("gfx90a", 0) == 0;
+    const bool isGfx11 = arch.rfind("gfx11", 0) == 0;
+    const bool isGfx12 = arch.rfind("gfx12", 0) == 0;
+    const int64_t defaultCu = [&]() -> int64_t {
+        if(isGfx950)
+        {
+            return 256;
+        }
+        if(isGfx90a)
+        {
+            return 110;
+        }
+        if(isGfx11)
+        {
+            return 96;
+        }
+        if(isGfx12)
+        {
+            return 64;
+        }
+        return 304;
+    }();
+    const int64_t resolvedCu = cuCount > 0 ? static_cast<int64_t>(cuCount) : defaultCu;
+    const int64_t kvBlocks = (seqLenKv - 1) / blockKv + 1;
+    const auto wgs = bwd::detail::checkedProduct({batch, numKvHeads, kvBlocks});
+    const int64_t dMax = std::max(headDimQk, headDimV);
+    const int64_t wgsLimit
+        = (isGfx950 && dMax >= 256) ? 288 : std::min<int64_t>(512, 2 * resolvedCu);
+    if(!wgs || *wgs <= 0 || *wgs > wgsLimit)
+    {
+        return 1;
+    }
+    const int64_t g = numHeads / numKvHeads;
+    const auto sqG = bwd::detail::checkedProduct({seqLenQ, g});
+    if(sqG && *sqG < 256)
+    {
+        return 1;
+    }
+    const int64_t qBlocks = (seqLenQ - 1) / blockQ + 1;
+    const auto totalQ = bwd::detail::checkedProduct({g, qBlocks});
+    if(!totalQ)
+    {
+        return 1;
+    }
+    const int64_t totalQEff
+        = (causal && seqLenQ == seqLenKv) ? std::max<int64_t>(1, *totalQ / 2) : *totalQ;
+    if(totalQEff < 8)
+    {
+        return 1;
+    }
+    const int64_t targetWgs = (causal ? 8 : 4) * resolvedCu;
+    const int64_t roundedRatio
+        = std::llround(static_cast<double>(targetWgs) / static_cast<double>(*wgs));
+    constexpr int64_t MAX_WS_BYTES = 512LL * 1024 * 1024;
+    const auto perSplitElems
+        = bwd::detail::checkedProduct({batch, numKvHeads, seqLenKv, *paddedQk + *paddedV});
+    const auto perSplitBytes = perSplitElems
+                                   ? bwd::detail::checkedProduct({*perSplitElems, int64_t{4}})
+                                   : std::optional<int64_t>{};
+    if(!perSplitBytes || *perSplitBytes <= 0)
+    {
+        return 1;
+    }
+    int32_t chosen = 1;
+    for(const int32_t c : {16, 8, 4, 2})
+    {
+        const auto c64 = static_cast<int64_t>(c);
+        if(roundedRatio >= c64 && totalQEff >= 4 * c64 && *perSplitBytes <= MAX_WS_BYTES / c64)
+        {
+            chosen = c;
+            break;
+        }
+    }
+    if(isGfx950 && causal && chosen == 2)
+    {
+        if(totalQEff >= 8 && *perSplitBytes <= MAX_WS_BYTES / 4)
+        {
+            chosen = 4;
+        }
+        else
+        {
+            chosen = 1;
+        }
+    }
+    return chosen;
+}
+
+/// Deterministic split-KV count for `dq` (`gfx942` D <= 16 plain, dense).
+inline int32_t computeSplitKv(int64_t batch,
+                              int64_t numHeads,
+                              int64_t seqLenQ,
+                              int64_t seqLenKv,
+                              int64_t headDimQk,
+                              int64_t headDimV,
+                              int64_t blockM,
+                              bool causal,
+                              bool hasBias,
+                              bool dropout,
+                              bool isDense,
+                              std::string_view arch)
+{
+    const bool supportsSplitKv = arch.rfind("gfx942", 0) == 0 || arch.rfind("gfx90a", 0) == 0
+                                 || arch.rfind("gfx11", 0) == 0 || arch.rfind("gfx12", 0) == 0;
+    if(!supportsSplitKv || causal || hasBias || dropout || !isDense || batch <= 0 || numHeads <= 0
+       || seqLenQ <= 0 || headDimQk <= 0 || headDimV <= 0 || std::max(headDimQk, headDimV) > 16
+       || blockM <= 0 || seqLenKv < 1024)
+    {
+        return 1;
+    }
+    const int64_t qBlocks = (seqLenQ - 1) / blockM + 1;
+    const auto wgs = bwd::detail::checkedProduct({batch, numHeads, qBlocks});
+    if(!wgs || *wgs > 32)
+    {
+        return 1;
+    }
+    const auto paddedQk = ceilToMultiple8(headDimQk);
+    if(!paddedQk)
+    {
+        return 1;
+    }
+    constexpr int64_t MAX_WS_BYTES = 128LL * 1024 * 1024;
+    const auto perSplitElems = bwd::detail::checkedProduct({batch, numHeads, seqLenQ, *paddedQk});
+    const auto perSplitBytes = perSplitElems
+                                   ? bwd::detail::checkedProduct({*perSplitElems, int64_t{4}})
+                                   : std::optional<int64_t>{};
+    if(!perSplitBytes || *perSplitBytes <= 0)
+    {
+        return 1;
+    }
+    for(const int32_t c : {16, 8})
+    {
+        if(*perSplitBytes <= MAX_WS_BYTES / static_cast<int64_t>(c))
+        {
+            return c;
+        }
+    }
+    return 1;
+}
+
+inline std::optional<size_t> splitQWorkspaceBytes(int32_t numSplits,
+                                                  int64_t batch,
+                                                  int64_t numKvHeads,
+                                                  int64_t seqLenKv,
+                                                  int64_t headDimQk,
+                                                  int64_t headDimV,
+                                                  size_t* dkBytesOut = nullptr,
+                                                  size_t* dvBytesOut = nullptr)
+{
+    const auto paddedQk = ceilToMultiple8(headDimQk);
+    const auto paddedV = ceilToMultiple8(headDimV);
+    if(numSplits <= 0 || !paddedQk || !paddedV)
+    {
+        return std::nullopt;
+    }
+    const auto dkBytes64 = bwd::detail::checkedProduct(
+        {static_cast<int64_t>(numSplits), batch, numKvHeads, seqLenKv, *paddedQk, int64_t{4}});
+    const auto dvBytes64 = bwd::detail::checkedProduct(
+        {static_cast<int64_t>(numSplits), batch, numKvHeads, seqLenKv, *paddedV, int64_t{4}});
+    if(!dkBytes64 || !dvBytes64 || *dkBytes64 < 0 || *dvBytes64 < 0
+       || static_cast<uint64_t>(*dkBytes64) > std::numeric_limits<size_t>::max()
+       || static_cast<uint64_t>(*dvBytes64) > std::numeric_limits<size_t>::max())
+    {
+        return std::nullopt;
+    }
+    const auto dkBytes = static_cast<size_t>(*dkBytes64);
+    const auto dvBytes = static_cast<size_t>(*dvBytes64);
+    const auto alignedDk = checkedAlignedUp(dkBytes);
+    if(!alignedDk || *alignedDk > std::numeric_limits<size_t>::max() - dvBytes)
+    {
+        return std::nullopt;
+    }
+    if(dkBytesOut != nullptr)
+    {
+        *dkBytesOut = dkBytes;
+    }
+    if(dvBytesOut != nullptr)
+    {
+        *dvBytesOut = dvBytes;
+    }
+    return *alignedDk + dvBytes;
+}
+
+inline std::optional<size_t> splitKvWorkspaceBytes(
+    int32_t numSplits, int64_t batch, int64_t numHeads, int64_t seqLenQ, int64_t headDimQk)
+{
+    const auto paddedQk = ceilToMultiple8(headDimQk);
+    if(numSplits <= 0 || !paddedQk)
+    {
+        return std::nullopt;
+    }
+    const auto dqBytes64 = bwd::detail::checkedProduct(
+        {static_cast<int64_t>(numSplits), batch, numHeads, seqLenQ, *paddedQk, int64_t{4}});
+    if(!dqBytes64 || *dqBytes64 < 0
+       || static_cast<uint64_t>(*dqBytes64) > std::numeric_limits<size_t>::max())
+    {
+        return std::nullopt;
+    }
+    return static_cast<size_t>(*dqBytes64);
+}
 } // namespace hip_kernel_provider::kernel_ingestor_engine::flydsl_sdpa_bwd_native
+
+namespace hip_kernel_provider::kernel_ingestor_engine
+{
+
+namespace detail
+{
+
+/// Refuses the plan, as INCOMPATIBLE, naming the dispatch.
+[[noreturn]] inline void
+    refuseBwdRestore(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+                     const std::string& why)
+{
+    serialization::refuseIngestorPlan(serialization::IngestorPlanRefusal::INCOMPATIBLE,
+                                      "dispatch '" + inputs.dispatchSymbol + "': " + why);
+}
+
+/// Refuses the plan, as INCOMPATIBLE, unless the launch names of @p codes are exactly
+/// @p expected, each once, in any order.
+inline void
+    requireBwdLaunchSet(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+                        const std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes,
+                        std::vector<std::string> expected)
+{
+    std::vector<std::string> found;
+    found.reserve(codes.size());
+    for(const auto& code : codes)
+    {
+        found.push_back(code.launchName);
+    }
+    std::sort(found.begin(), found.end());
+    std::sort(expected.begin(), expected.end());
+    if(found == expected)
+    {
+        return;
+    }
+    const auto describe = [](const std::vector<std::string>& names) {
+        std::string text = "{";
+        for(const auto& name : names)
+        {
+            text += (text.size() > 1 ? ", '" : "'") + name + "'";
+        }
+        return text + "}";
+    };
+    serialization::refuseIngestorPlan(
+        serialization::IngestorPlanRefusal::INCOMPATIBLE,
+        "dispatch '" + inputs.dispatchSymbol + "' launches " + describe(expected)
+            + " for the saved problem, and the plan holds the launches " + describe(found));
+}
+
+} // namespace detail
+
+namespace flydsl_sdpa_bwd_native
+{
+
+/// A launch of a prepared dispatch: where its code came from and the arguments recorded for it.
+struct LaunchRecord
+{
+    hipdnn_plugin_sdk::ingestor::KernelSourceKind sourceKind{};
+    std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument> signature;
+};
+
+/// The launch names of a handler: its primary launch, the dV-only launch of a `dkdv_u2` stage,
+/// the dBias reduce launch, the tail-zero launch and the dSink reduce launch of a `prep_sink`
+/// stage. The primary launch is named only when the stage launches more than one kernel. A
+/// stage without a dSink reduce launch leaves its name empty.
+struct LaunchNames
+{
+    std::string_view primary;
+    std::string_view dvonly;
+    std::string_view reduce;
+    std::string_view tailzero;
+    std::string_view dsinkReduce;
+    std::string_view splitReduce;
+};
+
+/// Refuses the plan, as INCOMPATIBLE, unless every kernel of @p codes records the signature its
+/// launch passes: the reduce kernel's for the launch named @p names.reduce, @p tailzero for
+/// the launch named @p names.tailzero (the V-head variant's for a `dq_u2` stage),
+/// @p dsinkReduce for the launch named @p names.dsinkReduce (a stage that has one passes its
+/// signature, any other passes null), @p splitReduce for @p names.splitReduce (for `dkdv_split_q`
+/// and `dq_split_kv`), @p primarySignature for every other.
+inline void requireSavedSignatures(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+    const std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes,
+    const LaunchNames& names,
+    const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& primarySignature,
+    const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& tailzero,
+    const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>* dsinkReduce = nullptr,
+    const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>* splitReduce = nullptr)
+{
+    for(const auto& code : codes)
+    {
+        if(code.launchName == names.reduce)
+        {
+            requireRestoredSignature(inputs, code, reduceSignature());
+        }
+        else if(code.launchName == names.tailzero)
+        {
+            requireRestoredSignature(inputs, code, tailzero);
+        }
+        else if(dsinkReduce != nullptr && code.launchName == names.dsinkReduce)
+        {
+            requireRestoredSignature(inputs, code, *dsinkReduce);
+        }
+        else if(splitReduce != nullptr && code.launchName == names.splitReduce)
+        {
+            requireRestoredSignature(inputs, code, *splitReduce);
+        }
+        else
+        {
+            requireRestoredSignature(inputs, code, primarySignature);
+        }
+    }
+}
+
+/// The saved kernel of a handler's primary launch and, when they are launched, of the dV-only,
+/// dBias reduce, tail-zero, dSink reduce and split reduce launches.
+struct SavedLaunches
+{
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode* primary = nullptr;
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode* dvonly = nullptr;
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode* reduce = nullptr;
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode* tailzero = nullptr;
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode* dsinkReduce = nullptr;
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode* splitReduce = nullptr;
+};
+
+/// The launches of @p codes by role. Refuses the plan, as INCOMPATIBLE, unless the launch names
+/// are exactly the set the recomputed problem implies: the single unnamed launch when the
+/// stage launches neither @p dvonly, nor the dBias @p reduces, nor @p zeroesTails, nor
+/// @p dsinkReduces, nor @p splitReduces; otherwise @p names.primary and the auxiliary launches
+/// the stage has.
+inline SavedLaunches
+    selectSavedLaunches(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+                        std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes,
+                        bool dvonly,
+                        bool reduces,
+                        bool zeroesTails,
+                        const LaunchNames& names,
+                        bool dsinkReduces = false,
+                        bool splitReduces = false)
+{
+    std::vector<std::string> expected;
+    if(dvonly || reduces || zeroesTails || dsinkReduces || splitReduces)
+    {
+        expected.emplace_back(names.primary);
+        if(dvonly)
+        {
+            expected.emplace_back(names.dvonly);
+        }
+        if(reduces)
+        {
+            expected.emplace_back(names.reduce);
+        }
+        if(zeroesTails)
+        {
+            expected.emplace_back(names.tailzero);
+        }
+        if(dsinkReduces)
+        {
+            expected.emplace_back(names.dsinkReduce);
+        }
+        if(splitReduces)
+        {
+            expected.emplace_back(names.splitReduce);
+        }
+    }
+    else
+    {
+        expected.emplace_back();
+    }
+    detail::requireBwdLaunchSet(inputs, codes, std::move(expected));
+
+    SavedLaunches selected;
+    for(auto& code : codes)
+    {
+        if(dvonly && code.launchName == names.dvonly)
+        {
+            selected.dvonly = &code;
+        }
+        else if(reduces && code.launchName == names.reduce)
+        {
+            selected.reduce = &code;
+        }
+        else if(zeroesTails && code.launchName == names.tailzero)
+        {
+            selected.tailzero = &code;
+        }
+        else if(dsinkReduces && code.launchName == names.dsinkReduce)
+        {
+            selected.dsinkReduce = &code;
+        }
+        else if(splitReduces && code.launchName == names.splitReduce)
+        {
+            selected.splitReduce = &code;
+        }
+        else
+        {
+            selected.primary = &code;
+        }
+    }
+    return selected;
+}
+
+/// A saved kernel's record and its code, loaded on @p deviceOrdinal.
+struct LoadedSavedKernel
+{
+    LaunchRecord record;
+    IngestorKernelCode code;
+};
+
+inline LoadedSavedKernel
+    loadSavedKernel(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+                    hipdnn_plugin_sdk::ingestor::SavedKernelCode saved,
+                    int deviceOrdinal)
+{
+    LaunchRecord record{saved.sourceKind, saved.recordedSignature};
+    std::string label = detail::describeSavedKernel(saved, inputs.dispatchSymbol);
+    return LoadedSavedKernel{
+        std::move(record),
+        IngestorKernelCode::fromSavedKernelCode(std::move(saved), std::move(label), deviceOrdinal)};
+}
+
+/// A launch a prepared dispatch holds beside its primary one, with the code object it launches.
+struct LoadedLaunch
+{
+    std::optional<LaunchRecord> record;
+    std::optional<IngestorKernelCode> code;
+};
+
+/// The kernel @p kernel built from its own `sources` entry at @p block threads over the grid
+/// (@p gridX, @p gridY, @p gridZ); empty when @p kernel is null, the launch the problem does not
+/// need.
+inline LoadedLaunch
+    buildOptionalLaunch(const compilation::IKernelCompiler& compiler,
+                        const compilation::KpackKernelLoader& kpackLoader,
+                        const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                        const hipdnn_plugin_sdk::ingestor::KernelDefinition* kernel,
+                        const compilation::KernelCompileOptions& options,
+                        const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& signature,
+                        unsigned int block,
+                        unsigned int gridX,
+                        unsigned int gridY,
+                        unsigned int gridZ = 1)
+{
+    LoadedLaunch built;
+    if(kernel == nullptr)
+    {
+        return built;
+    }
+    auto code
+        = buildIngestorKernelCode(compiler, kpackLoader, context, *kernel, options, signature);
+    code.setBlockSize(block, 1, 1);
+    code.setGridSize(gridX, gridY, gridZ);
+    built.record = LaunchRecord{kernel->source.kind, kernel->source.signature};
+    built.code.emplace(std::move(code));
+    return built;
+}
+
+/// The saved kernel @p saved loaded on @p deviceOrdinal at @p block threads over the grid
+/// (@p gridX, @p gridY, @p gridZ); empty when @p saved is null, the launch the problem does not
+/// need.
+inline LoadedLaunch loadOptionalLaunch(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+                                       hipdnn_plugin_sdk::ingestor::SavedKernelCode* saved,
+                                       int deviceOrdinal,
+                                       unsigned int block,
+                                       unsigned int gridX,
+                                       unsigned int gridY,
+                                       unsigned int gridZ = 1)
+{
+    LoadedLaunch loaded;
+    if(saved == nullptr)
+    {
+        return loaded;
+    }
+    auto kernel = loadSavedKernel(inputs, std::move(*saved), deviceOrdinal);
+    kernel.code.setBlockSize(block, 1, 1);
+    kernel.code.setGridSize(gridX, gridY, gridZ);
+    loaded.record = std::move(kernel.record);
+    loaded.code.emplace(std::move(kernel.code));
+    return loaded;
+}
+
+/// The launches of a prepared dispatch beside its primary one, in launch order, each named:
+/// the dV-only, the dBias reduce and the tail-zero launch.
+struct ExtraLaunch
+{
+    std::string_view name;
+    const std::optional<IngestorKernelCode>* code = nullptr;
+    const std::optional<LaunchRecord>* record = nullptr;
+};
+
+/// What a prepared dispatch reports as launched: the primary launch, named @p primaryName only
+/// when a launch of @p extras is present beside it, then every present launch of @p extras.
+inline std::vector<IngestorLaunchedKernel>
+    launchedKernelsOf(std::string_view primaryName,
+                      const IngestorKernelCode& primaryCode,
+                      const LaunchRecord& primaryRecord,
+                      std::initializer_list<ExtraLaunch> extras)
+{
+    const bool several = std::any_of(extras.begin(), extras.end(), [](const ExtraLaunch& extra) {
+        return extra.code->has_value();
+    });
+    std::vector<IngestorLaunchedKernel> launched;
+    launched.push_back(IngestorLaunchedKernel{several ? std::string(primaryName) : std::string(),
+                                              &primaryCode,
+                                              primaryRecord.sourceKind,
+                                              primaryRecord.signature});
+    for(const auto& extra : extras)
+    {
+        if(extra.code->has_value())
+        {
+            launched.push_back(IngestorLaunchedKernel{std::string(extra.name),
+                                                      &**extra.code,
+                                                      (*extra.record)->sourceKind,
+                                                      (*extra.record)->signature});
+        }
+    }
+    return launched;
+}
+
+/// The uids of the scalars @p scalars holds that the user supplies at execute, sorted, unique;
+/// the scale only when @p includeScale (the prep launch reads none).
+inline std::vector<int64_t> userSuppliedUidsOf(const ScalarOperands& scalars, bool includeScale)
+{
+    std::vector<int64_t> uids;
+    for(const auto* operand :
+        {includeScale ? &scalars.scale : nullptr, &scalars.seed, &scalars.offset})
+    {
+        if(operand != nullptr && operand->has_value() && (*operand)->isRuntimeUserSupplied)
+        {
+            uids.push_back((*operand)->uid);
+        }
+    }
+    std::sort(uids.begin(), uids.end());
+    uids.erase(std::unique(uids.begin(), uids.end()), uids.end());
+    return uids;
+}
+
+} // namespace flydsl_sdpa_bwd_native
+
+} // namespace hip_kernel_provider::kernel_ingestor_engine
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_ENGINE_FLYDSL

@@ -194,6 +194,14 @@ Apache-2.0 headers (FlyDSL Project Contributors); AOTriton's repository is MIT.
    `bf16_trunc_pack_v8` and `pack_bf16_pair` stay in `fmha_common_gfx1201.py`, unused by
    the forward kernel, for parity with upstream, which keeps them for its backward kernel's
    signed packs.
+16. **LDS-scoped workgroup barriers** (`flash_attn_func_gfx1201_aiw.py`,
+   `fmha_common_gfx1201.py`). All seven barriers in the kernel synchronize LDS only
+   (`lds_kv` tile staging, `_lds_zero_unseen`, and `reduce_s_across_shards`); global
+   inputs are read-only and epilogue global writes are disjoint. Scoping them via
+   `fmha.lds_barrier()` (`gpu.barrier(address_spaces=[#gpu.address_space<workgroup>])`)
+   keeps `s_wait_dscnt 0x0` + `s_barrier` on gfx12 without draining in-flight K/V global
+   prefetches (`s_wait_loadcnt_dscnt 0x0`) or invalidating L0 global cache
+   (`global_inv scope:SCOPE_SE`) at every tile.
 
 Not modified, but checked: **MLA's head_dim 192 with a value head_dim of 128** builds
 and runs as upstream wrote it. On gfx1201 against an f32 reference, causal and not and

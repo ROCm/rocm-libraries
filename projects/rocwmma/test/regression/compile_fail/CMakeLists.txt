@@ -50,6 +50,21 @@ add_rocwmma_compile_fail_test(wmma_ops_overlap_fails
                               ${CMAKE_CURRENT_SOURCE_DIR}/wmma_ops_overlap.cpp
                               "${ROCWMMA_AMBIGUOUS_WMMA_OPS_MESSAGE}")
 
+add_rocwmma_compile_fail_test(mma_unsupported_block_k_fails
+                              ${CMAKE_CURRENT_SOURCE_DIR}/mma_unsupported_block_k.cpp
+                              "rocWMMA: no mma instruction is available for this fragment size")
+
+# The same source compiles when the user opts in to the previous pass-through behavior.
+add_library(mma_unsupported_block_k_allowed OBJECT EXCLUDE_FROM_ALL
+            ${CMAKE_CURRENT_SOURCE_DIR}/mma_unsupported_block_k.cpp)
+target_link_libraries(mma_unsupported_block_k_allowed PRIVATE rocwmma)
+target_include_directories(mma_unsupported_block_k_allowed PRIVATE ${ROCWMMA_TEST_INCLUDE_DIRS})
+target_compile_definitions(mma_unsupported_block_k_allowed PRIVATE ROCWMMA_ALLOW_UNSUPPORTED_MMA)
+add_test(NAME mma_unsupported_block_k_allowed
+         COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target mma_unsupported_block_k_allowed
+                 --config $<CONFIG>)
+set_tests_properties(mma_unsupported_block_k_allowed PROPERTIES RESOURCE_LOCK rocwmma_build_tree)
+
 # A missing builtin is diagnosed in the device pass of a target that uses it.
 if(GPU_TARGETS MATCHES "gfx11|gfx12")
     add_rocwmma_compile_fail_test(wmma_builtin_unavailable_fails

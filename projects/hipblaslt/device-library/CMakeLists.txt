@@ -12,6 +12,7 @@ set(TENSILELITE_EXPERIMENTAL "" CACHE STRING "Process experimental logic files."
 set(TENSILELITE_ENABLE_ASM_COMMENTS OFF CACHE STRING "Turn on asm comments when building gemm libraries.")
 set(TENSILELITE_OFFLOADBUNDLER "" CACHE STRING "Path to clang-offload-bundler.")
 set(TENSILELITE_EMIT_OCCUPANCY_PROBE OFF CACHE STRING "Emit the CU-occupancy probe in StreamK hybrid kernels.")
+set(TENSILELITE_FAST_ACCUM_VARIANTS ON CACHE STRING "Also build the gfx1250 8-bit float libraries that serve HIPBLASLT_MATMUL_DESC_FAST_ACCUM 0.")
 mark_as_advanced(
     TENSILELITE_BUILD_PARALLEL_LEVEL
     TENSILELITE_KEEP_BUILD_TMP
@@ -22,6 +23,7 @@ mark_as_advanced(
     TENSILELITE_ENABLE_ASM_COMMENTS
     TENSILELITE_OFFLOADBUNDLER
     TENSILELITE_EMIT_OCCUPANCY_PROBE
+    TENSILELITE_FAST_ACCUM_VARIANTS
 )
 
 set(HIPBLASLT_LIBLOGIC_PATH "" CACHE STRING "Path to library logic files (will use 'library' if unset).")
@@ -29,18 +31,6 @@ set(HIPBLASLT_TENSILE_LIBPATH "${hipblaslt_BINARY_DIR}/Tensile" CACHE STRING "Pa
 
 if(NOT HIPBLASLT_LIBLOGIC_PATH)
     set(HIPBLASLT_LIBLOGIC_PATH "${hipblaslt_SOURCE_DIR}/library")
-endif()
-if(NOT HIPBLASLT_CODEGEN_ROOT)
-    set(HIPBLASLT_CODEGEN_ROOT "${hipblaslt_SOURCE_DIR}/tensilelite")
-endif()
-
-set(_codegen_host_sanitizer_args "")
-if(HIPBLASLT_ENABLE_ASAN
-        OR THEROCK_SANITIZER STREQUAL "ASAN"
-        OR THEROCK_SANITIZER STREQUAL "HOST_ASAN")
-    list(APPEND _codegen_host_sanitizer_args HOST_ASAN)
-elseif(HIPBLASLT_ENABLE_TSAN OR THEROCK_SANITIZER STREQUAL "TSAN")
-    list(APPEND _codegen_host_sanitizer_args HOST_TSAN)
 endif()
 
 set(_codegen_product_args "")
@@ -56,26 +46,65 @@ endif()
 
 create_device_library(
     TARGET tensilelite-device-libraries
+    GENERATOR tensilelite-generator
     LOGIC_PATH "${HIPBLASLT_LIBLOGIC_PATH}"
     OUTPUT_DIR "${HIPBLASLT_TENSILE_LIBPATH}"
     # The unstripped targets: TensileCreateLibrary keys its capability overrides
     # on the xnack suffix, which GPU_TARGETS has had removed for hip::device.
     ARCHES ${TENSILELITE_GPU_TARGETS}
-    ${_codegen_host_sanitizer_args}
     ${_codegen_product_args}
 )
 
-if(ORIGAMI_ENABLE_NN)
+if(ORIGAMI_ENABLE_NN OR ORIGAMI_ENABLE_OLC)
     include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/OrigamiNNWeights.cmake)
-    # Downloaded weights live in shared/origami/data/nn/tilewright/<arch>/.
-    get_filename_component(_origami_nn_tilewright
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/origami/data/nn/tilewright" ABSOLUTE)
+    # Downloaded models live in shared/origami/data/nn/<backend>/<arch>/: TileWright with
+    # ORIGAMI_ENABLE_NN, Origami Learned Correction (OLC) with ORIGAMI_ENABLE_OLC.
+    get_filename_component(_origami_nn_root
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/origami/data/nn" ABSOLUTE)
+    set(_origami_nn_backends "")
+    if(ORIGAMI_ENABLE_NN)
+        list(APPEND _origami_nn_backends tilewright)
+    endif()
+    if(ORIGAMI_ENABLE_OLC)
+        list(APPEND _origami_nn_backends olc)
+    endif()
     foreach(_arch IN LISTS GPU_TARGETS)
+        list(TRANSFORM _origami_nn_backends
+             REPLACE "^(.+)$" "${_origami_nn_root}/\\1/${_arch}" OUTPUT_VARIABLE _origami_nn_srcs)
         origami_nn_colocate_weights(
             "${_arch}"
-            "${_origami_nn_tilewright}/${_arch}"
+            "${_origami_nn_srcs}"
             "${HIPBLASLT_TENSILE_LIBPATH}"
             tensilelite-device-libraries)
+    endforeach()
+endif()
+
+# Every OLC model is checked against the kernel library this build made (the manifest diff
+# hipBLASLt runs at load, and the share of the model's candidates it was trained on), on the
+# host, without a device. A library change that needs a retrain is a warning, because OLC is off
+# unless HIPBLASLT_ORIGAMI_OLC=1; with HIPBLASLT_OLC_LIBRARY_CHECK_STRICT it fails the build.
+# A filtered or custom device library (TENSILELITE_LOGIC_FILTER, HIPBLASLT_LIBLOGIC_PATH) is not
+# the one the models were trained on and may leave their rows out, so it is not checked.
+if(ORIGAMI_ENABLE_OLC AND TARGET origami-olc-library-check AND NOT CMAKE_CROSSCOMPILING
+   AND NOT TENSILELITE_LOGIC_FILTER
+   AND HIPBLASLT_LIBLOGIC_PATH STREQUAL "${hipblaslt_SOURCE_DIR}/library")
+    set(_origami_olc_check_mode "")
+    if(HIPBLASLT_OLC_LIBRARY_CHECK_STRICT)
+        set(_origami_olc_check_mode "--strict")
+    endif()
+    foreach(_arch IN LISTS GPU_TARGETS)
+        if(NOT EXISTS "${_origami_nn_root}/olc/${_arch}/origami_nn_index")
+            continue()
+        endif()
+        add_custom_target(origami-olc-library-check-${_arch} ALL
+            COMMAND origami-olc-library-check
+                "${HIPBLASLT_TENSILE_LIBPATH}/library/${_arch}" "${_arch}"
+                ${_origami_olc_check_mode}
+            COMMENT "Checking the OLC models against the ${_arch} kernel library"
+            VERBATIM
+        )
+        add_dependencies(origami-olc-library-check-${_arch}
+            tensilelite-device-libraries origami-nn-colocate-${_arch})
     endforeach()
 endif()
 

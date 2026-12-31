@@ -52,9 +52,10 @@ struct ColorJitterParams {
     }
 };
 
-// One matrix-vector product per pixel: integers are bit-exact, floats allow only the store
-// rounding (F16 one half-precision ulp near 1.0).
-constexpr Tolerance kColorJitterTolerance = tolerance(0.0, 1e-6, 5e-4);
+// One matrix-vector product per pixel. Integers allow 1 LSB: a value that is exactly .5 in pixel
+// space can land on either side of the tie in the double-precision reference. Floats allow only
+// the store rounding (F16 one half-precision ulp near 1.0).
+constexpr Tolerance kColorJitterTolerance = tolerance(1.0, 1e-6, 5e-4);
 
 template <typename T>
 void run_color_jitter(const TestConfig& cfg, const ColorJitterParams& op) {

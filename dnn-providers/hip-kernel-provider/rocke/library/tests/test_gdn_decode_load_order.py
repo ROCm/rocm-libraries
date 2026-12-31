@@ -101,6 +101,7 @@ _TILE_KNOBS = dict(
     xcd_remap=True,
     stream_rows=True,
     interleave_cols=True,
+    state_saddr=True,
     waves_per_eu=4,
 )
 # One wave's state, loaded ahead of the math, does not fit the registers of a

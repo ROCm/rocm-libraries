@@ -55,8 +55,13 @@ def test_cluster_entry_handoff_codegen(kernels, sia, clone):
         else:
             # The LDS-token rebuild removes the prefetch join. The cycle lead
             # plants the entry handshake earlier, so the first load is preceded
-            # by the zero-iter wait and the shadow-init skip.
-            assert instructions[first_load - 3:first_load] == [
+            # by the zero-iter wait and the shadow-init skip. A tail-folding kernel has no tail-loop barrier
+            # after the previous tile's last LDS reads, so the WAR barrier comes right before the first load.
+            entry = instructions[first_load - 3:first_load]
+            if entry[-2:] == ["s_barrier_signal -1", "s_barrier_wait -1"]:
+                assert "TailFolding" in source, name
+                entry = instructions[first_load - 5:first_load - 2]
+            assert entry == [
                 "s_barrier_wait -3", "s_cbranch_scc1 label_ShadowInitStart", "s_barrier_wait -3",
             ], name
             assert "For stream-k / persistent loop" not in source

@@ -215,6 +215,10 @@ struct ArchetypeTally
     /// under that source rather than this archetype's.
     int64_t held = 0;
 
+    /// Draws of a point already judged in their combination (by this archetype, another one or
+    /// a neighbourhood draw), which are not put to the checks again and so not in @ref drawn.
+    int64_t repeated = 0;
+
     /// The first points the oracle refused, at most @ref MAX_REFUSED_KEPT, so a caller can say
     /// why: one point does not tell a size ceiling from an engine declining the rest.
     static constexpr size_t MAX_REFUSED_KEPT = 16;
@@ -229,6 +233,7 @@ struct ArchetypeTally
         refusedByOracle += other.refusedByOracle;
         admitted += other.admitted;
         held += other.held;
+        repeated += other.repeated;
         for(const auto& point : other.refused)
         {
             if(refused.size() >= MAX_REFUSED_KEPT)
@@ -244,7 +249,7 @@ struct ArchetypeTally
         return name == other.name && drawn == other.drawn
                && refusedByConstraints == other.refusedByConstraints
                && refusedByOracle == other.refusedByOracle && admitted == other.admitted
-               && held == other.held && refused == other.refused;
+               && held == other.held && repeated == other.repeated && refused == other.refused;
     }
     bool operator!=(const ArchetypeTally& other) const
     {
@@ -261,6 +266,10 @@ struct SearchAccount
     /// Combinations whose first pass ran a search.
     int64_t searched = 0;
 
+    /// The distinct numeric shapes of the points other sources hold (ExplorationRequest's
+    /// seedPoints), from which every walk starts besides the skeleton.
+    int64_t pooledShapes = 0;
+
     /// Over those first searches: the given seeds checked and accepted, log-uniform draws for
     /// a foothold checked and accepted, and walk steps checked (memoized revisits included).
     int64_t seedChecks = 0;
@@ -275,8 +284,8 @@ struct SearchAccount
     int64_t recoveredByDraws = 0;
     int64_t foundNothing = 0;
 
-    /// Counts one first search, whose stats are @p stats. Names every field, as operator==
-    /// does.
+    /// Counts one first search, whose stats are @p stats. Names every per-search field, as
+    /// operator== does; pooledShapes is set once for the whole exploration.
     void add(const FeasibleSetStats& stats)
     {
         ++searched;
@@ -301,10 +310,10 @@ struct SearchAccount
 
     bool operator==(const SearchAccount& other) const
     {
-        return searched == other.searched && seedChecks == other.seedChecks
-               && seedsAccepted == other.seedsAccepted && drawChecks == other.drawChecks
-               && drawsAccepted == other.drawsAccepted && walkChecks == other.walkChecks
-               && noSeedAccepted == other.noSeedAccepted
+        return searched == other.searched && pooledShapes == other.pooledShapes
+               && seedChecks == other.seedChecks && seedsAccepted == other.seedsAccepted
+               && drawChecks == other.drawChecks && drawsAccepted == other.drawsAccepted
+               && walkChecks == other.walkChecks && noSeedAccepted == other.noSeedAccepted
                && recoveredByDraws == other.recoveredByDraws && foundNothing == other.foundNothing;
     }
     bool operator!=(const SearchAccount& other) const
@@ -1853,6 +1862,15 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
     }
     // The numeric shapes of the points other sources already hold, for each walk's first seeds.
     const auto pooledShapes = detail::seedShapes(request.seedPoints, corpus.numericParameters);
+    {
+        // One geometry pooled under several dtypes or layouts is one start.
+        std::set<Shape> distinct;
+        for(const auto& seed : pooledShapes)
+        {
+            distinct.insert(seed.shape);
+        }
+        corpus.search.pooledShapes = static_cast<int64_t>(distinct.size());
+    }
 
     // Every archetype is drawn until a point of it is admitted somewhere, whatever the quotas,
     // as every declared categorical value is: an archetype is a workload the declaration names.
@@ -2060,6 +2078,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 ++tally.held;
                 break;
             case Verdict::REPEATED:
+                ++tally.repeated;
+                break;
             default:
                 break;
             }
@@ -2096,18 +2116,76 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         }
 
         // Perturb only admitted anchors; with none, the budget goes to exploration.
-        const size_t neighbourhoodAttempts = anchored.empty() ? 0 : neighbourhoodQuota * 20;
+        // Give each admitted anchor an equal share first and spill only unfillable
+        // remainder, so high-pass anchors cannot starve constrained or engine-restricted ones.
         size_t drawnNearby = 0;
-        for(size_t attempt = 0; attempt < neighbourhoodAttempts && drawnNearby < neighbourhoodQuota;
-            ++attempt)
+        if(!anchored.empty() && neighbourhoodQuota > 0)
         {
-            const auto& anchor = anchored[attempt % anchored.size()];
-            const auto moved = detail::perturbWithinNeighbourhood(metadata, anchor, rng);
-            if(judge(moved) == Verdict::ADMITTED)
+            const size_t anchorCount = anchored.size();
+            const size_t baseShare = neighbourhoodQuota / anchorCount;
+            const size_t extra = neighbourhoodQuota % anchorCount;
+            const auto startOffset = static_cast<size_t>(
+                detail::tieKey(request.seed ^ 0x9e3779b97f4a7c15ULL, index) % anchorCount);
+            std::vector<bool> exhausted(anchorCount, false);
+            const size_t totalBudget = neighbourhoodQuota * 20;
+            size_t attemptsUsed = 0;
+
+            for(size_t offset = 0; offset < anchorCount && drawnNearby < neighbourhoodQuota
+                                   && attemptsUsed < totalBudget;
+                ++offset)
             {
-                result.problems.push_back(moved);
-                ++result.fromNeighbourhood;
-                ++drawnNearby;
+                const size_t slot = (startOffset + offset) % anchorCount;
+                const size_t target = baseShare + (offset < extra ? 1U : 0U);
+                if(target == 0)
+                {
+                    continue;
+                }
+                const size_t attempts = std::min(target * 20, totalBudget - attemptsUsed);
+                size_t admittedForAnchor = 0;
+                for(size_t attempt = 0; attempt < attempts && admittedForAnchor < target; ++attempt)
+                {
+                    ++attemptsUsed;
+                    const auto moved
+                        = detail::perturbWithinNeighbourhood(metadata, anchored[slot], rng);
+                    if(judge(moved) == Verdict::ADMITTED)
+                    {
+                        result.problems.push_back(moved);
+                        ++result.fromNeighbourhood;
+                        ++drawnNearby;
+                        ++admittedForAnchor;
+                    }
+                }
+                if(admittedForAnchor < target)
+                {
+                    exhausted[slot] = true;
+                }
+            }
+
+            if(drawnNearby < neighbourhoodQuota && attemptsUsed < totalBudget)
+            {
+                std::vector<size_t> active;
+                active.reserve(anchorCount);
+                for(size_t offset = 0; offset < anchorCount; ++offset)
+                {
+                    const size_t slot = (startOffset + extra + offset) % anchorCount;
+                    if(!exhausted[slot])
+                    {
+                        active.push_back(slot);
+                    }
+                }
+                const size_t spillAttempts = active.empty() ? 0 : (totalBudget - attemptsUsed);
+                for(size_t attempt = 0; attempt < spillAttempts && drawnNearby < neighbourhoodQuota;
+                    ++attempt)
+                {
+                    const auto& anchor = anchored[active[attempt % active.size()]];
+                    const auto moved = detail::perturbWithinNeighbourhood(metadata, anchor, rng);
+                    if(judge(moved) == Verdict::ADMITTED)
+                    {
+                        result.problems.push_back(moved);
+                        ++result.fromNeighbourhood;
+                        ++drawnNearby;
+                    }
+                }
             }
         }
 

@@ -1404,36 +1404,145 @@ TYPED_TEST(preconditioners, itilu0_converges_to_the_ilu0)
     }
 }
 
-// The host computes the ILU(0) directly and reports no iterations
+namespace
+{
+    template <typename T>
+    void expect_itilu0_history(rocalution::ItILU0<Matrix<T>, Vector<T>, T>& p,
+                               Backend                                      backend,
+                               int                                          max_iter,
+                               std::vector<double>*                         residuals = nullptr)
+    {
+        int           niter   = -1;
+        const double* history = p.GetConvergenceHistory(&niter);
+        ASSERT_NE(history, nullptr);
+
+        // The host computes the ILU(0) directly and reports no iterations.
+        if(backend == Backend::Host)
+        {
+            EXPECT_EQ(niter, 0);
+            return;
+        }
+
+        ASSERT_GT(niter, 0);
+        ASSERT_LE(niter, max_iter);
+        for(int i = niter; i < 2 * niter; ++i)
+        {
+            EXPECT_TRUE(std::isfinite(history[i])) << "residual norm " << i - niter;
+            EXPECT_GE(history[i], 0.0);
+        }
+        EXPECT_GT(history[niter], 0.0);
+        EXPECT_LE(history[2 * niter - 1], history[niter]);
+        if(residuals != nullptr)
+        {
+            residuals->assign(history + niter, history + 2 * niter);
+        }
+    }
+}
+
 TYPED_TEST(preconditioners, itilu0_reports_its_convergence_history)
 {
     using T          = typename TypeParam::value_type;
     const Csr<T> ref = nonsymmetric<T>(12);
     auto         A   = this->make(ref);
 
+    constexpr int                               max_iter = 100;
     rocalution::ItILU0<Matrix<T>, Vector<T>, T> p;
     p.SetAlgorithm(rocalution::SyncSplit);
-    p.SetMaxIter(100);
+    p.SetMaxIter(max_iter);
     p.SetTolerance(1e-14);
     p.SetOptions(rocalution::StoppingCriteria | rocalution::ComputeNrmResidual
                  | rocalution::ConvergenceHistory);
     p.SetOperator(*A);
     p.Build();
+    expect_itilu0_history(p, this->backend(), max_iter);
+}
 
-    int           niter   = -1;
-    const double* history = p.GetConvergenceHistory(&niter);
-    ASSERT_NE(history, nullptr);
+TYPED_TEST(preconditioners, itilu0_rebuild_replaces_the_convergence_history)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(nonsymmetric<T>(12));
 
-    if(this->backend() == Backend::Host)
+    constexpr int                               max_iter = 10;
+    rocalution::ItILU0<Matrix<T>, Vector<T>, T> p, fresh;
+    for(auto* ilu : {&p, &fresh})
     {
-        EXPECT_EQ(niter, 0);
-        return;
+        ilu->SetOperator(*A);
+        // Stop the fused local sweeps while the lower triangle still contributes
+        // to the residual: its largest entry is 2, against a maximum of 10 or 20.
+        ilu->SetAlgorithm(rocalution::SyncSplitFusion);
+        ilu->SetTolerance(0.25);
+        ilu->SetMaxIter(max_iter);
+        ilu->SetOptions(rocalution::StoppingCriteria | rocalution::ComputeNrmResidual
+                        | rocalution::ConvergenceHistory);
+    }
+    p.Build();
+    ASSERT_NO_FATAL_FAILURE(expect_itilu0_history(p, this->backend(), max_iter));
+
+    // LeakSanitizer checks that both rebuild paths release the previous history.
+    std::vector<double> before, rebuilt, expected;
+    p.Build();
+    ASSERT_NO_FATAL_FAILURE(expect_itilu0_history(p, this->backend(), max_iter, &before));
+
+    // Change the residuals without changing the sparsity pattern.
+    A->ScaleDiagonal(2);
+    p.ReBuildNumeric();
+    ASSERT_NO_FATAL_FAILURE(expect_itilu0_history(p, this->backend(), max_iter, &rebuilt));
+    fresh.Build();
+    ASSERT_NO_FATAL_FAILURE(expect_itilu0_history(fresh, this->backend(), max_iter, &expected));
+    if(this->backend() == Backend::Accelerator)
+    {
+        // A no-op rebuild must not pass the comparison with the fresh build.
+        EXPECT_TRUE(before.size() != expected.size()
+                    || max_difference(before, expected) > tol<T>());
+        expect_near(rebuilt, expected, tol<T>());
+    }
+    else
+    {
+        // The host has no residual history, so check the updated factors instead.
+        const auto r = rhs<T>(A->GetM());
+        expect_near(apply(p, *A, r), apply(fresh, *A, r), tol<T>());
     }
 
-    ASSERT_GE(niter, 1);
-    ASSERT_LE(niter, 100);
-    EXPECT_GT(history[niter], 0.0);
-    EXPECT_LE(history[2 * niter - 1], history[niter]);
+    // The host factorization takes no iterations and history is now disabled.
+    p.Clear();
+    A->MoveToHost();
+    p.SetOptions(0);
+    p.Build();
+    int niter = -1;
+    EXPECT_EQ(p.GetConvergenceHistory(&niter), nullptr);
+    EXPECT_EQ(niter, 0);
+}
+
+TYPED_TEST(preconditioners, itilu0_disabling_history_matches_a_fresh_build)
+{
+    using T                  = typename TypeParam::value_type;
+    const Csr<T>         ref = nonsymmetric<T>(12);
+    const std::vector<T> r   = rhs<T>(ref.n);
+    auto                 A   = this->make(ref);
+
+    // A stale history pointer forces a residual norm on HIP. SyncSplitFusion
+    // then performs extra local sweeps, which one outer iteration exposes.
+    rocalution::ItILU0<Matrix<T>, Vector<T>, T> rebuilt, fresh;
+    for(auto* p : {&rebuilt, &fresh})
+    {
+        p->SetOperator(*A);
+        p->SetAlgorithm(rocalution::SyncSplitFusion);
+        p->SetMaxIter(1);
+    }
+
+    rebuilt.SetOptions(rocalution::StoppingCriteria | rocalution::ComputeNrmResidual
+                       | rocalution::ConvergenceHistory);
+    rebuilt.Build();
+    int niter = -1;
+    ASSERT_NE(rebuilt.GetConvergenceHistory(&niter), nullptr);
+    rebuilt.Clear();
+    rebuilt.SetOptions(0);
+    rebuilt.Build();
+    EXPECT_EQ(rebuilt.GetConvergenceHistory(&niter), nullptr);
+
+    fresh.SetOptions(0);
+    fresh.Build();
+    expect_near(apply(rebuilt, *A, r), apply(fresh, *A, r), tol<T>());
 }
 
 TYPED_TEST(preconditioners, ilut_without_dropping_is_the_complete_lu)
@@ -3092,7 +3201,7 @@ TYPED_TEST(preconditioners, multielimination_with_two_levels_and_an_inversion_mo
 }
 
 // The saddle point preconditioner solves with K = A(I1, I1) on the rows with a
-// stored diagonal I1, and with S = A(I2, I1) diag(K)^-1 A(I1, I2) on the others
+// nonzero diagonal I1, and with S = A(I2, I1) diag(K)^-1 A(I1, I2) on the others
 TYPED_TEST(preconditioners, saddle_point_solves_the_two_diagonal_blocks)
 {
     using T                  = typename TypeParam::value_type;
@@ -3177,6 +3286,43 @@ TYPED_TEST(preconditioners, saddle_point_solves_the_two_diagonal_blocks)
         move(this->backend(), q, *coo);
         expect_near(apply(q, *coo, r), expected, scaled_tol<T>(1e-13));
     }
+}
+
+TYPED_TEST(preconditioners, saddle_point_with_only_one_block_falling_back_to_csr)
+{
+    using T = typename TypeParam::value_type;
+
+    // K = diag(2, 4) and E = F = [[0, 1], [1, 0]]. Only F stores its local
+    // diagonal, so it stays in MCSR while E falls back to CSR on extraction.
+    Csr<T> ref(4);
+    ref.add(0, 2);
+    ref.add(2, 0);
+    ref.add(3, 1);
+    ref.end_row();
+    ref.add(1, 4);
+    ref.add(2, 1);
+    ref.add(3, 0);
+    ref.end_row();
+    ref.add(1, 1);
+    ref.add(2, 0);
+    ref.end_row();
+    ref.add(0, 1);
+    ref.add(3, 0);
+    ref.end_row();
+
+    auto A = this->make(ref, {rocalution::MCSR, 1});
+    ASSERT_EQ(A->GetFormat(), rocalution::MCSR);
+
+    rocalution::Jacobi<Matrix<T>, Vector<T>, T> k_solver, s_solver;
+
+    rocalution::DiagJacobiSaddlePointPrecond<Matrix<T>, Vector<T>, T> p;
+    p.Set(k_solver, s_solver);
+    p.SetOperator(*A);
+    p.Build();
+
+    // S = E diag(K)^-1 F = diag(1/4, 1/2), so Jacobi solves both blocks exactly.
+    const std::vector<T> r = {2, 8, 3, 5};
+    EXPECT_EQ(apply(p, *A, r), (std::vector<T>{1, 2, 12, 10}));
 }
 
 TYPED_TEST(preconditioners, multielimination_and_saddle_point_rebuild)

@@ -51,6 +51,17 @@ class ComponentCIPathsTest(unittest.TestCase):
             unmatched, [], f"Component CI patterns matching no file: {unmatched}"
         )
 
+    def test_workflow_only_change_runs_its_component(self):
+        cases = {
+            ".github/workflows/component-ci-stinkytofu.yml": "stinkytofu",
+            ".github/workflows/component-ci-rocisa.yml": "rocisa",
+        }
+        for workflow_path, expected_component in cases.items():
+            with self.subTest(workflow_path=workflow_path):
+                changed = detect_changed_components({workflow_path})
+                selected = {component for component, runs in changed.items() if runs}
+                self.assertEqual(selected, {expected_component})
+
 
 class LogicCorpusSelectionTest(unittest.TestCase):
     # Code outside logic/ that TensileLogic --check-all decides with. A change
@@ -373,6 +384,49 @@ def run_component_ci(cwd: str | Path, env: dict[str, str]) -> dict[str, str]:
         for line in lines
         if line.partition("=")[0].isidentifier() and "=" in line
     )
+
+
+class TensileLiteLaneSelectionTest(unittest.TestCase):
+    """Which changes start the two CPU-only TensileLite lanes."""
+
+    def selected(self, path):
+        return detect_changed_components({path})
+
+    def test_tensilelite_source_runs_both_lanes(self):
+        result = self.selected(
+            "projects/hipblaslt/tensilelite/tensilelite/Activation.py"
+        )
+        self.assertTrue(result["tensilelite_unit"])
+        self.assertTrue(result["tensilelite_gtest"])
+
+    def test_build_inputs_outside_tensilelite_run_the_gtest_lane(self):
+        # The gtest build configures through projects/hipblaslt and compiles
+        # clients/common sources; each of these files is read by that build.
+        for path in (
+            "projects/hipblaslt/CMakeLists.txt",
+            "projects/hipblaslt/library/experimental/features.cmake",
+            "projects/hipblaslt/clients/common/src/hipblaslt_bench_options.cpp",
+            "projects/hipblaslt/library/include/hipblaslt/hipblaslt.h",
+        ):
+            with self.subTest(path=path):
+                result = self.selected(path)
+                self.assertTrue(result["tensilelite_gtest"])
+                self.assertFalse(result["tensilelite_unit"])
+
+    def test_each_lane_runs_when_its_own_workflow_changes(self):
+        unit = self.selected(".github/workflows/component-ci-tensilelite-unit.yml")
+        gtest = self.selected(".github/workflows/component-ci-tensilelite-gtest.yml")
+        self.assertTrue(unit["tensilelite_unit"])
+        self.assertFalse(unit["tensilelite_gtest"])
+        self.assertTrue(gtest["tensilelite_gtest"])
+        self.assertFalse(gtest["tensilelite_unit"])
+
+    def test_hipblaslt_library_source_runs_neither_lane(self):
+        result = self.selected(
+            "projects/hipblaslt/library/src/amd_detail/hipblaslt.cpp"
+        )
+        self.assertFalse(result["tensilelite_unit"])
+        self.assertFalse(result["tensilelite_gtest"])
 
 
 if __name__ == "__main__":

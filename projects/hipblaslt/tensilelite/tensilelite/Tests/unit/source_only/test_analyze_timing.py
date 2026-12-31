@@ -413,6 +413,43 @@ class TestHelperCompileOverlap:
         assert tree["unknown_categories"] == {}
 
 
+def test_overlapping_benchmark_steps_do_not_add_to_build_wall_time():
+    intervals = {
+        "benchmark_step.python_kernel_bench_postprocess": [120.0, 110.0],
+        "benchmark_step.python_write_solutions": [40.0, 35.0],
+    }
+    timings = {
+        "python_benchmark_problems": [1200.0],
+        "python_solution_generation": [200.0],
+        "python_solgen_fork_permutations": [20.0],
+        "python_solgen_forked_solutions": [180.0],
+        "python_kernel_compilation": [950.0],
+        "python_kernel_codegen": [400.0],
+        "python_kernel_write_assemble": [300.0],
+        "python_kernel_build_co": [100.0],
+        "python_kernel_bench_postprocess": [130.0],
+        **intervals,
+    }
+    tree = timings_to_tree(timings)
+    assert tree["overlapping_totals"] == {
+        name: {"count": len(samples), "total_ms": sum(samples)}
+        for name, samples in intervals.items()
+    }
+    assert tree["unknown_categories"] == {}
+    kc = tree["phases"]["python_benchmark_problems"]["children"]["python_kernel_compilation"]
+    assert set(kc["children"]) == {
+        "python_kernel_codegen",
+        "python_kernel_write_assemble",
+        "python_kernel_build_co",
+        "python_kernel_bench_postprocess",
+    }
+    # Purpose tree accounts for phase timers cleanly without children exceeding their parent.
+    purpose_nodes = build_purpose_hierarchy(timings)
+    unattributed = [n for n in purpose_nodes if "UNATTRIBUTED" in n.name]
+    for group in unattributed:
+        assert all("children exceed" not in child.name for child in group.children)
+
+
 class TestGzipLogs:
     """analyze_timing_file reads .gz logs the same as plain text."""
 

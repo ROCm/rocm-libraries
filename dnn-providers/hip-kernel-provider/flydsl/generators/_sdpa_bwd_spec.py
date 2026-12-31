@@ -113,15 +113,17 @@ def family(arch: str, dtype: str | None = None, kernel: str | None = None) -> st
     ``_instances._sdpa_bwd_row_is_cdna`` spells the same rule (it cannot import this module); ``tests/test_sdpa_bwd_spec.py`` holds
     the two equal.
     """
-    if arch == GFX950 or (
-        arch in CDNA9_ARCHES and dtype == "fp32" and kernel != "dbias_reduce"
+    if (
+        arch == GFX950
+        or kernel == "dsink_reduce"
+        or (arch in CDNA9_ARCHES and dtype == "fp32" and kernel != "dbias_reduce")
     ):
         return "cdna"
     return "rdna"
 
 
 # The generic arches build these kernels (from the gfx11 sources; gfx12-generic shares them).
-GENERIC_KERNELS = ("prep", "dkdv", "dq", "dbias_reduce")
+GENERIC_KERNELS = ("prep", "dkdv", "dq", "dbias_reduce", "dsink_reduce")
 # gfx11-generic's head-dim rungs: no 384 or 512, one ladder for every dtype.
 GENERIC_LADDER = (16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256)
 # gfx12-generic: the generic rungs plus the wide rungs (16-bit: 320, 384, 448, 512; fp32: 512 only).
@@ -161,6 +163,8 @@ KNOBS = {
         "gqa_pack",
         "bias_f32",
         "u2",
+        "split_q",
+        "schedule",
     ),
     "dq": (
         "num_waves",
@@ -185,8 +189,9 @@ KNOBS = {
 
 # The generic arches' perf knobs per kernel, in canonical order (``KNOBS_GENERIC_F32`` for fp32).
 KNOBS_GENERIC = {
-    "prep": (),
+    "prep": ("sink",),
     "dbias_reduce": (),
+    "dsink_reduce": (),
     "dkdv": (
         "num_waves",
         "block_q",
@@ -199,6 +204,7 @@ KNOBS_GENERIC = {
         "rne",
         "bias_f32",
         "u2",
+        "split_q",
     ),
     "dq": (
         "num_waves",
@@ -214,12 +220,14 @@ KNOBS_GENERIC = {
         "rne",
         "bias_f32",
         "u2",
+        "split_kv",
     ),
 }
 # The generic fp32 (VALU) family: block_q is dK/dV's BLOCK_M and block_kv its BLOCK_N, block_m and block_n dQ's.
 KNOBS_GENERIC_F32 = {
-    "prep": (),
+    "prep": ("sink",),
     "dbias_reduce": (),
+    "dsink_reduce": (),
     "dkdv": (
         "num_waves",
         "block_q",
@@ -244,10 +252,17 @@ KNOBS_GENERIC_F32 = {
 FEATURE_KNOBS = ("bias_f32", "u2")
 # The trailing columns a table row may leave out when it sets none of them: the feature knobs, and prep's ``vec_tail`` (the gfx950 prep
 # rows end before it; it is a gfx942 and gfx90a knob).
-OPTIONAL_TABLE_KNOBS = (*FEATURE_KNOBS, "vec_tail")
+OPTIONAL_TABLE_KNOBS = (
+    *FEATURE_KNOBS,
+    "vec_tail",
+    "split_q",
+    "split_kv",
+    "sink",
+    "schedule",
+)
 # The knobs an instance row leaves out when unset: the op's KMD gives them their unset value (``gen_descriptors.KMD_DEFAULTS``), so a
 # row of an arch that never sets one (gfx950, gfx11-generic) carries no trace of it.
-ABSENT_WHEN_UNSET = ("vec_tail",)
+ABSENT_WHEN_UNSET = ("vec_tail", "split_q", "split_kv", "schedule")
 # gfx942 and gfx90a build their 16-bit rows with the generic family over the MFMA16 layer: its knobs plus ``grid_order`` (before the
 # feature knobs), the order of dK/dV's launch grid (dQ's grid has one order). The engine's grid names are ``kvblocks_by_kheads_by_seqs``
 # (kv_fastest) and ``kheads_by_kvblocks_by_seqs`` (head_fastest); a Spec spells ``grid_order`` only when it is not its arch's default.
@@ -259,11 +274,15 @@ GRID_ORDER_DEFAULT = {  # the RDNA-family arches' (gfx950's dK/dV is a different
     "gfx90a": "kv_fastest",
 }
 KNOBS_CDNA9 = {
-    "prep": ("vec_tail",),
+    "prep": ("sink", "vec_tail"),
     "dbias_reduce": (),
-    "dkdv": tuple(k for k in KNOBS_GENERIC["dkdv"] if k not in FEATURE_KNOBS)
-    + ("grid_order", *FEATURE_KNOBS),
+    "dsink_reduce": (),
+    "dkdv": tuple(
+        k for k in KNOBS_GENERIC["dkdv"] if k not in (*FEATURE_KNOBS, "split_q")
+    )
+    + ("grid_order", *FEATURE_KNOBS, "split_q"),
     "dq": tuple(KNOBS_GENERIC["dq"]),
+    "merged": ("num_waves", "rne"),
 }
 
 # The columns of a generic arch's instance-table row after the ten head fields (``tools/sdpa_bwd_tables_from_sweep.py``): the
@@ -271,9 +290,14 @@ KNOBS_CDNA9 = {
 GENERIC_TABLE_KNOBS = {
     kernel: tuple(
         dict.fromkeys(
-            tuple(k for k in KNOBS_GENERIC[kernel] if k not in FEATURE_KNOBS)
+            tuple(
+                k
+                for k in KNOBS_GENERIC[kernel]
+                if k not in (*FEATURE_KNOBS, "split_q", "split_kv")
+            )
             + KNOBS_GENERIC_F32[kernel]
             + tuple(k for k in KNOBS_GENERIC[kernel] if k in FEATURE_KNOBS)
+            + tuple(k for k in KNOBS_GENERIC[kernel] if k in ("split_q", "split_kv"))
         )
     )
     for kernel in KNOBS_GENERIC
@@ -283,14 +307,21 @@ GENERIC_TABLE_KNOBS = {
 # schedule (per-wave or D-split) and the wave count are per-tile entries of the fp32 tuning table, not Spec keys.
 FP32_KNOBS = {
     GFX950: {
-        "prep": {},
+        "prep": {"sink": (1,)},
         "dbias_reduce": {},
-        "dkdv": {"mfma_rows": (16,), "block_q": (16, 32), "num_stream_buffers": (1,)},
+        "dsink_reduce": {},
+        "dkdv": {
+            "mfma_rows": (16,),
+            "block_q": (16, 32),
+            "num_stream_buffers": (1,),
+            "schedule": ("pw", "ds"),
+        },
         "dq": {"block_m": (16, 32), "block_n": (16,)},
     },
     "gfx11-generic": {
-        "prep": {},
+        "prep": {"sink": (1,)},
         "dbias_reduce": {},
+        "dsink_reduce": {},
         "dkdv": {
             "num_waves": (4, 8),
             "block_q": (16, 32),
@@ -314,7 +345,7 @@ FP32_KNOBS["gfx12-generic"] = FP32_KNOBS["gfx11-generic"]
 # gfx942 and gfx90a: the gfx950 fp32 knobs, and prep's ``vec_tail``.
 FP32_KNOBS["gfx942"] = FP32_KNOBS["gfx90a"] = {
     **FP32_KNOBS[GFX950],
-    "prep": {"vec_tail": (1,)},
+    "prep": {"sink": (1,), "vec_tail": (1,)},
 }
 # The arches with an fp32 family. gfx942 and gfx90a use the gfx950 (native MFMA) family and its knobs.
 FP32_ARCHES = (GFX950, *RDNA_ARCHES, *CDNA9_ARCHES)
@@ -354,6 +385,7 @@ STR_KNOBS = {
     "sched_strategy": SCHED_STRATEGIES,
     "u2": ("dk", "dv", "dq"),
     "grid_order": GRID_ORDERS,
+    "schedule": ("pw", "ds"),
 }  # knobs whose value is one of these words rather than an int
 # Boolean knobs, spelled ``<knob>=1`` only.
 ONE_KNOBS = (
@@ -364,6 +396,8 @@ ONE_KNOBS = (
     "dump",
     "rne",
     "bias_f32",
+    "split_q",
+    "split_kv",
 )
 
 
@@ -436,6 +470,9 @@ class Spec:
     bias_f32: int | None = None
     u2: str | None = None
     grid_order: str | None = None
+    split_q: int | None = None
+    split_kv: int | None = None
+    schedule: str | None = None
     arch: str = GFX950
 
     def __post_init__(self):
@@ -447,7 +484,11 @@ class Spec:
         generic = family(self.arch, self.dtype, self.kernel) == "rdna"
         if self.kernel not in KERNELS:
             bad("kernel")
-        if self.arch != GFX950 and self.kernel not in GENERIC_KERNELS:
+        if (
+            self.arch != GFX950
+            and self.kernel not in GENERIC_KERNELS
+            and not (self.arch in CDNA9_ARCHES and self.kernel == "merged")
+        ):
             bad(f"{self.kernel} is not built on {self.arch}")
         if self.dtype not in ALL_DTYPES:
             bad("dtype")
@@ -459,6 +500,11 @@ class Spec:
             )
         if self.dtype == FP32 and self.kernel not in FP32_KNOBS[self.arch]:
             bad(f"kernel {self.kernel} has no fp32 family")
+        if self.arch in CDNA9_ARCHES and self.kernel == "merged":
+            if self.cls not in ("plain", "causal"):
+                bad(f"merged on {self.arch} supports plain and causal only")
+            if self.tile > 128 or self.tile % 16 != 0:
+                bad(f"merged on {self.arch} supports tile <= 128 (multiple of 16)")
         if self.cls not in CLASSES:
             bad("cls")
         if self.dform not in DFORMS:
@@ -530,6 +576,10 @@ class Spec:
                     bad(
                         f"grid_order is spelled only when it is not the default of {self.arch} ({v})"
                     )
+                if k == "schedule" and (
+                    self.dtype != FP32 or self.kernel != "dkdv" or generic
+                ):
+                    bad("schedule applies to CDNA fp32 dkdv objects only")
                 continue
             if k == "tight_registers":
                 object.__setattr__(self, k, int(bool(v)))
@@ -541,8 +591,10 @@ class Spec:
             elif k in ONE_KNOBS:
                 if v != 1:
                     bad(f"{k} is spelled {k}=1")
-                if k == "rne" and self.dtype != "bf16":
-                    bad("rne applies to bf16 dkdv/dq objects only")
+                if k == "rne" and (
+                    self.dtype != "bf16" or self.kernel not in ("dkdv", "dq", "merged")
+                ):
+                    bad("rne applies to bf16 dkdv/dq/merged objects only")
                 if k == "bias_f32":
                     if self.cls != "bias":
                         bad("bias_f32 applies to bias objects only")
@@ -558,6 +610,16 @@ class Spec:
                     bad(
                         "vec_tail applies to padded prep objects of gfx942 and gfx90a only"
                     )
+                if k == "split_q":
+                    if self.u2 is not None or self.gqa_pack:
+                        bad("split_q applies to dkdv objects without u2 or gqa_pack")
+                    if self.dtype == FP32:
+                        bad("split_q applies to 16-bit dkdv objects only")
+                if k == "split_kv":
+                    if self.cls != "plain" or self.u2 is not None:
+                        bad("split_kv applies to plain dq objects without u2")
+                    if self.dtype == FP32:
+                        bad("split_kv applies to 16-bit dq objects only")
             elif k == "lpt_tile_order":
                 if v != 0:
                     bad(

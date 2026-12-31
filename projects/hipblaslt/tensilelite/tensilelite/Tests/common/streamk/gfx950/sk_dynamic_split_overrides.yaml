@@ -4,10 +4,14 @@
 # StreamK dynamic split tiles with uniform summation order off, forced through
 # the debug overrides to split only the first 100 tiles of each problem into
 # 16 parts: whole and split tiles in one launch, partial indices past the whole
-# tiles and across batches, on the dynamic path, reduced by the arrival
-# fixup. Repeated launches reuse the arrival counters before validation.
+# tiles and across batches, on the dynamic path. A partial split is reduced by
+# the arrival fixup; the 12-tile problem splits every tile, so on the Hybrid
+# fork it takes the parallel reduction. Repeated launches reuse the arrival
+# counters before validation.
 # 100 x 16 partials fit the flag region; sk_dynamic_split_overrides_flagcap.yaml
-# covers an override that does not.
+# covers an override that does not. WorkGroupMappingXCC -1 (NUM_XCD at launch)
+# runs the mixed and all-split launches under the contiguous per-queue item
+# order (StreamK._contiguousQueueItem).
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
   client_env:
@@ -77,6 +81,7 @@ BenchmarkProblems:
     - BenchmarkCommonParameters: *sk_dynamic_split_common
       ForkParameters:
         - WorkAssignment: [DynamicWorkQueue, Hybrid]
+        - WorkGroupMappingXCC: [1, -1]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # 256 tiles: 100 split, 156 whole.

@@ -30,6 +30,7 @@ import math
 
 import numpy as np
 import pytest
+from rocke.numeric import storage
 from rocke.numeric.compare import max_abs_error, within_tolerance
 from rocke.runtime.device_array import DeviceArray, host_values
 from rocke.tests.gpu import current_device_arch_in
@@ -49,6 +50,9 @@ from ._dense_numeric_gpu import (
     dense_reference,
     filled,
     first_tile_max,
+    fp8_kv,
+    guard_intact,
+    guarded,
     operand,
     paged_cache,
     run_dispatched_paged,
@@ -152,6 +156,8 @@ def _spec(
     bottom_right=False,
     kv_block_size=0,
     block_m=None,
+    use_fp8=False,
+    emit_lse=False,
 ):
     """The SHIPPED gfx942 dense spec for a cohort row, built through the dispatch
     candidate (``gfx942_dense`` via ``dispatch.attention``) rather than hand-rolled.
@@ -210,6 +216,17 @@ def _spec(
             dtype=dtype,
             sliding_window=sliding_window,
             use_sinks=use_sinks,
+            use_fp8=use_fp8,
+            # Declared on the REQUEST, not patched on afterwards: dispatch
+            # resolves kv_segments back to 1 when the LSE output is asked for
+            # (the epilogue is not split across segments), so a spec that
+            # takes emit_lse by dataclasses.replace keeps whatever segment
+            # count the non-LSE request resolved and is a body that does not
+            # ship.
+            emit_lse=emit_lse,
+            # gfx942 decodes FNUZ, and the factory gates the declared
+            # encoding, so an fp8 request must say so.
+            fp8_fnuz=use_fp8,
             **(
                 {"layout": "paged", "kv_block_size": kv_block_size}
                 if kv_block_size
@@ -250,6 +267,233 @@ def test_dense_numeric_vs_fp32_sdpa(dtype, d, hq, hkv, persistent, causal):
         f"{dtype} D{d} GQA{hq}/{hkv} {'causal' if causal else 'full'} "
         f"{'persist' if persistent else 'default'}",
     )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize("causal,sliding_window", [(True, 0), (True, 128), (False, 0)])
+@pytest.mark.parametrize("d,hq,hkv", [(64, 16, 4), (64, 16, 16), (128, 16, 4)])
+def test_fp8_kv_dequant_numeric_vs_fp32_sdpa(dtype, d, hq, hkv, causal, sliding_window):
+    """fp8 KV-dequant dense on gfx942: FNUZ K/V in, dequantised in the loader.
+
+    The bytes are quantised on the FNUZ grid, not the OCP one the gfx950 lane
+    uses: the dequant lowers to identical IR on both targets but gfx942 decodes
+    the byte with the FNUZ exponent bias, so OCP-quantised bytes come out wrong
+    by a factor of two. This assertion is what confirms that choice on silicon
+    rather than from the ISA docs.
+
+    Both head sizes run, because what fp8 actually refuses is the conflict-free
+    transposed V path (the sync-dequant loader fills the natural [token, dim]
+    V_lds, not V^T), and whether that path is on is a tile choice rather than a
+    head size. The D128 tile dispatch ships here leaves it off.
+
+    The reference attends over the SAME dequantised K/V, so the residual is
+    kernel compute error and not quantisation loss, which is why the budget is
+    the ordinary ``attention_tolerance`` of the compute dtype.
+    """
+    # B=2, not 1: the loader's K/V base carries a bt*seqlen_kv*stride_k term that
+    # is identically zero at B=1, so a wrong per-batch offset would pass.
+    B, S = 2, 512
+    scale = 1.0 / math.sqrt(d)
+    q, (k_fp8, k_scale, k_deq), (v_fp8, v_scale, v_deq) = _fp8_inputs(
+        B, S, S, hq, hkv, d, dtype
+    )
+    assert k_scale != v_scale, "K and V must carry different scales"
+
+    # Through the dispatch factory with use_fp8=True, so this runs the binary
+    # routing actually ships rather than one hand-patched to carry the knob.
+    spec = _spec(
+        dtype, d, hq, hkv, False, causal=causal, batch=B, sq=S,
+        sliding_window=sliding_window, use_fp8=True,
+    )  # fmt: skip
+    assert spec.kv_storage_dtype == "fp8e4m3"
+    ok, why = supports_attention_dense(_as_gfx942_spec(spec), arch="gfx942")
+    assert ok, f"fp8 D{d} {dtype} refused: {why}"
+
+    out = filled((B, S, hq, d), dtype)
+    run_attention_dense_torch(
+        spec=spec, q=q, k=k_fp8, v=v_fp8, out=out, scale=scale,
+        k_scale=k_scale, v_scale=v_scale,
+    )  # fmt: skip
+
+    ref, _ = dense_reference(
+        q, k_deq, v_deq, scale, causal=causal, window=sliding_window
+    )
+    assert_close(
+        out,
+        ref,
+        attention_tolerance(dtype),
+        f"fp8 {dtype} D{d} GQA{hq}/{hkv} causal={causal} swa={sliding_window}",
+    )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize("d", [64, 128])
+def test_fp8_kv_chunked_prefill_numeric_vs_fp32_sdpa(dtype, d):
+    """fp8 KV under a bottom-right band, which dispatch splits over KV segments.
+
+    Dispatch routes this by default for a chunked-prefill request, so it needs
+    its own case: the band shifts the diagonal and the segment split runs a
+    combine epilogue after the fp8 loader, neither of which the plain causal
+    rows exercise.
+
+    Both head sizes run, because they are different kernels under fp8 and not
+    two sizes of one: D64 carries the K group pad (``kpad8``) and D128 does
+    not, so the loader's column term and the K_lds row width differ, and the
+    two take different ``waves_per_eu`` caps. A D64-only lane leaves the D128
+    segment-combine epilogue unrun on silicon.
+    """
+    # B=2 for the same reason as the dequant lane: the batch term of the
+    # loader's K/V base is dead at B=1.
+    hq, hkv, B, SQ, SK = 16, 4, 2, 512, 4096
+    scale = 1.0 / math.sqrt(d)
+    q, (k_fp8, k_scale, k_deq), (v_fp8, v_scale, v_deq) = _fp8_inputs(
+        B, SQ, SK, hq, hkv, d, dtype
+    )
+
+    spec = _spec(
+        dtype, d, hq, hkv, False, batch=B, sq=SQ, sk=SK,
+        bottom_right=True, use_fp8=True,
+    )  # fmt: skip
+    assert spec.kv_storage_dtype == "fp8e4m3" and spec.causal_bottom_right
+    # The split is the point of the case. If the factory ever resolves one
+    # segment for this shape the lane still passes, against a body with no
+    # combine epilogue in it, so the segment count is asserted rather than
+    # assumed.
+    assert spec.kv_segments > 1, (
+        f"chunked-prefill lane resolved {spec.kv_segments} KV segments at D{d}, "
+        "so it is not exercising the segment-combine epilogue"
+    )
+    out = filled((B, SQ, hq, d), dtype)
+    run_attention_dense_torch(
+        spec=spec, q=q, k=k_fp8, v=v_fp8, out=out, scale=scale,
+        k_scale=k_scale, v_scale=v_scale,
+    )  # fmt: skip
+
+    ref, _ = dense_reference(q, k_deq, v_deq, scale, causal=True, bottom_right=True)
+    assert_close(
+        out,
+        ref,
+        attention_tolerance(dtype),
+        f"fp8 bottom-right {dtype} segs={spec.kv_segments}",
+    )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize("d", [64, 128])
+# The three diagonals dispatch ships an fp8 LSE body for. "topleft" is the
+# original row. "btmright" is the moving diagonal, which is a DIFFERENT body
+# (goldens fp8_d64_btmright_lse_sq512 / fp8_d128_btmright_lse_sq512, kernel
+# names ..._causal_br_..._dsplit_lse) and had no numeric lane at all: the
+# harness emitted it and a golden hash pinned its bytes, which says nothing
+# about its numbers. It needs SQ != SK to move the diagonal at all, so it
+# takes SK=4096 against SQ=512. "swa128" pins the window bound in the LSE
+# epilogue, where a wrong bound shifts the normaliser without touching O.
+@pytest.mark.parametrize(
+    "mask,sq,sk,window,bottom_right",
+    [
+        ("topleft", 512, 512, 0, False),
+        ("btmright", 512, 4096, 0, True),
+        ("swa128", 512, 512, 128, False),
+    ],
+)
+def test_fp8_kv_lse_matches_reference_and_leaves_o_unchanged(
+    dtype, d, mask, sq, sk, window, bottom_right
+):
+    """fp8 KV with the LSE output, which dispatch routes for an fp8 request.
+
+    Two claims: the LSE values match an fp32 logsumexp over the dequantised
+    scores, and enabling the output does not perturb O. The second is what
+    catches an epilogue that writes LSE over something O still needs.
+
+    At both head sizes, for the reason the chunked-prefill lane above gives:
+    under fp8 the two are different bodies, and the LSE epilogue sits after a
+    loader whose placement arithmetic differs between them. Across the three
+    diagonals for the reason in the parametrize comment: the bottom-right body
+    is a separate lowering that only a golden hash covered.
+    """
+    # B=2, like the other two fp8 lanes: at B=1 the batch term of the loader's
+    # K/V base multiplies by zero, so a wrong batch stride is invisible, and
+    # the LSE output is indexed per batch as well.
+    hq, hkv, B = 16, 4, 2
+    scale = 1.0 / math.sqrt(d)
+    q, (k_fp8, k_scale, k_deq), (v_fp8, v_scale, v_deq) = _fp8_inputs(
+        B, sq, sk, hq, hkv, d, dtype
+    )
+
+    # emit_lse goes through the REQUEST so dispatch resolves the rest of the
+    # spec around it (notably kv_segments back to 1), which is the body that
+    # actually ships for an fp8 LSE request.
+    spec = _as_gfx942_spec(
+        _spec(
+            dtype, d, hq, hkv, False, batch=B, sq=sq, sk=sk,
+            sliding_window=window, bottom_right=bottom_right, use_fp8=True,
+            emit_lse=True,
+        )  # fmt: skip
+    )
+    assert spec.kv_storage_dtype == "fp8e4m3" and spec.emit_lse
+    assert spec.kv_segments == 1, (
+        f"fp8 LSE resolved {spec.kv_segments} KV segments, but the LSE "
+        "epilogue is not split across segments"
+    )
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, f"fp8 LSE D{d} {dtype} {mask} refused: {why}"
+
+    out = filled((B, sq, hq, d), dtype)
+    lse = filled((B, hq, sq, 1), "fp32")
+    run_attention_dense_torch(
+        spec=spec, q=q, k=k_fp8, v=v_fp8, out=out, lse=lse, scale=scale,
+        k_scale=k_scale, v_scale=v_scale,
+    )  # fmt: skip
+    off = filled((B, sq, hq, d), dtype)
+    run_attention_dense_torch(
+        spec=dataclasses.replace(spec, emit_lse=False),
+        q=q, k=k_fp8, v=v_fp8, out=off, scale=scale,
+        k_scale=k_scale, v_scale=v_scale,
+    )  # fmt: skip
+
+    assert same_values(off, out), f"emit_lse changed the O output under fp8 KV ({mask})"
+
+    # The float64 reference over the SAME dequantised K/V returns the causal
+    # logsumexp in the kernel's [B, Hq, Sq, 1] layout, so the LSE check needs
+    # no second hand-rolled softmax. It takes the same diagonal the spec did,
+    # so a kernel and a reference cannot agree by both ignoring the mask.
+    _, ref_lse = dense_reference(
+        q, k_deq, v_deq, scale, causal=True, window=window,
+        bottom_right=bottom_right,
+    )  # fmt: skip
+    assert_close(lse, ref_lse, LSE_TOLERANCE, f"fp8 LSE {dtype} D{d} {mask}")
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+def test_fp8_kv_non_fp8_array_is_refused_on_gfx942(dtype):
+    """An fp8 spec handed non-fp8 K/V must raise, not read the bytes as codes.
+
+    The refusal that can be made per array is this one. The OCP-vs-FNUZ choice
+    cannot: rocKE names the 8-bit storage ``"fp8e4m3"`` and not the exponent
+    bias, so a device array of OCP-quantised bytes is indistinguishable from
+    FNUZ-quantised ones. That encoding is gated a layer up, on the request, by
+    ``validate_explicit_fp8_encoding``, and pinned on the CPU lane in
+    ``tests/dispatch/attention/test_review_followups.py``.
+    """
+    d, hq, hkv, B, S = 64, 16, 4, 1, 512
+    rng = np.random.default_rng(0)
+    q = operand(rng, (B, S, hq, d), dtype)
+    kv = operand(rng, (B, S, hkv, d), dtype)
+    out = filled((B, S, hq, d), dtype)
+    spec = _spec(dtype, d, hq, hkv, False, use_fp8=True)
+    with pytest.raises(ValueError, match="FNUZ"):
+        run_attention_dense_torch(
+            spec=spec, q=q, k=kv, v=kv, out=out,
+            scale=1.0 / math.sqrt(d), k_scale=1.0, v_scale=1.0,
+        )  # fmt: skip
 
 
 @requires_gfx942_gpu
@@ -336,6 +580,39 @@ _BOTTOM_RIGHT_COHORT = [
     ("bf16", 64, 16, 4, False, True, 512, 576),
     ("bf16", 64, 16, 4, True, False, 256, 1024),
 ]
+
+
+def _fp8_inputs(B, SQ, SK, hq, hkv, d, dtype, seed=0):
+    """Q and FNUZ-quantised K/V for an fp8 case, chosen so an assertion can fail.
+
+    FNUZ, not OCP: gfx942 decodes the fp8 byte with the FNUZ exponent bias, so
+    bytes quantised on the OCP grid are wrong by a factor of two. Both come
+    back as ``"fp8e4m3"`` device arrays, which is the 8-bit storage name rocKE
+    has -- the grid they were quantised on is this helper's choice, not
+    something the array records.
+
+    Unscaled standard normals for Q and K sharpen the softmax enough that
+    max|O| lands well above the tolerance, so a zero output, a dropped V tile
+    or a swapped scale all fail. It still averages roughly a hundred keys per
+    row (measured effective count, not a few), which is why the claim here is
+    about the magnitude rather than the spread. Scaling the inputs down
+    collapses that margin: with ``* 0.3`` inputs max|O| falls to about 0.019
+    on a bottom-right SQ=512/SK=4096 shape, which an absolute tolerance of
+    6e-2 would not separate from an all-zero output. Both that input scale
+    and that absolute bound are gone, so do not look for them in the file.
+
+    V is scaled up so its per-tensor fp8 scale differs from K's. Sharing one
+    distribution made k_scale == v_scale, which left a swapped pair invisible.
+
+    Returns ``(q, (codes, scale, dequantised), ...)`` for K then V, where the
+    dequantised values are the K/V the kernel actually attends over, so a
+    reference built on them isolates kernel error from quantisation loss.
+    """
+    rng = np.random.default_rng(seed)
+    q = operand(rng, (B, SQ, hq, d), dtype)
+    k = storage.round_to(rng.standard_normal((B, SK, hkv, d)), dtype)
+    v = storage.round_to(rng.standard_normal((B, SK, hkv, d)) * 4, dtype)
+    return q, fp8_kv(k, dtype, encoding="fnuz"), fp8_kv(v, dtype, encoding="fnuz")
 
 
 @requires_gfx942_gpu
@@ -1017,8 +1294,11 @@ def test_dense_swa_sinks_numeric_vs_fp32_reference(
     )
 
 
+# One binary over every shape and head config: rough gfx942 CI seconds, so the
+# CI shards and their workers place it by cost (rocke.tests.ctest_shard).
 @requires_gfx942_gpu
 @pytest.mark.gpu
+@pytest.mark.rocke_shard_cost(5)
 def test_one_sliding_window_binary_serves_every_shape_and_head_config():
     """The sliding-window twin of :func:`test_one_binary_serves_every_head_config`.
 
@@ -1119,15 +1399,51 @@ _SWZ_CONFIGS = (
 # keys. interleave only changes the qb_major body, so it rides that order alone. A
 # window of 1024 is at least as long as the keys for some configs and shorter for
 # others, so one binary balances causal work for some launches and not for others.
-# The hq_minor_swz rows run its larger config set; they declare rough gfx942
-# CI seconds so the CI shards and their workers share them (rocke.tests.ctest_shard).
+# The rows that share a dtype, a window and a config set launch the same inputs, so
+# they share their float64 references (the reference memo of _dense_numeric_gpu)
+# when they run in one process: the test keys its CI shards by those three
+# parameters (rocke_shard_group), so the rows of one set run in one shard and one
+# worker and compute the references once. Each row declares rough gfx942 CI
+# seconds, the hq_minor_swz rows more for their larger set, so the CI shards and
+# their workers share the sets (rocke.tests.ctest_shard).
+_PERSIST_ROW_COST = pytest.mark.rocke_shard_cost(5)
 _PERSIST_ONE_BINARY = [
-    pytest.param("fp16", "hkv_major", False, 0, _PERSIST_CONFIGS, id="hkv_major"),
-    pytest.param("fp16", "qb_major", False, 0, _PERSIST_CONFIGS, id="qb_major"),
     pytest.param(
-        "fp16", "qb_major", True, 0, _PERSIST_CONFIGS, id="qb_major-interleave"
+        "fp16",
+        "hkv_major",
+        False,
+        0,
+        _PERSIST_CONFIGS,
+        id="hkv_major",
+        marks=_PERSIST_ROW_COST,
     ),
-    pytest.param("fp16", "bt_hkv_minor", False, 0, _PERSIST_CONFIGS, id="bt_hkv_minor"),
+    pytest.param(
+        "fp16",
+        "qb_major",
+        False,
+        0,
+        _PERSIST_CONFIGS,
+        id="qb_major",
+        marks=_PERSIST_ROW_COST,
+    ),
+    pytest.param(
+        "fp16",
+        "qb_major",
+        True,
+        0,
+        _PERSIST_CONFIGS,
+        id="qb_major-interleave",
+        marks=_PERSIST_ROW_COST,
+    ),
+    pytest.param(
+        "fp16",
+        "bt_hkv_minor",
+        False,
+        0,
+        _PERSIST_CONFIGS,
+        id="bt_hkv_minor",
+        marks=_PERSIST_ROW_COST,
+    ),
     pytest.param(
         "fp16",
         "hq_minor_swz",
@@ -1138,10 +1454,22 @@ _PERSIST_ONE_BINARY = [
         marks=pytest.mark.rocke_shard_cost(14),
     ),
     pytest.param(
-        "bf16", "hkv_major", False, 128, _PERSIST_CONFIGS, id="hkv_major-swa128"
+        "bf16",
+        "hkv_major",
+        False,
+        128,
+        _PERSIST_CONFIGS,
+        id="hkv_major-swa128",
+        marks=_PERSIST_ROW_COST,
     ),
     pytest.param(
-        "bf16", "qb_major", False, 128, _PERSIST_CONFIGS, id="qb_major-swa128"
+        "bf16",
+        "qb_major",
+        False,
+        128,
+        _PERSIST_CONFIGS,
+        id="qb_major-swa128",
+        marks=_PERSIST_ROW_COST,
     ),
     *(
         pytest.param(
@@ -1151,7 +1479,11 @@ _PERSIST_ONE_BINARY = [
             1024,
             _SWZ_CONFIGS if name == "hq_minor_swz" else _PERSIST_CONFIGS,
             id=f"{name}-swa1024",
-            marks=[pytest.mark.rocke_shard_cost(12)] if name == "hq_minor_swz" else [],
+            marks=(
+                pytest.mark.rocke_shard_cost(12)
+                if name == "hq_minor_swz"
+                else _PERSIST_ROW_COST
+            ),
         )
         for name in ("qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz")
     ),
@@ -1160,6 +1492,7 @@ _PERSIST_ONE_BINARY = [
 
 @requires_gfx942_gpu
 @pytest.mark.gpu
+@pytest.mark.rocke_shard_group("dtype", "window", "configs")
 @pytest.mark.parametrize(
     "dtype,persist_decode,interleave,window,configs", _PERSIST_ONE_BINARY
 )
@@ -1351,6 +1684,10 @@ _KNOB_AB_COHORT = [
     ("bf16", 64, True, dict(o_store_width=2)),
     ("fp16", 128, False, dict(pv_priority=2, pv_sched_fence_mask=0)),
     ("fp16", 128, False, dict(iglp=True, iglp_mode=1)),
+    # xcd_local is a pure work remap (which CTA decodes which item), so the
+    # persistent default body on it must not move one output bit.
+    ("bf16", 128, True, dict(persist_decode="xcd_local")),
+    ("fp16", 128, True, dict(persist_decode="xcd_local")),
 ]
 
 
@@ -1405,6 +1742,83 @@ def test_codegen_knob_is_bit_identical_to_default(dtype, d, persistent, override
     assert same_values(outs[0], outs[1]), (
         f"{dtype} D{d} {'persist' if persistent else 'default'} {overrides}: "
         f"diverged from the shipped default (max_abs={max_abs:.3e})"
+    )
+
+
+# (batch, S, Hq, Hkv) xcd_local layouts on the default body (qk_lookahead off), all
+# with Hq and NP 304 divisible by the 8 XCDs: Hkv 8 and 16 at the measured Hq 32,
+# Hq 48 (6 Q heads per XCD) with a GQA ratio that divides it (Hkv 16) and one
+# that does not (Hkv 6, ratio 8), and Hq 64 at S 2048, whose 64 items per XCD
+# exceed its 38 CTAs with a remainder (one full round and a partial one).
+_XCD_LOCAL_BIT_LAYOUTS = [
+    pytest.param(2, 1024, 32, 8, id="b2-s1024-hq32-hkv8"),
+    pytest.param(3, 768, 32, 16, id="b3-s768-hq32-hkv16"),
+    pytest.param(2, 512, 48, 16, id="b2-s512-hq48-hkv16"),
+    pytest.param(2, 512, 48, 6, id="b2-s512-hq48-hkv6"),
+    pytest.param(1, 2048, 64, 8, id="b1-s2048-hq64-hkv8"),
+]
+
+
+def _xcd_local_bit_specs(dtype, batch, sq, hq, hkv):
+    """The persistent default body on bt_hkv_minor (the baseline order) and the same
+    spec on xcd_local, at the dispatch-resolved NP."""
+    base = _as_gfx942_spec(
+        _spec(
+            dtype,
+            128,
+            hq,
+            hkv,
+            True,
+            batch=batch,
+            sq=sq,
+            persist_decode="bt_hkv_minor",
+        )
+    )
+    return base, dataclasses.replace(base, persist_decode="xcd_local")
+
+
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize("batch,sq,hq,hkv", _XCD_LOCAL_BIT_LAYOUTS)
+def test_xcd_local_bit_layouts_are_legal(dtype, batch, sq, hq, hkv):
+    """Host check for the GPU test below: both specs build and pass the gate, the
+    xcd_local one on the default body at NP 304."""
+    base, xcd = _xcd_local_bit_specs(dtype, batch, sq, hq, hkv)
+    assert not xcd.qk_lookahead and xcd.num_persistent == 304
+    for spec in (base, xcd):
+        ok, why = supports_attention_dense(spec, arch="gfx942")
+        assert ok, why
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize("batch,sq,hq,hkv", _XCD_LOCAL_BIT_LAYOUTS)
+def test_xcd_local_is_bit_identical_to_bt_hkv_minor(dtype, batch, sq, hq, hkv):
+    """xcd_local only changes which CTA decodes which (qb, hq, bt) item, so on the
+    default body its output must equal bt_hkv_minor's bit for bit (0 ULP). K and V
+    sit between NaN guard rows and O between zero ones: neither decode may read
+    past K/V or write outside O."""
+    base, xcd = _xcd_local_bit_specs(dtype, batch, sq, hq, hkv)
+    scale = 1.0 / math.sqrt(128)
+    rng = np.random.default_rng(7)
+    q = operand(rng, (batch, sq, hq, 128), dtype)
+    k = _nan_guarded_operand(rng, (batch, sq, hkv, 128), dtype)
+    v = _nan_guarded_operand(rng, (batch, sq, hkv, 128), dtype)
+    outs = []
+    for spec in (base, xcd):
+        out = guarded((batch, sq, hq, 128), dtype, float("nan"), guard_fill=0.0)
+        run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+        assert guard_intact(out, 0.0), f"{spec.persist_decode} wrote outside O"
+        outs.append(out)
+    assert guard_intact(k, float("nan")) and guard_intact(v, float("nan"))
+    assert np.isfinite(values(outs[0])).all(), "bt_hkv_minor read a K/V guard row"
+    assert np.isfinite(
+        values(outs[1])
+    ).all(), "xcd_local left an item unwritten or read a K/V guard row"
+    max_abs = max_abs_error(values(outs[0]), values(outs[1]))
+    assert same_bits(host_values(outs[0]), host_values(outs[1])), (
+        f"{dtype} b{batch} S{sq} Hq{hq} Hkv{hkv}: xcd_local diverged from "
+        f"bt_hkv_minor (max_abs={max_abs:.3e})"
     )
 
 
@@ -2265,6 +2679,437 @@ def test_cfvst_kdb_vpf_pipeline_reuses_runtime_shape_binary():
         _DENSE_LAUNCHER_CACHE.pop(keys[0], None)
         if old_entry is not None:
             _DENSE_LAUNCHER_CACHE[keys[0]] = old_entry
+
+
+# --------------------------------------------------------------------------- #
+# QK lookahead (qk_lookahead) and the xcd_local persistent decode
+# --------------------------------------------------------------------------- #
+# (batch, S, Hkv): one query block (S 256), several with unmasked tiles, and
+# work counts below and far above the 304 persistent CTAs (many grid-stride
+# rounds). Hq 32: the measured layout.
+_QKLA_SHAPES = [
+    (1, 256, 8),
+    (1, 1024, 8),
+    (1, 2048, 16),
+    (2, 1536, 16),
+    (16, 1024, 8),
+    (16, 512, 16),
+]
+
+
+def _qkla_request(batch, sq, hkv, spec_id, skv=None, hq=32):
+    from dispatch.attention import AttentionRequest
+
+    return AttentionRequest(
+        batch=batch,
+        nhead_q=hq,
+        nhead_k=hkv,
+        seqlen_q=sq,
+        seqlen_k=sq if skv is None else skv,
+        hdim_q=128,
+        hdim_v=128,
+        arch="gfx942",
+        mask_type=1,
+        dtype="bf16",
+        spec_id=spec_id,
+    )
+
+
+# The QK-lookahead pipeline as a gfx942_dense knob pin: the flag, its prerequisites
+# and the xcd_local decode it runs on.
+_QKLA_KNOBS = dict(
+    qk_lookahead=True,
+    block_m=256,
+    lds_num_buffers=2,
+    v_reg_prefetch=True,
+    causal_diag_split=True,
+    lds_row_pad=0,
+    persist_decode="xcd_local",
+)
+
+
+def _qkla_spec(batch, sq, hkv, skv=None, hq=32):
+    """The QK-lookahead spec, through dispatch: ``_QKLA_KNOBS`` pinned on
+    ``gfx942_dense``."""
+    from dispatch.attention import tuning_spec_with_knobs
+
+    spec = tuning_spec_with_knobs(
+        _qkla_request(batch, sq, hkv, "gfx942_dense", skv, hq),
+        "gfx942_dense",
+        _QKLA_KNOBS,
+    ).kernel_spec
+    assert spec.qk_lookahead
+    return spec
+
+
+def _run_bf16(spec, batch, sq, hkv, *, skv=None, scale=None, seed=0, hq=32):
+    """Run ``spec`` on random bf16 inputs. The output starts as NaN, so a tile the
+    kernel never writes fails the comparison, between zero guard rows, which must
+    survive the launch (a store outside O, e.g. from the O-through-LDS epilogue)."""
+    skv = sq if skv is None else skv
+    rng = np.random.default_rng(seed)
+    q = operand(rng, (batch, sq, hq, 128), "bf16")
+    k = operand(rng, (batch, skv, hkv, 128), "bf16")
+    v = operand(rng, (batch, skv, hkv, 128), "bf16")
+    out = guarded((batch, sq, hq, 128), "bf16", float("nan"), guard_fill=0.0)
+    scale = 1.0 / math.sqrt(128) if scale is None else scale
+    run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+    assert guard_intact(out, 0.0), "the launch wrote outside the output"
+    return q, k, v, out, scale
+
+
+def _assert_close_to_sdpa(
+    spec, batch, sq, hkv, label, *, skv=None, scale=None, seed=0, hq=32
+):
+    """``spec`` against the float64 reference with the top-left causal mask (Skv
+    may differ from Sq)."""
+    skv = sq if skv is None else skv
+    q, k, v, out, scale = _run_bf16(
+        spec, batch, sq, hkv, skv=skv, scale=scale, seed=seed, hq=hq
+    )
+    assert_close(
+        out,
+        dense_reference(q, k, v, scale, causal=True)[0],
+        attention_tolerance("bf16"),
+        f"{label} b{batch} Sq{sq} Skv{skv} Hq{hq} Hkv{hkv} ({spec.kernel_name()})",
+    )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("batch,sq,hkv", _QKLA_SHAPES)
+def test_qk_lookahead_xcd_local_numeric_vs_fp32_sdpa(batch, sq, hkv):
+    """The QK-lookahead spec (on xcd_local, the only decode it runs on) against
+    fp32 SDPA."""
+    spec = _qkla_spec(batch, sq, hkv)
+    assert spec.persist_decode == "xcd_local"
+    _assert_close_to_sdpa(spec, batch, sq, hkv, "qk_lookahead/xcd_local")
+
+
+# Free knobs the qk_lookahead gate accepts and that change its IR.
+_QKLA_FREE_KNOBS = [
+    pytest.param({"use_exp2_fast": False}, id="plain_exp2"),
+    pytest.param({"pv_loop_order": "k_major"}, id="kmajor"),
+]
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("knobs", _QKLA_FREE_KNOBS)
+@pytest.mark.parametrize("batch,sq,hkv", [(1, 1024, 8), (16, 1024, 8)])
+def test_qk_lookahead_free_knobs_numeric_vs_fp32_sdpa(batch, sq, hkv, knobs):
+    """Every knob the qk_lookahead gate leaves free and that changes its IR is
+    checked against fp32 SDPA."""
+    spec = dataclasses.replace(_qkla_spec(batch, sq, hkv), **knobs)
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, f"gate no longer accepts a row it used to open: {why}"
+    _assert_close_to_sdpa(spec, batch, sq, hkv, f"qk_lookahead {knobs}")
+
+
+# qk_lookahead on persistent decodes other than xcd_local: the kernel accepts it on
+# each (dispatch offers only xcd_local), so the body is checked on them too. Hq 32,
+# Hkv 8, NP 304; B 2 (one round) and B 16 (2048 items: several grid-stride rounds,
+# ragged last round).
+_QKLA_OTHER_DECODES = ["qb_major", "hkv_major", "bt_hkv_minor"]
+_QKLA_OTHER_DECODE_SHAPES = [
+    pytest.param(2, 1024, id="b2-s1024"),
+    pytest.param(16, 1024, id="b16-s1024"),
+]
+
+
+def _qkla_on_decode(batch, sq, decode):
+    """The dispatch QK-lookahead spec with its decode replaced by ``decode`` (a
+    kernel the gate accepts but dispatch does not offer)."""
+    return dataclasses.replace(_qkla_spec(batch, sq, 8), persist_decode=decode)
+
+
+@pytest.mark.parametrize("batch,sq", _QKLA_OTHER_DECODE_SHAPES)
+@pytest.mark.parametrize("decode", _QKLA_OTHER_DECODES)
+def test_qk_lookahead_other_decode_specs_are_legal(decode, batch, sq):
+    """Host check for the GPU test below: the spec keeps qk_lookahead on the
+    persistent grid at NP 304 on ``decode``, and the gate accepts it."""
+    spec = _qkla_on_decode(batch, sq, decode)
+    assert spec.qk_lookahead and spec.persistent and spec.num_persistent == 304
+    assert spec.resolved_persist_decode == decode
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("batch,sq", _QKLA_OTHER_DECODE_SHAPES)
+@pytest.mark.parametrize("decode", _QKLA_OTHER_DECODES)
+def test_qk_lookahead_other_decode_numeric_vs_fp32_sdpa(decode, batch, sq):
+    """qk_lookahead on ``decode`` against fp32 SDPA, at the tolerance of the
+    xcd_local rows."""
+    spec = _qkla_on_decode(batch, sq, decode)
+    _assert_close_to_sdpa(spec, batch, sq, 8, f"qk_lookahead/{decode}")
+
+
+def test_qk_lookahead_shapes_cover_multiple_grid_stride_rounds():
+    """Anti-vacuity: at least one numeric shape gives each of the 304 CTAs more
+    than two work items with a ragged last round, so the hand-off between items
+    on one CTA runs."""
+    np_ = 304
+    works = [-(-sq // 256) * 32 * batch for batch, sq, _ in _QKLA_SHAPES]
+    assert any(w > 2 * np_ and w % np_ for w in works), works
+
+
+# (Sq, Skv) with Skv != Sq, top-left causal. Skv 64 and 192 give an odd number of
+# K tiles, so the last tile lands in the other K/V slot.
+_QKLA_CROSS_LENGTHS = [(256, 64), (256, 192), (512, 192), (512, 1024), (1024, 512)]
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("sq,skv", _QKLA_CROSS_LENGTHS)
+def test_qk_lookahead_cross_length_numeric_vs_fp32_sdpa(sq, skv):
+    spec = _qkla_spec(4, sq, 8, skv)
+    assert spec.seqlen_q == sq and spec.seqlen_kv == skv
+    _assert_close_to_sdpa(spec, 4, sq, 8, "qk_lookahead cross-length", skv=skv)
+
+
+def _nan_guarded_operand(rng, shape, dtype):
+    """Standard normals stored as ``dtype`` in a :func:`guarded` array whose guard
+    rows (a whole batch before and after it) hold NaN, so the last batch ends where
+    the trailing NaN guard starts: a read past the tensor poisons the output."""
+    from rocke.numeric import storage
+
+    array = guarded(shape, dtype, 0.0, guard_fill=float("nan"))
+    buffer = array.read()
+    lead = (buffer.shape[0] - shape[0]) // 2
+    buffer[lead : lead + shape[0]] = storage.encode(
+        rng.standard_normal(tuple(shape)), dtype
+    )
+    array.write(buffer)
+    return array
+
+
+# (Sq, Skv) for the NaN-guarded K/V tail: one K tile (Skv 64: K(j+1) and K(j+2)
+# both clamp to it) and three (Skv 192: the last two steps clamp K(j+2)), on one
+# and two query blocks.
+_QKLA_KV_TAIL_LENGTHS = [
+    pytest.param(256, 64, id="sq256-skv64"),
+    pytest.param(256, 192, id="sq256-skv192"),
+    pytest.param(512, 192, id="sq512-skv192"),
+]
+
+
+@pytest.mark.parametrize("sq,skv", _QKLA_KV_TAIL_LENGTHS)
+def test_qk_lookahead_kv_tail_specs_are_legal(sq, skv):
+    """Host check for the GPU test below: the qk_lookahead spec at each length is
+    the xcd_local pipeline the gate accepts."""
+    spec = _qkla_spec(3, sq, 8, skv)
+    assert spec.persist_decode == "xcd_local" and spec.seqlen_kv == skv
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("sq,skv", _QKLA_KV_TAIL_LENGTHS)
+def test_qk_lookahead_reads_no_kv_past_the_tensors(sq, skv):
+    """K and V sit between NaN guard rows, the last batch's rows ending at the
+    trailing guard. The clamped K lookahead (the K(j+2) DMA of the last tiles) and
+    the swizzled K / V^T addressing must read only the tensors: the output stays
+    finite and within the bf16 tolerance of the float64 reference, and the guards
+    are unchanged."""
+    # No qk_lookahead on-vs-off bit comparison: the lookahead body keeps per-half
+    # row sums and adds the halves once after the KV loop (the default body adds
+    # them every tile), so its rounding differs and bit equality does not apply.
+    batch, hq, hkv = 3, 32, 8
+    spec = _qkla_spec(batch, sq, hkv, skv)
+    rng = np.random.default_rng(11)
+    q = operand(rng, (batch, sq, hq, 128), "bf16")
+    k = _nan_guarded_operand(rng, (batch, skv, hkv, 128), "bf16")
+    v = _nan_guarded_operand(rng, (batch, skv, hkv, 128), "bf16")
+    out = guarded((batch, sq, hq, 128), "bf16", float("nan"), guard_fill=0.0)
+    scale = 1.0 / math.sqrt(128)
+    run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+    assert guard_intact(out, 0.0), "the launch wrote outside the output"
+    assert guard_intact(k, float("nan")) and guard_intact(v, float("nan"))
+    assert np.isfinite(values(out)).all(), "a K/V guard row reached the output"
+    assert_close(
+        out,
+        dense_reference(q, k, v, scale, causal=True)[0],
+        attention_tolerance("bf16"),
+        f"qk_lookahead K/V tail b{batch} Sq{sq} Skv{skv} ({spec.kernel_name()})",
+    )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("scale", [0.5, 1.0])
+def test_qk_lookahead_non_default_scale(scale):
+    """Softmax scales well above 1/sqrt(D), at the bound
+    test_dense_non_default_scale uses."""
+    spec = _qkla_spec(16, 1024, 8)
+    _assert_close_to_sdpa(spec, 16, 1024, 8, f"qk_lookahead scale={scale}", scale=scale)
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+def test_qk_lookahead_reuses_runtime_shape_binary():
+    """One qk_lookahead launcher serves different B/S/Hkv with distinct inputs."""
+    from kernels.common.attention_dense_spec import attention_dense_cache_key
+    from kernels.gfx942.attention_dense import _DENSE_LAUNCHER_CACHE
+
+    # (batch, S, Hq, Hkv): the head counts change between launches too.
+    shape_rows = [
+        (1, 512, 32, 8),
+        (2, 1024, 32, 16),
+        (2, 1024, 8, 1),
+        (1, 768, 64, 4),
+    ]
+    specs = [_qkla_spec(batch, sq, hkv, hq=hq) for batch, sq, hq, hkv in shape_rows]
+    assert all(s.runtime_shape for s in specs)
+    keys = [attention_dense_cache_key(s, arch="gfx942") for s in specs]
+    assert len(set(keys)) == 1, "same runtime-shape kernel must have one cache key"
+    old_entry = _DENSE_LAUNCHER_CACHE.pop(keys[0], None)
+    try:
+        launchers = []
+        for i, (spec, (batch, sq, hq, hkv)) in enumerate(zip(specs, shape_rows)):
+            _assert_close_to_sdpa(
+                spec, batch, sq, hkv, "qk_lookahead reuse", seed=61 + i, hq=hq
+            )
+            launchers.append(_launcher_for(spec))
+        assert launchers[0] is not None
+        assert all(
+            lau is launchers[0] for lau in launchers
+        ), "qk_lookahead recompiled across shapes"
+    finally:
+        _DENSE_LAUNCHER_CACHE.pop(keys[0], None)
+        if old_entry is not None:
+            _DENSE_LAUNCHER_CACHE[keys[0]] = old_entry
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("batch,sq,hkv", [(1, 2048, 8), (16, 1024, 16)])
+def test_xcd_local_default_body_numeric_vs_fp32_sdpa(batch, sq, hkv):
+    """xcd_local is a plain persist_decode value, so it also runs the default
+    body (no qk_lookahead)."""
+    spec = dataclasses.replace(
+        _spec("bf16", 128, 32, hkv, True, batch=batch, sq=sq),
+        persist_decode="xcd_local",
+    )
+    assert not spec.qk_lookahead and spec.num_persistent == 304
+    _assert_close_to_sdpa(spec, batch, sq, hkv, "xcd_local/default body")
+
+
+# (batch, S, Hq, Hkv) beyond Hq 32. xcd_local gives each of the 8 XCDs Hq / 8 Q
+# heads, so these cover a GQA ratio below, equal to and above Hq / 8 (a kv head
+# spread over several XCDs), MQA, Hq 64 and an odd query-block count (S 768).
+_QKLA_HEAD_LAYOUTS = [
+    (1, 1024, 8, 8),
+    (2, 1024, 8, 1),
+    (4, 1536, 16, 4),
+    (1, 768, 64, 8),
+    (16, 512, 64, 4),
+]
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("batch,sq,hq,hkv", _QKLA_HEAD_LAYOUTS)
+def test_qk_lookahead_head_layouts_numeric_vs_fp32_sdpa(batch, sq, hq, hkv):
+    spec = _qkla_spec(batch, sq, hkv, hq=hq)
+    assert spec.persist_decode == "xcd_local" and spec.runtime_shape
+    _assert_close_to_sdpa(spec, batch, sq, hkv, "qk_lookahead/head layout", hq=hq)
+
+
+# (batch, S, Hq, Hkv) one xcd_local binary serves, straddling the 304 CTAs the
+# way the other decodes' sets do. W = NQB * Hq * B:
+#   W=40   < NP, NQB 1, GQA 5 (a non-power-of-2 magic), 5 heads per XCD
+#   W=320  in (NP, 2*NP)
+#   W=384  MHA
+#   W=608  == 2*NP, odd B, GQA 4 above Hq / 8 = 2
+#   W=1536 > 2*NP, W % NP = 16, Hq 64
+#   W=24   odd NQB 3, MQA, one head per XCD
+_XCD_LOCAL_CONFIGS = (
+    (1, 256, 40, 8),
+    (2, 1024, 40, 8),
+    (2, 1536, 32, 32),
+    (19, 512, 16, 4),
+    (3, 2048, 64, 8),
+    (1, 768, 8, 1),
+)
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,window",
+    [pytest.param("fp16", 0, id="fp16"), pytest.param("bf16", 1024, id="swa1024")],
+)
+def test_xcd_local_one_persistent_binary_serves_every_head_layout(dtype, window):
+    """The one-binary check the other persistent decodes run, on xcd_local: one
+    binary, runtime B / S / Hq / Hkv, every layout against fp32 SDPA."""
+    test_one_persistent_binary_serves_every_shape_and_head_config(
+        dtype, "xcd_local", False, window, _XCD_LOCAL_CONFIGS
+    )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,causal", [("bf16", True), ("fp16", True), ("bf16", False)]
+)
+def test_dispatched_packed_single_sequence(dtype, causal):
+    """One packed sequence (``layout='ragged'``, ``batch=1``) dispatches to the dense
+    kernel, writes the bits the contiguous layout writes, and matches fp32 SDPA.
+
+    The packed tensors are ``[S, H, D]`` with an int32 ``[0, S]`` ``cu_seqlens``
+    pair; the binding views them as the one ``[1, S, H, D]`` row, so ``out`` is
+    written in place and equals the contiguous launch's.
+    """
+    from dispatch.attention import AttentionRequest, dispatch_attention
+
+    sq, hq, hkv, d = 2048, 32, 8, 128
+
+    def request(layout):
+        return AttentionRequest(
+            batch=1,
+            nhead_q=hq,
+            nhead_k=hkv,
+            seqlen_q=sq,
+            seqlen_k=sq,
+            hdim_q=d,
+            hdim_v=d,
+            arch="gfx942",
+            mask_type=1 if causal else 0,
+            dtype=dtype,
+            layout=layout,
+        )
+
+    packed = dispatch_attention(request("ragged"))
+    contiguous = dispatch_attention(request("dense"))
+    assert packed.candidate.name == contiguous.candidate.name
+    assert packed.spec.path == "dense"
+
+    rng = np.random.default_rng(7)
+    scale = 1.0 / math.sqrt(d)
+    q = operand(rng, (sq, hq, d), dtype)
+    k = operand(rng, (sq, hkv, d), dtype)
+    v = operand(rng, (sq, hkv, d), dtype)
+    cu = DeviceArray(np.array([0, sq], dtype=np.int32), "int32")
+
+    def rows(array):
+        return array.view((1, *array.shape))
+
+    out = filled((sq, hq, d), dtype)
+    packed.bind_torch(
+        {"q": q, "k": k, "v": v, "out": out, "cu_seqlens_q": cu, "cu_seqlens_k": cu},
+        scale=scale,
+    ).launch()
+    out_rows = filled((1, sq, hq, d), dtype)
+    contiguous.bind_torch(
+        {"q": rows(q), "k": rows(k), "v": rows(v), "out": out_rows}, scale=scale
+    ).launch()
+
+    assert same_bits(host_values(out), host_values(out_rows)[0])
+    ref = dense_reference(rows(q), rows(k), rows(v), scale, causal=causal)[0]
+    assert_close(out, ref[0], attention_tolerance(dtype))
 
 
 if __name__ == "__main__":

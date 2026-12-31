@@ -5,6 +5,60 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 
 ## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
 
+### Resolved Issues
+* [BatchNorm] Fixed `miopenStatusUnknownError` from BatchNorm kernels that failed to compile at
+  runtime when the host C++ standard library could not be parsed by the device compiler.
+  Runtime-compiled kernels no longer include the host STL headers.
+* [Conv] The NHWC Winograd solvers (`TransposedConv*Wino*`) now report the same `IsDynamic()` as
+  the solver they wrap. They were skipped in the default `DYNAMIC_HYBRID` Find and in immediate
+  mode when a problem was missing from the find-db (for example deterministic convolutions), which
+  selected a 2-3 times slower GEMM or implicit-GEMM solver.
+* [Pooling][BatchNorm] Fixed wrong results on gfx12 from 2D pooling (forward and backward) and
+  BatchNorm forward inference when a launch exceeds the device's Y or Z workgroup limit (65536 on
+  gfx120X, 65535 on gfx125X; [#15001](https://github.com/ROCm/rocm-libraries/issues/15001)).
+* [DB] Fixed a SQLite kernel-cache shutdown use-after-free and network-filesystem detection
+  for missing relative cache and database paths.
+* [Numerics] Fixed missing CheckNumerics statistics and incorrect minimum and maximum values
+  for same-sign, zero, infinity, and BF16 subnormal inputs. Limited GPU blocks per compute
+  unit to reduce contention when collecting statistics. Empty tensors now skip allocation
+  and GPU launch, and large element counts are no longer narrowed to `int`.
+* [Pooling] Fixed 2D, ND, and naive pooling rejecting or misindexing some large tensors at kernel
+  launch. Configurations whose launch exceeds HIP's 32-bit global work-size limit or 32-bit kernel
+  indexing bounds are now skipped during solver selection and tuning so a legal configuration can
+  be used when available.
+* [Reduce] `miopenReduceTensor` now accepts unaligned device workspace slices, and
+  `miopenGetReductionWorkspaceSize` includes 63 bytes of alignment slack. Query the workspace size
+  before execution rather than reusing cached pre-change values.
+* [RNN] Fixed padded ReLU, tanh, and GRU forward and backward-data execution staging unused
+  cell-state buffers outside the workspace reserved for layout conversion.
+* [Conv] Fixed `ConvHipDirectFwdFused` returning wrong values for a grouped convolution: its kernel
+  ignored the group count. The solver is no longer applicable to grouped problems.
+* [Convolution, Pooling] Fixed incorrect results for transposed Winograd convolution and backward pooling with padded channels-last strides.
+  Explicit compilation prepares the fallback for padded Winograd before first use, and Find 2.0 saves it when attaching binaries.
+
+### Added
+* [DB] Added warnings for user kernel caches and find/performance databases on network filesystems.
+* [RNN] Added BF16 support for ReLU, tanh, LSTM, and GRU using `miopenRNNdefault` on the rocBLAS
+  backend across both legacy and sequence-descriptor APIs (inference, training forward, backward
+  data, and backward weights), along with `rnnbfp16` and `rnn_seqbfp16` MIOpenDriver commands.
+  Also enabled BF16 for 1D-3D `miopenOpTensor` and `miopenReduceTensor` (both with FP32 compute
+  and `MIOPEN_USE_RNE_BFLOAT16` output rounding).
+* [Tensor] Added the beta API `miopenGetTensorCastType`. A convolution on a tensor with a cast type
+  fails with `miopenStatusUnsupportedOp` when hipDNN forwarding is on.
+* [DB] Added validated gfx1150 find-db and perf-db files (`gfx115010`), so gfx1150 uses tuned
+  solver selection and performance configs instead of untuned defaults.
+* [Conv] Enabled Composable Kernel (CK) grouped convolution on gfx1170 and gfx1171 (`gfx117X`) when built with CK support for the target GPU.
+* [GPU Support] Added initial MIOpen support for `gfx1251`, including legacy Composable Kernel
+  tensor reduction and the grouped-convolution plugin. The bundled hipconv solver remains
+  unsupported on `gfx1251`.
+
+### Changed
+* [Conv][Numerics] Migrated `ConvDepthwiseFwd3D` and CheckNumerics from legacy HIP BF16 types to `__hip_bfloat16`, without requiring disk HIP headers during HIPRTC compilation.
+* MIOpen contributors now add individual changelog fragments for user-facing changes. A weekly bot PR consolidates them into the unreleased changelog, reducing conflicts between concurrent PRs.
+* [hipDNN] hipDNN forwarding now runs grouped, depthwise and transposed convolution. The fused
+  `miopenConvolutionBiasActivationForward` still fails for transposed convolution.
+* [Conv] With hipDNN forwarding enabled, convolutions with `MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC` set now run on a deterministic hipDNN engine instead of being declined; calls still fail with `miopenStatusUnsupportedOp` when no deterministic engine can serve the problem.
+
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues
@@ -31,6 +85,11 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   Find for each problem measures again, and the user waits for it. Deterministic immediate mode no
   longer reads the shipped find-db times. Those times can come from split-K > 1 kernels, so they
   do not apply to deterministic mode.
+* [Conv] Added a `DET` suffix to the text perf-db key when the deterministic attribute is set, so
+  deterministic tuning no longer overwrites default-mode user perf-db records. Default-mode keys
+  and the SQLite perf-db schema do not change. Untuned deterministic runs no longer load shipped
+  system or default-mode user perf-db configs and fall back to the perf-config picker or solver
+  default until tuned in deterministic mode.
 * [Conv] Fixed the 3D grouped backward-weights CK xdlops convolution solver skipping
   `valid_kernels[0]` during exhaustive tuning: the populate branch fell through instead of emitting
   the seeded first config, so GenericSearch began enumeration at `valid_kernels[1]` and the first
@@ -103,6 +162,10 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   workspace `miopenFindSolutions` allocates when no workspace is preallocated, so it can now
   return GEMM solutions for dilated problems. When free memory cannot be read, no dilated GEMM
   workspace is reported.
+* [BatchNorm] Fixed spatial `miopenBatchNormBackwardActivation` with an activation other than
+  PASTHRU, RELU, CLIPPEDRELU or CLAMP, which ran the per-activation kernel, wrote `dscale` and
+  `dbias` past their per-channel buffers, ignored the activation and returned success. It now
+  returns `miopenStatusNotImplemented`.
 * [Conv] Fixed the default kernel pick on gfx950 for FP16 and BF16 3D forward convolutions with
   input depth of at least 3 and input width of at least 256 (for example Wan VAE layers). A
   hard-coded rule in `ConvHipImplicitGemm3DGroupFwdXdlops` returned one fixed CK instance for
