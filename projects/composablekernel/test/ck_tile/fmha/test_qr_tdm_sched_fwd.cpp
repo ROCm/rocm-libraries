@@ -2296,8 +2296,10 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     const auto expected               = reference::Compute(reference_sequences);
     const std::size_t actual_key_tile = ParseSelectedKeyTileSize(selected_kernel);
     ASSERT_GT(actual_key_tile, 0u) << selected_kernel;
-    // (qr_tdm_sched's key tile; qr_tdm_pingpong chooses the key tile separately)
-    if(ran_sched && c.pointers != SequencePointers::AboveCuGrid)
+    // (qr_tdm_sched's key tile; qr_tdm_pingpong chooses the key tile separately. A grid sized
+    // above this device's CUs may lie within 256.)
+    if(ran_sched && c.pointers != SequencePointers::AboveCuGrid &&
+       c.pointers != SequencePointers::BatchAboveCuGrid)
     {
         EXPECT_EQ(ParseSelectedKeyTileSize(ExpectedSchedKernel(c,
                                                                lse,
