@@ -62,7 +62,9 @@ extern "C" {
 *  \retval rocsparse_status_invalid_size the size of \p x does not match the number of columns of
 *          \f$op(A)\f$, or the size of \p y does not match the number of rows of \f$op(A)\f$.
 *  \retval rocsparse_status_invalid_value the \p stage value is invalid.
+*          It is also returned if the algorithm set in \p descr does not support the format of \p mat.
 *  \retval rocsparse_status_invalid_pointer \p mat, \p x, \p y, \p descr, or \p buffer_size_in_bytes pointer is invalid.
+*  \retval rocsparse_status_not_implemented the combination of the compute type set in \p descr and the data and index types of \p mat, \p x, and \p y is currently not supported.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_v2_spmv_buffer_size(rocsparse_handle            handle,
@@ -228,8 +230,10 @@ rocsparse_status rocsparse_v2_spmv_buffer_size(rocsparse_handle            handl
 *               rows of \f$op(A)\f$, or \p buffer_size_in_bytes is zero and \p buffer is not null.
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p mat, \p x, \p beta, \p y, or
 *               \p buffer pointer is invalid.
-*  \retval      rocsparse_status_invalid_value the value of \p stage is invalid.
-*  \retval      rocsparse_status_not_implemented if \p alg is not supported or if the mixed precision configuration is not supported.
+*  \retval      rocsparse_status_invalid_value the \p stage value is invalid, or the algorithm
+*               set in \p descr does not support the format of \p mat.
+*  \retval      rocsparse_status_not_implemented the combination of the compute type set in \p descr
+*               and the data and index types of \p mat, \p x, and \p y is currently not supported.
 *
 *  \par Example
 *  \snippet example_rocsparse_v2_spmv.cpp doc example

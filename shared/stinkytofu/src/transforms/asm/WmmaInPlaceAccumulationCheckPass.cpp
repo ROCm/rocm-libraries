@@ -75,18 +75,6 @@ int issueCycles(const StinkyInstruction& inst) {
     return inst.issueCycles;
 }
 
-// The raw .s parser keeps an unindexed special register such as exec_lo as its name.
-bool writesExec(const StinkyInstruction& inst) {
-    if (inst.is(InstFlag::IF_ImplicitWriteEXEC)) return true;
-    for (const StinkyRegister& d : inst.getDestRegs()) {
-        if (d.dataType == StinkyRegister::Type::Register && isExecRegType(d.reg.type)) return true;
-        if (d.dataType == StinkyRegister::Type::LiteralString &&
-            isExecRegType(stringToRegType(d.literalValue)))
-            return true;
-    }
-    return false;
-}
-
 // An EXEC write that leaves every lane on: s_mov_b32/b64 exec, -1.
 bool setsAllLanes(const StinkyInstruction& inst) {
     const auto op = inst.getUnifiedOpcode();

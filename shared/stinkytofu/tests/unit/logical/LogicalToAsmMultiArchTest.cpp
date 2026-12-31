@@ -1871,6 +1871,42 @@ TEST(LogicalToAsmComprehensiveDeathTest, MfmaNegAccRejected) {
                  "negAcc needs a WMMA with an f16, bf16 or f32 accumulator");
 }
 
+/**
+ * The MX lowering makes the same check: negAcc lowers with an f32 accumulator
+ * and is refused with an integer one.
+ */
+TEST(LogicalToAsmComprehensiveDeathTest, MxMfmaNegAcc) {
+    auto lower = [](const std::string& accType) {
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 0};
+        pm.setGemmTileConfig(config);
+
+        LogicalInstruction* inst =
+            MXMFMA("f8f6f4", accType, "e8", "e8", 16, 16, 128, 1, vgpr(0, 8), vgpr(8, 8),
+                   vgpr(16, 8), vgpr(0, 8), vgpr(24, 2), vgpr(26, 2));
+        inst->asMXMFMA()->negAcc = true;
+        bb->appendIR(static_cast<IRBase*>(inst));
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.run(func);
+
+        std::array<uint8_t, 3> negLo{};
+        for (IRBase& ir : *bb)
+            if (auto* asmInst = dyn_cast<StinkyInstruction>(&ir))
+                if (const auto* mod = asmInst->getModifier<MFMAModifiers>())
+                    negLo = mod->negBits.negLo;
+        return negLo;
+    };
+
+    EXPECT_EQ(lower("f32"), (std::array<uint8_t, 3>{0, 0, 1}));
+    EXPECT_DEATH(lower("i32"), "negAcc needs a WMMA with an f16, bf16 or f32 accumulator");
+}
+
 #ifdef STINKYTOFU_ARCH_GFX1251
 /**
  * gfx1251 lowers an f64 MFMA to v_wmma_f64_16x16x4_f64, and SetMatrixReusePass
