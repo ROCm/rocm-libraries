@@ -467,6 +467,13 @@ namespace rocalution
     {
         this->Clear();
 
+        // Even a matrix without stored entries needs the full dense allocation.
+        const int64_t size = dense_size(mat.GetM(), mat.GetN());
+        if(size < 0)
+        {
+            return false;
+        }
+
         // Empty matrix
         if(mat.GetNnz() == 0)
         {
@@ -487,8 +494,6 @@ namespace rocalution
         const HIPAcceleratorMatrixCSR<ValueType>* cast_mat_csr;
         if((cast_mat_csr = dynamic_cast<const HIPAcceleratorMatrixCSR<ValueType>*>(&mat)) != NULL)
         {
-            this->Clear();
-
             if(csr_to_dense_hip(&this->local_backend_,
                                 cast_mat_csr->nrow_,
                                 cast_mat_csr->ncol_,
@@ -499,7 +504,7 @@ namespace rocalution
             {
                 this->nrow_ = cast_mat_csr->nrow_;
                 this->ncol_ = cast_mat_csr->ncol_;
-                this->nnz_  = this->nrow_ * this->ncol_;
+                this->nnz_  = size;
 
                 return true;
             }

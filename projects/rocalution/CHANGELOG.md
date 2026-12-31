@@ -5,6 +5,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ## (Unreleased) rocALUTION 4.2.0
 
 ### Resolved issues
+* Fixed an overflow in `LocalMatrix::ConvertToDENSE()` and `LocalMatrix::ConvertTo(DENSE)` that could cause a crash or an out-of-bounds write. If the number of rows times the number of columns exceeds `INT_MAX`, conversion now falls back to CSR, even for matrices without stored entries. The same limit applies to each local interior matrix in the corresponding `GlobalMatrix` functions.
 * The `LU` direct solver now reports a fatal error during `Build()` on a zero pivot instead of returning an invalid solution. LU still runs without pivoting.
 * Fixed `ReadFileCSR()` computing the row offset count in 32-bit arithmetic for files written before rocALUTION 3.0. `ReadFileCSR()` and `WriteFileCSR()` now reject matrices with `INT_MAX` or more rows, even for empty matrices and newer file versions.
 * Fixed `ReadFileCSR()` expecting 64-bit row offsets in files with exactly `INT_MAX` nonzeros. `WriteFileCSR()` stores 32-bit offsets at this boundary.

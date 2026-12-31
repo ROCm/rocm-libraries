@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,6 +24,9 @@
 #ifndef ROCALUTION_MATRIX_FORMATS_IND_HPP_
 #define ROCALUTION_MATRIX_FORMATS_IND_HPP_
 
+#include <cstdint>
+#include <limits>
+
 // Matrix indexing
 
 // DENSE indexing
@@ -33,6 +36,23 @@
 // DENSE_IND_BASE == 0 - column-major
 // DENSE_IND_BASE == 1 - row-major
 #define DENSE_IND_BASE (DENSE_IND(2, 2, 10, 0) == 22 ? 0 : 1)
+
+namespace rocalution
+{
+    // Both backends use int dimensions and DENSE_IND offsets. Check the dimensions
+    // before multiplying and return -1 to distinguish an invalid size from zero.
+    inline int64_t dense_size(int64_t nrow, int64_t ncol)
+    {
+        constexpr int64_t limit = std::numeric_limits<int>::max();
+        if(nrow < 0 || ncol < 0 || nrow > limit || ncol > limit)
+        {
+            return -1;
+        }
+
+        const int64_t size = nrow * ncol;
+        return (size > limit) ? -1 : size;
+    }
+} // namespace rocalution
 
 // ELL indexing
 #define ELL_IND_ROW(row, el, nrow, max_row) (el) * (nrow) + (row)

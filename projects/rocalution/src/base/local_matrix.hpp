@@ -1010,7 +1010,11 @@ namespace rocalution
         /** \brief Convert the matrix to HYB structure */
         ROCALUTION_EXPORT
         void ConvertToHYB(void);
-        /** \brief Convert the matrix to DENSE structure */
+        /** \brief Convert the matrix to DENSE structure
+      * \details
+      * A matrix with more than \c INT_MAX dense entries falls back to CSR,
+      * even if it has no stored entries.
+      */
         ROCALUTION_EXPORT
         void ConvertToDENSE(void);
         /** \brief Convert the matrix to specified matrix ID format
@@ -1018,7 +1022,7 @@ namespace rocalution
       * \p blockdim is the block dimension for BCSR. For a matrix that is not BCSR yet, it
       * must be greater than 1. A BCSR matrix keeps its block dimension for a \p blockdim
       * of 1 or less. A matrix whose sizes are not a multiple of the block dimension falls
-      * back to CSR.
+      * back to CSR. For DENSE, the same size limit applies as for ConvertToDENSE().
       */
         ROCALUTION_EXPORT
         void ConvertTo(unsigned int matrix_format, int blockdim = 1);

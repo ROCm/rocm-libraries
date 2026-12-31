@@ -28,6 +28,8 @@
 #include "base/matrix_formats_ind.hpp"
 #include "utils/allocate_free.hpp"
 
+#include <limits>
+
 using namespace rocalution_unit;
 
 namespace
@@ -264,6 +266,40 @@ namespace
         }
         return A;
     }
+}
+
+// Check the inclusive limit without allocating the corresponding dense array.
+TEST(host_conversion, dense_size_is_limited_by_the_index_type)
+{
+    const int64_t limit = std::numeric_limits<int>::max();
+    EXPECT_EQ(rocalution::dense_size(1, limit), limit);
+    EXPECT_EQ(rocalution::dense_size(2, limit / 2 + 1), -1);
+    EXPECT_EQ(rocalution::dense_size(limit, limit), -1);
+    EXPECT_EQ(rocalution::dense_size(0, limit), 0);
+    EXPECT_EQ(rocalution::dense_size(-1, 0), -1);
+    EXPECT_EQ(rocalution::dense_size(0, -1), -1);
+
+    // Narrowing either dimension first would turn it into zero. Their product
+    // would overflow even int64_t if computed before the dimension checks.
+    const int64_t wide = int64_t{1} << 32;
+    EXPECT_EQ(rocalution::dense_size(wide, 0), -1);
+    EXPECT_EQ(rocalution::dense_size(0, wide), -1);
+    EXPECT_EQ(rocalution::dense_size(wide, wide), -1);
+}
+
+TYPED_TEST(host_conversion, csr_to_dense_rejects_an_oversized_result_before_allocation)
+{
+    using T = typename TypeParam::value_type;
+
+    Csr<T> A(2, std::numeric_limits<int>::max() / 2 + 1);
+    A.add(0, 1);
+    A.end_row();
+    A.end_row();
+
+    rocalution::MatrixDENSE<T> dst{};
+    EXPECT_FALSE(rocalution::csr_to_dense(
+        descriptor().OpenMP_threads, A.nnz(), A.n, A.m, csr_view(A), &dst));
+    EXPECT_EQ(dst.val, nullptr);
 }
 
 TEST(host_conversion, mcsr_requires_a_square_matrix)
