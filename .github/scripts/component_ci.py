@@ -144,6 +144,7 @@ COMPONENTS = {
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels.py",
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels/**",
         "projects/hipblaslt/tensilelite/tensilelite/LibraryIO.py",
+        "projects/hipblaslt/tensilelite/tensilelite/WmmaHighPrecisionVariants.py",
         "projects/hipblaslt/tensilelite/tensilelite/resources.py",
         "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
         # matrixInstructionMnemonic() spells the mnemonic the matrix-instruction

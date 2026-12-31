@@ -213,6 +213,7 @@ namespace TensileLite
                 iot::mapRequired(io, "workGroupMappingXCCGroup", s.workGroupMappingXCCGroup);
 
                 iot::mapRequired(io, "globalSplitUCoalesced", s.globalSplitUCoalesced);
+                iot::mapOptional(io, "wmmaHighPrecisionVariant", s.wmmaHighPrecisionVariant);
                 iot::mapRequired(io,
                                  "globalSplitUWorkGroupMappingRoundRobin",
                                  s.globalSplitUWorkGroupMappingRoundRobin);
