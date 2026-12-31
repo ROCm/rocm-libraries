@@ -83,6 +83,17 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]
         - PrefetchAcrossPersistent: [1]
       BenchmarkFinalParameters: *dp_one_wave_problems
+    # PrefetchGL2: every tile sets up its cooperative prefetch addresses after its first tensor load.
+    - BenchmarkCommonParameters: *dp_defaults
+      ForkParameters:
+        - ClusterDim: [[2, 2]]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGL2: [1, 2]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [96, 96, 3, 0]
+          - Exact: [96, 96, 3, 64]
+          - Exact: [1056, 320, 3, 1056]
   # DP remap needs the two-byte final D shift and has no GSULog2BpeD register.
   - - {<<: *dp_problem, DestDataType: b}
     - BenchmarkCommonParameters: *dp_defaults

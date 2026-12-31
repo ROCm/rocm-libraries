@@ -151,6 +151,11 @@ class LayerNormOverride(OpOverride):
             self.note_native(key, reason)
             return _native()
 
+        reason = self._grad_stop(input, weight, bias)
+        if reason:
+            self.note_native(key, reason)
+            return _native()
+
         e = float(eps) if eps is not None else 1e-5
         weightless = weight is None
         biasless = bias is None
@@ -195,6 +200,7 @@ class LayerNormOverride(OpOverride):
                     e,
                 ),
                 f"{list(input.shape)} ns={list(ns)} {dtype}",
+                input.device,
             )
             self._execute(
                 entry,
@@ -207,7 +213,10 @@ class LayerNormOverride(OpOverride):
                 input.device,
             )
             self.note_aot(
-                key, weightless=1 if weightless else 0, biasless=1 if biasless else 0
+                key,
+                entry["engine"],
+                weightless=1 if weightless else 0,
+                biasless=1 if biasless else 0,
             )
             return y
         except NotApplicable as na:

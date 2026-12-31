@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -24,18 +25,65 @@ namespace detail
 // Shared argument structs — single definition used by both host and device (HipRTC).
 #include <GpuRefPointwiseArgs.h> // NOLINT(misc-include-cleaner)
 
+// The kernel defines from graph data types, for a unary, a binary and a ternary kernel.
+inline std::vector<std::string>
+    buildDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                 unsigned int localSize)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    defines.emplace_back(typeDefine("INPUT_TYPE", inputType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    return defines;
+}
+
+inline std::vector<std::string>
+    buildDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                 unsigned int localSize)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    defines.emplace_back(typeDefine("INPUT0_TYPE", input0Type));
+    defines.emplace_back(typeDefine("INPUT1_TYPE", input1Type));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    return defines;
+}
+
+inline std::vector<std::string>
+    buildTernaryDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                        hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+                        hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+                        hipdnn_flatbuffers_sdk::data_objects::DataType maskType,
+                        unsigned int localSize)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    defines.emplace_back(typeDefine("INPUT0_TYPE", input0Type));
+    defines.emplace_back(typeDefine("INPUT1_TYPE", input1Type));
+    defines.emplace_back(typeDefine("MASK_TYPE", maskType));
+    // Required by GpuRefTypes.h; selection does not compute.
+    defines.emplace_back("-DCOMPUTE_TYPE=float");
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    return defines;
+}
+
 template <typename OutputDataType,
           typename InputDataType,
           typename ComputeDataType,
           unsigned int localSize>
 inline std::vector<std::string> buildDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<InputDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
+    return buildDefines(nativeTypeToDataType<OutputDataType>(),
+                        nativeTypeToDataType<InputDataType>(),
+                        nativeTypeToDataType<ComputeDataType>(),
+                        localSize);
 }
 
 template <typename OutputDataType,
@@ -45,13 +93,11 @@ template <typename OutputDataType,
           unsigned int localSize>
 inline std::vector<std::string> buildDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT0_TYPE=") + HipRtcTypeName<Input0DataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT1_TYPE=") + HipRtcTypeName<Input1DataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
+    return buildDefines(nativeTypeToDataType<OutputDataType>(),
+                        nativeTypeToDataType<Input0DataType>(),
+                        nativeTypeToDataType<Input1DataType>(),
+                        nativeTypeToDataType<ComputeDataType>(),
+                        localSize);
 }
 
 template <typename OutputDataType,
@@ -61,15 +107,11 @@ template <typename OutputDataType,
           unsigned int localSize>
 inline std::vector<std::string> buildTernaryDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT0_TYPE=") + HipRtcTypeName<Input0DataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT1_TYPE=") + HipRtcTypeName<Input1DataType>::VALUE);
-    defines.emplace_back(std::string("-DMASK_TYPE=") + HipRtcTypeName<MaskDataType>::VALUE);
-    // Required by GpuRefTypes.h; selection does not compute.
-    defines.emplace_back("-DCOMPUTE_TYPE=float");
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
+    return buildTernaryDefines(nativeTypeToDataType<OutputDataType>(),
+                               nativeTypeToDataType<Input0DataType>(),
+                               nativeTypeToDataType<Input1DataType>(),
+                               nativeTypeToDataType<MaskDataType>(),
+                               localSize);
 }
 
 } // namespace detail
@@ -150,6 +192,69 @@ public:
         executeTernaryOperation<OutputType, Input0Type, Input1Type, MaskType>(
             operation, output, input0, input1, mask);
     }
+
+    // Raw device pointers with run-time data types: the graph executor's path. The kernel for a
+    // type combination is compiled by HipRTC the first time it is launched and cached after that;
+    // a compile failure throws. The template overloads above are the same kernels with the types
+    // fixed at compile time. Which type combinations a mode accepts is decided by the shared
+    // pointwise rule (hipdnn_test_sdk reference_rules/PointwiseRules.hpp), not here.
+
+    // Unary. The compute type is passed to the kernel as -DCOMPUTE_TYPE.
+    static void computeUnary(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                             const void* inputPtr,
+                             const std::vector<int64_t>& inputDims,
+                             const std::vector<int64_t>& inputStrides,
+                             void* outputPtr,
+                             const std::vector<int64_t>& outputDims,
+                             const std::vector<int64_t>& outputStrides,
+                             float lowerClip = 0.f,
+                             float upperClip = std::numeric_limits<float>::max(),
+                             float lowerSlope = 0.f,
+                             float swishBeta = 1.f,
+                             float eluAlpha = 1.f,
+                             float softplusBeta = 1.f);
+
+    // Binary. The compute type is passed to the kernel as -DCOMPUTE_TYPE.
+    static void computeBinary(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                              const void* input0Ptr,
+                              const std::vector<int64_t>& input0Dims,
+                              const std::vector<int64_t>& input0Strides,
+                              const void* input1Ptr,
+                              const std::vector<int64_t>& input1Dims,
+                              const std::vector<int64_t>& input1Strides,
+                              void* outputPtr,
+                              const std::vector<int64_t>& outputDims,
+                              const std::vector<int64_t>& outputStrides,
+                              float lowerClip = 0.f,
+                              float upperClip = std::numeric_limits<float>::max(),
+                              float lowerSlope = 0.f);
+
+    // Ternary: only BINARY_SELECT, output = mask ? input0 : input1. Selection does not compute,
+    // so the kernel gets a placeholder compute type.
+    static void computeTernary(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType maskType,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                               const void* input0Ptr,
+                               const std::vector<int64_t>& input0Dims,
+                               const std::vector<int64_t>& input0Strides,
+                               const void* input1Ptr,
+                               const std::vector<int64_t>& input1Dims,
+                               const std::vector<int64_t>& input1Strides,
+                               const void* maskPtr,
+                               const std::vector<int64_t>& maskDims,
+                               const std::vector<int64_t>& maskStrides,
+                               void* outputPtr,
+                               const std::vector<int64_t>& outputDims,
+                               const std::vector<int64_t>& outputStrides);
 
 private:
     template <typename OutputType, typename Input0Type, typename Input1Type, typename MaskType>
@@ -310,8 +415,8 @@ private:
                                             || std::is_same_v<T, hipdnn_data_sdk::types::bfloat16>;
 
     // Binary operands and outputs may also be int32 or bool (CMP_GT takes int32 operands and
-    // produces bool, as on the CPU). This only checks the types: which modes accept them is decided
-    // by the plan builders and the signature key.
+    // produces bool, as on the CPU). This only checks the types: which modes and type
+    // combinations are accepted is decided by the shared pointwise rule and the plan builder.
     template <class T>
     static constexpr bool IS_SUPPORTED_DATA_TYPE
         = IS_FP_DATA_TYPE<T> || std::is_same_v<T, int32_t> || std::is_same_v<T, bool>;

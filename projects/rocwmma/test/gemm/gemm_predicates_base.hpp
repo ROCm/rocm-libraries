@@ -141,41 +141,41 @@ namespace rocwmma
             I8BlockSizeTest = !((bool)TestTraits::InputType::IsInt8)
                               || ((bool)TestTraits::BlockSizes::isBlockMN16 && (BlockK >= 16u)
                                   && (BlockK % 16u == 0u))
-                              || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 16u)
-                                  && (BlockK % 16u == 0u)),
+                              || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 8u)
+                                  && (BlockK % 8u == 0u)),
 
             // Follow-on to gfx940/1/2/950 int8_t.
             // BlockM/N = 16; Block K >= 32
-            // BlockM/N = 32; Block K >= 16
+            // BlockM/N = 32; Block K >= 8
             ExtI8BlockSizeTest
             = !((bool)TestTraits::InputType::IsInt8
                 && ((bool)TestTraits::Arch::IsGfx942 || (bool)TestTraits::Arch::IsGfx950))
               || ((bool)TestTraits::BlockSizes::isBlockMN16 && (BlockK >= 32u)
                   && (BlockK % 32u == 0u))
-              || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 16u)
-                  && (BlockK % 16u == 0u)),
+              || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 8u)
+                  && (BlockK % 8u == 0u)),
 
             // General float8_t / bfloat8_t block size
             // BlockM/N = 16; Block K >= 32
-            // BlockM/N = 32; Block K >= 16
+            // BlockM/N = 32; Block K >= 8
             F8BlockSizeTest
             = !((bool)TestTraits::InputType::IsFloat8 || (bool)TestTraits::InputType::IsBFloat8
                 || (bool)TestTraits::InputType::IsFloat8Fnuz
                 || (bool)TestTraits::InputType::IsBFloat8Fnuz)
               || ((bool)TestTraits::BlockSizes::isBlockMN16 && (BlockK >= 32u)
                   && (BlockK % 32u == 0u))
-              || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 16u)
-                  && (BlockK % 16u == 0u)),
+              || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 8u)
+                  && (BlockK % 8u == 0u)),
 
             // General float16_t / hfloat16_t / bfloat16_t block size
             // BlockM/N = 16; Block K >= 16
-            // BlockM/N = 32; Block K >= 8
+            // BlockM/N = 32; Block K >= 4
             F16BlockSizeTest
             = !((bool)TestTraits::InputType::IsFloat16 || (bool)TestTraits::InputType::IsBFloat16)
               || ((bool)TestTraits::BlockSizes::isBlockMN16 && (BlockK >= 16u)
                   && (BlockK % 16u == 0u))
-              || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 16u)
-                  && (BlockK % 16u == 0u)),
+              || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 4u)
+                  && (BlockK % 4u == 0u)),
 
             // Older gfx908 arch has half BlockK on bfloat16_t
             // BlockM/N = 16; Block K >= 8
@@ -193,17 +193,17 @@ namespace rocwmma
             F32BlockSizeTest = !((bool)TestTraits::InputType::IsFloat32)
                                || ((bool)TestTraits::BlockSizes::isBlockMN16 && (BlockK >= 4u)
                                    && (BlockK % 4u == 0u))
-                               || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 8u)
-                                   && (BlockK % 8u == 0u)),
+                               || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 2u)
+                                   && (BlockK % 2u == 0u)),
 
             // General xfloat32_t block size
             // BlockM/N = 16; Block K >= 8
-            // BlockM/N = 32; Block K >= 4
+            // BlockM/N = 32; Block K >= 2
             XF32BlockSizeTest = !((bool)TestTraits::InputType::IsXFloat32)
                                 || ((bool)TestTraits::BlockSizes::isBlockMN16 && (BlockK >= 8u)
                                     && (BlockK % 8u == 0u))
-                                || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 4u)
-                                    && (BlockK % 4u == 0u)),
+                                || ((bool)TestTraits::BlockSizes::isBlockMN32 && (BlockK >= 2u)
+                                    && (BlockK % 2u == 0u)),
 
             // General float64_t block size
             // BlockM/N = 16; Block K >= 4
@@ -310,7 +310,10 @@ namespace rocwmma
             InputTypesTest
             = (bool)TestTraits::InputType::IsInt8 || (bool)TestTraits::InputType::IsFloat16
               || (bool)TestTraits::InputType::IsBFloat16 || (bool)TestTraits::InputType::IsFloat8
-              || (bool)TestTraits::InputType::IsBFloat8 || (bool)TestTraits::InputType::IsUInt8,
+              || (bool)TestTraits::InputType::IsBFloat8 || (bool)TestTraits::InputType::IsUInt8
+              || ((bool)TestTraits::InputType::IsFloat32
+                  && ((bool)TestTraits::Arch::IsGfx1250 || (bool)TestTraits::Arch::IsGfx1251))
+              || ((bool)TestTraits::InputType::IsFloat64 && (bool)TestTraits::Arch::IsGfx1251),
 
             // General int8_t block size
             // BlockM/N = 16; Block K >= 16
@@ -327,8 +330,16 @@ namespace rocwmma
               || ((bool)TestTraits::BlockSizes::isBlockMN16 && (BlockK >= 16u)
                   && (BlockK % 16u == 0u)),
 
+            F32BlockSizeTest = !(bool)TestTraits::InputType::IsFloat32
+                               || ((bool)TestTraits::BlockSizes::isBlockMN16 && BlockK >= 2u
+                                   && BlockK % 2u == 0u),
+
+            F64BlockSizeTest = !(bool)TestTraits::InputType::IsFloat64
+                               || ((bool)TestTraits::BlockSizes::isBlockMN16 && BlockK >= 4u
+                                   && BlockK % 4u == 0u),
+
             Enable = (ArchTest && WaveSizeTest && TBlockTest && InputTypesTest && I8BlockSizeTest
-                      && F16BlockSizeTest)
+                      && F16BlockSizeTest && F32BlockSizeTest && F64BlockSizeTest)
         };
 
 #if !NDEBUG
@@ -341,6 +352,10 @@ namespace rocwmma
             std::cout << "InputTypesTest: " << (bool)Gfx12Predicates::InputTypesTest << std::endl;
             std::cout << "I8BlockSizeTest: " << (bool)Gfx12Predicates::I8BlockSizeTest << std::endl;
             std::cout << "F16BlockSizeTest: " << (bool)Gfx12Predicates::F16BlockSizeTest
+                      << std::endl;
+            std::cout << "F32BlockSizeTest: " << (bool)Gfx12Predicates::F32BlockSizeTest
+                      << std::endl;
+            std::cout << "F64BlockSizeTest: " << (bool)Gfx12Predicates::F64BlockSizeTest
                       << std::endl;
             std::cout << "Enable: " << (bool)Gfx12Predicates::Enable << std::endl;
         }

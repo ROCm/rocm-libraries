@@ -100,6 +100,7 @@ UID = {
     "Bias": 9, "SeqLenQ": 10, "SeqLenKv": 11, "DropoutMask": 12, "DropoutScale": 13,
     "DropoutScaleInv": 14, "dBias": 15, "Scale": 16, "Seed": 17, "Offset": 18,
     "RaggedOffsetQ": 19, "RaggedOffsetK": 20, "RaggedOffsetV": 21, "RaggedOffsetO": 22,
+    "Sink": 23, "dSink": 24,
 }
 
 # Template directories under <level>/SdpaBackward/ (plan §4) and the
@@ -116,6 +117,7 @@ TOPOLOGIES = OrderedDict([
     ("Philox", ("Seed", "Offset")),
     ("Padding", ("SeqLenQ", "SeqLenKv")),
     ("Ragged", ("RaggedOffsetQ", "RaggedOffsetK", "RaggedOffsetV", "RaggedOffsetO")),
+    ("Sink", ("Sink", "dSink")),  # attention sink (FLOAT or IO dtype) and its gradient
     ("FwdBwdChained", ()),  # SdpaFwd -> SdpaBackward; O and Stats are virtual
 ])
 # fmt: on
@@ -163,6 +165,7 @@ CASE_DEFAULTS = dict(
     defect=None,  # open engine defect the probe pins (§4.2)
     regression_of=None,  # escaped bug the case pins
     golden=None,  # GL row
+    sink=None,  # {dtype: float | io}: sink_token and dsink_token, both [1, Hq, 1, 1] in that dtype
     seed=0,
     repeat=None,
 )
@@ -270,8 +273,6 @@ STRIDE_KINDS = {
     "bshd":          lambda B, H, S, D: [S * H * D, D, H * D, 1],
     "rowpad8":       lambda B, H, S, D: [H * S * (D + 8), S * (D + 8), D + 8, 1],
     "rowpad1":       lambda B, H, S, D: [H * S * (D + 1), S * (D + 1), D + 1, 1],
-    "dstride2":      lambda B, H, S, D: [H * S * D * 2, S * D * 2, D * 2, 2],
-    "sd_transposed": lambda B, H, S, D: [H * S * D, S * D, 1, S],
     "fa_transpose":  lambda B, H, S, D: [2 * H * D, D, 2 * B * H * D, 1],
     "qkv3":          lambda B, H, S, D: [S * 3 * H * D, D, 3 * H * D, 1],
     "bs3hd":         lambda B, H, S, D: [S * 3 * H * D, D, 3 * H * D, 1],
@@ -448,6 +449,12 @@ def tensor_table(c, dt):
     if c.get("ragged"):
         for n in ("RaggedOffsetQ", "RaggedOffsetK", "RaggedOffsetV", "RaggedOffsetO"):
             out[n] = _tensor(n, [B + 1, 1, 1, 1], one, "packed", "int32")
+    snk = c.get("sink")
+    if snk:
+        sd = [1, Hq, 1, 1]
+        sdt = "float" if snk["dtype"] == "float" else io
+        out["Sink"] = _tensor("Sink", sd, packed(sd), "packed", sdt)
+        out["dSink"] = _tensor("dSink", sd, packed(sd), "packed", sdt)
     for t in out.values():
         t["alignment"] = c.get("alignment", 16)
     return out
@@ -617,7 +624,7 @@ WF_RULES = [
     ("gradient dims", "dQ, dK, dV dims equal Q, K, V dims", "Attention.md:701-705"),
     ("IO dtype not FP16/BF16", "IO dtype is HALF or BFLOAT16", "Attention.md:693-705"),
     ("mixed IO dtypes", "Q, K, V, O, dO, dQ, dK, dV share one dtype", "Attention.md:693-705"),
-    ("innermost stride != 1", "innermost stride 1 on every rank-4 IO tensor", "sdpa_node.h:1284-1288"),
+    ("innermost stride != 1", "innermost stride 1 on every IO tensor, Bias and rank-4 Stats", "sdpa_node.h:1284-1288"),
     ("overlapping output strides", "dQ, dK, dV and dBias strides do not overlap",
      "TensorAttributes.hpp:613-655 (no rule)"),
     ("bias rank/broadcast/dtype", "bias rank 4, dim 0 in {B, 1}, dim 1 in {Hq, 1}, HALF or BFLOAT16",
@@ -639,13 +646,14 @@ WF_RULES = [
     ("right_bound < 0 when set", "right_bound >= 0 when set", "sdpa_node.h:1514-1516"),
     ("head dim not a multiple of 8", "Dqk and Dv are multiples of 8", "Attention.md:123"),
     ("FLOAT dropout mask", "dropout mask is HALF or BFLOAT16", "Attention.md:455-459"),
+    ("sink dtype", "sink and dSink are FLOAT", "cuDNN fp16.py:176-178, 422-423"),
 ]
 
 # (reason, when hipDNN defines it, source). A WF failure whose reason is not
 # here, or whose condition fails, is U.
 EXT_RULES = [
-    ("IO dtype not FP16/BF16", "every IO tensor FLOAT (FP32 extension)", "SdpaBwdSignatureKey.hpp:144-170"),
-    ("innermost stride != 1", "always: strides define the meaning (no stride rule)", "TensorAttributes.hpp:613-655"),
+    ("IO dtype not FP16/BF16", "every IO tensor FLOAT, HALF or BFLOAT16, in any combination",
+     "reference_rules/SdpaRules.hpp (acceptsSdpaBwd)"),
     ("Stats rank/dtype", "FLOAT rank 3 [B, Hq, Sq]", "#14358 SdpaBwdPlan.hpp:24-33"),
     ("bias rank/broadcast/dtype",
      "rank 1-4; each dim, right-aligned to [B, Hq, Sq, Skv], is the full size or 1; FLOAT, HALF or BFLOAT16",
@@ -660,6 +668,8 @@ EXT_RULES = [
     ("FLOAT dropout mask", "always: the references need FLOAT", "SEM-015"),
     ("dropout_probability without RNG state", "dropout_probability = 0",
      "the fill and engines read it as no dropout; the references accept it as the graph without dropout"),
+    ("sink dtype", "sink and dSink in Q's dtype, both the same dtype",
+     "SEM-022: a superset of cuDNN's FLOAT sink, so a kernel that reads the sink in the IO dtype needs no cast"),
 ]
 # fmt: on
 
@@ -724,6 +734,14 @@ def frontend_legal(r, semantics="develop"):
             t = T.get(n)
             if not t or t["dims"] != [B, 1, 1, 1] or t["data_type"] != "int32":
                 return False, "R10"
+    snk, dsnk = T.get("Sink"), T.get("dSink")
+    if snk or dsnk:
+        want = [1, Hq, 1, 1]
+        io_t = T["Q"]["data_type"]
+        if not snk or snk["dims"] != want or snk["data_type"] not in ("float", io_t):
+            return False, "R-sink"
+        if dsnk and (dsnk["dims"] != want or dsnk["data_type"] != snk["data_type"]):
+            return False, "R-sink"
     s = T.get("Scale")
     if s and (
         r["scale"]["mode"] == "attn_scale_value"
@@ -737,6 +755,13 @@ def frontend_legal(r, semantics="develop"):
             or t.get("alignment", 16) < 1
         ):
             return False, f"tensor validate ({n})"
+    for n in (*IO, "Bias"):
+        t = T.get(n)
+        if t and t["strides"] and t["strides"][-1] != 1:
+            return False, f"R-last-stride ({n})"
+    st = T["Stats"]
+    if len(st["dims"]) == 4 and st["strides"] and st["strides"][-1] != 1:
+        return False, "R-last-stride (Stats)"
     if semantics in ("after_14287", "after_14358"):
         lb = _rec_left_bound(r, semantics)
         if lb is not None and (lb == 0 or lb < -1):
@@ -794,7 +819,10 @@ def well_formed(r):
         ),
         "IO dtype not FP16/BF16": io in ("half", "bfloat16"),
         "mixed IO dtypes": all(T[n]["data_type"] == io for n in IO),
-        "innermost stride != 1": all(T[n]["strides"][3] == 1 for n in IO),
+        "innermost stride != 1": all(
+            T[n]["strides"][-1] == 1 for n in (*IO, "Bias") if n in T
+        )
+        and (len(T["Stats"]["dims"]) != 4 or T["Stats"]["strides"][-1] == 1),
         "overlapping output strides": not any(
             _overlaps(T[n]) for n in OUTPUTS if n in T
         ),
@@ -827,6 +855,9 @@ def well_formed(r):
         "FLOAT dropout mask": not (
             mask and mask["data_type"] not in ("half", "bfloat16")
         ),
+        "sink dtype": all(
+            T[n]["data_type"] == "float" for n in ("Sink", "dSink") if n in T
+        ),
     }
     for reason, _rule, _src in WF_RULES:
         if not checks[reason]:
@@ -843,7 +874,6 @@ def extension(r, why):
     b = T.get("Bias")
     ext = {
         "IO dtype not FP16/BF16": all(T[n]["data_type"] == "float" for n in IO),
-        "innermost stride != 1": True,
         "Stats rank/dtype": T["Stats"]["data_type"] == "float"
         and len(T["Stats"]["dims"]) == 3,
         "bias rank/broadcast/dtype": bool(b)
@@ -859,6 +889,11 @@ def extension(r, why):
         "head dim not a multiple of 8": True,
         "FLOAT dropout mask": True,
         "dropout_probability without RNG state": a.get("dropout_probability") == 0,
+        "sink dtype": all(
+            T[n]["data_type"] == T["Q"]["data_type"]
+            for n in ("Sink", "dSink")
+            if n in T
+        ),
     }
     return bool(ext.get(why, False))
 
@@ -924,7 +959,7 @@ GATES = {
     "HG18": ("HG18: finite-only validator", "to file"),
     "harness: zero strides rejected": ("HG17: zero input strides (#14709 lets the data SDK Tensor hold them; "
                                        "H62 needs a GPU run to confirm)", "to file"),
-    "none": ("no oracle (Philox: the backward schema has no rng_dump)", "to file"),
+    "none": ("no oracle (Philox: the engine's RNG stream is engine-defined)", "to file"),
     "none (decline-only probe mode)": ("a decline-only probe mode that does not allocate", "to file"),
     "unit": ("descriptor-only: a unit test, not a sweep case", "#14075"),
     "frontend": ("a frontend rule (R14): TestSdpaBwdNode.PreValidateChecksDiagonalBandBounds, not a sweep case",
@@ -966,6 +1001,7 @@ def probe_reasons(c, dt):
         or c.get("dropout")
         or c.get("padding")
         or c.get("ragged")
+        or c.get("sink")
     ):
         why.append("optional tensor")
     if (c.get("attrs") or {}).get("alibi_mask"):
@@ -1020,7 +1056,17 @@ DOMAIN = {
     "bias_neg": {"bias": [-4, 0]},
 }
 # fmt: on
-INPUT_NAME = {"q": "Q", "k": "K", "v": "V", "do": "dO", "bias": "Bias"}
+INPUT_NAME = {"q": "Q", "k": "K", "v": "V", "do": "dO", "bias": "Bias", "sink": "Sink"}
+
+# Sink logits are filled U[ln(Skv) - SINK_LOGIT_SPREAD, ln(Skv) + SINK_LOGIT_SPREAD]: with
+# scores near 0 a sink at ln(Skv) holds about half the softmax mass, so dSink is not lost in
+# rounding (generate_sdpa_bwd_golden.py draws the golden sink the same way).
+SINK_LOGIT_SPREAD = 1.0
+
+
+def sink_logit_range(Skv):
+    centre = math.log(Skv)
+    return [round(centre - SINK_LOGIT_SPREAD, 2), round(centre + SINK_LOGIT_SPREAD, 2)]
 
 
 def domain(name):
@@ -1159,6 +1205,7 @@ def modellable(c):
         c.get("dropout")
         or c.get("padding")
         or c.get("ragged")
+        or c.get("sink")
         or isinstance((c.get("inputs") or {}).get("bias"), str)
         or (c.get("bias") or {}).get("dtype") == "bool"
     )
@@ -1676,7 +1723,7 @@ def axis_projection(c, dt):
 # IV: frontend rules (frontend unit tests). IVP: proposed rules (rejection
 # probes until they land).
 FEATURES = (
-    [f"T{i}" for i in range(1, 25)]
+    [f"T{i}" for i in range(1, 27)]  # T25: sink_token, T26: dsink_token (ALMIOPEN-3184)
     + [f"A{i}" for i in range(1, 14)]
     + [f"G{i}" for i in range(1, 15)]
     + [f"DT{i}" for i in range(1, 7)]
@@ -1694,6 +1741,7 @@ BASE_ITEMS = ("T1", "T2", "T3", "T4", "T5", "T7", "T8", "T9", "T22", "A11", "V7"
 # fmt: off
 # Features with no case at any level, and why.
 FEATURE_DISPOSITION = {
+    "T19": "unit: frontend rejects last-dim stride != 1 (#15810, IVP12 closed)",
     "A12": "n/a: node name has no semantic effect",
     "A13": "unit: R0 (IV0)",
     "DT5": "unit: graph io/intermediate/compute types (bundles state every tensor dtype)",
@@ -1708,6 +1756,7 @@ FEATURE_DISPOSITION = {
     "E5": "n/a: the generator enforces legality (§2.8)",
     "E6": "out of scope (engine knobs)",
     **{f"IVP{i}": "rejection probe until the rule lands; then a frontend unit test" for i in range(1, 16)},
+    "IVP12": "closed by #15810: frontend unit test (TestSdpaBwdNode)",
     **{f"IV{i}": "frontend unit test (§2.9)" for i in range(19)},
 }
 # fmt: on

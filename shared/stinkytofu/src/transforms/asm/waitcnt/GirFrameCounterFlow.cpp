@@ -95,15 +95,27 @@ struct Potential {
 struct RequirementSummary {
     int strictest = WaitCountSpec::kUnused;
     std::map<BasicBlock*, int, std::less<BasicBlock*>> byPred;
+    // The same requirement expressed where a per-edge drain would actually SIT: at the tail of
+    // the arm, not at the consumer. The two differ by whatever issues on the same counter between
+    // them, which is why the arm's own number has to be carried rather than reconstructed.
+    std::map<BasicBlock*, int, std::less<BasicBlock*>> tailByPred;
+    std::set<BasicBlock*, std::less<BasicBlock*>> tailUnproven;
     std::set<IssueKey> producers;
     std::map<BasicBlock*, std::set<IssueKey>, std::less<BasicBlock*>> producersByPred;
     std::set<GirHazardKind> kinds;
 
-    void record(BasicBlock* pred, int wait, const IssueKey& producer, GirHazardKind kind) {
+    void record(BasicBlock* pred, int wait, int tailWait, const IssueKey& producer,
+                GirHazardKind kind) {
         if (wait < 0) return;
         if (strictest == WaitCountSpec::kUnused || wait < strictest) strictest = wait;
         auto [it, inserted] = byPred.emplace(pred, wait);
         if (!inserted) it->second = std::min(it->second, wait);
+        if (tailWait < 0) {
+            tailUnproven.insert(pred);
+        } else {
+            auto [tail, fresh] = tailByPred.emplace(pred, tailWait);
+            if (!fresh) tail->second = std::min(tail->second, tailWait);
+        }
         producers.insert(producer);
         producersByPred[pred].insert(producer);
         kinds.insert(kind);
@@ -142,14 +154,17 @@ size_t indexInBlock(StinkyInstruction& inst);
 PotentialMap buildPotentials(Function& function, const GirFrameAnalysis::Result& frames,
                              const GirFrameHazardAnalysis::Result& hazards,
                              const std::function<bool(const BasicBlock&)>& covers,
-                             const std::function<bool(const StinkyInstruction&)>& alsoFences) {
+                             const std::function<bool(const StinkyInstruction&)>& alsoFences,
+                             const GirPlanFenceCoverage* coverage) {
     PotentialMap result;
     std::set<std::tuple<StinkyInstruction*, GirFrame, CounterKind, StinkyInstruction*, GirFrame,
                         size_t, int, int>>
         seen;
     std::set<const BasicBlock*> modeled;
     for (BasicBlock& block : function) modeled.insert(&block);
-    const GirPlanFenceCoverage plan = buildGirPlanFenceCoverage(frames, hazards, alsoFences);
+    GirPlanFenceCoverage walked;
+    if (!coverage) walked = buildGirPlanFenceCoverage(frames, hazards, alsoFences);
+    const GirPlanFenceCoverage& plan = coverage ? *coverage : walked;
     for (size_t h = 0; h < hazards.hazards.size(); ++h) {
         const GirFrameHazard& hazard = hazards.hazards[h];
         // GIR models exactly the scheduling region, so an endpoint outside this function is not a
@@ -262,18 +277,27 @@ struct SpanResult {
 /// cheapest path makes the answer depend on which of several equal paths the walk happened to
 /// reach first -- and that order follows heap addresses, so the same kernel compiled twice got
 /// different waits.
+///
+/// `perPredTail` is the same minimum taken where the path LEFT its arm.  A per-edge drain sits at
+/// the arm's tail, so that is the point its number has to be measured at; the count at the
+/// consumer is a different quantity whenever anything issues on the same counter in between.
 template <class RetireAt, class RetireAtEnd>
 SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
                     const GirFrameNode& producerNode, size_t producerIndex, int gap,
                     const StinkyInstruction* anchor, const GirFrameNode& anchorNode,
                     size_t anchorIndex, RetireAt retireAt, RetireAtEnd retireAtEnd,
-                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred) {
+                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred,
+                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail) {
     struct Step {
         GirFrameNode node;
         size_t index = 0;
         int steps = 0;
         int count = 0;
         BasicBlock* pred = nullptr;
+        // `count` frozen at the end of `pred`, or -1 before this path has left an arm. Carried
+        // rather than recomputed: the blocks between the arm and the anchor are exactly what a
+        // reader standing at either end cannot see.
+        int armCount = -1;
         // Discharged by a wait already standing in the IR. The hazard model measured its gap
         // without seeing that wait, so such a path must still be WALKED -- it just stops
         // contributing a count.
@@ -284,7 +308,7 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
     int best = -1;
     bool reached = false;  // the traversal got to the anchor, discharged or not
     bool unaccounted = false;
-    std::deque<Step> work{{producerNode, producerIndex + 1, 0, 1, nullptr, false}};
+    std::deque<Step> work{{producerNode, producerIndex + 1, 0, 1, nullptr, -1, false}};
     // The frame graph is a graph, so the same state is reachable many ways and an unmemoised walk
     // re-expands it exponentially.  Truncating that with a budget is what made the answer depend
     // on exploration order; deduplicating the state makes the walk finite AND complete, because a
@@ -294,7 +318,8 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
         size_t key = GirFrameNodeHash{}(step.node);
         for (const size_t part :
              {step.index, static_cast<size_t>(step.steps), static_cast<size_t>(step.count),
-              static_cast<size_t>(step.spent), std::hash<BasicBlock*>{}(step.pred)})
+              static_cast<size_t>(step.armCount), static_cast<size_t>(step.spent),
+              std::hash<BasicBlock*>{}(step.pred)})
             key = key * 1099511628211ULL ^ part;
         return key;
     };
@@ -323,6 +348,12 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
                     if (perPred) {
                         auto [entry, inserted] = perPred->emplace(step.pred, step.count);
                         if (!inserted) entry->second = std::min(entry->second, step.count);
+                    }
+                    // A path that never left an arm proves nothing about an arm's tail, and
+                    // recording it as 0 would plant a drain no path has to run.
+                    if (perPredTail && step.armCount >= 0) {
+                        auto [entry, inserted] = perPredTail->emplace(step.pred, step.armCount);
+                        if (!inserted) entry->second = std::min(entry->second, step.armCount);
                     }
                 }
                 retired = true;  // this path is answered; do not walk past its own anchor
@@ -365,7 +396,36 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
             if (!holds(successor)) continue;
             const int advance = costOf(successor);
             if (step.steps + advance > span) continue;
-            Step next{successor, 0, step.steps + advance, step.count, step.node.block, step.spent};
+            // Which ARM this path took, recorded going forward, because that is the direction the
+            // walk runs. The block one step back is not it: a branch's arms rejoin before the
+            // anchor through blocks the model forwards over, so reading the anchor's predecessors
+            // finds the block they share and nothing that tells them apart.
+            //
+            // Every edge where this path parts from another names a new arm, and the LAST one
+            // wins: that is the last point the path is still alone, and a drain any earlier
+            // retires copies the arm has not reached its consumer for yet. On a split descriptor
+            // those are the other regions, so draining at the first guard would leave the short
+            // trip running as if it had never split.
+            //
+            // Two kinds of parting, because a guard shows up as neither branch nor frame alone: a
+            // node with several successors is one the frame keeps open, while a guard has already
+            // refused the arm it decided against, leaving one successor whose FRAME has moved.
+            // The anchor's own block is never an arm -- entering a loop body is a choice both arms
+            // face, and taking it would name the block the wait is already in.
+            // Only a branch that crosses a GIR block boundary, or a guard edge that changes the
+            // frame, names a new arm. An unmodelled scaffold diamond staying inside one GIR block
+            // with an unchanged frame (e.g. SRD init, OptNLL checks, or an optional L2 prefetch)
+            // is not a modelled fork; treating it as a parting either overwrites a real guard arm
+            // or invents bogus arms inside the scaffold and plants drains there.
+            const bool parts = !(successor.frame == step.node.frame) ||  // one a guard decided
+                               (successors->second.size() > 1 &&  // or a branch the frame keeps
+                                !frames.insideOneGirBlock(step.node, successor));
+            BasicBlock* arm =
+                parts && successor.block != anchorNode.block ? successor.block : step.pred;
+            // Leaving the arm is the one moment its tail count is in hand: the block just
+            // scanned IS the arm, so `count` is what stands outstanding at the drain's seat.
+            const int armCount = arm == step.node.block ? step.count : step.armCount;
+            Step next{successor, 0, step.steps + advance, step.count, arm, armCount, step.spent};
             if (visited.insert(stateKey(next)).second) work.push_back(std::move(next));
         }
     }
@@ -374,59 +434,148 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
     return {best, unaccounted && !reached};
 }
 
-SpanResult countAcrossSpan(const GirFrameAnalysis::Result& frames, const DecisionMap& decisions,
-                           const TailDecisionMap& tailDecisions, CounterKind counter,
-                           const GirFrameNode& producerNode, const Potential& potential,
-                           StinkyInstruction* anchor, const GirFrameNode& anchorNode,
-                           size_t anchorIndex,
-                           std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred) {
-    auto retireAt = [&](const StinkyInstruction& inst, int count) {
-        for (const int keep :
-             {decisionFor(decisions, const_cast<StinkyInstruction*>(&inst), counter),
-              observedWait(inst, counter)})
-            if (keep >= 0 && count > keep) return true;
-        return false;
-    };
-    auto retireAtEnd = [&](BasicBlock* block, int count) {
-        auto tail = tailDecisions.find({block, counter});
-        return tail != tailDecisions.end() && count > tail->second;
-    };
+/// One span walk's answer, and the decision state it was asked under.
+struct Walk {
+    std::vector<std::pair<uint32_t, uint32_t>> read;  // (slot, what was decided there)
+    SpanResult span;
+    std::map<BasicBlock*, int, std::less<BasicBlock*>> perPred;
+    std::map<BasicBlock*, int, std::less<BasicBlock*>> perPredTail;
+};
 
-    return walkSpan(frames, counter, producerNode, potential.producerIndex, potential.anchorGap,
-                    anchor, anchorNode, anchorIndex, retireAt, retireAtEnd, perPred);
-}
+}  // namespace
 
-RequirementMap simulate(Function& function, const GirFrameAnalysis::Result& frames,
-                        const PotentialMap& potentials, const DecisionMap& decisions,
-                        const TailDecisionMap& tailDecisions) {
-    RequirementMap requirements;
+/// A "slot" is one block and counter. Its state is the id of the waits currently decided there, so
+/// a trial that is taken back returns to an id already seen and its walks are good again.
+struct GirFrameWaitCache::Impl {
+    using SlotState = std::vector<std::pair<const StinkyInstruction*, int>>;
+    using WalkKey =
+        std::tuple<int, uint32_t, size_t, int, const StinkyInstruction*, uint32_t, size_t>;
+    // Variants kept per walk: the accepted decisions and the few trials around them.
+    static constexpr size_t kVariants = 4;
 
-    // A `(block, frame)` pair can name several nodes, which differ only by the action that entered
-    // them; a producer occurrence names the pair, so every node carrying it is a starting point.
-    std::map<std::pair<BasicBlock*, GirFrame>, std::vector<GirFrameNode>> nodesByKey;
-    auto remember = [&](const GirFrameNode& node) {
-        auto& list = nodesByKey[{node.block, node.frame}];
-        for (const GirFrameNode& seen : list)
-            if (seen == node) return;
-        list.push_back(node);
-    };
-    for (const auto& [node, successors] : frames.edges) {
-        remember(node);
-        for (const GirFrameNode& successor : successors) remember(successor);
+    bool prepared = false;
+    std::vector<GirFrameNode> nodes;
+    std::map<std::pair<const BasicBlock*, GirFrame>, std::vector<uint32_t>> byOccurrence;
+    std::unordered_map<const BasicBlock*, uint32_t> blockIds;
+    std::map<SlotState, uint32_t> stateIds{{SlotState{}, 0}};
+    std::vector<uint32_t> current;
+    std::vector<SlotState> pending;
+    std::map<WalkKey, std::vector<Walk>> walks;
+
+    void prepare(const GirFrameAnalysis::Result& frames) {
+        if (prepared) return;
+        prepared = true;
+        std::unordered_set<GirFrameNode, GirFrameNodeHash> known;
+        const auto remember = [&](const GirFrameNode& node) {
+            if (!known.insert(node).second) return;
+            byOccurrence[{node.block, node.frame}].push_back(static_cast<uint32_t>(nodes.size()));
+            blockIds.try_emplace(node.block, static_cast<uint32_t>(blockIds.size()));
+            nodes.push_back(node);
+        };
+        for (const auto& [node, successors] : frames.edges) {
+            remember(node);
+            for (const GirFrameNode& successor : successors) remember(successor);
+        }
+        current.assign(blockIds.size() * 2, 0);
+        pending.resize(current.size());
     }
+
+    const std::vector<uint32_t>& nodesAt(const BasicBlock* block, const GirFrame& frame) const {
+        static const std::vector<uint32_t> none;
+        auto found = byOccurrence.find({block, frame});
+        return found == byOccurrence.end() ? none : found->second;
+    }
+
+    std::optional<uint32_t> slotOf(const BasicBlock* block, CounterKind counter) const {
+        auto found = blockIds.find(block);
+        if (found == blockIds.end()) return std::nullopt;
+        return found->second * 2 + (counter == CK_DS ? 0 : 1);
+    }
+
+    void refresh(const DecisionMap& decisions, const TailDecisionMap& tailDecisions) {
+        for (SlotState& state : pending) state.clear();
+        for (const auto& [site, wait] : decisions) {
+            if (wait == WaitCountSpec::kUnused) continue;
+            if (auto slot = slotOf(site.anchor->getParent(), site.counter))
+                pending[*slot].emplace_back(site.anchor, wait);
+        }
+        for (const auto& [site, wait] : tailDecisions)
+            if (auto slot = slotOf(site.block, site.counter))
+                pending[*slot].emplace_back(nullptr, wait);
+        for (size_t slot = 0; slot < pending.size(); ++slot)
+            current[slot] =
+                pending[slot].empty()
+                    ? 0
+                    : stateIds.try_emplace(pending[slot], static_cast<uint32_t>(stateIds.size()))
+                          .first->second;
+    }
+
+    const Walk& walk(const GirFrameAnalysis::Result& frames, const DecisionMap& decisions,
+                     const TailDecisionMap& tailDecisions, CounterKind counter, uint32_t producerId,
+                     const Potential& potential, StinkyInstruction* anchor, uint32_t anchorId,
+                     size_t anchorIndex) {
+        std::vector<Walk>& variants =
+            walks[WalkKey{static_cast<int>(counter), producerId, potential.producerIndex,
+                          potential.anchorGap, anchor, anchorId, anchorIndex}];
+        for (const Walk& known : variants)
+            if (std::all_of(known.read.begin(), known.read.end(),
+                            [&](const auto& slot) { return current[slot.first] == slot.second; }))
+                return known;
+
+        Walk result;
+        std::vector<char> asked(current.size(), 0);
+        const auto note = [&](const BasicBlock* block) {
+            const auto slot = slotOf(block, counter);
+            if (slot && !asked[*slot]) {
+                asked[*slot] = 1;
+                result.read.emplace_back(*slot, current[*slot]);
+            }
+        };
+        auto retireAt = [&](const StinkyInstruction& inst, int count) {
+            note(inst.getParent());
+            for (const int keep :
+                 {decisionFor(decisions, const_cast<StinkyInstruction*>(&inst), counter),
+                  observedWait(inst, counter)})
+                if (keep >= 0 && count > keep) return true;
+            return false;
+        };
+        auto retireAtEnd = [&](BasicBlock* block, int count) {
+            note(block);
+            auto tail = tailDecisions.find({block, counter});
+            return tail != tailDecisions.end() && count > tail->second;
+        };
+        result.span = walkSpan(frames, counter, nodes[producerId], potential.producerIndex,
+                               potential.anchorGap, anchor, nodes[anchorId], anchorIndex, retireAt,
+                               retireAtEnd, &result.perPred, &result.perPredTail);
+
+        if (variants.size() == kVariants) variants.erase(variants.begin());
+        variants.push_back(std::move(result));
+        return variants.back();
+    }
+};
+
+GirFrameWaitCache::GirFrameWaitCache() : impl(new Impl) {}
+GirFrameWaitCache::~GirFrameWaitCache() = default;
+
+namespace {
+
+RequirementMap simulate(const GirFrameAnalysis::Result& frames, const PotentialMap& potentials,
+                        const DecisionMap& decisions, const TailDecisionMap& tailDecisions,
+                        GirFrameWaitCache::Impl& cache) {
+    RequirementMap requirements;
+    cache.refresh(decisions, tailDecisions);
 
     for (const auto& [site, list] : potentials) {
         const size_t anchorIndex = indexInBlock(*site.anchor);
-        for (const GirFrameNode& anchorNode : nodesByKey[{site.anchor->getParent(), site.frame}]) {
+        for (uint32_t anchorId : cache.nodesAt(site.anchor->getParent(), site.frame)) {
             for (const Potential& potential : list) {
-                auto producers = nodesByKey.find(
-                    {potential.producer.inst->getParent(), potential.producer.frame});
-                if (producers == nodesByKey.end()) continue;
-                for (const GirFrameNode& producerNode : producers->second) {
-                    std::map<BasicBlock*, int, std::less<BasicBlock*>> perPred;
-                    const SpanResult span = countAcrossSpan(
-                        frames, decisions, tailDecisions, site.counter, producerNode, potential,
-                        site.anchor, anchorNode, anchorIndex, &perPred);
+                for (uint32_t producerId : cache.nodesAt(potential.producer.inst->getParent(),
+                                                         potential.producer.frame)) {
+                    const GirFrameNode& producerNode = cache.nodes[producerId];
+                    const Walk& walk =
+                        cache.walk(frames, decisions, tailDecisions, site.counter, producerId,
+                                   potential, site.anchor, anchorId, anchorIndex);
+                    const SpanResult& span = walk.span;
                     // Only a walk that reached the anchor on NO path and ended some path by
                     // exhaustion is a modelling failure.  In a branching graph most paths simply
                     // lead elsewhere, so counting every one of those measures the graph, not a bug.
@@ -445,10 +594,15 @@ RequirementMap simulate(Function& function, const GirFrameAnalysis::Result& fram
                              " counter=" + (site.counter == CK_DS ? "ds" : "tensor"))
                                 .c_str());
                     if (span.count <= 0) continue;
-                    for (const auto& [pred, arrived] : perPred)
+                    for (const auto& [pred, arrived] : walk.perPred) {
+                        auto tail = walk.perPredTail.find(pred);
+                        const int atTail = tail == walk.perPredTail.end()
+                                               ? -1
+                                               : waitToDrain(site.counter, tail->second);
                         requirements[{site.anchor, site.counter}].record(
-                            pred, waitToDrain(site.counter, arrived), potential.producer,
+                            pred, waitToDrain(site.counter, arrived), atTail, potential.producer,
                             potential.kind);
+                    }
                 }
             }
         }
@@ -490,16 +644,18 @@ void attachTensorTokens(WaitCountSpec& spec, const RequirementSummary& summary) 
     attachTensorTokens(spec, summary.producers);
 }
 
-std::pair<int, bool> prefixIssuesBefore(StinkyInstruction* anchor, CounterKind counter) {
-    int issues = 0;
+/// Does a wait on this counter already stand ahead of \p anchor in its own block?
+///
+/// Such a wait has already moved the counter, so the requirement recorded at the anchor is the
+/// residue after it and says nothing about what an arm further back owes.
+bool waitStandsBefore(StinkyInstruction* anchor, CounterKind counter) {
     for (IRBase& node : *anchor->getParent()) {
         auto* inst = dyn_cast<StinkyInstruction>(&node);
         if (!inst) continue;
         if (inst == anchor) break;
-        if (observedWait(*inst, counter) >= 0) return {issues, true};
-        if (classifyMemOp(*inst) == counter) ++issues;
+        if (observedWait(*inst, counter) >= 0) return true;
     }
-    return {issues, false};
+    return false;
 }
 
 using TailKindMap = std::map<TailSite, std::set<GirHazardKind>>;
@@ -511,6 +667,46 @@ struct PromotionPlan {
     TailKindMap tailKinds;
 };
 
+bool forwardReaches(BasicBlock* from, BasicBlock* to) {
+    std::set<BasicBlock*> seen{from};
+    std::deque<BasicBlock*> work{from};
+    while (!work.empty()) {
+        BasicBlock* here = work.front();
+        work.pop_front();
+        for (BasicBlock* successor : here->getSuccessors()) {
+            if (successor == to) return true;
+            if (seen.insert(successor).second) work.push_back(successor);
+        }
+    }
+    return false;
+}
+
+bool reachesWithout(BasicBlock* from, BasicBlock* to, BasicBlock* stop) {
+    std::set<BasicBlock*> seen{from};
+    std::deque<BasicBlock*> work{from};
+    while (!work.empty()) {
+        BasicBlock* here = work.front();
+        work.pop_front();
+        for (BasicBlock* successor : here->getSuccessors()) {
+            if (successor == to) return true;
+            if (successor == stop) continue;
+            if (seen.insert(successor).second) work.push_back(successor);
+        }
+    }
+    return false;
+}
+
+/// May a wait at the end of \p arm answer for the paths through it into \p block?
+///
+/// Every path from \p arm into \p block runs that wait, so the requirement is covered; a path
+/// out of \p arm that goes elsewhere -- the loop opener's zero-trip exit is one -- never runs the
+/// consumer, so the wait is early there and nothing more. What the wait must NOT do is end up
+/// inside the loop it is waiting for, so \p arm has to be a block \p block cannot reach back to.
+bool armOnlyReaches(BasicBlock* arm, BasicBlock* block) {
+    if (arm == block) return false;
+    return forwardReaches(arm, block) && !forwardReaches(block, arm);
+}
+
 PromotionPlan derivePromotions(const RequirementMap& requirements, const DecisionMap& decisions,
                                const std::function<bool(const BasicBlock&)>& covers) {
     PromotionPlan result;
@@ -518,16 +714,14 @@ PromotionPlan derivePromotions(const RequirementMap& requirements, const Decisio
         auto current = decisions.find(site);
         if (current == decisions.end() || summary.strictest == WaitCountSpec::kUnused) continue;
         BasicBlock* block = site.anchor->getParent();
-        const auto& predecessors = block->getPredecessors();
-        size_t constrainedPredecessors = 0;
-        for (const auto& [pred, wait] : summary.byPred) {
+        size_t constrainedArms = 0;
+        for (const auto& [arm, wait] : summary.byPred) {
             (void)wait;
-            if (pred) ++constrainedPredecessors;
+            if (arm) ++constrainedArms;
         }
-        if (predecessors.size() <= 1 || constrainedPredecessors < 2) continue;
+        if (constrainedArms < 2) continue;
 
-        const auto [prefixIssues, prefixHasWait] = prefixIssuesBefore(site.anchor, site.counter);
-        if (prefixHasWait) continue;
+        if (waitStandsBefore(site.anchor, site.counter)) continue;
 
         int common = WaitCountSpec::kUnused;
         for (const auto& [pred, wait] : summary.byPred)
@@ -538,12 +732,34 @@ PromotionPlan derivePromotions(const RequirementMap& requirements, const Decisio
         bool valid = true;
         for (const auto& [pred, need] : summary.byPred) {
             if (!pred || need >= common) continue;
-            if (!covers(*pred) || pred->getSuccessors().size() != 1 ||
-                pred->getSuccessors().front() != block) {
+            if (!covers(*pred) || !armOnlyReaches(pred, block)) {
                 valid = false;
                 break;
             }
-            const int edgeWait = need - prefixIssues;
+            // A block that still reaches a looser arm before the join is a shared fork, not an
+            // exclusive arm: draining there would retire copies before the looser arm runs.
+            bool reachesLooserArm = false;
+            for (const auto& [other, otherNeed] : summary.byPred) {
+                if (other && other != pred && otherNeed > need &&
+                    reachesWithout(pred, other, block)) {
+                    reachesLooserArm = true;
+                    break;
+                }
+            }
+            if (reachesLooserArm) {
+                valid = false;
+                break;
+            }
+            // The arm's OWN number, not the consumer's rebased by what shares the consumer's
+            // block. Anything issued on this counter between the two sits in neither, and a drain
+            // reframed across it waits for a depth the arm has not reached: too weak, and the
+            // re-close then has to take the strict shared wait back, leaving a dead instruction.
+            auto atTail = summary.tailByPred.find(pred);
+            if (summary.tailUnproven.count(pred) != 0 || atTail == summary.tailByPred.end()) {
+                valid = false;
+                break;
+            }
+            const int edgeWait = atTail->second;
             if (edgeWait < 0) {
                 valid = false;
                 break;
@@ -580,7 +796,8 @@ PromotionPlan derivePromotions(const RequirementMap& requirements, const Decisio
 /// depth, so each hazard reads the rank its own frame actually holds.
 RequirementMap closeDecisions(Function& function, const GirFrameAnalysis::Result& frames,
                               const PotentialMap& potentials, DecisionMap& decisions,
-                              const TailDecisionMap& tailDecisions) {
+                              const TailDecisionMap& tailDecisions,
+                              GirFrameWaitCache::Impl& cache) {
     // Every round that does not close strictly lowers one site, and a site falls at most from its
     // first finite rank to 0, so the depth of the tracked queue bounds the descent.
     size_t depth = 0;
@@ -593,8 +810,7 @@ RequirementMap closeDecisions(Function& function, const GirFrameAnalysis::Result
     const size_t rounds = decisions.size() * (depth + 2) + 1;
 
     for (size_t round = 0; round < rounds; ++round) {
-        RequirementMap requirements =
-            simulate(function, frames, potentials, decisions, tailDecisions);
+        RequirementMap requirements = simulate(frames, potentials, decisions, tailDecisions, cache);
         DecisionMap next = decisions;
         for (auto& [site, wait] : next) {
             auto found = requirements.find(site);
@@ -813,7 +1029,7 @@ int girFrameIssuesAcrossSpan(const GirFrameAnalysis::Result& frames, CounterKind
             const int keep = observedWait(inst, counter);
             return keep >= 0 && count > keep;
         },
-        [](BasicBlock*, int) { return false; }, nullptr);
+        [](BasicBlock*, int) { return false; }, nullptr, nullptr);
     if (result.count < 0 && result.unaccounted)
         STINKY_UNREACHABLE(("GIR fence placement found no path for a hazard it was given: anchor=" +
                             anchorNode.block->getLabel() + "#" + std::to_string(anchorIndex) +
@@ -857,9 +1073,15 @@ WaitInsertionPlan buildGirFrameWaitPlan(
     Function& function, const GirFrameAnalysis::Result& frames,
     const GirFrameHazardAnalysis::Result& hazards,
     const std::function<bool(const BasicBlock&)>& covers,
-    const std::function<bool(const StinkyInstruction&)>& alsoFences, GirWaitKinds* kinds) {
-    const PotentialMap potentials = buildPotentials(function, frames, hazards, covers, alsoFences);
+    const std::function<bool(const StinkyInstruction&)>& alsoFences, GirWaitKinds* kinds,
+    const GirPlanFenceCoverage* coverage, GirFrameWaitCache* cache) {
+    const PotentialMap potentials =
+        buildPotentials(function, frames, hazards, covers, alsoFences, coverage);
     if (potentials.empty()) return {};
+
+    GirFrameWaitCache local;
+    GirFrameWaitCache::Impl& walks = *(cache ? cache : &local)->impl;
+    walks.prepare(frames);
 
     DecisionMap decisions;
     for (const auto& [dynamic, _] : potentials)
@@ -869,7 +1091,7 @@ WaitInsertionPlan buildGirFrameWaitPlan(
     TailProducerMap tailProducers;
     TailKindMap tailKinds;
     RequirementMap requirements =
-        closeDecisions(function, frames, potentials, decisions, tailDecisions);
+        closeDecisions(function, frames, potentials, decisions, tailDecisions, walks);
 
     size_t joinSites = 0;
     for (const auto& [site, wait] : decisions) {
@@ -898,7 +1120,16 @@ WaitInsertionPlan buildGirFrameWaitPlan(
         for (const auto& [site, edgeKinds] : promotions.tailKinds)
             tailKinds[site].insert(edgeKinds.begin(), edgeKinds.end());
         if (!changed) break;
-        requirements = closeDecisions(function, frames, potentials, decisions, tailDecisions);
+        // Closure only ever LOWERS a site, and the first one ran with no drain placed anywhere.
+        // A path that was still undrained then forced its anchor low, and the drain this round
+        // puts on that path makes the requirement looser -- which a falling-only decision can
+        // never take back. Re-derive every site this round did not promote: starting from unused
+        // is the fixpoint for the drains now in hand, and the promoted ones are the values this
+        // round just asserted.
+        for (auto& [site, wait] : decisions)
+            if (!promotions.anchors.contains(site)) wait = WaitCountSpec::kUnused;
+        requirements =
+            closeDecisions(function, frames, potentials, decisions, tailDecisions, walks);
     }
 
     // Strengthening closure can make a later site unnecessary after an earlier wait is added.
@@ -919,7 +1150,7 @@ WaitInsertionPlan buildGirFrameWaitPlan(
     std::set<StaticSite> removedSites;
     std::set<StaticSite> rejectedSites;
     for (;;) {
-        requirements = simulate(function, frames, potentials, decisions, tailDecisions);
+        requirements = simulate(frames, potentials, decisions, tailDecisions, walks);
         bool accepted = false;
         for (const StaticSite& site : sites) {
             if (removedSites.contains(site) || rejectedSites.contains(site)) continue;
@@ -932,7 +1163,7 @@ WaitInsertionPlan buildGirFrameWaitPlan(
             DecisionMap trial = decisions;
             trial[site] = WaitCountSpec::kUnused;
             RequirementMap trialRequirements =
-                closeDecisions(function, frames, potentials, trial, tailDecisions);
+                closeDecisions(function, frames, potentials, trial, tailDecisions, walks);
             bool stable = trial.at(site) == WaitCountSpec::kUnused;
             for (const StaticSite& removed : removedSites)
                 stable &= trial.at(removed) == WaitCountSpec::kUnused;
@@ -956,7 +1187,7 @@ WaitInsertionPlan buildGirFrameWaitPlan(
 
     // kUnused is "emit nothing", which is weaker than any count -- never a pass for a site the
     // final state still constrains.
-    requirements = simulate(function, frames, potentials, decisions, tailDecisions);
+    requirements = simulate(frames, potentials, decisions, tailDecisions, walks);
     for (const auto& [site, summary] : requirements) {
         if (summary.strictest == WaitCountSpec::kUnused) continue;
         auto decision = decisions.find(site);

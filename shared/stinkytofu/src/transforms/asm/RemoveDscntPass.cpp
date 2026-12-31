@@ -349,8 +349,24 @@ class RemoveDscntPass : public StinkyInstPass {
         PASS_DEBUG(std::cerr << "[RemoveDscnt] numWaves=" << numWaves_ << "\n");
 
         ScanState state;
+        // WmmaHiPrecPhase wave-coin dispatch: the coin-1 copy of the loop falls
+        // through from `label_WmmaHiPrecPhase_<n>_dispatch`, and the original
+        // loop is the branch target. Skip the copy and keep the waits WaitDataflow
+        // gave it: this scan follows program order, so in a multi-block loop it
+        // would credit a wait that a branch jumps over. The state is left as it
+        // was at the dispatch, which is what the original loop is entered with.
+        std::string origEntryLabel;
         for (BasicBlock& bb : func) {
             if (!passCtx.shouldProcessBasicBlock(bb)) continue;
+
+            if (!origEntryLabel.empty()) {
+                if (bb.getLabel() != origEntryLabel) {
+                    PASS_DEBUG(std::cerr << "[RemoveDscnt] skip phase clone block \""
+                                         << bb.getLabel() << "\"\n");
+                    continue;
+                }
+                origEntryLabel.clear();
+            }
 
             scanBlock(bb, state);
             if (std::string_view(bb.getLabel()).starts_with("label_LoopBeginL")) {
@@ -361,6 +377,18 @@ class RemoveDscntPass : public StinkyInstPass {
             std::vector<DsLoadDrainEntry> recomputedPrefetch;
             if (recomputePrefetchInFlightDsLoads(bb, *hw_, recomputedPrefetch) > 0) {
                 state.dsLoadsBeforeActivation = std::move(recomputedPrefetch);
+            }
+
+            const std::string_view label = bb.getLabel();
+            if (label.starts_with("label_WmmaHiPrecPhase_") && label.ends_with("_dispatch")) {
+                for (auto it = bb.begin(); it != bb.end(); ++it) {
+                    IRBase& node = *it.getNodePtr();
+                    if (node.getType() != IRBase::IRType::StinkyTofu) continue;
+                    auto* inst = cast<StinkyInstruction>(&node);
+                    if (isBranch(*inst)) {
+                        origEntryLabel = getBranchTarget(*inst);
+                    }
+                }
             }
         }
         return PreservedAnalyses::none();

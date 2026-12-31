@@ -43,6 +43,7 @@
 #include "logger.hpp"
 #include "platform.hpp"
 #include "registry.hpp"
+#include "util.hpp"
 
 namespace hiptensor
 {
@@ -85,17 +86,86 @@ namespace hiptensor
                        || status == HIPTENSOR_STATUS_ARCH_MISMATCH;
             }
 
+            // Gives PlanBackendState::additiveMatchesOutput its value at a plan creation, so that a
+            // call doesn't compare strides. True when the additive input of a contraction (C; D of
+            // a trinary contraction) can share the output's buffer (hasSameLayout). Also true for a
+            // problem without such an input: any other operation, or a contraction without C (D).
+            bool additiveMatchesOutput(Problem const& problem)
+            {
+                bool const trinary = problem.kind == OpKind::ContractionTrinary;
+                if(problem.kind != OpKind::Contraction && !trinary)
+                {
+                    return true;
+                }
+                auto const& in  = problem.t[trinary ? 3 : 2];
+                auto const& out = problem.output();
+                return !in.present
+                       || hasSameLayout(in.modes, in.strides, out.modes, out.extents, out.strides);
+            }
+
+            // Tells whether a scale removes its term from the result: a term with a zero scale does
+            // not take part in it. Reads the host scalar in the plan's compute type; a complex
+            // scalar is zero when both of its parts are. A null scalar is not zero.
+            bool isZero(void const* value, hiptensorComputeDescriptor_t compute)
+            {
+                if(value == nullptr)
+                {
+                    return false;
+                }
+                auto const scalar    = readVal<ScalarData>(value, compute);
+                bool const isComplex = compute == HIPTENSOR_COMPUTE_DESC_C32F
+                                       || compute == HIPTENSOR_COMPUTE_DESC_C64F;
+                return isComplex ? scalar.mComplex.x == 0.0 && scalar.mComplex.y == 0.0
+                                 : scalar.mReal == 0.0;
+            }
+
+            // Stops a call that would read its additive input after overwriting it. A kernel reads
+            // the input (C; D of a trinary contraction) while it writes the output, so the two may
+            // share a buffer only when each element is read and written at the same offset.
+            // Returns NOT_SUPPORTED when the input is in the output's buffer and their strides
+            // differ, on every backend. A zero beta is accepted, because the input then doesn't
+            // take part in the result. A null output is left to the backend's argument checks.
+            hiptensorStatus_t checkAdditiveBuffer(char const*             apiName,
+                                                  PlanBackendState const& state,
+                                                  Scalars const&          scalars,
+                                                  Buffers const&          buffers)
+            {
+                if(state.additiveMatchesOutput)
+                {
+                    return HIPTENSOR_STATUS_SUCCESS;
+                }
+                bool const  trinary = state.problem.kind == OpKind::ContractionTrinary;
+                void const* in      = trinary ? buffers.D : buffers.C;
+                if(in != buffers.out || buffers.out == nullptr
+                   || isZero(scalars.beta, state.problem.compute))
+                {
+                    return HIPTENSOR_STATUS_SUCCESS;
+                }
+
+                char msg[256];
+                snprintf(msg,
+                         sizeof(msg),
+                         "Tensors %s and %s share a buffer but have different strides (%s)",
+                         trinary ? "D" : "C",
+                         trinary ? "E" : "D",
+                         hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
+                Logger::instance()->logError(apiName, msg);
+                return HIPTENSOR_STATUS_NOT_SUPPORTED;
+            }
+
             // Prepares `problem` on the first backend of `order` that serves it. A backend that
             // is not built, or that declines the problem, passes it on; any other failure ends
-            // the search. Returns the status of the last backend tried.
+            // the search. Returns the status of the last backend tried. `shadow` is true for the
+            // A/B shadow backend: its failure does not fail hiptensorCreatePlan (the plan still
+            // runs the primary backend alone), so it must not reach users who log errors only.
             hiptensorStatus_t prepareFirst(std::vector<std::string> const& order,
                                            Problem const&                  problem,
                                            PlanContext const&              context,
                                            std::unique_ptr<IPrepared>&     out,
-                                           std::string&                    servedBy)
+                                           std::string&                    servedBy,
+                                           bool                            shadow = false)
             {
                 auto& logger = Logger::instance();
-                char  msg[512];
 
                 auto status = HIPTENSOR_STATUS_NOT_SUPPORTED;
                 for(std::size_t i = 0; i < order.size(); i++)
@@ -115,6 +185,7 @@ namespace hiptensor
                         if(status == HIPTENSOR_STATUS_SUCCESS && out == nullptr)
                         {
                             status = HIPTENSOR_STATUS_INTERNAL_ERROR;
+                            reason = "the backend reported success without a prepared kernel";
                         }
                     }
 
@@ -123,20 +194,30 @@ namespace hiptensor
                         servedBy = name;
                         return status;
                     }
-                    if(!isDecline(status))
+
+                    // std::string, not a fixed buffer: reasons can carry long model-file paths.
+                    bool const        decline = isDecline(status);
+                    std::string const msg
+                        = "Backend " + name + (decline ? " declined" : " failed") + " the "
+                          + opKindName(problem.kind) + " problem: " + reason + " ("
+                          + hiptensorGetErrorString(status) + ")"
+                          + (decline && i + 1 < order.size() ? ", trying the next backend" : "");
+
+                    // A decline is routine (the next backend may serve the problem); a failure of
+                    // the primary backend ends the search, so it must reach users who log errors
+                    // only. A failure of the shadow backend does not fail hiptensorCreatePlan.
+                    if(decline || shadow)
+                    {
+                        logger->logHeuristics("hiptensorCreatePlan", msg.c_str());
+                    }
+                    else
+                    {
+                        logger->logError("hiptensorCreatePlan", msg.c_str());
+                    }
+                    if(!decline)
                     {
                         return status;
                     }
-
-                    snprintf(msg,
-                             sizeof(msg),
-                             "Backend %s declined the %s problem: %s (%s)%s",
-                             name.c_str(),
-                             opKindName(problem.kind),
-                             reason.c_str(),
-                             hiptensorGetErrorString(status),
-                             i + 1 < order.size() ? ", trying the next backend" : "");
-                    logger->logHeuristics("hiptensorCreatePlan", msg);
                 }
                 return status;
             }
@@ -583,6 +664,8 @@ namespace hiptensor
                 return status;
             }
 
+            state->additiveMatchesOutput = additiveMatchesOutput(state->problem);
+
             PlanContext context{handle, plan, workspaceSizeLimit};
             std::string servedBy;
             auto        status
@@ -596,7 +679,8 @@ namespace hiptensor
             if(!policy.shadow.empty())
             {
                 std::string shadowName;
-                if(prepareFirst({policy.shadow}, state->problem, context, state->shadow, shadowName)
+                if(prepareFirst(
+                       {policy.shadow}, state->problem, context, state->shadow, shadowName, true)
                    == HIPTENSOR_STATUS_SUCCESS)
                 {
                     auto const& output = state->problem.output();
@@ -680,6 +764,12 @@ namespace hiptensor
                          hiptensorGetErrorString(HIPTENSOR_STATUS_ARCH_MISMATCH));
                 Logger::instance()->logError(apiName, msg);
                 return HIPTENSOR_STATUS_ARCH_MISMATCH;
+            }
+
+            if(auto status = checkAdditiveBuffer(apiName, state, scalars, buffers);
+               status != HIPTENSOR_STATUS_SUCCESS)
+            {
+                return status;
             }
 
             auto context = PlanContext{handle, plan, 0};

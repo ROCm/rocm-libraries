@@ -176,6 +176,11 @@ class LinearOverride(OpOverride):
             self.note_native(key, reason)
             return _native()
 
+        reason = self._grad_stop(input, weight, bias)
+        if reason:
+            self.note_native(key, reason)
+            return _native()
+
         try:
             a_dims, a_str, b_dims, b_str, c_dims, rank1 = self._operands(
                 input, weight, n, k
@@ -220,6 +225,7 @@ class LinearOverride(OpOverride):
                             bias.dtype,
                         ),
                         f"{c_dims}+bias {input.dtype}",
+                        input.device,
                     )
                     self._execute(
                         entry,
@@ -231,7 +237,7 @@ class LinearOverride(OpOverride):
                         },
                         input.device,
                     )
-                    self.note_aot(key, biased=1, fused=1)
+                    self.note_aot(key, entry["engine"], biased=1, fused=1)
                     return _finish(y)
                 except NotApplicable as na:
                     self.note_native(
@@ -261,6 +267,7 @@ class LinearOverride(OpOverride):
                     input.dtype,
                 ),
                 f"{c_dims} {input.dtype}",
+                input.device,
             )
             self._execute(
                 entry,
@@ -277,7 +284,7 @@ class LinearOverride(OpOverride):
                 extras["biased"] = 1
                 if fuse:
                     extras["fused_declined"] = 1
-            self.note_aot(key, **extras)
+            self.note_aot(key, entry["engine"], **extras)
             return _finish(y)
         except NotApplicable as na:
             self.note_native(key, str(na))

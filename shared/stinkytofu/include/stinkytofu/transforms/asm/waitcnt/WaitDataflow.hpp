@@ -54,6 +54,7 @@
 #include <utility>
 #include <vector>
 
+#include "stinkytofu/analysis/asm/ScalarBranchFacts.hpp"
 #include "stinkytofu/transforms/asm/waitcnt/WaitPlan.hpp"
 
 namespace stinkytofu {
@@ -120,14 +121,23 @@ bool observedWaitDrains(const StinkyInstruction& inst, int counts[CK_Count]);
 /// At block entry there is one entry per CFG predecessor; these are kept
 /// (not collapsed) at block exit so a successor's mergeFromPredecessors can
 /// recover each predecessor's path length.
+///
+/// `facts` are the scalar branch facts proved on the paths this queue stands
+/// for. An edge whose SCC branch contradicts them cannot be taken by those
+/// paths, so the queue does not seed that successor (e.g. a "loop counter == 1"
+/// prologue path never reaches a loop guarded by the same test).
 struct PerPredQueue {
     BasicBlock* pred = nullptr;
     std::deque<StinkyInstruction*> ops;
     std::unordered_set<StinkyInstruction*> saturatedOps;
+    ScalarBranchFacts facts;
 
     int countFrom(StinkyInstruction* op) const;
-    bool operator==(const PerPredQueue& other) const {
+    bool sameOps(const PerPredQueue& other) const {
         return pred == other.pred && ops == other.ops && saturatedOps == other.saturatedOps;
+    }
+    bool operator==(const PerPredQueue& other) const {
+        return sameOps(other) && facts == other.facts;
     }
 };
 

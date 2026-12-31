@@ -1,77 +1,64 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <nanobind/nanobind.h>
-#include <nanobind/stl/string.h>
+#include "bindings.hpp"
 
-#include <roc/hostnumerics/scalar_type.hpp>
+#include <nanobind/nanobind.h>
+
+#include <cstddef>
+#include <stdexcept>
+
+#include <roc/hostnumerics/axis_reduction.hpp>
+#include <roc/hostnumerics/two_of_four_metadata.hpp>
 #include <roc/hostnumerics/version.hpp>
-#include <string>
 
 namespace nb = nanobind;
 using namespace nb::literals;
-using namespace roc::hostnumerics;
 
-namespace roc::hostnumerics::python_bindings {
-void registerPermutationBindings(nb::module_& module);
-void registerShapeBindings(nb::module_& module);
-void registerIndexRangeBindings(nb::module_& module);
-void registerLayoutBindings(nb::module_& module);
-}  // namespace roc::hostnumerics::python_bindings
+namespace {
+using roc::hostnumerics::Tensor;
+
+// As in NumPy, a negative axis counts back from the last one.
+auto withNegativeAxes(Tensor (*reduce)(const Tensor&, size_t, bool)) {
+    return [reduce](const Tensor& input, Py_ssize_t axis, bool keepDims) {
+        const auto rank = static_cast<Py_ssize_t>(input.shape().rank());
+        if (axis < 0) axis += rank;
+        if (axis < 0 || axis >= rank)
+            throw std::runtime_error("Reduction axis is outside the input rank.");
+        return reduce(input, static_cast<size_t>(axis), keepDims);
+    };
+}
+}  // namespace
 
 NB_MODULE(_hostnumerics, module) {
-    module.attr("__version__") = version().data();
-    nb::enum_<ScalarCategory>(module, "ScalarCategory")
-        .value("Boolean", ScalarCategory::Boolean)
-        .value("SignedInteger", ScalarCategory::SignedInteger)
-        .value("UnsignedInteger", ScalarCategory::UnsignedInteger)
-        .value("FloatingPoint", ScalarCategory::FloatingPoint)
-        .value("Complex", ScalarCategory::Complex);
+    module.attr("__version__") = roc::hostnumerics::version().data();
+    roc::hostnumerics::python_bindings::registerCoreBindings(module);
+    roc::hostnumerics::python_bindings::registerPermutationBindings(module);
+    roc::hostnumerics::python_bindings::registerShapeBindings(module);
+    roc::hostnumerics::python_bindings::registerLayoutBindings(module);
+    roc::hostnumerics::python_bindings::registerIndexRangeBindings(module);
+    roc::hostnumerics::python_bindings::registerTensorBindings(module);
+    roc::hostnumerics::python_bindings::registerMxBindings(module);
+    roc::hostnumerics::python_bindings::registerBlockDequantizationBindings(module);
+    module.def("encode_two_of_four_metadata", &roc::hostnumerics::encodeTwoOfFourMetadata,
+               "retained_indices"_a, "axis"_a,
+               R"doc(Pack consecutive increasing pairs of UInt8 positions in [0, 3].
 
-    nb::enum_<ScalarType>(module, "ScalarType")
-        .value("Boolean", ScalarType::Boolean)
-        .value("Int4", ScalarType::Int4)
-        .value("Int8", ScalarType::Int8)
-        .value("Int16", ScalarType::Int16)
-        .value("Int32", ScalarType::Int32)
-        .value("Int64", ScalarType::Int64)
-        .value("UInt8", ScalarType::UInt8)
-        .value("UInt16", ScalarType::UInt16)
-        .value("UInt32", ScalarType::UInt32)
-        .value("UInt64", ScalarType::UInt64)
-        .value("Float4E2M1", ScalarType::Float4E2M1)
-        .value("Float6E2M3", ScalarType::Float6E2M3)
-        .value("Float6E3M2", ScalarType::Float6E3M2)
-        .value("Float8E4M3", ScalarType::Float8E4M3)
-        .value("Float8E5M2", ScalarType::Float8E5M2)
-        .value("Float8E4M3Fnuz", ScalarType::Float8E4M3Fnuz)
-        .value("Float8E5M2Fnuz", ScalarType::Float8E5M2Fnuz)
-        .value("E4M3", ScalarType::E4M3)
-        .value("E5M3", ScalarType::E5M3)
-        .value("E8M0", ScalarType::E8M0)
-        .value("E8M0Zero", ScalarType::E8M0Zero)
-        .value("Float16", ScalarType::Float16)
-        .value("BFloat16", ScalarType::BFloat16)
-        .value("Float32", ScalarType::Float32)
-        .value("Float64", ScalarType::Float64)
-        .value("ComplexFloat32", ScalarType::ComplexFloat32)
-        .value("ComplexFloat64", ScalarType::ComplexFloat64);
-
-    nb::class_<ScalarTypeInfo>(module, "ScalarTypeInfo")
-        .def_prop_ro("name", [](const ScalarTypeInfo& info) { return std::string(info.name); })
-        .def_ro("category", &ScalarTypeInfo::category)
-        .def_ro("storage_bits", &ScalarTypeInfo::storageBits)
-        .def_ro("exponent_bits", &ScalarTypeInfo::exponentBits)
-        .def_ro("mantissa_bits", &ScalarTypeInfo::mantissaBits)
-        .def_ro("exponent_bias", &ScalarTypeInfo::exponentBias)
-        .def_ro("is_signed", &ScalarTypeInfo::isSigned)
-        .def_ro("supports_nan", &ScalarTypeInfo::supportsNaN)
-        .def_ro("supports_infinity", &ScalarTypeInfo::supportsInfinity)
-        .def("is_packed", &ScalarTypeInfo::isPacked);
-
-    module.def("scalar_type_info", &scalarTypeInfo, "type"_a);
-    python_bindings::registerPermutationBindings(module);
-    python_bindings::registerShapeBindings(module);
-    python_bindings::registerIndexRangeBindings(module);
-    python_bindings::registerLayoutBindings(module);
+Each pair (i, j) contributes i + 4*j, low nibble first. The UInt8 result
+replaces the even axis extent n with ceil(n / 4). For example, the six
+positions [0, 2, 1, 3, 0, 1] produce the two bytes [0xd8, 0x04].)doc");
+    module.def("sum", withNegativeAxes(&roc::hostnumerics::sum), "input"_a, "axis"_a,
+               "keepdims"_a = false,
+               "Sum a Float32 or Float64 tensor along an axis, propagating NaNs. Empty "
+               "slices sum to zero. Adds in order along the axis in Float64, then converts "
+               "to the input type.");
+    module.def("mean", withNegativeAxes(&roc::hostnumerics::mean), "input"_a, "axis"_a,
+               "keepdims"_a = false,
+               "Average a Float32 or Float64 tensor along a nonempty axis, propagating NaNs. "
+               "Adds in order along the axis in Float64, divides by the count, then "
+               "converts to the input type.");
+    module.def("max", withNegativeAxes(&roc::hostnumerics::maximum), "input"_a, "axis"_a,
+               "keepdims"_a = false,
+               "Signed maximum of a Float32 or Float64 tensor along a nonempty axis, "
+               "propagating NaNs.");
 }

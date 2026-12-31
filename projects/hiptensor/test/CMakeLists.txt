@@ -185,8 +185,15 @@ if(WIN32 AND CREATE_TEST_APP_LOCAL_DEPLOY)
     endif()
 endif()
 
+# amd-smi (found in the top-level CMakeLists.txt) samples the GPU clocks during the timing loops
+if(amd_smi_FOUND)
+    set(HIPTENSOR_TEST_AMD_SMI amd_smi)
+endif()
+
 set(HIPTENSOR_COMMON_TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/common.cpp
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/frequency_monitor.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hip_resource.cpp
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_bench_utils.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_gtest_main.cpp)
 
 # Test sources that define GPU kernels (they instantiate the kernel templates in
@@ -253,6 +260,10 @@ function(add_hiptensor_test BINARY_NAME YAML_CONFIG_FILE TEST_SOURCES)
     # hiptensor only propagates hip::host; tests compile as HIP for their own kernels.
     target_link_libraries(${BINARY_NAME} PRIVATE hip::device)
     hiptensor_test_set_host_only_sources(${TEST_SOURCES})
+    if(HIPTENSOR_TEST_AMD_SMI)
+        # the common objects' clock monitor
+        target_link_libraries(${BINARY_NAME} PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    endif()
 
     # Test must propagate the build interface includes to make sure
     # hiptensor includes are captured at runtime.
@@ -355,6 +366,10 @@ function(add_hiptensor_unit_test)
     # hiptensor only propagates hip::host; tests compile as HIP for their own kernels.
     target_link_libraries(${BINARY_NAME} PRIVATE hip::device)
     hiptensor_test_set_host_only_sources(${SOURCES})
+    if(HIPTENSOR_TEST_AMD_SMI)
+        # the common objects' clock monitor
+        target_link_libraries(${BINARY_NAME} PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    endif()
 
     # Test must propagate the build interface includes to make sure
     # hiptensor includes are captured at runtime.
@@ -453,6 +468,10 @@ endfunction()
 
 # Every test executable links these: pass the objects, not the sources, to the test functions.
 add_hiptensor_test_objects(hiptensor_test_common_objects ${HIPTENSOR_COMMON_TEST_SOURCES})
+if(HIPTENSOR_TEST_AMD_SMI)
+    target_link_libraries(hiptensor_test_common_objects PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    target_compile_definitions(hiptensor_test_common_objects PRIVATE HIPTENSOR_HAVE_AMD_SMI)
+endif()
 set(HIPTENSOR_COMMON_TEST_SOURCES $<TARGET_OBJECTS:hiptensor_test_common_objects>)
 
 # The rocKE suites on tensors of 2 GiB and more (tens of GiB of device and host memory): they run
@@ -498,32 +517,51 @@ endif()
 #   ffm-full        " ffm-full"        device only      emulation/full
 #   bench           " bench"           device (bench)   bench
 # where "config dir" is the bin/hiptensor/configs/<dir>/ subtree the -y path
-# points at. Host tests are emitted once under quick; the shared parser's tier
-# nesting (quick->standard->comprehensive->full) carries them up, so they run
-# under every tier without duplicate entries. Labels are attached by the shared
+# points at. Host tests are emitted once under quick (those of
+# _HIPTENSOR_COMPREHENSIVE_HOST_TESTS once under comprehensive); the shared
+# parser's tier nesting (quick->standard->comprehensive->full) carries them up,
+# so they run under every higher tier without duplicate entries. Labels are attached by the shared
 # category parser from test_categories.yaml.
 
 set(_HIPTENSOR_HOST_TESTS
   api_attribute_test
+  api_exception_test
   batched_contraction_test
+  bench_perf_model_test
+  check_error_test
   create_plan_args_test
   compute_descriptor_test
   concurrency_test
+  contraction_runnable_selection_test
+  contraction_workspace_estimate_test
   contraction_mode_test
+  contraction_mode_validation_test
+  contraction_pack_util_test
   elementwise_cpu_test
   elementwise_instance_selection_test
   elementwise_mode_test
   elementwise_op_test
+  elementwise_plan_check_test
   hiptensor_options_test
   logger_test
   plan_cache_api_test
   operator_validation_test
+  plan_cache_file_test
   plan_cache_key_test
   reduction_cpu_impl_test
   tensor_descriptor_test
   reduction_mode_test
+  reduction_plan_check_test
+  tensor_size_limit_test
   util_test
   yaml_test
+)
+
+# Host tests too heavy for the PR tiers, emitted once under comprehensive (nesting into full) and
+# run serially: brute_force_selection_test fills the device memory and measures it with
+# hipMemGetInfo, which other tests running at the same time change.
+set(_HIPTENSOR_COMPREHENSIVE_HOST_TESTS
+  brute_force_selection_test
 )
 
 # Device tests encoded as "binary|config-or-NONE". The config path is
@@ -555,8 +593,10 @@ set(_HIPTENSOR_DEVICE_TESTS
   "complex_scale_contraction_test_m4n4k4|01_contraction/complex_scale_test_params_rank4.yaml"
   "complex_scale_contraction_test_m5n5k5|01_contraction/complex_scale_test_params_rank5.yaml"
   "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
+  "contraction_bench|01_contraction/contraction_bench_params.yaml"
   "plan_cache_test|01_contraction/plan_cache_test_params.yaml"
   "plan_cache_lru_test|NONE"
+  "plan_cache_collision_test|NONE"
   "plan_lifetime_test|NONE"
   "backend_seam_test|NONE"
   "scalar_alignment_test|NONE"
@@ -566,8 +606,11 @@ set(_HIPTENSOR_DEVICE_TESTS
   "bilinear_contraction_with_unary_ops_test|NONE"
   "scale_contraction_with_unary_ops_test|NONE"
   "contraction_padded_strides_test|NONE"
+  "contraction_layout_test|NONE"
   "elementwise_output_strides_test|NONE"
   "elementwise_trinary_op_order_test|NONE"
+  "reduction_output_copy_test|NONE"
+  "elementwise_zero_scales_test|NONE"
   "rank2_elementwise_permute_test|02_elementwise/permutation/rank2_test_params.yaml"
   "rank3_elementwise_permute_test|02_elementwise/permutation/rank3_test_params.yaml"
   "rank4_elementwise_permute_test|02_elementwise/permutation/rank4_test_params.yaml"
@@ -589,60 +632,76 @@ set(_HIPTENSOR_DEVICE_TESTS
   "rank4_reduction_test|03_reduction/rank4_test_params.yaml"
   "rank5_reduction_test|03_reduction/rank5_test_params.yaml"
   "rank6_reduction_test|03_reduction/rank6_test_params.yaml"
+  "reduction_keep_all_modes_test|NONE"
+  "reduction_zero_scales_test|NONE"
 )
 
 # Bench (performance) tests encoded as "binary|config". Same encoding as
-# _HIPTENSOR_DEVICE_TESTS, but the bench config set is distinct: it has no
-# trinary/unary contraction variants, and its elementwise configs are flat
-# (no permutation/binary_op/trinary_op subdirs). Paths are relative to the
-# bench config root (bin/hiptensor/configs/bench/). Bench runs use different
-# run-count flags (see the bench family below).
+# _HIPTENSOR_DEVICE_TESTS, but the bench config set is distinct: one config per
+# problem suite (see TESTING.md), every contraction suite run by the generic
+# contraction_bench client, and flat elementwise configs (no
+# permutation/binary_op/trinary_op subdirs). Paths are relative to the bench
+# config root (bin/hiptensor/configs/bench/). Bench runs use different run-count
+# flags (see the bench family below).
 set(_HIPTENSOR_BENCH_TESTS
-  "bilinear_contraction_test_m1n1k1|01_contraction/bilinear_test_params_rank1.yaml"
-  "bilinear_contraction_test_m2n2k2|01_contraction/bilinear_test_params_rank2.yaml"
-  "bilinear_contraction_test_m3n3k3|01_contraction/bilinear_test_params_rank3.yaml"
-  "bilinear_contraction_test_m4n4k4|01_contraction/bilinear_test_params_rank4.yaml"
-  "bilinear_contraction_test_m5n5k5|01_contraction/bilinear_test_params_rank5.yaml"
-  "bilinear_contraction_test_m6n6k6|01_contraction/bilinear_test_params_rank6.yaml"
-  "complex_bilinear_contraction_test_m1n1k1|01_contraction/complex_bilinear_test_params_rank1.yaml"
-  "complex_bilinear_contraction_test_m2n2k2|01_contraction/complex_bilinear_test_params_rank2.yaml"
-  "complex_bilinear_contraction_test_m3n3k3|01_contraction/complex_bilinear_test_params_rank3.yaml"
-  "complex_bilinear_contraction_test_m4n4k4|01_contraction/complex_bilinear_test_params_rank4.yaml"
-  "complex_bilinear_contraction_test_m5n5k5|01_contraction/complex_bilinear_test_params_rank5.yaml"
-  "complex_bilinear_contraction_test_m6n6k6|01_contraction/complex_bilinear_test_params_rank6.yaml"
-  "scale_contraction_test_m1n1k1|01_contraction/scale_test_params_rank1.yaml"
-  "scale_contraction_test_m2n2k2|01_contraction/scale_test_params_rank2.yaml"
-  "scale_contraction_test_m3n3k3|01_contraction/scale_test_params_rank3.yaml"
-  "scale_contraction_test_m4n4k4|01_contraction/scale_test_params_rank4.yaml"
-  "scale_contraction_test_m5n5k5|01_contraction/scale_test_params_rank5.yaml"
-  "scale_contraction_test_m6n6k6|01_contraction/scale_test_params_rank6.yaml"
-  "complex_scale_contraction_test_m1n1k1|01_contraction/complex_scale_test_params_rank1.yaml"
-  "complex_scale_contraction_test_m2n2k2|01_contraction/complex_scale_test_params_rank2.yaml"
-  "complex_scale_contraction_test_m3n3k3|01_contraction/complex_scale_test_params_rank3.yaml"
-  "complex_scale_contraction_test_m4n4k4|01_contraction/complex_scale_test_params_rank4.yaml"
-  "complex_scale_contraction_test_m5n5k5|01_contraction/complex_scale_test_params_rank5.yaml"
-  "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
-  "rank2_elementwise_permute_test|02_elementwise/rank2_test_params.yaml"
-  "rank2_elementwise_binary_op_test|02_elementwise/rank2_binary_op_test_params.yaml"
-  "rank2_elementwise_trinary_op_test|02_elementwise/rank2_trinary_op_test_params.yaml"
-  "rank3_elementwise_permute_test|02_elementwise/rank3_test_params.yaml"
-  "rank3_elementwise_binary_op_test|02_elementwise/rank3_binary_op_test_params.yaml"
-  "rank3_elementwise_trinary_op_test|02_elementwise/rank3_trinary_op_test_params.yaml"
-  "rank4_elementwise_permute_test|02_elementwise/rank4_test_params.yaml"
-  "rank4_elementwise_binary_op_test|02_elementwise/rank4_binary_op_test_params.yaml"
-  "rank4_elementwise_trinary_op_test|02_elementwise/rank4_trinary_op_test_params.yaml"
-  "rank5_elementwise_permute_test|02_elementwise/rank5_test_params.yaml"
-  "rank5_elementwise_binary_op_test|02_elementwise/rank5_binary_op_test_params.yaml"
-  "rank5_elementwise_trinary_op_test|02_elementwise/rank5_trinary_op_test_params.yaml"
-  "rank6_elementwise_permute_test|02_elementwise/rank6_test_params.yaml"
-  "rank6_elementwise_binary_op_test|02_elementwise/rank6_binary_op_test_params.yaml"
-  "rank6_elementwise_trinary_op_test|02_elementwise/rank6_trinary_op_test_params.yaml"
-  "rank1_reduction_test|03_reduction/rank1_test_params.yaml"
-  "rank2_reduction_test|03_reduction/rank2_test_params.yaml"
-  "rank3_reduction_test|03_reduction/rank3_test_params.yaml"
-  "rank4_reduction_test|03_reduction/rank4_test_params.yaml"
-  "rank5_reduction_test|03_reduction/rank5_test_params.yaml"
-  "rank6_reduction_test|03_reduction/rank6_test_params.yaml"
+  "contraction_bench|01_contraction/canonical.yaml"
+  "contraction_bench|01_contraction/canonical_fp64.yaml"
+  "contraction_bench|01_contraction/gemm_transposed.yaml"
+  "contraction_bench|01_contraction/gemm_transposed_fp64.yaml"
+  "contraction_bench|01_contraction/tccg.yaml"
+  "contraction_bench|01_contraction/tccg_fp64.yaml"
+  "contraction_bench|01_contraction/rand.yaml"
+  "contraction_bench|01_contraction/rand_fp64.yaml"
+  "contraction_bench|01_contraction/ccsdt.yaml"
+  "contraction_bench|01_contraction/ccsdt_outer.yaml"
+  "contraction_bench|01_contraction/small_extent.yaml"
+  "contraction_bench|01_contraction/unary_ops.yaml"
+  "rank3_elementwise_binary_op_test|02_elementwise/binary_rank3.yaml"
+  "rank5_elementwise_binary_op_test|02_elementwise/binary_rank5.yaml"
+  "rank2_elementwise_permute_test|02_elementwise/permute_rank2_10.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/permute_rank3_021.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/permute_rank3_102.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/permute_rank3_210.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_0321.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_1032.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_2031.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_2130.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_3210.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_04213.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_13042.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_20413.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_32140.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_43210.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_032541.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_204153.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_320514.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_325104.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_543210.yaml"
+  "rank3_elementwise_trinary_op_test|02_elementwise/trinary_rank3.yaml"
+  "rank5_elementwise_trinary_op_test|02_elementwise/trinary_rank5.yaml"
+  "rank2_reduction_test|03_reduction/reduction_rank2.yaml"
+  "rank3_reduction_test|03_reduction/reduction_rank3.yaml"
+  "rank4_reduction_test|03_reduction/reduction_rank4.yaml"
+  "rank6_reduction_test|03_reduction/reduction_rank6.yaml"
+)
+
+# bench-sweep: size sweeps and grids of the bench config root for the performance curves and
+# heatmaps of scripts/performance/hiptensor_plot.py. Emitted as "<binary> <config> bench-sweep"
+# next to the bench entries (bin/hiptensor/bench/), with the same flags; the bench label does
+# not select them (run them with -L '^bench-sweep$' or hiptensor_bench.py --label bench-sweep).
+set(_HIPTENSOR_BENCH_SWEEP_TESTS
+  "contraction_bench|01_contraction/sweep_gemm.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_f32.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_fp64.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_grid.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_grid_f32.yaml"
+  "rank2_elementwise_permute_test|02_elementwise/sweep_permute_rank2_grid.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/sweep_permute_rank3.yaml"
+  "rank2_elementwise_binary_op_test|02_elementwise/sweep_binary_rank2_grid.yaml"
+  "rank3_elementwise_binary_op_test|02_elementwise/sweep_binary_rank3.yaml"
+  "rank3_elementwise_trinary_op_test|02_elementwise/sweep_trinary_rank3.yaml"
+  "rank2_reduction_test|03_reduction/sweep_reduction_rank2_grid.yaml"
+  "rank3_reduction_test|03_reduction/sweep_reduction_rank3.yaml"
 )
 
 # Helper: append one add_test + set_tests_properties to the main install
@@ -698,8 +757,9 @@ endfunction()
 # Tiers (quick / standard / comprehensive / full): host + device.
 # Each family is "<test name suffix>|<config dir under configs/>".
 # Tier & ffm entries omit run-count flags (the binary defaults are
-# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick, and
-# nest up into the higher tiers via the parser.
+# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick (the
+# comprehensive host tests under comprehensive), and nest up into the higher
+# tiers via the parser.
 foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard" "comprehensive|validation/comprehensive" "full|validation/full")
     string(REPLACE "|" ";" _hiptensor_ff "${_hiptensor_family}")
     list(GET _hiptensor_ff 0 _hiptensor_suffix)
@@ -709,6 +769,12 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
         foreach(_hiptensor_host IN LISTS _HIPTENSOR_HOST_TESTS)
             _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
         endforeach()
+        # The cases of contraction_runnable_selection_test that need the actor-critic tables for
+        # row-major strides, which are selected when the process starts.
+        set(_hiptensor_row_major_tables "contraction_runnable_selection_test_row_major_tables ${_hiptensor_suffix}")
+        _hiptensor_emit_test("${_hiptensor_row_major_tables}"
+            "\"../contraction_runnable_selection_test\" --gtest_filter=ActorCriticRowMajorTablesTest.*")
+        file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"${_hiptensor_row_major_tables}\" PROPERTIES ENVIRONMENT \"HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR=OFF\" FAIL_REGULAR_EXPRESSION \"Needs the row-major actor-critic tables\")\n")
         # --help of the shared test main() lists the Google Test flags after the hipTensor options.
         file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"test_help ${_hiptensor_suffix}\" \"../util_test\" --help)\n")
         file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"test_help ${_hiptensor_suffix}\" PROPERTIES PASS_REGULAR_EXPRESSION \"--gtest_filter\")\n")
@@ -718,6 +784,13 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
             _hiptensor_emit_test("abi_exported_symbols ${_hiptensor_suffix}"
                 "python3 abi/check_exported_symbols.py ../../${CMAKE_INSTALL_LIBDIR}/libhiptensor.so")
         endif()
+    endif()
+    if(_hiptensor_suffix STREQUAL "comprehensive")
+        foreach(_hiptensor_host IN LISTS _HIPTENSOR_COMPREHENSIVE_HOST_TESTS)
+            _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
+            file(APPEND "${INSTALL_TEST_FILE}"
+                 "set_tests_properties(\"${_hiptensor_host} ${_hiptensor_suffix}\" PROPERTIES RUN_SERIAL TRUE)\n")
+        endforeach()
     endif()
 
     foreach(_hiptensor_dev IN LISTS _HIPTENSOR_DEVICE_TESTS)
@@ -833,24 +906,32 @@ foreach(_hiptensor_family "ffm-quick|emulation/quick" "ffm-full|emulation/full")
 endforeach()
 
 # bench: performance runs. Uses the "bench" config category and performance
-# run-count flags (more hot runs for stable timings, matching the reference
-# scripts under scripts/performance/). Named "<binary> bench".
+# run-count flags (more hot runs for stable timings). Named
+# "<binary> <config> bench", as a client runs several configs.
+# scripts/performance/hiptensor_bench.py runs these entries with its own timing,
+# flushing and clock options.
 #
 # These are emitted into their own install fragment (INSTALL_BENCH_TEST_FILE ->
 # bin/hiptensor/bench/CTestTestfile.cmake), NOT the main one, so a bare `ctest`
 # in bin/hiptensor never runs them. From that nested dir the binary is two
 # levels up ("../../<bin>") and the shared config subtree is one level up
 # ("../configs/bench/...").
-foreach(_hiptensor_bench IN LISTS _HIPTENSOR_BENCH_TESTS)
+foreach(_hiptensor_bench IN LISTS _HIPTENSOR_BENCH_TESTS _HIPTENSOR_BENCH_SWEEP_TESTS)
     string(REPLACE "|" ";" _hiptensor_bench_fields "${_hiptensor_bench}")
     list(GET _hiptensor_bench_fields 0 _hiptensor_bench_bin)
     list(GET _hiptensor_bench_fields 1 _hiptensor_bench_cfg)
+    get_filename_component(_hiptensor_bench_stem "${_hiptensor_bench_cfg}" NAME_WE)
+    if(_hiptensor_bench IN_LIST _HIPTENSOR_BENCH_SWEEP_TESTS)
+        set(_hiptensor_bench_name "${_hiptensor_bench_bin} ${_hiptensor_bench_stem} bench-sweep")
+    else()
+        set(_hiptensor_bench_name "${_hiptensor_bench_bin} ${_hiptensor_bench_stem} bench")
+    endif()
     set(_hiptensor_cmd "\"../../${_hiptensor_bench_bin}\" -y ../configs/bench/${_hiptensor_bench_cfg}")
     # Disable validation on bench runs: the CPU reference check is far slower
     # than the kernel itself and would dominate the timing loop.
     string(APPEND _hiptensor_cmd " -v OFF --hot_runs 5 --cold_runs 1")
-    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "add_test(\"${_hiptensor_bench_bin} bench\" ${_hiptensor_cmd})\n")
-    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "set_tests_properties(\"${_hiptensor_bench_bin} bench\" PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
+    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "add_test(\"${_hiptensor_bench_name}\" ${_hiptensor_cmd})\n")
+    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "set_tests_properties(\"${_hiptensor_bench_name}\" PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
 endforeach()
 
 # Bake YAML-driven category labels into each install-tree
@@ -956,7 +1037,7 @@ foreach(_hiptensor_cfg_dir
     endforeach()
 endforeach()
 
-rocm_install(DIRECTORY ${CMAKE_SOURCE_DIR}/scripts/performance/
+rocm_install(DIRECTORY ${PROJECT_SOURCE_DIR}/scripts/performance/
     DESTINATION "${CMAKE_INSTALL_BINDIR}/${PROJECT_NAME}/bench/scripts"
     COMPONENT tests
     FILE_PERMISSIONS
@@ -967,4 +1048,7 @@ rocm_install(DIRECTORY ${CMAKE_SOURCE_DIR}/scripts/performance/
         OWNER_READ OWNER_EXECUTE OWNER_WRITE
         GROUP_READ GROUP_EXECUTE GROUP_WRITE
         WORLD_READ WORLD_EXECUTE
+    PATTERN "__pycache__" EXCLUDE
+    PATTERN ".pytest_cache" EXCLUDE
+    PATTERN "tests" EXCLUDE
 )

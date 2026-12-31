@@ -700,7 +700,7 @@ namespace rocalution
         assert(backend != NULL);
         assert(src_descr != NULL);
 
-        allocate_hip(nrow * ncol, &dst->val);
+        allocate_hip(static_cast<int64_t>(nrow) * ncol, &dst->val);
 
         if(DENSE_IND_BASE == 0)
         {
@@ -719,7 +719,7 @@ namespace rocalution
         else
         {
             ValueType* temp = NULL;
-            allocate_hip(nrow * ncol, &temp);
+            allocate_hip(static_cast<int64_t>(nrow) * ncol, &temp);
 
             rocsparse_status sparse_status
                 = rocsparseTcsr2dense(ROCSPARSE_HANDLE(backend->ROC_sparse_handle),
@@ -821,7 +821,7 @@ namespace rocalution
         else
         {
             ValueType* temp = NULL;
-            allocate_hip(nrow * ncol, &temp);
+            allocate_hip(static_cast<int64_t>(nrow) * ncol, &temp);
 
             ValueType alpha = static_cast<ValueType>(1);
             ValueType beta  = static_cast<ValueType>(0);

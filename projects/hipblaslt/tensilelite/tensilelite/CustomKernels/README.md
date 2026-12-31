@@ -126,6 +126,14 @@ set to false make that solution reject bias, activation and scale-alpha-vector p
   scale-alpha-vector problems while the logic file's shared `ProblemType` and the other solutions are unchanged.
   A config without a `Features` block, or with the flag absent or true, is never restricted; the config's
   `ProblemType` flags are not consulted.
+- Split-K kernels that reduce their K splits themselves: the `grid` term `TilesK` is `ceil(K / macrotile[2])`, and
+  `workspaceType: TilesKPartials` with `workspaceSizePerElemC: <bytes>` declares that many bytes for each element of
+  one macrotile per workgroup of a `TilesX` x `TilesY` x `TilesK` grid, per batch. hipBLASLt reports that size as
+  the GEMM's workspace and does not select the kernel when the caller's workspace is smaller. The kernel gets the
+  workspace through an `AddressWorkspace` argument. Its `AddressSynchronizer` argument gets the stream's
+  32,768-int block of the handle's Stream-K flag table, which no other stream uses and which other kernels expect
+  to find zero, so the kernel must leave it at zero. (Other kernels' `AddressSynchronizer` gets the handle's GSU
+  Synchronizer, which every stream on the handle shares.)
 
 Under uniform summation order, which hipBLASLt applies unless the caller turns
 it off, hipBLASLt refuses an external kernel unless its `CustomKernel` block
@@ -208,6 +216,15 @@ the metadata note shrinks, by exactly the deleted keys.
 Pass `--check` instead to report without writing; it exits non-zero when
 provenance is still present, which suits a pre-commit or continuous-integration
 gate.
+
+## rocRoller `unroll` and `occupancy`
+
+A rocRoller kernel's `custom.config` declares `unroll`, the K-loop unroll it was
+generated with. The rocRoller-off selector matches that field to rocRoller's
+ranked tile and does not serve a kernel that omits it. Non-rocRoller kernels
+must not declare `unroll`. A rocRoller Stream-K kernel on gfx950 may also
+declare `occupancy`, the workgroups it keeps resident on one CU. The selector
+reads occupancy only for that grid; any other kernel leaves it unset.
 
 ## Validation
 

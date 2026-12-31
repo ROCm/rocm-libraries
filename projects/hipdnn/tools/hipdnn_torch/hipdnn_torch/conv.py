@@ -201,6 +201,11 @@ class _ConvFpropOverride(OpOverride):
             self.note_native(key, reason)
             return _native()
 
+        reason = self._grad_stop(input, weight, bias)
+        if reason:
+            self.note_native(key, reason)
+            return _native()
+
         if not rank_ok or st_t is None or dil_t is None or pads is None:
             self.note_native(key, "conv args not expressible as a graph -> native")
             return _native()
@@ -253,6 +258,7 @@ class _ConvFpropOverride(OpOverride):
                     dil_t,
                 ),
                 f"[{n},{cin},{in_sp}]*[{k},{cpg},{list(ksp)}] {input.dtype}",
+                input.device,
             )
             self._execute(
                 entry,
@@ -267,7 +273,7 @@ class _ConvFpropOverride(OpOverride):
             if bias is not None:
                 y = y + bias.reshape(1, k, *([1] * sr))
                 extras["biased"] = 1
-            self.note_aot(key, **extras)
+            self.note_aot(key, entry["engine"], **extras)
             return y
         except NotApplicable as na:
             self.note_native(key, str(na))

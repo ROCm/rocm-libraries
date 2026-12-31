@@ -152,6 +152,63 @@ TEST(CachingLibraryTest, DeviceScalarAlphaCreatesDistinctCacheEntries)
     EXPECT_EQ(sub->callCount.load(), 2);
 }
 
+// A dense and a sparse problem of the same shape and types must not share an
+// entry. normalizeSparse writes only the COMPRESSED and METADATA tensors, never
+// A or B, and the key holds neither -- so without sparse() in the key the two
+// compare equal and the Sparse predicate is never evaluated for the second.
+TEST(CachingLibraryTest, SparseCreatesDistinctCacheEntriesFromDense)
+{
+    auto         sub     = std::make_shared<CountingSubLibrary>();
+    auto         caching = std::make_shared<CachingLibrary<ContractionProblemGemm>>(sub);
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    auto dense  = dummyProblem();
+    auto sparse = dummyProblem();
+    sparse.setSparse(2, 0);
+
+    auto denseSolution  = caching->findBestSolution(dense, device);
+    auto sparseSolution = caching->findBestSolution(sparse, device);
+    ASSERT_NE(denseSolution, nullptr);
+    ASSERT_NE(sparseSolution, nullptr);
+    EXPECT_EQ(sub->callCount.load(), 2)
+        << "sparse must be part of the cache key; the sparse problem must not "
+           "reuse the entry cached for the dense one";
+    EXPECT_NE(denseSolution, sparseSolution);
+    EXPECT_EQ(caching->findBestSolution(dense, device), denseSolution);
+    EXPECT_EQ(caching->findBestSolution(sparse, device), sparseSolution);
+    EXPECT_EQ(sub->callCount.load(), 2);
+}
+
+// Two sparse problems differing only in metadata layout must not share an entry.
+// metadataLayout changes no tensor in the key -- normalizeSparse only swaps the
+// metadata sizes, and metadata() is not part of the key -- so without it an ML0
+// and an ML1 problem of the same shape and types hash and compare identically.
+// The second lookup would then be served the first's kernel from the cache, and
+// the MetadataLayout predicate would never be evaluated.
+TEST(CachingLibraryTest, MetadataLayoutCreatesDistinctCacheEntries)
+{
+    auto         sub     = std::make_shared<CountingSubLibrary>();
+    auto         caching = std::make_shared<CachingLibrary<ContractionProblemGemm>>(sub);
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    auto unrollMajor = dummyProblem();
+    unrollMajor.setSparse(2, 0);
+    auto tileMajor = dummyProblem();
+    tileMajor.setSparse(2, 1);
+
+    auto unrollSolution = caching->findBestSolution(unrollMajor, device);
+    auto tileSolution   = caching->findBestSolution(tileMajor, device);
+    ASSERT_NE(unrollSolution, nullptr);
+    ASSERT_NE(tileSolution, nullptr);
+    EXPECT_EQ(sub->callCount.load(), 2)
+        << "metadataLayout must be part of the cache key; the tile-major problem "
+           "must not reuse the entry cached for the unroll-major one";
+    EXPECT_NE(unrollSolution, tileSolution);
+    EXPECT_EQ(caching->findBestSolution(unrollMajor, device), unrollSolution);
+    EXPECT_EQ(caching->findBestSolution(tileMajor, device), tileSolution);
+    EXPECT_EQ(sub->callCount.load(), 2);
+}
+
 // Re-running an identical problem (same size AND same smCountTarget) must hit
 // the existing cache entry rather than create a new one.
 TEST(CachingLibraryTest, SameSmCountTargetReusesCacheEntry)

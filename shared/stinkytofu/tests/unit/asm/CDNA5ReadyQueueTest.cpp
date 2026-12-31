@@ -160,6 +160,12 @@ struct CDNA5ReadyQueueTestPeer {
     static void setQueueDepth(CDNA5ReadyQueue& q, const HwInstDesc& desc) {
         q.hardwareWmmaQueueDepth_ = std::max(1, static_cast<int>(desc.wmmaQueueDepth));
     }
+    static void initDsQueue(CDNA5ReadyQueue& q, int depth) {
+        q.dsReadInflight_ = InFlightQueue(depth);
+    }
+    static bool dsFull(const CDNA5ReadyQueue& q) {
+        return q.dsReadInflight_.full();
+    }
     static constexpr uint8_t kBlocked = CDNA5ReadyQueue::kBlockedSlot;
 };
 
@@ -532,6 +538,64 @@ TEST_F(CDNA5ReadyQueueTest, FullDsCreditQueueStillIssuesEveryDsLoad) {
         EXPECT_GE(CDNA5ReadyQueueTestPeer::clock(queue), lastClock);
         lastClock = CDNA5ReadyQueueTestPeer::clock(queue);
     }
+}
+
+// Once coIssueCyclePos_ reaches activeWmmaLatency_, the active WMMA window has ended even
+// though activeWmmaLatency_ is still nonzero until reset. A ds_load waiting on a DS credit
+// must still be pickable in NonWmmaFill instead of being dropped and letting the barrier drain
+// phase fire an unpromoted s_barrier_signal early.
+TEST_F(CDNA5ReadyQueueTest, ExhaustedWmmaWindowKeepsCreditWaitingDsLoadAheadOfBarrier) {
+    PassContext ctx;
+    GemmTileConfig config;
+    config.arch = {12, 5, 0};
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.dagFeatures.dsReadQueueDepth = 2;
+    ctx.setPassFeatureConfig(pfc);
+    CDNA5ReadyQueue queue(ctx);
+    CDNA5ReadyQueueTestPeer::initDsQueue(queue, 2);
+
+    AsmIRBuilder builder(*bb, GfxArchID::Gfx1250);
+    StinkyInstruction* wmma =
+        builder.create(getMCIDByUOp(GFX::v_wmma_f32_16x16x16_bf16, GfxArchID::Gfx1250));
+    wmma->addDestReg(StinkyRegister("v", 200, 8));
+    wmma->addSrcReg(StinkyRegister("v", 0, 8));
+    wmma->addSrcReg(StinkyRegister("v", 8, 8));
+    wmma->addSrcReg(StinkyRegister("v", 200, 8));
+    DAGNode wmmaNode(wmma, /*id=*/0);
+    queue.push(&wmmaNode);
+    ASSERT_EQ(queue.pickOne(), &wmmaNode);
+    ASSERT_GT(CDNA5ReadyQueueTestPeer::latency(queue), 0);
+
+    // Fill the 2-entry DS credit queue and exhaust the WMMA co-issue window without resetting it.
+    std::vector<DAGNode> dsNodes;
+    dsNodes.reserve(3);
+    for (int i = 0; i < 3; ++i) {
+        StinkyInstruction* ds =
+            createDsReadB128InBlock(bb, GfxArchID::Gfx1250, /*destReg=*/100 + 4 * i, 80);
+        ds->addSrcReg(StinkyRegister(RegType::LDS, i + 1, 1));
+        dsNodes.emplace_back(ds, /*id=*/i + 1);
+    }
+    queue.push(&dsNodes[0]);
+    ASSERT_EQ(queue.pickOne(), &dsNodes[0]);
+    queue.push(&dsNodes[1]);
+    ASSERT_EQ(queue.pickOne(), &dsNodes[1]);
+    const int rem = CDNA5ReadyQueueTestPeer::latency(queue) - CDNA5ReadyQueueTestPeer::pos(queue);
+    if (rem > 0) {
+        CDNA5ReadyQueueTestPeer::advance(queue, rem, CDNA5ReadyQueueTestPeer::TimeKind::Issue);
+    }
+    ASSERT_GT(CDNA5ReadyQueueTestPeer::latency(queue), 0);
+    ASSERT_GE(CDNA5ReadyQueueTestPeer::pos(queue), CDNA5ReadyQueueTestPeer::latency(queue));
+    ASSERT_TRUE(CDNA5ReadyQueueTestPeer::dsFull(queue));
+
+    // Push a 3rd ds_load (waiting for a DS credit) alongside an unpromoted barrier signal.
+    // NonWmmaFill must wait for the DS credit and pick the ds_load before the barrier drain runs.
+    StinkyInstruction* barrierSignal = makeWorkgroupBarrierSignal(*bb, /*ldsToken=*/10);
+    DAGNode barrierNode(barrierSignal, /*id=*/4);
+    queue.push(&dsNodes[2]);
+    queue.push(&barrierNode);
+    EXPECT_EQ(queue.pickOne(), &dsNodes[2]);
+    EXPECT_EQ(queue.pickOne(), &barrierNode);
 }
 
 TEST(DsSpreadConsecutiveLoadCount, LastBatchIsTheEvenShareOfTheIssueWindows) {

@@ -247,7 +247,7 @@ inv build --architecture gfx1100 --clean
 * `HIPBLASLT_ENABLE_BLIS`: Enable BLIS support (default `ON`)
 * `HIPBLASLT_ENABLE_HIP`: Use the HIP runtime (default `ON`)
 * `HIPBLASLT_ENABLE_YAML`: Use YAML for serializing and parsing configuration files; if `OFF` msgpack will be used (default `OFF`)
-* `HIPBLASLT_ENABLE_OPENMP`: "Use OpenMP to improve performance (default `ON`)
+* `HIPBLASLT_ENABLE_OPENMP`: Enable OpenMP support (default `ON`). The hipBLASLt and TensileLite clients and their tests require OpenMP; keep this option `ON` when building them standalone on Linux.
 * `HIPBLASLT_ENABLE_ROCROLLER:` Use RocRoller library (default `OFF`)
 * `GPU_TARGETS:` Semicolon separated list of gfx targets to build
 
@@ -275,6 +275,7 @@ inv build --architecture gfx1100 --clean
 * `TENSILELITE_NO_COMPRESS` Do not compress device code object files (default: see below)
 * `TENSILELITE_EXPERIMENTAL` Process experimental logic files (default: see below)
 * `TENSILELITE_EMIT_OCCUPANCY_PROBE` Emit the CU-occupancy probe in Stream-K Hybrid kernels, needed by `HIPBLASLT_ADAPTIVE_SM_COUNT` (default: `OFF`)
+* `TENSILELITE_FAST_ACCUM_VARIANTS` Also build the gfx1250 8-bit float libraries that serve `HIPBLASLT_MATMUL_DESC_FAST_ACCUM` 0 (default: `ON`)
 * `HIPBLASLT_LIBLOGIC_PATH` Path to library logic files (will use 'library' if unset) (default: `Off`)
 * `HIPBLASLT_TENSILE_LIBPATH` Path to output the device gemm libraries (default: `build/Tensile`)
 

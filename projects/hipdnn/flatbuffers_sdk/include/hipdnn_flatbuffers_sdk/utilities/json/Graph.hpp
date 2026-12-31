@@ -4,6 +4,7 @@
 
 #ifndef HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB
 
+#include <cstdint>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/BatchnormAttributes.hpp>
@@ -33,11 +34,14 @@
 #include <hipdnn_flatbuffers_sdk/utilities/json/SdpaAttributes.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/SdpaBackwardAttributes.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/TensorAttributes.hpp>
+#include <limits>
 #include <optional>
+#include <stdexcept>
+#include <string>
 
 namespace hipdnn_flatbuffers_sdk::data_objects
 {
-NLOHMANN_JSON_SERIALIZE_ENUM(
+HIPDNN_JSON_SERIALIZE_ENUM(
     NodeAttributes,
     {{NodeAttributes::BatchnormInferenceAttributes, "BatchnormInferenceAttributes"},
      {NodeAttributes::BatchnormInferenceAttributesVarianceExt,
@@ -67,10 +71,10 @@ NLOHMANN_JSON_SERIALIZE_ENUM(
      {NodeAttributes::KdaAttributes, "KdaAttributes"},
      {NodeAttributes::NONE, ""}})
 
-NLOHMANN_JSON_SERIALIZE_ENUM(ConvMode,
-                             {{ConvMode::UNSET, "UNSET"},
-                              {ConvMode::CONVOLUTION, "CONVOLUTION"},
-                              {ConvMode::CROSS_CORRELATION, "CROSS_CORRELATION"}})
+HIPDNN_JSON_SERIALIZE_ENUM(ConvMode,
+                           {{ConvMode::UNSET, "UNSET"},
+                            {ConvMode::CONVOLUTION, "CONVOLUTION"},
+                            {ConvMode::CROSS_CORRELATION, "CROSS_CORRELATION"}})
 
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline void to_json(nlohmann::json& nodeJson, const data_objects::Node& node)
@@ -159,7 +163,7 @@ inline void to_json(nlohmann::json& nodeJson, const data_objects::Node& node)
             "hipdnn_flatbuffers_sdk::data_objects::to_json(Node): Unsupported NodeAttributes type: "
             + std::to_string(static_cast<int8_t>(node.attributes_type())));
     }
-    nodeJson["name"] = flatbuffers::safeStr(node.name());
+    nodeJson["name"] = node.name() != nullptr ? node.name()->str() : std::string{};
     nodeJson["type"] = node.attributes_type();
     nodeJson["compute_data_type"] = node.compute_data_type();
 }
@@ -171,7 +175,7 @@ inline void to_json(nlohmann::json& graphJson, const data_objects::Graph& graph)
     graphJson["compute_data_type"] = graph.compute_data_type();
     graphJson["io_data_type"] = graph.io_data_type();
     graphJson["intermediate_data_type"] = graph.intermediate_data_type();
-    graphJson["name"] = flatbuffers::safeStr(graph.name());
+    graphJson["name"] = graph.name() != nullptr ? graph.name()->str() : std::string{};
     graphJson["tensors"] = graph.tensors();
     graphJson["is_override_shape_enabled"] = graph.is_override_shape_enabled();
     if(graph.preferred_engine_id().has_value())
@@ -261,7 +265,8 @@ inline auto to<data_objects::Node>(flatbuffers::FlatBufferBuilder& builder,
         }
     }();
 
-    return data_objects::CreateNodeDirect(builder, name.c_str(), computeDataType, type, node);
+    return data_objects::CreateNode(
+        builder, builder.CreateString(name), computeDataType, type, node);
 }
 
 template <>
@@ -298,26 +303,52 @@ inline auto to<data_objects::Graph>(flatbuffers::FlatBufferBuilder& builder,
     if(entry.contains("min_required_engine_api_version"))
     {
         const auto& version = entry.at("min_required_engine_api_version");
+        const auto readComponent = [&version](const char* key) {
+            const auto& component = version.at(key);
+            if(!component.is_number_integer())
+            {
+                throw std::invalid_argument(std::string{"Engine API version component "} + key
+                                            + " must be an integer");
+            }
+            if(!component.is_number_unsigned() && component.get<int64_t>() < 0)
+            {
+                throw std::invalid_argument(std::string{"Engine API version component "} + key
+                                            + " must not be negative");
+            }
+            const auto value = component.get<uint64_t>();
+            if(value > std::numeric_limits<uint32_t>::max())
+            {
+                throw std::invalid_argument(std::string{"Engine API version component "} + key
+                                            + " exceeds uint32 range");
+            }
+            return static_cast<uint32_t>(value);
+        };
+        const auto major = readComponent("major");
+        if(major == 0)
+        {
+            throw std::invalid_argument("Engine API version major must not be zero");
+        }
         parsedMinRequiredEngineApiVersion
-            = data_objects::EngineApiVersion(version.at("major").get<uint32_t>(),
-                                             version.at("minor").get<uint32_t>(),
-                                             version.at("patch").get<uint32_t>());
+            = data_objects::EngineApiVersion(major, readComponent("minor"), readComponent("patch"));
         minRequiredEngineApiVersion = &parsedMinRequiredEngineApiVersion;
     }
 
     const auto nodes = toVector<Node>(builder, entry.at("nodes"));
     const auto tensors = toVector<TensorAttributes>(builder, entry.at("tensors"));
-    return data_objects::CreateGraphDirect(builder,
-                                           name.c_str(),
-                                           computeType,
-                                           intermediateType,
-                                           ioType,
-                                           &tensors,
-                                           &nodes,
-                                           preferredEngineId,
-                                           isOverrideShapeEnabled,
-                                           minRequiredEngineApiVersion,
-                                           id ? &*id : nullptr);
+    const auto nameOffset = builder.CreateString(name);
+    const auto tensorsOffset = builder.CreateVector(tensors);
+    const auto nodesOffset = builder.CreateVector(nodes);
+    return data_objects::CreateGraph(builder,
+                                     nameOffset,
+                                     computeType,
+                                     intermediateType,
+                                     ioType,
+                                     tensorsOffset,
+                                     nodesOffset,
+                                     preferredEngineId,
+                                     isOverrideShapeEnabled,
+                                     minRequiredEngineApiVersion,
+                                     id ? &*id : nullptr);
 }
 
 }

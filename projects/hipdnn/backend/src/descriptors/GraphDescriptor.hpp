@@ -107,6 +107,8 @@ private:
     // Called when _operations is mutated to keep the cache consistent.
     void invalidateCache();
 
+    bool hasSdpaBwdExtensions() const;
+
 public:
     void finalize() override;
 

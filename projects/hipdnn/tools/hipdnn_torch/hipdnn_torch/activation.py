@@ -84,6 +84,11 @@ class _ActivationOverride(OpOverride):
             self.note_native(key, reason)
             return native()
 
+        reason = self._grad_stop(input)
+        if reason:
+            self.note_native(key, reason)
+            return native()
+
         mode = self._mode(**mode_kwargs)
         if isinstance(mode, str):
             self.note_native(key, mode)
@@ -99,13 +104,14 @@ class _ActivationOverride(OpOverride):
                     list(input.shape), list(input.stride()), mode, dtype
                 ),
                 f"{list(input.shape)} {dtype}",
+                input.device,
             )
             self._execute(
                 entry,
                 {self._A_UID: input.data_ptr(), self._C_UID: y.data_ptr()},
                 input.device,
             )
-            self.note_aot(key)
+            self.note_aot(key, entry["engine"])
             return y
         except NotApplicable as na:
             self.note_native(key, str(na))

@@ -2666,7 +2666,9 @@ namespace DGen
         {
             using scaleInfo = scale_info_t<DTYPE>;
 
-            const auto scale_candidates = enumerateFiniteNonzeroScaleBytes<scaleInfo>();
+            // Runs once per scale block: reuse the cached candidate list rather than
+            // re-enumerating (and heap-allocating) it for every block.
+            auto const& scale_candidates = finiteNonzeroScaleBytes<scaleInfo>();
 
             double  avg_scale = 0.0;
             index_t n         = 0;

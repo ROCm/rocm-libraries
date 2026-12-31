@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "02aa018f-71d9-4b54-ab66-2e83517b17f8",
+  "name": "PRelu selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.prelu.score"
+  }
+}

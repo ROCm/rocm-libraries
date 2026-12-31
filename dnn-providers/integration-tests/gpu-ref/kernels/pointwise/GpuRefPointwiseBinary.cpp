@@ -19,9 +19,9 @@ struct BinaryOp<POINTWISE_BINARY_OP_ADD, ComputeType, OutputType>
     template <typename X0, typename X1>
     static __forceinline__ __device__ OutputType impl(const X0& x0, const X1& x1)
     {
-        ComputeType x0Compute = static_cast<ComputeType>(x0);
-        ComputeType x1Compute = static_cast<ComputeType>(x1);
-        return static_cast<OutputType>(x0Compute + x1Compute);
+        ComputeType x0Compute = safeConvert<ComputeType>(x0);
+        ComputeType x1Compute = safeConvert<ComputeType>(x1);
+        return safeConvert<OutputType>(x0Compute + x1Compute);
     }
 };
 
@@ -33,9 +33,9 @@ struct BinaryOp<POINTWISE_BINARY_OP_SUB, ComputeType, OutputType>
     template <typename X0, typename X1>
     static __forceinline__ __device__ OutputType impl(const X0& x0, const X1& x1)
     {
-        ComputeType x0Compute = static_cast<ComputeType>(x0);
-        ComputeType x1Compute = static_cast<ComputeType>(x1);
-        return static_cast<OutputType>(x0Compute - x1Compute);
+        ComputeType x0Compute = safeConvert<ComputeType>(x0);
+        ComputeType x1Compute = safeConvert<ComputeType>(x1);
+        return safeConvert<OutputType>(x0Compute - x1Compute);
     }
 };
 
@@ -47,9 +47,9 @@ struct BinaryOp<POINTWISE_BINARY_OP_MUL, ComputeType, OutputType>
     template <typename X0, typename X1>
     static __forceinline__ __device__ OutputType impl(const X0& x0, const X1& x1)
     {
-        ComputeType x0Compute = static_cast<ComputeType>(x0);
-        ComputeType x1Compute = static_cast<ComputeType>(x1);
-        return static_cast<OutputType>(x0Compute * x1Compute);
+        ComputeType x0Compute = safeConvert<ComputeType>(x0);
+        ComputeType x1Compute = safeConvert<ComputeType>(x1);
+        return safeConvert<OutputType>(x0Compute * x1Compute);
     }
 };
 
@@ -61,13 +61,13 @@ struct BinaryOp<POINTWISE_BINARY_OP_SIGMOID_BWD, ComputeType, OutputType>
     template <typename Dy, typename X>
     static __forceinline__ __device__ OutputType impl(const Dy& dy, const X& x)
     {
-        ComputeType dyCompute = static_cast<ComputeType>(dy);
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType dyCompute = safeConvert<ComputeType>(dy);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
 
         ComputeType sigmoidVal = ComputeType{1} / (ComputeType{1} + exp(-xCompute));
         auto localGradient = sigmoidVal * (ComputeType{1} - sigmoidVal);
 
-        return static_cast<OutputType>(dyCompute * localGradient);
+        return safeConvert<OutputType>(dyCompute * localGradient);
     }
 };
 
@@ -79,12 +79,12 @@ struct BinaryOp<POINTWISE_BINARY_OP_TANH_BWD, ComputeType, OutputType>
     template <typename Dy, typename X>
     static __forceinline__ __device__ OutputType impl(const Dy& dy, const X& x)
     {
-        ComputeType dyCompute = static_cast<ComputeType>(dy);
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType dyCompute = safeConvert<ComputeType>(dy);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
 
         ComputeType tanhVal = tanh(xCompute);
         auto localGradient = ComputeType{1} - (tanhVal * tanhVal);
-        return static_cast<OutputType>(dyCompute * localGradient);
+        return safeConvert<OutputType>(dyCompute * localGradient);
     }
 };
 
@@ -96,17 +96,17 @@ struct BinaryOp<POINTWISE_BINARY_OP_RELU_BWD, ComputeType, OutputType>
     ComputeType _lowerSlope;
 
     __device__ BinaryOp(float lowerClip, float upperClip, float lowerSlope)
-        : _lowerClip(lowerClip)
-        , _upperClip(upperClip)
-        , _lowerSlope(lowerSlope)
+        : _lowerClip(safeConvert<ComputeType>(lowerClip))
+        , _upperClip(safeConvert<ComputeType>(upperClip))
+        , _lowerSlope(safeConvert<ComputeType>(lowerSlope))
     {
     }
 
     template <typename Dy, typename X>
     __forceinline__ __device__ OutputType impl(const Dy& dy, const X& x)
     {
-        ComputeType dyCompute = static_cast<ComputeType>(dy);
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType dyCompute = safeConvert<ComputeType>(dy);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
 
         ComputeType localGradient;
         if(xCompute <= _lowerClip)
@@ -121,7 +121,7 @@ struct BinaryOp<POINTWISE_BINARY_OP_RELU_BWD, ComputeType, OutputType>
         {
             localGradient = ComputeType{1};
         }
-        return static_cast<OutputType>(dyCompute * localGradient);
+        return safeConvert<OutputType>(dyCompute * localGradient);
     }
 };
 
@@ -135,9 +135,9 @@ struct BinaryOp<POINTWISE_BINARY_OP_MAX, ComputeType, OutputType>
     template <typename X0, typename X1>
     static __forceinline__ __device__ OutputType impl(const X0& x0, const X1& x1)
     {
-        ComputeType x0Compute = static_cast<ComputeType>(x0);
-        ComputeType x1Compute = static_cast<ComputeType>(x1);
-        return static_cast<OutputType>((x0Compute < x1Compute) ? x1Compute : x0Compute);
+        ComputeType x0Compute = safeConvert<ComputeType>(x0);
+        ComputeType x1Compute = safeConvert<ComputeType>(x1);
+        return safeConvert<OutputType>((x0Compute < x1Compute) ? x1Compute : x0Compute);
     }
 };
 
@@ -149,9 +149,9 @@ struct BinaryOp<POINTWISE_BINARY_OP_MIN, ComputeType, OutputType>
     template <typename X0, typename X1>
     static __forceinline__ __device__ OutputType impl(const X0& x0, const X1& x1)
     {
-        ComputeType x0Compute = static_cast<ComputeType>(x0);
-        ComputeType x1Compute = static_cast<ComputeType>(x1);
-        return static_cast<OutputType>((x1Compute < x0Compute) ? x1Compute : x0Compute);
+        ComputeType x0Compute = safeConvert<ComputeType>(x0);
+        ComputeType x1Compute = safeConvert<ComputeType>(x1);
+        return safeConvert<OutputType>((x1Compute < x0Compute) ? x1Compute : x0Compute);
     }
 };
 
@@ -172,8 +172,8 @@ struct BinaryOp<POINTWISE_BINARY_OP_CMP_GT, ComputeType, OutputType>
         }
         else
         {
-            ComputeType x0Compute = static_cast<ComputeType>(x0);
-            ComputeType x1Compute = static_cast<ComputeType>(x1);
+            ComputeType x0Compute = safeConvert<ComputeType>(x0);
+            ComputeType x1Compute = safeConvert<ComputeType>(x1);
             return static_cast<OutputType>(x0Compute > x1Compute);
         }
     }

@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:ResampleBwd": [
       {
         "cases": [
           "1_2_4_5_3_bfp16_ncdhw_postpad0x1x0_prepad1x0x1_resample_modeavgpool_include_padding",

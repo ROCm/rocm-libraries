@@ -33,6 +33,7 @@ from .KernelWriterConversion import KernelWriterConversion
 from .KernelWriterActivationEnumHeader import KernelWriterActivationEnumHeader
 from .KernelWriterActivationFunction import KernelWriterActivationFunction
 from .KernelWriterReduction import KernelWriterReduction
+from .KernelWriterCommWait import KernelWriterCommWait
 
 
 class KernelHelperEnum(IntEnum):
@@ -42,12 +43,16 @@ class KernelHelperEnum(IntEnum):
     ActivationFunction = 3
     Reduction = 4
     All = 5
+    CommWait = 6
 
 
 def conversionKernelNames(solution):
   # need to check that the fields mutated in the the init function aren't used in the naming function
   # e.g. usebias got set to zero if gradient which changes behavior of name function.
   conversionKernelNames = []
+  if solution["ProblemType"]["DataType"].isLowPrecisionComplex():
+    # CH/CBF support only GSU=1 and never launch an output reduction helper.
+    return conversionKernelNames
   loadVectorWidth = [1, 2] if solution["ProblemType"]["DataType"].isDouble() else [1, 2, 4]
   gsuList = [internalParameters["GlobalSplitUPGR"]]
   if solution["GlobalSplitUAlgorithm"] == "AtomicDest":
@@ -108,12 +113,19 @@ def betaOnlyKernelNames(solution):
   return betaOnlyKernelNames
 
 
+def commWaitKernelNames(solution):
+  if solution["ProblemType"]["FusedA2A"] == "GemmA2A":
+    return [KernelWriterCommWait.kernelName()]
+  return []
+
+
 def kernelObjectNameCallables():
     return [(KernelHelperEnum.Conversion, conversionKernelNames),
             (KernelHelperEnum.ActivationEnumHeader, activationEnumHeaderNames),
             (KernelHelperEnum.ActivationFunction, activationFunctionNames),
             (KernelHelperEnum.Reduction, reductionKernelNames),
-            (KernelHelperEnum.BetaOnly, betaOnlyKernelNames)]
+            (KernelHelperEnum.BetaOnly, betaOnlyKernelNames),
+            (KernelHelperEnum.CommWait, commWaitKernelNames)]
 
 
 def initHelperKernelObjects(solution, kernelHelperType, cxxCompiler, isaInfoMap):
@@ -130,6 +142,8 @@ def initHelperKernelObjects(solution, kernelHelperType, cxxCompiler, isaInfoMap)
         result.extend(initActivationFunctionObjects(solution, cxxCompiler, isaInfoMap))
     if kernelHelperType == KernelHelperEnum.Reduction or kernelHelperType == KernelHelperEnum.All:
         result.extend(initReductionKernelObjects(solution))
+    if kernelHelperType == KernelHelperEnum.CommWait or kernelHelperType == KernelHelperEnum.All:
+        result.extend(initCommWaitKernelObjects(solution))
     sortByEnum = lambda x: ("Enum" in x.getKernelName(), result.index(x))
     return sorted(result, key=sortByEnum, reverse=True) # Ensure that we write Enum kernel helpers are first in list
 
@@ -225,6 +239,8 @@ def initBetaOnlyKernelObjects(solution):
 
 def initConversionKernelObjects(solution, isaInfoMap):
   conversionKernelObjects = []
+  if solution["ProblemType"]["DataType"].isLowPrecisionComplex():
+    return conversionKernelObjects
   loadVectorWidth = [1] if solution["ProblemType"]["DataType"].numBytes() > 8 else \
     [1, 2] if solution["ProblemType"]["DataType"].numBytes() > 4 else [1, 2, 4]
   genPGRPostKernels = True
@@ -325,3 +341,9 @@ def initReductionKernelObjects(solution):
       state["ProblemType"]["BiasDataType"] = deepcopy(btype)
       reductionKernelObjects.append(KernelWriterReduction(state))
   return reductionKernelObjects
+
+
+def initCommWaitKernelObjects(solution):
+  if solution["ProblemType"]["FusedA2A"] != "GemmA2A":
+    return []
+  return [KernelWriterCommWait()]

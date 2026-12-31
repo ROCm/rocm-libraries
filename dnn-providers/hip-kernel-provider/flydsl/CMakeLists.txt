@@ -190,6 +190,16 @@ foreach(_arch IN LISTS _flydsl_archs)
     list(APPEND _flydsl_check_dirs ${_flydsl_dirs_for_${_arch}})
 endforeach()
 list(REMOVE_DUPLICATES _flydsl_check_dirs)
+set(_flydsl_bwd_inputs "")
+if("gfx1250" IN_LIST _flydsl_check_dirs
+   AND EXISTS "${FLYDSL_CONTENT_DIR}/sdpa_bwd_prep/gfx1250/manifest.json")
+    # The concrete BWD digest includes the isolated sources and the legacy
+    # donor inputs. Source edits must invalidate an existing validation stamp.
+    file(GLOB_RECURSE _flydsl_bwd_inputs CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/generators/*.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/kernels_src/kernels/*.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/kernels_src/kernels/*.json")
+endif()
 set(_flydsl_check_commands "")
 foreach(_target IN LISTS _flydsl_check_dirs)
     list(APPEND _flydsl_check_commands
@@ -204,6 +214,7 @@ add_custom_command(
     ${_flydsl_check_commands}
     COMMAND ${CMAKE_COMMAND} -E touch "${_flydsl_check_stamp}"
     DEPENDS ${_flydsl_content} "${FLYDSL_GEN_SCRIPT}" "${_flydsl_families_json}"
+            ${_flydsl_bwd_inputs}
             "${HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON}"
     COMMENT "flydsl: checking descriptors against the checked-in objects"
     VERBATIM

@@ -85,7 +85,7 @@ namespace
             {"Norm", {integers, integers}},
             {"Asum", {{}, integers}},
             {"Amax", {{}, integers}},
-            {"Power", {{}, {"cfloat", "cdouble", "int"}}},
+            {"Power", {{}, {"int"}}},
         };
 
         auto entry = table.find(operation);
@@ -519,11 +519,21 @@ TYPED_TEST(backend_vector, power_raises_every_entry)
     else if constexpr(is_complex_v<T>)
     {
         // Principal roots
-        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0)});
+        auto v = this->vec(std::vector<T>{T(-7, 24), T(3, 4), T(0, 2), T(-4, 0), T(4, 0), T(0, 0)});
         v->Power(0.5);
-        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2)});
+        expect_near(values_of(*v), {T(3, 4), T(2, 1), T(1, 1), T(0, 2), T(2, 0), T(0, 0)});
         v->Power(3);
-        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8)});
+        expect_near(values_of(*v), {T(-117, 44), T(2, 11), T(-2, 2), T(0, -8), T(8, 0), T(0, 0)});
+
+        // Real powers of a non-negative real entry, also at zero
+        using R      = typename T::value_type;
+        const R inf  = std::numeric_limits<R>::infinity();
+        auto    zero = this->vec(std::vector<T>{T(0, 0), T(4, 0)});
+        zero->Power(0);
+        EXPECT_EQ(values_of(*zero), (std::vector<T>{T(1, 0), T(1, 0)}));
+        auto inverse = this->vec(std::vector<T>{T(0, 0), T(4, 0)});
+        inverse->Power(-1);
+        EXPECT_EQ(values_of(*inverse), (std::vector<T>{T(inf, 0), T(0.25, 0)}));
     }
     else
     {
@@ -535,8 +545,8 @@ TYPED_TEST(backend_vector, power_raises_every_entry)
     }
 }
 
-// The accelerator ends the program in Power for complex and int vectors only if
-// they have entries
+// The accelerator ends the program in Power for int vectors only if they have
+// entries
 TYPED_TEST(backend_vector, updates_of_empty_vectors_leave_them_empty)
 {
     using T       = typename TypeParam::value_type;
@@ -1062,15 +1072,15 @@ TEST(backend_vector_fallback, unimplemented_operations_return_false_and_change_n
 // The accelerator has no implementation of these operations for these value
 // types and ends the program. One case per operation family.
 
-#ifdef SUPPORT_COMPLEX
-TEST(backend_vector_unsupported, complex_power_is_a_fatal_error_on_the_accelerator)
+TEST(backend_vector_unsupported, int_power_is_a_fatal_error_on_the_accelerator)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
 
-    auto v = make_vector(Backend::Accelerator, x<cfloat>());
+    auto v = make_vector(Backend::Accelerator, x<int>());
     EXPECT_FATAL_ERROR(v->Power(2.0), "hip_vector\\.cpp");
 }
 
+#ifdef SUPPORT_COMPLEX
 TEST(backend_vector_unsupported, complex_sort_is_a_fatal_error)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
@@ -1222,6 +1232,79 @@ TEST(host_vector_random_bool, uniform_values_stay_in_and_cover_the_range)
     EXPECT_LT(ones, n);
 }
 
+template <typename P>
+class host_vector_amax : public TypedVectorTest<P>
+{
+};
+
+TYPED_TEST_SUITE(host_vector_amax, HostOnly<RealTypes>, TypedName);
+
+// With two threads, each scans one half of the vector, and the halves are merged in
+// either order. Ties resolve to the smallest index, as on one thread. Without
+// OpenMP this checks the tie rule on one thread.
+TYPED_TEST(host_vector_amax, ties_resolve_to_the_smallest_index_on_several_threads)
+{
+    using T = typename TypeParam::value_type;
+    DescriptorGuard guard;
+#ifdef _OPENMP
+    // A dynamic team may scan on one thread
+    const int dynamic = omp_get_dynamic();
+    omp_set_dynamic(0);
+#endif
+
+    rocalution::Rocalution_Backend_Descriptor d = descriptor();
+    d.OpenMP_threads                            = 2;
+    d.OpenMP_threshold                          = 0;
+
+    const int64_t n         = 1 << 16;
+    const int64_t half      = n / 2;
+    auto          with_pair = [&](T before, T after) {
+        std::vector<T> a(n, T(1));
+        a[half - 1] = before;
+        a[half]     = after;
+        return a;
+    };
+    const struct
+    {
+        const char*    name;
+        std::vector<T> a;
+        int64_t        index;
+        T              value;
+    } cases[] = {
+        {"all entries equal", std::vector<T>(n, T(1)), 0, T(1)},
+        {"equal on both sides of the halves", with_pair(T(2), T(2)), half - 1, T(2)},
+        {"negative before the second half", with_pair(T(-2), T(2)), half - 1, T(2)},
+        {"negative at the start of the second half", with_pair(T(2), T(-2)), half - 1, T(2)},
+    };
+
+    for(const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        HostVector<T> v(d);
+        v.Allocate(n);
+        v.CopyFromData(c.a.data());
+
+        // The order of the merge is not controlled, and the first thread to start usually
+        // merges first. A merge in which the first thread wins a tie fails only on the
+        // calls where the second thread merges first, so the test repeats the call.
+        for(int call = 0; call < 200; ++call)
+        {
+            T             value = T(0);
+            const int64_t index = v.Amax(value);
+            if(index != c.index || value != c.value)
+            {
+                ADD_FAILURE() << "call " << call << " returned index " << index << " and " << value
+                              << ", expected index " << c.index << " and " << c.value;
+                break;
+            }
+        }
+    }
+
+#ifdef _OPENMP
+    omp_set_dynamic(dynamic);
+#endif
+}
+
 template <typename T>
 std::vector<T> file_values()
 {
@@ -1265,15 +1348,16 @@ class host_vector_binary_files : public TypedVectorTest<P>
 {
 };
 
-using BinaryFileTypes = testing::Types<float, double, int, int64_t>;
-TYPED_TEST_SUITE(host_vector_binary_files, HostOnly<BinaryFileTypes>, TypedName);
+TYPED_TEST_SUITE(host_vector_binary_files, HostOnly<NumericTypes>, TypedName);
 
 // A header line, the version as int, the size as int64_t and the entries, as
-// double for float vectors
+// double or complex double for float and complex float vectors
 TYPED_TEST(host_vector_binary_files, binary_files_round_trip_and_store_float_as_double)
 {
     using T      = typename TypeParam::value_type;
-    using Stored = std::conditional_t<std::is_floating_point_v<T>, double, T>;
+    using Stored = std::conditional_t<std::is_floating_point_v<T>,
+                                      double,
+                                      std::conditional_t<is_complex_v<T>, cdouble, T>>;
 
     const std::string    file   = temp_file("bin");
     const std::string    header = "#rocALUTION binary vector file";

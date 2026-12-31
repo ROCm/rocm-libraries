@@ -183,6 +183,8 @@ inline Error setHeuristicPluginPaths(const Container& pluginPaths, PluginLoading
 inline Error getLoadedEnginePluginPaths(hipdnnHandle_t handle,
                                         std::vector<std::filesystem::path>& paths)
 {
+    paths.clear();
+
     size_t numPlugins = 0;
     size_t maxPathLength = 0;
     auto status = detail::hipdnnBackend()->getLoadedEnginePluginPathsExt(
@@ -191,7 +193,6 @@ inline Error getLoadedEnginePluginPaths(hipdnnHandle_t handle,
 
     if(numPlugins == 0)
     {
-        paths.clear();
         return {};
     }
 
@@ -206,7 +207,6 @@ inline Error getLoadedEnginePluginPaths(hipdnnHandle_t handle,
         handle, &numPlugins, pluginPathsC.data(), &maxPathLength);
     HIPDNN_RETURN_ON_BACKEND_FAILURE(status, "Failed to retrieve loaded engine plugin paths");
 
-    paths.clear();
     paths.reserve(numPlugins);
     for(size_t i = 0; i < numPlugins; ++i)
     {

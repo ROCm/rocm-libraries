@@ -487,6 +487,8 @@ namespace TensileLite
         po.streamkTileScheduling = static_cast<int32_t>(num(row, "streamk_tile_scheduling"));
         po.smCountTarget         = static_cast<int32_t>(num(row, "sm_count_target"));
         po.uniformSummationOrder = flag(row, "uniform_summation_order");
+        // Absent in older files, which only ever measured the default.
+        po.fastAccum = !has(row, "fast_accum") || flag(row, "fast_accum");
 
         // The full gcnArchName, sramecc and xnack included, since those can
         // change which kernels apply.
@@ -609,6 +611,7 @@ namespace TensileLite
         column("streamk_tile_scheduling", key.streamkTileScheduling);
         column("sm_count_target", key.smCountTarget);
         column("uniform_summation_order", key.uniformSummationOrder ? 1 : 0);
+        column("fast_accum", key.fastAccum ? 1 : 0);
 
         column("gcnArchName", key.archName);
         column("CUs", key.cuCount);

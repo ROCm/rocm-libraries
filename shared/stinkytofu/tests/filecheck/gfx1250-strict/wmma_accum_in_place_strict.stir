@@ -1,4 +1,4 @@
-# RUN: %stinkytofu-opt --arch gfx1250-strict %s --InsertCoexecHazardPass=checkInPlaceAccumulation 2>&1
+# RUN: %stinkytofu-opt --arch gfx1250-strict %s --WmmaInPlaceAccumulationCheckPass 2>&1
 #
 # The in-place WMMA accumulation check covers the whole gfx12.5 family, so the
 # gfx1250-strict stepping is checked too.

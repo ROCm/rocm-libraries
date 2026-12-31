@@ -76,6 +76,7 @@ namespace hipdnn_frontend::detail
     {
         attributes.set_dbias(dbiasTensor);
     }
+    attributes.set_compute_dbias(dbiasTensor != nullptr);
 
     auto [dt, dtErr] = unpackGraphDataType(
         opDesc, HIPDNN_ATTR_RMSNORM_BACKWARD_COMP_TYPE_EXT, "rmsnormbackward compute data type");

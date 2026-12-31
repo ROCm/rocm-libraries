@@ -367,9 +367,9 @@ def test_inherited_streamk_cluster_payload_is_rederived_when_source_policy_chang
 
 @pytest.mark.parametrize("strategy, assignment, overrides, fences", [
     ("DataParallel", "StaticGrid", {}, True),
-    ("DataParallel", "StaticGrid", {"enableTDMA": False, "enableTDMB": False}, False),
+    ("DataParallel", "StaticGrid", {"enableTDMA": False, "enableTDMB": False}, True),
     ("StreamK", "DynamicWorkQueue", {"enableTDMA": False, "enableTDMB": False}, True),
-    ("StreamK", "Hybrid", {"enableTDMA": False, "enableTDMB": False}, False),
+    ("StreamK", "Hybrid", {"enableTDMA": False, "enableTDMB": False}, True),
     ("StreamK", "DynamicWorkQueue",
      {"enableTDMA": False, "enableTDMB": False, "DebugPersistentKernelLoopForever": True}, False),
     ("DataParallel", "StaticGrid",
@@ -377,17 +377,17 @@ def test_inherited_streamk_cluster_payload_is_rederived_when_source_policy_chang
     ("DataParallel", "StaticGrid", {"NumThreads": 32, "WavefrontSize": 32}, False),
 ], ids=["tdm", "no_tdm", "queue", "hybrid", "queue_debug", "epilogue_lds", "one_wave"])
 def test_handoff_fences_lds(strategy, assignment, overrides, fences):
-    """The persistent tile handoff ends with a workgroup barrier with TDM loads on more than one
-    wave, with the epilogue vectors in LDS, in a spatial cluster or with the dynamic work queue; the
+    """The persistent tile handoff ends with a workgroup barrier on more than one wave, with the
+    epilogue vectors in LDS, in a spatial cluster or with the dynamic work queue; the
     TDM flush relies on it and emits none of its own. _handoffBarriersLds mirrors the predicate of
     WorkAssignment.splitPersistentTileHandoff for the kernels TDMStoreInst accepts, which have
     PrefetchAcrossPersistent off, and the rows below pin it.
 
     The DynamicWorkQueue row is True: DynamicWorkQueue.closeLoop emits both phases of the handoff
     before its back-edge and checks the next work item only after re-entry, so every tile ends with
-    the queue barrier. The Hybrid row is False: its static arm runs StaticGrid.closeLoop, which has
-    no queue barrier, and emitTDMStoreFlush fences that arm at run time. With
-    DebugPersistentKernelLoopForever the handoff drops the queue barrier, so that row is False.
+    the queue barrier. The Hybrid row is True: its static arm runs StaticGrid.closeLoop, whose
+    multi-wave handoff has the barrier too. With DebugPersistentKernelLoopForever the predicate
+    reports no barrier, so the flush keeps its own and that row is False.
     DataParallel pairs only with StaticGrid -- resolve_policy rejects every other assignment -- so
     the queue and hybrid rows exercise those assignments under StreamK.
     """

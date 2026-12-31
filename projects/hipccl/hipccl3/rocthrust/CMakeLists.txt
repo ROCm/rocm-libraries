@@ -16,7 +16,7 @@ cmake_minimum_required(VERSION 3.18 FATAL_ERROR)
 # find_package(rocthrust 4.x) consumers.
 set(VERSION_STRING "5.2.0")
 # Set the minimum required rocPRIM version
-set(MIN_ROCPRIM_PACKAGE_VERSION "5.0.0" CACHE STRING "Minimum version of rocPRIM to search for when ROCPRIM_FETCH_METHOD is set to PACKAGE.")
+set(MIN_ROCPRIM_PACKAGE_VERSION "5.2.0" CACHE STRING "Minimum version of rocPRIM to search for when ROCPRIM_FETCH_METHOD is set to PACKAGE.")
 # Set the minimum required rocRAND version
 set(MIN_ROCRAND_PACKAGE_VERSION "5.0.0" CACHE STRING "Minimum version of rocRAND to search for when ROCRAND_FETCH_METHOD is set to PACKAGE.")
 # Set download branch for dependencies rocPRIM and rocRAND
@@ -155,7 +155,7 @@ list(APPEND CMAKE_MODULE_PATH
 )
 
 # Set a default build type if none was specified
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES AND NOT ROCTHRUST_ENABLE_COVERAGE)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   message(STATUS "Setting build type to 'Release' as none was specified.")
   set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build." FORCE)
   set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "" "Debug" "Release" "MinSizeRel" "RelWithDebInfo")
@@ -319,13 +319,15 @@ if(ROCTHRUST_ENABLE_COVERAGE)
   # bare add_compile_options() would also apply these to ASM (and any other
   # language) in fetched dependencies, which CMAKE_CXX_FLAGS never did.
   add_compile_options(
-    $<$<COMPILE_LANGUAGE:CXX>:-O0>
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-w>"
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_host -fprofile-instr-generate>"
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_host -fcoverage-mapping>"
   )
   add_link_options(
     "$<$<LINK_LANGUAGE:CXX>:SHELL:-Xarch_host -fprofile-instr-generate>"
   )
+  # CCCL headers mark themselves as system headers, and clang skips coverage mapping for those
+  add_compile_definitions(_CCCL_NO_SYSTEM_HEADER)
 endif()
 
 # Tests
@@ -348,6 +350,17 @@ if(BUILD_TEST OR BUILD_HIPSTDPAR_TEST)
 
   # Used by tests to define their RESOURCE_GROUPS
   set(DEFAULT_GPU_RESOURCE "gpus")
+
+  # GPU targets the tests are compiled for, as a comma-separated string. Test
+  # binaries compare it against the device's XNACK mode at startup and warn
+  # about mismatches (see test/xnack_config_check.hpp).
+  if(USE_HIPCXX)
+    set(ROCTHRUST_TEST_GPU_TARGETS_LIST ${CMAKE_HIP_ARCHITECTURES})
+  else()
+    set(ROCTHRUST_TEST_GPU_TARGETS_LIST ${GPU_TARGETS})
+  endif()
+  list(JOIN ROCTHRUST_TEST_GPU_TARGETS_LIST "," ROCTHRUST_TEST_GPU_TARGETS)
+  set(ROCTHRUST_XNACK_CONFIG_CHECK_DEFINITIONS "ROCTHRUST_TEST_GPU_TARGETS=\"${ROCTHRUST_TEST_GPU_TARGETS}\"")
 
   # We still want the testing to be compiled to catch some errors
   #TODO: Get testing folder working with HIP on Windows

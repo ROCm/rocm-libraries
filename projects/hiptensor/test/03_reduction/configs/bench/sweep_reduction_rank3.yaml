@@ -1,0 +1,33 @@
+---
+# Size sweep of rank-3 sums for performance curves (bench-sweep): of the fastest mode, of the
+# slowest two (the fastest kept) and of all modes (Output Dims are the modes kept). Lengths: n x n
+# x n for n from 32 to 512 (32 Ki to 128 Mi elements). Run with cache flushing to measure memory
+# bandwidth.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+Alphas:
+  - 1.0
+Betas:
+  - 0.0
+Lengths:
+  - [32, 32, 32]
+  - [48, 48, 48]
+  - [64, 64, 64]
+  - [96, 96, 96]
+  - [128, 128, 128]
+  - [192, 192, 192]
+  - [256, 256, 256]
+  - [384, 384, 384]
+  - [512, 512, 512]
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_ADD]
+Output Dims:
+  - [1, 2]
+  - [0]
+  - []
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...

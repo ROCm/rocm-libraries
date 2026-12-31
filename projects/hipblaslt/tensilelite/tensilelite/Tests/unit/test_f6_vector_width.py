@@ -165,16 +165,15 @@ def test_non_power_of_two_vector_width_is_rejected(
     assert "VectorWidth%s %u is not a power of two" % (tc, width) in out
 
 
-# The divisibility checks that follow also reject an odd StoreVectorWidth, but
-# WaveTileContiguousA skips them, and with SourceSwap off its native store width
-# is 8, so 3 passes its own limit. VectorWidthA=6 is exempt in this mode.
+# With SourceSwap off, WTCA's lane-local store limit is 8 * VWA. SVW3 fits it
+# but cannot be encoded, independently of the valid power-of-two VWA.
 def test_non_power_of_two_store_vector_width_is_rejected(
     _gp_gfx1250, gfx1250_iim, assembler, capsys
 ):
     sol, out = _derive(gfx1250_iim, assembler, capsys, mi=[16, 16, 128, 1, 1, 12, 4, 2, 2],
                        problem_type_overrides={"DataType": "F4", "DestDataType": "S"},
-                       VectorWidthA=6, VectorWidthB=2, StoreVectorWidth=3, SourceSwap=False,
-                       WaveTileContiguousA=True, HalfPLR=1, LDSSegmentBRotate=1)
+                       VectorWidthA=4, VectorWidthB=2, StoreVectorWidth=3, SourceSwap=False,
+                       LDSSegmentInterleave=1, LDSTrInst=False, HalfPLR=1, LDSSegmentBRotate=1)
     assert sol.get("Valid") is False
-    assert "VectorWidthA 6 is not a power of two" not in out, out
+    assert sol["_WaveTileContiguousA"] is True
     assert "StoreVectorWidth 3 is not a power of two" in out, out

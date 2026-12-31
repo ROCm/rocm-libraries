@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include <gtest/gtest.h>
+#include <limits>
 
 #include "core/Utils.hpp"
 
@@ -260,6 +261,46 @@ TEST(TestParseActivation, ReluDefault)
     EXPECT_DOUBLE_EQ(params.alpha, 0.0);
 }
 
+TEST(TestParseActivation, ReluSignedZeroSlopeBehavesAsUnset)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes;
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+
+    for(const auto mode : {PointwiseMode::RELU_FWD, PointwiseMode::RELU_BWD})
+    {
+        SCOPED_TRACE(EnumNamePointwiseMode(mode));
+        for(const auto slope : {+0.0f, -0.0f})
+        {
+            SCOPED_TRACE(slope);
+            const auto parseRelu
+                = [&](flatbuffers::Optional<float> lower, flatbuffers::Optional<float> upper) {
+                      const auto builder = createPointwiseAttributes(mode, lower, upper, slope);
+                      return parseActivation(
+                          *flatbuffers::GetRoot<PointwiseAttributes>(builder.GetBufferPointer()));
+                  };
+
+            const auto relu = parseRelu(flatbuffers::nullopt, flatbuffers::nullopt);
+            EXPECT_EQ(relu.mode, ActivationMode::RELU);
+            EXPECT_DOUBLE_EQ(relu.alpha, 0.0);
+
+            const auto clipped = parseRelu(flatbuffers::nullopt, 5.0f);
+            EXPECT_EQ(clipped.mode, ActivationMode::CLIPPED_RELU);
+            EXPECT_DOUBLE_EQ(clipped.alpha, 5.0);
+
+            const auto clamp = parseRelu(0.5f, 10.0f);
+            EXPECT_EQ(clamp.mode, ActivationMode::CLAMP);
+            EXPECT_DOUBLE_EQ(clamp.alpha, 0.5);
+            EXPECT_DOUBLE_EQ(clamp.beta, 10.0);
+
+            const auto lowerOnlyClamp = parseRelu(0.5f, flatbuffers::nullopt);
+            EXPECT_EQ(lowerOnlyClamp.mode, ActivationMode::CLAMP);
+            EXPECT_DOUBLE_EQ(lowerOnlyClamp.alpha, 0.5);
+            EXPECT_DOUBLE_EQ(lowerOnlyClamp.beta,
+                             static_cast<double>(std::numeric_limits<float>::max()));
+        }
+    }
+}
+
 TEST(TestParseActivation, ReluClippedUpperOnly)
 {
     const auto builder = createPointwiseAttributes(
@@ -291,31 +332,54 @@ TEST(TestParseActivation, ReluClampLowerAndUpper)
 
 TEST(TestParseActivation, ReluLeaky)
 {
-    const auto builder
-        = createPointwiseAttributes(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    0.01f);
-    const auto* attrs
-        = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes>(
-            builder.GetBufferPointer());
+    for(const auto slope : {0.01f, -0.01f})
+    {
+        SCOPED_TRACE(slope);
+        const auto builder = createPointwiseAttributes(
+            hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD,
+            flatbuffers::nullopt,
+            flatbuffers::nullopt,
+            slope);
+        const auto* attrs
+            = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes>(
+                builder.GetBufferPointer());
 
-    const auto params = parseActivation(*attrs);
-
-    EXPECT_EQ(params.mode, ActivationMode::LEAKY_RELU);
-    EXPECT_NEAR(params.alpha, 0.01f, 1e-10);
+        const auto params = parseActivation(*attrs);
+        EXPECT_EQ(params.mode, ActivationMode::LEAKY_RELU);
+        EXPECT_DOUBLE_EQ(params.alpha, static_cast<double>(slope));
+    }
 }
 
-TEST(TestParseActivation, ThrowsOnReluUnsupportedLowerClipOnly)
+TEST(TestParseActivation, ReluLowerClipOnly)
 {
-    // lower clip without upper clip is not supported
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+    for(const auto mode : {PointwiseMode::RELU_FWD, PointwiseMode::RELU_BWD})
+    {
+        for(const float lowerClip : {-0.5f, 0.5f})
+        {
+            SCOPED_TRACE(static_cast<int>(mode));
+            SCOPED_TRACE(lowerClip);
+            const auto builder = createPointwiseAttributes(mode, lowerClip);
+            const auto* attrs
+                = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes>(
+                    builder.GetBufferPointer());
+
+            const auto params = parseActivation(*attrs);
+            EXPECT_EQ(params.mode, ActivationMode::CLAMP);
+            EXPECT_DOUBLE_EQ(params.alpha, static_cast<double>(lowerClip));
+            EXPECT_DOUBLE_EQ(params.beta, static_cast<double>(std::numeric_limits<float>::max()));
+        }
+    }
+}
+
+TEST(TestParseActivation, ReluExplicitZeroLowerClip)
+{
     const auto builder = createPointwiseAttributes(
-        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD, 0.5f, flatbuffers::nullopt);
+        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD, 0.0f);
     const auto* attrs
         = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes>(
             builder.GetBufferPointer());
-
-    EXPECT_THROW(parseActivation(*attrs), hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_EQ(parseActivation(*attrs).mode, ActivationMode::RELU);
 }
 
 TEST(TestParseActivation, EluCustomAlpha)

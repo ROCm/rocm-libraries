@@ -19,8 +19,10 @@ namespace hipdnn_integration_tests::bundle
 ///                    late decline returned as an answer rather than thrown.
 ///   - execute()    — builds plans if needed, then runs the graph on a variant pack.
 ///   - benchmark()  — times the plan execute() built (--benchmark only).
-///   - captureReplay() — captures the plan execute() built into a HIP graph and
-///                    replays it (--graph-capture only).
+///   - captureReplay() — captures the plan execute() built (or, under
+///                    --graph-capture-first-execute, a freshly built plan's first
+///                    execute) into a HIP graph and replays it. Set by --graph-capture
+///                    or --graph-capture-first-execute.
 ///
 /// This is the only place in the harness that needs a handle, a device, or a
 /// loaded engine plugin. Kept in its own translation unit so the unit-test binary

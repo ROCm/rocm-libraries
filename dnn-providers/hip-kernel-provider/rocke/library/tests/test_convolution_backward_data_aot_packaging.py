@@ -28,6 +28,7 @@ from __future__ import annotations
 import ctypes
 import json
 import random
+import re
 import tracemalloc
 from dataclasses import fields, replace
 from pathlib import Path
@@ -50,6 +51,7 @@ from builders.common.convolution_backward_data import (
     BUFFER_SUB_GEMM,
     BUFFER_W,
     DIRECT_VARIANT_DEPTHWISE,
+    DIRECT_VARIANT_DEPTHWISE_WIN,
     DIRECT_VARIANT_MFMA,
     DIRECT_VARIANT_WMMA,
     KERNEL_FAMILY_DGRAD_HELPER,
@@ -84,6 +86,7 @@ from kernels.conv.kernel_identity import (
     identity_supports_problem,
 )
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.tests.bool_flags import bool_flag_refusal
 
 #: Each engine's typed build entry point.
 _BUILDERS = {
@@ -1058,3 +1061,20 @@ def test_each_per_arch_guard_refuses_with_its_own_text(arch, catalog):
     if ok or "no packaged dgrad engine" not in why:
         wrong.append(("problem of no engine", ok, why, "no packaged dgrad engine"))
     assert not wrong, wrong
+
+
+@pytest.mark.parametrize("value", [1, 0, "yes"])
+def test_a_bool_knob_that_is_not_a_bool_is_refused(value):
+    """rocKE spells the depthwise window kernel's ``mfma`` knob as a bool; a
+    truthy or falsy stand-in is refused, not packaged as its descriptor 0/1."""
+    table = SPEC_CLASSES["gfx950"].DIRECT_KNOBS
+    assert aot_dgrad_direct_fields_from_knobs(
+        DIRECT_VARIANT_DEPTHWISE_WIN, {"mfma": True}, table
+    ) == {"mfma": 1}
+    message = bool_flag_refusal(
+        "mfma", value, what="aot_dgrad_direct_fields_from_knobs"
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
+        aot_dgrad_direct_fields_from_knobs(
+            DIRECT_VARIANT_DEPTHWISE_WIN, {"mfma": value}, table
+        )
