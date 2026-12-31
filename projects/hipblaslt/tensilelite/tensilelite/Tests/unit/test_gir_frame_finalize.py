@@ -173,6 +173,27 @@ def test_the_walk_finds_the_back_edges_and_every_transition_between_anchors():
         == [(0, 1, False), (0, 2, False), (1, 1, True), (1, 2, False)]
 
 
+def test_a_fill_behind_the_last_loop_body_joins_the_region():
+    """`takeTrailingFills` moves the code up to the last fill, and leaves what follows it."""
+    rec = _Recording()
+    refill, between, behind = rec.fill(0), SNop(0, "between"), SNop(0, "behind")
+    body = _module("body", _module("setupNewTile", rec.fill(0)), _module("loopBody", rec.read(0)),
+                   _module("closeLoop", between), _module("prefetch", refill), _module("store", behind))
+    assert Finalize.takeTrailingFills(body) == 2 and Finalize.takeTrailingFills(body) == 0
+    assert [item.name for item in body.items()] == ["setupNewTile", "loopBody", "store"]
+    span = [item for item, _ in Finalize.spanWithModules(body)]
+    assert refill in span and between in span and behind not in span
+    assert refill in [inst for block in Finalize.nameActions(_writer(rec.records), body).blocks
+                      for inst in block.instructions]
+
+
+def test_a_no_load_loop_ends_the_region_behind_its_own_fills():
+    rec = _Recording()
+    body = _module("body", _module("loopBody", rec.fill(0), rec.read(0)),
+                   _module("noLoadLoop", _module("noLoadLoopBody", rec.fill(0))))
+    assert Finalize.takeTrailingFills(body) == 0 and len(body.items()) == 2
+
+
 def _rotatingKernel():
     """A fill, a swap and a fill before the loop; a loop trip reading one buffer and filling it
     again, swapping both streams, the TDM address before the fill as at PrefetchGlobalRead 2; a

@@ -98,6 +98,18 @@ OWNED_PAP = (
     Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_EPS, _DP)}),
 )
 
+#: PrefetchAcrossPersistent whose fill of the next tile lies behind the loops and can write more than
+#: one buffer, which GIR orders too: with ReuseAcrossPersistent, and with HalfPLR on A, on B and on both
+#: at PGR1 and PGR2. Each entry also holds kernels without one of the parameters, which are lowered.
+OWNED_RAP_PAP = (
+    Entry("tensilelite/Tests/common/gemm/gfx12/rap_gfx1250.yaml", 12, 8,
+          {(Families.TDM2_PGR2, _DP), (Families.TDM2_PAP, _DP)}),
+)
+OWNED_HALF_PLR_PAP = (
+    Entry("tensilelite/Tests/common/streamk/gfx1250/core/sk_mxf8gemm_tdm_split_pap.yaml", 1, 64,
+          {(Families.TDM2_PAP, _DP), (Families.TDM2_PAP, _SK)}),
+)
+
 #: Decoupled PGR, where one of A and B has two buffers and the other one, which GIR orders too: with
 #: a TDM descriptor set for each, and with one for both, whose fills lie behind tests of the wave
 #: parity, the last one with a copy of its loop.

@@ -22,7 +22,8 @@ import warnings
 import pytest
 
 from config_harness import emit_kernels_from_config
-from legacy_gir_corpus import CORPUS_CONFIG, MANIFEST, OWNED_DCP, OWNED_PAP, entryName
+from legacy_gir_corpus import (CORPUS_CONFIG, MANIFEST, OWNED_DCP, OWNED_HALF_PLR_PAP, OWNED_PAP,
+                               OWNED_RAP_PAP, entryName)
 from tensilelite.Components.GirFrame import Families
 from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 
@@ -30,7 +31,7 @@ pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
             if any(family in (Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM3)
-                   for family, _ in entry.expect)] + list(OWNED_PAP + OWNED_DCP)
+                   for family, _ in entry.expect)] + list(OWNED_PAP + OWNED_HALF_PLR_PAP + OWNED_DCP)
 
 
 def _emit(config, problem, limit, directory):
@@ -49,6 +50,21 @@ def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_pat
     for report in reports:
         for finding in report.warnings():
             warnings.warn("%s: %s" % (report.kernel, finding))
+
+
+def test_the_frames_of_an_owned_rap_kernel_agree(tmp_path):
+    # Its entry also holds the lowered ReuseAcrossPersistent kernel, whose reuse copy the writer orders
+    # by a barrier behind the region.
+    from tensilelite.Components.GirFrame import Mode
+    [entry] = OWNED_RAP_PAP
+    results = emit_kernels_from_config(entry.config, limit=entry.limit, arch="gfx1250",
+                                       problem_index=entry.problem, with_kernels=True,
+                                       global_overrides={"StinkyTofuGirFrameDumpDir": str(tmp_path)})
+    owned = [base for base, _src, err, kernel in results if not err and Mode.ownsLegacyLds(kernel)]
+    reports = {report.kernel: report for report in compare_directory(str(tmp_path))}
+    assert owned
+    for base in owned:
+        assert not reports[base].errors(), reports[base]
 
 
 @pytest.mark.parametrize("problem, waves", [(9, "4"), (10, "2")])

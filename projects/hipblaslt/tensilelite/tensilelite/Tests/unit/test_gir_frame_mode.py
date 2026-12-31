@@ -94,9 +94,9 @@ def test_gir_orders_decoupled_pgr_with_two_buffers_on_one_side_and_one_on_the_ot
     ({}, Mode.LOWER),
     # The fill of the next tile carries the token of a buffer it does not write.
     ({"ClusterDim": [2, 1]}, Mode.OWN),
-    ({"HalfPLR": True}, Mode.OFF),
-    # It lies behind the region StinkyTofu analyses.
-    ({"ReuseAcrossPersistent": 1}, Mode.OFF),
+    ({"HalfPLR": True}, Mode.OWN),
+    # It lies behind the region StinkyTofu analyses, unless GIR owns the kernel.
+    ({"ReuseAcrossPersistent": 1}, Mode.OWN),
 ])
 def test_a_prefetch_across_persistent_whose_token_names_its_buffer_is_lowered(overrides, mode):
     assert Mode.girFrameMode(dict(PAP, **overrides)) == mode
@@ -106,8 +106,8 @@ def test_a_prefetch_across_persistent_whose_token_names_its_buffer_is_lowered(ov
     ({"PrefetchGlobalRead": 1}, Mode.OWN),
     ({"PrefetchGlobalRead": 1, "ExpandPointerSwap": True}, Mode.OWN),
     ({"ExpandPointerSwap": True}, Mode.OFF),
-    ({"HalfPLR": True}, Mode.OFF),
-    ({"ReuseAcrossPersistent": 1}, Mode.OFF),
+    ({"HalfPLR": True}, Mode.OWN),
+    ({"ReuseAcrossPersistent": 2}, Mode.OWN),
     ({"WaveSplitK": True}, Mode.OFF),
     ({"ProblemType": FUSED_A2A}, Mode.OFF),
     # Own waits for hardware to check it on.
@@ -145,8 +145,7 @@ def test_a_solution_gets_the_mode_it_asks_for(kernel, mode):
     (TDM2_PGR2, Mode.OWN, "tdm2_pgr2"),
     (dict(TDM2_PGR2, ExpandPointerSwap=True), Mode.OWN, "tdm2_eps"),
     (CLUSTER_PAP, Mode.LOWER, "token"), (dict(CLUSTER_PAP, ISA=(12, 5, 1)), Mode.OWN, "ISA"),
-    (dict(CLUSTER_PAP, HalfPLR=True), Mode.OWN, "HalfPLR"),
-    (dict(CLUSTER_PAP, ReuseAcrossPersistent=1), Mode.OWN, "ReuseAcrossPersistent"),
+    (dict(CLUSTER_PAP, WaveSplitK=True), Mode.OWN, "WaveSplitK"),
     (DCP, Mode.LOWER, "dcp"), (dict(DCP, PrefetchGlobalReadA=1, PrefetchGlobalReadB=0), Mode.OWN, "decoupled PGR"),
     (dict(TDM2_PGR2, PrefetchAcrossPersistent=True, HalfPLR=True), Mode.LOWER, "token"),
     (dict(TDM2_PGR2, _ScheduleIterAlg=3), Mode.LOWER, "O3"),
@@ -270,7 +269,7 @@ def test_a_kernel_carries_tokens_only_where_something_reads_them(monkeypatch):
     # The contract of a lowered kernel gives StinkyTofu its tokens; the planner still reads which
     # buffers it names. One that cannot be lowered keeps them.
     assert Mode.readsTokens(TDM2_PGR2) and not Mode.writesTokens(TDM2_PGR2)
-    for keeps in NOT_YET_RECORDED + [{"PrefetchAcrossPersistent": True, "HalfPLR": True},
+    for keeps in NOT_YET_RECORDED + [{"PrefetchAcrossPersistent": True, "HalfPLR": True, "WaveSplitK": True},
                                      {"GirFrameMode": Mode.OFF}]:
         assert Mode.writesTokens(dict(TDM2_PGR2, **keeps))
     with monkeypatch.context() as off:

@@ -99,9 +99,12 @@ def _whyNotOwn(state, family):
     PrefetchAcrossPersistent fills the next tile's first buffer in the last no-load loop, and that
     tile branches past its own first fill. GIR sees the two tiles as one region without the edge
     between them. The fence and the storage wait it places for the first fill lie behind the join of
-    both paths, so they serve the tile that was prefetched as well. HalfPLR emits that fill once for
-    all copies of its loop body, behind the loop: which buffer it writes depends on the copy that
-    jumps to it, and the region ends before it. So does ReuseAcrossPersistent's.
+    both paths, so they serve the tile that was prefetched as well. HalfPLR jumps out of a copy of
+    its loop body to that fill and back, and which buffer it writes depends on the copy, so each copy
+    has a fill of its own in a kernel GIR owns. ReuseAcrossPersistent fills behind each of its two
+    copies of the compute section, and which buffer that is depends on how many k-tiles ran, so the
+    fill is named as every buffer. Where no no-load loop follows, the region would end ahead of the
+    fill; `Finalize.takeTrailingFills` puts it in.
 
     The frame analysis does not count the waves of WaveSplitK, and the accesses of fused
     all-to-all's election ticket name no buffer."""
@@ -117,10 +120,6 @@ def _whyNotOwn(state, family):
     elif state["PrefetchGlobalRead"] not in _OWNED_PAP_PGR[family]:
         return "GIR cannot order the %s family at PrefetchGlobalRead %s" \
             % (family, state["PrefetchGlobalRead"])
-    else:
-        for parameter in ("HalfPLR", "ReuseAcrossPersistent"):
-            if state.get(parameter):
-                return "GIR cannot order PrefetchAcrossPersistent with %s yet" % parameter
     if state.get("WaveSplitK") or isFusedA2A(state["ProblemType"]):
         return "GIR does not follow the waves of WaveSplitK or the ticket of fused all-to-all"
     return None

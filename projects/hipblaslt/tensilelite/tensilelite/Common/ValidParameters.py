@@ -416,7 +416,8 @@ validParameters = { # we need to make sure this matches develop
     # How StinkyTofu orders a kernel's LDS accesses (Components/GirFrame/Mode.py).
     # -1: auto (Lower where the GIR frame contract describes the kernel's memory tokens, Own for a
     #     UseLoopModel kernel, one with three LDS buffers, PrefetchAcrossPersistent in a spatial
-    #     cluster, and decoupled PGR with one LDS buffer for one of A and B, otherwise Off)
+    #     cluster or with HalfPLR or ReuseAcrossPersistent, and decoupled PGR with one LDS buffer for
+    #     one of A and B, otherwise Off)
     #  0: Off, by the memory tokens the writer puts on the instructions
     #  1: Lower, by the memory tokens StinkyTofu derives from the GIR frame contract
     #  2: Own, by the fences and waits GIR places

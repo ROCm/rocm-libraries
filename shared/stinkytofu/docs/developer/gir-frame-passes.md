@@ -143,8 +143,8 @@ TensileLite's solution parameter `GirFrameMode` asks for one of them. Left at
 accesses the GIR frame recorder describes (the families `Mode.LOWERED_FAMILIES`
 lists, less the kernels `Mode.whyNot` refuses), Own for a UseLoopModel kernel,
 for one with three LDS buffers (`tdm3`), for PrefetchAcrossPersistent in a
-spatial cluster, whose fill of the next tile carries the token of a buffer it
-does not write, and for decoupled PGR with one LDS buffer for one of A and B,
+spatial cluster or with HalfPLR or ReuseAcrossPersistent, whose fill of the next
+tile carries the token of a buffer it does not write, and for decoupled PGR with one LDS buffer for one of A and B,
 whose tokens may name no buffer, and Off for the others.
 `Mode.whyNot` says which modes a kernel can have, and a solution that asks for
 another is rejected with that reason. The `StinkyTofuGirFrameMode` global

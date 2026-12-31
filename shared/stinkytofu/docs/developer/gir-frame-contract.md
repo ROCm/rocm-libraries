@@ -661,7 +661,9 @@ tokens it derives from the contract (`Mode.LOWERED_FAMILIES`); see
 [Enabling](gir-frame-passes.md#enabling).
 
 **Actions and anchors.** The span StinkyTofu analyses runs from the first
-prefetch load through the last no-load loop body. In it, each recorder entry
+prefetch load through the last no-load loop body, or without one through the last
+loop body; Own first moves a fill of the next tile that lies behind it in
+(`takeTrailingFills`). In it, each recorder entry
 point stamps the instructions of one LDS access as one action. `nameActions`
 (`Finalize.py`) splits the span into the blocks `CFGBuilderPass` makes, a block
 starting at every label and after every branch, numbers the actions densely in

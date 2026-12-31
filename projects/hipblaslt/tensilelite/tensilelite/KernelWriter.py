@@ -82,7 +82,7 @@ from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxat
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
 from .Components.GirFrame.Finalize import (checkLowering, clusterHandshakeBarriers, handOver,
-                                            nameActions)
+                                            nameActions, takeTrailingFills)
 from .Components.GirFrame.Divergence import (UNCONDITIONAL_BRANCHES, branchTarget,
                                               waveDivergentBranches)
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
@@ -4164,7 +4164,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Tag the loads with the bank they write (_papWriteToken); the token
       # state after the issue is unchanged.
       with recorderOf(self).cursor.tensorTagged(self._papWriteToken(kernel),
-                                                self._papWriteBuffer()):
+                                                self._papWriteBuffers(kernel)):
         _emitGlobalReadsSplatFirst(
           kernel, tensorParameters1st, tensorParameters2nd,
           lambda: emitTensorLoad(tensorParameters1st),
@@ -8087,6 +8087,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.states.overflowedResources = 13
     self.postMainLoopBarrierCheckAndReset(kernel, module)
     if GirFrameMode.ownsLegacyLds(kernel):
+      takeTrailingFills(module)
       removedCount = stripGirFencedBarriers(module, self.girActions.records)
       print2(f"[postMainLoopBarrierCheckAndReset] GIR owns the LDS ordering: stripped "
              f"{removedCount} barrier(s) between its first and last action")
@@ -13798,8 +13799,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       return self.states.ldsTokens.tensorIdx
     return self._papWriteBuffer()
 
+  def _papWriteBuffers(self, kernel):
+    """Tokens of the LDS banks a PAP group can write, a spatial cluster's too. The k-tile sections
+    of ReuseAcrossPersistent leave for the group early when K is small, and each has moved the TDM
+    descriptor one bank on, so the group writes either; its reads are all done by then."""
+    if kernel.get("ReuseAcrossPersistent"):
+      return tuple(range(self.states.numLDSBlk))
+    return (self._papWriteBuffer(),)
+
   def _papWriteBuffer(self):
     """The LDS bank a PAP group writes, a spatial cluster's too (_papWriteToken)."""
+    halfPlrBuffer = getattr(self.states, "halfPlrPapBuffer", None)
+    if halfPlrBuffer is not None:
+      return halfPlrBuffer
     if self.states.numItersPLR == 0:
       return self.states.ldsTokens.readIdx
     return recorderOf(self).cursor.next(self.states.ldsTokens.readIdx)

@@ -308,6 +308,27 @@ def test_an_owned_cluster_pap_kernel_drains_its_waves_before_it_signals_the_clus
                          "s_barrier_signal -3"], base
 
 
+def test_an_owned_pap_kernel_fences_each_prefetch_of_the_next_tile():
+    """HalfPLR has such a prefetch for each copy of its loop body, and ReuseAcrossPersistent one behind
+    each copy of the compute section. Each refills a buffer the waves may still be reading, but for
+    HalfPLR's ahead of its loop at PGR1: this tile has not used that buffer, and the barrier that
+    closes the tile loop is behind the last one's reads."""
+    kernels = _emitOwned(corpus.OWNED_RAP_PAP + corpus.OWNED_HALF_PLR_PAP)
+    assert {(kernel["_HalfPLR"], kernel["PrefetchGlobalRead"]) for _, _, kernel in kernels} \
+        == {(0, 2)} | {(half, pgr) for half in (1, 2, 3) for pgr in (1, 2)}
+    for base, src, kernel in kernels:
+        assert kernel["PrefetchAcrossPersistent"], base
+        assert kernel["_HalfPLR"] or kernel["ReuseAcrossPersistent"], base
+        assert "bypass sync" not in src and "auto token transition barrier" not in src, base
+        prefetches = re.split(r"^label_PersistentSkipPrefetch\w*:", src, flags=re.M)[:-1]
+        assert len(prefetches) == (4 if kernel["_HalfPLR"] else 2), base
+        close = src[src.index("\nlabel_PersistentLoopClose:"):]
+        assert re.search(r"^s_wait_dscnt 0.*\ns_barrier_signal -1", close, re.M), base
+        for ahead in prefetches[kernel["_HalfPLR"] and kernel["PrefetchGlobalRead"] == 1:]:
+            fill = ahead[ahead.rindex("s_cbranch_scc1 label_PersistentSkipPrefetch"):]
+            assert "GIR fence" in fill[:fill.index("tensor_load_to_lds")], base
+
+
 def test_an_owned_dcp_kernel_fences_the_single_buffer_on_both_sides_of_its_fill():
     # The side with one buffer fills it again in the trip that reads it. That fill must follow the
     # reads of every wave and come ahead of the next ones, so the loop has a fence for each. With
@@ -338,7 +359,11 @@ def test_an_owned_dcp_kernel_fences_the_single_buffer_on_both_sides_of_its_fill(
     assert copied == 1
 
 def test_a_forced_lower_keeps_on_tokens_what_tokens_can_order():
-    digests = [corpus.digestManifest(corpus.OWNED_PAP[:1] + corpus.OWNED_DCP[:2], tokens=False, overrides=_mode(mode))
+    digests = [corpus.digestManifest(corpus.OWNED_PAP[:1] + corpus.OWNED_HALF_PLR_PAP
+                                     + corpus.OWNED_DCP[:2], tokens=False, overrides=_mode(mode))
                for mode in ("off", "lower")]
-    assert corpus.modeChanges(*digests) == {("off", "off"): len(digests[0]["kernels"])}
+    # The HalfPLR entry holds four kernels that are lowered.
+    lowered = 4
+    assert corpus.modeChanges(*digests) == {("off", "off"): len(digests[0]["kernels"]) - lowered,
+                                            ("off", "lower"): lowered}
     assert corpus.compareDigests(*digests, asmOnly=True) == []
