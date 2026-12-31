@@ -534,6 +534,13 @@ namespace rocalution
         LOG_INFO("WriteFileASCII: filename=" << filename << "; done");
     }
 
+    // Value types stored in the binary vector files without conversion
+    template <typename ValueType>
+    static constexpr bool stored_as_is
+        = (std::is_same_v<ValueType, double>) || (std::is_same_v<ValueType, int>)
+          || (std::is_same_v<ValueType, int64_t>)
+          || (std::is_same_v<ValueType, std::complex<double>>);
+
     template <typename ValueType>
     void HostVector<ValueType>::ReadFileBinary(const std::string& filename)
     {
@@ -592,11 +599,11 @@ namespace rocalution
         this->Allocate(n);
 
         // We read always in double precision
-        if(typeid(ValueType) == typeid(double))
+        if constexpr(stored_as_is<ValueType>)
         {
             in.read((char*)this->vec_, sizeof(ValueType) * n);
         }
-        else if(typeid(ValueType) == typeid(float))
+        else if constexpr(std::is_same_v<ValueType, float>)
         {
             std::vector<double> tmp(n);
 
@@ -606,14 +613,6 @@ namespace rocalution
             {
                 this->vec_[i] = static_cast<ValueType>(tmp[i]);
             }
-        }
-        else if(typeid(ValueType) == typeid(int) || typeid(ValueType) == typeid(int64_t))
-        {
-            in.read((char*)this->vec_, sizeof(ValueType) * n);
-        }
-        else if constexpr(std::is_same_v<ValueType, std::complex<double>>)
-        {
-            in.read((char*)this->vec_, sizeof(ValueType) * n);
         }
         else if constexpr(std::is_same_v<ValueType, std::complex<float>>)
         {
@@ -674,11 +673,11 @@ namespace rocalution
         out.write((char*)&this->size_, sizeof(int64_t));
 
         // We write always in double precision
-        if(typeid(ValueType) == typeid(double))
+        if constexpr(stored_as_is<ValueType>)
         {
             out.write((char*)this->vec_, sizeof(ValueType) * this->size_);
         }
-        else if(typeid(ValueType) == typeid(float))
+        else if constexpr(std::is_same_v<ValueType, float>)
         {
             std::vector<double> tmp(this->size_);
 
@@ -688,14 +687,6 @@ namespace rocalution
             }
 
             out.write((char*)tmp.data(), sizeof(double) * this->size_);
-        }
-        else if(typeid(ValueType) == typeid(int) || typeid(ValueType) == typeid(int64_t))
-        {
-            out.write((char*)this->vec_, sizeof(ValueType) * this->size_);
-        }
-        else if constexpr(std::is_same_v<ValueType, std::complex<double>>)
-        {
-            out.write((char*)this->vec_, sizeof(ValueType) * this->size_);
         }
         else if constexpr(std::is_same_v<ValueType, std::complex<float>>)
         {

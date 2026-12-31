@@ -27,8 +27,7 @@
 #include <hip/hip_runtime.h>
 
 #include "hip_atomics.hpp"
-
-#include <complex>
+#include "hip_utils.hpp"
 
 namespace rocalution
 {
@@ -231,30 +230,6 @@ namespace rocalution
         out[index[i]] = in[i];
     }
 
-    template <typename ValueType>
-    __device__ __forceinline__ ValueType power_of(ValueType val, double power)
-    {
-        return pow(val, power);
-    }
-
-    // Principal value, with real powers of a non-negative real entry, as on the host
-    template <typename T>
-    __device__ __forceinline__ std::complex<T> power_of(std::complex<T> val, double power)
-    {
-        const double re = static_cast<double>(val.real());
-        const double im = static_cast<double>(val.imag());
-
-        if(im == 0 && re >= 0)
-        {
-            return std::complex<T>(static_cast<T>(pow(re, power)), static_cast<T>(0));
-        }
-
-        const double mod = pow(hypot(re, im), power);
-        const double arg = atan2(im, re) * power;
-
-        return std::complex<T>(static_cast<T>(mod * cos(arg)), static_cast<T>(mod * sin(arg)));
-    }
-
     template <typename ValueType, typename IndexType>
     __global__ void kernel_power(IndexType n, double power, ValueType* __restrict__ out)
     {
@@ -265,7 +240,7 @@ namespace rocalution
             return;
         }
 
-        out[ind] = power_of(out[ind], power);
+        out[ind] = hip_pow(out[ind], power);
     }
 
     template <typename ValueType>

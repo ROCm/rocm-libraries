@@ -1348,9 +1348,7 @@ class host_vector_binary_files : public TypedVectorTest<P>
 {
 };
 
-using BinaryFileTypes
-    = concat_types<testing::Types<float, double, int, int64_t>, ComplexTypes>::type;
-TYPED_TEST_SUITE(host_vector_binary_files, HostOnly<BinaryFileTypes>, TypedName);
+TYPED_TEST_SUITE(host_vector_binary_files, HostOnly<NumericTypes>, TypedName);
 
 // A header line, the version as int, the size as int64_t and the entries, as
 // double or complex double for float and complex float vectors

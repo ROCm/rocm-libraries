@@ -90,8 +90,6 @@ namespace
         = Concat<WithBackends<Concat<testing::Types<float, double, int64_t>, ComplexTypes>>,
                  HostOnly<testing::Types<int>>>;
     using SortTypes = WithBackends<testing::Types<float, double, int, int64_t, bool>>;
-    using BinaryFileTypes
-        = WithBackends<Concat<testing::Types<float, double, int, int64_t>, ComplexTypes>>;
 }
 
 template <typename P>
@@ -1082,7 +1080,7 @@ class local_vector_binary_files : public LocalVectorTest<P>
 {
 };
 
-TYPED_TEST_SUITE(local_vector_binary_files, BinaryFileTypes, TypedName);
+TYPED_TEST_SUITE(local_vector_binary_files, WithBackends<NumericTypes>, TypedName);
 
 TYPED_TEST(local_vector_binary_files, binary_files_round_trip_and_keep_the_backend)
 {
