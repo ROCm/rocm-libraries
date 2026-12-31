@@ -655,8 +655,8 @@ TensileLite writes a UseLoopModel kernel's contract from its loop model. For a
 kernel written without the loop model, its GIR frame recorder
 (`tensilelite/Components/GirFrame/`) derives one from the code the kernel writer
 emits. It does so for the kernels of GirFrameMode Own, which StinkyTofu orders
-from the contract (the `tdm3` family, and `Mode._OWNED_PGR` where a fill carries
-the token of a buffer it does not write), and for those of Lower, whose memory
+from the contract (the `tdm3` family, and those `Mode._whyNotOwn` lets through:
+their tokens name a buffer a fill does not write, or none), and for those of Lower, whose memory
 tokens it derives from the contract (`Mode.LOWERED_FAMILIES`); see
 [Enabling](gir-frame-passes.md#enabling).
 
@@ -674,12 +674,15 @@ operands it moves: `tdmSwapLdsOffset` moves the tensor stream, the TDM LDS write
 address, and `localReadSwapOffsets` the read stream. The recorder can also mark
 the LDS-address writes of a TDM descriptor rebuild, as a rebuild that keeps their
 buffer or as a reset to buffer 0, after which no access of that stream may
-follow.
+follow. Decoupled PGR with one descriptor set for A and B swaps the address on one
+arm behind a test of the wave parity: the test, which every wave runs, is the
+swap, and the write on the arm a rebuild.
 
 **Generations.** Each stream of each operand is one generation, so the TDM fills
 and the reads of one operand rotate independently. Generation ids follow the
 operands (A, B, MXSA, MXSB, Metadata), then the streams (read, tensor, write); the
-ring is `numLDSBlk`. The phase of a generation on entering a block is the number
+ring is `numLDSBlk`, or under decoupled PGR the buffers the operand's side has.
+The phase of a generation on entering a block is the number
 of its swaps control has run through, which is what the hardware address says on
 every path.
 

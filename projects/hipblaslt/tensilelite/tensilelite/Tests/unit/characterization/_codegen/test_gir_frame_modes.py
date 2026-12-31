@@ -12,6 +12,7 @@ import pytest
 import legacy_gir_corpus as corpus
 from config_harness import emit_kernels_from_config
 from tensilelite.Components.GirFrame import Families, Mode
+from tensilelite.Components.GirFrame.Recorder import setMembers
 
 pytestmark = pytest.mark.unit
 
@@ -71,11 +72,11 @@ def _mode(value):
     return {"StinkyTofuGirFrameMode": value}
 
 
-def test_a_forced_lower_changes_the_kernels_with_three_buffers_alone(tmp_path):
-    # A kernel that cannot be lowered keeps its mode, a UseLoopModel one included. A forced mode
-    # takes the third LDS buffer from a kernel written without the loop model, by design.
+def test_a_forced_lower_changes_no_kernel_that_is_lowered_or_written_by_the_loop_model(tmp_path):
+    # It takes the third LDS buffer from a kernel written without the loop model, and puts one with
+    # decoupled PGR back on its writer's tokens, by design.
     entries = tuple(entry for entry in corpus.MANIFEST
-                    if all(family != Families.TDM3 for family, _ in entry.expect)) \
+                    if all(family not in (Families.TDM3, Families.DCP) for family, _ in entry.expect)) \
         + tuple(corpus.configEntries(path)[0] for path in (_ULM, _TDMPLUSLDS))
     default = corpus.digestManifest(entries, os.path.join(str(tmp_path), "default"))
     lower = corpus.digestManifest(entries, os.path.join(str(tmp_path), "lower"),
@@ -307,8 +308,37 @@ def test_an_owned_cluster_pap_kernel_drains_its_waves_before_it_signals_the_clus
                          "s_barrier_signal -3"], base
 
 
+def test_an_owned_dcp_kernel_fences_the_single_buffer_on_both_sides_of_its_fill():
+    # The side with one buffer fills it again in the trip that reads it. That fill must follow the
+    # reads of every wave and come ahead of the next ones, so the loop has a fence for each. With
+    # one descriptor set for A and B, half the waves skip a fill: a fence there would hang them.
+    kernels = _emitOwned(corpus.OWNED_DCP)
+    assert len(kernels) == 5
+    copied = 0
+    for base, src, kernel in kernels:
+        assert Families.classify(kernel) == Families.DCP
+        assert "bypass sync" not in src and "auto token transition barrier" not in src, base
+        fused = "B" in setMembers(kernel, "A")
+        # WmmaHiPrec FlipNegate runs a copy of the loop for the waves with coin 1, arms and all.
+        heads = re.findall(r"^(label_(?:WmmaHiPrecPhase_\d+_label_)?LoopBeginL):", src, re.M)
+        assert len(heads) == (2 if kernel["WmmaHiPrec"] == "FlipNegate" else 1), base
+        copied += len(heads) == 2
+        for head in heads:
+            start = src.index("\n%s:" % head)
+            end = re.compile(r"s_cbranch_\w+\s+%s\b" % head).search(src, start).start()
+            loop = src[start:end]
+            kinds = {kind for fence in re.findall(r"GIR fence \((\S+)\)", loop)
+                     for kind in fence.split(",")}
+            assert {"RAW", "WAR"} <= kinds, (base, head)
+            arms = re.findall(r"s_cbranch_\w+ +(\w*label_Dcp(?:Early|Late)Fill\w+End)\b(.*?)\n\1:",
+                              loop, re.S)
+            assert bool(arms) == fused, (base, head)
+            for label, arm in arms:
+                assert "tensor_load_to_lds" in arm and "s_barrier" not in arm, (base, label)
+    assert copied == 1
+
 def test_a_forced_lower_keeps_on_tokens_what_tokens_can_order():
-    digests = [corpus.digestManifest(corpus.OWNED_PAP[:1], tokens=False, overrides=_mode(mode))
+    digests = [corpus.digestManifest(corpus.OWNED_PAP[:1] + corpus.OWNED_DCP[:2], tokens=False, overrides=_mode(mode))
                for mode in ("off", "lower")]
     assert corpus.modeChanges(*digests) == {("off", "off"): len(digests[0]["kernels"])}
     assert corpus.compareDigests(*digests, asmOnly=True) == []

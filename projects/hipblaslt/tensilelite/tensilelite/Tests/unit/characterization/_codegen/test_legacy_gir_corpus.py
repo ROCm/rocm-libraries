@@ -116,7 +116,8 @@ def test_a_digest_records_the_mode_each_kernel_was_written_in(manifest):
     _dumps, digest = manifest
     assert {kernel["entry"] for kernel in digest["kernels"]} \
         == {corpus.entryName(entry) for entry in corpus.MANIFEST}
-    modes = {Families.TDM3: "own", **dict.fromkeys(Mode.LOWERED_FAMILIES, "lower")}
+    modes = {Families.TDM3: "own", Families.DCP: "own",
+             **dict.fromkeys(Mode.LOWERED_FAMILIES, "lower")}
     for kernel in digest["kernels"]:
         assert kernel["mode"] == modes.get(kernel["family"], "off"), kernel
     # An entry may force a mode of its own, which the digest must see too.

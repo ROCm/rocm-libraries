@@ -50,6 +50,10 @@ Some legacy tokens name the buffer the DCP token gate collapses to rather than t
 phase. Under that gate the MXSA, MXSB, Metadata, B-owner and stash TDM arms carry the plain tensor
 cursor, which the gate pins to buffer 0, while the reads of those operands carry the per-side
 cursor. They are kept; the plain cursor is a fill candidate for this reason.
+
+Decoupled PGR gives one LDS side two buffers and the other one, so its operands do not share a ring,
+and with a shared descriptor set its tokens name no buffer at all. The buffer such an access goes to
+comes from the slot cursors of its side (`LdsTokenState.slotIdx`) instead.
 """
 
 import os
@@ -107,6 +111,7 @@ OPERANDS = ("A", "B", "MXSA", "MXSB", "Metadata")
 ACCESS = "access"    # an LDS access through ldsAccess, tdmIssue or tdmStore
 SWAP = "swap"        # the instructions of one LDS-address swap
 REBUILD = "rebuild"  # LDS-address writes that keep their buffer, such as a TDM descriptor rebuild's
+PARITY = "parity"    # a wave-parity test that touches no LDS and only gives its block an action
 RESET = "reset"      # the LDS-address writes of a TDM descriptor rebuild back to buffer 0
 FENCE = "fence"      # a workgroup barrier the writer keeps, with the buffers it guards
 NOTE = "note"        # no action: the buffers an instruction names, for the barrier planner alone
@@ -170,6 +175,10 @@ class LdsTokenState:
     sideIdx: dict = field(default_factory=lambda: {"read": {"A": 0, "B": 0},
                                                    "tensor": {"A": 0, "B": 0}})
     lockReadSwap: bool = False
+    # Under decoupled PGR, how many LDS buffers each side has, and the one each cursor is at.
+    blocks: dict = field(default_factory=dict)
+    slotIdx: dict = field(default_factory=lambda: {"read": {"A": 0, "B": 0},
+                                                   "tensor": {"A": 0, "B": 0}})
 
 
 class Stamp(NamedTuple):
@@ -376,6 +385,9 @@ class LdsStorageMap:
             t.dcpTokenGate = True
             t.sideIdx = {kind: {side: t.dcp[side][0] for side in ("A", "B")}
                          for kind in ("read", "tensor")}
+        if decoupledSingleBuffered(kernel):
+            _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(kernel)
+            t.blocks = {"A": numLdsBlkA, "B": numLdsBlkB}
         # Epilogue scratch must not alias a TDM/PAP token: otherwise scheduling
         # its LDS stores drains unrelated prefetched tensor loads.
         if kernel.get("_SeparateEpilogueLds", False):
@@ -392,6 +404,22 @@ class LdsStorageMap:
         # places the fences, and the writer's go.
         states.girFencing = states.girRecording \
             and GirFrameMode.girFrameMode(kernel) == GirFrameMode.LOWER
+
+    def ringOf(self, tc):
+        """How many LDS buffers operand `tc` rotates through."""
+        blocks = self.states.ldsTokens.blocks
+        return blocks[dcpLdsSide(tc)] if blocks else self.states.numLDSBlk
+
+    def slotsOf(self, storage, role, tc, tokens):
+        """The buffers of operand `tc` a `role` access of `storage` carrying `tokens` touches. Under
+        decoupled PGR the buffers of one side lie over several of the other's, so a storage that
+        does not rotate is named as every one of them."""
+        t = self.states.ldsTokens
+        if not t.blocks:
+            return [self.slotOf(int(token)) for token in tokens]
+        if storage.kind != OPERAND:
+            return range(self.ringOf(tc))
+        return (t.slotIdx[_ROLE_STREAMS[role]][dcpLdsSide(tc)],)
 
     def slotOf(self, token):
         """The main-loop buffer `token` names. The recorded families name buffers by their index."""
@@ -488,12 +516,14 @@ class LdsCursor:
         if not t.lockReadSwap:
             t.readIdx = self.next(t.readIdx)
             self._swapSides("read")
+            self._swapSlots("read")
 
     def swapTensor(self):
         """Advance the tensor cursor, and under the DCP gate each side's."""
         t = self.states.ldsTokens
         t.tensorIdx = self.next(t.tensorIdx)
         self._swapSides("tensor")
+        self._swapSlots("tensor")
 
     def swapWrite(self):
         t = self.states.ldsTokens
@@ -509,6 +539,11 @@ class LdsCursor:
             for side, current in t.sideIdx[kind].items():
                 stages = t.dcp[side]
                 t.sideIdx[kind][side] = stages[1] if current == stages[0] else stages[0]
+
+    def _swapSlots(self, kind):
+        t = self.states.ldsTokens
+        for side, blocks in t.blocks.items():
+            t.slotIdx[kind][side] = (t.slotIdx[kind][side] + 1) % blocks
 
     def lockRead(self):
         """Freeze the read cursor: from the OptNLL body on, every read stays on one buffer."""
@@ -542,6 +577,9 @@ class LdsCursor:
             for sides in t.sideIdx.values():
                 for side in sides:
                     sides[side] = t.dcp[side][0]
+        for sides in t.slotIdx.values():
+            for side in sides:
+                sides[side] = 0
 
     def backEdgeMap(self):
         """Map each LDS token to the token naming the same LDS region one iteration later.
@@ -693,11 +731,12 @@ class GirFrameRecorder:
         crossAgent = kernel["NumThreads"] // kernel["WavefrontSize"] > 1 \
             and (rotating or role not in (WRITE, FILL))
         fillIdx = self.states.ldsTokens.fillIdx
-        slots = (fillIdx,) if rotating and role == FILL and fillIdx is not None else tokens
+        named = (fillIdx,) if rotating and role == FILL and fillIdx is not None else tokens
         accesses = tuple({"is_write": role in (WRITE, FILL), "operand": OPERANDS.index(member),
-                          "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
-                          "absolute": self.storages.slotOf(int(slot)), "cross_agent": crossAgent}
-                         for member in members for slot in slots)
+                          "ring": self.storages.ringOf(member), "gen": -1, "gdelta": 0,
+                          "absolute": slot, "cross_agent": crossAgent}
+                         for member in members
+                         for slot in self.storages.slotsOf(storage, role, member, named))
         action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating,
                                               storage=storage.kind, ahead=ahead,
                                               buffers=tuple(int(t) for t in tokens) or None))
@@ -805,6 +844,46 @@ class GirFrameRecorder:
             _stamp(inst, data)
         return item
 
+    def paritySwap(self, item, test, tc):
+        """Mark `item`, a swap of the TDM LDS address of the set of `tc` that branches on the wave
+        parity `test` reads: each wave swaps the address of the operand its descriptor holds. Every
+        wave runs `test`, so that instruction counts as the swap of the whole set, and the writes on
+        the arms as moving nothing: a wave that skips one holds no descriptor of that operand.
+        Returns `item`."""
+        if not self.recording():
+            return item
+        self.swap(test, tc, TENSOR_STREAM)
+        writes = [inst for inst in _flatItems(item)
+                  if addressStreams(inst, self.states.kernel)]
+        members = setMembers(self.states.kernel, tc)
+        data = Stamp(self._newAction(ActionRecord(REBUILD, TENSOR_STREAM, members=members)), "Other")
+        for inst in writes:
+            _stamp(inst, data)
+        return item
+
+    def oneSide(self, item, side):
+        """Narrow the fills of `item`, code that only the waves whose descriptors hold LDS side `side`
+        run, to the operands of that side: a set that A and B share names both. A swap there would
+        move a phase on some waves alone, so it is refused. Returns `item`."""
+        from ...ir import sched_is_instruction
+        if not self.recording():
+            return item
+        for inst in _flatItems(item):
+            data = inst.getGirActionData() if sched_is_instruction(inst) else None
+            if data is None:
+                continue
+            record = self.actions.records[data["action_id"]]
+            if record.kind != ACCESS or record.stream != TENSOR_STREAM:
+                raise GirFrameCheckError("%s: %s reads LDS or moves an LDS address on some waves alone"
+                                         % (self.states.kernelName, inst))
+            accesses = [access for access in data["accesses"]
+                        if dcpLdsSide(OPERANDS[access["operand"]]) == side]
+            if not accesses:
+                raise GirFrameCheckError("%s: %s fills nothing of LDS side %s"
+                                         % (self.states.kernelName, inst, side))
+            _stamp(inst, Stamp(data["action_id"], "Tensor", accesses))
+        return item
+
     def detour(self, item):
         """Mark the swaps in `item` as lying on an arm the tokens do not follow: it swaps addresses
         without moving the cursors, so the tokens past the join name buffers as the other arm leaves
@@ -816,6 +895,18 @@ class GirFrameRecorder:
             data = getattr(inst, "getGirActionData", lambda: None)()
             if data is not None and records[data["action_id"]].kind == SWAP:
                 records[data["action_id"]] = records[data["action_id"]]._replace(detour=True)
+        return item
+
+    def parityTest(self, item):
+        """Give the instructions of `item`, a test of the wave parity that touches no LDS, an action, so
+        that the block they lie in has one: the header of the loop the buffers rotate in needs it, and
+        a loop body that starts with a branch on the parity would have none. Returns `item`."""
+        from ...ir import sched_is_instruction
+        if self.recording():
+            data = Stamp(self._newAction(ActionRecord(PARITY)), "Other")
+            for inst in _flatItems(item):
+                if sched_is_instruction(inst):
+                    _stamp(inst, data)
         return item
 
     def rewrite(self, item, tc, stream):

@@ -98,6 +98,16 @@ OWNED_PAP = (
     Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_EPS, _DP)}),
 )
 
+#: Decoupled PGR, where one of A and B has two buffers and the other one, which GIR orders too: with
+#: a TDM descriptor set for each, and with one for both, whose fills lie behind tests of the wave
+#: parity, the last one with a copy of its loop.
+OWNED_DCP = (
+    Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
+    Entry(CORPUS_CONFIG, 16, 1, {(Families.DCP, _NONE)}),
+    Entry(CORPUS_CONFIG, 17, 2, {(Families.DCP, _NONE)}),
+    Entry(CORPUS_CONFIG, 18, 1, {(Families.DCP, _NONE)}),
+)
+
 
 def entryName(entry):
     return "%s-%d" % (os.path.splitext(os.path.basename(entry.config))[0], entry.problem)

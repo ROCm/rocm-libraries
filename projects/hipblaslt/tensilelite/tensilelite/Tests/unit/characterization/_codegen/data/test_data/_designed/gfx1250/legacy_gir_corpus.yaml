@@ -4,10 +4,11 @@
 # without TDM, PGR1 with the StreamK tile loop, three LDS buffers with MX scales, at
 # PrefetchLocalRead 2, and with LocalSplitU 2 on four and on two waves, ExpandPointerSwap with the
 # StreamK tile loop, PrefetchAcrossPersistent at PrefetchLocalRead 0 with PrefetchGL2, a sparse
-# operand without TDM, one LDS buffer, and ExpandPointerSwap with PrefetchAcrossPersistent in a
-# spatial cluster. One problem each, a bf16 TN GEMM (MXF8 for the three LDS
-# buffers with MX scales, fp16 for the sparse operand) with the production defaults otherwise (TDM
-# on A and B, four waves, ScheduleIterAlg 4).
+# operand without TDM, one LDS buffer, ExpandPointerSwap with PrefetchAcrossPersistent in a
+# spatial cluster, and decoupled PGR with one TDM descriptor set for A and B, without and with MX
+# scales. One problem each, a bf16 TN GEMM (MXF8 for the three LDS buffers with MX scales, F8 by F4
+# for decoupled PGR with them, fp16 for the sparse operand) with the production defaults otherwise
+# (TDM on A and B, four waves, ScheduleIterAlg 4).
 # Read by legacy_gir_corpus.py.
 GlobalParameters:
   PrintSolutionRejectionReason: True
@@ -462,3 +463,121 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [1024, 1024, 1, 1024]
+
+  # dcp with one descriptor set for A and B: even waves fill A, odd waves B, each on an arm behind a
+  # test of the wave parity. B prefetched two tiles deep, A one.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]
+        - DepthU: [128]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TDMFuse: [0]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - StaggerU: [0]
+        - LDSTrInst: [False]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 1024]
+
+  # dcp with MX scales: one descriptor set for A and B and one for their scales, then a set for each
+  # operand and its scale.
+  -
+    - # ProblemType
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 4, 2, 2]
+        - DepthU: [256]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TDMFuse: [0, 1]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - StaggerU: [0]
+        - LDSTrInst: [False]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 512]
+
+  # dcp whose loop StinkyTofu copies for the wave coin of WmmaHiPrec FlipNegate: the copy holds the
+  # arms behind the wave parity too.
+  -
+    - # ProblemType
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 4, 2, 2]
+        - DepthU: [256]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TDMFuse: [0]
+        - WmmaHiPrec: [FlipNegate]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - StaggerU: [0]
+        - LDSTrInst: [False]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 512]

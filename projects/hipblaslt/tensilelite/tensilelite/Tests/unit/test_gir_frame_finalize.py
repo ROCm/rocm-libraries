@@ -49,8 +49,9 @@ def _stamp(inst, provisional):
 
 
 def _writer(records, ring=2):
-    return types.SimpleNamespace(states=types.SimpleNamespace(kernelName="k", numLDSBlk=ring, kernel={}),
-                                 girActions=types.SimpleNamespace(records=records))
+    states = types.SimpleNamespace(kernelName="k", numLDSBlk=ring, kernel={},
+                                   ldsTokens=Recorder.LdsTokenState())
+    return types.SimpleNamespace(states=states, girActions=types.SimpleNamespace(records=records))
 
 
 class _Recording:

@@ -142,9 +142,10 @@ TensileLite's solution parameter `GirFrameMode` asks for one of them. Left at
 `Components/GirFrame/Mode.py`): Lower for a two-buffer kernel whose LDS
 accesses the GIR frame recorder describes (the families `Mode.LOWERED_FAMILIES`
 lists, less the kernels `Mode.whyNot` refuses), Own for a UseLoopModel kernel,
-for one with three LDS buffers (`tdm3`) and for PrefetchAcrossPersistent in a
+for one with three LDS buffers (`tdm3`), for PrefetchAcrossPersistent in a
 spatial cluster, whose fill of the next tile carries the token of a buffer it
-does not write, and Off for the others.
+does not write, and for decoupled PGR with one LDS buffer for one of A and B,
+whose tokens may name no buffer, and Off for the others.
 `Mode.whyNot` says which modes a kernel can have, and a solution that asks for
 another is rejected with that reason. The `StinkyTofuGirFrameMode` global
 overrides the choice for comparing code: it forces Off, or keeps every kernel
@@ -584,9 +585,12 @@ inserted before it:
 A marker in a block only some waves reach is moved first, since a barrier there
 hangs the workgroup: out of a GIR block's skipped seam, and out of the divergent
 region of each branch the contract's `divergent` records name, to ahead of the
-outermost such branch. The kernel is refused when memory moves, or a generation
-advances, between that branch and the marker, or when the branch leaves a loop,
-so that no place ahead of it is on every wave's path.
+outermost such branch. The kernel is refused when memory the marker covers moves
+between that branch and the marker, or when the branch leaves a loop, so that no
+place ahead of it is on every wave's path. A generation may advance in between,
+as when only some waves swap an LDS address: the discharge is then filed under
+the frames that lead from the branch to each consumer. The kernel is refused when
+the marker led to a consumer and the branch does not.
 
 The loaded frame contract disables the legacy token-absence fallback;
 the frame counter flow supplies this barrier's waits.

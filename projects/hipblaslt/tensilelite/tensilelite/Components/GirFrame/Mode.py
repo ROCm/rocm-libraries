@@ -14,7 +14,8 @@ mode it cannot have, and stores the mode of the rest in `_GirFrameMode`, which `
 
 from ...Common.GlobalParameters import globalParameters
 from ...Common.Utilities import persistentSpatialCluster, printWarning
-from ..DecouplePGR import dcpThickGateFromTokenPasses, pgrLevelsForTensors
+from ..DecouplePGR import (dcpThickGateFromTokenPasses, decoupledSingleBuffered,
+                           pgrLevelsForTensors)
 from . import Families
 
 OFF, LOWER, OWN = 0, 1, 2
@@ -81,15 +82,19 @@ def _tokensMisname(kernel):
 _LOWERED_ISAS = frozenset({(12, 5, 0), (12, 5, 1)})
 _OWNED_ISAS = frozenset({(12, 5, 0)})
 
-#: The families written without the loop model whose LDS buffers GIR can order, with the
-#: PrefetchGlobalRead levels it can order each at, less the kernels `_whyNotOwn` refuses. A kernel
-#: with three buffers has its own rule, `_girOrdersThreeBuffers`.
-_OWNED_PGR = {Families.TDM2_PAP: (1, 2), Families.TDM2_EPS: (1,)}
+#: The families whose PrefetchAcrossPersistent kernels GIR can order, with the PrefetchGlobalRead
+#: levels it can order each at, less the kernels `_whyNotOwn` refuses. Decoupled PGR and a kernel
+#: with three buffers have rules of their own, `_whyNotOwn` and `_girOrdersThreeBuffers`.
+_OWNED_PAP_PGR = {Families.TDM2_PAP: (1, 2), Families.TDM2_EPS: (1,)}
 
 
 def _whyNotOwn(state, family):
     """Why GIR cannot order the two LDS buffers of `state`, a kernel of `family` written without the
     loop model at StinkyTofu O3, or None when it can.
+
+    Decoupled PGR gives A and B rings of their own, which GIR can follow where one side has two
+    buffers and the other one. With one descriptor set for both, its tokens are all 0 and name no
+    buffer, so it cannot be lowered.
 
     PrefetchAcrossPersistent fills the next tile's first buffer in the last no-load loop, and that
     tile branches past its own first fill. GIR sees the two tiles as one region without the edge
@@ -103,14 +108,19 @@ def _whyNotOwn(state, family):
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
     if tuple(state["ISA"]) not in _OWNED_ISAS:
         return "GIR was not tried as the owner of a kernel on this ISA"
-    if family not in _OWNED_PGR or not state.get("PrefetchAcrossPersistent"):
+    if family == Families.DCP:
+        if not decoupledSingleBuffered(state) or state.get("PrefetchAcrossPersistent"):
+            return "GIR orders decoupled PGR with two LDS buffers on one side and one on the other, " \
+                "without PrefetchAcrossPersistent"
+    elif family not in _OWNED_PAP_PGR or not state.get("PrefetchAcrossPersistent"):
         return "GIR cannot order the %s family yet" % family
-    if state["PrefetchGlobalRead"] not in _OWNED_PGR[family]:
+    elif state["PrefetchGlobalRead"] not in _OWNED_PAP_PGR[family]:
         return "GIR cannot order the %s family at PrefetchGlobalRead %s" \
             % (family, state["PrefetchGlobalRead"])
-    for parameter in ("HalfPLR", "ReuseAcrossPersistent"):
-        if state.get(parameter):
-            return "GIR cannot order PrefetchAcrossPersistent with %s yet" % parameter
+    else:
+        for parameter in ("HalfPLR", "ReuseAcrossPersistent"):
+            if state.get(parameter):
+                return "GIR cannot order PrefetchAcrossPersistent with %s yet" % parameter
     if state.get("WaveSplitK") or isFusedA2A(state["ProblemType"]):
         return "GIR does not follow the waves of WaveSplitK or the ticket of fused all-to-all"
     return None

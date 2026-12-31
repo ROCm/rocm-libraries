@@ -3751,7 +3751,10 @@ struct DivergentBranches {
     Function function{"divergent_branches"};
     std::map<std::string, BasicBlock*> blocks;
 
-    explicit DivergentBranches(const char* contract, bool movesInside = false) {
+    /// `inside` is the operand a fill at the head of `inner` writes, or one of these.
+    static constexpr int kNothing = -1, kNoActionData = -2;
+
+    explicit DivergentBranches(const char* contract, int inside = kNothing, int ring = 1) {
         setFunctionArch(function, GfxArchID::Gfx1250);
         setFunctionNumWaves(function, 2);
         const std::vector<std::string> names = {"entry", "outer",    "inner",
@@ -3764,18 +3767,30 @@ struct DivergentBranches {
 
         StinkyInstruction* fill =
             createTensorLoadInBlock(blocks["entry"], GfxArchID::Gfx1250, 0, 8);
-        fill->addModifier<GirActionData>(GirActionData{
-            0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+        // With a ring of two the fill and the read go to the buffers generation 0 points at.
+        const auto access = [&](bool isWrite) {
+            return ring == 1 ? GirAccessData{isWrite, 0, 1, -1, 0, 0, true}
+                             : GirAccessData{isWrite, 0, ring, 0, isWrite ? 1 : 0, -1, true};
+        };
+        fill->addModifier<GirActionData>(
+            GirActionData{0, 0, GirActionKind::Tensor, {access(true)}});
         for (const char* name : {"outer", "inner"}) {
             AsmIRBuilder builder(*blocks[name], GfxArchID::Gfx1250);
-            if (movesInside && blocks[name] == blocks["inner"])
-                createTensorLoadInBlock(blocks[name], GfxArchID::Gfx1250, 16, 24);
+            if (inside != kNothing && blocks[name] == blocks["inner"]) {
+                StinkyInstruction* second =
+                    createTensorLoadInBlock(blocks[name], GfxArchID::Gfx1250, 16, 24);
+                if (inside != kNoActionData)
+                    second->addModifier<GirActionData>(
+                        GirActionData{2,
+                                      2,
+                                      GirActionKind::Tensor,
+                                      {GirAccessData{true, inside, 1, -1, 0, 0, true}}});
+            }
             builder.create(getMCIDByUOp(GFX::s_cbranch_scc1, GfxArchID::Gfx1250));
         }
         StinkyInstruction* read =
             createDsReadB128InBlock(blocks["drain"], GfxArchID::Gfx1250, 0, 20);
-        read->addModifier<GirActionData>(
-            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+        read->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Ds, {access(false)}});
         function.setStringMetaData(kGirFrameContractKey, contract);
     }
 
@@ -3809,8 +3824,53 @@ TEST(GirFrameAnalysisTest, AFenceStandsAheadOfTheOutermostDivergentBranch) {
 }
 
 TEST(GirFrameAnalysisTest, AFenceDoesNotLeaveADivergentRegionPastMemoryItMoves) {
-    DivergentBranches branches("gir-frame-contract\ndivergent label=outerEnd\n", true);
-    EXPECT_DEATH((void)branches.fences(), "memory moves between the divergent branch of 'outer'");
+    // Operand 0 is what the fence keeps `drain` from reading early.
+    for (int inside : {DivergentBranches::kNoActionData, 0}) {
+        DivergentBranches branches("gir-frame-contract\ndivergent label=outerEnd\n", inside);
+        EXPECT_DEATH((void)branches.fences(),
+                     "memory moves between the divergent branch of 'outer'");
+    }
+}
+
+// As with decoupled prefetch: some agents fill another operand on their arm, which the fence is not
+// there for.
+TEST(GirFrameAnalysisTest, AFenceLeavesADivergentRegionPastAFillItDoesNotCover) {
+    EXPECT_EQ(DivergentBranches("gir-frame-contract\ndivergent label=outerEnd\n", 1).fences(),
+              std::vector<std::string>{"outer"});
+}
+
+// The agents on the arm swap an LDS address in each trip of a loop, so the block the fence is
+// hoisted to runs under other frames than the one the fence was placed in.
+TEST(GirFrameAnalysisTest, AFenceLeavesADivergentRegionPastASwap) {
+    DivergentBranches kernel(
+        "gir-frame-contract\n"
+        "gen 0  ring=2 entry=0\n"
+        "incoming  dst=1 src=0 gen=0 value=1 relative=1\n"
+        "divergent label=outerEnd\n",
+        DivergentBranches::kNothing, 2);
+    kernel.function.addEdge(kernel.blocks["outerEnd"], kernel.blocks["entry"]);
+    kernel.function.addEdge(kernel.blocks["outerEnd"], kernel.function.createBasicBlock("exit"));
+    const std::vector<std::string> fences = kernel.fences();
+    EXPECT_NE(std::find(fences.begin(), fences.end(), "outer"), fences.end());
+    for (const std::string& label : fences)
+        EXPECT_TRUE(label == "entry" || label == "outer" || label == "outerEnd") << label;
+
+    // The fence in `outer` still says what it covers under the frame it runs in: the fill ahead of
+    // it ran under the same one.
+    const auto* coverage =
+        kernel.function.getStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey);
+    ASSERT_NE(coverage, nullptr);
+    size_t filed = 0;
+    for (const auto& [fence, byFrame] : coverage->fences) {
+        if (fence->getParent() != kernel.blocks["outer"]) continue;
+        for (const auto& [frame, covered] : byFrame) {
+            ++filed;
+            EXPECT_TRUE(std::any_of(covered.begin(), covered.end(), [&](const GirFrameHazard& h) {
+                return h.kind == GirHazardKind::RAW && h.producerFrame == frame;
+            }));
+        }
+    }
+    EXPECT_EQ(filed, 2u);
 }
 
 // The module shares its contract between functions, so the one whose blocks were copied gets its
