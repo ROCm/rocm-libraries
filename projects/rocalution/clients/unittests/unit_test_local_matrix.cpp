@@ -5418,3 +5418,36 @@ TYPED_TEST(local_matrix_precision, multiplies_adds_transposes_and_sorts_on_the_a
     EXPECT_EQ(csr_of(*U).col, a.col);
     expect_matrix(*U, a, csr_format, acc);
 }
+
+#ifdef SUPPORT_HIP
+// More than INT32_MAX entries on the accelerator
+TEST(local_matrix_large, dense_with_more_than_int32_max_entries)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+
+    constexpr int n          = 50000;
+    size_t        free_bytes = 0, total_bytes = 0;
+    ASSERT_EQ(hipMemGetInfo(&free_bytes, &total_bytes), hipSuccess);
+    if(free_bytes < 2 * sizeof(float) * n * n)
+    {
+        GTEST_SKIP() << "needs " << 2 * sizeof(float) * n * n << " bytes of device memory";
+    }
+
+    auto D = empty_local_matrix<float>(Backend::Accelerator);
+    D->AllocateDENSE("D", n, n);
+    EXPECT_EQ(D->GetNnz(), int64_t(n) * n);
+    D->Clear();
+
+    Csr<float> diag(n);
+    for(int i = 0; i < n; ++i)
+    {
+        diag.add(i, static_cast<float>(i % 7 + 1));
+        diag.end_row();
+    }
+    auto A = make_local_matrix(Backend::Accelerator, diag);
+    A->ConvertToDENSE();
+    EXPECT_EQ(A->GetNnz(), int64_t(n) * n);
+    A->ConvertToCSR();
+    expect_matrix(*A, diag, csr_format, Backend::Accelerator);
+}
+#endif
