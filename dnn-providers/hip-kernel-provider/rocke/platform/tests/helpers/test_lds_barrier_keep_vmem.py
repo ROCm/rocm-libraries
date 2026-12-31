@@ -4,12 +4,12 @@
 """``rocke.helpers.asm.lds_barrier_keep_vmem``: an LDS barrier that leaves
 global loads in flight.
 
-On gfx12 RDNA the AMDGPU wait-count pass may drain every counter in front of
-an ``s_barrier`` it emits itself, so ``sync_lds_only`` can wait for a register
-prefetch issued before the barrier.  Whether the pass adds the drain depends on
-the compiler version: some builds do not, in which case
+On gfx11 and gfx12 RDNA the AMDGPU wait-count pass may drain every counter in
+front of an ``s_barrier`` it emits itself, so ``sync_lds_only`` can wait for a
+register prefetch issued before the barrier.  Whether the pass adds the drain
+depends on the compiler version: some builds do not, in which case
 ``test_sync_lds_only_drains_the_load_on_rdna`` skips rather than fails.  The
-helper emits the barrier as inline asm on the gfx12 RDNA targets and
+helper emits the barrier as inline asm on the gfx11 and gfx12 RDNA targets and
 ``sync_lds_only`` everywhere else; the codegen test always checks that the
 helper itself keeps the load in flight.
 
@@ -38,6 +38,7 @@ from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 from rocke.helpers.asm import lds_barrier_keep_vmem
 
 _GFX12_ASM = "s_wait_dscnt 0x0\\0As_barrier_signal -1\\0As_barrier_wait -1"
+_GFX11_ASM = "s_waitcnt lgkmcnt(0)\\0As_barrier"
 
 
 def _kernel(arch: str, *, keep_vmem: bool = True):
@@ -76,8 +77,16 @@ def test_gfx12_rdna_takes_the_split_barrier_asm(arch):
 
 
 @pytest.mark.parametrize(
-    "arch", ["gfx942", "gfx950", "gfx1250", "gfx1100", "gfx1151", "gfx11-generic"]
+    "arch", ["gfx1100", "gfx1101", "gfx1102", "gfx1151", "gfx11-generic"]
 )
+def test_gfx11_rdna_takes_the_lgkmcnt_barrier_asm(arch):
+    ll = _ll(arch)
+    assert f'call void asm sideeffect "{_GFX11_ASM}", "~{{memory}}"()' in ll
+    assert "llvm.amdgcn.s.barrier" not in ll
+    assert "llvm.amdgcn.s.waitcnt" not in ll
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1250"])
 def test_other_targets_keep_sync_lds_only(arch):
     flavor = "llvm23" if arch == "gfx1250" else "llvm22"
     got = _lower_kernel_to_llvm_python(_kernel(arch), arch=arch, llvm_flavor=flavor)
@@ -147,9 +156,11 @@ def _isa(arch: str, *, keep_vmem: bool) -> list[str]:
 # counter's), and the barrier itself.
 _LOAD_DRAIN = {
     "gfx1201": re.compile(r"\bs_wait_loadcnt(?:_dscnt)? 0x0\b"),
+    "gfx1100": re.compile(r"\bs_waitcnt\b.*\bvmcnt\(0\)"),
 }
 _BARRIER = {
     "gfx1201": re.compile(r"\bs_barrier_wait\b"),
+    "gfx1100": re.compile(r"\bs_barrier\b"),
 }
 
 
@@ -158,13 +169,13 @@ def _drained_before_first_barrier(arch: str, lines: list[str]) -> bool:
     return any(_LOAD_DRAIN[arch].search(line) for line in lines[:first])
 
 
-@pytest.mark.parametrize("arch", ["gfx1201"])
+@pytest.mark.parametrize("arch", ["gfx1201", "gfx1100"])
 def test_sync_lds_only_drains_the_load_on_rdna(arch):
     """The reason the helper exists: LLVM's own barrier waits for the load.
 
     This property is compiler-version-dependent: some builds of the AMDGPU
     wait-count pass do not drain the load counter in front of an ``s_barrier``
-    on gfx1201.  The test is skipped when the ISA does not show the drain,
+    on that target.  The test is skipped when the ISA does not show the drain,
     rather than failing, so it documents the expectation without blocking CI on
     a compiler that doesn't yet meet it.
     """
@@ -178,7 +189,7 @@ def test_sync_lds_only_drains_the_load_on_rdna(arch):
     assert True  # drain observed; expectation met
 
 
-@pytest.mark.parametrize("arch", ["gfx1201"])
+@pytest.mark.parametrize("arch", ["gfx1201", "gfx1100"])
 def test_the_helper_keeps_the_load_in_flight_across_the_barrier(arch):
     lines = _isa(arch, keep_vmem=True)
     assert not _drained_before_first_barrier(arch, lines)

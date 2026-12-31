@@ -1416,12 +1416,12 @@ bool rocke_implicit_gemm_conv_spec_validate(const rocke_implicit_gemm_conv_spec_
     return true;
 }
 
-/* Python fwd_rdna4_knob_reason: uniform_k_decode, regt_prefetch, lds_swizzle
- * and group_fast_raster are built for the gfx12 RDNA targets only. */
-static bool rocke_conv_fwd_rdna4_knob_ok(const rocke_implicit_gemm_conv_spec_t* s,
-                                         const char* arch,
-                                         char* reason,
-                                         size_t reason_cap)
+/* Python fwd_rdna_knob_reason: uniform_k_decode, regt_prefetch, lds_swizzle
+ * and group_fast_raster are built for the gfx11 and gfx12 RDNA targets only. */
+static bool rocke_conv_fwd_rdna_knob_ok(const rocke_implicit_gemm_conv_spec_t* s,
+                                        const char* arch,
+                                        char* reason,
+                                        size_t reason_cap)
 {
     const rocke_arch_target_t* target;
     const char* tf;
@@ -1440,7 +1440,7 @@ static bool rocke_conv_fwd_rdna4_knob_ok(const rocke_implicit_gemm_conv_spec_t* 
      * then shows that the knob's paths are the ones being built. */
     target = arch != NULL ? rocke_arch_target_from_gfx(arch) : NULL;
     tf = target != NULL ? target->target_family : NULL;
-    if(tf != NULL && strcmp(tf, "gfx12_rdna") == 0)
+    if(tf != NULL && (strcmp(tf, "gfx11_rdna") == 0 || strcmp(tf, "gfx12_rdna") == 0))
         return true;
     for(i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i)
     {
@@ -1448,7 +1448,7 @@ static bool rocke_conv_fwd_rdna4_knob_ok(const rocke_implicit_gemm_conv_spec_t* 
         {
             ROCKE_SPEC_FAIL(reason,
                             reason_cap,
-                            "%s is enabled only on the gfx12 RDNA targets (got %s)",
+                            "%s is enabled only on the gfx11 and gfx12 RDNA targets (got %s)",
                             flags[i].label,
                             tf != NULL ? tf : "None");
         }
@@ -1457,8 +1457,8 @@ static bool rocke_conv_fwd_rdna4_knob_ok(const rocke_implicit_gemm_conv_spec_t* 
 }
 
 /* Python fwd_regt_prefetch_reason: why spec.regt_prefetch cannot be built
- * (false + reason), or true. The gfx12-RDNA-only restriction is
- * rocke_conv_fwd_rdna4_knob_ok's. */
+ * (false + reason), or true. The RDNA-only restriction is
+ * rocke_conv_fwd_rdna_knob_ok's. */
 static bool rocke_conv_fwd_regt_prefetch_ok(const rocke_implicit_gemm_conv_spec_t* s,
                                             char* reason,
                                             size_t reason_cap)
@@ -1768,7 +1768,7 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
          * group-aware descriptor/epilogue are family-neutral (Python PR #10064). */
     }
 
-    if(!rocke_conv_fwd_rdna4_knob_ok(s, arch, reason, reason_cap))
+    if(!rocke_conv_fwd_rdna_knob_ok(s, arch, reason, reason_cap))
     {
         return false;
     }

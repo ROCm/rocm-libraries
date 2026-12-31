@@ -531,7 +531,7 @@ class ImplicitGemmConvSpec:
     # loop, which the binary also carries, so it serves the same problems.
     # WMMA mem pipeline, 2-D, not group-merged. Default False: byte-identical.
     uniform_k_decode: bool = False
-    # Register-prefetch K loop ("rtp<mode>"; gfx12 RDNA, WMMA ``mem``
+    # Register-prefetch K loop ("rtp<mode>"; gfx11 / gfx12 RDNA, WMMA ``mem``
     # pipeline, the sync coalesced loaders). Each K step issues the NEXT
     # tile's global loads into registers (the loaders' load_global) and runs
     # the current tile's MMAs out of LDS while they are in flight; only then
@@ -1090,9 +1090,9 @@ def fwd_regt_prefetch_reason(spec: ImplicitGemmConvSpec) -> Optional[str]:
     """Why ``spec.regt_prefetch`` cannot be built, or ``None``.
 
     The register-prefetch K loop replaces the plain ``mem`` loop of the sync
-    coalesced loaders. It is written for (and only built on) the gfx12 RDNA
-    targets, whose in-loop LDS-only barrier keeps the prefetch in flight;
-    the arch restriction is :func:`fwd_rdna4_knob_reason`'s.
+    coalesced loaders. It is written for (and only built on) the gfx11 and
+    gfx12 RDNA targets, whose in-loop LDS-only barrier keeps the prefetch in
+    flight; the arch restriction is :func:`fwd_rdna_knob_reason`'s.
     """
     if not spec.regt_prefetch:
         return None
@@ -1105,18 +1105,25 @@ def fwd_regt_prefetch_reason(spec: ImplicitGemmConvSpec) -> Optional[str]:
     return None
 
 
-def fwd_rdna4_knob_reason(spec: ImplicitGemmConvSpec, target=None) -> Optional[str]:
-    """Why a gfx12-RDNA-only forward knob cannot be built on ``target``, or ``None``.
+# Target families the forward RDNA knobs are built for: the gfx11 and gfx12
+# RDNA wave32 / WMMA targets (``facts_of`` maps gfx1100 / gfx1151 to the gfx11
+# family and gfx1200 / gfx1201 to the gfx12 one).
+FWD_RDNA_KNOB_FAMILIES = ("gfx11_rdna", "gfx12_rdna")
+
+
+def fwd_rdna_knob_reason(spec: ImplicitGemmConvSpec, target=None) -> Optional[str]:
+    """Why an RDNA-only forward knob cannot be built on ``target``, or ``None``.
 
     ``uniform_k_decode``, ``regt_prefetch``, ``lds_swizzle`` and
-    ``group_fast_raster`` are written for, and only checked on, the gfx12 RDNA
-    targets (gfx1200 / gfx1201 / gfx12-generic). Other WMMA targets
-    (gfx11, gfx1250) and the MFMA targets are refused. ``target`` is an
-    ``ArchTarget``; without one (an unresolved arch) a knob that is on is refused
-    too, since nothing then shows that its paths are the ones being built.
+    ``group_fast_raster`` are written for, and only checked on, the gfx11 and
+    gfx12 RDNA targets (gfx1100 / gfx1151 / gfx11-generic and gfx1200 /
+    gfx1201 / gfx12-generic). Other WMMA targets (gfx1250) and the MFMA
+    targets are refused. ``target`` is an ``ArchTarget``; without one (an
+    unresolved arch) a knob that is on is refused too, since nothing then shows
+    that its paths are the ones being built.
     """
     family = None if target is None else target.target_family
-    if family == "gfx12_rdna":
+    if family in FWD_RDNA_KNOB_FAMILIES:
         return None
     for flag, label in (
         (spec.uniform_k_decode, "uniform_k_decode"),
@@ -1125,7 +1132,10 @@ def fwd_rdna4_knob_reason(spec: ImplicitGemmConvSpec, target=None) -> Optional[s
         (spec.group_fast_raster, "group_fast_raster"),
     ):
         if flag:
-            return f"{label} is enabled only on the gfx12 RDNA targets (got {family})"
+            return (
+                f"{label} is enabled only on the gfx11 and gfx12 RDNA targets "
+                f"(got {family})"
+            )
     return None
 
 
@@ -1411,7 +1421,7 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
             if flag:
                 return False, f"WMMA conv does not support {label} on {arch}"
 
-    _why = fwd_rdna4_knob_reason(spec, target)
+    _why = fwd_rdna_knob_reason(spec, target)
     if _why is not None:
         return False, _why
     if spec.uniform_k_decode:

@@ -184,8 +184,8 @@ class TestNamesAndLabels(unittest.TestCase):
 class TestAotTwins(unittest.TestCase):
     def test_twins_on_rdna_only(self):
         from kernels.conv.aot_jobs import (
-            CACHE_FWD_RDNA4_KNOB_ROWS,
             _fwd_jobs,
+            _fwd_rdna_knob_rows,
             _geometries,
         )
         from rocke.core.arch import ArchTarget
@@ -193,12 +193,12 @@ class TestAotTwins(unittest.TestCase):
         for arch, rdna in (
             ("gfx1201", True),
             ("gfx12-generic", True),
-            ("gfx11-generic", False),
+            ("gfx11-generic", True),
             ("gfx1250", False),
         ):
             with self.subTest(arch=arch):
                 t = ArchTarget.from_gfx(arch)
-                tiles = {tuple(r[:5]) for r in CACHE_FWD_RDNA4_KNOB_ROWS if r[6]}
+                tiles = {tuple(r[:5]) for r in _fwd_rdna_knob_rows(arch) if r[6]}
                 geos = [
                     g
                     for g in _geometries(t, "wmma", "fp16", "fp16", "fwd")
