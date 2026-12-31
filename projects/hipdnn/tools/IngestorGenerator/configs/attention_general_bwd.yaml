@@ -61,7 +61,7 @@ slots:
   - {name: main_block_n, type: int}
   - {name: main_worklist, type: bool}
   - {name: main_static_scale, type: string}
-  - {name: family, type: string}
+  - {name: family, type: string, default_value: general}
   - {name: dense_seqlen_q, type: int, default_value: 0}
   - {name: dense_seqlen_kv, type: int, default_value: 0}
   - {name: dense_num_query_heads, type: int, default_value: 0}
@@ -76,7 +76,7 @@ slots:
   - {name: lb_interleave_on, type: int}
   - {name: worklist_on, type: int}
   - {name: static_scale_id, type: int}
-  - {name: family_id, type: int}
+  - {name: family_id, type: int, default_value: 0}
   specialization:
     metadata_fields:
     - dtype

@@ -541,8 +541,18 @@ def _slot(
         # main kernel.
         if field == "tuning_key" or field in H.DENSE_SHAPE_FIELDS:
             entry["default_value"] = H.DENSE_SHAPE_WILDCARD.get(field, "")
+        # A kernel that states no family is a general one. Every kernel states it; the
+        # default is what completes the record of a kernel shipped before the dense
+        # family existed, so a regeneration finds that kernel again and keeps its id.
+        elif field == "family":
+            entry["default_value"] = H.GENERAL_FAMILY
         kmd.append(entry)
-    kmd.extend({"name": field, "type": "int"} for field in knob_fields)
+    for field in knob_fields:
+        entry = {"name": field, "type": "int"}
+        if field == "family_id":
+            # as "family" above
+            entry["default_value"] = H.FAMILIES.index(H.GENERAL_FAMILY)
+        kmd.append(entry)
     bound = [(f, b) for f, _k, b in fields if b is not None]
     slot = {
         "name": name,

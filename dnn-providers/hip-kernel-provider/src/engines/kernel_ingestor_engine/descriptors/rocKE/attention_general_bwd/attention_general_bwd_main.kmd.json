@@ -62,7 +62,8 @@
     },
     {
       "name": "family",
-      "type": "string"
+      "type": "string",
+      "default_value": "general"
     },
     {
       "name": "dense_seqlen_q",
@@ -130,7 +131,8 @@
     },
     {
       "name": "family_id",
-      "type": "int"
+      "type": "int",
+      "default_value": 0
     }
   ]
 }
