@@ -552,9 +552,10 @@ of the tile forces tensor padding or a separate edge kernel. Here clipping follo
   offset is an i32 index only when it fits i32). A checked window keeps its vector width and masks each access by
   its validity: a vector wholly valid is one wide access, a vector that may cross a bound has each
   valid element accessed alone, and an address an invalid lane computes carries no in-bounds promise.
-  Every form but the one-index form does arithmetic on the 64-bit pointer, which needs a global
-  pointer: a pointer parameter declared `addr_space="constant"` is refused there, at build, by the
-  verbs and `explain_bounds_checks` alike (declare it without `addr_space`).
+  A reversed view (a negative int stride) takes any of these forms. Every form but the one-index
+  form does arithmetic on the 64-bit pointer, which needs a global pointer: a pointer parameter
+  declared `addr_space="constant"` is refused there, at build, by the verbs and
+  `explain_bounds_checks` alike (declare it without `addr_space`).
 
 ```python
 # ragged 255x255x255 over a 256^3 tile: the edge CTAs clip internally, zero-padded load / dropped store.

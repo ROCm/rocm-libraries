@@ -244,8 +244,8 @@ def emit_bound_check(b, value: Value | int, lo: End, hi: End) -> Value | None
 ```
 
 - `tensor` is a `TensorDesc`; the entries read only its `lengths`, `strides`, `dtype` and `begin`. A length is
-  an int, or a `Value` for a runtime-length axis. A stride is a non-negative int, or a `Value` stated `>= 1` (a
-  packed tensor's runtime row stride). `begin` is a slice's start in its parent, one int or per-wave i32 value
+  an int, or a `Value` for a runtime-length axis. A stride is an int (a negative one reverses its axis), or a
+  `Value` stated `>= 1` (a packed tensor's runtime row stride). `begin` is a slice's start in its parent, one int or per-wave i32 value
   per axis, all 0 for a tensor that is not a slice.
 - `address_of` / `transform_address_of` return `sum((position[a] + begin[a]) * strides[a])`, so a slice's
   address is its parent's at `position + begin`. `launch_values` gives the int every runtime stride and every
@@ -416,7 +416,10 @@ emitted once, in first-use order):
 - `xor` first adds its reads' parts, `(uniform + lane) + const`; the result is per-lane when a per-lane part
   reached it, else one uniform term keyed by both reads' inputs.
 - **The stride fold** multiplies each output's parts by its stride: per distinct set of graph inputs one
-  `UniformTerm` (i64 unless its range fits i32), one per-lane sum in i32, and the constant in Python.
+  `UniformTerm` (i64 unless its range fits i32), one per-lane sum in i32, and the constant in Python. A
+  negative int stride `s` (a reversed view) would make a per-lane part negative, so that part is reflected
+  first: `lane * s` is `(last - lane) * -s` plus the constant `last * s`, `last` the largest value the per-lane
+  part takes (one `sub` per distinct per-lane value in the call).
 
 **Runtime strides.** A stride that is a `Value` (stated `>= 1` on its `b.param` declaration; a packed `A[M, K]`
 has row stride `K`) is an IR value, so the fold multiplies by it at run time:
@@ -644,7 +647,6 @@ None of these is on the door; they are listed so the glass box stays open.
 |---|---|
 | toolbox (`TypeError`) | `address_of takes the position as a tuple in tensor-axis order, got {type} -- coordinates are positional` |
 | toolbox | `address_of got {n} coordinates but the tensor has rank {r} -- give one int per tensor axis, in axis order` |
-| bind | `structured address needs non-negative strides; tensor axis {axis} has stride {s}` (also `emit_addresses` and the access entries) |
 | bind | `address_of needs the value of the runtime stride of axis {axis} -- pass it in launch_values` |
 | bind | `address_of needs the value of the runtime begin of axis {axis} -- pass it in launch_values` |
 

@@ -20,7 +20,10 @@ shared base, and that the index each load reads is the element the layout puts i
 for every lane. Two edges of that form are checked the same way, loads and stores both: a packed
 sub-byte tile over a reversed view, whose constant is a negative number of 32-bit words, and a
 tile whose registers lie further apart than an i32 constant reaches, whose far register is
-addressed from its own position instead. Host only: nothing is compiled or launched.
+addressed from its own position instead. The reversed view is checked masked as well, where the
+address is placed on the 64-bit pointer, with its lanes across the columns and along the reversed
+rows: every lane's loads and stores reach exactly the bytes of the elements its registers hold.
+Host only: nothing is compiled or launched.
 """
 
 from __future__ import annotations
@@ -28,13 +31,20 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from rocke.core.ir import F16, FP4E2M1, FP6E2M3, I32, U8
-from rocke.core.storage import storage_group
-from rocke.helpers.tiling import make_tensor_desc, make_tile_desc
+from rocke.core.ir import F16, FP4E2M1, FP6E2M3, I8, I32, U8, IRBuilder, PtrType
+from rocke.core.storage import is_register_packed
+from rocke.helpers.tiling import (
+    GlobalForm,
+    explain_bounds_checks,
+    make_tensor_desc,
+    make_tile_desc,
+    make_window,
+)
 from rocke.tests.engines import ENGINES, Engine, lower_with_engine
 from rocke.tests.llvm_ir import KernelIR
 
 from ._copy_kernels import LANES_PER_ROW, CopyCase, copy_kernel, window_copy_kernel
+from ._window_access_bytes import accessed_bytes_per_lane, expected_accessed_bytes
 
 _CASES = [
     # u8 is outside the dtypes the layer moves with wide loads, so its run stays scalar.
@@ -120,17 +130,23 @@ def test_every_per_element_load_reads_its_registers_element(
 # A packed tile over a view whose rows run backward: each lane holds one run of `run` elements
 # (whole 32-bit word groups) in each of the tile's two rows, so the second row's accesses sit a
 # negative number of words from the first's. Three rows at origin 1 put the two-row tile off the
-# tile grid and four rows at origin 2 on it; the bound-check rule proves both inside the tensor.
+# tile grid and four rows at origin 2 on it; the bound-check rule proves both inside the tensor,
+# and the accesses take the one-index form. Three rows at origin 2 put the tile's second row past
+# the tensor: every access is masked, its address placed on the 64-bit pointer.
+_REVERSED_VIEW_PLACEMENTS = {
+    "off_the_tile_grid": (3, 1, GlobalForm.INDEX32),
+    "on_the_tile_grid": (4, 2, GlobalForm.INDEX32),
+    "masked": (3, 2, GlobalForm.MASKED),
+}
+
+
 @pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize(
-    "rows,origin_row", [(3, 1), (4, 2)], ids=["off_the_tile_grid", "on_the_tile_grid"]
-)
+@pytest.mark.parametrize("placement", list(_REVERSED_VIEW_PLACEMENTS))
 @pytest.mark.parametrize("dtype,run", [(FP4E2M1, 8), (FP6E2M3, 16)], ids=["fp4", "fp6"])
 def test_a_packed_reversed_view_addresses_each_run_by_whole_words(
-    dtype, run, rows, origin_row, engine: Engine
+    dtype, run, placement, engine: Engine
 ) -> None:
-    lanes = np.arange(64)
-    row_stride = -64 * run
+    rows, origin_row, form = _REVERSED_VIEW_PLACEMENTS[placement]
     tile = make_tile_desc(
         shape=[2, 64 * run],
         thread_tile=[1, run],
@@ -138,32 +154,58 @@ def test_a_packed_reversed_view_addresses_each_run_by_whole_words(
         block_repeat=[2, 1],
         wave_size=64,
     )
-    tensor = make_tensor_desc((rows, 64 * run), (row_stride, 1), dtype)
-    kernel = window_copy_kernel(
-        f"packed_reversed_{dtype.name}", tile, tensor, (origin_row, 0), I32
+    tensor = make_tensor_desc((rows, 64 * run), (-64 * run, 1), dtype)
+    _check_reversed_view_copy(
+        f"packed_reversed_{dtype.name}", tile, tensor, origin_row, form, engine
     )
+
+
+# A masked reversed view whose lanes run along its reversed rows: lane l copies row 1 + l, and row
+# 64 lies past the 64 rows. The per-lane part of the row times the negative row stride would be
+# negative, so the address reflects it; each lane still reaches exactly its own row's bytes.
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "dtype,run", [(FP4E2M1, 8), (FP6E2M3, 16), (U8, 8)], ids=["fp4", "fp6", "u8"]
+)
+def test_a_masked_reversed_view_with_lanes_along_its_reversed_rows_reaches_each_lanes_row(
+    dtype, run, engine: Engine
+) -> None:
+    tile = make_tile_desc(
+        shape=[64, run], thread_tile=[1, run], thread_dist=[64, 1], wave_size=64
+    )
+    tensor = make_tensor_desc((64, run), (-run, 1), dtype)
+    _check_reversed_view_copy(
+        f"lanes_along_reversed_rows_{dtype.name}",
+        tile,
+        tensor,
+        1,
+        GlobalForm.MASKED,
+        engine,
+    )
+
+
+def _check_reversed_view_copy(
+    name, tile, tensor, origin_row, form, engine: Engine
+) -> None:
+    """Copy `tile` of the reversed `tensor` at row `origin_row` (column 0) and require the form
+    the bound-check rule gives the window, and that every lane's loads and stores reach exactly
+    the bytes of the elements its registers hold."""
+    window = make_window(tensor, (origin_row, 0))
+    b = IRBuilder(f"{name}_plan")
+    plan = explain_bounds_checks(b, b.param("P", PtrType(I8, "global")), window, tile)
+    assert plan.form is form
+    element_type = I32 if is_register_packed(tensor.dtype.name) else tensor.dtype
+    kernel = window_copy_kernel(name, tile, tensor, (origin_row, 0), element_type)
     ir = KernelIR(lower_with_engine(kernel, "gfx950", engine=engine))
-    group_elements, group_words = storage_group(dtype.name)
-    words_per_run = run // group_elements * group_words
-    # Register run `repeat` of a lane starts at element (origin_row + repeat, lane * run). The
-    # words of a run are moved one per access, or all in one wide access (an fp6 load).
-    words = [
-        ((origin_row + repeat) * row_stride + lanes * run)
-        // group_elements
-        * group_words
-        + word
-        for repeat in range(2)
-        for word in range(words_per_run)
-    ]
-    inputs = {ir.call_named("llvm.amdgcn.workitem.id.x"): lanes}
-    for pointer in ("%src", "%dst"):
-        indices = _access_indices(ir, pointer)
-        assert len(indices) in (len(words), 2), pointer
-        expected = words[:: len(words) // len(indices)]
-        for access, (index, want) in enumerate(zip(indices, expected)):
-            np.testing.assert_array_equal(
-                ir.evaluate(index, inputs), want, err_msg=f"{pointer} access {access}"
-            )
+    for pointer, access_elements in (
+        ("%src", plan.vector_width),
+        ("%dst", plan.store_width),
+    ):
+        np.testing.assert_array_equal(
+            accessed_bytes_per_lane(ir, pointer, 64),
+            expected_accessed_bytes(tile, window, access_elements, 64),
+            err_msg=pointer,
+        )
 
 
 # Rows 2**31 elements apart, and in the 2x2 tile rows 2**30 apart and columns 2**30 + 1 (so no

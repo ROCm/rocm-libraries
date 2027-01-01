@@ -22,9 +22,8 @@ checks the position against the tensor's lengths: they answer "which element wou
 address", valid or not, which is what a test of the emitted address needs. Whether a position is
 in bounds is ``required_checks``'s question.
 
-Strides must be non-negative, as for the emitted structured address (which splits an address into
-parts that are each ``>= 0``); a negative stride is refused here too, so the golden never accepts a
-tensor the emitter cannot address.
+An int stride may be negative (a reversed view, whose positions address back from the pointer),
+as for the emitted structured address; a runtime stride is stated ``>= 1`` where it is declared.
 """
 
 from __future__ import annotations
@@ -76,8 +75,6 @@ def address_of(
         _concrete(begin, axis, "begin", launch_values)
         for axis, begin in enumerate(tensor.begin)
     ]
-    for axis, stride in enumerate(strides):
-        _require_nonnegative_stride(axis, stride)
     return sum((p + o) * s for p, o, s in zip(position, begins, strides))
 
 
@@ -113,20 +110,3 @@ def _concrete(
         f"address_of needs the value of the runtime {what} of axis {axis} -- pass it in "
         "launch_values"
     )
-
-
-def _require_nonnegative_stride(axis: int, stride: int) -> None:
-    if stride < 0:
-        raise ValueError(
-            f"structured address needs non-negative strides; tensor axis {axis} has stride "
-            f"{stride}"
-        )
-
-
-def _require_nonnegative_strides(tensor: TensorDesc) -> None:
-    """Refuse a negative int stride: the structured address splits into parts that are each
-    >= 0. A runtime stride is stated ``>= 1``; the emitter checks its stated range itself.
-    """
-    for axis, stride in enumerate(tensor.strides):
-        if not isinstance(stride, Value):
-            _require_nonnegative_stride(axis, stride)

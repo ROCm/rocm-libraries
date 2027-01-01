@@ -56,14 +56,7 @@ from rocke.core.ir import (
     VectorType,
 )
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
-from rocke.core.storage import (
-    BitPacking,
-    elements_to_storage,
-    offset_to_storage,
-    register_packing,
-    storage_group,
-)
-from rocke.helpers.mma_io import storage_unit_bytes
+from rocke.core.storage import BitPacking, register_packing, storage_group
 from rocke.helpers.tiling import (
     Fragment,
     TensorDesc,
@@ -86,10 +79,11 @@ from rocke.helpers.tiling.clipping import (
 from rocke.helpers.tiling.emit import emit_tensor_coordinates
 from rocke.helpers.tiling.fragments import storage_slots
 from rocke.helpers.tiling.lds_conflict import NumBuilder, addr_map
-from rocke.helpers.tiling.tensor_transforms import address_of
 from rocke.tests.engines import ENGINES, lower_with_engine
 from rocke.tests.gpu import launch_with_buffers
 from rocke.tests.llvm_ir import KernelIR
+
+from ._window_access_bytes import accessed_bytes_per_lane, expected_accessed_bytes
 
 _WAVE = 64
 
@@ -663,47 +657,6 @@ _GLOBAL_LOADS = r"= load ([^,]+), ptr addrspace\(1\)"
 _GLOBAL_STORES = r"store (<[^>]+>|\S+) \S+, ptr addrspace\(1\)"
 
 
-def _expected_access_bytes(tile, window, access_elements: int) -> np.ndarray:
-    """Per lane (one row each), the bytes from the window's tensor pointer that the accesses of
-    ``access_elements`` registers each reach, in register order: an access starts at the storage
-    unit of its first register's element -- the golden ``address_of``, in elements, turned into
-    units by ``offset_to_storage`` -- and covers the units of ``access_elements`` elements.
-    """
-    tensor = window.tensor
-    dtype = tensor.dtype.name
-    unit_bytes = storage_unit_bytes(tensor.dtype)
-    access_bytes = np.arange(elements_to_storage(dtype, access_elements) * unit_bytes)
-    lead = tensor.rank - len(tile.shape)
-    accesses = []
-    for register in range(0, tile.register_count, access_elements):
-        starts = []
-        for lane in range(_WAVE):
-            coords = emit_tensor_coordinates(
-                NumBuilder(lane), tile.layout, lane, register
-            )
-            position = tuple(window.origin[:lead]) + tuple(
-                origin + coord for origin, coord in zip(window.origin[lead:], coords)
-            )
-            element = address_of(tensor, position)
-            starts.append(offset_to_storage(dtype, element) * unit_bytes)
-        accesses.append(np.array(starts)[:, None] + access_bytes)
-    return np.concatenate(accesses, axis=1)
-
-
-def _accessed_bytes(ir: KernelIR, param: str) -> np.ndarray:
-    """Per lane (one row each), the bytes from the pointer parameter ``param`` that the global
-    loads and stores through it reach, in IR order (:meth:`KernelIR.accessed_bytes`)."""
-    lanes = np.arange(_WAVE)
-    inputs = {ir.call_named("llvm.amdgcn.workitem.id.x"): lanes}
-    return np.concatenate(
-        [
-            np.broadcast_to(reached, (_WAVE, reached.shape[-1]))
-            for reached in ir.accessed_bytes(param, inputs)
-        ],
-        axis=1,
-    )
-
-
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
     "runtime_length", [False, True], ids=["compile_time", "runtime"]
@@ -744,10 +697,12 @@ def test_each_masked_packed_access_reaches_the_bytes_of_its_word_group(
     kernel, plan, window = _ragged_packed_copy(dtype, runtime_length=runtime_length)
     assert plan.form is GlobalForm.MASKED
     ir = KernelIR(lower_with_engine(kernel, "gfx950", engine=engine))
-    expected = _expected_access_bytes(_operand_desc(dtype), window, plan.vector_width)
+    expected = expected_accessed_bytes(
+        _operand_desc(dtype), window, plan.vector_width, _WAVE
+    )
     for param in ("%IN", "%OUT"):
         np.testing.assert_array_equal(
-            _accessed_bytes(ir, param), expected, err_msg=param
+            accessed_bytes_per_lane(ir, param, _WAVE), expected, err_msg=param
         )
 
 
@@ -790,12 +745,12 @@ def test_a_packed_row_past_i32_elements_is_placed_on_the_pointer(name, engine) -
     assert re.search(rf"ptr addrspace\(1\) %IN, i64 {row_bytes}\b", text), text
     ir = KernelIR(text)
     np.testing.assert_array_equal(
-        _accessed_bytes(ir, "%IN"),
-        _expected_access_bytes(tile, window, plan.vector_width),
+        accessed_bytes_per_lane(ir, "%IN", _WAVE),
+        expected_accessed_bytes(tile, window, plan.vector_width, _WAVE),
     )
     np.testing.assert_array_equal(
-        _accessed_bytes(ir, "%OUT"),
-        _expected_access_bytes(tile, near_window, near_plan.store_width),
+        accessed_bytes_per_lane(ir, "%OUT", _WAVE),
+        expected_accessed_bytes(tile, near_window, near_plan.store_width, _WAVE),
     )
 
 

@@ -39,7 +39,9 @@ accesses share is emitted once, in first-use order):
   per-lane part reached it.
 - The stride fold multiplies each output's parts by its tensor stride: one uniform term per
   distinct set of graph inputs (i64 unless its range fits i32), one per-lane sum in i32, and the
-  constant in Python.
+  constant in Python. A negative int stride ``s`` (a reversed view) would turn a per-lane part
+  negative, so that part is reflected first: ``lane * s`` is ``(last - lane) * -s`` plus the
+  constant ``last * s``, ``last`` the largest value the lane part takes.
 - A runtime stride (an i32 ``Value`` stated ``>= 1``) is an IR value: a uniform part times it is
   one i64 multiply in its input set's term, a per-lane part times it one i32 multiply per call. A
   constant times it is a runtime value too, so it cannot join the int constant: the call's least
@@ -92,7 +94,6 @@ from rocke.core.ir import I32, I64, Type, Value, one_unsigned_compare_checks
 from rocke.core.value_sources import value_text
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
 
-from .address import _require_nonnegative_strides
 from .graph import Node, TransformGraph, TransformType, _require_outputs_match_rank
 from .ranges import (
     AffineCoord,
@@ -434,7 +435,6 @@ def _check_strides_and_begins(
 ) -> tuple[AffineCoord, ...]:
     """Refuse a stride or a begin the address cannot be built from, before anything is
     emitted; return each axis's begin split by the IR range walk."""
-    _require_nonnegative_strides(tensor)
     for axis, stride in enumerate(tensor.strides):
         if not isinstance(stride, Value):
             continue
@@ -825,7 +825,8 @@ class _CallTable:
     # -- the parts of a coordinate ---------------------------------------------------------
 
     def scaled_term(self, term: _Term, k: int) -> _Term:
-        """``term * k`` (``k >= 1``): one part, i32 when the product is proven inside i32."""
+        """``term * k`` (``k != 0``, a negative ``k`` a reversed axis): one part, i32 when the
+        product is proven inside i32."""
         if k == 1:
             return term
         value, r = self.term_value(term), term.range.scaled(k)
@@ -839,6 +840,21 @@ class _CallTable:
         if not _fits_lane(r):
             raise _lane_range_error(name, r)
         return _Lane(self.mul_const(lane.value, k), r, lane.congruence.scaled(k))
+
+    def reflected_lane(self, lane: _Lane) -> tuple[_Lane, int]:
+        """``last - lane`` and ``last``, the largest value ``lane`` takes: a per-lane part that
+        starts at 0, as the reflected part does, so a negative multiple of ``lane`` can stay a
+        part ``>= 0`` (``lane * s`` is ``(last - lane) * -s`` plus ``last * s``)."""
+        lo, last = lane.range.numeric_ends()
+        value = self.sub(self.const(last), lane.value)
+        return (
+            _Lane(
+                value,
+                Interval(0, last - lo + 1),
+                lane.congruence.scaled(-1).shifted(last),
+            ),
+            last,
+        )
 
     def term_times(
         self, term: _Term, stride: Value, stride_range: Interval
@@ -1331,7 +1347,12 @@ def _element_address(
         const += coord.const * stride
         if stride == 0:
             continue  # a zero part emits nothing
-        if lane is not None:
+        if lane is not None and stride < 0:
+            # A reversed axis: the reflected part times -stride stays >= 0.
+            lane, last = table.reflected_lane(lane)
+            const += last * stride
+            lanes.append((table.scaled_lane(lane, -stride, name), name))
+        elif lane is not None:
             lanes.append((table.scaled_lane(lane, stride, name), name))
         for term in coord.terms:
             scaled = table.scaled_term(term, stride)
