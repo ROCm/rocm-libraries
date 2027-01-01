@@ -101,6 +101,7 @@ from rocke.helpers.attention_band import (
 )
 from rocke.helpers.spec import (
     non_default_fields,
+    optional_int_reason,
     require_annotated_bool_fields,
     salted_kernel_name,
 )
@@ -350,14 +351,13 @@ class AttentionDenseBwdSpec:
                 )
             for fname in ("window_left", "window_right"):
                 v = getattr(self, fname)
+                # A spec field of the wrong type is a bad value of the spec,
+                # which dispatch reads as "cannot serve" (PYTHON_STYLE 13.3).
+                reason = optional_int_reason(fname, v)
+                if reason is not None:
+                    raise ValueError(reason)
                 if v is None:
                     continue
-                if isinstance(v, bool) or not isinstance(v, int):
-                    # A spec field of the wrong type is a bad value of the spec,
-                    # which dispatch reads as "cannot serve" (PYTHON_STYLE 13.3).
-                    raise ValueError(  # noqa: TRY004
-                        f"{fname}={v!r} must be None or an int"
-                    )
                 ok, why = is_left_or_right_bound_in_range(fname, v)
                 if not ok:
                     raise ValueError(why)

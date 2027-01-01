@@ -15,10 +15,12 @@ Every kernel instance file defines:
 * a ``<op>_grid(...)`` helper that computes the launch grid (usually
   ``(ceil_div(N, tile_n), ceil_div(M, tile_m), batch)``).
 
-This module holds the shared primitives for those four chunks, and the one
+This module holds the shared primitives for those four chunks, the one
 refusal of a spec or request flag that is not a ``bool``
 (:func:`bool_flag_reason`, :func:`require_bool`, :func:`require_bool_fields`,
-:func:`annotated_bool_flag_reasons`, :func:`require_annotated_bool_fields`).
+:func:`annotated_bool_flag_reasons`, :func:`require_annotated_bool_fields`), and
+the one reason for an optional integer field that holds something else
+(:func:`optional_int_reason`).
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import hashlib
+import numbers
 import operator
 from dataclasses import dataclass, field
 from typing import Iterable, List, Optional, Sequence, Tuple, get_type_hints
@@ -45,6 +48,7 @@ __all__ = [
     "derive_block_size",
     "kernel_name_join",
     "non_default_fields",
+    "optional_int_reason",
     "ptr_type_str",
     "require_annotated_bool_fields",
     "require_bool",
@@ -230,6 +234,27 @@ def require_int_fields(owner: object, *names: str) -> None:
     for name in names:
         if type(getattr(owner, name)) is not int:
             raise TypeError(f"{name} must be an int")
+
+
+def optional_int_reason(name: str, value: object) -> str | None:
+    """Why ``value`` cannot be the optional integer field ``name`` (``None``
+    when unset), or ``None`` when it can.
+
+    An integer here is any :class:`numbers.Integral` but a ``bool``. The value
+    is checked, never coerced: ``int(1.9)`` and ``int("5")`` would read as
+    another value, and ``int(float("inf"))`` raises ``OverflowError``, which
+    dispatch does not read as "cannot serve". The text is the
+    ``{param}={value!r}, expected {constraint}`` part of the error template, as
+    :func:`bool_flag_reason` gives for a flag; the caller that raises adds
+    ``{what} failed - ``. For a field a dataclass or request validator reads
+    as Python's ``int | None`` rather than a C ``int`` (that one is
+    :func:`require_int_fields`).
+    """
+    if value is None or (
+        isinstance(value, numbers.Integral) and not isinstance(value, bool)
+    ):
+        return None
+    return f"{name}={value!r}, expected None or an int"
 
 
 # ---------------------------------------------------------------------

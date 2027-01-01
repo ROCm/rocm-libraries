@@ -51,7 +51,13 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Optional
 
 from rocke.helpers.attention_band import I32_FAR, is_left_or_right_bound_in_range
-from rocke.helpers.spec import align_up, ceil_div, require_bool, require_bool_fields
+from rocke.helpers.spec import (
+    align_up,
+    ceil_div,
+    optional_int_reason,
+    require_bool,
+    require_bool_fields,
+)
 
 from kernels.common._attention_bwd_worklist import worklist_words
 from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
@@ -511,9 +517,9 @@ def check_field_types(obj, bools, ints, opt_ints) -> None:
         if not _is_int(v):
             raise ValueError(f"{what} failed - {name}={v!r}, expected an int")
     for name in opt_ints:
-        v = getattr(obj, name)
-        if v is not None and not _is_int(v):
-            raise ValueError(f"{what} failed - {name}={v!r}, expected None or an int")
+        reason = optional_int_reason(name, getattr(obj, name))
+        if reason is not None:
+            raise ValueError(f"{what} failed - {reason}")
 
 
 _REQ_BOOLS = (

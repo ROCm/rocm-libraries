@@ -16,7 +16,9 @@
   its value;
 * ``annotated_bool_fields`` / ``require_annotated_bool_fields``: the flags are
   the fields annotated ``bool`` and ``bool | None``, inherited ones included,
-  and each is checked like ``require_bool_fields``.
+  and each is checked like ``require_bool_fields``;
+* ``optional_int_reason``: ``None`` and any integer but a ``bool`` pass, and the
+  reason for anything else names the field and its value.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from rocke.helpers.spec import (  # noqa: E402
     ceil_div,
     ceil_div_grid,
     non_default_fields,
+    optional_int_reason,
     require_annotated_bool_fields,
     require_bool,
     require_bool_fields,
@@ -47,6 +50,7 @@ from rocke.helpers.spec import (  # noqa: E402
     salted_kernel_name,
 )
 from rocke.tests import bool_flags as expected_text  # noqa: E402
+from rocke.tests import optional_ints as optional_ints_text  # noqa: E402
 
 
 @pytest.mark.parametrize("a", range(-20, 21))
@@ -206,6 +210,25 @@ def test_require_int_fields_names_the_first_bad_field():
     with pytest.raises(TypeError) as refusal:
         require_int_fields(_Ints(head=1.0, count=True), "head", "count")
     assert str(refusal.value) == "head must be an int"
+
+
+@pytest.mark.parametrize(
+    "value", (None, 0, -1, 2**40, _IntSub(4), np.int64(4), np.int32(-1))
+)
+def test_optional_int_reason_admits_none_and_any_integer(value):
+    assert optional_int_reason("window_left", value) is None
+
+
+@pytest.mark.parametrize(
+    "value", (True, False, 1.0, 1.9, float("inf"), "5", np.float64(2.0))
+)
+def test_optional_int_reason_refuses_a_bool_a_float_and_a_string(value):
+    """Checked, never coerced: int(1.9) and int("5") would read as another value
+    and int(inf) raises OverflowError; the reason names the field and the
+    value."""
+    assert optional_int_reason("window_left", value) == (
+        optional_ints_text.optional_int_reason("window_left", value)
+    )
 
 
 @dataclasses.dataclass(frozen=True)

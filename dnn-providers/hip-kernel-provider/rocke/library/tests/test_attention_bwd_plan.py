@@ -34,6 +34,7 @@ from rocke.tests.band_bound_refusals import (
     left_or_right_bound_past_i32_far_reason,
 )
 from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.tests.optional_ints import optional_int_refusal
 from tests.sdpa.bwd_cases import backward_cases, select_bwd
 from tests.sdpa.bwd_kernel_cases import (
     SUPPLEMENTARY_CASES,
@@ -883,6 +884,17 @@ def test_band_bound_rows():
         dict(causal=True, left_bound=3),
     ):
         assert attn_bwd_support(_req(**kw), "gfx942", policy=FULL).code == "BAND_BOUND"
+
+
+@pytest.mark.parametrize("field", ["max_total_q", "num_cus"])
+@pytest.mark.parametrize("value", [True, 1.5, "8"], ids=["bool", "float", "str"])
+def test_optional_int_field_that_is_not_an_int_is_refused(field, value):
+    """An optional count is None or an int, refused rather than coerced."""
+    with pytest.raises(ValueError) as caught:
+        _req(**{field: value})
+    assert str(caught.value) == optional_int_refusal(
+        field, value, what="AttnBwdRequest"
+    )
 
 
 @pytest.mark.parametrize("field", ["left_bound", "right_bound"])

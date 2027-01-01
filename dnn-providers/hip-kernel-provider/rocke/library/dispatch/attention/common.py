@@ -62,7 +62,7 @@ from rocke.helpers.attention_band import (
     is_left_or_right_bound_in_range,
     is_sliding_window_below_i32_far,
 )
-from rocke.helpers.spec import require_annotated_bool_fields
+from rocke.helpers.spec import optional_int_reason, require_annotated_bool_fields
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
@@ -285,6 +285,14 @@ class AttentionRequest(OperatorRequest):
         # it on. The flags are read from the annotations, so a new one is
         # refused-if-not-bool without being listed by hand.
         require_annotated_bool_fields(self)
+        # The explicit window bounds reach the gfx11 / gfx12 WMMA kernels as
+        # given (gfx1151.mask_arguments) and every reader takes them as ints, so
+        # each is None or an int, refused here rather than truncated (1.9),
+        # parsed ("5") or overflowed (inf) where it is read.
+        for name in ("window_left", "window_right"):
+            reason = optional_int_reason(name, getattr(self, name))
+            if reason is not None:
+                raise ValueError(f"{type(self).__name__} failed - {reason}")
         if self.attn_bias_dtype not in ATTN_BIAS_DTYPES:
             raise ValueError(
                 "AttentionRequest rejected - "
@@ -539,7 +547,7 @@ def _request_errors(
         # the explicit bounds bypass it and reach the kernels as given
         # (gfx1151.mask_arguments), so they are refused rather than given a
         # second folding rule.
-        ok, why = is_left_or_right_bound_in_range(field, int(value))
+        ok, why = is_left_or_right_bound_in_range(field, value)
         if not ok:
             errors.append(why)
     if explicit_left and int(req.sliding_window) != 0:

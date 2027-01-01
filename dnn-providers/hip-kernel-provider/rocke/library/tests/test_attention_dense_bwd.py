@@ -71,6 +71,7 @@ from rocke.tests.band_bound_refusals import (
     band_bound_past_i32_far_reason,
     left_or_right_bound_below_minus_one_reason,
 )
+from rocke.tests.optional_ints import optional_int_reason
 
 from .sdpa.bwd_kernel_cases import config_policy
 
@@ -211,6 +212,18 @@ def test_window_bound_below_minus_one_is_refused(cls, field):
     with pytest.raises(ValueError) as caught:
         cls(**_DENSE_BWD_SHAPE, causal=False, **{field: -2})
     assert str(caught.value) == left_or_right_bound_below_minus_one_reason(field, -2)
+
+
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+@pytest.mark.parametrize("field", ["window_left", "window_right"])
+@pytest.mark.parametrize("value", [True, 1.5, "5"], ids=["bool", "float", "str"])
+def test_window_bound_that_is_not_an_int_is_refused(cls, field, value):
+    """A window bound is None or an int, checked rather than coerced."""
+    with pytest.raises(ValueError) as caught:
+        cls(**_DENSE_BWD_SHAPE, causal=False, **{field: value})
+    assert str(caught.value) == optional_int_reason(field, value)
 
 
 def test_body_knobs_are_canonical():

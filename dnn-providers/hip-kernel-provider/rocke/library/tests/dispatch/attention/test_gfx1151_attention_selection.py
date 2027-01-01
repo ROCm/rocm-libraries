@@ -48,6 +48,7 @@ from rocke.tests.band_bound_refusals import (
     left_or_right_bound_past_i32_far_reason,
 )
 from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.tests.optional_ints import optional_int_refusal
 
 PREFILL = "attention_rdna_wmma_prefill"
 DECODE = "attention_rdna_wmma_decode"
@@ -479,6 +480,24 @@ class TestRdnaAttentionSelection(unittest.TestCase):
         )
         self.assertEqual(dispatch_attention(request).candidate.name, PREFILL)
         self.assertEqual(mask_arguments(request), (False, I32_FAR - 1, I32_FAR - 1))
+
+    def test_window_bounds_that_are_not_ints_are_refused_at_construction(self):
+        """Every reader takes an explicit window bound as an int, so the request
+        refuses a bool, a float or a string when it is built, rather than
+        truncating 1.9, parsing "5" or overflowing on infinity where the bound
+        is read."""
+        for field in ("window_left", "window_right"):
+            for value in (True, 1.9, "5", float("inf")):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaises(ValueError) as caught:
+                        _request(
+                            mask_type=AttentionMaskType.SLIDING_WINDOW,
+                            **{field: value},
+                        )
+                    self.assertEqual(
+                        str(caught.exception),
+                        optional_int_refusal(field, value, what="AttentionRequest"),
+                    )
 
     def test_lse_reuses_the_same_code_object(self):
         for make in (_request, _decode_request):
