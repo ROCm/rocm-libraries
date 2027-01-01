@@ -10,6 +10,9 @@
  *    combines each D with the C tile in C's element type;
  *  - MatMulNBits refuses its optimized body off gfx1201, whose WMMA layout
  *    that body is written for;
+ *  - the range check of a left or right band bound where -1 means unbounded
+ *    refuses one below -1 or at or past I32_FAR (2**30), alone and as the
+ *    right side of the unified band check;
  *  - the FMHA common spec and the scalar unified-attention problem refuse a
  *    sliding window at or past I32_FAR (2**30): past every key, and the
  *    kernels' i32 window terms would overflow. The scalar unified builders
@@ -30,6 +33,7 @@
 #include "rocke/helper_helper_rocke.instances.common.attention_unified.h"
 #include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/helper_rocke.instances.common._fmha_common.h"
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 #include "rocke/helper_rocke.instances.common.gemm_multi_d.h"
 #include "rocke/instance_attention_unified.h"
 #include "rocke/instance_matmul_nbits.h"
@@ -103,6 +107,57 @@ const far_window FAR_WINDOWS[]
         "would overflow the i32 band arithmetic; use 0 for no window, got 2147483647"}};
 
 const int LARGEST_KEPT_WINDOW = ROCKE_ATTENTION_I32_FAR - 1;
+
+/* A left or right band bound where -1 means unbounded, and the reason the
+ * Python is_left_or_right_bound_in_range gives for it ("" when in range). */
+struct left_or_right_bound
+{
+    int value;
+    const char* reason;
+};
+
+const left_or_right_bound RIGHT_BOUNDS[]
+    = {{-1, ""},
+       {0, ""},
+       {ROCKE_ATTENTION_I32_FAR - 1, ""},
+       {-2, "right_bound must be >= -1 (-1 = unbounded), got -2"},
+       {-100, "right_bound must be >= -1 (-1 = unbounded), got -100"},
+       {ROCKE_ATTENTION_I32_FAR,
+        "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 1073741824"},
+       {2147483647,
+        "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 2147483647"}};
+
+/* rocke_is_left_or_right_bound_in_range and, over it, the right side of
+ * rocke_is_unified_band_in_range, with Python's reasons; the unified check
+ * reports the right bound before the window, as Python does. */
+void check_left_or_right_bound_range()
+{
+    char reason[512];
+    char label[96];
+    for(const left_or_right_bound& bound : RIGHT_BOUNDS)
+    {
+        const bool want_ok = bound.reason[0] == '\0';
+        reason[0] = '\0';
+        bool ok = rocke_is_left_or_right_bound_in_range(
+            "right_bound", bound.value, reason, sizeof reason);
+        snprintf(label, sizeof label, "left or right bound %d", bound.value);
+        expect(label, ok, reason, want_ok, bound.reason);
+
+        reason[0] = '\0';
+        ok = rocke_is_unified_band_in_range(0, bound.value, reason, sizeof reason);
+        snprintf(label, sizeof label, "unified band right_bound %d", bound.value);
+        expect(label, ok, reason, want_ok, bound.reason);
+    }
+    /* The window is checked only once the right bound passes. */
+    reason[0] = '\0';
+    bool ok = rocke_is_unified_band_in_range(FAR_WINDOWS[0].window, -2, reason, sizeof reason);
+    expect("unified band, both bounds out of range", ok, reason, false, RIGHT_BOUNDS[3].reason);
+    reason[0] = '\0';
+    ok = rocke_is_unified_band_in_range(FAR_WINDOWS[0].window, -1, reason, sizeof reason);
+    expect("unified band, far window", ok, reason, false, FAR_WINDOWS[0].reason);
+}
 
 void check_fmha_common_window_cap()
 {
@@ -298,6 +353,7 @@ int main()
            false,
            "optimized=True is built for gfx1201 only; got gfx1151");
 
+    check_left_or_right_bound_range();
     check_fmha_common_window_cap();
     check_unified_problem_window_cap();
 

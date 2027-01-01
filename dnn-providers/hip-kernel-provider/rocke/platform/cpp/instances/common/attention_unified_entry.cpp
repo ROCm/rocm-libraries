@@ -35,8 +35,7 @@
  * the internal header.
  */
 #include "rocke/helper_rocke.helpers.attention.h" /* rocke_attention_next_power_of_2 */
-#include "rocke/helper_rocke.helpers.spec.h" /* ROCKE_SPEC_FAIL */
-#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_is_unified_band_below_i32_far */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_is_unified_band_in_range */
 #include "rocke/instance_attention_unified.h"
 #include "rocke/instance_attention_unified_internal.h"
 
@@ -125,13 +124,7 @@ bool rocke_unified_attention_problem_validate(const rocke_unified_attention_prob
                                               char* reason,
                                               size_t reason_cap)
 {
-    if(p->right_bound < -1)
-        ROCKE_SPEC_FAIL(reason,
-                        reason_cap,
-                        "right_bound must be >= -1 (-1 = unbounded), got %d",
-                        p->right_bound);
-    return rocke_is_unified_band_below_i32_far(
-        p->sliding_window, p->right_bound, reason, reason_cap);
+    return rocke_is_unified_band_in_range(p->sliding_window, p->right_bound, reason, reason_cap);
 }
 
 /* @property num_queries_per_kv:

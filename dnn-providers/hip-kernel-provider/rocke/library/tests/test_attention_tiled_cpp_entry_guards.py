@@ -203,13 +203,13 @@ def test_tiled_entries_refuse_a_window_past_i32_far_like_python(rocke_engine):
             assert str(py_err.value) in str(cpp_err.value), binding
 
 
-def test_gfx950_tiled_entries_refuse_a_right_bound_past_i32_far_like_python(
+def test_gfx950_tiled_entries_refuse_an_out_of_range_right_bound_like_python(
     rocke_engine,
 ):
-    """A right_bound at or past I32_FAR (2**30) is refused by the gfx950 tiled 2D
-    and 3D specs and by their C++ entries, with the same text: past every key,
-    and q + right_bound would overflow i32. Both engines accept 2**30 - 1. The
-    gfx942 specs take no band."""
+    """A right_bound below -1 (not a bound) or at or past I32_FAR (2**30, past
+    every key, and q + right_bound would overflow i32) is refused by the gfx950
+    tiled 2D and 3D specs and by their C++ entries, with the same text. Both
+    engines accept 2**30 - 1. The gfx942 specs take no band."""
     entries = {
         "gfx950_attention_tiled_2d": Gfx950Spec2D(
             num_query_heads=32, num_kv_heads=8, **_PROBLEM
@@ -218,15 +218,21 @@ def test_gfx950_tiled_entries_refuse_a_right_bound_past_i32_far_like_python(
             num_query_heads=32, num_kv_heads=8, num_segments=16, **_PROBLEM
         ),
     }
+    refused = [(-2, "right_bound must be >= -1 (-1 = unbounded), got -2")]
+    refused += [
+        (
+            right_bound,
+            "right_bound must be < 1073741824 (2**30): a larger bound is past "
+            "every key and would overflow the i32 band arithmetic; use -1 for "
+            f"unbounded, got {right_bound}",
+        )
+        for right_bound in (1 << 30, 2**31 - 1)
+    ]
     for binding, spec in entries.items():
-        for right_bound in (1 << 30, 2**31 - 1):
+        for right_bound, reason in refused:
             with pytest.raises(ValueError) as py_err:
                 dataclasses.replace(spec, right_bound=right_bound)
-            assert str(py_err.value) == (
-                "right_bound must be < 1073741824 (2**30): a larger bound is past "
-                "every key and would overflow the i32 band arithmetic; use -1 for "
-                f"unbounded, got {right_bound}"
-            )
+            assert str(py_err.value) == reason
             fields = {**dataclasses.asdict(spec), "right_bound": right_bound}
             with pytest.raises(RuntimeError) as cpp_err:
                 getattr(rocke_engine, f"{binding}_lower_llvm")(fields, "gfx950")

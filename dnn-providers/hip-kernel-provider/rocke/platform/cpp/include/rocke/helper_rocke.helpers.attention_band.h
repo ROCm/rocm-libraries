@@ -21,6 +21,9 @@
  *   * is_sliding_window_below_i32_far(sliding_window)
  *                       -> rocke_is_sliding_window_below_i32_far(sliding_window,
  *                          reason, cap)
+ *   * is_left_or_right_bound_in_range(name, value)
+ *                       -> rocke_is_left_or_right_bound_in_range(name, value,
+ *                          reason, cap)
  *
  * Python takes "int or i32 Value" in several places; the C port spells that as
  * rocke_int_or_value_t. A field Python holds as None is an unset
@@ -161,6 +164,14 @@ bool rocke_is_band_bound_below_i32_far(
 /* is_sliding_window_below_i32_far(sliding_window): the check above for an
  * attention spec's sliding_window (0 = no window). */
 bool rocke_is_sliding_window_below_i32_far(int sliding_window, char* reason, size_t cap);
+
+/* is_left_or_right_bound_in_range(name, value): true when value is in
+ * [-1, I32_FAR), for a left or right band bound where -1 means unbounded.
+ * Below -1 the reason is "<name> must be >= -1 (-1 = unbounded), got
+ * <value>"; at or past I32_FAR it is rocke_is_band_bound_below_i32_far's,
+ * with the hint "-1 for unbounded". Writes the reason into reason (capacity
+ * cap; NULL or 0 writes nothing) and returns false. */
+bool rocke_is_left_or_right_bound_in_range(const char* name, int value, char* reason, size_t cap);
 
 #ifdef __cplusplus
 }

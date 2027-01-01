@@ -6,7 +6,7 @@
  *
  *   Python                                   C99 (this header)
  *   --------------------------------------   ------------------------------------
- *   is_unified_band_below_i32_far(           rocke_is_unified_band_below_i32_far(
+ *   is_unified_band_in_range(                rocke_is_unified_band_in_range(
  *     *, sliding_window, right_bound)          sliding_window, right_bound,
  *                                              reason, cap)
  *
@@ -23,15 +23,14 @@
 extern "C" {
 #endif
 
-/* is_unified_band_below_i32_far: true when right_bound and then sliding_window
- * are both below ROCKE_ATTENTION_I32_FAR (2**30). Otherwise writes the Python
- * reason of the first bound at or past it into reason (capacity cap; NULL or 0
- * writes nothing) and returns false. The window comes first and the right bound
- * second, in the order of the spec fields, not the order they are checked. */
-bool rocke_is_unified_band_below_i32_far(int sliding_window,
-                                         int right_bound,
-                                         char* reason,
-                                         size_t cap);
+/* is_unified_band_in_range: true when right_bound is in [-1, I32_FAR)
+ * (rocke_is_left_or_right_bound_in_range) and then sliding_window is below
+ * ROCKE_ATTENTION_I32_FAR (2**30). Otherwise writes the Python reason of the
+ * first bound out of range into reason (capacity cap; NULL or 0 writes nothing)
+ * and returns false. The window's lower side is the caller's. The window comes
+ * first and the right bound second, in the order of the spec fields, not the
+ * order they are checked. */
+bool rocke_is_unified_band_in_range(int sliding_window, int right_bound, char* reason, size_t cap);
 
 #ifdef __cplusplus
 }
