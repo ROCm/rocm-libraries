@@ -224,6 +224,9 @@ constexpr int64_t MAX_HEAD_DIM = 256;
 constexpr int64_t ROW_ALIGN_ELEMENTS = 8;
 constexpr uintptr_t ROW_ALIGN_BYTES = 16;
 constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
+// rocKE's I32_FAR (rocke.helpers.attention_band): a limit past every row, key and
+// band bound, with i32 headroom for one more addition of such a value.
+constexpr int64_t I32_FAR = int64_t{1} << 30;
 
 // ---- the rocKE decode host helpers (kernels/gfx1151/wmma_fmha_decode.py), mirrored ----
 
@@ -578,7 +581,12 @@ std::optional<MaskParameters> maskFor(const data_objects::SdpaAttributes& attrib
     const int64_t right
         = attributes.right_bound().has_value() ? attributes.right_bound().value() : UNBOUNDED;
     // hipDNN's band domain excludes left_bound = 0 (SdpaSemanticsRegister SEM-005).
-    if(left < UNBOUNDED || right < UNBOUNDED || left == 0 || !fitsI32(left) || !fitsI32(right))
+    // Both kernels add each window bound to a row or key position in i32 (diag +
+    // window_right + 1, diag - window_left), so a kernel bound stays below I32_FAR,
+    // as rocKE's dispatcher requires of these kernels' window arguments: a bound
+    // past every key is declined rather than wrapped. window_left is left_bound - 1
+    // (below), so left_bound itself may reach I32_FAR.
+    if(left < UNBOUNDED || right < UNBOUNDED || left == 0 || left > I32_FAR || right >= I32_FAR)
     {
         return std::nullopt;
     }

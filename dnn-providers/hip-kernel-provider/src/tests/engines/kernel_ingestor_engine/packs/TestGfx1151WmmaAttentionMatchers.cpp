@@ -566,6 +566,33 @@ TEST(TestGfx1151WmmaAttentionMatchers, BindsCudnnLeftBoundAsFlashAttentionWindow
     EXPECT_FALSE(matchGraph(spec).has_value());
 }
 
+// Both kernels add each window bound to a row or key position in i32 (diag +
+// window_right + 1, diag - window_left), so a kernel bound stays below rocKE's
+// I32_FAR (2**30): the largest binds, and a bound past it is declined rather than
+// wrapped (a right_bound of INT32_MAX would otherwise mask every key). The graph's
+// left_bound counts the diagonal, so it binds up to I32_FAR itself.
+TEST(TestGfx1151WmmaAttentionMatchers, DeclinesWindowBoundsAtOrPastI32Far)
+{
+    constexpr int64_t I32_FAR = int64_t{1} << 30;
+    constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
+    GraphSpec spec;
+    spec.leftBound = I32_FAR;
+    spec.rightBound = I32_FAR - 1;
+    const auto bound = matchGraph(spec);
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.window_left"), I32_FAR - 1);
+    EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.window_right"), I32_FAR - 1);
+
+    for(const auto& [left, right] : std::initializer_list<std::pair<int64_t, int64_t>>{
+            {I32_FAR + 1, 3}, {I32_MAX, 3}, {7, I32_FAR}, {7, I32_MAX}})
+    {
+        spec.leftBound = left;
+        spec.rightBound = right;
+        EXPECT_FALSE(matchGraph(spec).has_value())
+            << "left_bound " << left << ", right_bound " << right;
+    }
+}
+
 // The deprecated causal flags compose with the bounds the way cuDNN's setters do
 // (resolveDiagonalBand, the hipDNN references): right bound 0 unless one is set,
 // bottom-right for causal_mask_bottom_right. window_left is the kernel's count of
