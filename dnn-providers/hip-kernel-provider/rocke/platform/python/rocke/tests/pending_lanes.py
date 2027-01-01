@@ -1762,7 +1762,7 @@ _BWD_SAMPLED_GATE = (
 # The issue that tracks the spill retunes, and the one date by which every
 # measured budget is re-decided.
 _SPILL_RETUNE_ISSUE = "AICK-3472"
-_SPILL_RETUNE_EXPIRES = "2026-12-31"
+_SPILL_RETUNE_EXPIRES = "2027-03-31"
 
 
 def _measured(
