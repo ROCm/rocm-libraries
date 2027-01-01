@@ -80,19 +80,23 @@ _LANE_BYTE_LIMIT = 1 << 31
 
 @dataclass(frozen=True)
 class _StorageUnits:
-    """The storage units the accesses of ``dtype`` data load and store: ``unit`` is the IR type of
-    one unit and ``unit_bytes`` its size. A count or offset given to it is a whole number of the
-    dtype's word groups (:func:`rocke.core.storage.storage_group`): one element for a dtype held
-    one to one, 8 elements in one word at 4 bits and 16 in three at 6 bits for packed data.
+    """The storage units the accesses of ``dtype`` data load and store. A count or offset given to
+    it is a whole number of the dtype's word groups (:func:`rocke.core.storage.storage_group`): one
+    element for a dtype held one to one, 8 elements in one word at 4 bits and 16 in three at 6
+    bits for packed data.
     """
 
     dtype: Type
-    unit: Type
-    unit_bytes: int
 
-    @classmethod
-    def of(cls, dtype: Type) -> _StorageUnits:
-        return cls(dtype, storage_element_type(dtype), storage_unit_bytes(dtype))
+    @property
+    def unit(self) -> Type:
+        """The IR type of one unit (:func:`~rocke.helpers.mma_io.storage_element_type`)."""
+        return storage_element_type(self.dtype)
+
+    @property
+    def unit_bytes(self) -> int:
+        """The bytes of one unit."""
+        return storage_unit_bytes(self.dtype)
 
     @property
     def packed(self) -> bool:
@@ -134,7 +138,7 @@ def load_accesses(
     """Load every access: one value per access (a vector of the storage units of
     ``vector_width`` elements, or one unit), 0 in every element outside the tensor. ``align`` is
     the alignment every access may claim (:func:`access_alignment`)."""
-    storage = _StorageUnits.of(tensor.dtype)
+    storage = _StorageUnits(tensor.dtype)
     units = storage.units(plan.vector_width)
     unit = storage.unit
     placer = _Placer(b, ptr, units, storage, masked=_masked(plan))
@@ -182,7 +186,7 @@ def store_accesses(
     """Store ``values[i]`` (a vector of the storage units of ``vector_width`` elements, or one
     unit) at access ``i``; no element outside the tensor is written. ``align`` is the alignment
     every access may claim (:func:`access_alignment`)."""
-    storage = _StorageUnits.of(tensor.dtype)
+    storage = _StorageUnits(tensor.dtype)
     units = storage.units(plan.vector_width)
     placer = _Placer(b, ptr, units, storage, masked=_masked(plan))
     unit_align = _unit_claim(align, storage)
@@ -255,7 +259,7 @@ def access_alignment(
         origin K = 1, begin K = 1                     -> 4 bytes (the offset is 2 elements)
         lda stated multiple_of=8, pointer align=4     -> 4 bytes
     """
-    storage = _StorageUnits.of(tensor.dtype)
+    storage = _StorageUnits(tensor.dtype)
     layout = tile_desc.layout
     lead = tensor.rank - len(tile_desc.shape)
     lanes = lane_terms(layout)
