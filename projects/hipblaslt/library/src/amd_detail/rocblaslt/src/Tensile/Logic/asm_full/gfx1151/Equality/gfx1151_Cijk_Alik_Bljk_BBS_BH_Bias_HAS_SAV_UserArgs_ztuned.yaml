@@ -836,18 +836,21 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleIterAlg: 1
   SolutionIndex: 5
-  SolutionUID: 0ud5o6GkCxrP
+  SolutionUID: 0ud61eHzVs7t
   ThreadTile:
-  - 2
+  - 3
   - 1
   Valid: true
   WaveSplitK: true
   WavefrontSize: 32
   WorkGroup:
-  - 2
+  - 1
   - 1
   - 32
   AssertSummationElementMultiple: 32
+  StaggerU: 8
+  StaggerUMapping: 0
+  StaggerUStride: 1024
   AssertStrideAEqual:
     1: 4096
   AssertStrideBEqual:
