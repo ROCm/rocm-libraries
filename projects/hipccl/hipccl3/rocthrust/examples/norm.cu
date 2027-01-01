@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -51,15 +51,12 @@ struct square
 
 int main()
 {
-  // initialize host array
-  float x[4] = {1.0, 2.0, 3.0, 4.0};
-
-  // transfer to device
-  thrust::device_vector<float> d_x(x, x + 4);
+  // initialize device vector directly
+  thrust::device_vector<float> d_x = {1.0, 2.0, 3.0, 4.0};
 
   // setup arguments
   square<float> unary_op;
-  thrust::plus<float> binary_op;
+  _THRUST_STD::plus<float> binary_op;
   float init = 0;
 
   // compute norm

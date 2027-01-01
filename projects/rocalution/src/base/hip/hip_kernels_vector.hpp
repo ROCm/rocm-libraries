@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -27,6 +27,7 @@
 #include <hip/hip_runtime.h>
 
 #include "hip_atomics.hpp"
+#include "hip_utils.hpp"
 
 namespace rocalution
 {
@@ -239,7 +240,7 @@ namespace rocalution
             return;
         }
 
-        out[ind] = pow(out[ind], power);
+        out[ind] = hip_pow(out[ind], power);
     }
 
     template <typename ValueType>

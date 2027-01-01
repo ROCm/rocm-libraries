@@ -338,17 +338,6 @@ def test_a_store_through_a_runtime_ldc_padded_c_view_is_trusted():
 # --- on the GPU: a load through a sliding-window view ---------------------------------------------
 
 
-def _gpu_arch() -> str | None:
-    try:
-        from rocke.runtime.hip_module import current_device, get_device_arch
-    except ImportError:
-        return None
-    try:
-        return get_device_arch(current_device())
-    except Exception:  # noqa: BLE001 - no HIP runtime means no GPU test
-        return None
-
-
 WIDTH = (
     TK + TM - 1
 )  # the sliding view (TM, TK) with strides (1, 1) reaches TM + TK - 1 elements
@@ -383,10 +372,7 @@ def _from_device(runtime, address: int, count: int) -> np.ndarray:
     return host
 
 
-def test_a_load_through_a_sliding_window_view_reads_numpys_view():
-    arch = _gpu_arch()
-    if not arch:
-        pytest.skip("no GPU")
+def test_a_load_through_a_sliding_window_view_reads_numpys_view(any_gpu: str):
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime.hip_module import Runtime
 
@@ -394,7 +380,7 @@ def test_a_load_through_a_sliding_window_view_reads_numpys_view():
     lower_with_both_engines(kernel, "gfx90a")
     runtime = Runtime()
     function = runtime.load_module(
-        compile_kernel(kernel, arch=arch).hsaco
+        compile_kernel(kernel, arch=any_gpu).hsaco
     ).get_function(kernel.name)
     source = (np.arange(WIDTH) * 3 + 1).astype(np.float16)
     expected = np.lib.stride_tricks.sliding_window_view(source, TK)

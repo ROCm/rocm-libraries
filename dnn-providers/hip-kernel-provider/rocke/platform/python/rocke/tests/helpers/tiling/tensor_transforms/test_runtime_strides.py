@@ -40,7 +40,6 @@ from rocke.helpers.tiling.tensor_transforms import (
     transform_address_of,
 )
 from rocke.helpers.tiling.tensor_transforms.graph import identity_graph
-from rocke.tests.gpu import current_device_arch
 
 from ._harness import RuntimeTensor, run_lanes
 from .test_emit import _address, _builder, _guarded, _leaf, _ops, _varies_per_lane
@@ -480,8 +479,7 @@ def _lane_sums(stored, addresses) -> list[list[list[int]]]:
 
 @pytest.mark.parametrize("dtype", [F32, F16])
 @pytest.mark.parametrize("k_int", [37, 64, 65])
-def test_gpu_packed_rows_with_a_runtime_k(dtype, k_int):
-    current_device_arch()
+def test_gpu_packed_rows_with_a_runtime_k(dtype, k_int, any_gpu: str):
     held = {}
 
     def build(b):
@@ -492,7 +490,7 @@ def test_gpu_packed_rows_with_a_runtime_k(dtype, k_int):
         held.update(k=k, tensor=tensor, addresses=addresses)
         return [v for address in addresses for v in _part_values(address)]
 
-    stored = run_lanes(build, scalars={"K": k_int}, n_blocks=3)
+    stored = run_lanes(any_gpu, build, scalars={"K": k_int}, n_blocks=3)
     sums = _lane_sums(stored, held["addresses"])
     graph = identity_graph((256, held["k"]))
     for blk, t in itertools.product(range(3), range(WAVE)):
@@ -504,10 +502,9 @@ def test_gpu_packed_rows_with_a_runtime_k(dtype, k_int):
             assert sums[blk][t][i] == expected
 
 
-def test_gpu_a_bshd_batch_through_its_runtime_batch_stride():
+def test_gpu_a_bshd_batch_through_its_runtime_batch_stride(any_gpu: str):
     """(B, S, H, D) with a runtime S: the batch stride is a kernel parameter stated at least
     S * H * D."""
-    current_device_arch()
     h, d, s_int, batch = 4, 32, 37, 3
     held = {}
 
@@ -527,6 +524,7 @@ def test_gpu_a_bshd_batch_through_its_runtime_batch_stride():
         return [v for address in addresses for v in _part_values(address)]
 
     stored = run_lanes(
+        any_gpu,
         build,
         scalars={"S": s_int, "batch_stride": s_int * h * d, "batch": batch},
         n_blocks=2,
@@ -544,11 +542,10 @@ def test_gpu_a_bshd_batch_through_its_runtime_batch_stride():
 
 
 @pytest.mark.parametrize("start_int", [5, (1 << 26) + 3])
-def test_gpu_a_thd_slice_from_a_loaded_begin(start_int):
+def test_gpu_a_thd_slice_from_a_loaded_begin(start_int, any_gpu: str):
     """One sequence of an (H, T, D) tensor, its begin read from a cu_seqlens-style buffer and
     made per-wave with readfirstlane; a begin of 2^26 + 3 puts start * H * D past 2^31
     (coordinates only: nothing is allocated at that size)."""
-    current_device_arch()
     import numpy as np
 
     h, d = 8, 64
@@ -568,6 +565,7 @@ def test_gpu_a_thd_slice_from_a_loaded_begin(start_int):
         return [v for address in addresses for v in _part_values(address)]
 
     stored = run_lanes(
+        any_gpu,
         build,
         scalars={"seqlen": 40},
         buffers={"cu": np.array([0, start_int, start_int + 40], dtype=np.int32)},

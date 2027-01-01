@@ -44,7 +44,6 @@ from rocke.helpers.tiling.descriptors import TensorDesc
 from .test_masked_global_access import (
     SENTINEL,
     _body,
-    _gpu_arch,
     _guards_untouched,
     _launch,
 )
@@ -393,7 +392,7 @@ def _padded(data: np.ndarray, stride: int, fill) -> np.ndarray:
     return out
 
 
-def _check_gemm(kernel, block, grid, m, n, k, ld, *, c_n_major: bool):
+def _check_gemm(arch, kernel, block, grid, m, n, k, ld, *, c_n_major: bool):
     rng = np.random.default_rng(ld)
     a = rng.integers(-3, 4, size=(m, k)).astype(np.float16)
     bm = rng.integers(-3, 4, size=(n, k)).astype(np.float16)
@@ -401,6 +400,7 @@ def _check_gemm(kernel, block, grid, m, n, k, ld, *, c_n_major: bool):
     c_rows, c_cols = (n, m) if c_n_major else (m, n)
     c = np.full((c_rows, ld), SENTINEL, np.float16)
     _, _, c_out = _launch(
+        arch,
         kernel,
         [_padded(a, ld, np.nan), _padded(bm, ld, np.nan), c, m, n, k],
         grid=grid,
@@ -414,40 +414,52 @@ def _check_gemm(kernel, block, grid, m, n, k, ld, *, c_n_major: bool):
 
 
 @pytest.mark.parametrize("pad", [0, 1, 2, 4, 8])
-def test_gpu_the_manual_gemm_is_bit_exact_at_every_padded_stride(pad):
+def test_gpu_the_manual_gemm_is_bit_exact_at_every_padded_stride(pad, any_gpu: str):
     from rocke.helpers.tiling.kernels.tiling_gemm_manual_demo import build_manual_gemm
 
-    arch = _gpu_arch()
-    if not arch:
-        pytest.skip("no GPU")
     m = n = k = 64
     ld = k + pad
-    kernel, mma = build_manual_gemm(m, n, k, arch=arch, lda=ld, ldb=ld, ldc=ld)
+    kernel, mma = build_manual_gemm(m, n, k, arch=any_gpu, lda=ld, ldb=ld, ldc=ld)
     # C (M, N) is M-contiguous: stored as (N, ldc) rows.
     _check_gemm(
-        kernel, mma.wave_size, (n // 16, m // 16, 1), m, n, k, ld, c_n_major=True
+        any_gpu,
+        kernel,
+        mma.wave_size,
+        (n // 16, m // 16, 1),
+        m,
+        n,
+        k,
+        ld,
+        c_n_major=True,
     )
 
 
 @pytest.mark.parametrize("pad", [0, 1, 2, 4, 8])
-def test_gpu_the_interleaved_gemm_is_bit_exact_at_every_padded_stride(pad):
+def test_gpu_the_interleaved_gemm_is_bit_exact_at_every_padded_stride(
+    pad, any_gpu: str
+):
     from rocke.helpers.tiling.kernels.tiling_gemm_interleaved_demo import (
         build_interleaved_gemm,
     )
 
-    arch = _gpu_arch()
-    if not arch:
-        pytest.skip("no GPU")
     m = n = 128
     k = 64
     ld = n + pad  # one row stride for A, B (rows of K) and C (rows of N), padded alike
-    kernel, mma = build_interleaved_gemm(m, n, k, arch=arch, lda=ld, ldb=ld, ldc=ld)
+    kernel, mma = build_interleaved_gemm(m, n, k, arch=any_gpu, lda=ld, ldb=ld, ldc=ld)
     _check_gemm(
-        kernel, mma.wave_size, (n // 64, m // 64, 1), m, n, k, ld, c_n_major=False
+        any_gpu,
+        kernel,
+        mma.wave_size,
+        (n // 64, m // 64, 1),
+        m,
+        n,
+        k,
+        ld,
+        c_n_major=False,
     )
 
 
-def test_gpu_a_wide_access_at_an_odd_runtime_offset_is_bit_exact():
+def test_gpu_a_wide_access_at_an_odd_runtime_offset_is_bit_exact(any_gpu: str):
     # An 8-wide f16 load at a column only the run time knows (claimed 2 bytes) reads exactly the
     # 16 columns from there; the copy writes nothing past its destination.
     b = _builder("odd_column_copy")
@@ -464,6 +476,7 @@ def test_gpu_a_wide_access_at_an_odd_runtime_offset_is_bit_exact():
     src = np.random.default_rng(5).integers(-50, 50, size=(ROWS, K)).astype(np.float16)
     for start in (0, 1, 3, 8, K - COLS):
         _, y_out = _launch(
+            any_gpu,
             b.kernel,
             [src, np.full((ROWS, COLS), SENTINEL, np.float16), start],
             grid=(1, 1, 1),

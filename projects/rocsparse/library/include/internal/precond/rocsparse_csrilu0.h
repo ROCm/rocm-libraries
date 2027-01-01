@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -41,6 +41,11 @@ extern "C" {
 *
 *  \p position can be in host or device memory. If no zero pivot has been found,
 *  \p position is set to -1 and \ref rocsparse_status_success is returned instead.
+*
+*  \note
+*  If numeric boost is enabled (see \ref rocsparse_scsrilu0_numeric_boost "rocsparse_Xcsrilu0_numeric_boost()"),
+*  a diagonal entry that is exactly zero after the optional boost is reported as a zero pivot,
+*  whatever its value before the boost.
 *
 *  \note \p rocsparse_csrilu0_zero_pivot is a blocking function. It might negatively influence
 *  performance.
@@ -91,6 +96,7 @@ rocsparse_status rocsparse_csrilu0_zero_pivot(rocsparse_handle   handle,
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval     rocsparse_status_invalid_pointer \p info pointer is invalid.
+*  \retval     rocsparse_status_invalid_value \p tolerance is negative.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
 */
 ROCSPARSE_EXPORT
@@ -137,6 +143,11 @@ rocsparse_status rocsparse_csrilu0_get_tolerance(rocsparse_handle   handle,
 *  \p position can be in host or device memory. If no singular pivot has been found,
 *  \p position is set to -1.
 *
+*  \note
+*  While numeric boost is enabled (see \ref rocsparse_scsrilu0_numeric_boost "rocsparse_Xcsrilu0_numeric_boost()"),
+*  a near numerical zero is not reported. A diagonal entry that is exactly zero after the optional
+*  boost is still reported, as by \ref rocsparse_csrilu0_zero_pivot.
+*
 *  \note rocsparse_csrilu0_singular_pivot() is a blocking function. It might influence
 *  performance negatively.
 *
@@ -163,15 +174,19 @@ rocsparse_status rocsparse_csrilu0_singular_pivot(rocsparse_handle   handle,
 
 /*! \ingroup precond_module
  *  \details
- *  \p rocsparse_csrilu0_numeric_boost enables the user to replace a numerical value in
- *  an incomplete LU factorization. \p tol is used to determine whether a numerical value
- *  is replaced by \p boost_val, such that \f$A_{j,j} = \text{boost_val}\f$ if
- *  \f$\text{tol} \ge \left|A_{j,j}\right|\f$.
+ *  \p rocsparse_csrilu0_numeric_boost configures numeric boosting for ILU(0).
+ *  When enabled, the factorization tests each computed pivot \f$p = U_{jj}\f$ after
+ *  updates from earlier rows, not the original diagonal entry \f$A_{jj}\f$.
  *
- *  \note The boost value is enabled by setting \p enable_boost to 1 or disabled by
- *  setting \p enable_boost to 0.
+ *  If \f$|p|\f$ is at most \p boost_tol, the factorization replaces \f$p\f$ with
+ *  \f$|b| (p / |p|)\f$ for a nonzero pivot or with \f$|b|\f$ for a zero pivot,
+ *  where \f$b\f$ is \p boost_val. A nonzero boost preserves the sign or complex
+ *  phase of a nonzero pivot. If \p boost_tol is negative, no value is replaced.
  *
- *  \note \p tol and \p boost_val can be in host or device memory.
+ *  \note A diagonal entry that is exactly zero after the boost, for example because
+ *  \p boost_val is zero, is reported as a zero pivot by \ref rocsparse_csrilu0_zero_pivot.
+ *
+ *  \note \p boost_tol and \p boost_val can be in host or device memory.
  *
  *  \note
  *  This function is non-blocking and executed asynchronously with respect to the host.
@@ -185,15 +200,15 @@ rocsparse_status rocsparse_csrilu0_singular_pivot(rocsparse_handle   handle,
  *  @param[in]
  *  info            structure that holds the information collected during the analysis step.
  *  @param[in]
- *  enable_boost    enable/disable numeric boost.
+ *  enable_boost    set to 1 to enable numeric boost or 0 to disable it.
  *  @param[in]
- *  boost_tol       tolerance to determine whether a numerical value is replaced or not.
+ *  boost_tol       inclusive upper bound on the magnitude of pivots to boost.
  *  @param[in]
- *  boost_val       boost value to replace a numerical value.
+ *  boost_val       scalar specifying the new magnitude; its sign or phase is ignored.
  *
  *  \retval     rocsparse_status_success the operation completed successfully.
  *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
- *  \retval     rocsparse_status_invalid_pointer \p info, \p tol, or \p boost_val pointer
+ *  \retval     rocsparse_status_invalid_pointer \p info, \p boost_tol, or \p boost_val pointer
  *              is invalid.
  *  \retval     rocsparse_status_internal_error an internal error occurred.
  */

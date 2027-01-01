@@ -177,7 +177,7 @@ REFUSALS = [
         lambda b, M, sb, k0: b.param("sb2", I32, ge=product_of(M, k0)),
         ValueError,
         (
-            "param sb2: product_of(M, add1) uses add1, which is computed in the kernel "
+            "param sb2: product_of(M, add_1) uses add_1, which is computed in the kernel "
             "-- the host can only evaluate kernel parameters and ints"
         ),
     ),
@@ -185,7 +185,7 @@ REFUSALS = [
         lambda b, M, sb, k0: b.param("x", I32, le=k0),
         ValueError,
         (
-            "param x: le=add1 uses add1, which is computed in the kernel -- the host can "
+            "param x: le=add_1 uses add_1, which is computed in the kernel -- the host can "
             "only evaluate kernel parameters and ints"
         ),
     ),
@@ -551,7 +551,7 @@ def test_cpp_prints_verifies_and_canonicalizes_the_same():
 
     ``ROCKE_PARAM_FACTS_CLI`` names the built ``rocke_param_facts``:
     ``tests/run_all.py`` resolves it from a configured build and the installed
-    ``rocke_pytest`` ctest sets it. A value that names no file fails.
+    ``rocke_pytest_*`` ctest entries set it. A value that names no file fails.
     """
     path = built_program("ROCKE_PARAM_FACTS_CLI", "rocke_param_facts")
     for case in sorted(IR_CASES):

@@ -47,6 +47,11 @@ What each value of the plan means, in plain words:
   ``print(plan)``): one 32-bit element index, a placed address, or a placed address under the
   access's validity.
 
+Packed sub-byte data (fp4, fp6, i4) moves in whole 32-bit words and has no access of one element:
+every access starts on a whole-word group and the tensor length along the stride-1 axis is a
+whole number of groups (:func:`contiguous_run` checks both), so the elements of a group share one
+validity. A checked access of packed data moves one group, decided by its first element.
+
 One code for every tile: the decision is made per window, never per tile at run time, so a kernel
 built for ragged shapes runs its checked code on interior tiles too (they pass every compare). The
 fast path for shapes that are tile multiples is a second kernel, built with its lengths stated as
@@ -56,15 +61,26 @@ multiples of the tile and picked at launch with ``rocke.runtime.first_supported`
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from rocke.core.dtypes import dtype_info
 from rocke.core.facts import stated_facts_of
-from rocke.core.ir import GPU_CHECKED_VALUE_WRITER, Value
-from rocke.core.param_facts import int_type_limits
+from rocke.core.ir import GPU_CHECKED_VALUE_WRITER, Type, Value, fits_i32
+from rocke.core.passes import constant_int
+from rocke.core.storage import (
+    element_bytes,
+    elements_to_storage,
+    is_register_packed,
+    offset_to_storage,
+    storage_dtype,
+    storage_group,
+    storage_to_elements,
+)
+from rocke.helpers.mma_io import storage_element_type
 
+from .analysis.vectorization import widest_vector_units
 from .descriptors import TensorWindow
 from .encoding import lane_terms, register_coord_offsets
 from .fragments import TileDesc
@@ -98,13 +114,14 @@ __all__ = [
     "VectorValidity",
     "check_tile_rank",
     "contiguous_run",
-    "element_bytes",
     "explain_bounds_checks",
-    "fits_i32",
     "global_store_width",
     "is_lds",
     "leading_rank",
     "plan_window",
+    "register_run",
+    "storage_unit_bytes",
+    "widest_word_group",
 ]
 
 
@@ -184,8 +201,8 @@ class BoundsCheckPlan:
       extents are its tensor bounds, reported once in ``axes``.
     - ``vector_axis``: the WINDOW axis each vector access runs along (``None`` for single-element
       accesses); ``vector_width``: the elements per access (a store on the ``INDEX32`` form writes
-      one element per register, see :func:`global_store_width`); ``vector_validity``: how a
-      vector's validity is decided.
+      one element, or one whole-word group of packed data, per access, see
+      :func:`global_store_width`); ``vector_validity``: how a vector's validity is decided.
     - ``edge_vectors_load_whole``: a vector crossing a bound is still one wide load, its elements
       outside replaced by a select (a buffer-path form; ``False`` on the global path).
     - ``path``: the memory instructions; ``form``: how a global access forms its addresses.
@@ -284,15 +301,21 @@ def _state_multiple_of(length: Value, step: int) -> str | None:
 
 
 def explain_bounds_checks(
-    b: IRBuilder, ptr: Value, window: TensorWindow, tile_desc: TileDesc
+    b: IRBuilder,
+    ptr: Value,
+    window: TensorWindow,
+    tile_desc: TileDesc,
+    *,
+    packed_runs_aligned: bool = False,
 ) -> BoundsCheckPlan:
     """The bound checks ``load_fragment`` / ``store_fragment`` apply to an access of ``tile_desc``
     through ``window`` and ``ptr`` -- which sides are proven, which are checked and how, how a
     vector's validity is decided and which memory instructions are used. Emits no IR.
 
-    Give it the builder, pointer, window and tile the verb will be given: it reads the same
-    origins through the same IR range walk (which may record the workgroup size a thread-id
-    origin was walked with, exactly as the verb does), so it reports exactly what the verb emits::
+    Give it the builder, pointer, window and tile the verb will be given, and the verb's
+    ``packed_runs_aligned``: it reads the same origins through the same IR range walk (which may
+    record the workgroup size a thread-id origin was walked with, exactly as the verb does), so it
+    reports exactly what the verb emits::
 
         plan = explain_bounds_checks(b, a_ptr, a_win, a_desc)
         print(plan)          # one line per tensor axis and side
@@ -308,27 +331,45 @@ def explain_bounds_checks(
             "(the buffer holds the descriptor's whole span); explain an access through a global "
             "pointer"
         )
-    plan, _ = plan_window("explain_bounds_checks", b, ptr, window, tile_desc)
+    plan, _ = plan_window(
+        "explain_bounds_checks",
+        b,
+        ptr,
+        window,
+        tile_desc,
+        packed_runs_aligned=packed_runs_aligned,
+    )
     return plan
 
 
-def global_store_width(plan: BoundsCheckPlan) -> int:
-    """The elements one global store instruction of ``store_fragment`` writes for an access ``plan``
-    describes: 1 on the one-32-bit-index form, whose per-register stores the backend's store
-    vectorizer may merge, else the plan's ``vector_width``. (Every global load is
-    ``vector_width`` wide.)"""
-    return 1 if plan.form is GlobalForm.INDEX32 else plan.vector_width
+def global_store_width(plan: BoundsCheckPlan, dtype: Type) -> int:
+    """The elements one global store access of ``store_fragment`` writes for an access ``plan``
+    describes, of data of ``dtype``: on the one-32-bit-index form one element, whose
+    per-register stores the backend's store vectorizer may merge, or for packed data one
+    whole-word group, stored a word at a time; else the plan's ``vector_width``. (Every global
+    load is ``vector_width`` wide.)"""
+    if plan.form is GlobalForm.INDEX32:
+        return storage_group(dtype.name)[0]
+    return plan.vector_width
 
 
 # --- the decision (shared with the verbs) -----------------------------------------------------------
 
 
 def plan_window(
-    verb: str, b: IRBuilder, ptr: Value, window: TensorWindow, tile_desc: TileDesc
+    verb: str,
+    b: IRBuilder,
+    ptr: Value,
+    window: TensorWindow,
+    tile_desc: TileDesc,
+    *,
+    packed_runs_aligned: bool = False,
 ) -> tuple[BoundsCheckPlan, tuple[AffineCoord, ...]]:
     """The plan of a global access through ``ptr``, and each tensor axis's origin as the IR range
     walk splits it (the verbs build their access coordinates from these splits). Refuses a
-    pointer the plan's form cannot address (:func:`_require_pointer_for_form`)."""
+    pointer the plan's form cannot address (:func:`_require_pointer_for_form`), and packed data
+    whose accesses would split a 32-bit word (:func:`contiguous_run`, which reads
+    ``packed_runs_aligned``, and :func:`_require_whole_word_lane_origin`)."""
     if not isinstance(window, TensorWindow):
         raise TypeError(
             f"{verb} takes a TensorWindow -- got a {type(window).__name__}; build one with "
@@ -362,19 +403,32 @@ def plan_window(
         graph, bounds, origins, tile_extents, by_name
     )
 
-    width = contiguous_run(tile_desc, window, tensor.dtype)
-    vector_axis = None
-    if width > 1:
-        vector_axis = lead + tile_desc.layout.register_to_rh_major[-1] - 1
+    dtype = tensor.dtype
+    units = contiguous_run(
+        tile_desc, window, dtype, verb=verb, packed_runs_aligned=packed_runs_aligned
+    )
     checked = any(
         side is not SideCheck.NOT_NEEDED
         for axis in axes
         for side in (axis.lower, axis.upper)
     )
+    packed = is_register_packed(dtype.name)
+    if packed and checked:
+        # Packed data has no access of one element, so a checked access moves one whole-word
+        # group, whose elements share one validity (see the module docstring).
+        units = storage_group(dtype.name)[1]
+    width = storage_to_elements(dtype.name, units)
+    vector_axis = None
+    if width > 1:
+        vector_axis = lead + tile_desc.layout.register_to_rh_major[-1] - 1
     if not checked:
         validity = VectorValidity.NOT_CHECKED
-    elif width == 1 or _uniform_over_every_vector(
-        graph, checks, tile_desc, origins, lead, vector_axis, width
+    elif (
+        packed
+        or width == 1
+        or _uniform_over_every_vector(
+            graph, checks, tile_desc, origins, lead, vector_axis, width
+        )
     ):
         validity = VectorValidity.FIRST_ELEMENT
     else:
@@ -402,7 +456,39 @@ def plan_window(
         _upper_side_loop_stops=upper_side_loop_stops,
     )
     _require_pointer_for_form(verb, ptr, form)
+    if packed and form is not GlobalForm.INDEX32:
+        _require_whole_word_lane_origin(verb, window, tile_desc, origins)
     return plan, origins
+
+
+def _require_whole_word_lane_origin(
+    verb: str,
+    window: TensorWindow,
+    tile_desc: TileDesc,
+    origins: tuple[AffineCoord, ...],
+) -> None:
+    """Refuse packed data on the placed and masked forms when the window origin on the stride-1
+    axis has a per-lane part the IR range walk does not prove is a whole number of word groups.
+
+    Those forms turn the per-lane part of an address into a byte offset of its own, which is
+    exact only on a whole group. Every other per-lane term is: the layout's lanes step by whole
+    register runs along that axis, and every other stride is a whole number of groups
+    (:func:`contiguous_run`)."""
+    dtype = window.tensor.dtype
+    group, _ = storage_group(dtype.name)
+    run_axis, _ = register_run(tile_desc, window)
+    origin = origins[run_axis]
+    congruence = origin.lane_congruence
+    if origin.lane is None or (
+        congruence.modulus % group == 0 and congruence.residue % group == 0
+    ):
+        return
+    raise NotImplementedError(
+        f"{verb} of {dtype.name}: the window origin on the stride-1 axis has a per-lane part "
+        f"({origin.lane.name}) the build cannot prove is a multiple of {group} elements (whole "
+        "32-bit words) -- a per-lane origin of packed data there is not implemented yet; place "
+        "the window with a per-wave origin on that axis"
+    )
 
 
 def _positions(origin: AffineCoord, tile_extent: int | None) -> Interval:
@@ -536,13 +622,6 @@ def _uniform_over_every_vector(
     return True
 
 
-def fits_i32(n: int) -> bool:
-    """Whether ``n`` is an i32 value: an element index the instructions take as an i32 is
-    sign-extended, so one outside i32 would wrap by ``2^32`` elements."""
-    least, most = int_type_limits("i32")
-    return least <= n <= most
-
-
 def _index32_proof(
     tensor: TensorDesc, ranges: list[Interval]
 ) -> tuple[str, ...] | None:
@@ -634,81 +713,261 @@ def is_lds(source: Any) -> bool:
     return isinstance(name, str) and name.startswith("smem")
 
 
-def element_bytes(dtype: str) -> int:
-    """The bytes one element of the dtype named ``dtype`` (a ``Type.name``) occupies, from its
-    encoded width in ``rocke.core.dtypes.dtype_info``. It drives the access width and alignment, so
-    no dtype is baked into the verbs.
-
-    Raises ``ValueError`` for a dtype that is not a whole number of bytes (the verbs move whole
-    elements) and, from ``dtype_info``, for a name that is no dtype.
-    """
-    info = dtype_info(dtype)
-    if info.encoded_bits % 8:
-        raise ValueError(
-            f"element_bytes failed - dtype={info.name!r} is {info.encoded_bits} bits, expected "
-            "a whole number of bytes; the tiling verbs move whole elements"
-        )
-    return info.encoded_bits // 8
+def storage_unit_bytes(dtype: Type) -> int:
+    """Bytes of one storage unit of ``dtype``: the element of the vectors a memory access moves
+    (:func:`rocke.core.storage.storage_dtype`), and its natural alignment. The element's own bytes
+    for every dtype held one to one; 4 for tf32 and for a packed sub-byte dtype, whose units are
+    32-bit words."""
+    return element_bytes(storage_dtype(dtype.name))
 
 
-# The one home of the dtypes whose runs the verbs access as one vector (``global_load_vN`` /
-# ``smem_load_vN`` and their stores); every other dtype is accessed one element at a time.
-_WIDE_OK = frozenset({"f16", "bf16", "f32", "i32"})
+# The one home of the storage elements whose runs the verbs access as one vector
+# (``global_load_vN`` / ``smem_load_vN`` and their stores); every other storage element is accessed
+# one unit at a time. tf32 is held and moved as i32.
+_WIDE_OK = frozenset({"f16", "bf16", "f32", "i32", "fp8e4m3", "bf8e5m2", "i8"})
 
 
-def contiguous_run(tile_desc: TileDesc, window: TensorWindow, dtype: Any) -> int:
-    """Width of the innermost stride-1 register run -> a single WIDE access; else 1 (scalar).
+def register_run(tile_desc: TileDesc, window: TensorWindow) -> tuple[int, int] | None:
+    """``(tensor axis, length)`` of the innermost register bucket when its registers are consecutive
+    elements in memory, else ``None``.
 
     The innermost register bucket varies fastest in the register index. Its registers are
     consecutive positions on their axis only when the bucket is that axis's INNERMOST hierarchical
     level (levels of length 1 inside it do not count). A bucket on an outer level steps the position
     by the product of the levels inside it -- an interleaved layout holds positions 0, 4, 8, 12 in
     four consecutive registers -- so it gives no run. When the bucket is the innermost level of the
-    tensor's stride-1 axis, its registers are memory-contiguous and can be one wide load / store.
-    Width is the largest supported vector size for the dtype (8/4/2) dividing the run, at most 16
-    bytes. The rule is the same in global memory and LDS: both address an element by
-    ``sum(position * stride)``. Whether a wide global access needs a bound check is a separate
-    question, answered by the access's :class:`BoundsCheckPlan` (a checked vector is masked by its
-    validity, never narrowed).
+    tensor's stride-1 axis, its registers are memory-contiguous. Because both spaces address an
+    element by ``sum(position * stride)``, that holds in LDS exactly as in global memory.
+    """
+    layout = tile_desc.layout
+    majors, minors = layout.register_to_rh_major, layout.register_to_rh_minor
+    if not majors:
+        return None
+    lead = leading_rank(window, len(tile_desc.shape))
+    tile_axis = majors[-1] - 1  # innermost register bucket's X-dim -> tile axis
+    run_axis = lead + tile_axis
+    if tile_axis < 0 or window.tensor.strides[run_axis] != 1:
+        return None
+    inner_levels = layout.hierarchical_lengths[tile_axis][minors[-1] + 1 :]
+    if math.prod(inner_levels) != 1:
+        return None  # an outer level of its axis: consecutive registers are not consecutive positions
+    return run_axis, layout.bucket_length(majors[-1], minors[-1])
+
+
+def contiguous_run(
+    tile_desc: TileDesc,
+    window: TensorWindow,
+    dtype: Type,
+    *,
+    lds: bool = False,
+    verb: str = "load_fragment / store_fragment",
+    packed_runs_aligned: bool = False,
+) -> int:
+    """Storage units one access moves: the widest vector over the innermost stride-1 register run
+    (:func:`register_run`) -> a single WIDE access; else 1 (one unit). `dtype` is the logical dtype;
+    the width is counted in its storage units (:func:`storage_unit_bytes`), which are its elements
+    for every dtype held one to one. Width is the largest power-of-two count of units of at most 16
+    bytes that divides the run
+    (:func:`~rocke.helpers.tiling.analysis.vectorization.widest_vector_units`). The rule is the same
+    in global memory and LDS (``lds``): both address an element by ``sum(position * stride)``.
+    Whether a wide global access needs a bound check is a separate question, answered by the
+    access's :class:`BoundsCheckPlan` (a checked vector is masked by its validity, never narrowed;
+    packed data aside, below).
 
     The width must also divide every OTHER stride, leading axes included, so the positions on the
     other axes never start a run mid-vector (an odd batch stride would). A runtime stride divides
     by its stated multiple-of fact: ``lda`` stated ``multiple_of=8`` keeps an 8-wide f16 run, one
     stated without it keeps the access scalar. The alignment the access then claims is decided
     separately, from facts only (:func:`~rocke.helpers.tiling.safe_access.access_alignment`).
+
+    A packed sub-byte dtype has no one-element access: its runs must be whole 32-bit words
+    (:func:`_check_packed_runs`, which raises naming `verb` otherwise and reads
+    `packed_runs_aligned`), and an access moves the widest whole-group vector of words that divides
+    the run (:func:`_packed_access_units`); :func:`plan_window` narrows a checked global one to one
+    group.
     """
-    layout = tile_desc.layout
-    if dtype.name not in _WIDE_OK:
+    if is_register_packed(dtype.name):
+        return _packed_access_units(
+            verb,
+            tile_desc,
+            window,
+            dtype,
+            lds,
+            packed_runs_aligned=packed_runs_aligned,
+        )
+    if storage_element_type(dtype).name not in _WIDE_OK:
         return 1
-    majors, minors = layout.register_to_rh_major, layout.register_to_rh_minor
-    if not majors:
+    run = register_run(tile_desc, window)
+    if run is None:
         return 1
-    lead = leading_rank(window, len(tile_desc.shape))
-    tile_axis = majors[-1] - 1  # innermost register bucket's X-dim -> tile axis
-    strides = window.tensor.strides
-    run_axis = lead + tile_axis
-    if tile_axis < 0 or strides[run_axis] != 1:
-        return 1
-    inner_levels = layout.hierarchical_lengths[tile_axis][minors[-1] + 1 :]
-    if math.prod(inner_levels) != 1:
-        return 1  # an outer level of its axis: consecutive registers are not consecutive positions
-    other_strides = [stride for axis, stride in enumerate(strides) if axis != run_axis]
-    length = layout.bucket_length(majors[-1], minors[-1])
-    # One access is at most a dwordx4 (16 bytes); a longer run takes several.
-    max_vw = 16 // element_bytes(dtype.name)
-    for vw in (16, 8, 4, 2):
+    run_axis, length = run
+    other_strides = [
+        _proven_stride(stride)
+        for axis, stride in enumerate(window.tensor.strides)
+        if axis != run_axis
+    ]
+    return widest_vector_units(
+        length, storage_unit_bytes(dtype) * 8, other_strides=other_strides
+    )
+
+
+# The most units one vector access moves: sixteen 1-byte units in one 16-byte access.
+_MOST_VECTOR_UNITS = 16
+
+
+def _proven_stride(stride: int | Value) -> int:
+    """``stride`` as the width rule tests it: an int stride itself; a runtime stride as the largest
+    power of two, at most :data:`_MOST_VECTOR_UNITS`, that its stated multiple-of fact proves
+    divides it. Every vector width is a power of two, so a width divides that stand-in exactly when
+    the fact proves it divides the stride."""
+    if not isinstance(stride, Value):
+        return stride
+    divisor = 1
+    while divisor < _MOST_VECTOR_UNITS and end_residue(stride, 2 * divisor) == 0:
+        divisor *= 2
+    return divisor
+
+
+def _check_packed_runs(
+    verb: str,
+    tile_desc: TileDesc,
+    window: TensorWindow,
+    dtype: Type,
+    lds: bool,
+    *,
+    packed_runs_aligned: bool = False,
+) -> int:
+    """Fail fast unless every access of a packed `dtype` moves whole 32-bit words, and return the
+    run length in elements.
+
+    A lane cannot write part of a word another lane owns, so each lane's registers must form runs of
+    whole words along the tensor's stride-1 axis (:func:`register_run`; a multiple of the dtype's
+    whole-word group, 8 elements for 4 bits, 16 for 6 bits), and each run must start on a group
+    boundary: every other stride and the origin on the run axis are multiples of the group. A
+    global access masks whole groups, so the tensor length along the stride-1 axis must be a
+    multiple of the group too. LDS accesses are unclipped. A runtime stride and a slice's begin on
+    the run axis are not implemented for packed data.
+
+    A compile-time origin or length (:func:`rocke.core.passes.constant_int`: an int or an integer
+    ``arith.constant``) is checked here. A runtime one cannot be, and a misaligned one would read or
+    write wrong elements without an error: an access moves whole words, so a runtime origin off a
+    group boundary is rounded down to it, and a runtime length inside a group leaves the rest of
+    that group unmasked. A runtime origin or length on the run axis is therefore refused unless the
+    caller states ``packed_runs_aligned=True``: that it is a multiple of the group."""
+    group, _ = storage_group(dtype.name)
+    run = register_run(tile_desc, window)
+    length = 1 if run is None else run[1]
+    # "an 8-element boundary", "a 16-element boundary"
+    article = "an" if str(group).startswith("8") else "a"
+    need = (
+        f"{verb} of {dtype.name} needs each lane's registers to form runs of whole 32-bit words "
+        f"along the tensor's stride-1 axis (multiples of {group} elements, starting on {article} "
+        f"{group}-element boundary)"
+    )
+    if run is None or length % group:
+        raise ValueError(
+            f"{need}; this layout gives runs of {length} "
+            f"{'element' if length == 1 else 'elements'} -- choose a layout whose innermost "
+            "register run lies along the stride-1 axis"
+        )
+    run_axis = run[0]
+    tensor = window.tensor
+    for axis, stride in enumerate(tensor.strides):
+        if isinstance(stride, Value):
+            raise NotImplementedError(
+                f"{verb} of {dtype.name}: tensor axis {axis} has a runtime stride -- packed "
+                "sub-byte data takes int strides; TODO: not implemented yet"
+            )
+        if axis != run_axis and stride % group:
+            raise ValueError(
+                f"{need}; tensor axis {axis} steps by {stride} elements, so its runs start off "
+                f"that boundary -- pad that stride to a multiple of {group}"
+            )
+    if constant_int(tensor.begin[run_axis]) != 0:
+        raise NotImplementedError(
+            f"{verb} of {dtype.name}: the tensor is a slice that does not begin at 0 on the "
+            "stride-1 axis -- a slice of packed sub-byte data there is not implemented yet"
+        )
+    runtime = (
+        f"is a runtime value, which {verb} cannot check is a multiple of {group} elements (whole "
+        f"32-bit words of {dtype.name}) -- pass packed_runs_aligned=True if it always is"
+    )
+    origin = constant_int(window.origin[run_axis])
+    if origin is None:
+        if not packed_runs_aligned:
+            raise ValueError(
+                f"{verb}: the window origin on the stride-1 axis {runtime}"
+            )
+    elif origin % group:
+        raise ValueError(
+            f"{need}; the window origin on the stride-1 axis is {origin} -- place the window on a "
+            f"multiple of {group}"
+        )
+    if not lds:
+        tensor_length = constant_int(tensor.lengths[run_axis])
+        if tensor_length is None:
+            if not packed_runs_aligned:
+                raise ValueError(
+                    f"{verb}: the tensor length on the stride-1 axis {runtime}"
+                )
+        elif tensor_length % group:
+            raise ValueError(
+                f"{verb} of {dtype.name} in global memory needs the tensor length along the "
+                f"stride-1 axis to be a multiple of {group} elements (whole 32-bit words) -- got "
+                f"{tensor_length}"
+            )
+    return length
+
+
+def _packed_access_units(
+    verb: str,
+    tile_desc: TileDesc,
+    window: TensorWindow,
+    dtype: Type,
+    lds: bool,
+    *,
+    packed_runs_aligned: bool = False,
+) -> int:
+    """The words one access of a packed `dtype` moves (see :func:`contiguous_run`): the widest
+    whole-group count of at most 4 words (16 bytes) that divides the run and keeps every run start
+    on a multiple of itself. In LDS a run starts at the window origin plus multiples of the
+    strides, so a compile-time origin on the run axis must be a multiple of the access too; a
+    runtime one is only known to be on a group boundary, so it gets one group per access. (A global
+    access needs no alignment: the alignment it claims is decided from facts,
+    :func:`~rocke.helpers.tiling.safe_access.access_alignment`.)
+    """
+    length = _check_packed_runs(
+        verb, tile_desc, window, dtype, lds, packed_runs_aligned=packed_runs_aligned
+    )
+    _, group_words = storage_group(dtype.name)
+    run_axis, _ = register_run(tile_desc, window)
+    run_words = elements_to_storage(dtype.name, length)
+    # Every other stride is a whole number of groups (_check_packed_runs), so it steps whole words.
+    other_stride_words = [
+        offset_to_storage(dtype.name, stride)
+        for axis, stride in enumerate(window.tensor.strides)
+        if axis != run_axis
+    ]
+    if lds:
+        origin = constant_int(window.origin[run_axis])
+        if origin is None:
+            return group_words
+        # The origin moves every run start, as a stride does.
+        other_stride_words.append(offset_to_storage(dtype.name, origin))
+    return widest_word_group(run_words, group_words, other_stride_words)
+
+
+def widest_word_group(
+    run_words: int, group_words: int, other_stride_words: Sequence[int] = ()
+) -> int:
+    """The widest access of whole `group_words`-word groups, at most 4 words (16 bytes), that
+    divides a run of `run_words` words and every one of `other_stride_words`. A run of whole
+    groups always admits one group."""
+    for words in (4, 3, 2, 1):
         if (
-            vw <= max_vw
-            and length % vw == 0
-            and all(_stride_divisible(stride, vw) for stride in other_strides)
+            words % group_words == 0
+            and run_words % words == 0
+            and all(stride % words == 0 for stride in other_stride_words)
         ):
-            return vw
-    return 1
-
-
-def _stride_divisible(stride: int | Value, width: int) -> bool:
-    """Whether ``stride`` is known to be a multiple of ``width``: an int by itself, a runtime
-    stride by its stated multiple-of fact."""
-    if isinstance(stride, Value):
-        return end_residue(stride, width) == 0
-    return stride % width == 0
+            return words
+    raise AssertionError("a whole-word group always divides a checked packed run")

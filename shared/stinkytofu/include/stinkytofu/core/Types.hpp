@@ -87,6 +87,13 @@ struct PassFeatureConfig {
         Dynamic = 1,  ///< A refill issues WMMAs until the queued cover reaches wmmaRefillToCycles
     };
 
+    /// How a ds_load batch catches up after falling behind its even line.
+    /// 0 Manual, 1 Auto.
+    enum class DsCatchUpMode : int {
+        Manual = 0,  ///< Add dsCatchUpPace, then raise toward the per-batch cap if needed
+        Auto = 1,    ///< all the stage is behind, so the batch ends back on the even line
+    };
+
     struct DagFeatures {
         bool distributeGlobalRead = false;                 ///< Enable global read distribution
         DsReadOrder dsReadOrder = DsReadOrder::Ascending;  ///< DS read reorder strategy
@@ -99,15 +106,13 @@ struct PassFeatureConfig {
         int dsReadQueueDepth = 0;
         int dsReadDrainLatency = 0;
         int tensorLoadWmmaSpace = 0;
-        /// WMMA issue queue: max WMMAs outstanding in the matrix pipe (the pipe buffers
-        /// ~8 on gfx1250). A WMMA is appended whenever fewer are outstanding, instead
-        /// of waiting for the previous one to finish. 1 = the single-window model.
-        int wmmaQueueDepth = 1;
         /// Cycles of queued WMMA work that must remain before a non-WMMA pick (ds_load,
         /// filler, tensor_load) may issue; below it, and with room in the queue, the next
         /// ready WMMA goes first so the pipe never runs dry. Picks the scheduler is forced
         /// to make (a promoted barrier) are not held. < 0 = automatic: one WMMA short of a full
-        /// queue, (wmmaQueueDepth - 1) x the next WMMA's latency. 0 = off; ignored at depth 1.
+        /// queue, (queue depth - 1) x the next WMMA's latency. The queue depth comes from
+        /// each matrix opcode's hardware descriptor. 0 = the queue model is off (the
+        /// single-window model: a WMMA waits for the previous one to finish).
         int wmmaQueueCoverCycles = 0;
         /// How many WMMAs one refill issues once the queue drops below the refill line
         /// (wmmaQueueCoverCycles). Fixed: wmmaBatchSize of them. Dynamic: as many as it takes
@@ -116,8 +121,12 @@ struct PassFeatureConfig {
         /// Fixed mode: WMMAs per refill. <= 0 is treated as 1.
         int wmmaBatchSize = 1;
         /// Dynamic mode: queued cover (cycles) a refill fills up to. 0 = a full queue
-        /// (wmmaQueueDepth * the WMMA latency).
+        /// (queue depth * the WMMA latency).
         int wmmaRefillToCycles = 0;
+        /// Extra modeled cycles required between a queue-fill-held ds_load's return and its first
+        /// matrix consumer. The production backend supplies the resolved scheduling-policy value;
+        /// direct pass users may leave it at 0 for no additional safety margin.
+        int queueFillSafetyMarginCycles = 0;
         /// Spread ds_loads over the region's WMMA batches: each batch takes the region's even share
         /// (see DsSpreadPacer), and a load issues only while the ds queue has a free credit. Off =
         /// ds_loads issue as soon as they are ready and a credit is free.
@@ -126,9 +135,17 @@ struct PassFeatureConfig {
         /// queue depth). The windows the ds_loads in front of a barrier need are at least
         /// loads * cycles / WMMA window. 0 = off (the even-spread density only).
         int dsReadCyclesPerLoad = 0;
-        /// ds_loads a WMMA batch (dsBatchWmmas WMMAs) may take above the region's even share when
-        /// the batch began behind the even line (a dependency delayed its loads), so the region
-        /// closes the gap gradually. 0 = no catching up.
+        /// Manual (default): a batch behind the even line adds dsCatchUpPace loads (0 = no
+        /// fixed step), then at least what it needs to finish, capped by the LDS batch rate.
+        /// Auto: the quota plus all the stage is behind, so the batch ends back on the even line;
+        /// what the LDS credits or the dependencies hold back is owed by the next batch. No pace,
+        /// no cap. Auto also frees a ds_read credit every 3 cycles instead of after the hardware
+        /// lifetime, in a region planned at one ds_load per 3 cycles and in the drain kept for a
+        /// barrier with no planned drain.
+        DsCatchUpMode dsCatchUpMode = DsCatchUpMode::Manual;
+        /// Manual mode only. ds_loads a WMMA batch (dsBatchWmmas WMMAs) may take above the
+        /// region's even share when the batch began behind the even line (a dependency delayed
+        /// its loads), so the region closes the gap gradually. 0 = no catching up.
         int dsCatchUpPace = 2;
         /// WMMAs per ds_load pacing batch (independent of the queue refill batch wmmaBatchSize).
         int dsBatchWmmas = 4;
@@ -149,10 +166,16 @@ struct PassFeatureConfig {
         /// CDNA5ReadyQueue paths that enforce it (see
         /// ReadyQueue::clusterBarrierEnabled).
         bool clusterBarrier = false;
+        /// The GIR frame pipeline owns synchronization and materializes its fences after
+        /// scheduling. Keep the DAG unconstrained, but let candidate selection avoid orders that
+        /// the final InsertWaitAluPass would have to repair.
+        bool girFramePipeline = false;
         /// Mirrors ModuleOptions::LockDsReadOrder. Defaults on: ds_loads that
         /// share a PSEUDO memory token are chained into dsReadPriority order.
-        /// Loads on different tokens are not ordered against each other. Set
-        /// false to leave a ready lower-priority ds_load free to issue first.
+        /// Loads on different tokens are not ordered against each other, except
+        /// the next-trip prefetches (loop ds_loads whose matrix consumers are all
+        /// reached across a back edge), which also form one chain across tokens.
+        /// Set false to leave a ready lower-priority ds_load free to issue first.
         bool lockDsReadOrder = true;
         /// Mirrors moduleOptions.EnableESM2 && EnableESM2TrackValuVsrc. The mode2 WAR
         /// gate only recovers waits va_vsrc tracking creates, so it is inert when false.
@@ -163,6 +186,23 @@ struct PassFeatureConfig {
         /// selection and coexec hazard padding are unaffected. See
         /// CDNA5ReadyQueue::fillQuotaPerWindow_ for the full mechanism.
         bool evenSpreadFillers = false;
+        /// Mirrors ModuleOptions::WmmaParentValuLeadWindows. A VALU feeding a WMMA issues no
+        /// earlier than the WMMA this many windows before its first consumer, and the ds pacer
+        /// moves a ds_load that feeds a WMMA through such a VALU earlier by the same amount.
+        int wmmaParentValuLeadWindows = 2;
+        /// Mirrors ModuleOptions::WmmaParentValuFirst. Inside a WMMA window, a ready, RAW-free
+        /// VALU feeding a WMMA is picked before ds_loads and other fillers, past the window fill
+        /// quota, whenever a VALU co-issue slot is free. A barrier, last ds_load or prefetch that
+        /// is due goes first, and so does a tensor_load or prefetch that is the next pickable
+        /// non-WMMA; a prefetch that is not due does not stop the VALU when a ds_load is next.
+        /// The option also turns on the promotion of the last ds_load before a barrier
+        /// (promoteDueLastDs) in every region of the kernel where dsSpread is on. Such a load can
+        /// then go ahead of a WMMA even when no VALU competes. Without the option only the loop
+        /// queue-fill policy turns that on.
+        bool wmmaParentValuFirst = false;
+        /// Mirrors ModuleOptions::DsLoadForRegionValuFirst. Among the ds_loads with no WMMA
+        /// consumer in the region, those read by a VALU of the region are ordered first.
+        bool dsLoadForRegionValuFirst = false;
         /// Mirrors ModuleOptions::WaitAluHoldStrictCount. A VALU/other filler that
         /// InsertWaitAlu would put an s_wait_alu of count <= this before (WaitAluTracker
         /// query) is held until just before the next s_barrier_wait; < 0 = off.
@@ -175,6 +215,10 @@ struct PassFeatureConfig {
         /// group; below 8 marks a single-stage loop (whole group at the load's window,
         /// ahead of the stage barrier); 0 = off.
         int prefetchLeadWmmas = 0;
+        /// Mirrors ModuleOptions::PrefetchLeadCycles. When > 0 it replaces
+        /// prefetchLeadWmmas in blocks with WMMAs: the lead in windows is
+        /// ceil(cycles / the first WMMA's latency) - 2, at least 8 (StageWmmaCounter).
+        int prefetchLeadCycles = 0;
         /// Mirrors ModuleOptions::PrefetchLeadMinStageWmmas. A basic block whose stages
         /// (WMMAs / tensor_load groups) are shorter than this runs with no multi-stage
         /// prefetch lead (8 or more); a single-stage lead (below 8) is kept.
@@ -200,6 +244,14 @@ enum class VgprMsbMode : uint8_t {
 struct AsmCapsConfig {
     VgprMsbMode vgprMsbMode = VgprMsbMode::None;
 
+    /// Treat the VGPR bank slots an instruction does not use as don't-care
+    /// (VgprMsbPolicy::UnusedSlotsDontCare): a setter is needed only when a slot
+    /// it uses holds another bank, and a setter nothing has read since takes the
+    /// banks a later instruction needs. InsertVgprMsbPass emits by it, the
+    /// scheduler's bank tiebreak and the RA's switch prediction follow it.
+    /// Set from module option `VgprMsbUnusedSlotsDontCare`. On by default, like the option.
+    bool vgprMsbUnusedSlotsDontCare = true;
+
     /// rocisa archCaps `RequiresXCntForVolatileVMEM`. False on the standalone
     /// path, which has no rocisa to ask.
     /// When set alone (without `enableXnackReplay`), Gfx1250XnackHazardPass only
@@ -224,5 +276,31 @@ struct AsmCapsConfig {
     /// sets it -- `Backend::configurePassManager` from `ModuleOptions`, and
     /// `stinkytofu-opt` from its `--arch` target ID.
     bool enableXnackReplay = false;
+
+    /// rocisa archCaps `RequiresVNopAfterTensorOp`: a 32-bit v_nop must be the next
+    /// instruction after every tensor op (InsertTensorOpVNopPass). The DAG scheduler, which
+    /// runs before that pass, costs the v_nop as part of the tensor op (trailingVNops()). False on
+    /// the standalone path, which has no rocisa to ask. Every in-tree entry point sets it --
+    /// `Backend::configurePassManager` from `ModuleOptions`, and `stinkytofu-opt` from its
+    /// `--arch` target ID and `--no-tensor-op-vnop`.
+    bool requiresVNopAfterTensorOp = false;
+
+    /// gfx1250 logical-IR migration (W1): MFMA/WMMA-family capability bits,
+    /// forwarded from rocisa's asmCaps (Tensile AsmCaps.py) via ModuleOptions so
+    /// ToStinkyAsmPass can re-derive the MFMA mnemonic / scale-operand / matrix-fmt
+    /// decisions in lowering -- the same verdicts the rocisa->logical converter used
+    /// to bake in -- instead of parsing them back out of rocisa's printed text.
+    /// Default false (no MFMA/WMMA), matching a bare context or a non-matrix arch.
+    bool hasMFMA = false;
+    bool hasWMMA_V1 = false;
+    bool hasWMMA_V3 = false;
+    bool hasWMMA_f8f6f4 = false;
+
+    /// gfx1250-strict per-build workaround (rocIsa::getForceScaledWMMA): low-precision
+    /// WMMA must use the v_wmma_scale_* encoding. NOT an isaVersion fact -- it is a
+    /// stepping toggle, so it is derived in capsFromOptions from the build arch name
+    /// (ArchName == "gfx1250-strict"), mirroring KernelWriter's
+    /// ti.setForceScaledWMMA(_stArchName == "gfx1250-strict").
+    bool forceScaledWMMA = false;
 };
 }  // namespace stinkytofu

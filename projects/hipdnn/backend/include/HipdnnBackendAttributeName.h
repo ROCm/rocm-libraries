@@ -75,7 +75,13 @@ typedef enum
      * @{
      */
 
-    /** @brief Heuristic search mode (hipdnnBackendHeuristicMode_t) */
+    /**
+     * @brief Heuristic mode (hipdnnBackendHeurMode_t); required before finalize
+     *
+     * Selects the heuristic policy list when neither HIPDNN_HEUR_POLICY_ORDER nor
+     * HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT is set: FALLBACK ranks without models,
+     * A (INSTANT) by engine-level predictions, B by configuration-level predictions.
+     */
     HIPDNN_ATTR_ENGINEHEUR_MODE = 100,
 
     /** @brief Operation graph to find engines for (backend descriptor) */
@@ -107,7 +113,10 @@ typedef enum
      *      either a policy name, which is hashed via policyNameToId, or a raw
      *      decimal int64 policy ID).
      *   2. This descriptor attribute, if set.
-     *   3. Built-in default: [SelectionHeuristic::Config, SelectionHeuristic::StaticOrdering].
+     *   3. The list HIPDNN_ATTR_ENGINEHEUR_MODE selects: FALLBACK
+     *      [SelectionHeuristic::Config, SelectionHeuristic::StaticOrdering], A
+     *      [Config, SelectionHeuristic::ModeA, StaticOrdering], B
+     *      [Config, SelectionHeuristic::ModeB, StaticOrdering].
      *
      * Type: HIPDNN_TYPE_INT64
      */
@@ -558,12 +567,22 @@ typedef enum
     HIPDNN_ATTR_TENSOR_BYTE_ALIGNMENT = 1309,
 
     /** @brief Ragged-offset aux tensor descriptor for this tensor
-     * (hipdnnBackendDescriptor_t of a HIPDNN_BACKEND_TENSOR_DESCRIPTOR, optional) */
+     * (hipdnnBackendDescriptor_t of a HIPDNN_BACKEND_TENSOR_DESCRIPTOR, optional).
+     * Batch `b` starts at `offset[b] * HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER`
+     * elements. The caller must provide aligned sequence starts: that start must keep the
+     * tensor's HIPDNN_ATTR_TENSOR_BYTE_ALIGNMENT (16 bytes by default). The offset values
+     * are device data, so neither finalize nor execute validates them; a violation is
+     * undefined: wrong results without an error, or a fault. */
     HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC = 1310,
 
     /** @brief Multiplier applied to the stored ragged offset to recover the element
      * offset (`element_offset = stored_offset * multiplier`, int64, default 1). A value
-     * of `H*D` lets a token-unit offset tensor be bound directly as the ragged offset. */
+     * of `H*D` lets a token-unit offset tensor be bound directly as the ragged offset; 1
+     * reads the offsets in elements, as cuDNN does. Must be >= 1, and a multiplier other
+     * than 1 requires HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC to be set (enforced by
+     * frontend validation; backend finalize does not validate these). The
+     * aligned-sequence-start precondition of HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC holds
+     * for every multiplier. */
     HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER = 1311,
 
     /** @} */
@@ -994,6 +1013,12 @@ typedef enum
     /** @brief Compute data type for SDPA forward */
     HIPDNN_ATTR_SDPA_FWD_COMP_TYPE_EXT = 2641,
 
+    /** @brief Cumulative sequence length Q tensor for SDPA forward (optional, INT32, shape (B+1,1,1,1)) */
+    HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_QDESC = 2642,
+
+    /** @brief Cumulative sequence length KV tensor for SDPA forward (optional, INT32, shape (B+1,1,1,1)) */
+    HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_KVDESC = 2643,
+
     /** @} */
 
     /**
@@ -1159,6 +1184,16 @@ typedef enum
     /** @brief Compute data type for custom op */
     HIPDNN_ATTR_CUSTOM_OP_COMP_TYPE_EXT = 3004,
 
+    /**
+     * @brief Logical FLOPs the custom op declares (int64_t, optional, positive)
+     *
+     * Lets UHD heuristics count the work of an opaque op (RFC 0019 section 6.8). Unset, the
+     * node's work is unknown and the graph publishes no `graph.flops`. Introduced in
+     * hipdnn_backend 0.5.0; develop builds that reported 0.5.0 before it answer
+     * HIPDNN_STATUS_NOT_SUPPORTED, which the frontend treats as undeclared.
+     */
+    HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT = 3005,
+
     /** @} */
 
     /**
@@ -1253,6 +1288,26 @@ typedef enum
 
     /** @brief Compute data type for SDPA backward */
     HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT = 3128,
+
+    /** @brief Introduced in hipdnn_backend 0.6.0: the six SDPA backward attributes below
+     *  (3129-3134). */
+    /** @brief Attention sink token tensor for SDPA backward (optional) */
+    HIPDNN_ATTR_OPERATION_SDPA_BWD_SINK_TOKEN_EXT = 3129,
+
+    /** @brief Gradient of the attention sink token (dSink) output tensor for SDPA backward (optional) */
+    HIPDNN_ATTR_OPERATION_SDPA_BWD_DSINK_TOKEN_EXT = 3130,
+
+    /** @brief Philox dropout keep-mask dump output tensor for SDPA backward (optional) */
+    HIPDNN_ATTR_OPERATION_SDPA_BWD_RNG_DUMP_EXT = 3131,
+
+    /** @brief Whether a deterministic algorithm is required (bool) */
+    HIPDNN_ATTR_SDPA_BWD_IS_DETERMINISTIC_ALGORITHM_EXT = 3132,
+
+    /** @brief Physical token span of the packed query buffer, at least max(offset[b] + len[b]) over the batch (int64, optional) */
+    HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_Q_EXT = 3133,
+
+    /** @brief Physical token span of the packed key/value buffers, at least max(offset[b] + len[b]) over the batch (int64, optional) */
+    HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_KV_EXT = 3134,
 
     /** @} */
 

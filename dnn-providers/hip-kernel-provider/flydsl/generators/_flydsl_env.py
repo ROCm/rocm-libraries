@@ -12,12 +12,11 @@ precedent both record large performance swings from the ROCm version alone on
 identical source.
 
 The environment is deliberately process-wide and single-arch. FlyDSL reads
-``ARCH`` from ``os.environ`` at each compile (``flydsl/utils/env.py``:
-``CompileEnvManager.arch``), so mutating it mid-run would work -- and would make
-the arch a kernel object was *built* for independent of the arch its filename
-claims. That is the exact mislabeling hazard the Flash2 CMake block warns about,
-so one arch per invocation is enforced here and the generator additionally
-checks each object's own ``amdhsa.target`` after the fact.
+``FLYDSL_GPU_ARCH`` from ``os.environ`` at compile time, so mutating it mid-run
+would make the arch a kernel object was *built* for independent of the arch its
+filename claims. That is the exact mislabeling hazard the Flash2 CMake block
+warns about, so one arch per invocation is enforced here and the generator
+additionally checks each object's own ``amdhsa.target`` after the fact.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ from pathlib import Path
 # The FlyDSL *compiler* (pip wheel). `kernels/` is not in the wheel; the kernel
 # sources this provider compiles are vendored under kernels_src/ with their own
 # per-file provenance headers, so this pin covers the compiler only.
-FLYDSL_VERSION = "0.3.4"
+FLYDSL_VERSION = "0.6.0"
 
 # The FlyDSL checkout the vendored kernel sources were taken from. Reproduced in
 # each <op>/<arch>/SOURCE.md under CONTENT_DIR; not importable here. tools/diff_upstream.py reads
@@ -132,12 +131,11 @@ def prepare(arch: str) -> None:
     if src not in sys.path:
         sys.path.insert(0, src)
 
-    os.environ["ARCH"] = arch
     # FlyDSL's codegen-time arch queries -- the WMMA atom, s_waitcnt encoding,
     # buffer-descriptor flags, and the vendored kernels' own feature checks --
-    # read `get_rocm_arch()`, which is FLYDSL_GPU_ARCH or else the *host GPU*,
-    # never ARCH. Unpinned, a gfx950 object built on an RDNA machine carries RDNA
-    # buffer descriptors. Pin it to the compile target.
+    # read `get_rocm_arch()`, which uses FLYDSL_GPU_ARCH or else the *host GPU*.
+    # Unpinned, a gfx950 object built on an RDNA machine carries RDNA buffer
+    # descriptors. Pin it to the compile target.
     # A generic family whose name those checks cannot classify (gfx12-generic)
     # names a member to tell them instead; the object's target stays the family.
     gpu_arch = arch
@@ -147,7 +145,6 @@ def prepare(arch: str) -> None:
         gpu_arch = _arch_families.family(arch).get("flydsl_gpu_arch", arch)
     os.environ["FLYDSL_GPU_ARCH"] = gpu_arch
     os.environ["COMPILE_ONLY"] = "1"
-    os.environ["FLYDSL_DUMP_IR"] = "1"
 
     if arch.endswith("-generic"):
         from . import _generic_targets  # noqa: PLC0415
@@ -162,18 +159,6 @@ def prepare(arch: str) -> None:
                 f"FlyDSL does not classify {gpu_arch!r} as RDNA; building {arch} "
                 "through it would emit CDNA buffer descriptors"
             )
-
-
-def set_dump_dir(dump_dir: Path) -> None:
-    """Point the IR dump at `dump_dir` for the next compile.
-
-    One directory per instance. ``hsaco_from_dump`` refuses a directory holding
-    more than one compiled kernel rather than picking one, so reusing a dump dir
-    across instances fails loudly instead of silently packaging the first object
-    under every instance's name.
-    """
-    dump_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["FLYDSL_DUMP_DIR"] = str(dump_dir)
 
 
 def provenance(arch: str) -> dict:

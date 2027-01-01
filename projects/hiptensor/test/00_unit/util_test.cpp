@@ -24,6 +24,7 @@
  *
  *******************************************************************************/
 
+#include <cstring>
 #include <gtest/gtest.h>
 #include <iostream>
 
@@ -52,6 +53,81 @@ TEST(stridesFromLengthsTest, UtilTest)
     EXPECT_EQ(output, expected);
 }
 
+TEST(elementSpaceFromLengthsAndStridesTest, UtilTest)
+{
+    using V = std::vector<std::size_t>;
+
+    // Packed strides span exactly the element count, in either order.
+    EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 4, 5}, V{1, 3, 12}), 60u);
+    EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 4, 5}, V{20, 5, 1}), 60u);
+
+    // Padded strides span one past the offset of the last element.
+    EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 4}, V{1, 10}), 33u);
+    EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 4, 5}, V{1, 8, 64}), 3u + 24 + 256);
+
+    // A broadcast (stride 0) mode adds nothing.
+    EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 4}, V{1, 0}), 3u);
+
+    // An empty tensor spans nothing; a rank-0 tensor holds one element.
+    EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 0}, V{1, 3}), 0u);
+    EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{}, V{}), 1u);
+
+    // Without matching strides, fall back to the packed element count.
+    EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 4}, V{}), 12u);
+}
+
+TEST(elementsAreContiguousTest, UtilTest)
+{
+    using V = std::vector<std::size_t>;
+
+    // Packed strides, in any mode order, and modes of extent 1 with any stride.
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{1, 3, 12}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{20, 5, 1}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{4, 1, 12}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 1, 4}, V{1, 100, 3}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{}, V{}));
+
+    // Padded, strided or overlapping elements.
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 10}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{4}, V{2}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 0}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 1}));
+
+    // Without matching strides.
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{}));
+}
+
+TEST(hasSameLayoutTest, UtilTest)
+{
+    using M = std::vector<int32_t>;
+    using V = std::vector<std::size_t>;
+
+    // The output has modes a and b, lengths 3 and 4, strides 1 and 3.
+    M const modesOut{'a', 'b'};
+    V const lengthsOut{3, 4};
+    V const stridesOut{1, 3};
+
+    // Each mode of the output has the same stride in the input, in any mode order.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 3}, modesOut, lengthsOut, stridesOut));
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'b', 'a'}, V{3, 1}, modesOut, lengthsOut, stridesOut));
+    // The same padded strides.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'b', 'a'}, V{8, 2}, modesOut, lengthsOut, V{2, 8}));
+    // An input without modes carries the output's modes in the output's order.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{}, V{1, 3}, modesOut, lengthsOut, stridesOut));
+    // The stride of a mode of extent 1 moves no element.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 7}, modesOut, V{3, 1}, stridesOut));
+
+    // A mode with another stride: row-major against column-major.
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{4, 1}, modesOut, lengthsOut, stridesOut));
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{}, V{4, 1}, modesOut, lengthsOut, stridesOut));
+    // A mode of the output that the input does not have.
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'c'}, V{1, 3}, modesOut, lengthsOut, stridesOut));
+    // Modes, lengths and strides that disagree in size.
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1}, modesOut, lengthsOut, stridesOut));
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 3}, modesOut, V{3}, stridesOut));
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 3}, modesOut, lengthsOut, V{1}));
+}
+
 TEST(alignStridesToModesTest, UtilTest)
 {
     std::vector<std::size_t> const strides = {1, 3, 12}; // packed col-major for {3, 4, 5}
@@ -76,6 +152,20 @@ TEST(alignStridesToModesTest, UtilTest)
     EXPECT_TRUE(hiptensor::alignStridesToModes({'a', 'b'}, {'a', 'b'}, strides).empty());
 }
 
+// Modes that are printable characters show the character and the value; others, such as the
+// small numbers bench configs use, show the value alone.
+TEST(modeNameTest, UtilTest)
+{
+    EXPECT_EQ(hiptensor::modeName('m'), "'m' (109)");
+    EXPECT_EQ(hiptensor::modeName('0'), "'0' (48)");
+    EXPECT_EQ(hiptensor::modeName(0), "0");
+    EXPECT_EQ(hiptensor::modeName(4), "4");
+    EXPECT_EQ(hiptensor::modeName(' '), "32");
+    EXPECT_EQ(hiptensor::modeName(127), "127");
+    EXPECT_EQ(hiptensor::modeName(-1), "-1");
+    EXPECT_EQ(hiptensor::modeName(1000), "1000");
+}
+
 TEST(CheckApiParamsTest, UtilTest)
 {
     using hiptensor::Logger;
@@ -87,7 +177,7 @@ TEST(CheckApiParamsTest, UtilTest)
 
 TEST(hiptensorGetVersionTest, UtilTest)
 {
-    EXPECT_EQ(hiptensorGetVersion(), 2006000);
+    EXPECT_EQ(hiptensorGetVersion(), 2007000);
 }
 
 TEST(logLevelToStringTest, UtilTest)
@@ -159,6 +249,66 @@ TEST(readValComputeDescTest, UtilTest)
     EXPECT_EQ(hiptensor::readVal<double>(&f16Val, HIPTENSOR_COMPUTE_DESC_16F), 2.5);
     EXPECT_EQ(hiptensor::readVal<double>(&f32Val, HIPTENSOR_COMPUTE_DESC_32F), 2.5);
     EXPECT_EQ(hiptensor::readVal<double>(&f64Val, HIPTENSOR_COMPUTE_DESC_64F), 2.5);
+}
+
+// Host scalars come from user pointers with no alignment guarantee: a complex double passed as
+// double[2] is only 8-byte aligned. readVal and writeVal must work at any byte offset.
+TEST(readWriteValUnalignedTest, UtilTest)
+{
+    alignas(16) unsigned char buffer[64] = {};
+    for(size_t offset = 0; offset < 16; offset++)
+    {
+        unsigned char* p = buffer + offset;
+
+        hipDoubleComplex const z = make_hipDoubleComplex(1.25, -2.5);
+        std::memcpy(p, &z, sizeof(z));
+        auto zr = hiptensor::readVal<hiptensor::ScalarData>(p, HIPTENSOR_COMPUTE_DESC_C64F);
+        EXPECT_EQ(hipCreal(zr.mComplex), 1.25) << "offset " << offset;
+        EXPECT_EQ(hipCimag(zr.mComplex), -2.5) << "offset " << offset;
+
+        hipFloatComplex const c = make_hipFloatComplex(0.5f, 3.0f);
+        std::memcpy(p, &c, sizeof(c));
+        auto cr = hiptensor::readVal<hiptensor::ScalarData>(p, HIPTENSOR_COMPUTE_DESC_C32F);
+        EXPECT_EQ(hipCreal(cr.mComplex), 0.5) << "offset " << offset;
+        EXPECT_EQ(hipCimag(cr.mComplex), 3.0) << "offset " << offset;
+
+        double const d = -7.75;
+        std::memcpy(p, &d, sizeof(d));
+        EXPECT_EQ(hiptensor::readVal<double>(p, HIPTENSOR_COMPUTE_DESC_64F), -7.75)
+            << "offset " << offset;
+        EXPECT_EQ(hiptensor::readVal<double>(p, HIPTENSOR_R_64F), -7.75) << "offset " << offset;
+        EXPECT_EQ(hiptensor::readVal<hiptensor::ScalarData>(p, HIPTENSOR_COMPUTE_DESC_64F).mReal,
+                  -7.75)
+            << "offset " << offset;
+
+        float const f = 6.5f;
+        std::memcpy(p, &f, sizeof(f));
+        EXPECT_EQ(hiptensor::readVal<float>(p, HIPTENSOR_COMPUTE_DESC_32F), 6.5f)
+            << "offset " << offset;
+
+        // writeVal stores exactly the bytes of the scalar at the given address.
+        hiptensor::writeVal(p,
+                            HIPTENSOR_COMPUTE_DESC_C64F,
+                            hiptensor::ScalarData(HIPTENSOR_COMPUTE_DESC_C64F, 4.5, -1.5));
+        hipDoubleComplex zw;
+        std::memcpy(&zw, p, sizeof(zw));
+        EXPECT_EQ(hipCreal(zw), 4.5) << "offset " << offset;
+        EXPECT_EQ(hipCimag(zw), -1.5) << "offset " << offset;
+
+        hiptensor::writeVal(p,
+                            HIPTENSOR_COMPUTE_DESC_C32F,
+                            hiptensor::ScalarData(HIPTENSOR_COMPUTE_DESC_C32F, 2.0, 0.25));
+        hipFloatComplex cw;
+        std::memcpy(&cw, p, sizeof(cw));
+        EXPECT_EQ(hipCrealf(cw), 2.0f) << "offset " << offset;
+        EXPECT_EQ(hipCimagf(cw), 0.25f) << "offset " << offset;
+
+        hiptensor::writeVal(
+            p, HIPTENSOR_COMPUTE_DESC_64F, hiptensor::ScalarData(HIPTENSOR_COMPUTE_DESC_64F, 9.5));
+        double dw;
+        std::memcpy(&dw, p, sizeof(dw));
+        EXPECT_EQ(dw, 9.5) << "offset " << offset;
+    }
 }
 
 TEST(algoTypeToStringTest, UtilTest)

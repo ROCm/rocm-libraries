@@ -18,6 +18,8 @@
 #include <thrust/execution_policy.h>
 #include <thrust/transform.h>
 
+#include _THRUST_LIBCXX_INCLUDE(iterator)
+
 #include <unittest/unittest.h>
 
 #ifdef THRUST_TEST_DEVICE_SIDE
@@ -42,7 +44,8 @@ void TestTransformUnaryDevice(ExecutionPolicy exec)
 
   thrust::device_vector<typename Vector::iterator> iter_vec(1);
 
-  transform_kernel<<<1, 1>>>(exec, input.begin(), input.end(), output.begin(), thrust::negate<T>(), iter_vec.begin());
+  transform_kernel<<<1, 1>>>(
+    exec, input.begin(), input.end(), output.begin(), _THRUST_STD::negate<T>(), iter_vec.begin());
   cudaError_t const err = cudaDeviceSynchronize();
   ASSERT_EQUAL(cudaSuccess, err);
 
@@ -97,7 +100,13 @@ void TestTransformIfUnaryNoStencilDevice(ExecutionPolicy exec)
   thrust::device_vector<typename Vector::iterator> iter_vec(1);
 
   transform_if_kernel<<<1, 1>>>(
-    exec, input.begin(), input.end(), output.begin(), thrust::negate<T>(), ::cuda::std::identity{}, iter_vec.begin());
+    exec,
+    input.begin(),
+    input.end(),
+    output.begin(),
+    _THRUST_STD::negate<T>(),
+    ::cuda::std::identity{},
+    iter_vec.begin());
   cudaError_t const err = cudaDeviceSynchronize();
   ASSERT_EQUAL(cudaSuccess, err);
 
@@ -160,7 +169,7 @@ void TestTransformIfUnaryDevice(ExecutionPolicy exec)
     input.end(),
     stencil.begin(),
     output.begin(),
-    thrust::negate<T>(),
+    _THRUST_STD::negate<T>(),
     ::cuda::std::identity{},
     iter_vec.begin());
   cudaError_t const err = cudaDeviceSynchronize();
@@ -218,7 +227,7 @@ void TestTransformBinaryDevice(ExecutionPolicy exec)
   thrust::device_vector<typename Vector::iterator> iter_vec(1);
 
   transform_kernel<<<1, 1>>>(
-    exec, input1.begin(), input1.end(), input2.begin(), output.begin(), thrust::minus<T>(), iter_vec.begin());
+    exec, input1.begin(), input1.end(), input2.begin(), output.begin(), _THRUST_STD::minus<T>(), iter_vec.begin());
   cudaError_t const err = cudaDeviceSynchronize();
   ASSERT_EQUAL(cudaSuccess, err);
 
@@ -287,8 +296,8 @@ void TestTransformIfBinaryDevice(ExecutionPolicy exec)
     input2.begin(),
     stencil.begin(),
     output.begin(),
-    thrust::minus<T>(),
-    thrust::not_fn(identity),
+    _THRUST_STD::minus<T>(),
+    _THRUST_STD::not_fn(identity),
     iter_vec.begin());
   cudaError_t const err = cudaDeviceSynchronize();
   ASSERT_EQUAL(cudaSuccess, err);
@@ -326,7 +335,8 @@ void TestTransformUnaryCudaStreams()
   cudaStream_t s;
   cudaStreamCreate(&s);
 
-  iter = thrust::transform(thrust::cuda::par.on(s), input.begin(), input.end(), output.begin(), thrust::negate<T>());
+  iter =
+    thrust::transform(thrust::cuda::par.on(s), input.begin(), input.end(), output.begin(), _THRUST_STD::negate<T>());
   cudaStreamSynchronize(s);
 
   ASSERT_EQUAL(std::size_t(iter - output.begin()), input.size());
@@ -352,7 +362,7 @@ void TestTransformBinaryCudaStreams()
   cudaStreamCreate(&s);
 
   iter = thrust::transform(
-    thrust::cuda::par.on(s), input1.begin(), input1.end(), input2.begin(), output.begin(), thrust::minus<T>());
+    thrust::cuda::par.on(s), input1.begin(), input1.end(), input2.begin(), output.begin(), _THRUST_STD::minus<T>());
   cudaStreamSynchronize(s);
 
   ASSERT_EQUAL(std::size_t(iter - output.begin()), input1.size());
@@ -388,11 +398,10 @@ public:
   }
 
   template <typename Tuple>
-  _CCCL_HOST_DEVICE auto operator()(Tuple&& t) const
-    -> decltype(detail::zip_detail::apply(std::declval<sum_five>(), THRUST_FWD(t)))
+  _CCCL_HOST_DEVICE double operator()(Tuple&& t) const
   {
     // not calling func, so we would get a wrong result if we were called
-    return {};
+    return 0;
   }
 
 private:
@@ -401,7 +410,7 @@ private:
 THRUST_NAMESPACE_END
 
 // test that the cuda_cub backend of Thrust unwraps zip_iterators/zip_functions into their input streams
-void TestTransformZipIteratorUnwrapping()
+void TestTransformThrustZipIteratorUnwrapping()
 {
   constexpr int num_items = 100;
   thrust::device_vector<std::int8_t> a(num_items, 1);
@@ -434,4 +443,73 @@ void TestTransformZipIteratorUnwrapping()
     ASSERT_EQUAL(reference, result);
   }
 }
-DECLARE_UNITTEST(TestTransformZipIteratorUnwrapping);
+DECLARE_UNITTEST(TestTransformThrustZipIteratorUnwrapping);
+
+// we specialize zip_function for sum_five, but do nothing in the call operator so the test below would fail if the
+// zip_function is actually called (and not unwrapped)
+_CCCL_BEGIN_NAMESPACE_CUDA
+template <>
+class zip_function<sum_five>
+{
+private:
+  sum_five __fun_;
+
+public:
+  zip_function() = default;
+
+  _CCCL_HOST_DEVICE zip_function(sum_five&& func) noexcept
+      : __fun_(_THRUST_STD::move(func))
+  {}
+
+  template <typename _Tuple>
+  _CCCL_HOST_DEVICE decltype(auto) operator()(_Tuple&& __tuple) const noexcept
+  {
+    // not calling func, just return a default ctored element, so we would get a wrong result if we were called
+    return decltype(_THRUST_STD::apply(__fun_, _THRUST_STD::forward<_Tuple>(__tuple))){};
+  }
+
+  _CCCL_HOST_DEVICE sum_five& __fun() noexcept
+  {
+    return __fun_;
+  }
+
+  _CCCL_HOST_DEVICE const sum_five& __fun() const noexcept
+  {
+    return __fun_;
+  }
+};
+_CCCL_END_NAMESPACE_CUDA
+
+// test that the cuda_cub backend of Thrust unwraps zip_iterators/zip_functions into their input streams
+void TestTransformCudaZipIteratorUnwrapping()
+{
+  constexpr int num_items = 100;
+  thrust::device_vector<std::int8_t> a(num_items, 1);
+  thrust::device_vector<std::int16_t> b(num_items, 2);
+  thrust::device_vector<std::int32_t> c(num_items, 3);
+  thrust::device_vector<std::int64_t> d(num_items, 4);
+  thrust::device_vector<float> e(num_items, 5);
+
+  thrust::device_vector<double> result(num_items);
+  // SECTION("once") // TODO(bgruber): enable sections when we migrate to Catch2
+  {
+    const auto z = cuda::make_zip_iterator(a.begin(), b.begin(), c.begin(), d.begin(), e.begin());
+    thrust::transform(z, z + num_items, result.begin(), cuda::zip_function(sum_five{}));
+
+    // compute reference and verify
+    thrust::device_vector<double> reference(num_items, 1 + 2 + 3 + 4 + 5);
+    ASSERT_EQUAL(reference, result);
+  }
+  // SECTION("trice")
+  {
+    const auto z = cuda::make_zip_iterator(
+      cuda::make_zip_iterator(cuda::make_zip_iterator(a.begin(), b.begin(), c.begin(), d.begin(), e.begin())));
+    thrust::transform(
+      z, z + num_items, result.begin(), cuda::zip_function<cuda::zip_function<cuda::zip_function<sum_five>>>{});
+
+    // compute reference and verify
+    thrust::device_vector<double> reference(num_items, 1 + 2 + 3 + 4 + 5);
+    ASSERT_EQUAL(reference, result);
+  }
+}
+DECLARE_UNITTEST(TestTransformCudaZipIteratorUnwrapping);

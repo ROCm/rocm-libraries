@@ -51,6 +51,27 @@ _MATCHER_FIELDS = ("batch", "head_size")
 _ROCKE_EXAMPLE = [root / "rocKE" for root in _EXAMPLES]
 
 
+def _kernel_kinds(kdp):
+    """The authored source kinds of every kernel of one bundle."""
+    kinds = set()
+    for kernel in _kernels(_read(kdp)):
+        sources = kernel.get("sources") or {None: kernel["kernel_source"]}
+        kinds.update(source["kind"] for source in sources.values())
+    return kinds
+
+
+def _rocke_bundles(rocke_root):
+    """The bundles under `rocke_root` whose kernels rocKE produces. An engine's
+    folder may also carry a helper bundle another producer compiles (the conv
+    dgrad table-upload kernel is `hip`), which has no rocKE spec to check."""
+    bundles = [
+        kdp for kdp in _require_bundles(rocke_root) if _kernel_kinds(kdp) == {"rocke"}
+    ]
+    if not bundles:
+        pytest.skip(f"{rocke_root} carries no rocKE-produced bundle")
+    return bundles
+
+
 def _kernels(shipped_kdp):
     return shipped_kdp["kernelDescriptors"]
 
@@ -63,7 +84,14 @@ def desk_check_fixture(fixtures_dir):
 
 
 @pytest.fixture(scope="module")
-def packed_desk_check(tmp_path_factory, desk_check_fixture, hipcc, rocm_kpack_dir):
+def packed_desk_check(
+    tmp_path_factory,
+    desk_check_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
+):
     """Real pack of the desk_check fixture (two genuinely distinct
     attention_dense variants: head_size 64 and 128, both batch=1)."""
     tmp_path = tmp_path_factory.mktemp("desk_check_pack")
@@ -71,14 +99,24 @@ def packed_desk_check(tmp_path_factory, desk_check_fixture, hipcc, rocm_kpack_di
         source_root=desk_check_fixture,
         arches=[ARCH],
         out_root=tmp_path / "out",
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
     )
     return read_shipped(tmp_path / "out" / ARCH / "attention.kdp.json")
 
 
-def _pack_mutated(tmp_path, desk_check_fixture, hipcc, rocm_kpack_dir, mutate):
+def _pack_mutated(
+    tmp_path,
+    desk_check_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
+    mutate,
+):
     """Copy the desk_check fixture, apply `mutate` to its KDP doc, pack it
     for real, and return the shipped KDP doc."""
     src = tmp_path / "src"
@@ -91,7 +129,9 @@ def _pack_mutated(tmp_path, desk_check_fixture, hipcc, rocm_kpack_dir, mutate):
         source_root=src,
         arches=[ARCH],
         out_root=tmp_path / "out",
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
     )
@@ -161,7 +201,13 @@ class TestInvariant2DuplicateMatcherTuples:
         )
 
     def test_real_pack_of_two_identical_matcher_tuples_is_detected(
-        self, tmp_path, desk_check_fixture, hipcc, rocm_kpack_dir
+        self,
+        tmp_path,
+        desk_check_fixture,
+        hip_compiler,
+        hip_path,
+        device_lib_path,
+        rocm_kpack_dir,
     ):
         """Negative case, packed for real: two kernels whose spec differs only in a
         field outside the matcher tuple (seqlen_q) collapse to one
@@ -177,7 +223,13 @@ class TestInvariant2DuplicateMatcherTuples:
             doc["kernelDescriptors"].append(dup)
 
         shipped = _pack_mutated(
-            tmp_path, desk_check_fixture, hipcc, rocm_kpack_dir, mutate
+            tmp_path,
+            desk_check_fixture,
+            hip_compiler,
+            hip_path,
+            device_lib_path,
+            rocm_kpack_dir,
+            mutate,
         )
         dupes = duplicate_matcher_tuples(
             _kernels(shipped), _MATCHER_FIELDS, GENERIC_TARGETS
@@ -194,7 +246,13 @@ class TestInvariant3TocKeyUniqueness:
         assert distinct == total == 2
 
     def test_real_pack_of_a_genuine_duplicate_spec_collides_on_one_toc_key(
-        self, tmp_path, desk_check_fixture, hipcc, rocm_kpack_dir
+        self,
+        tmp_path,
+        desk_check_fixture,
+        hip_compiler,
+        hip_path,
+        device_lib_path,
+        rocm_kpack_dir,
     ):
         """Negative case, packed for real: two UKDs with byte-identical
         (source, builder, spec) collapse onto ONE toc_key."""
@@ -206,7 +264,13 @@ class TestInvariant3TocKeyUniqueness:
             doc["kernelDescriptors"] = [doc["kernelDescriptors"][0], twin]
 
         shipped = _pack_mutated(
-            tmp_path, desk_check_fixture, hipcc, rocm_kpack_dir, mutate
+            tmp_path,
+            desk_check_fixture,
+            hip_compiler,
+            hip_path,
+            device_lib_path,
+            rocm_kpack_dir,
+            mutate,
         )
         distinct, total = toc_key_uniqueness(_kernels(shipped))
         assert total == 2
@@ -228,7 +292,13 @@ class TestInvariant4SymbolNonUniquenessTolerated:
         assert distinct == total == 2
 
     def test_real_pack_where_symbol_is_shared_but_toc_key_disambiguates(
-        self, tmp_path, desk_check_fixture, hipcc, rocm_kpack_dir
+        self,
+        tmp_path,
+        desk_check_fixture,
+        hip_compiler,
+        hip_path,
+        device_lib_path,
+        rocm_kpack_dir,
     ):
         """Packed for real: attention_dense's kernel_name() omits `batch`, so two
         variants differing only in batch share one symbol while remaining two
@@ -244,7 +314,13 @@ class TestInvariant4SymbolNonUniquenessTolerated:
             doc["kernelDescriptors"] = [doc["kernelDescriptors"][1], other_batch]
 
         shipped = _pack_mutated(
-            tmp_path, desk_check_fixture, hipcc, rocm_kpack_dir, mutate
+            tmp_path,
+            desk_check_fixture,
+            hip_compiler,
+            hip_path,
+            device_lib_path,
+            rocm_kpack_dir,
+            mutate,
         )
         kernels = _kernels(shipped)
         distinct_sym, total = symbol_distinctness(kernels)
@@ -297,7 +373,7 @@ class TestCliEndToEnd:
 
 
 # Real-bundle regressions against every git-tracked rocKE bundle the repository
-# carries -- no pack, no hipcc, no GPU.
+# carries -- no pack, no HIP compiler, no GPU.
 @pytest.mark.quick
 @pytest.mark.parametrize("rocke_root", _ROCKE_EXAMPLE, ids=_ROOT_IDS)
 def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
@@ -306,7 +382,7 @@ def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
     hipDNN DataType enum name ("BF16" here, "BFLOAT16"/"HALF" in the gfx950 dense
     bundle -- data_types.fbs:6-26), and a raw string compare false-positives on
     every rocKE kernel that ships."""
-    for kdp in _require_bundles(rocke_root):
+    for kdp in _rocke_bundles(rocke_root):
         kernels = _kernels(_read(kdp))
         # A multi-launch kernel (RFC 0017 section 15.1) has `sources`, not `kernel_source`;
         # every launch of one kernel carries the variant's spec, so the first one serves.
@@ -328,7 +404,7 @@ def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
 def test_real_rocke_example_passes_out_of_the_box(rocke_root):
     """The CLI, run exactly as an agent runs it at RUNBOOK §4's host boundary,
     against the real rocKE bundles this repository ships."""
-    for kdp in _require_bundles(rocke_root):
+    for kdp in _rocke_bundles(rocke_root):
         proc = _run_cli(str(kdp))
         assert proc.returncode == 0, str(kdp) + proc.stdout + proc.stderr
         assert "metadata/authored-spec drift: none" in proc.stdout, kdp

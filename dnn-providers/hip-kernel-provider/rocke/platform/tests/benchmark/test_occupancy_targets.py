@@ -10,7 +10,7 @@ import unittest
 
 from rocke.benchmark.perf import occupancy
 from rocke.core.arch import ArchTarget, known_arches
-from rocke.tests.llc import find_llvm_tool, llc_code_object, llc_occupancy
+from rocke.tests.llc import llc_code_object, llc_occupancy, require_amdgpu_llc
 
 # gfx908 register counts at the edges of every wave count, and the waves per SIMD
 # the compiler reports at each (separate 256-entry VGPR and AGPR files, steps of 4,
@@ -56,9 +56,7 @@ class TestGfx908RegisterFiles(unittest.TestCase):
         # Real code objects, with and without AGPRs: both the VGPR-file estimate
         # and the multi-limiter model read from the notes equal the wave count llc
         # reports for the same kernel.
-        llc = find_llvm_tool("llc")
-        if llc is None or find_llvm_tool("llvm-readelf") is None:
-            self.skipTest("llc or llvm-readelf not found")
+        llc = require_amdgpu_llc()
         for vgprs, agprs in _GFX908_REGISTER_USES:
             with self.subTest(vgprs=vgprs, agprs=agprs):
                 code_object = llc_code_object(
@@ -70,6 +68,47 @@ class TestGfx908RegisterFiles(unittest.TestCase):
                 self.assertEqual(res["occupancy"], reported)
                 detail = occupancy.estimate_occupancy_detail(code_object, "gfx908")
                 self.assertEqual(detail["waves_per_simd"], reported)
+                # The file holding the larger count binds.
+                self.assertEqual(
+                    detail["limited_by"], "AGPR" if agprs >= vgprs else "VGPR"
+                )
+
+
+# (VGPRs, AGPRs) used by a kernel on gfx90a, gfx942 and gfx950: VGPRs only,
+# AGPR-heavy, and both halves of the file full. The code object's ``.vgpr_count``
+# is the VGPRs rounded up to 4 plus the AGPRs (176 for the first AGPR-heavy one,
+# 512 for the last).
+_COMBINED_FILE_REGISTER_USES = (
+    (64, 0),
+    (44, 132),
+    (100, 60),
+    (128, 128),
+    (1, 256),
+    (256, 256),
+)
+_COMBINED_FILE_PROCESSORS = ("gfx90a", "gfx942", "gfx950")
+
+
+class TestCombinedRegisterFile(unittest.TestCase):
+    """On gfx90a, gfx942 and gfx950 the VGPRs and AGPRs share one file, and the
+    multi-limiter model counts a kernel's AGPRs once: its wave count equals the
+    compiler's occupancy report, a kernel that fills the whole file included (one
+    wave, not zero)."""
+
+    def test_code_objects_match_the_local_compiler(self):
+        llc = require_amdgpu_llc()
+        for processor in _COMBINED_FILE_PROCESSORS:
+            for vgprs, agprs in _COMBINED_FILE_REGISTER_USES:
+                with self.subTest(processor=processor, vgprs=vgprs, agprs=agprs):
+                    code_object = llc_code_object(
+                        llc, processor, vgprs, wave_size=64, agprs=agprs
+                    )
+                    reported = llc_occupancy(llc, processor, vgprs, agprs)
+                    detail = occupancy.estimate_occupancy_detail(code_object, processor)
+                    self.assertEqual(detail["waves_per_simd"], reported)
+                    self.assertEqual(
+                        detail["limited_by"], "VGPR+AGPR" if agprs else "VGPR"
+                    )
 
 
 class TestEveryTargetIsModelled(unittest.TestCase):

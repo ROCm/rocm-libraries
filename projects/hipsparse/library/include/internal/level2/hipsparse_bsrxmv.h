@@ -84,7 +84,7 @@ extern "C" {
 *  @param[in]
 *  nnzb        number of non-zero blocks of the sparse BSR matrix. Must be non-negative.
 *  @param[in]
-*  alpha       scalar \f$\alpha\f$.
+*  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descr       descriptor of the sparse BSR matrix. Currently, only
 *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -107,7 +107,7 @@ extern "C" {
 *  x           array of \p nb*blockDim elements (\f$op(A) = A\f$) or \p mb*blockDim
 *              elements (\f$op(A) = A^T\f$ or \f$op(A) = A^H\f$).
 *  @param[in]
-*  beta        scalar \f$\beta\f$.
+*  beta        scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  y           array of \p mb*blockDim elements (\f$op(A) = A\f$) or \p nb*blockDim
 *              elements (\f$op(A) = A^T\f$ or \f$op(A) = A^H\f$).
@@ -117,7 +117,8 @@ extern "C" {
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descr, \p alpha, or \p beta is nullptr,
 *          \p mb, \p nb, \p nnzb, or \p sizeOfMask is negative, \p sizeOfMask is greater than \p mb,
 *          \p blockDim is less than or equal to 1, or \p bsrVal, \p bsrMaskPtr, \p bsrRowPtr,
-*          \p bsrEndPtr, \p bsrColInd, \p x, or \p y is nullptr.
+*          \p bsrEndPtr, \p bsrColInd, \p x, or \p y is nullptr, or \p dir or \p trans is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p trans is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE,
 *          or \ref hipsparseMatrixType_t is not \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -198,7 +199,7 @@ hipsparseStatus_t hipsparseSbsrxmv(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnzb        number of non-zero blocks of the sparse BSR matrix. Must be non-negative.
 *  @param[in]
-*  alpha       scalar \f$\alpha\f$.
+*  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descr       descriptor of the sparse BSR matrix. Currently, only
 *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -221,7 +222,7 @@ hipsparseStatus_t hipsparseSbsrxmv(hipsparseHandle_t         handle,
 *  x           array of \p nb*blockDim elements (\f$op(A) = A\f$) or \p mb*blockDim
 *              elements (\f$op(A) = A^T\f$ or \f$op(A) = A^H\f$).
 *  @param[in]
-*  beta        scalar \f$\beta\f$.
+*  beta        scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  y           array of \p mb*blockDim elements (\f$op(A) = A\f$) or \p nb*blockDim
 *              elements (\f$op(A) = A^T\f$ or \f$op(A) = A^H\f$).
@@ -231,7 +232,8 @@ hipsparseStatus_t hipsparseSbsrxmv(hipsparseHandle_t         handle,
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descr, \p alpha, or \p beta is nullptr,
 *          \p mb, \p nb, \p nnzb, or \p sizeOfMask is negative, \p sizeOfMask is greater than \p mb,
 *          \p blockDim is less than or equal to 1, or \p bsrVal, \p bsrMaskPtr, \p bsrRowPtr,
-*          \p bsrEndPtr, \p bsrColInd, \p x, or \p y is nullptr.
+*          \p bsrEndPtr, \p bsrColInd, \p x, or \p y is nullptr, or \p dir or \p trans is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p trans is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE,
 *          or \ref hipsparseMatrixType_t is not \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -311,7 +313,7 @@ hipsparseStatus_t hipsparseDbsrxmv(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnzb        number of non-zero blocks of the sparse BSR matrix. Must be non-negative.
 *  @param[in]
-*  alpha       scalar \f$\alpha\f$.
+*  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descr       descriptor of the sparse BSR matrix. Currently, only
 *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -334,7 +336,7 @@ hipsparseStatus_t hipsparseDbsrxmv(hipsparseHandle_t         handle,
 *  x           array of \p nb*blockDim elements (\f$op(A) = A\f$) or \p mb*blockDim
 *              elements (\f$op(A) = A^T\f$ or \f$op(A) = A^H\f$).
 *  @param[in]
-*  beta        scalar \f$\beta\f$.
+*  beta        scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  y           array of \p mb*blockDim elements (\f$op(A) = A\f$) or \p nb*blockDim
 *              elements (\f$op(A) = A^T\f$ or \f$op(A) = A^H\f$).
@@ -344,7 +346,8 @@ hipsparseStatus_t hipsparseDbsrxmv(hipsparseHandle_t         handle,
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descr, \p alpha, or \p beta is nullptr,
 *          \p mb, \p nb, \p nnzb, or \p sizeOfMask is negative, \p sizeOfMask is greater than \p mb,
 *          \p blockDim is less than or equal to 1, or \p bsrVal, \p bsrMaskPtr, \p bsrRowPtr,
-*          \p bsrEndPtr, \p bsrColInd, \p x, or \p y is nullptr.
+*          \p bsrEndPtr, \p bsrColInd, \p x, or \p y is nullptr, or \p dir or \p trans is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p trans is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE,
 *          or \ref hipsparseMatrixType_t is not \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -424,7 +427,7 @@ hipsparseStatus_t hipsparseCbsrxmv(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnzb        number of non-zero blocks of the sparse BSR matrix. Must be non-negative.
 *  @param[in]
-*  alpha       scalar \f$\alpha\f$.
+*  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descr       descriptor of the sparse BSR matrix. Currently, only
 *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -447,7 +450,7 @@ hipsparseStatus_t hipsparseCbsrxmv(hipsparseHandle_t         handle,
 *  x           array of \p nb*blockDim elements (\f$op(A) = A\f$) or \p mb*blockDim
 *              elements (\f$op(A) = A^T\f$ or \f$op(A) = A^H\f$).
 *  @param[in]
-*  beta        scalar \f$\beta\f$.
+*  beta        scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  y           array of \p mb*blockDim elements (\f$op(A) = A\f$) or \p nb*blockDim
 *              elements (\f$op(A) = A^T\f$ or \f$op(A) = A^H\f$).
@@ -457,7 +460,8 @@ hipsparseStatus_t hipsparseCbsrxmv(hipsparseHandle_t         handle,
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descr, \p alpha, or \p beta is nullptr,
 *          \p mb, \p nb, \p nnzb, or \p sizeOfMask is negative, \p sizeOfMask is greater than \p mb,
 *          \p blockDim is less than or equal to 1, or \p bsrVal, \p bsrMaskPtr, \p bsrRowPtr,
-*          \p bsrEndPtr, \p bsrColInd, \p x, or \p y is nullptr.
+*          \p bsrEndPtr, \p bsrColInd, \p x, or \p y is nullptr, or \p dir or \p trans is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p trans is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE,
 *          or \ref hipsparseMatrixType_t is not \ref HIPSPARSE_MATRIX_TYPE_GENERAL.

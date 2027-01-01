@@ -32,24 +32,14 @@
 #include <thrust/iterator/zip_iterator.h>
 #include <thrust/reduce.h>
 #include <thrust/tuple.h>
-#if !_THRUST_HAS_DEVICE_SYSTEM_STD
-#  include <thrust/detail/algorithm_wrapper.h>
-#endif
 
-#if _THRUST_HAS_DEVICE_SYSTEM_STD
-#  include _THRUST_STD_INCLUDE(__algorithm/min.h)
-#endif
+#include _THRUST_STD_INCLUDE(__algorithm/min.h)
 
 // Contributed by Erich Elsen
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
-namespace detail
-{
-namespace generic
-{
-
 template <typename DerivedPolicy, typename InputIterator, typename T>
 THRUST_HOST_DEVICE InputIterator
 find(thrust::execution_policy<DerivedPolicy>& exec, InputIterator first, InputIterator last, const T& value)
@@ -93,7 +83,7 @@ find_if(thrust::execution_policy<DerivedPolicy>& exec, InputIterator first, Inpu
     return last;
   }
 
-  const difference_type n = thrust::distance(first, last);
+  const difference_type n = _THRUST_STD::distance(first, last);
 
   // this implementation breaks up the sequence into separate intervals
   // in an attempt to early-out as soon as a value is found
@@ -139,10 +129,7 @@ template <typename DerivedPolicy, typename InputIterator, typename Predicate>
 THRUST_HOST_DEVICE InputIterator
 find_if_not(thrust::execution_policy<DerivedPolicy>& exec, InputIterator first, InputIterator last, Predicate pred)
 {
-  return thrust::find_if(exec, first, last, thrust::not_fn(pred));
+  return thrust::find_if(exec, first, last, _THRUST_STD::not_fn(pred));
 } // end find()
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END

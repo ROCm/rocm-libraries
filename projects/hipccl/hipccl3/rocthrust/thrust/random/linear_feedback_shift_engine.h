@@ -41,14 +41,14 @@
 #include <thrust/random/detail/linear_feedback_shift_engine_wordmask.h>
 #include <thrust/random/detail/random_core_access.h>
 
-#include <cstddef> // for size_t
+#include _THRUST_STD_INCLUDE(cstddef) // for size_t
+
 #include <iostream>
 
 THRUST_NAMESPACE_BEGIN
 
 namespace random
 {
-
 /*! \addtogroup random_number_engine_templates
  *  \{
  */
@@ -205,7 +205,6 @@ operator>>(std::basic_istream<CharT, Traits>& is, linear_feedback_shift_engine<U
 
 /*! \} // end random_number_engine_templates
  */
-
 } // namespace random
 
 // import names into thrust::

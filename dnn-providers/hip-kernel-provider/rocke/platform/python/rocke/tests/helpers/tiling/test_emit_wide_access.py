@@ -15,8 +15,8 @@ access there would move M 0..3 instead, so these tests check:
 - layouts whose innermost register bucket is the innermost level keep their vector width;
 - for every TileMma operand layout and every axis made stride 1, each access run holds registers at
   consecutive positions on the stride-1 axis;
-- the element width the access width is measured in comes from the dtype's encoded bits, and a
-  dtype that is not a whole number of bytes is refused.
+- a lane's global run is planned at the widest access of at most 16 bytes that divides it
+  (``planned_global_access_units``), counting a packed sub-byte run in whole 32-bit words.
 
 The GPU round trip of that accumulator through an M-contiguous LDS buffer lives with the other LDS
 round trips in ``test_lds_descriptor_addressing.py``.
@@ -28,15 +28,17 @@ import pytest
 
 pytest.importorskip("rocke.core.ir", reason="rocke IR substrate required")
 
-from rocke.core.ir import F16, F32
+from rocke.core.ir import F16, F32, FP4E2M1, FP6E2M3, U8
 from rocke.helpers.tiling import (
     InterleavedStyle,
     TileMma,
     Tiling,
     make_tensor_desc,
+    make_tile_desc,
     make_window,
 )
-from rocke.helpers.tiling.clipping import contiguous_run, element_bytes
+from rocke.helpers.tiling.clipping import contiguous_run
+from rocke.helpers.tiling.emit import planned_global_access_units
 from rocke.helpers.tiling.encoding import register_coord_offsets
 from rocke.helpers.tiling.lds_conflict import access_width
 
@@ -45,9 +47,9 @@ def _mma(interleaved: bool) -> TileMma:
     style = {"style": InterleavedStyle()} if interleaved else {}
     return TileMma(
         (64, 64, 32),
-        a="f16",
-        b="f16",
-        c="f32",
+        a=F16,
+        b=F16,
+        c=F32,
         target="gfx90a",
         tiling=Tiling(atom_shape=(16, 16, 16)),
         **style,
@@ -117,37 +119,32 @@ def test_every_access_run_holds_consecutive_positions(
 
 
 @pytest.mark.parametrize(
-    "dtype, size",
+    "dtype,run,row_stride,planned",
     [
-        ("i8", 1),
-        ("u8", 1),
-        ("fp8e4m3", 1),
-        ("f16", 2),
-        ("bf16", 2),
-        ("f32", 4),
-        ("i32", 4),
-    ]
-    + [("f64", 8), ("i64", 8)],
+        # A 16-byte run of bytes or of halves: one 16-byte access.
+        (U8, 16, 256, 16),
+        (F16, 8, 256, 8),
+        # An odd row stride does not narrow it: a global access needs no alignment.
+        (F16, 8, 257, 8),
+        # The widest of 16/8/4/2 elements dividing a 12-element f16 run.
+        (F16, 12, 256, 4),
+        # Packed runs count whole-word groups: 32 fp4 elements are 4 words, 16 fp6 are 3.
+        (FP4E2M1, 32, 256, 4),
+        (FP6E2M3, 16, 256, 3),
+    ],
 )
-def test_element_bytes_is_the_dtype_width_in_bytes(dtype: str, size: int) -> None:
-    assert element_bytes(dtype) == size
-
-
-@pytest.mark.parametrize(
-    "dtype, bits", [("i1", 1), ("i4", 4), ("u4", 4), ("fp4e2m1", 4), ("fp6e2m3", 6)]
-)
-def test_element_bytes_refuses_a_dtype_that_is_not_whole_bytes(
-    dtype: str, bits: int
+def test_the_planned_global_width_is_the_widest_access_dividing_the_run(
+    dtype, run: int, row_stride: int, planned: int
 ) -> None:
-    with pytest.raises(ValueError) as refused:
-        element_bytes(dtype)
-    assert str(refused.value) == (
-        f"element_bytes failed - dtype={dtype!r} is {bits} bits, expected a whole number of "
-        "bytes; the tiling verbs move whole elements"
+    tile = make_tile_desc(
+        shape=[64, run], thread_tile=[1, run], thread_dist=[64, 1], wave_size=64
     )
+    tensor = make_tensor_desc((64, 256), (row_stride, 1), dtype)
+    assert planned_global_access_units(tile, make_window(tensor, (0, 0))) == planned
 
 
-def test_element_bytes_refuses_a_name_that_is_no_dtype() -> None:
-    with pytest.raises(ValueError) as refused:
-        element_bytes("f128")
-    assert str(refused.value) == "unknown dtype 'f128'"
+def test_a_layout_with_no_stride_1_run_plans_one_element() -> None:
+    c_desc = _mma(interleaved=True).c_desc
+    tensor = _tensor(c_desc.shape, 0, F32)
+    window = make_window(tensor, (0, 0))
+    assert planned_global_access_units(c_desc, window) == 1

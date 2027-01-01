@@ -306,18 +306,6 @@ def test_an_mma_operand_tile_loads_from_any_rank_2_tensor(
 # ---- GPU (gfx90a) ------------------------------------------------------------------------------------
 
 
-def _gfx90a_present() -> bool:
-    try:
-        from rocke.runtime.hip_module import get_device_arch
-
-        return get_device_arch(0) == "gfx90a"
-    except Exception:  # noqa: BLE001
-        # Any HIP or driver failure means there is no usable GPU here.
-        return False
-
-
-_needs_gfx90a = pytest.mark.skipif(not _gfx90a_present(), reason="needs a gfx90a GPU")
-
 _GUARD = 1 << 16  # guard elements on each side of every device buffer
 _SRC_GUARD = -7777.0  # what an unmasked out-of-bounds read would return
 _DST_INIT = -12345.0  # every output element and guard before the launch
@@ -359,7 +347,7 @@ def _run_guarded(kernel, src: np.ndarray, dst_elements: int, grid) -> np.ndarray
     return dst_h
 
 
-@_needs_gfx90a
+@pytest.mark.usefixtures("gfx90a_gpu")
 @pytest.mark.parametrize("batch_origin", ["runtime", "int"])
 def test_rank_3_load_then_store_is_bit_exact(batch_origin: str) -> None:
     # SRC (G, M, N) packed; DST (G, M, N) with a padded batch stride, so the gap after each batch
@@ -401,7 +389,7 @@ def test_rank_3_load_then_store_is_bit_exact(batch_origin: str) -> None:
     assert not np.any(dst == _SRC_GUARD), "a read came from outside the input tensor"
 
 
-@_needs_gfx90a
+@pytest.mark.usefixtures("gfx90a_gpu")
 def test_a_negative_origin_reads_zeros_and_writes_nothing_before_the_tensor() -> None:
     # A halo read: the (16, 32) tile of each batch is loaded at row -8 and stored at row 0, so DST
     # rows 0..7 hold the 0 read before the tensor and rows 8..15 hold SRC rows 0..7. The same

@@ -92,8 +92,9 @@ void GpuFpReferenceSdpa::launchSdpaFwd(const void* qPtr,
                                        int64_t seqLenKvStride,
                                        const SdpaPagedSide& pagedK,
                                        const SdpaPagedSide& pagedV,
-                                       const float* sinkPtr,
+                                       const void* sinkPtr,
                                        int64_t sinkStride,
+                                       bool sinkIsFloat,
                                        const float* dropoutMaskPtr,
                                        const std::vector<int64_t>& dropoutMaskStrides,
                                        float dropoutScale,
@@ -105,7 +106,9 @@ void GpuFpReferenceSdpa::launchSdpaFwd(const void* qPtr,
                                        bool alibi,
                                        const SdpaFp8Softmax& fp8,
                                        const uint8_t* blockMask,
-                                       const std::vector<int64_t>& blockMaskStrides)
+                                       const std::vector<int64_t>& blockMaskStrides,
+                                       bool seqLenQIsCumulative,
+                                       bool seqLenKvIsCumulative)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefSdpaFwd.cpp", defines, "sdpaFwdRef");
@@ -144,6 +147,8 @@ void GpuFpReferenceSdpa::launchSdpaFwd(const void* qPtr,
     args.seqLenKv = seqLenKvPtr;
     args.seqLenQStride = static_cast<long long>(seqLenQStride);
     args.seqLenKvStride = static_cast<long long>(seqLenKvStride);
+    args.seqLenQIsCumulative = seqLenQIsCumulative ? 1 : 0;
+    args.seqLenKvIsCumulative = seqLenKvIsCumulative ? 1 : 0;
     args.pageTableK = pagedK.table;
     args.pageTableKStrB = static_cast<long long>(pagedK.strideBatch);
     args.pageTableKStrT = static_cast<long long>(pagedK.strideTable);
@@ -154,6 +159,7 @@ void GpuFpReferenceSdpa::launchSdpaFwd(const void* qPtr,
     args.blockSizeV = static_cast<long long>(pagedV.blockSize);
     args.sink = sinkPtr;
     args.sinkStride = static_cast<long long>(sinkStride);
+    args.sinkIsFloat = sinkIsFloat ? 1 : 0;
     args.dropoutMask = dropoutMaskPtr;
     args.dropoutMaskStr = toSdpaStrides(dropoutMaskStrides);
     args.dropoutScale = dropoutScale;
@@ -175,8 +181,15 @@ void GpuFpReferenceSdpa::launchSdpaFwd(const void* qPtr,
         detail::throwOnHipError(hipMemset(fp8.amaxS, 0, sizeof(float)), "hipMemset");
     }
 
-    auto totalElements = batch * numHeads * seqQ * headDimV;
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    const auto totalRows = batch * numHeads * seqQ;
+    if(totalRows > 0 && headDimV > 0)
+    {
+        detail::launchKernel1d(kernel.function(),
+                               totalRows,
+                               static_cast<int64_t>(SDPA_REF_TILE_SIZE),
+                               &args,
+                               sizeof(args));
+    }
 }
 
 // --- SDPA backward kernel launcher ---
@@ -188,6 +201,7 @@ void GpuFpReferenceSdpa::launchSdpaBwd(const SdpaBwdLaunch& launch,
     const auto rows = launch.batch * launch.numHeads * launch.seqQ;
     // Row-stats scratch: D, and the LSE or the recomputed max and exp-sum (fp32 [B, H, Sq]).
     const DeviceScratch rowD(rows);
+    const DeviceScratch rowDRaw(rows);
     const DeviceScratch rowM(rows);
     const DeviceScratch rowL(rows);
 
@@ -204,6 +218,7 @@ void GpuFpReferenceSdpa::launchSdpaBwd(const SdpaBwdLaunch& launch,
     args.dV = launch.dV;
     args.dBias = launch.dBias;
     args.rowD = rowD.data;
+    args.rowDRaw = rowDRaw.data;
     args.rowM = rowM.data;
     args.rowL = rowL.data;
     const auto& st = launch.strides;
@@ -243,6 +258,12 @@ void GpuFpReferenceSdpa::launchSdpaBwd(const SdpaBwdLaunch& launch,
     args.dropoutMaskStr = toSdpaStrides(launch.dropoutMaskStrides);
     args.dropoutScale = launch.dropoutScale;
     args.dropoutScaleInv = launch.dropoutScaleInv;
+    args.sink = launch.sink;
+    args.sinkStride = static_cast<long long>(launch.sinkStride);
+    args.sinkIsFloat = launch.sinkIsFloat ? 1 : 0;
+    args.dSink = launch.dSink;
+    args.dSinkStride = static_cast<long long>(launch.dSinkStride);
+    args.dSinkIsFloat = launch.dSinkIsFloat ? 1 : 0;
     args.score.softcap = launch.softcap;
     args.score.alibi = launch.alibi ? 1 : 0;
 
@@ -250,10 +271,28 @@ void GpuFpReferenceSdpa::launchSdpaBwd(const SdpaBwdLaunch& launch,
         auto& kernel = compiler.getOrCompile("GpuRefSdpaBwd.cpp", defines, name);
         detail::launchKernelForElements(kernel.function(), elements, &args, sizeof(args));
     };
+    const auto runRowBlocks = [&](const char* name, int64_t rowCount, int64_t dim) {
+        if(rowCount <= 0 || dim <= 0)
+        {
+            return;
+        }
+        auto& kernel = compiler.getOrCompile("GpuRefSdpaBwd.cpp", defines, name);
+        detail::launchKernel1d(kernel.function(),
+                               rowCount,
+                               static_cast<int64_t>(SDPA_REF_TILE_SIZE),
+                               &args,
+                               sizeof(args));
+    };
+
     run("sdpaBwdRowStatsRef", rows);
-    run("sdpaBwdDqRef", rows * launch.headDim);
-    run("sdpaBwdDkRef", launch.batch * launch.numHeadsK * launch.seqKv * launch.headDim);
-    run("sdpaBwdDvRef", launch.batch * launch.numHeadsV * launch.seqKv * launch.headDimV);
+    runRowBlocks("sdpaBwdDqRef", rows, launch.headDim);
+    runRowBlocks("sdpaBwdDkRef", launch.batch * launch.numHeadsK * launch.seqKv, launch.headDim);
+    runRowBlocks("sdpaBwdDvRef", launch.batch * launch.numHeadsV * launch.seqKv, launch.headDimV);
+    if(launch.dSink != nullptr)
+    {
+        // One thread per query head; reads the row stats, so it runs after them.
+        run("sdpaBwdDSinkRef", launch.numHeads);
+    }
     if(launch.dBias != nullptr)
     {
         int64_t count = 1;
@@ -277,7 +316,11 @@ void GpuFpReferenceSdpa::launchSdpaDequant(const void* in,
                                            int64_t descaleBatchStride,
                                            int64_t descaleHeadStride,
                                            int64_t headsPerKv,
-                                           const char* inType)
+                                           const int32_t* seqLen,
+                                           int64_t seqLenStride,
+                                           const SdpaPagedSide& paged,
+                                           const char* inType,
+                                           bool seqLenIsCumulative)
 {
     const std::vector<std::string> defines
         = {std::string("-DIN_TYPE=") + inType, std::string("-DCOMPUTE_TYPE=float")};
@@ -298,6 +341,13 @@ void GpuFpReferenceSdpa::launchSdpaDequant(const void* in,
     args.descaleBatchStride = static_cast<long long>(descaleBatchStride);
     args.descaleHeadStride = static_cast<long long>(descaleHeadStride);
     args.headsPerKv = static_cast<long long>(headsPerKv);
+    args.seqLen = seqLen;
+    args.seqLenStride = static_cast<long long>(seqLenStride);
+    args.seqLenIsCumulative = seqLenIsCumulative ? 1 : 0;
+    args.pageTable = paged.table;
+    args.pageTableStrB = static_cast<long long>(paged.strideBatch);
+    args.pageTableStrT = static_cast<long long>(paged.strideTable);
+    args.blockSize = static_cast<long long>(paged.blockSize);
     detail::launchKernelForElements(kernel.function(), elements, &args, sizeof(args));
 }
 

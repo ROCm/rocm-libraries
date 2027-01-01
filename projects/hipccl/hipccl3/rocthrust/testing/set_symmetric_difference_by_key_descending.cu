@@ -1,6 +1,6 @@
 /*
  *  Copyright 2008-2013 NVIDIA Corporation
- *  Modifications Copyright© 2019-2025 Advanced Micro Devices, Inc. All rights reserved.
+ *  Modifications Copyright© 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -33,7 +33,7 @@ void TestSetSymmetricDifferenceByKeyDescendingSimple()
   Vector ref_key{7, 6, 3, 3, 2}, ref_val{1, 0, 1, 1, 0};
   Vector result_key(5), result_val(5);
 
-  thrust::pair<Iterator, Iterator> end = thrust::set_symmetric_difference_by_key(
+  _THRUST_STD::pair<Iterator, Iterator> end = thrust::set_symmetric_difference_by_key(
     a_key.begin(),
     a_key.end(),
     b_key.begin(),
@@ -42,7 +42,7 @@ void TestSetSymmetricDifferenceByKeyDescendingSimple()
     b_val.begin(),
     result_key.begin(),
     result_val.begin(),
-    thrust::greater<T>());
+    _THRUST_STD::greater<T>());
 
   ASSERT_EQUAL_QUIET(result_key.end(), end.first);
   ASSERT_EQUAL_QUIET(result_val.end(), end.second);
@@ -58,8 +58,8 @@ void TestSetSymmetricDifferenceByKeyDescending(const size_t n)
   thrust::host_vector<T> h_a_key(temp.begin(), temp.begin() + n);
   thrust::host_vector<T> h_b_key(temp.begin() + n, temp.end());
 
-  thrust::sort(h_a_key.begin(), h_a_key.end(), thrust::greater<T>());
-  thrust::sort(h_b_key.begin(), h_b_key.end(), thrust::greater<T>());
+  thrust::sort(h_a_key.begin(), h_a_key.end(), _THRUST_STD::greater<T>());
+  thrust::sort(h_b_key.begin(), h_b_key.end(), _THRUST_STD::greater<T>());
 
   thrust::host_vector<T> h_a_val = unittest::random_integers<T>(h_a_key.size());
   thrust::host_vector<T> h_b_val = unittest::random_integers<T>(h_b_key.size());
@@ -74,9 +74,9 @@ void TestSetSymmetricDifferenceByKeyDescending(const size_t n)
   thrust::host_vector<T> h_result_key(max_size), h_result_val(max_size);
   thrust::device_vector<T> d_result_key(max_size), d_result_val(max_size);
 
-  thrust::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_end;
+  _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_end;
 
-  thrust::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_end;
+  _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_end;
 
   h_end = thrust::set_symmetric_difference_by_key(
     h_a_key.begin(),
@@ -87,7 +87,7 @@ void TestSetSymmetricDifferenceByKeyDescending(const size_t n)
     h_b_val.begin(),
     h_result_key.begin(),
     h_result_val.begin(),
-    thrust::greater<T>());
+    _THRUST_STD::greater<T>());
   h_result_key.erase(h_end.first, h_result_key.end());
   h_result_val.erase(h_end.second, h_result_val.end());
 
@@ -100,7 +100,7 @@ void TestSetSymmetricDifferenceByKeyDescending(const size_t n)
     d_b_val.begin(),
     d_result_key.begin(),
     d_result_val.begin(),
-    thrust::greater<T>());
+    _THRUST_STD::greater<T>());
   d_result_key.erase(d_end.first, d_result_key.end());
   d_result_val.erase(d_end.second, d_result_val.end());
 

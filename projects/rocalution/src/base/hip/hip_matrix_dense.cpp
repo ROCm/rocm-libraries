@@ -94,13 +94,14 @@ namespace rocalution
 
         this->Clear();
 
-        allocate_hip(nrow * ncol, &this->mat_.val);
+        allocate_hip(static_cast<int64_t>(nrow) * ncol, &this->mat_.val);
 
-        set_to_zero_hip(this->local_backend_.HIP_block_size, nrow * ncol, mat_.val);
+        set_to_zero_hip(
+            this->local_backend_.HIP_block_size, static_cast<int64_t>(nrow) * ncol, mat_.val);
 
         this->nrow_ = nrow;
         this->ncol_ = ncol;
-        this->nnz_  = nrow * ncol;
+        this->nnz_  = static_cast<int64_t>(nrow) * ncol;
     }
 
     template <typename ValueType>
@@ -119,7 +120,7 @@ namespace rocalution
         assert(nrow >= 0);
         assert(ncol >= 0);
 
-        if(nrow * ncol > 0)
+        if(static_cast<int64_t>(nrow) * ncol > 0)
         {
             assert(*val != NULL);
         }
@@ -130,7 +131,7 @@ namespace rocalution
 
         this->nrow_ = nrow;
         this->ncol_ = ncol;
-        this->nnz_  = nrow * ncol;
+        this->nnz_  = static_cast<int64_t>(nrow) * ncol;
 
         this->mat_.val = *val;
     }
@@ -141,7 +142,7 @@ namespace rocalution
         assert(this->nrow_ >= 0);
         assert(this->ncol_ >= 0);
         assert(this->nnz_ >= 0);
-        assert(this->nnz_ == this->nrow_ * this->ncol_);
+        assert(this->nnz_ == static_cast<int64_t>(this->nrow_) * this->ncol_);
 
         CHECK_HIP_STATUS(hipDeviceSynchronize());
 
@@ -439,7 +440,7 @@ namespace rocalution
             assert(this->nrow_ == hip_cast_mat->nrow_);
             assert(this->ncol_ == hip_cast_mat->ncol_);
 
-            copy_d2h(this->nnz_,
+            copy_d2d(this->nnz_,
                      this->mat_.val,
                      hip_cast_mat->mat_.val,
                      true,
@@ -499,7 +500,7 @@ namespace rocalution
             {
                 this->nrow_ = cast_mat_csr->nrow_;
                 this->ncol_ = cast_mat_csr->ncol_;
-                this->nnz_  = this->nrow_ * this->ncol_;
+                this->nnz_  = static_cast<int64_t>(this->nrow_) * this->ncol_;
 
                 return true;
             }
@@ -589,7 +590,7 @@ namespace rocalution
 
             rocblas_status status;
 
-            ValueType beta = static_cast<ValueType>(0);
+            ValueType beta = static_cast<ValueType>(1);
 
             if(DENSE_IND_BASE == 0)
             {
@@ -684,6 +685,18 @@ namespace rocalution
         }
 
         return true;
+    }
+
+    template <typename ValueType>
+    void HIPAcceleratorMatrixDENSE<ValueType>::LUAnalyse(void)
+    {
+        // do nothing
+    }
+
+    template <typename ValueType>
+    void HIPAcceleratorMatrixDENSE<ValueType>::LUAnalyseClear(void)
+    {
+        // do nothing
     }
 
     template <typename ValueType>

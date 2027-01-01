@@ -1545,6 +1545,14 @@ inline void hashAppend(Hasher& hasher, const CustomOpAttributes* value, const Ui
             hasher.raw(items->Get(index));
         }
     }
+    {
+        const auto optional = value->declared_flops();
+        hasher.tag(optional ? 1 : 0);
+        if(optional)
+        {
+            hasher.raw(*optional);
+        }
+    }
 }
 
 inline bool logicallyEqual(const CustomOpAttributes* a, const CustomOpAttributes* b, const UidCanon& aCanon, const UidCanon& bCanon)
@@ -1619,6 +1627,10 @@ inline bool logicallyEqual(const CustomOpAttributes* a, const CustomOpAttributes
                 return false;
             }
         }
+    }
+    if(a->declared_flops() != b->declared_flops())
+    {
+        return false;
     }
     return true;
 }
@@ -3836,6 +3848,22 @@ inline void hashAppend(Hasher& hasher, const SdpaAttributes* value, const UidCan
     hasher.raw(static_cast<int64_t>(value->diagonal_alignment()));
     hasher.raw(static_cast<int64_t>(value->mma_core_mode()));
     hasher.raw(static_cast<int64_t>(value->implementation()));
+    {
+        const auto optional = value->cu_seq_len_q_tensor_uid();
+        hasher.tag(optional ? 1 : 0);
+        if(optional)
+        {
+            hashAppend(hasher, canon(*optional));
+        }
+    }
+    {
+        const auto optional = value->cu_seq_len_kv_tensor_uid();
+        hasher.tag(optional ? 1 : 0);
+        if(optional)
+        {
+            hashAppend(hasher, canon(*optional));
+        }
+    }
 }
 
 inline bool logicallyEqual(const SdpaAttributes* a, const SdpaAttributes* b, const UidCanon& aCanon, const UidCanon& bCanon)
@@ -4220,6 +4248,30 @@ inline bool logicallyEqual(const SdpaAttributes* a, const SdpaAttributes* b, con
     {
         return false;
     }
+    {
+        const auto aUid = a->cu_seq_len_q_tensor_uid();
+        const auto bUid = b->cu_seq_len_q_tensor_uid();
+        if(aUid.has_value() != bUid.has_value())
+        {
+            return false;
+        }
+        if(aUid.has_value() && aCanon(*aUid) != bCanon(*bUid))
+        {
+            return false;
+        }
+    }
+    {
+        const auto aUid = a->cu_seq_len_kv_tensor_uid();
+        const auto bUid = b->cu_seq_len_kv_tensor_uid();
+        if(aUid.has_value() != bUid.has_value())
+        {
+            return false;
+        }
+        if(aUid.has_value() && aCanon(*aUid) != bCanon(*bUid))
+        {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -4357,6 +4409,47 @@ inline void hashAppend(Hasher& hasher, const SdpaBackwardAttributes* value, cons
         }
     }
     hasher.raw(static_cast<int64_t>(value->diagonal_alignment()));
+    {
+        const auto optional = value->sink_token_tensor_uid();
+        hasher.tag(optional ? 1 : 0);
+        if(optional)
+        {
+            hashAppend(hasher, canon(*optional));
+        }
+    }
+    {
+        const auto optional = value->dsink_token_tensor_uid();
+        hasher.tag(optional ? 1 : 0);
+        if(optional)
+        {
+            hashAppend(hasher, canon(*optional));
+        }
+    }
+    {
+        const auto optional = value->rng_dump_tensor_uid();
+        hasher.tag(optional ? 1 : 0);
+        if(optional)
+        {
+            hashAppend(hasher, canon(*optional));
+        }
+    }
+    hasher.raw(value->is_deterministic_algorithm());
+    {
+        const auto optional = value->max_total_seq_len_q();
+        hasher.tag(optional ? 1 : 0);
+        if(optional)
+        {
+            hasher.raw(*optional);
+        }
+    }
+    {
+        const auto optional = value->max_total_seq_len_kv();
+        hasher.tag(optional ? 1 : 0);
+        if(optional)
+        {
+            hasher.raw(*optional);
+        }
+    }
 }
 
 inline bool logicallyEqual(const SdpaBackwardAttributes* a, const SdpaBackwardAttributes* b, const UidCanon& aCanon, const UidCanon& bCanon)
@@ -4574,6 +4667,54 @@ inline bool logicallyEqual(const SdpaBackwardAttributes* a, const SdpaBackwardAt
         return false;
     }
     if(a->diagonal_alignment() != b->diagonal_alignment())
+    {
+        return false;
+    }
+    {
+        const auto aUid = a->sink_token_tensor_uid();
+        const auto bUid = b->sink_token_tensor_uid();
+        if(aUid.has_value() != bUid.has_value())
+        {
+            return false;
+        }
+        if(aUid.has_value() && aCanon(*aUid) != bCanon(*bUid))
+        {
+            return false;
+        }
+    }
+    {
+        const auto aUid = a->dsink_token_tensor_uid();
+        const auto bUid = b->dsink_token_tensor_uid();
+        if(aUid.has_value() != bUid.has_value())
+        {
+            return false;
+        }
+        if(aUid.has_value() && aCanon(*aUid) != bCanon(*bUid))
+        {
+            return false;
+        }
+    }
+    {
+        const auto aUid = a->rng_dump_tensor_uid();
+        const auto bUid = b->rng_dump_tensor_uid();
+        if(aUid.has_value() != bUid.has_value())
+        {
+            return false;
+        }
+        if(aUid.has_value() && aCanon(*aUid) != bCanon(*bUid))
+        {
+            return false;
+        }
+    }
+    if(a->is_deterministic_algorithm() != b->is_deterministic_algorithm())
+    {
+        return false;
+    }
+    if(a->max_total_seq_len_q() != b->max_total_seq_len_q())
+    {
+        return false;
+    }
+    if(a->max_total_seq_len_kv() != b->max_total_seq_len_kv())
     {
         return false;
     }

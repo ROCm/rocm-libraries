@@ -22,16 +22,16 @@ import kernels.common.attention_unified as au
 from dispatch.attention import (
     AttentionMaskType,
     AttentionRequest,
-    _problem,
+    attention_problem,
     dispatch_attention,
 )
 from dispatch.attention.common import (
     Alignment,
     AttentionBand,
-    _attention_band,
+    attention_band,
     normalize_band,
 )
-from kernels.common.attention_dense_spec import DENSE_TILE_GEOMETRIES
+from rocke.helpers.attention_band import I32_FAR
 
 NO_MASK = AttentionMaskType.NO_MASK
 TOP_LEFT = AttentionMaskType.TOP_LEFT_CAUSAL
@@ -238,8 +238,10 @@ class TestAttentionBand(unittest.TestCase):
                 continue
             with self.subTest(case=name):
                 req = _req(**kw)
+                band = attention_band(req)
                 self.assertEqual(
-                    _attention_band(req), (want.top_left, want.kernel_right_bound)
+                    (band.top_left, band.kernel_right_bound),
+                    (want.top_left, want.kernel_right_bound),
                 )
                 feats = req.features()
                 self.assertEqual("band" in feats, want.is_real_band)
@@ -316,16 +318,16 @@ class TestBandInputRules(unittest.TestCase):
         for arch in ("gfx1151", "gfx1201", "gfx11-generic", "gfx12-generic"):
             with self.subTest(arch=arch):
                 self.assertEqual(
-                    _attention_band(
+                    attention_band(
                         _req(arch=arch, mask_type=SLIDING_WINDOW, window_left=31)
                     ),
-                    (False, 0),
+                    AttentionBand(None, 0, BR),
                 )
         self.assertEqual(
-            _attention_band(
+            attention_band(
                 _req(mask_type=SLIDING_WINDOW, window_left=31, window_right=0)
             ),
-            (False, 0),
+            AttentionBand(None, 0, BR),
         )
 
     def test_explicit_window_fields_cannot_be_mixed_with_the_trio(self):
@@ -363,47 +365,45 @@ class TestBandInputRules(unittest.TestCase):
         from dispatch.attention import attention_candidates
         from rocke.dispatch.core import opt_in_probe
 
+        # The window takes the 128-row tile, and the spec is never built, so the
+        # expected text is spelled out per length instead of read from the refusal.
         for kw in (
             dict(sliding_window=128),
             dict(sliding_window=128, right_bound=0),
             dict(sliding_window=128, right_bound=64),
         ):
-            req = _req(
-                mask_type=NO_MASK, seqlen_q=1000, seqlen_k=1050, dtype="bf16", **kw
-            )
-            for c in attention_candidates():
-                if c.algorithm.startswith("attention_dense") and "gfx950" in c.name:
-                    with self.subTest(kw=kw, candidate=c.name):
-                        ok, why = c.admits(opt_in_probe(req, c))
-                        self.assertFalse(ok)
-                        # The tile depends on the shape and the window, and the
-                        # spec is never built, so read it out of the refusal and
-                        # check it is a registered tile that leaves a partial block.
-                        tile = re.search(
-                            r"seqlen_q 1000 is not a multiple of block_m (\d+); "
-                            r"seqlen_kv 1050 is not a multiple of block_n (\d+)",
-                            why,
-                        )
-                        self.assertIsNotNone(tile, why)
-                        block_m, block_n = int(tile.group(1)), int(tile.group(2))
-                        self.assertIn(
-                            (block_m, block_n),
-                            {
-                                (g["block_m"], g["block_n"])
-                                for g in DENSE_TILE_GEOMETRIES.values()
-                            },
-                        )
-                        self.assertNotEqual(1000 % block_m, 0)
-                        self.assertNotEqual(1050 % block_n, 0)
-                        self.assertIn("sliding_window", why)
-                        self.assertNotIn("ragged", why)
+            for sq, sk, reason in (
+                (
+                    1000,
+                    1050,
+                    "seqlen_q 1000 is not a multiple of block_m 128; "
+                    "seqlen_kv 1050 is not a multiple of block_n 64",
+                ),
+                (1024, 1050, "seqlen_kv 1050 is not a multiple of block_n 64"),
+                (1000, 1024, "seqlen_q 1000 is not a multiple of block_m 128"),
+            ):
+                req = _req(
+                    mask_type=NO_MASK, seqlen_q=sq, seqlen_k=sk, dtype="bf16", **kw
+                )
+                for c in attention_candidates():
+                    if c.algorithm.startswith("attention_dense") and "gfx950" in c.name:
+                        with self.subTest(kw=kw, lengths=(sq, sk), candidate=c.name):
+                            ok, why = c.admits(opt_in_probe(req, c))
+                            self.assertFalse(ok)
+                            self.assertIn(
+                                f"sliding_window needs whole tiles: {reason} "
+                                "(the partial-tile",
+                                why,
+                            )
+                            self.assertNotIn("ragged", why)
 
 
 class TestBandNormalization(unittest.TestCase):
     """request -> (causal_top_left, right_bound) the unified kernels compute."""
 
     def _band(self, **kw):
-        return _attention_band(_req(**kw))
+        band = attention_band(_req(**kw))
+        return band.top_left, band.kernel_right_bound
 
     def test_causal_kinds(self):
         self.assertEqual(self._band(mask_type=BOTTOM_RIGHT), (False, 0))
@@ -493,23 +493,85 @@ class TestBandNormalization(unittest.TestCase):
                 self.assertFalse(moving)
 
     def test_problem_carries_the_band(self):
-        p = _problem(_req(mask_type=NO_MASK, sliding_window=256, right_bound=64))
+        p = attention_problem(
+            _req(mask_type=NO_MASK, sliding_window=256, right_bound=64)
+        )
         self.assertTrue(p.causal_top_left)
         self.assertEqual((p.right_bound, p.sliding_window), (64, 256))
-        d = _problem(_req(mask_type=BOTTOM_RIGHT))
+        d = attention_problem(_req(mask_type=BOTTOM_RIGHT))
         self.assertTrue(d.default_mask)
 
+    def test_right_bound_past_i32_far_folds_to_unbounded(self):
+        """``right_bound >= I32_FAR`` (2**30) is past every key; the kernels reject
+        it (``q + right_bound`` would overflow i32), so dispatch serves it as -1."""
+        for name in ("unified_2d", "unified_3d"):
+            _, base = _CASES[name]
+            for kw in (
+                dict(mask_type=NO_MASK),
+                dict(mask_type=SLIDING_WINDOW, sliding_window=256),
+            ):
+                for right in (I32_FAR, 2**31 - 1):
+                    with self.subTest(case=name, right_bound=right, **kw):
+                        req = _req(**base, **kw, right_bound=right)
+                        band = attention_band(req)
+                        self.assertIsNone(band.right_bound)
+                        self.assertEqual(band.kernel_right_bound, -1)
+                        self.assertEqual(attention_problem(req).right_bound, -1)
+                with self.subTest(case=name, right_bound=I32_FAR - 1, **kw):
+                    kept = attention_band(_req(**base, **kw, right_bound=I32_FAR - 1))
+                    self.assertEqual(kept.kernel_right_bound, I32_FAR - 1)
+
     def test_invalid_bands_are_rejected_with_a_reason(self):
-        bad = {
-            "names a band": dict(mask_type=SLIDING_WINDOW),
-            "right_bound must be": dict(mask_type=NO_MASK, right_bound=-2),
-            "diagonal_alignment must be": dict(mask_type=NO_MASK, diagonal_alignment=2),
-            "applies only to NO_MASK": dict(mask_type=BOTTOM_RIGHT, right_bound=8),
-        }
-        for needle, kw in bad.items():
-            with self.subTest(needle=needle):
+        bad = [
+            ("names a band", dict(mask_type=SLIDING_WINDOW)),
+            ("right_bound must be", dict(mask_type=NO_MASK, right_bound=-2)),
+            (
+                "diagonal_alignment must be",
+                dict(mask_type=NO_MASK, diagonal_alignment=2),
+            ),
+            ("applies only to NO_MASK", dict(mask_type=BOTTOM_RIGHT, right_bound=8)),
+        ]
+        # A window at or past I32_FAR (2**30) is past every key, and the kernels'
+        # i32 window terms would overflow: refused on gfx942 and gfx950, whatever
+        # the mask kind.
+        for arch in ("gfx942", "gfx950"):
+            for mask_type in (NO_MASK, SLIDING_WINDOW, TOP_LEFT, BOTTOM_RIGHT):
+                for window in (I32_FAR, 2**31 - 1):
+                    bad.append(
+                        (
+                            re.escape(
+                                "sliding_window must be < 1073741824 (2**30): a "
+                                "larger bound is past every key and would overflow "
+                                "the i32 band arithmetic; use 0 for no window, got "
+                                f"{window}"
+                            ),
+                            dict(
+                                arch=arch,
+                                dtype="fp16",
+                                mask_type=mask_type,
+                                sliding_window=window,
+                            ),
+                        )
+                    )
+        for needle, kw in bad:
+            with self.subTest(needle=needle, **kw):
                 with self.assertRaisesRegex(ValueError, needle):
                     dispatch_attention(_req(**kw))
+
+    def test_largest_window_below_i32_far_is_kept(self):
+        """The window cap starts at I32_FAR: one key less is a window like any
+        other, on gfx942 and gfx950."""
+        for arch in ("gfx942", "gfx950"):
+            with self.subTest(arch=arch):
+                req = _req(
+                    arch=arch,
+                    dtype="fp16",
+                    mask_type=SLIDING_WINDOW,
+                    sliding_window=I32_FAR - 1,
+                    right_bound=0,
+                )
+                self.assertEqual(attention_band(req).left_bound, I32_FAR - 1)
+                self.assertEqual(attention_problem(req).sliding_window, I32_FAR - 1)
 
     def test_causal_kinds_accept_an_explicit_zero_right_bound(self):
         for mask in (TOP_LEFT, BOTTOM_RIGHT):
@@ -599,7 +661,8 @@ class TestBandDistinctIdentity(unittest.TestCase):
             dtype="fp16",
             mask_type=TOP_LEFT,
         )
-        self.assertEqual(_attention_band(req), (True, 0))
+        band = attention_band(req)
+        self.assertEqual((band.top_left, band.kernel_right_bound), (True, 0))
         self.assertTrue(dispatch_attention(req).spec.causal_top_left)
 
     def test_no_mask_is_its_own_kernel_on_every_unified_candidate(self):
@@ -646,7 +709,7 @@ class TestBandDistinctIdentity(unittest.TestCase):
             "causal_br": dict(mask_type=BOTTOM_RIGHT),
         }
         with _GfxArch("gfx950"):
-            problems = {k: _problem(_req(**v)) for k, v in bands.items()}
+            problems = {k: attention_problem(_req(**v)) for k, v in bands.items()}
             for name, key in (
                 ("_tiled_cache_key", lambda p: au._tiled_cache_key(p, "gfx950")),
                 ("_cache_key", lambda p: au._cache_key(p, "gfx950")),
@@ -671,7 +734,9 @@ class TestBandDistinctIdentity(unittest.TestCase):
     def test_3d_cache_key_separates_masks(self):
         with _GfxArch("gfx950"):
             keys = {
-                au._tiled_3d_cache_key(_problem(_req(seqlen_q=2, **kw)), "gfx950")
+                au._tiled_3d_cache_key(
+                    attention_problem(_req(seqlen_q=2, **kw)), "gfx950"
+                )
                 for kw in (
                     dict(mask_type=BOTTOM_RIGHT),
                     dict(mask_type=TOP_LEFT),
@@ -728,7 +793,7 @@ class TestBandDistinctIdentity(unittest.TestCase):
         # The suffix only appears for a non-default band, so existing keys are
         # identical to before the fields existed.
         with _GfxArch("gfx950"):
-            p = _problem(_req(mask_type=BOTTOM_RIGHT))
+            p = attention_problem(_req(mask_type=BOTTOM_RIGHT))
             self.assertTrue(p.default_mask)
             for marker in ("top-left", "right_bound"):
                 self.assertNotIn(marker, au._tiled_cache_key(p, "gfx950"))
@@ -764,8 +829,8 @@ class TestBandLowering(unittest.TestCase):
             dict(mask_type=NO_MASK, sliding_window=128, right_bound=16),
         ]
         with _GfxArch("gfx950"):
-            p2 = [_problem(_req(**b)) for b in bands]
-            p3 = [_problem(_req(seqlen_q=2, **b)) for b in bands]
+            p2 = [attention_problem(_req(**b)) for b in bands]
+            p3 = [attention_problem(_req(seqlen_q=2, **b)) for b in bands]
             s2 = [bld._spec_gfx950_generic(p, "gfx950") for p in p2]
             s3 = [bld._spec_generic_3d(p, "gfx950") for p in p3]
         builders = [
@@ -790,7 +855,9 @@ class TestBandLowering(unittest.TestCase):
         from builders.common import attention_spec_builder as bld
 
         with _GfxArch("gfx950"):
-            spec = bld._spec_gfx950_generic(_problem(_req(mask_type=NO_MASK)), "gfx950")
+            spec = bld._spec_gfx950_generic(
+                attention_problem(_req(mask_type=NO_MASK)), "gfx950"
+            )
         self.assertEqual(spec.right_bound, -1)
         for over in (dict(use_alibi=True), dict(use_qq_bias=True)):
             with self.subTest(**over), self.assertRaises(ValueError):
@@ -834,12 +901,12 @@ class TestMaskGates(unittest.TestCase):
             ):
                 self.assertTrue(
                     au.supports_native_unified_attention_tiled(
-                        _problem(_req(**kw)), "gfx950"
+                        attention_problem(_req(**kw)), "gfx950"
                     )[0]
                 )
                 self.assertTrue(
                     au.supports_native_unified_attention_3d_tiled(
-                        _problem(_req(seqlen_q=2, **kw)), arch="gfx950"
+                        attention_problem(_req(seqlen_q=2, **kw)), arch="gfx950"
                     )[0]
                 )
 
@@ -853,10 +920,12 @@ class TestBandOffGfx950(unittest.TestCase):
         for arch in ("gfx942", "gfx1250"):
             with self.subTest(arch=arch):
                 self.assertTrue(
-                    _problem(_req(mask_type=NO_MASK, arch=arch)).default_mask
+                    attention_problem(_req(mask_type=NO_MASK, arch=arch)).default_mask
                 )
                 # Legacy convention: a window on the default mask is a causal window.
-                p = _problem(_req(mask_type=NO_MASK, sliding_window=256, arch=arch))
+                p = attention_problem(
+                    _req(mask_type=NO_MASK, sliding_window=256, arch=arch)
+                )
                 self.assertTrue(p.default_mask)
                 self.assertEqual(p.sliding_window, 256)
 
@@ -866,6 +935,10 @@ class TestBandOffGfx950(unittest.TestCase):
                 dict(mask_type=NO_MASK, right_bound=16),
                 dict(mask_type=NO_MASK, sliding_window=256, right_bound=64),
                 dict(mask_type=SLIDING_WINDOW, sliding_window=256),
+                # The I32_FAR fold runs after this arch gate: folded first, these
+                # would take the legacy causal body here.
+                dict(mask_type=NO_MASK, right_bound=2**31 - 1),
+                dict(mask_type=NO_MASK, sliding_window=256, right_bound=I32_FAR),
             ):
                 with self.subTest(arch=arch, **kw):
                     with self.assertRaisesRegex(ValueError, "gfx950 only"):

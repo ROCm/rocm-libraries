@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -41,303 +41,6 @@
 
 using namespace hipsparse;
 using namespace hipsparse_test;
-
-template <typename T>
-void testing_bsrilu02_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int                    mb        = 100;
-    int                    nnzb      = 100;
-    int                    block_dim = 4;
-    int                    safe_size = 100;
-    hipsparseDirection_t   dirA      = HIPSPARSE_DIRECTION_COLUMN;
-    hipsparseSolvePolicy_t policy    = HIPSPARSE_SOLVE_POLICY_USE_LEVEL;
-
-    hipsparseLocalHandle_t handle;
-
-    std::unique_ptr<descr_struct> unique_ptr_descr(new descr_struct);
-    hipsparseMatDescr_t           descr = unique_ptr_descr->descr;
-
-    std::unique_ptr<bsrilu02_struct> unique_ptr_bsrilu02(new bsrilu02_struct);
-    bsrilu02Info_t                   info = unique_ptr_bsrilu02->info;
-
-    auto dptr_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcol_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dval_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dbuffer_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-    auto dboost_tol_managed = hipsparse_unique_ptr{device_malloc(sizeof(double)), device_free};
-    auto dboost_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
-
-    int*    dptr       = (int*)dptr_managed.get();
-    int*    dcol       = (int*)dcol_managed.get();
-    T*      dval       = (T*)dval_managed.get();
-    void*   dbuffer    = (void*)dbuffer_managed.get();
-    double* dboost_tol = (double*)dboost_tol_managed.get();
-    T*      dboost_val = (T*)dboost_val_managed.get();
-
-    int size;
-    int position;
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_bufferSize(
-            handle, dirA, mb, nnzb, descr, dval, (int*)nullptr, dcol, block_dim, info, &size),
-        "Error: dptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_bufferSize(
-            handle, dirA, mb, nnzb, descr, dval, dptr, (int*)nullptr, block_dim, info, &size),
-        "Error: dcol is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_bufferSize(
-            handle, dirA, mb, nnzb, descr, (T*)nullptr, dptr, dcol, block_dim, info, &size),
-        "Error: dval is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_bufferSize(
-            handle, dirA, mb, nnzb, descr, dval, dptr, dcol, block_dim, info, (int*)nullptr),
-        "Error: size is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_bufferSize(handle,
-                                      dirA,
-                                      mb,
-                                      nnzb,
-                                      (hipsparseMatDescr_t) nullptr,
-                                      dval,
-                                      dptr,
-                                      dcol,
-                                      block_dim,
-                                      info,
-                                      &size),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02_bufferSize(handle,
-                                                                          dirA,
-                                                                          mb,
-                                                                          nnzb,
-                                                                          descr,
-                                                                          dval,
-                                                                          dptr,
-                                                                          dcol,
-                                                                          block_dim,
-                                                                          (bsrilu02Info_t) nullptr,
-                                                                          &size),
-                                            "Error: info is nullptr");
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXbsrilu02_bufferSize((hipsparseHandle_t) nullptr,
-                                      dirA,
-                                      mb,
-                                      nnzb,
-                                      descr,
-                                      dval,
-                                      dptr,
-                                      dcol,
-                                      block_dim,
-                                      info,
-                                      &size));
-
-    verify_hipsparse_status_invalid_handle(hipsparseXbsrilu02_numericBoost(
-        (hipsparseHandle_t) nullptr, info, 1, dboost_tol, dboost_val));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_numericBoost(
-            handle, (bsrilu02Info_t) nullptr, 1, dboost_tol, dboost_val),
-        "Error: info is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_numericBoost(handle, info, 1, (double*)nullptr, dboost_val),
-        "Error: boost_tol is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_numericBoost(handle, info, 1, dboost_tol, (T*)nullptr),
-        "Error: boost_val is nullptr");
-
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02_analysis(handle,
-                                                                        dirA,
-                                                                        mb,
-                                                                        nnzb,
-                                                                        descr,
-                                                                        dval,
-                                                                        (int*)nullptr,
-                                                                        dcol,
-                                                                        block_dim,
-                                                                        info,
-                                                                        policy,
-                                                                        dbuffer),
-                                            "Error: dptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02_analysis(handle,
-                                                                        dirA,
-                                                                        mb,
-                                                                        nnzb,
-                                                                        descr,
-                                                                        dval,
-                                                                        dptr,
-                                                                        (int*)nullptr,
-                                                                        block_dim,
-                                                                        info,
-                                                                        policy,
-                                                                        dbuffer),
-                                            "Error: dcol is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02_analysis(handle,
-                                                                        dirA,
-                                                                        mb,
-                                                                        nnzb,
-                                                                        descr,
-                                                                        (T*)nullptr,
-                                                                        dptr,
-                                                                        dcol,
-                                                                        block_dim,
-                                                                        info,
-                                                                        policy,
-                                                                        dbuffer),
-                                            "Error: dval is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02_analysis(handle,
-                                                                        dirA,
-                                                                        mb,
-                                                                        nnzb,
-                                                                        descr,
-                                                                        dval,
-                                                                        dptr,
-                                                                        dcol,
-                                                                        block_dim,
-                                                                        info,
-                                                                        policy,
-                                                                        (void*)nullptr),
-                                            "Error: dbuffer is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_analysis(handle,
-                                    dirA,
-                                    mb,
-                                    nnzb,
-                                    (hipsparseMatDescr_t) nullptr,
-                                    dval,
-                                    dptr,
-                                    dcol,
-                                    block_dim,
-                                    info,
-                                    policy,
-                                    dbuffer),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02_analysis(handle,
-                                                                        dirA,
-                                                                        mb,
-                                                                        nnzb,
-                                                                        descr,
-                                                                        dval,
-                                                                        dptr,
-                                                                        dcol,
-                                                                        block_dim,
-                                                                        (bsrilu02Info_t) nullptr,
-                                                                        policy,
-                                                                        dbuffer),
-                                            "Error: info is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXbsrilu02_analysis((hipsparseHandle_t) nullptr,
-                                                                       dirA,
-                                                                       mb,
-                                                                       nnzb,
-                                                                       descr,
-                                                                       dval,
-                                                                       dptr,
-                                                                       dcol,
-                                                                       block_dim,
-                                                                       info,
-                                                                       policy,
-                                                                       dbuffer));
-
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02(handle,
-                                                               dirA,
-                                                               mb,
-                                                               nnzb,
-                                                               descr,
-                                                               dval,
-                                                               (int*)nullptr,
-                                                               dcol,
-                                                               block_dim,
-                                                               info,
-                                                               policy,
-                                                               dbuffer),
-                                            "Error: dptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02(handle,
-                                                               dirA,
-                                                               mb,
-                                                               nnzb,
-                                                               descr,
-                                                               dval,
-                                                               dptr,
-                                                               (int*)nullptr,
-                                                               block_dim,
-                                                               info,
-                                                               policy,
-                                                               dbuffer),
-                                            "Error: dcol is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02(handle,
-                                                               dirA,
-                                                               mb,
-                                                               nnzb,
-                                                               descr,
-                                                               (T*)nullptr,
-                                                               dptr,
-                                                               dcol,
-                                                               block_dim,
-                                                               info,
-                                                               policy,
-                                                               dbuffer),
-                                            "Error: dval is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02(handle,
-                                                               dirA,
-                                                               mb,
-                                                               nnzb,
-                                                               descr,
-                                                               dval,
-                                                               dptr,
-                                                               dcol,
-                                                               block_dim,
-                                                               info,
-                                                               policy,
-                                                               (void*)nullptr),
-                                            "Error: dbuffer is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02(handle,
-                                                               dirA,
-                                                               mb,
-                                                               nnzb,
-                                                               (hipsparseMatDescr_t) nullptr,
-                                                               dval,
-                                                               dptr,
-                                                               dcol,
-                                                               block_dim,
-                                                               info,
-                                                               policy,
-                                                               dbuffer),
-                                            "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseXbsrilu02(handle,
-                                                               dirA,
-                                                               mb,
-                                                               nnzb,
-                                                               descr,
-                                                               dval,
-                                                               dptr,
-                                                               dcol,
-                                                               block_dim,
-                                                               (bsrilu02Info_t) nullptr,
-                                                               policy,
-                                                               dbuffer),
-                                            "Error: info is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXbsrilu02((hipsparseHandle_t) nullptr,
-                                                              dirA,
-                                                              mb,
-                                                              nnzb,
-                                                              descr,
-                                                              dval,
-                                                              dptr,
-                                                              dcol,
-                                                              block_dim,
-                                                              info,
-                                                              policy,
-                                                              dbuffer));
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_zeroPivot(handle, info, (int*)nullptr), "Error: position is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXbsrilu02_zeroPivot(handle, (bsrilu02Info_t) nullptr, &position),
-        "Error: info is nullptr");
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXbsrilu02_zeroPivot((hipsparseHandle_t) nullptr, info, &position));
-#endif
-}
 
 template <typename T>
 void testing_bsrilu02(Arguments argus)
@@ -523,11 +226,7 @@ void testing_bsrilu02(Arguments argus)
 
         // Get pivot
         status_analysis_1 = hipsparseXbsrilu02_zeroPivot(handle, info, &h_analysis_pivot_1);
-        if(h_analysis_pivot_1 != -1)
-        {
-            verify_hipsparse_status_zero_pivot(status_analysis_1,
-                                               "expected HIPSPARSE_STATUS_ZERO_PIVOT");
-        }
+        CHECK_HIPSPARSE_ZERO_PIVOT(status_analysis_1, h_analysis_pivot_1);
 
         // bsrilu02 analysis - device mode
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_DEVICE));
@@ -546,11 +245,9 @@ void testing_bsrilu02(Arguments argus)
 
         // Get pivot
         status_analysis_2 = hipsparseXbsrilu02_zeroPivot(handle, info, d_analysis_pivot_2);
-        if(h_analysis_pivot_1 != -1)
-        {
-            verify_hipsparse_status_zero_pivot(status_analysis_2,
-                                               "expected HIPSPARSE_STATUS_ZERO_PIVOT");
-        }
+        CHECK_HIP_ERROR(
+            hipMemcpy(&h_analysis_pivot_2, d_analysis_pivot_2, sizeof(int), hipMemcpyDeviceToHost));
+        CHECK_HIPSPARSE_ZERO_PIVOT(status_analysis_2, h_analysis_pivot_2);
 
         // bsrilu02 solve - host mode
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
@@ -571,11 +268,7 @@ void testing_bsrilu02(Arguments argus)
 
         // Get pivot
         status_solve_1 = hipsparseXbsrilu02_zeroPivot(handle, info, &h_solve_pivot_1);
-        if(h_solve_pivot_1 != -1)
-        {
-            verify_hipsparse_status_zero_pivot(status_solve_1,
-                                               "expected HIPSPARSE_STATUS_ZERO_PIVOT");
-        }
+        CHECK_HIPSPARSE_ZERO_PIVOT(status_solve_1, h_solve_pivot_1);
 
         // bsrilu02 solve - device mode
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_DEVICE));
@@ -596,11 +289,9 @@ void testing_bsrilu02(Arguments argus)
 
         // Get pivot
         status_solve_2 = hipsparseXbsrilu02_zeroPivot(handle, info, d_solve_pivot_2);
-        if(h_solve_pivot_1 != -1)
-        {
-            verify_hipsparse_status_zero_pivot(status_solve_2,
-                                               "expected HIPSPARSE_STATUS_ZERO_PIVOT");
-        }
+        CHECK_HIP_ERROR(
+            hipMemcpy(&h_solve_pivot_2, d_solve_pivot_2, sizeof(int), hipMemcpyDeviceToHost));
+        CHECK_HIPSPARSE_ZERO_PIVOT(status_solve_2, h_solve_pivot_2);
 
         // Copy output from device to CPU
         std::vector<T> result_1(block_dim * block_dim * nnzb);
@@ -614,11 +305,6 @@ void testing_bsrilu02(Arguments argus)
                                   dbsr_val_2,
                                   sizeof(T) * block_dim * block_dim * nnzb,
                                   hipMemcpyDeviceToHost));
-
-        CHECK_HIP_ERROR(
-            hipMemcpy(&h_analysis_pivot_2, d_analysis_pivot_2, sizeof(int), hipMemcpyDeviceToHost));
-        CHECK_HIP_ERROR(
-            hipMemcpy(&h_solve_pivot_2, d_solve_pivot_2, sizeof(int), hipMemcpyDeviceToHost));
 
         // Host bsrilu02
         int numerical_pivot;

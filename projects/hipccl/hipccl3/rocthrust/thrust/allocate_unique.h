@@ -16,12 +16,13 @@
 #endif // no system header
 #include <thrust/detail/allocator/allocator_traits.h>
 #include <thrust/detail/memory_algorithms.h>
-#include <thrust/detail/memory_wrapper.h>
 #include <thrust/detail/raw_pointer_cast.h>
 #include <thrust/detail/type_deduction.h>
-#include <thrust/detail/type_traits.h> // for internal::remove_cvref_t
 
-#include _THRUST_STD_INCLUDE(utility)
+#include _THRUST_STD_INCLUDE(__host_stdlib/memory)
+#include _THRUST_STD_INCLUDE(__type_traits/remove_cvref.h)
+#include _THRUST_STD_INCLUDE(__utility/move.h)
+#include _THRUST_STD_INCLUDE(__utility/swap.h)
 
 THRUST_NAMESPACE_BEGIN
 
@@ -47,7 +48,7 @@ struct allocator_delete final
   {}
   template <typename U, typename UAllocator>
   allocator_delete(allocator_delete<U, UAllocator>&& other) noexcept
-      : alloc_(std::move(other.get_allocator()))
+      : alloc_(_THRUST_STD::move(other.get_allocator()))
   {}
 
   template <typename U, typename UAllocator>
@@ -59,13 +60,13 @@ struct allocator_delete final
   template <typename U, typename UAllocator>
   allocator_delete& operator=(allocator_delete<U, UAllocator>&& other) noexcept
   {
-    alloc_ = std::move(other.get_allocator());
+    alloc_ = _THRUST_STD::move(other.get_allocator());
     return *this;
   }
 
   void operator()(pointer p)
   {
-    using traits = detail::allocator_traits<::internal::remove_cvref_t<Allocator>>;
+    using traits = detail::allocator_traits<_THRUST_STD::remove_cvref_t<Allocator>>;
     typename traits::allocator_type alloc_T(alloc_);
 
     if (nullptr != detail::pointer_traits<pointer>::get(p))
@@ -120,7 +121,7 @@ struct array_allocator_delete final
   {}
   template <typename U, typename UAllocator>
   array_allocator_delete(array_allocator_delete<U, UAllocator>&& other) noexcept
-      : alloc_(std::move(other.get_allocator()))
+      : alloc_(_THRUST_STD::move(other.get_allocator()))
       , count_(other.count_)
   {}
 
@@ -134,14 +135,14 @@ struct array_allocator_delete final
   template <typename U, typename UAllocator>
   array_allocator_delete& operator=(array_allocator_delete<U, UAllocator>&& other) noexcept
   {
-    alloc_ = std::move(other.get_allocator());
+    alloc_ = _THRUST_STD::move(other.get_allocator());
     count_ = other.count_;
     return *this;
   }
 
   void operator()(pointer p)
   {
-    using traits = detail::allocator_traits<::internal::remove_cvref_t<Allocator>>;
+    using traits = detail::allocator_traits<_THRUST_STD::remove_cvref_t<Allocator>>;
     typename traits::allocator_type alloc_T(get_allocator());
     if (nullptr != detail::pointer_traits<pointer>::get(p))
     {
@@ -200,14 +201,14 @@ THRUST_HOST_DEVICE tagged_deleter<Pointer, Lambda> make_tagged_deleter(Lambda&& 
 //! Creates a \p std::unique_ptr holding a new object of type \p T, constructed with \p args, using \p alloc as the
 //! allocator.
 template <typename T, typename Allocator, typename... Args>
-THRUST_HOST std::unique_ptr<
-  T,
-  allocator_delete<
-    T,
-    typename detail::allocator_traits<::internal::remove_cvref_t<Allocator>>::template rebind_traits<T>::allocator_type>>
+THRUST_HOST
+std::unique_ptr<T,
+                allocator_delete<T,
+                                 typename detail::allocator_traits<
+                                   _THRUST_STD::remove_cvref_t<Allocator>>::template rebind_traits<T>::allocator_type>>
 allocate_unique(Allocator const& alloc, Args&&... args)
 {
-  using traits = typename detail::allocator_traits<::internal::remove_cvref_t<Allocator>>::template rebind_traits<T>;
+  using traits = typename detail::allocator_traits<_THRUST_STD::remove_cvref_t<Allocator>>::template rebind_traits<T>;
 
   typename traits::allocator_type alloc_T(alloc);
 
@@ -219,7 +220,7 @@ allocate_unique(Allocator const& alloc, Args&&... args)
 
   traits::construct(alloc_T, thrust::raw_pointer_cast(hold.get()), THRUST_FWD(args)...);
   auto deleter = allocator_delete<T, typename traits::allocator_type>(alloc);
-  return std::unique_ptr<T, decltype(deleter)>(hold.release(), std::move(deleter));
+  return std::unique_ptr<T, decltype(deleter)>(hold.release(), _THRUST_STD::move(deleter));
 }
 
 //! Creates a \p std::unique_ptr holding storage for a new object of type \p T without constructing it, using \p alloc
@@ -229,10 +230,10 @@ THRUST_HOST std::unique_ptr<
   T,
   uninitialized_allocator_delete<
     T,
-    typename detail::allocator_traits<::internal::remove_cvref_t<Allocator>>::template rebind_traits<T>::allocator_type>>
+    typename detail::allocator_traits<_THRUST_STD::remove_cvref_t<Allocator>>::template rebind_traits<T>::allocator_type>>
 uninitialized_allocate_unique(Allocator const& alloc)
 {
-  using traits = typename detail::allocator_traits<::internal::remove_cvref_t<Allocator>>::template rebind_traits<T>;
+  using traits = typename detail::allocator_traits<_THRUST_STD::remove_cvref_t<Allocator>>::template rebind_traits<T>;
 
   typename traits::allocator_type alloc_T(alloc);
 
@@ -243,7 +244,7 @@ uninitialized_allocate_unique(Allocator const& alloc)
   auto hold         = hold_t(traits::allocate(alloc_T, 1), hold_deleter);
 
   auto deleter = uninitialized_allocator_delete<T, typename traits::allocator_type>(alloc_T);
-  return std::unique_ptr<T, decltype(deleter)>(hold.release(), std::move(deleter));
+  return std::unique_ptr<T, decltype(deleter)>(hold.release(), _THRUST_STD::move(deleter));
 }
 
 //! Creates a \p std::unique_ptr holding an array of objects of type \p T, each one constructed with \p args, using \p
@@ -256,7 +257,7 @@ THRUST_HOST std::unique_ptr<
                            Allocator>::type>::type>::template rebind_traits<T>::allocator_type>>
 allocate_unique_n(Allocator const& alloc, Size n, Args&&... args)
 {
-  using traits = typename detail::allocator_traits<::internal::remove_cvref_t<Allocator>>::template rebind_traits<T>;
+  using traits = typename detail::allocator_traits<_THRUST_STD::remove_cvref_t<Allocator>>::template rebind_traits<T>;
 
   typename traits::allocator_type alloc_T(alloc);
 
@@ -268,7 +269,7 @@ allocate_unique_n(Allocator const& alloc, Size n, Args&&... args)
 
   uninitialized_construct_n_with_allocator(alloc_T, hold.get(), n, THRUST_FWD(args)...);
   auto deleter = array_allocator_delete<T, typename traits::allocator_type>(alloc_T, n);
-  return std::unique_ptr<T[], decltype(deleter)>(hold.release(), std::move(deleter));
+  return std::unique_ptr<T[], decltype(deleter)>(hold.release(), _THRUST_STD::move(deleter));
 }
 
 //! Creates a \p std::unique_ptr holding storage for an array of objects of type \p T without constructing them, using
@@ -278,10 +279,10 @@ THRUST_HOST std::unique_ptr<
   T[],
   uninitialized_array_allocator_delete<
     T,
-    typename detail::allocator_traits<::internal::remove_cvref_t<Allocator>>::template rebind_traits<T>::allocator_type>>
+    typename detail::allocator_traits<_THRUST_STD::remove_cvref_t<Allocator>>::template rebind_traits<T>::allocator_type>>
 uninitialized_allocate_unique_n(Allocator const& alloc, Size n)
 {
-  using traits = typename detail::allocator_traits<::internal::remove_cvref_t<Allocator>>::template rebind_traits<T>;
+  using traits = typename detail::allocator_traits<_THRUST_STD::remove_cvref_t<Allocator>>::template rebind_traits<T>;
 
   typename traits::allocator_type alloc_T(alloc);
 
@@ -292,7 +293,7 @@ uninitialized_allocate_unique_n(Allocator const& alloc, Size n)
   auto hold         = hold_t(traits::allocate(alloc_T, n), hold_deleter);
 
   auto deleter = uninitialized_array_allocator_delete<T, typename traits::allocator_type>(alloc_T, n);
-  return std::unique_ptr<T[], decltype(deleter)>(hold.release(), std::move(deleter));
+  return std::unique_ptr<T[], decltype(deleter)>(hold.release(), _THRUST_STD::move(deleter));
 }
 
 ///////////////////////////////////////////////////////////////////////////////

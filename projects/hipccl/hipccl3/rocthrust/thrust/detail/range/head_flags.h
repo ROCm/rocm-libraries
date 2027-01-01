@@ -35,9 +35,8 @@
 THRUST_NAMESPACE_BEGIN
 namespace detail
 {
-
 template <typename RandomAccessIterator,
-          typename BinaryPredicate = equal_to<it_value_t<RandomAccessIterator>>,
+          typename BinaryPredicate = _THRUST_STD::equal_to<it_value_t<RandomAccessIterator>>,
           typename ValueType       = bool,
           typename IndexType       = it_difference_t<RandomAccessIterator>>
 class head_flags
@@ -93,7 +92,7 @@ public:
     return *(begin() + i);
   }
 
-  THRUST_SYNTHESIZE_SEQUENCE_ACCESS(head_flags, iterator);
+  THRUST_SYNTHESIZE_SEQUENCE_ACCESS(head_flags, iterator)
 
 private:
   iterator m_begin;
@@ -113,6 +112,5 @@ make_head_flags(RandomAccessIterator first, RandomAccessIterator last)
 {
   return head_flags<RandomAccessIterator>(first, last);
 }
-
 } // namespace detail
 THRUST_NAMESPACE_END

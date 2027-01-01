@@ -22,29 +22,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#include <ffts/ffts.h>
-
-#include <atomic>
 #include <complex>
+#include <vector>
 
 #include "host_tensor_executors.hpp"
-
-inline bool is_pow2(Rpp64s n) {
-    return (n & (n - 1)) == 0;
-}
-inline bool can_use_real_impl(Rpp64s n) {
-    return is_pow2(n);
-}
-inline Rpp64s size_in_buf(Rpp64s n) {
-    return can_use_real_impl(n) ? n : 2 * n;
-}
-inline Rpp64s size_out_buf(Rpp64s n) {
-    return can_use_real_impl(n) ? n + 2 : 2 * n;
-}
+#include "rpp_cpu_fft.hpp"
 
 // Compute hanning window
 inline void hann_window(Rpp32f* output, Rpp32s windowSize) {
-    Rpp64f a = (2.0 * M_PI) / windowSize;
+    Rpp64f a = RPP_2PI / windowSize;
     for (Rpp32s t = 0; t < windowSize; t++) {
         Rpp64f phase = a * (t + 0.5);
         output[t] = (0.5 * (1.0 - std::cos(phase)));
@@ -84,13 +70,18 @@ RppStatus spectrogram_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f
     const Rpp32s numBins = nfft / 2 + 1;
     const Rpp32u hStride = dstDescPtr->strides.hStride;
     const Rpp32s alignedWindowLength = windowLength & ~7;
+    // Where the window sits inside the (possibly longer) transform. Loop invariant, and the
+    // windowing loop below applies it so the samples land straight in their transform slot.
+    const Rpp32s inWindowStart = windowLength < nfft ? (nfft - windowLength) / 2 : 0;
     const Rpp32s maxNumWindows = (vertical) ? dstDescPtr->w : dstDescPtr->h;
     const Rpp32u windowOutputStride = maxNumWindows * nfft;
-    if (windowOutputStride > 99532800) return RPP_ERROR_OUT_OF_BOUND_SCRATCH_MEMORY_SIZE;
+    if (windowOutputStride > RPP_HOST_SCRATCH_ELEMENTS_PER_SAMPLE)
+        return RPP_ERROR_OUT_OF_BOUND_SCRATCH_MEMORY_SIZE;
 
-    bool useRealImpl = can_use_real_impl(nfft);
-    const auto fftInSize = size_in_buf(nfft);
-    const auto fftOutSize = size_out_buf(nfft);
+    // One read-only plan is shared across OpenMP threads (nfft is constant across the batch).
+    RppCpuFftPlan fftPlan;
+    rpp_cpu_fft_plan_init(fftPlan, nfft);
+    const Rpp32s fftScratchLen = fftPlan.isPow2 ? ((nfft / 2) > 0 ? nfft / 2 : 1) : fftPlan.m;
 
     Rpp32f* windowFn = static_cast<Rpp32f*>(calloc(windowLength, sizeof(Rpp32f)));
     Rpp32f* scratchMem = handle.GetInitHandle()->mem.mcpu.scratchBufferHost;
@@ -101,7 +92,6 @@ RppStatus spectrogram_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f
     else
         memcpy(windowFn, windowFunction, windowLength * sizeof(Rpp32f));
     // Get windows output
-    std::atomic<RppStatus> fftPlanStatus{RPP_SUCCESS};
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
 #pragma omp parallel for
@@ -114,7 +104,7 @@ RppStatus spectrogram_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f
         std::fill_n(windowOutput, numWindows * nfft, 0);
         for (Rpp32s w = 0; w < numWindows; w++) {
             Rpp32s windowStart = w * windowStep - windowCenterOffset;
-            Rpp32f* windowOutputTemp = windowOutput + (w * nfft);
+            Rpp32f* windowOutputTemp = windowOutput + (w * nfft) + inWindowStart;
             // Pad when either windowStart less than zero or length greater than input srclength
             if (windowStart < 0 || (windowStart + windowLength) > bufferLength) {
                 for (Rpp32s t = 0; t < windowLength; t++) {
@@ -149,73 +139,84 @@ RppStatus spectrogram_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f
         }
 
         // Generate FFT output
-        ffts_plan_t* p;
-        if (useRealImpl)
-            p = ffts_init_1d_real(nfft, FFTS_FORWARD);
-        else
-            p = ffts_init_1d(nfft, FFTS_FORWARD);
+        // Per-thread scratch/output buffers (the plan itself is read-only and shared).
+        std::vector<RppFftComplex> fftScratch(fftScratchLen);
+        std::vector<RppFftComplex> fftBins(numBins);
+        // Four windows are transformed together, bin k of lane l landing at [k * 4 + l].
+        const Rpp32s simdScratchLen = fftPlan.isPow2 ? fftScratchLen * 4 : 0;
+        const Rpp32s simdOutLen = fftPlan.isPow2 ? numBins * 4 : 0;
+        std::vector<Rpp64f> fftSimdScratchRe(simdScratchLen), fftSimdScratchIm(simdScratchLen);
+        std::vector<Rpp64f> fftSimdOutRe(simdOutLen), fftSimdOutIm(simdOutLen);
 
-        if (!p) {
-            fftPlanStatus.store(RPP_ERROR_NOT_IMPLEMENTED, std::memory_order_relaxed);
-            continue;
-        }
-
-        // Set temporary buffers to 0
-        alignas(32) Rpp32f* fftInBuf = static_cast<Rpp32f*>(
-            _mm_malloc(fftInSize * sizeof(Rpp32f), 32));  // ffts requires 32-byte aligned memory
-        alignas(32) Rpp32f* fftOutBuf = static_cast<Rpp32f*>(
-            _mm_malloc(fftOutSize * sizeof(Rpp32f), 32));  // ffts requires 32-byte aligned memory
-
-        for (Rpp32s w = 0; w < numWindows; w++) {
-            Rpp32f* dstPtrBinTemp = dstPtrTemp + (w * hStride);
-            Rpp32f* windowOutputTemp = windowOutput + (w * nfft);
-            for (int k = 0; k < fftInSize; k++) fftInBuf[k] = 0.0f;
-
-            for (int k = 0; k < fftOutSize; k++) fftOutBuf[k] = 0.0f;
-
-            Rpp32s inWindowStart = windowLength < nfft ? (nfft - windowLength) / 2 : 0;
-            // Copy the window input to fftInBuf
-            if (useRealImpl) {
-                for (int i = 0; i < windowLength; i++)
-                    fftInBuf[inWindowStart + i] = windowOutputTemp[i];
-            } else {
-                for (int i = 0; i < windowLength; i++) {
-                    Rpp32s off = 2 * (inWindowStart + i);
-                    fftInBuf[off] = windowOutputTemp[i];
-                    fftInBuf[off + 1] = 0.0f;
+        Rpp32s w = 0;
+        if (fftPlan.isPow2) {
+            const Rpp32s alignedNumWindows = numWindows & ~3;
+            for (; w < alignedNumWindows; w += 4) {
+                const Rpp32f* fftIn[4];
+                for (Rpp32s l = 0; l < 4; l++) fftIn[l] = windowOutput + ((w + l) * nfft);
+                rpp_simd_fft_forward_real(fftPlan, fftIn, nfft, fftSimdOutRe.data(),
+                                          fftSimdOutIm.data(), fftSimdScratchRe.data(),
+                                          fftSimdScratchIm.data());
+                // Bins are double; the magnitude is formed in double and narrowed once on store.
+                for (Rpp32s l = 0; l < 4; l++) {
+                    const Rpp64f* binRe = fftSimdOutRe.data() + l;
+                    const Rpp64f* binIm = fftSimdOutIm.data() + l;
+                    if (vertical) {
+                        Rpp32s outIdx = w + l;
+                        if (power == 1)
+                            for (int i = 0; i < numBins; i++, outIdx += hStride)
+                                dstPtrTemp[outIdx] = static_cast<Rpp32f>(
+                                    std::abs(RppFftComplex(binRe[i * 4], binIm[i * 4])));
+                        else
+                            for (int i = 0; i < numBins; i++, outIdx += hStride)
+                                dstPtrTemp[outIdx] = static_cast<Rpp32f>(
+                                    binRe[i * 4] * binRe[i * 4] + binIm[i * 4] * binIm[i * 4]);
+                    } else {
+                        Rpp32f* dstPtrBinTemp = dstPtrTemp + ((w + l) * hStride);
+                        if (power == 1)
+                            for (int i = 0; i < numBins; i++)
+                                *dstPtrBinTemp++ = static_cast<Rpp32f>(
+                                    std::abs(RppFftComplex(binRe[i * 4], binIm[i * 4])));
+                        else
+                            for (int i = 0; i < numBins; i++)
+                                *dstPtrBinTemp++ = static_cast<Rpp32f>(binRe[i * 4] * binRe[i * 4] +
+                                                                       binIm[i * 4] * binIm[i * 4]);
+                    }
                 }
             }
+        }
 
-            ffts_execute(p, fftInBuf, fftOutBuf);
-            auto* complexFft = reinterpret_cast<std::complex<Rpp32f>*>(fftOutBuf);
+        // Any leftover windows, and every window when nfft is not a power of two.
+        for (; w < numWindows; w++) {
+            Rpp32f* dstPtrBinTemp = dstPtrTemp + (w * hStride);
+            rpp_cpu_fft_forward_real(fftPlan, windowOutput + (w * nfft), nfft, fftBins.data(),
+                                     fftScratch.data());
+            // Bins are double; the magnitude is formed in double and narrowed once on store.
+            const RppFftComplex* complexFft = fftBins.data();
             Rpp32s outIdx = w;
             if (vertical) {
                 if (power == 1) {
                     for (int i = 0; i < numBins; i++, outIdx += hStride)
-                        dstPtrTemp[outIdx] = std::abs(complexFft[i]);
+                        dstPtrTemp[outIdx] = static_cast<Rpp32f>(std::abs(complexFft[i]));
                 } else {
                     for (int i = 0; i < numBins; i++, outIdx += hStride)
-                        dstPtrTemp[outIdx] =
+                        dstPtrTemp[outIdx] = static_cast<Rpp32f>(
                             complexFft[i].real() * complexFft[i].real() +
-                            complexFft[i].imag() * complexFft[i].imag();  // Magnitude computation
+                            complexFft[i].imag() * complexFft[i].imag());  // Magnitude computation
                 }
             } else {
                 if (power == 1) {
-                    for (int i = 0; i < numBins; i++) *dstPtrBinTemp++ = std::abs(complexFft[i]);
+                    for (int i = 0; i < numBins; i++)
+                        *dstPtrBinTemp++ = static_cast<Rpp32f>(std::abs(complexFft[i]));
                 } else {
                     for (int i = 0; i < numBins; i++)
-                        *dstPtrBinTemp++ =
+                        *dstPtrBinTemp++ = static_cast<Rpp32f>(
                             complexFft[i].real() * complexFft[i].real() +
-                            complexFft[i].imag() * complexFft[i].imag();  // Magnitude computation
+                            complexFft[i].imag() * complexFft[i].imag());  // Magnitude computation
                 }
             }
         }
-        ffts_free(p);
-        _mm_free(fftInBuf);
-        _mm_free(fftOutBuf);
     }
     if (windowFn) free(windowFn);
-    RppStatus st = fftPlanStatus.load();
-    if (st != RPP_SUCCESS) return st;
     return RPP_SUCCESS;
 }

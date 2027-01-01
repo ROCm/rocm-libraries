@@ -1,51 +1,87 @@
 ---
 name: add-logical-ir-instruction
 description: >-
-  Guide for adding a new instruction to the stinkytofu logical IR path,
-  covering adaptor, IR definition, arch mapping, and testing.
+  Guide for adding a new instruction to the stinkytofu logical IR path, covering
+  the IR definition, arch mapping, the rocisa->logical bridge, composite
+  (expanded) instructions, and testing.
 ---
 
 # Adding a New Instruction to the Logical IR Path
 
-This guide explains how to fully integrate a new instruction into the stinkytofu logical IR path (the "left path" in the architecture diagram). Use this when:
+This guide explains how to fully integrate a new instruction into the stinkytofu logical IR path. Use this when:
 
 - A new ISA introduces a hardware instruction that needs logical IR representation
-- An existing rocisa instruction has not yet been bridged by the stinkytofu adaptor
+- An existing rocisa instruction has no matching logical opcode yet, so the rocisa->logical bridge throws `no logical opcode for rocisa::XXX`
 
 ## Architecture Overview
 
+KernelWriter builds **rocisa** instructions (imported through the `tensilelite/ir.py` facade).
+`toStinkyTofuModule` — compiled into `_rocisa` — walks that rocisa tree and converts each
+instruction into a `LogicalInstruction` in C++ (the **rocisa->logical bridge**,
+`createLogicalFromRocisa` in `ToStinkyTofuUtils.cpp`), then the logical module is lowered to asm
+IR. The whole bridge is C++ inside `_rocisa`; there is **no Python adaptor layer**.
+
+> **`LowerViaLogicalIR` is load-bearing.** `toStinkyTofuModule` only takes the logical path
+> (`lowerRocisaModuleViaLogical` -> `createLogicalFromRocisa` -> the logical lowering pipeline)
+> when `ModuleOptions::LowerViaLogicalIR` is **true**. This option is **off by default** in a bare
+> `ModuleOptions{}`; in production it is flipped by the global `StinkyTofuLowerViaLogicalIR`
+> switch (gfx1250). When it is false, `toStinkyTofuModule` runs the **native** path
+> (`createStinkyInstructionsFromRocisa`, rocisa -> asm directly) which has **no logical handling**
+> at all — feeding it an unexpanded composite crashes with SIGSEGV. Any end-to-end test that
+> exercises the logical path **must** pass `options={"LowerViaLogicalIR": True}`.
+
+### Two instruction categories
+
+- **Normal** instruction — has a 1:1 hardware mnemonic on the target arch. Needs the arch mapping
+  (Step 3). Lowered directly by `ToStinkyAsmPass`.
+- **Composite** instruction — expands into *several* instructions and has **no hardware mnemonic
+  of its own**. It is **always expanded** by `CompositeInstructionLoweringPass` before asm
+  lowering, so it **skips Step 3** entirely and must **not** go into `SKIP_LOWERING`. See the
+  dedicated "Composite instructions" section below. The 8+ existing composites (SAddU64,
+  VAddNCU64, VMovB64, VLShiftLeftOrB32, VAddPKF32, VMulPKF32, VAddLShiftLeftU32,
+  VLShiftLeftAddU32, VReadfirstlaneB32Crosslane) are the template to copy.
+
 ```mermaid
 flowchart TD
-    KW["Tensile KernelWriter\nrocisa API calls"]
-    AD["rocisa_stinkytofu_adaptor\n instruction.py\n(Step 4)"]
-    PB["stinkytofu Python binding\nPythonBindings_generated.inc\n(auto-generated)"]
+    KW["Tensile KernelWriter\nrocisa API calls\n(imported via tensilelite/ir.py facade)"]
+    TT["toStinkyTofuModule(LowerViaLogicalIR)\nrocisa -> logical -> asm\n(compiled into _rocisa)"]
+    BR["rocisa -> logical bridge\nToStinkyTofuUtils.cpp:\nlogicalOpcodeFor / fillLogicalOperands\n(Step 4)"]
     LI["LogicalInstruction\nopcode enum + factory\n(Step 1 defines, Step 2 generates)"]
-    AM["Arch mapping\nGfx125xRocisaMaps.hpp\nGfx1250Instructions.def\n(Step 3)"]
+    CP["CompositeInstructionLoweringPass\nexpands composites\n(Steps C1/C2)"]
+    AM["Arch mapping\nGfx125xRocisaMaps.hpp\nGfx1250Instructions.def\n(Step 3, normal only)"]
     TA["ToStinkyAsmPass\n(Step 5, optional)"]
     ASM["StinkyInstruction\nhw mnemonic + operands"]
     TEST["Unit test\nLogicalToAsmMultiArchTest\n(Step 6)"]
 
-    KW -->|"ROCISA_BACKEND=stinkytofu"| AD
-    AD -->|"to_stinky_logical()"| PB
-    PB --> LI
-    LI --> TA
+    KW --> TT
+    TT --> BR
+    BR --> LI
+    LI --> CP
+    CP --> TA
     AM --> TA
     TA --> ASM
     LI -.-> TEST
 ```
 
+> **Direct logical build (future):** `tensilelite/ir.py` is the import facade through which
+> KernelWriter will eventually build logical instructions directly (via the Step 2 Python
+> binding) instead of rocisa. Until that migration flips for an instruction, the rocisa->logical
+> bridge (Step 4) is the live path.
+
 ## Files at a Glance
 
-| Step | File | Action |
-|------|------|--------|
-| 1 | `stinkytofu/src/ir/logical/LogicalInstructionDefs.inc` | Add IRInstDef entry |
-| 2 | (build-time auto-generated, no manual edit) | Verify build succeeds |
-| 3a | `stinkytofu/hardware/src/gfx/common/Gfx125xRocisaMaps.hpp` | Add logical-to-mnemonic mapping |
-| 3b | `stinkytofu/hardware/src/gfx/Gfx1250/Gfx1250Instructions.def` | Add `.logical` reverse mapping |
-| 3b' | `stinkytofu/hardware/src/gfx/Gfx1250v0/Gfx1250v0Instructions.def` | Same as 3b (if this arch variant also supports it) |
-| 4 | `rocisa_stinkytofu_adaptor/rocisa_stinkytofu_adaptor/instruction.py` | Add Python shim class |
-| 5 | `stinkytofu/src/transforms/logical/ToStinkyAsmPass.cpp` | (Optional) Special lowering logic |
-| 6 | `stinkytofu/tests/unit/logical/LogicalToAsmMultiArchTest.cpp` | Add test case |
+| Step | File | Action | Normal | Composite |
+|------|------|--------|:---:|:---:|
+| 1 | `stinkytofu/src/ir/logical/LogicalInstructionDefs.inc` | Add IRInstDef entry (**append at end** — see note) | ✅ | ✅ |
+| 2 | (build-time auto-generated, no manual edit) | Verify build succeeds | ✅ | ✅ |
+| 3a | `stinkytofu/hardware/src/gfx/common/Gfx125xRocisaMaps.hpp` | Add logical-to-mnemonic mapping | ✅ | ⛔ skip |
+| 3b | `stinkytofu/hardware/src/gfx/Gfx1250/Gfx1250Instructions.def` | Add `.logical` reverse mapping | ✅ | ⛔ skip |
+| 3b' | `stinkytofu/hardware/src/gfx/Gfx1250v0/Gfx1250v0Instructions.def` | Same as 3b (if this arch variant also supports it) | ✅ | ⛔ skip |
+| 4 | `stinkytofu/src/conversion/rocisa/ToStinkyTofuUtils.cpp` | Bridge rocisa->logical: usually automatic by name; add a `logicalOpcodeFor` case / operand handling only if needed | ✅ | ✅ |
+| C1 | `stinkytofu/tools/tablegen/GenLogicalIR.cpp` | **Composite only**: add `case logical::XXX:` to the `isComposite()` switch | — | ✅ |
+| C2 | `stinkytofu/src/transforms/logical/CompositeInstructionLoweringPass.cpp` | **Composite only**: add an `expandInstruction` branch that emits the lowered sequence | — | ✅ |
+| 5 | `stinkytofu/src/transforms/logical/ToStinkyAsmPass.cpp` | (Optional) Special asm lowering for a *normal* opcode | ○ | — |
+| 6 | `stinkytofu/tests/unit/logical/LogicalToAsmMultiArchTest.cpp` | Add `createInstruction` case; add to `SKIP_LOWERING` only for a normal opcode with no arch mapping | ✅ | ✅ (no SKIP) |
 
 ---
 
@@ -65,7 +101,16 @@ Add a new `IRInstDef` entry. The nine fields in order are:
 7. supportsSDWA — Whether it supports SDWA modifiers (bool)
 8. hasDS        — Whether it has DS (LDS) modifiers (bool)
 9. flags        — Instruction flags, joined with "|"
+(10. numRequiredSrcs — OPTIONAL: number of *required* srcs; the rest become optional
+     pointer args. Omit it when all srcs are required.)
 ```
+
+> **Append at the END of the file — never insert mid-list.** The opcode enum
+> (`LogicalOpcodes_generated.inc`) is generated in `.inc` order, so a mid-list insertion
+> **renumbers every later opcode**. Under an incremental build where only part of the tree is
+> recompiled, stale object files then disagree on enum values and you get silent memory
+> corruption / SIGSEGV. Appending keeps all existing values stable. (If you ever must reorder,
+> do a clean rebuild of stinkytofu + anything that links it, e.g. rocisa.)
 
 ### Example: Ternary vector ALU instruction
 
@@ -114,7 +159,7 @@ Add a new `IRInstDef` entry. The nine fields in order are:
 
 ### Important: numSrcs Must Be Correct
 
-`numSrcs` determines how many source operand parameters the tablegen-generated factory function accepts. If set incorrectly, the adaptor will pass the wrong number of arguments and cause a runtime error.
+`numSrcs` determines how many source operand parameters the tablegen-generated factory function accepts, and how many sources the rocisa->logical bridge copies. If set incorrectly, operands are dropped or the factory is called with the wrong number of arguments and fails at runtime.
 
 ---
 
@@ -124,7 +169,7 @@ When building stinkytofu, `tools/tablegen/GenLogicalIR.cpp` reads `LogicalInstru
 
 1. **`LogicalOpcodes_generated.inc`** — enum values (e.g. `VAdd3U32 = 10`)
 2. **`LogicalInstructions_generated.hpp`** — C++ factory functions
-3. **`PythonBindings_generated.inc`** — nanobind Python bindings
+3. **`PythonBindings_generated.inc`** — nanobind Python bindings (used by the direct-build path and tests)
 
 The factory function signature is derived automatically from the `.inc` fields:
 
@@ -157,6 +202,10 @@ stinkytofu.VAdd3U32(dest, src0, src1, src2, dpp=None, sdwa=None, comment="")
 ---
 
 ## Step 3: Architecture Mapping
+
+> **Composite instructions skip this entire step.** A composite has no hardware mnemonic of its
+> own — it is expanded into other (already-mapped) instructions by
+> `CompositeInstructionLoweringPass`. Go to the "Composite instructions" section instead.
 
 You need to tell stinkytofu which hardware mnemonic this logical opcode maps to on a specific architecture. This requires two places:
 
@@ -194,77 +243,46 @@ At build time, `GenLogicalToAsmMapping.cpp` reads all `.def` files to generate `
 
 ---
 
-## Step 4: Python Adaptor
+## Step 4: Bridge rocisa → Logical IR (C++)
 
-**File**: `rocisa_stinkytofu_adaptor/rocisa_stinkytofu_adaptor/instruction.py`
+**File**: `stinkytofu/src/conversion/rocisa/ToStinkyTofuUtils.cpp`
 
-Create a Python shim class so that KernelWriter's rocisa API calls are converted to logical IR.
+KernelWriter builds rocisa instructions; `toStinkyTofuModule` walks that tree and converts each
+rocisa instruction into a `LogicalInstruction` via `createLogicalFromRocisa`. This bridge is
+entirely in C++.
 
-### Choosing the Factory Function
+For most instructions, **nothing to do**. `logicalOpcodeFor()` falls through to
+`logical::parseOpcode(className)`, which matches the rocisa class name to the logical opcode of
+the same name. So if your rocisa class is `VAdd3U32` and you defined logical opcode `VAdd3U32` in
+Step 1, it bridges automatically.
 
-Select the appropriate `_make_*_class` factory based on instruction type:
+Add a special case in `logicalOpcodeFor()` **only** when:
+- **Name differs** between rocisa class and logical opcode (e.g. rocisa `SSchedulingFence` -> logical `SchedulingFence`), or
+- **Family dispatch by C++ type** (e.g. `MFMAInstruction` / `SMFMAInstruction` / `MXMFMAInstruction`, or the `SWaitCnt` family).
 
-| Instruction Type | Factory Function | Operand Shape |
-|-----------------|-----------------|---------------|
-| Binary ALU (dst, src0, src1) | `_make_scalar_alu_class` | dst, src0, src1 |
-| Unary ALU (dst, src) | `_make_scalar_unary_class` | dst, src |
-| Ternary ALU (dst, src0, src1, src2) | `_make_ternary_class` | dst, src0, src1, src2 |
-| Zero-source (dst only) | `_make_zero_src_class` | dst |
-| Zero-operand | `_make_no_operand_class` | (none) |
-| Immediate, no dest | `_make_imm_no_dest_class` | imm |
-| Scalar shift | `_make_scalar_shift_class` | dst, value, shift |
-| Vector shift | `_make_vector_shift_class` | dst, shift, value |
-| Scalar compare (no dst) | `_make_scalar_cmp_class` | src0, src1 |
-| Vector compare | `_make_vcmp_class` | dst, src0, src1 |
-| Branch | `_make_branch_class` | labelName |
-| Register jump | `_make_reg_jump_class` | src (or dst, src) |
-| Scale CVT | `_make_cvt_scale_class` | dst, src, scale |
-| SR scale CVT | `_make_cvt_scale_sr_class` | dst, src0, src1, scale |
-| Buffer load | `_make_buffer_load_class` | dst, vaddr, saddr, soffset, mubuf |
-| Buffer store | `_make_buffer_store_class` | src, vaddr, saddr, soffset, mubuf |
-| Flat load | `_make_flat_load_class` | dst, vaddr |
-| Flat store | `_make_flat_store_class` | src, vaddr |
-| Global load | `_make_global_load_class` | dst, vaddr, saddr |
-| Global store | `_make_global_store_class` | src, vaddr, saddr |
-| DS load | `_make_ds_load_class` | dst, addr (+ ds.offset) |
-| DS store | `_make_ds_store_class` | addr, src (+ ds.offset) |
-| DS store2 | `_make_ds_store2_class` | addr, src0, src1 |
-| DS load2 | `_make_ds_load2_class` | dst, src (src passed twice) |
-
-### Example: Adding a Ternary ALU Instruction
-
-```python
-# logicalIR: VAdd3U32
-VAdd3U32 = _make_ternary_class("VAdd3U32", "v_add3_u32", InstType.INST_U32)
+```cpp
+// in logicalOpcodeFor(const rocisa::Instruction& inst, const std::string& className)
+if (dynamic_cast<const rocisa::SSchedulingFence*>(&inst)) {
+    return logical::SchedulingFence;
+}
+// ...
+return logical::parseOpcode(className.c_str());   // default: match by name
 ```
 
-Three arguments:
-- **class_name** — Must exactly match the className in `LogicalInstructionDefs.inc`
-- **mnemonic** — Original ISA mnemonic (used by `setInst()`, still needed for the native rocisa path)
-- **inst_type** — rocisa's `InstType` enum
-
-The factory-generated `to_stinky_logical()` method will:
-1. Convert `self.dst` and `self.srcs[]` to `StinkyRegister` objects
-2. Call `stinkytofu.VAdd3U32(dst, src0, src1, src2, comment=...)`
-3. Propagate VOP3P modifiers (op_sel, op_sel_hi, byte_sel) if present
-
-### Example: Adding a DS Load Instruction
-
-```python
-DSLoadB64 = _make_ds_load_class("DSLoadB64", "ds_load_b64")
-```
-
-The DS factory's `to_stinky_logical()` additionally calls `inst.set_ds(offset=self.ds.offset)`.
-
-### Special Case: MFMA Family
-
-MFMA, SMFMA, and MXMFMA are too complex for factory generation (they require deriving type_str, accType, matrix dimensions, etc.) and are implemented as full hand-written class definitions. If the new instruction is an MFMA variant, refer to the `MFMAInstruction` class's `to_stinky_logical()` implementation.
+Operands and modifiers are copied automatically by `fillLogicalOperands()` (dst / srcs) and
+`applyLogicalPayload()` (VOP3P / SDWA / DPP / True16 / DS / FLAT / MUBUF / SMEM / memtoken,
+dispatched by rocisa type). Add a branch there only if the instruction carries an unusual modifier
+not already handled by its category.
 
 ---
 
-## Step 5: Special Lowering (Optional)
+## Step 5: Special Lowering (Optional, normal opcodes)
 
 **File**: `stinkytofu/src/transforms/logical/ToStinkyAsmPass.cpp`
+
+The logical lowering pipeline lives in `LowerLogicalModulePipeline.cpp` and runs, in order:
+`LogicalPeepholePass` (filtered) -> `createCompositeInstructionLoweringPass()` -> `createToStinkyAsmPass()`.
+Composites are gone by the time `ToStinkyAsmPass` runs, so this step is for **normal** opcodes only.
 
 Most instruction lowering (logical -> asm IR) follows the generic path: look up the arch mapping for the mnemonic, copy operands and modifiers. However, the following cases require special handling:
 
@@ -278,6 +296,54 @@ Most instruction lowering (logical -> asm IR) follows the generic path: look up 
 ### When Special Handling Is NOT Needed
 
 Most ALU, compare, and branch instructions only need to exist in the arch mapping table. The generic path in `ToStinkyAsmPass` handles them automatically.
+
+---
+
+## Composite Instructions (special category)
+
+A **composite** opcode expands into several concrete instructions and has **no hardware mnemonic
+of its own**. Examples already in-tree: `SAddU64`, `VAddNCU64`, `VMovB64`, `VLShiftLeftOrB32`,
+`VAddPKF32`, `VMulPKF32`, `VAddLShiftLeftU32`, `VLShiftLeftAddU32`, `VReadfirstlaneB32Crosslane`.
+
+Note that composites are **dual-wired**: the rocisa side has its own `CompositeInstruction`
+subclass (with `getInstructions()`/`setupInstructions()`), and the logical side has the hooks
+below. The two engines are independent — the rocisa engine runs on the native rocisa->asm path,
+the logical engine runs on the `LowerViaLogicalIR` path.
+
+Instead of Steps 3 and 5, a composite needs these two logical-side hooks:
+
+### C1. Mark it composite — `GenLogicalIR.cpp`
+
+Add a `case` to the `isComposite()` switch generator (around the existing composite cases):
+
+```cpp
+out << "        case logical::VReadfirstlaneB32Crosslane:\n";
+```
+
+### C2. Expand it — `CompositeInstructionLoweringPass.cpp`
+
+Add an `expandInstruction` branch that pushes the lowered sequence. It receives the logical
+instruction (operands already filled by the bridge) and returns the expansion:
+
+```cpp
+else if (irInst->getOpcode() == logical::VReadfirstlaneB32Crosslane) {
+    const auto& dst  = irInst->dests[0];
+    const auto& src0 = irInst->srcs[0];
+    result.push_back(VReadfirstlaneB32(dst, src0, irInst->comment));
+}
+```
+
+The emitted instructions must be **normal** (already-mapped) opcodes, or themselves composite
+(expanded recursively). You may branch on `arch` here, but a deliberate **do-nothing seam** (just
+re-emit the single underlying instruction, as above) is a valid placeholder for a hook you want
+future contributors to find.
+
+### rocisa operand storage gotcha
+
+The bridge's `fillLogicalOperands` copies `dst`/`srcs` from the rocisa instruction's
+`getDstParams()`/`getSrcParams()`. So the rocisa `CompositeInstruction` subclass **must store its
+operands in the base `srcs`/`dst`** (pass them to the `CompositeInstruction` base constructor),
+not in private members — otherwise the logical instruction arrives with empty operands.
 
 ---
 
@@ -296,9 +362,12 @@ case logical::VAdd3U32:
 
 The number of arguments = hasDest(1) + numSrcs. Choose vgpr/sgpr based on instruction category.
 
-### 6b. Add to SKIP_LOWERING (if Step 3 was skipped)
+### 6b. SKIP_LOWERING — only for a *normal* opcode with no arch mapping
 
-If the instruction has **no arch mapping** (Step 3 was skipped — no entry in `Gfx125xRocisaMaps.hpp` or `Gfx1250Instructions.def`), you **must** add its opcode to the `SKIP_LOWERING` set inside `AllInstructionsAllArchitectures`:
+The comprehensive `AllInstructionsAllArchitectures` test tries to lower every opcode on every arch.
+Add an opcode to the `SKIP_LOWERING` set **only** when it is a **normal** opcode that has **no arch
+mapping yet** (Step 3 not done) — otherwise it hits an `UNREACHABLE` in `ToStinkyAsmPass` and
+**aborts the entire test binary** (not just fails one case):
 
 ```cpp
 std::set<logical::Opcode> SKIP_LOWERING = {
@@ -307,7 +376,12 @@ std::set<logical::Opcode> SKIP_LOWERING = {
 };
 ```
 
-Without this, the comprehensive test attempts to lower every opcode on every architecture. An opcode with no arch mapping will hit an `UNREACHABLE` in `ToStinkyAsmPass` and **abort the entire test binary** (not just fail one case).
+> **Do NOT add a composite to `SKIP_LOWERING`.** The comprehensive test runs
+> `createCompositeInstructionLoweringPass()` *before* `createToStinkyAsmPass()`, so a composite is
+> already expanded into mapped instructions by the time lowering runs — it lowers fine and should
+> stay covered. (The coverage guard in that test also inserts every opcode unconditionally, so a
+> missing `createInstruction` case will not fail the guard, but you still want the case so the
+> opcode is actually exercised — see 6a.)
 
 ### 6c. (Optional) Add Exact Mnemonic Verification
 
@@ -325,25 +399,36 @@ Instructions not listed in this table are still tested (lowering success counts 
 
 When adding instruction `XXX`, verify each item:
 
-- [ ] Added `{"XXX", ...}` entry in `LogicalInstructionDefs.inc` with correct numSrcs
+**Both categories:**
+- [ ] Added `{"XXX", ...}` entry **at the end of** `LogicalInstructionDefs.inc` with correct numSrcs
 - [ ] Built stinkytofu with no tablegen errors
+- [ ] rocisa->logical bridge resolves: either the rocisa class name matches `XXX` (automatic via `parseOpcode`), or a `logicalOpcodeFor` case was added in `ToStinkyTofuUtils.cpp`
+- [ ] (If unusual modifiers) handled in `fillLogicalOperands` / `applyLogicalPayload`
+- [ ] Added a `createInstruction` switch case in `LogicalToAsmMultiArchTest.cpp` (6a)
+- [ ] Full build + `ctest --test-dir build -R LogicalToAsm`
+- [ ] End-to-end verification with a YAML or pytest test — **remember `toStinkyTofuModule(..., options={"LowerViaLogicalIR": True})`**, or it runs the native path and SIGSEGVs on an unexpanded composite
+
+**Normal opcode only:**
 - [ ] Added `{"XXX", "hw_mnemonic"}` in `Gfx125xRocisaMaps.hpp`
 - [ ] Added `.logical = "XXX"` entry in `Gfx1250Instructions.def`
 - [ ] Same for `Gfx1250v0Instructions.def` (if the variant also supports it)
-- [ ] Created shim class in `instruction.py` using the appropriate factory, with class_name exactly matching `.inc`
-- [ ] (If Step 3 skipped) Added opcode to `SKIP_LOWERING` in `LogicalToAsmMultiArchTest.cpp`
 - [ ] (If needed) Added special lowering logic in `ToStinkyAsmPass.cpp`
-- [ ] Added switch case in `LogicalToAsmMultiArchTest.cpp`
-- [ ] Full build + `ctest --test-dir build -R LogicalToAsm`
-- [ ] End-to-end verification with YAML test (KernelWriter -> adaptor -> logical IR -> asm)
+- [ ] (If arch mapping skipped) Added opcode to `SKIP_LOWERING` in `LogicalToAsmMultiArchTest.cpp`
+
+**Composite opcode only:**
+- [ ] rocisa `CompositeInstruction` subclass stores operands in the base `srcs`/`dst`
+- [ ] Added `case logical::XXX:` to the `isComposite()` switch in `GenLogicalIR.cpp` (C1)
+- [ ] Added an `expandInstruction` branch in `CompositeInstructionLoweringPass.cpp` (C2)
+- [ ] Did **NOT** add it to `SKIP_LOWERING` (the composite pass expands it before lowering)
 
 ## Common Errors
 
 | Symptom | Cause |
 |---------|-------|
-| `too few operands for instruction` | `numSrcs` set too low; factory receives insufficient arguments |
-| `unknown logical opcode` | className in `.inc` does not match the adaptor's class_name (spelling/case) |
+| `no logical opcode for rocisa::XXX` | rocisa class name has no matching logical opcode: define it in `.inc` (Step 1) with the same name, or add a `logicalOpcodeFor` case (Step 4) |
+| `too few operands for instruction` | `numSrcs` set too low; factory/bridge receives insufficient arguments |
 | `no mapping for arch` | Missing entry in `Gfx125xRocisaMaps.hpp` or `.def` file |
-| `AttributeError: module 'stinkytofu' has no attribute 'XXX'` | stinkytofu Python binding not reinstalled after build |
-| Adaptor class_name mismatch | First argument of `_make_*_class` differs in case from className in `.inc` |
+| `AttributeError: module 'stinkytofu' has no attribute 'XXX'` | stinkytofu Python binding not reinstalled after build (direct-build / test path) |
 | `AllInstructionsAllArchitectures` aborts (Subprocess aborted) | Opcode has no arch mapping but is not in `SKIP_LOWERING`; lowering hits UNREACHABLE |
+| SIGSEGV deep inside `_rocisa.so` when lowering a composite (not a clean abort) | `toStinkyTofuModule` called without `options={"LowerViaLogicalIR": True}` → native path receives an unexpanded composite it can't handle. Add the option so it takes the logical path. |
+| Intermittent SIGSEGV / wrong opcode after editing `.inc` | A mid-list `.inc` insertion renumbered the opcode enum; stale incrementally-built objects disagree. Append at the end and do a clean rebuild of stinkytofu + rocisa. |

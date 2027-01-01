@@ -862,6 +862,120 @@ static constexpr rocke_layout_map_t lm_wmma_gfx1250_32_a
 static constexpr rocke_layout_map_t lm_wmma_gfx1250_32_b
     = {ROCKE_MMA_ROLE_SRC1, 16, 32, _wmma_gfx1250_b_16x16x32};
 
+/* gfx1250 WMMA 16x16x64 fp8/bf8 A operand (wave32): row = lane % 16,
+ * k = (lane / 16) * 32 + slot * 4  (slot in 0..7, a_frag_len=8).
+ * Unlike the K=32 maps, slot indexes a dword of the <8 x i32> carrier rather
+ * than an element: slot i is the dword holding K .. K+3, so an 8-slot walk
+ * spans 32 K-elements. Mirrors _wmma_gfx1250_a_16x16x64_f8 in target.py. */
+static void _wmma_gfx1250_a_16x16x64_f8(rocke_ir_builder_t* b,
+                                        rocke_value_t* lane,
+                                        int slot,
+                                        rocke_value_t** out0,
+                                        rocke_value_t** out1)
+{
+    rocke_value_t *c16, *row, *k_half, *k;
+    ROCKE_ATI_COORD_GUARD(b, out0, out1);
+    c16 = rocke_b_const_i32(b, 16);
+    row = rocke_b_mod(b, lane, c16);
+    k_half = rocke_b_div(b, lane, c16);
+    {
+        rocke_value_t* k_mul = rocke_b_mul(b, k_half, rocke_b_const_i32(b, 32));
+        k = rocke_b_add(b, k_mul, rocke_b_const_i32(b, slot * 4));
+    }
+    if(out0)
+        *out0 = row;
+    if(out1)
+        *out1 = k;
+}
+
+/* gfx1250 WMMA 16x16x64 fp8/bf8 B operand (wave32): k = (lane / 16) * 32 +
+ * slot * 4, col = lane % 16  (slot in 0..7, b_frag_len=8). Slot is a dword of
+ * the <8 x i32> carrier, as for A above.
+ * Mirrors _wmma_gfx1250_b_16x16x64_f8 in target.py. */
+static void _wmma_gfx1250_b_16x16x64_f8(rocke_ir_builder_t* b,
+                                        rocke_value_t* lane,
+                                        int slot,
+                                        rocke_value_t** out0,
+                                        rocke_value_t** out1)
+{
+    rocke_value_t *c16, *col, *k_half, *k;
+    ROCKE_ATI_COORD_GUARD(b, out0, out1);
+    c16 = rocke_b_const_i32(b, 16);
+    col = rocke_b_mod(b, lane, c16);
+    k_half = rocke_b_div(b, lane, c16);
+    {
+        rocke_value_t* k_mul = rocke_b_mul(b, k_half, rocke_b_const_i32(b, 32));
+        k = rocke_b_add(b, k_mul, rocke_b_const_i32(b, slot * 4));
+    }
+    if(out0)
+        *out0 = k;
+    if(out1)
+        *out1 = col;
+}
+
+/* --- wmma_gfx1250_f32_16x16x64_{fp8,bf8}_{fp8,bf8}: frag 8/8/8, wave32 --- */
+static const rocke_layout_map_t lm_wmma_gfx1250_64_f8_a
+    = {ROCKE_MMA_ROLE_SRC0, 8, 32, _wmma_gfx1250_a_16x16x64_f8};
+static const rocke_layout_map_t lm_wmma_gfx1250_64_f8_b
+    = {ROCKE_MMA_ROLE_SRC1, 8, 32, _wmma_gfx1250_b_16x16x64_f8};
+
+/* gfx1250 WMMA 16x16x128 8-bit A operand (wave32): row = lane % 16,
+ * k = (lane / 16) * 64 + slot * 4  (slot in 0..15, a_frag_len=16).
+ * Same lane math as the K=64 fp8 map with the per-lane K span doubled from 32
+ * bytes to 64, carried as <16 x i32>. The K order is the GEMM's: A and B share
+ * it, which is all a dot product needs; not for mixed formats or block scales.
+ * Mirrors _wmma_gfx1250_a_16x16x128_f8 in target.py. */
+static void _wmma_gfx1250_a_16x16x128_f8(rocke_ir_builder_t* b,
+                                         rocke_value_t* lane,
+                                         int slot,
+                                         rocke_value_t** out0,
+                                         rocke_value_t** out1)
+{
+    rocke_value_t *c16, *row, *k_half, *k;
+    ROCKE_ATI_COORD_GUARD(b, out0, out1);
+    c16 = rocke_b_const_i32(b, 16);
+    row = rocke_b_mod(b, lane, c16);
+    k_half = rocke_b_div(b, lane, c16);
+    {
+        rocke_value_t* k_mul = rocke_b_mul(b, k_half, rocke_b_const_i32(b, 64));
+        k = rocke_b_add(b, k_mul, rocke_b_const_i32(b, slot * 4));
+    }
+    if(out0)
+        *out0 = row;
+    if(out1)
+        *out1 = k;
+}
+
+/* gfx1250 WMMA 16x16x128 8-bit B operand (wave32): k = (lane / 16) * 64 +
+ * slot * 4, col = lane % 16  (slot in 0..15, b_frag_len=16).
+ * Mirrors _wmma_gfx1250_b_16x16x128_f8 in target.py. */
+static void _wmma_gfx1250_b_16x16x128_f8(rocke_ir_builder_t* b,
+                                         rocke_value_t* lane,
+                                         int slot,
+                                         rocke_value_t** out0,
+                                         rocke_value_t** out1)
+{
+    rocke_value_t *c16, *col, *k_half, *k;
+    ROCKE_ATI_COORD_GUARD(b, out0, out1);
+    c16 = rocke_b_const_i32(b, 16);
+    col = rocke_b_mod(b, lane, c16);
+    k_half = rocke_b_div(b, lane, c16);
+    {
+        rocke_value_t* k_mul = rocke_b_mul(b, k_half, rocke_b_const_i32(b, 64));
+        k = rocke_b_add(b, k_mul, rocke_b_const_i32(b, slot * 4));
+    }
+    if(out0)
+        *out0 = k;
+    if(out1)
+        *out1 = col;
+}
+
+/* --- wmma_gfx1250_f32_16x16x128_fp8_fp8: frag 16/16/8 in dword slots, wave32 --- */
+static const rocke_layout_map_t lm_wmma_gfx1250_128_f8_a
+    = {ROCKE_MMA_ROLE_SRC0, 16, 32, _wmma_gfx1250_a_16x16x128_f8};
+static const rocke_layout_map_t lm_wmma_gfx1250_128_f8_b
+    = {ROCKE_MMA_ROLE_SRC1, 16, 32, _wmma_gfx1250_b_16x16x128_f8};
+
 /* =========================================================================
  * op_id -> accumulator-input and result fragment lengths, mirroring the
  * source2 and dst projections of target.py::_MMA_FRAGMENT_INFO.
@@ -1061,6 +1175,80 @@ static const rocke_ati_mma_frag_row_t* rocke_ati_mma_frag_row_for(const char* op
  *
  * Rows name source descriptors and the independent result explicitly.
  */
+
+/* A batched MFMA 4x4x4 row (16 independent 4 x 4 x 4 blocks) without lane maps,
+ * as _MMA_FRAGMENT_INFO gives it no maps: four `ab` values of A and of B and
+ * four fp32 accumulator / result values per lane, wave64. */
+static constexpr rocke_mma_op_t mfma_4x4x4_row(const char* ab, const char* op_id)
+{
+    return rocke_mma_op_t{.family = "mma",
+                          .srcs = {{.dtype = ab,
+                                    .frag_len = 4,
+                                    .layout = NULL,
+                                    .scale_dtype = NULL,
+                                    .scale_block_size = ROCKE_MMA_SCALE_NONE,
+                                    .scale_frag_len = 0,
+                                    .scale_layout = NULL},
+                                   {.dtype = ab,
+                                    .frag_len = 4,
+                                    .layout = NULL,
+                                    .scale_dtype = NULL,
+                                    .scale_block_size = ROCKE_MMA_SCALE_NONE,
+                                    .scale_frag_len = 0,
+                                    .scale_layout = NULL},
+                                   {.dtype = "fp32",
+                                    .frag_len = 4,
+                                    .layout = NULL,
+                                    .scale_dtype = NULL,
+                                    .scale_block_size = ROCKE_MMA_SCALE_NONE,
+                                    .scale_frag_len = 0,
+                                    .scale_layout = NULL}},
+                          .dst = {.dtype = "fp32", .frag_len = 4, .layout = NULL},
+                          .m = 4,
+                          .n = 4,
+                          .k = 4,
+                          .op_id = op_id,
+                          .wave_size = 64,
+                          .emulation_recipe = ROCKE_MMA_EMULATION_NONE,
+                          .emulation_physical_op_id = NULL};
+}
+
+/* The batched MFMA f64 4x4x4 row (four independent 4 x 4 x 4 blocks stacked
+ * along rows): one fp64 value of A, of B and of the accumulator / result per
+ * lane, wave64. Every target that lists the atom shares these lane maps. */
+static constexpr rocke_mma_op_t mfma_f64_4x4x4_row()
+{
+    return rocke_mma_op_t{.family = "mma",
+                          .srcs = {{.dtype = "fp64",
+                                    .frag_len = 1,
+                                    .layout = &lm_mfma_16x16x4_a,
+                                    .scale_dtype = NULL,
+                                    .scale_block_size = ROCKE_MMA_SCALE_NONE,
+                                    .scale_frag_len = 0,
+                                    .scale_layout = NULL},
+                                   {.dtype = "fp64",
+                                    .frag_len = 1,
+                                    .layout = &lm_mfma_4x4x4_f64_b,
+                                    .scale_dtype = NULL,
+                                    .scale_block_size = ROCKE_MMA_SCALE_NONE,
+                                    .scale_frag_len = 0,
+                                    .scale_layout = NULL},
+                                   {.dtype = "fp64",
+                                    .frag_len = 1,
+                                    .layout = &lm_mfma_4x4x4_f64_src2,
+                                    .scale_dtype = NULL,
+                                    .scale_block_size = ROCKE_MMA_SCALE_NONE,
+                                    .scale_frag_len = 0,
+                                    .scale_layout = NULL}},
+                          .dst = {.dtype = "fp64", .frag_len = 1, .layout = &lm_mfma_4x4x4_f64_dst},
+                          .m = 4,
+                          .n = 4,
+                          .k = 4,
+                          .op_id = "mfma_f64_4x4x4_f64",
+                          .wave_size = 64,
+                          .emulation_recipe = ROCKE_MMA_EMULATION_NONE,
+                          .emulation_physical_op_id = NULL};
+}
 
 /* ----------------------------- gfx908 (CDNA1) ---------------------------- */
 /* wave64, 64 KB LDS, no async_lds, no fp8/bf8, f64 or _1k bf16 MFMA; separate
@@ -1307,10 +1495,11 @@ static const rocke_mma_op_t k_mma_gfx908[] = {
      .wave_size = 64,
      .emulation_recipe = ROCKE_MMA_EMULATION_NONE,
      .emulation_physical_op_id = NULL},
+    mfma_4x4x4_row("fp16", "mfma_f32_4x4x4_f16"),
 };
 
 /* ----------------------------- gfx90a (CDNA2) ---------------------------- */
-/* MI200 (Aldebaran): wave64, 64 KB LDS, no async_lds, no fp8/bf8 native MFMA.
+/* gfx90a: wave64, 64 KB LDS, no async_lds, no fp8/bf8 native MFMA.
  * bf16 32x32x8 is hardware-supported (same MFMA atom dimensions as fp16 32x32x8;
  * bf16 arrived in CDNA2 with the same layout maps as fp16 for those shapes). */
 static const rocke_mma_op_t k_mma_gfx90a[] = {
@@ -1645,6 +1834,9 @@ static const rocke_mma_op_t k_mma_gfx90a[] = {
      .wave_size = 64,
      .emulation_recipe = ROCKE_MMA_EMULATION_NONE,
      .emulation_physical_op_id = NULL},
+    mfma_f64_4x4x4_row(),
+    mfma_4x4x4_row("fp16", "mfma_f32_4x4x4_f16"),
+    mfma_4x4x4_row("bf16", "mfma_f32_4x4x4_bf16"),
 };
 
 /* ----------------------------- gfx942 (CDNA) ----------------------------- */
@@ -1800,36 +1992,7 @@ static const rocke_mma_op_t k_mma_gfx942[] = {
      .wave_size = 64,
      .emulation_recipe = ROCKE_MMA_EMULATION_NONE,
      .emulation_physical_op_id = NULL},
-    {.family = "mma",
-     .srcs = {{.dtype = "fp64",
-               .frag_len = 1,
-               .layout = &lm_mfma_16x16x4_a,
-               .scale_dtype = NULL,
-               .scale_block_size = ROCKE_MMA_SCALE_NONE,
-               .scale_frag_len = 0,
-               .scale_layout = NULL},
-              {.dtype = "fp64",
-               .frag_len = 1,
-               .layout = &lm_mfma_4x4x4_f64_b,
-               .scale_dtype = NULL,
-               .scale_block_size = ROCKE_MMA_SCALE_NONE,
-               .scale_frag_len = 0,
-               .scale_layout = NULL},
-              {.dtype = "fp64",
-               .frag_len = 1,
-               .layout = &lm_mfma_4x4x4_f64_src2,
-               .scale_dtype = NULL,
-               .scale_block_size = ROCKE_MMA_SCALE_NONE,
-               .scale_frag_len = 0,
-               .scale_layout = NULL}},
-     .dst = {.dtype = "fp64", .frag_len = 1, .layout = &lm_mfma_4x4x4_f64_dst},
-     .m = 4,
-     .n = 4,
-     .k = 4,
-     .op_id = "mfma_f64_4x4x4_f64",
-     .wave_size = 64,
-     .emulation_recipe = ROCKE_MMA_EMULATION_NONE,
-     .emulation_physical_op_id = NULL},
+    mfma_f64_4x4x4_row(),
     {.family = "mma",
      .srcs = {{.dtype = "fp16",
                .frag_len = 4,
@@ -2250,6 +2413,8 @@ static const rocke_mma_op_t k_mma_gfx942[] = {
      .wave_size = 64,
      .emulation_recipe = ROCKE_MMA_EMULATION_NONE,
      .emulation_physical_op_id = NULL},
+    mfma_4x4x4_row("fp16", "mfma_f32_4x4x4_f16"),
+    mfma_4x4x4_row("bf16", "mfma_f32_4x4x4_bf16"),
 };
 
 /* ----------------------------- gfx950 (CDNA) ----------------------------- */
@@ -3569,6 +3734,7 @@ static constexpr rocke_mma_op_t k_mma_gfx950_listed[] = {
      .wave_size = 64,
      .emulation_recipe = ROCKE_MMA_EMULATION_NONE,
      .emulation_physical_op_id = NULL},
+    mfma_f64_4x4x4_row(),
     {.family = "mma",
      .srcs = {{.dtype = "fp8e4m3",
                .frag_len = 8,
@@ -3822,6 +3988,8 @@ static constexpr rocke_mma_op_t k_mma_gfx950_listed[] = {
      .wave_size = 64,
      .emulation_recipe = ROCKE_MMA_EMULATION_BF16X3,
      .emulation_physical_op_id = "mfma_f32_32x32x16_bf16"},
+    mfma_4x4x4_row("fp16", "mfma_f32_4x4x4_f16"),
+    mfma_4x4x4_row("bf16", "mfma_f32_4x4x4_bf16"),
 };
 
 /* gfx950 f8f6f4 operand maps: 32 values per lane in K runs of 16 (8-bit
@@ -4733,14 +4901,14 @@ static constexpr rocke_mma_op_t k_mma_gfx1250_unscaled[] = {
     {.family = "wmma",
      .srcs = {{.dtype = "fp8e4m3",
                .frag_len = 8,
-               .layout = NULL,
+               .layout = &lm_wmma_gfx1250_64_f8_a,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
                .scale_layout = NULL},
               {.dtype = "fp8e4m3",
                .frag_len = 8,
-               .layout = NULL,
+               .layout = &lm_wmma_gfx1250_64_f8_b,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
@@ -4763,14 +4931,14 @@ static constexpr rocke_mma_op_t k_mma_gfx1250_unscaled[] = {
     {.family = "wmma",
      .srcs = {{.dtype = "fp8e4m3",
                .frag_len = 8,
-               .layout = NULL,
+               .layout = &lm_wmma_gfx1250_64_f8_a,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
                .scale_layout = NULL},
               {.dtype = "bf8e5m2",
                .frag_len = 8,
-               .layout = NULL,
+               .layout = &lm_wmma_gfx1250_64_f8_b,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
@@ -4793,14 +4961,14 @@ static constexpr rocke_mma_op_t k_mma_gfx1250_unscaled[] = {
     {.family = "wmma",
      .srcs = {{.dtype = "bf8e5m2",
                .frag_len = 8,
-               .layout = NULL,
+               .layout = &lm_wmma_gfx1250_64_f8_a,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
                .scale_layout = NULL},
               {.dtype = "fp8e4m3",
                .frag_len = 8,
-               .layout = NULL,
+               .layout = &lm_wmma_gfx1250_64_f8_b,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
@@ -4823,14 +4991,14 @@ static constexpr rocke_mma_op_t k_mma_gfx1250_unscaled[] = {
     {.family = "wmma",
      .srcs = {{.dtype = "bf8e5m2",
                .frag_len = 8,
-               .layout = NULL,
+               .layout = &lm_wmma_gfx1250_64_f8_a,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
                .scale_layout = NULL},
               {.dtype = "bf8e5m2",
                .frag_len = 8,
-               .layout = NULL,
+               .layout = &lm_wmma_gfx1250_64_f8_b,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
@@ -4854,15 +5022,15 @@ static constexpr rocke_mma_op_t k_mma_gfx1250_unscaled[] = {
      * is checked against an independent source yet. */
     {.family = "wmma",
      .srcs = {{.dtype = "fp8e4m3",
-               .frag_len = 64,
-               .layout = NULL,
+               .frag_len = 16,
+               .layout = &lm_wmma_gfx1250_128_f8_a,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
                .scale_layout = NULL},
               {.dtype = "fp8e4m3",
-               .frag_len = 64,
-               .layout = NULL,
+               .frag_len = 16,
+               .layout = &lm_wmma_gfx1250_128_f8_b,
                .scale_dtype = NULL,
                .scale_block_size = ROCKE_MMA_SCALE_NONE,
                .scale_frag_len = 0,
@@ -5496,8 +5664,26 @@ static constexpr rocke_arch_target_t k_target_gfx1201 = facts_of(k_target_gfx12_
  * rocke_ati_known_arches directly.
  */
 
+/* arch_specs.json "gemm" blocks (Python GemmCapabilities). */
+static const int k_gemm_atoms_rdna[][3] = {{16, 16, 16}};
+static const rocke_ati_gemm_caps_t k_gemm_rdna = {
+    .wmma_atoms = k_gemm_atoms_rdna,
+    .num_wmma_atoms = K_NUM(k_gemm_atoms_rdna),
+};
+static const int k_gemm_atoms_gfx1250[][3] = {{16, 16, 32}, {16, 16, 64}, {16, 16, 128}};
+static const rocke_ati_gemm_caps_t k_gemm_gfx1250 = {
+    .wmma_atoms = k_gemm_atoms_gfx1250,
+    .num_wmma_atoms = K_NUM(k_gemm_atoms_gfx1250),
+    .fp8_ab = true,
+    .wmma_cshuffle = true,
+    .cshuffle_lds_aliased = true,
+};
+static const rocke_ati_gemm_caps_t k_gemm_gfx950 = {
+    .cshuffle_lds_aliased = true,
+};
+
 const rocke_ati_arch_row_t rocke_ati_arch_registry[] = {
-    {"gfx11-generic", &k_target_gfx11_generic},
+    {"gfx11-generic", &k_target_gfx11_generic, NULL, &k_gemm_rdna},
     {"gfx1100", &k_target_gfx1100, "gfx11-generic"},
     {"gfx1101", &k_target_gfx1101, "gfx11-generic"},
     {"gfx1102", &k_target_gfx1102, "gfx11-generic"},
@@ -5507,14 +5693,14 @@ const rocke_ati_arch_row_t rocke_ati_arch_registry[] = {
     {"gfx1152", &k_target_gfx1152, "gfx11-generic"},
     {"gfx1153", &k_target_gfx1153, "gfx11-generic"},
     {"gfx1154", &k_target_gfx1154, "gfx11-generic"},
-    {"gfx12-generic", &k_target_gfx12_generic},
+    {"gfx12-generic", &k_target_gfx12_generic, NULL, &k_gemm_rdna},
     {"gfx1200", &k_target_gfx1200, "gfx12-generic"},
     {"gfx1201", &k_target_gfx1201, "gfx12-generic"},
-    {"gfx1250", &k_target_gfx1250},
+    {"gfx1250", &k_target_gfx1250, NULL, &k_gemm_gfx1250},
     {"gfx908", &k_target_gfx908},
     {"gfx90a", &k_target_gfx90a},
     {"gfx942", &k_target_gfx942},
-    {"gfx950", &k_target_gfx950},
+    {"gfx950", &k_target_gfx950, NULL, &k_gemm_gfx950},
     {NULL, NULL}, /* terminator */
 };
 

@@ -62,7 +62,7 @@ static_assert(sizeof(Desc1D) == 4, "Desc1D must occupy the kernel's 4-byte 1-D l
 inline const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
 {
     const auto& tensors = context.graph.getTensorMap();
-    auto it = tensors.find(uid);
+    const auto it = tensors.find(uid);
     return it == tensors.end() ? nullptr : it->second;
 }
 
@@ -106,10 +106,10 @@ inline bool isPackedRowMajor(const data_objects::TensorAttributes& tensor)
 }
 
 /// The largest operand the kernel addresses: it views each operand as one buffer whose
-/// offsets are 32-bit bytes, and takes M and N as int32. The matchers bound the row
-/// operands' bytes (x, and y/dy/dx of the same shape and dtype) by it; gamma's bytes are
-/// not bounded separately, so an f32 gamma beside bf16/f16 x at 2^29 or more columns is
-/// not covered by this bound.
+/// offsets are 32-bit bytes, and takes M and N as int32. Both matchers bound the row
+/// operands' bytes (x, and y/dy/dx of the same shape and dtype) and inv_rms's bytes (one
+/// f32 per row) by it; only the forward matcher also bounds gamma's bytes (columns times
+/// its own element size).
 constexpr int64_t MAX_OPERAND_BYTES = 2147483647LL;
 
 /// Product of x's extents over [begin, end). -1 for a non-positive extent or a product
@@ -280,7 +280,7 @@ inline std::optional<std::string> kernelDataTypeName(data_objects::DataType data
 inline const data_objects::TensorAttributes& requireTensor(const MatchContext& context, int64_t uid)
 {
     const auto& tensors = context.graph.getTensorMap();
-    auto it = tensors.find(uid);
+    const auto it = tensors.find(uid);
     if(it == tensors.end() || it->second == nullptr)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(

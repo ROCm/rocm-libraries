@@ -103,13 +103,15 @@ hipsparseStatus_t
 *  info        structure that holds the information collected during the analysis step.
 *  @param[out]
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
-*              \ref hipsparseSbsrsm2_analysis "hipsparseXbsrsm2_analysis()" and
-*              \ref hipsparseSbsrsm2_solve "hipsparseXbsrsm2_solve()".
+*                     \ref hipsparseSbsrsm2_analysis "hipsparseXbsrsm2_analysis()" and
+*                     \ref hipsparseSbsrsm2_solve "hipsparseXbsrsm2_solve()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb, \p blockDim,
 *              \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA, \p bsrSortedColIndA, \p info, or
-*              \p pBufferSizeInBytes is invalid.
+*              \p pBufferSizeInBytes is invalid, or \p dirA, \p transA, or \p transX is not a valid
+*              value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -171,13 +173,15 @@ hipsparseStatus_t hipsparseSbsrsm2_bufferSize(hipsparseHandle_t         handle,
 *  info        structure that holds the information collected during the analysis step.
 *  @param[out]
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
-*              \ref hipsparseSbsrsm2_analysis "hipsparseXbsrsm2_analysis()" and
-*              \ref hipsparseSbsrsm2_solve "hipsparseXbsrsm2_solve()".
+*                     \ref hipsparseSbsrsm2_analysis "hipsparseXbsrsm2_analysis()" and
+*                     \ref hipsparseSbsrsm2_solve "hipsparseXbsrsm2_solve()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb, \p blockDim,
 *              \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA, \p bsrSortedColIndA, \p info, or
-*              \p pBufferSizeInBytes is invalid.
+*              \p pBufferSizeInBytes is invalid, or \p dirA, \p transA, or \p transX is not a valid
+*              value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -238,13 +242,15 @@ hipsparseStatus_t hipsparseDbsrsm2_bufferSize(hipsparseHandle_t         handle,
 *  info        structure that holds the information collected during the analysis step.
 *  @param[out]
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
-*              \ref hipsparseSbsrsm2_analysis "hipsparseXbsrsm2_analysis()" and
-*              \ref hipsparseSbsrsm2_solve "hipsparseXbsrsm2_solve()".
+*                     \ref hipsparseSbsrsm2_analysis "hipsparseXbsrsm2_analysis()" and
+*                     \ref hipsparseSbsrsm2_solve "hipsparseXbsrsm2_solve()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb, \p blockDim,
 *              \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA, \p bsrSortedColIndA, \p info, or
-*              \p pBufferSizeInBytes is invalid.
+*              \p pBufferSizeInBytes is invalid, or \p dirA, \p transA, or \p transX is not a valid
+*              value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -305,13 +311,15 @@ hipsparseStatus_t hipsparseCbsrsm2_bufferSize(hipsparseHandle_t         handle,
 *  info        structure that holds the information collected during the analysis step.
 *  @param[out]
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
-*              \ref hipsparseSbsrsm2_analysis "hipsparseXbsrsm2_analysis()" and
-*              \ref hipsparseSbsrsm2_solve "hipsparseXbsrsm2_solve()".
+*                     \ref hipsparseSbsrsm2_analysis "hipsparseXbsrsm2_analysis()" and
+*                     \ref hipsparseSbsrsm2_solve "hipsparseXbsrsm2_solve()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb, \p blockDim,
 *              \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA, \p bsrSortedColIndA, \p info, or
-*              \p pBufferSizeInBytes is invalid.
+*              \p pBufferSizeInBytes is invalid, or \p dirA, \p transA, or \p transX is not a valid
+*              value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -390,7 +398,8 @@ hipsparseStatus_t hipsparseZbsrsm2_bufferSize(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb,
 *              \p blockDim, \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA,
-*              \p bsrSortedColIndA, \p info, or \p pBuffer is invalid.
+*              \p bsrSortedColIndA, \p info, or \p pBuffer is invalid, or \p dirA, \p transA,
+*              \p transX, or \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -468,7 +477,8 @@ hipsparseStatus_t hipsparseSbsrsm2_analysis(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb,
 *              \p blockDim, \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA,
-*              \p bsrSortedColIndA, \p info, or \p pBuffer is invalid.
+*              \p bsrSortedColIndA, \p info, or \p pBuffer is invalid, or \p dirA, \p transA,
+*              \p transX, or \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -545,7 +555,8 @@ hipsparseStatus_t hipsparseDbsrsm2_analysis(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb,
 *              \p blockDim, \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA,
-*              \p bsrSortedColIndA, \p info, or \p pBuffer is invalid.
+*              \p bsrSortedColIndA, \p info, or \p pBuffer is invalid, or \p dirA, \p transA,
+*              \p transX, or \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -622,7 +633,8 @@ hipsparseStatus_t hipsparseCbsrsm2_analysis(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb,
 *              \p blockDim, \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA,
-*              \p bsrSortedColIndA, \p info, or \p pBuffer is invalid.
+*              \p bsrSortedColIndA, \p info, or \p pBuffer is invalid, or \p dirA, \p transA,
+*              \p transX, or \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -852,7 +864,7 @@ hipsparseStatus_t hipsparseZbsrsm2_analysis(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnzb             number of non-zero blocks of the sparse BSR matrix \f$A\f$.
 *  @param[in]
-*  alpha            scalar \f$\alpha\f$.
+*  alpha            scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA           descriptor of the sparse BSR matrix \f$A\f$.
 *  @param[in]
@@ -883,7 +895,8 @@ hipsparseStatus_t hipsparseZbsrsm2_analysis(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb, \p blockDim,
 *              \p alpha, \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA, \p bsrSortedColIndA,
-*              \p B, \p X \p info, or \p pBuffer is invalid.
+*              \p B, \p X \p info, or \p pBuffer is invalid, or \p dirA, \p transA, \p transX, or
+*              \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -1116,7 +1129,7 @@ hipsparseStatus_t hipsparseSbsrsm2_solve(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnzb             number of non-zero blocks of the sparse BSR matrix \f$A\f$.
 *  @param[in]
-*  alpha            scalar \f$\alpha\f$.
+*  alpha            scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA           descriptor of the sparse BSR matrix \f$A\f$.
 *  @param[in]
@@ -1147,7 +1160,8 @@ hipsparseStatus_t hipsparseSbsrsm2_solve(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb, \p blockDim,
 *              \p alpha, \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA, \p bsrSortedColIndA,
-*              \p B, \p X \p info, or \p pBuffer is invalid.
+*              \p B, \p X \p info, or \p pBuffer is invalid, or \p dirA, \p transA, \p transX, or
+*              \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -1379,7 +1393,7 @@ hipsparseStatus_t hipsparseDbsrsm2_solve(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnzb             number of non-zero blocks of the sparse BSR matrix \f$A\f$.
 *  @param[in]
-*  alpha            scalar \f$\alpha\f$.
+*  alpha            scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA           descriptor of the sparse BSR matrix \f$A\f$.
 *  @param[in]
@@ -1410,7 +1424,8 @@ hipsparseStatus_t hipsparseDbsrsm2_solve(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb, \p blockDim,
 *              \p alpha, \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA, \p bsrSortedColIndA,
-*              \p B, \p X \p info, or \p pBuffer is invalid.
+*              \p B, \p X \p info, or \p pBuffer is invalid, or \p dirA, \p transA, \p transX, or
+*              \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,
@@ -1642,7 +1657,7 @@ hipsparseStatus_t hipsparseCbsrsm2_solve(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnzb             number of non-zero blocks of the sparse BSR matrix \f$A\f$.
 *  @param[in]
-*  alpha            scalar \f$\alpha\f$.
+*  alpha            scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA           descriptor of the sparse BSR matrix \f$A\f$.
 *  @param[in]
@@ -1673,7 +1688,8 @@ hipsparseStatus_t hipsparseCbsrsm2_solve(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nrhs, \p nnzb, \p blockDim,
 *              \p alpha, \p descrA, \p bsrSortedValA, \p bsrSortedRowPtrA, \p bsrSortedColIndA,
-*              \p B, \p X \p info, or \p pBuffer is invalid.
+*              \p B, \p X \p info, or \p pBuffer is invalid, or \p dirA, \p transA, \p transX, or
+*              \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \p transA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE,

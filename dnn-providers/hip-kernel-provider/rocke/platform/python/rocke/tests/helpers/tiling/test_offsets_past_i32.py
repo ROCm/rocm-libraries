@@ -38,6 +38,7 @@ from rocke.helpers.tiling import (
     store_fragment,
 )
 from rocke.helpers.tiling.clipping import GlobalForm
+from rocke.tests.gpu import skip_without_device_memory
 
 WAVE = 64
 TM = TK = 16
@@ -171,17 +172,6 @@ ROW_TILE = make_tile_desc(
 )
 
 
-def _gpu_arch() -> str | None:
-    try:
-        from rocke.runtime.hip_module import current_device, get_device_arch
-    except ImportError:
-        return None
-    try:
-        return get_device_arch(current_device())
-    except Exception:  # noqa: BLE001 - no HIP runtime means no GPU test
-        return None
-
-
 def _far_row_kernel():
     """``Y = X[1, 0:64]`` and ``X[1, 64:128] = Z`` on an i8 tensor ``X`` of shape ``(2, 128)``
     with row stride ``2^32``: every access of row 1 is ``2^32`` elements or more from ``X``.
@@ -214,17 +204,17 @@ def _from_device(runtime, address: int, nbytes: int) -> np.ndarray:
     return host
 
 
-def test_a_row_two_to_the_32_elements_in_is_read_and_written_where_it_lies():
-    arch = _gpu_arch()
-    if not arch:
-        pytest.skip("no GPU")
+def test_a_row_two_to_the_32_elements_in_is_read_and_written_where_it_lies(
+    any_gpu: str,
+):
+    skip_without_device_memory(FAR + 4 * ROW, "a row 2^32 elements into its tensor")
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime.hip_module import Runtime
 
     kernel = _far_row_kernel()
     runtime = Runtime()
     function = runtime.load_module(
-        compile_kernel(kernel, arch=arch).hsaco
+        compile_kernel(kernel, arch=any_gpu).hsaco
     ).get_function(kernel.name)
     first = np.arange(2 * ROW, dtype=np.int8)  # row 0: where a wrapped index would land
     far_row = (np.arange(ROW, dtype=np.int8) + 50).astype(np.int8)

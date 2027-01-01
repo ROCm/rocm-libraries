@@ -1,6 +1,6 @@
 /*
  *  Copyright 2008-2013 NVIDIA Corporation
- *  Modifications Copyright© 2019-2025 Advanced Micro Devices, Inc. All rights reserved.
+ *  Modifications Copyright© 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -18,6 +18,8 @@
 #include <thrust/functional.h>
 #include <thrust/iterator/retag.h>
 #include <thrust/sort.h>
+
+#include <functional>
 
 #include "test_param_fixtures.hpp"
 #include "test_real_assertions.hpp"
@@ -115,8 +117,38 @@ TYPED_TEST(SortByKeyPrimitiveTests, TestSortAscendingKeyValue)
       thrust::host_vector<T> h_values   = h_keys;
       thrust::device_vector<T> d_values = d_keys;
 
-      thrust::sort_by_key(h_keys.begin(), h_keys.end(), h_values.begin(), thrust::less<T>());
-      thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), thrust::less<T>());
+      thrust::sort_by_key(h_keys.begin(), h_keys.end(), h_values.begin(), _THRUST_STD::less<T>());
+      thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), _THRUST_STD::less<T>());
+
+      ASSERT_EQ(h_keys, d_keys);
+      ASSERT_EQ(h_values, d_values);
+    }
+  }
+}
+
+// ::std comparators are distinct from the _THRUST_STD ones when libhipcxx is
+// used, and must still be dispatched to radix sort correctly.
+TEST(SortByKeyTests, TestSortAscendingKeyValueStdLess)
+{
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  for (auto size : get_sizes())
+  {
+    SCOPED_TRACE(testing::Message() << "with size= " << size);
+
+    for (auto seed : get_seeds())
+    {
+      SCOPED_TRACE(testing::Message() << "with seed= " << seed);
+
+      thrust::host_vector<int> h_keys =
+        get_random_data<int>(size, get_default_limits<int>::min(), get_default_limits<int>::max(), seed);
+      thrust::device_vector<int> d_keys = h_keys;
+
+      thrust::host_vector<int> h_values   = h_keys;
+      thrust::device_vector<int> d_values = d_keys;
+
+      thrust::sort_by_key(h_keys.begin(), h_keys.end(), h_values.begin(), ::std::less<>());
+      thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), ::std::less<>());
 
       ASSERT_EQ(h_keys, d_keys);
       ASSERT_EQ(h_values, d_values);
@@ -143,8 +175,8 @@ TEST(SortByKeyTests, TestSortDescendingKeyValue)
       thrust::host_vector<int> h_values   = h_keys;
       thrust::device_vector<int> d_values = d_keys;
 
-      thrust::sort_by_key(h_keys.begin(), h_keys.end(), h_values.begin(), thrust::greater<int>());
-      thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), thrust::greater<int>());
+      thrust::sort_by_key(h_keys.begin(), h_keys.end(), h_values.begin(), _THRUST_STD::greater<int>());
+      thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), _THRUST_STD::greater<int>());
 
       ASSERT_EQ(h_keys, d_keys);
       ASSERT_EQ(h_values, d_values);
@@ -196,8 +228,8 @@ TEST(SortByKeyTests, TestSortByKeyBoolDescending)
     thrust::device_vector<bool> d_keys  = h_keys;
     thrust::device_vector<int> d_values = h_values;
 
-    thrust::sort_by_key(h_keys.begin(), h_keys.end(), h_values.begin(), thrust::greater<bool>());
-    thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), thrust::greater<bool>());
+    thrust::sort_by_key(h_keys.begin(), h_keys.end(), h_values.begin(), _THRUST_STD::greater<bool>());
+    thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), _THRUST_STD::greater<bool>());
 
     ASSERT_EQ(h_keys, d_keys);
     ASSERT_EQ(h_values, d_values);

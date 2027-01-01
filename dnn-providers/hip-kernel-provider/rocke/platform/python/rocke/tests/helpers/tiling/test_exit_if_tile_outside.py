@@ -171,7 +171,7 @@ def test_both_engines_emit_the_same_ir_for_the_guard():
     b, _, _ = _guarded_store_kernel("guard_both_engines")
     for flavor in FLAVORS:
         text = lower_with_both_engines(b.kernel, "gfx90a", llvm_flavor=flavor)
-        assert len(re.findall(r"icmp ult i32 %mul\d+, %M\b", text)) == 1, text
+        assert len(re.findall(r"icmp ult i32 %mul_\d+, %M\b", text)) == 1, text
         assert text.count("ret void") == 2  # the early exit and the kernel end
 
 
@@ -784,25 +784,12 @@ def _copy_kernel(name: str, *, row_shift: int) -> IRBuilder:
     return b
 
 
-def _gpu_arch() -> str | None:
-    try:
-        from rocke.runtime.hip_module import current_device, get_device_arch
-    except ImportError:
-        return None
-    try:
-        return get_device_arch(current_device())
-    except Exception:  # noqa: BLE001 - no HIP runtime means no GPU test
-        return None
-
-
 def _run_copy(
-    row_shift: int, grid: tuple[int, int]
+    arch: str, row_shift: int, grid: tuple[int, int]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Launch the copy on a ``grid`` of (x, y) workgroups; return Y with its guard words before
-    and after the tensor, the flags (one row per block row), and X."""
-    arch = _gpu_arch()
-    if not arch:
-        pytest.skip("no GPU")
+    """Launch the copy, compiled for ``arch`` (the ``any_gpu`` fixture's value, which marks the
+    test ``gpu``), on a ``grid`` of (x, y) workgroups; return Y with its guard words before and
+    after the tensor, the flags (one row per block row), and X."""
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime.hip_module import Runtime
 
@@ -838,9 +825,9 @@ def _run_copy(
     return y, flags.reshape(FLAG_ROW, FLAG_ROW), x
 
 
-def test_gpu_an_over_launched_grid_touches_nothing_outside_the_tensor():
+def test_gpu_an_over_launched_grid_touches_nothing_outside_the_tensor(any_gpu: str):
     # 4x4 workgroups for a 2x2-tile tensor: the twelve outside return at the guard.
-    y, flags, x = _run_copy(row_shift=0, grid=(4, 4))
+    y, flags, x = _run_copy(any_gpu, row_shift=0, grid=(4, 4))
     assert np.array_equal(y[PAD : PAD + SIZE], x[PAD : PAD + SIZE])
     assert np.all(y[:PAD] == -7.0) and np.all(y[PAD + SIZE :] == -7.0)
     expected = np.zeros((FLAG_ROW, FLAG_ROW), dtype=np.int32)
@@ -848,9 +835,9 @@ def test_gpu_an_over_launched_grid_touches_nothing_outside_the_tensor():
     assert np.array_equal(flags, expected)
 
 
-def test_gpu_a_negative_remapped_origin_exits():
+def test_gpu_a_negative_remapped_origin_exits(any_gpu: str):
     # Row origins (block_id_y - 1) * 64 = -64, 0, 64: the first block row returns at the guard.
-    y, flags, x = _run_copy(row_shift=1, grid=(2, 3))
+    y, flags, x = _run_copy(any_gpu, row_shift=1, grid=(2, 3))
     assert np.array_equal(y[PAD : PAD + SIZE], x[PAD : PAD + SIZE])
     assert np.all(y[:PAD] == -7.0) and np.all(y[PAD + SIZE :] == -7.0)
     expected = np.zeros((FLAG_ROW, FLAG_ROW), dtype=np.int32)

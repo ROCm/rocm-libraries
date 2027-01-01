@@ -253,9 +253,36 @@ TEST(TestIngestorWinnerCache, HashedRecordFunctionsAgreeWithTheLinearScansOnRand
         }
 
         const auto served = orderIfFullyCovered(record, view);
-        const bool expectServed
-            = referenceRecordCovers(record, kernels) && expected.size() == kernels.size();
+        // Each candidate's priority is its index, so the ordering is a permutation of the
+        // candidates exactly when every index appears once among the placed priorities.
+        bool isPermutation = expected.size() == kernels.size();
+        std::vector<bool> placed(kernels.size(), false);
+        for(const auto& kernel : expected)
+        {
+            const auto index = static_cast<size_t>(kernel.priority);
+            if(!isPermutation || placed[index])
+            {
+                isPermutation = false;
+                break;
+            }
+            placed[index] = true;
+        }
+        const bool expectServed = referenceRecordCovers(record, kernels) && isPermutation;
         ASSERT_EQ(served.has_value(), expectServed) << "trial " << trial;
+        if(served.has_value())
+        {
+            ASSERT_EQ(served->size(), expected.size()) << "trial " << trial;
+            for(size_t index = 0; index < expected.size(); ++index)
+            {
+                ASSERT_EQ((*served)[index]->priority, expected[index].priority)
+                    << "trial " << trial;
+                ASSERT_EQ((*served)[index]->kernelId, expected[index].kernelId)
+                    << "trial " << trial;
+                ASSERT_EQ((*served)[index]->packId, expected[index].packId) << "trial " << trial;
+                ASSERT_EQ((*served)[index]->dispatchId, expected[index].dispatchId)
+                    << "trial " << trial;
+            }
+        }
     }
 }
 
@@ -272,6 +299,83 @@ TEST(TestIngestorWinnerCache, OrderByRecordResolvesARepeatedTripleToItsFirstCand
     ASSERT_EQ(ordered.size(), 2U) << "a repeated record entry repeats its kernel";
     EXPECT_EQ(ordered[0]->priority, 1);
     EXPECT_EQ(ordered[1]->priority, 1);
+}
+
+// No record can order two candidates that share a triple: each entry resolves to the
+// first of them, so the second is never placed.
+TEST(TestIngestorWinnerCache, CandidatesSharingATripleAreNotServed)
+{
+    auto first = definitionFor(0x01);
+    first.priority = 1;
+    auto repeat = definitionFor(0x01);
+    repeat.priority = 2;
+    const WinnerRecord record{entryFor(first, 1.0), entryFor(first, 2.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&first, &repeat}).has_value());
+}
+
+TEST(TestIngestorWinnerCache, RepeatedEntryDoesNotMakeUpForADroppedStaleCandidate)
+{
+    const auto a = definitionFor(0x01);
+    const auto b = definitionFor(0x02, 0xA1);
+    const WinnerRecord record{
+        entryFor(a, 1.0), entryFor(a, 2.0), entryFor(definitionFor(0x02, 0xB2), 3.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&a, &b}).has_value());
+}
+
+TEST(TestIngestorWinnerCache,
+     RepeatedEntryDoesNotMakeUpForACandidateSharingItsKernelIdUnderAnotherPack)
+{
+    const auto first = definitionFor(0x02, 0xA1);
+    const auto second = definitionFor(0x02, 0xA2);
+    // recordCovers passes here: both candidates share the kernelId the record carries.
+    const WinnerRecord record{entryFor(first, 1.0), entryFor(first, 2.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&first, &second}).has_value());
+}
+
+TEST(TestIngestorWinnerCache,
+     RepeatedEntryDoesNotMakeUpForACandidateSharingItsKernelIdUnderAnotherDispatch)
+{
+    const auto first = definitionFor(0x02, 0xF0, 0xD1);
+    const auto second = definitionFor(0x02, 0xF0, 0xD2);
+    // recordCovers passes here: both candidates share the kernelId the record carries.
+    const WinnerRecord record{entryFor(first, 1.0), entryFor(first, 2.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&first, &second}).has_value());
+}
+
+TEST(TestIngestorWinnerCache, ARepeatBesideAnEntryForEveryCandidateIsNotServed)
+{
+    const auto a = definitionFor(0x01);
+    const auto b = definitionFor(0x02);
+    const WinnerRecord record{entryFor(a, 1.0), entryFor(a, 2.0), entryFor(b, 3.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&a, &b}).has_value());
+}
+
+TEST(TestIngestorWinnerCache, ARecordShorterThanTheCandidatesIsNotServed)
+{
+    const auto a = definitionFor(0x01);
+    const auto b = definitionFor(0x02);
+    const WinnerRecord record{entryFor(a, 1.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&a, &b}).has_value());
+}
+
+TEST(TestIngestorWinnerCache, CandidatesSharingAKernelIdAreServedWhenTheRecordOrdersEach)
+{
+    const auto first = definitionFor(0x02, 0xA1);
+    const auto second = definitionFor(0x02, 0xA2);
+    const WinnerRecord record{entryFor(second, 1.0), entryFor(first, 2.0)};
+
+    const auto served = orderIfFullyCovered(record, {&first, &second});
+
+    ASSERT_TRUE(served.has_value());
+    ASSERT_EQ(served->size(), 2U);
+    EXPECT_EQ((*served)[0], &second);
+    EXPECT_EQ((*served)[1], &first);
 }
 
 TEST(TestIngestorWinnerCache, KeysDifferingOnlyInDeviceAreDistinct)
@@ -767,6 +871,11 @@ DeviceProperties suffixedDeviceProperties(int multiProcessorCount = 304)
     properties.memoryBusWidth = 8192;
     properties.memoryClockRate = 2'600'000;
     properties.sharedMemPerBlock = 65'536;
+    properties.clockRate = 2'100'000;
+    properties.l2CacheSize = 4'194'304;
+    properties.regsPerBlock = 32'768;
+    properties.xcdCount = 8;
+    properties.physicalMultiProcessorCount = multiProcessorCount + 64;
     return properties;
 }
 
@@ -789,7 +898,7 @@ const std::string UHD_ID = toString(HEURISTIC_ID);
 
 /// The graph payload is base64 of the graph's serialized bytes, so it is spliced in from
 /// GraphContentKey::toJson() instead of spelled out; its envelope is pinned separately.
-TEST(TestIngestorWinnerCache, UnslottedGoldenWinnerRecordLineBytesAreFormatV2)
+TEST(TestIngestorWinnerCache, UnslottedGoldenWinnerRecordLineBytesAreFormatV4)
 {
     const ContentCarryingTestGraph graph{ContentCarryingTestGraph::Spec{}};
     const auto key = keyFor(graph, suffixedDeviceProperties());
@@ -803,19 +912,21 @@ TEST(TestIngestorWinnerCache, UnslottedGoldenWinnerRecordLineBytesAreFormatV2)
 
     const std::string expected
         = std::string(
-              R"({"device":{"gcn_arch_name":"gfx942:sramecc+:xnack-","memory_bus_width":8192,)"
-              R"("memory_clock_rate":2600000,"multi_processor_count":304,)"
-              R"("shared_mem_per_block":65536,"total_global_mem":206141652992,"warp_size":64},)"
+              R"({"device":{"clock_rate":2100000,"gcn_arch_name":"gfx942:sramecc+:xnack-",)"
+              R"("l2_cache_size":4194304,"memory_bus_width":8192,"memory_clock_rate":2600000,)"
+              R"("multi_processor_count":304,"physical_multi_processor_count":368,)"
+              R"("regs_per_block":32768,"shared_mem_per_block":65536,)"
+              R"("total_global_mem":206141652992,"warp_size":64,"xcd_count":8},)"
               R"("entries":[{"dispatch_id":"d0d0d0d0-d0d0-d0d0-d0d0-d0d0d0d0d0d0",)"
               R"("kernel_id":"01010101-0101-0101-0101-010101010101",)"
               R"("pack_id":"f0f0f0f0-f0f0-f0f0-f0f0-f0f0f0f0f0f0","time_ms":1.5},)"
               R"({"dispatch_id":"d0d0d0d0-d0d0-d0d0-d0d0-d0d0d0d0d0d0",)"
               R"("kernel_id":"02020202-0202-0202-0202-020202020202",)"
               R"("pack_id":"f0f0f0f0-f0f0-f0f0-f0f0-f0f0f0f0f0f0","time_ms":0.25}],"graph":)")
-          + graphJson.dump() + R"(,"v":2})";
+          + graphJson.dump() + R"(,"v":4})";
 
     EXPECT_EQ(encodeWinnerRecordLine(key, record), expected);
-    EXPECT_EQ(detail::WINNER_LINE_FORMAT_VERSION, 2);
+    EXPECT_EQ(detail::WINNER_LINE_FORMAT_VERSION, 4);
 }
 
 std::string relativeShardPath(const EngineIdentity& engine, std::string_view gcnArchName)
@@ -1095,7 +1206,7 @@ TEST(TestIngestorWinnerCacheStateManager, AVersionMismatchedShardIsDeclinedAndLo
         out << "not-the-version-this-build-writes\n";
     }
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const auto manager = makeNamedStateManager("test:VersionMismatch");
 
@@ -1217,7 +1328,7 @@ TEST(TestIngestorWinnerCacheStateManager, ALineWithAWrongFormatVersionIsSkipped)
     {
         auto malformed
             = nlohmann::json::parse(encodeWinnerRecordLine(laterKey, recordFor(0x32, 2.0)));
-        malformed["v"] = detail::WINNER_LINE_FORMAT_VERSION + 1;
+        malformed["v"] = detail::WINNER_LINE_SLOTTED_FORMAT_VERSION + 1;
         std::ofstream out(path, std::ios::app);
         out << malformed.dump() << "\n";
         out << encodeWinnerRecordLine(keyFor(graph, suffixedDeviceProperties(500)),
@@ -1339,8 +1450,8 @@ TEST(TestIngestorWinnerCacheStateManager, ARecordForARealDeviceIsServedToTheLive
                      .has_value());
 }
 
-/// A version-1 line has no memory fields; decoding them as zero would serve it to any device
-/// whose memory properties are unresolved.
+/// A version-2 line has no compute, cache, or partition fields; decoding them as zero would
+/// serve it to any device whose properties are unresolved.
 TEST(TestIngestorWinnerCacheStateManager, APreviousFormatLineIsAMissNeverAZeroMemoryDevice)
 {
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -1362,12 +1473,15 @@ TEST(TestIngestorWinnerCacheStateManager, APreviousFormatLineIsAMissNeverAZeroMe
     const auto path = winnerCacheShardPath({"test:PreviousFormat"}, unresolvedMemory.gcnArchName);
     ASSERT_TRUE(std::filesystem::exists(path));
     {
-        // Exactly what the previous build wrote: version 1, arch/warp/CU only.
+        // Exactly what the previous build wrote: version 2, without compute/cache/partition fields.
         auto previous
             = nlohmann::json::parse(encodeWinnerRecordLine(zeroMemoryKey, recordFor(0x52, 2.0)));
-        previous["v"] = 1;
-        for(const char* field :
-            {"total_global_mem", "memory_bus_width", "memory_clock_rate", "shared_mem_per_block"})
+        previous["v"] = 2;
+        for(const char* field : {"clock_rate",
+                                 "l2_cache_size",
+                                 "regs_per_block",
+                                 "xcd_count",
+                                 "physical_multi_processor_count"})
         {
             previous["device"].erase(field);
         }
@@ -1393,7 +1507,12 @@ TEST(TestIngestorWinnerCache, ALineMissingAnyDeviceFieldIsDeclined)
                              "total_global_mem",
                              "memory_bus_width",
                              "memory_clock_rate",
-                             "shared_mem_per_block"})
+                             "shared_mem_per_block",
+                             "clock_rate",
+                             "l2_cache_size",
+                             "regs_per_block",
+                             "xcd_count",
+                             "physical_multi_processor_count"})
     {
         SCOPED_TRACE(field);
         auto truncated = nlohmann::json::parse(line);

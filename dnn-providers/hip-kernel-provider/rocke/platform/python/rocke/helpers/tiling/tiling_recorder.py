@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from math import ceil
 from typing import Any, Callable, Iterator
 
+from ...core.ir import Type
+
 # --------------------------------------------------------------------------------------------------
 # Recorded node model
 # --------------------------------------------------------------------------------------------------
@@ -92,8 +94,6 @@ class PipelineTransaction:
         """The memory ``TensorDesc`` this load / store addressed, rebuilt from the recorded lengths,
         strides and dtype (the addressing facts). The address replays use it for LDS transactions,
         whose lengths are ints."""
-        from rocke.core.ir import Type
-
         from .descriptors import make_tensor_desc
 
         if self.kind == "fill":
@@ -130,10 +130,10 @@ class PipelineOp:
     c_canon: Any = None
     atom_shape: tuple[int, ...] | None = None
     atom_count: int = 0  # number of `tile.mma` the TileMma call explodes into
-    a_free_atoms: int = (
-        1  # free-dim atom counts (m_sub / n_sub) -- for the per-atom K-match soundness gate
-    )
-    b_free_atoms: int = 1
+    # The MMA's A and B math dtypes: the one home views read operand widths and labels from.
+    # Required on an "mma" op, absent on a transform.
+    a_dtype: Type | None = None
+    b_dtype: Type | None = None
     note: str = ""
     produces: int | None = (
         None  # id() of the SSA Value this op yields (transform / mma output)
@@ -141,6 +141,26 @@ class PipelineOp:
     consumes: tuple[
         int, ...
     ] = ()  # id()s of the SSA Values this op reads (operands / transform src)
+
+    def __post_init__(self) -> None:
+        dtypes = (self.a_dtype, self.b_dtype)
+        if self.kind == "mma" and None in dtypes:
+            raise ValueError(
+                f"PipelineOp failed - kind='mma' with a_dtype={self.a_dtype!r}, "
+                f"b_dtype={self.b_dtype!r}, expected the MMA's A and B IR types (TileMma.a_dtype, "
+                "TileMma.b_dtype)"
+            )
+        for role, dtype in zip("ab", dtypes):
+            if dtype is not None and not isinstance(dtype, Type):
+                raise TypeError(
+                    f"PipelineOp failed - {role}_dtype={dtype!r} "
+                    f"({type(dtype).__name__}), expected an IR type such as rocke.core.ir.F16"
+                )
+        if self.kind != "mma" and dtypes != (None, None):
+            raise ValueError(
+                f"PipelineOp failed - kind={self.kind!r} with operand dtypes, expected none: "
+                "only an 'mma' op has A and B operands"
+            )
 
 
 @dataclass
@@ -215,6 +235,7 @@ class _Recorder:
         tile_desc: Any,
         swizzle: Any,
         *,
+        packed_runs_aligned: bool = False,
         produces: int | None = None,
         consumes: tuple[int, ...] = (),
     ) -> None:
@@ -222,7 +243,15 @@ class _Recorder:
 
         space = "lds" if is_lds(ptr) else "global"
         tensor = window.tensor
-        vw = _access_vw(b, kind, ptr, window, tile_desc, swizzle)
+        vw = _access_vw(
+            b,
+            kind,
+            ptr,
+            window,
+            tile_desc,
+            swizzle,
+            packed_runs_aligned=packed_runs_aligned,
+        )
         node = PipelineTransaction(
             kind=kind,
             seq=self._next(),
@@ -323,8 +352,8 @@ class _Recorder:
                 c_canon=c_canon,
                 atom_shape=tuple(mma.atom_shape),
                 atom_count=atom_count,
-                a_free_atoms=m_sub,
-                b_free_atoms=n_sub,
+                a_dtype=mma.a_dtype,
+                b_dtype=mma.b_dtype,
                 note="TileMma",
                 produces=produces,
                 consumes=tuple(consumes),
@@ -344,19 +373,31 @@ class _Recorder:
 
 
 def _access_vw(
-    b: Any, kind: str, ptr: Any, window: Any, tile_desc: Any, swizzle: Any
+    b: Any,
+    kind: str,
+    ptr: Any,
+    window: Any,
+    tile_desc: Any,
+    swizzle: Any,
+    *,
+    packed_runs_aligned: bool = False,
 ) -> int:
     """The registers one memory instruction of the verb covers, as the verb decided it: an LDS
     access by the verbs' run rule (the validated bank-conflict helper), a global access by its
-    bound-check plan (``explain_bounds_checks``, the decision the verb took; a store on the
-    one-index form is scalar, see ``global_store_width``)."""
+    bound-check plan (``explain_bounds_checks`` with the verb's ``packed_runs_aligned``, the
+    decision the verb took; a store on the one-index form is scalar, see
+    ``global_store_width``)."""
     from .clipping import explain_bounds_checks, global_store_width, is_lds
     from .lds_conflict import access_width
 
     if is_lds(ptr):
         return access_width(tile_desc, window.tensor, swizzle)
-    plan = explain_bounds_checks(b, ptr, window, tile_desc)
-    return global_store_width(plan) if kind == "store" else plan.vector_width
+    plan = explain_bounds_checks(
+        b, ptr, window, tile_desc, packed_runs_aligned=packed_runs_aligned
+    )
+    if kind == "store":
+        return global_store_width(plan, window.tensor.dtype)
+    return plan.vector_width
 
 
 def _namespaces(build_fn: Callable) -> list[dict]:
@@ -398,6 +439,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
                 window,
                 tile_desc,
                 kw.get("lds_swizzle", False),
+                packed_runs_aligned=kw.get("packed_runs_aligned", False),
                 produces=id(res.value),
             )
             return res
@@ -415,6 +457,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
                 window,
                 fragment.tile_desc,
                 kw.get("lds_swizzle", False),
+                packed_runs_aligned=kw.get("packed_runs_aligned", False),
                 consumes=(id(fragment.value),),
             )
             return res

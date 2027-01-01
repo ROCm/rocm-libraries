@@ -8,13 +8,19 @@
   dropped, and the problem silently replaced by defaults.
 * ``_batch_chunks`` -- the batch slices one AOT launch each covers, so no
   operand exceeds the kernels' i32 byte addressing.
-* ``_batch_slices`` -- the batch slices the torch reference runs, so no fp32
-  operand crosses torch's 2^32-byte break point.
+* ``_batch_slices`` -- the batch slices the float64 references run, so no
+  slice's activation exceeds a byte cap (checked here with fp32 elements and
+  a 2^31-byte cap).
+* ``_pool_size`` -- how many compile workers a sweep starts: an explicit
+  ``--jobs`` as given; ``--jobs 0`` one per CPU, but never so many that a
+  worker's start-up outweighs its share of the kernels.
 
 CPU only; no kernel is built or launched.
 """
 
 from __future__ import annotations
+
+import os
 
 import pytest
 
@@ -83,12 +89,23 @@ def test_direct_parse_keeps_flags_before_mode():
 
 
 @pytest.mark.parametrize("kw", ["conv", "convfp32"])
-def test_direct_parse_rejects_fp32_by_its_own_keyword(kw):
+def test_direct_parse_reads_fp32_from_its_own_keyword(kw):
     from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
 
-    # The error names the keyword the command gave, not the "-m conv" value.
-    with pytest.raises(ValueError, match=f"fp32 \\('{kw}'\\)"):
-        parse_miopen_cmd_direct(f"MIOpenDriver {kw} " + _FLAGS.format(g=64, f=1))
+    # The fp32 driver keywords give fp32 problems, and TF32 under -M 0 (the
+    # direct kernels take fp32 storage).
+    cmd = f"MIOpenDriver {kw} " + _FLAGS.format(g=64, f=1)
+    assert parse_miopen_cmd_direct(cmd)[1] == "fp32"
+    assert parse_miopen_cmd_direct(cmd + " -M 0")[1] == "tf32"
+
+
+def test_direct_parse_takes_dtype_from_keyword_not_mode_value():
+    from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
+
+    # "-m conv" is a flag value, not the fp32 driver keyword.
+    cmd = "MIOpenDriver convfp16 " + _FLAGS.format(g=64, f=1)
+    assert parse_miopen_cmd_direct(cmd)[1] == "fp16"
+    assert parse_miopen_cmd_direct(cmd + " -M 0")[1] == "fp16"
 
 
 def test_direct_parse_rejects_mode_value_as_keyword():
@@ -142,7 +159,7 @@ def test_batch_chunks_single_launch_up_to_the_limit(direction):
     assert _chunks(direction, _image(15)) == [(0, 15)]
 
 
-@pytest.mark.parametrize("direction", ["fwd", "dgrad"])
+@pytest.mark.parametrize("direction", ["fwd", "dgrad", "wgrad"])
 def test_batch_chunks_splits_one_past_the_limit(direction):
     # 16 images are exactly 2^31 bytes: one byte past the i32 maximum.
     assert _chunks(direction, _image(16)) == [(0, 8), (8, 8)]
@@ -155,8 +172,10 @@ def test_batch_chunks_balances_slices():
 
 
 def test_batch_chunks_fp32_doubles_the_bytes():
-    assert _chunks("fwd", _image(7), "fp32") == [(0, 7)]
-    assert _chunks("fwd", _image(8), "fp32") == [(0, 4), (4, 4)]
+    # tf32 is fp32 storage with a TF32 math mode: 4-byte operands too.
+    for dtype in ("fp32", "tf32"):
+        assert _chunks("fwd", _image(7), dtype) == [(0, 7)]
+        assert _chunks("fwd", _image(8), dtype) == [(0, 4), (4, 4)]
 
 
 def test_batch_chunks_sized_by_the_larger_activation():
@@ -181,9 +200,20 @@ def test_batch_chunks_3d_counts_depth():
     assert _chunks("fwd", p) == [(0, 8), (8, 8)]
 
 
-def test_batch_chunks_wgrad_cannot_split():
-    with pytest.raises(ValueError, match="wgrad reduces over"):
-        _chunks("wgrad", _image(16))
+def test_wgrad_slices_need_a_kernel_that_accumulates():
+    """A wgrad problem past the limit runs as slices that all add into the one
+    dW: only the packed-atomic split-K kernels accumulate into it."""
+    from types import SimpleNamespace
+
+    from benchmarks.common.benchmark_implicit_gemm_conv import _wgrad_accumulates
+
+    def ident(split_k, two_stage=False, streamk="off"):
+        return SimpleNamespace(split_k=split_k, two_stage=two_stage, streamk=streamk)
+
+    assert _wgrad_accumulates(ident(4))
+    assert not _wgrad_accumulates(ident(1))
+    assert not _wgrad_accumulates(ident(4, two_stage=True))
+    assert not _wgrad_accumulates(ident(4, streamk="linear"))
 
 
 def test_batch_chunks_rejects_one_oversized_image():
@@ -202,15 +232,14 @@ def test_batch_chunks_rejects_oversized_weights():
 
 
 # ---------------------------------------------------------------------------
-# _batch_slices (torch reference)
+# _batch_slices
 # ---------------------------------------------------------------------------
 
 
 def _slices(p, n):
-    pytest.importorskip("torch")
     from builders.common.conv_reference import _batch_slices
 
-    return _batch_slices(p, n)
+    return _batch_slices(p, n, element_bytes=4, max_bytes=2**31 - 1)
 
 
 def test_batch_slices_small_batch_is_one_slice():
@@ -225,6 +254,17 @@ def test_batch_slices_fp32_cap():
     slices = _slices(p, 16)
     assert slices == [(0, 7), (7, 7), (14, 2)]
     _assert_partition(slices, 16, 7)
+
+
+def test_batch_slices_float64_reference_cap():
+    # The float64 references slice at REFERENCE_SLICE_BYTES (2^28): a 1024x1024
+    # image with C=K=8 is 2^23 elements, 2^26 float64 bytes, so 4 per slice.
+    from builders.common.conv_reference import REFERENCE_SLICE_BYTES, _batch_slices
+
+    p = _image(9, C=8, K=8)
+    slices = _batch_slices(p, 9, element_bytes=8, max_bytes=REFERENCE_SLICE_BYTES)
+    assert slices == [(0, 4), (4, 4), (8, 1)]
+    _assert_partition(slices, 9, 4)
 
 
 def test_batch_slices_sized_by_the_larger_activation():
@@ -248,3 +288,39 @@ def test_batch_slices_3d_counts_depth():
 def test_batch_slices_oversized_image_runs_alone():
     p = ConvProblem(N=3, Hi=8192, Wi=8192, C=32, K=32, Y=1, X=1)
     assert _slices(p, 3) == [(0, 1), (1, 1), (2, 1)]
+
+
+def test_batch_slices_strided_stem_is_sized_by_its_output():
+    # A 16x16 stride-16 patch stem on a 1024x1024 image: 64x64x1280 outputs
+    # (20 MiB fp32) per image. Bounding the output by the padded input
+    # (1024x1024x1280, 5 GiB) refused even one image.
+    p = ConvProblem(N=200, Hi=1024, Wi=1024, C=3, K=1280, Y=16, X=16, sH=16, sW=16)
+    step = (2**31 - 1) // (4 * 64 * 64 * 1280)
+    assert _slices(p, 200) == [(0, step), (step, 200 - step)]
+
+
+# ---------------------------------------------------------------------------
+# _pool_size (the sweep's compile pool)
+# ---------------------------------------------------------------------------
+
+
+def test_pool_size_keeps_an_explicit_job_count():
+    from benchmarks.common.benchmark_implicit_gemm_conv import _pool_size
+
+    assert _pool_size(3, 1000) == 3
+    assert _pool_size(500, 10) == 500
+
+
+def test_pool_size_auto_gives_each_worker_its_share_of_the_work():
+    from benchmarks.common.benchmark_implicit_gemm_conv import (
+        _ITEMS_PER_AUTO_WORKER,
+        _pool_size,
+    )
+
+    cpus = os.cpu_count() or 1
+    # A 444-combo dgrad test sweep: one worker per 16 combos, rounded up.
+    assert _pool_size(0, 444) == min(cpus, -(-444 // _ITEMS_PER_AUTO_WORKER))
+    assert _pool_size(0, 1) == 1
+    assert _pool_size(0, 0) == 1
+    # A full tuning grid: one worker per CPU.
+    assert _pool_size(0, cpus * _ITEMS_PER_AUTO_WORKER * 2) == cpus

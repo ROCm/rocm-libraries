@@ -68,7 +68,7 @@ hipsparseStatus_t hipsparseSpSM_destroyDescr(hipsparseSpSMDescr_t descr);
 *  @param[in]
 *  opB                 matrix operation type for the dense matrix \f$B\f$.
 *  @param[in]
-*  alpha               scalar \f$\alpha\f$.
+*  alpha               scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  matA                sparse matrix descriptor.
 *  @param[in]
@@ -83,11 +83,13 @@ hipsparseStatus_t hipsparseSpSM_destroyDescr(hipsparseSpSMDescr_t descr);
 *  spsmDescr           SpSM descriptor.
 *  @param[out]
 *  pBufferSizeInBytes  number of bytes of the temporary storage buffer.
+*                      \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p matB, \p matC, \p spsmDescr, or
-*          \p pBufferSizeInBytes is nullptr, or \p opA or \p opB is invalid.
+*          \p pBufferSizeInBytes is nullptr, or \p opA, \p opB, \p computeType, or \p alg is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p opB, \p computeType, or \p alg is currently not supported.
 */
 HIPSPARSE_EXPORT
@@ -137,7 +139,7 @@ hipsparseStatus_t hipsparseSpSM_bufferSize(hipsparseHandle_t           handle,
 *  @param[in]
 *  opB             matrix operation type for the dense matrix \f$B\f$.
 *  @param[in]
-*  alpha           scalar \f$\alpha\f$.
+*  alpha           scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  matA            sparse matrix descriptor.
 *  @param[in]
@@ -155,7 +157,8 @@ hipsparseStatus_t hipsparseSpSM_bufferSize(hipsparseHandle_t           handle,
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p matB, \p matC, \p spsmDescr or
-*               \p externalBuffer pointer is invalid.
+*               \p externalBuffer pointer is invalid, or \p opA, \p opB, \p computeType, or \p alg
+*               is not a valid value of its enumeration type.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p opB, \p computeType, or \p alg is
 *               currently not supported.
 */
@@ -251,6 +254,9 @@ hipsparseStatus_t hipsparseSpSM_analysis(hipsparseHandle_t           handle,
 *  which does not take the external buffer parameter. hipSPARSE provides the alternate routine \ref hipsparseSpSM_solve_ex, which
 *  correctly matches the parameter list of \p cusparseSpSM_solve.
 *
+*  \deprecated
+*  This routine will be removed in a future release. Use \ref hipsparseSpSM_solve_ex going forward.
+*
 *  @param[in]
 *  handle          handle to the hipSPARSE library context queue.
 *  @param[in]
@@ -258,7 +264,7 @@ hipsparseStatus_t hipsparseSpSM_analysis(hipsparseHandle_t           handle,
 *  @param[in]
 *  opB             matrix operation type for the dense matrix \f$B\f$.
 *  @param[in]
-*  alpha           scalar \f$\alpha\f$.
+*  alpha           scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  matA            sparse matrix descriptor.
 *  @param[in]
@@ -276,7 +282,8 @@ hipsparseStatus_t hipsparseSpSM_analysis(hipsparseHandle_t           handle,
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p matB, \p matC, \p spsmDescr, or
-*               \p externalBuffer pointer is invalid.
+*               \p externalBuffer pointer is invalid, or \p opA, \p opB, \p computeType, or \p alg
+*               is not a valid value of its enumeration type.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p opB, \p computeType, or \p alg is
 *               currently not supported.
 */
@@ -383,7 +390,7 @@ hipsparseStatus_t hipsparseSpSM_solve(hipsparseHandle_t           handle,
 *  @param[in]
 *  opB             matrix operation type for the dense matrix \f$B\f$.
 *  @param[in]
-*  alpha           scalar \f$\alpha\f$.
+*  alpha           scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  matA            sparse matrix descriptor.
 *  @param[in]
@@ -398,7 +405,9 @@ hipsparseStatus_t hipsparseSpSM_solve(hipsparseHandle_t           handle,
 *  spsmDescr       SpSM descriptor.
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
-*  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p matB, \p matC, or \p spsmDescr is invalid.
+*  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p matB, \p matC, or
+*          \p spsmDescr is invalid, or \p opA, \p opB, \p computeType, or \p alg is not a valid
+*          value of its enumeration type.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p opB, \p computeType, or \p alg is
 *               currently not supported.
 */

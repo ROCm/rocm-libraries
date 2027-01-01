@@ -44,120 +44,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_csric02_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int                    m         = 100;
-    int                    nnz       = 100;
-    int                    safe_size = 100;
-    hipsparseSolvePolicy_t policy    = HIPSPARSE_SOLVE_POLICY_USE_LEVEL;
-
-    hipsparseLocalHandle_t handle;
-
-    std::unique_ptr<descr_struct> unique_ptr_descr(new descr_struct);
-    hipsparseMatDescr_t           descr = unique_ptr_descr->descr;
-
-    std::unique_ptr<csric02_struct> unique_ptr_csric02(new csric02_struct);
-    csric02Info_t                   info = unique_ptr_csric02->info;
-
-    auto dptr_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcol_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dval_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dbuffer_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    int*  dptr    = (int*)dptr_managed.get();
-    int*  dcol    = (int*)dcol_managed.get();
-    T*    dval    = (T*)dval_managed.get();
-    void* dbuffer = (void*)dbuffer_managed.get();
-
-    int size;
-    int position;
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_bufferSize(handle, m, nnz, descr, dval, (int*)nullptr, dcol, info, &size),
-        "Error: dptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_bufferSize(handle, m, nnz, descr, dval, dptr, (int*)nullptr, info, &size),
-        "Error: dcol is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_bufferSize(handle, m, nnz, descr, (T*)nullptr, dptr, dcol, info, &size),
-        "Error: dval is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_bufferSize(handle, m, nnz, descr, dval, dptr, dcol, info, (int*)nullptr),
-        "Error: size is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_bufferSize(
-            handle, m, nnz, (hipsparseMatDescr_t) nullptr, dval, dptr, dcol, info, &size),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_bufferSize(
-            handle, m, nnz, descr, dval, dptr, dcol, (csric02Info_t) nullptr, &size),
-        "Error: info is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXcsric02_bufferSize(
-        (hipsparseHandle_t) nullptr, m, nnz, descr, dval, dptr, dcol, info, &size));
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_analysis(
-            handle, m, nnz, descr, dval, (int*)nullptr, dcol, info, policy, dbuffer),
-        "Error: dptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_analysis(
-            handle, m, nnz, descr, dval, dptr, (int*)nullptr, info, policy, dbuffer),
-        "Error: dcol is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_analysis(
-            handle, m, nnz, descr, (T*)nullptr, dptr, dcol, info, policy, dbuffer),
-        "Error: dval is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_analysis(
-            handle, m, nnz, descr, dval, dptr, dcol, info, policy, (void*)nullptr),
-        "Error: dbuffer is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_analysis(
-            handle, m, nnz, (hipsparseMatDescr_t) nullptr, dval, dptr, dcol, info, policy, dbuffer),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_analysis(
-            handle, m, nnz, descr, dval, dptr, dcol, (csric02Info_t) nullptr, policy, dbuffer),
-        "Error: info is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXcsric02_analysis(
-        (hipsparseHandle_t) nullptr, m, nnz, descr, dval, dptr, dcol, info, policy, dbuffer));
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02(handle, m, nnz, descr, dval, (int*)nullptr, dcol, info, policy, dbuffer),
-        "Error: dptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02(handle, m, nnz, descr, dval, dptr, (int*)nullptr, info, policy, dbuffer),
-        "Error: dcol is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02(handle, m, nnz, descr, (T*)nullptr, dptr, dcol, info, policy, dbuffer),
-        "Error: dval is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02(handle, m, nnz, descr, dval, dptr, dcol, info, policy, (void*)nullptr),
-        "Error: dbuffer is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02(
-            handle, m, nnz, (hipsparseMatDescr_t) nullptr, dval, dptr, dcol, info, policy, dbuffer),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02(
-            handle, m, nnz, descr, dval, dptr, dcol, (csric02Info_t) nullptr, policy, dbuffer),
-        "Error: info is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXcsric02(
-        (hipsparseHandle_t) nullptr, m, nnz, descr, dval, dptr, dcol, info, policy, dbuffer));
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_zeroPivot(handle, info, (int*)nullptr), "Error: position is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcsric02_zeroPivot(handle, (csric02Info_t) nullptr, &position),
-        "Error: info is nullptr");
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXcsric02_zeroPivot((hipsparseHandle_t) nullptr, info, &position));
-#endif
-}
-
-template <typename T>
 void testing_csric02(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 13000)
@@ -244,11 +130,7 @@ void testing_csric02(Arguments argus)
 
         // Get pivot
         status_analysis_1 = hipsparseXcsric02_zeroPivot(handle, info, &h_analysis_pivot_1);
-        if(h_analysis_pivot_1 != -1)
-        {
-            verify_hipsparse_status_zero_pivot(status_analysis_1,
-                                               "expected HIPSPARSE_STATUS_ZERO_PIVOT");
-        }
+        CHECK_HIPSPARSE_ZERO_PIVOT(status_analysis_1, h_analysis_pivot_1);
 
         // csric02 analysis - device mode
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_DEVICE));
@@ -257,11 +139,9 @@ void testing_csric02(Arguments argus)
 
         // Get pivot
         status_analysis_2 = hipsparseXcsric02_zeroPivot(handle, info, d_analysis_pivot_2);
-        if(h_analysis_pivot_1 != -1)
-        {
-            verify_hipsparse_status_zero_pivot(status_analysis_2,
-                                               "expected HIPSPARSE_STATUS_ZERO_PIVOT");
-        }
+        CHECK_HIP_ERROR(
+            hipMemcpy(&h_analysis_pivot_2, d_analysis_pivot_2, sizeof(int), hipMemcpyDeviceToHost));
+        CHECK_HIPSPARSE_ZERO_PIVOT(status_analysis_2, h_analysis_pivot_2);
 
         // csric02 solve - host mode
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
@@ -270,11 +150,7 @@ void testing_csric02(Arguments argus)
 
         // Get pivot
         status_solve_1 = hipsparseXcsric02_zeroPivot(handle, info, &h_solve_pivot_1);
-        if(h_solve_pivot_1 != -1)
-        {
-            verify_hipsparse_status_zero_pivot(status_solve_1,
-                                               "expected HIPSPARSE_STATUS_ZERO_PIVOT");
-        }
+        CHECK_HIPSPARSE_ZERO_PIVOT(status_solve_1, h_solve_pivot_1);
 
         // csric02 solve - device mode
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_DEVICE));
@@ -283,11 +159,9 @@ void testing_csric02(Arguments argus)
 
         // Get pivot
         status_solve_2 = hipsparseXcsric02_zeroPivot(handle, info, d_solve_pivot_2);
-        if(h_solve_pivot_1 != -1)
-        {
-            verify_hipsparse_status_zero_pivot(status_solve_2,
-                                               "expected HIPSPARSE_STATUS_ZERO_PIVOT");
-        }
+        CHECK_HIP_ERROR(
+            hipMemcpy(&h_solve_pivot_2, d_solve_pivot_2, sizeof(int), hipMemcpyDeviceToHost));
+        CHECK_HIPSPARSE_ZERO_PIVOT(status_solve_2, h_solve_pivot_2);
 
         // Copy output from device to CPU
         std::vector<T> result_1(nnz);
@@ -295,10 +169,6 @@ void testing_csric02(Arguments argus)
 
         CHECK_HIP_ERROR(hipMemcpy(result_1.data(), dval_1, sizeof(T) * nnz, hipMemcpyDeviceToHost));
         CHECK_HIP_ERROR(hipMemcpy(result_2.data(), dval_2, sizeof(T) * nnz, hipMemcpyDeviceToHost));
-        CHECK_HIP_ERROR(
-            hipMemcpy(&h_analysis_pivot_2, d_analysis_pivot_2, sizeof(int), hipMemcpyDeviceToHost));
-        CHECK_HIP_ERROR(
-            hipMemcpy(&h_solve_pivot_2, d_solve_pivot_2, sizeof(int), hipMemcpyDeviceToHost));
 
         // Host csric02
         csric0(m,

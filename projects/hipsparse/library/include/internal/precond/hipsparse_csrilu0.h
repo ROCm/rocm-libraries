@@ -39,6 +39,11 @@ extern "C" {
 *  \p position can be in host or device memory. If no zero pivot has been found,
 *  \p position is set to -1 and \ref HIPSPARSE_STATUS_SUCCESS is returned instead.
 *
+*  \note
+*  If numeric boost is enabled with \ref hipsparseScsrilu02_numericBoost
+*  "hipsparseXcsrilu02_numericBoost()", the zero-pivot check uses the diagonal entry
+*  after the boost. This includes a nonzero pivot that the boost sets to zero.
+*
 *  \note \p hipsparseXcsrilu02_zeroPivot is a blocking function. It might negatively influence
 *  performance.
 *
@@ -76,7 +81,12 @@ hipsparseStatus_t
  *  \note The boost value is enabled by setting \p enable_boost to 1 or disabled by
  *  setting \p enable_boost to 0.
  *
- *  \note \p tol and \p boost_val can be in host or device memory.
+ *  \note \p tol and \p boost_val can be in host or device memory. The pointers are only
+ *  read by \ref hipsparseScsrilu02 "hipsparseXcsrilu02()", using the pointer mode set when
+ *  calling this function, so they must remain valid until then.
+ *
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXcsrilu02_zeroPivot
+ *  reports the row of a pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -90,8 +100,10 @@ hipsparseStatus_t
  *  enable_boost    enable/disable numeric boost.
  *  @param[in]
  *  tol             tolerance to determine whether a numerical value is replaced or not.
+ *                  \p tol can be in host or device memory.
  *  @param[in]
  *  boost_val       boost value to replace a numerical value.
+ *                  \p boost_val can be in host or device memory.
  *
  *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
@@ -114,7 +126,12 @@ hipsparseStatus_t hipsparseScsrilu02_numericBoost(
  *  \note The boost value is enabled by setting \p enable_boost to 1 or disabled by
  *  setting \p enable_boost to 0.
  *
- *  \note \p tol and \p boost_val can be in host or device memory.
+ *  \note \p tol and \p boost_val can be in host or device memory. The pointers are only
+ *  read by \ref hipsparseScsrilu02 "hipsparseXcsrilu02()", using the pointer mode set when
+ *  calling this function, so they must remain valid until then.
+ *
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXcsrilu02_zeroPivot
+ *  reports the row of a pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -128,8 +145,10 @@ hipsparseStatus_t hipsparseScsrilu02_numericBoost(
  *  enable_boost    enable/disable numeric boost.
  *  @param[in]
  *  tol             tolerance to determine whether a numerical value is replaced or not.
+ *                  \p tol can be in host or device memory.
  *  @param[in]
  *  boost_val       boost value to replace a numerical value.
+ *                  \p boost_val can be in host or device memory.
  *
  *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
@@ -154,7 +173,12 @@ hipsparseStatus_t hipsparseDcsrilu02_numericBoost(hipsparseHandle_t handle,
  *  \note The boost value is enabled by setting \p enable_boost to 1 or disabled by
  *  setting \p enable_boost to 0.
  *
- *  \note \p tol and \p boost_val can be in host or device memory.
+ *  \note \p tol and \p boost_val can be in host or device memory. The pointers are only
+ *  read by \ref hipsparseScsrilu02 "hipsparseXcsrilu02()", using the pointer mode set when
+ *  calling this function, so they must remain valid until then.
+ *
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXcsrilu02_zeroPivot
+ *  reports the row of a pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -168,8 +192,10 @@ hipsparseStatus_t hipsparseDcsrilu02_numericBoost(hipsparseHandle_t handle,
  *  enable_boost    enable/disable numeric boost.
  *  @param[in]
  *  tol             tolerance to determine whether a numerical value is replaced or not.
+ *                  \p tol can be in host or device memory.
  *  @param[in]
  *  boost_val       boost value to replace a numerical value.
+ *                  \p boost_val can be in host or device memory.
  *
  *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
@@ -194,7 +220,12 @@ hipsparseStatus_t hipsparseCcsrilu02_numericBoost(hipsparseHandle_t handle,
  *  \note The boost value is enabled by setting \p enable_boost to 1 or disabled by
  *  setting \p enable_boost to 0.
  *
- *  \note \p tol and \p boost_val can be in host or device memory.
+ *  \note \p tol and \p boost_val can be in host or device memory. The pointers are only
+ *  read by \ref hipsparseScsrilu02 "hipsparseXcsrilu02()", using the pointer mode set when
+ *  calling this function, so they must remain valid until then.
+ *
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXcsrilu02_zeroPivot
+ *  reports the row of a pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -208,8 +239,10 @@ hipsparseStatus_t hipsparseCcsrilu02_numericBoost(hipsparseHandle_t handle,
  *  enable_boost    enable/disable numeric boost.
  *  @param[in]
  *  tol             tolerance to determine whether a numerical value is replaced or not.
+ *                  \p tol can be in host or device memory.
  *  @param[in]
  *  boost_val       boost value to replace a numerical value.
+ *                  \p boost_val can be in host or device memory.
  *
  *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
@@ -256,6 +289,7 @@ hipsparseStatus_t hipsparseZcsrilu02_numericBoost(hipsparseHandle_t handle,
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     \ref hipsparseScsrilu02_analysis "hipsparseXcsrilu02_analysis()" and
 *                     \ref hipsparseScsrilu02 "hipsparseXcsrilu02()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
@@ -304,6 +338,7 @@ hipsparseStatus_t hipsparseScsrilu02_bufferSize(hipsparseHandle_t         handle
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     \ref hipsparseScsrilu02_analysis "hipsparseXcsrilu02_analysis()" and
 *                     \ref hipsparseScsrilu02 "hipsparseXcsrilu02()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
@@ -351,6 +386,7 @@ hipsparseStatus_t hipsparseDcsrilu02_bufferSize(hipsparseHandle_t         handle
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     \ref hipsparseScsrilu02_analysis "hipsparseXcsrilu02_analysis()" and
 *                     \ref hipsparseScsrilu02 "hipsparseXcsrilu02()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
@@ -398,6 +434,7 @@ hipsparseStatus_t hipsparseCcsrilu02_bufferSize(hipsparseHandle_t         handle
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     \ref hipsparseScsrilu02_analysis "hipsparseXcsrilu02_analysis()" and
 *                     \ref hipsparseScsrilu02 "hipsparseXcsrilu02()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
@@ -448,6 +485,7 @@ hipsparseStatus_t hipsparseZcsrilu02_bufferSize(hipsparseHandle_t         handle
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     \ref hipsparseScsrilu02_analysis "hipsparseXcsrilu02_analysis()" and
 *                     \ref hipsparseScsrilu02 "hipsparseXcsrilu02()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
@@ -495,6 +533,7 @@ hipsparseStatus_t hipsparseScsrilu02_bufferSizeExt(hipsparseHandle_t         han
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     \ref hipsparseScsrilu02_analysis "hipsparseXcsrilu02_analysis()" and
 *                     \ref hipsparseScsrilu02 "hipsparseXcsrilu02()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
@@ -541,6 +580,7 @@ hipsparseStatus_t hipsparseDcsrilu02_bufferSizeExt(hipsparseHandle_t         han
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     \ref hipsparseScsrilu02_analysis "hipsparseXcsrilu02_analysis()" and
 *                     \ref hipsparseScsrilu02 "hipsparseXcsrilu02()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
@@ -587,6 +627,7 @@ hipsparseStatus_t hipsparseCcsrilu02_bufferSizeExt(hipsparseHandle_t         han
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     \ref hipsparseScsrilu02_analysis "hipsparseXcsrilu02_analysis()" and
 *                     \ref hipsparseScsrilu02 "hipsparseXcsrilu02()".
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
@@ -646,7 +687,8 @@ hipsparseStatus_t hipsparseZcsrilu02_bufferSizeExt(hipsparseHandle_t         han
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
-*              \p csrSortedRowPtrA, \p csrSortedColIndA, \p info, or \p pBuffer pointer is invalid.
+*              \p csrSortedRowPtrA, \p csrSortedColIndA, \p info, or \p pBuffer pointer is invalid,
+*              or \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
 /**@{*/
@@ -701,7 +743,8 @@ hipsparseStatus_t hipsparseScsrilu02_analysis(hipsparseHandle_t         handle,
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
-*              \p csrSortedRowPtrA, \p csrSortedColIndA, \p info, or \p pBuffer pointer is invalid.
+*              \p csrSortedRowPtrA, \p csrSortedColIndA, \p info, or \p pBuffer pointer is invalid,
+*              or \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
 DEPRECATED_CUDA_12000("The routine will be removed in CUDA 13")
@@ -755,7 +798,8 @@ hipsparseStatus_t hipsparseDcsrilu02_analysis(hipsparseHandle_t         handle,
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
-*              \p csrSortedRowPtrA, \p csrSortedColIndA, \p info, or \p pBuffer pointer is invalid.
+*              \p csrSortedRowPtrA, \p csrSortedColIndA, \p info, or \p pBuffer pointer is invalid,
+*              or \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
 DEPRECATED_CUDA_12000("The routine will be removed in CUDA 13")
@@ -809,7 +853,8 @@ hipsparseStatus_t hipsparseCcsrilu02_analysis(hipsparseHandle_t         handle,
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA,
-*              \p csrSortedRowPtrA, \p csrSortedColIndA, \p info, or \p pBuffer pointer is invalid.
+*              \p csrSortedRowPtrA, \p csrSortedColIndA, \p info, or \p pBuffer pointer is invalid,
+*              or \p policy is not a valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
 DEPRECATED_CUDA_12000("The routine will be removed in CUDA 13")
@@ -951,7 +996,8 @@ hipsparseStatus_t hipsparseZcsrilu02_analysis(hipsparseHandle_t         handle,
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA_valM,
-*              \p csrSortedRowPtrA, or \p csrSortedColIndA pointer is invalid.
+*              \p csrSortedRowPtrA, or \p csrSortedColIndA pointer is invalid, or \p policy is not a
+*              valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
@@ -1093,7 +1139,8 @@ hipsparseStatus_t hipsparseScsrilu02(hipsparseHandle_t         handle,
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA_valM,
-*              \p csrSortedRowPtrA, or \p csrSortedColIndA pointer is invalid.
+*              \p csrSortedRowPtrA, or \p csrSortedColIndA pointer is invalid, or \p policy is not a
+*              valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
@@ -1234,7 +1281,8 @@ hipsparseStatus_t hipsparseDcsrilu02(hipsparseHandle_t         handle,
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA_valM,
-*              \p csrSortedRowPtrA, or \p csrSortedColIndA pointer is invalid.
+*              \p csrSortedRowPtrA, or \p csrSortedColIndA pointer is invalid, or \p policy is not a
+*              valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
@@ -1375,7 +1423,8 @@ hipsparseStatus_t hipsparseCcsrilu02(hipsparseHandle_t         handle,
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p nnz, \p descrA, \p csrSortedValA_valM,
-*              \p csrSortedRowPtrA, or \p csrSortedColIndA pointer is invalid.
+*              \p csrSortedRowPtrA, or \p csrSortedColIndA pointer is invalid, or \p policy is not a
+*              valid value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */

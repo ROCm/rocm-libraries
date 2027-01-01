@@ -29,6 +29,7 @@
 #include "flops.hpp"
 #include "gbyte.hpp"
 #include "hipsparse_arguments.hpp"
+#include "hipsparse_local_descr.hpp"
 #include "hipsparse_local_dnmat.hpp"
 #include "hipsparse_local_handle.hpp"
 #include "hipsparse_local_spmat.hpp"
@@ -41,134 +42,6 @@
 #include <typeinfo>
 
 using namespace hipsparse_test;
-
-template <typename I, typename T>
-void testing_spsm_coo_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int64_t              m         = 100;
-    int64_t              n         = 100;
-    int64_t              k         = 100;
-    int64_t              nnz       = 100;
-    int64_t              safe_size = 100;
-    float                alpha     = 0.6;
-    hipsparseOperation_t transA    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseOperation_t transB    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseIndexBase_t idxBase   = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseOrder_t     order     = HIPSPARSE_ORDER_COL;
-    hipsparseIndexType_t idxType   = HIPSPARSE_INDEX_32I;
-    hipDataType          dataType  = HIP_R_32F;
-    hipsparseSpSMAlg_t   alg       = HIPSPARSE_SPSM_ALG_DEFAULT;
-
-    hipsparseLocalHandle_t handle;
-
-    auto drow_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dcol_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dval_managed = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dB_managed   = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dC_managed   = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    int*   drow = (int*)drow_managed.get();
-    int*   dcol = (int*)dcol_managed.get();
-    float* dval = (float*)dval_managed.get();
-    float* dB   = (float*)dB_managed.get();
-    float* dC   = (float*)dC_managed.get();
-    void*  dbuf = (void*)dbuf_managed.get();
-
-    hipsparseSpSMDescr_t descr;
-
-    verify_hipsparse_status_success(hipsparseSpSM_createDescr(&descr), "success");
-
-    size_t bsize;
-
-    // Create SpSM structures
-    hipsparseLocalCoo   A(m, n, nnz, drow, dcol, dval, idxType, idxBase, dataType);
-    hipsparseLocalDnMat B(m, k, m, dB, dataType, order);
-    hipsparseLocalDnMat C(m, k, m, dC, dataType, order);
-
-    // SpSM buffer
-    verify_hipsparse_status_invalid_handle(hipsparseSpSM_bufferSize(
-        nullptr, transA, transB, &alpha, A, B, C, dataType, alg, descr, &bsize));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_bufferSize(
-            handle, transA, transB, nullptr, A, B, C, dataType, alg, descr, &bsize),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_bufferSize(
-            handle, transA, transB, &alpha, nullptr, B, C, dataType, alg, descr, &bsize),
-        "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_bufferSize(
-            handle, transA, transB, &alpha, A, nullptr, C, dataType, alg, descr, &bsize),
-        "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_bufferSize(
-            handle, transA, transB, &alpha, A, B, nullptr, dataType, alg, descr, &bsize),
-        "Error: C is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_bufferSize(
-            handle, transA, transB, &alpha, A, B, C, dataType, alg, nullptr, &bsize),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_bufferSize(
-            handle, transA, transB, &alpha, A, B, C, dataType, alg, descr, nullptr),
-        "Error: bsize is nullptr");
-
-    // SpSM analysis
-    verify_hipsparse_status_invalid_handle(hipsparseSpSM_analysis(
-        nullptr, transA, transB, &alpha, A, B, C, dataType, alg, descr, dbuf));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_analysis(
-            handle, transA, transB, nullptr, A, B, C, dataType, alg, descr, dbuf),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_analysis(
-            handle, transA, transB, &alpha, nullptr, B, C, dataType, alg, descr, dbuf),
-        "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_analysis(
-            handle, transA, transB, &alpha, A, nullptr, C, dataType, alg, descr, dbuf),
-        "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_analysis(
-            handle, transA, transB, &alpha, A, B, nullptr, dataType, alg, descr, dbuf),
-        "Error: C is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_analysis(
-            handle, transA, transB, &alpha, A, B, C, dataType, alg, nullptr, dbuf),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_analysis(
-            handle, transA, transB, &alpha, A, B, C, dataType, alg, descr, nullptr),
-        "Error: dbuf is nullptr");
-
-    // SpSM solve
-    verify_hipsparse_status_invalid_handle(
-        hipsparseSpSM_solve(nullptr, transA, transB, &alpha, A, B, C, dataType, alg, descr, dbuf));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_solve(handle, transA, transB, nullptr, A, B, C, dataType, alg, descr, dbuf),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_solve(
-            handle, transA, transB, &alpha, nullptr, B, C, dataType, alg, descr, dbuf),
-        "Error: A is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_solve(
-            handle, transA, transB, &alpha, A, nullptr, C, dataType, alg, descr, dbuf),
-        "Error: B is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_solve(
-            handle, transA, transB, &alpha, A, B, nullptr, dataType, alg, descr, dbuf),
-        "Error: C is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpSM_solve(handle, transA, transB, &alpha, A, B, C, dataType, alg, nullptr, dbuf),
-        "Error: descr is nullptr");
-
-    // Destruct
-    verify_hipsparse_status_success(hipsparseSpSM_destroyDescr(descr), "success");
-#endif
-}
 
 template <typename I, typename T>
 void testing_spsm_coo(Arguments argus)
@@ -297,8 +170,7 @@ void testing_spsm_coo(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(dC_2, hC_2.data(), sizeof(T) * nnz_C, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_alpha, &h_alpha, sizeof(T), hipMemcpyHostToDevice));
 
-    hipsparseSpSMDescr_t descr;
-    CHECK_HIPSPARSE_ERROR(hipsparseSpSM_createDescr(&descr));
+    hipsparseLocalSpSMDescr descr;
 
     // Create matrices
     hipsparseLocalCoo A(m, n, nnz, drow, dcol, dval, typeI, idx_base, typeT);
@@ -429,7 +301,6 @@ void testing_spsm_coo(Arguments argus)
                             get_gpu_time_msec(gpu_time_used));
     }
 
-    CHECK_HIPSPARSE_ERROR(hipsparseSpSM_destroyDescr(descr));
 #endif
 }
 

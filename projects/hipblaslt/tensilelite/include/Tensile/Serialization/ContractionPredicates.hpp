@@ -32,6 +32,11 @@
 #include <Tensile/ContractionProblemPredicates.hpp>
 #include <Tensile/Predicates.hpp>
 
+#include <algorithm>
+#include <string>
+#include <tuple>
+#include <vector>
+
 #include <tensilelitehost/export.h>
 
 namespace TensileLite
@@ -75,6 +80,11 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::SizeMultiple>(),
                      Base::template Pair<Predicates::Contraction::StrideAEqual>(),
                      Base::template Pair<Predicates::Contraction::StrideBEqual>(),
+                     Base::template Pair<Predicates::Contraction::StrideAMultiple>(),
+                     Base::template Pair<Predicates::Contraction::StrideBMultiple>(),
+                     Base::template Pair<Predicates::Contraction::TensorBytesLessThan>(),
+                     Base::template Pair<Predicates::Contraction::MXScalesPreSwizzled>(),
+                     Base::template Pair<Predicates::Contraction::WmmaHighPrecisionVariantEqual>(),
                      Base::template Pair<Predicates::Contraction::StrideCEqual>(),
                      Base::template Pair<Predicates::Contraction::StrideDEqual>(),
                      Base::template Pair<Predicates::Contraction::LDCEqualsLDD>(),
@@ -82,6 +92,7 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::AIGreaterThanEqual>(),
                      Base::template Pair<Predicates::Contraction::AILessThanEqual>(),
                      Base::template Pair<Predicates::Contraction::AmaxDCheck>(),
+                     Base::template Pair<Predicates::Contraction::PeerDCheck>(),
                      Base::template Pair<Predicates::Contraction::AlphaValue>(),
                      Base::template Pair<Predicates::Contraction::BetaValue>(),
                      Base::template Pair<Predicates::Contraction::BetaZero>(),
@@ -95,6 +106,9 @@ namespace TensileLite
                      Base::template Pair<
                          Predicates::Contraction::BufferLoadOffsetLimitCheck_Beta>(),
                      Base::template Pair<Predicates::Contraction::BufferStoreOffsetLimitCheck>(),
+                     Base::template Pair<
+                         Predicates::Contraction::GL2PrefetchSAddrOffsetLimitCheck>(),
+                     Base::template Pair<Predicates::Contraction::BufferAddressingLimitCheck>(),
                      Base::template Pair<Predicates::Contraction::WorkgroupNumberCheck>(),
                      Base::template Pair<Predicates::Contraction::PersistentKernelCheck>(),
                      Base::template Pair<Predicates::Contraction::GlobalSplitUCheckMinK>(),
@@ -109,6 +123,7 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::FreeSizeMatching>(),
                      Base::template Pair<Predicates::Contraction::PredictionMatching>(),
                      Base::template Pair<Predicates::Contraction::GridBasedMatching>(),
+                     Base::template Pair<Predicates::Contraction::MeshBasedMatching>(),
                      Base::template Pair<Predicates::Contraction::UseGradientEqual>(),
                      Base::template Pair<Predicates::Contraction::ActivationCheck>(),
                      Base::template Pair<Predicates::Contraction::ActivationComputeTypeEqual>(),
@@ -126,13 +141,16 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::GateResidualDataTypeWhiteList>(),
                      Base::template Pair<Predicates::Contraction::SizeInRange>(),
                      Base::template Pair<Predicates::Contraction::Sparse>(),
+                     Base::template Pair<Predicates::Contraction::MetadataLayout>(),
                      Base::template Pair<Predicates::Contraction::F32XdlMathOpEqual>(),
                      Base::template Pair<Predicates::Contraction::SupportDeviceUserArguments>(),
                      Base::template Pair<Predicates::Contraction::WorkgroupMappingXCCCheck>(),
                      Base::template Pair<Predicates::Contraction::SwizzleTensorA>(),
                      Base::template Pair<Predicates::Contraction::SwizzleTensorB>(),
-                     Base::template Pair<Predicates::Contraction::FusedGemmA2A>(),
+                     Base::template Pair<Predicates::Contraction::FusedA2AEqual>(),
                      Base::template Pair<Predicates::Contraction::GemmA2AShape>(),
+                     Base::template Pair<Predicates::Contraction::GemmRSShape>(),
+                     Base::template Pair<Predicates::Contraction::A2AGemmShape>(),
                      Base::template Pair<Predicates::Contraction::MXBlockA>(),
                      Base::template Pair<Predicates::Contraction::MXBlockB>(),
                      Base::template Pair<Predicates::Contraction::MXBlockFreeA>(),
@@ -141,7 +159,8 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::DataTypeMXSB>(),
                      Base::template Pair<Predicates::Contraction::ScaleBlockSizeA>(),
                      Base::template Pair<Predicates::Contraction::ScaleZeroPointA>(),
-                     Base::template Pair<Predicates::Contraction::Int4EncodingA>()});
+                     Base::template Pair<Predicates::Contraction::Int4EncodingA>(),
+                     Base::template Pair<Predicates::Contraction::MXScaleFormatEquals>()});
 
                 auto gmap = Generic::GetSubclasses();
                 rv.insert(gmap.begin(), gmap.end());
@@ -250,6 +269,36 @@ namespace TensileLite
         };
 
         template <typename IO>
+        struct MappingTraits<Predicates::Contraction::StrideAMultiple, IO>
+            : public AutoMappingTraits<Predicates::Contraction::StrideAMultiple, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::StrideBMultiple, IO>
+            : public AutoMappingTraits<Predicates::Contraction::StrideBMultiple, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::TensorBytesLessThan, IO>
+            : public AutoMappingTraits<Predicates::Contraction::TensorBytesLessThan, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::WmmaHighPrecisionVariantEqual, IO>
+            : public AutoMappingTraits<Predicates::Contraction::WmmaHighPrecisionVariantEqual, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::MXScalesPreSwizzled, IO>
+            : public AutoMappingTraits<Predicates::Contraction::MXScalesPreSwizzled, IO>
+        {
+        };
+
+        template <typename IO>
         struct MappingTraits<Predicates::Contraction::StrideCEqual, IO>
             : public AutoMappingTraits<Predicates::Contraction::StrideCEqual, IO>
         {
@@ -288,6 +337,12 @@ namespace TensileLite
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::AmaxDCheck, IO>
             : public AutoMappingTraits<Predicates::Contraction::AmaxDCheck, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::PeerDCheck, IO>
+            : public AutoMappingTraits<Predicates::Contraction::PeerDCheck, IO>
         {
         };
 
@@ -366,6 +421,19 @@ namespace TensileLite
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::BufferStoreOffsetLimitCheck, IO>
             : public AutoMappingTraits<Predicates::Contraction::BufferStoreOffsetLimitCheck, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::GL2PrefetchSAddrOffsetLimitCheck, IO>
+            : public AutoMappingTraits<Predicates::Contraction::GL2PrefetchSAddrOffsetLimitCheck,
+                                       IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::BufferAddressingLimitCheck, IO>
+            : public AutoMappingTraits<Predicates::Contraction::BufferAddressingLimitCheck, IO>
         {
         };
 
@@ -451,6 +519,73 @@ namespace TensileLite
         struct MappingTraits<Predicates::Contraction::GridBasedMatching, IO>
             : public AutoMappingTraits<Predicates::Contraction::GridBasedMatching, IO>
         {
+        };
+
+        // The regions are stored under "value" and are optional: libraries written before
+        // mesh regions existed carry a bare MeshBasedMatching, active everywhere.
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::MeshBasedMatching, IO>
+        {
+            using iot        = IOTraits<IO>;
+            using MeshRegion = Predicates::Contraction::MeshRegion;
+
+            static void mapping(IO& io, Predicates::Contraction::MeshBasedMatching& pred)
+            {
+                // Rows go through variable-length vectors so a row of the wrong length is
+                // reported instead of being zero-filled or written past the fixed array.
+                // An empty default keeps a bare predicate bare when it is written back.
+                std::vector<std::vector<int64_t>> const noRegions;
+                std::vector<std::vector<int64_t>>       rows;
+
+                if(iot::outputting(io))
+                {
+                    for(auto const& r : pred.regions)
+                        rows.emplace_back(r.begin(), r.end());
+                    iot::mapOptional(io, "value", rows, noRegions);
+                    return;
+                }
+
+                iot::mapOptional(io, "value", rows, noRegions);
+
+                std::vector<MeshRegion> regions;
+                regions.reserve(rows.size());
+                for(size_t i = 0; i < rows.size(); ++i)
+                {
+                    auto error = invalidRegion(rows[i]);
+                    if(!error.empty())
+                    {
+                        iot::setError(io, concatenate("MeshBasedMatching region ", i, ": ", error));
+                        return;
+                    }
+                    MeshRegion r;
+                    std::copy(rows[i].begin(), rows[i].end(), r.begin());
+                    regions.push_back(r);
+                }
+                pred.regions = std::move(regions);
+            }
+
+            /// Empty when row holds exactly eight bounds, each -1 (unbounded) or >= 0, with
+            /// min <= max wherever both sides are bounded; otherwise the reason it does not.
+            static std::string invalidRegion(std::vector<int64_t> const& row)
+            {
+                if(row.size() != std::tuple_size<MeshRegion>::value)
+                    return concatenate("expected ",
+                                       std::tuple_size<MeshRegion>::value,
+                                       " bounds, got ",
+                                       row.size());
+
+                for(size_t d = 0; d < row.size(); d += 2)
+                {
+                    auto lo = row[d], hi = row[d + 1];
+                    if(lo < -1 || hi < -1)
+                        return concatenate("bound ", lo < -1 ? lo : hi, " is below -1");
+                    if(lo != -1 && hi != -1 && lo > hi)
+                        return concatenate("min ", lo, " exceeds max ", hi);
+                }
+                return {};
+            }
+
+            const static bool flow = true;
         };
 
         template <typename IO>
@@ -569,6 +704,12 @@ namespace TensileLite
         };
 
         template <typename IO>
+        struct MappingTraits<Predicates::Contraction::MetadataLayout, IO>
+            : public AutoMappingTraits<Predicates::Contraction::MetadataLayout, IO>
+        {
+        };
+
+        template <typename IO>
         struct MappingTraits<Predicates::Contraction::F32XdlMathOpEqual, IO>
             : public AutoMappingTraits<Predicates::Contraction::F32XdlMathOpEqual, IO>
         {
@@ -587,14 +728,32 @@ namespace TensileLite
         };
 
         template <typename IO>
-        struct MappingTraits<Predicates::Contraction::FusedGemmA2A, IO>
-            : public AutoMappingTraits<Predicates::Contraction::FusedGemmA2A, IO>
+        struct MappingTraits<Predicates::Contraction::MXScaleFormatEquals, IO>
+            : public AutoMappingTraits<Predicates::Contraction::MXScaleFormatEquals, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::FusedA2AEqual, IO>
+            : public AutoMappingTraits<Predicates::Contraction::FusedA2AEqual, IO>
         {
         };
 
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::GemmA2AShape, IO>
             : public AutoMappingTraits<Predicates::Contraction::GemmA2AShape, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::GemmRSShape, IO>
+            : public AutoMappingTraits<Predicates::Contraction::GemmRSShape, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::A2AGemmShape, IO>
+            : public AutoMappingTraits<Predicates::Contraction::A2AGemmShape, IO>
         {
         };
 

@@ -85,25 +85,12 @@ GUARD = 1024  # guard elements before and after every buffer
 SENTINEL = -7.0
 
 
-def _gpu_arch() -> str | None:
-    try:
-        from rocke.runtime.hip_module import current_device, get_device_arch
-    except ImportError:
-        return None
-    try:
-        return get_device_arch(current_device())
-    except Exception:  # noqa: BLE001 - no HIP runtime means no GPU test
-        return None
-
-
-def _launch(kernel, args, grid, block=WAVE):
-    """Run ``kernel`` on the GPU present. ``args`` follows the kernel's parameters: a numpy array
+def _launch(arch, kernel, args, grid, block=WAVE):
+    """Run ``kernel`` on the GPU present, compiled for its ``arch`` (the ``any_gpu`` fixture's
+    value, which marks the test ``gpu``). ``args`` follows the kernel's parameters: a numpy array
     for a pointer (placed between two guard zones -- NaN around an array that holds data, the
     sentinel around one that is all sentinel) or an int. Returns every array with its guard zones.
     """
-    arch = _gpu_arch()
-    if not arch:
-        pytest.skip("no GPU")
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime.hip_module import Runtime
 
@@ -508,7 +495,9 @@ _RAGGED_CASES = {
 
 @pytest.mark.parametrize("dtype", [F16, F32], ids=["f16", "f32"])
 @pytest.mark.parametrize("case", list(_RAGGED_CASES))
-def test_gpu_a_ragged_window_reads_exactly_the_valid_elements(case, dtype):
+def test_gpu_a_ragged_window_reads_exactly_the_valid_elements(
+    case, dtype, any_gpu: str
+):
     rows, cols, shift, extra = _RAGGED_CASES[case]
     lda = cols + extra
     out_shape = (64, 64)
@@ -528,7 +517,7 @@ def test_gpu_a_ragged_window_reads_exactly_the_valid_elements(case, dtype):
     rng = np.random.default_rng(1)
     src = rng.integers(-50, 50, size=(max(rows, 1), lda)).astype(_np(dtype))
     y = np.full(out_shape, SENTINEL, dtype=_np(dtype))
-    _, y_out = _launch(b.kernel, [src, y, rows, cols, lda], grid=(4, 4, 1))
+    _, y_out = _launch(any_gpu, b.kernel, [src, y, rows, cols, lda], grid=(4, 4, 1))
     rr, cc = np.meshgrid(np.arange(64), np.arange(64), indexing="ij")
     positions = np.stack([rr + shift, cc], axis=-1)
     expected = _expected_gather(src[:rows, :cols], positions)
@@ -537,7 +526,9 @@ def test_gpu_a_ragged_window_reads_exactly_the_valid_elements(case, dtype):
 
 @pytest.mark.parametrize("dtype", [F16, F32], ids=["f16", "f32"])
 @pytest.mark.parametrize("case", list(_RAGGED_CASES))
-def test_gpu_a_ragged_window_writes_exactly_the_valid_elements(case, dtype):
+def test_gpu_a_ragged_window_writes_exactly_the_valid_elements(
+    case, dtype, any_gpu: str
+):
     rows, cols, shift, extra = _RAGGED_CASES[case]
     lda = cols + extra
     in_shape = (64, 64)
@@ -557,7 +548,7 @@ def test_gpu_a_ragged_window_writes_exactly_the_valid_elements(case, dtype):
     rng = np.random.default_rng(2)
     src = rng.integers(-50, 50, size=in_shape).astype(_np(dtype))
     y = np.full((max(rows, 1), lda), SENTINEL, dtype=_np(dtype))
-    _, y_out = _launch(b.kernel, [src, y, rows, cols, lda], grid=(4, 4, 1))
+    _, y_out = _launch(any_gpu, b.kernel, [src, y, rows, cols, lda], grid=(4, 4, 1))
     assert _guards_untouched(y_out)
     out = _body(y_out, y.shape)
     expected = np.full(y.shape, SENTINEL, dtype=y.dtype)
@@ -568,7 +559,7 @@ def test_gpu_a_ragged_window_writes_exactly_the_valid_elements(case, dtype):
     assert np.array_equal(out, expected)
 
 
-def test_gpu_a_tile_wholly_past_the_tensor_reads_zeros_and_writes_nothing():
+def test_gpu_a_tile_wholly_past_the_tensor_reads_zeros_and_writes_nothing(any_gpu: str):
     # A 16x16 tensor and a 16x16 tile at the int origin (16, 0): every element is outside.
     def gather_origin(b, y0, y1):
         return (16, 0)
@@ -584,7 +575,10 @@ def test_gpu_a_tile_wholly_past_the_tensor_reads_zeros_and_writes_nothing():
     )
     src = np.arange(256, dtype=np.float32).reshape(16, 16)
     _, y = _launch(
-        b.kernel, [src, np.full((16, 16), SENTINEL, np.float32)], grid=(1, 1, 1)
+        any_gpu,
+        b.kernel,
+        [src, np.full((16, 16), SENTINEL, np.float32)],
+        grid=(1, 1, 1),
     )
     assert np.all(_body(y, (16, 16)) == 0)
 
@@ -598,13 +592,16 @@ def test_gpu_a_tile_wholly_past_the_tensor_reads_zeros_and_writes_nothing():
         in_shape=(16, 16),
     )
     _, y = _launch(
-        b.kernel, [src, np.full((16, 16), SENTINEL, np.float32)], grid=(1, 1, 1)
+        any_gpu,
+        b.kernel,
+        [src, np.full((16, 16), SENTINEL, np.float32)],
+        grid=(1, 1, 1),
     )
     assert _guards_untouched(y) and np.all(_body(y, (16, 16)) == SENTINEL)
 
 
 @pytest.mark.parametrize("row", [-16, -8, 16, 56, 64])
-def test_gpu_a_runtime_origin_before_or_past_the_tensor(row):
+def test_gpu_a_runtime_origin_before_or_past_the_tensor(row, any_gpu: str):
     # A (64, 16) tensor read and written at a runtime row origin: rows outside read 0 and are not
     # written.
     def origin(b, _y0, _y1):
@@ -624,7 +621,10 @@ def test_gpu_a_runtime_origin_before_or_past_the_tensor(row):
         _,
         y,
     ) = _launch(
-        b.kernel, [src, np.full((16, 16), SENTINEL, np.float32), row], grid=(1, 1, 1)
+        any_gpu,
+        b.kernel,
+        [src, np.full((16, 16), SENTINEL, np.float32), row],
+        grid=(1, 1, 1),
     )
     rr, cc = np.meshgrid(np.arange(16), np.arange(16), indexing="ij")
     assert np.array_equal(
@@ -642,7 +642,10 @@ def test_gpu_a_runtime_origin_before_or_past_the_tensor(row):
     )
     tile = np.arange(1, 257, dtype=np.float32).reshape(16, 16)
     _, y = _launch(
-        b.kernel, [tile, np.full((64, 16), SENTINEL, np.float32), row], grid=(1, 1, 1)
+        any_gpu,
+        b.kernel,
+        [tile, np.full((64, 16), SENTINEL, np.float32), row],
+        grid=(1, 1, 1),
     )
     expected = np.full((64, 16), SENTINEL, np.float32)
     for r in range(16):
@@ -672,9 +675,12 @@ def _batch_kernel(name, *, store: bool):
 
 
 @pytest.mark.parametrize("g", [-1, 0, 1, 2])
-def test_gpu_a_runtime_batch_index_outside_the_batch_reads_zeros_and_writes_nothing(g):
+def test_gpu_a_runtime_batch_index_outside_the_batch_reads_zeros_and_writes_nothing(
+    g, any_gpu: str
+):
     src = np.arange(1, 513, dtype=np.float32).reshape(2, 16, 16)
     _, y = _launch(
+        any_gpu,
         _batch_kernel(f"batch_read_{g + 1}", store=False).kernel,
         [src, np.full((16, 16), SENTINEL, np.float32), g],
         grid=(1, 1, 1),
@@ -684,6 +690,7 @@ def test_gpu_a_runtime_batch_index_outside_the_batch_reads_zeros_and_writes_noth
 
     tile = np.arange(1, 257, dtype=np.float32).reshape(16, 16)
     _, y = _launch(
+        any_gpu,
         _batch_kernel(f"batch_write_{g + 1}", store=True).kernel,
         [tile, np.full((2, 16, 16), SENTINEL, np.float32), g],
         grid=(1, 1, 1),
@@ -694,7 +701,7 @@ def test_gpu_a_runtime_batch_index_outside_the_batch_reads_zeros_and_writes_noth
     assert _guards_untouched(y) and np.array_equal(_body(y, (2, 16, 16)), expected)
 
 
-def test_gpu_a_batched_window_loads_wide_and_bit_exact():
+def test_gpu_a_batched_window_loads_wide_and_bit_exact(any_gpu: str):
     # (G, M, K) f16 read with a rank-2 K-contiguous tile at a runtime batch index: the vector axis
     # is window axis 2 and every load is 4 halves wide.
     b = _builder("batched_wide")
@@ -717,12 +724,15 @@ def test_gpu_a_batched_window_loads_wide_and_bit_exact():
         np.random.default_rng(3).integers(-50, 50, size=(3, 32, 64)).astype(np.float16)
     )
     _, y_out = _launch(
-        b.kernel, [src, np.full((32, 64), SENTINEL, np.float16), 2], grid=(4, 2, 1)
+        any_gpu,
+        b.kernel,
+        [src, np.full((32, 64), SENTINEL, np.float16), 2],
+        grid=(4, 2, 1),
     )
     assert np.array_equal(_body(y_out, (32, 64)), src[2])
 
 
-def test_gpu_a_convolution_halo_matches_im2col():
+def test_gpu_a_convolution_halo_matches_im2col(any_gpu: str):
     # A 3x3, padding-1 im2col of a (20, 20) f32 image: workgroup (t, row) reads image row
     # row + t // 3 - 1 from column t % 3 - 1, 256 columns wide (4 per lane), into Y[t, row, :].
     # Rows and columns outside the image read 0.
@@ -745,7 +755,10 @@ def test_gpu_a_convolution_halo_matches_im2col():
     b.ret()
     img = np.random.default_rng(4).integers(-50, 50, size=(h, w)).astype(np.float32)
     _, y_out = _launch(
-        b.kernel, [img, np.full((9, h, 256), SENTINEL, np.float32)], grid=(9, h, 1)
+        any_gpu,
+        b.kernel,
+        [img, np.full((9, h, 256), SENTINEL, np.float32)],
+        grid=(9, h, 1),
     )
     padded = np.zeros((h + 2, 256 + 2), np.float32)
     padded[1 : h + 1, 1 : w + 1] = img
@@ -755,7 +768,9 @@ def test_gpu_a_convolution_halo_matches_im2col():
     assert np.array_equal(_body(y_out, (9, h, 256)), expected)
 
 
-def test_gpu_a_tile_over_the_edge_of_a_wave_split_store_writes_nothing_past_n():
+def test_gpu_a_tile_over_the_edge_of_a_wave_split_store_writes_nothing_past_n(
+    any_gpu: str,
+):
     # The CRC demo at 256x128x64 with its 256x256 tile over 16 waves: each wave's 64-wide C tile
     # is a multiple of N, but the waves past N = 128 write outside C; their stores are checked.
     from rocke.helpers.tiling.kernels.tiling_gemm_crc_demo.crc_interleaved_gemm import (
@@ -763,12 +778,13 @@ def test_gpu_a_tile_over_the_edge_of_a_wave_split_store_writes_nothing_past_n():
     )
 
     m_len, n_len, k_len = 256, 128, 64
-    kernel, mma = build_crc_gemm(m_len, n_len, k_len, arch=_gpu_arch() or "gfx90a")
+    kernel, mma = build_crc_gemm(m_len, n_len, k_len, arch=any_gpu)
     rng = np.random.default_rng(0)
     a = rng.integers(-3, 4, size=(m_len, k_len)).astype(np.float16)
     bm = rng.integers(-3, 4, size=(n_len, k_len)).astype(np.float16)
     c = np.full((n_len, m_len), SENTINEL, np.float32)  # C (M, N) M-contiguous
     _, _, c_out = _launch(
+        any_gpu,
         kernel,
         [np.ascontiguousarray(a.T), np.ascontiguousarray(bm.T), c, m_len, n_len, k_len],
         grid=(1, 1, 1),

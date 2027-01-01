@@ -3,8 +3,7 @@
 Full documentation for rocSOLVER is available at the [rocSOLVER documentation](https://rocm.docs.amd.com/projects/rocSOLVER/en/latest/index.html).
 
 
-## (Unreleased) rocSOLVER
-## (Unreleased) rocSOLVER 3.39
+## (Unreleased) rocSOLVER 3.40.0
 
 ### Added
 ### Changed
@@ -12,9 +11,26 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Optimized
 ### Resolved issues
 
-* Fixed failure of large batch count > 64 * 1024 for POTRF, POTF2, POTRS, POSV, POTRI.
+* GECON could return a wrong estimate for n larger than the wavefront size (a race in its LACN2
+  iteration)
+* GECON caused a memory access fault for n > 480 when the handle was in device pointer mode (the mode
+  set by `rocsolver_create_handle`)
+
 ### Known issues
 ### Upcoming changes
+
+
+
+## rocSOLVER 3.39.0 for ROCm 10.3.0
+
+### Optimized
+
+* Improved performance of STEDC's secular equation solver
+
+### Resolved issues
+
+* Fixed failure of large batch count > 64 * 1024 for POTRF, POTF2, POTRS, POSV, POTRI.
+* Fixed a race condition in SYEVJ GPU kernel.
 
 
 
@@ -37,14 +53,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 ### Resolved issues
 
-* Fixed a loss of accuracy in STEDC, and therefore in SYEVD and HEEVD, observed when the input
-  matrix is scaled by a small number.
 * Improved kernel launches to detect invalid launch configuration.
-
 * Fixed failure of GETRS for batch_count > 64 * 1024
 * Fixed failure of GETRF for batch_count > 64 * 1024 for certain sizes such as m = 3, n = 4
-* Fixed a race condition in SYEVJ GPU kernel.
-* Improved kernel launches to detect invalid launch configuration.
 * Fixed sparse functions potentially not using the stream set in the handle.
 
 

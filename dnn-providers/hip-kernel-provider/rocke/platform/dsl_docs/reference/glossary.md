@@ -18,11 +18,11 @@ An AMDGPU 128-bit buffer descriptor used for bounds-checked raw buffer loads / s
 
 ## CDNA
 
-AMD compute-die architecture family. CDNA3 = gfx942 (MI300X / MI325X); CDNA4 = gfx950 (MI350X). Both are wave64 MFMA targets.
+AMD compute-die architecture family. CDNA3 = gfx942; CDNA4 = gfx950. Both are wave64 MFMA targets.
 
 ## CHIPLET / XCD
 
-Accelerated Compute Die. MI300X / MI325X / MI350X have 8 XCDs. The default linear blockIdx round-robins WGs across XCDs (worst-case for L2 reuse). `chiplet_transform_chunked` remaps so every `chunk_size` consecutive WGs land on the same XCD.
+Accelerated Compute Die. gfx950 and the 304-CU gfx942 part have 8 XCDs; the 228-CU gfx942 part has 6. The default linear blockIdx round-robins WGs across XCDs (worst-case for L2 reuse). `chiplet_transform_chunked` remaps so every `chunk_size` consecutive WGs land on the same XCD.
 
 ## COMGR
 
@@ -50,7 +50,7 @@ AMDGPU wave64 cross-lane permute via LDS. Lane `l` reads `data[(addr[l] >> 2) & 
 
 ## FP8
 
-8-bit floating-point storage. `FP8E4M3`: 4 exp / 3 mantissa, max abs 448. `BF8E5M2`: 5 exp / 2 mantissa, max abs ~57344.
+8-bit floating-point storage. `FP8E4M3`: 4 exp / 3 mantissa, max abs 448 (OCP) or 240 (the FNUZ encoding of gfx942). `BF8E5M2`: 5 exp / 2 mantissa, max abs ~57344.
 
 ## GEMM
 
@@ -126,7 +126,7 @@ A list of IR operations. Kernel body and structured control-flow bodies are regi
 
 ## Runtime Param Field
 
-A spec field the kernel body reads as a runtime kernel argument instead of baking into the body, declared by overriding `runtime_param_fields` on the spec that owns the body. The launcher cache key excludes exactly those fields, so one compiled binary serves every value of them — this is what collapses the AOT batch x seqlen instance explosion. Declaring a field the body still bakes is a cache collision. Currently only the gfx950 aligned dense attention path opts in, with `("batch", "seqlen_q", "seqlen_kv")`. See [instances/attention.md](../instances/attention.md#runtime-param-fields).
+A spec field the kernel body reads as a runtime kernel argument instead of baking into the body, declared by overriding `runtime_param_fields` on the spec that owns the body. The launcher cache key excludes exactly those fields, so one compiled binary serves every value of them — this is what collapses the AOT batch x seqlen instance explosion. Declaring a field the body still bakes is a cache collision. Currently the gfx942 and gfx950 dense attention kernels opt in on their runtime-shape path, with `("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")`. See [instances/attention.md](../instances/attention.md#runtime-param-fields).
 
 ## SmemType
 

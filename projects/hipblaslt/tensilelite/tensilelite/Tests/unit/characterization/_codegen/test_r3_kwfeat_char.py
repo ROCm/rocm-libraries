@@ -24,11 +24,11 @@ Pattern: A (codegen emit).
 """
 
 import os
-import shutil
 
 import pytest
 
 from config_harness import emit_kernels_from_config, solutions_from_config
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -93,14 +93,14 @@ def test_r3_kwfeat_gfx942_helpers_emit():
       - KernelWriterConversion (conversion arm) for GSU>1 kernels
       - KernelWriterBetaOnly  (beta-only arm)   for GSU>1 kernels
     """
-    from tensilelite.TensileCreateLibrary.Run import (
+    from tensilelite.create_library.run import (
         generateKernelHelperObjects,
         generateKernelObjectsFromSolutions,
     )
     import codegen_harness as _ch
 
     assembler, iim = _ch._toolchain()
-    cxx = shutil.which("amdclang++") or str(assembler.path)
+    cxx = cxx_compiler()
 
     sols = solutions_from_config(_CONFIG, arch=_ARCH, limit_solutions=8)
     if not sols:

@@ -63,7 +63,7 @@ else()
     endif()
 endif()
 
-get_target_property(composable_kernel_INCLUDES composable_kernel::device_other_operations INTERFACE_INCLUDE_DIRECTORIES)
+get_target_property(composable_kernel_INCLUDES ${HIPTENSOR_CK_INCLUDE_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
 
 # ABI export-surface guard. Host-only (no GPU): runs scripts/check_exported_symbols.py over the
 # built libhiptensor.so and fails if any symbol outside the public allowlist is exported. The
@@ -185,9 +185,45 @@ if(WIN32 AND CREATE_TEST_APP_LOCAL_DEPLOY)
     endif()
 endif()
 
+# amd-smi (found in the top-level CMakeLists.txt) samples the GPU clocks during the timing loops
+if(amd_smi_FOUND)
+    set(HIPTENSOR_TEST_AMD_SMI amd_smi)
+endif()
+
 set(HIPTENSOR_COMMON_TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/common.cpp
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/frequency_monitor.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hip_resource.cpp
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_bench_utils.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_gtest_main.cpp)
+
+# Test sources that define GPU kernels (they instantiate the kernel templates in
+# device/common.hpp or define their own). Every other test source is compiled host-only: its
+# per-GPU-target device pass emits no kernels and only costs build time.
+# A source that launches a kernel but is missing from this list builds fine and fails at run
+# time with an invalid-device-function error, so add new kernel-launching sources here.
+set(HIPTENSOR_TEST_DEVICE_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/00_unit/elementwise_op_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/01_contraction/contraction_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/01_contraction/trinary_contraction_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/02_elementwise/elementwise_binary_op_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/02_elementwise/elementwise_resource.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/02_elementwise/elementwise_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/02_elementwise/elementwise_trinary_op_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/03_reduction/reduction_resource.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/03_reduction/reduction_test.cpp)
+
+# Mark the given test sources host-only, except those in HIPTENSOR_TEST_DEVICE_SOURCES. Source
+# properties are directory-scoped, so this must run in the directory that creates the target
+# (the add_hiptensor_*test functions below do so).
+function(hiptensor_test_set_host_only_sources)
+    foreach(SOURCE ${ARGN})
+        get_filename_component(SOURCE "${SOURCE}" ABSOLUTE)
+        if(SOURCE MATCHES "\\.cpp$" AND NOT SOURCE IN_LIST HIPTENSOR_TEST_DEVICE_SOURCES)
+            set_source_files_properties(${SOURCE} PROPERTIES
+                COMPILE_OPTIONS "--offload-host-only;-Wno-unused-command-line-argument")
+        endif()
+    endforeach()
+endfunction()
 
 
 # Create test executables and deploy
@@ -221,6 +257,13 @@ function(add_hiptensor_test BINARY_NAME YAML_CONFIG_FILE TEST_SOURCES)
     add_executable(${BINARY_NAME} ${TEST_SOURCES})
     target_compile_options(${BINARY_NAME} PRIVATE ${CLANG_DRIVER_MODE})
     target_link_options(${BINARY_NAME} PRIVATE ${CLANG_DRIVER_MODE})
+    # hiptensor only propagates hip::host; tests compile as HIP for their own kernels.
+    target_link_libraries(${BINARY_NAME} PRIVATE hip::device)
+    hiptensor_test_set_host_only_sources(${TEST_SOURCES})
+    if(HIPTENSOR_TEST_AMD_SMI)
+        # the common objects' clock monitor
+        target_link_libraries(${BINARY_NAME} PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    endif()
 
     # Test must propagate the build interface includes to make sure
     # hiptensor includes are captured at runtime.
@@ -298,15 +341,35 @@ endfunction()
 
 # Create unit test executables and deploy
 # Differs from hiptensor_test in that src include directory is linked
+# add_hiptensor_unit_test(<name> [NO_INSTALL_ENTRIES] [DEVICE_SKIP_ONLY] <sources>...
+#                         [TEST_ARGS <args>...])
+#   NO_INSTALL_ENTRIES  the caller writes the test's install-tree entries
+#   DEVICE_SKIP_ONLY    skipped only when the shared main() reports an unsupported host device,
+#                       not on HIPTENSOR_STATUS_ARCH_MISMATCH, which the test prints itself
+#   TEST_ARGS           arguments of the build-tree test
 function(add_hiptensor_unit_test)
     set(BINARY_NAME ${ARGV0})
     message(STATUS "adding hiptensor unit test: ${BINARY_NAME}")
 
     list(REMOVE_AT ARGV 0)
-    add_executable(${BINARY_NAME} ${ARGV})
+    cmake_parse_arguments(ARG "NO_INSTALL_ENTRIES;DEVICE_SKIP_ONLY" "" "TEST_ARGS" ${ARGV})
+    set(SOURCES ${ARG_UNPARSED_ARGUMENTS})
+    if(ARG_DEVICE_SKIP_ONLY)
+        set(SKIP_EXPRESSION "unsupported host device")
+    else()
+        set(SKIP_EXPRESSION "HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device")
+    endif()
+    add_executable(${BINARY_NAME} ${SOURCES})
 
     target_compile_options(${BINARY_NAME} PRIVATE ${CLANG_DRIVER_MODE})
     target_link_options(${BINARY_NAME} PRIVATE ${CLANG_DRIVER_MODE})
+    # hiptensor only propagates hip::host; tests compile as HIP for their own kernels.
+    target_link_libraries(${BINARY_NAME} PRIVATE hip::device)
+    hiptensor_test_set_host_only_sources(${SOURCES})
+    if(HIPTENSOR_TEST_AMD_SMI)
+        # the common objects' clock monitor
+        target_link_libraries(${BINARY_NAME} PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    endif()
 
     # Test must propagate the build interface includes to make sure
     # hiptensor includes are captured at runtime.
@@ -337,8 +400,8 @@ function(add_hiptensor_unit_test)
     add_dependencies(hiptensor_tests ${BINARY_NAME})
 
     # Register with ctest
-    add_test(NAME ${BINARY_NAME} COMMAND ${BINARY_NAME})
-    set_property(TEST ${BINARY_NAME} PROPERTY SKIP_REGULAR_EXPRESSION "HIPTENSOR_STATUS_ARCH_MISMATCH" "unsupported host device")
+    add_test(NAME ${BINARY_NAME} COMMAND ${BINARY_NAME} ${ARG_TEST_ARGS})
+    set_property(TEST ${BINARY_NAME} PROPERTY SKIP_REGULAR_EXPRESSION ${SKIP_EXPRESSION})
     # Set working directory to bin/ for proper DLL/resource loading on Windows
     set_property(TEST ${BINARY_NAME} PROPERTY WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
 
@@ -356,6 +419,10 @@ function(add_hiptensor_unit_test)
     COMPONENT tests
     )
 
+    if(ARG_NO_INSTALL_ENTRIES)
+        return()
+    endif()
+
     # Add to testing manifest
     get_target_property(EXE_NAME ${BINARY_NAME} RUNTIME_OUTPUT_NAME)
     if(EXE_NAME STREQUAL "EXE_NAME-NOTFOUND")
@@ -365,20 +432,61 @@ function(add_hiptensor_unit_test)
         endif()
     endif()
     file(APPEND "${INSTALL_TEST_FILE}" "add_test(${BINARY_NAME} \"../${BINARY_NAME}\")\n")
-    file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(${BINARY_NAME} PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
+    file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(${BINARY_NAME} PROPERTIES SKIP_REGULAR_EXPRESSION \"${SKIP_EXPRESSION}\")\n")
 
     file(APPEND "${INSTALL_SMOKE_TEST_FILE}" "add_test(\"${BINARY_NAME} smoke\" \"../../${BINARY_NAME}\")\n")
-    file(APPEND "${INSTALL_SMOKE_TEST_FILE}" "set_tests_properties(\"${BINARY_NAME} smoke\" PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
+    file(APPEND "${INSTALL_SMOKE_TEST_FILE}" "set_tests_properties(\"${BINARY_NAME} smoke\" PROPERTIES SKIP_REGULAR_EXPRESSION \"${SKIP_EXPRESSION}\")\n")
 
     file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "add_test(\"${BINARY_NAME} regression\" \"../../${BINARY_NAME}\")\n")
-    file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "set_tests_properties(\"${BINARY_NAME} regression\" PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
+    file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "set_tests_properties(\"${BINARY_NAME} regression\" PROPERTIES SKIP_REGULAR_EXPRESSION \"${SKIP_EXPRESSION}\")\n")
 
 endfunction()
+
+# Compile test sources shared by several test executables once, as an object library, instead of
+# once per executable. Configured like the test executables above, minus the per-executable
+# HIPTENSOR_TEST_YAML_INCLUDE define: only the leaf sources (through the *_test_helpers.hpp
+# headers) read the bundled YAML config, so shared sources must not include those headers.
+function(add_hiptensor_test_objects TARGET_NAME)
+    add_library(${TARGET_NAME} OBJECT ${ARGN})
+    target_compile_options(${TARGET_NAME} PRIVATE ${CLANG_DRIVER_MODE})
+    target_link_libraries(${TARGET_NAME} PRIVATE hip::device hiptensor::host_reference
+                          hiptensor::hiptensor hiptensor_llvm GTest::gtest)
+    hiptensor_test_set_host_only_sources(${ARGN})
+    target_include_directories(${TARGET_NAME} PRIVATE
+                               ${CMAKE_CURRENT_SOURCE_DIR}
+                               ${composable_kernel_INCLUDES}
+                               ${PROJECT_SOURCE_DIR}/library/include
+                               ${PROJECT_SOURCE_DIR}/library/src/include
+                               ${PROJECT_SOURCE_DIR}/library/src
+                               ${PROJECT_SOURCE_DIR}/test
+                               ${PROJECT_BINARY_DIR}/include/hiptensor
+                               ${PROJECT_BINARY_DIR}/include)
+    if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(${TARGET_NAME} PRIVATE -Wno-ignored-attributes)
+    endif()
+endfunction()
+
+# Every test executable links these: pass the objects, not the sources, to the test functions.
+add_hiptensor_test_objects(hiptensor_test_common_objects ${HIPTENSOR_COMMON_TEST_SOURCES})
+if(HIPTENSOR_TEST_AMD_SMI)
+    target_link_libraries(hiptensor_test_common_objects PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    target_compile_definitions(hiptensor_test_common_objects PRIVATE HIPTENSOR_HAVE_AMD_SMI)
+endif()
+set(HIPTENSOR_COMMON_TEST_SOURCES $<TARGET_OBJECTS:hiptensor_test_common_objects>)
+
+# The rocKE suites on tensors of 2 GiB and more (tens of GiB of device and host memory): they run
+# in their own test, one test at a time, and every other rocKE test filters them out.
+set(HIPTENSOR_ROCKE_TEST_LARGE_SUITES
+    "*RockeLargeIndex.*:*RockeLargeContraction.*:*RockeHugeContraction.*:*RockeHugeTensor.*")
 
 add_subdirectory(00_unit)
 add_subdirectory(01_contraction)
 add_subdirectory(02_elementwise)
 add_subdirectory(03_reduction)
+
+# --help of the shared test main() lists the Google Test flags after the hipTensor options.
+add_test(NAME test_help COMMAND util_test --help)
+set_tests_properties(test_help PROPERTIES PASS_REGULAR_EXPRESSION "--gtest_filter")
 
 # Build-tree ABI export-surface test (host-only). Asserts the just-built shared library exports
 # nothing beyond the public allowlist. $<TARGET_FILE:hiptensor> expands to the versioned .so.
@@ -392,8 +500,10 @@ endif()
 # Test entries for the install-tree category filters.
 #
 # Two building-block lists keep the three filters distinct in intent:
-#   _HIPTENSOR_HOST_TESTS   - host-only (non-device) tests. They take no config and
-#                             no run-count flags.
+#   _HIPTENSOR_HOST_TESTS   - tests that take no config and no run-count flags. Some
+#                             of them (e.g. concurrency_test) still run on the GPU;
+#                             listing them here only keeps them out of the
+#                             per-config and FFM families below.
 #   _HIPTENSOR_DEVICE_TESTS - device tests. Each runs with --hot_runs 1 --cold_runs 0
 #                             and, where applicable, a custom config via -y.
 #
@@ -407,22 +517,51 @@ endif()
 #   ffm-full        " ffm-full"        device only      emulation/full
 #   bench           " bench"           device (bench)   bench
 # where "config dir" is the bin/hiptensor/configs/<dir>/ subtree the -y path
-# points at. Host tests are emitted once under quick; the shared parser's tier
-# nesting (quick->standard->comprehensive->full) carries them up, so they run
-# under every tier without duplicate entries. Labels are attached by the shared
+# points at. Host tests are emitted once under quick (those of
+# _HIPTENSOR_COMPREHENSIVE_HOST_TESTS once under comprehensive); the shared
+# parser's tier nesting (quick->standard->comprehensive->full) carries them up,
+# so they run under every higher tier without duplicate entries. Labels are attached by the shared
 # category parser from test_categories.yaml.
 
 set(_HIPTENSOR_HOST_TESTS
+  api_attribute_test
+  api_exception_test
   batched_contraction_test
+  bench_perf_model_test
+  check_error_test
+  create_plan_args_test
+  compute_descriptor_test
+  concurrency_test
+  contraction_runnable_selection_test
+  contraction_workspace_estimate_test
   contraction_mode_test
+  contraction_mode_validation_test
+  contraction_pack_util_test
   elementwise_cpu_test
+  elementwise_instance_selection_test
   elementwise_mode_test
   elementwise_op_test
+  elementwise_plan_check_test
   hiptensor_options_test
   logger_test
+  plan_cache_api_test
+  operator_validation_test
+  plan_cache_file_test
+  plan_cache_key_test
   reduction_cpu_impl_test
+  tensor_descriptor_test
+  reduction_mode_test
+  reduction_plan_check_test
+  tensor_size_limit_test
   util_test
   yaml_test
+)
+
+# Host tests too heavy for the PR tiers, emitted once under comprehensive (nesting into full) and
+# run serially: brute_force_selection_test fills the device memory and measures it with
+# hipMemGetInfo, which other tests running at the same time change.
+set(_HIPTENSOR_COMPREHENSIVE_HOST_TESTS
+  brute_force_selection_test
 )
 
 # Device tests encoded as "binary|config-or-NONE". The config path is
@@ -454,13 +593,24 @@ set(_HIPTENSOR_DEVICE_TESTS
   "complex_scale_contraction_test_m4n4k4|01_contraction/complex_scale_test_params_rank4.yaml"
   "complex_scale_contraction_test_m5n5k5|01_contraction/complex_scale_test_params_rank5.yaml"
   "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
+  "contraction_bench|01_contraction/contraction_bench_params.yaml"
   "plan_cache_test|01_contraction/plan_cache_test_params.yaml"
+  "plan_cache_lru_test|NONE"
+  "plan_cache_collision_test|NONE"
   "plan_lifetime_test|NONE"
+  "backend_seam_test|NONE"
+  "scalar_alignment_test|NONE"
   "trinary_bilinear_contraction_test|NONE"
   "trinary_scale_contraction_test|NONE"
+  "trinary_contraction_workspace_test|NONE"
   "bilinear_contraction_with_unary_ops_test|NONE"
   "scale_contraction_with_unary_ops_test|NONE"
+  "contraction_padded_strides_test|NONE"
+  "contraction_layout_test|NONE"
   "elementwise_output_strides_test|NONE"
+  "elementwise_trinary_op_order_test|NONE"
+  "reduction_output_copy_test|NONE"
+  "elementwise_zero_scales_test|NONE"
   "rank2_elementwise_permute_test|02_elementwise/permutation/rank2_test_params.yaml"
   "rank3_elementwise_permute_test|02_elementwise/permutation/rank3_test_params.yaml"
   "rank4_elementwise_permute_test|02_elementwise/permutation/rank4_test_params.yaml"
@@ -482,60 +632,76 @@ set(_HIPTENSOR_DEVICE_TESTS
   "rank4_reduction_test|03_reduction/rank4_test_params.yaml"
   "rank5_reduction_test|03_reduction/rank5_test_params.yaml"
   "rank6_reduction_test|03_reduction/rank6_test_params.yaml"
+  "reduction_keep_all_modes_test|NONE"
+  "reduction_zero_scales_test|NONE"
 )
 
 # Bench (performance) tests encoded as "binary|config". Same encoding as
-# _HIPTENSOR_DEVICE_TESTS, but the bench config set is distinct: it has no
-# trinary/unary contraction variants, and its elementwise configs are flat
-# (no permutation/binary_op/trinary_op subdirs). Paths are relative to the
-# bench config root (bin/hiptensor/configs/bench/). Bench runs use different
-# run-count flags (see the bench family below).
+# _HIPTENSOR_DEVICE_TESTS, but the bench config set is distinct: one config per
+# problem suite (see TESTING.md), every contraction suite run by the generic
+# contraction_bench client, and flat elementwise configs (no
+# permutation/binary_op/trinary_op subdirs). Paths are relative to the bench
+# config root (bin/hiptensor/configs/bench/). Bench runs use different run-count
+# flags (see the bench family below).
 set(_HIPTENSOR_BENCH_TESTS
-  "bilinear_contraction_test_m1n1k1|01_contraction/bilinear_test_params_rank1.yaml"
-  "bilinear_contraction_test_m2n2k2|01_contraction/bilinear_test_params_rank2.yaml"
-  "bilinear_contraction_test_m3n3k3|01_contraction/bilinear_test_params_rank3.yaml"
-  "bilinear_contraction_test_m4n4k4|01_contraction/bilinear_test_params_rank4.yaml"
-  "bilinear_contraction_test_m5n5k5|01_contraction/bilinear_test_params_rank5.yaml"
-  "bilinear_contraction_test_m6n6k6|01_contraction/bilinear_test_params_rank6.yaml"
-  "complex_bilinear_contraction_test_m1n1k1|01_contraction/complex_bilinear_test_params_rank1.yaml"
-  "complex_bilinear_contraction_test_m2n2k2|01_contraction/complex_bilinear_test_params_rank2.yaml"
-  "complex_bilinear_contraction_test_m3n3k3|01_contraction/complex_bilinear_test_params_rank3.yaml"
-  "complex_bilinear_contraction_test_m4n4k4|01_contraction/complex_bilinear_test_params_rank4.yaml"
-  "complex_bilinear_contraction_test_m5n5k5|01_contraction/complex_bilinear_test_params_rank5.yaml"
-  "complex_bilinear_contraction_test_m6n6k6|01_contraction/complex_bilinear_test_params_rank6.yaml"
-  "scale_contraction_test_m1n1k1|01_contraction/scale_test_params_rank1.yaml"
-  "scale_contraction_test_m2n2k2|01_contraction/scale_test_params_rank2.yaml"
-  "scale_contraction_test_m3n3k3|01_contraction/scale_test_params_rank3.yaml"
-  "scale_contraction_test_m4n4k4|01_contraction/scale_test_params_rank4.yaml"
-  "scale_contraction_test_m5n5k5|01_contraction/scale_test_params_rank5.yaml"
-  "scale_contraction_test_m6n6k6|01_contraction/scale_test_params_rank6.yaml"
-  "complex_scale_contraction_test_m1n1k1|01_contraction/complex_scale_test_params_rank1.yaml"
-  "complex_scale_contraction_test_m2n2k2|01_contraction/complex_scale_test_params_rank2.yaml"
-  "complex_scale_contraction_test_m3n3k3|01_contraction/complex_scale_test_params_rank3.yaml"
-  "complex_scale_contraction_test_m4n4k4|01_contraction/complex_scale_test_params_rank4.yaml"
-  "complex_scale_contraction_test_m5n5k5|01_contraction/complex_scale_test_params_rank5.yaml"
-  "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
-  "rank2_elementwise_permute_test|02_elementwise/rank2_test_params.yaml"
-  "rank2_elementwise_binary_op_test|02_elementwise/rank2_binary_op_test_params.yaml"
-  "rank2_elementwise_trinary_op_test|02_elementwise/rank2_trinary_op_test_params.yaml"
-  "rank3_elementwise_permute_test|02_elementwise/rank3_test_params.yaml"
-  "rank3_elementwise_binary_op_test|02_elementwise/rank3_binary_op_test_params.yaml"
-  "rank3_elementwise_trinary_op_test|02_elementwise/rank3_trinary_op_test_params.yaml"
-  "rank4_elementwise_permute_test|02_elementwise/rank4_test_params.yaml"
-  "rank4_elementwise_binary_op_test|02_elementwise/rank4_binary_op_test_params.yaml"
-  "rank4_elementwise_trinary_op_test|02_elementwise/rank4_trinary_op_test_params.yaml"
-  "rank5_elementwise_permute_test|02_elementwise/rank5_test_params.yaml"
-  "rank5_elementwise_binary_op_test|02_elementwise/rank5_binary_op_test_params.yaml"
-  "rank5_elementwise_trinary_op_test|02_elementwise/rank5_trinary_op_test_params.yaml"
-  "rank6_elementwise_permute_test|02_elementwise/rank6_test_params.yaml"
-  "rank6_elementwise_binary_op_test|02_elementwise/rank6_binary_op_test_params.yaml"
-  "rank6_elementwise_trinary_op_test|02_elementwise/rank6_trinary_op_test_params.yaml"
-  "rank1_reduction_test|03_reduction/rank1_test_params.yaml"
-  "rank2_reduction_test|03_reduction/rank2_test_params.yaml"
-  "rank3_reduction_test|03_reduction/rank3_test_params.yaml"
-  "rank4_reduction_test|03_reduction/rank4_test_params.yaml"
-  "rank5_reduction_test|03_reduction/rank5_test_params.yaml"
-  "rank6_reduction_test|03_reduction/rank6_test_params.yaml"
+  "contraction_bench|01_contraction/canonical.yaml"
+  "contraction_bench|01_contraction/canonical_fp64.yaml"
+  "contraction_bench|01_contraction/gemm_transposed.yaml"
+  "contraction_bench|01_contraction/gemm_transposed_fp64.yaml"
+  "contraction_bench|01_contraction/tccg.yaml"
+  "contraction_bench|01_contraction/tccg_fp64.yaml"
+  "contraction_bench|01_contraction/rand.yaml"
+  "contraction_bench|01_contraction/rand_fp64.yaml"
+  "contraction_bench|01_contraction/ccsdt.yaml"
+  "contraction_bench|01_contraction/ccsdt_outer.yaml"
+  "contraction_bench|01_contraction/small_extent.yaml"
+  "contraction_bench|01_contraction/unary_ops.yaml"
+  "rank3_elementwise_binary_op_test|02_elementwise/binary_rank3.yaml"
+  "rank5_elementwise_binary_op_test|02_elementwise/binary_rank5.yaml"
+  "rank2_elementwise_permute_test|02_elementwise/permute_rank2_10.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/permute_rank3_021.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/permute_rank3_102.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/permute_rank3_210.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_0321.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_1032.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_2031.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_2130.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_3210.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_04213.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_13042.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_20413.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_32140.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_43210.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_032541.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_204153.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_320514.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_325104.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_543210.yaml"
+  "rank3_elementwise_trinary_op_test|02_elementwise/trinary_rank3.yaml"
+  "rank5_elementwise_trinary_op_test|02_elementwise/trinary_rank5.yaml"
+  "rank2_reduction_test|03_reduction/reduction_rank2.yaml"
+  "rank3_reduction_test|03_reduction/reduction_rank3.yaml"
+  "rank4_reduction_test|03_reduction/reduction_rank4.yaml"
+  "rank6_reduction_test|03_reduction/reduction_rank6.yaml"
+)
+
+# bench-sweep: size sweeps and grids of the bench config root for the performance curves and
+# heatmaps of scripts/performance/hiptensor_plot.py. Emitted as "<binary> <config> bench-sweep"
+# next to the bench entries (bin/hiptensor/bench/), with the same flags; the bench label does
+# not select them (run them with -L '^bench-sweep$' or hiptensor_bench.py --label bench-sweep).
+set(_HIPTENSOR_BENCH_SWEEP_TESTS
+  "contraction_bench|01_contraction/sweep_gemm.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_f32.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_fp64.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_grid.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_grid_f32.yaml"
+  "rank2_elementwise_permute_test|02_elementwise/sweep_permute_rank2_grid.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/sweep_permute_rank3.yaml"
+  "rank2_elementwise_binary_op_test|02_elementwise/sweep_binary_rank2_grid.yaml"
+  "rank3_elementwise_binary_op_test|02_elementwise/sweep_binary_rank3.yaml"
+  "rank3_elementwise_trinary_op_test|02_elementwise/sweep_trinary_rank3.yaml"
+  "rank2_reduction_test|03_reduction/sweep_reduction_rank2_grid.yaml"
+  "rank3_reduction_test|03_reduction/sweep_reduction_rank3.yaml"
 )
 
 # Helper: append one add_test + set_tests_properties to the main install
@@ -544,10 +710,19 @@ set(_HIPTENSOR_BENCH_TESTS
 # directory containing this CTestTestfile.cmake fragment, i.e. the installed
 # bin/hiptensor/. So callers spell the executable relative to bin/hiptensor/
 # ("../<binary>") and the -y config relative to it ("configs/<...>").
+# An optional third argument replaces the skip expression.
 function(_hiptensor_emit_test test_name command)
+    set(skip "HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device")
+    if(ARGC GREATER 2)
+        set(skip "${ARGV2}")
+    endif()
     file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"${test_name}\" ${command})\n")
-    file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"${test_name}\" PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
+    file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"${test_name}\" PROPERTIES SKIP_REGULAR_EXPRESSION \"${skip}\")\n")
 endfunction()
+
+# Device tests that print HIPTENSOR_STATUS_ARCH_MISMATCH themselves: they skip only when the
+# shared main() reports an unsupported host device, so that no failure is reported as a skip.
+set(_HIPTENSOR_DEVICE_SKIP_ONLY_TESTS backend_seam_test)
 
 # A config yaml is "effectively empty" when it carries no test parameters.
 # This is TRUE when the file:
@@ -582,8 +757,9 @@ endfunction()
 # Tiers (quick / standard / comprehensive / full): host + device.
 # Each family is "<test name suffix>|<config dir under configs/>".
 # Tier & ffm entries omit run-count flags (the binary defaults are
-# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick, and
-# nest up into the higher tiers via the parser.
+# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick (the
+# comprehensive host tests under comprehensive), and nest up into the higher
+# tiers via the parser.
 foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard" "comprehensive|validation/comprehensive" "full|validation/full")
     string(REPLACE "|" ";" _hiptensor_ff "${_hiptensor_family}")
     list(GET _hiptensor_ff 0 _hiptensor_suffix)
@@ -593,12 +769,28 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
         foreach(_hiptensor_host IN LISTS _HIPTENSOR_HOST_TESTS)
             _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
         endforeach()
+        # The cases of contraction_runnable_selection_test that need the actor-critic tables for
+        # row-major strides, which are selected when the process starts.
+        set(_hiptensor_row_major_tables "contraction_runnable_selection_test_row_major_tables ${_hiptensor_suffix}")
+        _hiptensor_emit_test("${_hiptensor_row_major_tables}"
+            "\"../contraction_runnable_selection_test\" --gtest_filter=ActorCriticRowMajorTablesTest.*")
+        file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"${_hiptensor_row_major_tables}\" PROPERTIES ENVIRONMENT \"HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR=OFF\" FAIL_REGULAR_EXPRESSION \"Needs the row-major actor-critic tables\")\n")
+        # --help of the shared test main() lists the Google Test flags after the hipTensor options.
+        file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"test_help ${_hiptensor_suffix}\" \"../util_test\" --help)\n")
+        file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"test_help ${_hiptensor_suffix}\" PROPERTIES PASS_REGULAR_EXPRESSION \"--gtest_filter\")\n")
         if(HIPTENSOR_ABI_CHECKER)
             # Resolve python3/nm from PATH at ctest time: the build-stage interpreter and the
             # build-tree llvm-nm do not exist when the packaged tests run on a separate machine.
             _hiptensor_emit_test("abi_exported_symbols ${_hiptensor_suffix}"
                 "python3 abi/check_exported_symbols.py ../../${CMAKE_INSTALL_LIBDIR}/libhiptensor.so")
         endif()
+    endif()
+    if(_hiptensor_suffix STREQUAL "comprehensive")
+        foreach(_hiptensor_host IN LISTS _HIPTENSOR_COMPREHENSIVE_HOST_TESTS)
+            _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
+            file(APPEND "${INSTALL_TEST_FILE}"
+                 "set_tests_properties(\"${_hiptensor_host} ${_hiptensor_suffix}\" PROPERTIES RUN_SERIAL TRUE)\n")
+        endforeach()
     endif()
 
     foreach(_hiptensor_dev IN LISTS _HIPTENSOR_DEVICE_TESTS)
@@ -622,9 +814,61 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
             endif()
             string(APPEND _hiptensor_cmd " -y configs/${_hiptensor_cfgdir}/${_hiptensor_dev_cfg}")
         endif()
-        _hiptensor_emit_test("${_hiptensor_dev_bin} ${_hiptensor_suffix}" "${_hiptensor_cmd}")
+        if(_hiptensor_dev_bin IN_LIST _HIPTENSOR_DEVICE_SKIP_ONLY_TESTS)
+            _hiptensor_emit_test("${_hiptensor_dev_bin} ${_hiptensor_suffix}" "${_hiptensor_cmd}"
+                                 "unsupported host device")
+        else()
+            _hiptensor_emit_test("${_hiptensor_dev_bin} ${_hiptensor_suffix}" "${_hiptensor_cmd}")
+        endif()
     endforeach()
 endforeach()
+
+# rocKE tests, emitted once under quick like the host tests. They are skipped only on an
+# unsupported host device (the shared main()'s, and rocKE's own on a device that is not a rocKE
+# target): the HIPTENSOR_STATUS_ARCH_MISMATCH that some cases expect, printed with a failure,
+# would otherwise report the failure as a skip. The selection model test reads the models
+# installed next to it (rocke_select). The cases on tensors of 2 GiB and more (tens of GiB of
+# device and host memory, HIPTENSOR_ROCKE_TEST_LARGE_SUITES) run only in full, one test at a
+# time.
+if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
+    function(_hiptensor_emit_rocke_test test_name command environment)
+        file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"${test_name}\" ${command})\n")
+        file(APPEND "${INSTALL_TEST_FILE}"
+             "set_tests_properties(\"${test_name}\" PROPERTIES SKIP_REGULAR_EXPRESSION \"unsupported host device\")\n")
+        if(NOT environment STREQUAL "")
+            file(APPEND "${INSTALL_TEST_FILE}"
+                 "set_tests_properties(\"${test_name}\" PROPERTIES ENVIRONMENT \"${environment}\")\n")
+        endif()
+    endfunction()
+    set(_hiptensor_rocke_large "${HIPTENSOR_ROCKE_TEST_LARGE_SUITES}")
+    _hiptensor_emit_rocke_test("rocke_backend_test quick"
+                               "\"../rocke_backend_test\" --gtest_filter=-${_hiptensor_rocke_large}" "")
+    _hiptensor_emit_rocke_test("rocke_backend_test_large full"
+                               "\"../rocke_backend_test\" --gtest_filter=${_hiptensor_rocke_large}" "")
+    file(APPEND "${INSTALL_TEST_FILE}"
+         "set_tests_properties(\"rocke_backend_test_large full\" PROPERTIES RUN_SERIAL TRUE)\n")
+    _hiptensor_emit_rocke_test("rocke_select_model_test quick" "\"../rocke_select_model_test\""
+                               "HIPTENSOR_ROCKE_TEST_SELECT_MODEL_DIR=rocke_select")
+    _hiptensor_emit_rocke_test("rocke_backend_test_f64_route quick"
+                               "\"../rocke_backend_test\" --gtest_filter=*RockeContraction*"
+                               "HIPTENSOR_ROCKE_CONTRACTION_ROUTE=f64")
+    if(HIPTENSOR_ENABLE_ROCKE_JIT)
+        _hiptensor_emit_rocke_test("rocke_jit_test quick" "\"../rocke_jit_test\"" "")
+        _hiptensor_emit_rocke_test("rocke_gett_jit_test quick" "\"../rocke_gett_jit_test\"" "")
+        _hiptensor_emit_rocke_test("rocke_backend_test_jit quick"
+                                   "\"../rocke_backend_test\" --gtest_filter=-${_hiptensor_rocke_large}"
+                                   "HIPTENSOR_ROCKE_TEST_JIT=1;HIPTENSOR_ROCKE_JIT=all")
+    endif()
+    rocm_install(
+        DIRECTORY "${HIPTENSOR_ROCKE_SELECT_MODEL_DIR}/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/${PROJECT_NAME}/rocke_select"
+        COMPONENT tests
+        FILES_MATCHING
+        PATTERN "*.model"
+        PATTERN "*.check"
+        PATTERN "tools" EXCLUDE
+    )
+endif()
 
 # ffm-quick / ffm-full: device only. ffm-quick uses emulation/quick, ffm-full
 # uses emulation/full (they are now distinct sets, not aliases).
@@ -652,29 +896,42 @@ foreach(_hiptensor_family "ffm-quick|emulation/quick" "ffm-full|emulation/full")
             endif()
             string(APPEND _hiptensor_cmd " -y configs/${_hiptensor_cfgdir}/${_hiptensor_dev_cfg}")
         endif()
-        _hiptensor_emit_test("${_hiptensor_dev_bin} ${_hiptensor_suffix}" "${_hiptensor_cmd}")
+        if(_hiptensor_dev_bin IN_LIST _HIPTENSOR_DEVICE_SKIP_ONLY_TESTS)
+            _hiptensor_emit_test("${_hiptensor_dev_bin} ${_hiptensor_suffix}" "${_hiptensor_cmd}"
+                                 "unsupported host device")
+        else()
+            _hiptensor_emit_test("${_hiptensor_dev_bin} ${_hiptensor_suffix}" "${_hiptensor_cmd}")
+        endif()
     endforeach()
 endforeach()
 
 # bench: performance runs. Uses the "bench" config category and performance
-# run-count flags (more hot runs for stable timings, matching the reference
-# scripts under scripts/performance/). Named "<binary> bench".
+# run-count flags (more hot runs for stable timings). Named
+# "<binary> <config> bench", as a client runs several configs.
+# scripts/performance/hiptensor_bench.py runs these entries with its own timing,
+# flushing and clock options.
 #
 # These are emitted into their own install fragment (INSTALL_BENCH_TEST_FILE ->
 # bin/hiptensor/bench/CTestTestfile.cmake), NOT the main one, so a bare `ctest`
 # in bin/hiptensor never runs them. From that nested dir the binary is two
 # levels up ("../../<bin>") and the shared config subtree is one level up
 # ("../configs/bench/...").
-foreach(_hiptensor_bench IN LISTS _HIPTENSOR_BENCH_TESTS)
+foreach(_hiptensor_bench IN LISTS _HIPTENSOR_BENCH_TESTS _HIPTENSOR_BENCH_SWEEP_TESTS)
     string(REPLACE "|" ";" _hiptensor_bench_fields "${_hiptensor_bench}")
     list(GET _hiptensor_bench_fields 0 _hiptensor_bench_bin)
     list(GET _hiptensor_bench_fields 1 _hiptensor_bench_cfg)
+    get_filename_component(_hiptensor_bench_stem "${_hiptensor_bench_cfg}" NAME_WE)
+    if(_hiptensor_bench IN_LIST _HIPTENSOR_BENCH_SWEEP_TESTS)
+        set(_hiptensor_bench_name "${_hiptensor_bench_bin} ${_hiptensor_bench_stem} bench-sweep")
+    else()
+        set(_hiptensor_bench_name "${_hiptensor_bench_bin} ${_hiptensor_bench_stem} bench")
+    endif()
     set(_hiptensor_cmd "\"../../${_hiptensor_bench_bin}\" -y ../configs/bench/${_hiptensor_bench_cfg}")
     # Disable validation on bench runs: the CPU reference check is far slower
     # than the kernel itself and would dominate the timing loop.
     string(APPEND _hiptensor_cmd " -v OFF --hot_runs 5 --cold_runs 1")
-    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "add_test(\"${_hiptensor_bench_bin} bench\" ${_hiptensor_cmd})\n")
-    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "set_tests_properties(\"${_hiptensor_bench_bin} bench\" PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
+    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "add_test(\"${_hiptensor_bench_name}\" ${_hiptensor_cmd})\n")
+    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "set_tests_properties(\"${_hiptensor_bench_name}\" PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
 endforeach()
 
 # Bake YAML-driven category labels into each install-tree
@@ -780,7 +1037,7 @@ foreach(_hiptensor_cfg_dir
     endforeach()
 endforeach()
 
-rocm_install(DIRECTORY ${CMAKE_SOURCE_DIR}/scripts/performance/
+rocm_install(DIRECTORY ${PROJECT_SOURCE_DIR}/scripts/performance/
     DESTINATION "${CMAKE_INSTALL_BINDIR}/${PROJECT_NAME}/bench/scripts"
     COMPONENT tests
     FILE_PERMISSIONS
@@ -791,4 +1048,7 @@ rocm_install(DIRECTORY ${CMAKE_SOURCE_DIR}/scripts/performance/
         OWNER_READ OWNER_EXECUTE OWNER_WRITE
         GROUP_READ GROUP_EXECUTE GROUP_WRITE
         WORLD_READ WORLD_EXECUTE
+    PATTERN "__pycache__" EXCLUDE
+    PATTERN ".pytest_cache" EXCLUDE
+    PATTERN "tests" EXCLUDE
 )

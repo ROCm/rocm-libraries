@@ -275,7 +275,7 @@ def test_the_window_the_relation_proves_lowers_the_same_in_both_engines():
         lower_with_both_engines(b.kernel, "gfx90a", llvm_flavor=flavor)
 
 
-def test_gpu_the_window_the_relation_proves_copies_exactly():
+def test_gpu_the_window_the_relation_proves_copies_exactly(any_gpu: str):
     # A copy through the proven window, launched through the checking door with M = N = 32: every
     # element of the 32 x 32 corner lands, and nothing past N in a row is written.
     import numpy as np
@@ -290,15 +290,13 @@ def test_gpu_the_window_the_relation_proves_copies_exactly():
         LaunchConfig,
         synchronize_and_release,
     )
-    from rocke.tests.gpu import current_device_arch
 
-    arch = current_device_arch()
     b, ptr, window = _proven_window("relation")
     source = b.param("X", PtrType(F16, "global"), align=16)
     lane = b.thread_id_x()
     store_fragment(b, ptr, window, load_fragment(b, source, window, TILE, lane), lane)
     b.ret()
-    launcher = KernelLauncher.from_artifact(compile_kernel(b.kernel, arch=arch))
+    launcher = KernelLauncher.from_artifact(compile_kernel(b.kernel, arch=any_gpu))
     rows, cols = 32, 32
     x = (np.arange(rows * ROW) % 2039).astype(np.float16)
     y = np.full(rows * ROW, -1.0, dtype=np.float16)

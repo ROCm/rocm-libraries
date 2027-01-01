@@ -16,7 +16,7 @@ pytestmark = pytest.mark.unit
 
 from pathlib import Path
 
-from tensilelite import Tensile
+from tensilelite import run
 
 # Reuse the common ZGEMM gfx1250 config (small enough to double as codegen input).
 _CONFIG = (Path(__file__).parent / ".." / "common" / "gemm" / "gfx12"
@@ -24,9 +24,11 @@ _CONFIG = (Path(__file__).parent / ".." / "common" / "gemm" / "gfx12"
 
 
 def _gfx1250_asm_supported() -> bool:
-    import shutil, subprocess, tempfile, os
-    asm = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
-    if not os.path.exists(asm):
+    import subprocess, tempfile, os
+    from toolchain_test_helpers import cxx_compiler
+    try:
+        asm = cxx_compiler()
+    except (ValueError, FileNotFoundError):
         return False
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "t.s")
@@ -51,7 +53,7 @@ def test_zgemm_gfx1250_codegen(tensile_args: list[str], tmp_path: Path) -> None:
         *tensile_args,
         "--gpu-targets", "gfx1250",
     ]
-    Tensile.Tensile(args)
+    run.main(args)
 
     asm_files = list(output_dir.rglob("*Z_B*.s"))
     assert asm_files, "no ZGEMM assembly generated"

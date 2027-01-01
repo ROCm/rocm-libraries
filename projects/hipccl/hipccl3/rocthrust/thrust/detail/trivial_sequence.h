@@ -42,15 +42,14 @@ THRUST_NAMESPACE_BEGIN
 
 namespace detail
 {
-
 // never instantiated
-template <typename Iterator, typename DerivedPolicy, typename is_trivial>
+template <typename Iterator, typename DerivedPolicy, bool is_trivial>
 struct _trivial_sequence
 {};
 
 // trivial case
 template <typename Iterator, typename DerivedPolicy>
-struct _trivial_sequence<Iterator, DerivedPolicy, thrust::detail::true_type>
+struct _trivial_sequence<Iterator, DerivedPolicy, true>
 {
   using iterator_type = Iterator;
   Iterator first, last;
@@ -83,7 +82,7 @@ struct _trivial_sequence<Iterator, DerivedPolicy, thrust::detail::true_type>
 
 // non-trivial case
 template <typename Iterator, typename DerivedPolicy>
-struct _trivial_sequence<Iterator, DerivedPolicy, thrust::detail::false_type>
+struct _trivial_sequence<Iterator, DerivedPolicy, false>
 {
   using iterator_value = it_value_t<Iterator>;
   using iterator_type  = typename thrust::detail::temporary_array<iterator_value, DerivedPolicy>::iterator;
@@ -116,16 +115,14 @@ struct _trivial_sequence<Iterator, DerivedPolicy, thrust::detail::false_type>
 };
 
 template <typename Iterator, typename DerivedPolicy>
-struct trivial_sequence
-    : detail::_trivial_sequence<Iterator, DerivedPolicy, typename thrust::is_contiguous_iterator<Iterator>::type>
+struct trivial_sequence : detail::_trivial_sequence<Iterator, DerivedPolicy, is_contiguous_iterator_v<Iterator>>
 {
-  using super_t = _trivial_sequence<Iterator, DerivedPolicy, typename thrust::is_contiguous_iterator<Iterator>::type>;
+  using super_t = _trivial_sequence<Iterator, DerivedPolicy, is_contiguous_iterator_v<Iterator>>;
 
   THRUST_HOST_DEVICE trivial_sequence(thrust::execution_policy<DerivedPolicy>& exec, Iterator first, Iterator last)
       : super_t(exec, first, last)
   {}
 };
-
 } // end namespace detail
 
 THRUST_NAMESPACE_END

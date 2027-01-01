@@ -416,12 +416,12 @@ def test_the_names_of_the_removed_runtime_wrapper_are_gone():
 # --- on the GPU ------------------------------------------------------------------------------
 
 
-def _gpu_launchers():
+def _gpu_launchers(arch: str):
+    """The aligned and the ragged copy, compiled for ``arch`` (the ``any_gpu`` fixture's value,
+    which marks the test ``gpu``), behind the checking launch door."""
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime.launcher import KernelLauncher
-    from rocke.tests.gpu import current_device_arch
 
-    arch = current_device_arch()
     aligned = copy_kernel("gpu_copy_aligned", **_M_FACTS, multiple_of=TILE_ROWS)
     ragged = copy_kernel("gpu_copy_ragged", **_M_FACTS)
     return tuple(
@@ -458,17 +458,21 @@ def _copy_on_gpu(launcher, m: int) -> tuple[bool, bool]:
 
 
 @pytest.mark.parametrize("m", [16, 104, 128, 4096])
-def test_gpu_first_supported_picks_a_kernel_that_copies_exactly_its_rows(m):
+def test_gpu_first_supported_picks_a_kernel_that_copies_exactly_its_rows(
+    m, any_gpu: str
+):
     from rocke.runtime.launcher import first_supported
 
-    aligned, ragged = _gpu_launchers()
+    aligned, ragged = _gpu_launchers(any_gpu)
     launcher = first_supported([aligned, ragged], {"M": m})
     assert launcher is (aligned if m % TILE_ROWS == 0 else ragged)
     assert _copy_on_gpu(launcher, m) == (True, True)
 
 
-def test_gpu_a_launch_outside_the_contract_is_refused_before_it_reaches_the_gpu():
-    _, ragged = _gpu_launchers()
+def test_gpu_a_launch_outside_the_contract_is_refused_before_it_reaches_the_gpu(
+    any_gpu: str,
+):
+    _, ragged = _gpu_launchers(any_gpu)
     with pytest.raises(LaunchRefused) as refused:
         _copy_on_gpu(ragged, 4097)
     assert refused.value.reasons[0].startswith("M = 4097: needs M le 4096")

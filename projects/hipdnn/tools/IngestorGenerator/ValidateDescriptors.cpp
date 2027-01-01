@@ -38,6 +38,7 @@
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 #include <hipdnn_plugin_sdk/ingestor/UhdKernelHeuristic.hpp>
+#include <hipdnn_tools/OptionalFeatures.hpp>
 
 /**
  * @file ValidateDescriptors.cpp
@@ -53,7 +54,9 @@
  * descriptor structure, cross-references and completeness only. Whether a provider
  * implements those symbols is answered by the provider host checks, which run the real
  * typed registration (`discoverDescriptorSets()` -> `registerNativeIngestorSymbols()` ->
- * `loadValidatedDescriptorSets<Handle>()`) and census the loaded bundle.
+ * `loadValidatedDescriptorSets<Handle>()`) and census the loaded bundle. A UED whose
+ * `graph_match` uses the `nodes` arm needs no stub: the loader compiles its pattern
+ * against the op-schema registry while reading the file.
  *
  * Every UHD bound through a role map, for every architecture and metric, is also admitted
  * as the runtime admits that role: KMD fields and `features_hash` must match, kernel-scoped
@@ -238,18 +241,8 @@ const char* severityName(hipdnnSeverity_t severity)
     return "UNKNOWN";
 }
 
-/// Calls @p visit(arch, id) for every model a single-valued role map names.
-template <typename Visit>
-void forEachRoleModel(const std::map<std::string, DescriptorId>& references, Visit&& visit)
-{
-    for(const auto& [arch, id] : references)
-    {
-        visit(arch, id);
-    }
-}
-
-/// Calls @p visit(arch, id) for every model a scoring role names: one per metric per
-/// architecture (RFC 0019 §3.1), so every entry of every list.
+/// Calls @p visit(arch, id) for every model a role map names: every entry of every list (a
+/// scoring role holds one per metric per architecture, RFC 0019 §3.1).
 template <typename Visit>
 void forEachRoleModel(const std::map<std::string, std::vector<DescriptorId>>& references,
                       Visit&& visit)
@@ -746,6 +739,29 @@ nlohmann::json validateModels(const DescriptorCatalog& catalog,
                 {
                     throw std::invalid_argument("Feature contract hash mismatch");
                 }
+                // RFC 0019 section 6.7 (absent is not zero) and section 6.8 rule 9: a feature a
+                // valid graph may leave unbound must be read through value_or_default or behind
+                // present, or that graph is unscorable (a model of a work-derived metric, tflops,
+                // may read the work features bare). A warning until the shipped models are
+                // migrated (uhd_gen rewrite-signature).
+                const auto unguarded = hipdnn_tools::unguardedOptionalReferences(
+                    model->featuresSignature, model->score.metric);
+                if(!unguarded.empty())
+                {
+                    std::string references;
+                    for(const auto& found : unguarded)
+                    {
+                        references += (references.empty() ? "" : " ") + found.reference;
+                    }
+                    check["unguarded_optional_features"] = references;
+                    HIPDNN_PLUGIN_LOG_WARN(
+                        "descriptor validator: engine='"
+                        << set.engine.name << "'" << where << " role=" << role << " arch='" << arch
+                        << "' model=" << toString(id)
+                        << ": reads features a valid graph may leave unbound, so such a graph "
+                           "is unscorable: "
+                        << references << " (rewrite with uhd_gen rewrite-signature)");
+                }
                 const auto features
                     = std::string_view(role)
                               == hipdnn_plugin_sdk::uhd::prediction_detail::ENGINE_ROLE
@@ -859,6 +875,10 @@ void printHelp(const char* programName)
               << "NOT check that a provider implements those symbols -- the provider host\n"
               << "checks do that, by running the real typed registration and censusing what\n"
               << "loads.\n"
+              << "A UED's graph_match is validated in either arm: a `native` symbol gets a\n"
+              << "stub like the other native symbols, and a `nodes` pattern is compiled\n"
+              << "against the op-schema registry built into this hipDNN, so a pattern error\n"
+              << "fails its UED.\n"
               << "Options:\n"
               << "  <root>                    Descriptor root directory (repeatable)\n"
               << "  --expect-engine <name>    Require this engine name in the validated set "

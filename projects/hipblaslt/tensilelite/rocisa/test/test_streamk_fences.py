@@ -34,6 +34,7 @@ invocation) mirrors ``test_mubuf.py`` so that a regression in either the
 rocisa-side classes or the stinkytofu-side mapping is caught here.
 """
 
+import copy
 import re
 
 import pytest
@@ -44,6 +45,7 @@ from rocisa.instruction import (
     GlobalInv,
     GlobalWb,
     MacroInstruction,
+    SBarrier,
     SWaitCnt,
     SWaitXCnt,
 )
@@ -57,8 +59,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _isa_context():
+def _assembler() -> str:
     import os
     import shutil
 
@@ -67,12 +68,18 @@ def _isa_context():
         os.path.join(rocm_path, "bin"),
         os.path.join(rocm_path, "lib", "llvm", "bin"),
     ])
-    assembler = shutil.which("amdclang++", path=search_path) or "amdclang++"
-    rocisa.rocIsa.getInstance().init(_ISA, assembler, False)
+    return shutil.which("amdclang++", path=search_path) or "amdclang++"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _isa_context():
+    rocisa.rocIsa.getInstance().init(_ISA, _assembler(), False)
     rocisa.rocIsa.getInstance().setKernel(_ISA, 32)
 
 
-def _emit(mod: Module, name: str) -> str:
+def _emit(
+    mod: Module, name: str, *, logical_ir: bool = False, insert_waits: bool = False
+) -> str:
     """Convert ``mod`` to a stinkytofu module and return the emitted assembly."""
     mod.setParent()  # resolves symbolic register names before conversion
 
@@ -88,10 +95,30 @@ def _emit(mod: Module, name: str) -> str:
     )
 
     st = rocisa.toStinkyTofuModule(
-        mod, _ISA, name, signature=sig, options={"OptLevel": 0}
+        mod, _ISA, name, signature=sig,
+        options={
+            "OptLevel": 0, "LowerViaLogicalIR": logical_ir,
+            "EnableWaitCntInsertion": insert_waits, "wavefrontSize": 32,
+        }
     )
     st.runOptimizationPipeline()
     return st.emitAssembly()
+
+
+def test_gfx1250_memory_type_capability():
+    # Keep the native rocisa table and the StinkyTofu capability bridge aligned.
+    assert rocisa.rocIsa.getInstance().getArchCaps()["MTypeNC"] == 0
+
+
+def test_gfx1251_memory_type_capability():
+    # gfx1251 has its own ISA tuple and no strict variant; it shares ordinary
+    # gfx1250's coherent-L2 answer in both capability sources.
+    isa = (12, 5, 1)
+    if not rocisa.isSupportedByStinkyTofu(isa):
+        pytest.skip("gfx1251 not registered in StinkyTofu BackendRegistry")
+    # init only fills the capability cache; the module's gfx1250 kernel stays selected.
+    rocisa.rocIsa.getInstance().init(isa, _assembler(), False)
+    assert rocisa.rocIsa.getInstance().getIsaInfo(isa).archCaps["MTypeNC"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -135,14 +162,18 @@ def test_global_wb_scope_dev_emits_to_stinkytofu():
     )
 
 
-def test_global_inv_scope_dev_emits_to_stinkytofu():
-    mod = Module("global_inv_scope_dev")
-    mod.add(GlobalInv(scope=CacheScope.SCOPE_DEV))
+@pytest.mark.parametrize("scope_enum,scope_text", [
+    (CacheScope.SCOPE_DEV, "SCOPE_DEV"),
+    (CacheScope.SCOPE_SE, "SCOPE_SE"),
+])
+def test_global_inv_scope_emits_to_stinkytofu(scope_enum, scope_text):
+    mod = Module(f"global_inv_{scope_text.lower()}")
+    mod.add(GlobalInv(scope=scope_enum))
 
-    asm = _emit(mod, "global_inv_scope_dev")
+    asm = _emit(mod, f"global_inv_{scope_text.lower()}")
 
-    assert re.search(r"global_inv scope:SCOPE_DEV", asm), (
-        f"expected 'global_inv scope:SCOPE_DEV' in emitted assembly, got:\n{asm}"
+    assert re.search(rf"global_inv scope:{scope_text}", asm), (
+        f"expected 'global_inv scope:{scope_text}' in emitted assembly, got:\n{asm}"
     )
 
 
@@ -271,3 +302,33 @@ def test_streamk_full_release_sequence_preserves_ordering():
         "expected global_wb to remain between drain and post-fence waits, "
         f"got:\n{asm}"
     )
+
+
+@pytest.mark.parametrize("count", [-1, 0, 2, 63])
+def test_sbarrier_tensor_count_survives_native_copy(count):
+    barrier = SBarrier(tensorcnt=count)
+    assert barrier.tensorcnt == count
+    assert copy.deepcopy(barrier).tensorcnt == count
+
+
+@pytest.mark.parametrize("count", [-2, 64])
+def test_sbarrier_rejects_invalid_tensor_count(count):
+    with pytest.raises(ValueError, match="tensorcnt"):
+        SBarrier(tensorcnt=count)
+
+
+@pytest.mark.parametrize("logical_ir", [False, True])
+@pytest.mark.parametrize("count", [0, 2])
+def test_sbarrier_tensor_count_survives_native_lowering(logical_ir, count):
+    mod = Module("sbarrier_tensor_count")
+    # Wait insertion operates on named compute regions. Text boundaries survive
+    # logical instruction replacement and keep the region's endpoints valid.
+    region = Module("noLoadLoopBody")
+    region.addComment0("begin tensor barrier region")
+    region.add(SBarrier(tensorcnt=count))
+    region.addComment0("end tensor barrier region")
+    mod.add(region)
+    asm = _emit(mod, "sbarrier_tensor_count", logical_ir=logical_ir, insert_waits=True)
+    wait = re.search(rf"s_wait_tensorcnt\s+{count}\b", asm)
+    assert wait is not None, asm
+    assert wait.start() < asm.index("s_barrier_signal -1"), asm

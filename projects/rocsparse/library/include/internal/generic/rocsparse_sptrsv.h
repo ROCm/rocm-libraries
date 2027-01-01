@@ -59,10 +59,11 @@ extern "C" {
 *  @param[out]
 *  buffer_size_in_bytes  number of bytes of the buffer.
 *  @param[out]
-*  p_error      error descriptor created if the returned status is not \ref rocsparse_status_success. A null pointer can be passed if an error descriptor is not required.
+*  p_error      error descriptor, reserved for future use. A null pointer can be passed.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size \p A is not square, or the size of \p x or \p y does not match it.
 *  \retval rocsparse_status_invalid_value the \p sptrsv_stage value is invalid.
 *  \retval rocsparse_status_invalid_pointer \p sptrsv_descr, \p spmat_descr, \p x, \p y, or \p buffer_size_in_bytes pointer is invalid.
 */
@@ -150,10 +151,11 @@ rocsparse_status rocsparse_sptrsv_buffer_size(rocsparse_handle            handle
 *  @param[in]
 *  buffer       buffer allocated by the user.
 *  @param[out]
-*  p_error      error descriptor created if the returned status is not \ref rocsparse_status_success. A null pointer can be passed if the user is not interested in obtaining an error descriptor.
+*  p_error      error descriptor, reserved for future use. A null pointer can be passed.
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval      rocsparse_status_invalid_size \p A is not square, or the size of \p x or \p y does not match it.
 *  \retval      rocsparse_status_invalid_pointer \p sptrsv_descr, \p A, \p x, or \p y is invalid, or \p buffer is null and \p buffer_size_in_bytes is non-zero, or \p buffer is not null and \p buffer_size_in_bytes is zero.
 *  \retval      rocsparse_status_invalid_value \p sptrsv_stage is invalid.
 *

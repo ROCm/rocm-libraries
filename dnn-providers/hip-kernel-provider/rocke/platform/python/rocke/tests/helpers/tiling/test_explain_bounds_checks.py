@@ -621,7 +621,7 @@ def test_a_global_store_writes_the_width_global_store_width_states(name):
     build, form = _WINDOW_FORMS[name]
     b, ptr, window = build(None)
     plan = explain_bounds_checks(b, ptr, window, A_TILE)
-    width = global_store_width(plan)
+    width = global_store_width(plan, window.tensor.dtype)
     if form is GlobalForm.INDEX32:
         assert width == 1 < plan.vector_width
     else:

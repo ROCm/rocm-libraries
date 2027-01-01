@@ -20,6 +20,10 @@
       "type": "int"
     },
     {
+      "name": "block_n",
+      "type": "int"
+    },
+    {
       "name": "kv_align",
       "type": "int"
     },
@@ -65,6 +69,18 @@
     },
     {
       "name": "has_sink",
+      "type": "int"
+    },
+    {
+      "name": "bias_kstrided",
+      "type": "int"
+    },
+    {
+      "name": "has_dropout",
+      "type": "int"
+    },
+    {
+      "name": "v_mask",
       "type": "int"
     }
   ]

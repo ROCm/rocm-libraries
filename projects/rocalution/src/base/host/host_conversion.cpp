@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -56,8 +56,8 @@ namespace rocalution
 
         omp_set_num_threads(omp_threads);
 
-        allocate_host(nrow * ncol, &dst->val);
-        set_to_zero_host(nrow * ncol, dst->val);
+        allocate_host(static_cast<int64_t>(nrow) * ncol, &dst->val);
+        set_to_zero_host(static_cast<int64_t>(nrow) * ncol, dst->val);
 
 #ifdef _OPENMP
 #pragma omp parallel for
@@ -990,11 +990,17 @@ namespace rocalution
             }
         }
 
-        IndexType size = std::min(nrow, ncol);
-        *nnz_dia       = size * dst->num_diag;
+        IndexType size = std::max(nrow, ncol);
+        *nnz_dia       = static_cast<int64_t>(size) * dst->num_diag;
 
         // Conversion fails if DIA nnz exceeds 5 times CSR nnz
         if(dst->num_diag > 5 * (nnz / size))
+        {
+            return false;
+        }
+
+        // The DIA values are indexed with IndexType
+        if(*nnz_dia > std::numeric_limits<IndexType>::max())
         {
             return false;
         }

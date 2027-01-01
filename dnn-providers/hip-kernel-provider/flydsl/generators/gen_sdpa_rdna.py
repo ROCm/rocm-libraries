@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -43,7 +42,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._parallel import compile_all
@@ -66,7 +65,7 @@ _SEMANTIC_ARG_NAMES = (
     "right_bound",
     "left_bound",
     "align_bottom_right",
-    "lse_on",
+    "flags",
     "scale",
     "q_stride_b",
     "q_stride_s",
@@ -92,9 +91,26 @@ _SEMANTIC_ARG_NAMES = (
     "v_group",
     "SINK",
     "sink_stride",
+    "SEQLEN_Q",
+    "SEQLEN_KV",
+    "ROW_OFF_Q",
+    "ROW_OFF_K",
+    "DROPOUT_SEED",
+    "DROPOUT_OFFSET1",
+    "dropout_offset2",
+    "idropout_p",
+    "dropout_scale",
+    "ROW_OFF_V",
+    "ROW_OFF_O",
+    "ROW_OFF_LSE",
+    "mul_q",
+    "mul_k",
+    "mul_v",
+    "mul_o",
+    "mul_lse",
 )
 
-_KERNARG_SEGMENT_SIZE = 264
+_KERNARG_SEGMENT_SIZE = 392
 _EXPECTED_SIGNATURE = (
     *(("global_buffer", 8, 8 * i) for i in range(5)),
     *(("by_value", 4, 40 + 4 * i) for i in range(9)),
@@ -105,6 +121,12 @@ _EXPECTED_SIGNATURE = (
     ("by_value", 4, 244),
     ("global_buffer", 8, 248),
     ("by_value", 8, 256),
+    *(("global_buffer", 8, 264 + 8 * i) for i in range(6)),
+    ("by_value", 8, 312),
+    ("by_value", 4, 320),
+    ("by_value", 4, 324),
+    *(("global_buffer", 8, 328 + 8 * i) for i in range(3)),
+    *(("by_value", 8, 352 + 8 * i) for i in range(5)),
 )
 
 # Launch geometry the native dispatch handler reproduces: one workgroup per
@@ -146,7 +168,7 @@ def _verify(described: dict, instance: Instance, arch: str, where: str) -> None:
 
 
 def _build_one(
-    kernel_module, instance: Instance, dump_dir: Path, llvm_options: dict
+    kernel_module, instance: Instance, llvm_options: dict
 ) -> tuple[bytes, dict]:
     """Compile one instance; return its code object and the LLVM options used."""
     import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
@@ -154,7 +176,6 @@ def _build_one(
     from flydsl.compiler.kernel_function import CompilationContext  # noqa: PLC0415
 
     knobs = instance.knobs
-    env.set_dump_dir(dump_dir)
     generic = knobs["head_dim"] is None
     launch = kernel_module.build_flash_attn_func_module(
         knobs["head_dim_max"],
@@ -169,6 +190,8 @@ def _build_one(
         hd_pair=bool(knobs["hd_pair"]),
         head_dim_v=None if generic else knobs["head_dim_v"],
         has_sink=bool(knobs["has_sink"]),
+        has_dropout=bool(knobs["has_dropout"]),
+        v_mask=bool(knobs.get("v_mask", 0)),
     )
     if launch.dv_split != knobs["dv_split"]:
         raise GeneratorError(
@@ -194,45 +217,55 @@ def _build_one(
     args += [1, 1]
     # The sink pointer and its head stride (read only by a sink object).
     args += [null, 0]
+    # The per-batch length and packed-sequence offset pointers (null: dense), then the
+    # dropout seed and offset pointers, offset2, threshold and scale (kernel
+    # modification 26).
+    args += [null] * 6 + [0, 0, 1.0]
+    args += [null] * 3 + [1] * 5
     args.append(fx.Stream(None))
     # FlyDSL merges hint layers shallowly: an `llvm_options` passed here would
     # *replace* the kernel's own, not extend it. Merge onto them explicitly.
     effective = dict(getattr(launch, "compile_hints", {}).get("llvm_options") or {})
     effective.update(llvm_options)
     with CompilationContext.compile_hints({"llvm_options": effective}):
-        flyc.compile(launch, *args)
+        cf = flyc.compile(launch, *args, compile_only=True)
 
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob, effective
+    return hsaco_from_compiled(cf, instance.name), effective
 
 
 def _compile(task: tuple):
     """One instance's code object and LLVM options, in a ``_parallel`` worker or here."""
     from kernels.attention_rdna import flash_attn_func_rdna  # noqa: PLC0415
 
-    instance, keep_ir, llvm_options = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(flash_attn_func_rdna, instance, dump_dir, llvm_options)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    instance, llvm_options = task
+    try:
+        return _build_one(flash_attn_func_rdna, instance, llvm_options)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
-def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
+def _llvm_options(instance: Instance, arch: str) -> dict:
+    """Extra LLVM options for @p instance on @p arch, added to the kernel's own."""
+    del instance
+    opts = dict(LLVM_OPTIONS.get(arch, {}))
+    if arch == "gfx11-generic":
+        opts["amdgpu-use-amdgpu-trackers"] = True
+    return opts
+
+
+def generate(arch: str, out_root: Path) -> Path:
     env.assert_flydsl_version()
     env.prepare(arch)
 
     op_dir = out_root / OP / arch
     op_dir.mkdir(parents=True, exist_ok=True)
 
-    instances = instances_for(OP)
-    llvm_options = LLVM_OPTIONS.get(arch, {})
+    instances = instances_for(OP, arch)
     records: list[dict] = []
 
     built = compile_all(
         _compile,
-        [(instance, keep_ir, llvm_options) for instance in instances],
+        [(instance, _llvm_options(instance, arch)) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
@@ -293,12 +326,6 @@ def main(argv: list[str] | None = None) -> int:
         help="FlyDSL content root to write <op>/<arch>/ under "
         f"(default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep each instance's IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
 
     # Refused before compiling: built for another ABI, the kernel aborts the
@@ -316,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        generate(args.arch, args.out_dir, args.keep_ir)
+        generate(args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

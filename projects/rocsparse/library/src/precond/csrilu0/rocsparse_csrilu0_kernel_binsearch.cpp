@@ -30,7 +30,8 @@
 namespace rocsparse
 {
     template <uint32_t BLOCKSIZE, uint32_t WFSIZE, bool SLEEP, typename T, typename I, typename J>
-    ROCSPARSE_DEVICE_ILF void csrilu0_device_binsearch(J m_,
+    ROCSPARSE_DEVICE_ILF void csrilu0_device_binsearch(int64_t block_id,
+                                                       J       m_,
                                                        const I* __restrict__ csr_row_ptr,
                                                        const J* __restrict__ csr_col_ind,
                                                        T* csr_val,
@@ -48,9 +49,9 @@ namespace rocsparse
         static_assert(WFSIZE > 0 && (WFSIZE & (WFSIZE - 1)) == 0, "WFSIZE must be a power of two.");
         static_assert(BLOCKSIZE > 0, "BLOCKSIZE must be positive.");
         static_assert(BLOCKSIZE % WFSIZE == 0, "BLOCKSIZE must be a multiple of WFSIZE.");
-        const auto lid = hipThreadIdx_x & (WFSIZE - 1);
-        const auto wid = hipThreadIdx_x / WFSIZE;
-        const auto idx = hipBlockIdx_x * BLOCKSIZE / WFSIZE + wid;
+        const auto    lid = hipThreadIdx_x & (WFSIZE - 1);
+        const auto    wid = hipThreadIdx_x / WFSIZE;
+        const int64_t idx = block_id * (BLOCKSIZE / WFSIZE) + wid;
 
         // Do not run out of bounds
         if(idx >= m_)
@@ -75,9 +76,15 @@ namespace rocsparse
             J local_col = csr_col_ind[j] - idx_base;
 
             // Corresponding value. With non-coherent XCD L2s it is read after the spin loop.
-            T local_val = rocsparse::has_noncoherent_xcd_l2
-                              ? static_cast<T>(0)
-                              : rocsparse::load_done_row_data(&csr_val[j]);
+            T local_val;
+            if(ROCSPARSE_HAS_NONCOHERENT_XCD_L2)
+            {
+                local_val = static_cast<T>(0);
+            }
+            else
+            {
+                local_val = rocsparse::load_done_row_data(&csr_val[j]);
+            }
 
             // End of the row that corresponds to local_col
             I local_end = csr_row_ptr[local_col + 1] - idx_base;
@@ -99,7 +106,7 @@ namespace rocsparse
 
             // Earlier columns may have updated entry j with device scope stores, which have to
             // complete before it is read back.
-            if constexpr(rocsparse::has_noncoherent_xcd_l2)
+            if(ROCSPARSE_HAS_NONCOHERENT_XCD_L2)
             {
                 rocsparse::wait_store_completion();
                 local_val = rocsparse::load_done_row_data(&csr_val[j]);
@@ -162,7 +169,7 @@ namespace rocsparse
 
         // The updates of the diagonal entry are device scope stores, which have to complete
         // before it is read back.
-        if constexpr(rocsparse::has_noncoherent_xcd_l2)
+        if(ROCSPARSE_HAS_NONCOHERENT_XCD_L2)
         {
             rocsparse::wait_store_completion();
         }
@@ -172,16 +179,16 @@ namespace rocsparse
         {
             const auto diag_val     = rocsparse::load_done_row_data(&csr_val[row_diag]);
             const auto abs_diag_val = rocsparse::abs(diag_val);
+            auto       pivot_val    = diag_val;
             if(boost)
             {
                 const bool is_too_small = (abs_diag_val <= boost_tol);
                 if(is_too_small)
                 {
+                    pivot_val = rocsparse::assign_ilu0_boost_value(diag_val, boost_val);
                     if(lid == 0)
                     {
-                        rocsparse::store_done_row_data(
-                            &csr_val[row_diag],
-                            rocsparse::assign_ilu0_boost_value(diag_val, boost_val));
+                        rocsparse::store_done_row_data(&csr_val[row_diag], pivot_val);
                     };
                 };
             }
@@ -196,14 +203,15 @@ namespace rocsparse
                         rocsparse::atomic_min(singular_pivot, (row + idx_base));
                     }
                 }
+            }
 
-                const bool is_zero_pivot = (diag_val == static_cast<T>(0));
-                if(is_zero_pivot)
+            // A pivot that is still zero after the optional boost is a numerical zero.
+            const bool is_zero_pivot = (pivot_val == static_cast<T>(0));
+            if(is_zero_pivot)
+            {
+                if(lid == 0)
                 {
-                    if(lid == 0)
-                    {
-                        rocsparse::atomic_min(zero_pivot, (row + idx_base));
-                    }
+                    rocsparse::atomic_min(zero_pivot, (row + idx_base));
                 }
             }
         }
@@ -261,24 +269,40 @@ namespace rocsparse
 
         const double boost_tol = (boost_tol_size == sizeof(double)) ? boost_tol_64 : boost_tol_32;
 
+        //
+        // grid.x is clamped, so walk the contiguous chunk of row blocks grid_x_chunk gives
+        // this block. A grid stride would deadlock, rows spin on the done flags of rows
+        // that come earlier in the map.
+        //
+        int64_t first, last;
+        rocsparse::grid_x_chunk(rocsparse::ceil_div(static_cast<int64_t>(m), BLOCKSIZE / WFSIZE),
+                                hipGridDim_x,
+                                hipBlockIdx_x,
+                                first,
+                                last);
+
         for(int64_t batch_index = hipBlockIdx_y; batch_index < batch_count;
             batch_index += hipGridDim_y)
         {
-            rocsparse::csrilu0_device_binsearch<BLOCKSIZE, WFSIZE, SLEEP, T, I, J>(
-                m,
-                csr_row_ptr,
-                csr_col_ind,
-                rocsparse::load_pointer(csr_val, batch_index, csr_val_stride),
-                csr_diag_ind,
-                rocsparse::load_pointer(done, batch_index, done_stride),
-                map,
-                rocsparse::load_pointer(zero_pivot, batch_index, zero_pivot_stride),
-                rocsparse::load_pointer(singular_pivot, batch_index, singular_pivot_stride),
-                tolerance,
-                idx_base,
-                boost_enable,
-                boost_tol,
-                boost_val);
+            for(int64_t block_id = first; block_id < last; ++block_id)
+            {
+                rocsparse::csrilu0_device_binsearch<BLOCKSIZE, WFSIZE, SLEEP, T, I, J>(
+                    block_id,
+                    m,
+                    csr_row_ptr,
+                    csr_col_ind,
+                    rocsparse::load_pointer(csr_val, batch_index, csr_val_stride),
+                    csr_diag_ind,
+                    rocsparse::load_pointer(done, batch_index, done_stride),
+                    map,
+                    rocsparse::load_pointer(zero_pivot, batch_index, zero_pivot_stride),
+                    rocsparse::load_pointer(singular_pivot, batch_index, singular_pivot_stride),
+                    tolerance,
+                    idx_base,
+                    boost_enable,
+                    boost_tol,
+                    boost_val);
+            }
         }
     }
 
@@ -325,8 +349,12 @@ namespace rocsparse
         // must use that collapsed count, matching the hash launch.
         const int64_t A_batch_count = (A->batch_stride == 0) ? 1 : A->batch_count;
 
-        dim3 csrilu0_blocks((A->rows * handle->wavefront_size - 1) / BLOCKSIZE + 1,
-                            rocsparse::get_grid_size_y(handle, A_batch_count));
+        dim3 csrilu0_blocks(
+            rocsparse::get_grid_size_x(
+                handle,
+                rocsparse::ceil_div(static_cast<int64_t>(A->rows), BLOCKSIZE / WFSIZE),
+                BLOCKSIZE),
+            rocsparse::get_grid_size_y(handle, A_batch_count));
         dim3 csrilu0_threads(BLOCKSIZE);
 
         RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(

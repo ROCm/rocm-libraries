@@ -4,11 +4,16 @@
 #include "MiopenEngine.hpp"
 #include "plans/MiopenBatchnormPlanBuilder.hpp"
 
+#include <algorithm>
+#include <string>
+
+#include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_details_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/knob_value_generated.h>
 #include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
 #include <hipdnn_plugin_sdk/KnobFactory.hpp>
+#include <hipdnn_plugin_sdk/NumericalNote.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
@@ -45,7 +50,8 @@ void handleBenchmarkingKnobSetting(
                     knobSetting.valueType())));
     }
 
-    auto value = knobSetting.valueAs<hipdnn_flatbuffers_sdk::data_objects::IntValue>().value();
+    const auto value
+        = knobSetting.valueAs<hipdnn_flatbuffers_sdk::data_objects::IntValue>().value();
     executionSettings.setBenchmarkingEnabled(value != 0);
 }
 
@@ -105,7 +111,7 @@ void MiopenEngine::getDetails(HipdnnMiopenHandle& handle,
 {
     flatbuffers::FlatBufferBuilder builder;
 
-    auto benchmarkingKnob = createBenchmarkingKnob(builder);
+    const auto benchmarkingKnob = createBenchmarkingKnob(builder);
 
     std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Knob>> knobsVector;
     knobsVector.push_back(benchmarkingKnob);
@@ -113,7 +119,7 @@ void MiopenEngine::getDetails(HipdnnMiopenHandle& handle,
     // Collect custom knobs from plan builders
     for(const auto& planBuilder : _planBuilders)
     {
-        auto customKnobs = planBuilder->getCustomKnobs(handle, opGraph);
+        const auto customKnobs = planBuilder->getCustomKnobs(handle, opGraph);
 
         if(customKnobs.empty())
         {
@@ -122,7 +128,8 @@ void MiopenEngine::getDetails(HipdnnMiopenHandle& handle,
 
         for(const auto& knobT : customKnobs)
         {
-            auto knobOffset = hipdnn_flatbuffers_sdk::data_objects::Knob::Pack(builder, &knobT);
+            const auto knobOffset
+                = hipdnn_flatbuffers_sdk::data_objects::Knob::Pack(builder, &knobT);
             knobsVector.push_back(knobOffset);
         }
 
@@ -131,10 +138,18 @@ void MiopenEngine::getDetails(HipdnnMiopenHandle& handle,
         break;
     }
 
-    auto knobs = builder.CreateVector(knobsVector);
+    const auto knobs = builder.CreateVector(knobsVector);
 
-    auto engineDetails
-        = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetails(builder, _id, knobs);
+    // Determinism is the only numerical claim: MIOPEN_ENGINE_DETERMINISTIC reports an explicit
+    // empty note list (the field is present), every other engine is NONDETERMINISTIC.
+    const std::vector<int32_t> numericalNotesList
+        = _id == hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID
+              ? std::vector<int32_t>{}
+              : std::vector<int32_t>{HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+    const auto numericalNotes = builder.CreateVector(numericalNotesList);
+
+    const auto engineDetails = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetails(
+        builder, _id, knobs, 0, 0, 0, numericalNotes);
     builder.Finish(engineDetails);
     auto detachedBuffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
     detailsOut.ptr = detachedBuffer->data();
@@ -152,11 +167,13 @@ size_t MiopenEngine::getMaxWorkspaceSize(
     initializeMiopenSettings(engineConfig, baseExecutionSettings);
 
     size_t workspaceSize = 0;
+    bool anyApplicable = false;
 
     for(const auto& planBuilder : _planBuilders)
     {
         if(planBuilder->isApplicable(handle, opGraph))
         {
+            anyApplicable = true;
             HipdnnMiopenSettings executionSettings = baseExecutionSettings;
             planBuilder->initializeExecutionSettings(
                 handle, opGraph, engineConfig, executionSettings);
@@ -164,6 +181,13 @@ size_t MiopenEngine::getMaxWorkspaceSize(
                 = std::max(workspaceSize,
                            planBuilder->getMaxWorkspaceSize(handle, opGraph, executionSettings));
         }
+    }
+
+    if(!anyApplicable)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "No MIOpen plan builder is applicable to the graph for engine " + std::to_string(_id));
     }
 
     return workspaceSize;
@@ -178,26 +202,21 @@ void MiopenEngine::initializeExecutionContext(
     HipdnnMiopenSettings executionSettings;
     initializeMiopenSettings(engineConfig, executionSettings);
 
-    for(const auto& planBuilder : _planBuilders)
+    const auto applicableBuilder
+        = std::find_if(_planBuilders.begin(), _planBuilders.end(), [&](const auto& planBuilder) {
+              return planBuilder->isApplicable(handle, opGraph);
+          });
+    if(applicableBuilder == _planBuilders.end())
     {
-        if(planBuilder->isApplicable(handle, opGraph))
-        {
-            planBuilder->initializeExecutionSettings(
-                handle, opGraph, engineConfig, executionSettings);
-            break;
-        }
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "No MIOpen plan builder is applicable to the graph for engine " + std::to_string(_id));
     }
 
+    (*applicableBuilder)
+        ->initializeExecutionSettings(handle, opGraph, engineConfig, executionSettings);
     executionContext.setExecutionSettings(executionSettings);
-
-    for(const auto& planBuilder : _planBuilders)
-    {
-        if(planBuilder->isApplicable(handle, opGraph))
-        {
-            planBuilder->buildPlan(handle, opGraph, engineConfig, executionContext);
-            break;
-        }
-    }
+    (*applicableBuilder)->buildPlan(handle, opGraph, engineConfig, executionContext);
 }
 
 void MiopenEngine::addPlanBuilder(

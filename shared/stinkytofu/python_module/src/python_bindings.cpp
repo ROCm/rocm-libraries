@@ -32,10 +32,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 
 #include "HardwareCaps.hpp"
+#include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
 #include "stinkytofu/bindings/python/LogicalModule.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
@@ -57,12 +59,19 @@
 namespace nb = nanobind;
 using namespace stinkytofu;
 
+void init_vreg_table(nb::module_& m);
+// VRegTableBinding.cpp: raise the exception of a VRegTable the pipeline cannot place, and read back
+// the placement it made.
+void checkVRegPlacement(const StinkyAsmModule& module);
+nb::object vregPlacementOf(const StinkyAsmModule& module);
+
 // Forward declaration for logical count bindings
 void init_logical_count(nb::module_& m);
 
 NB_MODULE(_stinkytofu, m) {
     BackendRegistry::registerAllBackends();
     AllocationRulesRegistry::registerAll();
+    init_vreg_table(m);
     m.doc() = "StinkyTofu: High-Level IR for AMDGPU Assembly Generation (internal C++ module)";
 
     // ========================================================================
@@ -88,8 +97,23 @@ NB_MODULE(_stinkytofu, m) {
              "Get uint64 metadata from function by key")
         .def("setMetaDataU64", &StinkyAsmModule::setMetaDataU64, nb::arg("key"), nb::arg("value"),
              "Set uint64 metadata on the function by key")
-        .def("runOptimizationPipeline", &StinkyAsmModule::runOptimizationPipeline,
-             "Run the optimization pipeline on this module")
+        .def(
+            "runOptimizationPipeline",
+            [](StinkyAsmModule& self) {
+                // The pipeline's VRegPlacementPass can only stop the process when it cannot place
+                // a VRegTable, so the placement is tried here first, where it can raise.
+                checkVRegPlacement(self);
+                self.runOptimizationPipeline();
+            },
+            "Run the optimization pipeline on this module. When the entry function carries a "
+            "VRegTable that cannot be placed, or a virtual operand without a VRegTable to place, "
+            "raises VRegAllocationError, VRegTableError or VRegInternalError before any pass "
+            "runs and leaves the module unchanged.")
+        .def("getVRegPlacement", &vregPlacementOf,
+             "The placement the pipeline gave the entry function's VRegTable: {'starts' (one per "
+             "virtual register, in id order), 'high_water': (vgpr, sgpr), 'vgpr_resource_count', "
+             "'pressure': (vgpr, sgpr), 'budget': (vgpr, sgpr)}, as VRegTable.verify_placement() "
+             "returns it; None before the pipeline ran or without a VRegTable.")
         .def("setPluginDataI64", &StinkyAsmModule::setPluginDataI64, nb::arg("key"),
              nb::arg("value"), "Set an integer plugin data value accessible by plugin passes")
         .def("getPluginDataI64", &StinkyAsmModule::getPluginDataI64, nb::arg("key"),
@@ -98,6 +122,12 @@ NB_MODULE(_stinkytofu, m) {
              nb::arg("value"), "Set a string plugin data value accessible by plugin passes")
         .def("getPluginDataStr", &StinkyAsmModule::getPluginDataStr, nb::arg("key"),
              nb::arg("defaultVal") = "", "Get a string plugin data value")
+        .def(
+            "setGirFrameContract",
+            [](StinkyAsmModule& self, const GirFrameContract& contract) {
+                self.setGirFrameContract(std::make_shared<const GirFrameContract>(contract));
+            },
+            nb::arg("contract"), "Hand over the GIR frame contract as a struct")
         .def("numFunctions", &StinkyAsmModule::numFunctions,
              "Number of Functions (entry + callable functions) in this module")
         .def(
@@ -183,7 +213,39 @@ NB_MODULE(_stinkytofu, m) {
         .value("BeforeRegionPasses", PipelineExtensionPoint::BeforeRegionPasses)
         .value("InnerRegionBegin", PipelineExtensionPoint::InnerRegionBegin)
         .value("InnerRegionEnd", PipelineExtensionPoint::InnerRegionEnd)
-        .value("AfterRegionPasses", PipelineExtensionPoint::AfterRegionPasses);
+        .value("AfterRegionPasses", PipelineExtensionPoint::AfterRegionPasses)
+        .value("EndOfPipeline", PipelineExtensionPoint::EndOfPipeline);
+
+    // ------------------------------------------------------------------------
+    // Bind GirFrameContract: the GIR facts that belong to NO instruction -- the generation table,
+    // the phi edges and the guard constraints. Actions and the storage they touch ride on the
+    // instructions as GirActionData, so they never appear here. Mirrors the binding the rocisa
+    // converter registers, so the adapter backend reaches the same struct by the same calls.
+    // ------------------------------------------------------------------------
+    nb::class_<GirFrameContract>(m, "GirFrameContract")
+        .def(nb::init<>())
+        .def(
+            "addGeneration",
+            [](GirFrameContract& c, int id, int ring, int entry) {
+                c.generations[id] = GirGenerationSpec{id, ring, entry};
+                c.loaded = true;
+            },
+            nb::arg("id"), nb::arg("ring"), nb::arg("entry"))
+        .def(
+            "addIncoming",
+            [](GirFrameContract& c, uint64_t dst, uint64_t src, int gen, int value, bool relative) {
+                c.incomings.push_back(GirFrameIncomingSpec{dst, src, gen, value, relative});
+                c.loaded = true;
+            },
+            nb::arg("dst"), nb::arg("src"), nb::arg("gen"), nb::arg("value"), nb::arg("relative"))
+        .def(
+            "addRequires",
+            [](GirFrameContract& c, uint64_t dst, uint64_t src, int gen,
+               const std::vector<int>& values) {
+                c.requires_.push_back(GirFrameRequiresSpec{dst, src, gen, values});
+                c.loaded = true;
+            },
+            nb::arg("dst"), nb::arg("src"), nb::arg("gen"), nb::arg("values"));
 
     // ------------------------------------------------------------------------
     // Bind CloneSpec so Python can construct entries for ModuleOptions::CloneList.
@@ -199,10 +261,8 @@ NB_MODULE(_stinkytofu, m) {
     // Left-path entry point for KernelWriter-style Python code: build a
     // LogicalModule, then call lower_logical_module(...) to get back a
     // StinkyAsmModule ready for .emitAssembly() / .runOptimizationPipeline().
-    // Mirrors the right path (toStinkyTofuModule for rocisa::Module). The
-    // returned StinkyAsmModule borrows the LogicalInstructions from @p module
-    // for IR-list membership but does NOT own them: keep @p module alive for
-    // as long as the returned asm module is in use.
+    // Mirrors the right path (toStinkyTofuModule for rocisa::Module). Lowering
+    // works on copies of the input LogicalInstructions.
     m.def(
         "lower_logical_module",
         [](PyLogicalModule& module, std::array<int, 3> arch, const nb::object& options_obj) {
@@ -215,6 +275,18 @@ NB_MODULE(_stinkytofu, m) {
             moduleOptions.DsReadOrder = -1;
             if (nb::isinstance<nb::dict>(options_obj)) {
                 nb::dict options = nb::cast<nb::dict>(options_obj);
+                if (options.contains("DsCatchUpMode")) {
+                    std::string token;
+                    if (nb::try_cast<std::string>(options["DsCatchUpMode"], token)) {
+                        if (const auto mode = stinkytofu::parseDsCatchUpModeToken(token)) {
+                            options["DsCatchUpMode"] = *mode;
+                        } else {
+                            std::cerr << "[StinkyTofu] WARNING: module option 'DsCatchUpMode' "
+                                         "expects Manual or Auto and is ignored\n";
+                            options.attr("pop")("DsCatchUpMode");
+                        }
+                    }
+                }
 #define SET_MODULE_OPTION_LLM(name, type) \
     if (options.contains(#name)) nb::try_cast<type>(options[#name], moduleOptions.name);
                 MODULE_OPTIONS_LIST(SET_MODULE_OPTION_LLM)
@@ -229,9 +301,8 @@ NB_MODULE(_stinkytofu, m) {
         "Run the standard logical-IR lowering pipeline on @p module and "
         "return the resulting StinkyAsmModule. @p arch is "
         "[major, minor, stepping] (e.g. [12, 5, 0] for gfx1250) and is used "
-        "to look up the per-arch logical-to-asm mnemonic map. Keep @p module "
-        "alive while using the returned StinkyAsmModule (it borrows "
-        "LogicalInstruction nodes from it for IR-list membership). "
+        "to look up the per-arch logical-to-asm mnemonic map. "
+        "The source module is not modified and need not outlive the result. "
         "Optional @p options dict sets ModuleOptions fields (same keys as "
         "toStinkyTofuModule: CloneList, OptLevel, wavefrontSize, etc.).");
 
@@ -726,12 +797,14 @@ NB_MODULE(_stinkytofu, m) {
             "Set MUBUF modifiers (offen, offset, glc, slc, nt, scope, th, is_store, nv, lds, caps)")
         .def(
             "set_smem",
-            [](LogicalInstruction& inst, bool glc, bool nv, int offset, bool hasSCOPEModifier) {
-                inst.smem = SMEMModifiers(glc, nv, offset, hasSCOPEModifier);
+            [](LogicalInstruction& inst, bool glc, bool nv, int offset, bool hasSCOPEModifier,
+               int scope) {
+                inst.smem = SMEMModifiers(glc, nv, offset, hasSCOPEModifier,
+                                          static_cast<MUBUFScope>(scope));
             },
             nb::arg("glc") = false, nb::arg("nv") = false, nb::arg("offset") = 0,
-            nb::arg("has_scope_modifier") = false,
-            "Set SMEM modifiers (glc, nv, offset, has_scope_modifier)")
+            nb::arg("has_scope_modifier") = false, nb::arg("scope") = 0,
+            "Set SMEM modifiers (glc, nv, offset, has_scope_modifier, scope)")
         .def(
             "set_tensor",
             [](LogicalInstruction& inst, int scope, int th, bool nv, bool isStore) {
@@ -803,6 +876,28 @@ NB_MODULE(_stinkytofu, m) {
             "Set the s_setpc_b64 long-branch target label (forwarded to LabelData so "
             "CFGBuilderPass builds the CFG edge for the computed jump)")
         .def(
+            "set_gir_action",
+            [](LogicalInstruction& inst, const nb::dict& data) {
+                const int kind = nb::cast<int>(data["kind"]);
+                if (kind < static_cast<int>(GirActionKind::Other) ||
+                    kind > static_cast<int>(GirActionKind::Wmma))
+                    throw nb::value_error("invalid GIR action kind");
+                std::vector<GirAccessData> accesses;
+                for (nb::handle item : nb::cast<nb::sequence>(data["accesses"])) {
+                    const nb::dict access = nb::cast<nb::dict>(item);
+                    accesses.push_back(GirAccessData{
+                        nb::cast<bool>(access["is_write"]), nb::cast<int>(access["operand"]),
+                        nb::cast<int>(access["ring"]), nb::cast<int>(access["gen"]),
+                        nb::cast<int>(access["gdelta"]), nb::cast<int>(access["absolute"]),
+                        nb::cast<bool>(access["cross_agent"])});
+                }
+                inst.giraction =
+                    GirActionData{nb::cast<uint64_t>(data["action_id"]),
+                                  nb::cast<uint64_t>(data["anchor_action"]),
+                                  static_cast<GirActionKind>(kind), std::move(accesses)};
+            },
+            nb::arg("data"), "Set complete GIR semantic action data")
+        .def(
             "set_swaitcnt",
             [](LogicalInstruction& inst, int vlcnt, int vscnt, int dlcnt, int dscnt, int kmcnt,
                int maxLgkmcnt, int maxVmcnt) {
@@ -860,10 +955,15 @@ NB_MODULE(_stinkytofu, m) {
     // The generated comment-only overload remains available for the default form.
     m.def(
         "SBarrier",
-        [](bool separate, bool wait, bool clusterBarrier, const std::string& comment) {
-            return makeLogicalInstructionShared(SBarrier(separate, wait, clusterBarrier, comment));
+        [](bool separate, bool wait, bool clusterBarrier, const std::string& comment,
+           int tensorcnt) {
+            if (tensorcnt < -1 || tensorcnt > 63)
+                throw nb::value_error("SBarrier tensorcnt must be -1 or in [0, 63]");
+            return makeLogicalInstructionShared(
+                SBarrier(separate, wait, clusterBarrier, comment, tensorcnt));
         },
         nb::arg("separate"), nb::arg("wait"), nb::arg("clusterBarrier"), nb::arg("comment") = "",
+        nb::arg("tensorcnt") = -1,
         "Create an SBarrier instruction with explicit barrier semantics");
 
     // MFMA - Matrix Fused Multiply-Add
@@ -963,6 +1063,20 @@ NB_MODULE(_stinkytofu, m) {
         nb::arg("group0"), nb::arg("group1"), nb::arg("group2") = std::nullopt,
         nb::arg("group3") = std::nullopt, nb::arg("comment") = "",
         "Create a TensorLoadToLds instruction");
+
+    // TensorStoreFromLds - Higher-level tensor store operation
+    m.def(
+        "TensorStoreFromLds",
+        [](const StinkyRegister& group0, const StinkyRegister& group1,
+           std::optional<StinkyRegister> group2, std::optional<StinkyRegister> group3,
+           const std::string& comment) {
+            return makeLogicalInstructionShared(
+                TensorStoreFromLds(group0, group1, group2 ? &(*group2) : nullptr,
+                                   group3 ? &(*group3) : nullptr, comment));
+        },
+        nb::arg("group0"), nb::arg("group1"), nb::arg("group2") = std::nullopt,
+        nb::arg("group3") = std::nullopt, nb::arg("comment") = "",
+        "Create a TensorStoreFromLds instruction");
 
     // Label - Control flow label
     m.def(

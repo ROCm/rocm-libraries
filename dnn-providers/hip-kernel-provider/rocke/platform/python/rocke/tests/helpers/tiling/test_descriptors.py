@@ -87,15 +87,19 @@ def test_window_origin_type_is_checked(origin, type_text: str) -> None:
     )
 
 
-def test_an_ir_origin_must_be_i32() -> None:
+@pytest.mark.parametrize("type_text", ["i64", "f32"])
+def test_an_ir_origin_must_be_i32(type_text: str) -> None:
+    # An i64 index is refused, and so is a float constant, which no later rule may then read as a
+    # compile-time origin (a packed tensor's word alignment among them).
     from rocke.core.ir import I64, IRBuilder
 
     b = IRBuilder("origin_type")
-    wide = b.param("W", I64)
+    origin = b.param("W", I64) if type_text == "i64" else b.const_f32(8.0)
     with pytest.raises(TypeError) as info:
-        make_window(make_tensor_desc((16, 16), (16, 1), _DT("f16")), (wide, 0))
+        make_window(make_tensor_desc((16, 16), (16, 1), _DT("f16")), (origin, 0))
     assert str(info.value) == (
-        "make_window origin[0] is a Value of type i64 -- an origin is an int or an i32 IR value"
+        f"make_window origin[0] is a Value of type {type_text} -- an origin is an int or an "
+        "i32 IR value"
     )
 
 

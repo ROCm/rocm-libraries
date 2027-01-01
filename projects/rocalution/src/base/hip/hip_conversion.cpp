@@ -494,7 +494,14 @@ namespace rocalution
             return false;
         }
 
-        *nnz_dia = *num_diag * size;
+        *nnz_dia = static_cast<int64_t>(*num_diag) * size;
+
+        // The DIA values are indexed with IndexType
+        if(*nnz_dia > std::numeric_limits<IndexType>::max())
+        {
+            free_hip(&diag_idx);
+            return false;
+        }
 
         // Allocate DIA matrix
         allocate_hip(*num_diag, &dst->offset);
@@ -693,7 +700,7 @@ namespace rocalution
         assert(backend != NULL);
         assert(src_descr != NULL);
 
-        allocate_hip(nrow * ncol, &dst->val);
+        allocate_hip(static_cast<int64_t>(nrow) * ncol, &dst->val);
 
         if(DENSE_IND_BASE == 0)
         {
@@ -712,7 +719,7 @@ namespace rocalution
         else
         {
             ValueType* temp = NULL;
-            allocate_hip(nrow * ncol, &temp);
+            allocate_hip(static_cast<int64_t>(nrow) * ncol, &temp);
 
             rocsparse_status sparse_status
                 = rocsparseTcsr2dense(ROCSPARSE_HANDLE(backend->ROC_sparse_handle),
@@ -814,7 +821,7 @@ namespace rocalution
         else
         {
             ValueType* temp = NULL;
-            allocate_hip(nrow * ncol, &temp);
+            allocate_hip(static_cast<int64_t>(nrow) * ncol, &temp);
 
             ValueType alpha = static_cast<ValueType>(1);
             ValueType beta  = static_cast<ValueType>(0);

@@ -14,6 +14,7 @@ target_sources(stinkytofu_objs PRIVATE
     DefUseAnalysisCleanup.cpp
     CFGBuilderPass.cpp
     FlattenCFGPass.cpp
+    GirFrameContractImportPass.cpp
     StinkyUnreachableBlockElimPass.cpp
     LongBranchLoweringPass.cpp
     PeepholeOptimizationPass.cpp
@@ -29,8 +30,10 @@ target_sources(stinkytofu_objs PRIVATE
     StinkyMergeBarrierPass.cpp
     SetMatrixReusePass.cpp
     StinkyWaitCntInsertionPass.cpp
+    GirFencePlacementPass.cpp
     Gfx1250XnackHazardPass.cpp
     waitcnt/WaitDataflow.cpp
+    waitcnt/GirFrameCounterFlow.cpp
     waitcnt/ShallowPredPromotion.cpp
     waitcnt/WmmaRunWaitMerge.cpp
     StinkyRemoveWaitCntPass.cpp
@@ -41,10 +44,15 @@ target_sources(stinkytofu_objs PRIVATE
     MemTokenConsistencyCheckPass.cpp
     InsertVgprMsbPass.cpp
     InsertInitialUnclausedVmemPass.cpp
+    InsertTensorOpVNopPass.cpp
     InsertClusterBarrierPass.cpp
     TDMLoadWaveSyncPass.cpp
     RaiseVgprMsbPass.cpp
     RemoveDelayAluPass.cpp
+    VRegPlacementPass.cpp
+    VRegAnalysis.cpp
+    VRegPlacement.cpp
+    VRegVerifier.cpp
     RemoveInstructionPass.cpp
     InsertDelayAluPass.cpp
     LoopRegionRemarkPass.cpp
@@ -56,6 +64,7 @@ target_sources(stinkytofu_objs PRIVATE
     EpilogueStoreSinkPass.cpp
     StinkyWmmaVgprReorderPass.cpp
     FlattenCalleesPass.cpp
+    WmmaInPlaceAccumulationCheckPass.cpp
 )
 
 add_subdirectory(ra)

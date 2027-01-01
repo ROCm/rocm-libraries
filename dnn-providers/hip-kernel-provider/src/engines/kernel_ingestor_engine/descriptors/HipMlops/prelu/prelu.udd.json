@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "8d908f66-63e6-433c-833a-5b3b14955824",
+  "name": "PRelu dispatch",
+  "dispatch_symbol": "hipkernel.prelu.dispatch"
+}

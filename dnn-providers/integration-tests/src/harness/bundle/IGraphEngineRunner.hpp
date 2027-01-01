@@ -12,6 +12,7 @@
 #include <hipdnn_frontend/autotune/AutotuneTypes.hpp>
 
 #include "harness/Benchmark.hpp"
+#include "harness/Capture.hpp"
 #include "harness/VariantPack.hpp"
 #include "harness/bundle/GraphSession.hpp"
 #include "harness/bundle/LoadedEngine.hpp"
@@ -101,6 +102,30 @@ public:
     virtual hipdnn_frontend::AutotuneResult benchmark(GraphSession& session,
                                                       VariantPack& variantPack,
                                                       const BenchmarkSettings& settings)
+        = 0;
+
+    /// Captures the plan in `session` into a HIP graph on the handle's stream and
+    /// replays it settings.replays times, running `hooks` around every replay. A
+    /// decline means the engine does not report SUPPORTS_GRAPH_CAPTURE; a failure
+    /// names the step that broke. Neither leaves the stream capturing.
+    ///
+    /// Under --graph-capture the plan is the one execute() built and verified, so it
+    /// has already executed once. Under --graph-capture-first-execute the plan is
+    /// freshly built and its captured execute() is its first: the Global-mode capture
+    /// is the verified run, its replay supplies the outputs the test is graded on
+    /// (`hooks` accept them, the caller compares), and the ThreadLocal and Relaxed
+    /// captures follow on fresh plans after that verification.
+    ///
+    /// Only the first-execute lane measures free device memory: a change across the
+    /// captured execute() is reported as an allocation. The check reads the whole
+    /// device, so another process on the same GPU can trigger it. The three captures
+    /// run in one process, so the check is meaningful for the first capture that loads
+    /// each kernel code object in the process; the ThreadLocal and Relaxed captures
+    /// verify capturability and replay.
+    virtual CaptureResult captureReplay(GraphSession& session,
+                                        VariantPack& variantPack,
+                                        const CaptureSettings& settings,
+                                        const ReplayHooks& hooks)
         = 0;
 };
 

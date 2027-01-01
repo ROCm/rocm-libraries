@@ -29,10 +29,12 @@ from __future__ import annotations
 from rocke.dispatch.core import CandidateRegistry, KernelCandidate
 
 from .candidate import make_dense_candidate
+from .dense_rules import dense_paged_fields, dense_paged_tile_fits
 from .common import (
     AttentionMaskType,
     AttentionRequest,
     _parse_attention_mask_type,
+    f32_bias_refusal,
 )
 
 CANDIDATE_NAME = "attention_gfx942_dense"
@@ -46,6 +48,9 @@ _QBMINOR_VARIANT_ID = "qbminor"
 PERSIST_AOT_SPEC_ID = "gfx942_dense_persist_aot"
 BTMINOR_AOT_SPEC_ID = "gfx942_dense_btminor_aot"
 HQSWZ_AOT_SPEC_ID = "gfx942_dense_hqswz_aot"
+# What a candidate that pins the block order fixes with it: the grid kind and the
+# KV split (see ``DenseSpace.pinned_axes``).
+_PINNED_GRID_AXES = frozenset({"persistent", "nonpersist_decode", "kv_segments"})
 _AOT_GRIDS = (
     (
         "attention_gfx942_dense_persist_aot",
@@ -92,7 +97,8 @@ def _default_block_m(req: AttentionRequest) -> int:
     diagonal no item gets shorter, and the doubled work only adds a second
     persistent round. Window requests keep the shared tile (narrow windows have
     their own geometry below), and so do bottom-right (chunked) requests, whose
-    KV split below is sized for it.
+    KV split below is sized for it, and paged requests whose pages do not fit the
+    128-row tile.
     """
     from kernels.common.attention_dense_spec import DENSE_TILE_GEOMETRIES
 
@@ -104,7 +110,7 @@ def _default_block_m(req: AttentionRequest) -> int:
         return bm
     num_cus = int(req.num_cus) or _GFX942_NUM_PERSISTENT
     work = -(-int(req.seqlen_q) // bm) * int(req.nhead_q) * int(req.batch)
-    if work < num_cus:
+    if work < num_cus and dense_paged_tile_fits(req, bm // 2, _DENSE_BLOCK_N):
         return bm // 2
     return bm
 
@@ -132,19 +138,105 @@ def _narrow_window_geometry(head_size, dtype):
     return 128, _DENSE_BLOCK_N, False
 
 
+# Additive-bias geometry (see :func:`_bias_geometry_spec`).
+_BIAS_BLOCK_M = 128
+_BIAS_BLOCK_N_D128 = 32
+# bf16 D64 measured ahead at the waves-per-eu of the other configs, not at the kernel's
+# own per-config 4 (``_tuned_waves_per_eu``): 2 waves/EU is a 256-register budget
+# (512 VGPRs per SIMD lane // 2, the rule of ``test_attention_builds.py`` and of
+# ``estimate_occupancy_detail``). Where the geometry was measured: the additive-bias
+# section of library/builders/gfx942/attention/prefill/README.md.
+_BIAS_D64_BF16_WAVES_PER_EU = 2
+# The mask kinds whose band is a plain one over equal lengths: a bottom-right band
+# over equal lengths is the top-left one, and ``_make_spec`` builds the same spec.
+_BIAS_GEOMETRY_MASKS = frozenset(
+    {
+        AttentionMaskType.NO_MASK,
+        AttentionMaskType.TOP_LEFT_CAUSAL,
+        AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+    }
+)
+
+
+def _serves_bias_geometry(req: AttentionRequest) -> bool:
+    """Whether ``req`` takes the additive-bias geometry of :func:`_bias_geometry_spec`.
+
+    A bias request over equal query and key lengths with a full or causal band, no
+    sliding window and no sinks; LSE does not matter. Every other bias request (a
+    window, sinks, a chunked bottom-right band, unequal lengths) keeps the default
+    geometry, which was not measured against the bias for them. Reads request fields
+    only, so the choice is as host-independent as the rest of the factory.
+
+    One measured cell keeps the default geometry as well: fp16 at D64 under a causal
+    band, with or without the LSE output. There this geometry gained little over the
+    default and one compiler generation measured it clearly slower, so the cell stays
+    on the default rather than trade a loss on one compiler for a small gain on the
+    others. A band over equal lengths is the same mask for a top-left and a
+    bottom-right request, so both are out. D64 fp16 without a mask stays in.
+    """
+    if (
+        int(req.hdim_q) == 64
+        and req.dtype.lower() == "fp16"
+        and _parse_attention_mask_type(req.mask_type) != AttentionMaskType.NO_MASK
+    ):
+        return False
+    return (
+        bool(req.use_attn_bias)
+        and not req.use_sinks
+        and not int(req.sliding_window)
+        and int(req.seqlen_q) == int(req.seqlen_k)
+        and _parse_attention_mask_type(req.mask_type) in _BIAS_GEOMETRY_MASKS
+    )
+
+
+def _bias_geometry_spec(req: AttentionRequest):
+    """The spec of a request :func:`_serves_bias_geometry` accepts.
+
+    128-row query blocks on the one-CTA-per-block grid, with a 32-key tile at D128
+    and a 64-key tile at D64, and the work-decode order that measured best for the
+    mask: batch and KV head fastest, longest query blocks first, under a causal
+    band; query block fastest without one. Compile-time fields only, so one binary
+    still serves every runtime shape.
+
+    Why not the default geometry (256-row blocks, persistent at D128): a sweep of
+    the knobs the dense kernel already has, run with the bias on, found this geometry
+    ahead of it, or level within noise, in every cell it serves (head size, dtype and
+    mask kind) with each of the four compiler generations checked. The persistent grid
+    was never ahead with a bias. The bias-off default is unchanged.
+    """
+    head_size = int(req.hdim_q)
+    dtype = req.dtype.lower()
+    causal = _parse_attention_mask_type(req.mask_type) != AttentionMaskType.NO_MASK
+    return _make_spec(
+        req,
+        _BIAS_BLOCK_M,
+        _BIAS_BLOCK_N_D128 if head_size == 128 else _DENSE_BLOCK_N,
+        persistent=False,
+        nonpersist_decode="bt_hkv_minor" if causal else "qb_minor",
+        waves_per_eu=(
+            _BIAS_D64_BF16_WAVES_PER_EU if head_size == 64 and dtype == "bf16" else None
+        ),
+    )
+
+
 def tuned_base_spec(req: AttentionRequest):
     """The default ``Gfx942AttentionDenseSpec`` for ``req``.
 
     The gfx942 twin of ``gfx950_dense._base_spec``. The persistent grid turns on
     at D128, and non-tile-multiple self-attention lengths take the on-chip
-    ragged path. A chunked bottom-right request whose work items fill their last
-    wave poorly splits each item's KV range across CTAs, where the kernel admits
-    the split.
+    ragged path. ``req.use_attn_bias`` turns on the kernel's additive bias (fp32
+    only); the bias requests :func:`_serves_bias_geometry` accepts take the
+    geometry of :func:`_bias_geometry_spec`, and every other one the default
+    geometry, on the grid it selects (the persistent grid serves the bias too). A
+    chunked bottom-right request whose work items fill their last wave poorly splits
+    each item's KV range across CTAs, where the kernel admits the split (never with a
+    bias: the segment store returns before the bias epilogue).
     ``waves_per_eu`` comes from the kernel's own per-config policy
-    (``_tuned_waves_per_eu``): any value the kernel bakes into its
-    ``kernel_name`` must be resolved by the kernel's policy, or the name tag and
-    the compiled binary can disagree. Every gfx942-private codegen knob stays at
-    the concrete spec's default; the knob space varies them.
+    (``_tuned_waves_per_eu``) except in that bias geometry. Either way the factory
+    sets the spec's field once, and the ``kernel_name`` tag and the emitted
+    attribute both read it, so a name can never promise another occupancy than the
+    binary has. Every gfx942-private codegen knob stays at the concrete spec's
+    default; the knob space varies them.
     """
     from dataclasses import replace
 
@@ -155,16 +247,27 @@ def tuned_base_spec(req: AttentionRequest):
         raise ValueError(
             f"gfx942 dense spec factory requires arch='gfx942', got {req.arch!r}"
         )
+    if _serves_bias_geometry(req):
+        return _bias_geometry_spec(req)
     head_size = int(req.hdim_q)
     # The persistent grid measured ahead at D128 for every batch and mask; at
-    # D64 the non-persistent grid did.
+    # D64 the non-persistent grid did. Paged K/V runs on the default grid.
+    paged = bool(dense_paged_fields(req))
     spec = _make_spec(
         req,
         _default_block_m(req),
         _DENSE_BLOCK_N,
-        persistent=head_size == 128,
+        # fp8 KV takes the default grid at both head sizes: the sync-dequant
+        # loader has no persistent path, so supports_attention_dense refuses
+        # persistent under fp8. Deciding that here rather than leaving it to the
+        # knob walk is what makes a D128 fp8 request legal for every caller. A
+        # request that pins any knob does not walk the axes, so without this it
+        # would keep the persistent default and be refused, which is exactly
+        # what pinning block_m or waves_per_eu used to do.
+        persistent=head_size == 128 and not paged and not req.use_fp8,
     )
-    if spec.causal_bottom_right:
+    # Not with a bias: the segment store returns before the bias epilogue.
+    if spec.causal_bottom_right and not spec.use_additive_bias:
         from kernels.common.attention_dense_kv_split import (
             max_kv_segments_for_extent,
         )
@@ -187,10 +290,11 @@ def tuned_base_spec(req: AttentionRequest):
             spec = split
     if 0 < int(req.sliding_window) <= _NARROW_WINDOW:
         bm, bn, skip = _narrow_window_geometry(head_size, req.dtype.lower())
-        narrow = _make_spec(req, bm, bn, persistent=False, window_wave_skip=skip)
         # Keep the default geometry for any request the narrow one cannot serve.
-        if _supports(narrow, arch="gfx942")[0]:
-            spec = narrow
+        if dense_paged_tile_fits(req, bm, bn):
+            narrow = _make_spec(req, bm, bn, persistent=False, window_wave_skip=skip)
+            if _supports(narrow, arch="gfx942")[0]:
+                spec = narrow
     return spec
 
 
@@ -247,14 +351,23 @@ def _make_spec(
     *,
     persistent: bool,
     window_wave_skip: bool = False,
+    nonpersist_decode: str = "auto",
+    waves_per_eu: int | None = None,
 ):
     """The ``Gfx942AttentionDenseSpec`` for ``req`` at one tile geometry and
-    grid, with one KV segment."""
+    grid, with one KV segment.
+
+    ``nonpersist_decode`` is the grid body's work-decode order (``"auto"`` lets the
+    spec resolve it); ``waves_per_eu=None`` takes the kernel's per-config policy.
+    """
     from kernels.gfx942.attention_dense import (
         Gfx942AttentionDenseSpec,
         _tuned_waves_per_eu,
     )
 
+    refusal = f32_bias_refusal(req, "gfx942 dense")
+    if refusal is not None:
+        raise ValueError(refusal)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     head_size = int(req.hdim_q)
     dtype = req.dtype.lower()
@@ -279,6 +392,21 @@ def _make_spec(
     # Chunked prefill: the unmasked body loop skips the mask on every tile below
     # the shifted diagonal.
     diag_split = bottom_right and not ragged
+    # gfx942 decodes FNUZ fp8; reject an OCP-encoded request here. Both map to
+    # the same spec otherwise, and the byte would be decoded with the wrong
+    # exponent bias with nothing downstream to notice. gfx950 refuses the
+    # mirror case for the same reason.
+    #
+    # Called unconditionally, not under ``if req.use_fp8``: the validator's
+    # other half rejects ``fp8_fnuz=True`` without ``use_fp8``, and gating the
+    # call on use_fp8 is what made that half unreachable. A request declaring
+    # an encoding for a cache it never asks for is a caller that believes it
+    # pinned fp8, and it would otherwise get a bf16 kernel and no word of it.
+    from .tuning_specs import validate_explicit_fp8_encoding
+
+    validate_explicit_fp8_encoding(
+        arch="gfx942", use_fp8=bool(req.use_fp8), fp8_fnuz=bool(req.fp8_fnuz)
+    )
     return Gfx942AttentionDenseSpec(
         batch=int(req.batch),
         seqlen_q=sq,
@@ -293,14 +421,35 @@ def _make_spec(
         persistent=persistent,
         num_persistent=_GFX942_NUM_PERSISTENT,
         persist_decode="auto",
+        nonpersist_decode=nonpersist_decode,
         ragged=ragged,
         sliding_window=int(req.sliding_window),
         use_sinks=bool(req.use_sinks),
-        waves_per_eu=_tuned_waves_per_eu(head_size, dtype),
+        waves_per_eu=(
+            _tuned_waves_per_eu(head_size, dtype)
+            if waves_per_eu is None
+            else waves_per_eu
+        ),
         emit_lse=bool(req.emit_lse),
         causal_bottom_right=bottom_right,
         causal_diag_split=diag_split,
         window_wave_skip=window_wave_skip,
+        use_additive_bias=req.use_attn_bias,
+        **dense_paged_fields(req),
+        kv_storage_dtype="fp8e4m3" if req.use_fp8 else None,
+        # fp8 opts out of the conflict-free transposed V path explicitly rather
+        # than leaving it to policy. default_use_cfvst resolves ON at D128 and
+        # the sync-dequant loader cannot fill a V^T V_lds, so a D128 fp8 request
+        # would otherwise be refused. use_cfvst is a tuning axis, so a free knob
+        # walk finds the legal point by itself, but a request pinning any knob
+        # does not walk it and gets the refusal instead.
+        #
+        # This is one half of making a D128 fp8 spec legal. The other is the
+        # persistent default in tuned_base_spec, which is off for fp8 for the
+        # same reason. Both have to be decided here: pinning only this one still
+        # left every pinned-knob D128 request refused on persistent.
+        # Emission-neutral at D64, where policy already resolves it off.
+        use_cfvst=False if req.use_fp8 else None,
     )
 
 
@@ -325,8 +474,9 @@ def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
     (``spec.runtime_param_fields``). On the persistent grid the work decode's
     fast-division magic/shift pairs follow them (``spec.runtime_kernarg_fields``).
     ``signature`` is ``attention_dense_signature``, which appends those i32s after
-    ``scale``, and ``bind_torch`` launches through ``run_attention_dense_torch``,
-    which packs them via ``attention_dense_runtime_args``.
+    ``scale`` and the twelve Q/K/V/O stride i32s last, and ``bind_torch`` launches
+    through ``run_attention_dense_torch``, which packs the shape values via
+    ``attention_dense_runtime_args`` and reads the strides off the tensor views.
     """
 
     return make_dense_candidate(
@@ -337,10 +487,35 @@ def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
         base_spec=tuned_base_spec,
         supports=_supports,
         # Dense: causal (top-left or bottom-right), sliding-window and sinks (alone
-        # or combined), optional LSE output. Head size stays out: D64/D128 coverage
-        # is ``supports_attention_dense``'s call.
+        # or combined), optional LSE output, fp32 additive bias (both grids; see
+        # ``tuned_base_spec``) and paged K/V. The spec refuses a bias with paged K/V,
+        # so a request for both is reported as a refused pin. Head size stays out:
+        # D64/D128 coverage is ``supports_attention_dense``'s call.
+        #
+        # fp8 is advertised here only, matching gfx950, where it is grid-only
+        # because the spec rejects persistent and paged. The ingestor-grid
+        # candidates below stay without it.
+        #
+        # Advertising it for BOTH head sizes is deliberate. What fp8 cannot
+        # serve is the persistent grid and the conflict-free transposed V path,
+        # and those are knob points rather than head sizes. tuned_base_spec
+        # prefers both at D128, so it turns both OFF for an fp8 request instead
+        # of leaving either to the knob walk. Relying on the walk would serve
+        # only a free request: a caller pinning any knob does not walk the axes
+        # and would be refused. Gating on head size instead would drop a shape
+        # that works. Every per-shape fp8 refusal stays
+        # supports_attention_dense's call, as with head size.
         features=frozenset(
-            {"causal", "causal_bottom_right", "sliding_window", "sinks", "lse"}
+            {
+                "causal",
+                "causal_bottom_right",
+                "sliding_window",
+                "sinks",
+                "lse",
+                "attn_bias",
+                "layout_paged",
+                "fp8",
+            }
         ),
         # tuned_base_spec picks these from the dtype, head size, work count and window.
         recorded=frozenset(
@@ -361,9 +536,17 @@ def _make_gfx942_attention_dense_qbminor_candidate() -> KernelCandidate:
         base_spec=_qbminor_base_spec,
         supports=_supports,
         features=frozenset(
-            {"causal", "causal_bottom_right", "sliding_window", "sinks", "lse"}
+            {
+                "causal",
+                "causal_bottom_right",
+                "sliding_window",
+                "sinks",
+                "lse",
+                "attn_bias",
+            }
         ),
         recorded=frozenset({"waves_per_eu"}),
+        pinned_axes=_PINNED_GRID_AXES,
     )
 
 
@@ -395,6 +578,7 @@ def _make_gfx942_attention_dense_aot_candidate(
         ),
         recorded=frozenset({"waves_per_eu"}),
         axis_names=None if persistent else frozenset(),
+        pinned_axes=_PINNED_GRID_AXES,
     )
 
 

@@ -169,19 +169,60 @@ namespace rocisa
         }
     }
 
+    // What a GIR action does.  Values mirror StinkyTofu's GirActionKind; the converter casts.
+    enum class GirActionKind : uint8_t
+    {
+        Other,
+        Ds,
+        Tensor,
+        Wmma
+    };
+
+    // One shared-memory touch this instruction makes.  It is a fact ABOUT THE INSTRUCTION, so it
+    // rides on it rather than in a side table the frame contract keys by action id.
+    struct GirAccess
+    {
+        bool isWrite    = false;
+        int  operand    = -1; // id of the (operand, region) pair this touch names
+        int  ring       = 1;
+        int  genId      = -1; // -1 = not bound to a generation
+        int  gdelta     = 0;
+        int  absolute   = -1; // -1 = relative, not pinned
+        bool crossAgent = false;
+    };
+
+    struct GirActionData
+    {
+        uint64_t               actionId     = 0;
+        uint64_t               anchorAction = 0;
+        GirActionKind          kind         = GirActionKind::Other;
+        std::vector<GirAccess> accesses;
+    };
+
     struct Instruction : public Item
     {
-        InstType         instType;
-        std::string      comment;
-        std::string      instStr;
-        bool             outputInlineAsm;
+        InstType                      instType;
+        std::string                   comment;
+        std::string                   instStr;
+        bool                          outputInlineAsm;
+        // gfx1250 logical-IR (stage-2): transcendental-exp coefficient hex marker.
+        // Set by Python Activation.MarkExpCoeffForPeephole on the defer path for the
+        // v_exp of a nested Module("Exp") (sigmoid/tanh) -- exactly the set
+        // Activation.ConvertCoeffToHex would hex. A flattened silu/swish exp (no "Exp"
+        // module) stays unmarked. Rides to the logical IR via makeLogicalLeaf's
+        // rocisaInst + createLogicalFromRocisa so LogicalPeepholePass.rewriteExpCoeffToHex
+        // converts the same set, byte-identical to the Python path. Never printed.
+        bool                          hexExpCoeff;
         std::shared_ptr<MemTokenData> m_memToken;
+        // Complete GIR semantic action record carried with every physical realization.
+        std::shared_ptr<GirActionData> m_girAction;
 
         Instruction(InstType instType, const std::string& comment = "")
             : instType(instType)
             , comment(comment)
             , instStr("")
             , outputInlineAsm(false)
+            , hexExpCoeff(false)
         {
         }
 
@@ -191,10 +232,19 @@ namespace rocisa
             , comment(other.comment)
             , instStr(other.instStr)
             , outputInlineAsm(other.outputInlineAsm)
-            , m_memToken(other.m_memToken
-                             ? std::make_shared<MemTokenData>(*other.m_memToken)
-                             : nullptr)
+            , hexExpCoeff(other.hexExpCoeff)
+            , m_memToken(other.m_memToken ? std::make_shared<MemTokenData>(*other.m_memToken)
+                                          : nullptr)
+            , m_girAction(other.m_girAction ? std::make_shared<GirActionData>(*other.m_girAction)
+                                            : nullptr)
         {
+        }
+
+        // Scheduler seam: a bare instruction is a schedulable leaf with no
+        // special category. Memory/MFMA families override this below.
+        SchedCategory schedCategory() const override
+        {
+            return SchedCategory::Other;
         }
 
         void setMemToken(const std::shared_ptr<MemTokenData>& token)
@@ -205,6 +255,20 @@ namespace rocisa
         std::shared_ptr<MemTokenData> getMemToken() const
         {
             return m_memToken;
+        }
+
+        void setGirActionData(uint64_t                      actionId,
+                              uint64_t                      anchorAction,
+                              GirActionKind                 kind,
+                              const std::vector<GirAccess>& accesses)
+        {
+            m_girAction = std::make_shared<GirActionData>(
+                GirActionData{actionId, anchorAction, kind, accesses});
+        }
+
+        std::shared_ptr<GirActionData> getGirActionData() const
+        {
+            return m_girAction;
         }
 
         std::shared_ptr<Item> clone() const override
@@ -297,7 +361,8 @@ namespace rocisa
                     hasVgpr = true;
                 }
             }
-            if(!hasVgpr){
+            if(!hasVgpr)
+            {
                 if(getVgprMsb() == -1)
                     // Base layer WA: -2 means no-vgpr inst
                     rocIsa::getInstance().setVgprMsb(-2);
@@ -305,14 +370,16 @@ namespace rocisa
             }
             int newVal = msbSrc[0] + (msbSrc[1] << 2) + (msbSrc[2] << 4) + (msbDst << 6);
             int oriVal = getVgprMsb();
-            if(newVal != oriVal && !outputInlineAsm){
+            if(newVal != oriVal && !outputInlineAsm)
+            {
                 // Base layer WA: need to store previous msb value in [15:8] bits.
                 //int setVal = oriVal < 0? newVal : newVal + (oriVal << 8);
-		// only set newVal until compiler support it
-                int setVal = newVal;
-                std::string msbStr = "s_set_vgpr_msb " + std::to_string(setVal);
-                std::string msbComment = std::string("src0: " + std::to_string(msbSrc[0]) + ", src1: " + std::to_string(msbSrc[1]) + \
-                    ", src2: " + std::to_string(msbSrc[2]) + ", dst: " + std::to_string(msbDst));
+                // only set newVal until compiler support it
+                int         setVal     = newVal;
+                std::string msbStr     = "s_set_vgpr_msb " + std::to_string(setVal);
+                std::string msbComment = std::string(
+                    "src0: " + std::to_string(msbSrc[0]) + ", src1: " + std::to_string(msbSrc[1])
+                    + ", src2: " + std::to_string(msbSrc[2]) + ", dst: " + std::to_string(msbDst));
                 msbStr = formatStr(false, msbStr, msbComment, false);
                 // Base layer WA: add a no-vgpr inst if oriVal is non-determined and right after label
                 if(oriVal == -1)
@@ -422,6 +489,12 @@ namespace rocisa
             std::string result;
             for(const auto& inst : trueInsts)
             {
+                // The expansion instructions are built fresh here and never saw the
+                // module's setInlineAsmPrintMode() walk, so propagate this composite's
+                // inline-asm mode onto them. Without it an inline-asm activation kernel
+                // renders the child as a bare `s_nop 0` instead of a quoted "...\n\t"
+                // asm string, which fails to compile.
+                inst->setInlineAsm(outputInlineAsm);
                 if(!result.empty())
                 {
                     result += "\n";

@@ -18,7 +18,7 @@ STRATEGY:
   then call _generateCustomKernelSolutions directly to exercise the
   type-match (lines 320-325) and type-mismatch-no-fail (lines 318-319) arms.
 
-  PRONG C — _generateForkedSolutions with a non-empty perm list (drives
+  PRONG C — _candidateSolutionStages with a non-empty perm list (drives
   the ParallelMap2 -> _generate_single_solution worker path).
 
 CPU-only. No GPU, no compile. pytestmark = pytest.mark.unit.
@@ -376,12 +376,12 @@ class TestGenerateCustomKernelSolutions:
 
 
 # ---------------------------------------------------------------------------
-# PRONG C — _generateForkedSolutions with a real perm list
+# PRONG C — _candidateSolutionStages with a real perm list
 # Exercises the ParallelMap2 worker path and the duplicate-filter tqdm loop.
 # ---------------------------------------------------------------------------
 
 class TestGenerateForkedSolutions:
-    """Exercises BenchmarkProblems._generateForkedSolutions (lines 224-247)."""
+    """Exercises BenchmarkProblems._candidateSolutionStages (lines 224-247)."""
 
     @pytest.fixture(scope="class")
     def toolchain(self):
@@ -396,7 +396,7 @@ class TestGenerateForkedSolutions:
         return _make_debug_config()
 
     def test_single_perm_yields_solution(self, toolchain, problem_type, debug_config):
-        """_generateForkedSolutions with one valid perm returns >=1 Solution."""
+        """_candidateSolutionStages with one valid perm returns >=1 Solution."""
         from config_harness import _isolated_globals_with_isa
 
         assembler, iim = toolchain
@@ -406,23 +406,25 @@ class TestGenerateForkedSolutions:
         perms = [{}]
 
         with _isolated_globals_with_isa(iim):
-            sols = M._generateForkedSolutions(
+            stages = M._candidateSolutionStages(
                 problem_type, const, perms, assembler, debug_config, iim
             )
+            sols = M.runBuildStages([stages], 1)[0].result()
 
         assert len(sols) >= 1, f"Expected >=1 solution, got {len(sols)}"
 
     def test_empty_perms_yields_empty(self, toolchain, problem_type, debug_config):
-        """_generateForkedSolutions with empty perm list returns []."""
+        """_candidateSolutionStages with empty perm list returns []."""
         from config_harness import _isolated_globals_with_isa
 
         assembler, iim = toolchain
         const = _make_constant_params()
 
         with _isolated_globals_with_isa(iim):
-            sols = M._generateForkedSolutions(
+            stages = M._candidateSolutionStages(
                 problem_type, const, [], assembler, debug_config, iim
             )
+            sols = M.runBuildStages([stages], 1)[0].result()
 
         assert sols == []
 
@@ -436,9 +438,10 @@ class TestGenerateForkedSolutions:
         perms = [{}, {}]
 
         with _isolated_globals_with_isa(iim):
-            sols = M._generateForkedSolutions(
+            stages = M._candidateSolutionStages(
                 problem_type, const, perms, assembler, debug_config, iim
             )
+            sols = M.runBuildStages([stages], 1)[0].result()
 
         # Dedup should yield <=1 unique solution.
         assert len(sols) <= 1, f"Expected dedup to <=1, got {len(sols)}"
@@ -458,9 +461,10 @@ class TestGenerateForkedSolutions:
         ]
 
         with _isolated_globals_with_isa(iim):
-            sols = M._generateForkedSolutions(
+            stages = M._candidateSolutionStages(
                 problem_type, const, perms, assembler, debug_config, iim
             )
+            sols = M.runBuildStages([stages], 1)[0].result()
 
         assert [sol["StinkyTofuRegisterAllocation"] for sol in sols] == [2]
         warnings = [line for line in capsys.readouterr().out.splitlines()

@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -26,6 +26,7 @@
 #include "../../utils/def.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/math_functions.hpp"
+#include "../../utils/type_traits.hpp"
 #include "../matrix_formats_ind.hpp"
 #include "host_conversion.hpp"
 #include "host_io.hpp"
@@ -105,12 +106,12 @@ namespace rocalution
 
         this->Clear();
 
-        allocate_host(nrow * ncol, &this->mat_.val);
-        set_to_zero_host(nrow * ncol, mat_.val);
+        allocate_host(static_cast<int64_t>(nrow) * ncol, &this->mat_.val);
+        set_to_zero_host(static_cast<int64_t>(nrow) * ncol, mat_.val);
 
         this->nrow_ = nrow;
         this->ncol_ = ncol;
-        this->nnz_  = nrow * ncol;
+        this->nnz_  = static_cast<int64_t>(nrow) * ncol;
     }
 
     template <typename ValueType>
@@ -119,7 +120,7 @@ namespace rocalution
         assert(nrow >= 0);
         assert(ncol >= 0);
 
-        if(nrow * ncol > 0)
+        if(static_cast<int64_t>(nrow) * ncol > 0)
         {
             assert(*val != NULL);
         }
@@ -128,7 +129,7 @@ namespace rocalution
 
         this->nrow_ = nrow;
         this->ncol_ = ncol;
-        this->nnz_  = nrow * ncol;
+        this->nnz_  = static_cast<int64_t>(nrow) * ncol;
 
         this->mat_.val = *val;
     }
@@ -139,7 +140,7 @@ namespace rocalution
         assert(this->nrow_ >= 0);
         assert(this->ncol_ >= 0);
         assert(this->nnz_ >= 0);
-        assert(this->nnz_ == this->nrow_ * this->ncol_);
+        assert(this->nnz_ == static_cast<int64_t>(this->nrow_) * this->ncol_);
 
         *val = this->mat_.val;
 
@@ -219,7 +220,7 @@ namespace rocalution
             {
                 this->nrow_ = cast_mat->nrow_;
                 this->ncol_ = cast_mat->ncol_;
-                this->nnz_  = this->nrow_ * this->ncol_;
+                this->nnz_  = static_cast<int64_t>(this->nrow_) * this->ncol_;
 
                 return true;
             }
@@ -449,11 +450,14 @@ namespace rocalution
                             -= sum * v.vec_[ai - i];
                     }
                 }
+            }
 
-                for(int k = i + 1; k < this->nrow_; ++k)
-                {
-                    this->mat_.val[DENSE_IND(k, i, this->nrow_, this->ncol_)] = v.vec_[k - i];
-                }
+            // Store a zero tail for an identity reflector, even if the original
+            // subdiagonal entries were nonzero but their squares underflowed.
+            for(int k = i + 1; k < this->nrow_; ++k)
+            {
+                this->mat_.val[DENSE_IND(k, i, this->nrow_, this->ncol_)]
+                    = beta == ValueType(0) ? ValueType(0) : v.vec_[k - i];
             }
         }
 
@@ -478,39 +482,40 @@ namespace rocalution
 
         int size = (this->nrow_ < this->ncol_) ? this->nrow_ : this->ncol_;
 
-        // Apply Q^T on copy_in
+        // Apply Q^H to the right-hand side. Each reflector is I - beta v v^H
+        // with an implicit leading 1 in v.
+        using RealType = numeric_traits_t<ValueType>;
         for(int i = 0; i < size; ++i)
         {
-            ValueType sum = static_cast<ValueType>(1);
+            ValueType dot           = copy_in.vec_[i];
+            RealType  norm2         = 1;
+            bool      has_reflector = false;
             for(int j = i + 1; j < this->nrow_; ++j)
             {
-                sum += this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)]
-                       * this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)];
+                const ValueType v = this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)];
+                if(v != ValueType(0))
+                {
+                    has_reflector = true;
+                    norm2 += std::norm(v);
+                    dot += rocalution_conj(v) * copy_in.vec_[j];
+                }
             }
 
-            sum = static_cast<ValueType>(2) / sum;
-
-            if(sum != static_cast<ValueType>(2))
+            // A nonzero tail still requires the reflection when beta rounds to 2.
+            if(has_reflector)
             {
-                ValueType sum2 = copy_in.vec_[i];
-                for(int j = i + 1; j < this->nrow_; ++j)
-                {
-                    sum2 += this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)]
-                            * copy_in.vec_[j];
-                }
-
-                sum2 *= sum;
-                copy_in.vec_[i] -= sum2;
+                const ValueType scale = (RealType(2) / norm2) * dot;
+                copy_in.vec_[i] -= scale;
 
                 for(int j = i + 1; j < this->nrow_; ++j)
                 {
                     copy_in.vec_[j]
-                        -= sum2 * this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)];
+                        -= scale * this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)];
                 }
             }
         }
 
-        // Backsolve Rx = Q^T b
+        // Backsolve Rx = Q^H b
         for(int i = size - 1; i >= 0; --i)
         {
             ValueType sum = static_cast<ValueType>(0);
@@ -536,7 +541,7 @@ namespace rocalution
         assert(this->nrow_ == this->ncol_);
 
         ValueType* val = NULL;
-        allocate_host(this->nrow_ * this->ncol_, &val);
+        allocate_host(static_cast<int64_t>(this->nrow_) * this->ncol_, &val);
 
         this->QRDecompose();
 
@@ -574,12 +579,19 @@ namespace rocalution
         assert(this->nnz_ > 0);
         assert(this->nrow_ == this->ncol_);
 
-        for(int i = 0; i < this->nrow_ - 1; ++i)
+        // The last pivot is only used during back substitution.
+        for(int i = 0; i < this->nrow_; ++i)
         {
+            const ValueType pivot = this->mat_.val[DENSE_IND(i, i, this->nrow_, this->ncol_)];
+            if(pivot == ValueType(0))
+            {
+                LOG_INFO("LU factorization without pivoting: zero pivot in column " << i);
+                return false;
+            }
+
             for(int j = i + 1; j < this->nrow_; ++j)
             {
-                this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)]
-                    /= this->mat_.val[DENSE_IND(i, i, this->nrow_, this->ncol_)];
+                this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)] /= pivot;
 
                 for(int k = i + 1; k < this->ncol_; ++k)
                 {
@@ -591,6 +603,18 @@ namespace rocalution
         }
 
         return true;
+    }
+
+    template <typename ValueType>
+    void HostMatrixDENSE<ValueType>::LUAnalyse(void)
+    {
+        // do nothing
+    }
+
+    template <typename ValueType>
+    void HostMatrixDENSE<ValueType>::LUAnalyseClear(void)
+    {
+        // do nothing
     }
 
     template <typename ValueType>
@@ -720,12 +744,12 @@ namespace rocalution
             HostVector<ValueType>* cast_vec = dynamic_cast<HostVector<ValueType>*>(vec);
             assert(cast_vec != NULL);
 
-            _set_omp_backend_threads(this->local_backend_, this->nrow_);
+            _set_omp_backend_threads(this->local_backend_, this->ncol_);
 
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
-            for(int i = 0; i < this->nrow_; ++i)
+            for(int i = 0; i < this->ncol_; ++i)
             {
                 cast_vec->vec_[i] = this->mat_.val[DENSE_IND(idx, i, this->nrow_, this->ncol_)];
             }

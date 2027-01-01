@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import pytest
 
+from rocke.core.ir import F16, F32
 from rocke.helpers.tiling import TileDesc, TileMma, Tiling, make_tile_desc
 
 from .test_demo_ir_snapshot import _CONFIGS
@@ -69,9 +70,9 @@ def test_a_non_square_tile_keeps_its_axis_order_through_swap_dims() -> None:
 def test_every_mma_operand_and_accumulator_layout_matches_its_shape() -> None:
     mma = TileMma(
         (32, 32, 16),
-        a="f16",
-        b="f16",
-        c="f32",
+        a=F16,
+        b=F16,
+        c=F32,
         target="gfx90a",
         tiling=Tiling(atom_shape=(16, 16, 16)),
     )

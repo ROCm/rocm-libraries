@@ -33,13 +33,8 @@
 #include <thrust/system/detail/generic/merge.h>
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
-namespace detail
-{
-namespace generic
-{
-
 template <typename DerivedPolicy,
           typename InputIterator1,
           typename InputIterator2,
@@ -68,7 +63,7 @@ THRUST_HOST_DEVICE OutputIterator merge(
   OutputIterator result)
 {
   using value_type = thrust::detail::it_value_t<InputIterator1>;
-  return thrust::merge(exec, first1, last1, first2, last2, result, thrust::less<value_type>());
+  return thrust::merge(exec, first1, last1, first2, last2, result, _THRUST_STD::less<value_type>());
 } // end merge()
 
 template <typename DerivedPolicy,
@@ -79,7 +74,7 @@ template <typename DerivedPolicy,
           typename OutputIterator1,
           typename OutputIterator2,
           typename Compare>
-THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> merge_by_key(
+THRUST_HOST_DEVICE _THRUST_STD::pair<OutputIterator1, OutputIterator2> merge_by_key(
   thrust::execution_policy<DerivedPolicy>& exec,
   InputIterator1 keys_first1,
   InputIterator1 keys_last1,
@@ -99,21 +94,21 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> merge_by_key(
   using zip_iterator2 = thrust::zip_iterator<iterator_tuple2>;
   using zip_iterator3 = thrust::zip_iterator<iterator_tuple3>;
 
-  zip_iterator1 zipped_first1 = thrust::make_zip_iterator(thrust::make_tuple(keys_first1, values_first1));
-  zip_iterator1 zipped_last1  = thrust::make_zip_iterator(thrust::make_tuple(keys_last1, values_first1));
+  zip_iterator1 zipped_first1 = thrust::make_zip_iterator(keys_first1, values_first1);
+  zip_iterator1 zipped_last1  = thrust::make_zip_iterator(keys_last1, values_first1);
 
-  zip_iterator2 zipped_first2 = thrust::make_zip_iterator(thrust::make_tuple(keys_first2, values_first2));
-  zip_iterator2 zipped_last2  = thrust::make_zip_iterator(thrust::make_tuple(keys_last2, values_first2));
+  zip_iterator2 zipped_first2 = thrust::make_zip_iterator(keys_first2, values_first2);
+  zip_iterator2 zipped_last2  = thrust::make_zip_iterator(keys_last2, values_first2);
 
-  zip_iterator3 zipped_result = thrust::make_zip_iterator(thrust::make_tuple(keys_result, values_result));
+  zip_iterator3 zipped_result = thrust::make_zip_iterator(keys_result, values_result);
 
-  thrust::detail::compare_first<Compare> comp_first(comp);
+  thrust::detail::compare_first<Compare> comp_first{comp};
 
   iterator_tuple3 result =
     thrust::merge(exec, zipped_first1, zipped_last1, zipped_first2, zipped_last2, zipped_result, comp_first)
       .get_iterator_tuple();
 
-  return thrust::make_pair(thrust::get<0>(result), thrust::get<1>(result));
+  return _THRUST_STD::make_pair(thrust::get<0>(result), thrust::get<1>(result));
 } // end merge_by_key()
 
 template <typename DerivedPolicy,
@@ -123,7 +118,7 @@ template <typename DerivedPolicy,
           typename InputIterator4,
           typename OutputIterator1,
           typename OutputIterator2>
-THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> merge_by_key(
+THRUST_HOST_DEVICE _THRUST_STD::pair<OutputIterator1, OutputIterator2> merge_by_key(
   thrust::execution_policy<DerivedPolicy>& exec,
   InputIterator1 keys_first1,
   InputIterator1 keys_last1,
@@ -145,10 +140,7 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> merge_by_key(
     values_first2,
     keys_result,
     values_result,
-    thrust::less<value_type>());
+    _THRUST_STD::less<value_type>());
 } // end merge_by_key()
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END

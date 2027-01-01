@@ -31,6 +31,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Tuple
 
+from kernels.common.kda_i32_span import i32_span_verdict
 from kernels.gfx950.kda_chunkwise import (
     KDA_CHUNK_SIZES,
     KDA_DTYPES,
@@ -188,6 +189,18 @@ def _make_candidate(
         ):
             return False, opt_in_reason
         ok, why = _selector_matches(req, candidate)
+        if not ok:
+            return False, why
+        # The launch's own i32 span check (kernels.common.kda_i32_span). It has no
+        # C++ mirror yet: the hipDNN dispatcher wiring must carry the same gate.
+        ok, why = i32_span_verdict(
+            batch=req.batch,
+            heads=req.num_heads,
+            tseq=req.seqlen,
+            head_k=req.head_k,
+            head_v=req.head_v,
+            chunk=req.effective_chunk_size,
+        )
         if not ok:
             return False, why
         # Capability already cleared arch, dtype and chunk, so the spec

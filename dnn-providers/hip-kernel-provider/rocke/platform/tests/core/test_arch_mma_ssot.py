@@ -43,6 +43,7 @@ from rocke.core.arch.target import (
     normalize_dtype,
 )
 from rocke.core.ir import IRBuilder
+from rocke.tests.arch_catalog import patched_arch_specs
 
 
 @pytest.mark.parametrize("width", [-1, 1.5, "4", None, True, False])
@@ -127,6 +128,9 @@ _CATALOG_ORDER = {
         "mfma_i32_16x16x16_i8",
         "mfma_i32_32x32x8_i8",
         "mfma_f64_16x16x4_f64",
+        "mfma_f64_4x4x4_f64",
+        "mfma_f32_4x4x4_f16",
+        "mfma_f32_4x4x4_bf16",
     ),
     "gfx942": (
         "mfma_f32_16x16x8_xf32",
@@ -149,6 +153,8 @@ _CATALOG_ORDER = {
         "mfma_f32_16x16x32_bf8_fp8",
         "mfma_f32_32x32x16_fp8_bf8",
         "mfma_f32_32x32x16_bf8_fp8",
+        "mfma_f32_4x4x4_f16",
+        "mfma_f32_4x4x4_bf16",
     ),
     "gfx950": (
         "mfma_f32_16x16x4_f32",
@@ -168,6 +174,7 @@ _CATALOG_ORDER = {
         "mfma_i32_16x16x32_i8",
         "mfma_i32_32x32x16_i8",
         "mfma_f64_16x16x4_f64",
+        "mfma_f64_4x4x4_f64",
         "mfma_f32_16x16x32_fp8_bf8",
         "mfma_f32_16x16x32_bf8_fp8",
         "mfma_f32_32x32x16_fp8_bf8",
@@ -251,6 +258,8 @@ _CATALOG_ORDER = {
         "mfma_gfx950_f32_32x32x64_fp4_fp4_scale_e8m0_e8m0_k32",
         "mfma_f32_16x16x32_xf32",
         "mfma_f32_32x32x16_xf32",
+        "mfma_f32_4x4x4_f16",
+        "mfma_f32_4x4x4_bf16",
     ),
     "gfx1151": (
         "wmma_f32_16x16x16_f16",
@@ -562,13 +571,9 @@ class TestIndexedOpIdDstDtype(unittest.TestCase):
         drifted = dict(specs)
         drifted["_synthetic_drift"] = {"mma": [clash]}
 
-        _op_id_dst_dtype.cache_clear()
-        try:
-            with mock.patch("rocke.core.arch.target._load_specs", return_value=drifted):
-                with self.assertRaises(ValueError):
-                    _op_id_dst_dtype()
-        finally:
-            _op_id_dst_dtype.cache_clear()
+        with patched_arch_specs(drifted):
+            with self.assertRaises(ValueError):
+                _op_id_dst_dtype()
 
 
 class TestIndexedMmaOperands(unittest.TestCase):
@@ -872,6 +877,26 @@ def test_partial_query_rejects_ambiguity_but_enumeration_and_existence_are_valid
         catalog.enumerate(**query, scales=(None,))
 
 
+def test_editing_an_enumeration_leaves_the_next_answer_unchanged():
+    """A repeated query is answered from the catalog's memo; each call still
+    returns a list of its own, so a caller that edits one cannot change what
+    the next caller gets."""
+    catalog = MmaCatalog(_contracts())
+    query = {
+        "family": "wmma_scaled",
+        "a_dtype": "fp8",
+        "b_dtype": "bf8",
+        "c_dtype": "fp32",
+        "m": 16,
+        "n": 16,
+    }
+    first = catalog.enumerate(**query)
+    expected = list(first)
+    first.clear()
+    assert catalog.enumerate(**query) == expected
+    assert len(expected) == 7
+
+
 def test_scale_alias_selects_the_same_contract():
     catalog = MmaCatalog(_contracts())
     query = dict(
@@ -1137,13 +1162,9 @@ def test_op_id_family_matches_all_catalogs_and_rejects_conflicts():
     assert _op_id_family().get("unknown") is None
     sample = next(op for row in specs.values() for op in row["mma"])
     drifted = {**specs, "synthetic": {"mma": [{**sample, "family": "conflicting"}]}}
-    _op_id_family.cache_clear()
-    try:
-        with mock.patch("rocke.core.arch.target._load_specs", return_value=drifted):
-            with pytest.raises(ValueError, match="inconsistent family"):
-                _op_id_family()
-    finally:
-        _op_id_family.cache_clear()
+    with patched_arch_specs(drifted):
+        with pytest.raises(ValueError, match="inconsistent family"):
+            _op_id_family()
 
 
 def test_mma_naming_without_target_lookup():
@@ -1394,15 +1415,8 @@ def _duplicate_matrix_row():
 def _read_fixture_row(row, reader):
     if reader == "builder":
         return _build_mma_op(row)
-    _op_id_dst_dtype.cache_clear()
-    try:
-        with mock.patch(
-            "rocke.core.arch.target._load_specs",
-            return_value={"fixture": {"mma": [row]}},
-        ):
-            return _op_id_dst_dtype()[row["op_id"]]
-    finally:
-        _op_id_dst_dtype.cache_clear()
+    with patched_arch_specs({"fixture": {"mma": [row]}}):
+        return _op_id_dst_dtype()[row["op_id"]]
 
 
 @pytest.mark.parametrize("reader", ["builder", "raw"])
@@ -1468,20 +1482,13 @@ def test_raw_mma_rejects_present_unsupported_destination_dtype(dtype):
     )
     # Generic catalog metadata recognizes types independently of emission support.
     assert _build_mma_op(row).dst.dtype == dtype
-    _op_id_dst_dtype.cache_clear()
-    try:
-        with mock.patch(
-            "rocke.core.arch.target._load_specs",
-            return_value={"fixture": {"mma": [row]}},
-        ):
-            b = IRBuilder("raw_bad_destination")
-            value = b.const_i32(0)
-            before = len(b.kernel.body.ops)
-            with pytest.raises(ValueError, match="MMA destination dtype"):
-                b.mma(atom.op_id, value, value, value)
-            assert len(b.kernel.body.ops) == before
-    finally:
-        _op_id_dst_dtype.cache_clear()
+    with patched_arch_specs({"fixture": {"mma": [row]}}):
+        b = IRBuilder("raw_bad_destination")
+        value = b.const_i32(0)
+        before = len(b.kernel.body.ops)
+        with pytest.raises(ValueError, match="MMA destination dtype"):
+            b.mma(atom.op_id, value, value, value)
+        assert len(b.kernel.body.ops) == before
 
 
 @pytest.mark.parametrize(

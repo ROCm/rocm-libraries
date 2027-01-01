@@ -148,6 +148,35 @@ For these fields to take effect, the suite must follow the standard `RocBLAS_Tes
 
 Test names encode category, function, precision, and parameters so `--gtest_filter` can target subsets (for example `*quick*gemm*f32_r*`).
 
+### Standalone tests (no `Arguments`)
+
+Some tests check client or library behavior directly instead of through a YAML parameter matrix. Register them as standalone suites:
+
+```cpp
+#include "rocblas_test.hpp"
+
+namespace
+{
+    struct quick_my_check : testing::TestWithParam<int>
+    {
+    };
+
+    TEST_P(quick_my_check, does_something)
+    {
+        // ...
+    }
+
+    INSTANTIATE_STANDALONE_TEST_SUITE(quick_my_check);
+}
+```
+
+Then list the suite name as a `function` in `clients/gtest/standalone_gtest.yaml`. To also run it in smoke runs, list it in the standalone block of `clients/include/rocblas_smoke.yaml`.
+
+- **Use `TEST_P` with a dummy `int` parameter, not `TEST` or `TEST_F`.** googletest runs plain `TEST` suites before any `TEST_P` suite, which would put them ahead of the `multiheaded` test. `multiheaded` must be the first test to initialize rocBLAS.
+- **Use `INSTANTIATE_STANDALONE_TEST_SUITE`, not `INSTANTIATE_TEST_SUITE_P(..., testing::Values(0))`.** The macro instantiates the suite only when the loaded test data has an entry whose `function` is the suite name. A suite instantiated with a fixed `testing::Values(0)` runs on every invocation, including `--yaml <file>` runs whose YAML does not list it.
+- Test names are `quick/<suite>.<test>/0`, so default `*quick*` filters pick them up. Put `quick` in the suite name (or in each test name) so `--gtest_filter` can select them.
+- `--yaml` runs resolve `include:` only from the YAML's own directory (the staging directory), and `clients/gtest/*.yaml` are not copied there. That is why `rocblas_smoke.yaml` lists the standalone suites inline instead of including `standalone_gtest.yaml`.
+
 ### Test dispatch (threads, streams, multi-GPU, HMM)
 
 YAML can request extra devices, host threads, extra streams, or HMM allocations. Those fields are only acted on if the **`TEST_P` in `*_gtest.cpp`** wraps the harness with `RUN_TEST_ON_THREADS_STREAMS` (`rocblas_test.hpp`). The `testing_*.hpp` function still runs **once per launch** (allocate, call rocBLAS, verify). It does not iterate GPUs or threads.
@@ -162,6 +191,13 @@ Defaults in `rocblas_common.yaml` are `threads: 0`, `streams: 0`, `devices: 0`. 
 **Do not add `category: multi_gpu`, `HMM: true`, or non-zero `threads` / `devices` YAML to a function whose `TEST_P` still uses `CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES`.** That wrapper now asserts on those fields. Change the matching `TEST_P` first (see `tpmv` vs `tpmv_batched` in `clients/gtest/blas2/tpmv_gtest.cpp`: only the non-batched suite was switched). Batched and strided-batched variants need the same change if those YAML entries should fan out or skip unsupported HMM devices.
 
 `testing_*.hpp` still must pass `arg.HMM` into `device_vector` / `device_matrix` constructors if the YAML sets `HMM: true`; the dispatch macro only skips unsupported GPUs.
+
+### Graph-capture tests (`graph_test`)
+
+With `graph_test: true`, `rocblas_local_handle::pre_test()` / `post_test()` capture the rocBLAS calls between them into a HIP graph on a new stream, then instantiate, launch and synchronize it, so the regular result checks validate the graph replay. The `testing_*.hpp` harness must wrap its calls with `handle.pre_test(arg)` / `handle.post_test(arg)`.
+
+- By default `graph_test` sets `ROCBLAS_STREAM_ORDER_ALLOC=1` for the handle, so rocBLAS-managed workspace is allocated with `hipMallocAsync` and captured as graph memory nodes.
+- Combined with `user_allocated_workspace: <bytes>` (workspace set with `rocblas_set_workspace`), stream-ordered allocation is not enabled and `post_test()` fails the test if the captured graph contains any `mem_alloc` / `mem_free` node: with a user-owned workspace, rocBLAS must take all device memory from it. Memory nodes make every `hipGraphLaunch` synchronize on the host side for the stream-ordered allocations. See `gemm_ex_graph_user_workspace` in `gemm_gtest.yaml`.
 
 ### YAML categories
 
@@ -347,6 +383,8 @@ Performance YAML lives under `scripts/performance/`. HPA and mixed-precision GEM
 3. Add `clients/gtest/<fn>_gtest.yaml` parameter matrix.
 4. Include YAML in `rocblas_gtest.yaml` and list it in `clients/gtest/CMakeLists.txt` dependencies for `rocblas_gtest.data`.
 5. Add the `.cpp` to the `rocblas-test` source list in CMake.
+
+For a test that does not use `Arguments`, follow [Standalone tests](#standalone-tests-no-arguments) instead of steps 1–4.
 
 Full walkthrough: [`clients/gtest/README.md`](clients/gtest/README.md). Contributing notes: [`.github/CONTRIBUTING.rst`](.github/CONTRIBUTING.rst).
 

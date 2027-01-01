@@ -12,12 +12,13 @@ name salting and the ordered kernarg lists of the ``rocke.attn_bwd.v3`` ABI.
 from __future__ import annotations
 
 import dataclasses
+import gc
 import importlib.util
 import inspect
 import itertools
+import weakref
 
 import pytest
-
 from kernels.common.attention_bwd import (
     AGPR_ALLOCS,
     ATTN_BWD_ABI,
@@ -29,9 +30,9 @@ from kernels.common.attention_bwd import (
     LOOP_SYNCS,
     NOT_YET_EFFECTIVE_KNOBS,
     STEP_ORDERS,
+    AttnBwdSpec,
     _not_built,
     agpr_copy_budget,
-    AttnBwdSpec,
     attn_bwd_arch_facts,
     attn_bwd_default_geometry,
     attn_bwd_params,
@@ -42,6 +43,7 @@ from kernels.common.attention_bwd import (
     register_estimates,
     validate_attn_bwd_spec,
 )
+from rocke.tests.bool_flags import bool_flag_refusal
 
 
 def _structural(spec, arch):
@@ -630,6 +632,22 @@ def _issue_tokens(ir: str) -> str:
     return "".join(out)
 
 
+@pytest.mark.parametrize(
+    "field", ["setprio", "edge_tiles", "head_pack", "acc_in_lds", "s_in_agpr"]
+)
+def test_optional_flags_take_a_bool_or_none(field):
+    """These flags are unset (None) until a resolver picks them; a set value is
+    a bool, never a truthy stand-in."""
+    for value in (None, True, False):
+        AttnBwdSpec(head_size=64, **{field: value})
+    for bad in (1, "yes"):
+        with pytest.raises(ValueError) as refusal:
+            AttnBwdSpec(head_size=64, **{field: bad})
+        assert str(refusal.value) == bool_flag_refusal(
+            field, bad, what="AttnBwdSpec", allow_none=True
+        )
+
+
 def test_asm_load_hoist_knob_values_and_couplings():
     base = AttnBwdSpec(**_ASM)
     assert base.asm_load_hoist is False
@@ -639,8 +657,11 @@ def test_asm_load_hoist_knob_values_and_couplings():
         base.kernel_name()
     )
     for bad in (1, "yes", None):
-        with pytest.raises(ValueError, match="asm_load_hoist must be a bool"):
+        with pytest.raises(ValueError) as refusal:
             AttnBwdSpec(**_ASM, asm_load_hoist=bad)
+        assert str(refusal.value) == bool_flag_refusal(
+            "asm_load_hoist", bad, what="AttnBwdSpec"
+        )
     for route in (None, "vgpr_form", "agpr_fence"):
         with pytest.raises(ValueError, match="asm_load_hoist is legal"):
             AttnBwdSpec(**dict(_ASM, agpr_route=route), asm_load_hoist=True)
@@ -2110,3 +2131,43 @@ def test_aux_spec_carries_the_aux_tuning_values():
     assert spec.aux_spec("prep") == AttnBwdSpec(head_size=64).aux_spec("prep")
     with pytest.raises(ValueError, match="convert stage only"):
         spec.aux_spec("prep", convert_vec=16)
+
+
+def test_a_remembered_refusal_raises_a_new_error_and_holds_no_caller(monkeypatch):
+    """The validator remembers a refusal as its message: every call raises a new
+    ValueError with the same message, the memo holds no exception, and a caller that
+    caught one keeps nothing alive after it returns."""
+    import kernels.common.attention_bwd as bwd
+
+    monkeypatch.setattr(bwd, "_VERDICTS", {})
+    spec = AttnBwdSpec(
+        head_size=64, barrier_merge="on"
+    )  # built for the CDNA targets only
+    errors = []
+    for _ in range(3):
+        with pytest.raises(ValueError, match="barrier_merge") as caught:
+            validate_attn_bwd_spec(spec, "gfx1151")
+        errors.append(caught.value)
+    assert len({id(e) for e in errors}) == 3
+    assert len({str(e) for e in errors}) == 1
+    assert not any(
+        isinstance(part, BaseException)
+        for verdict in bwd._VERDICTS.values()
+        for part in (verdict[1] if isinstance(verdict[1], tuple) else (verdict[1],))
+    )
+
+    class Held:
+        pass
+
+    def caller():
+        held = Held()
+        try:
+            validate_attn_bwd_spec(spec, "gfx1151")
+        except KeyError:
+            pass
+        except ValueError:
+            return weakref.ref(held)
+
+    ref = caller()
+    gc.collect()
+    assert ref is not None and ref() is None

@@ -90,12 +90,6 @@ namespace
 
 TEST_P(matrix_formats, apply_add)
 {
-    if(backend() == Backend::Accelerator
-       && (format().id == rocalution::HYB || format().id == rocalution::DENSE))
-    {
-        KNOWN_BUG("ellmv and gemv get beta 0, so the output is overwritten");
-    }
-
     for_each_type<RealTypes>([&](auto type) {
         using T = typename decltype(type)::type;
         for(const auto& matrix : matrices<T>(format()))
@@ -153,23 +147,10 @@ TEST_P(matrix_formats, copies_within_the_backend)
             rocalution::_rocalution_sync();
             expect_matrix(*C, ref);
 
-            auto into_empty = [&] {
-                auto B = empty<T>();
-                copy.second(*B);
-                rocalution::_rocalution_sync();
-                expect_matrix(*B, ref);
-            };
-
-            // CopyToAsync comes last, as the skip ends the current value type
-            if(copy.first == "CopyToAsync" && backend() == Backend::Accelerator
-               && (format().id == rocalution::ELL || format().id == rocalution::BCSR))
-            {
-                KNOWN_BUG("into an empty matrix it tests the source for being empty and copies "
-                          "into an unallocated matrix, which exits the process");
-                expect_in_child(into_empty);
-                continue;
-            }
-            into_empty();
+            auto B = empty<T>();
+            copy.second(*B);
+            rocalution::_rocalution_sync();
+            expect_matrix(*B, ref);
         }
     });
 }
@@ -379,14 +360,40 @@ namespace
             });
     }
 
-    // Permute and PermuteBackward of a COO matrix, compared on the entries
-    // because the conversion to CSR requires them to be sorted
+    // Permute and PermuteBackward of a COO matrix, compared on the entries in
+    // their stored order, which is sorted by row and column
     template <typename T>
     void expect_permuted(const BaseMatrix<T>& A, const Csr<T>& ref)
     {
-        std::vector<Entry<T>> entries = coo_entries(A);
-        std::sort(entries.begin(), entries.end());
-        EXPECT_EQ(entries, entries_of(ref));
+        EXPECT_EQ(coo_entries(A), entries_of(ref));
+    }
+
+    // A COO matrix of the backend that stores the entries in the given order
+    template <typename T>
+    std::unique_ptr<BaseMatrix<T>>
+        coo_with_entries(Backend b, int nrow, int ncol, const std::vector<Entry<T>>& entries)
+    {
+        std::vector<int> row, col;
+        std::vector<T>   val;
+        for(const auto& e : entries)
+        {
+            row.push_back(std::get<0>(e));
+            col.push_back(std::get<1>(e));
+            val.push_back(std::get<2>(e));
+        }
+
+        auto host = std::make_unique<rocalution::HostMatrixCOO<T>>(descriptor());
+        host->AllocateCOO(static_cast<int64_t>(entries.size()), nrow, ncol);
+        host->CopyFromCOO(row.data(), col.data(), val.data());
+        if(b == Backend::Host)
+        {
+            return host;
+        }
+
+        std::unique_ptr<rocalution::AcceleratorMatrix<T>> accel(
+            rocalution::_rocalution_init_base_backend_matrix<T>(descriptor(), rocalution::COO, 1));
+        accel->CopyFromHost(*host);
+        return accel;
     }
 }
 
@@ -428,31 +435,33 @@ TEST_P(matrix_coo, permute_keeps_the_coo_entries_sorted)
         const Csr<T> ref = banded_with_gaps<T>(12);
         auto         A   = make(ref);
         ASSERT_NE(A, nullptr);
-        ASSERT_TRUE(A->Permute(
-            *make_vector(backend(), std::vector<int>{3, 0, 11, 6, 1, 9, 7, 2, 10, 5, 8, 4})));
-
-        KNOWN_BUG("Permute leaves the entries in their old order");
-
+        const auto p
+            = make_vector(backend(), std::vector<int>{3, 0, 11, 6, 1, 9, 7, 2, 10, 5, 8, 4});
+        ASSERT_TRUE(A->Permute(*p));
         EXPECT_TRUE(sorted_by_row_and_column(coo_entries(*A)));
+
+        auto B = make(ref);
+        ASSERT_NE(B, nullptr);
+        ASSERT_TRUE(B->PermuteBackward(*p));
+        EXPECT_TRUE(sorted_by_row_and_column(coo_entries(*B)));
     });
 }
 
-TEST_P(matrix_formats, sort)
+// Built from reversed entries with CopyFromCOO, as Permute and PermuteBackward sort them
+TEST_P(matrix_coo, sort)
 {
-    REQUIRE_NATIVE(backend(), format().id, "Permute");
-    REQUIRE_NATIVE(backend(), format().id, "Sort");
-
     for_each_type<RealTypes>([&](auto type) {
-        using T                     = typename decltype(type)::type;
-        const Csr<T>           ref  = banded_with_gaps<T>(12);
-        const std::vector<int> perm = {3, 0, 11, 6, 1, 9, 7, 2, 10, 5, 8, 4};
+        using T          = typename decltype(type)::type;
+        const Csr<T> ref = banded_with_gaps<T>(12);
 
-        auto A = make(ref);
+        // In reverse order, the rows and the columns of each row are out of order
+        std::vector<Entry<T>> entries = entries_of(ref);
+        std::reverse(entries.begin(), entries.end());
+
+        auto A = coo_with_entries(backend(), ref.n, ref.m, entries);
         ASSERT_NE(A, nullptr);
-        ASSERT_TRUE(A->Permute(*make_vector(backend(), perm)));
         ASSERT_TRUE(A->Sort());
-        EXPECT_TRUE(sorted_by_row_and_column(coo_entries(*A)));
-        expect_matrix(*A, permuted(ref, perm));
+        EXPECT_EQ(coo_entries(*A), entries_of(ref));
     });
 }
 
@@ -589,6 +598,136 @@ TEST(host_matrix_coo, write_and_read_matrix_market_files)
     });
 }
 
+namespace
+{
+    template <typename T>
+    bool read_matrix_market(BaseMatrix<T>& A, const char* data)
+    {
+        const std::string file = temp_file("mtx");
+        std::ofstream     out(file);
+        out << "%%MatrixMarket matrix coordinate " << data;
+        out.close();
+        EXPECT_TRUE(out);
+
+        const bool read = out && A.ReadFileMTX(file);
+        std::remove(file.c_str());
+        return read;
+    }
+}
+
+TEST(host_matrix_coo, matrix_market_rejects_invalid_data_before_replacing_the_matrix)
+{
+    const Csr<double> ref = banded_with_gaps<double>(12);
+    for(const char* data : {"real general\n2 2 -1\n",
+                            "real general\n-3 -3 0\n",
+                            "real general\n-3 2 0\n",
+                            "real general\n2 -3 0\n",
+                            "real general\n0 3 1\n1 1 1\n",
+                            "real general\n2147483648 5 0\n",
+                            "real general\n2 2147483648 0\n",
+                            "real general\n4294967298 4294967299 1\n2 3 7\n",
+                            "real general\n2 3 9223372036854775808\n",
+                            "real general\n2 3 9223372036854775807\n",
+                            "real symmetric\n2 2 -4611686018427387905\n",
+                            "real general\n2+3 0\n",
+                            "real general\n2 3 0.5\n",
+                            "real general\n2 3\n1 1 0\n",
+                            "real general\n2 3 1\n1 1\n",
+                            "complex general\n2 3 1\n1 1 1\n",
+                            "real general\n2 3 2\n1 1 1\n0 2 1\n",
+                            "real general\n2 3 1\n3 1 1\n",
+                            "real general\n2 3 1\n1 4 1\n",
+                            "integer general\n2 3 1\n1 0 1\n",
+                            "integer general\n2 3 1\n-1 2 1\n",
+                            "complex general\n2 3 1\n1 4 1 0\n",
+                            "pattern general\n2 3 1\n1 -1\n",
+                            "pattern general\n2 3 1\n1 4294967297\n",
+                            "pattern general\n2 3 1\n1 1.5\n",
+                            "pattern general\n2 3 1\n1",
+                            "real symmetric\n2 3 1\n1 3 1\n",
+                            "real symmetric\n2 3 1\n1 1 1\n",
+                            "complex hermitian\n1 1 1\n1 1 1 2\n",
+                            "complex hermitian\n3 2 0\n",
+                            "complex hermitian\n3 2 1\n3 1 1 0\n"})
+    {
+        SCOPED_TRACE(data);
+        auto A = make_matrix(Backend::Host, Format{rocalution::COO, 1}, *ref.host_csr());
+        ASSERT_IN_LOOP(A != nullptr);
+        ASSERT_IN_LOOP(!read_matrix_market(*A, data));
+        expect_csr_eq(*host_csr_of(*A), ref, false);
+    }
+}
+
+TEST(host_matrix_coo, matrix_market_preserves_empty_dimensions)
+{
+    rocalution::HostMatrixCOO<double> A(descriptor());
+    ASSERT_TRUE(read_matrix_market(A, "real general\n% empty rows\n\n +0\t03 0\r\n"));
+    EXPECT_EQ(A.GetM(), 0);
+    EXPECT_EQ(A.GetN(), 3);
+    EXPECT_EQ(A.GetNnz(), 0);
+
+    ASSERT_TRUE(read_matrix_market(A, "real symmetric\n0 0 0"));
+    EXPECT_EQ(A.GetM(), 0);
+    EXPECT_EQ(A.GetN(), 0);
+    EXPECT_EQ(A.GetNnz(), 0);
+}
+
+TEST(host_matrix_coo, matrix_market_accepts_both_ends_of_rectangular_dimensions)
+{
+    for(const char* data : {"real general\n2 3 2\n1 1 1.0\n2 3 1.0\n",
+                            "integer general\n2 3 2\n1 1 1\n2 3 1\n",
+                            "complex general\n2 3 2\n1 1 1 0\n2 3 1 0\n",
+                            // Preserve +, leading zeros and whitespace accepted by fscanf("%d").
+                            "pattern general\n2 3 2\n  +1\t1\r\n02 3"})
+    {
+        SCOPED_TRACE(data);
+        rocalution::HostMatrixCOO<double> A(descriptor());
+        ASSERT_IN_LOOP(read_matrix_market(A, data));
+        Csr<double> ref(2, 3);
+        ref.add(0, 1);
+        ref.end_row();
+        ref.add(2, 1);
+        ref.end_row();
+        expect_csr_eq(*host_csr_of(A), ref, false);
+    }
+}
+
+#ifdef SUPPORT_COMPLEX
+TEST(host_matrix_coo, matrix_market_reads_real_and_integer_values_with_zero_imaginary_part)
+{
+    for_each_type<ComplexTypes>([](auto type) {
+        using T = typename decltype(type)::type;
+
+        rocalution::HostMatrixCOO<T> A(descriptor());
+        ASSERT_TRUE(read_matrix_market(A, "real general\n1 1 1\n1 1 2.5\n"));
+        EXPECT_EQ(coo_entries(A), (std::vector<Entry<T>>{{0, 0, T(2.5, 0)}}));
+
+        ASSERT_TRUE(read_matrix_market(A, "integer general\n1 1 1\n1 1 -4\n"));
+        EXPECT_EQ(coo_entries(A), (std::vector<Entry<T>>{{0, 0, T(-4, 0)}}));
+    });
+}
+
+TEST(host_matrix_coo, matrix_market_conjugates_only_hermitian_mirrors)
+{
+    for_each_type<ComplexTypes>([](auto type) {
+        using T       = typename decltype(type)::type;
+        using Entries = std::vector<Entry<T>>;
+
+        rocalution::HostMatrixCOO<T> A(descriptor());
+        ASSERT_TRUE(read_matrix_market(A, "complex hermitian\n2 2 2\n1 1 2 0\n2 1 3 4\n"));
+        const Entries hermitian = {{0, 0, T(2, 0)}, {1, 0, T(3, 4)}, {0, 1, T(3, -4)}};
+        EXPECT_EQ(coo_entries(A), hermitian);
+
+        ASSERT_FALSE(read_matrix_market(A, "complex hermitian\n1 1 1\n1 1 1 2\n"));
+        EXPECT_EQ(coo_entries(A), hermitian);
+
+        ASSERT_TRUE(read_matrix_market(A, "complex symmetric\n2 2 2\n1 1 2 1\n2 1 3 4\n"));
+        const Entries symmetric = {{0, 0, T(2, 1)}, {1, 0, T(3, 4)}, {0, 1, T(3, 4)}};
+        EXPECT_EQ(coo_entries(A), symmetric);
+    });
+}
+#endif
+
 TEST(host_matrix_coo, writing_a_matrix_market_file_into_a_missing_directory_fails)
 {
     const Csr<double> ref = banded_with_gaps<double>(12);
@@ -675,7 +814,7 @@ TYPED_TEST(matrix_dense, extract_and_replace_rows_and_columns)
     auto           A  = this->make(a);
     ASSERT_NE(A, nullptr);
 
-    auto column = make_vector(TypeParam::backend, std::vector<T>(5));
+    auto column = make_vector(TypeParam::backend, std::vector<T>(5, -7.0));
     ASSERT_TRUE(A->ExtractColumnVector(3, column.get()));
     EXPECT_EQ(values_of(*column), (std::vector<T>{da[3], da[10], da[17], da[24], da[31]}));
 
@@ -692,12 +831,7 @@ TYPED_TEST(matrix_dense, extract_and_replace_rows_and_columns)
 
     EXPECT_EQ(dense_of(*A), da);
 
-    if(TypeParam::backend == Backend::Host)
-    {
-        KNOWN_BUG("ExtractRowVector stops after as many columns as there are rows");
-    }
-
-    auto row = make_vector(TypeParam::backend, std::vector<T>(7));
+    auto row = make_vector(TypeParam::backend, std::vector<T>(7, -7.0));
     ASSERT_TRUE(A->ExtractRowVector(2, row.get()));
     EXPECT_EQ(values_of(*row), std::vector<T>(da.begin() + 14, da.begin() + 21));
 }
@@ -879,6 +1013,32 @@ TYPED_TEST(matrix_dense, qr_solves_tall_and_wide_systems)
         expect_near(wide.apply(values_of(*out)), rb, tol<T>());
     }
 }
+
+#ifdef SUPPORT_COMPLEX
+template <typename P>
+class matrix_dense_complex : public matrix_dense<P>
+{
+};
+
+TYPED_TEST_SUITE(matrix_dense_complex, HostOnly<ComplexTypes>, TypedName);
+
+TYPED_TEST(matrix_dense_complex, qr_solves_a_tall_least_squares_problem)
+{
+    using T = typename TypeParam::value_type;
+    REQUIRE_NATIVE(TypeParam::backend, rocalution::DENSE, "QRDecompose");
+    REQUIRE_NATIVE(TypeParam::backend, rocalution::DENSE, "QRSolve");
+
+    // At x = (1, 2), b - A x = (i, 0, 1) is orthogonal to both columns
+    // only with the conjugate inner product. The last row lies below R.
+    auto A = this->make(from_dense<T>(3, 2, {1, 0, 0, 2, T(0, 1), 0}));
+    auto b = host_vector<T>({T(1, 1), 4, T(1, 1)});
+    auto x = host_vector<T>({0, 0});
+    ASSERT_NE(A, nullptr);
+    ASSERT_TRUE(A->QRDecompose());
+    ASSERT_TRUE(A->QRSolve(*b, x.get()));
+    expect_near(values_of(*x), std::vector<T>{1, 2});
+}
+#endif
 
 // Row operations on a 5 x 0 matrix and column operations on a 0 x 5 matrix
 TYPED_TEST(matrix_dense, rows_and_columns_of_matrices_without_entries)

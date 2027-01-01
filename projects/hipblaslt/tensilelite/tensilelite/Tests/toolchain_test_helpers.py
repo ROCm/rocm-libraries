@@ -15,11 +15,12 @@ caches the probe), about 1.5 s for the first use of an ISA.
 Import from tests by bare module name (``from toolchain_test_helpers import ...``).
 That works because ``Tests/`` has no ``__init__.py``, so pytest's default
 ``prepend`` import mode inserts the ``Tests/`` directory into ``sys.path``; it
-does not work under ``--import-mode=importlib`` or outside pytest. (conftest.py
-only appends the tensilelite project root, which is what makes
-``tensilelite.Tests.rocisa_test_state`` importable by package path.) Import it
+does not work under ``--import-mode=importlib`` or outside pytest. Import it
 by this one name everywhere: a second import path would load a second copy of
-the module with its own caches.
+the module with its own caches. The same goes for the other shared test
+modules (``rocisa_test_state``, ``gpu_detection``): never import them as
+``tensilelite.Tests.…``. The tests also run against an installed ``tensilelite``
+wheel, which does not ship ``Tests``.
 """
 
 import copy
@@ -49,6 +50,20 @@ def cxx_compiler():
     from tensilelite.Toolchain.Validators import validateToolchain
 
     return validateToolchain(CXX_COMPILER)
+
+
+def cxx_compiler_or_skip():
+    """``cxx_compiler()``, or a skip when the selected ROCm has no ``amdclang++``.
+
+    Tests take the compiler from here and not from ``PATH``: rocisa keeps the
+    first capability probe of each ISA for the whole process, whatever compiler
+    later callers pass, so a probe with another compiler changes the
+    capabilities every later test in the process sees.
+    """
+    try:
+        return cxx_compiler()
+    except (ValueError, FileNotFoundError) as e:
+        pytest.skip(f"amdclang++ is unavailable: {e}")
 
 
 @functools.lru_cache(maxsize=None)
@@ -202,10 +217,7 @@ def shared_isa_info_map_or_skip(arch, toolchainRequired=True):
     callers that probe for it rather than expect it.
     """
     if not toolchainRequired:
-        try:
-            cxx_compiler()
-        except (ValueError, FileNotFoundError) as e:
-            pytest.skip(f"amdclang++ is unavailable: {e}")
+        cxx_compiler_or_skip()
     isa = _isa_of(arch)
     iim = shared_isa_info_map(arch)
     if not iim[isa].asmCaps["SupportedISA"]:

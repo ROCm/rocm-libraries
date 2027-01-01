@@ -27,6 +27,7 @@ import pytest
 pytestmark = pytest.mark.unit
 
 import hashlib
+import importlib
 import os
 import shutil
 from collections import namedtuple
@@ -39,7 +40,8 @@ class MockCompiler:
     def __init__(self, version=(6, 0, 0), rocm_version=(6, 0, 0), asan=False):
         self.version = MockVersion(*version)
         self.rocm_version = MockVersion(*rocm_version)
-        self.default_args = ["amdclang++", "-O3"]
+        self.path = "amdclang++"
+        self.default_args = [self.path, "-O3"]
         if asan:
             self.default_args.append("-fsanitize=address")
 
@@ -57,6 +59,16 @@ def _write_test_files(tmp_path, cpp_content="void f(){}", h_content="#pragma onc
 
 
 class TestComputeCacheKey:
+    def test_neither_compile_mode_reuses_an_untagged_entry(self, tmp_path):
+        from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
+
+        kernel = _write_test_files(tmp_path)
+        # The old key for these exact inputs could contain either kind of object.
+        untagged = "7ae4a79020018a87e289de3415c5b456022b52b6eeee8e02692c6eba0b56680b"
+        for chunked in (False, True):
+            key = _computeCacheKey(kernel, tmp_path, ["gfx942"], MockCompiler(), chunked=chunked)
+            assert key != untagged
+
     def test_deterministic(self, tmp_path):
         from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
         kernel_path = _write_test_files(tmp_path)
@@ -111,6 +123,65 @@ class TestComputeCacheKey:
         k1 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], MockCompiler(asan=False))
         k2 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], MockCompiler(asan=True))
         assert k1 != k2
+
+    def test_compiler_flags_change_key(self, tmp_path):
+        from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
+        kernel_path = _write_test_files(tmp_path)
+        cxx17 = MockCompiler()
+        cxx17.default_args.append("-std=c++17")
+        cxx20 = MockCompiler()
+        cxx20.default_args.append("-std=c++20")
+        k1 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], cxx17)
+        k2 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], cxx20)
+        assert k1 != k2
+
+    def test_launcher_and_compiler_path_do_not_change_key(self, tmp_path):
+        from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
+        kernel_path = _write_test_files(tmp_path)
+        direct = MockCompiler()
+        launched = MockCompiler()
+        launched.path = "/opt/rocm/bin/amdclang++"
+        launched.default_args = ["ccache", launched.path, "-O3"]
+        k1 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], direct)
+        k2 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], launched)
+        assert k1 == k2
+
+    @pytest.mark.parametrize("option, first, second", [
+        ("-include", "first.h", "second.h"),
+        ("-target", "amdgcn-amd-amdhsa", "x86_64-unknown-linux-gnu"),
+    ])
+    def test_compiler_option_value_changes_key(self, tmp_path, option, first, second):
+        from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
+        kernel_path = _write_test_files(tmp_path)
+        compiler = MockCompiler()
+        compiler.default_args.extend([option, first])
+        k1 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], compiler)
+        compiler.default_args[-1] = second
+        k2 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], compiler)
+        assert k1 != k2
+
+    @pytest.mark.parametrize("platform", ["posix", "nt"])
+    def test_real_compiler_launcher_does_not_change_key(self, tmp_path, monkeypatch, platform):
+        from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
+        component = importlib.import_module("tensilelite.Toolchain.Component")
+        version = MockVersion(6, 0, 0)
+        monkeypatch.setattr(component, "_getVersion", lambda *args: version)
+        monkeypatch.setattr(component.Component, "_rocm_version", version)
+        monkeypatch.setattr(component, "os_name", platform)
+        kernel_path = _write_test_files(tmp_path)
+        monkeypatch.delenv("Tensile_CXX_COMPILER_LAUNCHER", raising=False)
+        launched_path = Path("/other/rocm/bin/amdclang++")
+        # On Windows the compiler's own ROCm root becomes --rocm-path, which
+        # is a real compile option, so only the launcher varies there.
+        direct_path = launched_path if platform == "nt" else Path("amdclang++")
+        direct = component.Compiler(direct_path, "sha1", asan_build=True, save_temps=True)
+        monkeypatch.setenv("Tensile_CXX_COMPILER_LAUNCHER", "ccache --verbose")
+        launched = component.Compiler(
+            launched_path, "sha1", asan_build=True, save_temps=True
+        )
+        k1 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], direct)
+        k2 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], launched)
+        assert k1 == k2
 
     def test_static_header_change_changes_key(self, tmp_path):
         from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey

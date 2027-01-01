@@ -40,6 +40,7 @@ extern "C" bool hipblaslt_adaptive_sm_launch_lock_for_test(
     void* handle, hipStream_t stream, bool tiny, bool* probe, bool* heldBetween, bool* heldAfter);
 extern "C" size_t hipblaslt_adaptive_reselections_for_test(void* matmulDesc);
 extern "C" int    hipblaslt_tuning_last_launch_for_test();
+extern "C" uint64_t hipblaslt_adaptive_last_reselected_uid_for_test();
 
 namespace rocblaslt::adaptive_sm
 {
@@ -299,6 +300,9 @@ namespace
     // One cotenant workgroup per CU, reserving all of its LDS, so no GEMM
     // or probe-only workgroup fits beside it.
     constexpr int kWholeCuOccupancy = 1;
+    // Keep the cotenant off the test stream's hardware queue, so GEMMs and
+    // probes launched beside it are not queued behind it.
+    constexpr bool kDistinctPriority = true;
     // Opt-in for the manual exact-count test.
     constexpr const char* kEnvCotenantProbe = "HIPBLASLT_TEST_COTENANT_PROBE";
     // Readings per phase.
@@ -376,7 +380,7 @@ namespace
         {
             try
             {
-                cotenant->emplace(held, kWholeCuOccupancy, stream);
+                cotenant->emplace(held, kWholeCuOccupancy, stream, kDistinctPriority);
             }
             catch(const std::runtime_error& e)
             {
@@ -545,8 +549,8 @@ namespace
 
     // A result ranked at the full device and tagged as an adaptive query with
     // no hint is swapped for the solution the heuristic picks at the forced
-    // hint, and that solution is the one that launches. Skips when the pick
-    // does not change at this hint.
+    // hint, and that solution is the one that launches, with its own
+    // SolutionUID. Skips when the pick does not change at this hint.
     TEST_F(AdaptiveSmCount_pre_checkin, LaunchSwapsToTheSolutionPickedAtTheLaunchHint)
     {
         if(!cfg.force)
@@ -577,12 +581,19 @@ namespace
 
         uint32_t tag = 0;
         ASSERT_FALSE(algoTag(result.algo.data, &tag));
+        // Byte 4 holds the tag bit and the UID-present bit (bit 1); tagging
+        // keeps the UID the heuristic stored.
+        const bool storedUid = result.algo.data[4] & 0x2;
         tagAlgo(result.algo.data, 0);
+        EXPECT_EQ(bool(result.algo.data[4] & 0x2), storedUid);
         static_cast<void>(hipblaslt_tuning_last_launch_for_test());
+        static_cast<void>(hipblaslt_adaptive_last_reselected_uid_for_test());
         ASSERT_EQ(run(result.algo, kWsBudgetBytes), HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(reselections(), 1u);
         EXPECT_EQ(hipblaslt_tuning_last_launch_for_test(), expected);
         EXPECT_NE(expected, tagged);
+        EXPECT_EQ(hipblaslt_adaptive_last_reselected_uid_for_test(),
+                  hipblaslt_ext::getUidFromAlgo(r.handle, pick.algo));
     }
 
     // A launch on a capturing stream runs a result tagged with another hint

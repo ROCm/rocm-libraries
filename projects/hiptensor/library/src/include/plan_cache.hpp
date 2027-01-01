@@ -26,10 +26,15 @@
 
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <hiptensor/hiptensor_types.h>
@@ -64,30 +69,20 @@ namespace hiptensor
             std::size_t  heapIndex;
         };
 
-        UpdatablePriorityQueue() = default;
-
-        UpdatablePriorityQueue(const UpdatablePriorityQueue& other)
-            : mHeapData(other.mHeapData)
-            , mKeyToElement(other.mKeyToElement)
-        {
-        }
-
-        UpdatablePriorityQueue& operator=(const UpdatablePriorityQueue& other)
-        {
-            if(this != &other)
-            {
-                mHeapData     = other.mHeapData;
-                mKeyToElement = other.mKeyToElement;
-            }
-            return (*this);
-        }
+        // The queue owns its elements, and mKeyToElement points into them, so it can be moved
+        // but not copied. Use sorted() to read the elements without changing the queue.
+        UpdatablePriorityQueue()                                         = default;
+        UpdatablePriorityQueue(const UpdatablePriorityQueue&)            = delete;
+        UpdatablePriorityQueue& operator=(const UpdatablePriorityQueue&) = delete;
+        UpdatablePriorityQueue(UpdatablePriorityQueue&&)                 = default;
+        UpdatablePriorityQueue& operator=(UpdatablePriorityQueue&&)      = default;
 
         //Insert a new element
         void push(const T& key, const PriorityType& priority)
         {
-            Element* item = new Element{key, priority, mHeapData.size()};
-            mHeapData.push_back(item);
-            mKeyToElement[key] = mHeapData.back();
+            mHeapData.push_back(
+                std::make_unique<Element>(Element{key, priority, mHeapData.size()}));
+            mKeyToElement[key] = mHeapData.back().get();
             siftUp(mHeapData.size() - 1);
         }
 
@@ -135,7 +130,6 @@ namespace hiptensor
             mKeyToElement.erase(mHeapData[0]->key);
             std::swap(mHeapData[0], mHeapData.back());
             mHeapData[0]->heapIndex = 0;
-            delete mHeapData.back();
             mHeapData.pop_back();
             if(!empty())
             {
@@ -153,17 +147,25 @@ namespace hiptensor
             return mHeapData.size();
         }
 
-        ~UpdatablePriorityQueue()
+        //All elements as (key, priority) pairs, in the order pop() would remove them
+        std::vector<std::pair<T, PriorityType>> sorted() const
         {
-            for(auto elem : mHeapData)
-                delete elem;
-            mHeapData.clear();
+            std::vector<std::pair<T, PriorityType>> items;
+            items.reserve(mHeapData.size());
+            for(auto const& elem : mHeapData)
+            {
+                items.emplace_back(elem->key, elem->priority);
+            }
+            std::sort(items.begin(), items.end(), [this](auto const& a, auto const& b) {
+                return compare(a.second, b.second);
+            });
+            return items;
         }
 
     private:
-        std::vector<Element*>           mHeapData;
-        std::unordered_map<T, Element*> mKeyToElement;
-        Compare                         compare;
+        std::vector<std::unique_ptr<Element>> mHeapData;
+        std::unordered_map<T, Element*>       mKeyToElement;
+        Compare                               compare;
 
         void siftUp(std::size_t index)
         {
@@ -206,19 +208,21 @@ namespace hiptensor
     class PlanCache
     {
     public:
-        using HashId     = std::size_t;
-        using Uid        = std::size_t;
-        using time_point = std::chrono::system_clock::time_point;
+        using HashId   = std::size_t;
+        using Uid      = std::size_t;
+        using UseStamp = uint64_t;
 
-        PlanCache();
+        //The plan cache of a device with the architecture deviceArch and cuCount compute units.
+        //Plan cache files record them, and only files of the same device are read back.
+        PlanCache(std::string deviceArch, uint32_t cuCount);
         ~PlanCache() = default;
 
-        //Get hash ID from peration descriptor pointer
-        //Calculate hash key by: hash({Tag, DatatypeA, DatatypeB, DatatypeC, DatatypeD, DatatypeCompute, mOperationType, mContractionOpId, lengths, strides, modes})
-        HashId getHashID(hiptensorOperationDescriptor_t desc);
+        //Get hash ID from operation descriptor pointer, for the solutions of a backend
+        //The key takes the backend and every field of the problem that selects a kernel
+        HashId getHashID(hiptensorOperationDescriptor_t desc, std::string const& backend);
 
-        //Query solution Uid through operation descriptor pointer
-        Uid querySolutionUid(hiptensorOperationDescriptor_t desc);
+        //Query solution Uid of a backend through operation descriptor pointer
+        Uid querySolutionUid(hiptensorOperationDescriptor_t desc, std::string const& backend);
 
         //Add a cache record to the solution table
         //If the table size exceeds the maximum size, then remove one LRU(least-recently-used) record
@@ -227,8 +231,13 @@ namespace hiptensor
         //Function for serialization to disk
         hiptensorStatus_t writeFile(const char fileName[]);
 
-        //Function for deserialization from disk
-        hiptensorStatus_t readFile(const char fileName[]);
+        //Function for deserialization from disk. A file that is not a plan cache file, such as
+        //one of earlier versions without a header, is refused with HIPTENSOR_STATUS_INVALID_VALUE,
+        //a file of another format version, platform or device with HIPTENSOR_STATUS_NOT_SUPPORTED,
+        //and a damaged file (such as one truncated or with data after its last line) with
+        //HIPTENSOR_STATUS_IO_ERROR. The cache is left unchanged then.
+        //On success, numCachelinesRead is the number of lines read.
+        hiptensorStatus_t readFile(const char fileName[], uint32_t& numCachelinesRead);
 
         uint32_t getCachelinesNum()
         {
@@ -239,17 +248,28 @@ namespace hiptensor
         void resize(uint32_t numEntries);
 
     private:
+        //Architecture name and compute unit count of the device
+        std::string const mDeviceArch;
+        uint32_t const    mCuCount;
+
         //Max size of the hash table
         uint32_t mMaxCachelines;
 
         //Hash table to store solution uid for lookup by hash key
         std::unordered_map<HashId, Uid> mPlanCacheLines;
 
-        //Heap to sort the solution uid by used time
-        UpdatablePriorityQueue<HashId, time_point> mPqUidUsedTimes;
+        //Heap to sort the solution uid by use, the least recently used on top
+        UpdatablePriorityQueue<HashId, UseStamp> mPqUidUsedTimes;
+
+        //Stamp of the next use of a cache line, increasing with every use
+        UseStamp mNextUseStamp;
 
         //Mutex to implement the plan cache in a thread-safe manner
         mutable std::mutex mMutex;
+
+        //Mutex that serializes writing and reading plan cache files, held during the file I/O
+        //without holding mMutex
+        std::mutex mFileMutex;
 
         //Get solution id through hash key
         Uid getSolutionID(HashId hashId);

@@ -7,6 +7,7 @@
 
 #include "utility.hpp"
 
+#include <rocRoller/GPUArchitecture/GPUArchitectureLibrary.hpp>
 #include <rocRoller/KernelOptions_detail.hpp>
 
 using namespace rocRoller;
@@ -155,6 +156,11 @@ std::string genKernelName(std::shared_ptr<SolutionParameters> gemm)
     if(gemm->workgroupMappingDim != -1)
     {
         rv << "_WGM_";
+    }
+
+    if(gemm->syncLDSQueueAtKLoop)
+    {
+        rv << "_LDSSYNC";
     }
 
     return rv.str();
@@ -561,7 +567,10 @@ std::shared_ptr<RocRollerGemmKernel> RocRollerGemmKernel::generate(std::shared_p
         params->workgroupMappingDim = dim;
     }
 
-    if(gemm->workgroupRemapXCC)
+    // Kernel generation rejects the XCC remap on architectures without XCCs, such as gfx942.
+    if(gemm->workgroupRemapXCC
+       && GPUArchitectureLibrary::getInstance()->GetDefaultHipDeviceArch().HasCapability(
+           GPUCapability::HasXCC))
     {
         params->workgroupRemapXCC = 8;
     }
@@ -590,7 +599,8 @@ std::shared_ptr<RocRollerGemmKernel> RocRollerGemmKernel::generate(std::shared_p
     std::string kernelName = genKernelName(gemm);
     auto context = Context::ForDefaultHipDevice(
         kernelName,
-        {{.scaleSkipPermlane = (gemm->kernelType.scaleTypeA.preSwizzleTile.size() == 3
+        {{.syncLDSQueueAtKLoopBoundaries = gemm->syncLDSQueueAtKLoop,
+          .scaleSkipPermlane = (gemm->kernelType.scaleTypeA.preSwizzleTile.size() == 3
                                 && gemm->kernelType.scaleTypeB.preSwizzleTile.size() == 3)
                                    ? ScaleSkipPermlaneMode::PreSwizzleScaleGFX950
                                    : ScaleSkipPermlaneMode::None}});

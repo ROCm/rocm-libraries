@@ -117,22 +117,15 @@ void RTRT2DNode::BuildTree_internal(SchemeTreeVec& child_scheme_trees)
 
 void RTRT2DNode::AssignParams_internal()
 {
-    assert(inStrideBlue.size() == outStrideBlue.size());
-    bool setBlueData = inStrideBlue.size();
+    // blue is only ever set on Bluestein nodes and their descendants
+    // (such nodes and their descendants are all 1D only)
+    assert(!blue && "RTRT2DNode does not propagate Bluestein parameters to its children");
 
     auto& row1Plan      = childNodes[0];
     row1Plan->inStride  = inStride;
     row1Plan->iDist     = iDist;
     row1Plan->outStride = outStride;
     row1Plan->oDist     = oDist;
-
-    if(setBlueData)
-    {
-        row1Plan->inStrideBlue  = inStrideBlue;
-        row1Plan->iDistBlue     = iDistBlue;
-        row1Plan->outStrideBlue = outStrideBlue;
-        row1Plan->oDistBlue     = oDistBlue;
-    }
 
     row1Plan->AssignParams();
 
@@ -143,25 +136,10 @@ void RTRT2DNode::AssignParams_internal()
     trans1Plan->outStride.push_back(1);
     trans1Plan->oDist = trans1Plan->length[0] * trans1Plan->outStride[0];
 
-    if(setBlueData)
-    {
-        trans1Plan->inStrideBlue = row1Plan->outStrideBlue;
-        trans1Plan->iDistBlue    = row1Plan->oDistBlue;
-        trans1Plan->outStrideBlue.push_back(trans1Plan->length[1]);
-        trans1Plan->outStrideBlue.push_back(1);
-        trans1Plan->oDistBlue = trans1Plan->length[0] * trans1Plan->outStrideBlue[0];
-    }
-
     for(size_t index = 2; index < length.size(); index++)
     {
         trans1Plan->outStride.push_back(trans1Plan->oDist);
         trans1Plan->oDist *= length[index];
-
-        if(setBlueData)
-        {
-            trans1Plan->outStrideBlue.push_back(trans1Plan->oDistBlue);
-            trans1Plan->oDistBlue *= length[index];
-        }
     }
 
     auto& row2Plan     = childNodes[2];
@@ -170,14 +148,6 @@ void RTRT2DNode::AssignParams_internal()
     row2Plan->iDist     = trans1Plan->oDist;
     row2Plan->outStride = row2Plan->inStride;
     row2Plan->oDist     = row2Plan->iDist;
-    if(setBlueData)
-    {
-        row2Plan->inStrideBlue = trans1Plan->outStrideBlue;
-        std::swap(row2Plan->inStrideBlue[0], row2Plan->inStrideBlue[1]);
-        row2Plan->iDistBlue     = trans1Plan->oDistBlue;
-        row2Plan->outStrideBlue = row2Plan->inStrideBlue;
-        row2Plan->oDistBlue     = row2Plan->iDistBlue;
-    }
 
     row2Plan->AssignParams();
 
@@ -187,15 +157,6 @@ void RTRT2DNode::AssignParams_internal()
     trans2Plan->outStride = outStride;
     std::swap(trans2Plan->outStride[0], trans2Plan->outStride[1]);
     trans2Plan->oDist = oDist;
-
-    if(setBlueData)
-    {
-        trans2Plan->inStrideBlue  = row2Plan->outStrideBlue;
-        trans2Plan->iDistBlue     = row2Plan->oDistBlue;
-        trans2Plan->outStrideBlue = outStrideBlue;
-        std::swap(trans2Plan->outStrideBlue[0], trans2Plan->outStrideBlue[1]);
-        trans2Plan->oDistBlue = oDistBlue;
-    }
 }
 
 /*****************************************************
@@ -304,8 +265,7 @@ void Single2DNode::SetupGridParam_internal(GridParam& gp)
     bwd         = kernel.transforms_per_block;
     wgs         = kernel.workgroup_size;
 
-    gp.b_x   = (batch + bwd - 1) / bwd;
-    gp.wgs_x = wgs;
+    SetStockhamGrid(gp);
 
     size_t padded_len0 = length[0];
     size_t padded_len1 = length[1];
@@ -317,9 +277,14 @@ void Single2DNode::SetupGridParam_internal(GridParam& gp)
     padded_len0 = IsPo2(padded_len0) ? padded_len0 + 1 : padded_len0;
 
     lds = padded_len0 * padded_len1 * bwd;
+}
 
+std::pair<size_t, unsigned int> Single2DNode::StockhamLaunchSize() const
+{
+    const auto kernel = GetKernel();
     // if we're doing 3D transform, we need to repeat the 2D
     // transform in the 3rd dimension
-    if(length.size() > 2)
-        gp.b_x *= length[2];
+    return {DivRoundingUp<size_t>(batch, kernel.transforms_per_block)
+                * product(length.begin() + 2, length.end()),
+            kernel.workgroup_size};
 }

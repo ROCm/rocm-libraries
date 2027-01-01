@@ -63,6 +63,12 @@ TEST(SchedulingKnobHeuristics, DegenerateFallsBackToStaticDefaults) {
         EXPECT_EQ(resolved.reduceClusterBarrierPerLoop, defaults.reduceClusterBarrierPerLoop);
         EXPECT_FALSE(resolved.reduceClusterBarrierPerLoop);
         EXPECT_EQ(resolved.reduceClusterBarrierPerLoopSource, SchedulingKnobSource::StaticDefault);
+        EXPECT_EQ(resolved.queueFillSafetyMarginCycles, 32);
+        EXPECT_EQ(resolved.queueFillSafetyMarginCyclesSource, SchedulingKnobSource::StaticDefault);
+        EXPECT_EQ(resolved.tensorLoadWmmaSpace, 0);
+        EXPECT_EQ(resolved.tensorLoadWmmaSpaceSource, SchedulingKnobSource::StaticDefault);
+        EXPECT_EQ(resolved.tensorLoadDsLoadGapCycles, 64);
+        EXPECT_EQ(resolved.tensorLoadDsLoadGapCyclesSource, SchedulingKnobSource::StaticDefault);
     }
 
     EXPECT_EQ(staticSchedulingKnobDefaults(kGfx1250).clusterBarrierRule3SignalLeadCycles,
@@ -86,6 +92,12 @@ TEST(SchedulingKnobHeuristics, PolicyUsedWhenMainLoopHasBothCounts) {
     EXPECT_FALSE(resolved.reduceClusterBarrierPerLoop);
     EXPECT_EQ(resolved.reduceClusterBarrierPerLoop, proposed.reduceClusterBarrierPerLoop);
     EXPECT_EQ(resolved.reduceClusterBarrierPerLoopSource, SchedulingKnobSource::Policy);
+    EXPECT_EQ(resolved.queueFillSafetyMarginCycles, 32);
+    EXPECT_EQ(resolved.queueFillSafetyMarginCyclesSource, SchedulingKnobSource::Policy);
+    EXPECT_EQ(resolved.tensorLoadWmmaSpace, kPolicyTensorLoadWmmaSpace);
+    EXPECT_EQ(resolved.tensorLoadWmmaSpaceSource, SchedulingKnobSource::Policy);
+    EXPECT_EQ(resolved.tensorLoadDsLoadGapCycles, kPolicyTensorLoadDsLoadGapCycles);
+    EXPECT_EQ(resolved.tensorLoadDsLoadGapCyclesSource, SchedulingKnobSource::Policy);
 }
 
 TEST(SchedulingKnobHeuristics, Rule3LeadUses200WhenSumWmmaLatencyExceeds500) {
@@ -177,10 +189,14 @@ TEST(SchedulingKnobHeuristics, ModuleOptionsSentinelsMapToOverrides) {
     // Struct default: Rule3 is -1 (unset).
     EXPECT_EQ(opts.ClusterBarrierRule3SignalLeadCycles, -1);
     EXPECT_EQ(opts.ReduceClusterBarrierPerLoop, -1);
+    EXPECT_EQ(opts.TensorLoadWmmaSpace, -1);
+    EXPECT_EQ(opts.TensorLoadDsLoadGapCycles, -1);
 
     SchedulingKnobOverrides empty = schedulingKnobOverridesFromModuleOptions(opts);
     EXPECT_FALSE(empty.clusterBarrierRule3SignalLeadCycles.has_value());
     EXPECT_FALSE(empty.reduceClusterBarrierPerLoop.has_value());
+    EXPECT_FALSE(empty.tensorLoadWmmaSpace.has_value());
+    EXPECT_FALSE(empty.tensorLoadDsLoadGapCycles.has_value());
 
     opts.ClusterBarrierRule3SignalLeadCycles = 0;  // co-locate
     opts.ReduceClusterBarrierPerLoop = 0;
@@ -194,6 +210,101 @@ TEST(SchedulingKnobHeuristics, ModuleOptionsSentinelsMapToOverrides) {
     SchedulingKnobOverrides enabled = schedulingKnobOverridesFromModuleOptions(opts);
     ASSERT_TRUE(enabled.reduceClusterBarrierPerLoop.has_value());
     EXPECT_TRUE(*enabled.reduceClusterBarrierPerLoop);
+
+    // 0 is an explicit off for both tensor-load knobs, not the unset sentinel.
+    opts.TensorLoadWmmaSpace = 0;
+    opts.TensorLoadDsLoadGapCycles = 0;
+    SchedulingKnobOverrides tensorOff = schedulingKnobOverridesFromModuleOptions(opts);
+    ASSERT_TRUE(tensorOff.tensorLoadWmmaSpace.has_value());
+    EXPECT_EQ(*tensorOff.tensorLoadWmmaSpace, 0);
+    ASSERT_TRUE(tensorOff.tensorLoadDsLoadGapCycles.has_value());
+    EXPECT_EQ(*tensorOff.tensorLoadDsLoadGapCycles, 0);
+}
+
+// The hoist needs the wait insertion behind it and a phase clone that runs before the scheduler,
+// which a wave-split loop rules out.
+TEST(SchedulingKnobHeuristics, HiPrecPhaseCloneCountsOnlyWhenItCanHoist) {
+    auto canHoist = [](bool waits, bool clusterBarrier, bool splitWaveLoop) {
+        StinkyAsmModule::ModuleOptions opts{};
+        CloneSpec spec;
+        spec.name = "WmmaHiPrecPhase";
+        opts.CloneList.push_back(spec);
+        opts.EnableWaitCntInsertion = waits;
+        opts.ClusterBarrier = clusterBarrier;
+        opts.ClusterBarrierSplitWaveLoop = splitWaveLoop;
+        return schedulingFeaturesFromModule(StinkyAsmModule("test", kGfx1250, opts))
+            .hasHiPrecPhaseClone;
+    };
+    EXPECT_TRUE(canHoist(true, true, false));
+    EXPECT_FALSE(canHoist(false, true, false));
+    EXPECT_FALSE(canHoist(true, true, true));
+}
+
+// MX loops hoist from 96 WMMAs, others from 128. The two ds_load knobs go with the hoist.
+TEST(SchedulingKnobHeuristics, HiPrecHoistThresholdDependsOnScaledWmma) {
+    HeuristicSchedulingKnobPolicy policy;
+    auto resolve = [&](int wmma, bool scaled, bool noLoadLoop = false) {
+        SchedulingFeatures features = makeFeatures(wmma, /*ds=*/128);
+        features.stats.hasScaledWmma = scaled;
+        features.hasHiPrecPhaseClone = true;
+        features.hasNoLoadLoop = noLoadLoop;
+        return resolveSchedulingKnobs(features, {}, policy);
+    };
+    auto expectHoist = [](const ResolvedSchedulingKnobs& r, bool hoist) {
+        EXPECT_EQ(r.wmmaHiPrecPhaseHoistXors, hoist ? 64 : 0);
+        EXPECT_EQ(r.dsLoadForRegionValuFirst, hoist);
+        EXPECT_EQ(r.dsSpread, !hoist);
+    };
+    expectHoist(resolve(96, true), true);
+    expectHoist(resolve(95, true), false);
+    expectHoist(resolve(127, false), false);
+    expectHoist(resolve(128, false), true);
+    expectHoist(resolve(384, true, /*noLoadLoop=*/true), false);
+}
+
+// Without a WmmaHiPrecPhase clone nothing is hoisted, so a large loop keeps its ds_load knobs.
+TEST(SchedulingKnobHeuristics, HiPrecHoistKnobsNeedThePhaseClone) {
+    HeuristicSchedulingKnobPolicy policy;
+    for (const bool scaled : {false, true}) {
+        SchedulingFeatures features = makeFeatures(/*wmma=*/256, /*ds=*/128);
+        features.stats.hasScaledWmma = scaled;
+        features.hasHiPrecPhaseClone = false;
+        const ResolvedSchedulingKnobs r = resolveSchedulingKnobs(features, {}, policy);
+        EXPECT_EQ(r.wmmaHiPrecPhaseHoistXors, 0);
+        EXPECT_TRUE(r.dsSpread);
+        EXPECT_FALSE(r.dsLoadForRegionValuFirst);
+    }
+}
+
+TEST(SchedulingKnobHeuristics, DsSpreadUserOverrideIsIndependentOfTheHoist) {
+    HeuristicSchedulingKnobPolicy policy;
+    StinkyAsmModule::ModuleOptions opts{};
+    EXPECT_FALSE(schedulingKnobOverridesFromModuleOptions(opts).dsSpread.has_value());
+
+    SchedulingFeatures features = makeFeatures(/*wmma=*/384, /*ds=*/384);
+    features.hasHiPrecPhaseClone = true;
+    for (int spread : {0, 1}) {
+        opts.DsSpread = spread;
+        const ResolvedSchedulingKnobs r = resolveSchedulingKnobs(
+            features, schedulingKnobOverridesFromModuleOptions(opts), policy);
+        EXPECT_EQ(r.dsSpread, spread != 0);
+        EXPECT_EQ(r.dsSpreadSource, SchedulingKnobSource::User);
+        EXPECT_EQ(r.wmmaHiPrecPhaseHoistXors, 64);
+    }
+}
+
+TEST(SchedulingKnobHeuristics, TensorLoadUserOverrideWinsOverPolicy) {
+    HeuristicSchedulingKnobPolicy policy;
+    SchedulingKnobOverrides overrides;
+    overrides.tensorLoadWmmaSpace = 10;
+    const SchedulingFeatures features = makeFeatures(/*wmma=*/4, /*ds=*/4);
+
+    const ResolvedSchedulingKnobs resolved = resolveSchedulingKnobs(features, overrides, policy);
+
+    EXPECT_EQ(resolved.tensorLoadWmmaSpace, 10);
+    EXPECT_EQ(resolved.tensorLoadWmmaSpaceSource, SchedulingKnobSource::User);
+    EXPECT_EQ(resolved.tensorLoadDsLoadGapCycles, kPolicyTensorLoadDsLoadGapCycles);
+    EXPECT_EQ(resolved.tensorLoadDsLoadGapCyclesSource, SchedulingKnobSource::Policy);
 }
 
 TEST(SchedulingKnobHeuristics, LogResolvedSchedulingKnobsFormat) {
@@ -215,6 +326,9 @@ TEST(SchedulingKnobHeuristics, LogResolvedSchedulingKnobsFormat) {
     EXPECT_NE(line.find("sumWmmaLat=120"), std::string::npos);
     EXPECT_NE(line.find("rule3SignalLeadCycles=100(static)"), std::string::npos);
     EXPECT_NE(line.find("reduceClusterBarrierPerLoop=0(static)"), std::string::npos);
+    EXPECT_NE(line.find("queueFillSafetyMarginCycles=0(static)"), std::string::npos);
+    EXPECT_NE(line.find("tensorLoadWmmaSpace=0(static)"), std::string::npos);
+    EXPECT_NE(line.find("tensorLoadDsLoadGapCycles=64(static)"), std::string::npos);
 }
 
 TEST(SchedulingKnobHeuristics, LogResolvedSchedulingKnobsIfDebugHonorsDebugOnly) {

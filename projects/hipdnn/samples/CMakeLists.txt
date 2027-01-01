@@ -12,6 +12,17 @@ project(hipdnn_samples VERSION 0.1.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 17)
 
+# Under TheRock, therock_global_post_subproject.cmake assigns $ORIGIN-relative INSTALL_RPATHs.
+# Standalone and superbuilds keep link paths enabled to locate external ROCm runtime libraries.
+if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hipdnn_samples_default_rpath_use_link_path FALSE)
+else()
+    set(_hipdnn_samples_default_rpath_use_link_path TRUE)
+endif()
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ${_hipdnn_samples_default_rpath_use_link_path}
+    CACHE BOOL "Add paths to linker search and installed rpath"
+)
+
 option(ALLOW_FETCH_DEPS
        "Allow fetching third-party dependencies the build environment does not provide"
        OFF
@@ -22,6 +33,7 @@ option(BUILD_ADDRESS_SANITIZER "Build with Address Sanitizer enabled" OFF)
 option(BUILD_THREAD_SANITIZER "Build with Thread Sanitizer enabled" OFF)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Sanitizers.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/WindowsDllStaging.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/LongPathManifest.cmake)
 
 option(ENABLE_CLANG_TIDY "Enable Clang-Tidy checks" ON)
 if(NOT ENABLE_CLANG_TIDY)
@@ -51,6 +63,12 @@ find_package(Threads REQUIRED)
 # for validation purposes.
 if(NOT TARGET hipdnn_frontend)
     find_package(hipdnn_frontend CONFIG REQUIRED)
+endif()
+# Superbuild: the hipDNN option; standalone: the installed frontend's cudnn_compatibility component.
+if(HIPDNN_ENABLE_CUDNN_COMPATIBILITY OR hipdnn_frontend_cudnn_compatibility_FOUND)
+    set(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY ON)
+else()
+    set(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY OFF)
 endif()
 if(NOT TARGET hipdnn_flatbuffers_sdk)
     find_package(hipdnn_flatbuffers_sdk CONFIG REQUIRED)
@@ -103,9 +121,21 @@ macro(add_hipdnn_sample NAME SOURCE)
     # (brings in hipdnn_flatbuffers_sdk as well).
     target_link_libraries(${NAME} PRIVATE hip::host Threads::Threads hipdnn_frontend hipdnn_test_sdk)
     target_compile_options(${NAME} PRIVATE ${HIPDNN_SAMPLE_NO_RTTI_OPTIONS} ${HIPDNN_SAMPLE_WARNING_OPTIONS})
+    # Prefer adjacent build/install tree libraries ahead of ROCm toolchain paths so installed or
+    # wheel-bundled hipDNN libraries cannot shadow freshly built dependencies. Under TheRock,
+    # leave BUILD_WITH_INSTALL_RPATH off so installed artifacts get TheRock's $ORIGIN-only RPATH.
+    set(_hipdnn_sample_build_with_install_rpath FALSE)
+    if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+        set(_hipdnn_sample_build_with_install_rpath TRUE)
+    endif()
     set_target_properties(
-        ${NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+        ${NAME}
+        PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+            INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+            BUILD_WITH_INSTALL_RPATH ${_hipdnn_sample_build_with_install_rpath}
     )
+    unset(_hipdnn_sample_build_with_install_rpath)
     clang_tidy_check(${NAME})
     disable_container_size_empty_check(${NAME})
     list(APPEND HIPDNN_ALL_SAMPLES ${NAME})
@@ -118,14 +148,12 @@ add_executable(hipdnn_sample_dynamic_backend_loading dynamic/DynamicBackendLoadi
 target_link_libraries(hipdnn_sample_dynamic_backend_loading
     PRIVATE Threads::Threads hipdnn_frontend_dynamic)
 target_compile_options(hipdnn_sample_dynamic_backend_loading PRIVATE ${HIPDNN_SAMPLE_NO_RTTI_OPTIONS} ${HIPDNN_SAMPLE_WARNING_OPTIONS})
-set_target_properties(hipdnn_sample_dynamic_backend_loading PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
-)
 # The dynamic sample does not link libhipdnn_backend. In build trees, point its
 # runtime search path at the backend target directory. In installed Linux/ELF
 # layouts, keep the search relative from bin/ to lib/.
 set_target_properties(hipdnn_sample_dynamic_backend_loading PROPERTIES
-    INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+    INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
     BUILD_RPATH "$<TARGET_FILE_DIR:hipdnn_backend>"
 )
 clang_tidy_check(hipdnn_sample_dynamic_backend_loading)
@@ -151,24 +179,37 @@ add_hipdnn_sample(hipdnn_sample_conv_fprop_deterministic convolution/ConvFpropDe
 if(HIPDNN_ENABLE_SDPA)
     add_hipdnn_sample(hipdnn_sample_sdpa_fprop sdpa/SdpaFprop.cpp)
     add_hipdnn_sample(hipdnn_sample_sdpa_ragged_fprop sdpa/SdpaRaggedFprop.cpp)
+    add_hipdnn_sample(hipdnn_sample_sdpa_bprop sdpa/SdpaBprop.cpp)
+    add_hipdnn_sample(hipdnn_sample_sdpa_ragged_bprop sdpa/SdpaRaggedBprop.cpp)
 endif()
 
 add_hipdnn_sample(hipdnn_sample_serialization_roundtrip serialization/SerializationRoundTrip.cpp)
 
-if(HIPDNN_ENABLE_CUDNN_COMPATIBILITY AND HIPDNN_ENABLE_SDPA)
+if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY AND HIPDNN_ENABLE_SDPA)
     add_hipdnn_sample(
         hipdnn_sample_cudnn_shim_sdpa_round_trip
         cudnn_shim/SdpaRoundTrip.cpp
     )
 endif()
 
-# cuDNN-shim samples: host-only graph validation, except HipifyConvFprop, which runs on a GPU.
-if(HIPDNN_ENABLE_CUDNN_COMPATIBILITY)
+# cuDNN compatibility samples. The v9 graph samples validate on the host, except HipifyConvFprop; it and the
+# v8 builder samples (*_v8) execute on a GPU.
+if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY)
     add_hipdnn_sample(hipdnn_sample_cudnn_shim_conv_fprop cudnn_shim/ConvFprop.cpp)
     add_hipdnn_sample(hipdnn_sample_cudnn_shim_matmul cudnn_shim/Matmul.cpp)
     add_hipdnn_sample(hipdnn_sample_cudnn_shim_layernorm cudnn_shim/Layernorm.cpp)
     add_hipdnn_sample(hipdnn_sample_cudnn_shim_pointwise cudnn_shim/Pointwise.cpp)
     add_hipdnn_sample(hipdnn_sample_cudnn_shim_hipify_conv_fprop cudnn_shim/HipifyConvFprop.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_conv_fprop_v8 cudnn_shim/ConvFpropV8.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_conv_dgrad_v8 cudnn_shim/ConvDgradV8.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_conv_wgrad_v8 cudnn_shim/ConvWgradV8.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_conv_bias_relu_v8 cudnn_shim/ConvBiasReluV8.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_matmul_bias_act_v8 cudnn_shim/MatmulBiasActV8.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_pointwise_relu_v8 cudnn_shim/PointwiseReluV8.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_batchnorm_v8 cudnn_shim/BatchnormV8.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_layernorm_v8 cudnn_shim/LayernormV8.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_reduction_v8 cudnn_shim/ReductionV8.cpp)
+    add_hipdnn_sample(hipdnn_sample_cudnn_compatibility_resample_v8 cudnn_shim/ResampleV8.cpp)
 endif()
 
 add_hipdnn_sample(hipdnn_sample_knobs_usage knobs/KnobsUsage.cpp)
@@ -213,34 +254,65 @@ file(WRITE "${INSTALLED_CTEST_FILE}"
 )
 file(APPEND "${INSTALLED_CTEST_FILE}" "# Generated by hipDNN build system\n\n")
 
-# Helper function to add a hipDNN sample test. SKIP_REGULAR_EXPRESSION marks the test Skipped
-# (build tree and installed CTest file) when the sample prints the given text.
-function(add_hipdnn_sample_test TARGET_NAME)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "SKIP_REGULAR_EXPRESSION" "")
-    add_test(NAME ${TARGET_NAME} COMMAND ${TARGET_NAME} --verify-cpu)
-    set_property(GLOBAL APPEND PROPERTY HIPDNN_SAMPLE_TEST_TARGETS ${TARGET_NAME})
+# Registers TEST_NAME, running TARGET_NAME with ARGS, in the build tree and, unless BUILD_TREE_ONLY,
+# in the installed CTest file. A SKIP_REGULAR_EXPRESSION match reports the test Skipped; a
+# PASS_REGULAR_EXPRESSION replaces the exit-status check rather than adding to it. WILL_FAIL passes
+# only on a nonzero exit; pair it with a PASS_REGULAR_EXPRESSION test to check both.
+function(add_hipdnn_sample_command_test TEST_NAME TARGET_NAME)
+    cmake_parse_arguments(PARSE_ARGV 2 ARG "BUILD_TREE_ONLY;WILL_FAIL"
+                          "PASS_REGULAR_EXPRESSION;SKIP_REGULAR_EXPRESSION" "ARGS")
+    add_test(NAME ${TEST_NAME} COMMAND ${TARGET_NAME} ${ARG_ARGS})
+    set_property(GLOBAL APPEND PROPERTY HIPDNN_SAMPLE_TEST_TARGETS ${TEST_NAME})
 
     if(TEST_ENVIRONMENT)
-        set_tests_properties(${TARGET_NAME} PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT}")
+        set_tests_properties(${TEST_NAME} PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT}")
     endif()
     # PATH prepends (Windows ASAN runtime / ROCm / build DLL dirs) via ENVIRONMENT_MODIFICATION so
     # the runtime PATH is extended, not replaced.
     if(TEST_ENVIRONMENT_MODIFICATION)
-        set_tests_properties(${TARGET_NAME} PROPERTIES
+        set_tests_properties(${TEST_NAME} PROPERTIES
             ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
     endif()
     # Clear the build-local MIOpen cache before this sample runs (ASAN builds only).
     if(HIPDNN_TEST_MIOPEN_CACHE_DIR)
-        set_tests_properties(${TARGET_NAME} PROPERTIES
+        set_tests_properties(${TEST_NAME} PROPERTIES
             FIXTURES_REQUIRED hipdnn_clear_miopen_test_cache)
     endif()
 
-    set_target_properties(
-        ${TARGET_NAME}
-        PROPERTIES
-            INSTALL_RPATH_USE_LINK_PATH TRUE
-            BUILD_RPATH_USE_ORIGIN TRUE
-    )
+    if(NOT ARG_BUILD_TREE_ONLY)
+        set(_installed_command "\"../${TARGET_NAME}\"")
+        foreach(_arg IN LISTS ARG_ARGS)
+            string(APPEND _installed_command " \"${_arg}\"")
+        endforeach()
+        file(APPEND "${INSTALLED_CTEST_FILE}" "add_test(${TEST_NAME} ${_installed_command})\n")
+    endif()
+    foreach(_regex PASS_REGULAR_EXPRESSION SKIP_REGULAR_EXPRESSION)
+        if(DEFINED ARG_${_regex})
+            set_tests_properties(${TEST_NAME} PROPERTIES ${_regex} "${ARG_${_regex}}")
+            if(NOT ARG_BUILD_TREE_ONLY)
+                file(APPEND "${INSTALLED_CTEST_FILE}"
+                     "set_tests_properties(${TEST_NAME} PROPERTIES"
+                     " ${_regex} \"${ARG_${_regex}}\")\n")
+            endif()
+        endif()
+    endforeach()
+    if(ARG_WILL_FAIL)
+        set_tests_properties(${TEST_NAME} PROPERTIES WILL_FAIL TRUE)
+        if(NOT ARG_BUILD_TREE_ONLY)
+            file(APPEND "${INSTALLED_CTEST_FILE}"
+                 "set_tests_properties(${TEST_NAME} PROPERTIES WILL_FAIL TRUE)\n")
+        endif()
+    endif()
+endfunction()
+
+# Registers a sample as a test of the same name run with --verify-cpu and ARGS, and installs it.
+function(add_hipdnn_sample_test TARGET_NAME)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "SKIP_REGULAR_EXPRESSION" "ARGS")
+    set(_forwarded ARGS --verify-cpu ${ARG_ARGS})
+    if(DEFINED ARG_SKIP_REGULAR_EXPRESSION)
+        list(APPEND _forwarded SKIP_REGULAR_EXPRESSION "${ARG_SKIP_REGULAR_EXPRESSION}")
+    endif()
+    add_hipdnn_sample_command_test(${TARGET_NAME} ${TARGET_NAME} ${_forwarded})
 
     install(TARGETS ${TARGET_NAME} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
@@ -248,16 +320,6 @@ function(add_hipdnn_sample_test TARGET_NAME)
     # (`cmake --build --target ${TARGET_NAME}`) doesn't load the stale System32 ROCm DLLs.
     if(TARGET stage_shadowed_rocm_dlls)
         add_dependencies(${TARGET_NAME} stage_shadowed_rocm_dlls)
-    endif()
-
-    file(APPEND "${INSTALLED_CTEST_FILE}" "add_test(${TARGET_NAME} \"../${TARGET_NAME}\" \"--verify-cpu\")\n")
-
-    if(DEFINED ARG_SKIP_REGULAR_EXPRESSION)
-        set_tests_properties(${TARGET_NAME} PROPERTIES
-            SKIP_REGULAR_EXPRESSION "${ARG_SKIP_REGULAR_EXPRESSION}")
-        file(APPEND "${INSTALLED_CTEST_FILE}"
-             "set_tests_properties(${TARGET_NAME} PROPERTIES"
-             " SKIP_REGULAR_EXPRESSION \"${ARG_SKIP_REGULAR_EXPRESSION}\")\n")
     endif()
 endfunction()
 
@@ -268,50 +330,17 @@ add_hipdnn_sample_test(hipdnn_sample_conv_wgrad)
 
 # The only coverage of warnOnUnknownEngineName() in Helpers.hpp: a --engine-name that
 # resolves to no loaded engine must say so on stderr instead of silently falling back to
-# the heuristic's pick. One dtype/layout pair keeps the run short. PASS_REGULAR_EXPRESSION
-# replaces the exit-status check rather than adding to it, so this test asserts the warning
-# only; hipdnn_sample_conv_fprop above covers the same binary exiting cleanly.
-set(HIPDNN_UNKNOWN_ENGINE_NAME_TEST hipdnn_sample_conv_fprop_unknown_engine_name)
-set(HIPDNN_UNKNOWN_ENGINE_NAME_ARGS --verify-cpu --dtype fp32 --layout nchw --engine-name
-                                    NOT_A_LOADED_ENGINE_NAME
-)
-add_test(NAME ${HIPDNN_UNKNOWN_ENGINE_NAME_TEST}
-         COMMAND hipdnn_sample_conv_fprop ${HIPDNN_UNKNOWN_ENGINE_NAME_ARGS}
-)
-set_property(GLOBAL APPEND PROPERTY HIPDNN_SAMPLE_TEST_TARGETS
-                                    ${HIPDNN_UNKNOWN_ENGINE_NAME_TEST}
-)
+# the heuristic's pick. One dtype/layout pair keeps the run short. The pass regex replaces
+# the exit-status check, so this test asserts the warning only; hipdnn_sample_conv_fprop
+# above covers the same binary exiting cleanly.
 # The sample returns 0 from RETURN_SUCCESS_IF_NO_DEVICE() before it reads --engine-name, so on a
 # GPU-less runner the warning never prints. SKIP_REGULAR_EXPRESSION outranks an unmatched
 # PASS_REGULAR_EXPRESSION, so that run reports Skipped rather than a missing-regex failure.
-set_tests_properties(
-    ${HIPDNN_UNKNOWN_ENGINE_NAME_TEST}
-    PROPERTIES PASS_REGULAR_EXPRESSION "no loaded engine carries" SKIP_REGULAR_EXPRESSION
-               "SKIPPED: No GPU devices available"
-)
-if(TEST_ENVIRONMENT)
-    set_tests_properties(${HIPDNN_UNKNOWN_ENGINE_NAME_TEST} PROPERTIES ENVIRONMENT
-                                                                       "${TEST_ENVIRONMENT}"
-    )
-endif()
-if(TEST_ENVIRONMENT_MODIFICATION)
-    set_tests_properties(
-        ${HIPDNN_UNKNOWN_ENGINE_NAME_TEST}
-        PROPERTIES ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}"
-    )
-endif()
-if(HIPDNN_TEST_MIOPEN_CACHE_DIR)
-    set_tests_properties(${HIPDNN_UNKNOWN_ENGINE_NAME_TEST}
-                         PROPERTIES FIXTURES_REQUIRED hipdnn_clear_miopen_test_cache
-    )
-endif()
-string(JOIN "\" \"" HIPDNN_UNKNOWN_ENGINE_NAME_INSTALLED_ARGS ${HIPDNN_UNKNOWN_ENGINE_NAME_ARGS})
-file(APPEND "${INSTALLED_CTEST_FILE}"
-     "add_test(${HIPDNN_UNKNOWN_ENGINE_NAME_TEST} \"../hipdnn_sample_conv_fprop\""
-     " \"${HIPDNN_UNKNOWN_ENGINE_NAME_INSTALLED_ARGS}\")\n"
-     "set_tests_properties(${HIPDNN_UNKNOWN_ENGINE_NAME_TEST} PROPERTIES"
-     " PASS_REGULAR_EXPRESSION \"no loaded engine carries\""
-     " SKIP_REGULAR_EXPRESSION \"SKIPPED: No GPU devices available\")\n"
+add_hipdnn_sample_command_test(
+    hipdnn_sample_conv_fprop_unknown_engine_name hipdnn_sample_conv_fprop
+    ARGS --verify-cpu --dtype fp32 --layout nchw --engine-name NOT_A_LOADED_ENGINE_NAME
+    PASS_REGULAR_EXPRESSION "no loaded engine carries"
+    SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available"
 )
 
 if(NOT WIN32)
@@ -336,22 +365,138 @@ add_hipdnn_sample_test(hipdnn_sample_fused_bn_inference_variance_activ)
 # check properly gates on architecture, data type, and head dimension.
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_fprop)
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_ragged_fprop)
+# add_hipdnn_sample_test(hipdnn_sample_sdpa_bprop)
+# add_hipdnn_sample_test(hipdnn_sample_sdpa_ragged_bprop)
 
 # Register serialization samples as tests
 add_hipdnn_sample_test(hipdnn_sample_serialization_roundtrip)
 
-if(HIPDNN_ENABLE_CUDNN_COMPATIBILITY AND HIPDNN_ENABLE_SDPA)
+if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY AND HIPDNN_ENABLE_SDPA)
     add_hipdnn_sample_test(hipdnn_sample_cudnn_shim_sdpa_round_trip)
 endif()
 
-if(HIPDNN_ENABLE_CUDNN_COMPATIBILITY)
+if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY)
     add_hipdnn_sample_test(hipdnn_sample_cudnn_shim_conv_fprop)
     add_hipdnn_sample_test(hipdnn_sample_cudnn_shim_matmul)
     add_hipdnn_sample_test(hipdnn_sample_cudnn_shim_layernorm)
     add_hipdnn_sample_test(hipdnn_sample_cudnn_shim_pointwise)
-    # The only shim sample that executes on a GPU; report the no-device path as Skipped.
+    # Executes on a GPU; report the no-device path as Skipped.
     add_hipdnn_sample_test(hipdnn_sample_cudnn_shim_hipify_conv_fprop
         SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available")
+
+    set(HIPDNN_CUDNN_V8_SKIP_REGEX "SKIPPED: (No GPU devices available|no applicable engine)")
+    # The v8 samples execute on a GPU. Only the whole-binary tokens match; a per-variant skip does
+    # not, so a sample that validated nothing reports Skipped rather than Passed.
+    # FLOOR (--require-ran) is the number of fp32 variants MIOpen runs on every device, and each
+    # named fp32 variant (--require-variant) must run, so losing those engines fails instead of
+    # skipping, and losing fp32 while fp16 or bf16 still run fails too. WAIVE_ARCH lists arch stems
+    # (--waive-arch) on which a provider gate removes the engine, so both floors are dropped there.
+    function(add_hipdnn_cudnn_v8_sample_test SAMPLE FLOOR)
+        cmake_parse_arguments(PARSE_ARGV 2 ARG "" "" "WAIVE_ARCH")
+        set(_args --require-ran ${FLOOR})
+        foreach(_variant IN LISTS ARG_UNPARSED_ARGUMENTS)
+            list(APPEND _args --require-variant "${_variant}")
+        endforeach()
+        foreach(_stem IN LISTS ARG_WAIVE_ARCH)
+            list(APPEND _args --waive-arch "${_stem}")
+        endforeach()
+        add_hipdnn_sample_test(hipdnn_sample_cudnn_compatibility_${SAMPLE}
+            SKIP_REGULAR_EXPRESSION "${HIPDNN_CUDNN_V8_SKIP_REGEX}"
+            ARGS ${_args})
+    endfunction()
+    add_hipdnn_cudnn_v8_sample_test(conv_fprop_v8 2 "fp32 [NCHW]")
+    # The CUDNN_CONVOLUTION and asymmetric-padding variants are skipped: MIOpen rejects them.
+    add_hipdnn_cudnn_v8_sample_test(conv_dgrad_v8 2 "dgrad fp32 [NCHW]")
+    add_hipdnn_cudnn_v8_sample_test(conv_wgrad_v8 2 "wgrad fp32 [NCHW]")
+    # The MIOpen provider disables conv+bias+activation fusion on gfx90a (rocm-libraries#5409,
+    # dnn-providers/miopen-provider/Workarounds.hpp).
+    add_hipdnn_cudnn_v8_sample_test(conv_bias_relu_v8 1 "fp32 [NCHW] K=1" WAIVE_ARCH gfx90a)
+    add_hipdnn_cudnn_v8_sample_test(pointwise_relu_v8 2 "pointwise relu fp32 [NCHW]")
+    add_hipdnn_cudnn_v8_sample_test(batchnorm_v8 4
+        "batch norm forward training fp32 [NCHW]" "batch norm backward fp32 [NCHW]")
+    # Floor 0: no engine in TheRock's samples job, which loads only the MIOpen provider. Matmul
+    # needs hipBLASLt, and layer norm and resample need hip-kernel-provider; these floors rise once
+    # that job loads both providers.
+    add_hipdnn_cudnn_v8_sample_test(matmul_bias_act_v8 0)
+    add_hipdnn_cudnn_v8_sample_test(layernorm_v8 0)
+    add_hipdnn_cudnn_v8_sample_test(resample_v8 0)
+    # The sample writes y in fp32, and the MIOpen provider needs x and y in one data type, so it
+    # runs the fp32 reductions only; the fp16 and bf16 variants are skipped.
+    add_hipdnn_cudnn_v8_sample_test(reduction_v8 4
+        "reduction add fp32 [NCHW]" "reduction max fp32 [NCHW]")
+
+    # The v8 samples run the heuristics' first engine config, so an engine preference must be
+    # refused rather than ignored.
+    add_hipdnn_sample_command_test(
+        hipdnn_sample_cudnn_compatibility_conv_fprop_v8_rejects_engine_id
+        hipdnn_sample_cudnn_compatibility_conv_fprop_v8
+        ARGS --dtype fp32 --layout nchw --engine-id 12345
+        PASS_REGULAR_EXPRESSION "--engine-id and --engine-name are not supported"
+        SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available"
+    )
+
+    # A named variant that did not run fails the sample even when the variant count is met. The
+    # PASS_REGULAR_EXPRESSION test ignores the exit status, so a second run requires it nonzero.
+    set(_require_variant_args --dtype fp32 --layout nhwc --require-variant "fp32 [NCHW]")
+    add_hipdnn_sample_command_test(
+        hipdnn_sample_cudnn_compatibility_conv_fprop_v8_require_variant
+        hipdnn_sample_cudnn_compatibility_conv_fprop_v8
+        ARGS ${_require_variant_args}
+        PASS_REGULAR_EXPRESSION "--require-variant .* did not run"
+        SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available"
+    )
+    add_hipdnn_sample_command_test(
+        hipdnn_sample_cudnn_compatibility_conv_fprop_v8_require_variant_exit_status
+        hipdnn_sample_cudnn_compatibility_conv_fprop_v8
+        ARGS ${_require_variant_args}
+        WILL_FAIL
+        SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available"
+    )
+
+    # --waive-arch drops the floors only on a matching device: the stem "gfx" matches every AMD
+    # device, so an unreachable floor passes with the waiver line; "gfx0" matches none, so it fails.
+    set(_waive_arch_args --dtype fp32 --layout nchw --require-ran 99 --waive-arch gfx)
+    add_hipdnn_sample_command_test(
+        hipdnn_sample_cudnn_compatibility_conv_bias_relu_v8_waive_arch
+        hipdnn_sample_cudnn_compatibility_conv_bias_relu_v8
+        ARGS ${_waive_arch_args}
+        PASS_REGULAR_EXPRESSION "NOTE: floor waived on gfx.* .--waive-arch gfx."
+        SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available"
+    )
+    add_hipdnn_sample_command_test(
+        hipdnn_sample_cudnn_compatibility_conv_bias_relu_v8_waive_arch_exit_status
+        hipdnn_sample_cudnn_compatibility_conv_bias_relu_v8
+        ARGS ${_waive_arch_args}
+        SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available"
+    )
+    set(_unwaived_arch_args --dtype fp32 --layout nchw --require-ran 99 --waive-arch gfx0)
+    add_hipdnn_sample_command_test(
+        hipdnn_sample_cudnn_compatibility_conv_bias_relu_v8_unwaived_arch
+        hipdnn_sample_cudnn_compatibility_conv_bias_relu_v8
+        ARGS ${_unwaived_arch_args}
+        PASS_REGULAR_EXPRESSION "--require-ran expects at least"
+        SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available"
+    )
+    add_hipdnn_sample_command_test(
+        hipdnn_sample_cudnn_compatibility_conv_bias_relu_v8_unwaived_arch_exit_status
+        hipdnn_sample_cudnn_compatibility_conv_bias_relu_v8
+        ARGS ${_unwaived_arch_args}
+        WILL_FAIL
+        SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available"
+    )
+
+    # Overhead report: build tree only (not installed), serial, never under sanitizers. The
+    # wall-clock budgets are reported, not gated (--enforce-budget gates them); the perf label lets
+    # a dedicated performance job select it.
+    if(NOT BUILD_ADDRESS_SANITIZER AND NOT BUILD_THREAD_SANITIZER AND NOT THEROCK_SANITIZER)
+        set(HIPDNN_CUDNN_V8_OVERHEAD_TEST hipdnn_sample_cudnn_compatibility_conv_fprop_v8_overhead)
+        add_hipdnn_sample_command_test(
+            ${HIPDNN_CUDNN_V8_OVERHEAD_TEST} hipdnn_sample_cudnn_compatibility_conv_fprop_v8 BUILD_TREE_ONLY
+            ARGS --overhead --dtype fp32 --layout nchw
+            SKIP_REGULAR_EXPRESSION "${HIPDNN_CUDNN_V8_SKIP_REGEX}"
+        )
+        set_tests_properties(${HIPDNN_CUDNN_V8_OVERHEAD_TEST} PROPERTIES RUN_SERIAL TRUE LABELS perf)
+    endif()
 endif()
 
 # Register knobs sample
@@ -557,6 +702,7 @@ ExternalProject_Add(example_engine_plugin
         "-DCMAKE_RC_COMPILER:FILEPATH=${CMAKE_RC_COMPILER}"
         "-DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}"
         "-DCMAKE_MAKE_PROGRAM:FILEPATH=${CMAKE_MAKE_PROGRAM}"
+        "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH:BOOL=${CMAKE_INSTALL_RPATH_USE_LINK_PATH}"
         "-DALLOW_FETCH_DEPS:BOOL=${ALLOW_FETCH_DEPS}"
         "-DEXAMPLEPROVIDER_BUILD_UNIT_TESTS:BOOL=ON"
         "-DEXAMPLEPROVIDER_BUILD_SAMPLE:BOOL=ON"
@@ -639,3 +785,4 @@ block(SCOPE_FOR VARIABLES)
             PROPERTIES FIXTURES_REQUIRED hipdnn_clear_miopen_test_cache)
     endif()
 endblock()
+hipdnn_apply_long_path_manifest()

@@ -33,7 +33,6 @@
 #include <vector>
 
 #include <hiptensor/hiptensor.h>
-#include <hiptensor/internal/hiptensor_utility.hpp>
 
 #include "common.hpp"
 
@@ -185,7 +184,7 @@ int main()
                                          /* unary operator C  */ HIPTENSOR_OP_IDENTITY,
                                          descD,
                                          modeD.data(),
-                                         /* unary operator AC */ HIPTENSOR_OP_ADD,
+                                         /* binary operator AC */ HIPTENSOR_OP_ADD,
                                          descCompute));
 
     /*****************************

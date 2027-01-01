@@ -2,7 +2,7 @@
 role: LDS Expert
 name: LDS Memory Expert
 context: HIP/AMD
-domain: LDS, local data store, shared memory, groupshared, bank conflicts, bank count, bank width, address-to-bank mapping, ds_read, ds_write, ds_read_b32/b64/b128, half-wave serialization, per-phase arbitration, replay cycles, SQ_LDS_BANK_CONFLICT, SQ_LDS_ADDR_CONFLICT, SQ_LDS_IDX_ACTIVE, LDS padding, swizzle, XOR swizzle, K-stride aliasing, broadcast read, LDS occupancy, LDS allocation, double-buffering LDS, gfx90a, gfx942, gfx908, CDNA, RDNA, gfx11, gfx12, MI200, MI300
+domain: LDS, local data store, shared memory, groupshared, bank conflicts, bank count, bank width, address-to-bank mapping, ds_read, ds_write, ds_read_b32/b64/b128, half-wave serialization, per-phase arbitration, replay cycles, SQ_LDS_BANK_CONFLICT, SQ_LDS_ADDR_CONFLICT, SQ_LDS_IDX_ACTIVE, LDS padding, swizzle, XOR swizzle, K-stride aliasing, broadcast read, LDS occupancy, LDS allocation, double-buffering LDS, gfx90a, gfx942, gfx908, CDNA, RDNA, gfx11, gfx12
 ---
 
 ## Team Member: LDS Memory Expert (Banks, Conflicts, and Arch Variants)
@@ -169,8 +169,8 @@ AND whether TFLOPS actually moved (they don't always move together).
 
 ### The LDS buffer is flat; its descriptor is its layout
 
-In the tiling layer an LDS buffer is a flat, typed allocation, `b.smem_alloc(td.dtype, [lds_element_span(td, lds_swizzle)])`
-(the descriptor's span, or the built-in swizzle's reach into the last row's padding),
+In the tiling layer an LDS buffer is a flat, typed allocation sized by `lds_allocation(td, lds_swizzle)`
+(the dtype's storage element; the descriptor's span, or the built-in swizzle's reach into the last row's padding),
 and its layout lives only in the tensor descriptor `td` the verbs address it through (one home:
 `docs/tiling_api_surface.md` sec 3, "LDS buffers"). Read every LDS fact off that descriptor, never off an
 allocation shape:

@@ -25,6 +25,7 @@
 
 #include <cstdint>
 
+#include "stinkytofu/Config/Config.h"
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/hardware/GfxIsa.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
@@ -45,6 +46,24 @@ class HwInstDescTest : public ::testing::Test {
         return getMCIDByIsaOp(isaOp, arch);
     }
 };
+
+// getGfxArchID(12, 5, 1) asserts in a build without Gfx1251.
+#ifdef STINKYTOFU_ARCH_GFX1251
+class HwInstDescGfx1251Test : public ::testing::Test {
+   protected:
+    GfxArchID arch;
+
+    void SetUp() override {
+        arch = getGfxArchID(12, 5, 1);
+    }
+
+    const HwInstDesc* getDescByMnemonic1251(const std::string& mnemonic) {
+        uint16_t isaOp = getMnemonicToIsaOpcode(mnemonic, arch);
+        if (isaOp == GFX::INVALID) return nullptr;
+        return getMCIDByIsaOp(isaOp, arch);
+    }
+};
+#endif
 
 // ---------------------------------------------------------------------------
 // VOP2: v_add_f32 — basic vector ALU, 32-bit encoding, promotable to VOP3
@@ -251,6 +270,7 @@ TEST_F(HwInstDescTest, WMMA_F32_16x16x16_F16) {
     EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_VOP3P);
     EXPECT_EQ(desc->unit, ExecUnit::MatrixUnit);
     EXPECT_TRUE(desc->has(IF_WMMA));
+    EXPECT_EQ(desc->wmmaQueueDepth, 8);
 
     auto fields = desc->operandFields;
     ASSERT_GE(fields.size(), 3u);
@@ -332,6 +352,57 @@ TEST_F(HwInstDescTest, WMMA_NonXDL_F32_16x16x4_F32) {
     EXPECT_FALSE(desc->has(IF_WMMA_XDL));
 }
 
+#ifdef STINKYTOFU_ARCH_GFX1251
+// ---------------------------------------------------------------------------
+// gfx1251 FP64 WMMA: v_wmma_f64_16x16x4_f64 (not present on gfx1250)
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescGfx1251Test, WMMA_F64_16x16x4_F64) {
+    auto* desc = getDescByMnemonic1251("v_wmma_f64_16x16x4_f64");
+    ASSERT_NE(desc, nullptr);
+    EXPECT_TRUE(desc->has(IF_WMMA));
+    EXPECT_FALSE(desc->has(IF_WMMA_XDL));
+    EXPECT_EQ(desc->wmmaQueueDepth, 8);
+    EXPECT_EQ(getMnemonicToIsaOpcode("v_wmma_f64_16x16x4_f64", getGfxArchID(12, 5, 0)),
+              GFX::INVALID);
+}
+
+// ---------------------------------------------------------------------------
+// gfx1251 keeps gfx1250's WMMA queue depths: 8 for WMMA, 5 for scaled WMMA
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescGfx1251Test, WMMA_QueueDepthMatchesGfx1250) {
+    auto* wmma = getDescByMnemonic1251("v_wmma_f32_16x16x32_bf16");
+    ASSERT_NE(wmma, nullptr);
+    EXPECT_EQ(wmma->wmmaQueueDepth, 8);
+    auto* scaled = getDescByMnemonic1251("v_wmma_scale_f32_16x16x128_f8f6f4");
+    ASSERT_NE(scaled, nullptr);
+    EXPECT_EQ(scaled->wmmaQueueDepth, 5);
+}
+
+// ---------------------------------------------------------------------------
+// gfx1251 tensor_store_from_lds is a tensor store, as on gfx1250
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescGfx1251Test, TensorStoreFromLds_IsATensorStore) {
+    auto* desc = getDescByMnemonic1251("tensor_store_from_lds");
+    ASSERT_NE(desc, nullptr);
+    EXPECT_TRUE(desc->has(IF_TENSORStoreFromLds));
+    EXPECT_FALSE(desc->has(IF_TENSORLoadToLds));
+}
+
+// ---------------------------------------------------------------------------
+// gfx1251 drops gfx12's SWMMAC like gfx1250 does
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescGfx1251Test, SWMMA_Gfx12Only_NotDefined) {
+    for (const char* mnemonic :
+         {"v_swmmac_bf16_16x16x32_bf16", "v_swmmac_f16_16x16x32_f16", "v_swmmac_f32_16x16x32_bf16",
+          "v_swmmac_f32_16x16x32_f16", "v_swmmac_f32_16x16x32_bf8_bf8",
+          "v_swmmac_f32_16x16x32_bf8_fp8", "v_swmmac_f32_16x16x32_fp8_bf8",
+          "v_swmmac_f32_16x16x32_fp8_fp8", "v_swmmac_i32_16x16x32_iu4", "v_swmmac_i32_16x16x32_iu8",
+          "v_swmmac_i32_16x16x64_iu4"}) {
+        EXPECT_EQ(getDescByMnemonic1251(mnemonic), nullptr) << mnemonic;
+    }
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // Non-XDL WMMA: v_wmma_f32_16x16x16_f16
 // ---------------------------------------------------------------------------
@@ -350,6 +421,7 @@ TEST_F(HwInstDescTest, SWMMA_XDL_F32_16x16x64_BF16) {
     ASSERT_NE(desc, nullptr);
     EXPECT_TRUE(desc->has(IF_SWMMA));
     EXPECT_TRUE(desc->has(IF_WMMA_XDL));
+    EXPECT_EQ(desc->wmmaQueueDepth, 8);
 }
 
 // ---------------------------------------------------------------------------
@@ -381,6 +453,7 @@ TEST_F(HwInstDescTest, MXWMMA_XDL_Scale_F32_16x16x128) {
     ASSERT_NE(desc, nullptr);
     EXPECT_TRUE(desc->has(IF_MXWMMA));
     EXPECT_TRUE(desc->has(IF_WMMA_XDL));
+    EXPECT_EQ(desc->wmmaQueueDepth, 5);
 }
 
 // ---------------------------------------------------------------------------
@@ -592,4 +665,161 @@ TEST_F(HwInstDescTest, VOPC_VCmpEqF32) {
     auto pf = desc->promotedFields;
     ASSERT_EQ(pf.size(), 3u);
     EXPECT_EQ(pf[0].fieldType, FieldType::sreg);
+}
+
+// ---------------------------------------------------------------------------
+// gfx1250 scalar instructions added with SCC and read-write destination metadata
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescTest, Sop2CarryOutInstructionsWriteSccOnly) {
+    for (const char* mnemonic : {"s_add_co_i32", "s_add_co_u32", "s_sub_co_i32"}) {
+        auto* desc = getDescByMnemonic(mnemonic);
+        ASSERT_NE(desc, nullptr) << mnemonic;
+        EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_SOP2) << mnemonic;
+        EXPECT_TRUE(desc->has(IF_ImplicitWriteSCC)) << mnemonic;
+        EXPECT_FALSE(desc->has(IF_ImplicitReadSCC)) << mnemonic;
+    }
+}
+
+TEST_F(HwInstDescTest, SAddCoCiU32ReadsAndWritesScc) {
+    auto* desc = getDescByMnemonic("s_add_co_ci_u32");
+    ASSERT_NE(desc, nullptr);
+    EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_SOP2);
+    EXPECT_TRUE(desc->has(IF_ImplicitReadSCC));
+    EXPECT_TRUE(desc->has(IF_ImplicitWriteSCC));
+}
+
+TEST_F(HwInstDescTest, SAddkCoI32ReadsItsDestinationAndWritesScc) {
+    auto* desc = getDescByMnemonic("s_addk_co_i32");
+    ASSERT_NE(desc, nullptr);
+    EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_SOPK);
+    EXPECT_TRUE(desc->has(IF_ImplicitWriteSCC));
+    EXPECT_FALSE(desc->has(IF_ImplicitReadSCC));
+
+    auto fields = desc->operandFields;
+    ASSERT_EQ(fields.size(), 2u);
+    EXPECT_TRUE(fields[0].isDest);
+    EXPECT_TRUE(fields[0].isReadWrite);
+    EXPECT_EQ(fields[1].fieldType, FieldType::simm16);
+}
+
+TEST_F(HwInstDescTest, SBitsetReadsItsDestinationAndLeavesSccAlone) {
+    for (const char* mnemonic : {"s_bitset0_b32", "s_bitset1_b32"}) {
+        auto* desc = getDescByMnemonic(mnemonic);
+        ASSERT_NE(desc, nullptr) << mnemonic;
+        EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_SOP1) << mnemonic;
+        EXPECT_FALSE(desc->has(IF_ImplicitWriteSCC)) << mnemonic;
+        EXPECT_FALSE(desc->has(IF_ImplicitReadSCC)) << mnemonic;
+
+        auto fields = desc->operandFields;
+        ASSERT_EQ(fields.size(), 2u) << mnemonic;
+        EXPECT_TRUE(fields[0].isDest) << mnemonic;
+        EXPECT_TRUE(fields[0].isReadWrite) << mnemonic;
+        EXPECT_EQ(fields[1].fieldType, FieldType::ssrc) << mnemonic;
+    }
+}
+
+TEST_F(HwInstDescTest, SVersionIsSopkWithImmediateAndIsPreserved) {
+    auto* desc = getDescByMnemonic("s_version");
+    ASSERT_NE(desc, nullptr);
+    EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_SOPK);
+    EXPECT_TRUE(desc->has(IF_HasSideEffect));
+
+    auto fields = desc->operandFields;
+    ASSERT_EQ(fields.size(), 1u);
+    EXPECT_EQ(fields[0].fieldType, FieldType::simm16);
+}
+
+TEST_F(HwInstDescTest, SWaitIdleAndSCodeEndAreSoppAndPreserved) {
+    for (const char* mnemonic : {"s_wait_idle", "s_code_end"}) {
+        auto* desc = getDescByMnemonic(mnemonic);
+        ASSERT_NE(desc, nullptr) << mnemonic;
+        EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_SOPP) << mnemonic;
+        EXPECT_TRUE(desc->has(IF_HasSideEffect)) << mnemonic;
+        EXPECT_TRUE(desc->operandFields.empty()) << mnemonic;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v_permlanex16_b32: VGPR data source, two scalar lane selects
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescTest, VPermlanex16B32TakesAVgprAndTwoScalarSelects) {
+    auto* desc = getDescByMnemonic("v_permlanex16_b32");
+    ASSERT_NE(desc, nullptr);
+    EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_VOP3);
+
+    auto fields = desc->operandFields;
+    ASSERT_EQ(fields.size(), 4u);
+    EXPECT_TRUE(fields[0].isDest);
+    EXPECT_EQ(fields[0].fieldType, FieldType::vgpr);
+    EXPECT_EQ(fields[1].fieldType, FieldType::vgpr);
+    EXPECT_EQ(fields[2].fieldType, FieldType::ssrc);
+    EXPECT_EQ(fields[3].fieldType, FieldType::ssrc);
+}
+
+// ---------------------------------------------------------------------------
+// tensor_store_from_lds: same tensor operands as tensor_load_to_lds, but a store
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescTest, TensorStoreFromLdsIsAnOrderedStoreNotALoad) {
+    auto* store = getDescByMnemonic("tensor_store_from_lds");
+    auto* load = getDescByMnemonic("tensor_load_to_lds");
+    ASSERT_NE(store, nullptr);
+    ASSERT_NE(load, nullptr);
+    EXPECT_EQ(store->microcode, load->microcode);
+    EXPECT_EQ(store->unit, load->unit);
+    EXPECT_TRUE(store->has(IF_HasSideEffect));
+    EXPECT_FALSE(store->has(IF_TENSORLoadToLds));
+    EXPECT_TRUE(load->has(IF_TENSORLoadToLds));
+
+    auto storeFields = store->operandFields;
+    auto loadFields = load->operandFields;
+    ASSERT_EQ(storeFields.size(), loadFields.size());
+    for (size_t i = 0; i < storeFields.size(); ++i) {
+        EXPECT_EQ(storeFields[i].encodeField, loadFields[i].encodeField) << i;
+        EXPECT_EQ(storeFields[i].fieldType, loadFields[i].fieldType) << i;
+        EXPECT_EQ(storeFields[i].fieldSizeBits, loadFields[i].fieldSizeBits) << i;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TENSOR_STORE: tensor_store_from_lds is a tensor store, not a tensor load
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescTest, TensorStoreFromLds_IsATensorStoreOnBothSteppings) {
+    for (const GfxArchID a : {arch, getGfxArchID("gfx1250v0")}) {
+        uint16_t isaOp = getMnemonicToIsaOpcode("tensor_store_from_lds", a);
+        ASSERT_NE(isaOp, GFX::INVALID);
+        const HwInstDesc* desc = getMCIDByIsaOp(isaOp, a);
+        ASSERT_NE(desc, nullptr);
+        EXPECT_TRUE(desc->has(IF_TENSORStoreFromLds));
+        EXPECT_TRUE(desc->has(IF_HasSideEffect));
+        EXPECT_FALSE(desc->has(IF_TENSORLoadToLds));
+        EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_VIMAGE);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DS d16 loads put the value in one half of the destination. ECC makes every
+// gfx1250 VGPR write 32 bits wide (hasD16Writes32BitVgpr), so the other half is
+// not kept: the destination is a plain 32-bit write, as for the MUBUF and FLAT
+// d16 loads, and code that packs two halves merges them with a VALU instruction.
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescTest, DS_D16Loads_OnBothSteppings) {
+    for (const GfxArchID a : {arch, getGfxArchID("gfx1250v0")}) {
+        const auto* info = ArchHelper::getInstance().getArchInfo(a);
+        ASSERT_NE(info, nullptr);
+        EXPECT_TRUE(info->hasD16Writes32BitVgpr());
+        for (const char* name : {"ds_load_u8_d16", "ds_load_u8_d16_hi", "ds_load_i8_d16",
+                                 "ds_load_i8_d16_hi", "ds_load_u16_d16", "ds_load_u16_d16_hi"}) {
+            uint16_t isaOp = getMnemonicToIsaOpcode(name, a);
+            ASSERT_NE(isaOp, GFX::INVALID) << name;
+            const HwInstDesc* desc = getMCIDByIsaOp(isaOp, a);
+            ASSERT_NE(desc, nullptr) << name;
+            EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_VDS) << name;
+            EXPECT_EQ(desc->unit, ExecUnit::LDS) << name;
+            EXPECT_TRUE(desc->has(IF_DSRead)) << name;
+            ASSERT_EQ(desc->operandFields.size(), 2u) << name;
+            EXPECT_TRUE(desc->operandFields[0].isDest) << name;
+            EXPECT_FALSE(desc->operandFields[0].isReadWrite) << name;
+            EXPECT_EQ(desc->operandFields[0].fieldSizeBits, 32u) << name;
+        }
+    }
 }

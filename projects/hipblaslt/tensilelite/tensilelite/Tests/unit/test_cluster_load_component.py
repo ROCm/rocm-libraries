@@ -14,13 +14,13 @@
 #   pytest test_cluster_load_component.py -v
 ################################################################################
 
-import shutil
 import sys
 
 import pytest
 from contextlib import contextmanager
 from types import SimpleNamespace
-from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+from rocisa_test_state import preserve_rocisa_kernel_state
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -32,7 +32,7 @@ def _init_rocisa_gfx1250():
     from tensilelite.Common.Architectures import gfxToIsa
     ri = rocIsa.getInstance()
     isa = gfxToIsa("gfx1250")
-    asmpath = shutil.which('amdclang++') or '/usr/bin/amdclang++'
+    asmpath = cxx_compiler()
     ri.init(isa, asmpath)
     ri.setKernel(isa, WAVESIZE_32)
 
@@ -55,11 +55,13 @@ class _StubWriter:
     """Minimal writer: capability map for find() + defineSgpr/undefineSgpr sinks."""
 
     def __init__(self, has_tdm=True, tdm_inst=3):
+        from rocisa.label import LabelManager
         self.states = SimpleNamespace(
             asmCaps={"HasTDM": has_tdm},
             archCaps={},
             kernel={"TDMInst": tdm_inst},
         )
+        self.labels = LabelManager()
         self.defined = []
         self.undefined = []
 
@@ -421,11 +423,10 @@ class TestMaskAxisPerGrouping:
                     % (group1, group1, tc)) in mod, (tc, mod)
             assert "OddWave" not in mod, (tc, mod)
 
-    def test_declined_grouping_keeps_combined_mask(self):
-        # TDMSplit declines TDMFuse=1, which falls back to the MX_AB row.
-        k = _kernel(clusterDim=(2, 4), tdmFuse=1, mx=True)
-        k["TDMSplit"] = True
-        assert _c().usesCombinedMask(k)
+    def test_scaleless_pairing_splits_the_mask(self):
+        # With no scale to pair, TDMFuse=1 resolves to the unfused row: A and B hold separate
+        # descriptors, so each needs its own mask rather than one selected by wave parity.
+        assert not _c().usesCombinedMask(_kernel(clusterDim=(2, 4), tdmFuse=1, mx=False))
 
 
 if __name__ == "__main__":

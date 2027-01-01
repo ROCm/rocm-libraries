@@ -48,9 +48,13 @@ from . import (
 )
 from .candidate import (
     DENSE_ALGORITHM,
+    DENSE_ALGORITHMS,
     DENSE_GRID_ALGORITHM,
     DENSE_PERSIST_ALGORITHM,
 )
+from .generic import D256_DECODE_ALGORITHM, UNIFIED_2D_ALGORITHM, UNIFIED_3D_ALGORITHM
+from .gfx942_unified import GFX942_DENSE_PIPE_ALGORITHM
+from .gfx950_unified import D256_GFX950_ALGORITHM
 from .common import (
     ATTENTION_ABI_VERSION,
     ATTENTION_DIM_VOCABULARY,
@@ -63,11 +67,29 @@ from .common import (
     AttentionTuningSpec,
     FAMILY,
     _device_num_cus,
-    _problem,
     _request_errors,
     _resolve_num_cus,
     _selector_matches,
+    attention_band,
+    attention_problem,
     canonical_arch,
+    dense_scale_range,
+)
+
+# Every algorithm that routes through the unified launch path
+# (``run_unified_attention_torch``, no tuning spec): the two generic tiled
+# paths, the two per-arch fast cohorts, and D256 decode. A routed family's
+# gate (e.g. SDPA's ``bind_unified.py``) builds its own "which algorithms do
+# I serve" set from this one, so a new unified route candidate cannot go
+# unnoticed by only renaming a literal nobody re-checks.
+UNIFIED_ALGORITHMS = frozenset(
+    {
+        UNIFIED_2D_ALGORITHM,
+        UNIFIED_3D_ALGORITHM,
+        D256_DECODE_ALGORITHM,
+        D256_GFX950_ALGORITHM,
+        GFX942_DENSE_PIPE_ALGORITHM,
+    }
 )
 
 _FAMILY = FAMILY
@@ -355,7 +377,7 @@ def priority_ranker(
     return candidates
 
 
-# Per-arch dense candidate order for unpinned contiguous-layout requests.
+# Per-arch dense candidate order for unpinned dense-layout requests.
 _DENSE_AUTO_ORDER = {
     # One candidate whose default spec already picks its body.
     "gfx942": lambda req: (gfx942_dense.CANDIDATE_NAME,),
@@ -363,32 +385,48 @@ _DENSE_AUTO_ORDER = {
 }
 
 
-def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
+def _dense_auto_route(
+    req: AttentionRequest,
+) -> tuple[Optional[AttentionRequest], dict[str, list[str]]]:
     """Pin an unpinned ``layout='dense'`` request with more than one query row
-    to the first dense candidate of its arch's order that admits it.
+    to the first dense candidate of its arch's order that admits it. A
+    ``layout='ragged'`` request is considered the same way: a dense candidate
+    admits it only as one packed sequence (see
+    :func:`.candidate._dense_packed_precheck`).
 
-    Contiguous tensors are the only layout the dense kernels read, so a paged
-    (or unspecified) layout never reaches them. Single-row (decode) requests
-    go to the strided split-KV decode kernel, which reads contiguous K/V as a
-    strided view.
+    Returns ``(pinned request or None, refusals)``. ``refusals`` maps each
+    dense candidate's reason to the candidates that gave it, and is filled only
+    for a ``layout='ragged'`` request no dense candidate admits: the caller
+    raises it once the registry has found nothing either (see
+    :func:`dispatch_attention`), so a non-dense candidate that serves the
+    request is never shadowed.
+
+    The dense kernels read ``[B, S, H, D]`` tensors (any strides the runner
+    admits, see :func:`kernels.common._attention_dense_strides.dense_strides_admit`),
+    so a paged (or unspecified) layout never reaches them. Single-row
+    ``layout='dense'`` requests go to the strided split-KV decode kernel, which
+    reads K/V as a strided view.
     """
     if any(
         str(getattr(req, field, "auto")).strip().lower() not in ("auto", "")
         for field in ("algorithm", "spec_id", "tuning_id")
     ):
-        return None
+        return None, {}
     layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
-    if layout != "dense" or int(req.seqlen_q) <= 1:
-        return None
     order = _DENSE_AUTO_ORDER.get(req.arch)
-    if order is None:
-        return None
+    if layout not in ("dense", "ragged") or order is None:
+        return None, {}
+    if layout == "dense" and int(req.seqlen_q) <= 1:
+        return None, {}
+    refusals: dict[str, list[str]] = {}
     for name in order(req):
         candidate = ATTENTION_REGISTRY.get(name)
         pinned = replace(req, algorithm=candidate.algorithm, spec_id=candidate.spec_id)
-        if candidate.admits(pinned)[0]:
-            return pinned
-    return None
+        admitted, why = candidate.admits(pinned)
+        if admitted:
+            return pinned, {}
+        refusals.setdefault(why, []).append(name)
+    return None, refusals if layout == "ragged" else {}
 
 
 def dispatch_attention(
@@ -399,10 +437,14 @@ def dispatch_attention(
     Unpinned (``algorithm`` / ``spec_id`` left at ``auto``) it returns the
     unified 2D-tiled or 3D split-KV path, a pure function of the problem whose
     CTA geometry the instance builder resolves (see :mod:`.common`). The one
-    exception is a request for contiguous tensors (``layout='dense'``): with
-    more than one query row on an arch with a dense kernel it gets that
-    kernel's default spec (see :func:`_dense_auto_pin`), and with one query
-    row on gfx942/gfx950 the strided split-KV decode kernel. Otherwise a tuned
+    exception is a request for dense tensors (``layout='dense'``), or for one
+    packed sequence (``layout='ragged'``, ``batch=1``): with more than one
+    query row on an arch with a dense kernel it gets that kernel's default
+    spec (see :func:`_dense_auto_route`). A single-row ``layout='dense'``
+    request on gfx942/gfx950 gets the strided split-KV decode kernel; decode
+    routing is for ``layout='dense'`` only, and a single-row packed request
+    (``layout='ragged'``) is refused. A ragged request no candidate serves
+    raises ``ValueError`` with the dense candidates' reasons. Otherwise a tuned
     kernel -- a dense candidate or a unified tuning geometry -- is selected only
     by pinning ``algorithm`` + ``spec_id``; ``tuning_id`` (with the knobs
     recorded next to it in ``tuning_knobs``) then names one configuration of
@@ -418,8 +460,19 @@ def dispatch_attention(
     ``ranker`` is the engine-level selection seam; it defaults to
     :func:`priority_ranker`.
     """
-    req = _dense_auto_pin(req) or req
-    candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
+    pinned, dense_refusals = _dense_auto_route(req)
+    req = pinned or req
+    try:
+        candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
+    except ValueError as error:
+        if not dense_refusals:
+            raise
+        raise ValueError(
+            "no dense candidate admits this layout='ragged' request: "
+            + "; ".join(
+                f"{', '.join(names)}: {why}" for why, names in dense_refusals.items()
+            )
+        ) from error
     spec = candidate.select_spec(req)
     request = (
         pin_to_spec(req, candidate, spec)
@@ -539,9 +592,16 @@ def dispatch_for_arches(
 
 
 __all__ = [
+    "D256_DECODE_ALGORITHM",
+    "D256_GFX950_ALGORITHM",
     "DENSE_ALGORITHM",
+    "DENSE_ALGORITHMS",
     "DENSE_GRID_ALGORITHM",
     "DENSE_PERSIST_ALGORITHM",
+    "GFX942_DENSE_PIPE_ALGORITHM",
+    "UNIFIED_2D_ALGORITHM",
+    "UNIFIED_3D_ALGORITHM",
+    "UNIFIED_ALGORITHMS",
     "ATTENTION_ABI_VERSION",
     "ATTENTION_DIM_VOCABULARY",
     "ATTENTION_EXECUTION_REGISTRY",
@@ -554,11 +614,14 @@ __all__ = [
     "AttentionRequest",
     "AttentionSpec",
     "AttentionTuningSpec",
+    "attention_band",
     "attention_candidates",
     "attention_execution_candidates",
     "attention_dispatch_result",
+    "attention_problem",
     "attention_sweep_space",
     "attention_tuning_spec",
+    "dense_scale_range",
     "dispatch_attention",
     "dispatch_for_arches",
     "dispatch_attention_all",

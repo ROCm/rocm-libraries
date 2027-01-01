@@ -31,7 +31,8 @@
 #endif // no system header
 #include <thrust/detail/execution_policy.h>
 #include <thrust/iterator/iterator_traits.h>
-#include <thrust/pair.h>
+
+#include _THRUST_STD_INCLUDE(__utility/pair.h)
 
 THRUST_NAMESPACE_BEGIN
 
@@ -158,7 +159,7 @@ ForwardIterator unique(ForwardIterator first, ForwardIterator last);
  *  ...
  *  const int N = 7;
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1};
- *  int *new_end = thrust::unique(thrust::host, A, A + N, thrust::equal_to<int>());
+ *  int *new_end = thrust::unique(thrust::host, A, A + N, _THRUST_STD::equal_to<int>());
  *  // The first four values of A are now {1, 3, 2, 1}
  *  // Values beyond new_end are unspecified.
  *  \endcode
@@ -203,7 +204,7 @@ THRUST_HOST_DEVICE ForwardIterator unique(
  *  ...
  *  const int N = 7;
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1};
- *  int *new_end = thrust::unique(A, A + N, thrust::equal_to<int>());
+ *  int *new_end = thrust::unique(A, A + N, _THRUST_STD::equal_to<int>());
  *  // The first four values of A are now {1, 3, 2, 1}
  *  // Values beyond new_end are unspecified.
  *  \endcode
@@ -362,7 +363,7 @@ OutputIterator unique_copy(InputIterator first, InputIterator last, OutputIterat
  *  const int N = 7;
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1};
  *  int B[N];
- *  int *result_end = thrust::unique_copy(thrust::host, A, A + N, B, thrust::equal_to<int>());
+ *  int *result_end = thrust::unique_copy(thrust::host, A, A + N, B, _THRUST_STD::equal_to<int>());
  *  // The first four values of B are now {1, 3, 2, 1} and (result_end - B) is 4
  *  // Values beyond result_end are unspecified.
  *  \endcode
@@ -410,7 +411,7 @@ THRUST_HOST_DEVICE OutputIterator unique_copy(
  *  const int N = 7;
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1};
  *  int B[N];
- *  int *result_end = thrust::unique_copy(A, A + N, B, thrust::equal_to<int>());
+ *  int *result_end = thrust::unique_copy(A, A + N, B, _THRUST_STD::equal_to<int>());
  *  // The first four values of B are now {1, 3, 2, 1} and (result_end - B) is 4
  *  // Values beyond result_end are unspecified.
  *  \endcode
@@ -466,7 +467,7 @@ OutputIterator unique_copy(InputIterator first, InputIterator last, OutputIterat
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1}; // keys
  *  int B[N] = {9, 8, 7, 6, 5, 4, 3}; // values
  *
- *  thrust::pair<int*,int*> new_end;
+ *  _THRUST_STD::pair<int*,int*> new_end;
  *  new_end = thrust::unique_by_key(thrust::host, A, A + N, B);
  *
  *  // The first four keys in A are now {1, 3, 2, 1} and new_end.first - A is 4.
@@ -478,7 +479,7 @@ OutputIterator unique_copy(InputIterator first, InputIterator last, OutputIterat
  *  \see reduce_by_key
  */
 template <typename DerivedPolicy, typename ForwardIterator1, typename ForwardIterator2>
-THRUST_HOST_DEVICE thrust::pair<ForwardIterator1, ForwardIterator2> unique_by_key(
+THRUST_HOST_DEVICE _THRUST_STD::pair<ForwardIterator1, ForwardIterator2> unique_by_key(
   const thrust::detail::execution_policy_base<DerivedPolicy>& exec,
   ForwardIterator1 keys_first,
   ForwardIterator1 keys_last,
@@ -523,7 +524,7 @@ THRUST_HOST_DEVICE thrust::pair<ForwardIterator1, ForwardIterator2> unique_by_ke
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1}; // keys
  *  int B[N] = {9, 8, 7, 6, 5, 4, 3}; // values
  *
- *  thrust::pair<int*,int*> new_end;
+ *  _THRUST_STD::pair<int*,int*> new_end;
  *  new_end = thrust::unique_by_key(A, A + N, B);
  *
  *  // The first four keys in A are now {1, 3, 2, 1} and new_end.first - A is 4.
@@ -535,7 +536,7 @@ THRUST_HOST_DEVICE thrust::pair<ForwardIterator1, ForwardIterator2> unique_by_ke
  *  \see reduce_by_key
  */
 template <typename ForwardIterator1, typename ForwardIterator2>
-thrust::pair<ForwardIterator1, ForwardIterator2>
+_THRUST_STD::pair<ForwardIterator1, ForwardIterator2>
 unique_by_key(ForwardIterator1 keys_first, ForwardIterator1 keys_last, ForwardIterator2 values_first);
 
 /*! \p unique_by_key is a generalization of \p unique to key-value pairs.
@@ -580,8 +581,8 @@ unique_by_key(ForwardIterator1 keys_first, ForwardIterator1 keys_last, ForwardIt
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1}; // keys
  *  int B[N] = {9, 8, 7, 6, 5, 4, 3}; // values
  *
- *  thrust::pair<int*,int*> new_end;
- *  thrust::equal_to<int> binary_pred;
+ *  _THRUST_STD::pair<int*,int*> new_end;
+ *  _THRUST_STD::equal_to<int> binary_pred;
  *  new_end = thrust::unique_by_key(thrust::host, A, A + N, B, binary_pred);
  *
  *  // The first four keys in A are now {1, 3, 2, 1} and new_end.first - A is 4.
@@ -593,7 +594,7 @@ unique_by_key(ForwardIterator1 keys_first, ForwardIterator1 keys_last, ForwardIt
  *  \see reduce_by_key
  */
 template <typename DerivedPolicy, typename ForwardIterator1, typename ForwardIterator2, typename BinaryPredicate>
-THRUST_HOST_DEVICE thrust::pair<ForwardIterator1, ForwardIterator2> unique_by_key(
+THRUST_HOST_DEVICE _THRUST_STD::pair<ForwardIterator1, ForwardIterator2> unique_by_key(
   const thrust::detail::execution_policy_base<DerivedPolicy>& exec,
   ForwardIterator1 keys_first,
   ForwardIterator1 keys_last,
@@ -636,8 +637,8 @@ THRUST_HOST_DEVICE thrust::pair<ForwardIterator1, ForwardIterator2> unique_by_ke
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1}; // keys
  *  int B[N] = {9, 8, 7, 6, 5, 4, 3}; // values
  *
- *  thrust::pair<int*,int*> new_end;
- *  thrust::equal_to<int> binary_pred;
+ *  _THRUST_STD::pair<int*,int*> new_end;
+ *  _THRUST_STD::equal_to<int> binary_pred;
  *  new_end = thrust::unique_by_key(A, A + N, B, binary_pred);
  *
  *  // The first four keys in A are now {1, 3, 2, 1} and new_end.first - A is 4.
@@ -649,7 +650,7 @@ THRUST_HOST_DEVICE thrust::pair<ForwardIterator1, ForwardIterator2> unique_by_ke
  *  \see reduce_by_key
  */
 template <typename ForwardIterator1, typename ForwardIterator2, typename BinaryPredicate>
-thrust::pair<ForwardIterator1, ForwardIterator2> unique_by_key(
+_THRUST_STD::pair<ForwardIterator1, ForwardIterator2> unique_by_key(
   ForwardIterator1 keys_first, ForwardIterator1 keys_last, ForwardIterator2 values_first, BinaryPredicate binary_pred);
 
 /*! \p unique_by_key_copy is a generalization of \p unique_copy to key-value pairs.
@@ -698,7 +699,7 @@ thrust::pair<ForwardIterator1, ForwardIterator2> unique_by_key(
  *  int C[N];                         // output keys
  *  int D[N];                         // output values
  *
- *  thrust::pair<int*,int*> new_end;
+ *  _THRUST_STD::pair<int*,int*> new_end;
  *  new_end = thrust::unique_by_key_copy(thrust::host, A, A + N, B, C, D);
  *
  *  // The first four keys in C are now {1, 3, 2, 1} and new_end.first - C is 4.
@@ -714,7 +715,7 @@ template <typename DerivedPolicy,
           typename InputIterator2,
           typename OutputIterator1,
           typename OutputIterator2>
-THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
+THRUST_HOST_DEVICE _THRUST_STD::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
   const thrust::detail::execution_policy_base<DerivedPolicy>& exec,
   InputIterator1 keys_first,
   InputIterator1 keys_last,
@@ -762,7 +763,7 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> unique_by_key_
  *  int C[N];                         // output keys
  *  int D[N];                         // output values
  *
- *  thrust::pair<int*,int*> new_end;
+ *  _THRUST_STD::pair<int*,int*> new_end;
  *  new_end = thrust::unique_by_key_copy(A, A + N, B, C, D);
  *
  *  // The first four keys in C are now {1, 3, 2, 1} and new_end.first - C is 4.
@@ -774,7 +775,7 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> unique_by_key_
  *  \see reduce_by_key
  */
 template <typename InputIterator1, typename InputIterator2, typename OutputIterator1, typename OutputIterator2>
-thrust::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
   InputIterator1 keys_first,
   InputIterator1 keys_last,
   InputIterator2 values_first,
@@ -829,8 +830,8 @@ thrust::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
  *  int C[N];                         // output keys
  *  int D[N];                         // output values
  *
- *  thrust::pair<int*,int*> new_end;
- *  thrust::equal_to<int> binary_pred;
+ *  _THRUST_STD::pair<int*,int*> new_end;
+ *  _THRUST_STD::equal_to<int> binary_pred;
  *  new_end = thrust::unique_by_key_copy(thrust::host, A, A + N, B, C, D, binary_pred);
  *
  *  // The first four keys in C are now {1, 3, 2, 1} and new_end.first - C is 4.
@@ -847,7 +848,7 @@ template <typename DerivedPolicy,
           typename OutputIterator1,
           typename OutputIterator2,
           typename BinaryPredicate>
-THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
+THRUST_HOST_DEVICE _THRUST_STD::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
   const thrust::detail::execution_policy_base<DerivedPolicy>& exec,
   InputIterator1 keys_first,
   InputIterator1 keys_last,
@@ -898,8 +899,8 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> unique_by_key_
  *  int C[N];                         // output keys
  *  int D[N];                         // output values
  *
- *  thrust::pair<int*,int*> new_end;
- *  thrust::equal_to<int> binary_pred;
+ *  _THRUST_STD::pair<int*,int*> new_end;
+ *  _THRUST_STD::equal_to<int> binary_pred;
  *  new_end = thrust::unique_by_key_copy(A, A + N, B, C, D, binary_pred);
  *
  *  // The first four keys in C are now {1, 3, 2, 1} and new_end.first - C is 4.
@@ -915,7 +916,7 @@ template <typename InputIterator1,
           typename OutputIterator1,
           typename OutputIterator2,
           typename BinaryPredicate>
-thrust::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
   InputIterator1 keys_first,
   InputIterator1 keys_last,
   InputIterator2 values_first,
@@ -952,7 +953,7 @@ thrust::pair<OutputIterator1, OutputIterator2> unique_by_key_copy(
  *  ...
  *  const int N = 7;
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1};
- *  int count = thrust::unique_count(thrust::host, A, A + N, thrust::equal_to<int>());
+ *  int count = thrust::unique_count(thrust::host, A, A + N, _THRUST_STD::equal_to<int>());
  *  // count is now 4
  *  \endcode
  *
@@ -1032,7 +1033,7 @@ THRUST_HOST_DEVICE thrust::detail::it_difference_t<ForwardIterator> unique_count
  *  ...
  *  const int N = 7;
  *  int A[N] = {1, 3, 3, 3, 2, 2, 1};
- *  int count = thrust::unique_count(A, A + N, thrust::equal_to<int>());
+ *  int count = thrust::unique_count(A, A + N, _THRUST_STD::equal_to<int>());
  *  // count is now 4
  *  \endcode
  *

@@ -2,6 +2,7 @@
 
 import os
 import sys
+from copy import deepcopy
 
 import pytest
 
@@ -12,8 +13,28 @@ _CODEGEN_DIR = os.path.join(os.path.dirname(__file__), "characterization", "_cod
 if _CODEGEN_DIR not in sys.path:
     sys.path.insert(0, _CODEGEN_DIR)
 
-from streamk5_test_helpers import mock_streamk_writer  # noqa: F401
-from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+_TESTS_DIR = os.path.dirname(os.path.dirname(__file__))
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+_UNIT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _UNIT_DIR not in sys.path:
+    sys.path.insert(0, _UNIT_DIR)
+
+from gpu_detection import (
+    arch_matches,
+    check_gpu_marks,
+    detect_gpu_target,
+    hip_available,
+)
+from rocisa_test_state import preserve_rocisa_kernel_state
+
+# Importing streamk5_test_helpers pulls in Component -> CustomSchedule, whose
+# module-level SWaitCnt() construction touches rocIsa before any ISA is pinned
+# and inserts an empty (0, 0, 0) entry via std::map::operator[].
+with preserve_rocisa_kernel_state():
+    from streamk5_test_helpers import gfx950_rocisa, mock_streamk_writer  # noqa: F401
+    from tensilelite.Common.GlobalParameters import defaultSolution
 from toolchain_test_helpers import (
     cxx_compiler as _cxx_compiler,
     shared_assembler,
@@ -21,11 +42,74 @@ from toolchain_test_helpers import (
     shared_isa_info_map_or_skip,
 )
 
+# defaultSolution before any test has changed it: pytest imports this conftest before the test modules.
+_PRISTINE_DEFAULT_SOLUTION = deepcopy(dict(defaultSolution))
 
-@pytest.fixture(autouse=True)
-def _isolate_rocisa_state():
-    with preserve_rocisa_kernel_state():
-        yield
+# Why the GPU probe failed, stored on each gpu test so pytest_runtest_setup fails it.
+_GPU_PROBE_ERROR = pytest.StashKey[str]()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """Skip ``gpu``-marked tests the GPU can't run.
+
+    ``gpu`` = any GPU; ``gpu("gfx950", ...)`` = one of those (``gfx1250`` covers
+    ``gfx1250-strict``). One ``gpu`` mark per test, on the param, function, class
+    or module, with positional arch strings only (``check_gpu_marks``). A malformed
+    mark, or any error while reading the device, fails the test in
+    ``pytest_runtest_setup`` below instead of skipping it.
+    Runs after ``-m`` deselection, so ``-m "not gpu"`` never probes the GPU.
+    """
+    probe = None  # (arch or None, error or None), read once for the first gpu test
+    for item in items:
+        if not str(item.path).startswith(_UNIT_DIR + os.sep):
+            continue
+        mark = item.get_closest_marker("gpu")
+        if mark is None:
+            continue
+        try:
+            check_gpu_marks(item)
+        except pytest.UsageError:
+            # Not skipped: pytest_runtest_setup below reports it as this test's error.
+            continue
+        if probe is None:
+            # Before the hip-python check, so a malformed TENSILE_GPU_TARGET fails even
+            # where hip-python is missing (without hip-python and the variable, this is None).
+            try:
+                probe = (detect_gpu_target(), None)
+            except Exception as error:
+                # RuntimeError is the probe's own message. Anything else (e.g. an OSError
+                # when the probe's child process cannot start) must also reach the gpu
+                # tests: raised here, pytest-xdist reports an INTERNALERROR without the cause.
+                probe = (None, str(error) if isinstance(error, RuntimeError)
+                         else f"{type(error).__name__}: {error}")
+        found, error = probe
+        if error is not None:
+            item.stash[_GPU_PROBE_ERROR] = error
+        elif not hip_available():
+            item.add_marker(pytest.mark.skip(reason="needs hip-python"))
+        elif found is None:
+            item.add_marker(pytest.mark.skip(reason="needs a GPU (none visible to HIP)"))
+        elif mark.args and not any(arch_matches(found, a) for a in mark.args):
+            item.add_marker(pytest.mark.skip(reason=f"needs {'/'.join(mark.args)}, found {found}"))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Report a malformed ``gpu`` mark, or a failed GPU probe, as an error of the test.
+
+    If the collection hook raised them instead, pytest-xdist would turn them into an
+    INTERNALERROR that hides the message and the test's id.
+    """
+    if not str(item.path).startswith(_UNIT_DIR + os.sep) or item.get_closest_marker("gpu") is None:
+        return
+    try:
+        check_gpu_marks(item)
+    except pytest.UsageError as error:
+        pytest.fail(str(error), pytrace=False)
+    error = item.stash.get(_GPU_PROBE_ERROR, None)
+    if error is not None:
+        pytest.fail(f"cannot read the GPU: {error}", pytrace=False)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -65,6 +149,22 @@ def _single_threaded_parallel_map():
         yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_helper_kernel_caches(tmp_path_factory):
+    """Keep the helper-kernel caches of unit-test builds out of ``~/.tensile``.
+
+    Tests that run the real helper compile would otherwise leave entries in the user's
+    home that stay for 30 days: about 15 MB per helper PCH. One directory per session (per
+    xdist worker), so those tests still share their entries. A test that needs its own
+    cache sets the variables itself.
+    """
+    cacheRoot = tmp_path_factory.mktemp("tensile_caches")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TENSILE_HELPER_CACHE_DIR", str(cacheRoot / "helper_cache"))
+        patch.setenv("TENSILE_HELPER_PCH_DIR", str(cacheRoot / "helper_pch"))
+        yield
+
+
 # Shared toolchain fixtures. Each is one object for the whole run, and the capability
 # maps are read-only (see toolchain_test_helpers): a test that needs to change one takes
 # a copy with copy_isa_info_map.
@@ -101,6 +201,37 @@ def gfx950_iim():
 @pytest.fixture(scope="session")
 def gfx1250_iim():
     return shared_isa_info_map_or_skip("gfx1250")
+
+
+def _global_parameters_for(iim):
+    """globalParameters, validParameters and defaultSolution set up for one architecture; restores them when closed.
+
+    defaultSolution starts from its state at import, so Solution construction does not depend on
+    what an earlier test left in it.
+    """
+    from tensilelite.Common.GlobalParameters import assignGlobalParameters, globalParameters
+    from tensilelite.Common.ValidParameters import validParameters
+
+    saved = [(params, deepcopy(dict(params))) for params in (globalParameters, validParameters, defaultSolution)]
+    defaultSolution.clear()
+    defaultSolution.update(deepcopy(_PRISTINE_DEFAULT_SOLUTION))
+    assignGlobalParameters({}, iim)
+    yield
+    for params, snapshot in saved:
+        params.clear()
+        params.update(snapshot)
+
+
+@pytest.fixture(scope="module")
+def gp_gfx1250(gfx1250_iim):
+    """globalParameters, validParameters and defaultSolution set up for gfx1250, for one module; restored afterwards."""
+    yield from _global_parameters_for(gfx1250_iim)
+
+
+@pytest.fixture(scope="module")
+def gp_gfx950(gfx950_iim):
+    """globalParameters, validParameters and defaultSolution set up for gfx950, for one module; restored afterwards."""
+    yield from _global_parameters_for(gfx950_iim)
 
 
 @pytest.fixture(autouse=True)

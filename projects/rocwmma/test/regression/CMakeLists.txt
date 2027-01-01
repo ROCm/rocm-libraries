@@ -70,6 +70,17 @@ if(REGRESSION_TEST_SOURCES)
     # Add validation tests definition
     target_compile_definitions(${TEST_TARGET} PRIVATE ROCWMMA_VALIDATION_TESTS)
 
+    # hipRTC tests compile against the headers under test. When the binary runs
+    # from its build directory, those are the source headers; an installed
+    # binary uses <prefix>/include instead (see reg_common.hpp).
+    target_compile_definitions(${TEST_TARGET} PRIVATE
+        ROCWMMA_TEST_BUILD_DIR="$<TARGET_FILE_DIR:${TEST_TARGET}>"
+        ROCWMMA_TEST_SOURCE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/library/include")
+
+    # hip_no_half.cpp checks that rocWMMA builds with HIP_NO_HALF.
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/hip_no_half.cpp
+                                PROPERTIES COMPILE_DEFINITIONS HIP_NO_HALF)
+
     # Add support to build the target's assembly files
     if(ROCWMMA_BUILD_ASSEMBLY)
         foreach(file_name ${REGRESSION_TEST_SOURCES})
@@ -86,9 +97,15 @@ if(REGRESSION_TEST_SOURCES)
         endforeach()
     endif()
 
-    # Register single CTest test
+    # Keep the complete regression suite, including every gfx1251 case.
     add_test(NAME regression_tests COMMAND ${TEST_TARGET})
     set_property(TEST regression_tests PROPERTY SKIP_REGULAR_EXPRESSION "no ROCm-capable device" "unsupported host device")
+
+    # Run the gfx1251 cases independently as well: a simulator abort in another
+    # regression must not prevent this coverage from running and being reported.
+    add_test(NAME regression_gfx1251_wmma COMMAND ${TEST_TARGET} --gtest_filter=WmmaGfx1251.*)
+    set_property(TEST regression_gfx1251_wmma PROPERTY SKIP_REGULAR_EXPRESSION
+                 "no ROCm-capable device" "unsupported host device" "requires gfx1251")
 
     # Install the executable
     rocm_install_targets(
@@ -113,6 +130,16 @@ if(REGRESSION_TEST_SOURCES)
 
   file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "add_test(\"regression_tests\" \"../../${EXE_NAME}\")\n")
   file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "set_tests_properties(\"regression_tests\" PROPERTIES SKIP_REGULAR_EXPRESSION \"no ROCm-capable device;unsupported host device\")\n")
+
+    foreach(TEST_FILE IN ITEMS "${INSTALL_TEST_FILE}" "${INSTALL_SMOKE_TEST_FILE}" "${INSTALL_REGRESSION_TEST_FILE}")
+        if("${TEST_FILE}" STREQUAL "${INSTALL_TEST_FILE}")
+            set(TEST_EXE "../${EXE_NAME}")
+        else()
+            set(TEST_EXE "../../${EXE_NAME}")
+        endif()
+        file(APPEND "${TEST_FILE}" "add_test(regression_gfx1251_wmma \"${TEST_EXE}\" --gtest_filter=WmmaGfx1251.*)\n")
+        file(APPEND "${TEST_FILE}" "set_tests_properties(regression_gfx1251_wmma PROPERTIES SKIP_REGULAR_EXPRESSION \"no ROCm-capable device;unsupported host device;requires gfx1251\")\n")
+    endforeach()
 
     message(STATUS "Regression tests: Enabled (${TEST_TARGET})")
 else()

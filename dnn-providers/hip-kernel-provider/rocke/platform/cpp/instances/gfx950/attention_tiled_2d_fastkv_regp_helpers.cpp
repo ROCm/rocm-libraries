@@ -10,6 +10,8 @@
 #include "rocke/helper_instance_gfx950_attention_tiled_2d_fastkv_regp.h"
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
+#include "rocke/instance_gfx942_attention_tiled_2d_internal.h" /* rocke_gfx942_attn2d_build_without_spec_checks */
+#include "rocke/instance_gfx950_attention_tiled_2d_internal.h" /* gfx950 spec checks */
 
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include <stdio.h>
@@ -106,6 +108,7 @@ static rocke_status_t rocke__fastkv_gfx950_base_name(const rocke_attention_tiled
             s->has_softcap ? "softcap" : "",
             s->use_alibi ? "alibi" : "",
             s->use_qq_bias ? "qqb" : "",
+            s->use_additive_bias ? "addb" : "",
             w_buf,
             mw_buf,
             s->use_mfma_32x32 ? "mfma32" : "",
@@ -123,7 +126,7 @@ static rocke_status_t rocke__fastkv_gfx950_base_name(const rocke_attention_tiled
             s->use_fp8_mfma_qk ? "fp8mfma" : "",
             s->use_fp8_mfma_pv ? "fp8pv" : "",
             s->use_register_pv ? "regpv" : "",
-            s->emit_lse ? "lse" : "",
+            s->emit_lse ? (s->lse_head_major ? "lsehm" : "lse") : "",
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);
         return rocke_kernel_name_join(
@@ -315,6 +318,19 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_fastkv_register_p(
         if(b->status != ROCKE_OK) /* dead builder: no-op */
             return NULL;
 
+        /* Python refuses these when the spec is constructed, before this builder
+         * runs, so check them ahead of the builder's own refusals. */
+        {
+            char why[ROCKE_ERR_MSG_CAP];
+            const rocke_status_t st
+                = rocke_gfx950_attention_tiled_2d_validate_spec(spec, why, sizeof(why));
+            if(st != ROCKE_OK)
+            {
+                rocke__fastkv_regp_set_err(b, st, why);
+                return NULL;
+            }
+        }
+
         /* if arch != "gfx950": raise ValueError(_NOT_GFX950) */
         {
             char why[128];
@@ -324,6 +340,13 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_fastkv_register_p(
                 return NULL;
             }
         }
+
+        /* The tiled build below is the gfx942 one without its spec checks
+         * (they refuse this spec's gfx950 knobs), so refuse the direct K/V
+         * reads here: with them the K read would address a paged-KV
+         * descriptor the fast descriptor path never builds. */
+        if(!rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(b, spec))
+            return NULL;
 
         /* if not spec.use_fast_paged_kv_desc: raise ValueError(...) */
         if(!spec->use_fast_paged_kv_desc)
@@ -344,6 +367,13 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_fastkv_register_p(
         {
             rocke__fastkv_regp_set_err(
                 b, ROCKE_ERR_VALUE, "fastKV register-P experiment does not support FP8 KV cache");
+            return NULL;
+        }
+        /* if spec.use_additive_bias: raise ValueError(...) */
+        if(spec->use_additive_bias)
+        {
+            rocke__fastkv_regp_set_err(
+                b, ROCKE_ERR_VALUE, "fastKV register-P experiment does not support additive bias");
             return NULL;
         }
         /* The tiled build reads spec.num_queries_per_kv, which raises ValueError
@@ -394,7 +424,7 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_fastkv_register_p(
             }
         }
 
-        return rocke_build_unified_attention_2d_tiled_scalar(
+        return rocke_gfx942_attn2d_build_without_spec_checks(
             b, &built, (arch != NULL) ? arch : "gfx950");
     });
 }

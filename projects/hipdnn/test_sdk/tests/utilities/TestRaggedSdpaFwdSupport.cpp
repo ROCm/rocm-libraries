@@ -9,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
@@ -36,6 +37,7 @@ constexpr int64_t V_UID = 3;
 constexpr int64_t O_UID = 4;
 constexpr int64_t RAGGED_OFFSET_Q_UID = 10;
 constexpr int64_t RAGGED_OFFSET_KV_UID = 11;
+constexpr int64_t CU_SEQ_LEN_UID = 90;
 
 // [B = 1, H = 2, S = 4, D = 8]. Token-major strides are {64, 8, 16, 1}.
 const std::vector<int64_t> DIMS = raggedDims(1, 4, 2, 8);
@@ -55,8 +57,8 @@ flatbuffers::DetachedBuffer makeGraph(const std::vector<int64_t>& ragged)
                                                 DIMS,
                                                 DIMS,
                                                 DataType::BFLOAT16);
-    auto graphT = std::unique_ptr<GraphT>(GetGraph(graph.GetBufferPointer())->UnPack());
-    for(auto& tensor : graphT->tensors)
+    const auto graphT = std::unique_ptr<GraphT>(GetGraph(graph.GetBufferPointer())->UnPack());
+    for(const auto& tensor : graphT->tensors)
     {
         const bool primary = tensor->uid == Q_UID || tensor->uid == K_UID || tensor->uid == V_UID
                              || tensor->uid == O_UID;
@@ -115,6 +117,7 @@ constexpr int64_t STATS_UID = 5;
 constexpr int64_t RAGGED_OFFSET_STATS_UID = 12;
 constexpr int64_t SEQ_LEN_Q_UID = 30;
 constexpr int64_t SEQ_LEN_KV_UID = 31;
+constexpr int64_t CU_SEQ_LEN_KV_UID = 91;
 const std::vector<int64_t> ROLE_UIDS = {Q_UID, K_UID, V_UID, O_UID, STATS_UID};
 
 // A fully ragged bf16 graph with a ragged Stats. `edit` changes it before serialization.
@@ -157,6 +160,30 @@ void addSeqLens(GraphT& graph, int64_t batch)
     auto* attrs = graph.nodes.front()->attributes.AsSdpaAttributes();
     attrs->seq_len_q_tensor_uid = SEQ_LEN_Q_UID;
     attrs->seq_len_kv_tensor_uid = SEQ_LEN_KV_UID;
+}
+
+// Adds INT32 [batch + 1, 1, 1, 1] cu_seq_len_q/kv tensors with stride 1 and binds them.
+void addCuSeqLens(GraphT& graph, int64_t batch, bool q = true, bool kv = true)
+{
+    auto* attrs = graph.nodes.front()->attributes.AsSdpaAttributes();
+    const auto add = [&](int64_t uid) {
+        auto tensor = std::make_unique<TensorAttributesT>();
+        tensor->uid = uid;
+        tensor->data_type = DataType::INT32;
+        tensor->dims = {batch + 1, 1, 1, 1};
+        tensor->strides = {1, 1, 1, 1};
+        graph.tensors.push_back(std::move(tensor));
+    };
+    if(q)
+    {
+        add(CU_SEQ_LEN_UID);
+        attrs->cu_seq_len_q_tensor_uid = CU_SEQ_LEN_UID;
+    }
+    if(kv)
+    {
+        add(CU_SEQ_LEN_KV_UID);
+        attrs->cu_seq_len_kv_tensor_uid = CU_SEQ_LEN_KV_UID;
+    }
 }
 
 bool nodeAccepted(const std::vector<uint8_t>& graph)
@@ -310,6 +337,77 @@ TEST(TestRaggedSdpaFwdSupport, GateAppliesSdpaPaddingRule)
         tensorOf(g, SEQ_LEN_Q_UID).data_type = DataType::INT64;
     })));
     EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) { addSeqLens(g, 2); })));
+}
+
+// cu_seq_len_q/kv validation: requires padding_mask == true, both sides having a length tensor
+// (cu or seq_len), INT32 [B + 1, 1, 1, 1] stride 1, and at most one length form per side.
+TEST(TestRaggedSdpaFwdSupport, GateAppliesCuSeqLenRule)
+{
+    // Accepted: both cu_seq_len, and both mixed per-side forms, with padding_mask == true.
+    EXPECT_TRUE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addCuSeqLens(g, 1, true, true);
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
+    EXPECT_TRUE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addSeqLens(g, 1);
+        g.nodes.front()->attributes.AsSdpaAttributes()->seq_len_q_tensor_uid = flatbuffers::nullopt;
+        addCuSeqLens(g, 1, true, false);
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
+    EXPECT_TRUE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addSeqLens(g, 1);
+        g.nodes.front()->attributes.AsSdpaAttributes()->seq_len_kv_tensor_uid
+            = flatbuffers::nullopt;
+        addCuSeqLens(g, 1, false, true);
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
+
+    // Declined: padding_mask == false with cu_seq_len on Q, KV, or both.
+    for(const auto& pair : {std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
+    {
+        const bool q = pair.first;
+        const bool kv = pair.second;
+        EXPECT_FALSE(nodeAccepted(makeStatsGraph([&](GraphT& g) { addCuSeqLens(g, 1, q, kv); })));
+    }
+
+    // Declined: single-side cu_seq_len even with padding_mask == true.
+    EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addCuSeqLens(g, 1, true, false);
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
+    EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addCuSeqLens(g, 1, false, true);
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
+
+    // Declined: both seq_len_* and cu_seq_len_* on the same side.
+    EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addSeqLens(g, 1);
+        addCuSeqLens(g, 1, true, false);
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
+    EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addSeqLens(g, 1);
+        addCuSeqLens(g, 1, false, true);
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
+
+    // Declined: wrong shape ([B, 1, 1, 1]), wrong dtype, or non-unit stride.
+    EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addCuSeqLens(g, 1, true, true);
+        tensorOf(g, CU_SEQ_LEN_UID).dims = {1, 1, 1, 1};
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
+    EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addCuSeqLens(g, 1, true, true);
+        tensorOf(g, CU_SEQ_LEN_UID).data_type = DataType::INT64;
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
+    EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) {
+        addCuSeqLens(g, 1, true, true);
+        tensorOf(g, CU_SEQ_LEN_KV_UID).strides = {2, 1, 1, 1};
+        g.nodes.front()->attributes.AsSdpaAttributes()->padding_mask = true;
+    })));
 }
 
 // Native ragged Max and Sum_exp stay declined (the executors serve them through densify).
