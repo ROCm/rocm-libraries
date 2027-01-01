@@ -551,13 +551,16 @@ def test_a_packed_lds_origin_from_the_thread_id_needs_a_stated_workgroup_size(
 
     b, ptr, window = _packed_origin_window("lds", per_wave_origin)
     tile, tid = _operand_desc(FP4E2M1), b.thread_id_x()
-    with pytest.raises(ValueError) as raised:
-        _packed_verb(verb, b, ptr, window, tile, tid, packed_runs_aligned=True)
-    assert str(raised.value) == (
-        f"IR range walk: {window.origin[1].name} depends on gpu.thread_id but the kernel "
-        'states no workgroup size -- set b.kernel.attrs["workgroup_size"] to the launch block '
-        "size right after creating the builder"
-    )
+    for packed_runs_aligned in (False, True):
+        with pytest.raises(ValueError) as raised:
+            _packed_verb(
+                verb, b, ptr, window, tile, tid, packed_runs_aligned=packed_runs_aligned
+            )
+        assert str(raised.value) == (
+            f"IR range walk: {window.origin[1].name} depends on gpu.thread_id but the kernel "
+            'states no workgroup size -- set b.kernel.attrs["workgroup_size"] to the launch '
+            "block size right after creating the builder"
+        )
     b.kernel.attrs["workgroup_size"] = 2 * _WAVE
     _packed_verb(verb, b, ptr, window, tile, tid)
 
