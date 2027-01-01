@@ -13,10 +13,13 @@
  *  - the range check of a left or right band bound where -1 means unbounded
  *    refuses one below -1 or at or past I32_FAR (2**30), alone and as the
  *    right side of the unified band check;
- *  - the FMHA common spec and the scalar unified-attention problem refuse a
- *    sliding window at or past I32_FAR (2**30): past every key, and the
- *    kernels' i32 window terms would overflow. The scalar unified builders
- *    refuse it before building, through every lower wrapper;
+ *  - the scalar unified-attention problem refuses a sliding window at or past
+ *    I32_FAR (2**30): past every key, and the kernels' i32 window terms would
+ *    overflow. The scalar unified builders refuse it before building, through
+ *    every lower wrapper;
+ *  - the FMHA common spec refuses such a window in every mask mode: its masks
+ *    only compare a distance with the window, so there the cap keeps the
+ *    window rule of the other attention specs;
  *  - the dense backward spec, and the dQ spec through it, refuse a window at
  *    or past I32_FAR and a window bound outside [-1, I32_FAR): the backward
  *    band adds every bound to a row or key position in i32.
@@ -165,6 +168,14 @@ void check_left_or_right_bound_range()
     expect("unified band, far window", ok, reason, false, FAR_WINDOWS[0].reason);
 }
 
+/* Every FMHA mask mode: the window cap holds in each, not only in the
+ * sliding-window mode, whose mask reads the window. */
+const rocke_fmha_mask_mode_t FMHA_MASK_MODES[] = {ROCKE_FMHA_MASK_NONE,
+                                                  ROCKE_FMHA_MASK_CAUSAL,
+                                                  ROCKE_FMHA_MASK_SLIDING_WINDOW,
+                                                  ROCKE_FMHA_MASK_ALIBI,
+                                                  ROCKE_FMHA_MASK_CUSTOM};
+
 void check_fmha_common_window_cap()
 {
     rocke_arena_t arena;
@@ -174,20 +185,26 @@ void check_fmha_common_window_cap()
         ++g_failures;
         return;
     }
-    rocke_fmha_common_spec_t common
-        = rocke_fmha_common_spec_default(rocke_fmha_shape_default(64, 8, 2));
-    const char* why = NULL;
-    common.sliding_window = LARGEST_KEPT_WINDOW;
-    bool ok = rocke_fmha_validate_common_spec(&arena, &common, &why);
-    expect("FMHA common window 2**30 - 1", ok, why != NULL ? why : "", true, "ok");
-    for(const far_window& far : FAR_WINDOWS)
+    for(rocke_fmha_mask_mode_t mask_mode : FMHA_MASK_MODES)
     {
-        char label[64];
-        snprintf(label, sizeof label, "FMHA common window %d", far.window);
-        common.sliding_window = far.window;
-        why = NULL;
-        ok = rocke_fmha_validate_common_spec(&arena, &common, &why);
-        expect(label, ok, why != NULL ? why : "", false, far.reason);
+        const char* mode_name = rocke_fmha_mask_mode_name(mask_mode);
+        rocke_fmha_common_spec_t common
+            = rocke_fmha_common_spec_default(rocke_fmha_shape_default(64, 8, 2));
+        common.mask_mode = mask_mode;
+        char label[96];
+        const char* why = NULL;
+        common.sliding_window = LARGEST_KEPT_WINDOW;
+        bool ok = rocke_fmha_validate_common_spec(&arena, &common, &why);
+        snprintf(label, sizeof label, "FMHA common %s window 2**30 - 1", mode_name);
+        expect(label, ok, why != NULL ? why : "", true, "ok");
+        for(const far_window& far : FAR_WINDOWS)
+        {
+            snprintf(label, sizeof label, "FMHA common %s window %d", mode_name, far.window);
+            common.sliding_window = far.window;
+            why = NULL;
+            ok = rocke_fmha_validate_common_spec(&arena, &common, &why);
+            expect(label, ok, why != NULL ? why : "", false, far.reason);
+        }
     }
     rocke_arena_destroy(&arena);
 }

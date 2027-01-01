@@ -136,8 +136,9 @@ def validate_common_spec(spec: FmhaCommonSpec) -> Tuple[bool, str]:
       standard {32, 64, 128, 192, 256} canon)
     * unsupported dtype outside {f16, fp16, bf16}
     * sliding_window mask with no window
-    * a window at or past ``I32_FAR`` (2**30), in any mask mode: its i32
-      window terms would overflow
+    * a window at or past ``I32_FAR`` (2**30), in any mask mode: the window
+      rule of every attention spec, which keeps this family's window domain
+      and refusal text those of the others (see the check below)
     * GQA divisibility mismatch
 
     Specs that pass this check are guaranteed to map onto **some**
@@ -167,7 +168,11 @@ def validate_common_spec(spec: FmhaCommonSpec) -> Tuple[bool, str]:
         return False, (
             f"sliding_window mask requires window > 0 (got {spec.sliding_window})"
         )
-    # The window literal and the masks' context_len + query_pos - key_pos are i32.
+    # Every attention spec refuses a window at or past I32_FAR, in every mask
+    # mode: it is past every key, the band of no window (0). The FMHA masks only
+    # compare context_len + query_pos - key_pos with the window's i32 literal,
+    # so no i32 sum here overflows; the rule keeps the window domain and the
+    # refusal text those of the other attention families.
     ok, reason = is_sliding_window_below_i32_far(spec.sliding_window)
     if not ok:
         return False, reason

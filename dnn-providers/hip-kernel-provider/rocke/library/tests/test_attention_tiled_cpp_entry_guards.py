@@ -10,9 +10,11 @@ the same reason, instead of crashing.
 * fastKV register-P on gfx942: the body is gfx950-only, so the C++ builder must
   refuse it as Python does rather than emit gfx950 MFMA for gfx942.
 * A sliding window at or past I32_FAR (2**30) on the gfx942 and gfx950 2D and 3D
-  entries, the gfx950 fastKV register-P entry, the scalar unified entry and
-  every FMHA-family entry (the FMHA variants, sage and sparse): past every key,
-  and its i32 window terms would overflow.
+  entries, the gfx950 fastKV register-P entry and the scalar unified entry:
+  past every key, and its i32 window terms would overflow. Every FMHA-family
+  entry (the FMHA variants, sage and sparse) refuses it in every mask mode as
+  well; its masks only compare a distance with the window, so there the cap
+  keeps the window rule of the other families.
 * A right_bound at or past I32_FAR on the gfx950 2D and 3D entries: past every
   key, and q + right_bound would overflow i32.
 * The tiled-2D spec rules the C++ entries mirror -- the gfx950 32x32 atom
@@ -1578,29 +1580,39 @@ def _fmha_entry_id(entry: _FmhaWindowEntry) -> str:
     return f"{entry.binding}_{kind}" if kind else entry.binding
 
 
+# Every FMHA mask mode: the window cap holds in each, not only in
+# "sliding_window", the mode whose mask reads the window.
+_FMHA_MASK_MODES = ("none", "causal", "sliding_window", "alibi", "custom")
+
+
 @pytest.mark.parametrize("entry", _FMHA_WINDOW_ENTRIES, ids=_fmha_entry_id)
-def test_fmha_specs_refuse_a_window_past_i32_far(entry):
+@pytest.mark.parametrize("mask_mode", _FMHA_MASK_MODES)
+def test_fmha_specs_refuse_a_window_past_i32_far(entry, mask_mode):
     """Every FMHA-family validator runs validate_common_spec, which refuses a
-    window at or past I32_FAR with the shared reason, whatever the mask mode;
-    the largest window below it is accepted."""
-    assert entry.is_valid(entry.make(_FMHA_GQA_COMMON), "gfx950") == (True, "ok")
-    kept = dataclasses.replace(_FMHA_GQA_COMMON, sliding_window=I32_FAR - 1)
-    assert entry.is_valid(entry.make(kept), "gfx950") == (True, "ok")
+    window at or past I32_FAR with the shared reason in every mask mode; a
+    window of 1 and the largest window below I32_FAR are accepted."""
+    common = dataclasses.replace(_FMHA_GQA_COMMON, mask_mode=mask_mode)
+
+    def verdict(window: int) -> tuple[bool, str]:
+        spec = entry.make(dataclasses.replace(common, sliding_window=window))
+        return entry.is_valid(spec, "gfx950")
+
+    assert verdict(1) == (True, "ok")
+    assert verdict(I32_FAR - 1) == (True, "ok")
     for window in _FAR_WINDOWS:
-        far = dataclasses.replace(_FMHA_GQA_COMMON, sliding_window=window)
-        assert entry.is_valid(entry.make(far), "gfx950") == (
-            False,
-            sliding_window_past_i32_far_reason(window),
-        )
+        assert verdict(window) == (False, sliding_window_past_i32_far_reason(window))
 
 
 @pytest.mark.parametrize("entry", _FMHA_WINDOW_ENTRIES, ids=_fmha_entry_id)
-def test_fmha_entries_refuse_a_window_past_i32_far_like_python(rocke_engine, entry):
-    """Every C++ FMHA-family entry runs rocke_fmha_validate_common_spec, so it
-    refuses a window at or past I32_FAR and lowers the largest window below
-    it, through the same entry; an entry whose binding reports the refusal
-    carries the Python text."""
-    fields = {**_FMHA_GQA_FIELDS, **entry.fields}
+@pytest.mark.parametrize("mask_mode", _FMHA_MASK_MODES)
+def test_fmha_entries_refuse_a_window_past_i32_far_like_python(
+    rocke_engine, entry, mask_mode
+):
+    """Every C++ FMHA-family entry runs rocke_fmha_validate_common_spec, so in
+    every mask mode it refuses a window at or past I32_FAR and lowers the
+    largest window below it, through the same entry; an entry whose binding
+    reports the refusal carries the Python text."""
+    fields = {**_FMHA_GQA_FIELDS, **entry.fields, "mask_mode": mask_mode}
     kept = {**fields, "sliding_window": I32_FAR - 1}
     lower = getattr(rocke_engine, f"{entry.binding}_lower_llvm")
     assert lower(kept, "gfx950")

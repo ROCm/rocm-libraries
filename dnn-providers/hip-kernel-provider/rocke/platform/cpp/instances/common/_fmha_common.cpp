@@ -238,7 +238,11 @@ bool rocke_fmha_validate_common_spec(rocke_arena_t* arena,
                 arena, "sliding_window mask requires window > 0 (got %d)", spec->sliding_window),
             "sliding_window mask requires window > 0");
     }
-    /* The window literal and the masks' context_len + query_pos - key_pos are i32. */
+    /* Every attention spec refuses a window at or past I32_FAR, in every mask
+     * mode: it is past every key, the band of no window (0). The FMHA masks
+     * only compare context_len + query_pos - key_pos with the window's i32
+     * literal, so no i32 sum here overflows; the rule keeps the window domain
+     * and the refusal text those of the other attention families. */
     {
         char why[ROCKE_ERR_MSG_CAP];
         if(!rocke_is_sliding_window_below_i32_far(spec->sliding_window, why, sizeof(why)))
