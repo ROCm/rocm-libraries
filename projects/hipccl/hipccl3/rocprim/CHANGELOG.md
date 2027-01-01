@@ -2,6 +2,39 @@
 
 Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projects/rocPRIM/en/latest/](https://rocm.docs.amd.com/projects/rocPRIM/en/latest/).
 
+## rocPRIM 5.2.0 for ROCm 10.4.0
+
+### Added
+
+* gfx1251 support.
+* Added virtual shared memory as a fallback option in `rocprim::device_reduce_by_key` when it exceeds shared memory capacity.
+* Added support for partial `rocprim::warp_scan::inclusive_scan`, `rocprim::warp_scan::exclusive_scan` and `rocprim::warp_scan::scan`.
+* Added `rocprim::warp_scan::scan` variant without initial value.
+* Added support for predicated `rocprim::device_transform`.
+* Added support for nullary transform `rocprim::device_generate`.
+* Added `gfx90c` config support.
+* Added unit tests in `test_config_dispatch` for which tuned configs the device code of each kind of target compiles (recognized, unrecognized and generic architectures), and that the host always selects a config that the device code contains.
+
+### Changed
+
+* Temporary storage size now includes padding so its pointers are aligned.
+
+### Optimizations
+
+* Reduced branching in `device_search` and `device_find_end`.
+
+### Resolved issues
+
+* Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
+* Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
+* Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
+* Fixed a race in `rocprim::topk` and `rocprim::topk_pairs` with `Stable = false` where the last block could read an incomplete global histogram, which could return a wrong result and write past the `K` output elements. The histogram is now published and read with device-scope fences.
+* Fixed `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and the segmented radix sorts ordering 32-bit and 64-bit keys by the wrong bits when `end_bit` is the key width and `begin_bit` is greater than 0.
+* Fixed `rocprim::select`, `rocprim::unique`, `rocprim::unique_by_key` and the `rocprim::partition` variants aborting with "Cannot find Symbol ... init_lookback_scan_state_kernel" on gfx942 and gfx950 when the same binary also contains a `rocprim::inclusive_scan` or `rocprim::exclusive_scan` from another translation unit whose accumulator type matches the algorithm's offset type (for example a scan over `size_t` together with `rocprim::select`).
+* Fixed device code for architectures that rocPRIM does not recognize (for example gfx902) compiling the tuned configs of every architecture, which made builds slow and could exceed the 64 KiB shared memory limit with configs tuned for gfx950. Only the fallback config is now compiled for them. Generic targets (for example `gfx10-3-generic`) still compile every config.
+* Fixed `gfx12-5-generic` builds being treated as RDNA4 instead of CDNA5, and `gfx11-7-generic`, `gfx12-5-generic` and `gfx13-generic` not being recognized as generic targets.
+* Fixed `rocprim::block_load_direct_blocked_cast` and `rocprim::block_store_direct_blocked_cast` violating strict aliasing when copying items through the vector type. With some compilers, this could make `rocprim::transform` and algorithms built on it, such as `hipcub::DeviceFor::ForEach`, merge sort and radix sort, write zeros instead of results for some items.
+
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
 ### Added

@@ -5,7 +5,9 @@
 
 Within one (op, dtype, class, dropout) the priority of a ``gfx11-generic`` or ``gfx12-generic`` backward row falls strictly with its
 tile, so the heuristic's default order takes the smallest rung that covers the problem and never falls back to the kernel-id
-tie-break. gfx12-generic's wide rungs (320, 384, 448, 512) extend the same formula. Pure Python.
+tie-break. gfx12-generic's wide rungs (320, 384, 448, 512) extend the same formula. A gfx11 small-Sq row (a tile-16 row that pins
+the 16-row query tile) is its own group: it ranks ``SDPA_BWD_GFX11_SMALL_SQ_BOOST`` above the formula of its tile and ``store_db``,
+above every other tile-16 row, and no two rows of one group share a tile. Pure Python.
 """
 
 from __future__ import annotations
@@ -18,9 +20,41 @@ import pytest
 
 FLYDSL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FLYDSL))
+from generators import _instances  # noqa: E402
 from generators._instances import instances_for  # noqa: E402
 
 pytestmark = pytest.mark.quick
+
+SMALL_KNOB = _instances.SDPA_BWD_GFX11_SMALL_SQ_KNOB
+BLOCK = _instances.SDPA_BWD_GFX11_SMALL_SQ_BLOCK
+BOOST = _instances.SDPA_BWD_GFX11_SMALL_SQ_BOOST
+TARGET = _instances.SDPA_BWD_GFX11_TARGET
+
+
+def _is_small_sq(kind: str, row) -> bool:
+    knob = SMALL_KNOB.get(kind)
+    return (
+        knob is not None
+        and row.knobs["head_dim"] == _instances.SDPA_BWD_GFX11_LADDER[0]
+        and row.knobs[knob] == BLOCK
+    )
+
+
+def _group_key(kind: str, row) -> tuple:
+    knobs = row.knobs
+    return (
+        row.dtype,
+        knobs["causal"],
+        knobs["has_bias"],
+        knobs["has_dropout"],
+        knobs.get("bias_f32"),
+        knobs.get("u2"),
+        knobs.get("store_db"),
+        knobs.get("split_q"),
+        knobs.get("split_kv"),
+        knobs.get("sink"),
+        _is_small_sq(kind, row),
+    )
 
 
 @pytest.mark.parametrize("kind", ["prep", "dkdv", "dq"])
@@ -28,15 +62,7 @@ def test_priority_falls_strictly_with_tile(kind: str) -> None:
     groups = defaultdict(dict)
     for row in instances_for(f"sdpa_bwd_{kind}", "gfx11-generic"):
         knobs = row.knobs
-        key = (
-            row.dtype,
-            knobs["causal"],
-            knobs["has_bias"],
-            knobs["has_dropout"],
-            knobs.get("bias_f32"),
-            knobs.get("u2"),
-            knobs.get("store_db"),
-        )
+        key = _group_key(kind, row)
         tile = knobs["head_dim"]
         assert tile not in groups[key], f"duplicate tile {tile} in {key}"
         groups[key][tile] = row.priority
@@ -189,6 +215,9 @@ def test_gfx12_priorities_are_strictly_unique_per_class(kind: str) -> None:
             k.get("bias_f32"),
             k.get("u2"),
             k.get("store_db"),
+            k.get("split_q"),
+            k.get("split_kv"),
+            k.get("sink"),
             k["head_dim_v"] == k["head_dim"],
         )
         slot = (k["head_dim"], k["padded"], k["floor"])
@@ -196,3 +225,139 @@ def test_gfx12_priorities_are_strictly_unique_per_class(kind: str) -> None:
         assert row.priority not in groups[key].values(), (key, slot, row.priority)
         groups[key][slot] = row.priority
     assert groups
+
+
+def _with_block(kind: str, row: tuple, block: int) -> tuple:
+    """@p row (a table row of @p kind) with its query-tile knob pinned to @p block."""
+    names = _instances.SDPA_BWD_GFX11_KNOBS[kind]
+    head, perf = row[:9], list(row[9:])
+    perf += [_instances.SDPA_BWD_OPTIONAL_KNOBS[n] for n in names[len(perf) :]]
+    perf[names.index(SMALL_KNOB[kind])] = block
+    return (*head, *perf)
+
+
+@pytest.mark.parametrize("kind", ["dkdv", "dq"])
+def test_small_sq_row_outranks_every_tile16_row_of_its_cell(kind: str) -> None:
+    """Each existing 16-bit tile-16 row, pinned to the small tile, is the existing priority plus the boost and above its whole cell."""
+    table = _instances.SDPA_BWD_GFX11_TABLES[kind]
+    existing = [i for i in instances_for(f"sdpa_bwd_{kind}", TARGET)]
+    small = 0
+    for row in table:
+        dtype, tile, cls = row[0], row[1], row[2]
+        base = _row_instance(kind, row)
+        if (
+            tile != 16
+            or dtype == "fp32"
+            or _is_small_sq(kind, base)
+            or base.knobs.get("split_q") == 1
+            or base.knobs.get("split_kv") == 1
+        ):
+            continue
+        new = _row_instance(kind, _with_block(kind, row, BLOCK))
+        assert _is_small_sq(kind, new) and not _is_small_sq(kind, base)
+        assert new.priority == base.priority + BOOST, (kind, row)
+        cell = [
+            i
+            for i in existing
+            if i.knobs["head_dim"] == 16
+            and (
+                i.dtype,
+                i.knobs["causal"],
+                i.knobs["has_bias"],
+                i.knobs["has_dropout"],
+            )
+            == (dtype, int(cls == "causal"), int(cls == "bias"), row[4])
+            and not _is_small_sq(kind, i)
+            and i.knobs.get("split_q") != 1
+            and i.knobs.get("split_kv") != 1
+        ]
+        assert cell
+        assert new.priority > max(i.priority for i in cell), (kind, row)
+        small += 1
+    assert small
+
+
+def _row_instance(kind: str, row: tuple):
+    return _instances._sdpa_bwd_rdna_row(kind, TARGET, row)
+
+
+def test_small_sq_boost_preserves_store_db_twin_order_and_other_priorities() -> None:
+    """A bias dQ twin that stores no dB still outranks its dB-storing twin, small tile or not; the boost clears the formula's span at tile 16."""
+    names = _instances.SDPA_BWD_GFX11_KNOBS["dq"]
+    twins = {}
+    for store_db in (0, 1):
+        perf = [-1] * len(names)
+        perf[names.index("store_db")] = store_db
+        perf[names.index("bias_stage")] = "auto"
+        perf[names.index("block_m")] = BLOCK
+        row = ("f16", 16, "bias", "bk", 0, 1, "g1", 0, 1, *perf)
+        twins[store_db] = _row_instance("dq", row)
+    assert twins[0].priority == twins[1].priority + 1
+    formula_span = 1  # store_db adds 0 or 1 to the tile's priority
+    assert BOOST > formula_span
+    for arch in ("gfx942", "gfx90a"):
+        for kind in ("dkdv", "dq"):
+            by_cell: dict[tuple, list[int]] = {}
+            for row in instances_for(f"sdpa_bwd_{kind}", arch):
+                k = row.knobs
+                split_boost = (
+                    4096 if (k.get("split_q") == 1 or k.get("split_kv") == 1) else 0
+                )
+                bias_no_db = (
+                    4
+                    if kind == "dq"
+                    and k.get("has_bias") == 1
+                    and k.get("store_db") == 0
+                    else 0
+                )
+                default_sched = (
+                    2
+                    if kind == "dkdv" and k.get("schedule", "auto") in ("auto", None)
+                    else 0
+                )
+                cdna9_d256_small_sq_boost = (
+                    1
+                    if kind == "dq"
+                    and k.get("head_dim") == 256
+                    and k.get("padded") == 0
+                    and k.get("num_waves") == 4
+                    and k.get("block_n") == 32
+                    else 0
+                )
+                gfx90a_d256_bm32_boost = (
+                    1
+                    if arch == "gfx90a"
+                    and kind == "dq"
+                    and row.dtype == "fp32"
+                    and k.get("head_dim") == 256
+                    and k.get("block_m") == 32
+                    else 0
+                )
+                assert (
+                    row.priority
+                    == _instances.PRIORITY_SPECIALIZED
+                    + 1
+                    + ((512 - k["head_dim"]) // 16) * 8
+                    + bias_no_db
+                    + default_sched
+                    + cdna9_d256_small_sq_boost
+                    + gfx90a_d256_bm32_boost
+                    + split_boost
+                )
+                cell = (
+                    row.dtype,
+                    k["head_dim"],
+                    k.get("padded", 0),
+                    k["causal"],
+                    k["has_bias"],
+                    k["has_dropout"],
+                    k.get("bias_f32", -1),
+                    k.get("u2", "auto"),
+                    k.get("split_q", -1),
+                    k.get("split_kv", -1),
+                )
+                by_cell.setdefault(cell, []).append(row.priority)
+            ties = {
+                c: p for c, p in by_cell.items() if len(p) > 1 and len(set(p)) < len(p)
+            }
+            assert not ties, f"{arch} {kind} same-cell ties: {ties}"

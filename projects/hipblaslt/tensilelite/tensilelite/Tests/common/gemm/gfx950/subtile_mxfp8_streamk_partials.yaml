@@ -1,0 +1,86 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Stream-K partials of MXFP8 subtile kernels whose D accumulators do not all fit
+# the accumulator registers (gfx950).
+#
+# A wave of these kernels holds 80 MFMA tiles (MIWaveTile 8x10 / 10x8 on 2x2
+# waves), 16 of them in the vgprs.  When Stream-K splits a tile's K range over
+# several workgroups, each workgroup but the last writes its accumulators to the
+# workspace through staging vgprs.  The staging registers have to be the ones the
+# store checked out; a window shifted by the post-loop ValuC base lands on the
+# accumulators kept in the vgprs and the tile comes out wrong.
+#
+# Both forms of the block run: the static grid emits it behind the post-loop
+# code, the hybrid assignment emits it in place.
+#
+# Problem sizes: one and two macrotiles with a deep K, so that the K range of a
+# tile is split and partials are written, and one size with many macrotiles as
+# the unsplit control.  K stays at or below 2304: TrigSin data with a float32
+# destination fails from cancellation at deeper K on any kernel.
+#
+# A, B: TrigSin.  The destination is float32: the client's bf16 tolerance lets a
+# 20% error pass.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 3
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  MaxWorkspaceSize: 13421772800
+  DataInitTypeA: 12
+  DataInitTypeB: 12
+  DataInitTypeC: 3
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 2
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  MXScaleFormat: 1
+  BoundsCheck: 0
+  KeepBuildTmp: True
+  RotatingBufferSize: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 8, 10, 2, 2]  # MT256x320  80 tiles per wave
+          - [16, 16, 128, 1, 1, 10, 8, 2, 2]  # MT320x256
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [0]
+        - DepthU: [128]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: [StreamK]
+        - WorkAssignment: [StaticGrid, Hybrid]   # deferred block and block emitted in place
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [320, 320, 1, 2048]    # one macrotile, K split over many workgroups
+          - Exact: [640, 640, 1, 2304]    # a few macrotiles, split
+          - Exact: [300, 290, 1, 2048]    # partial macrotile, split
+          - Exact: [5120, 5120, 1, 256]   # more macrotiles than workgroups can split: no partials

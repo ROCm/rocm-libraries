@@ -32,7 +32,7 @@ from geko.paths import resolve_hipblaslt_path
 from geko.pipeline import run_bench, run_configure, run_optimize, run_search
 from geko.schemas import GemmConfig, GemmType
 from geko.search import SEARCH_PROFILES
-from geko.utils import parse_devices
+from geko.utils import ensure_tensile_importable, parse_devices
 
 # Sample tuning YAML path shown when --list input is missing or invalid.
 _SAMPLE_GEMM_LIST_YAML = Path(__file__).resolve().parent / "config_generator" / "config.yaml"
@@ -394,6 +394,7 @@ def dispatch(args: CliArgs, anchor: str | None = None) -> int:
     hipblaslt_path = resolve_hipblaslt_path(
         explicit=args.hipblaslt, anchor=anchor, require_built=True
     )
+    ensure_tensile_importable(hipblaslt_path)
 
     run_root = Path(args.workdir) if args.workdir is not None else _alloc_run_root()
     run_root.mkdir(parents=True, exist_ok=True)

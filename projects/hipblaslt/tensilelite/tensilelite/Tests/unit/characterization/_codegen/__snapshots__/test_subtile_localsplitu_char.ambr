@@ -1,0 +1,49 @@
+# serializer version: 1
+# name: test_subtile_localsplitu_golden[0]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArg0okkT3ohHMHYifu6r0JWqF6ZU5Jg6x07e6du5-A4Rc0=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgOeZdhnYjITKVBPtTDv74-SA_TmHA8JapRV8H-0VSBlU=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgSzNMhhLr8bdK9e-R-gvPrrju2S1iDByhqMr-TtT35kU=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgUESREvW8F8W7LfciEYYcUSqFowOQDXrUIaE9JVvIBxw=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgbb6ri6H1slF2RdDK26lHjWE6WBB3YXcCMzrOS_DtZlQ=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgjp9mbP17K-aoOBHJKBXUYJsX-1n4Ye1kVmUXJblpd4s=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgsKDE-s3wAN3MgQuVidFP-fohJtgr26gZJhLLZw3n7Do=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8SS_MXAE8B32_MXBE8B32_BH_UserArgujoEjLQVIal5whmRIGZGw3wtH1g-OoF1Di40FvOqHZs=',
+      'err': 0,
+    }),
+  ])
+# ---
+# name: test_subtile_localsplitu_golden[1]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgJr_BX0P3NQbv00Wgn3R57WDUaBVFOAGRc42APajO9yg=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgy9t3Bp2avgjGUjQSEZLhHWUBzUqgxKKxUMwNGpGJ0TA=',
+      'err': 0,
+    }),
+  ])
+# ---

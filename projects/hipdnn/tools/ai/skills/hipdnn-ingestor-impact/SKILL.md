@@ -1,6 +1,6 @@
 ---
 name: hipdnn-ingestor-impact
-description: "Check whether a rocm-libraries change (PR, branch, commit range or uncommitted work) breaks the hipDNN kernel ingestor at run time while the default build stays green: kernel argument lists (ABI) out of step with their C++ and test copies, also against the target branch's tip, dispatch and launch-surface edits, descriptor and generic-target changes, removed Python symbols still read, which shipped rocKE variants' emitted code changed, support predicates that accept specs their builders reject, and C++ restatements whose values or refusals differ from Python's. Reads git objects; the optional emitter runs rocKE on the CPU. Ends in a Runtime impact: BREAKS | NEEDS-DEVICE | NONE | N/A line. For a full multi-agent review, use hipdnn-deep-review, whose IMPACT lane runs the same scripts."
+description: "Check whether a rocm-libraries change (PR, branch, commit range or uncommitted work) breaks the hipDNN kernel ingestor at run time while the default build stays green: kernel argument lists (ABI) out of step with their C++ and test copies, also against the target branch's tip, dispatch and launch-surface edits, descriptor and generic-target changes, shipped heuristic models whose selector revision a descriptor, pack or pointer change may have moved, removed Python symbols still read, which shipped rocKE variants' emitted code changed, support predicates that accept specs their builders reject, and C++ restatements whose values or refusals differ from Python's. Reads git objects; the optional emitter runs rocKE on the CPU. Ends in a Runtime impact: BREAKS | NEEDS-DEVICE | NONE | N/A line. For a full multi-agent review, use hipdnn-deep-review, whose IMPACT lane runs the same scripts."
 argument-hint: "[<PR number> | branch:<name> | <base>..<head> | commit:<sha> | worktree] [emit]"
 allowed-tools: Bash, Read, Grep, Glob
 ---
@@ -96,6 +96,9 @@ Analysed: <BASE>..<HEAD>  target tip: <TIP or none>  emitter: <flavor, or not ru
 
 Device runs that would settle the changed rows
 - <ctest entry> on <arch> with the ingestor, rocKE and SDPA flags ON
+
+Host census for the `heuristic` rows (no GPU; reference.md *Shipped heuristics*)
+- `ctest -R '^hip-kernel-provider-hkp-census-<arch>-' --no-tests=error` for <arch>: <run green, covered by PR CI, or not run>
 
 Predicate tables: <the section's count line, or "emitter not run">
 | Builder | Check | Field | Values | State (new, first shipped, at base) | Judgment |

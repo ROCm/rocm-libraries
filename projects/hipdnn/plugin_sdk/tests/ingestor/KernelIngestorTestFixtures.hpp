@@ -253,12 +253,18 @@ inline DeviceProperties testDeviceProperties()
     DeviceProperties properties;
     properties.gcnArchName = "gfx000";
     properties.warpSize = 64;
-    // Non-zero memory facts, so corpus rows carry meaningful `device.*` columns.
+    // Non-zero memory, compute, cache and partition facts, so corpus rows carry meaningful
+    // `device.*` columns.
     properties.multiProcessorCount = 304;
     properties.totalGlobalMem = 192ULL * 1024 * 1024 * 1024;
     properties.memoryBusWidth = 8192;
     properties.memoryClockRate = 2600000;
     properties.sharedMemPerBlock = size_t{64} * 1024;
+    properties.clockRate = 2100000;
+    properties.l2CacheSize = 4 * 1024 * 1024;
+    properties.regsPerBlock = 65536;
+    properties.xcdCount = 8;
+    properties.physicalMultiProcessorCount = 304;
     return properties;
 }
 
@@ -1424,7 +1430,9 @@ public:
                                   BenchmarkPlan<StubHandle>::Timer timer = {},
                                   const std::map<size_t, std::set<std::string>>& launchesBySlot
                                   = {},
-                                  EngineIdentity identity = {})
+                                  EngineIdentity identity = {},
+                                  std::vector<int32_t> behaviorNotes = {},
+                                  bool retainGraphForSlotSerialization = false)
     {
         graphMatchConfig() = GraphMatchConfig{};
         GraphMatchRegistry::registerSymbol(GRAPH_MATCH, &slottedGraphMatch);
@@ -1433,7 +1441,8 @@ public:
         engine.name = "test:slotted";
         engine.graphMatchNativeSymbol = GRAPH_MATCH;
         engine.sharedWorkspaceToken = SHARED_TOKEN;
-
+        engine.behaviorNotes = std::move(behaviorNotes);
+        engine.retainGraphForSlotSerialization = retainGraphForSlotSerialization;
         std::vector<KernelSlotInput> inputs;
         std::vector<DispatchDescriptor> dispatches;
         const auto& names = slotNames();

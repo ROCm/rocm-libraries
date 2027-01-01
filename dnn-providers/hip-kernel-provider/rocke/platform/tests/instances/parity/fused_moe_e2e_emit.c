@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_batched_gemm.h"
 #include "rocke/instance_fused_moe_e2e.h"
 #include "rocke/instance_fused_moe_e2e_internal.h"
@@ -157,6 +158,7 @@ static rocke_kernel_def_t* build_stage_kernel(rocke_ir_builder_t* b,
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index 0..5>\n", argv[0]);

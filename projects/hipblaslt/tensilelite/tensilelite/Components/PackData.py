@@ -27,7 +27,7 @@ from rocisa.enum import DataTypeEnum, SelectBit, UnusedBit, SaturateCastType, Hi
 from rocisa.instruction import VAdd3U32, VCvtF32toF16, VLShiftRightB32, \
                             VCmpUF32, VCndMaskB32, VCvtPkF32toFP8, VCvtPkF32toBF8, \
                             VCmpClassF32, VOrB32, VPackF16toB32, \
-                            VAndOrB32, VBfeU32, VLShiftLeftB16, SNop, VMed3F32, \
+                            VAndOrB32, VBfeU32, VLShiftLeftB16, SNopSdwaWait, VMed3F32, \
                             VCvtPkF32toBF16, VCvtPkF32toF16, VAndB32, \
                             VMovB32, VLShiftLeftB32, VCvtScalePk8F32toFP8, VCvtScalePk8F32toBF8, \
                             VCvtSRF32toFP8, VCvtScaleSRPkF32toFP8, VPrngB32, MacroInstruction, \
@@ -82,12 +82,111 @@ class PackData_F16(PackData):
                             comment="Pack with neighbor"))
         return module
 
+class PackData_F16C(PackData):
+    kernel = {"ProblemType": {"ComputeDataType": DataType(DataTypeEnum.ComplexFloat),
+                              "DestDataType": DataType(DataTypeEnum.ComplexHalf)}}
+
+    def __call__(self, gwvw, destIdx, elementSumIdx, inputPrefix="", prefixOffset=0):
+        module = Module("PackData F16C")
+        for vi in range(gwvw):
+            # The indices here are logical complex values. Each source uses
+            # two physical f32 VGPRs; each packed output uses one dword.
+            srcReal = formatting(2 * (elementSumIdx + vi), inputPrefix, prefixOffset)
+            srcImag = formatting(2 * (elementSumIdx + vi) + 1, inputPrefix, prefixOffset)
+            module.add(VCvtPkF32toF16(dst=vgpr(2 * destIdx + vi),
+                                      src0=vgpr(srcReal), src1=vgpr(srcImag),
+                                      comment="pack complex fp16 real low, imag high"))
+        return module
+
+
+class PackData_BF16C(PackData):
+    kernel = {"ProblemType": {"ComputeDataType": DataType(DataTypeEnum.ComplexFloat),
+                              "DestDataType": DataType(DataTypeEnum.ComplexBFloat16)}}
+
+    def __call__(self, gwvw, destIdx, elementSumIdx, inputPrefix="", prefixOffset=0):
+        module = Module("PackData BF16C")
+        for vi in range(gwvw):
+            srcReal = formatting(2 * (elementSumIdx + vi), inputPrefix, prefixOffset)
+            srcImag = formatting(2 * (elementSumIdx + vi) + 1, inputPrefix, prefixOffset)
+            module.add(VCvtPkF32toBF16(dst=vgpr(2 * destIdx + vi),
+                                       src0=vgpr(srcReal), src1=vgpr(srcImag),
+                                       comment="pack complex bf16 real low, imag high"))
+        return module
+
+
 class PackData_BF16(PackData):
     kernel = {"ProblemType": {"ComputeDataType": DataType(DataTypeEnum.Float), "DestDataType": DataType(DataTypeEnum.BFloat16)}}
+
+    # Elements (registers) the interleaved conversion handles at once: one temporary each.
+    INTERLEAVE_WIDTH = 4
+
+    @staticmethod
+    def interleaveOn(kernel, archCaps, asmCaps):
+        """Whether a kernel may convert its bf16 elements interleaved. The registers it takes
+        (INTERLEAVE_WIDTH - 1 more temporaries and a second lane mask) are borrowed by the store
+        while it emits a conversion, where the pools have them free. Only RDNA (gfx10, gfx11,
+        gfx120x: the targets with vgpr banks and no f32 -> bf16 conversion instruction), which
+        round with vector ALU instructions; not the subtile or the compact loop store, which
+        convert on their own paths."""
+        problemType = kernel["ProblemType"]
+        return bool(archCaps["VgprBank"]
+                    and not asmCaps["HasBF16CVT"]
+                    and problemType["DestDataType"].isBFloat16() and problemType["HighPrecisionAccumulate"]
+                    and not kernel.get("UseSubtileImpl") and not kernel["CompactLoopStore"])
+
+    @staticmethod
+    def canInterleave(bf16CVTVgprStruct):
+        """True when the target converts f32 -> bf16 with vector ALU instructions and the store has
+        a temporary per element and a second lane mask (vgprBf16TempExtra / sgprBf16Mask2)."""
+        return (getattr(bf16CVTVgprStruct, "vgprBf16TempExtra", -1) >= 0
+                and getattr(bf16CVTVgprStruct, "sgprBf16Mask2", -1) >= 0
+                and not rocIsa.getInstance().getAsmCaps()["HasBF16CVT"])
+
+    def interleaved(self, gwvw, destIdxs, elementSumIdxs, bf16CVTVgprStruct, tmpS01, laneSGPRC, inputPrefix="", prefixOffset=0):
+        """Converts the elements of one or more stores of gwvw elements each (at most
+        INTERLEAVE_WIDTH elements in all) operation by operation instead of element by element.
+        The stores keep their own destination: destIdxs[i] for the elements at elementSumIdxs[i]."""
+        assert len(destIdxs) == len(elementSumIdxs) and gwvw * len(destIdxs) <= self.INTERLEAVE_WIDTH
+        assert gwvw == 1 or gwvw % 2 == 0
+        module = Module("PackData BF16 interleaved")
+        temps = [bf16CVTVgprStruct.vgprBf16Temp] + [bf16CVTVgprStruct.vgprBf16TempExtra + i for i in range(self.INTERLEAVE_WIDTH - 1)]
+        masks = [tmpS01, bf16CVTVgprStruct.sgprBf16Mask2]
+        src   = [formatting(e + vi, inputPrefix, prefixOffset) for e in elementSumIdxs for vi in range(gwvw)]
+        n     = len(src)
+        for i in range(n):
+            module.add(VBfeU32(dst=vgpr(temps[i]), src0=vgpr(src[i]), src1=16, src2=1, comment="Non-Nan case: store lsb of bf16" ))
+        for i in range(n):
+            module.add(VAdd3U32(dst=vgpr(temps[i]), src0=vgpr(src[i]), src1=vgpr(temps[i]), src2=vgpr(bf16CVTVgprStruct.vgprBf16Inc), comment="Non-Nan case: add lsb and the increment for rounding" ))
+        for i0 in range(0, n, 2):
+            pair = range(i0, min(i0 + 2, n))
+            for i in pair:
+                module.add(VCmpUF32(dst=sgpr(masks[i - i0],laneSGPRC), src0=vgpr(src[i]), src1=vgpr(src[i]), comment="check Nan"))
+            for i in pair:
+                module.add(VCndMaskB32(dst=vgpr(src[i]), src0=vgpr(temps[i]), src1=vgpr(bf16CVTVgprStruct.vgprFp32Nan), src2=sgpr(masks[i - i0],laneSGPRC)))
+        if gwvw == 1:
+            for i in range(n):
+                module.add(VLShiftRightB32(dst=vgpr(destIdxs[i]), shiftHex=16, src=vgpr(src[i]), comment="convert C to bf16"))
+            return module
+        for i in range(0, n, 2):
+            module.add(VLShiftRightB32(dst=vgpr(src[i]), shiftHex=16, src=vgpr(src[i]), comment="convert C to bf16"))
+        for i in range(0, n, 2):
+            module.add(VAndOrB32(dst=vgpr(destIdxs[i // gwvw] + (i % gwvw) // 2), src0=vgpr(src[i + 1]), src1=vgpr(bf16CVTVgprStruct.vgprBf16Mask), src2=vgpr(src[i]), comment="pack two bf16 to dword"))
+        return module
+
     def __call__(self, gwvw, destIdx, elementSumIdx, bf16CVTVgprStruct, tmpS01, laneSGPRC, tmpVgpr=None, inputPrefix="", prefixOffset=0):
         ti = rocIsa.getInstance()
 
         module = Module("PackData BF16")
+        # Without a conversion instruction every element is a chain of four dependent vector ALU
+        # instructions.  Given a temporary per element and a second lane mask (RDNA), the chains of the
+        # elements of one store are emitted interleaved, so no instruction waits for the one before
+        # it.  Same instructions on the same values as the sequential path below.
+        # A store of more elements than there are temporaries is converted INTERLEAVE_WIDTH elements at a time.
+        if gwvw > 1 and gwvw % 2 == 0 and tmpVgpr is None and self.canInterleave(bf16CVTVgprStruct):
+            for first in range(0, gwvw, self.INTERLEAVE_WIDTH):
+                module.add(self.interleaved(min(self.INTERLEAVE_WIDTH, gwvw - first), [destIdx + first // 2], [elementSumIdx + first],
+                                            bf16CVTVgprStruct, tmpS01, laneSGPRC, inputPrefix=inputPrefix, prefixOffset=prefixOffset))
+            return module
         if gwvw == 1:
             vgprBf16Temp = bf16CVTVgprStruct.vgprBf16Temp
             vgprBf16Inc = bf16CVTVgprStruct.vgprBf16Inc
@@ -329,6 +428,16 @@ class PackData_INT8(PackData):
         vgprI8Temp1 = i8CVTVgprStruct.vgprI8Temp1
 
         ti = rocIsa.getInstance()
+        # SDWAWait: the explicit "1 wait states" s_nop after the byte/word pack ops is a
+        # CDNA (gfx9) requirement where SDWA write->read is not hardware-interlocked.
+        # Sunk into the arch-neutral composite SNopSdwaWait (payload-free pseudo, mirror
+        # of SNopTransOpWait): it is emitted unconditionally and its setupInstructions()
+        # decides from the bare SDWAWait cap (develop's original condition -- true on
+        # gfx942/gfx950 AND gfx1250), so every arch whose cap is set expands to [s_nop].
+        # gfx1250 also has NoSDWA (plain v_or/v_lshl path, so the s_nop guards a hazard
+        # that no longer exists there), but we keep it to stay byte-identical with
+        # develop rather than second-guessing its output. No writer `if archCaps` branch
+        # and no version literal.
         module = Module("PackData int8")
         gwvw4 = (gwvw // 4) * 4
         for vi in range(0, gwvw4):
@@ -353,8 +462,7 @@ class PackData_INT8(PackData):
                                       src1=vgpr(formatting(sumIdxV-2, inputPrefix, prefixOffset)), \
                                       sdwa=SDWAModifiers(dst_sel=SelectBit.DWORD, dst_unused=UnusedBit.UNUSED_PAD, \
                                                          src0_sel=SelectBit.BYTE_0, src1_sel=SelectBit.DWORD)))
-                if ti.getArchCaps()["SDWAWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                module.add(SNopSdwaWait(comment="1 wait states"))
                 if ti.getArchCaps()["NoSDWA"]:
                     module.add(VMovB32(vgpr(vgprI8Mask0), "0xFF", comment="bits 7:0")) # src0_sel=SelectBit.BYTE_0
                     module.add(VAndB32(dst=vgpr(vgprI8Temp0), src0=vgpr(formatting(sumIdxV-1, inputPrefix, prefixOffset)), \
@@ -366,8 +474,7 @@ class PackData_INT8(PackData):
                                       src0=vgpr(formatting(sumIdxV-1, inputPrefix, prefixOffset)), src1=vgpr(formatVgpr), \
                                       sdwa=SDWAModifiers(dst_sel=SelectBit.WORD_1, dst_unused=UnusedBit.UNUSED_PAD, \
                                                          src0_sel=SelectBit.BYTE_0, src1_sel=SelectBit.DWORD)))
-                if ti.getArchCaps()["SDWAWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                module.add(SNopSdwaWait(comment="1 wait states"))
                 if ti.getArchCaps()["NoSDWA"]:
                     module.add(VMovB32(vgpr(vgprI8Mask0), "0xFFFF", comment="bits 15:0")) # src0_sel=SelectBit.WORD_0
                     module.add(VAndB32(dst=vgpr(vgprI8Temp0), src0=vgpr(formatting(sumIdxV-3, inputPrefix, prefixOffset)), \
@@ -379,8 +486,7 @@ class PackData_INT8(PackData):
                                       src1=vgpr(formatting(sumIdxV-2, inputPrefix, prefixOffset)), \
                                       sdwa=SDWAModifiers(dst_sel=SelectBit.DWORD, dst_unused=UnusedBit.UNUSED_PAD, \
                                                          src0_sel=SelectBit.WORD_0, src1_sel=SelectBit.DWORD)))
-                if ti.getArchCaps()["SDWAWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                module.add(SNopSdwaWait(comment="1 wait states"))
         # Left
         for vi in range(gwvw4, gwvw):
             sumIdxV = elementSumIdx + vi
@@ -403,8 +509,7 @@ class PackData_INT8(PackData):
                                       src1=vgpr(formatVgpr), \
                                       sdwa=SDWAModifiers(dst_sel=SelectBit.DWORD, dst_unused=UnusedBit.UNUSED_PAD, \
                                                          src0_sel=SelectBit.BYTE_0, src1_sel=SelectBit.DWORD)))
-                if ti.getArchCaps()["SDWAWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                module.add(SNopSdwaWait(comment="1 wait states"))
             elif vi + 1 >= gwvw:
                 module.add(VSaturateCastInt(vgpr(formatVgpr), vgprI8Temp0, tmpS01, -128, 127, type=SaturateTypeInt8, initGpr=True))
         return module

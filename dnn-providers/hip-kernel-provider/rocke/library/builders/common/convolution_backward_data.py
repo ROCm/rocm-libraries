@@ -58,6 +58,7 @@ from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
 from rocke.core.ir import KernelDef
+from rocke.helpers.spec import require_bool
 
 _INT32_MAX = (1 << 31) - 1
 #: Grid y and z (and every axis of the direct compute grids, as for forward).
@@ -631,8 +632,7 @@ def aot_dgrad_direct_fields_from_knobs(variant: str, knobs: dict, table: dict) -
             continue
         value = knobs[key]
         if field_name in _BOOL_KNOBS:
-            if type(value) is not bool:
-                raise ValueError(f"knob {key} must be a bool, got {value!r}")
+            require_bool(key, value, what="aot_dgrad_direct_fields_from_knobs")
             value = int(value)
         elif field_name in _STRING_KNOBS:
             if type(value) is not str or not value:

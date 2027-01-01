@@ -306,6 +306,7 @@ def _variant_params():
     ]
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case,variant", _variant_params())
 def test_dense_variants_agree(case, variant):
     _vid, fields, runtime, request = variant
@@ -413,6 +414,7 @@ def _ring_params():
     return out
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case,variant", _ring_params())
 def test_dense_ring_matches_the_general_twin(case, variant):
     _vid, body, fields, runtime, _archs = variant
@@ -562,6 +564,7 @@ def _split_params():
     return out
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case,variant", _split_params())
 def test_dense_split_matches_the_general_split_twin(case, variant):
     _vid, body, fields, runtime, dq_knobs, _archs = variant
@@ -610,6 +613,7 @@ def test_dense_split_matches_the_general_split_twin(case, variant):
         assert np.array_equal(run.dq, again.dq)
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize(
     "case_id",
     (
@@ -671,6 +675,7 @@ def test_dense_split_dead_row_select_is_load_bearing(case_id):
     )
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize(
     "case_id",
     (

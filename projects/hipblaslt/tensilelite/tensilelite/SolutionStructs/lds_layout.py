@@ -13,7 +13,7 @@ def format_lds_layout(state, kernel_name):
     contents of LDS at runtime; reductions and the epilogue can reuse the memory.
     """
     offsets = {}
-    if state.get("LDSSegmentInterleave") == 1:
+    if state.get("LDSSegmentInterleave") in (1, 2):
         offsets = state.get("LDSSegInterleaveOffsets") or {}
     paired = offsets.get("pairedBuffers", False)
     single_buffer = state.get("1LDSBuffer") == 1 or not state.get("PrefetchGlobalRead")

@@ -102,6 +102,7 @@ def library_record(derived):
         "debugKernel": solution.debugKernel,
         "libraryLogicIndex": solution.libraryLogicIndex,
         "index": index,
+        "solutionUid": solution.solutionUid,
         "ideals": {int(key): float(value) for key, value in solution.ideals.items()},
         "linearModel": _linear_model(solution.linearModel),
     }
@@ -297,6 +298,7 @@ def test_fixtures_cover_the_predicate_families():
         "BatchSizeEqual",
         "CDStridesEqual",
         "GemmA2AShape",
+        "GemmRSShape",
         "A2AGemmShape",
     ):
         assert any(kind in kinds for kinds in types.values()), f"no {kind} predicate"
@@ -387,6 +389,7 @@ def test_fixtures_cover_the_predicate_families():
         assert len({mapping[key] for mapping in mappings}) > 1, f"sizeMapping {key} never varies"
     assert some(lambda s: problem(s).get("FusedA2A") == "GemmA2A"), "no GemmA2A"
     assert some(lambda s: problem(s).get("FusedA2A") == "A2AGemm"), "no A2AGemm"
+    assert some(lambda s: problem(s).get("FusedA2A") == "GemmRS"), "no GemmRS"
     bounds = [item["type"] for item in payloads["gfx950-plain-a2a-gemm-bounds"]["problem"]["value"]]
     assert bounds.index("SizeEqual") < bounds.index("A2AGemmShape"), bounds
 
@@ -398,6 +401,53 @@ def test_record_holds_every_solution_state_key():
     # The predicate trees are compared through <name>.predicates.yaml.
     trees = {"problemPredicate", "taskPredicate", "hardwarePredicate"}
     assert {renamed.get(key, key) for key in Solution.StateKeys} == set(record) | trees
+
+
+@pytest.mark.parametrize(
+    "stored, uid",
+    [
+        ("0uR2wCMAxx2r", 366142972527246757),
+        ("0UR2wCMAxx2r", 366142972527246757),
+        ("0uLygHa16AHYF", (1 << 64) - 1),
+    ],
+)
+def test_state_holds_the_stored_solution_uid(stored: str, uid: int) -> None:
+    """The library metadata carries the UID the logic YAML stores, not a new one.
+
+    Args:
+        stored: The SolutionUID text of the state.
+        uid: The value it decodes to.
+    """
+    derived = derived_state("gfx950-plain")
+    derived["SolutionUID"] = stored
+    record = _built(derived)
+    assert state(record)["solutionUid"] == uid
+    assert record.solutionUidStored is True
+    assert "solutionUidStored" not in state(record)
+
+
+def test_state_draws_a_solution_uid_when_none_is_stored() -> None:
+    """A state without a SolutionUID gets a new, non-zero one, marked as drawn."""
+    derived = derived_state("gfx950-plain")
+    del derived["SolutionUID"]
+    record = _built(derived)
+    assert state(record)["solutionUid"] != 0
+    assert record.solutionUidStored is False
+    assert "solutionUidStored" not in state(record)
+
+
+@pytest.mark.parametrize("stored", ["0uR2w-CMAxx2r", "0uLygHa16AHYG", 5])
+def test_bad_solution_uid_names_the_logic_file(stored: object) -> None:
+    """A SolutionUID the codec rejects fails with the logic file in the message.
+
+    Args:
+        stored: A SolutionUID value decode_solution_uid rejects.
+    """
+    derived = derived_state("gfx950-plain")
+    derived["SolutionUID"] = stored
+    with contextlib.redirect_stdout(io.StringIO()):
+        with pytest.raises(ValueError, match=r"^logic/x\.yaml: bad SolutionUID: "):
+            Solution.RecordFromOriginalState(derived, "logic/x.yaml")
 
 
 @pytest.mark.parametrize(

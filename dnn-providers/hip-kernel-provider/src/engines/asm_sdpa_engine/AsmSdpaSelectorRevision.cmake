@@ -28,11 +28,11 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/HkpSourceDigest.cmake")
 #      (uhd-validate).
 #   3. Apply the model's packet, which writes asm_sdpa_engine_tflops.uhd.json and .bin
 #      under descriptors/predict_engine/<arch>/.
-# A change that provably leaves every kernel choice alone (a file moved, or an input added
-# that is byte-identical at the commit the models were trained at) may instead relabel
-# both models' trained_against.selector_revision, with that proof in the commit message.
-# The selector dumps of the two commits (HkpSelectorManifest.cmake) name the inputs that
-# changed.
+# A change that provably leaves every kernel choice alone may instead re-stamp both models:
+# `python -m uhd_gen restamp` (uhd_gen README, "Re-stamping an L1 model") compares the
+# selector dumps of the two commits (written by hkp_source_digest's MANIFEST), refuses a
+# changed code object, CSV or codegen.py, and needs the engine's L1 corpora at both
+# revisions to agree for any other input. When it refuses, it says what to do instead.
 #
 # CONFIGURE_DEPENDS makes every input a configure dependency so an edit or a new kernel
 # reconfigures. Test fixture trees omit it: they are rewritten on each configure.

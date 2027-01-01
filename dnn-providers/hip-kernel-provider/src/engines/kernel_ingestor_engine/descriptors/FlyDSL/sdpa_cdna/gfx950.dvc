@@ -1,7 +1,7 @@
 outs:
-- md5: ab01b17955340e18ba1781ec567c921a.dir
-  size: 7012328
-  nfiles: 250
+- md5: 0e05b5e03a2ce0f247cf2dabdb8dbc5f.dir
+  size: 10219747
+  nfiles: 338
   hash: md5
   path: gfx950
   remote: ingestor

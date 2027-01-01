@@ -616,7 +616,8 @@ public:
             auto& executor = type == ReferenceExecutorType::GPU ? _gpu : _cpu;
             if(executor == nullptr)
             {
-                executor = ReferenceGraphExecutorFactory::create(type);
+                executor = ReferenceGraphExecutorFactory::create(
+                    type, TestConfig::get().getReferenceComputePolicy());
             }
             return *executor;
         }

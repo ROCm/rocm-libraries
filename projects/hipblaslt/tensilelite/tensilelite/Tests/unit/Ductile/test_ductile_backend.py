@@ -54,40 +54,6 @@ class _FakeSearchSpace:
         pass
 
 
-class _FakeKernelWriter:
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def _initKernel(self, *args, **kwargs):
-        pass
-
-
-def _tdm_state(fuse, waves, hintA, hintB):
-    return {
-        "TDMFuse": fuse, "TDMInst": 3, "TDMSplit": False, "UseSubtileImpl": False,
-        "enableTDMA": True, "enableTDMB": True, "NumWaves": waves,
-        "ProblemType": {"MXBlockA": 32, "MXBlockB": 32},
-        "TemporalHintA": hintA, "TemporalHintB": hintB,
-    }
-
-
-@pytest.mark.parametrize("fuse, waves, hintA, hintB, valid", [
-    (0, 4, 0, 1, False),
-    (0, 4, 1, 0, False),
-    (0, 4, 1, 1, True),
-    (0, 1, 0, 1, True),
-    (1, 4, 0, 1, True),
-    (3, 4, 1, 0, True),
-])
-def test_validate_solution_drops_a_renamed_equal_hint_kernel(monkeypatch, fuse, waves, hintA, hintB, valid):
-    """A disagreeing TemporalHintA/B pair on a load A and B share only renames the
-    TemporalHintA=TemporalHintB=0 kernel, so the GA treats it as invalid and redraws."""
-    state = _tdm_state(fuse, waves, hintA, hintB)
-    monkeypatch.setattr(ductile_backend_mod, "_generate_single_solution_with_groups", lambda *a, **k: state)
-    monkeypatch.setattr(ductile_backend_mod, "KernelWriterAssembly", _FakeKernelWriter)
-    assert ductile_backend_mod._validate_solution(None, {}, None, None, {}, {}) is valid
-
-
 def _base_ductile_merged_config():
     return {
         "max_iters": 4,
@@ -756,6 +722,32 @@ def test_validate_solution_returns_false_when_kernel_init_fails(monkeypatch):
             raise RuntimeError("bad")
 
     monkeypatch.setattr(ductile_backend_mod, "KernelWriterAssembly", _FailKW)
+
+    ok = ductile_backend_mod._validate_solution(
+        problemType=types.SimpleNamespace(state={}),
+        constantParams={},
+        assembler=object(),
+        debugConfig=types.SimpleNamespace(),
+        isaInfoMap={"gfx942": {}},
+        perm={"DepthU": 64},
+        get_kernel_src=False,
+    )
+
+    assert ok is False
+
+
+def test_validate_solution_returns_false_when_tensilelite_refuses_the_candidate(monkeypatch):
+    monkeypatch.setattr(
+        ductile_backend_mod,
+        "_generate_single_solution_with_groups",
+        lambda *_a, **_kw: None,
+    )
+
+    class _UnusedKW:
+        def __init__(self, *_a, **_kw):
+            raise AssertionError("a refused candidate must not reach the kernel writer")
+
+    monkeypatch.setattr(ductile_backend_mod, "KernelWriterAssembly", _UnusedKW)
 
     ok = ductile_backend_mod._validate_solution(
         problemType=types.SimpleNamespace(state={}),

@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from rocke.helpers.spec import require_bool
 from rocke.numeric.sdpa_reference import resolve_hipdnn_band
 
 from .common import SdpaBias, SdpaDropout, SdpaFp8, SdpaPaged, SdpaRequest, SdpaTensor
@@ -141,14 +142,12 @@ def _reject_unknown_keys(where: str, group: Mapping, allowed: frozenset[str]) ->
 def _flag(group: Mapping, key: str, where: str) -> bool:
     """A JSON boolean; null or absent is hipDNN's unset (false).
 
-    ``bool()`` would read ``"false"`` or ``1`` as a different, valid flag.
+    ``bool()`` would read ``"false"`` or ``1`` as a different, valid flag, so
+    anything else is refused (``require_bool``, naming ``where``).
     """
     value = group.get(key)
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise ValueError(f"{where} {key} must be a JSON boolean, got {value!r}")
-    return value
+    require_bool(key, value, what=f"hipDNN {where}", allow_none=True)
+    return bool(value)
 
 
 def _dtype(name: object) -> str | None:

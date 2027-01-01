@@ -9,6 +9,7 @@ strides, and the swizzled operands. The last tests parse the rocKE MX FP6 logic 
 """
 
 import copy
+import re
 from pathlib import Path
 
 import pytest
@@ -261,11 +262,20 @@ def test_custom_kernel_config_keeps_host_pre_swizzle_128x4(tmp_path):
     "name", [name for name, _ in _TILED_B_FILES] + [name for name, _ in _CANONICAL_B_FILES]
 )
 def test_logic_files_match_across_chips(name):
-    """The 0x75a0 file is the 0x75a3 file with only its device changed."""
+    """The 0x75a0 file is the 0x75a3 file with only its device and SolutionUIDs changed.
+
+    A SolutionUID is unique across the logic corpus, so each copy has its own.
+    """
     mi355 = require_logic_file(f"{_CHIP_DIRS['75a3']}/{name}").read_text()
     mi350 = require_logic_file(f"{_CHIP_DIRS['75a0']}/{name}").read_text()
     assert mi355.count("DeviceNames: [Device 75a3]") == 1
-    assert mi350 == mi355.replace("DeviceNames: [Device 75a3]", "DeviceNames: [Device 75a0]")
+    uid = re.compile(r"^( *SolutionUID: )(\S+)$", re.MULTILINE)
+    assert uid.sub(r"\1", mi350) == uid.sub(
+        r"\1", mi355.replace("DeviceNames: [Device 75a3]", "DeviceNames: [Device 75a0]")
+    )
+    uids355 = {match[1] for match in uid.findall(mi355)}
+    uids350 = {match[1] for match in uid.findall(mi350)}
+    assert uids355 and not uids355 & uids350
 
 
 @needs_logic_corpus

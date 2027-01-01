@@ -798,12 +798,12 @@ def test_train_needs_problem_identity_and_a_key(tmp_path, evaluator, caplog):
 
 def test_promote_installs_a_linear_data_uhd_the_runtime_would_load(tmp_path, evaluator):
     from uhd_gen.promote import PromoteError, _apply, build_plan
-    from uhd_gen.provenance import snapshot_provenance
     from uhd_gen.tests.test_promote import (
         KERNEL_SIGNATURE,
         NEW,
         _hash,
         _read,
+        _snapshot,
         _tree,
         _write,
     )
@@ -838,7 +838,7 @@ def test_promote_installs_a_linear_data_uhd_the_runtime_would_load(tmp_path, eva
             root / "model.bin",
             training_arches=["gfx942"],
         )
-        provenance = snapshot_provenance(tree, arch="gfx942")
+        provenance = _snapshot(tree, arch="gfx942")
         _write(
             root / "heuristic.uhd.json",
             {

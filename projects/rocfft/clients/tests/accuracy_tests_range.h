@@ -1,4 +1,4 @@
-// Copyright (C) 2024 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2024 - 2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -75,6 +75,12 @@ const static std::vector<size_t> radX_range_1D
 const static std::vector<size_t> mix_range_1D
     = {6,   10,  12,   15,   20,   30,   56,   120,  150,  225,  240,  300,   336,   486,
        600, 900, 1250, 1500, 1875, 2160, 2187, 2250, 2500, 3000, 4000, 12000, 24000, 72000};
+
+// large 1D lengths that are specific to single and double precision
+const static std::vector<size_t> mix_range_1D_sp_dp
+    = {10752, 11200, 12288, 18816, 19200, 20480, 21504, 21952, 22400, 23232,
+       24000, 24576, 28672, 33614, 36864, 37632, 38400, 40000, 40960, 43008,
+       43904, 46464, 48000, 49152, 57344, 65536, 73728, 80000};
 
 const static std::vector<size_t> prime_range_1D
     = {17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97};

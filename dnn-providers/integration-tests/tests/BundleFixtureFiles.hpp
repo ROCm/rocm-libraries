@@ -192,13 +192,16 @@ constexpr int64_t K_SDPA_SEQ_LEN_KV_UID = 8;
 /// which then give every ragged tensor its per-batch lengths. `indexType` is the data type
 /// of the offset and seq_len tensors. With `raggedStats` false, Stats is a dense tensor of
 /// the `stats` dims and strides and the graph has no Stats offset tensor. With `raggedKv`
-/// false, K and V are dense tensors of the `qkvo` dims and strides.
+/// false, K and V are dense tensors of the `qkvo` dims and strides. When `useCuSeqLen` is true,
+/// `seqLen` holds the B+1 cumulative lengths and is attached to `cu_seq_len_q_tensor_uid` and
+/// `cu_seq_len_kv_tensor_uid` instead of `seq_len_q_tensor_uid` / `seq_len_kv_tensor_uid`.
 inline nlohmann::json raggedSdpaGraph(const RaggedLayout& qkvo,
                                       const RaggedLayout& stats,
                                       const std::vector<int32_t>& seqLen = {},
                                       const std::string& indexType = "int32",
                                       bool raggedStats = true,
-                                      bool raggedKv = true)
+                                      bool raggedKv = true,
+                                      bool useCuSeqLen = false)
 {
     using nlohmann::json;
     const bool hasSeqLen = !seqLen.empty();
@@ -206,31 +209,29 @@ inline nlohmann::json raggedSdpaGraph(const RaggedLayout& qkvo,
     json inputs = {{"q_tensor_uid", K_SDPA_Q_UID},
                    {"k_tensor_uid", K_SDPA_K_UID},
                    {"v_tensor_uid", K_SDPA_V_UID}};
-    for(const char* key : {"attn_mask_tensor_uid",
-                           "scale_tensor_uid",
-                           "seq_len_q_tensor_uid",
-                           "seq_len_kv_tensor_uid",
-                           "seed_tensor_uid",
-                           "offset_tensor_uid",
-                           "dropout_mask_tensor_uid",
-                           "dropout_scale_tensor_uid",
-                           "page_table_k_tensor_uid",
-                           "page_table_v_tensor_uid",
-                           "block_mask_tensor_uid",
-                           "sink_token_tensor_uid",
-                           "descale_q_tensor_uid",
-                           "descale_k_tensor_uid",
-                           "descale_v_tensor_uid",
-                           "descale_s_tensor_uid",
-                           "scale_s_tensor_uid",
-                           "scale_o_tensor_uid"})
+    for(const char* key :
+        {"attn_mask_tensor_uid",     "scale_tensor_uid",        "seq_len_q_tensor_uid",
+         "seq_len_kv_tensor_uid",    "cu_seq_len_q_tensor_uid", "cu_seq_len_kv_tensor_uid",
+         "seed_tensor_uid",          "offset_tensor_uid",       "dropout_mask_tensor_uid",
+         "dropout_scale_tensor_uid", "page_table_k_tensor_uid", "page_table_v_tensor_uid",
+         "block_mask_tensor_uid",    "sink_token_tensor_uid",   "descale_q_tensor_uid",
+         "descale_k_tensor_uid",     "descale_v_tensor_uid",    "descale_s_tensor_uid",
+         "scale_s_tensor_uid",       "scale_o_tensor_uid"})
     {
         inputs[key] = nullptr;
     }
     if(hasSeqLen)
     {
-        inputs["seq_len_q_tensor_uid"] = K_SDPA_SEQ_LEN_Q_UID;
-        inputs["seq_len_kv_tensor_uid"] = K_SDPA_SEQ_LEN_KV_UID;
+        if(useCuSeqLen)
+        {
+            inputs["cu_seq_len_q_tensor_uid"] = K_SDPA_SEQ_LEN_Q_UID;
+            inputs["cu_seq_len_kv_tensor_uid"] = K_SDPA_SEQ_LEN_KV_UID;
+        }
+        else
+        {
+            inputs["seq_len_q_tensor_uid"] = K_SDPA_SEQ_LEN_Q_UID;
+            inputs["seq_len_kv_tensor_uid"] = K_SDPA_SEQ_LEN_KV_UID;
+        }
     }
 
     json outputs = {{"o_tensor_uid", K_SDPA_O_UID}, {"stats_tensor_uid", K_SDPA_STATS_UID}};
@@ -552,6 +553,7 @@ struct RaggedRecipeOptions
     std::string indexType = "int32";
     bool raggedStats = true;
     bool raggedKv = true;
+    bool useCuSeqLen = false;
     /// Index tensors that get no `values` fill spec.
     std::set<int64_t> withoutValues;
     /// Keys merged into the metadata object.
@@ -559,8 +561,8 @@ struct RaggedRecipeOptions
 };
 
 /// Writes the case as a recipe bundle under `parentDir/name` and loads it: no blobs, and
-/// format_version 2 metadata whose `inputs` give each offset and seq_len tensor its exact
-/// values.
+/// format_version 2 metadata whose `inputs` give each offset and seq_len (or cu_seq_len when
+/// `options.useCuSeqLen` is true) tensor its exact values.
 inline std::shared_ptr<IntegrationTestBundle>
     writeRaggedSdpaRecipeBundle(const std::filesystem::path& parentDir,
                                 const std::string& name,
@@ -569,10 +571,27 @@ inline std::shared_ptr<IntegrationTestBundle>
 {
     const auto dir = parentDir / name;
     std::filesystem::create_directories(dir);
-    std::ofstream(dir / (name + ".json"))
-        << raggedSdpaGraph(
-               c.qkvo, c.stats, c.seqLen, options.indexType, options.raggedStats, options.raggedKv)
-               .dump();
+    std::vector<int32_t> lengthValues = c.seqLen;
+    if(options.useCuSeqLen && !c.seqLen.empty())
+    {
+        lengthValues.clear();
+        lengthValues.reserve(c.seqLen.size() + 1);
+        int32_t sum = 0;
+        lengthValues.push_back(sum);
+        for(const int32_t len : c.seqLen)
+        {
+            sum += len;
+            lengthValues.push_back(sum);
+        }
+    }
+    std::ofstream(dir / (name + ".json")) << raggedSdpaGraph(c.qkvo,
+                                                             c.stats,
+                                                             lengthValues,
+                                                             options.indexType,
+                                                             options.raggedStats,
+                                                             options.raggedKv,
+                                                             options.useCuSeqLen)
+                                                 .dump();
 
     nlohmann::json inputs = nlohmann::json::object();
     const auto addValues = [&](int64_t uid, const std::vector<int32_t>& values) {
@@ -587,10 +606,10 @@ inline std::shared_ptr<IntegrationTestBundle>
     {
         addValues(K_SDPA_STATS_OFFSET_UID, c.stats.offsets);
     }
-    if(!c.seqLen.empty())
+    if(!lengthValues.empty())
     {
-        addValues(K_SDPA_SEQ_LEN_Q_UID, c.seqLen);
-        addValues(K_SDPA_SEQ_LEN_KV_UID, c.seqLen);
+        addValues(K_SDPA_SEQ_LEN_Q_UID, lengthValues);
+        addValues(K_SDPA_SEQ_LEN_KV_UID, lengthValues);
     }
     nlohmann::json metadata
         = {{"format_version", 2}, {"operation", "SdpaFwd"}, {"seed", 7}, {"inputs", inputs}};

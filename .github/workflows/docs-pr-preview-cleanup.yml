@@ -69,8 +69,10 @@ jobs:
           RTD_TOKEN: ${{ secrets.RTD_TOKEN }}
         run: |
           branch_name="${{ github.head_ref }}"
-          # Generate slug like 'user-me-my_test_branch' from 'user/me/my_test_branch'
+          # Generate slug like 'user-me-my_test_branch' from 'user/Me/My_Test_Branch'
+          # Read the Docs lowercases version slugs, so the slug must be lowercase too
           version_slug="${branch_name//\//-}"
+          version_slug="${version_slug,,}"
 
           response=$(curl \
             --connect-timeout 180 \

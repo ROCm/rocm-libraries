@@ -20,6 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+import pytest
 import rocisa
 from copy import deepcopy
 import pickle
@@ -27,15 +28,13 @@ import os
 import shutil
 
 isa = (9, 0, 10)
-rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
-global_isa = rocisa.rocIsa.getInstance()
-_search_path = os.pathsep.join([
-    os.path.join(rocm_path, "bin"),
-    os.path.join(rocm_path, "lib", "llvm", "bin"),
-])
-_assembler = shutil.which("amdclang++", path=_search_path) or "amdclang++"
-global_isa.init(isa, _assembler, False)
-global_isa.setKernel(isa, 64)
+
+
+@pytest.fixture(autouse=True)
+def _gfx90a_isa(use_isa):
+    # Select gfx90a per test; use_isa restores the previous target afterwards.
+    use_isa(isa, 64)
+
 
 def test_containers():
     # Test Container
@@ -179,5 +178,17 @@ def test_containers_copy():
     holder = rocisa.container.HolderContainer("v", 4, 2)
     copy_test("HolderContainer", holder)
 
-test_containers()
-test_containers_copy()
+if __name__ == "__main__":
+    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
+    global_isa = rocisa.rocIsa.getInstance()
+    _search_path = os.pathsep.join([
+        os.path.join(prefix, sub)
+        for prefix in rocm_path.split(os.pathsep)
+        if prefix
+        for sub in (os.path.join("lib", "llvm", "bin"), "bin")
+    ])
+    _assembler = shutil.which("amdclang++", path=_search_path) or "amdclang++"
+    global_isa.init(isa, _assembler, False)
+    global_isa.setKernel(isa, 64)
+    test_containers()
+    test_containers_copy()

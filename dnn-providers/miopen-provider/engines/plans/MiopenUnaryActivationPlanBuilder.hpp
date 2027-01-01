@@ -19,7 +19,8 @@ namespace miopen_plugin
 // None of buildPlan, getMaxWorkspaceSize, initializeExecutionSettings, or getCustomKnobs
 // differ per activation, so a single builder handles them all: applicability dispatches on
 // the node's pointwise mode in unary_activation_applicability::isSupported, and the plan
-// itself is differentiated by MiopenActivationDescriptor.
+// itself is differentiated by MiopenActivationDescriptor and, for ABS and IDENTITY, by a
+// {1, 1, 1, N} tensor view.
 class MiopenUnaryActivationPlanBuilder
     : public hipdnn_plugin_sdk::
           IPlanBuilder<HipdnnMiopenHandle, HipdnnMiopenSettings, HipdnnMiopenContext>

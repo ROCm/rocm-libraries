@@ -354,7 +354,7 @@ rocblas_status potf2_run_small(rocblas_handle handle,
     hipStream_t stream;
     rocblas_get_stream(handle, &stream);
 
-    const auto nb = (n + BS2 - 1) / BS2;
+    const auto nb = ceildiv(n, BS2);
 
     size_t lmemsize = sizeof(T) * nb * BS2 * BS2;
 

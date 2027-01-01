@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -119,14 +119,18 @@ extern "C" {
 *  temp_buffer  temporary storage buffer allocated by the user. When the
 *               \ref rocsparse_spsv_stage_buffer_size stage is passed,
 *               the required allocation size (in bytes) is written to \p buffer_size and the
-*               function returns without performing the SpSV operation.
+*               function returns without performing the SpSV operation. It may be null in the
+*               other stages only if the required allocation size is zero.
 *               This buffer is non-persistent, and no data is stored in it. Therefore, this memory
 *               can be freed or reused for other tasks between the analysis phase and the compute phase.
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval      rocsparse_status_invalid_size \p mat is not square, or the size of \p x or \p y does not match it.
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p mat, \p x, \p y, or
-*               \p buffer_size pointer is invalid.
+*               \p buffer_size pointer is invalid, or \p temp_buffer is null in the
+*               \ref rocsparse_spsv_stage_preprocess or \ref rocsparse_spsv_stage_compute stage
+*               and the required buffer size is non-zero.
 *  \retval      rocsparse_status_not_implemented \p trans, \p compute_type, \p stage, or \p alg is
 *               currently not supported.
 *

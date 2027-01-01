@@ -14,6 +14,7 @@ import pytest
 
 from tensilelite import LibraryIO
 from tensilelite.CustomYamlLoader import DEFAULT_YAML_LOADER, load_yaml_stream
+from tensilelite.SolutionIdGen import encode_solution_uid
 from tensilelite.merge_library import (
     addKernel,
     allFiles,
@@ -511,6 +512,100 @@ class TestMergeLogic:
         merged_data, _, _, _ = mergeLogic(ori_data, inc_data, forceMerge=True)
         solution_names = [s["SolutionNameMin"] for s in merged_data["Solutions"]]
         assert "Forced_Sol" in solution_names
+
+    def test_merge_claims_solution_uids(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Merged UIDs: base repairs, a new-name collision, and a reused name.
+
+        Args:
+            monkeypatch: Pytest monkeypatch fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If a merged solution stores the wrong UID.
+        """
+        draws = iter(range(100, 200))
+        monkeypatch.setattr(
+            "tensilelite.SolutionIdGen.generate_solution_id", lambda: next(draws)
+        )
+
+        def _solution(index: int, name: str, uid: str | None) -> dict[str, Any]:
+            """Build a minimal solution record.
+
+            Args:
+                index: Local ``SolutionIndex``.
+                name: ``SolutionNameMin``.
+                uid: Stored ``SolutionUID``, or None to omit the field.
+
+            Returns:
+                The solution dictionary.
+
+            Raises:
+                None.
+            """
+            solution = {"SolutionIndex": index, "SolutionNameMin": name}
+            if uid is not None:
+                solution["SolutionUID"] = uid
+            return solution
+
+        ori_data = {
+            "Solutions": [
+                _solution(0, "A", "0u5"),
+                _solution(1, "B", "0u5"),
+                _solution(2, "C", "0u0"),
+                _solution(3, "D", None),
+            ],
+            "ExactLogic": [[[m, 1, 1, 1], [m - 1, 1.0]] for m in range(1, 5)],
+        }
+        inc_data = {
+            "Solutions": [_solution(0, "A", "0u9"), _solution(1, "E", "0u5")],
+            "ExactLogic": [[[1, 1, 1, 1], [0, 2.0]], [[5, 1, 1, 1], [1, 1.0]]],
+        }
+
+        merged_data, _, _, _ = mergeLogic(ori_data, inc_data, forceMerge=False)
+
+        uids = {s["SolutionNameMin"]: s["SolutionUID"] for s in merged_data["Solutions"]}
+        assert uids == {
+            "A": "0u5",
+            "B": encode_solution_uid(100),
+            "C": encode_solution_uid(101),
+            "D": encode_solution_uid(102),
+            "E": encode_solution_uid(103),
+        }
+        assert ori_data["Solutions"][3].get("SolutionUID") is None
+
+    def test_merge_claims_uid_for_new_name_winning_existing_size(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A new-name winner at an existing size cannot keep a base solution's UID.
+
+        Args:
+            monkeypatch: Pytest monkeypatch fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the incoming solution keeps the colliding UID.
+        """
+        draws = iter(range(100, 200))
+        monkeypatch.setattr(
+            "tensilelite.SolutionIdGen.generate_solution_id", lambda: next(draws)
+        )
+        ori_data = {
+            "Solutions": [{"SolutionIndex": 0, "SolutionNameMin": "A", "SolutionUID": "0u5"}],
+            "ExactLogic": [[[1, 1, 1, 1], [0, 1.0]], [[2, 1, 1, 1], [0, 1.0]]],
+        }
+        inc_data = {
+            "Solutions": [{"SolutionIndex": 0, "SolutionNameMin": "F", "SolutionUID": "0u5"}],
+            "ExactLogic": [[[2, 1, 1, 1], [0, 2.0]]],
+        }
+
+        merged_data, _, _, _ = mergeLogic(ori_data, inc_data, forceMerge=False)
+
+        uids = {s["SolutionNameMin"]: s["SolutionUID"] for s in merged_data["Solutions"]}
+        assert uids == {"A": "0u5", "F": encode_solution_uid(100)}
 
     def test_merge_converted_list_fixture(self, dict_from_list_logic: dict[str, Any]) -> None:
         """Merge works on dict converted from legacy list fixture."""
@@ -1031,6 +1126,50 @@ class TestAvoidRegressions:
             assert {k: isp[k] for k in ("KernArgsVersion", "a", "b")} == {"KernArgsVersion": 2, "a": 0, "b": 1}
             assert list(isp) == sorted(isp)
 
+    def test_merged_file_places_claimed_uid_after_solution_index(
+        self, dict_logic: dict[str, Any], tmp_path: Path
+    ) -> None:
+        """A UID claimed for a base solution sits after ``SolutionIndex``.
+
+        The base and incremental files have no UIDs. The claim adds
+        ``SolutionUID`` at the end of each solution, and the merge writer lays
+        the solution out with the UID after ``SolutionIndex``.
+
+        Args:
+            dict_logic: Dict-format logic fixture without UIDs.
+            tmp_path: Pytest temporary-directory fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If a UID is missing or a solution is not laid out.
+        """
+        orig_dir, inc_dir, out_dir = (tmp_path / d for d in ("orig", "inc", "out"))
+        for d in (orig_dir, inc_dir):
+            d.mkdir()
+            LibraryIO.writeYAML(
+                str(d / "logic.yaml"),
+                deepcopy(dict_logic),
+                explicit_start=False,
+                explicit_end=False,
+                sort_keys=False,
+            )
+
+        with patch("tensilelite.merge_library.compareProblemType"), patch(
+            "tensilelite.merge_library.compareDestFolderToYaml"
+        ), patch("tensilelite.merge_library.reNameSolutions"):
+            avoidRegressions(str(orig_dir), str(inc_dir), str(out_dir), forceMerge=True)
+
+        merged = LibraryIO.readYAML(str(out_dir / "logic.yaml"))
+        base_by_name = {s["SolutionNameMin"]: s for s in dict_logic["Solutions"]}
+        assert merged["Solutions"]
+        for solution in merged["Solutions"]:
+            base = base_by_name[solution["SolutionNameMin"]]
+            assert list(solution)[:2] == ["SolutionIndex", "SolutionUID"]
+            assert set(solution) - {"SolutionUID"} <= set(base)
+            assert list(solution) == list(LibraryIO.reorderSolutionDictForDictMerge(solution))
+
     def test_merge_matching_basenames_and_copy_extra(
         self, dict_logic: dict[str, Any]
     ) -> None:
@@ -1111,6 +1250,195 @@ class TestAvoidRegressions:
 
             assert os.path.isfile(os.path.join(out_dir, inc_name))
             assert os.path.isfile(os.path.join(out_dir, inc_name + ".csv.xz"))
+            assert Path(out_dir, inc_name).read_bytes() == Path(inc_path).read_bytes()
+
+    def test_incremental_only_file_gets_claimed_uids(
+        self, dict_logic: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A copied file keeps a unique UID and stores new ones for the rest.
+
+        The first solution keeps its UID, the second shares it, and the third
+        has none. The input is already in the LibraryLogic layout, so only
+        ``SolutionUID`` lines may differ from it, the new UID sits right after
+        ``SolutionIndex``, and the input is unchanged.
+
+        Args:
+            dict_logic: Dict-format logic fixture.
+            monkeypatch: Pytest monkeypatch fixture.
+            tmp_path: Pytest temporary-directory fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the copy has the wrong UIDs or other changes.
+        """
+        draws = iter(range(100, 200))
+        monkeypatch.setattr(
+            "tensilelite.SolutionIdGen.generate_solution_id", lambda: next(draws)
+        )
+        orig_dir, inc_dir, out_dir = (tmp_path / d for d in ("orig", "inc", "out"))
+        orig_dir.mkdir()
+        inc_dir.mkdir()
+
+        logic = deepcopy(dict_logic)
+        third = deepcopy(logic["Solutions"][1])
+        third["SolutionIndex"] = 2
+        logic["Solutions"].append(third)
+        for solution, uid in zip(logic["Solutions"], ("0u5", "0u5")):
+            solution["SolutionUID"] = uid
+        inc_path = inc_dir / "new_logic.yaml"
+        LibraryIO.writeLogicYAML(str(inc_path), logic)
+        inc_text = inc_path.read_text()
+
+        avoidRegressions(str(orig_dir), str(inc_dir), str(out_dir), forceMerge=False)
+
+        out_text = (out_dir / "new_logic.yaml").read_text()
+        copied = LibraryIO.readYAML(str(out_dir / "new_logic.yaml"))
+        assert [s["SolutionUID"] for s in copied["Solutions"]] == [
+            "0u5",
+            encode_solution_uid(100),
+            encode_solution_uid(101),
+        ]
+        assert all(list(s)[:2] == ["SolutionIndex", "SolutionUID"] for s in copied["Solutions"])
+
+        def _without_uid_lines(text: str) -> list[str]:
+            """Drop ``SolutionUID`` lines.
+
+            Args:
+                text: Logic YAML text.
+
+            Returns:
+                The remaining lines.
+
+            Raises:
+                None.
+            """
+            return [line for line in text.splitlines() if "SolutionUID:" not in line]
+
+        assert _without_uid_lines(out_text) == _without_uid_lines(inc_text)
+        assert inc_path.read_text() == inc_text
+
+    def test_incremental_only_file_with_unique_uids_is_copied_unchanged(
+        self, dict_logic: dict[str, Any], tmp_path: Path
+    ) -> None:
+        """When every UID is already unique, the copy is byte for byte.
+
+        Args:
+            dict_logic: Dict-format logic fixture.
+            tmp_path: Pytest temporary-directory fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the copied file differs from the input.
+        """
+        orig_dir, inc_dir, out_dir = (tmp_path / d for d in ("orig", "inc", "out"))
+        orig_dir.mkdir()
+        inc_dir.mkdir()
+        logic = deepcopy(dict_logic)
+        for solution, uid in zip(logic["Solutions"], ("0u5", "0u6")):
+            solution["SolutionUID"] = uid
+        inc_path = inc_dir / "new_logic.yaml"
+        LibraryIO.writeLogicYAML(str(inc_path), logic)
+        with inc_path.open("a") as f:
+            f.write("# hand-written trailing comment\n")
+
+        avoidRegressions(str(orig_dir), str(inc_dir), str(out_dir), forceMerge=False)
+
+        assert (out_dir / "new_logic.yaml").read_bytes() == inc_path.read_bytes()
+
+    def test_incremental_only_file_with_library_block_is_normalized(
+        self, dict_logic: dict[str, Any], tmp_path: Path
+    ) -> None:
+        """A rewritten copy gets the merged-file layout, without ``Library``.
+
+        Args:
+            dict_logic: Dict-format logic fixture.
+            tmp_path: Pytest temporary-directory fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the copy keeps ``Library`` or the wrong type.
+        """
+        orig_dir, inc_dir, out_dir = (tmp_path / d for d in ("orig", "inc", "out"))
+        orig_dir.mkdir()
+        inc_dir.mkdir()
+        logic = deepcopy(dict_logic)
+        logic["Library"] = {"distance": "Equality"}
+        logic["LibraryType"] = "GridBased"
+        for solution in logic["Solutions"]:
+            solution.pop("SolutionUID", None)
+        LibraryIO.writeLogicYAML(str(inc_dir / "new_logic.yaml"), logic)
+
+        avoidRegressions(str(orig_dir), str(inc_dir), str(out_dir), forceMerge=False)
+
+        copied = LibraryIO.readYAML(str(out_dir / "new_logic.yaml"))
+        assert "Library" not in copied
+        assert copied["LibraryType"] == "Equality"
+        assert all(s.get("SolutionUID") for s in copied["Solutions"])
+
+    def test_incremental_only_list_file_is_written_as_dict_with_uids(
+        self, list_logic: list[Any], tmp_path: Path
+    ) -> None:
+        """A list-format copy with no UIDs comes out in dict format with UIDs.
+
+        Args:
+            list_logic: List-format logic fixture.
+            tmp_path: Pytest temporary-directory fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the copy is not dict format with unique UIDs.
+        """
+        orig_dir, inc_dir, out_dir = (tmp_path / d for d in ("orig", "inc", "out"))
+        orig_dir.mkdir()
+        inc_dir.mkdir()
+        LibraryIO.writeYAML(
+            str(inc_dir / "list_logic.yaml"),
+            deepcopy(list_logic),
+            explicit_start=False,
+            explicit_end=False,
+            sort_keys=False,
+        )
+
+        avoidRegressions(str(orig_dir), str(inc_dir), str(out_dir), forceMerge=False)
+
+        copied = LibraryIO.readYAML(str(out_dir / "list_logic.yaml"))
+        assert isinstance(copied, dict)
+        uids = [s["SolutionUID"] for s in copied["Solutions"]]
+        assert len(uids) == len(set(uids)) > 0
+        assert "0u0" not in uids
+        assert all(list(s)[:2] == ["SolutionIndex", "SolutionUID"] for s in copied["Solutions"])
+
+    def test_incremental_only_file_without_solutions_is_copied_unchanged(
+        self, tmp_path: Path
+    ) -> None:
+        """A YAML file with no solutions is copied byte for byte.
+
+        Args:
+            tmp_path: Pytest temporary-directory fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the copied file differs from the input.
+        """
+        orig_dir, inc_dir, out_dir = (tmp_path / d for d in ("orig", "inc", "out"))
+        orig_dir.mkdir()
+        inc_dir.mkdir()
+        inc_path = inc_dir / "empty.yaml"
+        inc_path.write_text("LibraryType: Equality\nSolutions: []\n# keep me\n")
+
+        avoidRegressions(str(orig_dir), str(inc_dir), str(out_dir), forceMerge=False)
+
+        assert (out_dir / "empty.yaml").read_bytes() == inc_path.read_bytes()
 
     def test_incremental_only_meshbased_without_companion_exits(self) -> None:
         """Incremental-only MeshBased YAML without companion .csv.xz exits."""

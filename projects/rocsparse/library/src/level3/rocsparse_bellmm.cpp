@@ -34,7 +34,7 @@ namespace rocsparse
     typedef rocsparse_status (*bellmm_t)(rocsparse_handle          handle,
                                          rocsparse_operation       trans_A,
                                          rocsparse_operation       trans_B,
-                                         int64_t                   mb,
+                                         int64_t                   m,
                                          int64_t                   n,
                                          int64_t                   kb,
                                          int64_t                   bell_cols,
@@ -241,7 +241,7 @@ namespace rocsparse
                  << ", b_type: " << rocsparse::enum_utils::to_string(b_type_)
                  << ", c_type: " << rocsparse::enum_utils::to_string(c_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -250,10 +250,28 @@ namespace rocsparse
     }
 }
 
+rocsparse_status rocsparse::bellmm_check_types(rocsparse_datatype  compute_datatype,
+                                               rocsparse_indextype bell_col_ind_indextype,
+                                               rocsparse_datatype  bell_val_datatype,
+                                               rocsparse_datatype  dense_B_datatype,
+                                               rocsparse_datatype  dense_C_datatype)
+{
+    ROCSPARSE_ROUTINE_TRACE;
+
+    rocsparse::bellmm_t f;
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::bellmm_find(&f,
+                                                     compute_datatype,
+                                                     bell_col_ind_indextype,
+                                                     bell_val_datatype,
+                                                     dense_B_datatype,
+                                                     dense_C_datatype));
+    return rocsparse_status_success;
+}
+
 rocsparse_status rocsparse::bellmm(rocsparse_handle          handle,
                                    rocsparse_operation       trans_A,
                                    rocsparse_operation       trans_B,
-                                   int64_t                   mb,
+                                   int64_t                   m,
                                    int64_t                   n,
                                    int64_t                   kb,
                                    int64_t                   bell_cols,
@@ -296,7 +314,7 @@ rocsparse_status rocsparse::bellmm(rocsparse_handle          handle,
     RETURN_IF_ROCSPARSE_ERROR(f(handle,
                                 trans_A,
                                 trans_B,
-                                mb,
+                                m,
                                 n,
                                 kb,
                                 bell_cols,

@@ -432,8 +432,10 @@ static void scheduleRegionWithMovableSideEffects(
     IRList::iterator regionStart, IRList::iterator regionEnd, IRList::iterator blockBegin,
     std::vector<IRBase*>& scheduled, ReadyQueue& readyQueue,
     const std::unordered_map<StinkyInstruction*, unsigned>& wmmaIndex,
+    const std::unordered_set<StinkyInstruction*>& nextTripPrefetches,
     const GirFrameHazardAnalysis::Result& girHazards, const GirFrameAnalysis::Result& girFrames,
-    const GirPlanFenceCoverage& girFenceCoverage, int& fillerCount) {
+    const GirPlanFenceCoverage& girFenceCoverage,
+    const GirFenceWindowConstraints& girFenceWindowConstraints, int& fillerCount) {
     if (regionStart == regionEnd) {
         return;  // Empty region, nothing to schedule.
     }
@@ -448,7 +450,9 @@ static void scheduleRegionWithMovableSideEffects(
     // Map each instruction to an unique id [0..n-1] and build register deps.
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(regionStart, regionEnd);
     // Only GIR places the fences these edges order, so a region with no frames has none to order.
-    if (!girFrames.empty()) dag::addGirFrameHazardEdges(regionDag, girHazards, girFenceCoverage);
+    if (!girFrames.empty())
+        dag::addGirFrameHazardEdges(regionDag, girHazards, girFenceCoverage,
+                                    girFenceWindowConstraints);
     dag::DAGNodeList& dagNodes = regionDag.nodes;
     std::vector<std::unordered_set<unsigned>>& dagGraph = regionDag.graph;
     std::unordered_map<StinkyInstruction*, unsigned>& instToId = regionDag.instToId;
@@ -645,13 +649,22 @@ static void scheduleRegionWithMovableSideEffects(
                     userIsParentValu = true;
                 if (isVectorALU(*u) || isTranscendental(*u)) {
                     if (isMatrixInstruction(*u)) continue;
-                    for (StinkyInstruction* uu : u->getUsers()) {
+                    std::vector<StinkyInstruction*> vu(u->getUsers().begin(), u->getUsers().end());
+                    std::unordered_set<StinkyInstruction*> vseen;
+                    while (!vu.empty()) {
+                        StinkyInstruction* uu = vu.back();
+                        vu.pop_back();
+                        if (!vseen.insert(uu).second) continue;
                         if (uu->getUnifiedOpcode() == GFX::PHI) {
-                            for (auto* pu : uu->getUsers()) q.push_back(pu);
+                            for (auto* pu : uu->getUsers()) vu.push_back(pu);
                             continue;
                         }
                         if (!isMatrixInstruction(*uu)) continue;
                         userIsParentValu = true;
+                        if (readyQueue.getPassContext()
+                                .getPassFeatureConfig()
+                                .dagFeatures.dsLoadForRegionValuFirst)
+                            q.push_back(uu);
                         const int k = matrixInputKindOfValu(*uu, *u);
                         if (k >= 0 && (inferredKind < 0 || k < inferredKind)) inferredKind = k;
                     }
@@ -671,7 +684,25 @@ static void scheduleRegionWithMovableSideEffects(
             const MatrixConsumers consumers = matrixConsumers(i);
             dagNodes[i].dsFirstMatrixConsumer = consumers.dataConsumer;
             dagNodes[i].dsConsumerThroughValu = consumers.dataConsumerThroughValu;
-            DsInfo info{i, affinity, srcReg, kindRank, consumers.schedulingDeadline};
+            dagNodes[i].dsNextTripPrefetch = nextTripPrefetches.contains(dagNodes[i].inst);
+            // A load with no WMMA in the region but a VALU user in it (an XOR moved here from the
+            // next stage) leads the undated loads: its user has to run before the region ends,
+            // the consumers of the others do not.
+            const bool valuUserFirst =
+                consumers.schedulingDeadline == UINT_MAX &&
+                readyQueue.getPassContext()
+                    .getPassFeatureConfig()
+                    .dagFeatures.dsLoadForRegionValuFirst &&
+                std::any_of(dagGraph[i].begin(), dagGraph[i].end(), [&](unsigned succId) {
+                    std::unordered_set<uint32_t> dests;
+                    for (const StinkyRegister& reg : dagNodes[i].inst->getDestRegs())
+                        addVgprIdxs(reg, dests);
+                    const StinkyInstruction& succ = *dagNodes[succId].inst;
+                    return isVectorALU(succ) && !isMatrixInstruction(succ) &&
+                           instVgprsOverlap(succ, /*useDest=*/false, dests);
+                });
+            const unsigned deadline = valuUserFirst ? UINT_MAX - 1 : consumers.schedulingDeadline;
+            DsInfo info{i, affinity, srcReg, kindRank, deadline};
             if (userIsParentValu)
                 parentFed.push_back(info);
             else
@@ -822,25 +853,17 @@ static void scheduleRegionWithMovableSideEffects(
     // policy-injected rather than real register dependencies, so debug output can still
     // tell them apart now that both live in the same graph.
     std::set<std::pair<unsigned, unsigned>> mergedHardConstraintEdges;
-    for (const auto& [predecessor, successor] : requestedConstraints) {
-        auto predecessorIt = instToId.find(predecessor);
-        auto successorIt = instToId.find(successor);
-        if (predecessorIt == instToId.end() || successorIt == instToId.end()) continue;
-
-        const unsigned predecessorId = predecessorIt->second;
-        const unsigned successorId = successorIt->second;
-        if (dagGraph[predecessorId].contains(successorId)) continue;
-        if (dag::hasPath(dagGraph, successorId, predecessorId)) {
-            PASS_DEBUG(std::cerr << "[DAG hard constraint] skip cycle-forming link "
-                                 << predecessorId << " -> " << successorId << "\n");
-            continue;
-        }
-        dagGraph[predecessorId].insert(successorId);
+    std::vector<std::pair<unsigned, unsigned>> cycleFormingDrops;
+    for (const auto& [predecessorId, successorId] : dag::mergeRequestedConstraints(
+             dagGraph, instToId, requestedConstraints, &cycleFormingDrops)) {
         ++dagNodes[successorId].inDegree;
         mergedHardConstraintEdges.emplace(predecessorId, successorId);
         PASS_DEBUG(std::cerr << "[DAG hard constraint] add link " << predecessorId << " -> "
                              << successorId << "\n");
     }
+    for (const auto& [predecessorId, successorId] : cycleFormingDrops)
+        PASS_DEBUG(std::cerr << "[DAG hard constraint] skip cycle-forming link " << predecessorId
+                             << " -> " << successorId << "\n");
 
     PASS_DEBUG(dag::dumpDAGGraph(regionDag, std::cerr, mergedHardConstraintEdges));
 
@@ -903,9 +926,11 @@ static void scheduleRegionWithMovableSideEffects(
 // to reflect the scheduling order.
 static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
                           const std::unordered_map<StinkyInstruction*, unsigned>& wmmaIndex,
+                          const std::unordered_set<StinkyInstruction*>& nextTripPrefetches,
                           const GirFrameHazardAnalysis::Result& girHazards,
                           const GirFrameAnalysis::Result& girFrames,
-                          const GirPlanFenceCoverage& girFenceCoverage) {
+                          const GirPlanFenceCoverage& girFenceCoverage,
+                          const GirFenceWindowConstraints& girFenceWindowConstraints) {
     PASS_DEBUG(std::cerr << "*** Scheduling Instructions in DAG: ***\n");
 
     if (bb.empty()) return;
@@ -931,9 +956,9 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
         if (!instPtr) {
             // Non-instruction IR (e.g. AsmDirective): treat as non-movable
             // side-effect boundary so its position is strictly preserved.
-            scheduleRegionWithMovableSideEffects(regionStart, it, beginIt, scheduled, readyQueue,
-                                                 wmmaIndex, girHazards, girFrames, girFenceCoverage,
-                                                 fillerCount);
+            scheduleRegionWithMovableSideEffects(
+                regionStart, it, beginIt, scheduled, readyQueue, wmmaIndex, nextTripPrefetches,
+                girHazards, girFrames, girFenceCoverage, girFenceWindowConstraints, fillerCount);
             scheduled.push_back(irNode);
             regionStart = std::next(it);
             continue;
@@ -941,9 +966,9 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
 
         StinkyInstruction& inst = *instPtr;
         if (hasSideEffect(inst)) {
-            scheduleRegionWithMovableSideEffects(regionStart, it, beginIt, scheduled, readyQueue,
-                                                 wmmaIndex, girHazards, girFrames, girFenceCoverage,
-                                                 fillerCount);
+            scheduleRegionWithMovableSideEffects(
+                regionStart, it, beginIt, scheduled, readyQueue, wmmaIndex, nextTripPrefetches,
+                girHazards, girFrames, girFenceCoverage, girFenceWindowConstraints, fillerCount);
 
             scheduled.push_back(&inst);
             readyQueue.onScheduled(inst);
@@ -957,8 +982,8 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
     }
     // Flush the last region if it has not been flushed yet.
     scheduleRegionWithMovableSideEffects(regionStart, endIt, beginIt, scheduled, readyQueue,
-                                         wmmaIndex, girHazards, girFrames, girFenceCoverage,
-                                         fillerCount);
+                                         wmmaIndex, nextTripPrefetches, girHazards, girFrames,
+                                         girFenceCoverage, girFenceWindowConstraints, fillerCount);
 
     assert(scheduled.size() == bb.size() + static_cast<size_t>(fillerCount) &&
            "Scheduled instructions size must match original plus filler insts");
@@ -1085,6 +1110,8 @@ class StinkyDAGSchedulerPass : public StinkyInstPass {
         }
 
         const auto& loops = AM.getResult<LoopAnalysis>(func);
+        const std::unordered_set<StinkyInstruction*> nextTripPrefetches =
+            dag::findNextTripPrefetches(loops);
         const GirFrameAnalysis::Result girFrames = AM.getResult<GirFrameAnalysis>(func);
         const GirFrameHazardAnalysis::Result girHazards =
             AM.getResult<GirFrameHazardAnalysis>(func);
@@ -1093,6 +1120,10 @@ class StinkyDAGSchedulerPass : public StinkyInstPass {
         const GirPlanFenceCoverage girFenceCoverage =
             girHazards.empty() ? GirPlanFenceCoverage{}
                                : buildGirPlanFenceCoverage(girFrames, girHazards);
+        const GirFenceWindowConstraints girFenceWindowConstraints =
+            girHazards.empty()
+                ? GirFenceWindowConstraints{}
+                : buildGirFenceWindowConstraints(girFrames, girHazards, girFenceCoverage);
         validateGirFrameHazardOrder(girHazards, "incoming");
 
         PASS_DEBUG(for (const Loop& loop
@@ -1129,7 +1160,8 @@ class StinkyDAGSchedulerPass : public StinkyInstPass {
         auto scheduleBlock = [&](BasicBlock* bb, ReadyQueue& rq) {
             AsmIRBuilder builder(*bb, archId);
             collapseExecMaskedRegions(*bb, builder, wavefrontSize);
-            scheduleInDAG(*bb, rq, wmmaIndex, girHazards, girFrames, girFenceCoverage);
+            scheduleInDAG(*bb, rq, wmmaIndex, nextTripPrefetches, girHazards, girFrames,
+                          girFenceCoverage, girFenceWindowConstraints);
             expandExecMaskedGroups(*bb);
             auto candidates = rq.takeLayer2BarrierOverlapCandidates();
             layer2BarrierOverlapCandidates.insert(layer2BarrierOverlapCandidates.end(),

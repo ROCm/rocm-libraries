@@ -26,6 +26,9 @@
 
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
+#include <vector>
+
 #include "../../common/utils_device_ptr.hpp"
 
 using rocprim::detail::target_arch;
@@ -93,6 +96,50 @@ TEST(RocprimConfigDispatchTests, GetTargetArch)
     ASSERT_TRUE(get_target_arch_from_name("gfx803", 6) == target_arch::gfx803);
     static_assert(get_target_arch_from_name("gfx1250-strict", 14) == target_arch::gfx1250);
     ASSERT_TRUE(get_target_arch_from_name("gfx1250-strict", 14) == target_arch::gfx1250);
+    static_assert(get_target_arch_from_name("gfx1251", 7) == target_arch::gfx1251);
+    ASSERT_TRUE(get_target_arch_from_name("gfx1251", 7) == target_arch::gfx1251);
+    static_assert(get_target_arch_from_name("gfx90c", 6) == target_arch::gfx90c);
+    ASSERT_TRUE(get_target_arch_from_name("gfx90c", 6) == target_arch::gfx90c);
+    static_assert(rocprim::detail::gen_from_target_arch(target_arch::gfx90c)
+                  == rocprim::detail::gen::gcn5);
+
+    // Unrecognized concrete archs and generic targets are unknown
+    static_assert(get_target_arch_from_name("gfx902", 6) == target_arch::unknown);
+    ASSERT_TRUE(get_target_arch_from_name("gfx902", 6) == target_arch::unknown);
+    static_assert(get_target_arch_from_name("gfx10_3_generic", 15) == target_arch::unknown);
+    ASSERT_TRUE(get_target_arch_from_name("gfx10_3_generic", 15) == target_arch::unknown);
+}
+
+TEST(RocprimConfigDispatchTests, GenericTargetName)
+{
+    using rocprim::detail::is_generic_target_name;
+
+    // __amdgcn_processor__ spells generic targets with '_'
+    static_assert(is_generic_target_name("gfx9_generic"));
+    static_assert(is_generic_target_name("gfx9_4_generic"));
+    static_assert(is_generic_target_name("gfx10_1_generic"));
+    static_assert(is_generic_target_name("gfx10_3_generic"));
+    static_assert(is_generic_target_name("gfx11_generic"));
+    static_assert(is_generic_target_name("gfx12_generic"));
+    static_assert(is_generic_target_name("gfx12_5_generic"));
+    // Target id spelling
+    static_assert(is_generic_target_name("gfx10-3-generic"));
+    ASSERT_TRUE(is_generic_target_name("gfx10-3-generic"));
+
+    static_assert(!is_generic_target_name(""));
+    static_assert(!is_generic_target_name("generic"));
+    static_assert(!is_generic_target_name("_generic_"));
+    static_assert(!is_generic_target_name("gfx902"));
+    static_assert(!is_generic_target_name("gfx1030"));
+    static_assert(!is_generic_target_name("gfx1250_strict"));
+    static_assert(!is_generic_target_name("gfx10_3_generic_x"));
+    static_assert(!is_generic_target_name("gfx10_3generic"));
+    ASSERT_FALSE(is_generic_target_name("gfx902"));
+
+#if !defined(__HIP_DEVICE_COMPILE__)
+    // The host pass never knows the runtime arch
+    static_assert(!rocprim::detail::device_target_is_concrete());
+#endif
 }
 
 TEST(RocprimConfigDispatchTests, HostMatchesDevice)
@@ -153,11 +200,14 @@ TEST(RocprimConfigDispatchTests, ParseCommonArches)
     ASSERT_EQ(parse_gcn_arch("gfx906:::"), target_arch::gfx906);
     ASSERT_EQ(parse_gcn_arch("gfx908:"), target_arch::gfx908);
     ASSERT_EQ(parse_gcn_arch("gfx90a:sramecc+:xnack-"), target_arch::gfx90a);
+    ASSERT_EQ(parse_gcn_arch("gfx90c:xnack-"), target_arch::gfx90c);
+    ASSERT_EQ(parse_gcn_arch("gfx902"), target_arch::unknown);
 
     // gfx1250-strict is mapped to gfx1250
     ASSERT_EQ(parse_gcn_arch("gfx1250"), target_arch::gfx1250);
     ASSERT_EQ(parse_gcn_arch("gfx1250-strict"), target_arch::gfx1250);
     ASSERT_EQ(parse_gcn_arch("gfx1250-strict:sramecc+:xnack-"), target_arch::gfx1250);
+    ASSERT_EQ(parse_gcn_arch("gfx1251"), target_arch::gfx1251);
 }
 
 #ifndef _WIN32
@@ -178,7 +228,7 @@ TEST(RocprimConfigDispatchTests, DeviceIdFromStream)
     ASSERT_EQ(result, device_id);
 
     // hipStreamLegacy support was added in ROCm 6.2.0
-    #if (HIP_VERSION_MAJOR > 6 || (HIP_VERSION_MAJOR == 6 && HIP_VERSION_MINOR >= 2))
+    #if(HIP_VERSION_MAJOR > 6 || (HIP_VERSION_MAJOR == 6 && HIP_VERSION_MINOR >= 2))
     HIP_CHECK(get_device_from_stream(hipStreamLegacy, result));
     ASSERT_EQ(result, device_id);
     #endif
@@ -242,7 +292,7 @@ struct TestSelector
         : params(test_config_params{
               {BlockSize, ItemsPerThread}
     })
-    { }
+    {}
 };
 
 template<class TargetsInput>
@@ -326,7 +376,7 @@ struct TestSelector2
 
     template<class Target>
     constexpr TestSelector2(Target) : params(picker_helper<Target>())
-    { }
+    {}
 };
 
 } // namespace detail
@@ -481,4 +531,162 @@ TEST(RocprimConfigDispatchTests, ExecuteLaunchPlan)
 
     // Clean up
     HIP_CHECK(hipFree(d_output));
+}
+
+TEST(RocprimConfigDispatchTests, SelectedTargets)
+{
+    using namespace rocprim::detail;
+
+    constexpr target t_gfx1030{gen::rdna2, target_arch::gfx1030, gpu::rx6900};
+    constexpr target t_gfx1100{gen::rdna3, target_arch::gfx1100, gpu::rx7900};
+    constexpr target t_mi300x{gen::cdna3, target_arch::gfx942, gpu::mi300x};
+    constexpr target t_mi300a{gen::cdna3, target_arch::gfx942, gpu::mi300a};
+    constexpr target t_gfx950{gen::cdna4, target_arch::gfx950, gpu::mi350x};
+    constexpr target t_fallback{};
+
+    // 1. Host, spirv and generic targets (unknown arch, not concrete): build everything,
+    //    since the runtime arch may be any tuned arch.
+    static_assert(Targets::is_selected(t_gfx1030, target_arch::unknown, false));
+    static_assert(Targets::is_selected(t_gfx950, target_arch::unknown, false));
+    static_assert(Targets::is_selected(t_fallback, target_arch::unknown, false));
+
+    // 2. Unrecognized concrete arch (e.g. gfx902): only the fallback.
+    static_assert(Targets::is_selected(t_fallback, target_arch::unknown, true));
+    static_assert(!Targets::is_selected(t_gfx950, target_arch::unknown, true));
+    static_assert(!Targets::is_selected(t_gfx1030, target_arch::unknown, true));
+
+    // 3. Arch match: every entry of that arch, nothing else.
+    static_assert(Targets::is_selected(t_mi300x, target_arch::gfx942, true));
+    static_assert(Targets::is_selected(t_mi300a, target_arch::gfx942, true));
+    static_assert(!Targets::is_selected(t_gfx950, target_arch::gfx942, true));
+    static_assert(!Targets::is_selected(t_fallback, target_arch::gfx942, true));
+
+    // 4. Gen match only (gfx1102 -> rdna3).
+    static_assert(Targets::is_selected(t_gfx1100, target_arch::gfx1102, true));
+    static_assert(!Targets::is_selected(t_gfx1030, target_arch::gfx1102, true));
+    static_assert(!Targets::is_selected(t_fallback, target_arch::gfx1102, true));
+
+    // 5. Recognized arch with no matching entry (gcn5 is not in Targets): only the fallback.
+    static_assert(Targets::is_selected(t_fallback, target_arch::gfx906, true));
+    static_assert(Targets::is_selected(t_fallback, target_arch::gfx90c, true));
+    static_assert(!Targets::is_selected(t_gfx950, target_arch::gfx90c, true));
+    static_assert(!Targets::is_selected(t_gfx1030, target_arch::gfx90c, true));
+}
+
+// The config the host picks at runtime must have been built by the device pass, both for a
+// concrete pass of the same arch and for a generic (or spirv) pass that may run on it.
+TEST(RocprimConfigDispatchTests, HostSelectionIsBuiltOnDevice)
+{
+    using namespace rocprim::detail;
+
+    const target hosts[] = {
+        target(target_arch::gfx803),
+        target(target_arch::gfx900),
+        target(target_arch::gfx906, gpu::mi50),
+        target(target_arch::gfx90c),
+        target(target_arch::gfx908, gpu::mi100),
+        target(target_arch::gfx90a, gpu::mi210),
+        target(target_arch::gfx942, gpu::mi300x),
+        target(target_arch::gfx942, gpu::mi308x),
+        target(target_arch::gfx950, gpu::mi350x),
+        target(target_arch::gfx950, gpu::mi355x),
+        target(target_arch::gfx1030, gpu::rx6900),
+        target(target_arch::gfx1031),
+        target(target_arch::gfx1100, gpu::rx7900),
+        target(target_arch::gfx1102),
+        target(target_arch::gfx1200, gpu::rx9060),
+        target(target_arch::gfx1201, gpu::rx9070),
+        target(target_arch::gfx1250),
+        target(target_arch::gfx1251),
+        // Unrecognized concrete arch, e.g. gfx902
+        target(),
+    };
+
+    for(const target host : hosts)
+    {
+        SCOPED_TRACE(testing::Message() << "with arch = " << static_cast<unsigned int>(host.i));
+        const target chosen = most_common_config<Targets>(host);
+
+        ASSERT_TRUE(Targets::is_selected(chosen, host.i, true));
+        ASSERT_TRUE(Targets::is_selected(chosen, target_arch::unknown, false));
+    }
+}
+
+struct device_selection
+{
+    rocprim::detail::target      targets[16];
+    unsigned int                 count;
+    rocprim::detail::target_arch arch;
+    bool                         concrete;
+    int                          is_generic;
+};
+
+__global__
+void write_device_selection(device_selection* out)
+{
+    using namespace rocprim::detail;
+
+    unsigned int count = 0;
+    Targets::for_each(
+        [&](auto t)
+        {
+            if(count < 16)
+                out->targets[count++] = target{t};
+        });
+    out->count    = count;
+    out->arch     = device_target_arch();
+    out->concrete = device_target_is_concrete();
+#if !defined(ROCPRIM_TARGET_SPIRV)
+    out->is_generic = ROCPRIM_IS_GENERIC();
+#else
+    out->is_generic = -1;
+#endif
+}
+
+TEST(RocprimConfigDispatchTests, DeviceSelectionMatchesHost)
+{
+    using namespace rocprim::detail;
+
+    const int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    const hipStream_t stream = 0;
+
+    device_selection* d_out = nullptr;
+    HIP_CHECK(common::hipMallocHelper(&d_out, sizeof(device_selection)));
+    hipLaunchKernelGGL(write_device_selection, dim3(1), dim3(1), 0, stream, d_out);
+    HIP_CHECK(hipGetLastError());
+
+    device_selection h_out{};
+    HIP_CHECK(hipMemcpy(&h_out, d_out, sizeof(h_out), hipMemcpyDeviceToHost));
+    HIP_CHECK(hipFree(d_out));
+
+    // The generic suffix check agrees with the list of generic targets in config.hpp.
+    if(h_out.is_generic != -1)
+    {
+        ASSERT_EQ(h_out.concrete, h_out.is_generic == 0);
+    }
+
+    // The device pass built exactly the targets that is_selected selects.
+    // The host pass is never concrete, so for_each visits all the targets here.
+    std::vector<target> expected;
+    Targets::for_each(
+        [&](auto t)
+        {
+            if(Targets::is_selected(target{t}, h_out.arch, h_out.concrete))
+            {
+                expected.push_back(target{t});
+            }
+        });
+    ASSERT_EQ(h_out.count, expected.size());
+    for(unsigned int i = 0; i < h_out.count; ++i)
+    {
+        ASSERT_EQ(h_out.targets[i], expected[i]);
+    }
+
+    // The config the host launches was built for this device.
+    const target chosen = most_common_config<Targets>(target(stream));
+    ASSERT_NE(std::find(h_out.targets, h_out.targets + h_out.count, chosen),
+              h_out.targets + h_out.count);
 }

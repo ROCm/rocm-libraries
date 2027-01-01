@@ -234,6 +234,8 @@ ROCFFT_EXPORT rocfft_status rocfft_plan_create(rocfft_plan*                  pla
  *  If fields have been set for transform input or output, these
  *  arrays have one pointer per brick in the input or output field,
  *  provided in the order that the bricks were added to the field.
+ *  For in-place transforms, the input array has one pointer per
+ *  brick of the input or output field, whichever has more bricks.
  *
  *  Note that complex-to-real transforms may overwrite their input
  *  buffers during execution, even if the transform is not in-place.
@@ -248,7 +250,8 @@ ROCFFT_EXPORT rocfft_status rocfft_plan_create(rocfft_plan*                  pla
  *
  *  @param[in] plan plan handle
  *  @param[in,out] in_buffer array (of size 1 for interleaved data, of size 2
- * for planar data, or one per brick if an input field is set) of input buffers
+ * for planar data, or one per brick if an input field is set; see above for
+ * in-place transforms that use fields) of input buffers
  *  @param[in,out] out_buffer array (of size 1 for interleaved data, of size 2
  * for planar data, or one per brick if an output field is set) of output buffers,
  * ignored for in-place transforms

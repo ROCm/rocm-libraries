@@ -124,7 +124,8 @@
 #undef ROCPRIM_TARGET_UNKNOWN
 
 // See https://llvm.org/docs/AMDGPUUsage.html#instructions
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if defined(__gfx1250__) || defined(__gfx1250_strict__) || defined(__gfx1251__) \
+    || defined(__gfx12_5_generic__)
     #define ROCPRIM_TARGET_CDNA5 1
 #elif defined(__gfx942__) || defined(__gfx9_4_generic__)
     #define ROCPRIM_TARGET_CDNA3 1
@@ -158,6 +159,13 @@
     #define ROCPRIM_TARGET_UNKNOWN 1
 #endif
 
+// Older compilers reject these names in __builtin_amdgcn_processor_is, so use the macros.
+#if defined(__gfx11_7_generic__) || defined(__gfx12_5_generic__) || defined(__gfx13_generic__)
+    #define ROCPRIM_DETAIL_IS_NEWER_GENERIC 1
+#else
+    #define ROCPRIM_DETAIL_IS_NEWER_GENERIC 0
+#endif
+
 #if __has_builtin(__builtin_amdgcn_processor_is)
     #if !defined(ROCPRIM_THREAD_LOAD_USE_CACHE_MODIFIERS)
         #define ROCPRIM_THREAD_LOAD_USE_CACHE_MODIFIERS 1
@@ -167,9 +175,10 @@
     #endif
     #if defined(ROCPRIM_TARGET_SPIRV)
         // Preserve late target selection for AMDGPU SPIR-V.
-        #define ROCPRIM_IS_CDNA5()                                \
-            (__builtin_amdgcn_processor_is("gfx1250")             \
-             || __builtin_amdgcn_processor_is("gfx1250-strict"))
+        #define ROCPRIM_IS_CDNA5()                              \
+            (__builtin_amdgcn_processor_is("gfx1250")           \
+             || __builtin_amdgcn_processor_is("gfx1250-strict") \
+             || __builtin_amdgcn_processor_is("gfx1251"))
     #else
         // Concrete AMDGPU compilation already knows the target architecture
         // from preprocessor macros (see ROCPRIM_TARGET_CDNA5 above), so use
@@ -182,9 +191,8 @@
         #endif
     #endif
     #define ROCPRIM_IS_CDNA4() __builtin_amdgcn_processor_is("gfx950")
-    #define ROCPRIM_IS_CDNA3()                    \
-        (__builtin_amdgcn_processor_is("gfx942")  \
-         || __builtin_amdgcn_processor_is("gfx9-4-generic"))
+    #define ROCPRIM_IS_CDNA3() \
+        (__builtin_amdgcn_processor_is("gfx942") || __builtin_amdgcn_processor_is("gfx9-4-generic"))
     #define ROCPRIM_IS_CDNA2() (__builtin_amdgcn_processor_is("gfx90a"))
     #define ROCPRIM_IS_CDNA1() (__builtin_amdgcn_processor_is("gfx908"))
     #define ROCPRIM_IS_GCN5()                                                                  \
@@ -194,7 +202,7 @@
          || __builtin_amdgcn_processor_is("gfx9-generic"))
     #define ROCPRIM_IS_RDNA4()                                                                \
         (__builtin_amdgcn_processor_is("gfx1200") || __builtin_amdgcn_processor_is("gfx1201") \
-            || __builtin_amdgcn_processor_is("gfx12-generic"))
+         || __builtin_amdgcn_processor_is("gfx12-generic"))
     #define ROCPRIM_IS_RDNA3()                                                                   \
         (__builtin_amdgcn_processor_is("gfx1100") || __builtin_amdgcn_processor_is("gfx1101")    \
          || __builtin_amdgcn_processor_is("gfx1102") || __builtin_amdgcn_processor_is("gfx1103") \
@@ -222,7 +230,7 @@
          || __builtin_amdgcn_processor_is("gfx11-generic")   \
          || __builtin_amdgcn_processor_is("gfx10-3-generic") \
          || __builtin_amdgcn_processor_is("gfx10-1-generic") \
-         || __builtin_amdgcn_processor_is("gfx12-generic"))
+         || __builtin_amdgcn_processor_is("gfx12-generic") || ROCPRIM_DETAIL_IS_NEWER_GENERIC)
 #else
     #if defined(ROCPRIM_TARGET_CDNA5)
         #define ROCPRIM_IS_CDNA5() 1
@@ -282,7 +290,8 @@
 
     #if defined(__gfx9_generic__) || defined(__gfx9_4_generic__) || defined(__gfx10_1_generic__) \
         || defined(__gfx10_3_generic__) || defined(__gfx11_generic__)                            \
-        || defined(__gfx12_generic__)
+        || defined(__gfx11_7_generic__) || defined(__gfx12_generic__)                            \
+        || defined(__gfx12_5_generic__) || defined(__gfx13_generic__)
         #define ROCPRIM_IS_GENERIC() 1
     #else
         #define ROCPRIM_IS_GENERIC() 0

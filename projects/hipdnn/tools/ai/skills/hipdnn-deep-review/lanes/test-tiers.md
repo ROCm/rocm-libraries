@@ -31,7 +31,8 @@ row of a sweep counts).
 
 | Name | Value | Meaning |
 |---|---|---|
-| `QUICK_CASE_MAX` | 2 s | Longest a basic unit test added to `quick` may take; a case that is not a basic unit test is flagged whatever its time |
+| `QUICK_CASE_MAX` | 2 s | Longest a basic unit test added to `quick` may take; a case that is not a basic unit test is flagged whatever its time (unless it qualifies for `QUICK_AMORTIZED_GPU_MAX`) |
+| `QUICK_AMORTIZED_GPU_MAX` | 50 ms | Longest an applicability-decline or validation case added to an existing `quick` GPU fixture (device/handle init already amortized, no kernel compile/launch) may take to stay `SUGGESTION` instead of `IMPORTANT` |
 | `QUICK_ADDED_MAX` | 30 s | Most the change may add to `quick` in total (10% of its budget), even when every case is under `QUICK_CASE_MAX` |
 | `STANDARD_CASE_SLOW` | 30 s | A single `standard` case longer than this belongs in `comprehensive` or `full` unless it is the cheapest case that covers its behavior |
 
@@ -90,7 +91,7 @@ row of a sweep counts).
      `quick/`, and so on). A YAML with no `quick` category, or with `quick` and no `standard`, is not `split: missing`: record
      `split: n/a <YAML> (<reason>)`. Otherwise compare its `quick` and `standard` patterns and excludes: when they differ, record
      `split: present <YAML>`. When `standard` selects exactly
-     what `quick` selects (the hip-kernel-provider `HIP_MLOPS_ENGINE_test_categories.yaml` says "No distinct Standard* prefix exists, so
+     what `quick` selects (the hip-kernel-provider `HIP_KERNEL_PROVIDER_test_categories.yaml` says "No distinct Standard* prefix exists, so
      standard runs the same tests as quick"), the tier split does not exist: a `Standard` prefix or directory runs in `quick` too, so
      nothing can be moved out of `quick` without leaving PR CI. Record `split: missing` once for the YAML, with every binary it
      categorizes (a YAML shared by several binaries is one record). A binary that holds tests belonging in `standard` has those tests made
@@ -122,13 +123,19 @@ row of a sweep counts).
 Kind is `source-claim` ([../findings.md](../findings.md) *Proof per kind*); `Proof` cites the YAML pattern or directory that places the
 test and, once `TIER-f1` ran, the `RUN` log row for the time. Tiers follow [../policy.md](../policy.md) *Review rules*.
 
-- A case added to `quick` that is not a basic unit test: `IMPORTANT`, whatever its measured time and without waiting for `TIER-f1`.
-  The reviewer must look at it and either move it (`Fix`: the `standard/` bundle directory, or any way of making the test standard tier;
+- A case added to `quick` that is not a basic unit test: `IMPORTANT`, whatever its measured time and without waiting for `TIER-f1`,
+  except an applicability-decline or pure-validation case added to a GPU fixture whose sibling cases already run in `quick`
+  (device/handle init amortized, no kernel compile/execution beyond the decline check) and whose measured runtime in `TIER-f1` is
+  under `QUICK_AMORTIZED_GPU_MAX` (`50 ms`), which is at most `SUGGESTION` (stays `IMPORTANT` until `TIER-f1` measures it, or if
+  measured at or above `50 ms`). For every `IMPORTANT` case,
+  the reviewer must look at it and either move it (`Fix`: the `standard/` bundle directory, or any way of making the test standard tier;
   the developer chooses how), make it basic (take the test seam its siblings use), or accept it. Add one **Needs human decision** entry
   per group of cases that share a prefix and a reason, after **Approval requests** ([../findings.md](../findings.md) *Lane report*)
   (`<ID>: Keep <tests> in quick? Options: move to standard, accept in quick. Recommendation:
-  move to standard, because quick is paid for in every run of every tier.`). Acceptance is a human `ACCEPTED-RISK` in the ledger; the lane
-  never downgrades it, and a time under `QUICK_CASE_MAX` does not close it. When the YAML is `split: missing`, "move to standard" is
+  move to standard, because quick is paid for in every run of every tier.`). For every non-exempt `IMPORTANT` case (any non-basic
+  `quick` case outside the `QUICK_AMORTIZED_GPU_MAX` exception, or an amortized GPU case measured at or above `50 ms`), accepting it in
+  `quick` is a human `ACCEPTED-RISK` in the ledger; the lane never downgrades it, and a time under `QUICK_CASE_MAX` does not close it.
+  When the YAML is `split: missing`, "move to standard" is
   not available: the options are instead (A) the split is in place by the end of this change (here, or in a change merged before it):
   implement it as the YAML shape says (*Method* step 2, split check) and move the test; and (B) the test stays in `quick`: accept it with
   a tracker that names the split. A follow-up that implements the split later is (B) until it lands; the ledger records it as
@@ -193,5 +200,21 @@ the `RUN` logs they cite; write the `TIER-f1` lane report and do no other check.
    bundle>` under **Handoffs** so a re-dispatched `RUN` measures it (a device run needs the user's approval).
 2. Rewrite each `Tier:` line with the measured cost, `<source>` naming the `RUN` log rows, and write the `Tier-total:` lines from the
    `ROCK` report's `Timing-base:` lines (none: `UNVERIFIED (no CI log)`).
-3. Apply *Findings* to the measured times. Drop an `[INFERENCE]` finding that the measurement refutes; keep it `UNVERIFIED` when no
-   time exists.
+3. Apply *Findings* to the measured times and reconcile with `LEDGER.md` (rows are never deleted; [../report.md](../report.md)
+   *LEDGER.md*):
+   - **Amortized GPU case measured under `QUICK_AMORTIZED_GPU_MAX` (`50 ms`):** when the prior `IMPORTANT` finding from `TIER` belongs
+     to this round (`r<N>`), file the replacement `SUGGESTION` finding (`TIER-p<next>`, continuing `TIER`'s numbering per
+     [../findings.md](../findings.md) *Finding*) citing the `RUN` log row and measured time, and add
+     `ORCH: cluster <new provisional ID> with <prior ID>` under **Handoffs** (or drop it with no replacement finding via the refutation
+     path below when no `SUGGESTION` is warranted). After `ledger.py ids`, the orchestrator runs
+     `ledger.py cluster "$EVIDENCE" <N> <new final ID> <old final ID>` so the prior `IMPORTANT` row in `LEDGER.md` becomes
+     `SUPERSEDED-BY:<new final ID>` ([../RUNBOOK.md](../RUNBOOK.md) *Merge and verify*), and removes any Open questions row opened
+     solely for that superseded `IMPORTANT` finding. When the prior `IMPORTANT` row comes from an earlier round (not in this round's
+     `ID-MAP.md`), do not cluster across rounds: cite the `RUN` log row under **Checked, no finding** and add
+     `VER: <prior ID> measured <ms> ms (< 50 ms), downgrade to SUGGESTION` under **Handoffs** so the verifier and second verifier
+     update the existing row via `Verdict: DOWNGRADED`, `Tier: SUGGESTION` and `ledger.py verdicts`.
+   - **Refuted `[INFERENCE]` finding (or dropped amortized GPU case under `50 ms`):** do not re-file it; cite the measured `RUN` log
+     row under **Checked, no finding** and add `VER: <prior ID> refuted by measured time <ms> ms in <RUN log>` under **Handoffs** so
+     verification (`verify/<ID>.md`, plus a second verifier for `IMPORTANT` or above per [../findings.md](../findings.md) *Verdicts*)
+     marks the existing `LEDGER.md` row `REFUTED` via `ledger.py verdicts`.
+   - **No measurement available:** keep the finding `UNVERIFIED` (and stay at `IMPORTANT` for an unmeasured amortized GPU case).

@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2016-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -21,6 +21,7 @@
  * ************************************************************************ */
 
 #include "device_macros.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_spr.hpp"
 
 //TODO :-Add rocblas_check_numerics_sp_matrix_template for checking Matrix `A` which is a Symmetric Packed Matrix
@@ -61,7 +62,7 @@ __forceinline__ __device__ void
     int tx = (blockIdx.x * DIM_X * N_TX) + threadIdx.x;
     int ty = blockIdx.y * DIM_Y + threadIdx.y;
 
-    int index = is_upper ? ((ty * (ty + 1)) / 2) + tx : ((ty * (2 * n - ty + 1)) / 2) + (tx - ty);
+    int64_t index = rocblas_packed_triangle_index(is_upper, n, tx, ty);
 
 #pragma unroll
     for(int i = 0; i < N_TX; i++, tx += DIM_X, index += DIM_X)
