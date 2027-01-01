@@ -758,24 +758,29 @@ def test_each_masked_packed_access_reaches_the_bytes_of_its_word_group(
 
 
 # A row of one whole-word group per lane: 8 fp4 elements in one word, 16 fp6 elements in three.
+# The row stride, in elements, is 2**32, or -2**32 for a reversed view, whose row 1 lies before
+# the pointer; the row offset the placed form adds is that stride in bytes.
 _FAR_ROW_CASES = {
-    "fp4": (FP4E2M1, 8, "i32", 2**31),
-    "fp6": (FP6E2M3, 16, "<3 x i32>", 3 * 2**30),
+    "fp4": (FP4E2M1, 8, "i32", 2**32, 2**31),
+    "fp6": (FP6E2M3, 16, "<3 x i32>", 2**32, 3 * 2**30),
+    "fp4_reversed": (FP4E2M1, 8, "i32", -(2**32), -(2**31)),
+    "fp6_reversed": (FP6E2M3, 16, "<3 x i32>", -(2**32), -3 * 2**30),
 }
 
 
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("name", list(_FAR_ROW_CASES))
 def test_a_packed_row_past_i32_elements_is_placed_on_the_pointer(name, engine) -> None:
-    # Rows 2**32 elements apart: the window at row 1 is proven inside its tensor, but its offsets
-    # do not fit one i32 index, so the placed form adds the row to the 64-bit pointer, in bytes:
-    # 2**32 elements of 4 bits are 2**31 bytes, of 6 bits 3 * 2**30. Each lane moves one group,
-    # and the store to the near row is on the one-index form, a word at a time.
-    dtype, group, load, row_bytes = _FAR_ROW_CASES[name]
+    # Rows 2**32 elements apart, forward or in a reversed view: the window at row 1 is proven
+    # inside its tensor, but its offsets do not fit one i32 index, so the placed form adds the row
+    # to the 64-bit pointer, in bytes: 2**32 elements of 4 bits are 2**31 bytes, of 6 bits
+    # 3 * 2**30, before the pointer in a reversed view. Each lane moves one group, and the store to
+    # the near row is on the one-index form, a word at a time.
+    dtype, group, load, row_stride, row_bytes = _FAR_ROW_CASES[name]
     tile = make_tile_desc(
         shape=[group * _WAVE], thread_tile=[group], thread_dist=[_WAVE], wave_size=_WAVE
     )
-    far = make_tensor_desc((2, group * _WAVE), (2**32, 1), dtype)
+    far = make_tensor_desc((2, group * _WAVE), (row_stride, 1), dtype)
     near = make_tensor_desc((group * _WAVE,), (1,), dtype)
     b = IRBuilder(f"far_packed_row_{name}")
     b.kernel.attrs["max_workgroup_size"] = _WAVE
