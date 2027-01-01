@@ -66,10 +66,10 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from rocke.core.facts import stated_facts_of
-from rocke.core.ir import GPU_CHECKED_VALUE_WRITER, Type, Value, fits_i32
-from rocke.core.passes import constant_int
-from rocke.core.storage import (
+from ...core.facts import stated_facts_of
+from ...core.ir import GPU_CHECKED_VALUE_WRITER, Type, Value, fits_i32
+from ...core.passes import constant_int
+from ...core.storage import (
     element_bytes,
     elements_to_storage,
     is_register_packed,
@@ -78,8 +78,7 @@ from rocke.core.storage import (
     storage_group,
     storage_to_elements,
 )
-from rocke.helpers.mma_io import storage_element_type
-
+from ..mma_io import storage_element_type
 from .analysis.vectorization import widest_vector_units
 from .descriptors import TensorWindow
 from .encoding import lane_terms, register_coord_offsets
@@ -100,8 +99,7 @@ from .tensor_transforms.runs import end_residue, validity_uniform_over_run
 from .tensor_transforms.walk import split_coordinate
 
 if TYPE_CHECKING:
-    from rocke.core.ir import IRBuilder
-
+    from ...core.ir import IRBuilder
     from .descriptors import TensorDesc
 
 __all__ = [

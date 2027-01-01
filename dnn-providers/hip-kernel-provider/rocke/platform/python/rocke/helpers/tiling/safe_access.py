@@ -51,11 +51,10 @@ from functools import partial
 from math import gcd, lcm
 from typing import TYPE_CHECKING
 
-from rocke.core.facts import stated_facts_of
-from rocke.core.ir import I64, Type, Value, VectorType, fits_i32
-from rocke.core.storage import is_register_packed, offset_to_storage, storage_group
-from rocke.helpers.mma_io import emit_offset_to_storage, storage_element_type
-
+from ...core.facts import stated_facts_of
+from ...core.ir import I64, Type, Value, VectorType, fits_i32
+from ...core.storage import is_register_packed, offset_to_storage, storage_group
+from ..mma_io import emit_offset_to_storage, storage_element_type
 from .clipping import BoundsCheckPlan, GlobalForm, storage_unit_bytes
 from .encoding import lane_terms, register_coord_offsets
 from .tensor_transforms.emit import (
@@ -69,8 +68,7 @@ from .tensor_transforms.ranges import AffineCoord, Congruence, Interval
 from .tensor_transforms.walk import split_coordinate
 
 if TYPE_CHECKING:
-    from rocke.core.ir import IRBuilder
-
+    from ...core.ir import IRBuilder
     from .descriptors import TensorDesc
     from .fragments import TileDesc
 
