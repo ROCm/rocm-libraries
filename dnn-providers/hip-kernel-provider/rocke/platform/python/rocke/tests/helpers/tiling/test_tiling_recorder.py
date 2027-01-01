@@ -27,6 +27,7 @@ from rocke.core.storage import is_register_packed, storage_group
 from rocke.helpers.tiling import (
     GlobalForm,
     explain_bounds_checks,
+    lds_allocation,
     load_fragment,
     make_tensor_desc,
     make_tile_desc,
@@ -236,6 +237,63 @@ def test_a_memory_access_outside_the_verbs_is_a_coverage_gap():
     (kernel, _), pipeline = tr.record_build(_build_ragged_copy, raw_store=True)
     with pytest.raises(tr.CoverageError, match="mem expected=2 counted=3"):
         tr.witness(pipeline, kernel)
+
+
+def _build_operand_copy_through_lds(dtype):
+    """Copy the A operand tile of a 16x16x128 gfx950 MMA of `dtype` (16 rows of 128, 32 elements
+    per lane) from X to Y through an LDS buffer of the same (16, 128) tensor: a global load, an
+    LDS store, an LDS load and a global store, every access proven. Returns the kernel.
+    """
+    a_desc = TileMma((16, 16, 128), a=dtype, b=dtype, c=F32, target="gfx950").a_desc
+    rows, cols = a_desc.shape
+    b = IRBuilder(f"recorded_lds_copy_{dtype.name}")
+    b.kernel.attrs["max_workgroup_size"] = 64
+    x = b.param("X", PtrType(I8, "global"), noalias=True, align=16)
+    y = b.param("Y", PtrType(I8, "global"), noalias=True, align=16)
+    tensor = make_tensor_desc((rows, cols), (cols, 1), dtype)
+    element, count = lds_allocation(tensor)
+    lds = b.smem_alloc(element, [count], name_hint="lds")
+    window = make_window(tensor, (0, 0))
+    lane = b.thread_id_x()
+    store_fragment(b, lds, window, load_fragment(b, x, window, a_desc, lane), lane)
+    store_fragment(b, y, window, load_fragment(b, lds, window, a_desc, lane), lane)
+    b.ret()
+    return b.kernel
+
+
+# The registers one LDS access of a lane's 32-element run covers, and the instructions the LDS
+# load and store emit: fp4 moves the run as one 4-word access; fp6 as two 3-word groups, each
+# loaded whole and stored a word at a time (no LDS vector store is 3 words wide).
+_RECORDED_LDS_COPIES = {
+    "fp4": (FP4E2M1, 32, 1, 1),
+    "fp6": (FP6E2M3, 16, 2, 6),
+}
+
+
+@pytest.mark.parametrize("case", list(_RECORDED_LDS_COPIES))
+def test_a_packed_lds_access_is_recorded_in_registers_as_a_global_one_is(case):
+    # An LDS access of packed data moves whole 32-bit words of several elements each; its recorded
+    # width is the registers it covers, the unit of every recorded width, not its words.
+    dtype, registers, loads, stores = _RECORDED_LDS_COPIES[case]
+    kernel, pipeline = tr.record_build(
+        _build_operand_copy_through_lds,
+        dtype,
+        declared_arch="gfx950",
+        declared_wave_size=64,
+    )
+    _, lds_store, lds_load, _ = pipeline.transactions
+    for access, kind, memory_ops in (
+        (lds_store, "store", stores),
+        (lds_load, "load", loads),
+    ):
+        assert (
+            access.kind,
+            access.space,
+            access.vw,
+            access.op_fanout,
+            access.memory_ops,
+        ) == (kind, "lds", registers, 32 // registers, memory_ops)
+    assert tr.witness(pipeline, kernel).mem_ok
 
 
 def test_addressing_roundtrip_passes_on_toy():

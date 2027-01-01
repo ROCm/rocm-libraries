@@ -30,6 +30,7 @@ from math import ceil
 from typing import Any, Callable, Iterator
 
 from ...core.ir import Type
+from ...core.storage import storage_to_elements
 from ...core.value_sources import MEMORY_READ_OPS
 
 # --------------------------------------------------------------------------------------------------
@@ -393,16 +394,19 @@ def _access_vw(
     *,
     packed_runs_aligned: bool = False,
 ) -> int:
-    """The registers one memory instruction of the verb covers, as the verb decided it: an LDS
-    access by the verbs' run rule (the validated bank-conflict helper), a global access by its
+    """The registers one access of the verb covers, as the verb decided it (an access is one
+    memory instruction unless the verb splits it: a 3-word packed group is stored a word at a
+    time). An LDS access by the verbs' run rule (the validated bank-conflict helper), whose storage
+    units are turned into registers (a word of packed data holds several); a global access by its
     bound-check plan (``explain_bounds_checks`` with the verb's ``packed_runs_aligned``, the
-    decision the verb took; a store is its plan's ``store_width`` wide, scalar on the one-index
-    form)."""
+    decision the verb took; a store is its plan's ``store_width`` wide: one element, or one
+    whole-word group of packed data, on the one-index form)."""
     from .clipping import explain_bounds_checks, is_lds
     from .lds_conflict import access_width
 
     if is_lds(ptr):
-        return access_width(tile_desc, window.tensor, swizzle)
+        units = access_width(tile_desc, window.tensor, swizzle)
+        return storage_to_elements(window.tensor.dtype.name, units)
     plan = explain_bounds_checks(
         b, ptr, window, tile_desc, packed_runs_aligned=packed_runs_aligned
     )
