@@ -866,8 +866,8 @@ def test_a_checked_packed_window_at_a_per_lane_origin_is_refused(verb) -> None:
     assert str(raised.value) == (
         f"{_ENTRY_POINTS[verb]} of fp4e2m1: the window origin on the stride-1 axis has a "
         f"per-lane part ({tid.name}) the build cannot prove is a multiple of 8 elements (whole "
-        "32-bit words) -- place the window at a per-wave origin on that axis -- TODO: not "
-        "implemented yet"
+        "32-bit words) -- place the window at a per-wave origin on that axis -- "
+        "TODO: not implemented yet"
     )
 
 

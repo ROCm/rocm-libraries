@@ -288,21 +288,24 @@ def _multiple_of_fix_text(stops: tuple[LoopStopWithoutMultipleOf, ...]) -> str:
     return "" if None in fixes else "".join(f" -- {fix}" for fix in fixes)
 
 
-def _state_multiple_of(length: Value, step: int) -> str | None:
-    """``state multiple_of=N ...`` for one runtime length and the step it must be a multiple of,
-    or ``None`` when the author does not state that length's facts."""
-    facts = stated_facts_of(length)
+def _state_multiple_of(value: Value, divisor: int) -> str | None:
+    """The fix that makes one runtime length or window origin, ``value``, provably a multiple of
+    ``divisor`` (a loop step, or the elements of a packed dtype's whole-word group):
+    ``state multiple_of=N ...`` where its facts are stated, N the least common multiple of
+    ``divisor`` and the multiple ``value`` already states; or ``None`` when the author does not
+    state that value's facts."""
+    facts = stated_facts_of(value)
     if facts.residue != 0:
         return None
-    multiple = math.lcm(step, facts.multiple_of)
-    if length.param is not None:
+    multiple = math.lcm(divisor, facts.multiple_of)
+    if value.param is not None:
         return (
-            f"state multiple_of={multiple} on {length.param.name}'s b.param declaration"
+            f"state multiple_of={multiple} on {value.param.name}'s b.param declaration"
         )
-    if length.op is not None and length.op.attrs.get("by") == GPU_CHECKED_VALUE_WRITER:
+    if value.op is not None and value.op.attrs.get("by") == GPU_CHECKED_VALUE_WRITER:
         return (
             f"state multiple_of={multiple} in the b.gpu_checked_value call that returned "
-            f"{length.name}"
+            f"{value.name}"
         )
     return None
 
@@ -489,8 +492,8 @@ def _require_whole_word_lane_origin(
     raise NotImplementedError(
         f"{verb} of {dtype.name}: the window origin on the stride-1 axis has a per-lane part "
         f"({origin.lane.name}) the build cannot prove is a multiple of {group} elements (whole "
-        "32-bit words) -- place the window at a per-wave origin on that axis -- TODO: not "
-        "implemented yet"
+        "32-bit words) -- place the window at a per-wave origin on that axis -- "
+        "TODO: not implemented yet"
     )
 
 
