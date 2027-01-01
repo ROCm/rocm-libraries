@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   setup:
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@46a55fa29e50c8391124227838b48f7868620e89 # 2027-01-01
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@d93a908c1e8326b0d59da5c08b2fcae7dbc98dbd # 2027-01-01
     with:
       build_variant: "release"
       # Limit GPU families for nightly CI: gfx94X, gfx950 (Linux) and gfx1151 (Windows).
@@ -91,7 +91,7 @@ jobs:
         needs.setup.outputs.linux_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@46a55fa29e50c8391124227838b48f7868620e89 # 2027-01-01
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@d93a908c1e8326b0d59da5c08b2fcae7dbc98dbd # 2027-01-01
     secrets: inherit
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
@@ -117,7 +117,7 @@ jobs:
         needs.setup.outputs.windows_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@46a55fa29e50c8391124227838b48f7868620e89 # 2027-01-01
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@d93a908c1e8326b0d59da5c08b2fcae7dbc98dbd # 2027-01-01
     secrets: inherit
     with:
       build_config: ${{ needs.setup.outputs.windows_build_config }}
@@ -172,7 +172,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout TheRock repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: "ROCm/TheRock"
           ref: 46a55fa29e50c8391124227838b48f7868620e89 # 2027-01-01
