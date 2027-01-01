@@ -33,7 +33,6 @@
 #include <vector>
 
 #include <hiptensor/hiptensor.h>
-#include <hiptensor/internal/hiptensor_utility.hpp>
 
 #include "common.hpp"
 

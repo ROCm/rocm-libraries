@@ -37,7 +37,7 @@
 
 #include <hiptensor/hiptensor.h>
 
-#include <hiptensor/internal/hiptensor_utility.hpp>
+#include "hiptensor_check_error.h"
 
 //! @brief hipTensor data types
 typedef enum

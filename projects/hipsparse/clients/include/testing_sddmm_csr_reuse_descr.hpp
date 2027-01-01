@@ -44,11 +44,6 @@
 
 using namespace hipsparse_test;
 
-template <typename I, typename J, typename T>
-void testing_sddmm_csr_reuse_descr_bad_arg(const Arguments& argus)
-{
-}
-
 // Computes the stored dimensions, leading dimensions and element counts of the
 // dense A and B matrices for a given (transA, transB, orderA, orderB)
 // configuration. The sampled sparse output C is always (m x n).

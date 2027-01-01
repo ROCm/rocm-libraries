@@ -20,6 +20,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config_harness import emit_kernels_from_config  # noqa: E402
+from toolchain_test_helpers import shared_isa_info_map_or_skip  # noqa: E402
 
 from tensilelite.Components.GlobalWriteBatch import GlobalWriteBatchWriter  # noqa: E402
 from tensilelite.Components.PackData import PackData_BF16  # noqa: E402
@@ -210,6 +211,7 @@ _OTHER_RDNA = {"gfx1100": {}, "gfx1170": {"LocalReadVectorWidth": 8}, "gfx1200":
 
 
 def _emit_pair(tmp_path, monkeypatch, arch, case):
+    shared_isa_info_map_or_skip(arch)
     config = _config(**_CASES[case], **_OTHER_RDNA[arch])
     return _emit(tmp_path, config, True, monkeypatch, arch), _emit(tmp_path, config, False, monkeypatch, arch)
 

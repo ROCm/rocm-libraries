@@ -973,6 +973,7 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
 
     // Encoding is a solution predicate; set it on every search path.
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
+    problem.fastAccum     = matmul_descr->fast_accum != 0;
     problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
     if(adaptive_sm_count_applies(handle, matmul_descr))
@@ -1956,6 +1957,16 @@ rocblaslt_compute_type _matmul_desc_determine_compute_type(rocblaslt_matmul_desc
     return matmulDesc->compute_type_original;
 }
 
+// The first four bytes of an attribute, for the API log. An attribute can be shorter: FAST_ACCUM
+// is one byte.
+static const void* loggedAttributeValue(const void* buf, size_t sizeInBytes)
+{
+    uint32_t value = 0;
+    if(sizeInBytes != 0) // a size query may pass no buffer
+        memcpy(&value, buf, std::min(sizeInBytes, sizeof(value)));
+    return reinterpret_cast<const void*>(static_cast<uintptr_t>(value));
+}
+
 /********************************************************************************
  * \brief sets the value of the specified attribute belonging to matrix
  *multiplication descriptor.
@@ -2463,6 +2474,23 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 break;
+            case ROCBLASLT_MATMUL_DESC_FAST_ACCUM:
+            {
+                if(sizeInBytes < sizeof(int8_t))
+                {
+                    log_error(__func__, "invalid fast_accum buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                int8_t requested = 0;
+                memcpy(&requested, buf, sizeof(int8_t));
+                if(requested != 0 && requested != 1)
+                {
+                    log_error(__func__, "invalid fast_accum value", static_cast<int>(requested));
+                    return rocblaslt_status_invalid_value;
+                }
+                matmulDesc->fast_accum = requested;
+                break;
+            }
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 // Stored as a non-owning handle. The stage-level validation lives in the
                 // hipBLASLt C-API layer, which is where the descriptor's contents are visible.
@@ -2520,7 +2548,7 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     "sizeInBytes",
                     sizeInBytes,
                     "bufData",
-                    (void*)(uintptr_t)(*(uint32_t*)buf));
+                    loggedAttributeValue(buf, sizeInBytes));
         }
         catch(const rocblaslt_status& status)
         {
@@ -3082,6 +3110,13 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 }
                 memcpy(buf, &matmulDesc->uniform_summation_order, sizeof(int32_t));
                 break;
+            case ROCBLASLT_MATMUL_DESC_FAST_ACCUM:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(int8_t);
+                if(sizeInBytes == 0)
+                    break;
+                memcpy(buf, &matmulDesc->fast_accum, sizeof(int8_t));
+                break;
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(const hipblasLtExperimentalFusionDescriptor*);
@@ -3139,7 +3174,7 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                     "sizeInBytes",
                     sizeInBytes,
                     "bufData[out]",
-                    sizeInBytes == 0 ? nullptr : (void*)(uintptr_t)(*(uint32_t*)buf));
+                    loggedAttributeValue(buf, sizeInBytes));
         }
         catch(const rocblaslt_status& status)
         {
@@ -3516,6 +3551,8 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         void* betaf  = (void*)beta;
         auto  prob   = construct_rocblaslt_problem(
             handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, rocblaslt::algo::maxWorkspaceBytes(*algo));
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+            return gate;
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
         if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);
@@ -3555,12 +3592,21 @@ rocblaslt_status
                                         rocblaslt_matmul_heuristic_result heuristicResultsArray[],
                                         int*                              returnAlgoCount)
 {
-    // Check if handle is valid
-    if(handle == nullptr || matmul_desc == nullptr || pref == nullptr || matA == nullptr
-       || matB == nullptr || matC == nullptr || matD == nullptr || returnAlgoCount == nullptr)
+    // Only a NULL handle means the library is not initialized; any other NULL is an invalid
+    // value. Neither failure writes the caller's count. The search zeroes
+    // heuristicResultsArray before writing it, so it may be NULL only when nothing is
+    // requested.
+    if(handle == nullptr)
+    {
+        log_error(__func__, "invalid handle pointer");
+        return rocblaslt_status_invalid_handle;
+    }
+    if(matmul_desc == nullptr || pref == nullptr || matA == nullptr || matB == nullptr
+       || matC == nullptr || matD == nullptr || returnAlgoCount == nullptr
+       || (heuristicResultsArray == nullptr && requestedAlgoCount >= 1))
     {
         log_error(__func__, "invalid pointer");
-        return rocblaslt_status_invalid_handle;
+        return rocblaslt_status_invalid_pointer;
     }
     *returnAlgoCount = 0;
 
@@ -3587,6 +3633,7 @@ rocblaslt_status
                                                            requestedAlgoCount,
                                                            heuristicResultsArray,
                                                            returnAlgoCount);
+
     /* Clamp the workspace limit for native kernel paths (which use 32-bit byte
      * offsets) without affecting the unclamped pref->max_workspace_bytes that
      * emulation callers (e.g. hipblasLtMatmulAlgoGetHeuristic) read directly. */
@@ -3637,6 +3684,13 @@ rocblaslt_status
         }
         auto prob = construct_rocblaslt_problem(
             handle, matmul_desc, matA, matB, matC, matD, &alpha, &beta, native_max_ws);
+
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+        {
+            if(dummy_bias_address)
+                matmul_desc->bias = nullptr;
+            return gate;
+        }
 
         // Invalid arguments come back with M, N and K zeroed. No algorithm applies to an empty
         // problem, and searching for one is slow and can divide by zero.
@@ -3958,10 +4012,7 @@ rocblaslt_status
     // tensile_host.cpp (its body needs the TensileDataGemm /
     // TensileDataGroupedGemm types).
     applyStreamKTileSchedulingMode(gemmData, gemmType, streamKTileSchedulingMode);
-    int32_t uniformSummationOrderEnabled = handle ? handle->uniform_summation_order : 1;
-    if(uniformSummationOrder != -1)
-        uniformSummationOrderEnabled = uniformSummationOrder;
-    applyUniformSummationOrder(gemmData, gemmType, uniformSummationOrderEnabled);
+    applyUniformSummationOrder(gemmData, gemmType, uniformSummationOrder);
     rocblaslt_status status = rocblaslt_status_success;
     try
     {

@@ -24,7 +24,7 @@ instance list is untouched.
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | rocm_version | `10.2.0` |
-| inputs_sha256 | `8ba9d48cbfe10b69b702411402cd8edaa566cd14e142d9579f058a2ec4aca38d` |
+| inputs_sha256 | `8e83e1ce591afff5f53cd1b0f9a7d0a1ac9a12e971105b98f2c46be3a18fbe39` |
 
 ## Instances
 

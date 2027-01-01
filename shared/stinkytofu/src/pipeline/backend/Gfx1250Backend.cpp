@@ -76,6 +76,7 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelDynamicPass.hpp"
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
+#include "stinkytofu/transforms/asm/VRegPlacementPass.hpp"
 #include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/dag/SchedulingKnobHeuristics.hpp"
 
@@ -100,12 +101,20 @@ bool shouldInsertGirFrameWaits(const StinkyAsmModule& module, bool enableWaitCnt
 /// bring-up phase. Once the pipeline stabilizes, pass selection should
 /// be controlled by OptLevel.
 void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptLevel optLevel,
-                            bool enableWaitCnt, bool runScheduler, bool disableWaitCntRemoval) {
+                            bool enableWaitCnt, bool runScheduler, bool disableWaitCntRemoval,
+                            std::vector<CloneSpec> earlyPhaseClones = {}, int hiPrecParitySgpr = -1,
+                            int hiPrecHoistXors = 0) {
     // Verify IR integrity before running any passes
     // This catches IR corruption early before it propagates through optimization
     pm.addPass(createStinkyIRVerifierPass());
 
     pm.addPass(createCFGBuilderPass());
+    if (runScheduler && !earlyPhaseClones.empty()) {
+        // Run WmmaHiPrecPhase before DAG scheduling so coin=0 and coin=1 loop
+        // bodies are each scheduled with their actual (post-deletion) v_xor set.
+        pm.addPass(
+            createRegionClonePass(std::move(earlyPhaseClones), hiPrecParitySgpr, hiPrecHoistXors));
+    }
     if (module.getModuleOptions().EnableGirFramePipeline)
         pm.addPass(createGirFrameContractImportPass(module));
     // Removal and insertion are separable: keeping the incoming waits lets a producer that already
@@ -162,6 +171,12 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
 
     configureModuleInstrumentations(mpm, moduleOptions, "module", debugStreams, &module);
 
+    // First, so that the passes below see the virtual registers of a VRegTable replaced by
+    // physical ones (entry only: the producer attaches the VRegTable to the entry function). A
+    // function without a VRegTable is left unchanged. A virtual operand in a callable function
+    // of a module whose entry function has a VRegTable is refused.
+    mpm.addPass(createVRegOutsideEntryCheck(createMainOnlyAdaptor(createVRegPlacementPass())));
+
     if (runScheduler || moduleOptions.EnableESM2) {
         // strip delay_alu before scheduling (whole-kernel: entry + callable
         // functions, so stale delay_alu does not survive into the emitted stream)
@@ -190,6 +205,33 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             schedulingKnobPolicy);
         // PASS_DEBUG gated: StinkyTofuDebugPass: "SchedulingKnobHeuristics"
         logResolvedSchedulingKnobsIfDebug(module.getName(), schedulingFeatures, resolvedKnobs);
+
+        // A wave split of both coins would leave the non-wave-0 loops with labels that
+        // InsertClusterBarrierPass cannot pair, so their handshakes could land in different
+        // segments. Keep the phase clone late then: it refuses a wave-split loop.
+        const bool splitsWaveLoop =
+            moduleOptions.ClusterBarrier && moduleOptions.ClusterBarrierSplitWaveLoop;
+        // Only the wait insertion after the move guards a moved XOR against its ds_load.
+        const int hiPrecHoistXors =
+            moduleOptions.EnableWaitCntInsertion ? resolvedKnobs.wmmaHiPrecPhaseHoistXors : 0;
+        std::vector<CloneSpec> earlyPhaseClones;
+        std::vector<CloneSpec> lateClones;
+        for (const CloneSpec& spec : moduleOptions.CloneList) {
+            if (runScheduler && !splitsWaveLoop && spec.name == "WmmaHiPrecPhase") {
+                earlyPhaseClones.push_back(spec);
+            } else {
+                lateClones.push_back(spec);
+            }
+        }
+        int hiPrecParitySgpr = -1;
+        if (!earlyPhaseClones.empty()) {
+            for (const auto& fn : module.getFunctions()) {
+                if (fn != nullptr) {
+                    hiPrecParitySgpr = findHiPrecParitySgpr(*fn);
+                    if (hiPrecParitySgpr >= 0) break;
+                }
+            }
+        }
 
         if (runScheduler || moduleOptions.EnableWaitCntInsertion) {
             PassFeatureConfig passFeatureConfig;
@@ -223,7 +265,13 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                     moduleOptions.EnableGirFramePipeline;
                 passFeatureConfig.dagFeatures.lockDsReadOrder = moduleOptions.LockDsReadOrder;
                 passFeatureConfig.dagFeatures.evenSpreadFillers = moduleOptions.EvenSpreadFillers;
-                passFeatureConfig.dagFeatures.dsSpread = moduleOptions.DsSpread;
+                passFeatureConfig.dagFeatures.wmmaParentValuLeadWindows =
+                    moduleOptions.WmmaParentValuLeadWindows;
+                passFeatureConfig.dagFeatures.wmmaParentValuFirst =
+                    moduleOptions.WmmaParentValuFirst;
+                passFeatureConfig.dagFeatures.dsLoadForRegionValuFirst =
+                    resolvedKnobs.dsLoadForRegionValuFirst;
+                passFeatureConfig.dagFeatures.dsSpread = resolvedKnobs.dsSpread;
                 passFeatureConfig.dagFeatures.dsCatchUpMode =
                     static_cast<PassFeatureConfig::DsCatchUpMode>(moduleOptions.DsCatchUpMode);
                 passFeatureConfig.dagFeatures.dsCatchUpPace = moduleOptions.DsCatchUpPace;
@@ -255,7 +303,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             const bool useGirFrameWaits =
                 shouldInsertGirFrameWaits(module, moduleOptions.EnableWaitCntInsertion);
             addGfx1250RegionPasses(innerPM, module, optLevel, moduleOptions.EnableWaitCntInsertion,
-                                   runScheduler, moduleOptions.DisableWaitCntRemoval);
+                                   runScheduler, moduleOptions.DisableWaitCntRemoval,
+                                   std::move(earlyPhaseClones), hiPrecParitySgpr, hiPrecHoistXors);
             PB.applyExtensionPoint(PipelineExtensionPoint::InnerRegionEnd, innerPM, module);
             if (moduleOptions.EnableWaitCntInsertion) {
                 WaitCntInsertionOptions waitCntOptions;
@@ -328,7 +377,7 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             pm.addPass(createTDMLoadWaveSyncPass());
         }
 
-        pm.addPass(createRegionClonePass(moduleOptions.CloneList));
+        pm.addPass(createRegionClonePass(std::move(lateClones)));
 
         // Register allocation (lift to SSA, colour, report, rewrite if Apply mode).
         addRegisterAllocationPasses(pm, module);
@@ -342,7 +391,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     // (each function owns its VGPR MSB hardware state).
     mpm.addPass(createFunctionToModuleAdaptor(createInsertVgprMsbPass()));
 
-    // Rebuild the CFG on every function.
+    // Build the CFG of every function that is still flat. CFGBuilderPass leaves a function that is
+    // already split into blocks alone, so passes that add blocks must keep the edges correct.
     mpm.addPass(createFunctionToModuleAdaptor(createCFGBuilderPass()));
 
     // A v_nop after every tensor op, per function, once scheduling and VGPR MSB placement are
@@ -356,7 +406,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             gfx1250InsertWaitAluOptions(moduleOptions.EnableESM2TrackValuVsrc)));
     }
 
-    mpm.addPass(createFunctionToModuleAdaptor(createInsertCoexecHazardPass()));
+    mpm.addPass(createFunctionToModuleAdaptor(
+        createInsertCoexecHazardPass(moduleOptions.WmmaDToValuMinSlots)));
 
     if (runScheduler) {
         mpm.addPass(createFunctionToModuleAdaptor(createInsertDelayAluPass(/*minWavesPerSimd=*/2)));

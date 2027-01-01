@@ -43,6 +43,7 @@ RUN apt-get update && apt-get install -y \
     clang-format-18 \
     clang-tidy-20 \
     llvm-20 \
+    liblzma-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Use update-alternatives to set default versions

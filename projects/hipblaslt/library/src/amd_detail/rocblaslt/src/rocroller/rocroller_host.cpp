@@ -381,6 +381,26 @@ static bool supportsBlockScaling(rocblaslt_handle handle, const KernelType& kern
     return *hasBlockScaling;
 }
 
+bool rocRollerUsesOcpFp8(rocblaslt_handle handle)
+{
+    try
+    {
+        const auto target = GPUArchitectureTarget::fromString(handle->properties.gcnArchName,
+                                                              handle->properties.asicRevision);
+        const auto archs  = GPUArchitectureLibrary::getInstance();
+        // HasCapability also returns false for unregistered feature variants.
+        // Only treat the target as OCP if rocRoller knows its matrix instructions.
+        return (archs->HasCapability(target, GPUCapability::HasMFMA)
+                || archs->HasCapability(target, GPUCapability::HasWMMA))
+               && !archs->HasCapability(target, GPUCapability::HasNaNoo);
+    }
+    catch(const std::exception&)
+    {
+        // rocRoller cannot run kernels on an unrecognized architecture.
+        return false;
+    }
+}
+
 /**
  * @brief Find the best rocRoller kernels for a given problem
  *

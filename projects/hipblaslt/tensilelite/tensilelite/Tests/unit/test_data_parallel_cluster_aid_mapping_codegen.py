@@ -21,7 +21,7 @@ pytestmark = pytest.mark.unit
 _CONFIG = Path(__file__).resolve().parents[1] / "common/streamk/gfx1250/data_parallel_cluster_aid_mapping.yaml"
 _XCC_MSG = re.compile(r"^s_sendmsg_rtn_b32 s\[sgprClusterAIDStart\], (135|sendmsg\(MSG_RTN_GET_SE_AID_ID\))$")
 _TILE_XCC = re.compile(r"^s_add_u32 s\d+, s\[sgprClusterAIDStart\], s\d+$")
-_NUM_XCC = re.compile(r"^s_lshr_b32 s\d+, s\[sgprWGM\], 0x10$")
+_NUM_XCC = re.compile(r"^s_bfe_u32 s\d+, s\[sgprWGM\], 0x60010$")
 _NUM_AID = re.compile(r"^s_lshr_b32 s\d+, s\[sgprWGM\], 0x16$")
 _PHANTOM = "s_cselect_b32 s[sgprPersistentPhantomTile], 1, 0"
 
@@ -126,7 +126,8 @@ def _state(**overrides):
     ({"ClusterDim": [3, 1]}, False),
     ({"ReuseAcrossPersistent": 1}, False),
     ({"SpaceFillingAlgo": [0]}, False),
-    ({"TileProcessingStrategy": "StreamK"}, False),
+    ({"TileProcessingStrategy": "StreamK"}, True),
+    ({"TileProcessingStrategy": "StreamK", "WorkAssignment": "DynamicWorkQueue"}, False),
     ({"TileProcessingStrategy": "None"}, False),
     ({"ProblemType": {"FusedA2A": "GemmA2A"}}, False),
 ])
