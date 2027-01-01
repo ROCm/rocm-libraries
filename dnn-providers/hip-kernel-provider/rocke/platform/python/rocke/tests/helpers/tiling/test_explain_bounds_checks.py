@@ -41,7 +41,7 @@ from rocke.helpers.tiling import (
     make_window,
     store_fragment,
 )
-from rocke.helpers.tiling.clipping import GlobalForm, global_store_width
+from rocke.helpers.tiling.clipping import GlobalForm
 from rocke.helpers.tiling.tensor_transforms.graph import identity_graph
 from rocke.helpers.tiling.tensor_transforms.ranges import (
     AxisBound,
@@ -615,13 +615,13 @@ def test_each_window_takes_its_form_through_a_global_pointer(name):
 
 
 @pytest.mark.parametrize("name", list(_WINDOW_FORMS))
-def test_a_global_store_writes_the_width_global_store_width_states(name):
-    # One store instruction per global_store_width elements on every form: a whole vector on the
+def test_a_global_store_writes_the_width_the_plan_states(name):
+    # One store instruction per plan.store_width elements on every form: a whole vector on the
     # placed and masked forms, one element per register on the 32-bit-index form.
     build, form = _WINDOW_FORMS[name]
     b, ptr, window = build(None)
     plan = explain_bounds_checks(b, ptr, window, A_TILE)
-    width = global_store_width(plan, window.tensor.dtype)
+    width = plan.store_width
     if form is GlobalForm.INDEX32:
         assert width == 1 < plan.vector_width
     else:

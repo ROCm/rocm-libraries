@@ -73,7 +73,6 @@ from rocke.helpers.tiling import (
 from rocke.helpers.tiling.clipping import (
     GlobalForm,
     VectorValidity,
-    global_store_width,
 )
 from rocke.helpers.tiling.emit import emit_tensor_coordinates
 from rocke.helpers.tiling.fragments import storage_slots
@@ -589,7 +588,7 @@ def test_a_packed_store_on_the_one_index_form_writes_a_word_group_per_access(
     window = make_window(make_tensor_desc((rows, cols), (cols, 1), dtype), (0, 0))
     plan = explain_bounds_checks(b, ptr, window, a_desc)
     assert plan.form is GlobalForm.INDEX32
-    assert global_store_width(plan, dtype) == group
+    assert plan.store_width == group
     fragment = make_fragment(a_desc, dtype)
     fill_fragment(b, fragment, 0)
     store_fragment(b, ptr, window, fragment, tid)

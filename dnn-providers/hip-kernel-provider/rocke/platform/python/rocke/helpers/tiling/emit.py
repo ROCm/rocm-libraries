@@ -47,7 +47,6 @@ from .clipping import (
     GlobalForm,
     check_tile_rank,
     contiguous_run,
-    global_store_width,
     is_lds,
     leading_rank,
     plan_window,
@@ -1001,7 +1000,7 @@ def store_fragment(
         tile_desc,
         packed_runs_aligned=packed_runs_aligned,
     )
-    vw = global_store_width(plan, out_dtype)
+    vw = plan.store_width
     claim = access_alignment(b, ptr, window.tensor, origins, tile_desc, vw)
     if plan.form is GlobalForm.INDEX32:
         # Every side proven and every offset inside i32: compute the LANE base index ONCE (register

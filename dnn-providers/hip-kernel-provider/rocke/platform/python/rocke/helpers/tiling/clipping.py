@@ -114,7 +114,6 @@ __all__ = [
     "check_tile_rank",
     "contiguous_run",
     "explain_bounds_checks",
-    "global_store_width",
     "is_lds",
     "leading_rank",
     "plan_window",
@@ -197,9 +196,11 @@ class BoundsCheckPlan:
       ``()`` for a plain :class:`~rocke.helpers.tiling.descriptors.TensorWindow`, whose input
       extents are its tensor bounds, reported once in ``axes``.
     - ``vector_axis``: the WINDOW axis each vector access runs along (``None`` for single-element
-      accesses); ``vector_width``: the elements per access (a store on the ``INDEX32`` form writes
-      one element, or one whole-word group of packed data, per access, see
-      :func:`global_store_width`); ``vector_validity``: how a vector's validity is decided.
+      accesses); ``vector_width``: the elements per access (every load is this wide);
+      ``store_width``: the elements one store access of ``store_fragment`` writes -- on the
+      ``INDEX32`` form one element, or one whole-word group of packed data, stored a word at a
+      time, whose per-register stores the backend's store vectorizer may merge; else
+      ``vector_width``; ``vector_validity``: how a vector's validity is decided.
     - ``edge_vectors_load_whole``: a vector crossing a bound is still one wide load, its elements
       outside replaced by a select (a buffer-path form; ``False`` on the global path).
     - ``path``: the memory instructions; ``form``: how a global access forms its addresses.
@@ -214,6 +215,7 @@ class BoundsCheckPlan:
     read_domains: tuple[DomainChecks, ...]
     vector_axis: int | None
     vector_width: int
+    store_width: int
     vector_validity: VectorValidity
     edge_vectors_load_whole: bool
     path: AccessPath
@@ -339,17 +341,6 @@ def explain_bounds_checks(
     return plan
 
 
-def global_store_width(plan: BoundsCheckPlan, dtype: Type) -> int:
-    """The elements one global store access of ``store_fragment`` writes for an access ``plan``
-    describes, of data of ``dtype``: on the one-32-bit-index form one element, whose
-    per-register stores the backend's store vectorizer may merge, or for packed data one
-    whole-word group, stored a word at a time; else the plan's ``vector_width``. (Every global
-    load is ``vector_width`` wide.)"""
-    if plan.form is GlobalForm.INDEX32:
-        return storage_group(dtype.name)[0]
-    return plan.vector_width
-
-
 # --- the decision (shared with the verbs) -----------------------------------------------------------
 
 
@@ -439,12 +430,16 @@ def plan_window(
         address_facts = proof
     else:
         form = GlobalForm.PLACED
+    # The one-index form stores element by element (a packed group word by word) for the backend's
+    # store vectorizer to merge; every other form stores each access whole.
+    store_width = storage_group(dtype.name)[0] if form is GlobalForm.INDEX32 else width
     plan = BoundsCheckPlan(
         axes=axes,
         inputs=(),
         read_domains=(),
         vector_axis=vector_axis,
         vector_width=width,
+        store_width=store_width,
         vector_validity=validity,
         edge_vectors_load_whole=False,
         path=AccessPath.GLOBAL,

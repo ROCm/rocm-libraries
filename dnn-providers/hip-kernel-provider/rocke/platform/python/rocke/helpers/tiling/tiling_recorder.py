@@ -385,9 +385,9 @@ def _access_vw(
     """The registers one memory instruction of the verb covers, as the verb decided it: an LDS
     access by the verbs' run rule (the validated bank-conflict helper), a global access by its
     bound-check plan (``explain_bounds_checks`` with the verb's ``packed_runs_aligned``, the
-    decision the verb took; a store on the one-index form is scalar, see
-    ``global_store_width``)."""
-    from .clipping import explain_bounds_checks, global_store_width, is_lds
+    decision the verb took; a store is its plan's ``store_width`` wide, scalar on the one-index
+    form)."""
+    from .clipping import explain_bounds_checks, is_lds
     from .lds_conflict import access_width
 
     if is_lds(ptr):
@@ -396,7 +396,7 @@ def _access_vw(
         b, ptr, window, tile_desc, packed_runs_aligned=packed_runs_aligned
     )
     if kind == "store":
-        return global_store_width(plan, window.tensor.dtype)
+        return plan.store_width
     return plan.vector_width
 
 
