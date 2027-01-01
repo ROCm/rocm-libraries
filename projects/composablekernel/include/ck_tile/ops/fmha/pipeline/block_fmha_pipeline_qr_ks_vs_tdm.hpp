@@ -8,6 +8,7 @@
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
 #include "ck_tile/ops/fmha/block/cast_tile_mx.hpp"
+#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_common.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_policy.hpp"
 #include "ck_tile/ops/reduce/block/block_reduce.hpp"
 
@@ -181,48 +182,6 @@ struct BlockFmhaPipelineQRKSVSTdm
         {
             return block_tile_reduce<SMPLComputeDataType>(
                 scores, sequence<1>{}, f_max, -numeric<SMPLComputeDataType>::infinity());
-        }
-    }
-
-    // A paired-half wave32 reduction has one partial in each 16-lane half.
-    // Exchange those partials on VALU instead of putting a bpermute in the
-    // LDS dependency queue. Other distributions retain the generic path.
-    template <typename Tensor, typename ReduceFunc>
-    CK_TILE_DEVICE static void ReduceRowSync(Tensor& tensor, const ReduceFunc& reduce)
-    {
-        using Dstr                   = typename Tensor::StaticTileDistribution;
-        using Encode                 = typename Dstr::DstrEncode;
-        using Detail                 = typename Encode::detail;
-        constexpr index_t lane_dim   = Dstr::get_num_of_dimension_p() - 1;
-        constexpr bool paired_halves = [] {
-            index_t lane_reductions = 0;
-            bool supported          = true;
-            static_for<0, Dstr::get_num_of_dimension_r(), 1>{}([&](auto r) {
-                if constexpr(Detail::does_p_own_r_[lane_dim][r] && Encode::rs_lengths_[r] > 1)
-                {
-                    ++lane_reductions;
-                    supported &= Encode::rs_lengths_[r] == 2 &&
-                                 Detail::ps_over_rs_derivative_[lane_dim][r] == 16;
-                }
-            });
-            return supported && lane_reductions == 1;
-        }();
-        if constexpr(paired_halves)
-        {
-            using DataType = typename Tensor::DataType;
-
-            static_assert(get_warp_size() == 32);
-            static_assert(sizeof(DataType) == sizeof(int32_t));
-            static_for<0, Tensor::get_thread_buffer_size(), 1>{}([&](auto i) {
-                const auto local              = tensor.get_thread_buffer()[i];
-                const auto remote             = bit_cast<DataType>(__builtin_amdgcn_permlanex16(
-                    0, bit_cast<int32_t>(local), 0x76543210, 0xfedcba98, false, true));
-                tensor.get_thread_buffer()(i) = reduce(local, remote);
-            });
-        }
-        else
-        {
-            block_tile_reduce_sync(tensor, reduce, bool_constant<false>{});
         }
     }
 
@@ -756,36 +715,7 @@ struct BlockFmhaPipelineQRKSVSTdm
     static constexpr index_t kAlignmentRandVal =
         kPadSeqLenK ? 1 : Policy::template GetAlignmentRandVal<Problem>();
 
-    static constexpr index_t kBlockPerCu = []() {
-        if constexpr(Problem::kBlockPerCu != -1)
-            return Problem::kBlockPerCu;
-        else
-        {
-            if constexpr(kQKHeaddim <= 32)
-            {
-                return 2;
-            }
-            else if constexpr(kQKHeaddim <= 64)
-            {
-                return 3;
-            }
-            else if constexpr(kQKHeaddim <= 128)
-            {
-                if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS || kM0 >= 256)
-                    return 1;
-                else
-                    return 2;
-            }
-            else if constexpr(kQKHeaddim <= 256)
-            {
-                return 1;
-            }
-            else
-            {
-                return 1;
-            }
-        }
-    }();
+    static constexpr index_t kBlockPerCu = detail::qr_tdm_block_per_cu<Problem>();
 
     static constexpr const char* name = "qr_tdm";
 
@@ -1497,28 +1427,12 @@ struct BlockFmhaPipelineQRKSVSTdm
         // as Q / K, with V dram dist switched to trivial tile-major and the
         // V LDS read view kept plain row-major (matches the write view).
         // ---------------------------------------------------------------------
-        TDMConfig tdm_config_q;
-        TDMConfig tdm_config_k;
-        TDMConfig tdm_config_v;
-        {
-            using QRaw =
-                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigQ<Problem>>;
-            tdm_config_q.pad_enable              = QRaw::kEnabled;
-            tdm_config_q.pad_config.pad_amount   = QRaw::kPadAmount;
-            tdm_config_q.pad_config.pad_interval = QRaw::kPadInterval;
-
-            using KRaw =
-                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigK<Problem>>;
-            tdm_config_k.pad_enable              = KRaw::kEnabled;
-            tdm_config_k.pad_config.pad_amount   = KRaw::kPadAmount;
-            tdm_config_k.pad_config.pad_interval = KRaw::kPadInterval;
-
-            using VRaw =
-                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigV<Problem>>;
-            tdm_config_v.pad_enable              = VRaw::kEnabled;
-            tdm_config_v.pad_config.pad_amount   = VRaw::kPadAmount;
-            tdm_config_v.pad_config.pad_interval = VRaw::kPadInterval;
-        }
+        const TDMConfig tdm_config_q =
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigQ<Problem>>();
+        const TDMConfig tdm_config_k =
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
+        const TDMConfig tdm_config_v =
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         // Q tile in LDS
         auto q_dram_window = make_tile_window(
@@ -2337,28 +2251,12 @@ struct BlockFmhaPipelineQRKSVSTdm
         // as Q / K, with V dram dist switched to trivial tile-major and the
         // V LDS read view kept plain row-major (matches the write view).
         // ---------------------------------------------------------------------
-        TDMConfig tdm_config_q;
-        TDMConfig tdm_config_k;
-        TDMConfig tdm_config_v;
-        {
-            using QRaw =
-                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigQ<Problem>>;
-            tdm_config_q.pad_enable              = QRaw::kEnabled;
-            tdm_config_q.pad_config.pad_amount   = QRaw::kPadAmount;
-            tdm_config_q.pad_config.pad_interval = QRaw::kPadInterval;
-
-            using KRaw =
-                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigK<Problem>>;
-            tdm_config_k.pad_enable              = KRaw::kEnabled;
-            tdm_config_k.pad_config.pad_amount   = KRaw::kPadAmount;
-            tdm_config_k.pad_config.pad_interval = KRaw::kPadInterval;
-
-            using VRaw =
-                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigV<Problem>>;
-            tdm_config_v.pad_enable              = VRaw::kEnabled;
-            tdm_config_v.pad_config.pad_amount   = VRaw::kPadAmount;
-            tdm_config_v.pad_config.pad_interval = VRaw::kPadInterval;
-        }
+        const TDMConfig tdm_config_q =
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigQ<Problem>>();
+        const TDMConfig tdm_config_k =
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
+        const TDMConfig tdm_config_v =
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         // Q tile in LDS
         auto q_dram_window = make_tile_window(
@@ -2852,7 +2750,7 @@ struct BlockFmhaPipelineQRKSVSTdm
             }();
 
             auto m_local = ReduceRowMaxLocal(s_new); // m_local = rowmax(S{j})
-            ReduceRowSync(m_local, f_max);
+            detail::qr_tdm_reduce_row_sync(m_local, f_max);
 
             if constexpr(kUseIglpBulkScheduling)
             {
@@ -2935,7 +2833,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                 {
                     auto sum = block_tile_reduce<SMPLComputeDataType>(
                         p_compute, sequence<1>{}, f_sum, SMPLComputeDataType{0});
-                    ReduceRowSync(sum, f_sum);
+                    detail::qr_tdm_reduce_row_sync(sum, f_sum);
                     return sum;
                 }
             }();
@@ -3065,7 +2963,7 @@ struct BlockFmhaPipelineQRKSVSTdm
             {
                 rowsum_p = block_tile_reduce<SMPLComputeDataType>(
                     p_compute, sequence<1>{}, f_sum, SMPLComputeDataType{0});
-                ReduceRowSync(rowsum_p, f_sum);
+                detail::qr_tdm_reduce_row_sync(rowsum_p, f_sum);
                 tile_elementwise_inout([](auto& sum,
                                           auto correction,
                                           auto row_sum) { sum = correction * sum + row_sum; },
@@ -3331,28 +3229,12 @@ struct BlockFmhaPipelineQRKSVSTdm
         }
 
         // TDM configs for Q / K / V: LDS padding from the policy, no cluster multicast.
-        TDMConfig tdm_config_q;
-        TDMConfig tdm_config_k;
-        TDMConfig tdm_config_v;
-        {
-            using QRaw =
-                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigQ<Problem>>;
-            tdm_config_q.pad_enable              = QRaw::kEnabled;
-            tdm_config_q.pad_config.pad_amount   = QRaw::kPadAmount;
-            tdm_config_q.pad_config.pad_interval = QRaw::kPadInterval;
-
-            using KRaw =
-                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigK<Problem>>;
-            tdm_config_k.pad_enable              = KRaw::kEnabled;
-            tdm_config_k.pad_config.pad_amount   = KRaw::kPadAmount;
-            tdm_config_k.pad_config.pad_interval = KRaw::kPadInterval;
-
-            using VRaw =
-                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigV<Problem>>;
-            tdm_config_v.pad_enable              = VRaw::kEnabled;
-            tdm_config_v.pad_config.pad_amount   = VRaw::kPadAmount;
-            tdm_config_v.pad_config.pad_interval = VRaw::kPadInterval;
-        }
+        const TDMConfig tdm_config_q =
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigQ<Problem>>();
+        const TDMConfig tdm_config_k =
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
+        const TDMConfig tdm_config_v =
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         // Q tile in LDS
         auto q_dram_window = make_tile_window(
@@ -3732,7 +3614,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                 else
                     return ReduceRowMaxLocal(s_new);
             }();
-            ReduceRowSync(m_local, f_max);
+            detail::qr_tdm_reduce_row_sync(m_local, f_max);
 
             if constexpr(kVFragments)
             {
@@ -3836,9 +3718,9 @@ struct BlockFmhaPipelineQRKSVSTdm
             // fp32 P registers the cast has consumed.
             int32_t p_scale = 0;
             auto p_and_sums = MakePForGemm1AndRowSums<decltype(gemm_1)>(p_compute, p_scale);
-            ReduceRowSync(p_and_sums.at(I1), f_sum);
+            detail::qr_tdm_reduce_row_sync(p_and_sums.at(I1), f_sum);
             if constexpr(kExactRowSum)
-                ReduceRowSync(p_and_sums.at(I2), f_sum);
+                detail::qr_tdm_reduce_row_sync(p_and_sums.at(I2), f_sum);
             const auto& p_tile                    = p_and_sums.at(I0);
             const auto& rowsum_p_quant            = p_and_sums.at(I1);
             [[maybe_unused]] const auto& rowsum_p = p_and_sums.at(I2);

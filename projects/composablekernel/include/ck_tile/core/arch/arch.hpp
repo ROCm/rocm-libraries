@@ -1277,7 +1277,15 @@ CK_TILE_DEVICE index_t get_lane_id() { return __lane_id(); }
 template <bool ReturnSgpr = true>
 CK_TILE_DEVICE index_t get_warp_id(bool_constant<ReturnSgpr> = {})
 {
+#ifdef CK_TILE_WARP_TEAM_SIZE
+    // A translation unit whose kernel runs workgroups of several teams of CK_TILE_WARP_TEAM_SIZE
+    // waves defines it: the tile distributions then partition a team (the wave's index in its
+    // team), and get_warp_team_id() gives the team. Every kernel of the translation unit runs
+    // such teams, and its device code is not linked with others' (no -fgpu-rdc).
+    const index_t warp_id = (threadIdx.x / get_warp_size()) % CK_TILE_WARP_TEAM_SIZE;
+#else
     const index_t warp_id = threadIdx.x / get_warp_size();
+#endif
     if constexpr(ReturnSgpr)
     {
         return amd_wave_read_first_lane(warp_id);
@@ -1286,6 +1294,17 @@ CK_TILE_DEVICE index_t get_warp_id(bool_constant<ReturnSgpr> = {})
     {
         return warp_id;
     }
+}
+
+// the wave's team in its workgroup (see CK_TILE_WARP_TEAM_SIZE; 0 without teams)
+CK_TILE_DEVICE index_t get_warp_team_id()
+{
+#ifdef CK_TILE_WARP_TEAM_SIZE
+    return amd_wave_read_first_lane(
+        static_cast<index_t>(threadIdx.x / get_warp_size() / CK_TILE_WARP_TEAM_SIZE));
+#else
+    return 0;
+#endif
 }
 
 CK_TILE_DEVICE index_t get_thread_id() { return threadIdx.x; }
@@ -1729,10 +1748,12 @@ CK_TILE_DEVICE void block_sync_lds()
 // to LDS.
 // Only where lanes 0 to 5 of the wave are active (no divergent control flow, a workgroup of
 // whole waves): the address and the zero are set up under the caller's EXEC.
+// The wait is a round trip to the LDS. lds_flush_issue and lds_flush_wait are its two halves, for
+// work in between that does not touch the LDS.
 #ifndef CK_TILE_GFX125_LDS_FLUSH
 #define CK_TILE_GFX125_LDS_FLUSH 1
 #endif
-CK_TILE_DEVICE void lds_flush([[maybe_unused]] const void* lds_ptr)
+CK_TILE_DEVICE void lds_flush_issue([[maybe_unused]] const void* lds_ptr)
 {
 #if defined(__gfx125__) && defined(__HIP_DEVICE_COMPILE__) && CK_TILE_GFX125_LDS_FLUSH
     // Materialize the DS address/zero VGPRs inside the asm block rather than as C++ "v"(0)
@@ -1743,6 +1764,8 @@ CK_TILE_DEVICE void lds_flush([[maybe_unused]] const void* lds_ptr)
     // the mainloop and spilling 8 VGPRs. Revert to C++ "v" inputs once AMDGPU avoids
     // coalescing rematerializable immediate moves across loops into non-rematerializable
     // REG_SEQUENCE tuples.
+    // The code behind may reuse the two VGPRs, and the compiler does not see that the OR still
+    // has to read them: vm_vsrc(0) waits until it has.
     const uint32_t address = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lds_ptr));
     uint32_t exec_saved;
     uint32_t vaddr;
@@ -1754,10 +1777,33 @@ CK_TILE_DEVICE void lds_flush([[maybe_unused]] const void* lds_ptr)
                  "s_mov_b32 exec_lo, 0x3f\n"
                  "ds_or_b32 %1, %2\n"
                  "s_mov_b32 exec_lo, %0\n"
-                 "s_wait_dscnt 0x0"
+                 "s_wait_alu depctr_vm_vsrc(0)"
                  : "=&s"(exec_saved), "=&v"(vaddr), "=&v"(vzero)
                  : "ri"(address)
                  : "memory");
+#endif
+}
+
+// The second half of lds_flush: waits for lds_flush_issue's OR and every LDS access of the wave
+// before it. The values of `ahead` (32-bit, per lane) are computed before the wait.
+template <index_t... N>
+CK_TILE_DEVICE void lds_flush_wait([[maybe_unused]] const uint32_t (&... ahead)[N])
+{
+#if defined(__gfx125__) && defined(__HIP_DEVICE_COMPILE__)
+    [[maybe_unused]] const auto keep = [](const auto& values) {
+        for(const uint32_t value : values)
+            asm volatile("" : : "v"(value));
+    };
+    (keep(ahead), ...);
+#endif
+    s_wait_dscnt_pinned<0>();
+}
+
+CK_TILE_DEVICE void lds_flush([[maybe_unused]] const void* lds_ptr)
+{
+#if defined(__gfx125__) && defined(__HIP_DEVICE_COMPILE__) && CK_TILE_GFX125_LDS_FLUSH
+    lds_flush_issue(lds_ptr);
+    lds_flush_wait();
 #endif
 }
 

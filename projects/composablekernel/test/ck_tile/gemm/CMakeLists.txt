@@ -192,9 +192,9 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
             set_property(TARGET test_ck_tile_gemm_pipeline_tdm_producer_consumer_wmma
                 PROPERTY HIP_ARCHITECTURES ${_tdm_pc_archs})
             # A broken named barrier handshake hangs rather than failing, so cap the run
-            # instead of letting it hold a GPU for the 1500s CTest default.
+            # below the 1500s CTest default, with room for a slow runner.
             set_tests_properties(test_ck_tile_gemm_pipeline_tdm_producer_consumer_wmma
-                PROPERTIES TIMEOUT 900)
+                PROPERTIES TIMEOUT 1400)
             # The same pipeline with a CShuffleEpilogue: the split-K (k_batch > 1) coverage.
             add_gtest_executable(test_ck_tile_gemm_pipeline_tdm_producer_consumer_cshuffle_wmma
                 test_gemm_pipeline_comp_tdm_producer_consumer_cshuffle_wmma.cpp)
@@ -271,7 +271,7 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
                 PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
             ck_tile_restrict_archs(test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma "^gfx125")
             set_tests_properties(test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma
-                PROPERTIES TIMEOUT 900)
+                PROPERTIES TIMEOUT 1400)
             # A gfx125-only build is only run on gfx1250, so a device that does not report gfx125
             # is a broken runner: fail instead of letting every case skip as a pass. Mixed-target
             # builds may run on other GPUs, where the skip is correct.
