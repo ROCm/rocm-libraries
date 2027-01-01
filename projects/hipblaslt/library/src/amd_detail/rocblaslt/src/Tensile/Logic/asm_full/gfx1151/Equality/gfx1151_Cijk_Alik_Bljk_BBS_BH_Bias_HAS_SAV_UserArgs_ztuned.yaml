@@ -775,27 +775,6 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: false
   tailLoopOptB: false
-- DepthU: 256
-  EnableMatrixInstruction: false
-  ISA:
-  - 11
-  - 5
-  - 1
-  MatrixInstruction: []
-  PrefetchGlobalRead: 1
-  ScheduleIterAlg: 1
-  SolutionIndex: 3
-  SolutionUID: 0uccE4iLi7lY
-  ThreadTile:
-  - 1
-  - 4
-  Valid: true
-  WaveSplitK: true
-  WavefrontSize: 32
-  WorkGroup:
-  - 8
-  - 1
-  - 8
 - DepthU: 512
   EnableMatrixInstruction: false
   ISA:
@@ -805,7 +784,7 @@ Solutions:
   MatrixInstruction: []
   PrefetchGlobalRead: 1
   ScheduleIterAlg: 1
-  SolutionIndex: 4
+  SolutionIndex: 3
   SolutionUID: 0uccE4iMgp1l
   ThreadTile:
   - 1
@@ -817,6 +796,124 @@ Solutions:
   - 2
   - 1
   - 32
+- DepthU: 512
+  EnableMatrixInstruction: false
+  ISA:
+  - 11
+  - 5
+  - 1
+  MatrixInstruction: []
+  PrefetchGlobalRead: 2
+  ScheduleIterAlg: 1
+  SolutionIndex: 4
+  SolutionUID: 0ud5jj74UPz9
+  ThreadTile:
+  - 2
+  - 1
+  Valid: true
+  WaveSplitK: true
+  WavefrontSize: 32
+  WorkGroup:
+  - 1
+  - 1
+  - 32
+  AssertSummationElementMultiple: 32
+  AssertStrideAEqual:
+    1: 4096
+  AssertStrideBEqual:
+    1: 4096
+  AssertStrideCEqual:
+    1: 2048
+  AssertStrideDEqual:
+    1: 2048
+- DepthU: 512
+  EnableMatrixInstruction: false
+  ISA:
+  - 11
+  - 5
+  - 1
+  MatrixInstruction: []
+  PrefetchGlobalRead: 2
+  ScheduleIterAlg: 1
+  SolutionIndex: 5
+  SolutionUID: 0ud5o6GkCxrP
+  ThreadTile:
+  - 2
+  - 1
+  Valid: true
+  WaveSplitK: true
+  WavefrontSize: 32
+  WorkGroup:
+  - 2
+  - 1
+  - 32
+  AssertSummationElementMultiple: 32
+  AssertStrideAEqual:
+    1: 4096
+  AssertStrideBEqual:
+    1: 4096
+  AssertStrideCEqual:
+    1: 3072
+  AssertStrideDEqual:
+    1: 3072
+- DepthU: 512
+  EnableMatrixInstruction: false
+  ISA:
+  - 11
+  - 5
+  - 1
+  MatrixInstruction: []
+  PrefetchGlobalRead: 2
+  ScheduleIterAlg: 1
+  SolutionIndex: 6
+  SolutionUID: 0ud5uTNHtYPn
+  ThreadTile:
+  - 1
+  - 4
+  Valid: true
+  WaveSplitK: true
+  WavefrontSize: 32
+  WorkGroup:
+  - 2
+  - 1
+  - 32
+  AssertStrideAEqual:
+    1: 4096
+  AssertStrideBEqual:
+    1: 4096
+  AssertStrideCEqual:
+    1: 6144
+  AssertStrideDEqual:
+    1: 6144
+- DepthU: 512
+  EnableMatrixInstruction: false
+  ISA:
+  - 11
+  - 5
+  - 1
+  MatrixInstruction: []
+  PrefetchGlobalRead: 1
+  ScheduleIterAlg: 1
+  SolutionIndex: 7
+  SolutionUID: 0ud5jj74jc4o
+  ThreadTile:
+  - 1
+  - 4
+  Valid: true
+  WaveSplitK: true
+  WavefrontSize: 32
+  WorkGroup:
+  - 2
+  - 1
+  - 32
+  AssertStrideAEqual:
+    1: 4096
+  AssertStrideBEqual:
+    1: 4096
+  AssertStrideCEqual:
+    1: 6144
+  AssertStrideDEqual:
+    1: 6144
 IndexOrder:
 - 2
 - 3
@@ -839,7 +936,7 @@ ExactLogic:
     - 1
     - 1
     - 4096
-  - - 0
+  - - 6
     - 226.5913
 - - - 3584
     - 1
@@ -857,25 +954,25 @@ ExactLogic:
     - 4
     - 1
     - 4096
-  - - 3
-    - 801.2417
+  - - 7
+    - 0.0
 - - - 2048
     - 1
     - 1
     - 4096
   - - 4
-    - 206.8536
+    - 0.0
 - - - 3072
     - 1
     - 1
     - 4096
-  - - 4
-    - 217.9222
+  - - 5
+    - 0.0
 - - - 8192
     - 1
     - 1
     - 4096
-  - - 4
+  - - 3
     - 229.9517
 RangeLogic: null
 TileSelectionIndices: null
