@@ -478,8 +478,8 @@ def _require_whole_word_lane_origin(
     raise NotImplementedError(
         f"{verb} of {dtype.name}: the window origin on the stride-1 axis has a per-lane part "
         f"({origin.lane.name}) the build cannot prove is a multiple of {group} elements (whole "
-        "32-bit words) -- a per-lane origin of packed data there is not implemented yet; place "
-        "the window with a per-wave origin on that axis"
+        "32-bit words) -- place the window at a per-wave origin on that axis -- TODO: not "
+        "implemented yet"
     )
 
 
@@ -857,7 +857,7 @@ def _check_packed_runs(
         if isinstance(stride, Value):
             raise NotImplementedError(
                 f"{verb} of {dtype.name}: tensor axis {axis} has a runtime stride -- packed "
-                "sub-byte data takes int strides; TODO: not implemented yet"
+                "sub-byte data takes int strides -- TODO: not implemented yet"
             )
         if axis != run_axis and stride % group:
             raise ValueError(
@@ -866,8 +866,9 @@ def _check_packed_runs(
             )
     if constant_int(tensor.begin[run_axis]) != 0:
         raise NotImplementedError(
-            f"{verb} of {dtype.name}: the tensor is a slice that does not begin at 0 on the "
-            "stride-1 axis -- a slice of packed sub-byte data there is not implemented yet"
+            f"{verb} of {dtype.name}: the tensor is a slice whose begin on the stride-1 axis is "
+            "not the constant 0 -- a slice of packed sub-byte data begins at 0 on that axis -- "
+            "TODO: not implemented yet"
         )
     runtime = (
         f"is a runtime value, which {verb} cannot check is a multiple of {group} elements (whole "

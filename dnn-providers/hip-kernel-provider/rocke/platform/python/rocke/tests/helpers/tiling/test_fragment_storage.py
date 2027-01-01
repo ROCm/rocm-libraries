@@ -418,13 +418,25 @@ _RUNTIME_REFUSAL = (
 )
 
 
+# The entry point each verb of _packed_verb calls, as its refusals name it.
+_ENTRY_POINTS = {
+    "load": "load_fragment",
+    "store": "store_fragment",
+    "explain": "explain_bounds_checks",
+}
+
+
 def _packed_verb(verb, b, ptr, window, tile, tid, **flags):
+    """Call the entry point ``verb`` names (:data:`_ENTRY_POINTS`) on an fp4e2m1 ``window``: a load,
+    a store of a zero fragment, or the plan of the access."""
     if verb == "load":
         load_fragment(b, ptr, window, tile, tid, **flags)
-    else:
+    elif verb == "store":
         fragment = make_fragment(tile, FP4E2M1)
         fill_fragment(b, fragment, 0)
         store_fragment(b, ptr, window, fragment, tid, **flags)
+    else:
+        explain_bounds_checks(b, ptr, window, tile, **flags)
 
 
 @pytest.mark.parametrize("verb", ["load", "store"])
@@ -597,31 +609,47 @@ def test_a_packed_store_on_the_one_index_form_writes_a_word_group_per_access(
     assert re.findall(_GLOBAL_STORES, text) == ["i32"] * words
 
 
-def test_a_runtime_stride_on_packed_data_is_refused() -> None:
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+def test_a_runtime_stride_on_packed_data_is_refused(verb) -> None:
     b = IRBuilder("packed_runtime_stride")
     tid = b.thread_id_x()
     ptr = b.param("P", PtrType(I8, "global"))
     lda = b.param("LDA", I32, ge=128, le=4096, multiple_of=8)
-    td = make_tensor_desc((16, 128), (lda, 1), FP4E2M1)
+    window = make_window(make_tensor_desc((16, 128), (lda, 1), FP4E2M1), (0, 0))
     with pytest.raises(NotImplementedError) as raised:
-        load_fragment(b, ptr, make_window(td, (0, 0)), _operand_desc(FP4E2M1), tid)
+        _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), tid)
     assert str(raised.value) == (
-        "load_fragment of fp4e2m1: tensor axis 0 has a runtime stride -- packed sub-byte data "
-        "takes int strides; TODO: not implemented yet"
+        f"{_ENTRY_POINTS[verb]} of fp4e2m1: tensor axis 0 has a runtime stride -- packed "
+        "sub-byte data takes int strides -- TODO: not implemented yet"
     )
 
 
-def test_a_packed_slice_not_beginning_at_0_on_the_stride_1_axis_is_refused() -> None:
-    td = TensorDesc((16, 128), (256, 1), FP4E2M1, begin=(0, 8))
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+@pytest.mark.parametrize("begin", ["constant", "runtime"])
+def test_a_packed_slice_whose_stride_1_begin_is_not_the_constant_0_is_refused(
+    verb, begin
+) -> None:
+    # A begin of one whole word group is refused, and so is a runtime begin, whatever it holds.
+    b = IRBuilder("packed_slice")
+    tid = b.thread_id_x()
+    ptr = b.param("P", PtrType(I8, "global"))
+    start = (
+        8 if begin == "constant" else b.param("K0", I32, ge=0, le=128, multiple_of=8)
+    )
+    window = make_window(
+        TensorDesc((16, 128), (256, 1), FP4E2M1, begin=(0, start)), (0, 0)
+    )
     with pytest.raises(NotImplementedError) as raised:
-        _load(td, _operand_desc(FP4E2M1))
+        _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), tid)
     assert str(raised.value) == (
-        "load_fragment of fp4e2m1: the tensor is a slice that does not begin at 0 on the "
-        "stride-1 axis -- a slice of packed sub-byte data there is not implemented yet"
+        f"{_ENTRY_POINTS[verb]} of fp4e2m1: the tensor is a slice whose begin on the stride-1 "
+        "axis is not the constant 0 -- a slice of packed sub-byte data begins at 0 on that axis "
+        "-- TODO: not implemented yet"
     )
 
 
-def test_a_checked_packed_window_at_a_per_lane_origin_is_refused() -> None:
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+def test_a_checked_packed_window_at_a_per_lane_origin_is_refused(verb) -> None:
     # The K origin is the lane id, which the build cannot prove is a whole number of word groups,
     # and the masked form turns the per-lane part of an address into bytes of its own.
     b = IRBuilder("packed_lane_origin")
@@ -630,14 +658,20 @@ def test_a_checked_packed_window_at_a_per_lane_origin_is_refused() -> None:
     ptr = b.param("P", PtrType(I8, "global"))
     window = make_window(make_tensor_desc((16, 128), (128, 1), FP4E2M1), (0, tid))
     with pytest.raises(NotImplementedError) as raised:
-        load_fragment(
-            b, ptr, window, _operand_desc(FP4E2M1), tid, packed_runs_aligned=True
+        _packed_verb(
+            verb,
+            b,
+            ptr,
+            window,
+            _operand_desc(FP4E2M1),
+            tid,
+            packed_runs_aligned=True,
         )
     assert str(raised.value) == (
-        f"load_fragment of fp4e2m1: the window origin on the stride-1 axis has a per-lane part "
-        f"({tid.name}) the build cannot prove is a multiple of 8 elements (whole 32-bit words) "
-        "-- a per-lane origin of packed data there is not implemented yet; place the window "
-        "with a per-wave origin on that axis"
+        f"{_ENTRY_POINTS[verb]} of fp4e2m1: the window origin on the stride-1 axis has a "
+        f"per-lane part ({tid.name}) the build cannot prove is a multiple of 8 elements (whole "
+        "32-bit words) -- place the window at a per-wave origin on that axis -- TODO: not "
+        "implemented yet"
     )
 
 

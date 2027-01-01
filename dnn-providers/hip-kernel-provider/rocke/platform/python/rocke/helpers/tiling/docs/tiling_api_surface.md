@@ -485,8 +485,8 @@ a_frag = load_fragment(b, a_ptr, make_window(a_td, (m, k)), a_desc, lane)   # fr
   multiple of the group. The flag is refused for any other dtype, whose runtime origins and lengths
   need no statement. The bound-check rule decides packed accesses as any other: a group's elements
   share one validity, so a checked access moves one group, masked as a unit. A runtime stride, a
-  slice that does not begin at 0 on the stride-1 axis, and (on a checked or 64-bit-placed access) a
-  per-lane origin on that axis are not implemented for packed data and are refused.
+  slice whose begin on the stride-1 axis is not the constant 0, and (on a checked or 64-bit-placed
+  access) a per-lane origin on that axis are not implemented for packed data and are refused.
 - `tile_desc`/`dtype` are read-only; `value` is the one writable field (re-bound each K step:
   `accumulator.value = b.mma(...)` for a single-atom tile -- wave shape == atom shape, one
   `b.mma`; a multi-atom tile goes through `TileMma`). The write and read checks are documented on
