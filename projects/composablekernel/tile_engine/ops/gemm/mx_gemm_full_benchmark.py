@@ -420,6 +420,7 @@ def main():
             "pad_k": args.pad_k,
         },
         extra_fields=("run_k",),
+        leading_dims=False,  # the MX worker runs packed operands only
     )
     # A pair fitting dropped is the SKIPPED (unsupported problem) a kernel reports at run time.
     stats["skipped"] += sum(dropped)

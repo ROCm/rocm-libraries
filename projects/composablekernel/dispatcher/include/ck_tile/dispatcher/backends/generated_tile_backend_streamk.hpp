@@ -89,6 +89,8 @@ class GeneratedStreamKKernelInstance : public KernelInstance
             return false;
         if(problem.reduction_strategy != key_.algorithm.reduction_strategy)
             return false;
+        if(!generated_gemm_strides_supported(key_, problem))
+            return false;
 
         // Stream-K distributes K-iterations across workgroups; padding flags
         // mirror the regular backend's divisibility guard. TDM pipelines clip each
@@ -202,10 +204,11 @@ class GeneratedStreamKKernelInstance : public KernelInstance
     }
 
     private:
-    /// Build StreamKHostArgs for `problem`. Leading dims are derived from the
+    /// Build StreamKHostArgs for `problem`. Packed leading dims are derived from the
     /// kernel key's layouts so every layout works (rcr/rrr/ccr/crr, ...), not
     /// just rcr: A is MxK (row->K, col->M), B is KxN (row->N, col->K), C is MxN
-    /// (row->N, col->M). k_batch is owned by the Stream-K tile partitioner, not
+    /// (row->N, col->M). Problem::stride_* overrides them for a padded or sliced
+    /// operand. k_batch is owned by the Stream-K tile partitioner, not
     /// passed here. Pointers default to null for sizing-only use
     /// (GetWorkSpaceSize). StreamKHostArgs uses ck_tile::index_t (int32); cast
     /// from Problem's int64.
@@ -216,7 +219,7 @@ class GeneratedStreamKKernelInstance : public KernelInstance
     {
         using idx = ck_tile::index_t;
         // StreamKHostArgs uses int32 index_t while Problem carries int64 dims.
-        // Guard the narrowing so an oversized M/N/K (or a derived leading dim)
+        // Guard the narrowing so an oversized M/N/K (or leading dim)
         // fails loudly instead of silently wrapping to a negative/garbage extent.
         // The dimension parser was widened to std::stoll specifically to avoid
         // overflow, so dropping back to int32 here must be checked, not assumed.
@@ -228,16 +231,13 @@ class GeneratedStreamKKernelInstance : public KernelInstance
             return static_cast<idx>(v);
         };
 
-        const auto& sig    = key_.signature;
-        const bool a_row   = sig.layout_a == LayoutTag::RowMajor;
-        const bool b_row   = sig.layout_b == LayoutTag::RowMajor;
-        const bool c_row   = sig.layout_c == LayoutTag::RowMajor;
-        const idx M        = to_idx(problem.M, "M");
-        const idx N        = to_idx(problem.N, "N");
-        const idx K        = to_idx(problem.K, "K");
-        const idx stride_a = to_idx(a_row ? problem.K : problem.M, "stride_a");
-        const idx stride_b = to_idx(b_row ? problem.N : problem.K, "stride_b");
-        const idx stride_c = to_idx(c_row ? problem.N : problem.M, "stride_c");
+        const GemmStrides strides = resolve_gemm_strides(key_, problem);
+        const idx M               = to_idx(problem.M, "M");
+        const idx N               = to_idx(problem.N, "N");
+        const idx K               = to_idx(problem.K, "K");
+        const idx stride_a        = to_idx(strides.a, "stride_a");
+        const idx stride_b        = to_idx(strides.b, "stride_b");
+        const idx stride_c        = to_idx(strides.c, "stride_c");
         return ck_tile::StreamKHostArgs{a_ptr, b_ptr, c_ptr, M, N, K, stride_a, stride_b, stride_c};
     }
 

@@ -62,10 +62,28 @@ lib.dispatcher_cleanup()
 | `dispatcher_init()` | Initialize the dispatcher |
 | `dispatcher_is_supported(M, N, K)` | Check if problem size is supported |
 | `dispatcher_select_kernel(M, N, K, name_buf, buf_size)` | Get kernel name for problem |
-| `dispatcher_run_gemm(A, B, C, M, N, K, time_ms)` | Execute GEMM |
+| `dispatcher_run_gemm(A, B, C, M, N, K, time_ms)` | Execute GEMM on packed operands |
+| `dispatcher_run_gemm_strided(A, B, C, M, N, K, stride_A, stride_B, stride_C, time_ms)` | Execute GEMM on operands with leading dimensions |
 | `dispatcher_get_kernel_count()` | Get number of registered kernels |
 | `dispatcher_export_registry_json()` | Export registry as JSON |
 | `dispatcher_cleanup()` | Release resources |
+
+`dispatcher_run_gemm_strided` takes each operand's leading dimension in elements:
+the distance between consecutive rows of a row-major operand, or consecutive
+columns of a column-major one. Use it when the rows are padded (rows of 3535
+elements stored 3584 apart) or when the operand is a view into a wider buffer.
+`0` selects the packed value, so `dispatcher_run_gemm` is the same call with all
+three set to `0`.
+
+- A leading dimension must be at least the row (or column) length and at most
+  `INT32_MAX`, otherwise the call returns `-1`.
+- A buffer holds `(outer - 1) * stride + inner` elements, where `inner` is the
+  row (or column) length and `outer` the number of rows (or columns): the last
+  row is not padded.
+- Only the `M x N` elements of `C` are written; the elements between its rows
+  keep the caller's data.
+- A weight-preshuffled kernel takes a packed `B` only and returns `-3`
+  (unsupported) otherwise.
 
 ### Grouped Convolution API
 

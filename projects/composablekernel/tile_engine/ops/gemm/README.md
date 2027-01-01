@@ -69,6 +69,12 @@ gemm/
 - `user_provided_config.json` — scratch space for custom sweeps.
 - `example_problems.json` — example M/N/K problem set (used when `--problems`
   is omitted).
+  A problem may also set `stride_A`, `stride_B` and `stride_C`, the operands'
+  leading dimensions in elements, for padded rows or a view into a wider
+  buffer, e.g. `{"M": 512, "N": 512, "K": 3535, "stride_A": 3584}`. A missing
+  or `0` one leaves that operand packed. A run with such a problem adds the
+  three as the last columns of the results CSV. Search mode rejects a problems
+  file that sets them.
 - `search_settings_gfx1250_tdm.json`, `search_settings_gfx1250_streamk.json` -
   example search settings for gfx1250 TDM universal and Stream-K searches, see
   [gfx1250 / MI450](#gfx1250--mi450-tdm-pipelines) and
