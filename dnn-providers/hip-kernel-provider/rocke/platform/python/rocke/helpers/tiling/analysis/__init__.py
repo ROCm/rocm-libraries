@@ -7,7 +7,7 @@ visualization package, the ``/coalescing`` skill, and agents all ground on so no
 Public API:
 - vectorization: ``vector_transactions`` (b128-capped hardware-transaction pattern of a global or LDS access),
   ``widest_vector_units`` (a run's widest access), ``widest_word_group`` (a packed run's widest access of
-  whole word groups), ``MAX_ACCESS_BITS`` (the one home of the 128-bit access cap),
+  whole word groups), ``MAX_ACCESS_BITS`` (the tiling verbs' 128-bit access cap),
   ``addr_fn_from_strides``, ``MEMORY_SPACES``.
 - coalescing:    ``analyze_coalescing`` -> ``CoalescingReport`` (cross-lane cache-line fusion; fused vs scattered).
 - geometry:      ``resolve_origin`` / ``resolve_value`` (symbolic-origin resolver).
