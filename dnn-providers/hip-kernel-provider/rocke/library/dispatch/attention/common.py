@@ -62,7 +62,10 @@ from rocke.helpers.attention_band import (
     is_left_or_right_bound_in_range,
     is_sliding_window_below_i32_far,
 )
-from rocke.helpers.spec import require_annotated_bool_fields, require_integral_fields
+from rocke.helpers.spec import (
+    require_annotated_bool_fields,
+    store_integral_fields_as_int,
+)
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
@@ -265,7 +268,7 @@ class AttentionRequest(OperatorRequest):
     seqused_q: bool = False
 
     def __post_init__(self) -> None:
-        # ONE ``__post_init__``, normalizing both fields. Two of them is not two
+        # ONE ``__post_init__``, normalizing its fields. Two of them is not two
         # hooks -- Python keeps the last binding and the earlier one never runs.
         #
         # Callers rebuild pins from stored JSON; a bad value fails here, with
@@ -285,13 +288,15 @@ class AttentionRequest(OperatorRequest):
         # it on. The flags are read from the annotations, so a new one is
         # refused-if-not-bool without being listed by hand.
         require_annotated_bool_fields(self)
-        # The band fields reach the kernels as given (the explicit window bounds
-        # through gfx1151.mask_arguments, sliding_window as the left bound of
-        # every band) and every reader takes them as ints, so each is an int
-        # (None too where it may be unset), refused here rather than truncated
-        # (1.9), parsed ("5") or overflowed (inf) where it is read.
-        require_integral_fields(self, "sliding_window", "right_bound")
-        require_integral_fields(
+        # Every reader takes a band field as an int: gfx1151.mask_arguments
+        # passes the explicit window bounds to the kernels, and sliding_window
+        # is the left bound of every band. So each is an integer (None too where
+        # it may be unset), refused here rather than truncated (1.9), parsed
+        # ("5") or overflowed (inf) where it is read, and stored as an int, so a
+        # numpy integer reaches the JSON request hash and the kernels as the int
+        # it equals.
+        store_integral_fields_as_int(self, "sliding_window", "right_bound")
+        store_integral_fields_as_int(
             self, "window_left", "window_right", "diagonal_alignment", allow_none=True
         )
         if self.attn_bias_dtype not in ATTN_BIAS_DTYPES:

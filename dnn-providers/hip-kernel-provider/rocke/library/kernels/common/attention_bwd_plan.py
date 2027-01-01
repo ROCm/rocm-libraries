@@ -57,7 +57,7 @@ from rocke.helpers.spec import (
     is_integral_not_bool,
     require_bool,
     require_bool_fields,
-    require_integral_fields,
+    store_integral_fields_as_int,
 )
 
 from kernels.common._attention_bwd_worklist import worklist_words
@@ -506,16 +506,6 @@ def _freeze_ints(mapping):
     return _FrozenInts({k: int(v) for k, v in pairs.items()})
 
 
-def check_field_types(obj, bools, ints, opt_ints) -> None:
-    """``ValueError`` unless every field in ``bools`` is a ``bool`` (exactly:
-    ``type(x) is bool``, so ``0`` / ``1`` / ``numpy.bool_`` are refused), every
-    field in ``ints`` an integer that is not a bool, and every field in
-    ``opt_ints`` ``None`` or such an integer."""
-    require_bool_fields(obj, *bools)
-    require_integral_fields(obj, *ints)
-    require_integral_fields(obj, *opt_ints, allow_none=True)
-
-
 _REQ_BOOLS = (
     "bottom_right",
     "causal",
@@ -637,12 +627,16 @@ class AttnBwdRequest:
     block_table_injective: Optional[bool] = None
 
     def __post_init__(self) -> None:
-        check_field_types(self, _REQ_BOOLS, _REQ_INTS, _REQ_OPT_INTS)
+        # Flags are exactly bools (0, 1 and numpy.bool_ are refused); counts and
+        # extents are integers, stored as ints so normalized() stays JSON.
+        require_bool_fields(self, *_REQ_BOOLS)
+        store_integral_fields_as_int(self, *_REQ_INTS)
+        store_integral_fields_as_int(self, *_REQ_OPT_INTS, allow_none=True)
         check_scale_type(self)
         if self.block_table_injective is not None:
-            check_field_types(self, ("block_table_injective",), (), ())
+            require_bool_fields(self, "block_table_injective")
         if self.lse_ragged is not None:
-            check_field_types(self, ("lse_ragged",), (), ())
+            require_bool_fields(self, "lse_ragged")
         object.__setattr__(self, "strides", _freeze_strides(self.strides))
         object.__setattr__(
             self,

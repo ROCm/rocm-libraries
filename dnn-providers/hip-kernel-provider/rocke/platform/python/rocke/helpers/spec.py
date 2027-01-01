@@ -19,9 +19,11 @@ This module holds the shared primitives for those four chunks, the one
 refusal of a spec or request flag that is not a ``bool``
 (:func:`bool_flag_reason`, :func:`require_bool`, :func:`require_bool_fields`,
 :func:`annotated_bool_flag_reasons`, :func:`require_annotated_bool_fields`), and
-the one refusal of an integer field that holds something else
-(:func:`is_integral_not_bool`, :func:`int_reason`, :func:`optional_int_reason`,
-:func:`require_integral_fields`).
+the refusal of an integer field that holds something else: a field Python
+reads takes an integer of any type and is stored as an ``int``
+(:func:`is_integral_not_bool`, :func:`integral_reason`,
+:func:`optional_integral_reason`, :func:`store_integral_fields_as_int`), and a
+field a C binding reads takes exactly an ``int`` (:func:`require_int_fields`).
 """
 
 from __future__ import annotations
@@ -47,20 +49,20 @@ __all__ = [
     "ceil_div_grid",
     "choose_load_vec",
     "derive_block_size",
-    "int_reason",
+    "integral_reason",
     "is_integral_not_bool",
     "kernel_name_join",
     "non_default_fields",
-    "optional_int_reason",
+    "optional_integral_reason",
     "ptr_type_str",
     "require_annotated_bool_fields",
     "require_bool",
     "require_bool_fields",
     "require_int_fields",
-    "require_integral_fields",
     "salted_kernel_name",
     "sig_param",
     "sig_scalar",
+    "store_integral_fields_as_int",
     "validate_io",
 ]
 
@@ -226,8 +228,8 @@ def require_annotated_bool_fields(owner: object) -> None:
 
 
 # ---------------------------------------------------------------------
-# require_int_fields / is_integral_not_bool / int_reason / optional_int_reason /
-# require_integral_fields
+# require_int_fields / is_integral_not_bool / integral_reason /
+# optional_integral_reason / store_integral_fields_as_int
 # ---------------------------------------------------------------------
 
 
@@ -240,7 +242,8 @@ def require_int_fields(owner: object, *names: str) -> None:
     binding that reads the field into a C ``int`` takes it the same way
     (``PyLong_CheckExact``), and raises the same text, so both engines refuse
     alike. For a dataclass's ``__post_init__``. A field that Python reads as
-    any integer (``numpy.int64`` included) is :func:`require_integral_fields`'.
+    any integer (``numpy.int64`` included) goes through
+    :func:`store_integral_fields_as_int` instead.
     """
     for name in names:
         if type(getattr(owner, name)) is not int:
@@ -251,14 +254,13 @@ def is_integral_not_bool(value: object) -> bool:
     """Whether ``value`` is an integer a Python-read field can hold: any
     :class:`numbers.Integral` (``int``, ``numpy.int64``, ...) but a ``bool``.
 
-    The one spelling of that rule: :func:`int_reason` and
-    :func:`optional_int_reason` refuse by it, and a validator that needs only
-    the yes or no asks it directly.
+    :func:`integral_reason` and :func:`optional_integral_reason` refuse by it,
+    and a validator that needs only the yes or no asks it directly.
     """
     return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
-def int_reason(name: str, value: object) -> str | None:
+def integral_reason(name: str, value: object) -> str | None:
     """Why ``value`` cannot be the integer field ``name``, or ``None`` when it
     can (:func:`is_integral_not_bool`).
 
@@ -267,40 +269,53 @@ def int_reason(name: str, value: object) -> str | None:
     which dispatch does not read as "cannot serve". The text is the
     ``{param}={value!r}, expected {constraint}`` part of the error template, as
     :func:`bool_flag_reason` gives for a flag; a caller that raises adds
-    ``{what} failed - ``, as :func:`require_integral_fields` does. For a field
-    a dataclass or request validator reads as a Python integer rather than a C
-    ``int`` (that one is :func:`require_int_fields`).
+    ``{what} failed - ``, as :func:`store_integral_fields_as_int` does. For a
+    field a dataclass or request validator reads as a Python integer rather
+    than a C ``int`` (that one is :func:`require_int_fields`).
     """
     if is_integral_not_bool(value):
         return None
     return f"{name}={value!r}, expected an int"
 
 
-def optional_int_reason(name: str, value: object) -> str | None:
-    """:func:`int_reason` for a field that may be unset: ``None`` passes too,
-    and the text expects ``None or an int``."""
+def optional_integral_reason(name: str, value: object) -> str | None:
+    """:func:`integral_reason` for a field that may be unset: ``None`` passes
+    too, and the text expects ``None or an int``."""
     if value is None or is_integral_not_bool(value):
         return None
     return f"{name}={value!r}, expected None or an int"
 
 
-def require_integral_fields(
+def store_integral_fields_as_int(
     owner: object, *names: str, allow_none: bool = False
 ) -> None:
-    """Raise ``ValueError`` ``"{what} failed - {reason}"`` on the first named
-    field of ``owner`` that :func:`int_reason` refuses (with ``allow_none``,
-    :func:`optional_int_reason`), where ``what`` is the owner's class.
+    """Refuse a named field of the dataclass ``owner`` that is not an integer,
+    and store each one that is an integer of another type as an ``int``.
 
-    The integer twin of :func:`require_bool_fields`, for a dataclass's or a
-    request's ``__post_init__``: ``ValueError`` because dispatch reads that as
-    "this spec cannot run", and the owner's class because a subclass reports
-    itself.
+    The refusal is ``ValueError`` ``"{what} failed - {reason}"`` on the first
+    field :func:`integral_reason` refuses (with ``allow_none``,
+    :func:`optional_integral_reason`), where ``what`` is the owner's class:
+    ``ValueError`` because dispatch reads that as "this spec cannot run", and
+    the owner's class because a subclass reports itself. The integer twin of
+    :func:`require_bool_fields`, for a dataclass's or a request's
+    ``__post_init__``.
+
+    An integer that is not an ``int`` (a ``numpy.int64``, ...) is stored as
+    ``int(value)``, which is exact, so every reader after ``__post_init__``
+    sees an ``int``: a kernel builder tells a constant from an IR value by
+    ``isinstance(bound, int)``, and ``json`` cannot encode a numpy integer (a
+    request hash is taken over that JSON). An ``int`` subclass such as an
+    ``IntEnum`` member is kept. The store goes through ``object.__setattr__``,
+    so a frozen dataclass can call this.
     """
-    reason_of = optional_int_reason if allow_none else int_reason
+    reason_of = optional_integral_reason if allow_none else integral_reason
     for name in names:
-        reason = reason_of(name, getattr(owner, name))
+        value = getattr(owner, name)
+        reason = reason_of(name, value)
         if reason is not None:
             raise ValueError(f"{type(owner).__name__} failed - {reason}")
+        if value is not None and not isinstance(value, int):
+            object.__setattr__(owner, name, int(value))
 
 
 # ---------------------------------------------------------------------

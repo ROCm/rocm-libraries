@@ -66,7 +66,13 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Optional
 
 from rocke.helpers.attention_band import I32_FAR
-from rocke.helpers.spec import align_up, ceil_div, is_integral_not_bool
+from rocke.helpers.spec import (
+    align_up,
+    ceil_div,
+    is_integral_not_bool,
+    require_bool_fields,
+    store_integral_fields_as_int,
+)
 
 from kernels.common.attention_bwd import (
     BWD_ARCHS,
@@ -94,7 +100,6 @@ from kernels.common.attention_bwd_plan import (
     _overlaps,
     _scale_mults,
     attn_bwd_stage_vec,
-    check_field_types,
     check_scale_type,
     decline_verdict,
     is_valid_band_bounds,
@@ -325,9 +330,11 @@ class AttnBwdUnifiedRequest:
     num_xcds: Optional[int] = None
 
     def __post_init__(self) -> None:
-        # Flags are bools and extents ints (ValueError otherwise), as in the
-        # general request.
-        check_field_types(self, _REQ_BOOLS, _REQ_INTS, _REQ_OPT_INTS)
+        # Flags are bools and extents integers, stored as ints (ValueError
+        # otherwise), as in the general request.
+        require_bool_fields(self, *_REQ_BOOLS)
+        store_integral_fields_as_int(self, *_REQ_INTS)
+        store_integral_fields_as_int(self, *_REQ_OPT_INTS, allow_none=True)
         check_scale_type(self)
         object.__setattr__(self, "strides", _frozen_strides(self.strides))
         object.__setattr__(self, "cache_dims", _frozen_strides(self.cache_dims))

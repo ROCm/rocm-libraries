@@ -9,6 +9,8 @@ import re
 import unittest
 from unittest import mock
 
+import numpy as np
+
 from dispatch.attention import (
     AttentionMaskType,
     AttentionRequest,
@@ -48,7 +50,7 @@ from rocke.tests.band_bound_refusals import (
     left_or_right_bound_past_i32_far_reason,
 )
 from rocke.tests.bool_flags import bool_flag_refusal
-from rocke.tests.int_fields import int_refusal, optional_int_refusal
+from rocke.tests.integral_fields import integral_refusal, optional_integral_refusal
 
 PREFILL = "attention_rdna_wmma_prefill"
 DECODE = "attention_rdna_wmma_decode"
@@ -487,11 +489,11 @@ class TestRdnaAttentionSelection(unittest.TestCase):
         parsing "5" or overflowing on infinity where the field is read. The
         fields that may be unset take None too."""
         band_fields = (
-            ("sliding_window", int_refusal),
-            ("right_bound", int_refusal),
-            ("window_left", optional_int_refusal),
-            ("window_right", optional_int_refusal),
-            ("diagonal_alignment", optional_int_refusal),
+            ("sliding_window", integral_refusal),
+            ("right_bound", integral_refusal),
+            ("window_left", optional_integral_refusal),
+            ("window_right", optional_integral_refusal),
+            ("diagonal_alignment", optional_integral_refusal),
         )
         for field, refusal in band_fields:
             for value in (True, 1.9, "5", float("inf")):
@@ -505,6 +507,36 @@ class TestRdnaAttentionSelection(unittest.TestCase):
                         str(caught.exception),
                         refusal(field, value, what="AttentionRequest"),
                     )
+
+    def test_band_fields_given_as_numpy_integers_are_stored_as_ints(self):
+        """A band field given as a numpy integer is stored as the int it
+        equals, so the request is the one the ints spell: the same request
+        hash, kernel and mask arguments."""
+        band = dict(window_left=31, window_right=7)
+        given = _request(
+            mask_type=AttentionMaskType.SLIDING_WINDOW,
+            **{field: np.int64(value) for field, value in band.items()},
+        )
+        plain = _request(mask_type=AttentionMaskType.SLIDING_WINDOW, **band)
+        self.assertEqual(given, plain)
+        self.assertEqual(
+            stable_json_hash(given.normalized()), stable_json_hash(plain.normalized())
+        )
+        self.assertEqual(dispatch_attention(given).spec, dispatch_attention(plain).spec)
+        self.assertEqual(mask_arguments(given), mask_arguments(plain))
+        every_field = dict(
+            sliding_window=0,
+            right_bound=-1,
+            window_left=-1,
+            window_right=-1,
+            diagonal_alignment=0,
+        )
+        stored = _request(
+            **{field: np.int32(value) for field, value in every_field.items()}
+        )
+        for field in every_field:
+            with self.subTest(field=field):
+                self.assertIs(type(getattr(stored, field)), int)
 
     def test_lse_reuses_the_same_code_object(self):
         for make in (_request, _decode_request):

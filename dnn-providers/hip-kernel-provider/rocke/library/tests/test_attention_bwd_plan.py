@@ -34,7 +34,7 @@ from rocke.tests.band_bound_refusals import (
     left_or_right_bound_past_i32_far_reason,
 )
 from rocke.tests.bool_flags import bool_flag_refusal
-from rocke.tests.int_fields import optional_int_refusal
+from rocke.tests.integral_fields import optional_integral_refusal
 from tests.sdpa.bwd_cases import backward_cases, select_bwd
 from tests.sdpa.bwd_kernel_cases import (
     SUPPLEMENTARY_CASES,
@@ -892,9 +892,22 @@ def test_optional_int_field_that_is_not_an_int_is_refused(field, value):
     """An optional count is None or an int, refused rather than coerced."""
     with pytest.raises(ValueError) as caught:
         _req(**{field: value})
-    assert str(caught.value) == optional_int_refusal(
+    assert str(caught.value) == optional_integral_refusal(
         field, value, what="AttnBwdRequest"
     )
+
+
+def test_integer_fields_given_as_numpy_integers_are_stored_as_ints():
+    """An integer field given as a numpy integer is stored as the int it
+    equals: the request is the one the ints spell, and its JSON form, which is
+    hashed and logged, can be written."""
+    np = pytest.importorskip("numpy")
+    fields = dict(s_q=256, left_bound=63, right_bound=0, num_cus=8)
+    given = _req(**{name: np.int64(value) for name, value in fields.items()})
+    assert all(type(getattr(given, name)) is int for name in fields)
+    plain = _req(**fields)
+    assert given == plain
+    assert json.dumps(given.normalized()) == json.dumps(plain.normalized())
 
 
 @pytest.mark.parametrize("field", ["left_bound", "right_bound"])

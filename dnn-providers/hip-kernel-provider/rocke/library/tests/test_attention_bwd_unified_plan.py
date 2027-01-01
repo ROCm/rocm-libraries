@@ -570,3 +570,13 @@ def test_request_extent_types(name, bad, expected):
     message = f"AttnBwdUnifiedRequest failed - {name}={bad!r}, expected {expected}"
     with pytest.raises(ValueError, match=re.escape(message)):
         _req(**{name: bad})
+
+
+def test_integer_fields_given_as_numpy_integers_are_stored_as_ints():
+    """As in the general request, an integer field given as a numpy integer is
+    stored as the int it equals: the request is the one the ints spell."""
+    np = pytest.importorskip("numpy")
+    fields = dict(total_q=100, left_bound=63, right_bound=0, bt_stride=20)
+    given = _req(**{name: np.int64(value) for name, value in fields.items()})
+    assert all(type(getattr(given, name)) is int for name in fields)
+    assert given == _req(**fields)

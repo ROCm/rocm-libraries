@@ -74,7 +74,7 @@ from rocke.tests.band_bound_refusals import (
     band_bound_past_i32_far_reason,
     left_or_right_bound_below_minus_one_reason,
 )
-from rocke.tests.int_fields import int_refusal, optional_int_refusal
+from rocke.tests.integral_fields import integral_refusal, optional_integral_refusal
 
 from .sdpa.bwd_kernel_cases import config_policy
 
@@ -227,7 +227,7 @@ def test_window_bound_that_is_not_an_int_is_refused(cls, field, value):
     refusal names the spec that raises it."""
     with pytest.raises(ValueError) as caught:
         cls(**_DENSE_BWD_SHAPE, causal=False, **{field: value})
-    assert str(caught.value) == optional_int_refusal(
+    assert str(caught.value) == optional_integral_refusal(
         field, value, what=_refusing_spec_name(cls)
     )
 
@@ -248,7 +248,7 @@ def test_sliding_window_that_is_not_an_int_is_refused(cls, value):
     rather than coerced."""
     with pytest.raises(ValueError) as caught:
         cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=value)
-    assert str(caught.value) == int_refusal(
+    assert str(caught.value) == integral_refusal(
         "sliding_window", value, what=_refusing_spec_name(cls)
     )
 
@@ -258,19 +258,31 @@ def test_sliding_window_that_is_not_an_int_is_refused(cls, value):
 )
 def test_band_fields_take_any_integer_by_one_rule(cls):
     """A numpy integer is an int for the window as for the window bounds: the
-    spec holds the band its value spells."""
+    spec stores the int it equals, so it is the spec the ints spell."""
     windowed = cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=np.int64(64))
-    assert (
-        windowed.band()
-        == cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=64).band()
-    )
+    assert type(windowed.sliding_window) is int
+    assert windowed == cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=64)
     bounded = cls(
-        **_DENSE_BWD_SHAPE, causal=False, window_left=np.int64(63), window_right=0
+        **_DENSE_BWD_SHAPE,
+        causal=False,
+        window_left=np.int64(63),
+        window_right=np.int32(0),
     )
-    assert (
-        bounded.band()
-        == cls(**_DENSE_BWD_SHAPE, causal=False, window_left=63, window_right=0).band()
+    assert type(bounded.window_left) is int and type(bounded.window_right) is int
+    assert bounded == cls(
+        **_DENSE_BWD_SHAPE, causal=False, window_left=63, window_right=0
     )
+
+
+@pytest.mark.parametrize("arch", ARCHS)
+def test_a_window_given_as_a_numpy_integer_builds_the_int_windows_kernel(arch):
+    """The band arithmetic takes a bound that is not an int for an IR value, so
+    the spec's stored int is what lets a numpy window build: the kernel of the
+    int window, with the same name and lowered IR."""
+    given = _spec(arch, causal=True, sliding_window=np.int64(64))
+    plain = _spec(arch, causal=True, sliding_window=64)
+    assert given.kernel_name() == plain.kernel_name()
+    assert _lowered_ir_digest(given, arch) == _lowered_ir_digest(plain, arch)
 
 
 def test_body_knobs_are_canonical():
