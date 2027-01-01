@@ -16,7 +16,10 @@
  *  - the FMHA common spec and the scalar unified-attention problem refuse a
  *    sliding window at or past I32_FAR (2**30): past every key, and the
  *    kernels' i32 window terms would overflow. The scalar unified builders
- *    refuse it before building, through every lower wrapper.
+ *    refuse it before building, through every lower wrapper;
+ *  - the dense backward spec, and the dQ spec through it, refuse a window at
+ *    or past I32_FAR and a window bound outside [-1, I32_FAR): the backward
+ *    band adds every bound to a row or key position in i32.
  *
  * Each reason is the one the Python is_valid_spec or __post_init__ gives for
  * the same spec (tests/instances/test_pooling_numeric.py,
@@ -35,6 +38,8 @@
 #include "rocke/helper_rocke.instances.common._fmha_common.h"
 #include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 #include "rocke/helper_rocke.instances.common.gemm_multi_d.h"
+#include "rocke/instance_attention_dense_bwd_dq.h"
+#include "rocke/instance_attention_dense_bwd_spec.h"
 #include "rocke/instance_attention_unified.h"
 #include "rocke/instance_matmul_nbits.h"
 #include "rocke/instance_pooling.h"
@@ -184,6 +189,77 @@ void check_fmha_common_window_cap()
         expect(label, ok, why != NULL ? why : "", false, far.reason);
     }
     rocke_arena_destroy(&arena);
+}
+
+/* A band field of the dense backward spec set to `value`, and the reason
+ * Python's AttentionDenseBwdSpec gives for it ("" when the spec is valid). */
+struct dense_bwd_band_field
+{
+    const char* field;
+    int value;
+    const char* reason;
+};
+
+const dense_bwd_band_field DENSE_BWD_BAND_FIELDS[]
+    = {{"sliding_window", LARGEST_KEPT_WINDOW, ""},
+       {"sliding_window", FAR_WINDOWS[0].window, FAR_WINDOWS[0].reason},
+       {"sliding_window", FAR_WINDOWS[1].window, FAR_WINDOWS[1].reason},
+       {"window_left", ROCKE_ATTENTION_I32_FAR - 1, ""},
+       {"window_left", -2, "window_left must be >= -1 (-1 = unbounded), got -2"},
+       {"window_left",
+        ROCKE_ATTENTION_I32_FAR,
+        "window_left must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 1073741824"},
+       {"window_right", ROCKE_ATTENTION_I32_FAR - 1, ""},
+       {"window_right", -2, "window_right must be >= -1 (-1 = unbounded), got -2"},
+       {"window_right",
+        2147483647,
+        "window_right must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 2147483647"}};
+
+/* The problem fields both dense backward specs require, and `band` set: a
+ * window needs causal=True, an explicit bound causal=False. */
+template <class DenseBwdSpec>
+void set_dense_bwd_problem_and_band(DenseBwdSpec& spec, const dense_bwd_band_field& band)
+{
+    spec.seqlen_q = 256;
+    spec.seqlen_kv = 256;
+    spec.num_query_heads = 8;
+    spec.num_kv_heads = 2;
+    spec.head_size = 128;
+    spec.causal = strcmp(band.field, "sliding_window") == 0;
+    if(spec.causal)
+        spec.sliding_window = band.value;
+    else if(strcmp(band.field, "window_left") == 0)
+        spec.window_left = band.value;
+    else
+        spec.window_right = band.value;
+}
+
+/* The dense backward spec, and the dQ spec through the dense spec of its
+ * problem, refuse a window at or past I32_FAR and a window bound outside
+ * [-1, I32_FAR) with Python's reasons, and take the largest of each. */
+void check_dense_bwd_band_range()
+{
+    char label[96];
+    for(const dense_bwd_band_field& band : DENSE_BWD_BAND_FIELDS)
+    {
+        const bool want_ok = band.reason[0] == '\0';
+
+        rocke_attn_bwd_dense_spec_t dense = rocke_attn_bwd_dense_spec_default("gfx950");
+        set_dense_bwd_problem_and_band(dense, band);
+        rocke_attn_bwd_err_t err{};
+        rocke_status_t st = rocke_attn_bwd_dense_spec_init(&dense, &err);
+        snprintf(label, sizeof label, "dense backward %s %d", band.field, band.value);
+        expect(label, st == ROCKE_OK, st == ROCKE_OK ? "" : err.msg, want_ok, band.reason);
+
+        rocke_attn_bwd_dense_dq_spec_t dq = rocke_attn_bwd_dense_dq_spec_default();
+        set_dense_bwd_problem_and_band(dq, band);
+        err = rocke_attn_bwd_err_t{};
+        st = rocke_attn_bwd_dense_dq_spec_init(&dq, &err);
+        snprintf(label, sizeof label, "dense backward dQ %s %d", band.field, band.value);
+        expect(label, st == ROCKE_OK, st == ROCKE_OK ? "" : err.msg, want_ok, band.reason);
+    }
 }
 
 rocke_unified_attention_problem_t unified_problem(int sliding_window)
@@ -355,6 +431,7 @@ int main()
 
     check_left_or_right_bound_range();
     check_fmha_common_window_cap();
+    check_dense_bwd_band_range();
     check_unified_problem_window_cap();
 
     if(g_failures != 0)

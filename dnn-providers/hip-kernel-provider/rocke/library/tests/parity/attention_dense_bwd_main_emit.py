@@ -400,16 +400,47 @@ def _knobs() -> tuple:
         ),
         ("default950 edge off", _case(_D950, "edge_tiles:False#")),
         ("default950N ring 2", _case(_D950N, "#ring_depth:2")),
+        # the band adds every bound to a row or key position in i32: the
+        # largest window and window bound below I32_FAR (2**30) build, and one
+        # at or past it is refused
+        ("largest window", f"{_S942};sliding_window:1073741823#"),
+        ("largest window_left", f"{_S942};causal:False;window_left:1073741823#"),
+        ("rejected: window at I32_FAR", f"{_S942};sliding_window:1073741824#"),
+        (
+            "rejected: window_left at I32_FAR",
+            f"{_S942};causal:False;window_left:1073741824#",
+        ),
+        (
+            "rejected: window_right at INT32_MAX",
+            f"{_S942};causal:False;window_right:2147483647#",
+        ),
     ]
     return tuple(out)
 
 
 # Configs both engines must reject, with the reason each pins: run_diff requires
-# the regex in both engines' stderr. 154 is the unknown-arch config.
+# the regex in both engines' stderr. 154 is the unknown-arch config; 163 and
+# 190-192 are the band bounds out of range.
 _EXPECTED_REJECTIONS = {
     154: (
         r"dense attention backward failed - arch='gfx1201', expected one of "
         r"\('gfx942', 'gfx950'\)"
+    ),
+    163: r"window_left must be >= -1 \(-1 = unbounded\), got -2",
+    190: (
+        r"sliding_window must be < 1073741824 \(2\*\*30\): a larger bound is past "
+        r"every key and would overflow the i32 band arithmetic; use 0 for no "
+        r"window, got 1073741824"
+    ),
+    191: (
+        r"window_left must be < 1073741824 \(2\*\*30\): a larger bound is past "
+        r"every key and would overflow the i32 band arithmetic; use -1 for "
+        r"unbounded, got 1073741824"
+    ),
+    192: (
+        r"window_right must be < 1073741824 \(2\*\*30\): a larger bound is past "
+        r"every key and would overflow the i32 band arithmetic; use -1 for "
+        r"unbounded, got 2147483647"
     ),
 }
 

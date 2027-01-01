@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "rocke/error.hpp"
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_left_or_right_bound_in_range, rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.instances.common._attention_bwd_caps.h"
 
 namespace rocke_attn_bwd
@@ -552,6 +553,11 @@ void dense_spec_init(const rocke_attn_bwd_dense_spec_t& s)
     int sw = s.sliding_window;
     if(sw < 0)
         throw ckc::ValueError("sliding_window=" + std::to_string(sw) + " must be an int >= 0");
+    /* The backward band adds every bound to a row or key position in i32
+     * (_attention_bwd_band), the window as left = W - 1. */
+    char why[ROCKE_ERR_MSG_CAP];
+    if(!rocke_is_sliding_window_below_i32_far(sw, why, sizeof(why)))
+        throw ckc::ValueError(why);
     if(sw && !s.causal)
         throw ckc::ValueError("sliding_window > 0 requires causal=True");
     bool explicit_band = s.window_left != NONE || s.window_right != NONE;
@@ -563,9 +569,9 @@ void dense_spec_init(const rocke_attn_bwd_dense_spec_t& s)
         const std::pair<const char*, int> wins[2]
             = {{"window_left", s.window_left}, {"window_right", s.window_right}};
         for(const auto& w : wins)
-            if(w.second != NONE && w.second < -1)
-                throw ckc::ValueError(std::string(w.first) + "=" + std::to_string(w.second)
-                                      + " must be None or an int >= -1");
+            if(w.second != NONE
+               && !rocke_is_left_or_right_bound_in_range(w.first, w.second, why, sizeof(why)))
+                throw ckc::ValueError(why);
     }
     if(s.persistent && s.xcd_remap)
         throw ckc::ValueError("xcd_remap applies to the non-persistent grid only");
