@@ -5,15 +5,16 @@
 
 A :class:`CopyCase` names a layout and a tensor; :func:`copy_kernel` builds the kernel that loads
 the case's tile from ``src`` and stores it to ``dst`` through one window, at origins only known at
-run time, each guarded in the prologue (``exit_if_tile_outside``) so the bound-check rule can prove
-the tile inside the tensor. :func:`window_copy_kernel` does the same for any tile and tensor at a compile-time origin.
-The tests that check how the verbs address a lane's run (its IR form, the widths the backend
-reaches) read them.
+run time: a block origin, guarded in the prologue (``exit_if_tile_outside``), or a kernel
+parameter whose stated range keeps the tile inside the columns, so the bound-check rule can prove
+the tile inside the tensor. :func:`window_copy_kernel` does the same for any tile and tensor at a
+compile-time origin. The tests that check how the verbs address a lane's run (its IR form, the
+widths the backend reaches) read them.
 
-A :class:`CopyCase`'s layout: 16 lanes along the stride-1 column axis, each holding ``run`` consecutive columns; the
-wave's other lanes stack along the rows, and each lane repeats over ``rows_per_lane`` row blocks,
-so register ``r * run + i`` holds row ``lane_row + lane_rows * r`` and column
-``lane_column * run + i`` of the tile.
+A :class:`CopyCase`'s layout: 16 lanes along the stride-1 column axis, each holding ``run``
+consecutive columns; the wave's other lanes stack along the rows, and each lane repeats over
+``rows_per_lane`` row blocks, so register ``r * run + i`` holds row ``lane_row + lane_rows * r``
+and column ``lane_column * run + i`` of the tile.
 """
 
 from __future__ import annotations
