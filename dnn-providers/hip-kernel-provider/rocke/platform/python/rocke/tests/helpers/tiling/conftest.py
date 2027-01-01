@@ -93,11 +93,11 @@ def mfma_gpu(request: pytest.FixtureRequest) -> str:
     """Skip the test unless the current GPU is gfx90a, gfx942 or gfx950, and return its arch.
 
     A test whose kernel issues matrix fused multiply-add (MFMA) instructions, as the tiling GEMM
-    demos do, or moves a tile in a wave-64 MFMA operand layout, takes this fixture as an argument
-    and builds for the arch it returns. Elsewhere it skips, naming the GPU found: a gfx110X GPU has
-    no MFMA instructions, and a build of the GEMM demos for it is refused. Under
-    ``ROCKE_REQUIRE_<ARCH>=1`` for one of them the test fails instead of skipping
-    (``rocke.tests.gpu.current_device_arch_in``).
+    demos do, takes this fixture as an argument and builds for the arch it returns. Elsewhere it
+    skips, naming the GPU found: a gfx110X GPU has no MFMA instructions, and a build of the GEMM
+    demos for it is refused. A kernel that only loads or stores a tile in an MFMA operand's layout
+    issues none, and takes ``any_gpu``. Under ``ROCKE_REQUIRE_<ARCH>=1`` for one of them the test
+    fails instead of skipping (``rocke.tests.gpu.current_device_arch_in``).
     """
     return current_device_arch_in(_MFMA_ARCHES, subject=request.node.name)
 

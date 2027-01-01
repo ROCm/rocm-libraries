@@ -22,7 +22,7 @@ packed accesses reach, and that each engine lowers these kernels on the CPU, the
 Python engine's IR; on a gfx90a GPU, that tf32 payloads and packed operand tiles (in gfx950's
 canonical operand layouts) round-trip bit-exactly through global memory and LDS, and that the
 packed words a lane loads are exactly ``FragmentPacking.pack`` of the elements its layout places
-there; and on a gfx90a, gfx942 or gfx950 GPU, that a clipped packed window moves whole words.
+there; and on any GPU, that a clipped packed window moves whole words.
 """
 
 from __future__ import annotations
@@ -1232,7 +1232,7 @@ def test_storage_word_kernels_lower_with_each_engine(name, engine) -> None:
     "name,dtype,bits", _PACKED[:2], ids=[p[0] for p in _PACKED[:2]]
 )
 def test_clipped_packed_window_masks_whole_words(
-    name, dtype, bits, runtime_bound, mfma_gpu: str
+    name, dtype, bits, runtime_bound, any_gpu: str
 ) -> None:
     # The tensor's rows end at K = 64, a compile-time length or a kernel argument stated to be
     # on a word group, inside a row stride of 128. A load through it reads zero words past its end
@@ -1273,7 +1273,7 @@ def test_clipped_packed_window_masks_whole_words(
     result = np.full_like(data, 0xFF)
     _run(
         b.kernel,
-        mfma_gpu,
+        any_gpu,
         signature,
         {"IN": data, "OUT_FULL": result_full, "OUT": result},
         {"KB": bound} if runtime_bound else None,
