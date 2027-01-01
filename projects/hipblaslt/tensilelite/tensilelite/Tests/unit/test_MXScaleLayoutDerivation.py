@@ -69,9 +69,22 @@ def _caps(*, hasTDM=True, hasMXScaleSwizzle=True):
 
 
 def _run(state, asmCaps=None, archCaps=None):
-    """Invoke the helper; defaults give a fully-capable arch."""
+    """Invoke the helper; defaults give a fully-capable arch.
+
+    The derivation reads ISA-derived MX capabilities (SupportsHostPreSwizzleMxScale,
+    SupportsNoSwizzleMxScale) that in production come from isaInfoMap[isa].archCaps
+    but that these hand-built fixtures predate. Backfill only those two from the real
+    caps for the state's ISA, so the helper sees what the production caller supplies;
+    HasMXScaleSwizzle stays under explicit test control.
+    """
+    from rocisa import archCapsForIsa
+
     asm, arch = (asmCaps, archCaps) if asmCaps is not None else _caps()
-    return _deriveAndValidateMXScaleLayoutAndTransport(state, asm, arch, False)
+    real = archCapsForIsa(tuple(state["ISA"]))
+    merged = dict(arch)
+    for key in ("SupportsHostPreSwizzleMxScale", "SupportsNoSwizzleMxScale"):
+        merged.setdefault(key, real[key])
+    return _deriveAndValidateMXScaleLayoutAndTransport(state, asm, merged, False)
 
 
 # ---------------------------------------------------------------------------

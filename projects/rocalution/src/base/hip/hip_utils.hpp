@@ -207,6 +207,33 @@ namespace rocalution
     }
 #endif
 
+    // pow() with a real exponent
+    template <typename ValueType>
+    static __device__ __forceinline__ ValueType hip_pow(ValueType val, double power)
+    {
+        return pow(val, power);
+    }
+
+#ifdef SUPPORT_COMPLEX
+    // Principal value, with real powers of a non-negative real entry, as on the host
+    template <typename T>
+    static __device__ __forceinline__ std::complex<T> hip_pow(std::complex<T> val, double power)
+    {
+        const double re = static_cast<double>(val.real());
+        const double im = static_cast<double>(val.imag());
+
+        if(im == 0 && re >= 0)
+        {
+            return std::complex<T>(static_cast<T>(pow(re, power)), static_cast<T>(0));
+        }
+
+        const double mod = pow(hypot(re, im), power);
+        const double arg = atan2(im, re) * power;
+
+        return std::complex<T>(static_cast<T>(mod * cos(arg)), static_cast<T>(mod * sin(arg)));
+    }
+#endif
+
     // real()
     static __device__ __forceinline__ float hip_real(float val)
     {

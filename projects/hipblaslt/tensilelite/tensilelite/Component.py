@@ -74,6 +74,8 @@ import inspect
 from dataclasses import dataclass
 from .Components import TDMSplit as _tdm_split
 
+from .ir import maybe_logical_leaf
+
 @dataclass
 class LraTileProperties:
     """
@@ -268,6 +270,16 @@ class LocalRead(Component):
         fullComment = "%s %s" % (comment, syncComment) if comment else syncComment
         inst = LocalReadX(dst=dst, src=src, ds=ds, comment=fullComment)
         inst.setMemToken(ldsMemToken)
+        from .GirContract import girTagLdsRead
+        girTagLdsRead(writer, inst, tP["tensorChar"] if tP else None, ldsMemTokenIdx)
+        # logical-IR migration (Phase 3 §10.3 Slice 3.3): inside a local-read
+        # logical_region() on a logical ISA, lower this ds_load to a LogicalLeaf.
+        # The mem token is already set above, so the eager lowering captures it.
+        # The GIR tag above already stamped the rocisa inst, so the leaf's
+        # rocisaInst carries the giraction when it is wrapped here.
+        # Outside a region (and on the subtile path, which never opens one) this
+        # is a no-op and the ds_load stays pure rocisa.
+        inst = maybe_logical_leaf(inst)
         module.add(inst)
 
 class SumUnroll(Component):

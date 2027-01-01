@@ -33,7 +33,6 @@
 #include <vector>
 
 #include <hiptensor/hiptensor.h>
-#include <hiptensor/internal/hiptensor_utility.hpp>
 
 #include "common.hpp"
 
@@ -179,7 +178,7 @@ int main()
      * Run
      **********************/
 
-    CHECK_HIPTENSOR_ERROR(hiptensorPermute(handle, plan, &alpha, A_d, C_d, nullptr /* stream */))
+    CHECK_HIPTENSOR_ERROR(hiptensorPermute(handle, plan, &alpha, A_d, C_d, nullptr /* stream */));
 
 #if !NDEBUG
     bool printElements = false;

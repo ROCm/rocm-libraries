@@ -33,6 +33,9 @@ add_executable(
     engines/plans/TestMiopenConvBwdPlan.cpp
     engines/plans/TestMiopenConvFwdBiasActivPlan.cpp
     engines/plans/TestMiopenConvFwdBiasActivPlanBuilder.cpp
+    engines/plans/TestMiopenConvFwdBiasResAddActivChecks.cpp
+    engines/plans/TestMiopenConvFwdBiasResAddActivPlan.cpp
+    engines/plans/TestMiopenConvFwdBiasResAddActivPlanBuilder.cpp
     engines/plans/TestMiopenConvFwdPlan.cpp
     engines/plans/TestMiopenConvPlanBuilder.cpp
     engines/plans/TestMiopenConvWrwPlan.cpp

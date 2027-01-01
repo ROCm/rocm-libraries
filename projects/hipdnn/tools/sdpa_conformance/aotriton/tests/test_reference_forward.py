@@ -279,3 +279,36 @@ def test_work_dtype_and_out_dtype_overrides(dtype):
     assert lse.dtype == torch.float32
     want = aten(q.double(), k.double(), v.double(), scale=0.25)
     assert torch.allclose(out, want, atol=1e-12)
+
+
+@pytest.mark.parametrize("d_head", [32, 40, 128, 384])
+def test_wide_head_dim_slices_pv_in_contiguous_32_col_chunks(d_head, monkeypatch):
+    """Wide probs @ V multiplies in contiguous <=32-column chunks, defeating N-tile BLAS skew."""
+    torch.manual_seed(19 + d_head)
+    q = torch.randn(1, 2, 7, d_head, dtype=torch.float16)
+    col = torch.randn(1, 2, 9, 1, dtype=torch.float16)
+    k = col.expand(1, 2, 9, d_head).contiguous()
+    v = col.expand(1, 2, 9, d_head).contiguous()
+
+    real_matmul = torch.matmul
+    seen_pv_widths = []
+
+    def skewed_wide_matmul(a, b):
+        res = real_matmul(a, b)
+        seen_pv_widths.append((b.shape[-1], b.is_contiguous()))
+        if b.shape[-1] > 32:
+            # Simulate a wide-N BLAS kernel whose N>=256 tile rounds differently.
+            res = res.clone()
+            res[..., 32:] = res[..., 32:] + 1e-2
+        return res
+
+    monkeypatch.setattr(torch, "matmul", skewed_wide_matmul)
+    out, _ = reference_attention(q, k, v, 1.0 / math.sqrt(d_head))
+
+    assert seen_pv_widths
+    assert all(width <= 32 and contig for width, contig in seen_pv_widths)
+    want = aten(q.double(), k.double(), v.double(), scale=1.0 / math.sqrt(d_head))
+    assert torch.allclose(out.double(), want, atol=2e-3)
+    if d_head % 32 == 0:
+        tiles = out.unflatten(-1, (d_head // 32, 32))
+        assert int((tiles != tiles[..., :1, :]).flatten(-2).any(dim=-1).sum()) == 0

@@ -534,6 +534,13 @@ namespace rocalution
         LOG_INFO("WriteFileASCII: filename=" << filename << "; done");
     }
 
+    // Value types stored in the binary vector files without conversion
+    template <typename ValueType>
+    static constexpr bool stored_as_is
+        = (std::is_same_v<ValueType, double>) || (std::is_same_v<ValueType, int>)
+          || (std::is_same_v<ValueType, int64_t>)
+          || (std::is_same_v<ValueType, std::complex<double>>);
+
     template <typename ValueType>
     void HostVector<ValueType>::ReadFileBinary(const std::string& filename)
     {
@@ -592,11 +599,11 @@ namespace rocalution
         this->Allocate(n);
 
         // We read always in double precision
-        if(typeid(ValueType) == typeid(double))
+        if constexpr(stored_as_is<ValueType>)
         {
             in.read((char*)this->vec_, sizeof(ValueType) * n);
         }
-        else if(typeid(ValueType) == typeid(float))
+        else if constexpr(std::is_same_v<ValueType, float>)
         {
             std::vector<double> tmp(n);
 
@@ -607,9 +614,16 @@ namespace rocalution
                 this->vec_[i] = static_cast<ValueType>(tmp[i]);
             }
         }
-        else if(typeid(ValueType) == typeid(int) || typeid(ValueType) == typeid(int64_t))
+        else if constexpr(std::is_same_v<ValueType, std::complex<float>>)
         {
-            in.read((char*)this->vec_, sizeof(ValueType) * n);
+            std::vector<std::complex<double>> tmp(n);
+
+            in.read((char*)tmp.data(), sizeof(std::complex<double>) * n);
+
+            for(int64_t i = 0; i < n; ++i)
+            {
+                this->vec_[i] = static_cast<ValueType>(tmp[i]);
+            }
         }
         else
         {
@@ -659,11 +673,11 @@ namespace rocalution
         out.write((char*)&this->size_, sizeof(int64_t));
 
         // We write always in double precision
-        if(typeid(ValueType) == typeid(double))
+        if constexpr(stored_as_is<ValueType>)
         {
             out.write((char*)this->vec_, sizeof(ValueType) * this->size_);
         }
-        else if(typeid(ValueType) == typeid(float))
+        else if constexpr(std::is_same_v<ValueType, float>)
         {
             std::vector<double> tmp(this->size_);
 
@@ -674,11 +688,13 @@ namespace rocalution
 
             out.write((char*)tmp.data(), sizeof(double) * this->size_);
         }
-        else if(typeid(ValueType) == typeid(int) || typeid(ValueType) == typeid(int64_t))
+        else if constexpr(std::is_same_v<ValueType, std::complex<float>>)
         {
-            out.write((char*)this->vec_, sizeof(ValueType) * this->size_);
+            std::vector<std::complex<double>> tmp(this->vec_, this->vec_ + this->size_);
+
+            out.write((char*)tmp.data(), sizeof(std::complex<double>) * this->size_);
         }
-        else // TODO complex
+        else
         {
             // LCOV_EXCL_START
             LOG_INFO("WriteFileBinary: filename=" << filename << "; internal error");
@@ -1794,6 +1810,19 @@ namespace rocalution
         }
     }
 
+    // Real powers of a non-negative real entry, as on the accelerator
+    template <typename T>
+    static std::complex<T> complex_power(const std::complex<T>& val, double power)
+    {
+        if(val.imag() == static_cast<T>(0) && val.real() >= static_cast<T>(0))
+        {
+            return std::complex<T>(static_cast<T>(pow(static_cast<double>(val.real()), power)),
+                                   static_cast<T>(0));
+        }
+
+        return pow(val, std::complex<T>(static_cast<T>(power)));
+    }
+
     template <>
     void HostVector<std::complex<float>>::Power(double power)
     {
@@ -1804,7 +1833,21 @@ namespace rocalution
 #endif
         for(int64_t i = 0; i < this->size_; ++i)
         {
-            this->vec_[i] = pow(this->vec_[i], std::complex<float>(static_cast<float>(power)));
+            this->vec_[i] = complex_power(this->vec_[i], power);
+        }
+    }
+
+    template <>
+    void HostVector<std::complex<double>>::Power(double power)
+    {
+        _set_omp_backend_threads(this->local_backend_, this->size_);
+
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+        for(int64_t i = 0; i < this->size_; ++i)
+        {
+            this->vec_[i] = complex_power(this->vec_[i], power);
         }
     }
 

@@ -26,6 +26,10 @@
 
 #pragma once
 
+#include <iostream>
+#include <tuple>
+#include <vector>
+
 #include <gtest/gtest.h>
 
 #include "common.hpp"
@@ -221,4 +225,75 @@ auto inline load_sequence_config_params()
     }
 
     return ::testing::ValuesIn(paramsSequence);
+}
+
+// Each problem pairs Lengths[i] with Modes[i] (and Strides[i] when Strides lists one entry per
+// problem), so problems with different mode counts or orders can share one config. A single
+// Modes or Strides entry applies to every problem. The other parameters are combined with every
+// problem, as in load_combined_config_params().
+auto inline load_problem_config_params()
+{
+    auto testParams = load_config_params();
+
+    if(testParams.memoryLayouts().empty())
+    {
+        testParams.memoryLayouts().push_back(HIPTENSOR_MEMORY_LAYOUT_DEFAULT);
+    }
+    if(testParams.problemStrides().empty())
+    {
+        testParams.problemStrides().push_back({});
+    }
+
+    auto const& lengths = testParams.problemLengths();
+    auto const& modes   = testParams.problemModes();
+    auto const& strides = testParams.problemStrides();
+
+    using ParamsTuple = decltype(std::make_tuple(testParams.dataTypes().front(),
+                                                 testParams.algorithms().front(),
+                                                 testParams.operators().front(),
+                                                 testParams.workSizePrefrences().front(),
+                                                 testParams.logLevelMask(),
+                                                 lengths.front(),
+                                                 strides.front(),
+                                                 modes.front(),
+                                                 testParams.alphas().front(),
+                                                 testParams.betas().front(),
+                                                 testParams.memoryLayouts().front()));
+
+    std::vector<ParamsTuple> params;
+    if(lengths.empty() || modes.empty() || (modes.size() != 1 && modes.size() != lengths.size())
+       || (strides.size() != 1 && strides.size() != lengths.size()))
+    {
+        // No test is instantiated, which GoogleTest reports as a failure.
+        std::cerr << "Modes and Strides must hold one entry, or one entry per Lengths entry ("
+                  << lengths.size() << " lengths, " << modes.size() << " modes, " << strides.size()
+                  << " strides)" << std::endl;
+        return ::testing::ValuesIn(params);
+    }
+
+    for(size_t p = 0; p < lengths.size(); ++p)
+    {
+        auto const& problemModes   = modes.size() == 1 ? modes.front() : modes[p];
+        auto const& problemStrides = strides.size() == 1 ? strides.front() : strides[p];
+        for(auto const& dataTypes : testParams.dataTypes())
+            for(auto const& algorithm : testParams.algorithms())
+                for(auto const& operators : testParams.operators())
+                    for(auto const& workSizePref : testParams.workSizePrefrences())
+                        for(auto const& alpha : testParams.alphas())
+                            for(auto const& beta : testParams.betas())
+                                for(auto const& memoryLayout : testParams.memoryLayouts())
+                                    params.push_back(std::make_tuple(dataTypes,
+                                                                     algorithm,
+                                                                     operators,
+                                                                     workSizePref,
+                                                                     testParams.logLevelMask(),
+                                                                     lengths[p],
+                                                                     problemStrides,
+                                                                     problemModes,
+                                                                     alpha,
+                                                                     beta,
+                                                                     memoryLayout));
+    }
+
+    return ::testing::ValuesIn(params);
 }

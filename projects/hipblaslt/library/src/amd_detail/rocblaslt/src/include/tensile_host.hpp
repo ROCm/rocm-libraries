@@ -87,7 +87,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                        RocblasltContractionProblem const& problem,
                                        std::shared_ptr<void>              gemmData);
 
-rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
+rocblaslt_status gemmCreate(rocblaslt_handle                   handle,
+                            RocblasltContractionProblem const& problem,
                             std::shared_ptr<void>&             gemmData,
                             size_t&                            gemmCount);
 
@@ -247,9 +248,10 @@ rocblaslt_status
  * Resolve each SolutionUID through the installed library's UID map and append
  * one heuristic result per UID found. Results for the UIDs found are appended even
  * when others are unknown. Returns rocblaslt_status_invalid_value when any UID is
- * not in the map, including zero; rocblaslt_status_not_supported when no map is
- * loaded; and rocblaslt_status_arch_mismatch for a device of another architecture.
- * JIT and local kernels are never returned.
+ * neither in the map nor kept by a registered local kernel, including zero;
+ * rocblaslt_status_not_supported when no map is loaded; and
+ * rocblaslt_status_arch_mismatch for a device of another architecture. JIT
+ * kernels are never returned.
  */
 rocblaslt_status
     getSolutionsFromUid(rocblaslt_handle                                handle,
@@ -350,6 +352,9 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
 // Whether this problem is served by rocRoller. Declared here so callers do not
 // put the declaration inside an extern "C" block.
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob);
+
+rocblaslt_status validateFp8InputEncoding(rocblaslt_handle                   handle,
+                                          const RocblasltContractionProblem& prob);
 
 #ifndef HIPBLASLT_USE_ROCROLLER
 // Object-API counterpart: the gemm object was created from a problem useRocRoller
@@ -495,9 +500,8 @@ void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                mode);
 
-// Likewise for the uniform-summation-order request. ORs into any value
-// already on the problem so a default-false preference cannot clear a
-// desc- or handle-level enable.
+// Likewise for the uniform-summation-order request: 0 and 1 override what the
+// descriptor and the handle ask for, -1 goes back to it.
 void applyUniformSummationOrder(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                value);

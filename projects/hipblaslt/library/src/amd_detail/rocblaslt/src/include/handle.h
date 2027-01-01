@@ -36,6 +36,7 @@
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <vector>
 
 /** Value of HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT that means
@@ -96,6 +97,17 @@ private:
     size_t _data_size = 0;
 };
 
+namespace TensileLite
+{
+    struct KernelInvocation;
+}
+
+struct PendingCommWait
+{
+    const void*                                streamKey;
+    std::vector<TensileLite::KernelInvocation> kernels;
+};
+
 /********************************************************************************
  * \brief rocblaslt_handle is a structure holding the rocblaslt library context.
  * It must be initialized using rocblaslt_create_handle()
@@ -135,6 +147,8 @@ struct _rocblaslt_handle
     // frees, and the tail report.
     hipError_t release_check_numerics(bool drain) noexcept;
     void report_check_numerics_tail(uint32_t first_nan, uint32_t call_id_snapshot, uint32_t every);
+
+    void reset_pending_comm_wait(size_t channels);
 
     // device id
     int device;
@@ -286,28 +300,33 @@ struct _rocblaslt_handle
         return rocblaslt_status_success;
     }
 
+    // Identifies the stream that `stream` names on the calling thread.
+    static const void* streamKey(hipStream_t stream)
+    {
+        // hipStreamPerThread is a sentinel that resolves to a different stream
+        // for every host thread, so every thread would present the same key.
+        // Key those by thread instead. The legacy null stream is nullptr, which
+        // streamSlot also uses to mean "block free", so it would reserve nothing
+        // and alias whichever stream claims that block next; hipStreamLegacy
+        // names that same stream and shares its key.
+        if(stream == hipStreamPerThread)
+        {
+            static thread_local char perThreadKey;
+            return &perThreadKey;
+        }
+        if(stream == nullptr || stream == hipStreamLegacy)
+        {
+            static char legacyNullKey;
+            return &legacyNullKey;
+        }
+        return static_cast<const void*>(stream);
+    }
+
     // Index of the per-stream block owned by `stream`, claiming a free one on
     // first use; -1 once all c_syncSkStreamSlots are taken.
     int streamSlot(hipStream_t stream)
     {
-        // hipStreamPerThread is a sentinel that resolves to a different stream
-        // for every host thread, so every thread would present the same key and
-        // share one block. Key those by thread instead. The legacy null stream
-        // is nullptr, which the loop below also uses to mean "block free", so it
-        // would reserve nothing and alias whichever stream claims that block
-        // next; hipStreamLegacy names that same stream and shares its key.
-        const void* key = static_cast<const void*>(stream);
-        if(stream == hipStreamPerThread)
-        {
-            static thread_local char perThreadKey;
-            key = &perThreadKey;
-        }
-        else if(stream == nullptr || stream == hipStreamLegacy)
-        {
-            static char legacyNullKey;
-            key = &legacyNullKey;
-        }
-
+        const void* key = streamKey(stream);
         for(size_t i = 0; i < c_syncSkStreamSlots; ++i)
         {
             const void* owner = m_skSlotOwner[i].load(std::memory_order_acquire);
@@ -349,6 +368,9 @@ struct _rocblaslt_handle
     // process. The caller allocated and mapped every entry and keeps them alive;
     // the handle only borrows them.
     void* device_comm_peer_flags[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+
+    // Indexed by channel, sized to device_comm_channels at registration.
+    std::vector<std::optional<PendingCommWait>> pending_comm_wait;
 
     // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
     bool device_comm_direct[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
@@ -473,6 +495,9 @@ struct _rocblaslt_matmul_desc
     // HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT (hipblasLtInt4Encoding_t).
     int32_t int4_encoding_a_ext = 0;
 
+    // HIPBLASLT_MATMUL_DESC_FAST_ACCUM: 1 = default accumulation, 0 = precise.
+    int8_t fast_accum = 1;
+
     // Added this new bias_stride parameter to capture the stride in bias vector to get unique bias vector for each batch in strided batch case. 
     // Default value is 0 which means same bias vector will be used across all batches (broadcast).
     int32_t bias_stride = 0;
@@ -534,6 +559,7 @@ struct _rocblaslt_matmul_desc
         this->streamk_tile_scheduling_ext = src.streamk_tile_scheduling_ext;
         this->uniform_summation_order = src.uniform_summation_order;
         this->int4_encoding_a_ext     = src.int4_encoding_a_ext;
+        this->fast_accum              = src.fast_accum;
         this->bias_stride             = src.bias_stride;
         this->alpha_batch_stride      = src.alpha_batch_stride;
         this->beta_batch_stride       = src.beta_batch_stride;
@@ -613,10 +639,10 @@ inline bool adaptive_sm_count_applies(const _rocblaslt_handle*      handle,
                handle->sm_count_target);
 }
 
-// Resolve the effective uniform-summation-order request for a matmul launch
-// using first-on-wins precedence (C++ preference true, then desc==1, then
-// handle==1). 0 on desc/pref means inherit. There is no per-GEMM opt-out
-// when the handle is on.
+// The uniform summation order that a matmul launch asks for: the first value
+// that is not -1 of the C++ preference, the descriptor and the handle. -1 means
+// inherit; 0 or 1 replaces the value of the next level, so 0 turns the order off
+// for this GEMM also when the handle is on.
 inline int32_t effective_uniform_summation_order(const _rocblaslt_handle*      handle,
                                                  const _rocblaslt_matmul_desc* desc,
                                                  int32_t                       pref_uso = -1)

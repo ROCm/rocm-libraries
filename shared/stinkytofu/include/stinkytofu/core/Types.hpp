@@ -186,6 +186,23 @@ struct PassFeatureConfig {
         /// selection and coexec hazard padding are unaffected. See
         /// CDNA5ReadyQueue::fillQuotaPerWindow_ for the full mechanism.
         bool evenSpreadFillers = false;
+        /// Mirrors ModuleOptions::WmmaParentValuLeadWindows. A VALU feeding a WMMA issues no
+        /// earlier than the WMMA this many windows before its first consumer, and the ds pacer
+        /// moves a ds_load that feeds a WMMA through such a VALU earlier by the same amount.
+        int wmmaParentValuLeadWindows = 2;
+        /// Mirrors ModuleOptions::WmmaParentValuFirst. Inside a WMMA window, a ready, RAW-free
+        /// VALU feeding a WMMA is picked before ds_loads and other fillers, past the window fill
+        /// quota, whenever a VALU co-issue slot is free. A barrier, last ds_load or prefetch that
+        /// is due goes first, and so does a tensor_load or prefetch that is the next pickable
+        /// non-WMMA; a prefetch that is not due does not stop the VALU when a ds_load is next.
+        /// The option also turns on the promotion of the last ds_load before a barrier
+        /// (promoteDueLastDs) in every region of the kernel where dsSpread is on. Such a load can
+        /// then go ahead of a WMMA even when no VALU competes. Without the option only the loop
+        /// queue-fill policy turns that on.
+        bool wmmaParentValuFirst = false;
+        /// Mirrors ModuleOptions::DsLoadForRegionValuFirst. Among the ds_loads with no WMMA
+        /// consumer in the region, those read by a VALU of the region are ordered first.
+        bool dsLoadForRegionValuFirst = false;
         /// Mirrors ModuleOptions::WaitAluHoldStrictCount. A VALU/other filler that
         /// InsertWaitAlu would put an s_wait_alu of count <= this before (WaitAluTracker
         /// query) is held until just before the next s_barrier_wait; < 0 = off.
@@ -267,5 +284,23 @@ struct AsmCapsConfig {
     /// `Backend::configurePassManager` from `ModuleOptions`, and `stinkytofu-opt` from its
     /// `--arch` target ID and `--no-tensor-op-vnop`.
     bool requiresVNopAfterTensorOp = false;
+
+    /// gfx1250 logical-IR migration (W1): MFMA/WMMA-family capability bits,
+    /// forwarded from rocisa's asmCaps (Tensile AsmCaps.py) via ModuleOptions so
+    /// ToStinkyAsmPass can re-derive the MFMA mnemonic / scale-operand / matrix-fmt
+    /// decisions in lowering -- the same verdicts the rocisa->logical converter used
+    /// to bake in -- instead of parsing them back out of rocisa's printed text.
+    /// Default false (no MFMA/WMMA), matching a bare context or a non-matrix arch.
+    bool hasMFMA = false;
+    bool hasWMMA_V1 = false;
+    bool hasWMMA_V3 = false;
+    bool hasWMMA_f8f6f4 = false;
+
+    /// gfx1250-strict per-build workaround (rocIsa::getForceScaledWMMA): low-precision
+    /// WMMA must use the v_wmma_scale_* encoding. NOT an isaVersion fact -- it is a
+    /// stepping toggle, so it is derived in capsFromOptions from the build arch name
+    /// (ArchName == "gfx1250-strict"), mirroring KernelWriter's
+    /// ti.setForceScaledWMMA(_stArchName == "gfx1250-strict").
+    bool forceScaledWMMA = false;
 };
 }  // namespace stinkytofu
