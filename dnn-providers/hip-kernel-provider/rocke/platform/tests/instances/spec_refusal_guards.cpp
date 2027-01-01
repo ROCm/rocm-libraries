@@ -25,8 +25,9 @@
  * the same spec (tests/instances/test_pooling_numeric.py,
  * test_gemm_multi_d_numeric.py, test_matmul_nbits_numeric.py and the
  * library's test_attention_tiled_cpp_entry_guards.py check those). The
- * byte-identity gate only compares what both engines build, so it cannot see
- * an accept/reject drift.
+ * byte-identity gate compares what both engines build and, of the refusals,
+ * only the ones an emitter pair pins (its _EXPECTED_REJECTIONS), so it cannot
+ * see an accept/reject drift anywhere else.
  */
 #include <stdio.h>
 #include <stdlib.h>

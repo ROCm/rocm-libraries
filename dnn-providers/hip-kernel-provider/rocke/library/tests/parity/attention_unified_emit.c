@@ -15,7 +15,9 @@
  * 2D kernels, 16-20 split-3D segment kernels and 21-22 split-3D reduces, each of
  * its own problem with the segment count from own_segments(). Configs 23 and 24
  * are the scalar 2D and split-3D segment kernels given an additive-bias problem,
- * which both engines refuse. It lowers the returned KernelDef
+ * which both engines refuse. Configs 25-30 are scalar 2D kernels with a band
+ * bound at the edge of I32_FAR (2**30): 25 and 28 build, the others are refused
+ * with the reason the Python emitter pins. It lowers the returned KernelDef
  * via rocke_lower_kernel_to_llvm_ex (arch gfx950, flavor AUTO) and prints the .ll
  * to stdout so the two outputs can be byte-compared.
  */
@@ -259,6 +261,31 @@ static int make_problem(int idx, rocke_unified_attention_problem_t* p)
     case 23: /* config 2 + additive bias: the scalar kernels refuse it. */
         make_problem(2, p);
         p->use_additive_bias = true;
+        break;
+    /* Configs 25-30: a band bound at the edge of I32_FAR (2**30). */
+    case 25: /* config 2 + the largest window below it: built. */
+        make_problem(2, p);
+        p->sliding_window = (1 << 30) - 1;
+        break;
+    case 26: /* config 2 + a window at it: refused. */
+        make_problem(2, p);
+        p->sliding_window = 1 << 30;
+        break;
+    case 27: /* config 2 + a window of INT32_MAX: refused. */
+        make_problem(2, p);
+        p->sliding_window = 2147483647;
+        break;
+    case 28: /* config 13 + the largest right bound below it: built. */
+        make_problem(13, p);
+        p->right_bound = (1 << 30) - 1;
+        break;
+    case 29: /* config 13 + a right bound at it: refused. */
+        make_problem(13, p);
+        p->right_bound = 1 << 30;
+        break;
+    case 30: /* config 13 + a right bound below -1: refused. */
+        make_problem(13, p);
+        p->right_bound = -2;
         break;
     default:
         return -1;
