@@ -22,6 +22,7 @@ from ..core.ir import (
 from ..core.storage import (
     FragmentPacking,
     MatrixFragmentLayout,
+    element_bytes,
     is_register_packed,
     register_packing,
     storage_dtype,
@@ -47,6 +48,13 @@ def storage_element_type(dtype: Type) -> Type:
     for tf32, ``i8`` for e8m0 and e5m3, ``dtype`` itself otherwise. A pointer into global memory
     addresses :func:`storage_ir_type` units instead, the byte for a sub-byte dtype."""
     return dtype_to_ir_type(storage_dtype(dtype.name))
+
+
+def storage_unit_bytes(dtype: Type) -> int:
+    """Bytes of one :func:`storage_element_type` unit of ``dtype``, the unit the tiling verbs move
+    in memory, and its natural alignment: the element's own bytes for a dtype held one to one, 4
+    for tf32 and for a packed sub-byte dtype, whose units are 32-bit words."""
+    return element_bytes(storage_dtype(dtype.name))
 
 
 def storage_vector_type(dtype: Type, count: int) -> VectorType:

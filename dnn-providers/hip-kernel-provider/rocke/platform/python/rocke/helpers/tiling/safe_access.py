@@ -54,8 +54,9 @@ from typing import TYPE_CHECKING
 from ...core.facts import stated_facts_of
 from ...core.ir import I64, Type, Value, VectorType, fits_i32
 from ...core.storage import is_register_packed, offset_to_storage, storage_group
-from ..mma_io import emit_offset_to_storage, storage_element_type
-from .clipping import BoundsCheckPlan, GlobalForm, storage_unit_bytes
+from ..mma_io import emit_offset_to_storage, storage_element_type, storage_unit_bytes
+from .analysis.vectorization import MAX_ACCESS_BITS
+from .clipping import BoundsCheckPlan, GlobalForm
 from .encoding import lane_terms, register_coord_offsets
 from .tensor_transforms.emit import (
     Access,
@@ -217,12 +218,10 @@ def store_accesses(
 
 # --- the alignment an access claims ---------------------------------------------------------------
 
-# The largest alignment any access claims, in bytes: one 16-byte vector.
-_MOST_ALIGN_BYTES = 16
-
 # Every residue below is kept modulo this many elements, which decides divisibility of a byte
-# offset by every power of two up to _MOST_ALIGN_BYTES for every element width: 16 elements of a
-# byte, 32 of 4 bits, and 64 of 6 bits (48 bytes) are the least that do.
+# offset by every power of two up to the widest access's bytes (MAX_ACCESS_BITS // 8, the largest
+# alignment any access claims) for every element width: 16 elements of a byte, 32 of 4 bits, and
+# 64 of 6 bits (48 bytes) are the least that do.
 _RESIDUE_MODULUS = 64
 
 
@@ -292,7 +291,7 @@ def access_alignment(
         _pointer_alignment(b, ptr, storage.unit_bytes),
         access_bytes & -access_bytes,
         divides_bytes & -divides_bytes,
-        _MOST_ALIGN_BYTES,
+        MAX_ACCESS_BITS // 8,
     )
 
 

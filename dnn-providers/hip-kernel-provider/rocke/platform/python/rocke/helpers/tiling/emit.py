@@ -39,9 +39,10 @@ from ...core.storage import (
 from ..mma_io import (
     emit_offset_to_storage,
     storage_element_type,
+    storage_unit_bytes,
     storage_vector_type,
 )
-from .analysis.vectorization import widest_vector_units
+from .analysis.vectorization import widest_vector_units, widest_word_group
 from .clipping import (
     GlobalForm,
     check_tile_rank,
@@ -51,8 +52,6 @@ from .clipping import (
     leading_rank,
     plan_window,
     register_run,
-    storage_unit_bytes,
-    widest_word_group,
 )
 from .descriptors import TensorDesc, TensorWindow
 from .encoding import WarpDistributionEncoding, lane_terms, register_coord_offsets
@@ -413,8 +412,8 @@ def _check_packed_runs_aligned_applies(
 
 
 def planned_global_access_units(tile_desc: TileDesc, window: TensorWindow) -> int:
-    """Storage units one global access of a lane's run of `window` should reach: the widest vector
-    of at most 16 bytes that divides the innermost stride-1 register run
+    """Storage units one global access of a lane's run of `window` should reach: the widest vector,
+    at most ``MAX_ACCESS_BITS`` wide, that divides the innermost stride-1 register run
     (:func:`~rocke.helpers.tiling.clipping.register_run`), else 1. A packed sub-byte dtype's run is
     counted in 32-bit words, in whole-word groups.
 

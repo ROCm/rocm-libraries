@@ -61,7 +61,6 @@ multiples of the tile and picked at launch with ``rocke.runtime.first_supported`
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -70,16 +69,18 @@ from ...core.facts import stated_facts_of
 from ...core.ir import GPU_CHECKED_VALUE_WRITER, Type, Value, fits_i32
 from ...core.passes import constant_int
 from ...core.storage import (
-    element_bytes,
     elements_to_storage,
     is_register_packed,
     offset_to_storage,
-    storage_dtype,
     storage_group,
     storage_to_elements,
 )
-from ..mma_io import storage_element_type
-from .analysis.vectorization import widest_vector_units
+from ..mma_io import storage_element_type, storage_unit_bytes
+from .analysis.vectorization import (
+    MAX_ACCESS_BITS,
+    widest_vector_units,
+    widest_word_group,
+)
 from .descriptors import TensorWindow
 from .encoding import lane_terms, register_coord_offsets
 from .fragments import TileDesc
@@ -118,8 +119,6 @@ __all__ = [
     "leading_rank",
     "plan_window",
     "register_run",
-    "storage_unit_bytes",
-    "widest_word_group",
 ]
 
 
@@ -711,14 +710,6 @@ def is_lds(source: Any) -> bool:
     return isinstance(name, str) and name.startswith("smem")
 
 
-def storage_unit_bytes(dtype: Type) -> int:
-    """Bytes of one storage unit of ``dtype``: the element of the vectors a memory access moves
-    (:func:`rocke.core.storage.storage_dtype`), and its natural alignment. The element's own bytes
-    for every dtype held one to one; 4 for tf32 and for a packed sub-byte dtype, whose units are
-    32-bit words."""
-    return element_bytes(storage_dtype(dtype.name))
-
-
 # The one home of the storage elements whose runs the verbs access as one vector
 # (``global_load_vN`` / ``smem_load_vN`` and their stores); every other storage element is accessed
 # one unit at a time. tf32 is held and moved as i32.
@@ -763,9 +754,9 @@ def contiguous_run(
 ) -> int:
     """Storage units one access moves: the widest vector over the innermost stride-1 register run
     (:func:`register_run`) -> a single WIDE access; else 1 (one unit). `dtype` is the logical dtype;
-    the width is counted in its storage units (:func:`storage_unit_bytes`), which are its elements
-    for every dtype held one to one. Width is the largest power-of-two count of units of at most 16
-    bytes that divides the run
+    the width is counted in its storage units (:func:`~rocke.helpers.mma_io.storage_unit_bytes`),
+    which are its elements for every dtype held one to one. Width is the largest power-of-two count
+    of units, at most ``MAX_ACCESS_BITS`` wide, that divides the run
     (:func:`~rocke.helpers.tiling.analysis.vectorization.widest_vector_units`). The rule is the same
     in global memory and LDS (``lds``): both address an element by ``sum(position * stride)``.
     Whether a wide global access needs a bound check is a separate question, answered by the
@@ -809,19 +800,16 @@ def contiguous_run(
     )
 
 
-# The most units one vector access moves: sixteen 1-byte units in one 16-byte access.
-_MOST_VECTOR_UNITS = 16
-
-
 def _proven_stride(stride: int | Value) -> int:
     """``stride`` as the width rule tests it: an int stride itself; a runtime stride as the largest
-    power of two, at most :data:`_MOST_VECTOR_UNITS`, that its stated multiple-of fact proves
-    divides it. Every vector width is a power of two, so a width divides that stand-in exactly when
-    the fact proves it divides the stride."""
+    power of two, at most the one-byte units of the widest access (``MAX_ACCESS_BITS // 8``), that
+    its stated multiple-of fact proves divides it. Every vector width is a power of two, so a width
+    divides that stand-in exactly when the fact proves it divides the stride."""
     if not isinstance(stride, Value):
         return stride
+    most_units = MAX_ACCESS_BITS // 8
     divisor = 1
-    while divisor < _MOST_VECTOR_UNITS and end_residue(stride, 2 * divisor) == 0:
+    while divisor < most_units and end_residue(stride, 2 * divisor) == 0:
         divisor *= 2
     return divisor
 
@@ -927,8 +915,9 @@ def _packed_access_units(
     packed_runs_aligned: bool = False,
 ) -> int:
     """The words one access of a packed `dtype` moves (see :func:`contiguous_run`): the widest
-    whole-group count of at most 4 words (16 bytes) that divides the run and keeps every run start
-    on a multiple of itself. In LDS a run starts at the window origin plus multiples of the
+    whole-group count, at most ``MAX_ACCESS_BITS`` wide, that divides the run and keeps every run
+    start on a multiple of itself
+    (:func:`~rocke.helpers.tiling.analysis.vectorization.widest_word_group`). In LDS a run starts at the window origin plus multiples of the
     strides, so a compile-time origin on the run axis must be a multiple of the access too; a
     runtime one is only known to be on a group boundary, so it gets one group per access. (A global
     access needs no alignment: the alignment it claims is decided from facts,
@@ -953,19 +942,3 @@ def _packed_access_units(
         # The origin moves every run start, as a stride does.
         other_stride_words.append(offset_to_storage(dtype.name, origin))
     return widest_word_group(run_words, group_words, other_stride_words)
-
-
-def widest_word_group(
-    run_words: int, group_words: int, other_stride_words: Sequence[int] = ()
-) -> int:
-    """The widest access of whole `group_words`-word groups, at most 4 words (16 bytes), that
-    divides a run of `run_words` words and every one of `other_stride_words`. A run of whole
-    groups always admits one group."""
-    for words in (4, 3, 2, 1):
-        if (
-            words % group_words == 0
-            and run_words % words == 0
-            and all(stride % words == 0 for stride in other_stride_words)
-        ):
-            return words
-    raise AssertionError("a whole-word group always divides a checked packed run")
