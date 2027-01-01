@@ -537,6 +537,31 @@ def test_a_runtime_packed_origin_its_facts_rule_off_a_word_group_is_refused(
     )
 
 
+@pytest.mark.parametrize("verb", ["load", "store"])
+def test_a_packed_lds_origin_from_the_thread_id_needs_a_stated_workgroup_size(
+    verb,
+) -> None:
+    # A runtime origin in LDS is decided by the residue the IR range walk proves for it, and the
+    # walk bounds a value computed from the thread id only by the workgroup size the kernel
+    # states. One origin per wave, (tid / 64) * 128, is refused until that size is stated,
+    # packed_runs_aligned=True or not; once it is, the walk proves a multiple of 128, so the
+    # origin needs no statement.
+    def per_wave_origin(b):
+        return b.mul(b.div(b.thread_id_x(), b.const_i32(_WAVE)), b.const_i32(128))
+
+    b, ptr, window = _packed_origin_window("lds", per_wave_origin)
+    tile, tid = _operand_desc(FP4E2M1), b.thread_id_x()
+    with pytest.raises(ValueError) as raised:
+        _packed_verb(verb, b, ptr, window, tile, tid, packed_runs_aligned=True)
+    assert str(raised.value) == (
+        f"IR range walk: {window.origin[1].name} depends on gpu.thread_id but the kernel "
+        'states no workgroup size -- set b.kernel.attrs["workgroup_size"] to the launch block '
+        "size right after creating the builder"
+    )
+    b.kernel.attrs["workgroup_size"] = 2 * _WAVE
+    _packed_verb(verb, b, ptr, window, tile, tid)
+
+
 def _packed_length_window(length_of):
     """A builder, a global pointer and a window at the origin of a (16, K) fp4e2m1 tensor whose
     length K ``length_of(b)`` returns, in rows 128 elements apart."""
