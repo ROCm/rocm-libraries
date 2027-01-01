@@ -374,7 +374,7 @@ struct FmhaFwdKernel
     static constexpr index_t kAsyncOStoreVec            = kAsyncOStoreBytes / sizeof(ODataType);
     static constexpr uint64_t kAsyncOTileSpanLimitBytes = uint64_t{1} << 32;
     // Opt-in batch-local causal order (Path::BatchCausal): matched by pipelines
-    // declaring kUsesBatchLocalCausalOrder = true (validated sched D64/D128) and
+    // declaring kUsesBatchLocalCausalOrder = true (validated sched D64/D128/D256) and
     // plain qr_tdm via detail::is_named_qr_tdm; other pipelines (such as sched
     // D192 or subclasses of qr_tdm) do not take BatchCausal. GetTileIndex
     // additionally requires batch BHSD, square causal attention, one V tile, and
@@ -4784,6 +4784,14 @@ struct FmhaFwdKernel
                     }
                     else
                         store_output(number<FmhaPipeline::kAlignmentOacc>{});
+
+                    // The next workgroup takes this LDS (see lds_flush); the async O store
+                    // flushes itself.
+                    if constexpr(kIsTdmSched16 && !kUseAsyncLdsOStore)
+                    {
+                        s_wait_tensorcnt<0>();
+                        lds_flush(o_lds_staging);
+                    }
                 }
             };
 

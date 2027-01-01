@@ -170,6 +170,8 @@ struct FmhaFwdSplitKVKernel
                                                            FmhaPipeline::kM0,
                                                            kBlockSize>;
     static_assert(kMaxClusterSplits == ClusterCombiner<int>::kMaxShares);
+    // the combine holds the partials of a share's rows in registers
+    static_assert(!kClusterCombine || FmhaPipeline::kM0 <= kMaxClusterSplits);
     // The combine takes whole rows of one kN1 tile (see GetTileIndex), the partials share the
     // workspace the kernel addresses in ODataType, and the stores of the rows drop those past
     // the head group through the row padding.
@@ -193,7 +195,6 @@ struct FmhaFwdSplitKVKernel
     template <> struct t2s<ck_tile::fp16_t> { static constexpr const char * name = "fp16"; };
     template <> struct t2s<ck_tile::bf16_t> { static constexpr const char * name = "bf16"; };
     template <> struct t2s<ck_tile::fp8_t> { static constexpr const char * name = "fp8"; };
-    template <> struct t2s<ck_tile::bf8_t> { static constexpr const char * name = "bf8"; };
     // clang-format on
 
     CK_TILE_HOST static std::string GetName()

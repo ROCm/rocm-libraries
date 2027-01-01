@@ -25,6 +25,7 @@ struct Model
 {
     // Instantiation parameter: workgroups per CU the tests build this pipeline with.
     static constexpr int kBlockPerCu = HeadDim == 64                            ? (N == 256 ? 2 : 3)
+                                       : HeadDim == 256                         ? 2
                                        : HeadDim == 192 && (N == 64 || N == 96) ? 2
                                                                                 : 1;
     using Shape  = ck_tile::TileFmhaShape<ck_tile::sequence<M, N, 32, ValueDim, 32, HeadDim>,
