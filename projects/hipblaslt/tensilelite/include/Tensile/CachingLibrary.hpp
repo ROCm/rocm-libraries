@@ -27,6 +27,10 @@
 #pragma once
 
 #include <atomic>
+#include <cerrno>
+#include <cstdlib>
+#include <functional>
+#include <list>
 #include <shared_mutex>
 #include <unordered_map>
 
@@ -64,14 +68,52 @@ namespace TensileLite
      *     myCache.find("foo", 1.4); // great
      *     myCache.find(1.4, "foo"); // error!
      */
+    inline size_t parseMaxCacheEntries(const char* env, size_t defaultMax = 4096)
+    {
+        if(!env || *env == '\0')
+            return defaultMax;
+
+        // Reject negative numbers since strtoull would wrap them around.
+        const char* p = env;
+        while(*p == ' ' || *p == '\t')
+            ++p;
+        if(*p == '-' || *p == '\0')
+            return defaultMax;
+
+        errno                     = 0;
+        char*              end    = nullptr;
+        unsigned long long parsed = std::strtoull(p, &end, 10);
+        if(errno != 0 || end == p || *end != '\0')
+            return defaultMax;
+
+        return static_cast<size_t>(parsed);
+    }
+
+    inline size_t defaultMaxCacheEntries()
+    {
+        static const size_t maxEntries
+            = parseMaxCacheEntries(std::getenv("TENSILE_MAX_CACHE_SIZE"));
+        return maxEntries;
+    }
+
     template <typename Value, typename... Keys>
     class CacheMap
     {
-        using Map = typename MultiLevelMap<Value, Keys...>::type;
+        using EvictFn = std::function<void()>;
+        using LruList = std::list<EvictFn>;
+
+        struct CacheEntry
+        {
+            Value                      value;
+            typename LruList::iterator lruIter;
+        };
+
+        using Map = typename MultiLevelMap<CacheEntry, Keys...>::type;
 
     public:
-        CacheMap(Value const& nullValue)
+        CacheMap(Value const& nullValue, size_t maxEntries = defaultMaxCacheEntries())
             : m_nullValue(nullValue)
+            , m_maxEntries(maxEntries)
             , m_lookupEfficiency(Debug::Instance().printLookupEfficiency())
             , m_lookups(0)
             , m_hits(0)
@@ -86,18 +128,51 @@ namespace TensileLite
                           << std::endl;
         }
 
+        size_t size() const
+        {
+            std::shared_lock<std::shared_timed_mutex> lock(m_mutex);
+            return m_lru.size();
+        }
+
+        size_t maxEntries() const
+        {
+            return m_maxEntries;
+        }
+
         template <typename... Ks>
         Value find(Ks const&... keys)
         {
-            std::shared_lock<std::shared_timed_mutex> lock(m_mutex);
+            Value rv        = m_nullValue;
+            bool  needTouch = false;
 
-            auto rv = find_impl(m_map, keys...);
+            if(m_maxEntries != 0)
+            {
+                {
+                    std::shared_lock<std::shared_timed_mutex> lock(m_mutex);
+                    if(auto const* entry = find_impl(m_map, keys...))
+                    {
+                        rv = entry->value;
+                        // Avoid upgrading to an exclusive lock if already MRU.
+                        needTouch = (entry->lruIter != m_lru.begin());
+                    }
+                }
+
+                if(needTouch)
+                {
+                    std::lock_guard<std::shared_timed_mutex> lock(m_mutex);
+                    if(auto* entry = find_impl(m_map, keys...))
+                    {
+                        m_lru.splice(m_lru.begin(), m_lru, entry->lruIter);
+                        rv = entry->value;
+                    }
+                }
+            }
 
             if(m_lookupEfficiency)
             {
-                m_lookups++;
+                m_lookups.fetch_add(1, std::memory_order_relaxed);
                 if(rv != m_nullValue)
-                    m_hits++;
+                    m_hits.fetch_add(1, std::memory_order_relaxed);
             }
 
             return rv;
@@ -106,9 +181,21 @@ namespace TensileLite
         template <typename... Ks>
         void add(Value const& value, Ks const&... ks)
         {
+            if(m_maxEntries == 0)
+                return;
+
             std::lock_guard<std::shared_timed_mutex> lock(m_mutex);
 
-            add_impl(m_map, value, ks...);
+            if(auto* entry = find_impl(m_map, ks...))
+            {
+                entry->value = value;
+                m_lru.splice(m_lru.begin(), m_lru, entry->lruIter);
+                return;
+            }
+
+            evictIfFull();
+            auto eraseFn  = add_new_impl(m_map, value, ks...);
+            m_lru.front() = std::move(eraseFn);
         }
 
         // Keeps the stored value when preferIncoming is false. The check and
@@ -116,70 +203,109 @@ namespace TensileLite
         template <typename PreferIncoming, typename... Ks>
         void addIfPreferred(Value const& incoming, PreferIncoming preferIncoming, Ks const&... ks)
         {
+            if(m_maxEntries == 0)
+                return;
+
             std::lock_guard<std::shared_timed_mutex> lock(m_mutex);
 
-            addIfPreferred_impl(m_map, incoming, preferIncoming, ks...);
+            if(auto* entry = find_impl(m_map, ks...))
+            {
+                if(preferIncoming(entry->value, incoming))
+                    entry->value = incoming;
+                m_lru.splice(m_lru.begin(), m_lru, entry->lruIter);
+                return;
+            }
+
+            evictIfFull();
+            auto eraseFn  = add_new_impl(m_map, incoming, ks...);
+            m_lru.front() = std::move(eraseFn);
         }
 
     private:
         template <typename SubMap, typename K>
-        Value find_impl(SubMap const& map, K const& key)
+        CacheEntry const* find_impl(SubMap const& map, K const& key) const
         {
             auto iter = map.find(key);
 
             if(iter == map.end())
-                return m_nullValue;
+                return nullptr;
 
-            return iter->second;
+            return &iter->second;
         }
 
         template <typename SubMap, typename K, typename... Ks>
-        Value find_impl(SubMap const& map, K const& key, Ks const&... ks)
+        CacheEntry const* find_impl(SubMap const& map, K const& key, Ks const&... ks) const
         {
             auto iter = map.find(key);
 
             if(iter == map.end())
-                return m_nullValue;
+                return nullptr;
 
             return find_impl(iter->second, ks...);
         }
 
         template <typename SubMap, typename K>
-        void add_impl(SubMap& map, Value const& value, K const& key)
+        CacheEntry* find_impl(SubMap& map, K const& key)
         {
-            map.insert_or_assign(key, value);
+            auto iter = map.find(key);
+
+            if(iter == map.end())
+                return nullptr;
+
+            return &iter->second;
         }
 
         template <typename SubMap, typename K, typename... Ks>
-        void add_impl(SubMap& map, Value const& value, K const& key, Ks const&... ks)
-        {
-            add_impl(map[key], value, ks...);
-        }
-
-        template <typename SubMap, typename PreferIncoming, typename K>
-        void addIfPreferred_impl(SubMap&          map,
-                                 Value const&     incoming,
-                                 PreferIncoming   preferIncoming,
-                                 K const&         key)
+        CacheEntry* find_impl(SubMap& map, K const& key, Ks const&... ks)
         {
             auto iter = map.find(key);
-            if(iter == map.end() || preferIncoming(iter->second, incoming))
-                map.insert_or_assign(key, incoming);
+
+            if(iter == map.end())
+                return nullptr;
+
+            return find_impl(iter->second, ks...);
         }
 
-        template <typename SubMap, typename PreferIncoming, typename K, typename... Ks>
-        void addIfPreferred_impl(SubMap&          map,
-                                 Value const&     incoming,
-                                 PreferIncoming   preferIncoming,
-                                 K const&         key,
-                                 Ks const&...     ks)
+        void evictIfFull()
         {
-            addIfPreferred_impl(map[key], incoming, preferIncoming, ks...);
+            while(m_lru.size() >= m_maxEntries)
+            {
+                auto eraseFn = std::move(m_lru.back());
+                m_lru.pop_back();
+                eraseFn();
+            }
         }
 
-        Map                     m_map;
-        std::shared_timed_mutex m_mutex;
-        Value                   m_nullValue;
+        template <typename SubMap, typename K>
+        EvictFn add_new_impl(SubMap& map, Value const& value, K const& key)
+        {
+            m_lru.emplace_front();
+            auto lruIter = m_lru.begin();
+            auto iter    = map.emplace(key, CacheEntry{value, lruIter}).first;
+            // Store a pointer to the key rather than the iterator: rehashing
+            // invalidates unordered_map iterators, whereas pointers/references
+            // to elements stay valid. find() completes before erase() destroys
+            // the node, avoiding key-aliasing issues.
+            return [&map, k = &iter->first]() { map.erase(map.find(*k)); };
+        }
+
+        template <typename SubMap, typename K, typename... Ks>
+        EvictFn add_new_impl(SubMap& map, Value const& value, K const& key, Ks const&... ks)
+        {
+            auto iter       = map.try_emplace(key).first;
+            auto childErase = add_new_impl(iter->second, value, ks...);
+            return [&map, node = &*iter, childErase = std::move(childErase)]() {
+                childErase();
+                if(node->second.empty())
+                    map.erase(map.find(node->first));
+            };
+        }
+
+        Map                             m_map;
+        LruList                         m_lru;
+        mutable std::shared_timed_mutex m_mutex;
+        Value                           m_nullValue;
+        size_t                          m_maxEntries;
 
         bool                 m_lookupEfficiency;
         std::atomic<int64_t> m_lookups;
@@ -215,11 +341,12 @@ namespace TensileLite
         using Caches            = CacheMap<TopSolutionsEntry, AMDGPU, MyProblem>;
         using CachesGroupedGemm = CacheMap<TopSolutionsEntry, AMDGPU, std::vector<MyProblem>>;
 
-        CachingLibrary(std::shared_ptr<Library> subLibrary)
+        CachingLibrary(std::shared_ptr<Library> subLibrary,
+                       size_t                   maxCacheEntries = defaultMaxCacheEntries())
             : m_subLibrary(subLibrary)
-            , m_cache(std::make_tuple(nullptr, std::numeric_limits<double>::max()))
-            , m_caches(TopSolutionsEntry{})
-            , m_cachesGroupedGemm(TopSolutionsEntry{})
+            , m_cache(std::make_tuple(nullptr, std::numeric_limits<double>::max()), maxCacheEntries)
+            , m_caches(TopSolutionsEntry{}, maxCacheEntries)
+            , m_cachesGroupedGemm(TopSolutionsEntry{}, maxCacheEntries)
         {
         }
 
