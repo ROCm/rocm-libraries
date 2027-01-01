@@ -11,9 +11,11 @@ emits no IR of its own, so the emitted IR is byte-identical), and restores every
 even on exception.
 
 The `b`-witness completeness gate then counts the memory/mma ops actually emitted into
-`kernel.body.ops` and reconciles them against the recorded nodes' fan-out, raising
-:class:`CoverageError` on any unaccounted movement -- a LOUD refusal, never a silent wrong render
-(a kernel that moves data outside the registered verbs, e.g. a raw ``b.mma``, is caught here).
+`kernel.body.ops` and reconciles them against the memory instructions each recorded verb call
+emitted (measured around the call) and the MMA atoms the recorded ``TileMma`` calls issued,
+raising :class:`CoverageError` on any unaccounted movement -- a LOUD refusal, never a silent wrong
+render (a kernel that moves data outside the registered verbs, e.g. a raw ``b.global_load`` or
+``b.mma``, is caught here).
 
 PROTOTYPE MARKER (Milestone 0 / Phase A): :func:`verify_roundtrip` is a minimal addressing round-trip
 that will move to ``visualization/auto_pipeline.py`` in Phase C (with the buffer-half key + the MMA
@@ -28,6 +30,7 @@ from math import ceil
 from typing import Any, Callable, Iterator
 
 from ...core.ir import Type
+from ...core.value_sources import MEMORY_READ_OPS
 
 # --------------------------------------------------------------------------------------------------
 # Recorded node model
@@ -54,7 +57,7 @@ class PipelineTransaction:
     lengths: tuple[Any, ...] | None
     origin: tuple[Any, ...] | None
     register_count: int
-    vw: int  # per-access fan-out width (registers per hardware op)
+    vw: int  # registers per access, as the verb decided it
     swizzle: Any
     produces: int | None = (
         None  # id() of the SSA Value this node yields (the loaded/filled fragment)
@@ -62,6 +65,10 @@ class PipelineTransaction:
     consumes: tuple[
         int, ...
     ] = ()  # id()s of the SSA Values this node reads (the stored fragment)
+    # The memory instructions the verb call emitted, counted around it (0 for a fill): one per
+    # access, or more where an access is split -- a 3-word packed group stored a word at a time,
+    # a vector that straddles a bound accessed element by element where it is partly valid.
+    memory_ops: int = 0
 
     @property
     def encoding(self) -> Any:
@@ -104,7 +111,9 @@ class PipelineTransaction:
 
     @property
     def op_fanout(self) -> int:
-        """Hardware mem-ops this verb emits: one wide op per ``vw`` registers."""
+        """The accesses this verb makes: one per ``vw`` registers. An access is one memory
+        instruction unless the verb splits it; ``memory_ops`` counts the instructions.
+        """
         if self.kind == "fill":
             return 0
         return ceil(self.register_count / self.vw)
@@ -236,6 +245,7 @@ class _Recorder:
         swizzle: Any,
         *,
         packed_runs_aligned: bool = False,
+        memory_ops: int,
         produces: int | None = None,
         consumes: tuple[int, ...] = (),
     ) -> None:
@@ -268,6 +278,7 @@ class _Recorder:
             swizzle=swizzle,
             produces=produces,
             consumes=tuple(consumes),
+            memory_ops=memory_ops,
         )
         self.pipeline.nodes.append(node)
         self.pipeline.spaces[node.space_id] = node.space_name
@@ -429,6 +440,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
 
     def _wrap_load(orig):
         def w(b, ptr, window, tile_desc, thread, **kw):
+            before = _memory_op_count(b.kernel)
             res = orig(
                 b, ptr, window, tile_desc, thread, **kw
             )  # delegate first: capture the produced value
@@ -440,6 +452,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
                 tile_desc,
                 kw.get("lds_swizzle", False),
                 packed_runs_aligned=kw.get("packed_runs_aligned", False),
+                memory_ops=_memory_op_count(b.kernel) - before,
                 produces=id(res.value),
             )
             return res
@@ -449,6 +462,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
     def _wrap_store(orig):
         def w(b, ptr, window, fragment, thread, **kw):
             # Delegate first, so a store the verb refuses is refused in the verb's own words.
+            before = _memory_op_count(b.kernel)
             res = orig(b, ptr, window, fragment, thread, **kw)
             rec.add_memory(
                 b,
@@ -458,6 +472,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
                 fragment.tile_desc,
                 kw.get("lds_swizzle", False),
                 packed_runs_aligned=kw.get("packed_runs_aligned", False),
+                memory_ops=_memory_op_count(b.kernel) - before,
                 consumes=(id(fragment.value),),
             )
             return res
@@ -564,18 +579,26 @@ def record_build(
 # The `b`-witness completeness gate
 # --------------------------------------------------------------------------------------------------
 
-_MEM_OP_NAMES = frozenset(
+# The ops that move data between memory and registers: every op that reads memory (core's one list,
+# MEMORY_READ_OPS) and the global and LDS stores.
+_MEM_OP_NAMES = MEMORY_READ_OPS | frozenset(
     {
-        "memref.global_load_vN",
-        "memref.global_load",
-        "memref.masked_global_load",
+        "memref.global_store",
         "memref.global_store_typed",
         "memref.global_store_vN",
-        "tile.smem_load_vN",
+        "tile.smem_store",
         "tile.smem_store_vN",
+        "tile.smem_store_vN_f32",
     }
 )
 _MMA_OP_NAMES = frozenset({"tile.mma"})
+
+
+def _memory_op_count(kernel: Any) -> int:
+    """The ops of ``kernel`` that move data between memory and registers, nested regions
+    included: the count the witness reconciles."""
+    hist = op_histogram(kernel)
+    return sum(hist.get(name, 0) for name in _MEM_OP_NAMES)
 
 
 def op_histogram(kernel: Any) -> dict[str, int]:
@@ -616,15 +639,18 @@ class WitnessReport:
 def witness(
     pipeline: RecordedPipeline, kernel: Any, *, raise_on_gap: bool = True
 ) -> WitnessReport:
-    """Reconcile emitted memory/mma ops against the recorded nodes' fan-out.
+    """Reconcile the kernel's memory and MMA ops against the recorded nodes: every memory op must
+    have been emitted by a recorded verb call (each call's count is measured around it, so a packed
+    group stored a word at a time and a straddling vector's per-element accesses are accounted
+    for), and every ``tile.mma`` issued by a recorded ``TileMma`` call.
 
     Raises :class:`CoverageError` (when ``raise_on_gap``) if either category is unaccounted -- the
-    LOUD refusal that turns a cross-module / non-verb miss (e.g. a raw ``b.mma``) into a hard stop
-    rather than a silently short pipeline.
+    LOUD refusal that turns a cross-module / non-verb miss (e.g. a raw ``b.global_load`` or
+    ``b.mma``) into a hard stop rather than a silently short pipeline.
     """
     hist = op_histogram(kernel)
     mem_expected = sum(
-        t.op_fanout for t in pipeline.transactions if t.kind in ("load", "store")
+        t.memory_ops for t in pipeline.transactions if t.kind in ("load", "store")
     )
     mem_counted = sum(hist.get(n, 0) for n in _MEM_OP_NAMES)
     mma_expected = sum(o.atom_count for o in pipeline.ops if o.kind == "mma")

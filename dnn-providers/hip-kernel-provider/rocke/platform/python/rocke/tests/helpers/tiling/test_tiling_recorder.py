@@ -12,7 +12,18 @@ from __future__ import annotations
 import pytest
 
 import rocke.helpers.tiling.emit as emit_mod
-from rocke.core.ir import F16, I32, IRBuilder, PtrType
+from rocke.core.ir import (
+    F16,
+    F32,
+    FP4E2M1,
+    FP6E2M3,
+    FP8E4M3,
+    I8,
+    I32,
+    IRBuilder,
+    PtrType,
+)
+from rocke.core.storage import is_register_packed, storage_group
 from rocke.helpers.tiling import (
     GlobalForm,
     explain_bounds_checks,
@@ -107,9 +118,11 @@ _COPY_TILE = make_tile_desc(
 )
 
 
-def _build_ragged_copy():
+def _build_ragged_copy(*, raw_store: bool = False):
     """Copy one 16x16 tile of a runtime-length (M, 64) f16 tensor per workgroup, at block origins
-    nothing bounds, so every global access is checked. Returns the kernel and the store's plan.
+    nothing bounds, so every global access is checked: one wide load and one wide store per lane.
+    With ``raw_store``, the kernel also stores one value through ``b.global_store`` itself, outside
+    the verbs. Returns the kernel and the store's plan.
     """
     b = IRBuilder("recorded_ragged_copy")
     b.kernel.attrs["max_workgroup_size"] = 64
@@ -124,6 +137,9 @@ def _build_ragged_copy():
     lane = b.thread_id_x()
     store_fragment(b, y, window, load_fragment(b, x, window, _COPY_TILE, lane), lane)
     plan = explain_bounds_checks(b, y, window, _COPY_TILE)
+    if raw_store:
+        flags = b.param("FLAGS", PtrType(F32, "global"), align=4)
+        b.global_store(flags, b.const_i32(0), b.const_f32(1.0), align=4)
     b.ret()
     return b.kernel, plan
 
@@ -148,6 +164,78 @@ def test_checked_global_accesses_are_recorded_at_the_width_they_are_emitted():
     # Recording reads each access's plan after the verb; the kernel stays byte-identical.
     plain, _ = _build_ragged_copy()
     assert _serialize(kernel.body) == _serialize(plain.body)
+
+
+def _build_operand_copy(dtype, length: str):
+    """Copy the A operand tile of a 16x16x128 gfx950 MMA of `dtype` (16 rows of 128, 32 elements
+    per lane) from X to Y through a (16, K) tensor with rows 128 apart. ``length`` is ``"whole"``
+    (K = 128: every access proven), ``"stated"`` (a kernel parameter stated a multiple of the
+    dtype's whole-word group: the K side checked) or ``"unstated"`` (a parameter with no
+    multiple-of fact: a vector may straddle K). Returns the kernel and the window."""
+    a_desc = TileMma((16, 16, 128), a=dtype, b=dtype, c=F32, target="gfx950").a_desc
+    rows, cols = a_desc.shape
+    b = IRBuilder(f"recorded_copy_{dtype.name}_{length}")
+    b.kernel.attrs["max_workgroup_size"] = 64
+    pointee = I8 if is_register_packed(dtype.name) else dtype
+    x = b.param("X", PtrType(pointee, "global"), noalias=True, align=16)
+    y = b.param("Y", PtrType(pointee, "global"), noalias=True, align=16)
+    if length == "whole":
+        k = cols
+    elif length == "stated":
+        k = b.param("K", I32, ge=0, le=cols, multiple_of=storage_group(dtype.name)[0])
+    else:
+        k = b.param("K", I32, ge=0, le=cols)
+    window = make_window(make_tensor_desc((rows, k), (cols, 1), dtype), (0, 0))
+    lane = b.thread_id_x()
+    store_fragment(b, y, window, load_fragment(b, x, window, a_desc, lane), lane)
+    b.ret()
+    return b.kernel, window, a_desc
+
+
+# The memory instructions each verb of a recorded operand copy emits. A lane's 32-element run is,
+# proven, one 4-word fp4 load or two 3-word fp6 loads, stored on the one-index form a word at a
+# time (4 fp4 words, 6 fp6 words); checked, one word group per access (4 fp4 loads of one word,
+# 2 fp6 loads of three), each fp6 group stored a word at a time. Two 16-byte fp8 vectors that may
+# straddle K are each one wide access where wholly valid plus one access per element where partly
+# valid: 2 + 32 of each.
+_RECORDED_COPIES = {
+    "fp4_proven": (FP4E2M1, "whole", 1, 4),
+    "fp4_checked": (FP4E2M1, "stated", 4, 4),
+    "fp6_proven": (FP6E2M3, "whole", 2, 6),
+    "fp6_checked": (FP6E2M3, "stated", 2, 6),
+    "fp8_straddling": (FP8E4M3, "unstated", 34, 34),
+}
+
+
+@pytest.mark.parametrize("case", list(_RECORDED_COPIES))
+def test_the_witness_counts_every_memory_instruction_a_recorded_verb_emits(case):
+    dtype, length, loads, stores = _RECORDED_COPIES[case]
+    (kernel, window, a_desc), pipeline = tr.record_build(
+        _build_operand_copy,
+        dtype,
+        length,
+        declared_arch="gfx950",
+        declared_wave_size=64,
+    )
+    report = tr.witness(pipeline, kernel)
+    assert report.mem_expected == report.mem_counted == loads + stores
+    load, store = pipeline.transactions
+    assert (load.kind, load.memory_ops, store.kind, store.memory_ops) == (
+        "load",
+        loads,
+        "store",
+        stores,
+    )
+    b = IRBuilder("plan")
+    plan = explain_bounds_checks(b, b.param("P", PtrType(I8, "global")), window, a_desc)
+    assert (load.vw, store.vw) == (plan.vector_width, plan.store_width)
+
+
+def test_a_memory_access_outside_the_verbs_is_a_coverage_gap():
+    # A raw store beside the verbs' copy moves data the pipeline never recorded.
+    (kernel, _), pipeline = tr.record_build(_build_ragged_copy, raw_store=True)
+    with pytest.raises(tr.CoverageError, match="mem expected=2 counted=3"):
+        tr.witness(pipeline, kernel)
 
 
 def test_addressing_roundtrip_passes_on_toy():
