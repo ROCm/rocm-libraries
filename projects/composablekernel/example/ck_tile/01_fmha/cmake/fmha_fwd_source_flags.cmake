@@ -1,6 +1,19 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
+# LLVM removed -structurizecfg-skip-uniform-regions (llvm/llvm-project#257500): AMDGPU now always
+# skips uniform regions. Only pass the option to compilers that still accept it.
+# Without a CXX compiler to check (e.g. cmake -P), assume support unless told otherwise.
+if(NOT DEFINED HAS_STRUCTURIZECFG_SKIP_UNIFORM_REGIONS)
+  if(CMAKE_CXX_COMPILER_LOADED)
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag("-mllvm -structurizecfg-skip-uniform-regions"
+      HAS_STRUCTURIZECFG_SKIP_UNIFORM_REGIONS)
+  else()
+    set(HAS_STRUCTURIZECFG_SKIP_UNIFORM_REGIONS ON)
+  endif()
+endif()
+
 function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
   set(compile_options)
   # Keep the compiler scheduling mode used by the validated qr_tdm_sched, qr_tdm_fp8_sched and
@@ -28,8 +41,9 @@ function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
   # branches (scale copy / 256-CU WGP-L2 dispatch) free of StructurizeCFG flow blocks so older
   # clang 24 builds (ROCm 10.1/10.2) stay within the 512-VGPR 2-waves/SIMD budget with zero
   # scratch spills.
-  if(fwd_blob_name MATCHES "^fmha_fwd_d(128|256)_mxfp8[a-z0-9]*_.*_qr_tdm_fp8_sched_.*_gfx125\\.cpp$"
-     OR fwd_blob_name MATCHES "^fmha_fwd_d128_(fp16|bf16)_.*_b128x128.*_qr_tdm_(sched|asm)_.*_gfx125\\.cpp$")
+  if(HAS_STRUCTURIZECFG_SKIP_UNIFORM_REGIONS
+     AND (fwd_blob_name MATCHES "^fmha_fwd_d(128|256)_mxfp8[a-z0-9]*_.*_qr_tdm_fp8_sched_.*_gfx125\\.cpp$"
+          OR fwd_blob_name MATCHES "^fmha_fwd_d128_(fp16|bf16)_.*_b128x128.*_qr_tdm_(sched|asm)_.*_gfx125\\.cpp$"))
     list(APPEND compile_options -mllvm -structurizecfg-skip-uniform-regions)
   endif()
   # D256 non-MX instances allocate better with the dummy register allocation priority advisor.

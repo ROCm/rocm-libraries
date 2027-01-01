@@ -683,7 +683,7 @@ class TestGfx125D192Codegen(unittest.TestCase):
             fp8_tdm_source,
         )
 
-        def configure(hip_version=None):
+        def configure(hip_version=None, has_skip_unif=True):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 for source in sources:
@@ -696,6 +696,7 @@ class TestGfx125D192Codegen(unittest.TestCase):
 project(fmha_source_flags LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 {f"set(CMAKE_HIP_COMPILER_VERSION {hip_version})" if hip_version else ""}
+set(HAS_STRUCTURIZECFG_SKIP_UNIFORM_REGIONS {"ON" if has_skip_unif else "OFF"})
 include(\"{source_flags}\")
 set(sources
   {source_list}
@@ -725,8 +726,14 @@ endforeach()
                     Path(entry["file"]).name: entry["command"] for entry in commands
                 }
 
-        for hip_version in (None, "24.0.0", "23.0.0"):
-            commands = configure(hip_version)
+        # The last configuration is a compiler without -structurizecfg-skip-uniform-regions.
+        for hip_version, has_skip_unif in (
+            (None, True),
+            ("24.0.0", True),
+            ("23.0.0", True),
+            ("24.0.0", False),
+        ):
+            commands = configure(hip_version, has_skip_unif)
             # Clang before 24 builds MX fp8_sched instances without the expert mode.
             no_expert = (d256_source,) + (
                 (mx_sched_source,) if hip_version == "23.0.0" else ()
@@ -739,16 +746,17 @@ endforeach()
                 d128_m128_hc4_asm_source,
             )
             for source in sources:
-                with self.subTest(hip_version=hip_version, source=source):
+                with self.subTest(
+                    hip_version=hip_version, has_skip_unif=has_skip_unif, source=source
+                ):
                     self.assertNotIn("-wwm-regalloc=fast", commands[source])
                     self.assertEqual(
                         "-mllvm -amdgpu-expert-scheduling-mode" in commands[source],
                         source not in no_expert,
                     )
                     self.assertEqual(
-                        "-mllvm -structurizecfg-skip-uniform-regions"
-                        in commands[source],
-                        source in skip_unif,
+                        "-structurizecfg-skip-uniform-regions" in commands[source],
+                        has_skip_unif and source in skip_unif,
                     )
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
@@ -762,6 +770,7 @@ endforeach()
                 re.S,
             )
             if "-mllvm" in match.group(1)
+            or "FMHA_SKIP_UNIFORM_REGIONS_OPTION" in match.group(1)
         ]
         expert = "-mllvm -amdgpu-expert-scheduling-mode"
         skip_uniform = "-mllvm -structurizecfg-skip-uniform-regions"
@@ -782,6 +791,8 @@ endforeach()
                 "cmake_minimum_required(VERSION 3.20)",
                 "project(fmha_target_mllvm_flags LANGUAGES CXX)",
                 "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)",
+                "set(FMHA_SKIP_UNIFORM_REGIONS_OPTION"
+                ' "SHELL:-mllvm -structurizecfg-skip-uniform-regions")',
             ]
             for idx, opts in enumerate(blocks):
                 src = f"target_{idx}.cpp"
