@@ -45,6 +45,7 @@ from ..mma_io import (
 from .analysis.vectorization import widest_vector_units, widest_word_group
 from .clipping import (
     GlobalForm,
+    check_packed_runs_aligned,
     check_tile_rank,
     contiguous_run,
     is_lds,
@@ -395,21 +396,6 @@ def _register_index(
     return b.add(base_index, b.const_i32(offset))
 
 
-def _check_packed_runs_aligned_applies(
-    verb: str, window: TensorWindow, packed_runs_aligned: bool
-) -> None:
-    """Refuse ``packed_runs_aligned=True`` for a window whose dtype is not packed: the statement is
-    about whole 32-bit words of a sub-byte dtype, and any other dtype's runtime origins and lengths
-    are masked or trusted per element, so the flag would be read by nothing."""
-    dtype = window.tensor.dtype
-    if packed_runs_aligned and not is_register_packed(dtype.name):
-        raise ValueError(
-            f"{verb} failed - packed_runs_aligned=True with {dtype.name}, expected a packed "
-            f"sub-byte dtype (fp4, fp6, i4); {dtype.name} runtime origins and lengths need no "
-            "statement, so drop the argument"
-        )
-
-
 def planned_global_access_units(tile_desc: TileDesc, window: TensorWindow) -> int:
     """Storage units one global access of a lane's run of `window` should reach: the widest vector,
     at most ``MAX_ACCESS_BITS`` wide, that divides the innermost stride-1 register run
@@ -637,25 +623,17 @@ def lds_access_units(
     lds_swizzle: bool | Callable[[Any, list], list],
     *,
     verb: str,
-    packed_runs_aligned: bool = False,
 ) -> int:
     """Storage units one LDS access of `window`'s tensor moves for `tile_desc`, as
-    :func:`load_fragment` and :func:`store_fragment` choose it with the same `lds_swizzle` and
-    `packed_runs_aligned`: the widest contiguous register run along the stride-1 axis, at most 16
-    bytes (:func:`~rocke.helpers.tiling.clipping.contiguous_run`), capped to the swizzle's
-    granularity. It is the one width rule of the LDS verbs, which
-    :mod:`rocke.helpers.tiling.lds_conflict` maps. `verb` names the caller in any error: a packed
-    dtype whose runs are not whole 32-bit words raises ``ValueError`` (see :func:`load_fragment`).
+    :func:`load_fragment` and :func:`store_fragment` choose it with the same `lds_swizzle`: the
+    widest contiguous register run along the stride-1 axis, at most ``MAX_ACCESS_BITS`` wide
+    (:func:`~rocke.helpers.tiling.clipping.contiguous_run`), capped to the swizzle's granularity.
+    It is the one width rule of the LDS verbs, which :mod:`rocke.helpers.tiling.lds_conflict`
+    maps. `verb` names the caller in any error: a packed dtype whose runs are not whole 32-bit
+    words raises ``ValueError`` (see :func:`load_fragment`).
     """
     dtype = window.tensor.dtype
-    vw = contiguous_run(
-        tile_desc,
-        window,
-        dtype,
-        lds=True,
-        verb=verb,
-        packed_runs_aligned=packed_runs_aligned,
-    )
+    vw = contiguous_run(tile_desc, window, dtype, lds=True, verb=verb)
     return _swizzle_vw(lds_swizzle, vw, storage_unit_bytes(dtype))
 
 
@@ -783,27 +761,31 @@ def load_fragment(
 
     A packed sub-byte dtype (fp4, fp6) is accessed in whole 32-bit words, so the window's origin on
     the stride-1 axis, and in global memory the tensor's length along it, must be multiples of its
-    whole-word group (8 elements for 4 bits, 16 for 6 bits). A compile-time origin or length is
-    checked; a runtime one is refused unless ``packed_runs_aligned=True`` states that it is such a
-    multiple, because a runtime origin off the group would be rounded down and a runtime length
-    inside a group would leave the rest of the group unmasked, both without an error.
-    ``packed_runs_aligned=True`` with any other dtype raises ``ValueError``: its runtime origins
-    and lengths are already safe.
+    whole-word group (8 elements for 4 bits, 16 for 6 bits); a runtime origin off the group would
+    be rounded down and a runtime length inside a group would leave the rest of the group
+    unmasked, both without an error. A compile-time origin or length is checked, and a runtime one
+    by its facts: the residue the IR range walk proves for an origin, a length's stated
+    multiple-of fact. One the facts neither prove nor rule out is refused unless
+    ``packed_runs_aligned=True`` states that it is such a multiple -- a statement the build does
+    not check. ``packed_runs_aligned=True`` with any other dtype raises ``ValueError``: its runtime
+    origins and lengths are already safe
+    (:func:`~rocke.helpers.tiling.clipping.check_packed_runs_aligned`).
     """
     _refuse_nonzero_pad("load_fragment", pad)
     _refuse_coherency("load_fragment", coherency)
-    _check_packed_runs_aligned_applies("load_fragment", window, packed_runs_aligned)
     check_tile_rank("load_fragment", window, tile_desc)
     dtype = window.tensor.dtype
     register_count = tile_desc.register_count
     if is_lds(ptr):
         window.tensor._require_static_for_lds("load_fragment")
         # Storage units per access (>1 -> one wide load per run) and the registers they hold.
-        vw = lds_access_units(
-            tile_desc,
+        vw = lds_access_units(tile_desc, window, lds_swizzle, verb="load_fragment")
+        check_packed_runs_aligned(
+            "load_fragment",
+            b,
             window,
-            lds_swizzle,
-            verb="load_fragment",
+            tile_desc,
+            lds=True,
             packed_runs_aligned=packed_runs_aligned,
         )
         step = storage_to_elements(dtype.name, vw)
@@ -949,7 +931,6 @@ def store_fragment(
     is not a pure register move.
     """
     _refuse_coherency("store_fragment", coherency)
-    _check_packed_runs_aligned_applies("store_fragment", window, packed_runs_aligned)
     tile_desc = fragment.tile_desc
     check_tile_rank("store_fragment", window, tile_desc)
     if is_lds(ptr):
@@ -959,11 +940,13 @@ def store_fragment(
     register_count = tile_desc.register_count
     if is_lds(ptr):
         # Wide LDS stores when the innermost register run is contiguous (ds_write_b{32,64,128}).
-        vw = lds_access_units(
-            tile_desc,
+        vw = lds_access_units(tile_desc, window, lds_swizzle, verb="store_fragment")
+        check_packed_runs_aligned(
+            "store_fragment",
+            b,
             window,
-            lds_swizzle,
-            verb="store_fragment",
+            tile_desc,
+            lds=True,
             packed_runs_aligned=packed_runs_aligned,
         )
         step = storage_to_elements(out_dtype.name, vw)

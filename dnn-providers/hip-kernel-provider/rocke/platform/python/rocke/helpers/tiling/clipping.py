@@ -6,9 +6,10 @@
 A global access is safe only when every element it touches lies inside its tensor:
 ``0 <= position < length`` on every tensor axis. Whether a side of that test can fail is a
 build-time question with one answer, the tensor_transforms rule ``required_checks``: a side is
-checked unless the ranges the IR proves for the window's positions show it cannot fail. Nothing
+checked unless the ranges the IR proves for the window's positions show it cannot fail. No bound
 is trusted -- an origin the IR says nothing about keeps both of its sides checked, and a tile
-alignment is not a proof.
+alignment is not a proof. The one statement taken unchecked is ``packed_runs_aligned=True`` for
+packed data (below).
 
 ``explain_bounds_checks(b, ptr, window, tile_desc)`` answers that question for one access of
 ``load_fragment`` / ``store_fragment`` without emitting anything, as a :class:`BoundsCheckPlan`;
@@ -49,8 +50,11 @@ What each value of the plan means, in plain words:
 
 Packed sub-byte data (fp4, fp6, i4) moves in whole 32-bit words and has no access of one element:
 every access starts on a whole-word group and the tensor length along the stride-1 axis is a
-whole number of groups (:func:`contiguous_run` checks both), so the elements of a group share one
-validity. A checked access of packed data moves one group, decided by its first element.
+whole number of groups, so the elements of a group share one validity. :func:`contiguous_run`
+checks a compile-time origin and length, :func:`check_packed_runs_aligned` a runtime one by its
+facts; only one the facts neither prove nor rule out rests on the caller's unchecked
+``packed_runs_aligned=True``. A checked access of packed data moves one group, decided by its
+first element.
 
 One code for every tile: the decision is made per window, never per tile at run time, so a kernel
 built for ragged shapes runs its checked code on interior tiles too (they pass every compare). The
@@ -91,6 +95,7 @@ from .tensor_transforms.ranges import (
     AxisBound,
     BoundCheck,
     CheckSide,
+    Congruence,
     Interval,
     LoopStopWithoutMultipleOf,
     VectorRun,
@@ -111,6 +116,7 @@ __all__ = [
     "GlobalForm",
     "SideCheck",
     "VectorValidity",
+    "check_packed_runs_aligned",
     "check_tile_rank",
     "contiguous_run",
     "explain_bounds_checks",
@@ -279,21 +285,23 @@ def _multiple_of_fix_text(stops: tuple[LoopStopWithoutMultipleOf, ...]) -> str:
     non-zero residue) has no such fix, and then no part of the fix is printed.
     """
     fixes = [_state_multiple_of(stop.length, stop.step) for stop in stops]
-    return "" if None in fixes else "".join(fixes)
+    return "" if None in fixes else "".join(f" -- {fix}" for fix in fixes)
 
 
 def _state_multiple_of(length: Value, step: int) -> str | None:
-    """`` -- state multiple_of=N ...`` for one loop length and the step it must be a multiple of,
+    """``state multiple_of=N ...`` for one runtime length and the step it must be a multiple of,
     or ``None`` when the author does not state that length's facts."""
     facts = stated_facts_of(length)
     if facts.residue != 0:
         return None
     multiple = math.lcm(step, facts.multiple_of)
     if length.param is not None:
-        return f" -- state multiple_of={multiple} on {length.param.name}'s b.param declaration"
+        return (
+            f"state multiple_of={multiple} on {length.param.name}'s b.param declaration"
+        )
     if length.op is not None and length.op.attrs.get("by") == GPU_CHECKED_VALUE_WRITER:
         return (
-            f" -- state multiple_of={multiple} in the b.gpu_checked_value call that returned "
+            f"state multiple_of={multiple} in the b.gpu_checked_value call that returned "
             f"{length.name}"
         )
     return None
@@ -313,8 +321,9 @@ def explain_bounds_checks(
 
     Give it the builder, pointer, window and tile the verb will be given, and the verb's
     ``packed_runs_aligned``: it reads the same origins through the same IR range walk (which may
-    record the workgroup size a thread-id origin was walked with, exactly as the verb does), so it
-    reports exactly what the verb emits::
+    record the workgroup size a thread-id origin was walked with, exactly as the verb does), and
+    refuses what the verb refuses (``packed_runs_aligned=True`` with a dtype that is not packed
+    included), so it reports exactly what the verb emits::
 
         plan = explain_bounds_checks(b, a_ptr, a_win, a_desc)
         print(plan)          # one line per tensor axis and side
@@ -356,8 +365,9 @@ def plan_window(
     """The plan of a global access through ``ptr``, and each tensor axis's origin as the IR range
     walk splits it (the verbs build their access coordinates from these splits). Refuses a
     pointer the plan's form cannot address (:func:`_require_pointer_for_form`), and packed data
-    whose accesses would split a 32-bit word (:func:`contiguous_run`, which reads
-    ``packed_runs_aligned``, and :func:`_require_whole_word_lane_origin`)."""
+    whose accesses would split a 32-bit word (:func:`contiguous_run`,
+    :func:`check_packed_runs_aligned`, which reads ``packed_runs_aligned``, and
+    :func:`_require_whole_word_lane_origin`)."""
     if not isinstance(window, TensorWindow):
         raise TypeError(
             f"{verb} takes a TensorWindow -- got a {type(window).__name__}; build one with "
@@ -392,8 +402,9 @@ def plan_window(
     )
 
     dtype = tensor.dtype
-    units = contiguous_run(
-        tile_desc, window, dtype, verb=verb, packed_runs_aligned=packed_runs_aligned
+    units = contiguous_run(tile_desc, window, dtype, verb=verb)
+    check_packed_runs_aligned(
+        verb, b, window, tile_desc, lds=False, packed_runs_aligned=packed_runs_aligned
     )
     checked = any(
         side is not SideCheck.NOT_NEEDED
@@ -745,7 +756,6 @@ def contiguous_run(
     *,
     lds: bool = False,
     verb: str = "load_fragment / store_fragment",
-    packed_runs_aligned: bool = False,
 ) -> int:
     """Storage units one access moves: the widest vector over the innermost stride-1 register run
     (:func:`register_run`) -> a single WIDE access; else 1 (one unit). `dtype` is the logical dtype;
@@ -765,20 +775,13 @@ def contiguous_run(
     separately, from facts only (:func:`~rocke.helpers.tiling.safe_access.access_alignment`).
 
     A packed sub-byte dtype has no one-element access: its runs must be whole 32-bit words
-    (:func:`_check_packed_runs`, which raises naming `verb` otherwise and reads
-    `packed_runs_aligned`), and an access moves the widest whole-group vector of words that divides
-    the run (:func:`_packed_access_units`); :func:`plan_window` narrows a checked global one to one
-    group.
+    (:func:`_check_packed_runs`, which raises naming `verb` otherwise; a runtime origin or length
+    is :func:`check_packed_runs_aligned`'s question), and an access moves the widest whole-group
+    vector of words that divides the run (:func:`_packed_access_units`); :func:`plan_window`
+    narrows a checked global one to one group.
     """
     if is_register_packed(dtype.name):
-        return _packed_access_units(
-            verb,
-            tile_desc,
-            window,
-            dtype,
-            lds,
-            packed_runs_aligned=packed_runs_aligned,
-        )
+        return _packed_access_units(verb, tile_desc, window, dtype, lds)
     if storage_element_type(dtype).name not in _WIDE_OK:
         return 1
     run = register_run(tile_desc, window)
@@ -815,8 +818,6 @@ def _check_packed_runs(
     window: TensorWindow,
     dtype: Type,
     lds: bool,
-    *,
-    packed_runs_aligned: bool = False,
 ) -> int:
     """Fail fast unless every access of a packed `dtype` moves whole 32-bit words, and return the
     run length in elements.
@@ -830,11 +831,8 @@ def _check_packed_runs(
     the run axis are not implemented for packed data.
 
     A compile-time origin or length (:func:`rocke.core.passes.constant_int`: an int or an integer
-    ``arith.constant``) is checked here. A runtime one cannot be, and a misaligned one would read or
-    write wrong elements without an error: an access moves whole words, so a runtime origin off a
-    group boundary is rounded down to it, and a runtime length inside a group leaves the rest of
-    that group unmasked. A runtime origin or length on the run axis is therefore refused unless the
-    caller states ``packed_runs_aligned=True``: that it is a multiple of the group."""
+    ``arith.constant``) is checked here; a runtime one is decided by
+    :func:`check_packed_runs_aligned`."""
     group, _ = storage_group(dtype.name)
     run = register_run(tile_desc, window)
     length = 1 if run is None else run[1]
@@ -870,29 +868,15 @@ def _check_packed_runs(
             "not the constant 0 -- a slice of packed sub-byte data begins at 0 on that axis -- "
             "TODO: not implemented yet"
         )
-    runtime = (
-        f"is a runtime value, which {verb} cannot check is a multiple of {group} elements (whole "
-        f"32-bit words of {dtype.name}) -- pass packed_runs_aligned=True if it always is"
-    )
     origin = constant_int(window.origin[run_axis])
-    if origin is None:
-        if not packed_runs_aligned:
-            raise ValueError(
-                f"{verb}: the window origin on the stride-1 axis {runtime}"
-            )
-    elif origin % group:
+    if origin is not None and origin % group:
         raise ValueError(
             f"{need}; the window origin on the stride-1 axis is {origin} -- place the window on a "
             f"multiple of {group}"
         )
     if not lds:
         tensor_length = constant_int(tensor.lengths[run_axis])
-        if tensor_length is None:
-            if not packed_runs_aligned:
-                raise ValueError(
-                    f"{verb}: the tensor length on the stride-1 axis {runtime}"
-                )
-        elif tensor_length % group:
+        if tensor_length is not None and tensor_length % group:
             raise ValueError(
                 f"{verb} of {dtype.name} in global memory needs the tensor length along the "
                 f"stride-1 axis to be a multiple of {group} elements (whole 32-bit words) -- got "
@@ -901,27 +885,120 @@ def _check_packed_runs(
     return length
 
 
+def check_packed_runs_aligned(
+    verb: str,
+    b: IRBuilder,
+    window: TensorWindow,
+    tile_desc: TileDesc,
+    *,
+    lds: bool,
+    packed_runs_aligned: bool,
+) -> None:
+    """Refuse a packed window whose runtime origin on the stride-1 axis, or in global memory whose
+    runtime tensor length along it, is not a whole number of word groups; and refuse
+    ``packed_runs_aligned=True`` for a dtype that is not packed, whose runtime origins and lengths
+    need no statement. Call it after :func:`contiguous_run`, which checks the layout's runs and a
+    compile-time origin and length.
+
+    An access of packed data moves whole 32-bit words, so a runtime origin off a group boundary
+    would be rounded down to it, and a runtime length inside a group would leave the rest of that
+    group unmasked, both without an error. A runtime value is decided by the facts the build has,
+    as every bound is: an origin by the residue the IR range walk proves for it (``block_id * 32``
+    is a multiple of 32), a length by its stated multiple-of fact (``multiple_of=8`` on its
+    ``b.param``). Facts that prove a multiple of the group accept the value, and facts that rule
+    one out refuse it, ``packed_runs_aligned=True`` or not. Facts that decide neither leave it to
+    ``packed_runs_aligned=True``, the caller's word that it always is a multiple: the one statement
+    about a bound the build takes unchecked, so a false one reads or writes the wrong words without
+    an error.
+    """
+    dtype = window.tensor.dtype
+    packed = is_register_packed(dtype.name)
+    if packed_runs_aligned and not packed:
+        raise ValueError(
+            f"{verb} failed - packed_runs_aligned=True with {dtype.name}, expected a packed "
+            f"sub-byte dtype (fp4, fp6, i4); {dtype.name} runtime origins and lengths need no "
+            "statement, so drop the argument"
+        )
+    if not packed:
+        return
+    group, _ = storage_group(dtype.name)
+    run_axis, _ = register_run(tile_desc, window)
+    origin = window.origin[run_axis]
+    if constant_int(origin) is None:
+        # The origin facts are the walk's, as every window position's are.
+        _require_whole_word_groups(
+            verb,
+            dtype,
+            "window origin",
+            split_coordinate(b, origin).congruence,
+            group,
+            packed_runs_aligned,
+            _state_multiple_of(origin, group)
+            or f"build it as a multiple of {group}, such as block_id * {group}",
+        )
+    length = window.tensor.lengths[run_axis]
+    if not lds and constant_int(length) is None:
+        facts = stated_facts_of(length)
+        _require_whole_word_groups(
+            verb,
+            dtype,
+            "tensor length",
+            Congruence(facts.multiple_of, facts.residue),
+            group,
+            packed_runs_aligned,
+            _state_multiple_of(length, group),
+        )
+
+
+def _require_whole_word_groups(
+    verb: str,
+    dtype: Type,
+    what: str,
+    congruence: Congruence,
+    group: int,
+    packed_runs_aligned: bool,
+    how_to_state: str | None,
+) -> None:
+    """Refuse the runtime ``what`` (``"window origin"`` or ``"tensor length"``) of packed `dtype`
+    data unless ``congruence``, its facts, proves it a multiple of the `group` elements of one
+    whole-word group, or decides nothing and ``packed_runs_aligned`` states it (see
+    :func:`check_packed_runs_aligned`). ``how_to_state`` is the fix that states the fact where the
+    value is made, or ``None`` when there is no such place."""
+    on_groups = congruence.floor_mod(group)
+    if on_groups.residue:
+        raise ValueError(
+            f"{verb} of {dtype.name} needs the {what} on the stride-1 axis to be a multiple of "
+            f"{group} elements (whole 32-bit words), and its facts rule that out: it is "
+            f"{on_groups.residue} more than a multiple of {on_groups.modulus}, so "
+            "packed_runs_aligned=True cannot state it"
+        )
+    if on_groups.modulus == group or packed_runs_aligned:
+        return
+    statement = "pass packed_runs_aligned=True if it always is one (the build does not check that)"
+    fix = statement if how_to_state is None else f"{how_to_state}, or {statement}"
+    raise ValueError(
+        f"{verb}: the {what} on the stride-1 axis is a runtime value the build cannot prove is a "
+        f"multiple of {group} elements (whole 32-bit words of {dtype.name}) -- {fix}"
+    )
+
+
 def _packed_access_units(
     verb: str,
     tile_desc: TileDesc,
     window: TensorWindow,
     dtype: Type,
     lds: bool,
-    *,
-    packed_runs_aligned: bool = False,
 ) -> int:
     """The words one access of a packed `dtype` moves (see :func:`contiguous_run`): the widest
     whole-group count, at most ``MAX_ACCESS_BITS`` wide, that divides the run and keeps every run
     start on a multiple of itself
-    (:func:`~rocke.helpers.tiling.analysis.vectorization.widest_word_group`). In LDS a run starts at the window origin plus multiples of the
-    strides, so a compile-time origin on the run axis must be a multiple of the access too; a
-    runtime one is only known to be on a group boundary, so it gets one group per access. (A global
-    access needs no alignment: the alignment it claims is decided from facts,
-    :func:`~rocke.helpers.tiling.safe_access.access_alignment`.)
+    (:func:`~rocke.helpers.tiling.analysis.vectorization.widest_word_group`). In LDS a run starts
+    at the window origin plus multiples of the strides, so a compile-time origin on the run axis
+    must be a multiple of the access too; a runtime one is only known to be on a group boundary,
+    so it gets one group per access. (A global access needs no alignment: the alignment it claims
+    is decided from facts, :func:`~rocke.helpers.tiling.safe_access.access_alignment`.)
     """
-    length = _check_packed_runs(
-        verb, tile_desc, window, dtype, lds, packed_runs_aligned=packed_runs_aligned
-    )
+    length = _check_packed_runs(verb, tile_desc, window, dtype, lds)
     _, group_words = storage_group(dtype.name)
     run_axis, _ = register_run(tile_desc, window)
     run_words = elements_to_storage(dtype.name, length)

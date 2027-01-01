@@ -411,19 +411,28 @@ def test_a_packed_tensor_in_global_memory_needs_a_whole_word_length(verb) -> Non
     )
 
 
-_RUNTIME_REFUSAL = (
-    "{verb}_fragment: the {what} on the stride-1 axis is a runtime value, which "
-    "{verb}_fragment cannot check is a multiple of 8 elements (whole 32-bit words of fp4e2m1) -- "
-    "pass packed_runs_aligned=True if it always is"
-)
-
-
 # The entry point each verb of _packed_verb calls, as its refusals name it.
 _ENTRY_POINTS = {
     "load": "load_fragment",
     "store": "store_fragment",
     "explain": "explain_bounds_checks",
 }
+
+# The refusal of a runtime origin or length of fp4e2m1 data whose facts decide nothing, and the
+# fix it names.
+_UNPROVEN_REFUSAL = (
+    "{entry}: the {what} on the stride-1 axis is a runtime value the build cannot prove is a "
+    "multiple of 8 elements (whole 32-bit words of fp4e2m1) -- {fix}, or pass "
+    "packed_runs_aligned=True if it always is one (the build does not check that)"
+)
+
+# The refusal of a runtime origin of fp4e2m1 data whose facts rule a whole word group out. (A
+# length's facts cannot: no public call states a length's residue.)
+_RULED_OUT_REFUSAL = (
+    "{entry} of fp4e2m1 needs the {what} on the stride-1 axis to be a multiple of 8 elements "
+    "(whole 32-bit words), and its facts rule that out: it is 4 more than a multiple of 8, so "
+    "packed_runs_aligned=True cannot state it"
+)
 
 
 def _packed_verb(verb, b, ptr, window, tile, tid, **flags):
@@ -439,66 +448,175 @@ def _packed_verb(verb, b, ptr, window, tile, tid, **flags):
         explain_bounds_checks(b, ptr, window, tile, **flags)
 
 
-@pytest.mark.parametrize("verb", ["load", "store"])
-@pytest.mark.parametrize("space", ["global", "lds"])
-def test_a_runtime_packed_origin_needs_its_alignment_stated(verb, space) -> None:
-    # A runtime origin off a word group would be rounded down to the group: refused unless stated.
-    a_desc = _operand_desc(FP4E2M1)
+# Every entry point that places a window: the verbs in global memory and in LDS, and the plan of a
+# global access (LDS accesses have none).
+_VERB_SPACES = [
+    ("load", "global"),
+    ("store", "global"),
+    ("explain", "global"),
+    ("load", "lds"),
+    ("store", "lds"),
+]
+
+
+def _packed_origin_window(space, origin_of):
+    """A builder, the pointer of `space` and a window of a (16, 256) fp4e2m1 tensor at the K origin
+    ``origin_of(b)`` returns."""
     td = make_tensor_desc((16, 256), (256, 1), FP4E2M1)
     b = IRBuilder("packed_runtime_origin")
-    tid = b.thread_id_x()
     if space == "global":
         ptr = b.param("P", PtrType(I8, "global"))
     else:
         ptr = _lds_buffer(b, td)
-    k0 = b.param("K0", I32)
-    window = make_window(td, (0, k0))
-    with pytest.raises(ValueError) as raised:
-        _packed_verb(verb, b, ptr, window, a_desc, tid)
-    assert str(raised.value) == _RUNTIME_REFUSAL.format(verb=verb, what="window origin")
-    _packed_verb(verb, b, ptr, window, a_desc, tid, packed_runs_aligned=True)
+    return b, ptr, make_window(td, (0, origin_of(b)))
 
 
-@pytest.mark.parametrize("verb", ["load", "store"])
-def test_a_runtime_packed_length_needs_its_alignment_stated(verb) -> None:
-    # A runtime length inside a word group would leave the rest of the group unmasked.
-    a_desc = _operand_desc(FP4E2M1)
-    b = IRBuilder("packed_runtime_length")
+@pytest.mark.parametrize("verb,space", _VERB_SPACES)
+def test_a_runtime_packed_origin_needs_its_alignment_stated(verb, space) -> None:
+    # A runtime origin off a word group would be rounded down to the group. A parameter with no
+    # multiple-of fact decides nothing: refused unless stated, and the fix names its declaration.
+    b, ptr, window = _packed_origin_window(space, lambda b: b.param("K0", I32))
     tid = b.thread_id_x()
-    ptr = b.param("P", PtrType(I8, "global"))
-    td = make_tensor_desc((16, b.param("KB", I32, ge=0, le=128)), (128, 1), FP4E2M1)
-    window = make_window(td, (0, 0))
     with pytest.raises(ValueError) as raised:
-        _packed_verb(verb, b, ptr, window, a_desc, tid)
-    assert str(raised.value) == _RUNTIME_REFUSAL.format(verb=verb, what="tensor length")
-    _packed_verb(verb, b, ptr, window, a_desc, tid, packed_runs_aligned=True)
+        _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), tid)
+    assert str(raised.value) == _UNPROVEN_REFUSAL.format(
+        entry=_ENTRY_POINTS[verb],
+        what="window origin",
+        fix="state multiple_of=8 on K0's b.param declaration",
+    )
+    _packed_verb(
+        verb, b, ptr, window, _operand_desc(FP4E2M1), tid, packed_runs_aligned=True
+    )
 
 
-@pytest.mark.parametrize("verb", ["load", "store"])
+# Runtime K origins whose facts prove a whole word group: the walk's residue of a block origin, and
+# a parameter's stated multiple-of fact.
+_PROVEN_ORIGINS = {
+    "block_origin": lambda b: b.mul(b.block_id_x(), b.const_i32(32)),
+    "stated_parameter": lambda b: b.param("K0", I32, ge=0, le=128, multiple_of=8),
+}
+
+
+@pytest.mark.parametrize("verb,space", _VERB_SPACES)
+@pytest.mark.parametrize("origin", list(_PROVEN_ORIGINS))
+def test_a_runtime_packed_origin_its_facts_prove_on_a_word_group_needs_no_statement(
+    verb, space, origin
+) -> None:
+    b, ptr, window = _packed_origin_window(space, _PROVEN_ORIGINS[origin])
+    _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), b.thread_id_x())
+
+
+@pytest.mark.parametrize("verb,space", _VERB_SPACES)
+def test_a_runtime_packed_origin_its_facts_rule_off_a_word_group_is_refused(
+    verb, space
+) -> None:
+    # block_id * 32 + 4 is 4 more than a multiple of 8 for every block: stating it aligned cannot
+    # make it so.
+    b, ptr, window = _packed_origin_window(
+        space, lambda b: b.add(b.mul(b.block_id_x(), b.const_i32(32)), b.const_i32(4))
+    )
+    with pytest.raises(ValueError) as raised:
+        _packed_verb(
+            verb,
+            b,
+            ptr,
+            window,
+            _operand_desc(FP4E2M1),
+            b.thread_id_x(),
+            packed_runs_aligned=True,
+        )
+    assert str(raised.value) == _RULED_OUT_REFUSAL.format(
+        entry=_ENTRY_POINTS[verb], what="window origin"
+    )
+
+
+def _packed_length_window(length_of):
+    """A builder, a global pointer and a window at the origin of a (16, K) fp4e2m1 tensor whose
+    length K ``length_of(b)`` returns, in rows 128 elements apart."""
+    b = IRBuilder("packed_runtime_length")
+    ptr = b.param("P", PtrType(I8, "global"))
+    td = make_tensor_desc((16, length_of(b)), (128, 1), FP4E2M1)
+    return b, ptr, make_window(td, (0, 0))
+
+
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+@pytest.mark.parametrize("stated_multiple", [1, 4])
+def test_a_runtime_packed_length_needs_its_alignment_stated(
+    verb, stated_multiple
+) -> None:
+    # A runtime length inside a word group would leave the rest of the group unmasked. A length
+    # stated a multiple of 1 or of 4 is not proven a multiple of 8: refused unless stated, and the
+    # fix names the multiple to state.
+    b, ptr, window = _packed_length_window(
+        lambda b: b.param("KB", I32, ge=0, le=128, multiple_of=stated_multiple)
+    )
+    tid = b.thread_id_x()
+    with pytest.raises(ValueError) as raised:
+        _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), tid)
+    assert str(raised.value) == _UNPROVEN_REFUSAL.format(
+        entry=_ENTRY_POINTS[verb],
+        what="tensor length",
+        fix="state multiple_of=8 on KB's b.param declaration",
+    )
+    _packed_verb(
+        verb, b, ptr, window, _operand_desc(FP4E2M1), tid, packed_runs_aligned=True
+    )
+
+
+def _length_checked_on_the_gpu(b):
+    """A length read from memory and checked on the GPU, stated a multiple of 8 there."""
+    sizes = b.param("SIZES", PtrType(I32, "global"), readonly=True, noalias=True)
+    loaded = b.readfirstlane(b.global_load(sizes, b.const_i32(0), I32))
+    return b.gpu_checked_value(loaded, ge=0, le=128, multiple_of=8)
+
+
+# Runtime lengths whose facts prove a whole word group: a parameter's stated multiple-of fact, and
+# one stated where the value is checked on the GPU.
+_PROVEN_LENGTHS = {
+    "stated_parameter": lambda b: b.param("KB", I32, ge=0, le=128, multiple_of=8),
+    "checked_on_the_gpu": _length_checked_on_the_gpu,
+}
+
+
+@pytest.mark.parametrize("verb", list(_ENTRY_POINTS))
+@pytest.mark.parametrize("length", list(_PROVEN_LENGTHS))
+def test_a_runtime_packed_length_its_facts_prove_on_a_word_group_needs_no_statement(
+    verb, length
+) -> None:
+    b, ptr, window = _packed_length_window(_PROVEN_LENGTHS[length])
+    _packed_verb(verb, b, ptr, window, _operand_desc(FP4E2M1), b.thread_id_x())
+
+
+@pytest.mark.parametrize("verb,space", _VERB_SPACES)
 @pytest.mark.parametrize("dtype", [F16, I8, TF32])
 def test_packed_runs_aligned_is_refused_for_a_dtype_that_is_not_packed(
-    verb, dtype
+    verb, space, dtype
 ) -> None:
     # The flag states a fact about whole words of a sub-byte dtype; with any other dtype nothing
-    # would read it, so the caller is told to drop it.
+    # would read it, so the caller is told to drop it -- by the plan exactly as by the verbs.
     tile = make_tile_desc(
         shape=[64, 16], thread_tile=[1, 16], thread_dist=[64, 1], wave_size=_WAVE
     )
     td = make_tensor_desc((64, 16), (16, 1), dtype)
     b = IRBuilder("not_packed_flag")
     tid = b.thread_id_x()
-    ptr = b.param("P", PtrType(dtype, "global"))
+    if space == "global":
+        ptr = b.param("P", PtrType(dtype, "global"))
+    else:
+        ptr = _lds_buffer(b, td)
     window = make_window(td, (0, 0))
     with pytest.raises(ValueError) as raised:
         if verb == "load":
             load_fragment(b, ptr, window, tile, tid, packed_runs_aligned=True)
-        else:
+        elif verb == "store":
             fragment = make_fragment(tile, dtype)
             fill_fragment(b, fragment, 0)
             store_fragment(b, ptr, window, fragment, tid, packed_runs_aligned=True)
+        else:
+            explain_bounds_checks(b, ptr, window, tile, packed_runs_aligned=True)
     assert str(raised.value) == (
-        f"{verb}_fragment failed - packed_runs_aligned=True with {dtype.name}, expected a packed "
-        f"sub-byte dtype (fp4, fp6, i4); {dtype.name} runtime origins and lengths need no "
+        f"{_ENTRY_POINTS[verb]} failed - packed_runs_aligned=True with {dtype.name}, expected a "
+        f"packed sub-byte dtype (fp4, fp6, i4); {dtype.name} runtime origins and lengths need no "
         "statement, so drop the argument"
     )
 

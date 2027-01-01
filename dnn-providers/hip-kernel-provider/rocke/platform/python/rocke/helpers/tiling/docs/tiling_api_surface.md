@@ -44,7 +44,7 @@ TileMma((16,16,16), a,b,c, target)          TileMma((64,64,32), a,b,c, target,
 | `TileDesc(shape, layout)` | dtype-free logical->register layout value | no | `mma.a/b/c_desc`, self-composed, or `make_tile_desc(...)` |
 | `make_fragment(tile_desc, dtype)` | realized per-lane registers | no (value filled by verbs) | dtype from the operand |
 | `fill_fragment(b, frag, 0)` | element-wise materialize | yes (b-first) | -- |
-| `load_fragment(b, ptr, window, desc, lane, *, pad=0, lds_swizzle=False, packed_runs_aligned=False)` | memory -> Fragment (zero-pads OOB) | yes | addressing from `desc.layout`; `pad` = clip fill (0); `lds_swizzle` = bank-swizzle POLICY (§5c); `packed_runs_aligned` = a runtime packed origin/length is on a word group (§5) |
+| `load_fragment(b, ptr, window, desc, lane, *, pad=0, lds_swizzle=False, packed_runs_aligned=False)` | memory -> Fragment (zero-pads OOB) | yes | addressing from `desc.layout`; `pad` = clip fill (0); `lds_swizzle` = bank-swizzle POLICY (§5c); `packed_runs_aligned` = the caller's unchecked word that a runtime packed origin/length its facts do not decide is on a word group (§5) |
 | `store_fragment(b, ptr, window, frag, lane, *, lds_swizzle=False, packed_runs_aligned=False)` | Fragment -> memory (drops OOB) | yes | cast frag dtype -> desc dtype; `lds_swizzle` = bank-swizzle POLICY (§5c); `packed_runs_aligned` as for `load_fragment` |
 | `TileMma(shape, a=, b=, c=, d=, target=, tiling=, style=, catalog=, atom_override=)` | intrinsic resolver + subtile driver | no | atom/layouts/op_id/wave_size from traits; `style=` picks the operand-layout profile; `atom_override=` pins an instruction by name (§6) |
 | `Tiling(atom_shape=, order=, mac_prio=)` | the MMA object's knobs | no | atom=shape (single MMA), order="MNK", mac_prio=0 (setprio off; §5d) |
@@ -478,12 +478,16 @@ a_frag = load_fragment(b, a_ptr, make_window(a_td, (m, k)), a_desc, lane)   # fr
   `b.bitcast` to i32 that fixes it. The verbs move storage units: a packed
   fragment's registers must form runs of whole 32-bit words along the tensor's stride-1 axis, and the
   window's origin and, in global memory, the tensor's length along that axis must be whole word
-  groups (8 elements for 4 bits, 16 for 6 bits); both are refused otherwise. A compile-time origin or
-  length is checked. A runtime one cannot be, and a misaligned one would be wrong silently (an origin
-  is rounded down to its group, a length inside a group leaves the rest of the group unmasked), so
-  the verbs refuse it unless the caller passes `packed_runs_aligned=True` to state that it is a
-  multiple of the group. The flag is refused for any other dtype, whose runtime origins and lengths
-  need no statement. The bound-check rule decides packed accesses as any other: a group's elements
+  groups (8 elements for 4 bits, 16 for 6 bits); both are refused otherwise. A misaligned one would
+  be wrong silently (an origin is rounded down to its group, a length inside a group leaves the rest
+  of the group unmasked). A compile-time origin or length is checked, and a runtime one by its
+  facts, as every bound is: the residue the IR range walk proves for an origin (`block_id * 32` is
+  a multiple of 32), a length's stated `multiple_of`. One the facts rule out is refused whatever the
+  caller states; one they neither prove nor rule out is refused unless the caller passes
+  `packed_runs_aligned=True` to state that it is a multiple of the group -- the one statement
+  about a bound the build does not check, so a false one reads or writes the wrong words without an
+  error. The flag is refused for any other dtype, whose runtime origins and lengths need no
+  statement. The bound-check rule decides packed accesses as any other: a group's elements
   share one validity, so a checked access moves one group, masked as a unit. A runtime stride, a
   slice whose begin on the stride-1 axis is not the constant 0, and (on a checked or 64-bit-placed
   access) a per-lane origin on that axis are not implemented for packed data and are refused.
@@ -520,8 +524,9 @@ of the tile forces tensor padding or a separate edge kernel. Here clipping follo
 - **Checked unless proven:** per tensor axis and side, the shared bound-check rule
   (tensor_transforms `required_checks`) asks whether the window's positions -- each origin's range
   as the IR range walk reads it, plus the tile's extent -- can leave `[0, length)`. A side that
-  cannot is proven and emits nothing; every other side is checked. Nothing is trusted: an origin
-  the IR says nothing about keeps both sides checked, and a tile alignment is not a proof. Guard
+  cannot is proven and emits nothing; every other side is checked. No bound is trusted: an origin
+  the IR says nothing about keeps both sides checked, and a tile alignment is not a proof (the one
+  statement taken unchecked is `packed_runs_aligned=True` for packed data, sec 5). Guard
   block origins with `exit_if_tile_outside` (sec 3) so a tile-multiple length proves the whole tile.
 - **One code for every tile:** the decision is made at build time per window; a ragged kernel runs
   its checked code on interior tiles too. The fast path for tile-multiple shapes is a second kernel
