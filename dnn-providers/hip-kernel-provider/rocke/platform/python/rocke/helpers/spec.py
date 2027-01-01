@@ -19,8 +19,9 @@ This module holds the shared primitives for those four chunks, the one
 refusal of a spec or request flag that is not a ``bool``
 (:func:`bool_flag_reason`, :func:`require_bool`, :func:`require_bool_fields`,
 :func:`annotated_bool_flag_reasons`, :func:`require_annotated_bool_fields`), and
-the one reason for an optional integer field that holds something else
-(:func:`optional_int_reason`).
+the one refusal of an integer field that holds something else
+(:func:`is_integral_not_bool`, :func:`int_reason`, :func:`optional_int_reason`,
+:func:`require_integral_fields`).
 """
 
 from __future__ import annotations
@@ -46,6 +47,8 @@ __all__ = [
     "ceil_div_grid",
     "choose_load_vec",
     "derive_block_size",
+    "int_reason",
+    "is_integral_not_bool",
     "kernel_name_join",
     "non_default_fields",
     "optional_int_reason",
@@ -54,6 +57,7 @@ __all__ = [
     "require_bool",
     "require_bool_fields",
     "require_int_fields",
+    "require_integral_fields",
     "salted_kernel_name",
     "sig_param",
     "sig_scalar",
@@ -221,6 +225,12 @@ def require_annotated_bool_fields(owner: object) -> None:
         raise ValueError(f"{type(owner).__name__} failed - {reasons[0]}")
 
 
+# ---------------------------------------------------------------------
+# require_int_fields / is_integral_not_bool / int_reason / optional_int_reason /
+# require_integral_fields
+# ---------------------------------------------------------------------
+
+
 def require_int_fields(owner: object, *names: str) -> None:
     """Raise ``TypeError`` ``"<name> must be an int"`` on the first named field
     of ``owner`` that is not exactly an ``int``.
@@ -229,32 +239,68 @@ def require_int_fields(owner: object, *names: str) -> None:
     so a ``bool``, a ``float`` and an ``int`` subclass are refused. A C++
     binding that reads the field into a C ``int`` takes it the same way
     (``PyLong_CheckExact``), and raises the same text, so both engines refuse
-    alike. For a dataclass's ``__post_init__``.
+    alike. For a dataclass's ``__post_init__``. A field that Python reads as
+    any integer (``numpy.int64`` included) is :func:`require_integral_fields`'.
     """
     for name in names:
         if type(getattr(owner, name)) is not int:
             raise TypeError(f"{name} must be an int")
 
 
-def optional_int_reason(name: str, value: object) -> str | None:
-    """Why ``value`` cannot be the optional integer field ``name`` (``None``
-    when unset), or ``None`` when it can.
+def is_integral_not_bool(value: object) -> bool:
+    """Whether ``value`` is an integer a Python-read field can hold: any
+    :class:`numbers.Integral` (``int``, ``numpy.int64``, ...) but a ``bool``.
 
-    An integer here is any :class:`numbers.Integral` but a ``bool``. The value
-    is checked, never coerced: ``int(1.9)`` and ``int("5")`` would read as
-    another value, and ``int(float("inf"))`` raises ``OverflowError``, which
-    dispatch does not read as "cannot serve". The text is the
-    ``{param}={value!r}, expected {constraint}`` part of the error template, as
-    :func:`bool_flag_reason` gives for a flag; the caller that raises adds
-    ``{what} failed - ``. For a field a dataclass or request validator reads
-    as Python's ``int | None`` rather than a C ``int`` (that one is
-    :func:`require_int_fields`).
+    The one spelling of that rule: :func:`int_reason` and
+    :func:`optional_int_reason` refuse by it, and a validator that needs only
+    the yes or no asks it directly.
     """
-    if value is None or (
-        isinstance(value, numbers.Integral) and not isinstance(value, bool)
-    ):
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+
+def int_reason(name: str, value: object) -> str | None:
+    """Why ``value`` cannot be the integer field ``name``, or ``None`` when it
+    can (:func:`is_integral_not_bool`).
+
+    The value is checked, never coerced: ``int(1.9)`` and ``int("5")`` would
+    read as another value, and ``int(float("inf"))`` raises ``OverflowError``,
+    which dispatch does not read as "cannot serve". The text is the
+    ``{param}={value!r}, expected {constraint}`` part of the error template, as
+    :func:`bool_flag_reason` gives for a flag; a caller that raises adds
+    ``{what} failed - ``, as :func:`require_integral_fields` does. For a field
+    a dataclass or request validator reads as a Python integer rather than a C
+    ``int`` (that one is :func:`require_int_fields`).
+    """
+    if is_integral_not_bool(value):
+        return None
+    return f"{name}={value!r}, expected an int"
+
+
+def optional_int_reason(name: str, value: object) -> str | None:
+    """:func:`int_reason` for a field that may be unset: ``None`` passes too,
+    and the text expects ``None or an int``."""
+    if value is None or is_integral_not_bool(value):
         return None
     return f"{name}={value!r}, expected None or an int"
+
+
+def require_integral_fields(
+    owner: object, *names: str, allow_none: bool = False
+) -> None:
+    """Raise ``ValueError`` ``"{what} failed - {reason}"`` on the first named
+    field of ``owner`` that :func:`int_reason` refuses (with ``allow_none``,
+    :func:`optional_int_reason`), where ``what`` is the owner's class.
+
+    The integer twin of :func:`require_bool_fields`, for a dataclass's or a
+    request's ``__post_init__``: ``ValueError`` because dispatch reads that as
+    "this spec cannot run", and the owner's class because a subclass reports
+    itself.
+    """
+    reason_of = optional_int_reason if allow_none else int_reason
+    for name in names:
+        reason = reason_of(name, getattr(owner, name))
+        if reason is not None:
+            raise ValueError(f"{type(owner).__name__} failed - {reason}")
 
 
 # ---------------------------------------------------------------------

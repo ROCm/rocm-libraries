@@ -101,8 +101,8 @@ from rocke.helpers.attention_band import (
 )
 from rocke.helpers.spec import (
     non_default_fields,
-    optional_int_reason,
     require_annotated_bool_fields,
+    require_integral_fields,
     salted_kernel_name,
 )
 
@@ -333,7 +333,11 @@ class AttentionDenseBwdSpec:
         _check_in("ws_layout", self.ws_layout, WS_LAYOUTS)
         _check_in("persist_decode", self.persist_decode, DENSE_PERSIST_DECODES)
         sw = self.sliding_window
-        if isinstance(sw, bool) or not isinstance(sw, int) or sw < 0:
+        # A spec field of the wrong type is a bad value of the spec, which
+        # dispatch reads as "cannot serve" (PYTHON_STYLE 13.3); the band fields
+        # take an integer by one rule (rocke.helpers.spec.int_reason).
+        require_integral_fields(self, "sliding_window")
+        if sw < 0:
             raise ValueError(f"sliding_window={sw!r} must be an int >= 0")
         # The backward band adds every bound to a row or key position in i32
         # (kernels.common._attention_bwd_band), the window as left = W - 1.
@@ -349,13 +353,11 @@ class AttentionDenseBwdSpec:
                     "window_left / window_right give the band themselves: "
                     "causal must be False and sliding_window 0"
                 )
+            require_integral_fields(
+                self, "window_left", "window_right", allow_none=True
+            )
             for fname in ("window_left", "window_right"):
                 v = getattr(self, fname)
-                # A spec field of the wrong type is a bad value of the spec,
-                # which dispatch reads as "cannot serve" (PYTHON_STYLE 13.3).
-                reason = optional_int_reason(fname, v)
-                if reason is not None:
-                    raise ValueError(reason)
                 if v is None:
                     continue
                 ok, why = is_left_or_right_bound_in_range(fname, v)

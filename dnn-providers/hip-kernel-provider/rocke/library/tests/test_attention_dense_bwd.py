@@ -23,6 +23,7 @@ import hashlib
 import inspect
 import itertools
 
+import numpy as np
 import pytest
 
 from kernels.common._attention_bwd_band import (
@@ -73,7 +74,7 @@ from rocke.tests.band_bound_refusals import (
     band_bound_past_i32_far_reason,
     left_or_right_bound_below_minus_one_reason,
 )
-from rocke.tests.optional_ints import optional_int_reason
+from rocke.tests.int_fields import int_refusal, optional_int_refusal
 
 from .sdpa.bwd_kernel_cases import config_policy
 
@@ -222,10 +223,54 @@ def test_window_bound_below_minus_one_is_refused(cls, field):
 @pytest.mark.parametrize("field", ["window_left", "window_right"])
 @pytest.mark.parametrize("value", [True, 1.5, "5"], ids=["bool", "float", "str"])
 def test_window_bound_that_is_not_an_int_is_refused(cls, field, value):
-    """A window bound is None or an int, checked rather than coerced."""
+    """A window bound is None or an int, checked rather than coerced, and the
+    refusal names the spec that raises it."""
     with pytest.raises(ValueError) as caught:
         cls(**_DENSE_BWD_SHAPE, causal=False, **{field: value})
-    assert str(caught.value) == optional_int_reason(field, value)
+    assert str(caught.value) == optional_int_refusal(
+        field, value, what=_refusing_spec_name(cls)
+    )
+
+
+def _refusing_spec_name(cls) -> str:
+    """The class whose validator refuses a band field of ``cls``: the dQ spec
+    checks its problem through ``AttentionDenseBwdSpec``, every other spec
+    checks itself."""
+    return "AttentionDenseBwdSpec" if cls is AttentionDenseBwdDqSpec else cls.__name__
+
+
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+@pytest.mark.parametrize("value", [True, 1.5, "5"], ids=["bool", "float", "str"])
+def test_sliding_window_that_is_not_an_int_is_refused(cls, value):
+    """The window is an int by the same rule as the window bounds, checked
+    rather than coerced."""
+    with pytest.raises(ValueError) as caught:
+        cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=value)
+    assert str(caught.value) == int_refusal(
+        "sliding_window", value, what=_refusing_spec_name(cls)
+    )
+
+
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+def test_band_fields_take_any_integer_by_one_rule(cls):
+    """A numpy integer is an int for the window as for the window bounds: the
+    spec holds the band its value spells."""
+    windowed = cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=np.int64(64))
+    assert (
+        windowed.band()
+        == cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=64).band()
+    )
+    bounded = cls(
+        **_DENSE_BWD_SHAPE, causal=False, window_left=np.int64(63), window_right=0
+    )
+    assert (
+        bounded.band()
+        == cls(**_DENSE_BWD_SHAPE, causal=False, window_left=63, window_right=0).band()
+    )
 
 
 def test_body_knobs_are_canonical():

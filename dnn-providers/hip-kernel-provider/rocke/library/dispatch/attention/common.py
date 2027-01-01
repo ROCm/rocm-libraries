@@ -62,7 +62,7 @@ from rocke.helpers.attention_band import (
     is_left_or_right_bound_in_range,
     is_sliding_window_below_i32_far,
 )
-from rocke.helpers.spec import optional_int_reason, require_annotated_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields, require_integral_fields
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
@@ -285,14 +285,15 @@ class AttentionRequest(OperatorRequest):
         # it on. The flags are read from the annotations, so a new one is
         # refused-if-not-bool without being listed by hand.
         require_annotated_bool_fields(self)
-        # The explicit window bounds reach the gfx11 / gfx12 WMMA kernels as
-        # given (gfx1151.mask_arguments) and every reader takes them as ints, so
-        # each is None or an int, refused here rather than truncated (1.9),
-        # parsed ("5") or overflowed (inf) where it is read.
-        for name in ("window_left", "window_right"):
-            reason = optional_int_reason(name, getattr(self, name))
-            if reason is not None:
-                raise ValueError(f"{type(self).__name__} failed - {reason}")
+        # The band fields reach the kernels as given (the explicit window bounds
+        # through gfx1151.mask_arguments, sliding_window as the left bound of
+        # every band) and every reader takes them as ints, so each is an int
+        # (None too where it may be unset), refused here rather than truncated
+        # (1.9), parsed ("5") or overflowed (inf) where it is read.
+        require_integral_fields(self, "sliding_window", "right_bound")
+        require_integral_fields(
+            self, "window_left", "window_right", "diagonal_alignment", allow_none=True
+        )
         if self.attn_bias_dtype not in ATTN_BIAS_DTYPES:
             raise ValueError(
                 "AttentionRequest rejected - "

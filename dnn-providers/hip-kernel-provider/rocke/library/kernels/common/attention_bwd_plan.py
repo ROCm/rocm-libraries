@@ -54,9 +54,10 @@ from rocke.helpers.attention_band import I32_FAR, is_left_or_right_bound_in_rang
 from rocke.helpers.spec import (
     align_up,
     ceil_div,
-    optional_int_reason,
+    is_integral_not_bool,
     require_bool,
     require_bool_fields,
+    require_integral_fields,
 )
 
 from kernels.common._attention_bwd_worklist import worklist_words
@@ -473,7 +474,7 @@ def _stride_value(v):
         t = tuple(v)
     except TypeError:
         return v  # not a sequence: kept for the STRIDE_FORMAT decline
-    return tuple(int(x) if _is_int(x) else x for x in t)
+    return tuple(int(x) if is_integral_not_bool(x) else x for x in t)
 
 
 def _freeze(mapping):
@@ -497,7 +498,7 @@ def _freeze_ints(mapping):
         return None
     pairs = dict(mapping)
     for k, v in pairs.items():
-        if not _is_int(v):
+        if not is_integral_not_bool(v):
             raise ValueError(
                 "ragged offset multipliers failed - "
                 f"ragged_offset_multipliers[{k!r}]={v!r}, expected an int"
@@ -511,15 +512,8 @@ def check_field_types(obj, bools, ints, opt_ints) -> None:
     field in ``ints`` an integer that is not a bool, and every field in
     ``opt_ints`` ``None`` or such an integer."""
     require_bool_fields(obj, *bools)
-    what = type(obj).__name__
-    for name in ints:
-        v = getattr(obj, name)
-        if not _is_int(v):
-            raise ValueError(f"{what} failed - {name}={v!r}, expected an int")
-    for name in opt_ints:
-        reason = optional_int_reason(name, getattr(obj, name))
-        if reason is not None:
-            raise ValueError(f"{what} failed - {reason}")
+    require_integral_fields(obj, *ints)
+    require_integral_fields(obj, *opt_ints, allow_none=True)
 
 
 _REQ_BOOLS = (
@@ -696,7 +690,7 @@ class AttnBwdRequest:
             if (
                 not isinstance(st, tuple)
                 or len(st) != 4
-                or not all(_is_int(x) for x in st)
+                or not all(is_integral_not_bool(x) for x in st)
             ):
                 # attn_bwd_support declines these STRIDE_FORMAT first
                 raise ValueError(f"STRIDE_FORMAT: {name} strides {st!r}")
@@ -1016,7 +1010,7 @@ def _aux_rows(value, knob: str, arch: str, d: int) -> Optional[int]:
         if value not in AUX_ROW_MULTIPLES:
             raise ValueError(f"{knob}={value!r} not in {tuple(AUX_ROW_MULTIPLES)}")
         rows = base * AUX_ROW_MULTIPLES[value]
-    elif _is_int(value) and int(value) > 0:
+    elif is_integral_not_bool(value) and int(value) > 0:
         rows = int(value)
     else:
         raise ValueError(f"{knob}={value!r} is not a multiple name or a row count")
@@ -1266,10 +1260,6 @@ def _feature_decline(
     return None
 
 
-def _is_int(x) -> bool:
-    return isinstance(x, numbers.Integral) and not isinstance(x, bool)
-
-
 def _stride_format(req: AttnBwdRequest) -> Optional[str]:
     """Why a caller-supplied tensor stride tuple is malformed, else ``None``.
 
@@ -1287,7 +1277,7 @@ def _stride_format(req: AttnBwdRequest) -> Optional[str]:
             return f"{n} strides {st!r} are not a sequence"
         if len(st) != 4:
             return f"{n} strides {st} have rank {len(st)}, need 4 (B, H, S, D)"
-        if not all(_is_int(x) for x in st):
+        if not all(is_integral_not_bool(x) for x in st):
             return f"{n} strides {st} have a non-integer entry"
     return None
 
@@ -1317,7 +1307,7 @@ def _lse_layout(req: AttnBwdRequest) -> tuple[Optional[str], tuple[int, int, int
     dims, st = req.lse_dims, req.lse_strides
     if req.lse_dtype != "fp32":
         return f"LSE dtype {req.lse_dtype}, not fp32", none
-    if not all(_is_int(x) for x in dims + st):
+    if not all(is_integral_not_bool(x) for x in dims + st):
         return f"LSE dims {dims} / strides {st} hold a non-integer entry", none
     if any(s < 0 for s in st):
         return f"LSE strides {st} hold a negative stride", none

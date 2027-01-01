@@ -61,13 +61,12 @@ from __future__ import annotations
 import dataclasses
 import functools
 import math
-import numbers
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Optional
 
 from rocke.helpers.attention_band import I32_FAR
-from rocke.helpers.spec import align_up, ceil_div
+from rocke.helpers.spec import align_up, ceil_div, is_integral_not_bool
 
 from kernels.common.attention_bwd import (
     BWD_ARCHS,
@@ -217,10 +216,6 @@ DECLINED_FEATURES = tuple(
 # ---------------------------------------------------------------------------
 # request, policy
 # ---------------------------------------------------------------------------
-
-
-def _is_int(x) -> bool:
-    return isinstance(x, numbers.Integral) and not isinstance(x, bool)
 
 
 def _frozen_strides(mapping):
@@ -493,10 +488,14 @@ def _strides_wellformed(req: AttnBwdUnifiedRequest) -> Optional[str]:
     for n in _TENSORS:
         st = req.tensor_strides(n)
         want = 3 if n in _Q_SIDE else 4
-        if not isinstance(st, tuple) or len(st) != want or not all(map(_is_int, st)):
+        if (
+            not isinstance(st, tuple)
+            or len(st) != want
+            or not all(map(is_integral_not_bool, st))
+        ):
             return f"{n} strides {st!r} (want {want} integers)"
     lse = req.lse_strides
-    if lse and (len(lse) != 2 or not all(map(_is_int, lse))):
+    if lse and (len(lse) != 2 or not all(map(is_integral_not_bool, lse))):
         return f"LSE strides {lse!r} (want (token, head))"
     return None
 
@@ -512,7 +511,7 @@ def _lse_layout(req: AttnBwdUnifiedRequest) -> tuple[Optional[str], tuple[int, i
     if not req.lse_strides:
         return None, (req.h_q, 1)
     st = req.lse_strides
-    if len(st) != 2 or not all(map(_is_int, st)) or min(st) < 0:
+    if len(st) != 2 or not all(map(is_integral_not_bool, st)) or min(st) < 0:
         return f"LSE strides {st!r}", (0, 0)
     return None, (int(st[0]), int(st[1]))
 

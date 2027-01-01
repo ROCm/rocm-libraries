@@ -34,7 +34,7 @@ from rocke.tests.band_bound_refusals import (
     left_or_right_bound_past_i32_far_reason,
 )
 from rocke.tests.bool_flags import bool_flag_refusal
-from rocke.tests.optional_ints import optional_int_refusal
+from rocke.tests.int_fields import optional_int_refusal
 from tests.sdpa.bwd_cases import backward_cases, select_bwd
 from tests.sdpa.bwd_kernel_cases import (
     SUPPLEMENTARY_CASES,

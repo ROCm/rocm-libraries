@@ -17,8 +17,11 @@
 * ``annotated_bool_fields`` / ``require_annotated_bool_fields``: the flags are
   the fields annotated ``bool`` and ``bool | None``, inherited ones included,
   and each is checked like ``require_bool_fields``;
-* ``optional_int_reason``: ``None`` and any integer but a ``bool`` pass, and the
-  reason for anything else names the field and its value.
+* ``is_integral_not_bool`` / ``int_reason`` / ``optional_int_reason`` /
+  ``require_integral_fields``: any integer but a ``bool`` passes (``None`` too
+  where the field may be unset), the reason for anything else names the field
+  and its value, and a refusal is a ``ValueError`` in the error template that
+  names the owner.
 """
 
 from __future__ import annotations
@@ -41,16 +44,19 @@ from rocke.helpers.spec import (  # noqa: E402
     bool_flag_reason,
     ceil_div,
     ceil_div_grid,
+    int_reason,
+    is_integral_not_bool,
     non_default_fields,
     optional_int_reason,
     require_annotated_bool_fields,
     require_bool,
     require_bool_fields,
     require_int_fields,
+    require_integral_fields,
     salted_kernel_name,
 )
 from rocke.tests import bool_flags as expected_text  # noqa: E402
-from rocke.tests import optional_ints as optional_ints_text  # noqa: E402
+from rocke.tests import int_fields as int_fields_text  # noqa: E402
 
 
 @pytest.mark.parametrize("a", range(-20, 21))
@@ -227,8 +233,72 @@ def test_optional_int_reason_refuses_a_bool_a_float_and_a_string(value):
     and int(inf) raises OverflowError; the reason names the field and the
     value."""
     assert optional_int_reason("window_left", value) == (
-        optional_ints_text.optional_int_reason("window_left", value)
+        int_fields_text.optional_int_reason("window_left", value)
     )
+
+
+_INTEGERS = (0, -1, 2**40, _IntSub(4), np.int64(4), np.int32(-1))
+_NOT_INTEGERS = (True, False, 1.0, 1.9, float("inf"), "5", np.float64(2.0))
+
+
+@pytest.mark.parametrize("value", _INTEGERS)
+def test_is_integral_not_bool_admits_any_integer(value):
+    assert is_integral_not_bool(value)
+
+
+@pytest.mark.parametrize("value", (None, *_NOT_INTEGERS))
+def test_is_integral_not_bool_refuses_none_a_bool_a_float_and_a_string(value):
+    assert not is_integral_not_bool(value)
+
+
+@pytest.mark.parametrize("value", _INTEGERS)
+def test_int_reason_admits_any_integer(value):
+    assert int_reason("sliding_window", value) is None
+
+
+@pytest.mark.parametrize("value", (None, *_NOT_INTEGERS))
+def test_int_reason_refuses_none_a_bool_a_float_and_a_string(value):
+    """A field that must be set takes no None; the reason names the field and
+    the value."""
+    assert int_reason("sliding_window", value) == (
+        int_fields_text.int_reason("sliding_window", value)
+    )
+
+
+def test_require_integral_fields_admits_integers_and_none_where_allowed():
+    require_integral_fields(_Ints(head=np.int64(64), count=0), "head", "count")
+    require_integral_fields(_Ints(count=None), "count", allow_none=True)
+    require_integral_fields(_Ints(head="not checked"))  # no names, nothing checked
+
+
+@pytest.mark.parametrize("value", _NOT_INTEGERS)
+def test_require_integral_fields_refuses_in_the_error_template(value):
+    """A ValueError, which dispatch reads as "cannot serve", naming the
+    owner's class, the field and the value."""
+    with pytest.raises(ValueError) as refusal:
+        require_integral_fields(_Ints(count=value), "head", "count")
+    assert str(refusal.value) == int_fields_text.int_refusal(
+        "count", value, what="_Ints"
+    )
+
+
+def test_require_integral_fields_refuses_none_unless_allowed():
+    with pytest.raises(ValueError) as refusal:
+        require_integral_fields(_Ints(count=None), "count")
+    assert str(refusal.value) == int_fields_text.int_refusal(
+        "count", None, what="_Ints"
+    )
+    with pytest.raises(ValueError) as refusal:
+        require_integral_fields(_Ints(count=1.5), "count", allow_none=True)
+    assert str(refusal.value) == int_fields_text.optional_int_refusal(
+        "count", 1.5, what="_Ints"
+    )
+
+
+def test_require_integral_fields_names_the_first_bad_field():
+    with pytest.raises(ValueError) as refusal:
+        require_integral_fields(_Ints(head=1.0, count=True), "head", "count")
+    assert str(refusal.value) == int_fields_text.int_refusal("head", 1.0, what="_Ints")
 
 
 @dataclasses.dataclass(frozen=True)
