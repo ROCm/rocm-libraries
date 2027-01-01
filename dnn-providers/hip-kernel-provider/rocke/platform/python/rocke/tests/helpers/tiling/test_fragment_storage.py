@@ -13,14 +13,16 @@ registers in ``storage_type``, derived from the dtype and never supplied:
 
 The memory verbs move storage units: a packed fragment moves whole 32-bit words, so a layout or
 window that would split a word is refused, and its LDS buffer holds i32 words. A runtime origin
-or tensor length on a packed tensor's stride-1 axis is refused unless the caller states it is on a
-whole-word group (``packed_runs_aligned=True``). ``storage_slots`` is the one rule for which storage
-registers hold which logical registers. These tests check the storage table and that rule, the
-refusals and their messages, the alignment each packed access claims, and that each engine lowers these
-kernels on the CPU, the C++ engine to the Python engine's IR, and on a gfx90a GPU that tf32
-payloads and packed operand tiles (in gfx950's canonical operand layouts) round-trip bit-exactly
-through global memory and LDS, and that the packed words a lane loads are exactly
-``FragmentPacking.pack`` of the elements its layout places there.
+or tensor length on a packed tensor's stride-1 axis is accepted when its facts prove it is on a
+whole-word group, refused when they rule that out, and otherwise refused unless the caller states
+it (``packed_runs_aligned=True``). ``storage_slots`` is the one rule for which storage registers
+hold which logical registers. These tests check the storage table and that rule, the refusals and
+their messages, the alignment each packed access claims, the bytes every lane's masked and placed
+packed accesses reach, and that each engine lowers these kernels on the CPU, the C++ engine to the
+Python engine's IR; on a gfx90a GPU, that tf32 payloads and packed operand tiles (in gfx950's
+canonical operand layouts) round-trip bit-exactly through global memory and LDS, and that the
+packed words a lane loads are exactly ``FragmentPacking.pack`` of the elements its layout places
+there; and on a gfx90a, gfx942 or gfx950 GPU, that a clipped packed window moves whole words.
 """
 
 from __future__ import annotations
@@ -54,7 +56,14 @@ from rocke.core.ir import (
     VectorType,
 )
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
-from rocke.core.storage import BitPacking, register_packing, storage_group
+from rocke.core.storage import (
+    BitPacking,
+    elements_to_storage,
+    offset_to_storage,
+    register_packing,
+    storage_group,
+)
+from rocke.helpers.mma_io import storage_unit_bytes
 from rocke.helpers.tiling import (
     Fragment,
     TensorDesc,
@@ -77,8 +86,10 @@ from rocke.helpers.tiling.clipping import (
 from rocke.helpers.tiling.emit import emit_tensor_coordinates
 from rocke.helpers.tiling.fragments import storage_slots
 from rocke.helpers.tiling.lds_conflict import NumBuilder, addr_map
+from rocke.helpers.tiling.tensor_transforms import address_of
 from rocke.tests.engines import ENGINES, lower_with_engine
 from rocke.tests.gpu import launch_with_buffers
+from rocke.tests.llvm_ir import KernelIR
 
 _WAVE = 64
 
@@ -626,8 +637,8 @@ def test_packed_runs_aligned_is_refused_for_a_dtype_that_is_not_packed(
 
 def _ragged_packed_copy(dtype, *, runtime_length: bool):
     """A copy of the operand tile of `dtype` through a tensor whose rows end at K = 64 inside a row
-    stride of 128 (a compile-time length, or a kernel parameter stated to be on a word group), and
-    the plan of its accesses."""
+    stride of 128 (a compile-time length, or a kernel parameter stated to be on a word group), the
+    plan of its accesses and the window both verbs access."""
     a_desc = _operand_desc(dtype)
     rows, cols = a_desc.shape
     b = IRBuilder(f"ragged_packed_{dtype.name}")
@@ -645,11 +656,52 @@ def _ragged_packed_copy(dtype, *, runtime_length: bool):
     )
     store_fragment(b, dst, window, fragment, tid, packed_runs_aligned=runtime_length)
     b.ret()
-    return b.kernel, plan
+    return b.kernel, plan, window
 
 
 _GLOBAL_LOADS = r"= load ([^,]+), ptr addrspace\(1\)"
 _GLOBAL_STORES = r"store (<[^>]+>|\S+) \S+, ptr addrspace\(1\)"
+
+
+def _expected_access_bytes(tile, window, access_elements: int) -> np.ndarray:
+    """Per lane (one row each), the bytes from the window's tensor pointer that the accesses of
+    ``access_elements`` registers each reach, in register order: an access starts at the storage
+    unit of its first register's element -- the golden ``address_of``, in elements, turned into
+    units by ``offset_to_storage`` -- and covers the units of ``access_elements`` elements.
+    """
+    tensor = window.tensor
+    dtype = tensor.dtype.name
+    unit_bytes = storage_unit_bytes(tensor.dtype)
+    access_bytes = np.arange(elements_to_storage(dtype, access_elements) * unit_bytes)
+    lead = tensor.rank - len(tile.shape)
+    accesses = []
+    for register in range(0, tile.register_count, access_elements):
+        starts = []
+        for lane in range(_WAVE):
+            coords = emit_tensor_coordinates(
+                NumBuilder(lane), tile.layout, lane, register
+            )
+            position = tuple(window.origin[:lead]) + tuple(
+                origin + coord for origin, coord in zip(window.origin[lead:], coords)
+            )
+            element = address_of(tensor, position)
+            starts.append(offset_to_storage(dtype, element) * unit_bytes)
+        accesses.append(np.array(starts)[:, None] + access_bytes)
+    return np.concatenate(accesses, axis=1)
+
+
+def _accessed_bytes(ir: KernelIR, param: str) -> np.ndarray:
+    """Per lane (one row each), the bytes from the pointer parameter ``param`` that the global
+    loads and stores through it reach, in IR order (:meth:`KernelIR.accessed_bytes`)."""
+    lanes = np.arange(_WAVE)
+    inputs = {ir.call_named("llvm.amdgcn.workitem.id.x"): lanes}
+    return np.concatenate(
+        [
+            np.broadcast_to(reached, (_WAVE, reached.shape[-1]))
+            for reached in ir.accessed_bytes(param, inputs)
+        ],
+        axis=1,
+    )
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -668,7 +720,7 @@ def test_a_ragged_packed_tensor_moves_one_masked_word_group_per_access(
     # one whole-word group under the validity of its first element, which the whole group shares:
     # the length is a whole number of groups. A lane's 32-element K run is 4 fp4 groups of one
     # word, or 2 fp6 groups of 3 words, each stored a word at a time.
-    kernel, plan = _ragged_packed_copy(dtype, runtime_length=runtime_length)
+    kernel, plan, _ = _ragged_packed_copy(dtype, runtime_length=runtime_length)
     assert plan.form is GlobalForm.MASKED
     assert plan.vector_width == group
     assert plan.vector_validity is VectorValidity.FIRST_ELEMENT
@@ -678,28 +730,73 @@ def test_a_ragged_packed_tensor_moves_one_masked_word_group_per_access(
 
 
 @pytest.mark.parametrize("engine", ENGINES)
-def test_a_packed_row_past_i32_elements_is_placed_on_the_pointer(engine) -> None:
-    # Rows 2**32 fp4 elements apart: the window at row 1 is proven inside its tensor, but its
-    # offsets do not fit one i32 index, so the placed form adds the row to the 64-bit pointer, in
-    # bytes: 2**32 elements of 4 bits are 2**31 bytes. Each lane moves one word.
+@pytest.mark.parametrize(
+    "runtime_length", [False, True], ids=["compile_time", "runtime"]
+)
+@pytest.mark.parametrize("dtype", [FP4E2M1, FP6E2M3], ids=["fp4", "fp6"])
+def test_each_masked_packed_access_reaches_the_bytes_of_its_word_group(
+    dtype, runtime_length, engine
+) -> None:
+    # Every lane's masked loads and stores, in order, reach exactly the bytes of the word groups
+    # its registers hold: an fp4 group is one word, an fp6 group three, stored a word at a time.
+    # The offsets are evaluated from the IR for every lane, against the golden address in
+    # elements turned into words; an access of fp6 placed at a third of its bytes fails here.
+    kernel, plan, window = _ragged_packed_copy(dtype, runtime_length=runtime_length)
+    assert plan.form is GlobalForm.MASKED
+    ir = KernelIR(lower_with_engine(kernel, "gfx950", engine=engine))
+    expected = _expected_access_bytes(_operand_desc(dtype), window, plan.vector_width)
+    for param in ("%IN", "%OUT"):
+        np.testing.assert_array_equal(
+            _accessed_bytes(ir, param), expected, err_msg=param
+        )
+
+
+# A row of one whole-word group per lane: 8 fp4 elements in one word, 16 fp6 elements in three.
+_FAR_ROW_CASES = {
+    "fp4": (FP4E2M1, 8, "i32", 2**31),
+    "fp6": (FP6E2M3, 16, "<3 x i32>", 3 * 2**30),
+}
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", list(_FAR_ROW_CASES))
+def test_a_packed_row_past_i32_elements_is_placed_on_the_pointer(name, engine) -> None:
+    # Rows 2**32 elements apart: the window at row 1 is proven inside its tensor, but its offsets
+    # do not fit one i32 index, so the placed form adds the row to the 64-bit pointer, in bytes:
+    # 2**32 elements of 4 bits are 2**31 bytes, of 6 bits 3 * 2**30. Each lane moves one group,
+    # and the store to the near row is on the one-index form, a word at a time.
+    dtype, group, load, row_bytes = _FAR_ROW_CASES[name]
     tile = make_tile_desc(
-        shape=[512], thread_tile=[8], thread_dist=[64], wave_size=_WAVE
+        shape=[group * _WAVE], thread_tile=[group], thread_dist=[_WAVE], wave_size=_WAVE
     )
-    far = make_tensor_desc((2, 512), (2**32, 1), FP4E2M1)
-    near = make_tensor_desc((512,), (1,), FP4E2M1)
-    b = IRBuilder("far_packed_row")
+    far = make_tensor_desc((2, group * _WAVE), (2**32, 1), dtype)
+    near = make_tensor_desc((group * _WAVE,), (1,), dtype)
+    b = IRBuilder(f"far_packed_row_{name}")
     b.kernel.attrs["max_workgroup_size"] = _WAVE
     src = _param(b, "IN", I8, readonly=True)
     dst = _param(b, "OUT", I8, writeonly=True)
     tid = b.thread_id_x()
     window = make_window(far, (1, 0))
-    assert explain_bounds_checks(b, src, window, tile).form is GlobalForm.PLACED
+    near_window = make_window(near, (0,))
+    plan = explain_bounds_checks(b, src, window, tile)
+    assert plan.form is GlobalForm.PLACED
+    near_plan = explain_bounds_checks(b, dst, near_window, tile)
+    assert near_plan.form is GlobalForm.INDEX32
     fragment = load_fragment(b, src, window, tile, tid)
-    store_fragment(b, dst, make_window(near, (0,)), fragment, tid)
+    store_fragment(b, dst, near_window, fragment, tid)
     b.ret()
     text = lower_with_engine(b.kernel, "gfx950", engine=engine)
-    assert re.findall(_GLOBAL_LOADS, text) == ["i32"], text
-    assert re.search(r"ptr addrspace\(1\) %IN, i64 2147483648\b", text), text
+    assert re.findall(_GLOBAL_LOADS, text) == [load], text
+    assert re.search(rf"ptr addrspace\(1\) %IN, i64 {row_bytes}\b", text), text
+    ir = KernelIR(text)
+    np.testing.assert_array_equal(
+        _accessed_bytes(ir, "%IN"),
+        _expected_access_bytes(tile, window, plan.vector_width),
+    )
+    np.testing.assert_array_equal(
+        _accessed_bytes(ir, "%OUT"),
+        _expected_access_bytes(tile, near_window, near_plan.store_width),
+    )
 
 
 @pytest.mark.parametrize(
@@ -984,16 +1081,19 @@ def test_the_lds_bank_model_refuses_packed_data() -> None:
     )
 
 
-# ---- GPU (gfx90a) ---------------------------------------------------------------------------------------
+# ---- GPU ----------------------------------------------------------------------------------------------
 
 
-def _run(kernel, signature, buffers: dict, scalars: dict | None = None) -> None:
-    """Compile `kernel` for gfx90a and launch one wave on the host arrays `buffers` (and `scalars`),
-    copying every buffer back."""
+def _run(
+    kernel, arch: str, signature, buffers: dict, scalars: dict | None = None
+) -> None:
+    """Compile `kernel` for `arch`, the current GPU's (the value of the test's GPU fixture), and
+    launch one wave on the host arrays `buffers` (and `scalars`), copying every buffer back.
+    """
     from rocke.helpers.compile import compile_kernel
 
     launch_with_buffers(
-        compile_kernel(kernel, arch="gfx90a"),
+        compile_kernel(kernel, arch=arch),
         signature,
         buffers,
         grid=(1, 1, 1),
@@ -1037,8 +1137,7 @@ def _tf32_round_trip_kernel():
     return b.kernel, signature, (rows, cols)
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
-def test_tf32_payload_round_trips_through_lds() -> None:
+def test_tf32_payload_round_trips_through_lds(gfx90a_gpu: str) -> None:
     # A tf32 tile is loaded from global memory with 4-element runs, stored into an LDS buffer that
     # holds it transposed, read back with runs along the other axis and stored to OUT. tf32 has no
     # arithmetic, so every 32-bit pattern, NaN payloads included, must come back unchanged.
@@ -1046,7 +1145,7 @@ def test_tf32_payload_round_trips_through_lds() -> None:
     rng = np.random.default_rng(0)
     data = rng.integers(0, 2**32, size=(rows, cols), dtype=np.uint64).astype(np.uint32)
     result = np.zeros_like(data)
-    _run(kernel, signature, {"IN": data, "OUT": result})
+    _run(kernel, gfx90a_gpu, signature, {"IN": data, "OUT": result})
     np.testing.assert_array_equal(result, data)
 
 
@@ -1125,20 +1224,18 @@ def _packed_round_trip_kernel(name, dtype, bits):
     return b.kernel, signature, a_desc, words
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
-def test_a_u8_tile_round_trips_through_lds() -> None:
+def test_a_u8_tile_round_trips_through_lds(gfx90a_gpu: str) -> None:
     # Every byte value, the high bit included, must come back unchanged through global memory and
     # LDS: a u8 fragment is a byte vector, never sign-extended.
     kernel, signature = _u8_round_trip_kernel()
     data = (np.arange(64 * 16, dtype=np.uint32) * 37 % 256).astype(np.uint8)
     out = np.zeros_like(data)
-    _run(kernel, signature, {"IN": data, "OUT": out})
+    _run(kernel, gfx90a_gpu, signature, {"IN": data, "OUT": out})
     np.testing.assert_array_equal(out, data)
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
 @pytest.mark.parametrize("name,dtype,bits", _PACKED, ids=[p[0] for p in _PACKED])
-def test_packed_operand_tile_round_trips(name, dtype, bits) -> None:
+def test_packed_operand_tile_round_trips(name, dtype, bits, gfx90a_gpu: str) -> None:
     # An A-operand tile (16 x 128, K contiguous) in gfx950's canonical f8f6f4 layout is loaded from a
     # packed tensor. WORDS receives every lane's registers, which must be the packing of the
     # elements the layout places there. The fragment is stored back to OUT directly, and to OUT_LDS
@@ -1152,6 +1249,7 @@ def test_packed_operand_tile_round_trips(name, dtype, bits) -> None:
     lane_words = np.zeros((_WAVE, words), np.uint32)
     _run(
         kernel,
+        gfx90a_gpu,
         signature,
         {"IN": data, "OUT": result, "OUT_LDS": result_lds, "WORDS": lane_words},
     )
@@ -1172,7 +1270,6 @@ def test_storage_word_kernels_lower_with_each_engine(name, engine) -> None:
     lower_with_engine(kernel, "gfx90a", engine=engine)
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
 @pytest.mark.parametrize(
     "runtime_bound", [False, True], ids=["compile_time", "runtime"]
 )
@@ -1180,7 +1277,7 @@ def test_storage_word_kernels_lower_with_each_engine(name, engine) -> None:
     "name,dtype,bits", _PACKED[:2], ids=[p[0] for p in _PACKED[:2]]
 )
 def test_clipped_packed_window_masks_whole_words(
-    name, dtype, bits, runtime_bound
+    name, dtype, bits, runtime_bound, mfma_gpu: str
 ) -> None:
     # The tensor's rows end at K = 64, a compile-time length or a kernel argument stated to be
     # on a word group, inside a row stride of 128. A load through it reads zero words past its end
@@ -1221,6 +1318,7 @@ def test_clipped_packed_window_masks_whole_words(
     result = np.full_like(data, 0xFF)
     _run(
         b.kernel,
+        mfma_gpu,
         signature,
         {"IN": data, "OUT_FULL": result_full, "OUT": result},
         {"KB": bound} if runtime_bound else None,
@@ -1320,11 +1418,12 @@ _TRANSFORMED = [
 ]
 
 
-@pytest.mark.usefixtures("gfx90a_gpu")
 @pytest.mark.parametrize(
     "name,dtype,carrier", _TRANSFORMED, ids=[t[0] for t in _TRANSFORMED]
 )
-def test_transform_fragment_round_trips_on_the_gpu(name, dtype, carrier) -> None:
+def test_transform_fragment_round_trips_on_the_gpu(
+    name, dtype, carrier, gfx90a_gpu: str
+) -> None:
     # The tile is loaded in `_REORDER_TILE`'s layout, transformed to `_RUNS_SWAPPED` (registers
     # 8-15 and 16-23 trade places) and stored in that layout: OUT equals IN only if every storage
     # register moved with its elements. A u8 tile is loaded as i8 and reinterpreted.
@@ -1366,5 +1465,5 @@ def test_transform_fragment_round_trips_on_the_gpu(name, dtype, carrier) -> None
     else:
         data = _packed_bytes(rng.integers(0, 16, size=count), 4)
     result = np.zeros_like(data)
-    _run(b.kernel, signature, {"IN": data, "OUT": result})
+    _run(b.kernel, gfx90a_gpu, signature, {"IN": data, "OUT": result})
     np.testing.assert_array_equal(result, data)
