@@ -8,8 +8,9 @@
 key and would overflow the i32 band arithmetic; use {hint}, got {value}"``, the
 hint saying how that bound spells "no bound", and a bound where -1 means
 unbounded that is below -1 with ``"{name} must be >= -1 (-1 = unbounded), got
-{value}"``. The tests spell the expected text through these functions rather
-than restating it, so each form is written once on the test side.
+{value}"``. The Python tests spell the expected text through these functions
+rather than restating it, so each form is written once on the Python test side
+(the C test programs under ``platform/tests/instances`` still spell their own).
 """
 
 from __future__ import annotations
