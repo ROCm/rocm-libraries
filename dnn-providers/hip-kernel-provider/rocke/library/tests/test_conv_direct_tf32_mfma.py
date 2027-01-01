@@ -854,6 +854,10 @@ _DGRAD_CASES = (
 class TestDirectTf32Gpu(unittest.TestCase):
     """Every variant, fp32 and tf32, on gfx942 / gfx950 against a float64 reference."""
 
+    # Every variant here and every case in test_mfma_dgrad, in both dtypes: rough
+    # gfx942 CI seconds, so the CI shards and their workers share them
+    # (rocke.tests.ctest_shard).
+    @pytest.mark.rocke_shard_cost(9)
     def test_forward(self):
         for name, (build, _valid, make, _m) in _FWD.items():
             if name in _COALESCED_ONLY:
@@ -864,6 +868,7 @@ class TestDirectTf32Gpu(unittest.TestCase):
                     print(f"  {name:12s} {dt}  rel_err={err:.2e}", flush=True)
                     self.assertLess(err, _tolerance(dt, _GPU_ARCH))
 
+    @pytest.mark.rocke_shard_cost(9)
     def test_mfma_dgrad(self):
         for label, kw, knobs, fold, rtc in _DGRAD_CASES:
             for dt in _F32_DTYPES:

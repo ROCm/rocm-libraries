@@ -44,6 +44,7 @@ from rocke.tests.import_closure import script_import_closure
 from rocke.tests.lanes import SOURCE_TREE, skip_until_reason
 from rocke.tests.platform_build import configure_platform
 from rocke.tests.source_modules import load_module_from_path
+from rocke.tests.source_tree import source_files
 
 HOOK_ID = "rocke-emitter-pair-parity"
 NATIVE_HOOK_ID = "rocke-native-unit-tests"
@@ -183,6 +184,19 @@ def test_the_hook_takes_every_file_the_configure_reads(hook, configured_tree):
     assert not missing, _missing(missing, "these files the configure reads")
 
 
+def _include_dir_files(targets) -> set[Path]:
+    """The source files in the targets' include directories in the monorepo: what git
+    tracks or would track there, so a build or test run's ignored leftovers (bytecode
+    caches, scratch output) are not taken for headers the programs compile."""
+    return {
+        include_dir / path
+        for target in targets
+        for include_dir in target.include_dirs
+        if include_dir.is_relative_to(MONOREPO)
+        for path in source_files(include_dir)
+    }
+
+
 def test_the_hook_takes_every_file_the_emitter_programs_compile(
     hook, hook_command, configured_tree
 ):
@@ -191,14 +205,7 @@ def test_the_hook_takes_every_file_the_emitter_programs_compile(
     model = read_codemodel(build_root, config)
     targets = [model.targets[name] for name in model.linked_targets(emitter_targets)]
     sources = {source for target in targets for source in target.sources}
-    headers = {
-        path
-        for target in targets
-        for include_dir in target.include_dirs
-        if include_dir.is_relative_to(MONOREPO)
-        for path in include_dir.rglob("*")
-        if path.is_file()
-    }
+    headers = _include_dir_files(targets)
     assert sources and headers
     missing = _not_taken(hook, sources | headers)
     assert not missing, _missing(missing, "these files the emitter programs compile")
@@ -268,14 +275,7 @@ def test_the_native_hook_takes_every_file_the_programs_compile(
     model = read_codemodel(build_root, config)
     targets = list(model.targets.values())
     sources = {source for target in targets for source in target.sources}
-    headers = {
-        path
-        for target in targets
-        for include_dir in target.include_dirs
-        if include_dir.is_relative_to(MONOREPO)
-        for path in include_dir.rglob("*")
-        if path.is_file()
-    }
+    headers = _include_dir_files(targets)
     assert sources and headers
     missing = _not_taken(native_hook, sources | headers)
     assert not missing, _missing(

@@ -323,8 +323,8 @@ def make_writer_and_tileinfos(kernel, fp4=False):
     from tensilelite.Common.RegisterPool import allocTmpGpr
 
     ri = rocIsa.getInstance()
-    import shutil
-    asmpath = shutil.which('amdclang++') or '/usr/bin/amdclang++'
+    from toolchain_test_helpers import cxx_compiler
+    asmpath = cxx_compiler()
     # Pick ISA + wavesize from the kernel — rocisa is a process-wide singleton,
     # so re-init each call to override any prior state from other tests.
     isa = tuple(kernel.get("ISA", (9, 5, 0)))
@@ -3301,6 +3301,26 @@ class TestNormalizePartitionSizes:
         # num_full=3, remainder=2, mid=1 → [4,2,4,4]
         assert self.norm(4, 14, 'N') == [4, 2, 4, 4]
 
+    def test_align_moves_odd_boundary_onto_load_width(self):
+        """align = tile strips per global read: no boundary may fall inside a load."""
+        # unaligned request: same partition count, leading partitions rounded down, rest last
+        assert self.norm(7, 13, 'M', align=2) == [6, 7]
+        assert self.norm(3, 5, 'M', align=2) == [2, 3]
+        assert self.norm(5, 9, 'M', align=2) == [4, 5]
+        # already aligned requests are unchanged
+        assert self.norm(8, 15, 'M', align=2) == [8, 7]
+        assert self.norm(6, 11, 'M', align=2) == [6, 5]
+        assert self.norm(2, 3, 'M', align=2) == [2, 1]
+        assert self.norm(6, 14, 'M', align=2) == [6, 2, 6]
+        # an odd remainder may not sit in the middle
+        assert self.norm(4, 13, 'M', align=2) == [4, 4, 4, 1]
+        # nothing smaller than one load: stay unpartitioned
+        assert self.norm(1, 13, 'M', align=2) == [13]
+
+    def test_align_default_is_unchanged(self):
+        assert self.norm(7, 13, 'M') == [7, 6]
+        assert self.norm(4, 13, 'M') == [4, 1, 4, 4]
+
     def test_remainder_placed_last(self):
         # Multi-DU path: short partition must come LAST.
         # num_full=2, remainder=4 → [s, s, rem]
@@ -5592,10 +5612,10 @@ class TestMxfp8BodyPasses:
             _registerSpan(sgpr("LocalWriteBaseAddrB")))
 
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -6503,10 +6523,10 @@ class TestC1ScaleShadowReads:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -6648,10 +6668,10 @@ class TestSpillC0ScaleRefreshesSwap:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        ri.init((9, 5, 0), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+        ri.init((9, 5, 0), cxx_compiler())
         ri.setKernel((9, 5, 0), 64)
 
     @staticmethod
@@ -6726,10 +6746,10 @@ class TestHalfDisjointCell:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7132,10 +7152,10 @@ class TestHalfDisjointHalf:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7482,10 +7502,10 @@ class TestKeepValuBehindLeader:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7623,10 +7643,10 @@ class TestIssueSaluFirst:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7721,10 +7741,10 @@ class TestReadInOpeningBarrierGap:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7803,10 +7823,10 @@ class TestHalfDisjointClumping:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 

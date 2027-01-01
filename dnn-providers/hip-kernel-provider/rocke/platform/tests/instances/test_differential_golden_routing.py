@@ -23,6 +23,7 @@ skip in a platform-only tree. Importing run_diff creates its /tmp working dir.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -84,6 +85,191 @@ class TestGoldenRouting(unittest.TestCase):
                     blessed |= set(store.section(run_diff.LL, flavor))
                 with self.subTest(family=name, file=str(path)):
                     self.assertNotIn(name, blessed)
+
+
+class TestFamiliesThatBuildNoKernel(unittest.TestCase):
+    """A family that builds no kernel prints the same text at every LLVM flavor,
+    so a golden run emits it at its first flavor only and holds that output to
+    every flavor's golden (run_diff.NO_KERNEL_FAMILIES, emission_flavors)."""
+
+    FLAVORS = ("llvm20", "llvm22", "llvm23", "llvm24")
+
+    def test_the_committed_golden_of_each_is_the_same_at_every_flavor(self):
+        """What makes one emission enough: a difference between flavors would
+        show here, in the goldens the full record wrote."""
+        fams = dict(run_diff.find_families(python_only=True))
+        for name in run_diff.NO_KERNEL_FAMILIES:
+            if name not in fams:
+                continue  # a platform-only tree has no library families
+            store = run_diff.GoldenStore.load(run_diff.golden_file_for(fams[name]))
+            sections = {
+                flavor: store.section(run_diff.LL, flavor).get(name)
+                for flavor in store.ll
+            }
+            with self.subTest(family=name):
+                self.assertTrue(all(sections.values()), sections.keys())
+                self.assertEqual(
+                    len({json.dumps(s, sort_keys=True) for s in sections.values()}), 1
+                )
+
+    def test_one_is_emitted_once_and_fills_every_flavor(self):
+        emitted = []
+
+        def reference(name, mode, canonical, src_dir, flavor, configs):
+            emitted.append((name, flavor))
+            return {"0": f"{name}@{flavor}"}, None
+
+        families = [("conv_abi", Path("lib")), ("plat", Path("platform"))]
+        with mock.patch.object(run_diff, "python_reference_shas", reference):
+            results = run_diff.python_reference_families(
+                families, list(self.FLAVORS), "ll", False, 2, config_ends={}
+            )
+        self.assertEqual(
+            sorted(emitted),
+            [("conv_abi", "llvm20"), *(("plat", flavor) for flavor in self.FLAVORS)],
+        )
+        for flavor in self.FLAVORS:
+            shas, errors = results[flavor]
+            self.assertEqual(errors, [])
+            self.assertEqual(shas["conv_abi"], {"0": "conv_abi@llvm20"})
+            self.assertEqual(shas["plat"], {"0": f"plat@{flavor}"})
+
+    def test_a_failed_emission_fails_every_flavor(self):
+        def reference(name, mode, canonical, src_dir, flavor, configs):
+            return {}, "emitter crashed"
+
+        with mock.patch.object(run_diff, "python_reference_shas", reference):
+            results = run_diff.python_reference_families(
+                [("conv_abi", Path("lib"))],
+                list(self.FLAVORS),
+                "ll",
+                False,
+                1,
+                config_ends={},
+            )
+        for flavor in self.FLAVORS:
+            self.assertEqual(results[flavor], ({}, [("conv_abi", "emitter crashed")]))
+
+
+class TestConfigChunks(unittest.TestCase):
+    """A golden run splits each family's configs over emitter processes of
+    about run_diff.CONFIGS_PER_PROCESS of its blessed configs each
+    (config_chunks), process k of n running every n-th config from k."""
+
+    SIZE = run_diff.CONFIGS_PER_PROCESS
+    LIMIT = run_diff.config_limit("gemm")
+
+    def test_a_family_is_split_by_its_blessed_configs(self):
+        self.assertEqual(
+            run_diff.config_chunks("gemm", 2 * self.SIZE + 6),
+            [range(0, self.LIMIT, 3), range(1, self.LIMIT, 3), range(2, self.LIMIT, 3)],
+        )
+        self.assertEqual(
+            run_diff.config_chunks("gemm", 2 * self.SIZE),
+            [range(0, self.LIMIT, 2), range(1, self.LIMIT, 2)],
+        )
+
+    def test_a_family_without_blessed_configs_is_one_process(self):
+        self.assertEqual(run_diff.config_chunks("gemm", 0), [range(0, self.LIMIT)])
+
+    def test_the_chunks_cover_every_config_up_to_the_limit_once(self):
+        size = self.SIZE
+        for blessed_end in (
+            1,
+            size - 1,
+            size,
+            size + 1,
+            4 * size,
+            self.LIMIT,
+            self.LIMIT + 100,
+        ):
+            chunks = run_diff.config_chunks("gemm", blessed_end)
+            with self.subTest(blessed_end=blessed_end):
+                self.assertEqual(
+                    sorted(index for chunk in chunks for index in chunk),
+                    list(range(self.LIMIT)),
+                )
+
+
+# An emitter of 75 configs, each printing "config <index>"; each run appends its
+# pid and the config it ran to calls.txt beside it, so a test sees which process
+# ran which config. Config 50 ends its process when the file crash.txt is beside
+# it.
+_CHUNKED_EMITTER = """
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def main():
+    index = int(sys.argv[1])
+    if index >= 75:
+        sys.stderr.write(f"unknown config {index}\\n")
+        return 1
+    with open(HERE / "calls.txt", "a", encoding="ascii") as calls:
+        calls.write(f"{os.getpid()} {index}\\n")
+    if index == 50 and (HERE / "crash.txt").exists():
+        os._exit(124)
+    sys.stdout.write(f"config {index}")
+    return 0
+"""
+
+
+class TestChunkedGoldenRun(unittest.TestCase):
+    """python_reference_families runs a family's config_chunks ranges in their
+    own processes and merges them back into one set of hashes per family."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.parity = Path(tmp.name) / "parity"
+        self.parity.mkdir()
+        (self.parity / "fam_emit.py").write_text(_CHUNKED_EMITTER)
+        golden = Path(tmp.name) / "golden" / "llvm_gfx_all.json"
+        store = run_diff.GoldenStore()
+        # Blessed up to config 69, so two processes; the emitter holds five
+        # configs more.
+        store.record(run_diff.LL, "llvm20", {"fam": {"69": "blessed"}})
+        store.save(golden)
+        patcher = mock.patch.object(run_diff, "GOLDEN_FILE", golden)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_family(self):
+        return run_diff.python_reference_families(
+            [("fam", self.parity)], ["llvm20"], "ll", False, 4
+        )["llvm20"]
+
+    def test_the_chunks_merge_into_every_config_of_the_family(self):
+        shas, errors = self.run_family()
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            shas["fam"],
+            {
+                str(index): hashlib.sha256(f"config {index}".encode()).hexdigest()
+                for index in range(75)
+            },
+        )
+        processes: dict[str, list[int]] = {}
+        for line in (self.parity / "calls.txt").read_text().splitlines():
+            pid, index = line.split()
+            processes.setdefault(pid, []).append(int(index))
+        self.assertEqual(
+            sorted(processes.values()),
+            [list(range(0, 75, 2)), list(range(1, 75, 2))],
+        )
+
+    def test_a_crash_in_one_chunk_fails_the_family(self):
+        (self.parity / "crash.txt").write_text("")
+        _shas, errors = self.run_family()
+        # One error, from the process that runs the even configs.
+        [(family, error)] = errors
+        self.assertEqual(family, "fam")
+        self.assertTrue(error.startswith("Python batch failed: "), error)
+        self.assertEqual(error.splitlines()[-1], "active config 50")
+        self.assertNotIn("active config 49\n", error)
 
 
 class GoldenGateTree(unittest.TestCase):

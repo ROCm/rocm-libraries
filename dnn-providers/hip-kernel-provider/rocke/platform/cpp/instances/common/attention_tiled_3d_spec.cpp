@@ -27,6 +27,10 @@ rocke_unified_attention_3d_tiled_spec_t rocke_unified_attention_3d_tiled_spec_de
     s.use_kv_lds_swizzle = false;
     s.use_wave_page_id_load = false;
     s.emit_lse = false;
+    s.kv_layout = "paged";
+    s.causal_top_left = false;
+    s.right_bound = 0;
+    s.use_additive_bias = false;
     return s;
 }
 

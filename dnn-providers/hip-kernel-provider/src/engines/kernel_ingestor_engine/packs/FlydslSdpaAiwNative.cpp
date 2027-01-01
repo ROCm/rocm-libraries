@@ -430,11 +430,23 @@ bool flydslSdpaAiwKernelMatches(const MatchContext& context,
 
 /// Ranks candidates that survived kernelMatches by their descriptor `priority`: an exact
 /// head_dim above every padded tier, the narrower tier above the wider.
-double flydslSdpaAiwScore(const MatchContext& /*context*/,
+double flydslSdpaAiwScore(const MatchContext& context,
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& kernel)
 {
-    return static_cast<double>(kernel.priority);
+    auto score = static_cast<double>(kernel.priority);
+    const auto* attributes = sdpaNode(context);
+    if(attributes == nullptr)
+    {
+        return score;
+    }
+    const auto* q = findTensor(context, attributes->q_tensor_uid());
+    const auto* k = findTensor(context, attributes->k_tensor_uid());
+    if(q != nullptr && k != nullptr && isPreferredFor(problemFor(*q, *k), kernel))
+    {
+        score += PREFERRED_BONUS;
+    }
+    return score;
 }
 
 // ---------------------------------------------------------------------------

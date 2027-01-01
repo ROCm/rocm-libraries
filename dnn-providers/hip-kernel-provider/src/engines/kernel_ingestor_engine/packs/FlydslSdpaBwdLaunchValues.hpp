@@ -82,6 +82,12 @@ inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DQ_U2_DISPATCH_SYMBOL_V1
     = "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch.v1";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1
     = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v1";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2
+    = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v2";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1
+    = "hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch.v1";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1
+    = "hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch.v1";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_MERGED_DISPATCH_SYMBOL_V1
     = "hipkernel.flydsl_sdpa_bwd_merged.dispatch.v1";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_MERGED_REDUCE_DISPATCH_SYMBOL_V1
@@ -139,6 +145,7 @@ struct FlydslSdpaBwdDkdvLaunchInputs
     int64_t blockThreads = 0;
     int64_t blockKv = 0;
     std::string grid;
+    int32_t numSplits = 1;
 };
 
 /// Everything a split dq launch is computed from, whichever of the `dq`, `dq_reduce` and `dq_u2`
@@ -155,6 +162,7 @@ struct FlydslSdpaBwdDqLaunchInputs
     int64_t blockThreads = 0;
     int64_t blockM = 0;
     std::string grid;
+    int32_t numSplits = 1;
 };
 
 /// Everything a merged launch is computed from, whichever of the `merged` and `merged_reduce`
@@ -174,8 +182,11 @@ struct FlydslSdpaBwdMergedLaunchInputs
 /// The arguments the split handler of @p slot launches, as the launch passes them; with
 /// @p valueHeads, the arguments of the `dkdv_u2` or `dq_u2` handler (V heads that differ from
 /// K's); with @p sinkTwin (prep only), the sink twin's, which the `prep_sink` handler launches.
-const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& flydslSdpaBwdSplitSignature(
-    FlydslSdpaBwdSplitSlot slot, bool valueHeads = false, bool sinkTwin = false);
+const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>&
+    flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot slot,
+                                bool valueHeads = false,
+                                bool sinkTwin = false,
+                                bool splitAxis = false);
 
 /// The arguments the `dsink_reduce` launch of the `prep_sink` handler passes.
 const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& flydslSdpaBwdDsinkReduceSignature();
@@ -217,12 +228,13 @@ inline constexpr std::string_view SEED_UID = "seed.uid";
 inline constexpr std::string_view OFFSET_UID = "offset.uid";
 inline constexpr std::string_view SINK_UID = "sink.uid";
 inline constexpr std::string_view DSINK_UID = "dsink.uid";
+inline constexpr std::string_view SINK_ELEMENT_BYTES = "sink_element_bytes";
+inline constexpr std::string_view NUM_SPLITS = "num_splits";
 inline constexpr std::string_view HEAD_DIM = "head_dim";
 inline constexpr std::string_view BLOCK_THREADS = "block_threads";
 inline constexpr std::string_view BLOCK_KV = "block_kv";
 inline constexpr std::string_view BLOCK_M = "block_m";
 inline constexpr std::string_view GRID = "grid";
-
 /// The binding roles of the pass-by-value scalars (IngestorScalarBindings.hpp).
 inline constexpr std::string_view SCALE_ROLE = "scale";
 inline constexpr std::string_view SEED_ROLE = "seed";
@@ -839,14 +851,17 @@ inline void readBwdSplitDsinkUid(const SavedLaunchInputs& inputs, bwd::SdpaBwdPr
 /// Reads the values of a `dkdv` contract, whose dispatch name is @p contract.
 inline FlydslSdpaBwdDkdvLaunchInputs readBwdDkdvInputs(const SavedLaunchInputs& inputs,
                                                        std::string_view contract,
-                                                       BwdValueHeads valueHeads)
+                                                       BwdValueHeads valueHeads,
+                                                       bool splitQ = false)
 {
     requireLaunchContract(inputs, contract);
-    requireOnlyLaunchValues(
-        inputs,
-        bwdAllowedValueNames(
-            inputs,
-            {bwdv::HEAD_DIM, bwdv::BLOCK_THREADS, bwdv::BLOCK_KV, bwdv::GRID, bwdv::DSINK_UID}));
+    auto names = bwdAllowedValueNames(
+        inputs, {bwdv::HEAD_DIM, bwdv::BLOCK_THREADS, bwdv::BLOCK_KV, bwdv::GRID, bwdv::DSINK_UID});
+    if(splitQ)
+    {
+        names.emplace_back(bwdv::NUM_SPLITS);
+    }
+    requireOnlyLaunchValues(inputs, names);
     const auto common = readBwdCommonInputs(inputs, valueHeads);
     FlydslSdpaBwdDkdvLaunchInputs launch;
     takeBwdCommon(launch, common);
@@ -856,20 +871,57 @@ inline FlydslSdpaBwdDkdvLaunchInputs readBwdDkdvInputs(const SavedLaunchInputs& 
     launch.blockKv = requireBwdTileRows(inputs, bwdv::BLOCK_KV);
     launch.grid = requireBwdGrid(
         inputs, {FLYDSL_SDPA_BWD_GRID_DKDV_HEADS_FIRST, FLYDSL_SDPA_BWD_GRID_DKDV_BLOCKS_FIRST});
+    if(splitQ)
+    {
+        if(launch.problem.elementBytes != 2)
+        {
+            refuseLaunchValue(inputs,
+                              bwdv::ELEMENT_BYTES,
+                              "2 (16-bit data for split_q)",
+                              std::to_string(launch.problem.elementBytes));
+        }
+        if(launch.problem.paddingMask)
+        {
+            refuseLaunchValue(inputs, bwdv::PADDING_MASK, "false (for split_q)", "true");
+        }
+        if(launch.problem.ragged.any())
+        {
+            refuseLaunchValue(inputs, "ragged", "none (for split_q)", "present");
+        }
+        if(launch.problem.dropoutP > 0.0F)
+        {
+            refuseLaunchValue(inputs,
+                              bwdv::DROPOUT_P,
+                              "0 (no dropout for split_q)",
+                              std::to_string(launch.problem.dropoutP));
+        }
+        if(launch.problem.dbiasUid != bwd::NO_UID)
+        {
+            refuseLaunchValue(inputs,
+                              bwdv::DBIAS_UID,
+                              "-1 (no dBias for split_q)",
+                              std::to_string(launch.problem.dbiasUid));
+        }
+        launch.numSplits
+            = static_cast<int32_t>(requireLaunchInt(inputs, bwdv::NUM_SPLITS, 2, BWD_INT32_MAX));
+    }
     return launch;
 }
 
 /// Reads the values of a `dq` contract, whose dispatch name is @p contract.
 inline FlydslSdpaBwdDqLaunchInputs readBwdDqInputs(const SavedLaunchInputs& inputs,
                                                    std::string_view contract,
-                                                   BwdValueHeads valueHeads)
+                                                   BwdValueHeads valueHeads,
+                                                   bool splitKv = false)
 {
     requireLaunchContract(inputs, contract);
-    requireOnlyLaunchValues(
-        inputs,
-        bwdAllowedValueNames(
-            inputs,
-            {bwdv::HEAD_DIM, bwdv::BLOCK_THREADS, bwdv::BLOCK_M, bwdv::GRID, bwdv::DSINK_UID}));
+    auto names = bwdAllowedValueNames(
+        inputs, {bwdv::HEAD_DIM, bwdv::BLOCK_THREADS, bwdv::BLOCK_M, bwdv::GRID, bwdv::DSINK_UID});
+    if(splitKv)
+    {
+        names.emplace_back(bwdv::NUM_SPLITS);
+    }
+    requireOnlyLaunchValues(inputs, names);
     const auto common = readBwdCommonInputs(inputs, valueHeads);
     FlydslSdpaBwdDqLaunchInputs launch;
     takeBwdCommon(launch, common);
@@ -878,6 +930,52 @@ inline FlydslSdpaBwdDqLaunchInputs readBwdDqInputs(const SavedLaunchInputs& inpu
     launch.blockThreads = requireBwdBlockThreads(inputs);
     launch.blockM = requireBwdTileRows(inputs, bwdv::BLOCK_M);
     launch.grid = requireBwdGrid(inputs, {FLYDSL_SDPA_BWD_GRID_DQ});
+    if(splitKv)
+    {
+        if(launch.problem.elementBytes != 2)
+        {
+            refuseLaunchValue(inputs,
+                              bwdv::ELEMENT_BYTES,
+                              "2 (16-bit data for split_kv)",
+                              std::to_string(launch.problem.elementBytes));
+        }
+        if(launch.problem.paddingMask)
+        {
+            refuseLaunchValue(inputs, bwdv::PADDING_MASK, "false (for split_kv)", "true");
+        }
+        if(launch.problem.ragged.any())
+        {
+            refuseLaunchValue(inputs, "ragged", "none (for split_kv)", "present");
+        }
+        if(launch.problem.masked)
+        {
+            refuseLaunchValue(inputs, bwdv::MASKED, "false (for split_kv)", "true");
+        }
+        if(launch.problem.biasUid != bwd::NO_UID)
+        {
+            refuseLaunchValue(inputs,
+                              bwdv::BIAS_UID,
+                              "-1 (no bias for split_kv)",
+                              std::to_string(launch.problem.biasUid));
+        }
+        if(launch.problem.dropoutP > 0.0F)
+        {
+            refuseLaunchValue(inputs,
+                              bwdv::DROPOUT_P,
+                              "0 (no dropout for split_kv)",
+                              std::to_string(launch.problem.dropoutP));
+        }
+        const int64_t maxHeadDim = std::max(launch.problem.headDimQk, launch.problem.headDimV);
+        if(maxHeadDim > 16)
+        {
+            refuseLaunchValue(inputs,
+                              launch.problem.headDimQk > 16 ? bwdv::HEAD_DIM_QK : bwdv::HEAD_DIM_V,
+                              "<= 16 (for split_kv)",
+                              std::to_string(maxHeadDim));
+        }
+        launch.numSplits
+            = static_cast<int32_t>(requireLaunchInt(inputs, bwdv::NUM_SPLITS, 2, BWD_INT32_MAX));
+    }
     return launch;
 }
 
@@ -892,9 +990,12 @@ inline MetadataValues bwdPrepValues(const FlydslSdpaBwdPrepLaunchInputs& launch)
 }
 
 /// Reads the values of a prep contract, whose dispatch name is @p contract; with @p sinkTwin
-/// the contract also holds the sink and dSink uids, which a launch needs set.
-inline FlydslSdpaBwdPrepLaunchInputs
-    readBwdPrepInputs(const SavedLaunchInputs& inputs, std::string_view contract, bool sinkTwin)
+/// the contract also holds the sink and dSink uids, which a launch needs set. With
+/// @p hasSinkElementBytes (v2) it also holds `sink_element_bytes` (2 or 4, >= element_bytes).
+inline FlydslSdpaBwdPrepLaunchInputs readBwdPrepInputs(const SavedLaunchInputs& inputs,
+                                                       std::string_view contract,
+                                                       bool sinkTwin,
+                                                       bool hasSinkElementBytes = false)
 {
     requireLaunchContract(inputs, contract);
     auto names = bwdAllowedValueNames(inputs, {bwdv::HEAD_DIM, bwdv::GRID});
@@ -902,6 +1003,10 @@ inline FlydslSdpaBwdPrepLaunchInputs
     {
         names.emplace_back(bwdv::SINK_UID);
         names.emplace_back(bwdv::DSINK_UID);
+        if(hasSinkElementBytes)
+        {
+            names.emplace_back(bwdv::SINK_ELEMENT_BYTES);
+        }
     }
     requireOnlyLaunchValues(inputs, names);
     const auto common = readBwdCommonInputs(inputs, BwdValueHeads::ANY);
@@ -920,6 +1025,30 @@ inline FlydslSdpaBwdPrepLaunchInputs
             {
                 refuseLaunchValue(inputs, name, "a tensor uid", "unset");
             }
+        }
+        if(hasSinkElementBytes)
+        {
+            const int64_t sinkBytes = requireLaunchInt(inputs, bwdv::SINK_ELEMENT_BYTES);
+            if(sinkBytes != 2 && sinkBytes != 4)
+            {
+                refuseLaunchValue(
+                    inputs, bwdv::SINK_ELEMENT_BYTES, "2 or 4", std::to_string(sinkBytes));
+            }
+            if(launch.problem.elementBytes == 4 && sinkBytes != 4)
+            {
+                refuseLaunchValue(inputs,
+                                  bwdv::SINK_ELEMENT_BYTES,
+                                  "4 (for FLOAT data)",
+                                  std::to_string(sinkBytes));
+            }
+            if(sinkBytes == 4)
+            {
+                launch.problem.sinkDtype = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+            }
+        }
+        else if(launch.problem.elementBytes == 4)
+        {
+            launch.problem.sinkDtype = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
         }
     }
     return launch;
@@ -993,6 +1122,28 @@ inline FlydslSdpaBwdPrepLaunchInputs readFlydslSdpaBwdPrepSinkLaunchInputs(
         inputs, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1, true);
 }
 
+/// The values of `hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v2`: v1 plus
+/// `sink_element_bytes` (2 or 4) for mixed-precision FLOAT sink beside 16-bit Q/K/V.
+inline hipdnn_plugin_sdk::ingestor::MetadataValues
+    flydslSdpaBwdPrepSinkV2LaunchValues(const FlydslSdpaBwdPrepLaunchInputs& launch)
+{
+    auto values = flydslSdpaBwdPrepSinkLaunchValues(launch);
+    const int64_t sinkBytes
+        = launch.problem.sinkDtype == hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT
+              ? int64_t{4}
+              : static_cast<int64_t>(launch.problem.elementBytes);
+    values[std::string(flydsl_sdpa_bwd_value::SINK_ELEMENT_BYTES)] = sinkBytes;
+    return values;
+}
+
+/// Reads the values of `...prep_sink.dispatch.v2`.
+inline FlydslSdpaBwdPrepLaunchInputs readFlydslSdpaBwdPrepSinkV2LaunchInputs(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
+{
+    return detail::readBwdPrepInputs(
+        inputs, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2, true, true);
+}
+
 /// The values of the `hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch.v1` contract: the shared
 /// values, plus `dsink.uid` (the dSink tensor's uid, -1 when the graph has none) and the row's
 /// `head_dim`, `block_threads`, `block_kv` and `grid`. The `dkdv_u2` contract has the same values.
@@ -1030,6 +1181,30 @@ inline FlydslSdpaBwdDkdvLaunchInputs readFlydslSdpaBwdDkdvU2LaunchInputs(
     return detail::readBwdDkdvInputs(inputs,
                                      FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_V1,
                                      detail::BwdValueHeads::DIFFERENT_FROM_KV);
+}
+
+/// The values of `hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch.v1`: the values of
+/// `dkdv`, plus `num_splits` (>= 2) chosen for deterministic Q-axis splitting.
+inline hipdnn_plugin_sdk::ingestor::MetadataValues
+    flydslSdpaBwdDkdvSplitQLaunchValues(const FlydslSdpaBwdDkdvLaunchInputs& launch)
+{
+    if(launch.numSplits < 2)
+    {
+        detail::refuseBwdWrite("dkdv_split_q launch needs num_splits >= 2");
+    }
+    auto values = flydslSdpaBwdDkdvLaunchValues(launch);
+    values[std::string(flydsl_sdpa_bwd_value::NUM_SPLITS)] = static_cast<int64_t>(launch.numSplits);
+    return values;
+}
+
+/// Reads the values of `...dkdv_split_q.dispatch.v1`.
+inline FlydslSdpaBwdDkdvLaunchInputs readFlydslSdpaBwdDkdvSplitQLaunchInputs(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
+{
+    return detail::readBwdDkdvInputs(inputs,
+                                     FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1,
+                                     detail::BwdValueHeads::EQUAL_TO_KV,
+                                     true);
 }
 
 /// The values of the `hipkernel.flydsl_sdpa_bwd_split.dq.dispatch.v1` contract: the shared
@@ -1078,6 +1253,30 @@ inline FlydslSdpaBwdDqLaunchInputs
     return detail::readBwdDqInputs(inputs,
                                    FLYDSL_SDPA_BWD_SPLIT_DQ_U2_DISPATCH_SYMBOL_V1,
                                    detail::BwdValueHeads::DIFFERENT_FROM_KV);
+}
+
+/// The values of `hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch.v1`: the values of `dq`,
+/// plus `num_splits` (>= 2) chosen for deterministic KV-axis splitting.
+inline hipdnn_plugin_sdk::ingestor::MetadataValues
+    flydslSdpaBwdDqSplitKvLaunchValues(const FlydslSdpaBwdDqLaunchInputs& launch)
+{
+    if(launch.numSplits < 2)
+    {
+        detail::refuseBwdWrite("dq_split_kv launch needs num_splits >= 2");
+    }
+    auto values = flydslSdpaBwdDqLaunchValues(launch);
+    values[std::string(flydsl_sdpa_bwd_value::NUM_SPLITS)] = static_cast<int64_t>(launch.numSplits);
+    return values;
+}
+
+/// Reads the values of `...dq_split_kv.dispatch.v1`.
+inline FlydslSdpaBwdDqLaunchInputs readFlydslSdpaBwdDqSplitKvLaunchInputs(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
+{
+    return detail::readBwdDqInputs(inputs,
+                                   FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1,
+                                   detail::BwdValueHeads::EQUAL_TO_KV,
+                                   true);
 }
 
 /// The values of the `hipkernel.flydsl_sdpa_bwd_merged.dispatch.v1` contract: the shared

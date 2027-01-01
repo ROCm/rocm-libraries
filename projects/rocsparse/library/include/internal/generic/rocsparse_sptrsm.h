@@ -62,7 +62,9 @@ extern "C" {
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval rocsparse_status_invalid_value the \p sptrsm_stage value is invalid.
+*  \retval rocsparse_status_invalid_size \p A is not square, or the shapes of \f$op(X)\f$ and \p Y do not match it or each other.
+*  \retval rocsparse_status_invalid_value \p sptrsm_stage is invalid, or the operation on \p X
+*          is unset or invalid in \p sptrsm_descr.
 *  \retval rocsparse_status_invalid_pointer \p A, \p X, \p Y, \p sptrsm_descr, or \p buffer_size_in_bytes pointer is invalid.
 */
 ROCSPARSE_EXPORT
@@ -171,6 +173,9 @@ rocsparse_status rocsparse_sptrsm_buffer_size(rocsparse_handle            handle
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval      rocsparse_status_invalid_size \p A is not square, or the shapes of \f$op(X)\f$ and \p Y do not match it or each other.
+*  \retval      rocsparse_status_invalid_value \p sptrsm_stage is invalid, or the operation on \p X
+*               is unset or invalid in \p sptrsm_descr.
 *  \retval      rocsparse_status_invalid_pointer \p A, X, \p Y, \p sptrsm_descr, or
 *               \p buffer_size pointer is invalid.
 *  \retval      rocsparse_status_not_implemented the configuration of the descriptor \p sptrsm_descr is currently not supported.

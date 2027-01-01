@@ -81,11 +81,13 @@ ORIGAMI_EXPORT size_t select_grid_size(const problem_t& problem,
  * Decision rule fit to measured SK5 on(SK4)/off(SK3) sweeps on MI350X
  * (gfx950); see origami::streamk_hybrid_defaults_t for the thresholds.
  * Other architectures always return hybrid_mode_t::static_ until they are
- * tuned in a follow-up PR. Gates, in order: grid size (tiles), then whether
- * a cotenant currently holds any CU away from this kernel, then occupancy,
- * falling back to tiles-per-CU only once occupancy alone isn't decisive.
+ * tuned in a follow-up PR. With cus = the sm_count_target cap, or N_CU when
+ * there is none, dynamic iff tiles > MIN_TILES_FOR_DYNAMIC,
+ * 0 < occupancy <= MAX_OCCUPANCY_FOR_DYNAMIC and tiles / cus >
+ * MIN_TILES_PER_CU_FOR_DYNAMIC. Without a cap the answer is static unless
+ * problem.contention_unknown is set.
  *
- * @param problem            Problem description (M, N, K, batch).
+ * @param problem            Problem description (M, N, K, batch, contention_unknown).
  * @param hardware           Hardware characteristics (@see origami::hardware_t).
  * @param config             Kernel configuration (provides MT shape and occupancy).
  * @param sm_count_target    Caller's effective CU budget (0 = use all

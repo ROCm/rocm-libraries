@@ -60,6 +60,7 @@ BenchmarkProblems:
         - GlobalSplitUAlgorithm: ["MultipleBuffer"]
         - CompactLoopStore: [true]
         - ActivationFuncCall: [true]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:

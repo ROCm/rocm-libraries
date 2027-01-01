@@ -7,9 +7,11 @@
 set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/alpha_mode_logging_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/adaptive_sm_count_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/algo_fields_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/allclose_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arch_name_cache_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arguments_init_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/attribute_size_query_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bench_options_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bench_verify_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/benchmark_reporting_gtest.cpp
@@ -17,6 +19,7 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/client_process_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/client_reporting_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_logging_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/fast_accum_variant_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/grouped_predicate_problem_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/matmul_desc_attribute_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mx_integer_exact_gtest.cpp
@@ -36,6 +39,8 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/solution_index_case_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/yaml_conversion_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/solution_uid_log_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/uid_mapping_arch_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/solution_uid_parse_gtest.cpp
 )
 
 # hipblaslt-test is created in clients/CMakeLists.txt before add_subdirectory(tests),

@@ -80,6 +80,7 @@ TEST_F(TestTensorDescriptor, FinalizeWithRequiredAttributes)
     setRequiredAttributes();
     ASSERT_NO_THROW(getDescriptor()->finalize());
     ASSERT_TRUE(getDescriptor()->isFinalized());
+    EXPECT_EQ(getDescriptor()->getData().ragged_offset_multiplier, 1);
 }
 
 TEST_F(TestTensorDescriptor, FinalizeFailsWithoutDimensions)
@@ -1499,6 +1500,27 @@ TEST_F(TestTensorDescriptor, SetGetByteAlignment)
     EXPECT_EQ(alignment, 16);
 }
 
+class TestTensorDescriptorInvalidRaggedMultiplier : public TestTensorDescriptor,
+                                                    public ::testing::WithParamInterface<int64_t>
+{
+};
+
+TEST_P(TestTensorDescriptorInvalidRaggedMultiplier, FinalizeRejectsInvalidMultiplier)
+{
+    const auto desc = getDescriptor();
+    setRequiredAttributes();
+    const auto multiplier = GetParam();
+    desc->setAttribute(
+        HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER, HIPDNN_TYPE_INT64, 1, &multiplier);
+
+    ASSERT_THROW_HIPDNN_STATUS(desc->finalize(), HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_FALSE(desc->isFinalized());
+}
+
+INSTANTIATE_TEST_SUITE_P(WithoutRaggedOffset,
+                         TestTensorDescriptorInvalidRaggedMultiplier,
+                         ::testing::Values(int64_t{0}, int64_t{-1}, int64_t{2}));
+
 TEST_F(TestTensorDescriptor, SetGetRaggedOffsetDesc)
 {
     const auto desc = getDescriptor();
@@ -1554,9 +1576,9 @@ TEST_F(TestTensorDescriptor, SetRaggedOffsetDescStored)
     const auto desc = getDescriptor();
 
     const int64_t uid = 7;
-    const std::vector<int64_t> dims = {8, 1};
-    const std::vector<int64_t> strides = {1, 1};
-    const hipdnnDataType_t dataType = HIPDNN_DATA_FP8_E4M3;
+    const std::vector<int64_t> dims = {2, 1, 1, 1};
+    const std::vector<int64_t> strides = {1, 1, 1, 1};
+    const hipdnnDataType_t dataType = HIPDNN_DATA_INT64;
 
     const auto offsetTensor = test_utilities::createFinalizedTensor(uid, dims, strides, dataType);
     auto rawOffset = offsetTensor.get();
@@ -1575,6 +1597,9 @@ TEST_F(TestTensorDescriptor, SetRaggedOffsetDescStored)
     ASSERT_FALSE(desc->getRaggedOffsetDesc()->getData().ragged_offset_tensor_uid.has_value());
 
     setRequiredAttributes();
+    const int64_t multiplier = 2;
+    desc->setAttribute(
+        HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER, HIPDNN_TYPE_INT64, 1, &multiplier);
     desc->finalize();
 
     ScopedDescriptor retrievedDesc;
@@ -1592,4 +1617,5 @@ TEST_F(TestTensorDescriptor, SetRaggedOffsetDescStored)
 
     EXPECT_EQ(elementCount, 1);
     EXPECT_EQ(desc->getRaggedOffsetDesc()->getData(), retrievedTensorDesc->getData());
+    EXPECT_EQ(desc->getData().ragged_offset_multiplier, multiplier);
 }

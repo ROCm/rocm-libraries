@@ -3,6 +3,7 @@
 
 #include "RMSnormFwdKernel.hpp"
 #include "../PlanUtils.hpp"
+#include "../VectorAccess.hpp"
 #include "RMSnormCommon.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "core/Utils.hpp"
@@ -100,6 +101,13 @@ std::vector<KernelLaunchShape>
     return {{"RMSnormFwd", outerSize * stride, localSize}};
 }
 
+RMSnormConfig defaultRMSnormFwdConfig(const RMSnormFwdParams& params)
+{
+    const ProblemDescription problem(params.x(), params.scale(), Direction::FORWARD);
+    return {defaultFwdLocalSize(
+        problem.innerSize(), problem.stride(), dataTypeBytes(params.x()->data_type()))};
+}
+
 bool isRMSnormFwdConfigApplicable(const RMSnormFwdParams& params, const RMSnormConfig& config)
 {
     if(!isLocalSizeSupported(config.localSize))
@@ -166,6 +174,8 @@ RMSnormKernelBuild buildRMSnormFwdKernel(const RMSnormFwdParams& params,
     KernelCompileOptions options(params.x(), gcnArchName);
     options.add("HIP_PLUGIN_RMSNORM_INNER_SIZE", innerSize);
     options.add("HIP_PLUGIN_RMSNORM_STRIDE", stride);
+    options.add("HIP_PLUGIN_RMSNORM_VEC_SIZE",
+                rowVectorSize(innerSize, stride, dataTypeBytes(inputDataType)));
     options.add("HIP_PLUGIN_RMSNORM_INPUT_TYPE", inputTypeString);
     options.add("HIP_PLUGIN_RMSNORM_OUTPUT_TYPE", outputTypeString);
     options.add("HIP_PLUGIN_RMSNORM_SCALE_TYPE", scaleTypeString);

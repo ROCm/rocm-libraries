@@ -12,7 +12,6 @@ modeled as a correctly rounded float32 reciprocal.
 """
 
 import random
-import shutil
 import struct
 
 import pytest
@@ -20,6 +19,7 @@ import pytest
 from rocisa import rocIsa
 from rocisa.container import ContinuousRegister
 from rocisa.functions import scalarUInt32DivideAndRemainder
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -108,9 +108,13 @@ def _cases():
 
 @pytest.fixture(scope="module", autouse=True)
 def _gfx942():
-    ri = rocIsa.getInstance()
-    ri.init((9, 4, 2), shutil.which("amdclang++") or "/usr/bin/amdclang++")
-    ri.setKernel((9, 4, 2), 64)
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        ri = rocIsa.getInstance()
+        ri.init((9, 4, 2), cxx_compiler())
+        ri.setKernel((9, 4, 2), 64)
+        yield
 
 
 # (qReg, dReg, divReg, rReg): distinct registers, and the StreamK form where

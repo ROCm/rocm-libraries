@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 
@@ -25,15 +26,31 @@ struct GirWaitKinds {
     std::map<std::pair<const BasicBlock*, CounterKind>, std::set<GirHazardKind>> tails;
 };
 
+/// Span walks remembered between wait solves. A walk asks only about the waits decided in the
+/// blocks it enters, so its result stands until one of those changes. One object serves one
+/// function and one frame analysis, and only while the IR is unchanged.
+class GirFrameWaitCache {
+   public:
+    struct Impl;
+
+    GirFrameWaitCache();
+    ~GirFrameWaitCache();
+
+    std::unique_ptr<Impl> impl;
+};
+
 /// Compute a finite-frame wait plan directly on `(ST basic block, GIR frame)` states.
 /// `covers` must be the same predicate the caller emits with: a wait planned for a block that is
 /// never written is not merely wasted, it demands a barrier nothing was asked to place.
+/// \p coverage, when given, must be the fence coverage under exactly \p alsoFences; \p cache
+/// carries span walks to later solves over the same function.
 WaitInsertionPlan buildGirFrameWaitPlan(
     Function& function, const GirFrameAnalysis::Result& frames,
     const GirFrameHazardAnalysis::Result& hazards,
     const std::function<bool(const BasicBlock&)>& covers,
     const std::function<bool(const StinkyInstruction&)>& alsoFences = {},
-    GirWaitKinds* kinds = nullptr);
+    GirWaitKinds* kinds = nullptr, const GirPlanFenceCoverage* coverage = nullptr,
+    GirFrameWaitCache* cache = nullptr);
 
 /// Remove existing dscnt-only waits that cannot tighten the counter once `plan` is applied. The
 /// plan is still virtual: this reconciles generic DS waits with GIR waits before the latter are

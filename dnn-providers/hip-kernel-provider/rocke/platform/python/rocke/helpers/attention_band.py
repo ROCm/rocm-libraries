@@ -16,8 +16,7 @@ epilogue hook (per-row validity), and to derive a per-tile K-loop range.
   shared by the attention spec validators and dispatch (C twins
   ``rocke_is_band_bound_below_i32_far`` / ``rocke_is_sliding_window_below_i32_far``).
 * ``is_left_or_right_bound_in_range`` -- the same check for a bound where -1
-  means unbounded, with its lower side: ``[-1, I32_FAR)``. Python only, since
-  no C++ validator reads such a bound.
+  means unbounded, with its lower side: ``[-1, I32_FAR)``.
 
 None of them emits IR.
 
@@ -35,6 +34,9 @@ fill value of the body mask is finite, so a fully masked row can still
 accumulate a positive sum).  Runtime bounds must stay below 2**30; callers
 normalise "unbounded" to -1.  The constructor emits constants, so construct the
 emitter once, inside the shell only.
+
+C++ twin: ``helper_rocke.helpers.attention_band.h``; the parity pair
+``library/tests/parity/attention_bwd_band_emit`` holds the two byte-identical.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "e451fc609ea06ea50c165876d45f775617d0ee635cb5caceddd26304260277bc",
+  "fingerprint": "1d6fa922a0b07b6a0b8b7597619d63d133789a33ae6a77274545a5af96aeb3aa",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -117,34 +117,34 @@
       "cases": {
         "conv_winograd_fwd/gfx1250/f4_bf16_prescale_k2": {
           "arch": "gfx1250",
-          "bytes": 235360,
+          "bytes": 235350,
           "family": "conv_winograd_fwd",
           "kernel_name": "conv_winograd_fwd_input_N2H20W24C64_K96Y3X3_f4_bf16_opfp16_v8_b256_ps",
-          "sha256": "2e670a0bd29e15ed42588614f56c1f5fb7dc3bc9079e2f962851240aa2d7df33",
+          "sha256": "79ab133fc6d5da72e49b2f5f6ec5e88d5eecfac1f4ee2b99dc36a5c01ea70dae",
           "status": "ok"
         },
         "conv_winograd_fwd/gfx1250/f4_k2": {
           "arch": "gfx1250",
-          "bytes": 188895,
+          "bytes": 188885,
           "family": "conv_winograd_fwd",
           "kernel_name": "conv_winograd_fwd_input_N2H20W24C64_K96Y3X3_f4_fp16_v8_b256",
-          "sha256": "4866071da38181f33fcae62dfa5baf0738b70e4dfc47802aa00f85a07cc3e912",
+          "sha256": "4b85f69f7138b233b199855f3b3dbc50f320d865f075bf4a3b2e763a1ed157ab",
           "status": "ok"
         },
         "conv_winograd_fwd/gfx1250/f4_merged_k2_k1": {
           "arch": "gfx1250",
-          "bytes": 225406,
+          "bytes": 225396,
           "family": "conv_winograd_fwd",
           "kernel_name": "conv_winograd_fwd_merged_k2_k1_N2H20W24C64_K96Y3X3_f4_fp16_v8_b256",
-          "sha256": "6ddedbb47e3c38436e69aee831f29877d04d0740d21cc0ba8fc3338a615e0739",
+          "sha256": "8a6550a0fe0bebc1075c6a16e0bacdaa2f77888af0791a3eaf40986834804dd0",
           "status": "ok"
         },
         "conv_winograd_fwd/gfx1250/f6x4_k4": {
           "arch": "gfx1250",
-          "bytes": 236825,
+          "bytes": 236815,
           "family": "conv_winograd_fwd",
           "kernel_name": "conv_winograd_fwd_output_N2H20W24C64_K96Y3X3_f6x4_fp16_v8_b256",
-          "sha256": "34539ec14cd4dc0f03214e97e795a1b522cd0f0775c27e61cf5b4947755fd38a",
+          "sha256": "c435763aac1743aa03bfa3b5fbbd387e5cf4f6992dd5e0287a46e712e03ab79d",
           "status": "ok"
         }
       },

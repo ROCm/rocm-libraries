@@ -136,6 +136,12 @@ set(UNIT_ASM_TEST_FILES
     unit/asm/StinkySignatureTest.cpp
     unit/asm/HWModelTest.cpp
     unit/asm/SchedulingKnobHeuristicsTest.cpp
+    unit/asm/VRegConstraintsTest.cpp
+    unit/asm/VRegConflictsTest.cpp
+    unit/asm/VRegPlacementTest.cpp
+    unit/asm/VRegStrategyTest.cpp
+    unit/asm/VRegVerifierTest.cpp
+    unit/asm/VRegPlacementPassTest.cpp
 )
 
 # High-Level IR Tests
@@ -175,12 +181,18 @@ set(UNIT_COMMON_TEST_FILES
     unit/ir/SymbolicRegNameTest.cpp
 )
 
+# Hardware Encoding Verdict Tests (shared by rocisa + logical-IR lowering)
+set(UNIT_HARDWARE_TEST_FILES
+    unit/hardware/MFMAEncodingTest.cpp
+)
+
 # Combine all unit tests
 set(UNIT_TEST_FILES
     ${UNIT_CORE_TEST_FILES}
     ${UNIT_ASM_TEST_FILES}
     ${UNIT_LOGICAL_TEST_FILES}
     ${UNIT_COMMON_TEST_FILES}
+    ${UNIT_HARDWARE_TEST_FILES}
 )
 list(TRANSFORM UNIT_TEST_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 
@@ -482,6 +494,14 @@ if("Gfx1250v0" IN_LIST STINKYTOFU_ARCHS_TO_BUILD)
         "${CMAKE_CURRENT_SOURCE_DIR}/filecheck/gfx1250-strict/*.s"
     )
     list(APPEND FILECHECK_TESTS ${FILECHECK_STRICT_TESTS})
+endif()
+# These invoke `--arch gfx1251`, which only resolves when Gfx1251 is built.
+if("Gfx1251" IN_LIST STINKYTOFU_ARCHS_TO_BUILD)
+    file(GLOB FILECHECK_GFX1251_TESTS
+        "${CMAKE_CURRENT_SOURCE_DIR}/filecheck/gfx1251/*.stir"
+        "${CMAKE_CURRENT_SOURCE_DIR}/filecheck/gfx1251/*.s"
+    )
+    list(APPEND FILECHECK_TESTS ${FILECHECK_GFX1251_TESTS})
 endif()
 foreach(test_file ${FILECHECK_TESTS})
     get_filename_component(test_name ${test_file} NAME_WE)

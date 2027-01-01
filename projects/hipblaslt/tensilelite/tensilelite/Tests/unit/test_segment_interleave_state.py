@@ -6,8 +6,7 @@ def test_state_keys_present_after_eval():
     from test_segment_interleave import _vw8_state
     s = _vw8_state()
     res = evaluate(s)
-    # Production stores only the offsets in state; the applied bool resolves into
-    # LDSSegmentInterleave (0/1), so emit sites gate on that (== 1) rather than a separate key.
+    # Emit sites use the resolved mode (0, 1 or 2) and the stored offsets.
     s["LDSSegInterleaveOffsets"] = res["offsets"]
     assert res["applicable"] is True
     assert s["LDSSegInterleaveOffsets"]["ldsBaseB"] == 33024
@@ -21,19 +20,19 @@ def _resolve_lsi(state):
     (resolved_LDSSegmentInterleave, rejected)."""
     from tensilelite.SolutionStructs.segment_interleave import evaluate
     _lsiRequested = state.get("LDSSegmentInterleave", -1)
+    enabled = 2 if _lsiRequested == 2 else 1
     _lsiOneLdsBufAtEval = state.get("1LDSBuffer", 0)
     res = evaluate(state)
     _lsiBufWillResolve = _lsiOneLdsBufAtEval == -1 and res["reason"] == "needs 1LDSBuffer==0"
     if not _lsiBufWillResolve:
-        # 1 = applied (split or bcontig alike), 0 = not.
-        return (1 if res["applicable"] else 0, _lsiRequested == 1 and not res["applicable"])
+        return (enabled if res["applicable"] else 0, _lsiRequested in (1, 2) and not res["applicable"])
     # Deferred: 1LDSBuffer resolves to 0 (the case that suppressed the reject); LDSSegmentInterleave
     # is kept at _lsiRequested (not forced to 0) so the re-eval oracle does not short-circuit on mode==0.
     s2 = dict(state); s2["1LDSBuffer"] = 0
     res2 = evaluate(s2)
     if res2["applicable"] and not res2["aligned"]:
-        return 1, False                       # tight/bcontig are pure reorders -> size-safe to apply post-hoc
-    return 0, (_lsiRequested == 1)            # aligned (LDS unreserved) or genuinely inapplicable -> reject if forced
+        return enabled, False                 # tight/bcontig are pure reorders -> size-safe to apply post-hoc
+    return 0, (_lsiRequested in (1, 2))            # aligned (LDS unreserved) or genuinely inapplicable -> reject if forced
 
 
 def test_deferred_1ldsbuffer_auto_applies_tight():

@@ -9,7 +9,8 @@ each LF through a text-mode stdout as CRLF, so a native emitter that skipped
 Python twin there and nowhere else (rocke_coalesced_loader_async_refusals once
 failed that way). Linux cannot show the difference by running an emitter, so
 this reads each emitter's source: it includes the header and its main calls the
-helper as its first statement, before anything can be written. A CMake target
+helper as its first statement, before anything can be written (an emitter that
+reuses another's main by including it is checked through that one). A CMake target
 that compiles an emitter (an ``*_emit.c`` source, or a source that includes one)
 from outside the header's directory names that directory,
 ``ROCKE_PARITY_STDIO_DIR``, in its include directories, or its build cannot find
@@ -35,6 +36,25 @@ INCLUDE_LINE = f'#include "{run_diff.PARITY_STDIO_HEADER.name}"'
 MAIN_OPENS_WITH_STDIO_SETUP = re.compile(
     r"^int main\([^)]*\)\s*\{\s*rocke_parity_stdio_binary\(\);", re.MULTILINE
 )
+_DEFINES_MAIN = re.compile(r"^int main\(", re.MULTILINE)
+_INCLUDED_EMITTER = re.compile(
+    r'^[ \t]*#[ \t]*include[ \t]+"([^"]*_emit\.c)"', re.MULTILINE
+)
+
+
+def _main_source(source: Path) -> Path:
+    """The emitter whose main ``source`` runs: itself, or, for an emitter that
+    defines no main and includes one other emitter (to reuse its main with
+    another config table), that emitter's."""
+    text = source.read_text(encoding="utf-8")
+    if _DEFINES_MAIN.search(text):
+        return source
+    included = _INCLUDED_EMITTER.findall(text)
+    assert len(included) == 1, (
+        f"{source.name} defines no main and includes {included}, expected one "
+        "emitter whose main it runs"
+    )
+    return _main_source(source.parent / included[0])
 
 
 def _native_emitters() -> list[Path]:
@@ -74,10 +94,13 @@ def test_main_sets_binary_stdio_before_printing(source: Path):
         f"{source.name} does not include {run_diff.PARITY_STDIO_HEADER.name}; add "
         f"{INCLUDE_LINE} beside its rocke/ includes"
     )
-    assert MAIN_OPENS_WITH_STDIO_SETUP.search(text), (
-        f"{source.name}'s main does not call rocke_parity_stdio_binary() first; "
-        "make it main's first statement, so Windows prints the engine's LF line "
-        "ends unchanged"
+    main_source = _main_source(source)
+    assert MAIN_OPENS_WITH_STDIO_SETUP.search(
+        main_source.read_text(encoding="utf-8")
+    ), (
+        f"{source.name}'s main (in {main_source.name}) does not call "
+        "rocke_parity_stdio_binary() first; make it main's first statement, so "
+        "Windows prints the engine's LF line ends unchanged"
     )
 
 

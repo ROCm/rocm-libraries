@@ -653,6 +653,59 @@ int test_a_store_whose_value_lanes_differ_from_n_is_refused()
     return 0;
 }
 
+/* A vector width outside the element's legal set is refused with
+ * ROCKE_ERR_VALUE and the legal widths, in the Python engine's text
+ * (core/ir.py smem_store_vN / smem_load_vN), and adds no op. */
+int test_a_vector_width_outside_the_legal_set_names_the_legal_widths()
+{
+    const struct
+    {
+        const rocke_type_t* (*element)(void);
+        int n;
+        const char* message;
+    } stores[] = {
+        {rocke_f32,
+         16,
+         "unsupported vector width for smem_store_vN of f32: 16 (allowed: (2, 4, 8))"},
+        {rocke_f64, 4, "unsupported vector width for smem_store_vN of f64: 4 (allowed: (2,))"},
+    };
+    for(const auto& test_case : stores)
+    {
+        rocke_ir_builder_t b;
+        CHECK(rocke_ir_builder_init(&b, "lds_store_width") == ROCKE_OK);
+        const rocke_type_t* element = test_case.element();
+        rocke_value_t* in = rocke_b_param(&b, "in", rocke_ptr_type(&b, element, "global"), NULL);
+        rocke_value_t* zero = rocke_b_const_i32(&b, 0);
+        const int shape[] = {16};
+        rocke_value_t* buffer = rocke_b_smem_alloc(&b, element, shape, 1, "buffer");
+        rocke_value_t* value
+            = rocke_b_vector_splat(&b, rocke_b_global_load(&b, in, zero, element, 4), test_case.n);
+        CHECK(rocke_ir_builder_ok(&b));
+        rocke_value_t* const at_zero[] = {zero};
+        const bool refused = builder_refuses(
+            &b,
+            [&] { rocke_b_smem_store_vN(&b, buffer, at_zero, 1, value, test_case.n); },
+            ROCKE_ERR_VALUE,
+            test_case.message);
+        rocke_ir_builder_free(&b);
+        CHECK(refused);
+    }
+    rocke_ir_builder_t b;
+    CHECK(rocke_ir_builder_init(&b, "lds_load_width") == ROCKE_OK);
+    rocke_value_t* zero = rocke_b_const_i32(&b, 0);
+    const int shape[] = {16};
+    rocke_value_t* buffer = rocke_b_smem_alloc(&b, rocke_f32(), shape, 1, "buffer");
+    rocke_value_t* const at_zero[] = {zero};
+    const bool refused = builder_refuses(
+        &b,
+        [&] { rocke_b_smem_load_vN(&b, buffer, at_zero, 1, rocke_f32(), 6); },
+        ROCKE_ERR_VALUE,
+        "unsupported vector width 6 for smem_load_vN of f32 (allowed: (1, 2, 3, 4, 8))");
+    rocke_ir_builder_free(&b);
+    CHECK(refused);
+    return 0;
+}
+
 /* n = 1 takes a one-lane vector as it takes a scalar: one element. The
  * verifier accepts it, the LLVM lowering stores it as <1 x float>, and the HIP
  * lowering stores its lane 0, since C++ converts no vector to its element
@@ -1021,6 +1074,7 @@ int main()
        || test_a_padded_tile_bounds_the_vector_claim_by_its_row_starts()
        || test_a_padded_tile_bounds_the_f32_epilogue_claims_by_its_row_starts()
        || test_a_store_whose_value_lanes_differ_from_n_is_refused()
+       || test_a_vector_width_outside_the_legal_set_names_the_legal_widths()
        || test_a_one_lane_vector_is_a_one_element_store()
        || test_a_serialized_store_whose_value_lanes_differ_from_vec_is_refused()
        || test_an_f32_epilogue_store_whose_value_lanes_differ_from_n_is_refused()

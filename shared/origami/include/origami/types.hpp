@@ -602,6 +602,12 @@ struct operand_traffic_t {
   double b_tile_bytes = 0.0;
   double a_iter_bytes = 0.0;
   double b_iter_bytes = 0.0;
+  /// MX block-scale bytes a WG reads per K-iteration (0 without block scales). On gfx1250 TDM
+  /// kernels (MXLoadInst=TDM, the default when TDMInst != 0) the scales are tensor-DMA rows that
+  /// multicast with their operand, so these are that payload (one byte per scale) and the memory
+  /// model adds them on top of the operand traffic. Buffer-load kernels move the same bytes.
+  double a_scale_iter_bytes = 0.0;
+  double b_scale_iter_bytes = 0.0;
   double k_iters      = 1.0;
   double a_cl_share   = 1.0;
   double b_cl_share   = 1.0;
@@ -795,6 +801,11 @@ struct problem_t {
   /// grid launch, timesteps, occupancy, and the ranked config.
   std::size_t num_cus = 0;
 
+  /// True when num_cus gives no CU budget yet other work may share the device.
+  /// The StreamK hybrid heuristic then judges the full CU count instead of
+  /// assuming an idle device (@see origami::streamk::select_hybrid_mode).
+  bool contention_unknown = false;
+
   /// Number of query heads (for attention workloads).
   std::size_t q_heads = 32;
 
@@ -811,7 +822,14 @@ struct problem_t {
   /// Compute type.
   data_type_t mi_dtype = data_type_t::None;
 
-  /// MX block size.
+  /// MX block scaling: the number of operand elements covered by one scale, per operand.
+  /// 0 means the operand carries no block scales. For a 1x32 layout (32 elements of K per
+  /// scale) this is 32; for a 2D scaling tile of F free-dimension rows by K elements of K it is
+  /// F * K. Origami charges one byte per scale (E8M0, E4M3 and E5M3 scales are all 8 bits).
+  /// TensileLite callers derive it from ContractionProblemGemm::mxBlockA() * mxBlockFreeA()
+  /// (see setOrigamiMXBlockSizes in Tensile/UtilsOrigami.hpp), rocroller from
+  /// blockRowSize * blockColSize. It is a property of the problem: the MXBlockA/B problem
+  /// predicates keep only solutions whose scale layout matches it.
   std::size_t a_mx_block_size = 0;
   std::size_t b_mx_block_size = 0;
 

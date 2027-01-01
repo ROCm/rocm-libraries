@@ -100,10 +100,11 @@ from __future__ import annotations
 import math
 import numbers
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from functools import partial
 from typing import Dict, Iterator, Literal, Optional, Tuple, get_args
 
+from kernels.common._family_lowering import lower_spec_family
 from rocke.helpers.activations import LN2, LOG2E, SOFTPLUS_THRESHOLD
 from rocke.core.ir import (
     F32,
@@ -158,6 +159,8 @@ __all__ = [
     "register_demand",
     "register_budget",
     "register_error",
+    "gdn_decode_spec_to_dict",
+    "lower_gdn_decode",
 ]
 
 DType = Literal["f16", "bf16"]
@@ -173,6 +176,10 @@ GDN_DTYPES = get_args(DType)
 # stores.
 StateDType = Literal["f16", "bf16", "f32"]
 STATE_DTYPES = get_args(StateDType)
+# The C++ twin's spec holds C ints, so its bridge refuses an integer field
+# outside this range; the Python validator refuses it with the same text.
+_INT32_MIN = -(2**31)
+_INT32_MAX = 2**31 - 1
 
 
 def fuse_conv_heads_error(num_k_heads: int, num_v_heads: int) -> str | None:
@@ -378,8 +385,10 @@ def auto_late_row_inputs(spec: "GdnDecodeSpec") -> bool:
     state exceeds the VGPR budget. ``conv_once`` reads ``v`` from LDS, which
     leaves only the state and the norm inputs to hoist; at ``DK = DV = 128``
     with ``WTK`` 4 or 8 and no ``waves_per_eu`` floor hoisting them spills no
-    more than the late order (test_gdn_decode_fused.py pins it), so those
-    tiles load first. Every other single-wave ``fuse_conv`` tile keeps the
+    more than the late order, beyond the per-compiler-build allowances that
+    rocke.tests.pending_lanes measures for some LLVM 24 builds at ``WTK`` 4
+    with an f32 state (test_gdn_decode_fused.py pins it), so those tiles load
+    first. Every other single-wave ``fuse_conv`` tile keeps the
     late order: at the other ``WTK``, at ``DK = DV = 256``, under a
     ``waves_per_eu`` floor and at the other head dims no test shows hoisting
     spill-free. That set (``DK == DV == 128``, ``WTK`` 4 or 8, no
@@ -898,8 +907,27 @@ class GdnDecodeSpec:
         if self.gate_kind != "gdn":
             parts += (self.gate_kind,)
             if self.fuse_gate:
-                if self.lower_bound != -5.0:
-                    parts += (f"lb{self.lower_bound:g}",)
+                # A str or bool must not be coerced into a name (``"-5"`` would
+                # share the default kernel's cache key): refuse it with the
+                # validator's text, as the engine's spec reader does.
+                if isinstance(self.lower_bound, bool) or not isinstance(
+                    self.lower_bound, numbers.Real
+                ):
+                    raise ValueError(
+                        f"lower_bound must be a real number, got {self.lower_bound!r}"
+                    )
+                lb = float(self.lower_bound)
+                if lb != -5.0:
+                    # ``:g`` keeps six significant digits, so two bounds that
+                    # differ beyond them would share a name -- the cache key --
+                    # yet emit different gate constants. Keep ``:g`` whenever
+                    # it round-trips (every name recorded so far); otherwise
+                    # spell all 17 digits. The C++ twin applies the same rule
+                    # with ``%.6g`` / ``%.17g``.
+                    token = f"{lb:g}"
+                    if float(token) != lb:
+                        token = f"{lb:.17g}"
+                    parts += (f"lb{token}",)
             else:
                 parts += ("nofg",)
         if self.wave_size != 64:
@@ -948,7 +976,8 @@ class GdnDecodeSpec:
 
 
 def _field_type_error(spec: GdnDecodeSpec) -> Optional[str]:
-    """The first flag, integer or real field of the wrong type, or None.
+    """The first flag, integer or real field of the wrong type, or an integer
+    outside the C spec's 32-bit int range, or None.
 
     Every other rule branches on these fields' truth or arithmetic, so a
     wrong type would be coerced into a DIFFERENT valid spec
@@ -986,6 +1015,10 @@ def _field_type_error(spec: GdnDecodeSpec) -> Optional[str]:
         _value = getattr(spec, _field)
         if isinstance(_value, bool) or not isinstance(_value, numbers.Integral):
             return f"{_field} must be an integer, got {_value!r}"
+        # The C++ engine's spec holds C ints; its bridge refuses anything wider
+        # with this text, so the Python engine must too (not a later range rule).
+        if not _INT32_MIN <= _value <= _INT32_MAX:
+            return f"{_field} out of 32-bit int range, got {_value!r}"
     if isinstance(spec.lower_bound, bool) or not isinstance(
         spec.lower_bound, numbers.Real
     ):
@@ -1097,15 +1130,13 @@ def _spec_error(spec: GdnDecodeSpec, arch: str) -> str | None:
         why = fuse_conv_heads_error(spec.num_k_heads, spec.num_v_heads)
         if why is not None:
             return why
-    if (
-        spec.gate_kind == "kda"
-        and spec.fuse_gate
-        and (not math.isfinite(spec.lower_bound) or spec.lower_bound >= 0.0)
-    ):
-        return (
-            "lower_bound must be finite negative for the fused KDA gate, "
-            f"got {spec.lower_bound}"
-        )
+    if spec.gate_kind == "kda" and spec.fuse_gate:
+        lb = float(spec.lower_bound)
+        if not math.isfinite(lb) or lb >= 0.0:
+            return (
+                "lower_bound must be finite negative for the fused KDA gate, "
+                f"got {lb}"
+            )
     for _field, _value in (
         ("num_k_heads", spec.num_k_heads),
         ("num_v_heads", spec.num_v_heads),
@@ -2522,3 +2553,31 @@ def gdn_decode_signature(spec: GdnDecodeSpec):
     if spec.fuse_out_norm:
         sig = sig.scalar("og_stride", "i32").scalar("norm_eps", "f32")
     return sig.build()
+
+
+def gdn_decode_spec_to_dict(spec: GdnDecodeSpec) -> dict:
+    """Marshal a :class:`GdnDecodeSpec` to the dict shape ``rocke_library_engine`` expects.
+
+    One key per dataclass field, so a field added to the spec reaches the
+    engine, which requires every key and refuses one it does not know.
+    """
+    return {f.name: getattr(spec, f.name) for f in fields(spec)}
+
+
+def lower_gdn_decode(
+    spec: GdnDecodeSpec,
+    *,
+    arch: str = "gfx950",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`GdnDecodeSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    return lower_spec_family(
+        spec,
+        family="gfx950_gdn_decode",
+        builder=build_gdn_decode,
+        spec_to_dict=gdn_decode_spec_to_dict,
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+    )

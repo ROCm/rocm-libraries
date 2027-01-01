@@ -10,8 +10,7 @@
 
 using namespace hipdnn_plugin_sdk;
 
-// NOLINTNEXTLINE
-thread_local char PluginLastErrorManager::s_lastError[HIPDNN_PLUGIN_ERROR_STRING_MAX_LENGTH] = "";
+// PluginLastErrorManager::s_lastError is defined by EnginePluginImpl.inl via TestEnginePluginImpl.cpp.
 
 TEST(TestPluginLastErrorManager, SetAndGetLastErrorString)
 {

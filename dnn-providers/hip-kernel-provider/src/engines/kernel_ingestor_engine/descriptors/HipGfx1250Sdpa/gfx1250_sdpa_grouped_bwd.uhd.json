@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "956343f4-c1ce-5f72-888d-78ee799fd1ae",
+  "name": "gfx1250 sdpa grouped bwd selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.gfx1250_sdpa_grouped_bwd.score"
+  }
+}

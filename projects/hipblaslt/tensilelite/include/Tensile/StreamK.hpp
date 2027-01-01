@@ -256,13 +256,15 @@ namespace TensileLite
                 size_t itersPerTile = 1;
                 size_t kGranularity = 1;
 
-                // Launch limits. maxGrid: workgroups the dynamic grid policy may launch
-                // (CUs x occupancy). staticGrid: the grid static StreamK selects for
+                // Launch limits. residentGrid: workgroups resident at once, see
+                // residentGrid(). staticGrid: the grid static StreamK selects for
                 // this problem with tree reduction, after the fallbacks that keep its
                 // tiles whole. parallelGrid: the grid it selects with parallel
                 // reduction, 0 unless parallel is allowed and selected. flagSlots:
-                // flag-region entries left after the per-XCD queue counters.
-                size_t maxGrid          = 0;
+                // flag-region entries left after the per-XCD queue counters, which
+                // also bound the grid of launches that split tiles; 0 leaves it
+                // unbounded.
+                size_t residentGrid     = 0;
                 size_t staticGrid       = 0;
                 size_t parallelGrid     = 0;
                 size_t flagSlots        = 0;
@@ -305,7 +307,8 @@ namespace TensileLite
              * parallel packing does, if that is at least two and the partials fit
              * the workspace (the flags are not used). The debug overrides replace this
              * rule, within the same limits (parallel only when they split every
-             * tile).
+             * tile). The grid is the work items, within residentGrid and, when
+             * tiles are split, flagSlots.
              */
             TENSILELITEHOST_EXPORT static KernelArguments computeSplit(SplitInputs const& in);
 
@@ -330,13 +333,9 @@ namespace TensileLite
                                                                           size_t kGranularity,
                                                                           size_t part);
 
-            // Workgroups per CU the dynamic grid launches at most.
-            // TODO Verify this limit is best
-            static constexpr size_t MaxOccupancy = 3;
-
-            // Workgroups the dynamic grid launches at most: up to MaxOccupancy per
-            // CU, within TENSILE_STREAMK_MAX_CUS.
-            TENSILELITEHOST_EXPORT static size_t maxGrid(AMDGPU const& gpu, int cuOccupancy);
+            // Workgroups resident at once: CUs x the kernel's occupancy, within
+            // TENSILE_STREAMK_MAX_CUS. The dynamic grid launches at most this many.
+            TENSILELITEHOST_EXPORT static size_t residentGrid(AMDGPU const& gpu, int cuOccupancy);
 
             /**
              * Computes every kernel argument of a dynamic launch: the work
@@ -669,6 +668,27 @@ namespace TensileLite
         static inline size_t paddedItersPerTile(size_t itersPerTile, size_t kGranularity)
         {
             return origami::streamk::padded_iters_per_tile(itersPerTile, kGranularity);
+        }
+
+        // Length of each of the `parts` parts a tile padded to whole K units of
+        // `g` iterations is dealt into, before the leftover units.
+        static inline size_t evenSplitBase(size_t padded, size_t g, size_t parts)
+        {
+            return g * (padded / g / parts);
+        }
+
+        // Iterations [start, end) of part `part` of such a tile: `base` iterations
+        // each (evenSplitBase(), or a longer length that leaves no leftover), and
+        // the units left over go one each to the first parts.
+        static inline Static::IterRange
+            evenSplitRange(size_t padded, size_t g, size_t parts, size_t base, size_t part)
+        {
+            const size_t      covered    = parts * base;
+            const size_t      extraUnits = padded > covered ? (padded - covered) / g : 0;
+            Static::IterRange r;
+            r.start = part * base + g * std::min(part, extraUnits);
+            r.end   = r.start + base + (part < extraUnits ? g : size_t{0});
+            return r;
         }
 
         /**

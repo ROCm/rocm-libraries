@@ -329,6 +329,8 @@ namespace TensileLite
                     .batch       = batch,
                     // CU budget hint; 0 = use all CUs.
                     .num_cus     = static_cast<size_t>(problem.getParams().smCountTarget()),
+                    // Ranks with the StreamK sub-path the launch will take.
+                    .contention_unknown = problem.getParams().cuContentionUnknown(),
                     .a_transpose = problem.transA() ? origami::transpose_t::T : origami::transpose_t::N,
                     .b_transpose = problem.transB() ? origami::transpose_t::T : origami::transpose_t::N,
                     .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
@@ -336,11 +338,12 @@ namespace TensileLite
                     .c_dtype     = datatypeToAnalyticalDatatype(problem.c().dataType()),
                     .d_dtype     = datatypeToAnalyticalDatatype(problem.d().dataType()),
                     .mi_dtype    = miDataType,
-                    .a_mx_block_size = 0, // MX Data types come from rocroller
-                    .b_mx_block_size = 0, // MX Data types come from rocroller
                     .uniform_summation_order
                     = problem.getParams().uniformSummationOrder() != 0,
                 };
+                // MX block scales are part of the problem (set by setMXScaleA/B before the
+                // library lookup), so the ranking sees the scale traffic.
+                setOrigamiMXBlockSizes(origami_problem, problem);
 
                 origami::rank_options_t rank_options;
 #if ORIGAMI_ENABLE_NN

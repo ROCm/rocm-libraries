@@ -321,11 +321,14 @@ void rocke_b_smem_store_vN(rocke_ir_builder_t* b,
         }
         if(!rocke_n_in(n, allowed, acount))
         {
+            char allowed_text[64];
+            rocke_i_int_tuple_repr(allowed, acount, allowed_text, sizeof allowed_text);
             rocke_i_set_err(b,
                             ROCKE_ERR_VALUE,
-                            "unsupported vector width for smem_store_vN of %s: %d",
+                            "unsupported vector width for smem_store_vN of %s: %d (allowed: %s)",
                             elem_name,
-                            n);
+                            n,
+                            allowed_text);
             return;
         }
     }
@@ -434,8 +437,15 @@ rocke_value_t* rocke_b_smem_load_vN(rocke_ir_builder_t* b,
         }
         if(!rocke_n_in(n, allowed, acount))
         {
+            char allowed_text[64];
+            rocke_i_int_tuple_repr(allowed, acount, allowed_text, sizeof allowed_text);
             return (rocke_value_t*)rocke_i_set_err(
-                b, ROCKE_ERR_VALUE, "unsupported vector width %d for smem_load_vN of %s", n, dn);
+                b,
+                ROCKE_ERR_VALUE,
+                "unsupported vector width %d for smem_load_vN of %s (allowed: %s)",
+                n,
+                dn,
+                allowed_text);
         }
     }
     if(num_indices <= 0)

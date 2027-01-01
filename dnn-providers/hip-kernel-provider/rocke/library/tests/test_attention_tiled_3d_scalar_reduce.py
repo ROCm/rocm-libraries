@@ -1084,7 +1084,7 @@ def test_direct_builder_refuses_use_scalar_reduce_on_gfx942():
 
 
 def test_tiled_reduce_preflight_refuses_use_scalar_reduce_on_gfx942():
-    from kernels.common.attention_split_kv_reduce import tiled_reduce_unsupported_reason
+    from kernels.common.attention_split_kv_reduce import supports_split_kv_reduce
     from kernels.gfx942.attention_tiled_3d import (
         UnifiedAttentionReduceTiledSpec as Gfx942ReduceSpec,
         supports_tiled_reduce_spec as supports_gfx942_reduce_spec,
@@ -1100,21 +1100,25 @@ def test_tiled_reduce_preflight_refuses_use_scalar_reduce_on_gfx942():
         dtype="bf16",
         num_segments=16,
     )
-    assert tiled_reduce_unsupported_reason(ordinary_gfx942, arch="gfx942") is None
+    assert supports_split_kv_reduce(ordinary_gfx942, arch="gfx942") == (
+        True,
+        "supported",
+    )
     assert supports_gfx942_reduce_spec(ordinary_gfx942, arch="gfx942") == (
         True,
         "supported",
     )
 
     off_spec = _reduce_spec(use_scalar_reduce=False)
-    assert tiled_reduce_unsupported_reason(off_spec, arch="gfx942") is None
+    assert supports_split_kv_reduce(off_spec, arch="gfx942") == (True, "supported")
     assert supports_gfx950_reduce_spec(off_spec, arch="gfx942") == (True, "supported")
 
     on_spec = _reduce_spec(use_scalar_reduce=True)
-    assert tiled_reduce_unsupported_reason(on_spec, arch="gfx950") is None
+    assert supports_split_kv_reduce(on_spec, arch="gfx950") == (True, "supported")
     assert supports_gfx950_reduce_spec(on_spec, arch="gfx950") == (True, "supported")
 
-    reason = tiled_reduce_unsupported_reason(on_spec, arch="gfx942")
+    shared_ok, reason = supports_split_kv_reduce(on_spec, arch="gfx942")
+    assert shared_ok is False
     assert reason == "use_scalar_reduce is only supported on gfx950 (got arch='gfx942')"
     ok, msg = supports_gfx950_reduce_spec(on_spec, arch="gfx942")
     assert ok is False

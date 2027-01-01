@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "id": "3a725b95-c5c0-5534-ac12-9908f6e65705",
+  "name": "gfx1250 sdpa grouped bwd metadata",
+  "fields": [
+    {
+      "name": "module",
+      "type": "string",
+      "default_value": ""
+    },
+    {
+      "name": "tier",
+      "type": "string",
+      "default_value": ""
+    }
+  ]
+}

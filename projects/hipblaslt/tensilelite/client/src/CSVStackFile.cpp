@@ -98,8 +98,9 @@ namespace TensileLite
                 std::string value = "";
 
                 auto it = m_currentRow.find(key);
+                // Raw values: escaping happens once, when a row is written.
                 if(it != m_currentRow.end())
-                    value = escape(it->second);
+                    value = it->second;
                 outMap[key] = value;
             }
         }
@@ -145,7 +146,9 @@ namespace TensileLite
             if(value.find('"') != std::string::npos)
                 return escapeQuote(value);
 
-            bool needQuote = false;
+            // A value holding the configured separator would split into two columns.
+            bool needQuote
+                = !m_separator.empty() && value.find(m_separator) != std::string::npos;
 
             std::string badValues = ",\n\r";
             for(char c : badValues)
