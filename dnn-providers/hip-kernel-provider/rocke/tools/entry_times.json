@@ -190,11 +190,11 @@
       "Linux x64 installed CI-mode run (WSL2, no pybind, shared librocke.so), all four standard shards with pytest --durations=0 --durations-min=0, 2026-12-22": [
         "rocke_library_gfx942_dense_builder_pytest"
       ],
-      "Linux x64 local run of the installed rocke_tiling_pytest entry of 47e0fb2104d on a shared host with no GPU, 2027-01-01: the four standard shards, with pytest --durations=0 --durations-min=0": [
-        "rocke_tiling_pytest"
-      ],
       "Linux gfx942 local run of the installed rocke_tiling_gpu_pytest entry of 3005c424b14 on a cluster node, 2027-01-01: the four standard shards, with pytest --durations=0 --durations-min=0": [
         "rocke_tiling_gpu_pytest"
+      ],
+      "Linux x64 local run of the installed rocke_tiling_pytest entry on a shared host with no GPU, 2027-01-01: the four standard shards, with pytest --durations=0 --durations-min=0": [
+        "rocke_tiling_pytest"
       ]
     },
     "seconds": {
@@ -341,7 +341,7 @@
       "rocke_tiled_attention_entry_guards": 0.0,
       "rocke_tiling_backend_width_pytest": 2.17,
       "rocke_tiling_gpu_pytest": 15.44,
-      "rocke_tiling_pytest": 23.67,
+      "rocke_tiling_pytest": 22.27,
       "rocke_unified_attention_scalar_lower_to_llvm": 0.01,
       "rocke_unrolled_for_nested_regions": 0.02,
       "rocke_unsigned_int_ops": 0.01,
@@ -989,8 +989,8 @@
         "tensor_transforms/test_bound_check.py::test_gpu_the_single_compare_and_the_fold_agree_on_every_value": 6.2
       },
       "rocke_tiling_pytest": {
-        "tensor_transforms/test_accesses.py::test_the_range_marker_is_stated_only_by_its_checked_callers[package]": 1.43,
-        "tensor_transforms/test_ranges.py::test_minimum_maximum_intersect_are_sound_on_random_runtime_pairs": 6.28
+        "tensor_transforms/test_accesses.py::test_the_range_marker_is_stated_only_by_its_checked_callers[package]": 1.31,
+        "tensor_transforms/test_ranges.py::test_minimum_maximum_intersect_are_sound_on_random_runtime_pairs": 5.88
       }
     },
     "test_counts": {
@@ -1043,7 +1043,7 @@
       "rocke_sdpa_reference_unit_pytest": 129,
       "rocke_tiling_backend_width_pytest": 5,
       "rocke_tiling_gpu_pytest": 125,
-      "rocke_tiling_pytest": 4434
+      "rocke_tiling_pytest": 4436
     },
     "tests_measured": [
       "rocke_contracts_pytest",

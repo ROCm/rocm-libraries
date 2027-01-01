@@ -701,6 +701,26 @@ def test_a_packed_global_load_claims_the_alignment_of_its_start(
     assert _accesses(b.kernel, "gfx942", 1) == [f"load {access}"]
 
 
+@pytest.mark.parametrize(
+    "dtype,run,pointee", [(FP4E2M1, 32, I8), (TF32, 4, TF32)], ids=["fp4", "tf32"]
+)
+def test_a_pointer_without_stated_alignment_claims_one_storage_unit(
+    dtype, run, pointee
+) -> None:
+    # A pointer parameter declared without align= claims the size of one storage unit, a 32-bit
+    # word for packed data and for tf32, however wide the access and however its start lies.
+    td = make_tensor_desc((64, run), (run, 1), dtype)
+    tile = make_tile_desc(
+        shape=[64, run], thread_tile=[1, run], thread_dist=[64, 1], wave_size=_WAVE
+    )
+    b = IRBuilder(f"unstated_align_{dtype.name}")
+    tid = b.thread_id_x()
+    src = b.param("IN", PtrType(pointee, "global"))
+    load_fragment(b, src, make_window(td, (0, 0)), tile, tid)
+    b.ret()
+    assert _accesses(b.kernel, "gfx942", 1) == ["load <4 x i32>, align 4"]
+
+
 def test_a_packed_lds_buffer_must_hold_words() -> None:
     td = make_tensor_desc((16, 128), (128, 1), FP4E2M1)
     with pytest.raises(ValueError) as raised:
