@@ -172,7 +172,8 @@ template <bool kPadSeqLenQ_ /* padding for seqlen_q */,
           bool kPageShorterThanTile_               = false,
           BlockAttentionQuantScaleEnum QScaleEnum_ = BlockAttentionQuantScaleEnum::NO_SCALE,
           BlockAttentionKVCacheMemoryLayoutEnum kKVMemoryLayout_ =
-              BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT>
+              BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT,
+          bool kMergeSeqLenQ_ = false /* merged rows of seqlen_q > 1 */>
 struct TileFmhaFwdSplitKVTraits
 {
     static constexpr bool kPadSeqLenQ       = kPadSeqLenQ_;
@@ -188,6 +189,7 @@ struct TileFmhaFwdSplitKVTraits
     // determine if some split (length) is not divisible by tile size
     static constexpr bool kHasUnevenSplits           = kHasUnevenSplits_;
     static constexpr bool kMergeNumHeadGroupsSeqLenQ = kMergeNumHeadGroupsSeqLenQ_;
+    static constexpr bool kMergeSeqLenQ              = kMergeSeqLenQ_;
     static constexpr index_t kBlockPerCu             = kBlockPerCu_;
     static constexpr bool kHasSink                   = kHasSink_;
     static constexpr bool kPageShorterThanTile       = kPageShorterThanTile_;
