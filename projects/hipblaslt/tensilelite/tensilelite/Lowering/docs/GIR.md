@@ -111,7 +111,7 @@ only when the version changes.
 Block
   phase:       the label
   role:        a scaffold role string, from ScaffoldMap
-  block_role:  BlockRole(kind, index, count)
+  block_role:  BlockRole(kind, index, count, variant)
   body:        [Move | Mma | Mark]
   phis:        [GenPhi]
   term:        Goto | CondGoto | CondChain | Return
@@ -119,10 +119,16 @@ Block
 ```
 
 `BlockRoleKind` values: `PROLOGUE`, `PREFETCH_PEEL`, `PREFETCH_SKIP`,
-`STEADY_COPY`, `DRAIN`, `SHORT`, `JOIN`, `OTHER`.
+`PREFETCH_SKIP_ENTRY`, `STEADY_COPY`, `DRAIN`, `SHORT`, `JOIN`,
+`PERSIST_GUARD`, `TILE_SETUP`, `TILE_CLOSE`, `PAP_COLD_LOAD`, `PAP_GUARD`,
+`PAP_PREFETCH`, `TAIL_LOOP`, `RAP_SECTION`, `RAP_REUSE_GUARD`, `OTHER`.
+
+`variant` distinguishes parallel tile copies that share the same role kinds
+(for example RAP fill `variant=0` vs reuse `variant=1`).
 
 A label is an opaque id. Do not find a block from its label text. Use
-`blocks_for_role(prog, kind)` or `block_for_role(prog, kind, index)`.
+`blocks_for_role(prog, kind, variant=...)` or
+`block_for_role(prog, kind, index, variant=...)`.
 
 The role helpers give the frame facts of a block:
 
@@ -145,7 +151,7 @@ Ref(tile, phase, group, slot, reg_ring,
     unit_index, unit_indexes, issue_axes,
     covers, size_regs, size_bytes)        one use of a tile
 Move(srcs, dsts, op, deps, advance,
-     issue, unit)                         one hop down the memory hierarchy
+     issue, unit, next_tile)              one hop down the memory hierarchy (`next_tile` marks PAP prefetches)
 Mma(srcs, dsts, coord, block, deps)       one compute
 Mark(kind, at)                            a semantic point with no data
 ```
@@ -202,7 +208,10 @@ pattern matches, it uses `LinearPhase`.
 
 | Pattern | Priority | Recognizes | Emits |
 | --- | --- | --- | --- |
-| `NestedPipeline` | 200 | A pipeline whose steady body has an inner pipeline | The outer structure; the inner prologue on the continue edge is the next trip's prefetch |
+| `NestedPipeline` | 450 | A persistent outer PAP pipeline wrapping an inner pipeline | `persist_guard`, `pap_cold_load`, `tile_setup`, inner pipeline, `pap_guard`/`pap_prefetch` in drain, `tile_close` |
+| `RapPipeline` | 450 | A two-level RAP persistent nest (`Loop(resident)` with fill `Let(reuse, 0)` and reuse `Loop(reuse)`) | Faithful fill (`variant=0`) and reuse (`variant=1`) static K-section chains (`RAP_SECTION`), 2-arm `reuse_guard`, and LoopIR-faithful PAP guards |
+| `PersistentPipeline` | 400 | An unpipelined outer persistent `Loop` wrapping an inner pipeline | `persist_guard`, `tile_setup`, inner pipeline, `tile_close` |
+| `TailedPipeline` | 300 | A pipeline followed by a separate tail loop | Inner pipeline handed off to a `TAIL_LOOP` block |
 | `PipelinePhases` | 100 | An outer `Cond`: the then-arm has prologue, steady, and optional drain; the else-arm is the short path | Prologue, one block for each steady copy, drain peels, short blocks |
 | `LinearPhase` | fallback | Any other Program | One block for each `Region`; a symbolic `Loop` becomes a counted back edge |
 
@@ -316,6 +325,10 @@ with CfgEdit(prog) as edit:
 | `set_terminator(label, term)` | Replace a terminator |
 | `retarget(label, old, new)` | Move one successor |
 | `refine_arm(label, target, cases)` | Split one arm into cases |
+| `merge_arms(label, old_targets, new_target, pred)` | Collapse equivalent arms into one target |
+| `branch(label, pred, taken, fall_through)` | Replace a terminator with a `CondGoto` |
+| `place_before(target, new_label, ...)` | Insert a block before an existing target |
+| `bind_block(label, binding)` | Attach a `BlockBinding` to a newly added block |
 | `diamond(label, pred, taken, fall_through, join)` | Add a two-way branch with a join |
 | `commit()` | Apply the edit |
 
@@ -330,11 +343,12 @@ the passes with one `AnalysisManager`, then verifies.
 
 | Order | Pass | Changes | Action |
 | --- | --- | --- | --- |
-| 1 | `ScaffoldShapePass` | CFG | The only CFG-shaping stage. It runs the four sub-passes below. |
-| 1a | `FoldShortPathPass` | CFG, bodies | Merges the `T < M` arm's value order into the prologue and drain, proves the equivalence, then removes the arm |
-| 1b | `EarlyExitPass` | CFG | Adds the `T < M` entries that the scaffold takes |
-| 1c | `SplitPrefetchGuardPass` | CFG | Puts the peeled prefetch that a short trip does not consume in its own block (peel, skip, join) |
-| 1d | `ScaffoldMapPass` | Labels, roles | Maps generic blocks to the TensileLite scaffold sites. It does not change the CFG. |
+| 1 | `ScaffoldShapePass` | CFG | The only CFG-shaping stage. Encodes TensileLite scaffold assumptions to reshape LoopIR-faithful GIR into the scaffold CFG, running the five sub-passes below. |
+| 1a | `RapScaffoldPass` | CFG, bodies | Shapes RAP+PAP onto the TensileLite scaffold: folds equivalent LoopIR PAP guard arms into one `PAP_PREFETCH` block, and inserts the primed-vs-cold `reuse_entry` dispatch (`PersistentPrefetchState == 0 -> reuse_pap_cold_load -> reuse_setup`) with reuse-loaded operands derived from GIR |
+| 1b | `FoldShortPathPass` | CFG, bodies | Merges the `T < M` arm's value order into the prologue and drain, proves the equivalence, then removes the arm |
+| 1c | `EarlyExitPass` | CFG | Adds the `T < M` entries that the scaffold takes |
+| 1d | `SplitPrefetchGuardPass` | CFG | Puts the peeled prefetch that a short trip does not consume in its own block (peel, skip, join) |
+| 1e | `ScaffoldMapPass` | Labels, roles | Maps generic blocks to the TensileLite scaffold sites. It does not change the CFG. |
 | 2 | `HoistCopiesPass(reads=True)` | Bodies | Issues each copy at its earliest hazard-legal slot, and each read where its consumer is in the WMMA stream |
 | 3 | `CollectPendingMarksPass` | `prog.pending` | Runs the region analyses and records their `PendingMark` values |
 | 4 | `PlacementPass` | `prog.pending` | Resolves each `PendingMark` region to one anchor |
@@ -414,6 +428,9 @@ contract from the CFG, `EdgeAttr`, `TripDomains`, and the shared accesses. It
 has no GIR CFG topology in its output.
 
 - It does not make a guard from a block role or a label.
+- Outer tile boundaries (`reset_edges` / `outer_back_edges` in `gir/analyses/cfg.py`),
+  steady-copy guards (`_steady_copy_guard`), and outer PAP guards
+  (`_outer_prefetch_guard`) are derived purely from CFG dominance and action anchors.
 - It refuses a branch arm on a later edge when no trip of that arm can take
   the edge and still reach an exit (`TripDomains.live`).
 - `install_frame_contract(prog, stModule)` installs the contract as a struct.
@@ -439,16 +456,19 @@ emits. It uses the merge that Theta supplies. It does not add a rule.
 
 | KernelWriter call | Emits |
 | --- | --- |
-| `loopModelFirstLoad` | The prologue role's global loads and descriptor steps, at the end of `setupNewTile` |
+| `loopModelFirstLoad` | The prologue/cold-load global loads and descriptor steps, at the end of `setupNewTile` |
+| `loopModelTileSetup` | Post-cold-load descriptor setup pins (`TILE_SETUP`) |
 | `loopModelPrologue` | The rest of the prologue role, then the prefetch guard ladder, after the shadow init |
-| `loopModelSteadyIter` | One steady substep of the steady chain |
+| `loopModelSteadyIter` | One steady substep of the steady chain (or RAP K-section) |
 | `loopModelDrainIter` | One drain substep |
+| `loopModelPapGuard` | Outer PAP prefetch guard anchor (`PAP_GUARD`) |
+| `loopModelPapPrefetch` | Next-tile PAP chunk-0 prefetch (`PAP_PREFETCH`) |
 
 `girEmitStage` emits one block through `GirToRocisa`. `GirToRocisa` places
 already-derived actions. It does not make a schedule. `Lowering/leaves.py`
-turns one `Move` or `Mma` into instructions. `Lowering/lds_geometry.py` gives
-the per-tile LDS addresses. `Lowering/gir_tag.py` defines the `<GIR: ...>`
-assembly comment grammar.
+turns one `Move` or `Mma` into instructions and defines the `<GIR: ...>`
+assembly comment grammar. `Lowering/lds_geometry.py` gives
+the per-tile LDS addresses.
 
 Scaffold labels (for example `LoopEndL`) come from the `Pred` and the scaffold
 map. They do not come from label text.

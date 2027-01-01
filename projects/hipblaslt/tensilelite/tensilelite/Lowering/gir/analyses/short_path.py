@@ -24,6 +24,7 @@ from ..nodes import (
 )
 from ..edge_state import Assign
 from ..analysis import Analysis
+from .trip_domains import trip_symbol
 
 
 FOLD, SPLIT, UNSOUND, NA, VACUOUS = "fold", "split", "unsound", "n/a", "vacuous"
@@ -464,7 +465,8 @@ def _arm_is_unreachable(prog):
     if not isinstance(term, CondGoto):
         return False
     p = term.pred
-    if p.lhs != "T" or p.rhs.var:
+    sym = trip_symbol(prog) or "T"
+    if p.lhs != sym or p.rhs.var:
         return False
     m = p.rhs.const
     # loop entered iff `T > m` (strict) or `T >= m`; the arm takes the complement.

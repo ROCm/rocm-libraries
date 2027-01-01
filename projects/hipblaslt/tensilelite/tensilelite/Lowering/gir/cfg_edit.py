@@ -275,6 +275,34 @@ class CfgEdit:
         self.changed = True
         return taken_block, fall_block
 
+    def merge_arms(self, label, old_targets, new_target, pred):
+        """Fold ``old_targets`` of a ``CondChain`` into a single ``CondGoto(pred, new_target, default)``.
+
+        Every folded arm must carry identical edge semantics from ``label``; one copy is kept for
+        ``(label, new_target)`` and the replaced arm edges are removed.
+        """
+        block = self.prog.blocks[label]
+        if not isinstance(block.term, CondChain):
+            raise RuntimeError(f"{label}: merge_arms requires a CondChain")
+        old_set = set(old_targets)
+        arm_targets = [target for _p, target in block.term.arms]
+        if set(arm_targets) != old_set:
+            raise RuntimeError(
+                f"{label}: merge_arms targets {sorted(old_set)} do not match chain arms {sorted(arm_targets)}"
+            )
+        sems = [self.prog.edge_semantics[(label, t)] for t in arm_targets]
+        if any(
+            s.phase_bind != sems[0].phase_bind or s.carried_axes != sems[0].carried_axes
+            for s in sems[1:]
+        ):
+            raise RuntimeError(f"{label}: cannot merge arms with different edge semantics")
+        shared = sems[0].copy()
+        for t in old_set:
+            self.prog.edge_semantics.pop((label, t))
+        self.prog.edge_semantics[(label, new_target)] = shared
+        block.term = CondGoto(pred, new_target, block.term.default)
+        self.changed = True
+
     def place_before(self, anchor, labels):
         blocks = self.prog.blocks
         moved = {label: blocks.pop(label) for label in labels}

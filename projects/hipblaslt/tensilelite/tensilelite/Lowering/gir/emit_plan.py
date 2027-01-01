@@ -290,7 +290,35 @@ def plan_block(prog, phase):
             for i, action in enumerate(raw)]
 
 
-def _descriptor_absent(prog, unit) -> tuple:
+def _variant_permanently_absent(prog, variant) -> frozenset:
+    """Members of fused copy groups that never load in `variant` (e.g. RAP resident side).
+
+    Under RAP reuse (`variant > 0`), `setupNewTile` (`rapNullResidentTdmDescriptor`) permanently
+    nulls resident descriptors for the whole reuse copy, so `absent` only needs to bracket
+    transiently omitted members.
+    """
+    if int(variant) == 0:
+        return frozenset()
+    loaded = {
+        ref.tile.operand
+        for blk in prog.blocks.values()
+        if int(blk.block_role.variant) == int(variant)
+        and blk.block_role.kind is not BlockRoleKind.PAP_PREFETCH
+        for inst in blk.body
+        if isinstance(inst, Move) and any(s.tile.space == "global" for s in inst.srcs)
+        for ref in inst.dsts
+    }
+    if not loaded:
+        return frozenset()
+    return frozenset(
+        member
+        for group in (prog.meta.get("fused_copy_groups") or ())
+        for member in group
+        if member not in loaded
+    )
+
+
+def _descriptor_absent(prog, unit, permanently_absent=frozenset()) -> tuple:
     """Members of this movement's descriptor group that the movement does not carry.
 
     The group is the one ``fused_copy_groups`` already recorded. Emit does not ask the writer.
@@ -299,14 +327,19 @@ def _descriptor_absent(prog, unit) -> tuple:
         return ()
     for group in prog.meta.get("fused_copy_groups") or ():
         if unit[0] in group:
-            return tuple(member for member in group if member not in unit)
+            return tuple(
+                member for member in group
+                if member not in unit and member not in permanently_absent
+            )
     return ()
 
 
 def _annotate_l3(prog, phase, actions) -> None:
     """State the four facts emit used to re-decide, on the acts that carry them."""
-    steady = prog.blocks[phase].block_role.kind in (
+    blk = prog.blocks[phase]
+    steady = blk.block_role.kind in (
         BlockRoleKind.STEADY_COPY, BlockRoleKind.RAP_SECTION)
+    perm_absent = _variant_permanently_absent(prog, blk.block_role.variant)
     claimed = set()
     for act in actions:
         if act.kind == "gl2_prefetch":
@@ -342,7 +375,9 @@ def _annotate_l3(prog, phase, actions) -> None:
                 at["tensors"] = unit
             seen_gl2 = True
         if act.kind == "tensor_load":
-            at["absent"] = _descriptor_absent(prog, tuple(at.get("unit") or ()))
+            at["absent"] = _descriptor_absent(
+                prog, tuple(at.get("unit") or ()), perm_absent
+            )
 
 
 def plan_program(prog):

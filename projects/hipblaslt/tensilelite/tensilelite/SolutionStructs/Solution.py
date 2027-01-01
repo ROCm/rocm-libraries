@@ -5968,7 +5968,8 @@ class Solution(collections.abc.Mapping):
     # which flooring the product would price at none. The MX TileSpan halving is
     # deliberately not modelled: leaving it out overstates R, which understates
     # k, and only the understating direction is safe here.
-    tc = "A" if state["ReuseAcrossPersistent"] == 1 else "B"
+    from ..LoopModel.theta import rap_resident_side
+    tc = rap_resident_side(state["ReuseAcrossPersistent"])
     numVgprBuffer = state["LoopIters"]
     mac = problemType.get("MacDataType%s" % tc) or problemType["DataType"]
     bpe = bpr * mac.numRegisters()
@@ -10579,7 +10580,8 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason, "ReuseAcrossPersistent requires InnerUnroll = 1")
         return
       # The resident operand: 1 holds A, 2 holds B (see ValidParameters).
-      tc = "A" if state["ReuseAcrossPersistent"] == 1 else "B"
+      from ..LoopModel.theta import rap_min_resident_ktiles, rap_resident_side
+      tc = rap_resident_side(state["ReuseAcrossPersistent"])
       if state["DirectToVgpr%s" % tc] or state.get("DirectToVgprMXS%s" % tc, False):
         reject(state, printRejectionReason, "ReuseAcrossPersistent is not supported with DirectToVgpr on %s" % tc)
         return
@@ -10654,7 +10656,8 @@ class Solution(collections.abc.Mapping):
       # not fit.
       kMax = Solution.rapMaxResidentKTiles(
           state, problemType, isa, isaInfoMap, packedC0, packedC1)
-      state["_RAPNumResidentKTiles"] = max(state["PrefetchGlobalRead"] + 1, kMax or 0)
+      state["_RAPNumResidentKTiles"] = max(
+          rap_min_resident_ktiles(state["PrefetchGlobalRead"]), kMax or 0)
       # Under UseLoopModel the resident operand's VGPR ring holds every resident
       # k-tile (ring_period * R buffers under VgprGroup and WmmaFactor). Derive
       # VgprAlloc{tc} as that count, and reject a stated one that disagrees.

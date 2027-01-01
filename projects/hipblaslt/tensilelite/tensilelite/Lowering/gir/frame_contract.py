@@ -15,6 +15,7 @@ from .analyses.cfg import (
     outer_back_edges,
     predecessors,
     reachable,
+    reset_edges,
     successors,
 )
 from .analyses.trip_domains import TripDomains
@@ -146,23 +147,6 @@ def _term_preds(block):
     if isinstance(term, CondChain):
         return tuple(pred for pred, _target in term.arms)
     return ()
-
-
-def _tile_reset_edges(prog, outer_edges):
-    """Edges that cross from the end of one tile into the start of the next tile."""
-    succ = successors(prog)
-    resets = set()
-    branching_latches = {
-        latch for latch, _header in outer_edges if len(succ.get(latch, ())) > 1
-    }
-    for latch in branching_latches:
-        for dst in succ.get(latch, ()):
-            if succ.get(dst):
-                resets.add((latch, dst))
-    for latch, header in outer_edges:
-        if latch not in branching_latches and header not in branching_latches:
-            resets.add((latch, header))
-    return resets
 
 
 def _tile_succ(prog, resets):
@@ -666,9 +650,23 @@ def _outer_prefetch_guard(prog, plans, resets, gen_id):
     outer_latches = {src for src, _dst in resets}
     outer_headers = {dst for _src, dst in resets}
 
+    # An outer header may either be reached directly by a cold preheader
+    # (`cold -> header`, as in `fill_pap_cold_load -> fill_setup`) OR be an
+    # action-less entry dispatcher branching around a cold preheader
+    # (`header -> {cold -> setup, setup}`, as in `reuse_entry`).
+    effective_headers = set(outer_headers)
+    for header in outer_headers:
+        if not plans.get(header):
+            header_succs = set(succ.get(header, ()))
+            for s in header_succs:
+                if not plans.get(s) or any(
+                    p in header_succs and plans.get(p) for p in preds.get(s, ())
+                ):
+                    effective_headers.add(s)
+
     preheader_pairs = [
         (cold, header)
-        for header in sorted(outer_headers)
+        for header in sorted(effective_headers)
         for cold in preds.get(header, ())
         if (cold, header) not in resets
         and cold not in outer_latches
@@ -799,7 +797,7 @@ def build_contract(prog) -> Contract:
     contract.edges = _edges_of(prog, plans, live, am=analyses)
     domains = analyses.get(TripDomains(), prog)
     outer_edges = outer_back_edges(prog, analyses)
-    resets = _tile_reset_edges(prog, outer_edges)
+    resets = reset_edges(prog, analyses)
     first_free = max(contract.generations, default=-1) + 1
     guard_gens, guard_incomings, guard_requires = _guards_of(
         prog, plans, domains, first_free, resets)

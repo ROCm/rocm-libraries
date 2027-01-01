@@ -4279,12 +4279,11 @@ def test_rap_loopir_models_two_level_persistent_nest_and_static_k_sections(
     }))
     assert [axis.name for axis in point.outer_axes()] == ["resident", "reuse", "iter"]
     assert point.summation_chunk_name() == "iter"
-    assert point.suppress_no_load_loop is True
-    assert point.tail_loop is False
     assert point.rap_resident_operands() == (resident_name,)
 
     decoded = decode_theta(point)
     program = decoded.program
+    assert decoded.profile.as_meta()["tail_loop"] is False
     assert program.shape == "RapLoopShape"
     assert [param.name for param in program.params] == ["G", "U", "T"]
     assert [axis.name for axis in program.axes[:3]] == ["resident", "reuse", "iter"]

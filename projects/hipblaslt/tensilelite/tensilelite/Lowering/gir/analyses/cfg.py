@@ -7,7 +7,6 @@ CFG analyses : dominators, back-edges and the natural loops they induce.
 from __future__ import annotations
 
 from ..edge_state import Assign
-from ..nodes import BlockRoleKind
 from ..nodes import successor_labels as _succ_labels
 from ..analysis import Analysis, AnalysisManager
 
@@ -18,16 +17,27 @@ def successors(prog):
             for lab, blk in prog.blocks.items()}
 
 
-def reset_edges(prog):
-    """The outer back-edges: the next tile starts over, so nothing is carried across them."""
-    return {
-        (lab, s)
-        for lab, blk in prog.blocks.items()
-        for s in _succ_labels(blk)
-        if s in prog.blocks
-        and blk.block_role.kind in (BlockRoleKind.TILE_CLOSE, BlockRoleKind.RAP_REUSE_GUARD)
-        and prog.blocks[s].block_role.kind in (BlockRoleKind.TILE_SETUP, BlockRoleKind.PAP_COLD_LOAD)
+def reset_edges(prog, am=None):
+    """Edges that cross from the end of one tile into the start of the next tile.
+
+    Derived purely from CFG dominance (`outer_back_edges`), never block roles.
+    """
+    outer = outer_back_edges(prog, am)
+    if not outer:
+        return set()
+    succ = successors(prog)
+    resets = set()
+    branching_latches = {
+        latch for latch, _header in outer if len(succ.get(latch, ())) > 1
     }
+    for latch in branching_latches:
+        for dst in succ.get(latch, ()):
+            if succ.get(dst):
+                resets.add((latch, dst))
+    for latch, header in outer:
+        if latch not in branching_latches and header not in branching_latches:
+            resets.add((latch, header))
+    return resets
 
 
 def tile_successors(prog):

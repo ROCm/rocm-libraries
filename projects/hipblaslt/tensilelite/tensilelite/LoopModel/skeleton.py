@@ -940,7 +940,10 @@ class PhaseBuilder:
                 loop.node,
                 specs,
                 fills=fills,
-                suppress_drain=self.bundle.theta.suppress_no_load_loop,
+                suppress_drain=(
+                    self.bundle.theta.suppress_no_load_loop
+                    or bool(self.bundle.theta.reuse_across_persistent)
+                ),
             )
             fills = ()
         return current
@@ -951,6 +954,41 @@ class PhaseBuilder:
             isinstance(operation, Movement)
             and operation.op is TENSOR_LOAD
         )
+
+    @classmethod
+    def _is_chunk0_tensor_load(cls, node, iter_axis):
+        """True if `node` is a TENSOR_LOAD targeting `iter_axis == 0`."""
+        if not cls._is_tensor_load(node):
+            return False
+        matched = False
+        for transfer in node.transfers:
+            for axis, expr in zip(
+                transfer.local_tile.operand.axes,
+                transfer.local_tile.indices,
+            ):
+                if axis is iter_axis:
+                    if expr.constant_value != 0:
+                        return False
+                    matched = True
+        return matched
+
+    @staticmethod
+    def _split_region_sections(body):
+        """Partition a statement sequence into `[(Region.tag | None, tuple(nodes)), ...]`."""
+        sections = []
+        current_tag = None
+        current_nodes = []
+        for node in body:
+            if isinstance(node, Region):
+                if current_tag is not None or current_nodes:
+                    sections.append((current_tag, tuple(current_nodes)))
+                current_tag = node.tag
+                current_nodes = []
+            else:
+                current_nodes.append(node)
+        if current_tag is not None or current_nodes:
+            sections.append((current_tag, tuple(current_nodes)))
+        return sections
 
     def _deferred_copies(self, program):
         """Tensor loads a steady loop carries at its end, not its copy-first ones."""
@@ -1146,22 +1184,6 @@ class PhaseBuilder:
             )
         outer = enclosing[0]
 
-        def split_sections(body):
-            sections = []
-            current_tag = None
-            current_nodes = []
-            for node in body:
-                if isinstance(node, Region):
-                    if current_tag is not None or current_nodes:
-                        sections.append((current_tag, tuple(current_nodes)))
-                    current_tag = node.tag
-                    current_nodes = []
-                else:
-                    current_nodes.append(node)
-            if current_tag is not None or current_nodes:
-                sections.append((current_tag, tuple(current_nodes)))
-            return sections
-
         inner_conds = tuple(
             node for node in outer.body
             if isinstance(node, Cond)
@@ -1176,7 +1198,7 @@ class PhaseBuilder:
                 f"inside the enclosing loop, found {len(inner_conds)}"
             )
         inner_cond = inner_conds[0] if inner_conds else None
-        inner_sections = split_sections(
+        inner_sections = self._split_region_sections(
             inner_cond.then_body if inner_cond is not None else outer.body
         )
         steady_loops = tuple(
@@ -1192,27 +1214,12 @@ class PhaseBuilder:
             )
         inner_axis = steady_loops[0].axis
 
-        def is_chunk0_tensor_load(node):
-            if not self._is_tensor_load(node):
-                return False
-            matched = False
-            for transfer in node.transfers:
-                for axis, expr in zip(
-                    transfer.local_tile.operand.axes,
-                    transfer.local_tile.indices,
-                ):
-                    if axis is inner_axis:
-                        if expr.constant_value != 0:
-                            return False
-                        matched = True
-            return matched
-
         chunk0_loads = tuple(
             node
             for tag, nodes in inner_sections
             if tag is PROLOGUE
             for node in nodes
-            if is_chunk0_tensor_load(node)
+            if self._is_chunk0_tensor_load(node, inner_axis)
         )
         if not chunk0_loads:
             raise RuntimeError(
@@ -1238,7 +1245,7 @@ class PhaseBuilder:
                 if tag is PROLOGUE:
                     rebuilt.extend(
                         node for node in nodes
-                        if not is_chunk0_tensor_load(node)
+                        if not self._is_chunk0_tensor_load(node, inner_axis)
                     )
                 elif tag is DRAIN and prefetch_next:
                     last_let = max(
@@ -1400,27 +1407,20 @@ class PhaseBuilder:
             raise RuntimeError(
                 "RapLoopShape requires at least one resident operand"
             )
-        resident_axis = self.bundle.axis_by_name["resident"]
-        reuse_axis = self.bundle.axis_by_name["reuse"]
+        outer_persistent = theta.outer_persistent_axes()
+        if len(outer_persistent) != 2:
+            raise RuntimeError(
+                f"RapLoopShape expects 2 outer persistent axes, got {len(outer_persistent)}"
+            )
+        resident_axis = self.bundle.axis_by_name[outer_persistent[0].name]
+        reuse_axis = self.bundle.axis_by_name[outer_persistent[1].name]
         reduction = theta.reduction_chunk_mode()
         iter_axis = self.bundle.axis_by_name[reduction.name]
 
         resident_loop = find_loop(program, resident_axis).node
         reuse_loop = find_loop(program, reuse_axis).node
 
-        sections = []
-        current_tag = None
-        current_nodes = []
-        for node in reuse_loop.body:
-            if isinstance(node, Region):
-                if current_tag is not None or current_nodes:
-                    sections.append((current_tag, tuple(current_nodes)))
-                current_tag = node.tag
-                current_nodes = []
-            else:
-                current_nodes.append(node)
-        if current_tag is not None or current_nodes:
-            sections.append((current_tag, tuple(current_nodes)))
+        sections = self._split_region_sections(reuse_loop.body)
 
         prologue_nodes = ()
         steady_body = None
@@ -1539,23 +1539,10 @@ class PhaseBuilder:
         chunk0_loads = ()
         tile_prologue_nodes = prologue_nodes
         if pap:
-            def is_chunk0_tensor_load(node):
-                if not self._is_tensor_load(node):
-                    return False
-                matched = False
-                for transfer in node.transfers:
-                    for axis, expr in zip(
-                        transfer.local_tile.operand.axes,
-                        transfer.local_tile.indices,
-                    ):
-                        if axis is iter_axis:
-                            if expr.constant_value != 0:
-                                return False
-                            matched = True
-                return matched
-
             chunk0_loads = tuple(
-                node for node in prologue_nodes if is_chunk0_tensor_load(node)
+                node
+                for node in prologue_nodes
+                if self._is_chunk0_tensor_load(node, iter_axis)
             )
             if not chunk0_loads:
                 raise RuntimeError(
@@ -1565,7 +1552,7 @@ class PhaseBuilder:
             tile_prologue_nodes = tuple(
                 node
                 for node in prologue_nodes
-                if not is_chunk0_tensor_load(node)
+                if not self._is_chunk0_tensor_load(node, iter_axis)
             )
 
         def build_tile_body(*, drop_resident, pap_nodes=()):

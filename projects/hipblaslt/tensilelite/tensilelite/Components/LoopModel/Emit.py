@@ -47,17 +47,20 @@ def girEmitStage(writer, kernel, tPA, tPB, phase, *, internalPointerSwap=False, 
       prog, phase, internalPointerSwap=internalPointerSwap, kinds=kinds)
 
 
+def _activeVariant(writer, kernel) -> int:
+  """Active tile copy variant (0 for default/fill, 1 for RAP reuse copy)."""
+  return 1 if (loopModelHasRap(writer, kernel) and writer.states.rapDropResidentLoads) else 0
+
+
 def loopModelSteadyBlocks(writer, kernel) -> list:
   """GIR's steady chain for this kernel, in program order."""
   prog = loopModelGirProgram(writer, kernel)
   if loopModelHasRap(writer, kernel):
-    prefix = "reuse_k" if writer.states.rapDropResidentLoads else "fill_k"
-    sections = [
-        block for block in blocks_for_role(prog, BlockRoleKind.RAP_SECTION)
-        if block.label.startswith(prefix)
+    return [
+        block.label
+        for block in blocks_for_role(
+            prog, BlockRoleKind.RAP_SECTION, variant=_activeVariant(writer, kernel))
     ]
-    sections.sort(key=lambda block: int(block.block_role.index))
-    return [block.label for block in sections]
   return [
       block.label
       for block in blocks_for_role(prog, BlockRoleKind.STEADY_COPY)
@@ -88,20 +91,20 @@ def loopModelHasRap(writer, kernel) -> bool:
   return _hasRole(writer, kernel, BlockRoleKind.RAP_REUSE_GUARD)
 
 
-def _activeRolePhase(writer, kernel, kind, suffix) -> str:
+def _activeRolePhase(writer, kernel, kind, index=0) -> str:
   """Resolve the active block for `kind` (fill vs reuse copy under RAP)."""
-  if loopModelHasRap(writer, kernel):
-    prefix = "reuse" if writer.states.rapDropResidentLoads else "fill"
-    target = f"{prefix}_{suffix}"
-    prog = loopModelGirProgram(writer, kernel)
-    if target in prog.blocks:
-      return target
-  return _rolePhase(writer, kernel, kind)
+  variant = _activeVariant(writer, kernel) if loopModelHasRap(writer, kernel) else None
+  return block_for_role(
+      loopModelGirProgram(writer, kernel),
+      kind,
+      index,
+      variant=variant,
+  ).label
 
 
 def _activeProloguePhase(writer, kernel) -> str:
   """Resolve the active PROLOGUE block (fill vs reuse copy under RAP)."""
-  return _activeRolePhase(writer, kernel, BlockRoleKind.PROLOGUE, "prologue")
+  return _activeRolePhase(writer, kernel, BlockRoleKind.PROLOGUE)
 
 
 def _roleCount(writer, kernel, kind) -> int:
@@ -218,7 +221,7 @@ def loopModelFirstLoad(writer, kernel, tensorParametersA, tensorParametersB):
   if loopModelHasPap(writer, kernel):
     module.add(girEmitStage(
         writer, kernel, tensorParametersA, tensorParametersB,
-        _activeRolePhase(writer, kernel, BlockRoleKind.PAP_COLD_LOAD, "pap_cold_load")))
+        _activeRolePhase(writer, kernel, BlockRoleKind.PAP_COLD_LOAD)))
   else:
     module.add(girEmitStage(
         writer, kernel, tensorParametersA, tensorParametersB,
@@ -239,7 +242,7 @@ def loopModelTileSetup(writer, kernel, tensorParametersA, tensorParametersB):
     return module
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _activeRolePhase(writer, kernel, BlockRoleKind.TILE_SETUP, "setup")))
+      _activeRolePhase(writer, kernel, BlockRoleKind.TILE_SETUP)))
   if not writer.states.doShadowInit:
     module.add(SSchedulingFence("LoopModel PAP tile setup"))
   return module
@@ -252,7 +255,7 @@ def loopModelPapGuard(writer, kernel, tensorParametersA, tensorParametersB):
     return module
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _activeRolePhase(writer, kernel, BlockRoleKind.PAP_GUARD, "pap_guard")))
+      _activeRolePhase(writer, kernel, BlockRoleKind.PAP_GUARD)))
   return module
 
 
@@ -261,7 +264,7 @@ def loopModelPapPrefetch(writer, kernel, tensorParametersA, tensorParametersB):
   module = Module("LoopModel PAP prefetch")
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _activeRolePhase(writer, kernel, BlockRoleKind.PAP_PREFETCH, "pap_prefetch")))
+      _activeRolePhase(writer, kernel, BlockRoleKind.PAP_PREFETCH)))
   return module
 
 

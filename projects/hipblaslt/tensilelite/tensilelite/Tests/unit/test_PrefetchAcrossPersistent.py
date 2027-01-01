@@ -1413,7 +1413,6 @@ class _RapTdmNullWriter:
     _emitTdmWaveParitySCC = kwa_module.KernelWriterAssembly._emitTdmWaveParitySCC
     rapResidentTcs = PersistentKernelState.rapResidentTcs
     rapResidentTileSgpr = PersistentKernelState.rapResidentTileSgpr
-    _RAP_RESIDENT_TCS = PersistentKernelState._RAP_RESIDENT_TCS
 
     def __init__(self, in_pap_next_tile_prefetch):
         self.states = SimpleNamespace(

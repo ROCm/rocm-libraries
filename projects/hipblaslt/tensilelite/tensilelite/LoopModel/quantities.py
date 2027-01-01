@@ -973,12 +973,17 @@ class PrefetchRefusal:
         )[index]
 
 
+def rap_resident_register_buffers(theta, operand) -> int:
+    """Register buffer count (VA) for one RAP-resident operand: `ring_period * R`."""
+    return geometry.ring_period(theta, operand) * max(
+        1, int(theta.rap_resident_ktiles)
+    )
+
+
 def group_register_buffers(theta, operand, group) -> int:
     """Register buffers (VA) selected for one fragment group."""
     if operand.name in theta.rap_resident_operands():
-        return geometry.ring_period(theta, operand) * max(
-            1, int(theta.rap_resident_ktiles)
-        )
+        return rap_resident_register_buffers(theta, operand)
     read = operand.trajectory.fragment_fill
     if read is not None and not geometry.presence_axes(
         theta,
@@ -1196,7 +1201,8 @@ def solution_dials(kernel, shape):
     read_axes = {"A": frozenset(("M", "K")), "B": frozenset(("N", "K"))}
     requested_plr = max(0, value("PrefetchLocalRead", 0))
     scalar_clr = max(0, value("ClusterLocalRead", 0))
-    rap_side = {1: "A", 2: "B"}.get(value("ReuseAcrossPersistent", 0))
+    from .theta import rap_resident_side
+    rap_side = rap_resident_side(value("ReuseAcrossPersistent", 0))
     values = {}
 
     for side in ("A", "B"):

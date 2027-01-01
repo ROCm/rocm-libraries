@@ -409,10 +409,12 @@ def _ref(
         )
         key = (tile.operand.name, region)
         gen = gens.setdefault(key, Gen(len(gens), 1))
-        runtime_offset = runtime[0][1] if runtime else 0
+        # The innermost runtime axis sets the LDS ring phase (outer persistent
+        # axes reset rings across tiles rather than rotating within a tile).
+        runtime_offset = runtime[-1][1] if runtime else 0
         if absolute:
             runtime_value = next(
-                (value for _axis, _offset, value in runtime if value is not None),
+                (value for _axis, _offset, value in reversed(runtime) if value is not None),
                 0,
             )
             return Ref(

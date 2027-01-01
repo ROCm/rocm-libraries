@@ -77,6 +77,10 @@ Theta tells what the kernel is. It has no control flow.
 | `wave_count` | The number of waves in the workgroup |
 | `per_region_completion` | A separate completion class for each storage region |
 | `suppress_no_load_loop` | All trips stay in the loop; no peeled ramp-out |
+| `tail_loop` | The modelled K-loop hands off to a separate tail loop after exit |
+| `prefetch_across_persistent` | Next persistent tile's chunk-0 load overlaps the current tile's exit (`PAP`) |
+| `reuse_across_persistent` | Hold one operand (`1` = A/MXSA, `2` = B/MXSB) resident in registers across persistent reuse tiles (`RAP`) |
+| `rap_resident_ktiles` | Static K-tile capacity `R` held resident under RAP (`>= PGR + 1`) |
 
 An `Operand` has a `Trajectory`. The trajectory is an ordered list of
 placements: `Global`, then optionally `Shared`, then `Fragment` (registers).
@@ -210,6 +214,10 @@ N        → max(floor, N)
 unroll   → max(floor, prefetch, rate)
 pipeline → the smallest w in [max(floor, prefetch), rate] with rate % w == 0
 ```
+
+Under RAP (`rap_resident_register_buffers`), each resident operand keeps all
+`R` K-tiles in registers simultaneously, so its ring depth is
+`ring_period · R` (one full ring period per resident K-tile).
 
 Copy must lead:
 
@@ -404,7 +412,9 @@ matches, it uses `StandardPipelineShape`.
 
 | Shape | Priority | Matches | Change to the standard steps |
 | --- | --- | --- | --- |
-| `NestedPapShape` | 200 | A runtime loop inside another runtime loop | `nest` pipelines the outer loop around the finished inner pipeline |
+| `RapLoopShape` | 250 | `theta.reuse_across_persistent` is set | Builds the two-level persistent nest (`Loop(resident, 0, G)` containing fill `Let(reuse, 0)` and reuse `Loop(reuse, 1, U)`), each with `R` static K-tile sections (`Let(iter, 0..R-1)`) and optional PAP chunk-0 prefetches |
+| `NestedPapShape` | 200 | A runtime loop inside another runtime loop with `prefetch_across_persistent` | `nest` pipelines the outer persistent loop around the finished inner pipeline, emitting cold chunk-0 load + next-tile prefetch in drain |
+| `PersistentLoopShape` | 150 | A runtime loop inside another runtime loop (without PAP or RAP) | Wraps the inner pipeline in an unpipelined outer persistent `Loop(persist, 0, P)` |
 | `CopyLoopShape` | 100 | `steady_copy_count() > 1` | `steady` calls `copy_steady(copies)` |
 | `StandardPipelineShape` | fallback | Always | None |
 

@@ -120,9 +120,10 @@ class ThetaTargetProfile:
 
         A tail loop is that consumer, and nothing else bears on it.  How the loop was scheduled
         does not change what the tail reads: `SuppressNoLoadLoop` moves the last trip's load, it
-        does not stop the tail wanting the chunk after it.
+        does not stop the tail wanting the chunk after it.  RAP statically unrolls the full K
+        range with no tail loop.
         """
-        return bool(self.theta.tail_loop)
+        return bool(self.theta.tail_loop) and not bool(self.theta.reuse_across_persistent)
 
     def register_refill_in_place(self, operand: str) -> bool:
         """Whether the finalized read schedule reuses its physical register slot."""
@@ -464,7 +465,7 @@ class ThetaTargetProfile:
             ],
             "per_region_completion": bool(self.theta.per_region_completion),
             # The modelled region is not the whole loop nest: a tail runs past it and reads on.
-            "tail_loop": bool(self.theta.tail_loop),
+            "tail_loop": bool(self.exit_hands_off_to_tail),
             "exit_hands_off_to_tail": self.exit_hands_off_to_tail,
             # What a ring must ADVANCE by each trip, which the emitted slots alone cannot say:
             # `verify_dataflow.check_ring_rotation` compares the realized shift against it.
@@ -936,23 +937,12 @@ class ThetaEmitter:
     # --- axes, operands and tiles --------------------------------------------
 
     def _declare_axes(self):
-        reduction = self.theta.reduction_chunk_mode()
         for descriptor in self.theta.ord:
             static_extent = descriptor.extent.constant_value
             if static_extent is not None and int(static_extent) > 0:
                 extent = int(static_extent)
             else:
-                if descriptor is reduction:
-                    name = "T"
-                elif descriptor.name == "persist":
-                    name = "P"
-                elif descriptor.name == "resident":
-                    name = "G"
-                elif descriptor.name == "reuse":
-                    name = "U"
-                else:
-                    name = f"{descriptor.name}_extent"
-                extent = Param(name)
+                extent = Param(self.theta.axis_param_name(descriptor))
                 self.params.append(extent)
             axis = Axis(descriptor.name, extent)
             self.axes.append(axis)
@@ -961,9 +951,10 @@ class ThetaEmitter:
     def _operand_axis_names(self, descriptor):
         names = []
         reduction = self.theta.reduction_chunk_mode()
+        reuse_axis = self.theta.rap_reuse_axis()
         resident_operands = set(self.theta.rap_resident_operands())
         for axis in self.theta.outer_axes():
-            if axis.name == "reuse" and descriptor.name in resident_operands:
+            if axis is reuse_axis and descriptor.name in resident_operands:
                 continue
             if descriptor.is_input or axis is not reduction:
                 names.append(axis.name)

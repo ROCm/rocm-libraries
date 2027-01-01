@@ -151,17 +151,14 @@ class PersistentKernelState:
     # this tile's compute, RAP holds A across tiles, and RAP 1 with PAP 0 is a
     # supported combination. RAP requires full-K tiles; PAP also supports partitioned work.
 
-    # Which operand ReuseAcrossPersistent holds, by value. The parameter names one
-    # operand, not a set of them: 1 holds A and 2 holds B, never both.
-    _RAP_RESIDENT_TCS = {0: (), 1: ("A", "MXSA"), 2: ("B", "MXSB")}
-
     def rapResidentTcs(self, kernel):
       """Tensor chars held resident: A and its scales, B and its scales, or none.
 
       Emitters ask this rather than testing the parameter's value, so the operand a
       site handles decides what it does, and the same code serves either side.
       """
-      return self._RAP_RESIDENT_TCS[kernel["ReuseAcrossPersistent"]]
+      from ..LoopModel.theta import rap_resident_tcs
+      return rap_resident_tcs(kernel["ReuseAcrossPersistent"])
 
     def rapResidentTileSgpr(self, kernel):
       """The persistent SGPR naming the tile coordinate the resident operand depends on.

@@ -60,7 +60,7 @@ TIER0_INPUTS = frozenset((
     "VectorWidthMetadata", "VgprAllocA", "VgprAllocB", "VgprAllocExplicitA", "VgprAllocExplicitB",
     "VgprGroupA", "VgprGroupB", "WavePartitions", "WaveSeparateGlobalReadA",
     "WaveSeparateGlobalReadB", "WaveSeparated", "WavefrontSize", "WmmaFactorK", "WmmaFactorM",
-    "WmmaFactorN", "WmmaInnerOrder", "WmmaOuterOrder", "WorkAssignment",     "_HalfPLR",
+    "WmmaFactorN", "WmmaInnerOrder", "WmmaOuterOrder", "WorkAssignment", "_HalfPLR",
     "_PersistentLoop", "_RAPNumResidentKTiles", "_UseSgprForGRO", "enableTDMA",
     "enableTDMB", "enableTDMMetadata", "_LoopModelWriterFixedVgpr",
 ))

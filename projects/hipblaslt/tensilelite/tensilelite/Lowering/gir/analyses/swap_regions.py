@@ -14,6 +14,7 @@ from ..nodes import (
     Mark,
     Move,
     RelativePhase,
+    Return,
 )
 from ..nodes import (
     copy_unit,
@@ -93,9 +94,6 @@ def _requirements(prog, blk, hop, unit, ring):
         and blk.block_role.kind is BlockRoleKind.PAP_PREFETCH
         and blocks_for_role(prog, BlockRoleKind.RAP_REUSE_GUARD)
     ):
-        # Under RAP, PAP_PREFETCH runs after all current-tile reads/compute
-        # finish, writes whichever LDS bank the TDM descriptor ended on, and
-        # carries that bank into the next tile via papTdmSaveLdsBank/Restore.
         return []
     out = []
     for inst in blk.body:
@@ -196,8 +194,8 @@ def _tile_component_roots(prog, all_preds):
     """Independent tile-entry roots once ``reset_edges`` cut outer tile boundaries.
 
     Every non-RAP program has a single root (``prog.entry``).  Under RAP, the reuse
-    tile's ``TILE_SETUP`` loses its incoming edge from ``RAP_REUSE_GUARD`` and starts
-    its own independent component at ``ENTRY_GENERATION`` / chunk 0.
+    tile's entry block loses its incoming edge from ``reuse_guard`` and starts its
+    own independent component at ``ENTRY_GENERATION`` / chunk 0.
     """
     roots = []
     if prog.entry in prog.blocks:
@@ -205,7 +203,8 @@ def _tile_component_roots(prog, all_preds):
     for lab, blk in prog.blocks.items():
         if (
             lab not in roots
-            and blk.block_role.kind in (BlockRoleKind.TILE_SETUP, BlockRoleKind.PAP_COLD_LOAD)
+            and not blk.model_only
+            and not isinstance(blk.term, Return)
             and not all_preds.get(lab)
         ):
             roots.append(lab)

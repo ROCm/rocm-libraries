@@ -3924,4 +3924,168 @@ def test_frame_contract_ignores_block_roles(extra):
     assert derived.accesses == original.accesses
 
 
+@pytest.mark.parametrize("pap", [0, 1])
+def test_dataflow_verifier_catches_rap_loop_carried_resident_clobber(pap):
+    """Dataflow verifier walks outer dominance back-edges once and catches RAP clobbers."""
+    import copy
+    from tensilelite.Lowering.gir.nodes import Move
+    from tensilelite.Lowering.gir.verify_dataflow import check_register_dataflow
 
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "PrefetchAcrossPersistent": pap,
+        "ReuseAcrossPersistent": 1,
+        "RAPNumResidentKTiles": 4,
+        "NumWaves": 4,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+    })
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+    assert check_register_dataflow(prog) == []
+
+    # Grab a resident-operand ds_load and redirect its destination slot to clobber another
+    # resident k-tile's register slot (same register, wrong tile coordinate).
+    res_loads = [
+        inst for blk in prog.blocks.values()
+        if blk.block_role.variant == 0
+        for inst in blk.body
+        if isinstance(inst, Move)
+        and inst.dsts and inst.dsts[0].tile.space == "register"
+        and inst.dsts[0].tile.operand == "A"
+    ]
+    slot0 = res_loads[0].dsts[0]
+    other = next(m for m in res_loads if m.dsts[0].slot != slot0.slot)
+    clobber = copy.deepcopy(other)
+    clobber.dsts = (copy.deepcopy(other.dsts[0]),)
+    from dataclasses import replace as _dc_replace
+    clobber.dsts = (_dc_replace(other.dsts[0], slot=slot0.slot, group=slot0.group),)
+    for site in ("reuse_k0", "reuse_k3", "reuse_close"):
+        broken = copy.deepcopy(prog)
+        broken.blocks[site].body.append(copy.deepcopy(clobber))
+        viols = check_register_dataflow(broken)
+        assert any("[loop-carried]" in v and "WRONG SOURCE" in v for v in viols), (
+            f"expected loop-carried WRONG SOURCE violation at {site}, got: {viols}"
+        )
+
+
+def test_rap_pipeline_faithful_to_loopir_and_rap_scaffold_pass_shapes_it():
+    """RapPipeline preserves LoopIR guards; RapScaffoldPass applies scaffold shaping."""
+    from tensilelite.Lowering.gir.nodes import BlockRole, BlockRoleKind, CondChain, CondGoto
+    from tensilelite.Lowering.gir.passes.rap_scaffold import RapScaffoldPass
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "PrefetchAcrossPersistent": 1,
+        "ReuseAcrossPersistent": 1,
+        "RAPNumResidentKTiles": 4,
+        "NumWaves": 4,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+    })
+    decoded = decode_theta(point)
+    raw = lower_to_gir(decoded.program, decoded.profile)
+
+    # Pre-scaffold: faithful LoopIR guards (2 arms each on fill/reuse PAP guards, 2-arm reuse_guard,
+    # no synthesized reuse_pap_cold_load yet).
+    fill_guard = raw.blocks["fill_pap_guard"].term
+    reuse_guard = raw.blocks["reuse_guard"].term
+    assert isinstance(fill_guard, CondChain) and len(fill_guard.arms) == 2
+    assert [pred.lhs for pred, _ in fill_guard.arms] == ["U", "G"]
+    assert isinstance(reuse_guard, CondChain) and len(reuse_guard.arms) == 2
+    assert [pred.lhs for pred, _ in reuse_guard.arms] == ["U", "G"]
+    assert "reuse_pap_cold_load" not in raw.blocks
+    assert "reuse_entry" not in raw.blocks
+
+    # Post-RapScaffoldPass: PAP guards folded into single PAP_PREFETCH blocks; reuse_entry
+    # dispatches PersistentPrefetchState == 0 -> reuse_pap_cold_load -> reuse_setup.
+    run_pipeline(raw, passes=[RapScaffoldPass()], verify=False)
+    assert isinstance(raw.blocks["fill_pap_guard"].term, CondGoto)
+    assert raw.blocks["fill_pap_guard"].term.t_target == "fill_pap_prefetch"
+    assert isinstance(raw.blocks["reuse_pap_guard"].term, CondGoto)
+    assert raw.blocks["reuse_pap_guard"].term.t_target == "reuse_pap_prefetch"
+    assert "reuse_entry" in raw.blocks and "reuse_pap_cold_load" in raw.blocks
+    entry_term = raw.blocks["reuse_entry"].term
+    assert isinstance(entry_term, CondGoto)
+    assert entry_term.pred.lhs == "PersistentPrefetchState"
+    assert entry_term.pred.label == "SK_PrefetchPrimedMerge"
+    assert entry_term.t_target == "reuse_pap_cold_load"
+    assert entry_term.f_target == "reuse_setup"
+    assert raw.blocks["reuse_pap_cold_load"].block_role == BlockRole.pap_cold_load(variant=1)
+    assert raw.blocks["reuse_pap_prefetch"].block_role == BlockRole.pap_prefetch(variant=1)
+
+
+
+
+def test_emit_resolves_rap_pap_stages_by_role_and_variant_with_opaque_labels():
+    """Emit resolves every fill/reuse stage via (BlockRoleKind, index, variant), never labels."""
+    import copy
+    from types import SimpleNamespace
+    from tensilelite.Components.LoopModel import Emit
+    from tensilelite.Lowering.gir.nodes import BlockRoleKind, CondChain, CondGoto, Goto
+
+    point = theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "PrefetchAcrossPersistent": 1,
+        "ReuseAcrossPersistent": 1,
+        "RAPNumResidentKTiles": 4,
+        "NumWaves": 4,
+        "PrefetchGlobalRead": 2,
+        "PrefetchLocalRead": 1,
+    })
+    decoded = decode_theta(point)
+    prog = lower_to_gir(decoded.program, decoded.profile)
+    run_pipeline(prog, passes=gir_pipeline(), verify=True)
+
+    # Rename every block label to an opaque b0..bN id.
+    mapping = {lab: f"b{i}" for i, lab in enumerate(prog.blocks)}
+    renamed = copy.deepcopy(prog)
+    renamed.entry = mapping[prog.entry]
+    new_blocks = {}
+    for lab, blk in renamed.blocks.items():
+        blk.phase = mapping[lab]
+        term = blk.term
+        if isinstance(term, Goto):
+            blk.term = Goto(mapping[term.target])
+        elif isinstance(term, CondGoto):
+            blk.term = CondGoto(term.pred, mapping[term.t_target], mapping[term.f_target])
+        elif isinstance(term, CondChain):
+            blk.term = CondChain(
+                tuple((p, mapping[t]) for p, t in term.arms),
+                mapping[term.default],
+                term.default_label,
+            )
+        new_blocks[blk.phase] = blk
+    renamed.blocks = new_blocks
+
+    kernel = {"_UseLoopModel": True}
+    for is_reuse in (False, True):
+        writer = SimpleNamespace(
+            states=SimpleNamespace(rapDropResidentLoads=is_reuse),
+            _loopModelGirProgram=renamed,
+        )
+        orig_fn = Emit.loopModelGirProgram
+        Emit.loopModelGirProgram = lambda w, k: w._loopModelGirProgram
+        try:
+            for kind in (
+                BlockRoleKind.PAP_COLD_LOAD,
+                BlockRoleKind.TILE_SETUP,
+                BlockRoleKind.PROLOGUE,
+                BlockRoleKind.PAP_GUARD,
+                BlockRoleKind.PAP_PREFETCH,
+            ):
+                resolved = Emit._activeRolePhase(writer, kernel, kind)
+                assert resolved is not None and resolved.startswith("b")
+                assert renamed.blocks[resolved].block_role.variant == (1 if is_reuse else 0)
+            steady = Emit.loopModelSteadyBlocks(writer, kernel)
+            assert len(steady) == 4
+            assert all(
+                renamed.blocks[lab].block_role.variant == (1 if is_reuse else 0)
+                for lab in steady
+            )
+        finally:
+            Emit.loopModelGirProgram = orig_fn

@@ -20,6 +20,26 @@ def group_labels(count: int) -> tuple:
     """Register groups are indexed, not named: group i is `g{i}` for every count."""
     return tuple(f"g{i}" for i in range(count))
 
+
+#: Canonical mapping from ReuseAcrossPersistent value (0, 1, 2) to resident operand names.
+RAP_RESIDENT_TCS = {0: (), 1: ("A", "MXSA"), 2: ("B", "MXSB")}
+RAP_RESIDENT_SIDE = {1: "A", 2: "B"}
+
+
+def rap_resident_tcs(rap: int) -> tuple:
+    """Tensor chars held resident for ReuseAcrossPersistent (0 -> (), 1 -> A/MXSA, 2 -> B/MXSB)."""
+    return RAP_RESIDENT_TCS[int(rap or 0)]
+
+
+def rap_resident_side(rap: int):
+    """Primary matrix side ('A' or 'B') held resident by ReuseAcrossPersistent, or None."""
+    return RAP_RESIDENT_SIDE.get(int(rap or 0))
+
+
+def rap_min_resident_ktiles(pgr: int) -> int:
+    """Minimum number of resident k-tiles required by RAP (`PrefetchGlobalRead + 1`)."""
+    return max(1, int(pgr) + 1)
+
 @dataclass
 class Fragment:
     """Register placement and the movement that fills it."""
@@ -602,14 +622,36 @@ class Theta:
 
     def rap_resident_operands(self) -> tuple:
         """Input operand names held resident in VGPRs across persistent tiles."""
-        if self.reuse_across_persistent == 1:
-            candidates = ("A", "MXSA")
-        elif self.reuse_across_persistent == 2:
-            candidates = ("B", "MXSB")
-        else:
+        candidates = rap_resident_tcs(self.reuse_across_persistent)
+        if not candidates:
             return ()
         present = {operand.name for operand in self.operands}
         return tuple(name for name in candidates if name in present)
+
+    def outer_persistent_axes(self) -> tuple:
+        """Runtime outer axes enclosing the reduction chunk axis (empty when non-persistent)."""
+        reduction = self.reduction_chunk_mode()
+        return tuple(axis for axis in self.outer_axes() if axis is not reduction)
+
+    def rap_reuse_axis(self):
+        """Inner persistent axis iterated across reuse tiles under RAP, or None."""
+        if not self.reuse_across_persistent:
+            return None
+        persistent = self.outer_persistent_axes()
+        return persistent[-1] if len(persistent) >= 2 else None
+
+    def axis_param_name(self, axis) -> str:
+        """Symbolic trip parameter name for one runtime axis, derived from nest position."""
+        if axis is self.reduction_chunk_mode():
+            return "T"
+        persistent = self.outer_persistent_axes()
+        idx = next((i for i, a in enumerate(persistent) if a is axis), None)
+        if idx is not None:
+            if self.reuse_across_persistent and len(persistent) == 2:
+                return ("G", "U")[idx]
+            if len(persistent) == 1 and axis.name == "persist":
+                return "P"
+        return f"{axis.name}_extent"
 
     def agent_distributed(self, opname) -> bool:
         if self.op(opname).trajectory.shared is None:

@@ -31,11 +31,14 @@ from .region_increment import _n_movements, _canonical_unit, walk_ref
 
 
 def _copy_of(inst, prog):
-    """`(descriptor, walk ref)` if `inst` is a global->shared copy Move, else None.
+    """`(descriptor, walk ref)` if `inst` is a current-tile global->shared copy Move, else None.
 
- Keyed on the DESCRIPTOR, never on the members that move: a copy that dropped an absent member
- names a subset of its group, and counting that as its own movement miscounts the chunk advance."""
-    if not isinstance(inst, Move):
+    Keyed on the DESCRIPTOR, never on the members that move: a copy that dropped an absent member
+    names a subset of its group, and counting that as its own movement miscounts the chunk advance.
+    Next-tile prefetches (`inst.next_tile`) rebuild the next tile's global-read descriptor from
+    scratch rather than advancing the current tile's descriptor.
+    """
+    if not isinstance(inst, Move) or inst.next_tile:
         return None
     if not any(s.tile.space == "global" for s in inst.srcs):
         return None
@@ -140,10 +143,6 @@ class GrIncrementRegions(Analysis):
         it is `pins`, handed to the solver.
         """
         blk = prog.blocks[lab]
-        if blk.block_role.kind is BlockRoleKind.PAP_PREFETCH:
-            # PAP rebuilds the next tile's global-read descriptor from scratch rather than
-            # advancing the current tile's descriptor.
-            return [], npeel
         # LOADS per chunk, which is only the region count while each region is its own movement.
         nmov = max(1, _n_movements(prog, unit))
         out = []

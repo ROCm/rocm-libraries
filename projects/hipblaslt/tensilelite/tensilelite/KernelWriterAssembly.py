@@ -30351,9 +30351,9 @@ class KernelWriterAssembly(KernelWriter):
     # before papTdmSaveLdsBank reads tdmAGroup0.
     if (kernel.get("UseLoopModel", False) and self.states.rapDropResidentLoads
             and tdmSeparateABDescriptors(kernel) and kernel["LdsOffsetA_Blk"] != 0):
-      nonResTc = "B" if kernel["ReuseAcrossPersistent"] == 1 else "A"
-      nonResOwner = self.tdmDescriptorSetOwner(kernel, nonResTc)
       resTcs = set(self.rapResidentTcs(kernel))
+      nonResTc = next(tc for tc in ("A", "B") if tc not in resTcs)
+      nonResOwner = self.tdmDescriptorSetOwner(kernel, nonResTc)
       resOwners = [o for o in self.papTdmDescriptorSetOwners(kernel)
                    if o in resTcs and o != nonResOwner]
       if resOwners:

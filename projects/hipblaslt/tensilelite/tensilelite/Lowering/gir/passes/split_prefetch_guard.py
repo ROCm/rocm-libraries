@@ -8,6 +8,7 @@ own block, so the branch point is in the CFG rather than implied.
 from __future__ import annotations
 
 from ..analyses.cfg import predecessors
+from ..analyses.trip_domains import trip_symbol
 from ..cfg_edit import CfgEdit
 from ..nodes import (AbsolutePhase, BlockRole, BlockRoleKind, Bound, Mark, Mma, Move,
                      Pred, RelativePhase, blocks_for_role, copy_unit, first_shared_ref,
@@ -70,18 +71,39 @@ def _reads_whole_generation(copies, body):
     return True
 
 
-def _guarded_generation(blk):
-    """The last peel generation, when the block fills more than one; else None.
+def _prior_peel_copies(prog, entry):
+    """Peel copy Moves issued ahead of `entry` across empty setup preheaders (e.g. PAP_COLD_LOAD)."""
+    preds = predecessors(prog)
+    found = []
+    seen, stack = set(), list(preds.get(entry.label, ()))
+    while stack:
+        lab = stack.pop()
+        if lab in seen or lab not in prog.blocks:
+            continue
+        seen.add(lab)
+        blk = prog.blocks[lab]
+        if blk.block_role.kind is BlockRoleKind.PAP_COLD_LOAD:
+            found.extend(i for i in blk.body if peel_generation(i) is not None)
+        elif blk.block_role.kind is BlockRoleKind.TILE_SETUP:
+            stack.extend(preds.get(lab, ()))
+    return found
+
+
+def _guarded_generation(prog, blk):
+    """The last peel generation, when the prologue + its preheaders fill two generations; else None.
 
     Only the last is guardable: TensileLite's ladder tests one trip count, and a deeper peel needs
-    the chain that #150 owns.  Under PAP chunk 0 lives in ``PAP_COLD_LOAD`` / ``PAP_PREFETCH``,
-    so a peel-depth-2 prologue holds only generation 1.
+    the chain that #150 owns.  Under PAP chunk 0 lives in preheaders ahead of ``TILE_SETUP``, so
+    collecting peel generations across both `blk` and its preheaders derives the guarded generation
+    uniformly without special-casing PAP or hardcoding generation numbers.
     """
-    gens = {g for g in (peel_generation(i) for i in blk.body) if g is not None}
-    if len(gens) == 2:
-        return max(gens)
-    if gens == {1} and blk.block_role.count == 2:
-        return 1
+    block_gens = {g for g in (peel_generation(i) for i in blk.body) if g is not None}
+    if not block_gens:
+        return None
+    prior_gens = {g for g in (peel_generation(i) for i in _prior_peel_copies(prog, blk)) if g is not None}
+    all_gens = block_gens | prior_gens
+    if len(all_gens) == 2 and max(all_gens) in block_gens:
+        return max(all_gens)
     return None
 
 
@@ -97,13 +119,15 @@ class SplitPrefetchGuardPass(Pass):
         # block.  Only a folded program has the single peel exit this split assumes.
         if not folded(prog):
             return
+        sym = trip_symbol(prog, am) or "T"
         for entry in list(blocks_for_role(prog, BlockRoleKind.PROLOGUE)):
-            self._split_prologue(prog, entry)
+            self._split_prologue(prog, entry, sym)
 
-    def _split_prologue(self, prog, entry):
-        gen = _guarded_generation(entry)
+    def _split_prologue(self, prog, entry, sym):
+        gen = _guarded_generation(prog, entry)
         if gen is None:
             return
+        variant = int(entry.block_role.variant)
 
         guarded = [i for i in entry.body if peel_generation(i) == gen]
         first = next(n for n, i in enumerate(entry.body) if peel_generation(i) == gen)
@@ -118,7 +142,7 @@ class SplitPrefetchGuardPass(Pass):
         # it untruthfully; what the two arms leave is the solver's to read off the copies.
 
         # Taken == the short trip, which skips the generation -- the sense TensileLite's ladder uses.
-        pred = Pred("T", "==", Bound(const=gen), _SCAFFOLD_LABEL["prefetch_guard"])
+        pred = Pred(sym, "==", Bound(const=gen), _SCAFFOLD_LABEL["prefetch_guard"])
         with CfgEdit(prog) as cfg:
             # The join ends the prologue's LoopIR body: it takes over the terminator and the
             # prologue's handoff; the entry and both arms are interior to that body. When the
@@ -134,7 +158,7 @@ class SplitPrefetchGuardPass(Pass):
             keep_head = head if has_head_act else [*head, Mark("guard_anchor", {})]
             join = cfg.split(entry.label, keep=keep_head, stem=_JOIN_BLOCK,
                              tail_body=rest or [Mark("guard_anchor", {})],
-                             block_role=BlockRole.join(gen))
+                             block_role=BlockRole.join(gen, variant=variant))
             # `role` names WHICH AGENTS run the block, and this guard is the scalar trip count:
             # every wave takes the same arm.  Narrowing it would read as a path some waves skip.
             # The skip arm carries no movement, but it is still a block of its own: an empty body
@@ -144,9 +168,9 @@ class SplitPrefetchGuardPass(Pass):
             cfg.diamond(
                 entry.label, pred,
                 taken=dict(stem=_SKIP_BLOCK, body=[Mark("guard_anchor", {})],
-                           block_role=BlockRole.prefetch_skip(gen)),
+                           block_role=BlockRole.prefetch_skip(gen, variant=variant)),
                 fall_through=dict(stem=_GUARDED_BLOCK, body=guarded,
-                                  block_role=BlockRole.prefetch_peel(gen, len(guarded))),
+                                  block_role=BlockRole.prefetch_peel(gen, len(guarded), variant=variant)),
                 join=join.label,
             )
             # The two arms merge at the join, so a buffer the join does not read is first read in
@@ -156,29 +180,15 @@ class SplitPrefetchGuardPass(Pass):
             # own again on the way in: a block only it reaches is where its drain belongs.
             first_gen_copies = [i for i in head if peel_generation(i) is not None]
             if not first_gen_copies:
-                # Under PAP, chunk-0 copies live in PAP_COLD_LOAD ahead of TILE_SETUP.
-                preds = predecessors(prog)
-                seen_b, stack_b = set(), list(preds.get(entry.label, ()))
-                while stack_b:
-                    lab = stack_b.pop()
-                    if lab in seen_b or lab not in prog.blocks:
-                        continue
-                    seen_b.add(lab)
-                    blk = prog.blocks[lab]
-                    if blk.block_role.kind is BlockRoleKind.PAP_COLD_LOAD:
-                        first_gen_copies.extend(
-                            i for i in blk.body if peel_generation(i) is not None
-                        )
-                    elif blk.block_role.kind is BlockRoleKind.TILE_SETUP:
-                        stack_b.extend(preds.get(lab, ()))
+                first_gen_copies = _prior_peel_copies(prog, entry)
             if not _drain_chain(prog) and not _reads_whole_generation(
                     first_gen_copies, rest):
                 cfg.diamond(
                     join.label, pred,
                     taken=dict(stem=_ENTRY_SKIP_BLOCK, body=[Mark("guard_anchor", {})],
-                               block_role=BlockRole.prefetch_skip_entry(gen)),
+                               block_role=BlockRole.prefetch_skip_entry(gen, variant=variant)),
                     fall_through=dict(stem=_ENTRY_PEEL_BLOCK,
                                       body=[Mark("guard_anchor", {})],
-                                      block_role=BlockRole(BlockRoleKind.OTHER)),
+                                      block_role=BlockRole(BlockRoleKind.OTHER, variant=variant)),
                     join=join.term.target,
                 )

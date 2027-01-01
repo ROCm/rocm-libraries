@@ -894,7 +894,10 @@ class NestedPipeline(PipelinePhases):
                 source_issue_axes=source_issue_axes,
             )
             pap_moves = [
-                self._relativize_move(inst, gir.gens, dst_delta=1)
+                _dc_replace(
+                    self._relativize_move(inst, gir.gens, dst_delta=1),
+                    next_tile=True,
+                )
                 for inst in raw_pap
             ]
 
@@ -902,23 +905,31 @@ class NestedPipeline(PipelinePhases):
         entry_sub = max(0, int(sub) - 1)
         drains = blocks_for_role(gir, BlockRoleKind.DRAIN)
 
-        # Units initialized to chunk 0 / bank 0 at tile_setup so both cold and
-        # primed tiles share the same post-first-load gr_increment and swap.
+        # Units initialized to their cold-load chunk / bank at tile_setup so both
+        # cold and primed tiles share the same post-first-load gr_increment and swap.
         setup_pins = []
         seen_gr, seen_swap = set(), set()
         for inst in cold_moves:
-            members, _refs = copy_unit(inst)
-            if members is None:
+            members, refs = copy_unit(inst)
+            if members is None or not refs:
                 continue
+            phase = refs[0].phase
+            cold_gen = (
+                int(phase.delta)
+                if isinstance(phase, RelativePhase)
+                else int(phase.value)
+                if isinstance(phase, AbsolutePhase)
+                else 0
+            )
             unit = tuple(members)
             if unit not in seen_gr:
                 seen_gr.add(unit)
-                setup_pins.append(Mark("chunk_pin", {"unit": unit, "chunk": 0}))
+                setup_pins.append(Mark("chunk_pin", {"unit": unit, "chunk": cold_gen}))
             desc = descriptor_unit(gir, members)
             if desc not in seen_swap:
                 seen_swap.add(desc)
                 setup_pins.append(
-                    Mark("buffer_pin", {"hop": "tensor_load", "unit": desc, "gen": 0})
+                    Mark("buffer_pin", {"hop": "tensor_load", "unit": desc, "gen": cold_gen})
                 )
 
         with CfgEdit(gir) as cfg:
@@ -1118,8 +1129,8 @@ class PersistentPipeline(CfgPattern):
         return gir
 
 
-def _rap_pap_nodes(cond):
-    """Extract next-tile chunk-0 TENSOR_LOADs from a RAP PAP trailing Cond, or None."""
+def _rap_pap_spec(cond):
+    """Extract ``(reuse_pred, reuse_loads, fill_pred, fill_loads)`` from a RAP PAP Cond, or None."""
     if not isinstance(cond, Cond) or cond.else_body:
         return None
     if len(cond.then_body) != 1 or not isinstance(cond.then_body[0], Cond):
@@ -1139,11 +1150,32 @@ def _rap_pap_nodes(cond):
         for node in fallback.then_body
     ):
         return None
-    return tuple(fallback.then_body)
+    return (
+        inner.pred,
+        tuple(inner.then_body),
+        fallback.pred,
+        tuple(fallback.then_body),
+    )
+
+
+def _project_rap_pap_pred(loop_pred, axis_bindings=None):
+    """Project a LoopIR next-tile PAP Compare (`lhs > rhs` or `lhs < rhs`) into a GIR Pred."""
+    bound_pred = loop_pred.substitute(axis_bindings) if axis_bindings else loop_pred
+    op = getattr(bound_pred, "op", None)
+    if op == ">":
+        diff = bound_pred.lhs - bound_pred.rhs
+    elif op == "<":
+        diff = bound_pred.rhs - bound_pred.lhs
+    else:
+        return None
+    var_name, sub = _parameter_minus_constant(diff)
+    if not var_name:
+        return None
+    return Pred(var_name, ">", Bound(const=int(sub)))
 
 
 def _rap_tile_parts(tile_nodes):
-    """Extract ``(prologue_nodes, [(k, sec_body), ...], iter_axis, trip_var, pap_nodes)``."""
+    """Extract ``(prologue_nodes, [(k, sec_body), ...], iter_axis, trip_var, pap_spec)``."""
     segments = _marked_segments(tile_nodes)
     if PROLOGUE not in segments or STEADY not in segments:
         return None
@@ -1152,11 +1184,11 @@ def _rap_tile_parts(tile_nodes):
 
     top_conds = [node for node in steady_nodes if isinstance(node, Cond)]
     if len(top_conds) == 1:
-        pap_nodes = ()
+        pap_spec = None
         cursor = top_conds
     elif len(top_conds) == 2:
-        pap_nodes = _rap_pap_nodes(top_conds[1])
-        if pap_nodes is None:
+        pap_spec = _rap_pap_spec(top_conds[1])
+        if pap_spec is None:
             return None
         cursor = [top_conds[0]]
     else:
@@ -1195,32 +1227,7 @@ def _rap_tile_parts(tile_nodes):
 
     if not sections or iter_axis is None:
         return None
-    return prologue_nodes, tuple(sections), iter_axis, trip_var, pap_nodes
-
-
-def _filter_cold_loads_for_reuse(cold_loads, reuse_axis):
-    """Drop transfers of resident operands (those without ``reuse_axis``) from cold loads."""
-    kept_ops = []
-    for node in cold_loads:
-        if not isinstance(node, Movement):
-            continue
-        kept = tuple(
-            transfer
-            for transfer in node.transfers
-            if any(ax is reuse_axis for ax in transfer.local_tile.operand.axes)
-        )
-        if not kept:
-            continue
-        if len(kept) != len(node.transfers):
-            node = Movement(
-                node.op,
-                kept,
-                node.completion,
-                effect=node.effect,
-                _identity=node._identity,
-            )
-        kept_ops.append(node)
-    return tuple(kept_ops)
+    return prologue_nodes, tuple(sections), iter_axis, trip_var, pap_spec
 
 
 @CfgPattern.register(priority=450)
@@ -1314,7 +1321,7 @@ class RapPipeline(CfgPattern):
 
     def emit(self, fragment, profile, *, include_dependencies=True):
         (
-            _resident_loop,
+            resident_loop,
             g_var,
             g_sub,
             reuse_loop,
@@ -1329,14 +1336,14 @@ class RapPipeline(CfgPattern):
             fill_sections,
             iter_axis,
             trip_var,
-            fill_pap_nodes,
+            fill_pap_spec,
         ) = fill_parts
         (
             reuse_prologue_nodes,
             reuse_sections,
             _reuse_iter,
             _reuse_trip,
-            reuse_pap_nodes,
+            reuse_pap_spec,
         ) = reuse_parts
         R = len(fill_sections)
         has_pap = bool(cold_loads)
@@ -1349,11 +1356,25 @@ class RapPipeline(CfgPattern):
             fragment, profile, include_dependencies
         )
 
+        def _convert_pap(nodes):
+            moves, _ = _convert_body(
+                nodes,
+                gens,
+                deps,
+                agent_env,
+                absolute=True,
+                profile=profile,
+                before_loop=False,
+                issue_axes=issue_axes,
+                source_issue_axes=source_issue_axes,
+            )
+            return [_dc_replace(inst, next_tile=True) for inst in moves]
+
         fill_cold_moves = []
-        reuse_cold_moves = []
-        fill_pap_moves = []
-        reuse_pap_moves = []
+        fill_pap_arms = ()
+        reuse_pap_arms = ()
         if has_pap:
+            # Cold loads execute once before the outer persistent loop.
             fill_cold_moves, _ = _convert_body(
                 cold_loads,
                 gens,
@@ -1365,43 +1386,39 @@ class RapPipeline(CfgPattern):
                 issue_axes=issue_axes,
                 source_issue_axes=source_issue_axes,
             )
-            reuse_cold_nodes = _filter_cold_loads_for_reuse(
-                cold_loads, reuse_loop.axis
+            axis_bindings = {
+                resident_loop.axis: resident_loop.lo,
+                reuse_loop.axis: reuse_loop.lo,
+            }
+            f_reuse_pred, f_reuse_nodes, f_fill_pred, f_fill_nodes = fill_pap_spec
+            fill_pap_arms = (
+                (
+                    _project_rap_pap_pred(f_reuse_pred, axis_bindings),
+                    "reuse",
+                    _convert_pap(f_reuse_nodes),
+                ),
+                (
+                    _project_rap_pap_pred(f_fill_pred, axis_bindings),
+                    "fill",
+                    _convert_pap(f_fill_nodes),
+                ),
             )
-            reuse_cold_moves, _ = _convert_body(
-                reuse_cold_nodes,
-                gens,
-                deps,
-                agent_env,
-                absolute=True,
-                profile=profile,
-                before_loop=True,
-                issue_axes=issue_axes,
-                source_issue_axes=source_issue_axes,
-            )
-            fill_pap_moves, _ = _convert_body(
-                fill_pap_nodes,
-                gens,
-                deps,
-                agent_env,
-                absolute=True,
-                profile=profile,
-                before_loop=True,
-                issue_axes=issue_axes,
-                source_issue_axes=source_issue_axes,
-            )
-            reuse_pap_moves, _ = _convert_body(
-                reuse_pap_nodes,
-                gens,
-                deps,
-                agent_env,
-                absolute=True,
-                profile=profile,
-                before_loop=True,
-                issue_axes=issue_axes,
-                source_issue_axes=source_issue_axes,
+            r_reuse_pred, r_reuse_nodes, r_fill_pred, r_fill_nodes = reuse_pap_spec
+            reuse_pap_arms = (
+                (
+                    _project_rap_pap_pred(r_reuse_pred, axis_bindings),
+                    "reuse",
+                    _convert_pap(r_reuse_nodes),
+                ),
+                (
+                    _project_rap_pap_pred(r_fill_pred, axis_bindings),
+                    "fill",
+                    _convert_pap(r_fill_nodes),
+                ),
             )
 
+        # Tile prologues run inside the outer persistent loop (every tile after
+        # the first follows a prior tile), so retain loop-carried WAR edges.
         fill_pro_body, _ = _convert_body(
             fill_prologue_nodes,
             gens,
@@ -1409,7 +1426,7 @@ class RapPipeline(CfgPattern):
             agent_env,
             absolute=True,
             profile=profile,
-            before_loop=True,
+            before_loop=False,
             issue_axes=issue_axes,
             source_issue_axes=source_issue_axes,
         )
@@ -1420,7 +1437,7 @@ class RapPipeline(CfgPattern):
             agent_env,
             absolute=True,
             profile=profile,
-            before_loop=True,
+            before_loop=False,
             issue_axes=issue_axes,
             source_issue_axes=source_issue_axes,
         )
@@ -1472,26 +1489,48 @@ class RapPipeline(CfgPattern):
                     return grp
             return members
 
-        def _setup_pins(cold_moves):
+        def _setup_pins(unit_moves):
             pins = []
             seen_gr, seen_swap = set(), set()
-            for inst in cold_moves:
-                members, _refs = copy_unit(inst)
-                if members is None:
+            for inst in unit_moves:
+                members, refs = copy_unit(inst)
+                if members is None or not refs:
                     continue
+                phase = refs[0].phase
+                cold_gen = (
+                    int(phase.value)
+                    if isinstance(phase, AbsolutePhase)
+                    else int(phase.delta)
+                    if isinstance(phase, RelativePhase)
+                    else 0
+                )
                 unit = _canon_unit(members)
                 if unit not in seen_gr:
                     seen_gr.add(unit)
-                    pins.append(Mark("chunk_pin", {"unit": unit, "chunk": 0}))
+                    pins.append(Mark("chunk_pin", {"unit": unit, "chunk": cold_gen}))
                 if unit not in seen_swap:
                     seen_swap.add(unit)
                     pins.append(
                         Mark(
                             "buffer_pin",
-                            {"hop": "tensor_load", "unit": unit, "gen": 0},
+                            {"hop": "tensor_load", "unit": unit, "gen": cold_gen},
                         )
                     )
             return pins
+
+        reuse_loaded_ops = {
+            ref.tile.operand
+            for inst in (
+                *reuse_pro_body,
+                *(i for _k, b in reuse_sec_bodies for i in b),
+            )
+            if isinstance(inst, Move) and inst.op in ("tensor_load", "ds_load", "global_load")
+            for ref in inst.dsts
+        }
+        reuse_pin_moves = [
+            inst for inst in fill_cold_moves
+            if any(ref.tile.operand in reuse_loaded_ops for ref in inst.dsts)
+        ]
 
         # Outer persistent entry guard.
         first_entry = "fill_pap_cold_load" if has_pap else "fill_setup"
@@ -1509,21 +1548,29 @@ class RapPipeline(CfgPattern):
             _BlockBinding(absolute=True, handoff=0) if has_pap else _BlockBinding(),
         )
 
-        def _emit_tile(prefix, pro_body, sec_bodies, cold_moves=(), pap_moves=()):
+        def _emit_tile(
+            prefix,
+            variant,
+            pro_body,
+            sec_bodies,
+            *,
+            cold_moves=(),
+            pin_moves=(),
+            pap_arms=(),
+        ):
             cold_label = f"{prefix}_pap_cold_load"
             setup_label = f"{prefix}_setup"
             pro_label = f"{prefix}_prologue"
             pap_guard_label = f"{prefix}_pap_guard"
-            pap_pref_label = f"{prefix}_pap_prefetch"
             close_label = f"{prefix}_close"
             sec_labels = [f"{prefix}_k{k}" for k, _body in sec_bodies]
             sec_exit = pap_guard_label if has_pap else close_label
 
-            if has_pap:
+            if cold_moves:
                 builder.add(
                     Block(
                         phase=cold_label,
-                        block_role=BlockRole.pap_cold_load(),
+                        block_role=BlockRole.pap_cold_load(variant=variant),
                         body=list(cold_moves),
                         term=Goto(setup_label),
                     ),
@@ -1531,11 +1578,11 @@ class RapPipeline(CfgPattern):
                 )
             setup_body = [Mark("phase_boundary", {"phase": setup_label})]
             if has_pap:
-                setup_body.extend(_setup_pins(cold_moves))
+                setup_body.extend(_setup_pins(pin_moves))
             builder.add(
                 Block(
                     phase=setup_label,
-                    block_role=BlockRole.tile_setup(),
+                    block_role=BlockRole.tile_setup(variant=variant),
                     body=setup_body,
                     term=Goto(pro_label),
                 ),
@@ -1550,7 +1597,7 @@ class RapPipeline(CfgPattern):
             builder.add(
                 Block(
                     phase=pro_label,
-                    block_role=BlockRole.prologue(peel_depth),
+                    block_role=BlockRole.prologue(peel_depth, variant=variant),
                     body=pro_block_body,
                     term=Goto(sec_labels[0]),
                 ),
@@ -1568,7 +1615,7 @@ class RapPipeline(CfgPattern):
                 builder.add(
                     Block(
                         phase=label,
-                        block_role=BlockRole.rap_section(k, R),
+                        block_role=BlockRole.rap_section(k, R, variant=variant),
                         body=[
                             Mark("phase_boundary", {"phase": label}),
                             *body,
@@ -1578,68 +1625,80 @@ class RapPipeline(CfgPattern):
                     _BlockBinding(axis=iter_axis, value=k),
                 )
             if has_pap:
+                chain_arms = tuple(
+                    (pred, f"{prefix}_pap_prefetch_{arm_name}")
+                    for pred, arm_name, _moves in pap_arms
+                )
                 builder.add(
                     Block(
                         phase=pap_guard_label,
-                        block_role=BlockRole.pap_guard(),
+                        block_role=BlockRole.pap_guard(variant=variant),
                         body=[
                             Mark("phase_boundary", {"phase": pap_guard_label}),
                             Mark("guard_anchor", {}),
                         ],
-                        term=CondGoto(
-                            Pred(g_var, ">", Bound(const=g_sub)),
-                            pap_pref_label,
-                            close_label,
+                        term=CondChain(chain_arms, default=close_label),
+                    ),
+                    _BlockBinding(),
+                )
+                for _pred, arm_name, arm_moves in pap_arms:
+                    pref_label = f"{prefix}_pap_prefetch_{arm_name}"
+                    builder.add(
+                        Block(
+                            phase=pref_label,
+                            block_role=BlockRole.pap_prefetch(variant=variant),
+                            body=[
+                                Mark("phase_boundary", {"phase": pref_label}),
+                                *arm_moves,
+                            ],
+                            term=Goto(close_label),
                         ),
-                    ),
-                    _BlockBinding(),
-                )
-                builder.add(
-                    Block(
-                        phase=pap_pref_label,
-                        block_role=BlockRole.pap_prefetch(),
-                        body=[
-                            Mark("phase_boundary", {"phase": pap_pref_label}),
-                            *pap_moves,
-                        ],
-                        term=Goto(close_label),
-                    ),
-                    _BlockBinding(),
-                )
+                        _BlockBinding(),
+                    )
             builder.add(
                 Block(
                     phase=close_label,
-                    block_role=BlockRole.tile_close(),
+                    block_role=BlockRole.tile_close(variant=variant),
                     body=[Mark("phase_boundary", {"phase": close_label})],
                     term=Goto("reuse_guard"),
                 ),
                 _BlockBinding(),
             )
 
-        _emit_tile("fill", fill_pro_body, fill_sec_bodies, fill_cold_moves, fill_pap_moves)
+        _emit_tile(
+            "fill",
+            0,
+            fill_pro_body,
+            fill_sec_bodies,
+            cold_moves=fill_cold_moves,
+            pin_moves=fill_cold_moves,
+            pap_arms=fill_pap_arms,
+        )
 
-        # Outer two-level loop latch: more reuse tiles -> reuse_setup;
-        # else more resident groups -> fill_setup; else exit. Under PAP, also
-        # keep a reset-cut edge to reuse_pap_cold_load so the cold branch of
-        # reuse's setupNewTile stays reachable in GIR analyses.
-        reuse_arms = [(Pred(u_var, ">", Bound(const=u_sub)), "reuse_setup")]
-        if has_pap:
-            reuse_arms.append(
-                (Pred(u_var, ">", Bound(const=u_sub)), "reuse_pap_cold_load")
-            )
-        reuse_arms.append((Pred(g_var, ">", Bound(const=g_sub + 1)), "fill_setup"))
+        # Outer two-level LoopIR loop latch: more reuse tiles -> reuse_setup;
+        # else more resident groups -> fill_setup; else exit.
+        reuse_arms = (
+            (Pred(u_var, ">", Bound(const=u_sub)), "reuse_setup"),
+            (Pred(g_var, ">", Bound(const=g_sub + 1)), "fill_setup"),
+        )
         builder.add(
             Block(
                 phase="reuse_guard",
                 block_role=BlockRole.rap_reuse_guard(),
                 body=[Mark("phase_boundary", {"phase": "reuse_guard"})],
-                term=CondChain(tuple(reuse_arms), default=EXIT),
+                term=CondChain(reuse_arms, default=EXIT),
             ),
             _BlockBinding(),
         )
 
         _emit_tile(
-            "reuse", reuse_pro_body, reuse_sec_bodies, reuse_cold_moves, reuse_pap_moves
+            "reuse",
+            1,
+            reuse_pro_body,
+            reuse_sec_bodies,
+            cold_moves=(),
+            pin_moves=reuse_pin_moves,
+            pap_arms=reuse_pap_arms,
         )
 
         builder.add(

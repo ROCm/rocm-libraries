@@ -60,7 +60,6 @@ class ScaffoldHooks:
     tdm_increment: object
     descriptor_enable: object
     region_increment: object
-    rap_skips_resident: object = None
 
 
 def hooks_from_writer(writer) -> ScaffoldHooks:
@@ -75,7 +74,6 @@ def hooks_from_writer(writer) -> ScaffoldHooks:
         tdm_increment=writer.tdmIncrementGir,
         descriptor_enable=writer.tdmDescriptorEnableGir,
         region_increment=writer.tdmRegionIncrementGir,
-        rap_skips_resident=writer.rapSkipsResidentLoads,
     )
 
 
@@ -509,21 +507,15 @@ class GirToRocisa:
         self._emit_region_inc(out, at["unit"], tpByOperand, int(at["steps"]))
 
     def _emit_copy_masked(self, out, at, tpByOperand):
-        """The copy, with the descriptor group's non-members nulled across it.
+        """The copy, with the descriptor group's transiently absent members nulled across it.
 
         A SOLO movement still issues on the SHARED wave-separated descriptor, so a member this
         movement does not carry would move too unless it is nulled for the span of the load.
-        Under RAP reuse (`rapSkipsResidentLoads`), `setupNewTile` (`rapNullResidentTdmDescriptor`)
-        already permanently nulled the resident operand's waves for the entire reuse copy, so
-        bracketing each load would be redundant and would re-enable the descriptor after
-        `graPrefetchSilenceMask` zeroes it on small-K problems.
+        Permanently nulled members (e.g. RAP resident side) are already filtered out in
+        ``emit_plan``.
         """
         unit = tuple(at["unit"])
-        skips = self.hooks.rap_skips_resident
-        absent = tuple(
-            member for member in (at.get("absent") or ())
-            if not (skips is not None and skips(self.kernel, member))
-        )
+        absent = tuple(at.get("absent") or ())
         for member in absent:
             self._emit_desc_enable(out, unit, member, False, tpByOperand)
         self._emit_copy(out, at["unit"], at.get("gen", 0), tpByOperand,

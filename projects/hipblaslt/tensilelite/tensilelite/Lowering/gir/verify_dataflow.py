@@ -10,7 +10,7 @@ the plan alone, with no rocisa, no assembler and no GPU.
 from __future__ import annotations
 
 from .analysis import AnalysisManager
-from .analyses.cfg import BackEdges, successors, tile_successors
+from .analyses.cfg import BackEdges, reset_edges, successors, tile_successors
 from .analyses.trip_domains import TripDomains
 from .emit_plan import plan_block
 from .nodes import (
@@ -248,41 +248,64 @@ def _walk_acyclic_cfg(prog, start, plans, raise_wrong_source):
     am = AnalysisManager()
     back_edges = {(be.src, be.header) for be in am.get(BackEdges(), prog)}
     domains = am.get(TripDomains(), prog)
+    resets = reset_edges(prog, am)
     universe = domains.universe
     succ = successors(prog)
     get = (lambda ph: None) if plans is None else (lambda ph: plans.get(ph))
 
     viol = []
-    budget = 64 * max(1, len(prog.blocks))
-    work = [(start, _RegFile(), (), universe)]
+    limit = 256 * max(1, len(prog.blocks))
+    budget = limit
+    # (label, reg_state, lap_visited, back_taken, trips):
+    # Each dominance back-edge may be crossed at most once so loop-carried
+    # register residency (e.g. reuse -> reuse and reuse -> fill under RAP) is
+    # verified across a second lap while acyclic paths still terminate.
+    work = [(start, _RegFile(), (), frozenset(), universe)]
     seen = set()
     while work:
         if budget <= 0:
             raise RuntimeError(
-                "verify_dataflow: loop-free CFG has more feasible paths than %u walks"
-                % (64 * max(1, len(prog.blocks)))
+                "verify_dataflow: CFG walk exceeded %u states" % limit
             )
-        label, state, path, trips = work.pop()
-        if label in path or label not in prog.blocks:
+        label, state, lap_visited, back_taken, trips = work.pop()
+        if label in lap_visited or label not in prog.blocks:
             continue
-        key = (label, frozenset(state.slots.items()), trips)
+        key = (label, frozenset(state.slots.items()), back_taken, trips)
         if key in seen:
             continue
         seen.add(key)
         budget -= 1
+        n_before = len(viol)
         _walk(prog, label, state, viol, get(label), raise_wrong_source, track_chunk=True)
-        if prog.blocks[label].block_role.kind is BlockRoleKind.TILE_CLOSE:
-            state = _RegFile({
-                name: (held, held, def_ev)
-                for name, (held, _consumed, def_ev) in state.slots.items()
-            })
+        if back_taken:
+            for j in range(n_before, len(viol)):
+                viol[j] = "[loop-carried] " + viol[j]
         for target in succ.get(label, ()):
-            if (label, target) in back_edges or target not in prog.blocks:
+            if target not in prog.blocks:
                 continue
+            edge = (label, target)
+            if edge in back_edges:
+                if edge in back_taken:
+                    continue
+                next_back = back_taken | {edge}
+                next_lap = ()
+            else:
+                next_back = back_taken
+                next_lap = lap_visited + (label,)
             edge_trips = trips & domains.admits(label, target) if universe else trips
             if universe and not edge_trips:
                 continue
-            work.append((target, state.clone(), path + (label,), edge_trips))
+            if edge in resets:
+                # Crossing an outer tile reset marks prior-tile values consumed
+                # so non-resident reloads are permitted while resident values
+                # remain held and checked on the next tile.
+                next_state = _RegFile({
+                    name: (held, held, def_ev)
+                    for name, (held, _consumed, def_ev) in state.slots.items()
+                })
+            else:
+                next_state = state.clone()
+            work.append((target, next_state, next_lap, next_back, edge_trips))
     return viol
 
 

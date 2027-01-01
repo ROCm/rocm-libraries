@@ -715,7 +715,8 @@ def _build_theta(
         )
     rap_ktiles = 0
     if rap:
-        min_ktiles = max(1, int(copy_depth) + 1)
+        from .theta import rap_min_resident_ktiles
+        min_ktiles = rap_min_resident_ktiles(copy_depth)
         stated = int(kernel.get("RAPNumResidentKTiles", 0) or 0)
         if stated and stated < min_ktiles:
             raise ValueError(
@@ -726,12 +727,8 @@ def _build_theta(
     theta = Theta(operands=operands, ord=tuple(nest.ord_), reg_bytes=REG_BYTES, lanes=WAVE32,
                   fused_copy_groups=groups, agent_assignment=assignment, wave_count=waves,
                   per_region_completion=bool(kernel["PerRegionCompletion"]),
-                  suppress_no_load_loop=(
-                      True if rap else bool(kernel.get("SuppressNoLoadLoop", False))
-                  ),
-                  tail_loop=(
-                      False if rap else not bool(kernel.get("NoTailLoop", False))
-                  ),
+                  suppress_no_load_loop=bool(kernel.get("SuppressNoLoadLoop", False)),
+                  tail_loop=not bool(kernel.get("NoTailLoop", False)),
                   prefetch_across_persistent=bool(kernel.get("PrefetchAcrossPersistent", False)),
                   reuse_across_persistent=rap,
                   rap_resident_ktiles=rap_ktiles)
@@ -952,11 +949,8 @@ def _set_register_depths(theta, kernel):
             operand.fragment.carrier_slot = 0
             depth = min(alloc, geometry.ring_period(theta, operand)) if clamped else alloc
         if operand.name in theta.rap_resident_operands():
-            # ReuseAcrossPersistent keeps every resident k-tile (0..R-1) live in VGPRs
-            # across persistent reuse tiles; size the register ring to R full periods.
-            depth = geometry.ring_period(theta, operand) * max(
-                1, int(theta.rap_resident_ktiles)
-            )
+            from .quantities import rap_resident_register_buffers
+            depth = rap_resident_register_buffers(theta, operand)
         unit = geometry.prefetch_unit_tiles(theta, operand)
         if not geometry.group_divides_unit(unit, vg):
             raise RuntimeError(
