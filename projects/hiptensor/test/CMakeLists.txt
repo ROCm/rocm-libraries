@@ -528,6 +528,7 @@ set(_HIPTENSOR_HOST_TESTS
   api_exception_test
   batched_contraction_test
   bench_perf_model_test
+  check_error_test
   create_plan_args_test
   compute_descriptor_test
   concurrency_test
@@ -682,6 +683,25 @@ set(_HIPTENSOR_BENCH_TESTS
   "rank3_reduction_test|03_reduction/reduction_rank3.yaml"
   "rank4_reduction_test|03_reduction/reduction_rank4.yaml"
   "rank6_reduction_test|03_reduction/reduction_rank6.yaml"
+)
+
+# bench-sweep: size sweeps and grids of the bench config root for the performance curves and
+# heatmaps of scripts/performance/hiptensor_plot.py. Emitted as "<binary> <config> bench-sweep"
+# next to the bench entries (bin/hiptensor/bench/), with the same flags; the bench label does
+# not select them (run them with -L '^bench-sweep$' or hiptensor_bench.py --label bench-sweep).
+set(_HIPTENSOR_BENCH_SWEEP_TESTS
+  "contraction_bench|01_contraction/sweep_gemm.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_f32.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_fp64.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_grid.yaml"
+  "contraction_bench|01_contraction/sweep_gemm_grid_f32.yaml"
+  "rank2_elementwise_permute_test|02_elementwise/sweep_permute_rank2_grid.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/sweep_permute_rank3.yaml"
+  "rank2_elementwise_binary_op_test|02_elementwise/sweep_binary_rank2_grid.yaml"
+  "rank3_elementwise_binary_op_test|02_elementwise/sweep_binary_rank3.yaml"
+  "rank3_elementwise_trinary_op_test|02_elementwise/sweep_trinary_rank3.yaml"
+  "rank2_reduction_test|03_reduction/sweep_reduction_rank2_grid.yaml"
+  "rank3_reduction_test|03_reduction/sweep_reduction_rank3.yaml"
 )
 
 # Helper: append one add_test + set_tests_properties to the main install
@@ -896,12 +916,16 @@ endforeach()
 # in bin/hiptensor never runs them. From that nested dir the binary is two
 # levels up ("../../<bin>") and the shared config subtree is one level up
 # ("../configs/bench/...").
-foreach(_hiptensor_bench IN LISTS _HIPTENSOR_BENCH_TESTS)
+foreach(_hiptensor_bench IN LISTS _HIPTENSOR_BENCH_TESTS _HIPTENSOR_BENCH_SWEEP_TESTS)
     string(REPLACE "|" ";" _hiptensor_bench_fields "${_hiptensor_bench}")
     list(GET _hiptensor_bench_fields 0 _hiptensor_bench_bin)
     list(GET _hiptensor_bench_fields 1 _hiptensor_bench_cfg)
     get_filename_component(_hiptensor_bench_stem "${_hiptensor_bench_cfg}" NAME_WE)
-    set(_hiptensor_bench_name "${_hiptensor_bench_bin} ${_hiptensor_bench_stem} bench")
+    if(_hiptensor_bench IN_LIST _HIPTENSOR_BENCH_SWEEP_TESTS)
+        set(_hiptensor_bench_name "${_hiptensor_bench_bin} ${_hiptensor_bench_stem} bench-sweep")
+    else()
+        set(_hiptensor_bench_name "${_hiptensor_bench_bin} ${_hiptensor_bench_stem} bench")
+    endif()
     set(_hiptensor_cmd "\"../../${_hiptensor_bench_bin}\" -y ../configs/bench/${_hiptensor_bench_cfg}")
     # Disable validation on bench runs: the CPU reference check is far slower
     # than the kernel itself and would dominate the timing loop.

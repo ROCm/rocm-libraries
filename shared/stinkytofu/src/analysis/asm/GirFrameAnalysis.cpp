@@ -9,6 +9,7 @@
 #include <charconv>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -1097,32 +1098,81 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     return result;
 }
 
+namespace {
+
+/// Frame-graph facts every hazard walk shares, numbered once so a walk neither rescans the edge
+/// map for its start nor hashes and copies a frame on every step.
+struct CoverageGraph {
+    static constexpr uint32_t kNone = std::numeric_limits<uint32_t>::max();
+
+    struct Successor {
+        uint32_t node = 0;
+        int advance = 0;
+    };
+
+    std::vector<GirFrameNode> nodes;
+    std::vector<std::vector<Successor>> successors;
+    std::vector<uint32_t> blockOf;  // node -> block number
+    std::unordered_map<const BasicBlock*, uint32_t> blockIds;
+    /// Every node carrying a `(block, frame)`, in the order the edge map first names it.
+    std::map<std::pair<const BasicBlock*, GirFrame>, std::vector<uint32_t>> byOccurrence;
+    std::map<const BasicBlock*, std::map<const StinkyInstruction*, size_t>> pairWaitIndices;
+
+    explicit CoverageGraph(const GirFrameAnalysis::Result& frames) {
+        std::unordered_map<GirFrameNode, uint32_t, GirFrameNodeHash> ids;
+        const auto idOf = [&](const GirFrameNode& node) {
+            auto [entry, fresh] = ids.try_emplace(node, static_cast<uint32_t>(nodes.size()));
+            if (fresh) {
+                nodes.push_back(node);
+                successors.emplace_back();
+                blockOf.push_back(
+                    blockIds.try_emplace(node.block, static_cast<uint32_t>(blockIds.size()))
+                        .first->second);
+                byOccurrence[{node.block, node.frame}].push_back(entry->second);
+            }
+            return entry->second;
+        };
+        for (const auto& [node, targets] : frames.edges) {
+            const uint32_t source = idOf(node);
+            for (const GirFrameNode& target : targets) {
+                const uint32_t sink = idOf(target);
+                successors[source].push_back(
+                    {sink, frames.insideOneGirBlock(node, target) ? 0 : 1});
+            }
+        }
+    }
+};
+
+/// A set of block numbers, for asking whether a walk entered any block that changed.
+using BlockSet = std::vector<uint64_t>;
+
+void addBlock(BlockSet& set, uint32_t block) {
+    if (set.size() <= block / 64) set.resize(block / 64 + 1, 0);
+    set[block / 64] |= uint64_t{1} << (block % 64);
+}
+
+bool intersects(const BlockSet& lhs, const BlockSet& rhs) {
+    const size_t words = std::min(lhs.size(), rhs.size());
+    for (size_t i = 0; i < words; ++i)
+        if (lhs[i] & rhs[i]) return true;
+    return false;
+}
+
 /// One hazard's cover. Internal: the walk is an implementation detail of the plan coverage, so
-/// nothing outside asks a per-hazard path question for itself.
-static GirHazardFenceCover coverOfHazard(
-    const GirFrameAnalysis::Result& frames, const GirFrameHazard& hazard,
-    const std::function<bool(const StinkyInstruction&)>& alsoFences) {
+/// nothing outside asks a per-hazard path question for itself. \p entered collects the blocks
+/// whose instructions were read, which are the only places \p alsoFences was asked about.
+GirHazardFenceCover coverOfHazard(CoverageGraph& graph, const GirFrameHazard& hazard,
+                                  const std::function<bool(const StinkyInstruction&)>& alsoFences,
+                                  BlockSet* entered) {
     GirHazardFenceCover cover;
 
-    std::vector<GirFrameNode> producerNodes;
-    const auto rememberProducer = [&](const GirFrameNode& node) {
-        if (node.block != hazard.producer->getParent() || !(node.frame == hazard.producerFrame))
-            return;
-        if (std::find(producerNodes.begin(), producerNodes.end(), node) == producerNodes.end())
-            producerNodes.push_back(node);
-    };
-    for (const auto& [node, successors] : frames.edges) {
-        rememberProducer(node);
-        for (const GirFrameNode& successor : successors) rememberProducer(successor);
-    }
-
     struct Step {
-        GirFrameNode producerNode;
-        GirFrameNode node;
+        uint32_t producerNode = 0;
+        uint32_t node = 0;
         size_t begin = 0;
         int gap = 0;
         StinkyInstruction* anchor = nullptr;
-        GirFrameNode anchorNode;
+        uint32_t anchorNode = CoverageGraph::kNone;
         int anchorGap = 0;
     };
 
@@ -1132,11 +1182,10 @@ static GirHazardFenceCover coverOfHazard(
     const auto closesPair = [](const StinkyInstruction& inst) {
         return isBarrierWait(inst) && isSplitBarrierAllWave(inst);
     };
-    std::map<const BasicBlock*, std::map<const StinkyInstruction*, size_t>> pairWaitIndices;
     const auto matchingWaitIndex = [&](const StinkyInstruction* signal) -> std::optional<size_t> {
         const BasicBlock* block = signal ? signal->getParent() : nullptr;
         if (!block) return std::nullopt;
-        auto [entry, fresh] = pairWaitIndices.try_emplace(block);
+        auto [entry, fresh] = graph.pairWaitIndices.try_emplace(block);
         if (fresh) {
             const StinkyInstruction* pendingSignal = nullptr;
             size_t index = 0;
@@ -1161,7 +1210,8 @@ static GirHazardFenceCover coverOfHazard(
     };
     const auto scan = [&](Step& step, size_t end, bool includeVirtualAtEnd) {
         size_t index = 0;
-        for (IRBase& ir : *step.node.block) {
+        if (entered) addBlock(*entered, graph.blockOf[step.node]);
+        for (IRBase& ir : *graph.nodes[step.node].block) {
             auto* inst = dyn_cast<StinkyInstruction>(&ir);
             if (!inst) continue;
             const size_t here = index++;
@@ -1175,8 +1225,7 @@ static GirHazardFenceCover coverOfHazard(
                 }
                 break;
             }
-            if (!(isFence(*inst) || isBarrier(*inst) || (alsoFences && alsoFences(*inst))))
-                continue;
+            if (!(isBarrier(*inst) || (alsoFences && alsoFences(*inst)))) continue;
             // A signal is only the name of a completed split fence. If this path reaches its
             // consumer before the matching wait, keep the preceding completed fence as owner.
             if (opensPair(*inst) && end != std::numeric_limits<size_t>::max()) {
@@ -1193,36 +1242,26 @@ static GirHazardFenceCover coverOfHazard(
     };
 
     std::deque<Step> work;
-    for (const GirFrameNode& producerNode : producerNodes)
-        work.push_back(
-            {producerNode, producerNode, hazard.producerIndex + 1, 0, nullptr, GirFrameNode{}, 0});
+    if (auto producers =
+            graph.byOccurrence.find({hazard.producer->getParent(), hazard.producerFrame});
+        producers != graph.byOccurrence.end())
+        for (uint32_t producerNode : producers->second)
+            work.push_back({producerNode, producerNode, hazard.producerIndex + 1, 0, nullptr,
+                            CoverageGraph::kNone, 0});
 
-    using StateKey =
-        std::tuple<BasicBlock*, GirFrame, uint64_t, BasicBlock*, GirFrame, uint64_t, size_t, int,
-                   StinkyInstruction*, BasicBlock*, GirFrame, uint64_t, int>;
+    using StateKey = std::tuple<uint32_t, uint32_t, size_t, int, StinkyInstruction*, uint32_t, int>;
     std::set<StateKey> seen;
     const auto keyOf = [](const Step& step) {
-        return StateKey{step.producerNode.block,
-                        step.producerNode.frame,
-                        step.producerNode.incomingAction,
-                        step.node.block,
-                        step.node.frame,
-                        step.node.incomingAction,
-                        step.begin,
-                        step.gap,
-                        step.anchor,
-                        step.anchorNode.block,
-                        step.anchorNode.frame,
-                        step.anchorNode.incomingAction,
-                        step.anchorGap};
+        return StateKey{step.producerNode, step.node,       step.begin,    step.gap,
+                        step.anchor,       step.anchorNode, step.anchorGap};
     };
     for (const Step& step : work) seen.insert(keyOf(step));
 
     while (!work.empty()) {
-        Step step = std::move(work.front());
+        Step step = work.front();
         work.pop_front();
-        const bool atConsumer = step.node.block == hazard.consumer->getParent() &&
-                                step.node.frame == hazard.consumerFrame;
+        const bool atConsumer = graph.nodes[step.node].block == hazard.consumer->getParent() &&
+                                graph.nodes[step.node].frame == hazard.consumerFrame;
 
         // At the target gap but not yet at the consumer the walk must FALL THROUGH, not stop: a
         // successor inside the same GIR block costs nothing, so the consumer is still reachable.
@@ -1233,7 +1272,8 @@ static GirHazardFenceCover coverOfHazard(
                 cover.hasUnfencedPath = true;
                 continue;
             }
-            GirHazardFenceOwner owner{step.anchor, step.producerNode, step.anchorNode, step.node,
+            GirHazardFenceOwner owner{step.anchor, graph.nodes[step.producerNode],
+                                      graph.nodes[step.anchorNode], graph.nodes[step.node],
                                       step.anchorGap};
             const bool duplicate = std::any_of(
                 cover.owners.begin(), cover.owners.end(), [&](const GirHazardFenceOwner& prior) {
@@ -1250,28 +1290,72 @@ static GirHazardFenceCover coverOfHazard(
         if (atConsumer && hazard.consumerIndex >= step.begin) continue;
 
         scan(step, std::numeric_limits<size_t>::max(), false);
-        auto successors = frames.edges.find(step.node);
-        if (successors == frames.edges.end()) continue;
-        for (const GirFrameNode& successor : successors->second) {
-            const int advance = frames.insideOneGirBlock(step.node, successor) ? 0 : 1;
-            if (step.gap + advance > hazard.gap) continue;
-            Step next{step.producerNode, successor,     0, step.gap + advance, step.anchor,
-                      step.anchorNode,   step.anchorGap};
-            if (seen.insert(keyOf(next)).second) work.push_back(std::move(next));
+        for (const CoverageGraph::Successor& successor : graph.successors[step.node]) {
+            if (step.gap + successor.advance > hazard.gap) continue;
+            Step next{
+                step.producerNode, successor.node, 0, step.gap + successor.advance, step.anchor,
+                step.anchorNode,   step.anchorGap};
+            if (seen.insert(keyOf(next)).second) work.push_back(next);
         }
     }
 
     return cover;
 }
 
+}  // namespace
+
 GirPlanFenceCoverage buildGirPlanFenceCoverage(
     const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
     const std::function<bool(const StinkyInstruction&)>& alsoFences) {
+    CoverageGraph graph(frames);
     GirPlanFenceCoverage coverage;
     coverage.byHazard.reserve(hazards.hazards.size());
     for (const GirFrameHazard& hazard : hazards.hazards)
-        coverage.byHazard.push_back(coverOfHazard(frames, hazard, alsoFences));
+        coverage.byHazard.push_back(coverOfHazard(graph, hazard, alsoFences, nullptr));
     return coverage;
+}
+
+struct GirPlanFenceCoverageCache::Impl {
+    const GirFrameHazardAnalysis::Result& hazards;
+    CoverageGraph graph;
+    GirPlanFenceCoverage coverage;
+    std::vector<BlockSet> entered;  // per hazard
+    std::set<const StinkyInstruction*> marked;
+    bool walked = false;
+};
+
+GirPlanFenceCoverageCache::GirPlanFenceCoverageCache(const GirFrameAnalysis::Result& frames,
+                                                     const GirFrameHazardAnalysis::Result& hazards)
+    : impl(new Impl{hazards, CoverageGraph(frames), {}, {}, {}, false}) {}
+
+GirPlanFenceCoverageCache::~GirPlanFenceCoverageCache() = default;
+
+const GirPlanFenceCoverage& GirPlanFenceCoverageCache::update(
+    const std::set<const StinkyInstruction*>& marked) {
+    std::vector<const StinkyInstruction*> flipped;
+    std::set_symmetric_difference(marked.begin(), marked.end(), impl->marked.begin(),
+                                  impl->marked.end(), std::back_inserter(flipped),
+                                  marked.key_comp());
+    BlockSet changed;
+    for (const StinkyInstruction* inst : flipped) {
+        auto block = impl->graph.blockIds.find(inst->getParent());
+        if (block != impl->graph.blockIds.end()) addBlock(changed, block->second);
+    }
+
+    const std::function<bool(const StinkyInstruction&)> alsoFences =
+        [&marked](const StinkyInstruction& inst) { return marked.count(&inst) != 0; };
+    const size_t count = impl->hazards.hazards.size();
+    impl->coverage.byHazard.resize(count);
+    impl->entered.resize(count);
+    for (size_t h = 0; h < count; ++h) {
+        if (impl->walked && !intersects(impl->entered[h], changed)) continue;
+        impl->entered[h].clear();
+        impl->coverage.byHazard[h] =
+            coverOfHazard(impl->graph, impl->hazards.hazards[h], alsoFences, &impl->entered[h]);
+    }
+    impl->marked = marked;
+    impl->walked = true;
+    return impl->coverage;
 }
 
 GirFenceWindowConstraints buildGirFenceWindowConstraints(

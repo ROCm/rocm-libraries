@@ -37,12 +37,12 @@
 
 #include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
-#include <hiptensor/internal/hiptensor_utility.hpp>
 
 #include <data_types.hpp>
 
 #include "common.hpp"
 #include "frequency_monitor.hpp"
+#include "hiptensor_check_error.h"
 
 // minBenchMs() and setMinBenchMs(), stored with the command line options
 #include "llvm/command_line_parser.hpp"

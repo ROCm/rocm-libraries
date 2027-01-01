@@ -6,6 +6,7 @@ Run from scripts/performance: python3 -m pytest tests
 """
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -35,7 +36,7 @@ CLOCKS = ', lowest-avg-freq, lowest-median-freq, avg-MCLK, median-MCLK'
 
 def contraction_row(lengths, modes, ms, problem_class, compute='HIPTENSOR_COMPUTE_DESC_32F',
                     type_c='HIPTENSOR_R_32F', beta='[2] ', size=4, copies=1, clocks=None,
-                    complex_=False):
+                    complex_=False, data='HIPTENSOR_R_32F'):
     a, b, d = parse = perf_model.parse_int_lists(lengths)
     extents = {}
     for tm, tl in zip(perf_model.parse_int_lists(modes), parse):
@@ -49,7 +50,9 @@ def contraction_row(lengths, modes, ms, problem_class, compute='HIPTENSOR_COMPUT
     gflops = flops * 1e-9
     tflops = gflops / ms
     gbytes = bytes_moved / 1e9
-    values = ['HIPTENSOR_R_32F', 'HIPTENSOR_R_32F', type_c, 'HIPTENSOR_R_32F', compute,
+    if type_c == 'HIPTENSOR_R_32F':
+        type_c = data
+    values = [data, data, type_c, data, compute,
               'HIPTENSOR_ALGO_DEFAULT', '[ HIPTENSOR_OP_IDENTITY ]', 'HIPTENSOR_WORKSPACE_DEFAULT',
               'HIPTENSOR_LOG_LEVEL_ERROR', lengths, 'HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR',
               modes + ' ', '[1] ', beta, f'{ms}', f'{gflops}', f'{tflops}', f'{gbytes}',
@@ -193,6 +196,47 @@ def test_ceilings_and_clock_scaling():
     # complex compute uses the real peak of its width
     row['TypeCompute'] = 'HIPTENSOR_COMPUTE_DESC_C32F'
     assert perf_model.result_metrics(perf_model.CONTRACTION, row, machine)['peak_key'] == 'f32'
+
+
+def test_peak_and_series_keys():
+    def row(data, compute):
+        return {'TypeA': f'HIPTENSOR_{data}', 'TypeCompute': f'HIPTENSOR_COMPUTE_DESC_{compute}'}
+    # 16-bit data runs on the 16-bit matrix instructions, also with an f32 compute type
+    assert perf_model.peak_key(row('R_16F', '32F')) == 'f16'
+    assert perf_model.peak_key(row('R_16BF', '32F')) == 'bf16'
+    assert perf_model.peak_key(row('R_32F', '32F')) == 'f32'
+    assert perf_model.peak_key(row('C_32F', 'C32F')) == 'f32'
+    assert perf_model.peak_key(row('C_64F', 'C64F')) == 'f64'
+    assert perf_model.series_key(row('R_16F', '32F')) == 'f16-compute-f32'
+    assert perf_model.series_key(row('R_16F', '16F')) == 'f16'
+    assert perf_model.series_key(row('C_32F', 'C32F')) == 'cf32'
+    assert perf_model.series_key({'TypeIn': 'HIPTENSOR_R_64F',
+                                  'TypeCompute': 'HIPTENSOR_COMPUTE_DESC_64F'}) == 'f64'
+    machine = perf_model.Machine(gbps=1000, peak_gflops={'f16': 80000, 'f32': 20000},
+                                 vector_peak_gflops={'f32': 5000})
+    metrics = perf_model.result_metrics(perf_model.CONTRACTION, dict(
+        row('R_16F', '32F'), **{'Problem Size(GFlops)': '1000', 'TotalGBytes': '1',
+                                'TFlops/s': '1'}), machine)
+    assert metrics['ceiling'] == pytest.approx(80000)
+    assert machine.peak('f32', vector=True) == 5000
+    with pytest.raises(ValueError):
+        perf_model.Machine(vector_peak_gflops={'fp8': 1})
+
+
+def test_curve_size_and_grid_axes():
+    contraction = {'Lengths': '[[64 16] [32 16] [64 32]]', 'Modes': '[[0 2] [1 2] [0 1] ]'}
+    assert perf_model.curve_size(perf_model.CONTRACTION, contraction) == \
+        pytest.approx((64 * 32 * 16) ** (1 / 3))
+    assert perf_model.grid_axes(perf_model.CONTRACTION, contraction) == \
+        (pytest.approx(math.sqrt(64 * 32)), 16)
+    assert perf_model.curve_size(perf_model.PERMUTE, {'TotalGBytes': '0.5'}) == 5e8
+    assert perf_model.grid_axes(perf_model.PERMUTE, {'Lengths': '[8 4] '}) == (8, 4)
+    assert perf_model.grid_axes(perf_model.PERMUTE, {'Lengths': '[8 4 2] '}) is None
+    # reductions: (kept, reduced)
+    assert perf_model.grid_axes(perf_model.REDUCTION, {'Lengths': '[8 4] ',
+                                                       'ReOrder': '[1] '}) == (4, 8)
+    assert perf_model.grid_axes(perf_model.REDUCTION, {'Lengths': '[8 4] ',
+                                                       'ReOrder': '[] '}) is None
 
 
 def test_memory_bound_ceiling_partitions_and_per_xcd_clocks():
@@ -529,12 +573,14 @@ def test_parse_bench_output():
 # hiptensor_plot.py
 
 
-def write_gemm_baseline(results_dir):
+def write_gemm_baseline(results_dir, name='contraction_bench__params.csv', append=False):
     import csv
-    _, rows = perf_model.read_results(results_dir / 'contraction_bench__params.csv')
-    with open(results_dir / hiptensor_bench.GEMM_BASELINE, 'w', newline='') as handle:
+    _, rows = perf_model.read_results(results_dir / name)
+    with open(results_dir / hiptensor_bench.GEMM_BASELINE, 'a' if append else 'w',
+              newline='') as handle:
         writer = csv.writer(handle)
-        writer.writerow(hiptensor_bench.GEMM_COLUMNS)
+        if not append:
+            writer.writerow(hiptensor_bench.GEMM_COLUMNS)
         for row in rows:
             key = hiptensor_bench.gemm_key(row)
             if key and perf_model.is_measured(row):
@@ -544,27 +590,129 @@ def write_gemm_baseline(results_dir):
 def test_report_writes_every_chart(results_dir, tmp_path):
     write_gemm_baseline(results_dir)
     machine = tmp_path / 'machine.yaml'
-    machine.write_text('gbps: 1000\npeak_gflops: {f32: 20000}\nl2_mb: 4\n')
+    machine.write_text('gbps: 1000\npeak_gflops: {f32: 20000}\nl2_mb: 4\n'
+                       'vector_peak_gflops: {f32: 5000}\n')
     assert hiptensor_plot.main(['report', str(results_dir), '--machine-file', str(machine)]) == 0
     plots = results_dir / 'plots'
-    for name in ('roofline_f32.png', 'roofline.csv', 'gemm_ratio.png', 'gemm_ratio.csv',
-                 'efficiency_contraction.png', 'efficiency_permute.png',
-                 'efficiency_reduction.png', 'bandwidth_permute.png', 'bandwidth_permute.csv',
-                 'bandwidth_reduction.png', 'sweep_permute.png', 'sweep_contraction.png'):
+    for name in ('roofline_contraction_f32.png', 'roofline_contraction.csv',
+                 'roofline_permute_f32.png', 'roofline_reduction_f32.png',
+                 'perf_contraction_f32.png', 'perf_contraction.csv', 'perf_permute_f32.png',
+                 'perf_reduction_f32.png', 'efficiency_contraction.png', 'efficiency_permute.png',
+                 'efficiency_reduction.png', 'worst_contraction.csv', 'summary.csv'):
         assert (plots / name).exists(), name
-    # the table holds the fraction of the ceiling of every contraction
+    for name in ('gemm_ratio.png', 'bandwidth_permute.png', 'sweep_permute.png'):
+        assert not (plots / name).exists(), name
+    # the table holds the fraction of the ceiling and the GEMM ratio of every contraction
     table = (plots / 'efficiency_contraction.csv').read_text().splitlines()
     assert len(table) == 1 + 4
-    assert 'PercentOfCeiling' in table[0]
+    assert 'PercentOfCeiling' in table[0] and 'GemmRatio' in table[0]
+    assert all(line.split(',')[16] for line in table[1:])  # every contraction has a GEMM
+    summary = (plots / 'summary.csv').read_text()
+    assert 'contraction,f32,canonical,1,' in summary
 
 
 def test_report_without_machine_description(results_dir):
-    # no ceilings: rooflines and bandwidth charts without lines, no efficiency charts
+    # no ceilings: rooflines and curves without lines, no efficiency charts
     (results_dir / 'manifest.json').write_text('{"arch": "unknown"}\n')
     assert hiptensor_plot.main(['report', str(results_dir)]) == 0
     plots = results_dir / 'plots'
-    assert (plots / 'roofline_f32.png').exists()
+    assert (plots / 'roofline_contraction_f32.png').exists()
+    assert (plots / 'perf_contraction_f32.png').exists()
     assert not (plots / 'efficiency_contraction.png').exists()
+
+
+def sweep_results(out, gemm=True):
+    """A bench-sweep result set: square GEMM sweeps of two layouts, a M = N x K grid in f16
+    with f32 compute, a transpose grid and a reduction grid."""
+    out.mkdir()
+    rows = []
+    for size in (256, 512, 1024, 2048):
+        lengths = f'[[{size} {size}] [{size} {size}] [{size} {size}]]'
+        rows.append(contraction_row(lengths, '[[0 2] [1 2] [0 1] ]', size**3 * 2e-12,
+                                    'canonical'))
+        rows.append(contraction_row(lengths, '[[2 0] [2 1] [0 1] ]', size**3 * 4e-12,
+                                    'gemm-transposed'))
+    (out / 'contraction_bench__sweep_gemm.csv').write_text(CONTRACTION_HEADER + '\n'
+                                                           + '\n'.join(rows) + '\n')
+    grid = []
+    for mn in (256, 512, 1024):
+        for k in (64, 256, 1024):
+            grid.append(contraction_row(f'[[{mn} {k}] [{mn} {k}] [{mn} {mn}]]',
+                                        '[[0 2] [1 2] [0 1] ]', mn * mn * k * 1e-11,
+                                        'canonical', data='HIPTENSOR_R_16F', size=2))
+    (out / 'contraction_bench__sweep_gemm_grid.csv').write_text(CONTRACTION_HEADER + '\n'
+                                                                + '\n'.join(grid) + '\n')
+    permutes = [permute_row(f'[{a} {b}] ', '[1 0] ', a * b * 1e-8, 'reversed')
+                for a in (256, 1024, 4096) for b in (256, 1024, 4096)]
+    (out / 'rank2_elementwise_permute_test__sweep_permute_rank2_10.csv').write_text(
+        PERMUTE_HEADER + '\n' + '\n'.join(permutes) + '\n')
+    reductions = []
+    for kept in (0, 1):
+        for a in (256, 1024, 4096):
+            for b in (256, 1024, 4096):
+                gbytes = a * b * 4 / 1e9
+                ms = a * b * 1e-8
+                reductions.append(', '.join([
+                    'HIPTENSOR_R_32F', 'HIPTENSOR_COMPUTE_DESC_32F', 'HIPTENSOR_OP_IDENTITY',
+                    'HIPTENSOR_OP_IDENTITY', 'HIPTENSOR_OP_ADD', 'L', f'[{a} {b}] ', 'M',
+                    f'[{kept}] ', '1', '0', f'{ms}', f'{gbytes / 4}', f'{gbytes / 4 / ms}',
+                    f'{gbytes}', f'{gbytes / (ms * 1e-3)}', 'BENCH', 'ck', 'k', '1', f'{ms}',
+                    f'{ms}', f'{ms}', '0', '10', f'{a * b * 4}',
+                    'fastest-kept' if kept == 0 else 'fastest-reduced', '1']))
+    (out / 'rank2_reduction_test__sweep_reduction_rank2.csv').write_text(
+        REDUCTION_HEADER + '\n' + '\n'.join(reductions) + '\n')
+    if gemm:
+        write_gemm_baseline(out, 'contraction_bench__sweep_gemm.csv')
+        write_gemm_baseline(out, 'contraction_bench__sweep_gemm_grid.csv', append=True)
+    return out
+
+
+def test_report_curves_and_heatmaps_of_sweeps(tmp_path):
+    out = sweep_results(tmp_path / 'sweep')
+    machine = tmp_path / 'machine.yaml'
+    machine.write_text('gbps: 1000\npeak_gflops: {f16: 80000, f32: 20000}\nl2_mb: 4\n')
+    assert hiptensor_plot.main(['report', str(out), '--machine-file', str(machine)]) == 0
+    plots = out / 'plots'
+    for name in ('perf_contraction_f32.png', 'perf_contraction_f16-compute-f32.png',
+                 'heatmap_contraction_f16-compute-f32_canonical_ceiling.png',
+                 'heatmap_contraction_f16-compute-f32_canonical_gemm.png',
+                 'heatmap_permute_f32_reversed_ceiling.png',
+                 'heatmap_reduction_f32_fastest-kept_ceiling.png',
+                 'heatmap_reduction_f32_fastest-reduced_ceiling.png', 'heatmap_contraction.csv'):
+        assert (plots / name).exists(), name
+    # a GEMM curve in the contraction curves, and one line per sweep layout
+    perf = (plots / 'perf_contraction.csv').read_text().splitlines()
+    assert sum(1 for line in perf if line.startswith('gemm,f32,')) == 4
+    heat = (plots / 'heatmap_contraction.csv').read_text().splitlines()
+    grid = [line for line in heat if line.startswith('f16-compute-f32,canonical,Percent')]
+    assert len(grid) == 9
+    # f16 data with f32 compute is measured against the f16 peak
+    rows = [line.split(',') for line in
+            (plots / 'efficiency_contraction.csv').read_text().splitlines()[1:]]
+    f16 = [r for r in rows if r[2] == 'f16-compute-f32']
+    assert f16 and all(float(r[13]) <= 80000 + 1e-6 for r in f16)
+    assert any(float(r[13]) > 20000 for r in f16)
+
+
+def test_report_without_gemm_baseline_draws_no_gemm_heatmap(tmp_path):
+    out = sweep_results(tmp_path / 'sweep', gemm=False)
+    machine = tmp_path / 'machine.yaml'
+    machine.write_text('gbps: 1000\npeak_gflops: {f16: 80000, f32: 20000}\n')
+    assert hiptensor_plot.main(['report', str(out), '--machine-file', str(machine)]) == 0
+    plots = out / 'plots'
+    assert (plots / 'heatmap_contraction_f16-compute-f32_canonical_ceiling.png').exists()
+    assert not list(plots.glob('heatmap_*_gemm.png'))
+
+
+def test_layouts_and_aspects():
+    assert hiptensor_plot.index_string([[0, 2], [1, 2], [0, 1]]) == 'ab-ac-bc'
+    assert hiptensor_plot.index_string([[3, 1, 4, 0], [4, 2], [0, 1, 2, 3]]) == 'abcd-dbea-ec'
+    row = {'Lengths': '[[64 32] [64 32] [64 64]]', 'Modes': '[[0 2] [1 2] [0 1] ]'}
+    assert hiptensor_plot.aspect_of(perf_model.CONTRACTION, row) == (1, 1)
+    assert hiptensor_plot.layout_of(perf_model.REDUCTION, {
+        'Lengths': '[8 4] ', 'ReOrder': '[0] ', 'OperatorReduce': 'HIPTENSOR_OP_ADD'}) == \
+        'rank 2 keep [0] add'
+    assert hiptensor_plot.aspect_of(perf_model.PERMUTE, {'Lengths': '[64 256 64] '}) == (2, 0)
 
 
 def test_compare(results_dir, tmp_path):
@@ -684,6 +832,62 @@ def test_run_executes_entries_and_records_their_status(tmp_path):
     assert code == 1
     statuses = {e['name']: e['status'] for e in hiptensor_bench.read_manifest(out)['entries']}
     assert statuses['perm bench'] == 'not run' and statuses['perm2 bench'] == 'passed'
+
+
+FAKE_HANGING_CLIENT = r'''#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+if 'hang' in ' '.join(args):
+    print('HW Exception by GPU node-2 (Agent handle: 0x1) reason :GPU Hang')
+    sys.exit(134)
+out = args[args.index('-o') + 1]
+with open(out, 'a') as handle:
+    handle.write(open(args[args.index('-y') + 1]).read())
+'''
+
+
+def test_run_stops_when_the_gpu_is_lost(tmp_path, capsys):
+    bench = tmp_path / 'bin' / 'hiptensor' / 'bench'
+    bench.mkdir(parents=True)
+    client = tmp_path / 'bin' / 'fake_client'
+    client.write_text(FAKE_HANGING_CLIENT)
+    client.chmod(0o755)
+    good = tmp_path / 'good.csv'
+    good.write_text(PERMUTE_HEADER + '\n' + permute_row('[8 8] ', '[1 0] ', 0.01, 'reversed')
+                    + '\n')
+    write_ctest(bench, [('first', str(good)), ('second', str(tmp_path / 'hang.yaml')),
+                        ('third', str(good)), ('fourth', str(good))])
+    out = tmp_path / 'out'
+    assert hiptensor_bench.main(['run', '--bench-dir', str(bench), '--output-dir', str(out),
+                                 '--gemm-baseline', 'none']) == 1
+    entries = hiptensor_bench.read_manifest(out)['entries']
+    assert [e['status'] for e in entries] == ['passed', 'failed (GPU lost)', 'not run',
+                                              'not run']
+    assert entries[2]['reason'] == 'GPU lost in second bench'
+    assert '2 remaining entries not run' in \
+        capsys.readouterr().err
+
+
+def test_default_run_leaves_out_the_sweeps(tmp_path, capsys):
+    bench = tmp_path / 'bin' / 'hiptensor' / 'bench'
+    bench.mkdir(parents=True)
+    (bench / 'CTestTestfile.cmake').write_text(
+        'add_test("client suite bench" "../../client" -y a.yaml)\n'
+        'add_test("client sweep_a bench-sweep" "../../client" -y sweep_a.yaml)\n'
+        'set_tests_properties("client suite bench" PROPERTIES LABELS "bench")\n'
+        'set_tests_properties("client sweep_a bench-sweep" PROPERTIES LABELS "bench-sweep")\n')
+    out = str(tmp_path / 'out')
+    for extra, expected in (([], ['client suite bench']),
+                            (['--label', 'bench-sweep'], ['client sweep_a bench-sweep']),
+                            (['--label', 'all'], ['client suite bench',
+                                                  'client sweep_a bench-sweep']),
+                            (['--filter', 'sweep'], ['client sweep_a bench-sweep'])):
+        assert hiptensor_bench.main(['run', '--bench-dir', str(bench), '--output-dir', out,
+                                     '--dry-run'] + extra) == 0
+        printed = capsys.readouterr().out
+        names = [line.split('] ', 1)[1] for line in printed.splitlines()
+                 if line.startswith('[')]
+        assert names == expected, extra
 
 
 def test_run_fails_when_the_gemm_baseline_fails(tmp_path, monkeypatch):
