@@ -190,8 +190,9 @@ uniform address claimed 4-byte aligned or more may be read by a scalar load, whi
 address bits. The verbs claim only what the facts prove -- the largest power of two dividing the
 pointer's alignment and every access's element offset, at most the access's own width:
 - **The pointer:** the `align=` of its kernel parameter (`b.param("A", PtrType(F16, "global"),
-  align=16)`); a parameter without one, or a pointer computed from one, claims the element's size.
-  Declare `align=` on every pointer parameter the host allocates aligned.
+  align=16)`); a parameter without one, or a pointer computed from one, claims the size of one
+  storage unit (the element itself, or a 32-bit word for tf32 and packed sub-byte data). Declare
+  `align=` on every pointer parameter the host allocates aligned.
 - **The offset:** every axis's position (an int origin by its value, a value origin by the multiple-of
   fact the IR range walk proves, e.g. `block_id * 32`), a slice's begin, and every stride (a runtime
   stride by its stated `multiple_of`).
