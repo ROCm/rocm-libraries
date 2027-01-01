@@ -272,6 +272,14 @@ parameters = [
         }
     ),
     (
+        'larfg_64',
+        '-f larfg_64 -n 10',
+        {
+            'n': '10',
+            'inc': '1',
+        }
+    ),
+    (
         'larf',
         '-f larf -m 10 --side L',
         {
@@ -285,6 +293,18 @@ parameters = [
     (
         'larft',
         '-f larft -n 10 --storev C -k 5',
+        {
+            'direct': 'F',
+            'storev': 'C',
+            'n': '10',
+            'k': '5',
+            'ldv': '10',
+            'ldt': '5',
+        }
+    ),
+    (
+        'larft_64',
+        '-f larft_64 -n 10 --storev C -k 5',
         {
             'direct': 'F',
             'storev': 'C',
@@ -424,6 +444,15 @@ parameters = [
         }
     ),
     (
+        'potrf_64',
+        '-f potrf_64 -n 10',
+        {
+            'uplo': 'U',
+            'n': '10',
+            'lda': '10',
+        }
+    ),
+    (
         'potrf_batched',
         '-f potrf_batched -n 10',
         {
@@ -447,6 +476,17 @@ parameters = [
     (
         'potrs',
         '-f potrs -n 10',
+        {
+            'uplo': 'U',
+            'n': '10',
+            'nrhs': '10',
+            'lda': '10',
+            'ldb': '10',
+        }
+    ),
+    (
+        'potrs_64',
+        '-f potrs_64 -n 10',
         {
             'uplo': 'U',
             'n': '10',
@@ -707,6 +747,15 @@ parameters = [
     (
         'geqrf',
         '-f geqrf -n 10 -m 15',
+        {
+            'm': '15',
+            'n': '10',
+            'lda': '15',
+        }
+    ),
+    (
+        'geqrf_64',
+        '-f geqrf_64 -n 10 -m 15',
         {
             'm': '15',
             'n': '10',
