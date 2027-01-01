@@ -338,8 +338,8 @@
       "rocke_tiled_attention_2d_reentrancy": 0.06,
       "rocke_tiled_attention_entry_guards": 0.0,
       "rocke_tiling_backend_width_pytest": 2.17,
-      "rocke_tiling_gpu_pytest": 13.85,
-      "rocke_tiling_pytest": 32.3,
+      "rocke_tiling_gpu_pytest": 14.28,
+      "rocke_tiling_pytest": 32.33,
       "rocke_unified_attention_scalar_lower_to_llvm": 0.01,
       "rocke_unrolled_for_nested_regions": 0.02,
       "rocke_unsigned_int_ops": 0.01,
@@ -984,11 +984,11 @@
         "test_sdpa_pinned_reference.py::test_sdpa_correctness_against_qualified_rocke[gfx942-dense-fp16-d64-h16-kv16-default-causal-b1-s512]": 1.34
       },
       "rocke_tiling_gpu_pytest": {
-        "tensor_transforms/test_bound_check.py::test_gpu_the_single_compare_and_the_fold_agree_on_every_value": 6.17
+        "tensor_transforms/test_bound_check.py::test_gpu_the_single_compare_and_the_fold_agree_on_every_value": 6.2
       },
       "rocke_tiling_pytest": {
-        "tensor_transforms/test_accesses.py::test_the_range_marker_is_stated_only_by_its_checked_callers[package]": 1.9,
-        "tensor_transforms/test_ranges.py::test_minimum_maximum_intersect_are_sound_on_random_runtime_pairs": 8.8
+        "tensor_transforms/test_accesses.py::test_the_range_marker_is_stated_only_by_its_checked_callers[package]": 1.86,
+        "tensor_transforms/test_ranges.py::test_minimum_maximum_intersect_are_sound_on_random_runtime_pairs": 8.88
       }
     },
     "test_counts": {
@@ -1041,7 +1041,7 @@
       "rocke_sdpa_reference_unit_pytest": 129,
       "rocke_tiling_backend_width_pytest": 5,
       "rocke_tiling_gpu_pytest": 125,
-      "rocke_tiling_pytest": 4518
+      "rocke_tiling_pytest": 4528
     },
     "tests_measured": [
       "rocke_contracts_pytest",
