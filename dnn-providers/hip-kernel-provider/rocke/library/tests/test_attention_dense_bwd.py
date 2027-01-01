@@ -285,6 +285,18 @@ def test_a_window_given_as_a_numpy_integer_builds_the_int_windows_kernel(arch):
     assert _lowered_ir_digest(given, arch) == _lowered_ir_digest(plain, arch)
 
 
+@pytest.mark.parametrize(
+    "cls", _DENSE_BWD_SPEC_CLASSES, ids=[c.__name__ for c in _DENSE_BWD_SPEC_CLASSES]
+)
+def test_negative_sliding_window_is_refused(cls):
+    """A window counts keys, so a negative one is refused, with the text the C
+    dense backward specs give too (platform/tests/instances/
+    spec_refusal_guards.cpp)."""
+    with pytest.raises(ValueError) as caught:
+        cls(**_DENSE_BWD_SHAPE, causal=True, sliding_window=-1)
+    assert str(caught.value) == "sliding_window=-1 must be an int >= 0"
+
+
 def test_body_knobs_are_canonical():
     a = _spec(body_knobs={"waves": 4, "block_n": 64, "warp_grid_g4": [1, 4]})
     b = _spec(body_knobs=(("warp_grid_g4", (1, 4)), ("block_n", 64), ("waves", 4)))

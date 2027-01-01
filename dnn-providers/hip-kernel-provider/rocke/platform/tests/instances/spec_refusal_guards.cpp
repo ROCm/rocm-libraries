@@ -17,9 +17,10 @@
  *    mask mode: its masks only compare a distance with the window, so there the
  *    cap keeps the window rule of the other attention specs (the scalar
  *    unified problem's band rules are in attention_unified_problem_test.cpp);
- *  - the dense backward spec, and the dQ spec through it, refuse a window at
- *    or past I32_FAR and a window bound outside [-1, I32_FAR): the backward
- *    band adds every bound to a row or key position in i32.
+ *  - the dense backward spec, and the dQ spec through it, refuse a negative
+ *    window, a window at or past I32_FAR and a window bound outside
+ *    [-1, I32_FAR): a window counts keys, and the backward band adds every
+ *    bound to a row or key position in i32.
  *
  * Each reason is the one the Python is_valid_spec or __post_init__ gives for
  * the same spec (tests/instances/test_pooling_numeric.py,
@@ -28,9 +29,11 @@
  * test_attention_tiled_cpp_entry_guards.py and test_attention_dense_bwd.py
  * check those). The byte-identity gate compares what both engines build and
  * flags a config one engine builds and the other refuses, but it compares the
- * refusal text only where an emitter pair pins it (its _EXPECTED_REJECTIONS),
- * and it cannot see a spec no emitter config reaches: this program covers
- * both.
+ * refusal text of these specs only where an emitter pair pins it (its
+ * _EXPECTED_REJECTIONS; it compares every refusal's text only for the
+ * families in its REFUSAL_COMPARED_FAMILIES, and none of these specs' families
+ * is one), and it cannot see a spec no emitter config reaches: this program
+ * covers both.
  */
 #include <stdio.h>
 #include <string.h>
@@ -180,10 +183,13 @@ void check_fmha_common_window_cap()
         ++g_failures;
         return;
     }
-    /* Every FMHA mask mode, from the enum's first to its last enumerator
-     * (ROCKE_FMHA_MASK_CUSTOM): the window cap holds in each, not only in the
+    /* Every FMHA mask mode, from the enum's first enumerator to the last one
+     * rocke_fmha_mask_mode_name() names (it names none past the last, and a
+     * new mode must join it): the window cap holds in each, not only in the
      * sliding-window mode, whose mask reads the window. */
-    for(int mode = ROCKE_FMHA_MASK_NONE; mode <= ROCKE_FMHA_MASK_CUSTOM; ++mode)
+    for(int mode = ROCKE_FMHA_MASK_NONE;
+        rocke_fmha_mask_mode_name(static_cast<rocke_fmha_mask_mode_t>(mode)) != NULL;
+        ++mode)
     {
         const rocke_fmha_mask_mode_t mask_mode = static_cast<rocke_fmha_mask_mode_t>(mode);
         const char* mode_name = rocke_fmha_mask_mode_name(mask_mode);
@@ -222,7 +228,8 @@ struct dense_bwd_band_field
 };
 
 const dense_bwd_band_field DENSE_BWD_BAND_FIELDS[]
-    = {{"sliding_window", LARGEST_KEPT_WINDOW, ""},
+    = {{"sliding_window", -1, "sliding_window=-1 must be an int >= 0"},
+       {"sliding_window", LARGEST_KEPT_WINDOW, ""},
        {"sliding_window", FAR_WINDOWS[0].window, FAR_WINDOWS[0].reason},
        {"sliding_window", FAR_WINDOWS[1].window, FAR_WINDOWS[1].reason},
        {"window_left", ROCKE_ATTENTION_I32_FAR - 1, ""},
@@ -277,9 +284,9 @@ void expect_value_error_status(const char* label, rocke_status_t st)
 }
 
 /* The dense backward spec, and the dQ spec through the dense spec of its
- * problem, refuse a window at or past I32_FAR and a window bound outside
- * [-1, I32_FAR) with Python's reasons and a value error, and take the largest
- * of each. */
+ * problem, refuse a negative window, a window at or past I32_FAR and a window
+ * bound outside [-1, I32_FAR) with Python's reasons and a value error, and
+ * take the largest of each. */
 void check_dense_bwd_band_range()
 {
     char label[96];

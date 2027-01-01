@@ -9,8 +9,10 @@ key and would overflow the i32 band arithmetic; use {hint}, got {value}"``, the
 hint saying how that bound spells "no bound", and a bound where -1 means
 unbounded that is below -1 with ``"{name} must be >= -1 (-1 = unbounded), got
 {value}"``. The Python tests spell the expected text through these functions
-rather than restating it, so each form is written once on the Python test side
-(the C test programs under ``platform/tests/instances`` still spell their own).
+rather than restating it. Two other homes restate it: the emitter pairs'
+``_EXPECTED_REJECTIONS``, regular expressions the byte-identity gate reads
+without importing the emitter, and the C test programs under
+``platform/tests/instances``, which spell their own.
 """
 
 from __future__ import annotations
