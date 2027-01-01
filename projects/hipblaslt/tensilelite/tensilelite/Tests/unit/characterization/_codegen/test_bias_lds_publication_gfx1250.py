@@ -10,15 +10,14 @@ import pytest
 import yaml
 
 from config_harness import assert_assembles, emit_kernels_from_config
-from tensilelite import __file__ as tensile_file
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize("source", ["A", "B"])
 def test_bias_lds_stores_complete_before_publication(tmp_path, source):
-    root = Path(tensile_file).parent
-    config = yaml.safe_load((root / "Tests/common/gradient/gfx1250/hhs_bgrada_gfx1250.yaml").read_text())
+    root = Path(__file__).resolve().parents[3]
+    config = yaml.safe_load((root / "common/gradient/gfx1250/hhs_bgrada_gfx1250.yaml").read_text())
     config["BenchmarkProblems"] = config["BenchmarkProblems"][:1]
     problem, group = config["BenchmarkProblems"][0]
     problem["BiasSrc"] = source

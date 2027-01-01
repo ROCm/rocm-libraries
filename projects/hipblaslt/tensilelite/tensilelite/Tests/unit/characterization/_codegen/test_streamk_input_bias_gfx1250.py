@@ -10,14 +10,13 @@ import pytest
 import yaml
 
 from config_harness import assert_assembles, emit_kernels_from_config
-from tensilelite import __file__ as tensile_file
 
 pytestmark = pytest.mark.unit
 
 
 def _input_bias_config(strategy, source, feature=None, tree=None):
-    root = Path(tensile_file).parent
-    config = yaml.safe_load((root / "Tests/common/gradient/gfx1250/hhs_bgrada_gfx1250.yaml").read_text())
+    root = Path(__file__).resolve().parents[3]
+    config = yaml.safe_load((root / "common/gradient/gfx1250/hhs_bgrada_gfx1250.yaml").read_text())
     config["BenchmarkProblems"] = config["BenchmarkProblems"][:1]
     problem, group = config["BenchmarkProblems"][0]
     problem["BiasSrc"] = source
@@ -248,7 +247,7 @@ def test_output_bias_gradient_intermediate_and_reduction_helper(tmp_path, strate
 
 @pytest.mark.parametrize("source", ["A", "B"])
 def test_alpha_zero_hardware_config_assembles_all_variants(tmp_path, source):
-    root = Path(tensile_file).parent / "Tests/common/streamk/gfx1250"
+    root = Path(__file__).resolve().parents[3] / "common/streamk/gfx1250"
     config = yaml.safe_load((root / "persistent_input_bias_alpha0.yaml").read_text())
     config["BenchmarkProblems"] = [entry for entry in config["BenchmarkProblems"]
                                    if entry[0]["BiasSrc"] == source]

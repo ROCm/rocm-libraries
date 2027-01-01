@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import pytest
 import yaml
-from tensilelite import __file__ as tensile_file
 from config_harness import assert_assembles, emit_kernels_from_config
 
 pytestmark = pytest.mark.unit
@@ -16,8 +15,8 @@ pytestmark = pytest.mark.unit
 @pytest.mark.parametrize("source", ["A", "B"])
 @pytest.mark.parametrize("bias_type,bpe_shift", [("s", 2), ("h", 1)])
 def test_direct_bias_batch_address_assembles(tmp_path, source, bias_type, bpe_shift):
-    root = Path(tensile_file).parent
-    config = yaml.safe_load((root / "Tests/common/gradient/gfx1250/hhs_bgrada_gfx1250.yaml").read_text())
+    root = Path(__file__).resolve().parents[3]
+    config = yaml.safe_load((root / "common/gradient/gfx1250/hhs_bgrada_gfx1250.yaml").read_text())
     config["BenchmarkProblems"] = config["BenchmarkProblems"][:1]
     problem, group = config["BenchmarkProblems"][0]
     problem.update(BiasSrc=source, BiasDataTypeList=[bias_type], SetConstStrideBias=[[2, 64]])
