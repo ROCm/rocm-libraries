@@ -362,7 +362,8 @@ validParameters = { # we need to make sure this matches develop
     "ClusterLocalRead": [0, 1],
     # ClusterLocalReadA/B = -1: derive it. An all-inner operand (every axis inside the outermost
     # tile axis; B under MNK) reloads every trip, so the derived value is 1 unless an explicit
-    # VgprAlloc states the ring, in which case the derived value is 0. The operand
+    # VgprAlloc states the ring. Then it is 1 if that ring is the full size CLR=1 derives (one
+    # buffer per prefetch unit of the trip, times VG) and 0 otherwise. The operand
     # ReuseAcrossPersistent holds is always 1; a stated 0 is rejected.
     "ClusterLocalReadA": [-1, 0, 1],
     "ClusterLocalReadB": [-1, 0, 1],

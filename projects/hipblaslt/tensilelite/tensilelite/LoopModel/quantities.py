@@ -1251,6 +1251,12 @@ def solution_dials(kernel, shape):
             clr = 0 if explicit_va else scalar_clr
         if reloads and auto_clr and not explicit_va:
             clr = 1
+        # One buffer per prefetch unit of the trip is the ring CLR=1 derives, so a VA stated at
+        # that size is CLR=1.
+        resident_tiles = geometry.product(extent for _name, extent in varying)
+        if (auto_clr and explicit_va and resident_tiles % unit == 0
+                and value(va_name) == max(1, resident_tiles // unit * vg)):
+            clr = 1
         if side == rap_side:
             # ReuseAcrossPersistent holds the full K, which is what CLR=1 states.
             if not auto_clr and clr != 1:
@@ -1317,8 +1323,6 @@ def solution_dials(kernel, shape):
                         positions,
                     )
             else:
-                resident_tiles = geometry.product(
-                    extent for _name, extent in varying)
                 if resident_tiles % unit:
                     raise RuntimeError(
                         "%s's %d resident tiles do not divide into %d-tile "
