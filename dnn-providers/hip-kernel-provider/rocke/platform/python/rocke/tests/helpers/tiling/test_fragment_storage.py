@@ -75,6 +75,8 @@ from rocke.helpers.tiling import (
 from rocke.helpers.tiling.clipping import (
     GlobalForm,
     VectorValidity,
+    check_packed_runs_aligned,
+    contiguous_run,
 )
 from rocke.helpers.tiling.emit import emit_tensor_coordinates
 from rocke.helpers.tiling.fragments import storage_slots
@@ -623,6 +625,30 @@ def test_packed_runs_aligned_is_refused_for_a_dtype_that_is_not_packed(
         f"{_ENTRY_POINTS[verb]} failed - packed_runs_aligned=True with {dtype.name}, expected a "
         f"packed sub-byte dtype (fp4, fp6, i4); {dtype.name} runtime origins and lengths need no "
         "statement, so drop the argument"
+    )
+
+
+def test_check_packed_runs_aligned_returns_for_a_layout_with_no_stride_1_run() -> None:
+    # Lanes along the stride-1 axis, one element each: no register run lies along it. The width
+    # rule refuses that layout; the check of a runtime origin answers only its own question and
+    # returns for it, so it may be asked before the width rule as well as after.
+    tile = make_tile_desc(
+        shape=[64, 8], thread_tile=[8, 1], thread_dist=[8, 8], wave_size=_WAVE
+    )
+    b = IRBuilder("packed_no_run")
+    window = make_window(
+        make_tensor_desc((64, 8), (8, 1), FP4E2M1), (0, b.param("K0", I32))
+    )
+    check_packed_runs_aligned(
+        "load_fragment", b, window, tile, lds=False, packed_runs_aligned=False
+    )
+    with pytest.raises(ValueError) as raised:
+        contiguous_run(tile, window, FP4E2M1, verb="load_fragment")
+    assert str(raised.value) == (
+        "load_fragment of fp4e2m1 needs each lane's registers to form runs of whole 32-bit words "
+        "along the tensor's stride-1 axis (multiples of 8 elements, starting on an 8-element "
+        "boundary); this layout gives runs of 1 element -- choose a layout whose innermost "
+        "register run lies along the stride-1 axis"
     )
 
 

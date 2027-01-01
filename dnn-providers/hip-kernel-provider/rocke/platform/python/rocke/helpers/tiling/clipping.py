@@ -897,8 +897,9 @@ def check_packed_runs_aligned(
     """Refuse a packed window whose runtime origin on the stride-1 axis, or in global memory whose
     runtime tensor length along it, is not a whole number of word groups; and refuse
     ``packed_runs_aligned=True`` for a dtype that is not packed, whose runtime origins and lengths
-    need no statement. Call it after :func:`contiguous_run`, which checks the layout's runs and a
-    compile-time origin and length.
+    need no statement. The layout's runs and a compile-time origin or length are
+    :func:`contiguous_run`'s to check: a layout with no register run along the stride-1 axis is
+    its refusal, and this check returns for one, so the two may be called in either order.
 
     An access of packed data moves whole 32-bit words, so a runtime origin off a group boundary
     would be rounded down to it, and a runtime length inside a group would leave the rest of that
@@ -921,8 +922,11 @@ def check_packed_runs_aligned(
         )
     if not packed:
         return
+    run = register_run(tile_desc, window)
+    if run is None:
+        return  # no run along the stride-1 axis: contiguous_run refuses the layout
     group, _ = storage_group(dtype.name)
-    run_axis, _ = register_run(tile_desc, window)
+    run_axis, _ = run
     origin = window.origin[run_axis]
     if constant_int(origin) is None:
         # The origin facts are the walk's, as every window position's are.
