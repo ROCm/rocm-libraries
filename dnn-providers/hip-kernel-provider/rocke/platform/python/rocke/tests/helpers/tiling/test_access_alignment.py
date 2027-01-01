@@ -17,8 +17,10 @@ These tests check, offline, that the claimed alignment equals the largest power 
 every address the facts allow (times the element size, capped at the access width), over stride
 classes ``K + {0, 1, 2, 4, 8}``, int and runtime origins, int and runtime begin offsets and runtime
 strides; that the stated examples hold exactly; and that a uniform address at an odd runtime
-offset is read by a vector-memory load. On the GPU present, GEMMs with padded strides are bit-exact
-with NaN in every operand pad and the C pad left untouched.
+offset is read by a vector-memory load. On the GPU present, a wide access at an odd runtime offset
+copies exactly; on a gfx90a, gfx942 or gfx950 GPU, whose matrix fused multiply-add (MFMA)
+instructions the GEMM demos issue, GEMMs with padded strides are bit-exact with NaN in every operand
+pad and the C pad left untouched.
 """
 
 from __future__ import annotations
@@ -416,15 +418,15 @@ def _check_gemm(arch, kernel, block, grid, m, n, k, ld, *, c_n_major: bool):
 
 
 @pytest.mark.parametrize("pad", [0, 1, 2, 4, 8])
-def test_gpu_the_manual_gemm_is_bit_exact_at_every_padded_stride(pad, any_gpu: str):
+def test_gpu_the_manual_gemm_is_bit_exact_at_every_padded_stride(pad, mfma_gpu: str):
     from rocke.helpers.tiling.kernels.tiling_gemm_manual_demo import build_manual_gemm
 
     m = n = k = 64
     ld = k + pad
-    kernel, mma = build_manual_gemm(m, n, k, arch=any_gpu, lda=ld, ldb=ld, ldc=ld)
+    kernel, mma = build_manual_gemm(m, n, k, arch=mfma_gpu, lda=ld, ldb=ld, ldc=ld)
     # C (M, N) is M-contiguous: stored as (N, ldc) rows.
     _check_gemm(
-        any_gpu,
+        mfma_gpu,
         kernel,
         mma.wave_size,
         (n // 16, m // 16, 1),
@@ -438,7 +440,7 @@ def test_gpu_the_manual_gemm_is_bit_exact_at_every_padded_stride(pad, any_gpu: s
 
 @pytest.mark.parametrize("pad", [0, 1, 2, 4, 8])
 def test_gpu_the_interleaved_gemm_is_bit_exact_at_every_padded_stride(
-    pad, any_gpu: str
+    pad, mfma_gpu: str
 ):
     from rocke.helpers.tiling.kernels.tiling_gemm_interleaved_demo import (
         build_interleaved_gemm,
@@ -447,9 +449,9 @@ def test_gpu_the_interleaved_gemm_is_bit_exact_at_every_padded_stride(
     m = n = 128
     k = 64
     ld = n + pad  # one row stride for A, B (rows of K) and C (rows of N), padded alike
-    kernel, mma = build_interleaved_gemm(m, n, k, arch=any_gpu, lda=ld, ldb=ld, ldc=ld)
+    kernel, mma = build_interleaved_gemm(m, n, k, arch=mfma_gpu, lda=ld, ldb=ld, ldc=ld)
     _check_gemm(
-        any_gpu,
+        mfma_gpu,
         kernel,
         mma.wave_size,
         (n // 64, m // 64, 1),

@@ -3,8 +3,8 @@
 
 """Fixtures shared by the tiling package's tests.
 
-A test that launches a kernel asks for one of the GPU fixtures below (``any_gpu`` or
-``gfx90a_gpu``), and this file marks it ``gpu``. Installed CTest runs the tree as two entries
+A test that launches a kernel asks for one of the GPU fixtures below (``any_gpu``, ``mfma_gpu``
+or ``gfx90a_gpu``), and this file marks it ``gpu``. Installed CTest runs the tree as two entries
 selected by that marker (``-m gpu`` and ``-m "not gpu"``), so a new GPU test that asks for a GPU
 fixture runs in the GPU entry with no other edit. The launch helpers of the tree take the arch
 the fixture returns, so a launch cannot be written without one.
@@ -81,6 +81,25 @@ def any_gpu() -> str:
     ``@pytest.mark.usefixtures("any_gpu")``.
     """
     return current_device_arch()
+
+
+# The wave-64 targets with matrix fused multiply-add (MFMA) instructions that the tests asking for
+# mfma_gpu build for and have run on.
+_MFMA_ARCHES = ("gfx90a", "gfx942", "gfx950")
+
+
+@_gpu_fixture
+def mfma_gpu(request: pytest.FixtureRequest) -> str:
+    """Skip the test unless the current GPU is gfx90a, gfx942 or gfx950, and return its arch.
+
+    A test whose kernel issues matrix fused multiply-add (MFMA) instructions, as the tiling GEMM
+    demos do, or moves a tile in a wave-64 MFMA operand layout, takes this fixture as an argument
+    and builds for the arch it returns. Elsewhere it skips, naming the GPU found: a gfx110X GPU has
+    no MFMA instructions, and a build of the GEMM demos for it is refused. Under
+    ``ROCKE_REQUIRE_<ARCH>=1`` for one of them the test fails instead of skipping
+    (``rocke.tests.gpu.current_device_arch_in``).
+    """
+    return current_device_arch_in(_MFMA_ARCHES, subject=request.node.name)
 
 
 @_gpu_fixture

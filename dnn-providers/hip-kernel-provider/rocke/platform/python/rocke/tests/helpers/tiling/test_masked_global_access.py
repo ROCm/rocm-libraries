@@ -19,7 +19,9 @@ M-ragged GEMM outside its K loop) and, on the GPU, that ragged and misplaced win
 exactly the valid elements: guard zones around every buffer stay untouched, and no guard word is
 read into a valid result. One test per defect the shared rule removed: a tile overhanging the
 tensor although its extent divides the length, a tile wholly past the tensor, runtime origins
-before and past the tensor, a runtime batch index outside the batch, a convolution halo.
+before and past the tensor, a runtime batch index outside the batch, a convolution halo. The
+wave-split store of the CRC GEMM demo runs only on the GPUs whose matrix fused multiply-add
+(MFMA) instructions the demo issues (gfx90a, gfx942, gfx950).
 """
 
 from __future__ import annotations
@@ -86,10 +88,11 @@ SENTINEL = -7.0
 
 
 def _launch(arch, kernel, args, grid, block=WAVE):
-    """Run ``kernel`` on the GPU present, compiled for its ``arch`` (the ``any_gpu`` fixture's
-    value, which marks the test ``gpu``). ``args`` follows the kernel's parameters: a numpy array
-    for a pointer (placed between two guard zones -- NaN around an array that holds data, the
-    sentinel around one that is all sentinel) or an int. Returns every array with its guard zones.
+    """Run ``kernel`` on the GPU present, compiled for its ``arch`` (the value of the GPU fixture
+    the test asks for, which marks it ``gpu``). ``args`` follows the kernel's parameters: a numpy
+    array for a pointer (placed between two guard zones -- NaN around an array that holds data,
+    the sentinel around one that is all sentinel) or an int. Returns every array with its guard
+    zones.
     """
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime.hip_module import Runtime
@@ -769,7 +772,7 @@ def test_gpu_a_convolution_halo_matches_im2col(any_gpu: str):
 
 
 def test_gpu_a_tile_over_the_edge_of_a_wave_split_store_writes_nothing_past_n(
-    any_gpu: str,
+    mfma_gpu: str,
 ):
     # The CRC demo at 256x128x64 with its 256x256 tile over 16 waves: each wave's 64-wide C tile
     # is a multiple of N, but the waves past N = 128 write outside C; their stores are checked.
@@ -778,13 +781,13 @@ def test_gpu_a_tile_over_the_edge_of_a_wave_split_store_writes_nothing_past_n(
     )
 
     m_len, n_len, k_len = 256, 128, 64
-    kernel, mma = build_crc_gemm(m_len, n_len, k_len, arch=any_gpu)
+    kernel, mma = build_crc_gemm(m_len, n_len, k_len, arch=mfma_gpu)
     rng = np.random.default_rng(0)
     a = rng.integers(-3, 4, size=(m_len, k_len)).astype(np.float16)
     bm = rng.integers(-3, 4, size=(n_len, k_len)).astype(np.float16)
     c = np.full((n_len, m_len), SENTINEL, np.float32)  # C (M, N) M-contiguous
     _, _, c_out = _launch(
-        any_gpu,
+        mfma_gpu,
         kernel,
         [np.ascontiguousarray(a.T), np.ascontiguousarray(bm.T), c, m_len, n_len, k_len],
         grid=(1, 1, 1),
