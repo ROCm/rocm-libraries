@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import inspect
 import itertools
 
@@ -66,6 +67,7 @@ from kernels.gfx950.attention_dense_bwd import (
 from kernels.gfx950.attention_dense_bwd import (
     build_attention_dense_bwd as build950,
 )
+from rocke.core.lower_llvm import lower_kernel_to_llvm
 from rocke.helpers.attention_band import I32_FAR, AttnRuntimeBounds
 from rocke.tests.band_bound_refusals import (
     band_bound_past_i32_far_reason,
@@ -554,12 +556,19 @@ def _policy(arch):
     return config_policy("default", arch)
 
 
+def _lowered_ir_digest(spec, arch: str) -> str:
+    """SHA-256 of the LLVM IR the dense backward kernel of ``spec`` lowers to."""
+    ir = lower_kernel_to_llvm(_BUILD[arch](spec, arch=arch), arch=arch)
+    return hashlib.sha256(ir.encode()).hexdigest()
+
+
 @pytest.mark.parametrize("arch", ARCHS)
 @pytest.mark.parametrize("left", [63, I32_FAR - 2, I32_FAR - 1])
 def test_dense_plan_serves_every_causal_left_bound_below_i32_far(arch, left):
     """A causal band is a sliding window W = left + 1, which reaches I32_FAR at
     the largest accepted left bound; the plan serves that one through the
-    explicit bounds, with the same band, instead of a window the spec refuses."""
+    explicit bounds instead of a window the spec refuses. Wherever a band has
+    both spellings, they build the same kernel: the same name and lowered IR."""
     req = _req(left_bound=left, right_bound=0)
     spec = attn_dense_bwd_plan(req, arch, policy=_policy(arch)).specs["dense"]
     assert spec.band() == (left, 0, False)
@@ -568,6 +577,12 @@ def test_dense_plan_serves_every_causal_left_bound_below_i32_far(arch, left):
     assert (spec.window_left, spec.window_right) == (
         (None, None) if by_window else (left, 0)
     )
+    explicit = dataclasses.replace(
+        spec, causal=False, sliding_window=0, window_left=left, window_right=0
+    )
+    assert explicit.band() == spec.band()
+    assert explicit.kernel_name() == spec.kernel_name()
+    assert _lowered_ir_digest(explicit, arch) == _lowered_ir_digest(spec, arch)
 
 
 @pytest.mark.parametrize("arch", ARCHS)
