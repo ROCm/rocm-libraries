@@ -56,8 +56,8 @@ namespace rocalution
 
         omp_set_num_threads(omp_threads);
 
-        allocate_host(nrow * ncol, &dst->val);
-        set_to_zero_host(nrow * ncol, dst->val);
+        allocate_host(static_cast<int64_t>(nrow) * ncol, &dst->val);
+        set_to_zero_host(static_cast<int64_t>(nrow) * ncol, dst->val);
 
 #ifdef _OPENMP
 #pragma omp parallel for

@@ -29,6 +29,8 @@
 #include <hiptensor/hiptensor.h>
 #include <hiptensor/hiptensor_types.h>
 
+#include "../../test/hiptensor_check_error.h"
+
 // This example assumes the device supports F32
 typedef float ADataType;
 typedef float BDataType;

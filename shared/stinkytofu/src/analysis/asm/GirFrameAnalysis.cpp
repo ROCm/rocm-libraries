@@ -9,6 +9,7 @@
 #include <charconv>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -44,12 +45,57 @@ bool instructionRealizes(GirActionKind kind, const StinkyInstruction& inst) {
     return false;
 }
 
+bool areDisjointLoops(const std::vector<const Loop*>& candidates) {
+    for (size_t i = 0; i < candidates.size(); ++i)
+        for (size_t j = i + 1; j < candidates.size(); ++j)
+            if (candidates[i]->contains(candidates[j]->headerBB) ||
+                candidates[j]->contains(candidates[i]->headerBB))
+                return false;
+    return true;
+}
+
+std::vector<BasicBlock*> loopBlocksInRPO(
+    const Loop& loop, const std::unordered_map<const BasicBlock*, size_t>& blockPos) {
+    std::vector<BasicBlock*> postOrder;
+    std::unordered_set<const BasicBlock*> visited;
+    std::function<void(BasicBlock*)> dfs = [&](BasicBlock* bb) {
+        if (!bb || !loop.contains(bb) || !visited.insert(bb).second) return;
+        for (BasicBlock* succ : bb->getSuccessors())
+            if (loop.contains(succ)) dfs(succ);
+        postOrder.push_back(bb);
+    };
+    dfs(loop.headerBB);
+    std::reverse(postOrder.begin(), postOrder.end());
+    if (postOrder.size() < loop.bodyBBs.size()) {
+        std::vector<BasicBlock*> rest;
+        for (BasicBlock* bb : loop.bodyBBs)
+            if (!visited.contains(bb)) rest.push_back(bb);
+        std::sort(rest.begin(), rest.end(), [&](const BasicBlock* a, const BasicBlock* b) {
+            return blockPos.at(a) < blockPos.at(b);
+        });
+        postOrder.insert(postOrder.end(), rest.begin(), rest.end());
+    }
+    return postOrder;
+}
+
+std::optional<uint64_t> loopGirAnchor(
+    const Loop& loop, const std::vector<Loop>& loops,
+    const std::unordered_map<const BasicBlock*, uint64_t>& girBlockOf,
+    const std::unordered_map<const BasicBlock*, size_t>& blockPos) {
+    if (auto it = girBlockOf.find(loop.headerBB); it != girBlockOf.end()) return it->second;
+    for (BasicBlock* bb : loopBlocksInRPO(loop, blockPos)) {
+        if (containingLoop(loops, bb) != &loop) continue;
+        if (auto it = girBlockOf.find(bb); it != girBlockOf.end()) return it->second;
+    }
+    return std::nullopt;
+}
+
 GirFrame advanceFrame(const GirFrame& input, BasicBlock* from, BasicBlock* to,
                       const std::vector<Loop>& loops,
-                      const std::unordered_map<int, const Loop*>& genLoops,
+                      const std::unordered_map<int, std::vector<const Loop*>>& genLoops,
                       const GirFrameContract& contract) {
     GirFrame result = input;
-    for (const auto& [genId, loop] : genLoops) {
+    for (const auto& [genId, targetLoops] : genLoops) {
         const int ring = contract.generations.at(genId).ring;
         // A back edge runs from inside the loop INTO the header.  Treating every edge out of the
         // latch as one rotated the loop's EXIT too, so a single-block loop handed its drain a
@@ -57,11 +103,17 @@ GirFrame advanceFrame(const GirFrame& input, BasicBlock* from, BasicBlock* to,
         // The back edge rotates by its relative `incoming`, applied in `advanceNode`. Keep the
         // setPhase here: a frame's identity is which generations appear in it, not only their
         // values, so dropping the call changes the node even when the phase would not.
-        const bool backEdge = to == loop->headerBB && loop->contains(from);
-        if (backEdge)
-            result.setPhase(genId, result.phaseOf(genId) % ring);
-        else if (to == loop->headerBB)
-            result.setPhase(genId, contract.generations.at(genId).entry % ring);
+        for (const Loop* loop : targetLoops) {
+            const bool backEdge = to == loop->headerBB && loop->contains(from);
+            if (backEdge) {
+                result.setPhase(genId, result.phaseOf(genId) % ring);
+                break;
+            }
+            if (to == loop->headerBB) {
+                result.setPhase(genId, contract.generations.at(genId).entry % ring);
+                break;
+            }
+        }
     }
     return result;
 }
@@ -522,16 +574,32 @@ BasicBlock* GirFrameAnalysis::Result::girSkipSource(const BasicBlock* block) con
         return found != girBlockOf.end() && found->second == anchor;
     };
 
+    // Scope to the `inGroup`-connected component containing `block`: cloned realizations of one
+    // GIR loop share an anchor across disjoint arms, so another clone's exit must not leak into
+    // this realization's skip-source check.
+    std::unordered_set<const BasicBlock*> component{block};
+    std::deque<BasicBlock*> compWork{const_cast<BasicBlock*>(block)};
+    while (!compWork.empty()) {
+        BasicBlock* cur = compWork.front();
+        compWork.pop_front();
+        for (BasicBlock* pred : cur->getPredecessors())
+            if (inGroup(pred) && component.insert(pred).second) compWork.push_back(pred);
+        for (BasicBlock* succ : cur->getSuccessors())
+            if (inGroup(succ) && component.insert(succ).second) compWork.push_back(succ);
+    }
+
     // Walk the GIR block from where it is ENTERED, refusing `block`. Starting anywhere else would
     // call the group's own entry skippable, since leaving by the exit trivially avoids it.
     std::deque<BasicBlock*> work;
     std::unordered_set<const BasicBlock*> seen{block};
     for (const auto& [candidate, candidateAnchor] : girBlockOf) {
-        if (candidateAnchor != anchor || candidate == block) continue;
+        if (candidateAnchor != anchor || candidate == block || !component.contains(candidate))
+            continue;
         auto* entry = const_cast<BasicBlock*>(candidate);
         const auto& predecessors = entry->getPredecessors();
-        if (!predecessors.empty() && std::none_of(predecessors.begin(), predecessors.end(),
-                                                  [&](BasicBlock* pred) { return !inGroup(pred); }))
+        if (!predecessors.empty() &&
+            std::none_of(predecessors.begin(), predecessors.end(),
+                         [&](BasicBlock* pred) { return !component.contains(pred); }))
             continue;
         if (seen.insert(entry).second) work.push_back(entry);
     }
@@ -542,7 +610,7 @@ BasicBlock* GirFrameAnalysis::Result::girSkipSource(const BasicBlock* block) con
         work.pop_front();
         for (BasicBlock* successor : node->getSuccessors()) {
             if (successor == block) continue;
-            if (!inGroup(successor)) {
+            if (!component.contains(successor)) {
                 escapes = true;  // an agent left the GIR block without running `block`
                 continue;
             }
@@ -720,8 +788,18 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         }
     }
 
+    std::unordered_map<const BasicBlock*, size_t> blockPos;
+    for (BasicBlock& block : function) blockPos.emplace(&block, blockPos.size());
+    const auto sortLoops = [&](const std::set<const Loop*>& loopSet) {
+        std::vector<const Loop*> out(loopSet.begin(), loopSet.end());
+        std::sort(out.begin(), out.end(), [&](const Loop* a, const Loop* b) {
+            return blockPos.at(a->headerBB) < blockPos.at(b->headerBB);
+        });
+        return out;
+    };
+
     const auto& loops = AM.getResult<LoopAnalysis>(function);
-    std::unordered_map<int, const Loop*> genLoops;
+    std::unordered_map<int, std::vector<const Loop*>> genLoops;
     for (const auto& [genId, _gen] : result.contract.generations) {
         std::unordered_map<const Loop*, size_t> votes;
         bool realizedHere = false;
@@ -754,21 +832,64 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         }
         // An INCOMING names its destination block, so it says which loop rotates this generation
         // exactly; the vote only counts where accesses happen to sit, and an unequal split across
-        // two loops is a silent majority rather than an error.
-        std::set<const Loop*> byIncoming;
+        // two loops is a silent majority rather than an error. When one logical GIR loop was
+        // cloned into multiple pairwise-disjoint physical loops, all clones share the same
+        // destinationAction anchor and map together.
+        std::map<uint64_t, std::set<const Loop*>> relByDest;
+        std::map<uint64_t, std::set<const Loop*>> allByDest;
         for (const GirFrameIncomingSpec& in : result.contract.incomings) {
             if (in.genId != genId) continue;
             auto destinations = anchorEntries.find(in.destinationAction);
             if (destinations == anchorEntries.end()) continue;
-            for (BasicBlock* block : destinations->second)
-                if (const Loop* loop = containingLoop(loops, block)) byIncoming.insert(loop);
+            for (BasicBlock* block : destinations->second) {
+                const Loop* loop = containingLoop(loops, block);
+                if (!loop) continue;
+                allByDest[in.destinationAction].insert(loop);
+                if (in.relative) relByDest[in.destinationAction].insert(loop);
+            }
         }
-        if (byIncoming.size() == 1) {
-            genLoops[genId] = *byIncoming.begin();
+        const auto singleDisjointGroup =
+            [&](const std::map<uint64_t, std::set<const Loop*>>& byDest)
+            -> std::vector<const Loop*> {
+            if (byDest.size() != 1) return {};
+            std::vector<const Loop*> group = sortLoops(byDest.begin()->second);
+            return areDisjointLoops(group) ? group : std::vector<const Loop*>{};
+        };
+
+        std::vector<const Loop*> resolved = singleDisjointGroup(relByDest);
+        if (resolved.empty()) resolved = singleDisjointGroup(allByDest);
+        if (!resolved.empty()) {
+            genLoops[genId] = std::move(resolved);
         } else if (chosen && !tied) {
-            genLoops[genId] = chosen;
+            genLoops[genId] = {chosen};
         } else if (!votes.empty()) {
-            STINKY_UNREACHABLE("GirFrameAnalysis: generation maps ambiguously to ST loops");
+            // Cloned realizations without an INCOMING inside the loop still tie identically on
+            // votes; accept them only when every top-voted loop is pairwise disjoint and carries
+            // the same GIR loop anchor.
+            std::set<const Loop*> topSet;
+            for (const Loop& candidate : loops) {
+                auto vote = votes.find(&candidate);
+                if (vote != votes.end() && vote->second == best) topSet.insert(&candidate);
+            }
+            std::vector<const Loop*> topLoops = sortLoops(topSet);
+            std::optional<uint64_t> sharedAnchor;
+            bool sameAnchor = topLoops.size() >= 2 && areDisjointLoops(topLoops);
+            for (const Loop* loop : topLoops) {
+                if (!sameAnchor) break;
+                const std::optional<uint64_t> anchor =
+                    loopGirAnchor(*loop, loops, result.girBlockOf, blockPos);
+                if (!anchor) {
+                    sameAnchor = false;
+                } else if (!sharedAnchor) {
+                    sharedAnchor = anchor;
+                } else if (*sharedAnchor != *anchor) {
+                    sameAnchor = false;
+                }
+            }
+            if (sameAnchor)
+                genLoops[genId] = std::move(topLoops);
+            else
+                STINKY_UNREACHABLE("GirFrameAnalysis: generation maps ambiguously to ST loops");
         } else if (std::any_of(result.contract.incomings.begin(), result.contract.incomings.end(),
                                [genId](const GirFrameIncomingSpec& in) {
                                    return in.genId == genId && in.relative;
@@ -779,6 +900,31 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
             STINKY_UNREACHABLE("GirFrameAnalysis: rotating generation maps to no ST loop");
         }
     }
+
+    // Record cloned realizations of a single GIR loop (2+ pairwise-disjoint loops sharing one GIR
+    // anchor) so downstream barrier placement can verify cross-clone workgroup barrier lockstep.
+    std::map<uint64_t, std::set<const Loop*>> loopsByAnchor;
+    for (const Loop& loop : loops) {
+        const std::optional<uint64_t> anchor =
+            loopGirAnchor(loop, loops, result.girBlockOf, blockPos);
+        if (anchor) loopsByAnchor[*anchor].insert(&loop);
+    }
+    std::vector<std::pair<size_t, GirClonedLoopGroup>> orderedCloneGroups;
+    for (const auto& [anchor, groupSet] : loopsByAnchor) {
+        if (groupSet.size() < 2) continue;
+        std::vector<const Loop*> groupLoops = sortLoops(groupSet);
+        if (!areDisjointLoops(groupLoops)) continue;
+        GirClonedLoopGroup group;
+        group.anchor = anchor;
+        for (const Loop* loop : groupLoops)
+            group.realizations.push_back(loopBlocksInRPO(*loop, blockPos));
+        orderedCloneGroups.emplace_back(blockPos.at(groupLoops.front()->headerBB),
+                                        std::move(group));
+    }
+    std::sort(orderedCloneGroups.begin(), orderedCloneGroups.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (auto& [_pos, group] : orderedCloneGroups)
+        result.clonedLoopGroups.push_back(std::move(group));
 
     for (const Loop& loop : loops) result.backEdges.emplace(loop.latchBB, loop.headerBB);
 
@@ -952,32 +1098,81 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     return result;
 }
 
+namespace {
+
+/// Frame-graph facts every hazard walk shares, numbered once so a walk neither rescans the edge
+/// map for its start nor hashes and copies a frame on every step.
+struct CoverageGraph {
+    static constexpr uint32_t kNone = std::numeric_limits<uint32_t>::max();
+
+    struct Successor {
+        uint32_t node = 0;
+        int advance = 0;
+    };
+
+    std::vector<GirFrameNode> nodes;
+    std::vector<std::vector<Successor>> successors;
+    std::vector<uint32_t> blockOf;  // node -> block number
+    std::unordered_map<const BasicBlock*, uint32_t> blockIds;
+    /// Every node carrying a `(block, frame)`, in the order the edge map first names it.
+    std::map<std::pair<const BasicBlock*, GirFrame>, std::vector<uint32_t>> byOccurrence;
+    std::map<const BasicBlock*, std::map<const StinkyInstruction*, size_t>> pairWaitIndices;
+
+    explicit CoverageGraph(const GirFrameAnalysis::Result& frames) {
+        std::unordered_map<GirFrameNode, uint32_t, GirFrameNodeHash> ids;
+        const auto idOf = [&](const GirFrameNode& node) {
+            auto [entry, fresh] = ids.try_emplace(node, static_cast<uint32_t>(nodes.size()));
+            if (fresh) {
+                nodes.push_back(node);
+                successors.emplace_back();
+                blockOf.push_back(
+                    blockIds.try_emplace(node.block, static_cast<uint32_t>(blockIds.size()))
+                        .first->second);
+                byOccurrence[{node.block, node.frame}].push_back(entry->second);
+            }
+            return entry->second;
+        };
+        for (const auto& [node, targets] : frames.edges) {
+            const uint32_t source = idOf(node);
+            for (const GirFrameNode& target : targets) {
+                const uint32_t sink = idOf(target);
+                successors[source].push_back(
+                    {sink, frames.insideOneGirBlock(node, target) ? 0 : 1});
+            }
+        }
+    }
+};
+
+/// A set of block numbers, for asking whether a walk entered any block that changed.
+using BlockSet = std::vector<uint64_t>;
+
+void addBlock(BlockSet& set, uint32_t block) {
+    if (set.size() <= block / 64) set.resize(block / 64 + 1, 0);
+    set[block / 64] |= uint64_t{1} << (block % 64);
+}
+
+bool intersects(const BlockSet& lhs, const BlockSet& rhs) {
+    const size_t words = std::min(lhs.size(), rhs.size());
+    for (size_t i = 0; i < words; ++i)
+        if (lhs[i] & rhs[i]) return true;
+    return false;
+}
+
 /// One hazard's cover. Internal: the walk is an implementation detail of the plan coverage, so
-/// nothing outside asks a per-hazard path question for itself.
-static GirHazardFenceCover coverOfHazard(
-    const GirFrameAnalysis::Result& frames, const GirFrameHazard& hazard,
-    const std::function<bool(const StinkyInstruction&)>& alsoFences) {
+/// nothing outside asks a per-hazard path question for itself. \p entered collects the blocks
+/// whose instructions were read, which are the only places \p alsoFences was asked about.
+GirHazardFenceCover coverOfHazard(CoverageGraph& graph, const GirFrameHazard& hazard,
+                                  const std::function<bool(const StinkyInstruction&)>& alsoFences,
+                                  BlockSet* entered) {
     GirHazardFenceCover cover;
 
-    std::vector<GirFrameNode> producerNodes;
-    const auto rememberProducer = [&](const GirFrameNode& node) {
-        if (node.block != hazard.producer->getParent() || !(node.frame == hazard.producerFrame))
-            return;
-        if (std::find(producerNodes.begin(), producerNodes.end(), node) == producerNodes.end())
-            producerNodes.push_back(node);
-    };
-    for (const auto& [node, successors] : frames.edges) {
-        rememberProducer(node);
-        for (const GirFrameNode& successor : successors) rememberProducer(successor);
-    }
-
     struct Step {
-        GirFrameNode producerNode;
-        GirFrameNode node;
+        uint32_t producerNode = 0;
+        uint32_t node = 0;
         size_t begin = 0;
         int gap = 0;
         StinkyInstruction* anchor = nullptr;
-        GirFrameNode anchorNode;
+        uint32_t anchorNode = CoverageGraph::kNone;
         int anchorGap = 0;
     };
 
@@ -987,11 +1182,10 @@ static GirHazardFenceCover coverOfHazard(
     const auto closesPair = [](const StinkyInstruction& inst) {
         return isBarrierWait(inst) && isSplitBarrierAllWave(inst);
     };
-    std::map<const BasicBlock*, std::map<const StinkyInstruction*, size_t>> pairWaitIndices;
     const auto matchingWaitIndex = [&](const StinkyInstruction* signal) -> std::optional<size_t> {
         const BasicBlock* block = signal ? signal->getParent() : nullptr;
         if (!block) return std::nullopt;
-        auto [entry, fresh] = pairWaitIndices.try_emplace(block);
+        auto [entry, fresh] = graph.pairWaitIndices.try_emplace(block);
         if (fresh) {
             const StinkyInstruction* pendingSignal = nullptr;
             size_t index = 0;
@@ -1016,7 +1210,8 @@ static GirHazardFenceCover coverOfHazard(
     };
     const auto scan = [&](Step& step, size_t end, bool includeVirtualAtEnd) {
         size_t index = 0;
-        for (IRBase& ir : *step.node.block) {
+        if (entered) addBlock(*entered, graph.blockOf[step.node]);
+        for (IRBase& ir : *graph.nodes[step.node].block) {
             auto* inst = dyn_cast<StinkyInstruction>(&ir);
             if (!inst) continue;
             const size_t here = index++;
@@ -1030,8 +1225,7 @@ static GirHazardFenceCover coverOfHazard(
                 }
                 break;
             }
-            if (!(isFence(*inst) || isBarrier(*inst) || (alsoFences && alsoFences(*inst))))
-                continue;
+            if (!(isBarrier(*inst) || (alsoFences && alsoFences(*inst)))) continue;
             // A signal is only the name of a completed split fence. If this path reaches its
             // consumer before the matching wait, keep the preceding completed fence as owner.
             if (opensPair(*inst) && end != std::numeric_limits<size_t>::max()) {
@@ -1048,36 +1242,26 @@ static GirHazardFenceCover coverOfHazard(
     };
 
     std::deque<Step> work;
-    for (const GirFrameNode& producerNode : producerNodes)
-        work.push_back(
-            {producerNode, producerNode, hazard.producerIndex + 1, 0, nullptr, GirFrameNode{}, 0});
+    if (auto producers =
+            graph.byOccurrence.find({hazard.producer->getParent(), hazard.producerFrame});
+        producers != graph.byOccurrence.end())
+        for (uint32_t producerNode : producers->second)
+            work.push_back({producerNode, producerNode, hazard.producerIndex + 1, 0, nullptr,
+                            CoverageGraph::kNone, 0});
 
-    using StateKey =
-        std::tuple<BasicBlock*, GirFrame, uint64_t, BasicBlock*, GirFrame, uint64_t, size_t, int,
-                   StinkyInstruction*, BasicBlock*, GirFrame, uint64_t, int>;
+    using StateKey = std::tuple<uint32_t, uint32_t, size_t, int, StinkyInstruction*, uint32_t, int>;
     std::set<StateKey> seen;
     const auto keyOf = [](const Step& step) {
-        return StateKey{step.producerNode.block,
-                        step.producerNode.frame,
-                        step.producerNode.incomingAction,
-                        step.node.block,
-                        step.node.frame,
-                        step.node.incomingAction,
-                        step.begin,
-                        step.gap,
-                        step.anchor,
-                        step.anchorNode.block,
-                        step.anchorNode.frame,
-                        step.anchorNode.incomingAction,
-                        step.anchorGap};
+        return StateKey{step.producerNode, step.node,       step.begin,    step.gap,
+                        step.anchor,       step.anchorNode, step.anchorGap};
     };
     for (const Step& step : work) seen.insert(keyOf(step));
 
     while (!work.empty()) {
-        Step step = std::move(work.front());
+        Step step = work.front();
         work.pop_front();
-        const bool atConsumer = step.node.block == hazard.consumer->getParent() &&
-                                step.node.frame == hazard.consumerFrame;
+        const bool atConsumer = graph.nodes[step.node].block == hazard.consumer->getParent() &&
+                                graph.nodes[step.node].frame == hazard.consumerFrame;
 
         // At the target gap but not yet at the consumer the walk must FALL THROUGH, not stop: a
         // successor inside the same GIR block costs nothing, so the consumer is still reachable.
@@ -1088,7 +1272,8 @@ static GirHazardFenceCover coverOfHazard(
                 cover.hasUnfencedPath = true;
                 continue;
             }
-            GirHazardFenceOwner owner{step.anchor, step.producerNode, step.anchorNode, step.node,
+            GirHazardFenceOwner owner{step.anchor, graph.nodes[step.producerNode],
+                                      graph.nodes[step.anchorNode], graph.nodes[step.node],
                                       step.anchorGap};
             const bool duplicate = std::any_of(
                 cover.owners.begin(), cover.owners.end(), [&](const GirHazardFenceOwner& prior) {
@@ -1105,28 +1290,72 @@ static GirHazardFenceCover coverOfHazard(
         if (atConsumer && hazard.consumerIndex >= step.begin) continue;
 
         scan(step, std::numeric_limits<size_t>::max(), false);
-        auto successors = frames.edges.find(step.node);
-        if (successors == frames.edges.end()) continue;
-        for (const GirFrameNode& successor : successors->second) {
-            const int advance = frames.insideOneGirBlock(step.node, successor) ? 0 : 1;
-            if (step.gap + advance > hazard.gap) continue;
-            Step next{step.producerNode, successor,     0, step.gap + advance, step.anchor,
-                      step.anchorNode,   step.anchorGap};
-            if (seen.insert(keyOf(next)).second) work.push_back(std::move(next));
+        for (const CoverageGraph::Successor& successor : graph.successors[step.node]) {
+            if (step.gap + successor.advance > hazard.gap) continue;
+            Step next{
+                step.producerNode, successor.node, 0, step.gap + successor.advance, step.anchor,
+                step.anchorNode,   step.anchorGap};
+            if (seen.insert(keyOf(next)).second) work.push_back(next);
         }
     }
 
     return cover;
 }
 
+}  // namespace
+
 GirPlanFenceCoverage buildGirPlanFenceCoverage(
     const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
     const std::function<bool(const StinkyInstruction&)>& alsoFences) {
+    CoverageGraph graph(frames);
     GirPlanFenceCoverage coverage;
     coverage.byHazard.reserve(hazards.hazards.size());
     for (const GirFrameHazard& hazard : hazards.hazards)
-        coverage.byHazard.push_back(coverOfHazard(frames, hazard, alsoFences));
+        coverage.byHazard.push_back(coverOfHazard(graph, hazard, alsoFences, nullptr));
     return coverage;
+}
+
+struct GirPlanFenceCoverageCache::Impl {
+    const GirFrameHazardAnalysis::Result& hazards;
+    CoverageGraph graph;
+    GirPlanFenceCoverage coverage;
+    std::vector<BlockSet> entered;  // per hazard
+    std::set<const StinkyInstruction*> marked;
+    bool walked = false;
+};
+
+GirPlanFenceCoverageCache::GirPlanFenceCoverageCache(const GirFrameAnalysis::Result& frames,
+                                                     const GirFrameHazardAnalysis::Result& hazards)
+    : impl(new Impl{hazards, CoverageGraph(frames), {}, {}, {}, false}) {}
+
+GirPlanFenceCoverageCache::~GirPlanFenceCoverageCache() = default;
+
+const GirPlanFenceCoverage& GirPlanFenceCoverageCache::update(
+    const std::set<const StinkyInstruction*>& marked) {
+    std::vector<const StinkyInstruction*> flipped;
+    std::set_symmetric_difference(marked.begin(), marked.end(), impl->marked.begin(),
+                                  impl->marked.end(), std::back_inserter(flipped),
+                                  marked.key_comp());
+    BlockSet changed;
+    for (const StinkyInstruction* inst : flipped) {
+        auto block = impl->graph.blockIds.find(inst->getParent());
+        if (block != impl->graph.blockIds.end()) addBlock(changed, block->second);
+    }
+
+    const std::function<bool(const StinkyInstruction&)> alsoFences =
+        [&marked](const StinkyInstruction& inst) { return marked.count(&inst) != 0; };
+    const size_t count = impl->hazards.hazards.size();
+    impl->coverage.byHazard.resize(count);
+    impl->entered.resize(count);
+    for (size_t h = 0; h < count; ++h) {
+        if (impl->walked && !intersects(impl->entered[h], changed)) continue;
+        impl->entered[h].clear();
+        impl->coverage.byHazard[h] =
+            coverOfHazard(impl->graph, impl->hazards.hazards[h], alsoFences, &impl->entered[h]);
+    }
+    impl->marked = marked;
+    impl->walked = true;
+    return impl->coverage;
 }
 
 GirFenceWindowConstraints buildGirFenceWindowConstraints(

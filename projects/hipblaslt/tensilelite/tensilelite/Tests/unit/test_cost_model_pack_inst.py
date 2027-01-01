@@ -274,6 +274,30 @@ def test_full_metadata_matches_oracle(sparse, dtvSparse, umldsMeta, lrvwM, miptM
     assert got.m == expM
 
 
+@pytest.mark.parametrize("lrvwM", [1, 2])
+@pytest.mark.parametrize("miptMeta,ldsTr,wider,expM", [
+    # The legacy count stays with or without ds_load_tr; only wider changes it.
+    (4, False, 0, 3), (8, False, 0, 6),
+    (4, True, 0, 3), (8, True, 0, 6),
+    # widerLDSTrMetadata: the odd iteration reads the even one's high VGPR in place.
+    (4, True, 1, 0),
+])
+def test_metadata_lds_transpose(lrvwM, miptMeta, ldsTr, wider, expM):
+    asmCaps, archCaps = _caps(True, True, hasCvt=True)
+    kernel = _mk_kernel(macA=_DT_HALF, macB=_DT_HALF, umldsA=False, umldsB=False,
+                        miptA=4, miptB=4, sparse=True, miptMeta=miptMeta)
+    kernel["enableLDSTrMetadata"] = ldsTr
+    kernel["widerLDSTrMetadata"] = wider
+    got = CostModel.packInstructionsPerIter(
+        kernel, asmCaps, archCaps, iteration=0,
+        lrvwTileA=1, lrvwTileB=1, numReadsIterCoalescedA=1, numReadsIterCoalescedB=1,
+        lrvwTileMetadata=lrvwM, applyConvertAfterDS=True, computeMXMeta=True)
+    # lrvwTileMetadata > 1 never takes the ds_load_tr path, so it keeps the legacy ladder.
+    if lrvwM > 1:
+        expM = {4: 3, 8: 6}[miptMeta]
+    assert got.m == expM
+
+
 # ---------------------------------------------------------------------------
 # Hand-computed golden values (independent of the oracle) to catch a shared
 # transcription error between oracle and cost model.

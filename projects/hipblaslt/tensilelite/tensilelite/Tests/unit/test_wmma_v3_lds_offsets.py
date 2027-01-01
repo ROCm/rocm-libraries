@@ -44,8 +44,8 @@ def test_gfx1251_wmma_v3_lds_offsets(config, use_f32x, expected_a, expected_b, m
     original_read = LocalReadMFMA.__call__
     observed = {}
 
-    def local_read(self, writer, kernel, buffer_idx, iui, epsi, tp):
-        result = original_read(self, writer, kernel, buffer_idx, iui, epsi, tp)
+    def local_read(self, writer, kernel, buffer_idx, iui, epsi, tp, iterIdx=0):
+        result = original_read(self, writer, kernel, buffer_idx, iui, epsi, tp, iterIdx)
         tc = tp["tensorChar"]
         if (tc in ("A", "B") and tc not in observed and not writer.states.inTailLoop
             and tp["localReadOffset"] == 0 and tp["localReadSwapByteOffset"] == 0):

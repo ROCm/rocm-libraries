@@ -84,6 +84,7 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::StrideBMultiple>(),
                      Base::template Pair<Predicates::Contraction::TensorBytesLessThan>(),
                      Base::template Pair<Predicates::Contraction::MXScalesPreSwizzled>(),
+                     Base::template Pair<Predicates::Contraction::WmmaHighPrecisionVariantEqual>(),
                      Base::template Pair<Predicates::Contraction::StrideCEqual>(),
                      Base::template Pair<Predicates::Contraction::StrideDEqual>(),
                      Base::template Pair<Predicates::Contraction::LDCEqualsLDD>(),
@@ -282,6 +283,12 @@ namespace TensileLite
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::TensorBytesLessThan, IO>
             : public AutoMappingTraits<Predicates::Contraction::TensorBytesLessThan, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::WmmaHighPrecisionVariantEqual, IO>
+            : public AutoMappingTraits<Predicates::Contraction::WmmaHighPrecisionVariantEqual, IO>
         {
         };
 

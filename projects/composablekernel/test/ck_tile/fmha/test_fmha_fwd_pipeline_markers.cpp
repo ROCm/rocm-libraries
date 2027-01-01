@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "example/ck_tile/01_fmha/fmha_fwd.hpp"
+#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_asm.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_sched.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_sched_fp8.hpp"
@@ -181,6 +182,8 @@ using QrTdm    = ck_tile::BlockFmhaPipelineQRKSVSTdm<Bf16Problem<64, 64, 128, -1
 using PingPong = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPong<Bf16Problem<128, 64, 128, -1, false>>;
 using Sched16D128 = ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Bf16Problem<128, 128, 128, 1>>;
 using Sched16D64  = ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Bf16Problem<128, 128, 64, 3>>;
+using AsmN256     = ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<Bf16Problem<128, 256, 128, 1>>;
+using AsmN128     = ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<Bf16Problem<128, 128, 128, 2>>;
 
 using SchedFp8 = ck_tile::BlockFmhaPipelineQRKSVSTdmSchedFp8<
     Fp8Problem<FmhaFwdFp8, BlockAttentionQuantScaleEnum::PERTENSOR>>;
@@ -191,6 +194,8 @@ static_assert(MarkersOf<QrTdm>() == Expect("1101100011000100"));
 static_assert(MarkersOf<PingPong>() == Expect("1101000000000000"));
 static_assert(MarkersOf<Sched16D128>() == Expect("1110000100111110"));
 static_assert(MarkersOf<Sched16D64>() == Expect("1110000100101100"));
+static_assert(MarkersOf<AsmN256>() == Expect("1110000100011110"));
+static_assert(MarkersOf<AsmN128>() == Expect("1110000100011110"));
 static_assert(MarkersOf<SchedFp8>() == Expect("1110101100001001"));
 static_assert(MarkersOf<SchedMxFp8>() == Expect("1110111100001001"));
 

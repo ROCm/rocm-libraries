@@ -210,7 +210,7 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
 *  \f[
 *    spy(C)_{ij} = \left\{
 *    \begin{array}{ll}
-*        1, & \text{ if C_{ij} != 0} \\
+*        1, & \text{ if (i, j) is a stored entry of C} \\
 *        0, & \text{ otherwise} \\
 *    \end{array}
 *    \right.
@@ -250,6 +250,11 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
 *  <tr><td>HIP_R_16BF <td>HIP_R_32F <td>HIP_R_32F
 *  <tr><td>HIP_R_16BF <td>HIP_R_16BF <td>HIP_R_32F
 *  </table>
+*
+*  \note
+*  If \f$\beta == 0\f$, the values of \f$C\f$ are not read and do not need to be initialized.
+*  Only the sparsity pattern of \f$C\f$ is used.
+*  If \f$\alpha == 0\f$, the values of \f$A\f$ and \f$B\f$ do not affect \f$C\f$.
 *
 *  @param[in]
 *  handle       handle to the hipSPARSE library context queue.
