@@ -1044,7 +1044,6 @@ A `test_filter:<tier>` label on the pull request, or in a manual dispatch's
 apart from its tier: hip-kernel-provider is tested when a change touches it or
 a project TheRock's consumer graph links to it (such as hipDNN), and a change
 to a TheRock CI workflow or shared CI file tests every configured project.
-Quick also serves the families TheRock forces to quick (gfx125X, below).
 
 The "Builds rocKE" column follows the workflow files. TheRock keeps its flag
 `THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE` off by default;
@@ -1134,14 +1133,14 @@ include rocKE's entries only in a job that builds rocKE.
 |---|---|---|---|---|
 | gfx94X (gfx942) | Linux | yes | yes | pull requests and pushes; the nightly job tests the family without rocKE, which it does not build |
 | gfx950 | Linux | yes | yes | none of rocKE's: TheRock tests gfx950 only on its own submodule-bump runs (a temporary hipBLASLt and hipSPARSELt trial tests only their labels on pull requests) |
-| gfx125X (gfx1250) | Linux | build only | build only | none, for three reasons: TheRock leaves hipkernelprovider out on gfx125X for a hang (`exclude_family` in its `fetch_test_configurations.py`); the nightly job empties the gfx125X test runner and narrows its test labels to `hip-tests` and `rocrtst`; and TheRock tests the family on nightly runs only, always at the quick tier (`test_type_for_family`) |
+| gfx125X (gfx1250) | Linux | build only | build only | none: TheRock tests the family on nightly runs only (`tests_on_trigger`), and the nightly job neither builds rocKE nor keeps a gfx125X test runner (it empties the runner and narrows the family's test labels to `hip-tests` and `rocrtst`) |
 | gfx110X (gfx1100-gfx1103) | Windows | yes | no | pull requests, pushes |
 | gfx1151 | Windows | no | yes | none: only the nightly job tests it, and that job does not build rocKE |
 | gfx90a | Linux | build only | no | none: TheRock tests gfx90a on nightly runs only |
 
-Even with all three gfx125X obstacles removed, no rocKE device test would run
-there: rocKE's GPU numeric suites start at standard, and no quick entry runs on
-the GPU.
+TheRock tests gfx125X at the standard tier (`test_type_for_family`), so once a
+job that builds rocKE runs the family's tests, rocKE's standard GPU entries run
+there.
 
 [What CI checks today](#what-ci-checks-today) gives what this means for a pull
 request.
