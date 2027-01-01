@@ -10,12 +10,13 @@ author burden**. It rebinds the verb NAMES in the build function's module global
 emits no IR of its own, so the emitted IR is byte-identical), and restores every binding on exit --
 even on exception.
 
-The `b`-witness completeness gate then counts the memory/mma ops actually emitted into
-`kernel.body.ops` and reconciles them against the memory instructions each recorded verb call
-emitted (measured around the call) and the MMA atoms the recorded ``TileMma`` calls issued,
-raising :class:`CoverageError` on any unaccounted movement -- a LOUD refusal, never a silent wrong
-render (a kernel that moves data outside the registered verbs, e.g. a raw ``b.global_load`` or
-``b.mma``, is caught here).
+The `b`-witness completeness gate then counts the memory reads, the global and LDS stores of the
+kinds the verbs emit, and the MMA ops actually emitted into `kernel.body.ops`, and reconciles them
+against the memory instructions each recorded verb call emitted (measured around the call) and the
+MMA atoms the recorded ``TileMma`` calls issued, raising :class:`CoverageError` on any of them
+unaccounted -- a LOUD refusal, never a silent wrong render (a kernel that moves data outside the
+registered verbs, e.g. a raw ``b.global_load``, ``b.global_store`` or ``b.mma``, is caught here;
+a store of another kind, such as a buffer store, is not counted).
 
 PROTOTYPE MARKER (Milestone 0 / Phase A): :func:`verify_roundtrip` is a minimal addressing round-trip
 that will move to ``visualization/auto_pipeline.py`` in Phase C (with the buffer-half key + the MMA
@@ -444,7 +445,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
 
     def _wrap_load(orig):
         def w(b, ptr, window, tile_desc, thread, **kw):
-            before = _memory_op_count(b.kernel)
+            before = _memory_op_count(op_histogram(b.kernel))
             res = orig(
                 b, ptr, window, tile_desc, thread, **kw
             )  # delegate first: capture the produced value
@@ -456,7 +457,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
                 tile_desc,
                 kw.get("lds_swizzle", False),
                 packed_runs_aligned=kw.get("packed_runs_aligned", False),
-                memory_ops=_memory_op_count(b.kernel) - before,
+                memory_ops=_memory_op_count(op_histogram(b.kernel)) - before,
                 produces=id(res.value),
             )
             return res
@@ -466,7 +467,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
     def _wrap_store(orig):
         def w(b, ptr, window, fragment, thread, **kw):
             # Delegate first, so a store the verb refuses is refused in the verb's own words.
-            before = _memory_op_count(b.kernel)
+            before = _memory_op_count(op_histogram(b.kernel))
             res = orig(b, ptr, window, fragment, thread, **kw)
             rec.add_memory(
                 b,
@@ -476,7 +477,7 @@ def record_pipeline(build_fn: Callable) -> Iterator[RecordedPipeline]:
                 fragment.tile_desc,
                 kw.get("lds_swizzle", False),
                 packed_runs_aligned=kw.get("packed_runs_aligned", False),
-                memory_ops=_memory_op_count(b.kernel) - before,
+                memory_ops=_memory_op_count(op_histogram(b.kernel)) - before,
                 consumes=(id(fragment.value),),
             )
             return res
@@ -583,8 +584,9 @@ def record_build(
 # The `b`-witness completeness gate
 # --------------------------------------------------------------------------------------------------
 
-# The ops that move data between memory and registers: every op that reads memory (core's one list,
-# MEMORY_READ_OPS) and the global and LDS stores.
+# The ops the witness counts as moving data between memory and registers: every op that reads
+# memory (core's one list, MEMORY_READ_OPS) and the global and LDS stores the tiling verbs emit.
+# Other stores (buffer stores, flag stores, async LDS-to-global copies) are not counted.
 _MEM_OP_NAMES = MEMORY_READ_OPS | frozenset(
     {
         "memref.global_store",
@@ -598,11 +600,11 @@ _MEM_OP_NAMES = MEMORY_READ_OPS | frozenset(
 _MMA_OP_NAMES = frozenset({"tile.mma"})
 
 
-def _memory_op_count(kernel: Any) -> int:
-    """The ops of ``kernel`` that move data between memory and registers, nested regions
-    included: the count the witness reconciles."""
-    hist = op_histogram(kernel)
-    return sum(hist.get(name, 0) for name in _MEM_OP_NAMES)
+def _memory_op_count(histogram: dict[str, int]) -> int:
+    """The ops of an op histogram (:func:`op_histogram`) that move data between memory and
+    registers (``_MEM_OP_NAMES``): the count the witness reconciles, and the count each recorded
+    verb call is measured by."""
+    return sum(histogram.get(name, 0) for name in _MEM_OP_NAMES)
 
 
 def op_histogram(kernel: Any) -> dict[str, int]:
@@ -643,20 +645,23 @@ class WitnessReport:
 def witness(
     pipeline: RecordedPipeline, kernel: Any, *, raise_on_gap: bool = True
 ) -> WitnessReport:
-    """Reconcile the kernel's memory and MMA ops against the recorded nodes: every memory op must
-    have been emitted by a recorded verb call (each call's count is measured around it, so a packed
-    group stored a word at a time and a straddling vector's per-element accesses are accounted
-    for), and every ``tile.mma`` issued by a recorded ``TileMma`` call.
+    """Reconcile the kernel's memory and MMA ops against the recorded nodes: every op that reads
+    memory, and every global or LDS store of the kinds the tiling verbs emit (``_MEM_OP_NAMES``),
+    must have been emitted by a recorded verb call (each call's count is measured around it, so a
+    packed group stored a word at a time and a straddling vector's per-element accesses are
+    accounted for), and every ``tile.mma`` issued by a recorded ``TileMma`` call. A store of another
+    kind (a buffer store, a flag store, an async LDS-to-global copy) is not counted, so one outside
+    the verbs goes unseen.
 
     Raises :class:`CoverageError` (when ``raise_on_gap``) if either category is unaccounted -- the
-    LOUD refusal that turns a cross-module / non-verb miss (e.g. a raw ``b.global_load`` or
-    ``b.mma``) into a hard stop rather than a silently short pipeline.
+    LOUD refusal that turns a cross-module / non-verb miss (e.g. a raw ``b.global_load``, a raw
+    ``b.global_store`` or ``b.mma``) into a hard stop rather than a silently short pipeline.
     """
     hist = op_histogram(kernel)
     mem_expected = sum(
         t.memory_ops for t in pipeline.transactions if t.kind in ("load", "store")
     )
-    mem_counted = sum(hist.get(n, 0) for n in _MEM_OP_NAMES)
+    mem_counted = _memory_op_count(hist)
     mma_expected = sum(o.atom_count for o in pipeline.ops if o.kind == "mma")
     mma_counted = sum(hist.get(n, 0) for n in _MMA_OP_NAMES)
     report = WitnessReport(mem_expected, mem_counted, mma_expected, mma_counted, hist)

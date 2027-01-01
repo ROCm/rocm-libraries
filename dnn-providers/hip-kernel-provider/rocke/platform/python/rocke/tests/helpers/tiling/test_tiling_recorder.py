@@ -119,11 +119,12 @@ _COPY_TILE = make_tile_desc(
 )
 
 
-def _build_ragged_copy(*, raw_store: bool = False):
+def _build_ragged_copy(*, raw_access: str | None = None):
     """Copy one 16x16 tile of a runtime-length (M, 64) f16 tensor per workgroup, at block origins
     nothing bounds, so every global access is checked: one wide load and one wide store per lane.
-    With ``raw_store``, the kernel also stores one value through ``b.global_store`` itself, outside
-    the verbs. Returns the kernel and the store's plan.
+    With ``raw_access`` ``"load"`` or ``"store"``, the kernel also loads or stores one value
+    through ``b.global_load`` or ``b.global_store`` itself, outside the verbs. Returns the kernel
+    and the store's plan.
     """
     b = IRBuilder("recorded_ragged_copy")
     b.kernel.attrs["max_workgroup_size"] = 64
@@ -138,9 +139,12 @@ def _build_ragged_copy(*, raw_store: bool = False):
     lane = b.thread_id_x()
     store_fragment(b, y, window, load_fragment(b, x, window, _COPY_TILE, lane), lane)
     plan = explain_bounds_checks(b, y, window, _COPY_TILE)
-    if raw_store:
+    if raw_access is not None:
         flags = b.param("FLAGS", PtrType(F32, "global"), align=4)
-        b.global_store(flags, b.const_i32(0), b.const_f32(1.0), align=4)
+        if raw_access == "load":
+            b.global_load(flags, b.const_i32(0), F32, align=4)
+        else:
+            b.global_store(flags, b.const_i32(0), b.const_f32(1.0), align=4)
     b.ret()
     return b.kernel, plan
 
@@ -232,9 +236,10 @@ def test_the_witness_counts_every_memory_instruction_a_recorded_verb_emits(case)
     assert (load.vw, store.vw) == (plan.vector_width, plan.store_width)
 
 
-def test_a_memory_access_outside_the_verbs_is_a_coverage_gap():
-    # A raw store beside the verbs' copy moves data the pipeline never recorded.
-    (kernel, _), pipeline = tr.record_build(_build_ragged_copy, raw_store=True)
+@pytest.mark.parametrize("raw_access", ["load", "store"])
+def test_a_memory_access_outside_the_verbs_is_a_coverage_gap(raw_access):
+    # A raw load or store beside the verbs' copy moves data the pipeline never recorded.
+    (kernel, _), pipeline = tr.record_build(_build_ragged_copy, raw_access=raw_access)
     with pytest.raises(tr.CoverageError, match="mem expected=2 counted=3"):
         tr.witness(pipeline, kernel)
 
