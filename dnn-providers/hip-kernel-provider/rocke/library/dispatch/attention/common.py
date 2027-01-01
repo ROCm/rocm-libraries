@@ -540,13 +540,12 @@ def _request_errors(
         value = getattr(req, field)
         if value is None:
             continue
-        # The explicit bounds reach the gfx11 / gfx12 WMMA kernels as i32
-        # arguments added to a row or key position (diag + window_right + 1,
-        # diag - window_left). A right_bound this far is folded to unbounded
-        # instead (band_right_bound), because normalize_band owns that field;
-        # the explicit bounds bypass it and reach the kernels as given
-        # (gfx1151.mask_arguments), so they are refused rather than given a
-        # second folding rule.
+        # Refused, like the window above and for the same reason: the explicit
+        # bounds reach the gfx11 / gfx12 WMMA kernels as given
+        # (gfx1151.mask_arguments), as i32 arguments added to a row or key
+        # position (diag + window_right + 1, diag - window_left). Only
+        # right_bound, which reaches every kernel through normalize_band's
+        # band, is folded to unbounded there instead.
         ok, why = is_left_or_right_bound_in_range(field, value)
         if not ok:
             errors.append(why)
@@ -852,8 +851,10 @@ def normalize_band(
     right = int(req.right_bound)
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
-    # A bound at or past I32_FAR is folded to unbounded below, so only one under
-    # it goes through the range check (which would refuse the far one).
+    # Only a bound under I32_FAR goes through the range check (which would
+    # refuse a far one). Below, the NO_MASK / SLIDING_WINDOW path folds a far
+    # bound to unbounded (band_right_bound); the causal kinds and the arches
+    # without the band kernels refuse it, each with its own reason.
     if right < I32_FAR:
         right_in_range, why = is_left_or_right_bound_in_range("right_bound", right)
         if not right_in_range:

@@ -539,6 +539,8 @@ class TestBandNormalization(unittest.TestCase):
                 dict(mask_type=NO_MASK, diagonal_alignment=2),
             ),
             ("applies only to NO_MASK", dict(mask_type=BOTTOM_RIGHT, right_bound=8)),
+            # Only NO_MASK / SLIDING_WINDOW fold a right bound past every key.
+            ("applies only to NO_MASK", dict(mask_type=TOP_LEFT, right_bound=I32_FAR)),
         ]
         # A window at or past I32_FAR (2**30) is past every key, and the kernels'
         # i32 window terms would overflow: refused on gfx942 and gfx950, whatever
