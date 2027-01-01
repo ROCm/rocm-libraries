@@ -495,10 +495,10 @@ def _zero(b: IRBuilder, unit: Type, units: int) -> Callable[[], Value]:
     return lambda: b.vec_extract(b.zero_vec(unit, 1), 0)
 
 
-def _element_index(b: IRBuilder, index: int) -> Value:
+def _storage_unit_index(b: IRBuilder, index: int) -> Value:
     """The storage-unit index an instruction adds to its pointer: an i32 (``_Placer.place`` moves a
     constant outside i32 onto the pointer, so this never fails)."""
-    assert fits_i32(index), f"element index {index} is outside i32"
+    assert fits_i32(index), f"storage-unit index {index} is outside i32"
     return b.const_i32(index)
 
 
@@ -507,9 +507,9 @@ def _load(
 ) -> Value:
     if units > 1:
         return b.global_load_vN(
-            pointer, _element_index(b, index), unit, units, align=align
+            pointer, _storage_unit_index(b, index), unit, units, align=align
         )
-    return b.global_load(pointer, _element_index(b, index), unit, align=align)
+    return b.global_load(pointer, _storage_unit_index(b, index), unit, align=align)
 
 
 def _store(
@@ -525,15 +525,17 @@ def _store(
     with no vector store (a 3-word packed group), one store per unit claiming ``unit_align``.
     """
     if units == 1:
-        b.global_store(pointer, _element_index(b, index), value, align=align)
+        b.global_store(pointer, _storage_unit_index(b, index), value, align=align)
     elif units & (units - 1) == 0:
-        b.global_store_vN(pointer, _element_index(b, index), value, units, align=align)
+        b.global_store_vN(
+            pointer, _storage_unit_index(b, index), value, units, align=align
+        )
     else:
-        for unit in range(units):
+        for unit_offset in range(units):
             b.global_store(
                 pointer,
-                _element_index(b, index + unit),
-                b.vec_extract(value, unit),
+                _storage_unit_index(b, index + unit_offset),
+                b.vec_extract(value, unit_offset),
                 align=unit_align,
             )
 

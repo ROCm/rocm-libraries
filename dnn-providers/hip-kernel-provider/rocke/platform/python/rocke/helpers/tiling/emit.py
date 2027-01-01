@@ -727,7 +727,7 @@ def _access_coordinates(
     return accesses
 
 
-def _placed_load(
+def _insert_loaded_units(
     b: Any,
     value: Any,
     loaded: Any,
@@ -850,7 +850,9 @@ def load_fragment(
                 b.const_i32,
             )
             loaded = b.global_load_vN(ptr, address, unit, units, align=claim)
-            value = _placed_load(b, value, loaded, dtype, register_count, register, vw)
+            value = _insert_loaded_units(
+                b, value, loaded, dtype, register_count, register, vw
+            )
         return Fragment(tile_desc, dtype, value)
     if plan.form is GlobalForm.INDEX32:
         # One storage unit per load, addressed as store_fragment addresses its stores: the lane
@@ -863,12 +865,16 @@ def load_fragment(
                 b, window, tile_desc, thread, base_index, register, dtype
             )
             loaded = b.global_load(ptr, address, unit, align=claim)
-            value = _placed_load(b, value, loaded, dtype, register_count, register, vw)
+            value = _insert_loaded_units(
+                b, value, loaded, dtype, register_count, register, vw
+            )
         return Fragment(tile_desc, dtype, value)
     accesses = _access_coordinates(b, window, tile_desc, thread, origins, vw)
     loads = load_accesses(b, ptr, window.tensor, accesses, plan, claim)
     for register, loaded in zip(range(0, register_count, vw), loads):
-        value = _placed_load(b, value, loaded, dtype, register_count, register, vw)
+        value = _insert_loaded_units(
+            b, value, loaded, dtype, register_count, register, vw
+        )
     return Fragment(tile_desc, dtype, value)
 
 
