@@ -786,12 +786,13 @@ def test_a_packed_word_index_is_exact_for_every_i32_element_index(dtype, bits) -
     # The word an access starts at, for the largest whole-group element index i32 can hold: the
     # element index is in range, so its word index must be too. A 6-bit index multiplied by 3
     # before the division by 16 would wrap here (the product is about 6.4e9).
-    from rocke.helpers.tiling.emit import _unit_index
+    from rocke.helpers.mma_io import emit_offset_to_storage
 
+    arithmetic = _I32Arithmetic()
     group = 32 // math.gcd(bits, 32)
     element_index = (2**31 - 1) // group * group
     assert (
-        _unit_index(_I32Arithmetic(), element_index, dtype)
+        emit_offset_to_storage(arithmetic, dtype, element_index, arithmetic.const_i32)
         == element_index * bits // 32
     )
 

@@ -53,8 +53,8 @@ from typing import TYPE_CHECKING
 
 from rocke.core.facts import stated_facts_of
 from rocke.core.ir import I64, Type, Value, VectorType, fits_i32
-from rocke.core.storage import is_register_packed, storage_group
-from rocke.helpers.mma_io import storage_element_type
+from rocke.core.storage import is_register_packed, offset_to_storage, storage_group
+from rocke.helpers.mma_io import emit_offset_to_storage, storage_element_type
 
 from .clipping import BoundsCheckPlan, GlobalForm, storage_unit_bytes
 from .encoding import lane_terms, register_coord_offsets
@@ -82,32 +82,32 @@ _LANE_BYTE_LIMIT = 1 << 31
 
 @dataclass(frozen=True)
 class _StorageUnits:
-    """How a tensor's elements sit in the storage units its accesses load and store.
+    """The storage units the accesses of ``dtype`` data load and store: ``unit`` is the IR type of
+    one unit and ``unit_bytes`` its size. A count or offset given to it is a whole number of the
+    dtype's word groups (:func:`rocke.core.storage.storage_group`): one element for a dtype held
+    one to one, 8 elements in one word at 4 bits and 16 in three at 6 bits for packed data.
+    """
 
-    ``unit`` is the IR type of one unit and ``unit_bytes`` its size; ``group_elements`` elements
-    fill ``group_units`` whole units: 1 and 1 for a dtype held one to one, 8 and 1 at 4 bits and 16
-    and 3 at 6 bits for packed data (:func:`rocke.core.storage.storage_group`). Every count and
-    offset given to it is a whole number of groups."""
-
+    dtype: Type
     unit: Type
     unit_bytes: int
-    group_elements: int
-    group_units: int
 
     @classmethod
     def of(cls, dtype: Type) -> _StorageUnits:
-        elements, units = storage_group(dtype.name)
-        return cls(
-            storage_element_type(dtype), storage_unit_bytes(dtype), elements, units
-        )
+        return cls(dtype, storage_element_type(dtype), storage_unit_bytes(dtype))
 
     @property
     def packed(self) -> bool:
-        return self.group_elements > 1
+        return is_register_packed(self.dtype.name)
+
+    @property
+    def group_elements(self) -> int:
+        """The elements of one whole-word group (1 for a dtype held one to one)."""
+        return storage_group(self.dtype.name)[0]
 
     def units(self, elements: int) -> int:
         """The units that hold ``elements`` elements."""
-        return elements // self.group_elements * self.group_units
+        return offset_to_storage(self.dtype.name, elements)
 
     def byte_offset(self, elements: int) -> int:
         """The bytes ``elements`` elements span."""
@@ -117,15 +117,12 @@ class _StorageUnits:
         self, b: IRBuilder, elements: Value, constant: Callable[[int], Value]
     ) -> Value:
         """The IR value ``elements`` in bytes, in its own integer type (``constant`` builds a
-        constant of that type). A packed count is divided by the group's elements before it is
-        multiplied by the group's bytes, so it cannot overflow where the element count does not.
-        """
-        if not self.packed:
-            if self.unit_bytes == 1:
-                return elements
-            return b.mul(elements, constant(self.unit_bytes))
-        groups = b.div(elements, constant(self.group_elements))
-        return b.mul(groups, constant(self.group_units * self.unit_bytes))
+        constant of that type), through its storage units
+        (:func:`~rocke.helpers.mma_io.emit_offset_to_storage`)."""
+        units = emit_offset_to_storage(b, self.dtype, elements, constant)
+        if self.unit_bytes == 1:
+            return units
+        return b.mul(units, constant(self.unit_bytes))
 
 
 def load_accesses(
@@ -287,8 +284,7 @@ def access_alignment(
     divides = gcd(offset.modulus, offset.residue)
     if storage.packed:
         divides = lcm(divides, storage.group_elements)
-    divides_bytes = divides * storage.unit_bytes * storage.group_units
-    divides_bytes //= storage.group_elements
+    divides_bytes = storage.byte_offset(divides)
     access_bytes = storage.byte_offset(width)
     return min(
         _pointer_alignment(b, ptr, storage.unit_bytes),

@@ -36,7 +36,11 @@ from ...core.storage import (
     storage_group,
     storage_to_elements,
 )
-from ..mma_io import storage_element_type, storage_vector_type
+from ..mma_io import (
+    emit_offset_to_storage,
+    storage_element_type,
+    storage_vector_type,
+)
 from .analysis.vectorization import widest_vector_units
 from .clipping import (
     GlobalForm,
@@ -98,23 +102,6 @@ def _refuse_coherency(verb: str, coherency: Any) -> None:
             f"{verb}: coherency={coherency!r} -- no cache-coherency control is implemented; every "
             "access uses the default cache behaviour, so leave coherency at its default (0)"
         )
-
-
-def _unit_index(b: Any, element_index: Any, dtype: Any) -> Any:
-    """Convert a flat element index into the storage-unit index an access is addressed by,
-    ``element_index * bits / unit_bits``. Emits nothing when one element is one unit (every
-    byte-or-wider dtype), so their IR is unchanged. A packed index is divided by the elements of one
-    whole-word group (:func:`rocke.core.storage.storage_group`) before it is multiplied
-    by that group's words, ``(element_index / 16) * 3`` for a 6-bit dtype: exact, because every
-    packed access starts on a whole word and so on a whole group
-    (:func:`~rocke.helpers.tiling.clipping.contiguous_run`), and it never overflows i32 where the
-    element index does not, as multiplying first would past a third of the i32 range for a 6-bit
-    dtype."""
-    registers, slots = storage_group(dtype.name)
-    if registers == 1:
-        return element_index
-    groups = b.div(element_index, b.const_i32(registers))
-    return groups if slots == 1 else b.mul(groups, b.const_i32(slots))
 
 
 def _cast_element(b: Any, value: Any, src: Any, dst: Any) -> Any:
@@ -378,8 +365,9 @@ def _register_index(
     dtype: Any,
 ) -> Any:
     """The register's storage-unit index: the lane base index (already in storage units, see
-    :func:`_unit_index`) plus the register's compile-time coordinate offset linearized by the tensor
-    strides and converted to units (:func:`rocke.core.storage.offset_to_storage`). Consecutive
+    :func:`~rocke.helpers.mma_io.emit_offset_to_storage`) plus the register's compile-time
+    coordinate offset linearized by the tensor strides and converted to units
+    (:func:`rocke.core.storage.offset_to_storage`). Consecutive
     registers' indices then differ by a constant, which the backend vectorizer can merge; it is
     bit-exact with :func:`_address` of the register's positions by linearity. The offset keeps its
     sign: a negative stride (a reversed view) gives a negative offset. The strides are ints: the
@@ -403,7 +391,9 @@ def _register_index(
         return base_index
     if not fits_i32(offset):
         coords = emit_tensor_coordinates(b, tile_desc.layout, thread, register)
-        return _unit_index(b, _address(b, window, _positions(b, window, coords)), dtype)
+        return emit_offset_to_storage(
+            b, dtype, _address(b, window, _positions(b, window, coords)), b.const_i32
+        )
     return b.add(base_index, b.const_i32(offset))
 
 
@@ -570,7 +560,8 @@ def _lds_index(
 ) -> Any:
     """The flat LDS storage-unit index of `register`'s run start: ``sum(position * stride)`` over
     the window's descriptor -- the same address rule as global memory -- in units of `dtype`'s LDS
-    storage element (:func:`_unit_index`; the element index for every byte-or-wider dtype).
+    storage element (:func:`~rocke.helpers.mma_io.emit_offset_to_storage`; the element index for
+    every byte-or-wider dtype).
 
     Without a swizzle it is the lane base index (``base_index``, from :func:`_lane_base_index` in
     storage units, emitted once per access) plus the register's compile-time offset: consecutive runs
@@ -590,7 +581,9 @@ def _lds_index(
     leading = [_as_value(b, window.origin[axis]) for axis in range(lead)]
     swizzle = _swizzle_lds_positions if lds_swizzle is True else lds_swizzle
     swizzled = swizzle(b, leading + _positions(b, window, coords))
-    return _unit_index(b, _address(b, window, swizzled[lead:], swizzled[:lead]), dtype)
+    return emit_offset_to_storage(
+        b, dtype, _address(b, window, swizzled[lead:], swizzled[:lead]), b.const_i32
+    )
 
 
 def _checked_lds_base_index(
@@ -612,7 +605,7 @@ def _checked_lds_base_index(
     if lds_swizzle:
         return None
     base_index = _lane_base_index(b, window, tile_desc, thread)[1]
-    return _unit_index(b, base_index, window.tensor.dtype)
+    return emit_offset_to_storage(b, window.tensor.dtype, base_index, b.const_i32)
 
 
 def _swizzle_vw(lds_swizzle: Any, dist_vw: int, align: int) -> int:
@@ -850,8 +843,11 @@ def load_fragment(
         # pointer, and one vector load per run.
         for register in range(0, register_count, vw):
             coords = emit_tensor_coordinates(b, tile_desc.layout, thread, register)
-            address = _unit_index(
-                b, _address(b, window, _positions(b, window, coords)), dtype
+            address = emit_offset_to_storage(
+                b,
+                dtype,
+                _address(b, window, _positions(b, window, coords)),
+                b.const_i32,
             )
             loaded = b.global_load_vN(ptr, address, unit, units, align=claim)
             value = _placed_load(b, value, loaded, dtype, register_count, register, vw)
@@ -861,7 +857,7 @@ def load_fragment(
         # base index once, then each register's compile-time offset, the form the backend
         # vectorizers can merge (see store_fragment).
         _, base_index = _lane_base_index(b, window, tile_desc, thread)
-        base_index = _unit_index(b, base_index, dtype)
+        base_index = emit_offset_to_storage(b, dtype, base_index, b.const_i32)
         for register in range(0, register_count, vw):
             address = _register_index(
                 b, window, tile_desc, thread, base_index, register, dtype
@@ -1012,7 +1008,7 @@ def store_fragment(
         # per-register reconstruction by linearity of _address. Each access is one element, or the
         # words of one whole-word group of packed data, stored one at a time.
         _, base_index = _lane_base_index(b, window, tile_desc, thread)
-        base_index = _unit_index(b, base_index, out_dtype)
+        base_index = emit_offset_to_storage(b, out_dtype, base_index, b.const_i32)
         for register in range(0, register_count, vw):
             address = _register_index(
                 b, window, tile_desc, thread, base_index, register, out_dtype
