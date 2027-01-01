@@ -1920,7 +1920,8 @@ namespace TensileLite
                 = deviceScalarAlpha
                       ? GetValue<AccumT>(problem.alphaType(), inputs.scaleAlphaVec, 0, false)
                       : constVariantCast<AccumT>(inputs.alpha);
-            const bool doContraction = effectiveAlpha != AccumT(0);
+            // An empty summation reads no A or B, which may then be null (as in the slow path).
+            const bool doContraction = sizeK != 0 && effectiveAlpha != AccumT(0);
             const AccumT beta          = constVariantCast<AccumT>(inputs.beta);
             const bool   useC          = beta != AccumT(0);
 
