@@ -393,10 +393,12 @@ def _padded(data: np.ndarray, stride: int, fill) -> np.ndarray:
 
 
 def _check_gemm(arch, kernel, block, grid, m, n, k, ld, *, c_n_major: bool):
+    # The reference is computed in float64. The inputs are small integers, so every product and
+    # sum is exact in f16, f32 and f64 alike, and the GPU result must equal the reference exactly.
     rng = np.random.default_rng(ld)
     a = rng.integers(-3, 4, size=(m, k)).astype(np.float16)
     bm = rng.integers(-3, 4, size=(n, k)).astype(np.float16)
-    reference = a.astype(np.float32) @ bm.astype(np.float32).T
+    reference = a.astype(np.float64) @ bm.astype(np.float64).T
     c_rows, c_cols = (n, m) if c_n_major else (m, n)
     c = np.full((c_rows, ld), SENTINEL, np.float16)
     _, _, c_out = _launch(
@@ -409,7 +411,7 @@ def _check_gemm(arch, kernel, block, grid, m, n, k, ld, *, c_n_major: bool):
     assert _guards_untouched(c_out)
     result = _body(c_out, (c_rows, ld))
     assert np.all(result[:, c_cols:] == SENTINEL), "a C pad element was written"
-    product = result[:, :c_cols].astype(np.float32)
+    product = result[:, :c_cols].astype(np.float64)
     assert np.array_equal(product.T if c_n_major else product, reference)
 
 

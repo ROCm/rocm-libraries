@@ -791,5 +791,6 @@ def test_gpu_a_tile_over_the_edge_of_a_wave_split_store_writes_nothing_past_n(
         block=mma.wave_size * 16,
     )
     assert _guards_untouched(c_out)
-    reference = a.astype(np.float32) @ bm.astype(np.float32).T
-    assert np.array_equal(_body(c_out, (n_len, m_len)).T, reference)
+    # A float64 reference; the small integer inputs make every product exact, so C equals it.
+    reference = a.astype(np.float64) @ bm.astype(np.float64).T
+    assert np.array_equal(_body(c_out, (n_len, m_len)).T.astype(np.float64), reference)
