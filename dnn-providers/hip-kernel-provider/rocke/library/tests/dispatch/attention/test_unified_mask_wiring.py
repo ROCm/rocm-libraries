@@ -32,6 +32,10 @@ from dispatch.attention.common import (
     normalize_band,
 )
 from rocke.helpers.attention_band import I32_FAR
+from rocke.tests.band_bound_refusals import (
+    left_or_right_bound_below_minus_one_reason,
+    sliding_window_past_i32_far_reason,
+)
 
 NO_MASK = AttentionMaskType.NO_MASK
 TOP_LEFT = AttentionMaskType.TOP_LEFT_CAUSAL
@@ -525,7 +529,9 @@ class TestBandNormalization(unittest.TestCase):
         bad = [
             ("names a band", dict(mask_type=SLIDING_WINDOW)),
             (
-                re.escape("right_bound must be >= -1 (-1 = unbounded), got -2"),
+                re.escape(
+                    left_or_right_bound_below_minus_one_reason("right_bound", -2)
+                ),
                 dict(mask_type=NO_MASK, right_bound=-2),
             ),
             (
@@ -542,12 +548,7 @@ class TestBandNormalization(unittest.TestCase):
                 for window in (I32_FAR, 2**31 - 1):
                     bad.append(
                         (
-                            re.escape(
-                                "sliding_window must be < 1073741824 (2**30): a "
-                                "larger bound is past every key and would overflow "
-                                "the i32 band arithmetic; use 0 for no window, got "
-                                f"{window}"
-                            ),
+                            re.escape(sliding_window_past_i32_far_reason(window)),
                             dict(
                                 arch=arch,
                                 dtype="fp16",

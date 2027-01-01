@@ -29,6 +29,10 @@ from pathlib import Path
 
 import pytest
 from rocke.helpers.attention_band import I32_FAR
+from rocke.tests.band_bound_refusals import (
+    left_or_right_bound_below_minus_one_reason,
+    left_or_right_bound_past_i32_far_reason,
+)
 from rocke.tests.bool_flags import bool_flag_refusal
 from tests.sdpa.bwd_cases import backward_cases, select_bwd
 from tests.sdpa.bwd_kernel_cases import (
@@ -890,18 +894,14 @@ def test_band_bound_out_of_range_is_declined_with_the_shared_reason(field):
     assert (verdict.ok, verdict.code, verdict.detail) == (
         False,
         "BAND_BOUND",
-        f"{field} must be >= -1 (-1 = unbounded), got -2",
+        left_or_right_bound_below_minus_one_reason(field, -2),
     )
     for value in (I32_FAR, 2**31 - 1):
         verdict = attn_bwd_support(_req(**{field: value}), "gfx942", policy=FULL)
         assert (verdict.ok, verdict.code, verdict.detail) == (
             False,
             "BAND_BOUND",
-            (
-                f"{field} must be < 1073741824 (2**30): a larger bound is past every "
-                "key and would overflow the i32 band arithmetic; use -1 for "
-                f"unbounded, got {value}"
-            ),
+            left_or_right_bound_past_i32_far_reason(field, value),
         )
     assert attn_bwd_support(_req(**{field: I32_FAR - 1}), "gfx942", policy=FULL).ok
 

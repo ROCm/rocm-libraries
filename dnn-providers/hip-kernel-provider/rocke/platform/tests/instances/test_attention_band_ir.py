@@ -23,6 +23,12 @@ from rocke.helpers.attention_band import (
     is_left_or_right_bound_in_range,
     is_sliding_window_below_i32_far,
 )
+from rocke.tests.band_bound_refusals import (
+    band_bound_past_i32_far_reason,
+    left_or_right_bound_below_minus_one_reason,
+    left_or_right_bound_past_i32_far_reason,
+    sliding_window_past_i32_far_reason,
+)
 
 
 @pytest.mark.parametrize("field", ["left_bound", "right_bound"])
@@ -50,20 +56,14 @@ def test_band_bound_check_refuses_from_i32_far_up_only():
             "right_bound", value, unbounded_hint="-1 for unbounded"
         ) == (
             False,
-            (
-                "right_bound must be < 1073741824 (2**30): a larger bound is past "
-                "every key and would overflow the i32 band arithmetic; use -1 for "
-                f"unbounded, got {value}"
+            band_bound_past_i32_far_reason(
+                "right_bound", value, unbounded_hint="-1 for unbounded"
             ),
         )
     assert is_sliding_window_below_i32_far(I32_FAR - 1) == (True, "")
     assert is_sliding_window_below_i32_far(I32_FAR) == (
         False,
-        (
-            "sliding_window must be < 1073741824 (2**30): a larger bound is past "
-            "every key and would overflow the i32 band arithmetic; use 0 for no "
-            f"window, got {I32_FAR}"
-        ),
+        sliding_window_past_i32_far_reason(I32_FAR),
     )
 
 
@@ -79,16 +79,12 @@ def test_left_or_right_bound_range_check_refuses_both_sides(name):
     for value in (-2, -100):
         assert is_left_or_right_bound_in_range(name, value) == (
             False,
-            f"{name} must be >= -1 (-1 = unbounded), got {value}",
+            left_or_right_bound_below_minus_one_reason(name, value),
         )
     for value in (I32_FAR, 2**31 - 1):
         assert is_left_or_right_bound_in_range(name, value) == (
             False,
-            (
-                f"{name} must be < 1073741824 (2**30): a larger bound is past every "
-                "key and would overflow the i32 band arithmetic; use -1 for "
-                f"unbounded, got {value}"
-            ),
+            left_or_right_bound_past_i32_far_reason(name, value),
         )
 
 

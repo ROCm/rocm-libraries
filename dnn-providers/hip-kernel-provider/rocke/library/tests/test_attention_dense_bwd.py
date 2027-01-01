@@ -67,6 +67,10 @@ from kernels.gfx950.attention_dense_bwd import (
     build_attention_dense_bwd as build950,
 )
 from rocke.helpers.attention_band import I32_FAR, AttnRuntimeBounds
+from rocke.tests.band_bound_refusals import (
+    band_bound_past_i32_far_reason,
+    left_or_right_bound_below_minus_one_reason,
+)
 
 from .sdpa.bwd_kernel_cases import config_policy
 
@@ -192,9 +196,8 @@ def test_band_bounds_at_or_past_i32_far_are_refused(
     for value in (I32_FAR, 2**31 - 1):
         with pytest.raises(ValueError) as caught:
             cls(**shape, **{field: value})
-        assert str(caught.value) == (
-            f"{field} must be < 1073741824 (2**30): a larger bound is past every key "
-            f"and would overflow the i32 band arithmetic; use {hint}, got {value}"
+        assert str(caught.value) == band_bound_past_i32_far_reason(
+            field, value, unbounded_hint=hint
         )
     assert cls(**shape, **{field: I32_FAR - 1}).band() == kept_band
 
@@ -207,7 +210,7 @@ def test_window_bound_below_minus_one_is_refused(cls, field):
     """A window bound below -1 is not a bound: refused with the shared reason."""
     with pytest.raises(ValueError) as caught:
         cls(**_DENSE_BWD_SHAPE, causal=False, **{field: -2})
-    assert str(caught.value) == f"{field} must be >= -1 (-1 = unbounded), got -2"
+    assert str(caught.value) == left_or_right_bound_below_minus_one_reason(field, -2)
 
 
 def test_body_knobs_are_canonical():

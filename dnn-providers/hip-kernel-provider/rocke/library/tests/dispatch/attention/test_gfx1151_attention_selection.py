@@ -43,6 +43,10 @@ from kernels.gfx1151.wmma_fmha_fwd_v2 import (
 )
 from rocke.dispatch.core import PinRefused, pin_to_spec, stable_json_hash
 from rocke.helpers.attention_band import I32_FAR
+from rocke.tests.band_bound_refusals import (
+    left_or_right_bound_below_minus_one_reason,
+    left_or_right_bound_past_i32_far_reason,
+)
 from rocke.tests.bool_flags import bool_flag_refusal
 
 PREFILL = "attention_rdna_wmma_prefill"
@@ -454,16 +458,9 @@ class TestRdnaAttentionSelection(unittest.TestCase):
         (2**30) is refused with the shared band-bound reason; I32_FAR - 1 is
         served."""
         for field in ("window_left", "window_right"):
-            cases = [(-2, f"{field} must be >= -1 (-1 = unbounded), got -2")]
+            cases = [(-2, left_or_right_bound_below_minus_one_reason(field, -2))]
             cases += [
-                (
-                    value,
-                    (
-                        f"{field} must be < 1073741824 (2**30): a larger bound is "
-                        "past every key and would overflow the i32 band arithmetic; "
-                        f"use -1 for unbounded, got {value}"
-                    ),
-                )
+                (value, left_or_right_bound_past_i32_far_reason(field, value))
                 for value in (I32_FAR, 2**31 - 1)
             ]
             for value, reason in cases:

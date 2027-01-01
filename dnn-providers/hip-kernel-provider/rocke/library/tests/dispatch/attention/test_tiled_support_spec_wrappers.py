@@ -16,6 +16,10 @@ import kernels.gfx1250.attention_tiled_2d as gfx1250_2d
 import kernels.gfx1250.attention_tiled_3d as gfx1250_3d
 from kernels.common.attention_unified import UnifiedAttentionProblem
 from rocke.helpers.attention_band import I32_FAR
+from rocke.tests.band_bound_refusals import (
+    band_bound_past_i32_far_reason,
+    left_or_right_bound_below_minus_one_reason,
+)
 
 _PROBLEM = dict(
     block_size=16,
@@ -213,9 +217,9 @@ class TiledSpecWrappers(unittest.TestCase):
                             make(**{field: value})
                         self.assertEqual(
                             str(cm.exception),
-                            f"{field} must be < 1073741824 (2**30): a larger bound "
-                            "is past every key and would overflow the i32 band "
-                            f"arithmetic; use {unbounded}, got {value}",
+                            band_bound_past_i32_far_reason(
+                                field, value, unbounded_hint=unbounded
+                            ),
                         )
                 for value in (unbounded_value, I32_FAR - 1):
                     with self.subTest(name=name, **{field: value}):
@@ -227,7 +231,7 @@ class TiledSpecWrappers(unittest.TestCase):
                     make(right_bound=-2)
                 self.assertEqual(
                     str(cm.exception),
-                    "right_bound must be >= -1 (-1 = unbounded), got -2",
+                    left_or_right_bound_below_minus_one_reason("right_bound", -2),
                 )
 
 

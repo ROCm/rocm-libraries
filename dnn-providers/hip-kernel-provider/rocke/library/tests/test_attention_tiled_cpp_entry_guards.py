@@ -47,6 +47,11 @@ import pytest
 from rocke.helpers.attention_band import I32_FAR
 from rocke.helpers.qk_scale import QkScaleSpec
 from rocke.helpers.spec import annotated_bool_fields
+from rocke.tests.band_bound_refusals import (
+    left_or_right_bound_below_minus_one_reason,
+    left_or_right_bound_past_i32_far_reason,
+    sliding_window_past_i32_far_reason,
+)
 from rocke.tests.bool_flags import bool_flag_refusal
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
@@ -112,16 +117,6 @@ _PROBLEM = {
 # Windows at or past I32_FAR (2**30): past every key, and the kernels' i32
 # window terms would overflow.
 _FAR_WINDOWS = (I32_FAR, 2**31 - 1)
-
-
-def _far_window_reason(window: int) -> str:
-    """The shared band-bound reason (rocke.helpers.attention_band) for a window at
-    or past I32_FAR."""
-    return (
-        "sliding_window must be < 1073741824 (2**30): a larger bound is past every "
-        "key and would overflow the i32 band arithmetic; use 0 for no window, got "
-        f"{window}"
-    )
 
 
 @pytest.mark.parametrize(
@@ -196,7 +191,7 @@ def test_tiled_entries_refuse_a_window_past_i32_far_like_python(rocke_engine):
         for window in _FAR_WINDOWS:
             with pytest.raises(ValueError) as py_err:
                 dataclasses.replace(spec, sliding_window=window)
-            assert str(py_err.value) == _far_window_reason(window)
+            assert str(py_err.value) == sliding_window_past_i32_far_reason(window)
             fields = {**dataclasses.asdict(spec), "sliding_window": window}
             with pytest.raises(RuntimeError) as cpp_err:
                 getattr(rocke_engine, f"{binding}_lower_llvm")(fields, arch)
@@ -218,13 +213,11 @@ def test_gfx950_tiled_entries_refuse_an_out_of_range_right_bound_like_python(
             num_query_heads=32, num_kv_heads=8, num_segments=16, **_PROBLEM
         ),
     }
-    refused = [(-2, "right_bound must be >= -1 (-1 = unbounded), got -2")]
+    refused = [(-2, left_or_right_bound_below_minus_one_reason("right_bound", -2))]
     refused += [
         (
             right_bound,
-            "right_bound must be < 1073741824 (2**30): a larger bound is past "
-            "every key and would overflow the i32 band arithmetic; use -1 for "
-            f"unbounded, got {right_bound}",
+            left_or_right_bound_past_i32_far_reason("right_bound", right_bound),
         )
         for right_bound in (1 << 30, 2**31 - 1)
     ]
@@ -1456,7 +1449,7 @@ def test_scalar_unified_entry_refuses_a_window_past_i32_far_like_python(rocke_en
     for window in _FAR_WINDOWS:
         with pytest.raises(ValueError) as py_err:
             dataclasses.replace(_UNIFIED_PROBLEM, sliding_window=window)
-        assert str(py_err.value) == _far_window_reason(window)
+        assert str(py_err.value) == sliding_window_past_i32_far_reason(window)
         for entry in _ENTRY_POINTS:
             with pytest.raises(RuntimeError) as cpp_err:
                 getattr(rocke_engine, f"attention_unified_{entry}")(
@@ -1597,7 +1590,7 @@ def test_fmha_specs_refuse_a_window_past_i32_far(entry):
         far = dataclasses.replace(_FMHA_GQA_COMMON, sliding_window=window)
         assert entry.is_valid(entry.make(far), "gfx950") == (
             False,
-            _far_window_reason(window),
+            sliding_window_past_i32_far_reason(window),
         )
 
 
@@ -1615,7 +1608,7 @@ def test_fmha_entries_refuse_a_window_past_i32_far_like_python(rocke_engine, ent
         with pytest.raises(RuntimeError) as cpp_err:
             lower({**fields, "sliding_window": window}, "gfx950")
         expected = (
-            _far_window_reason(window)
+            sliding_window_past_i32_far_reason(window)
             if entry.lower_reports_reason
             else f"rocke_engine.{entry.binding}_lower_llvm build failed"
         )
