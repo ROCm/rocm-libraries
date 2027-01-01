@@ -252,12 +252,14 @@ static void test_band_rules_on_the_scalar_entries(void)
         CHECK(!rocke_unified_attention_supports_scalar(&p, "gfx950", reason, sizeof(reason)));
         CHECK(strcmp(reason, refused[i].reason) == 0);
 
-        for(size_t k = 0; k < sizeof(SCALAR_KERNEL_KINDS) / sizeof(SCALAR_KERNEL_KINDS[0]); ++k)
+        for(size_t kind_index = 0;
+            kind_index < sizeof(SCALAR_KERNEL_KINDS) / sizeof(SCALAR_KERNEL_KINDS[0]);
+            ++kind_index)
         {
             char err[512] = "";
             bool produced_output = true;
             const rocke_status_t st = lower_scalar_kernel(
-                SCALAR_KERNEL_KINDS[k], &p, &produced_output, err, sizeof(err));
+                SCALAR_KERNEL_KINDS[kind_index], &p, &produced_output, err, sizeof(err));
             CHECK(st == ROCKE_ERR_VALUE && !produced_output);
             CHECK(strcmp(err, refused[i].reason) == 0);
         }
@@ -268,12 +270,14 @@ static void test_band_rules_on_the_scalar_entries(void)
     p.sliding_window = (1 << 30) - 1;
     char reason[512] = "";
     CHECK(rocke_unified_attention_problem_validate(&p, reason, sizeof(reason)));
-    for(size_t k = 0; k < sizeof(SCALAR_KERNEL_KINDS) / sizeof(SCALAR_KERNEL_KINDS[0]); ++k)
+    for(size_t kind_index = 0;
+        kind_index < sizeof(SCALAR_KERNEL_KINDS) / sizeof(SCALAR_KERNEL_KINDS[0]);
+        ++kind_index)
     {
         char err[512] = "";
         bool produced_output = false;
-        const rocke_status_t st
-            = lower_scalar_kernel(SCALAR_KERNEL_KINDS[k], &p, &produced_output, err, sizeof(err));
+        const rocke_status_t st = lower_scalar_kernel(
+            SCALAR_KERNEL_KINDS[kind_index], &p, &produced_output, err, sizeof(err));
         CHECK(st == ROCKE_OK && produced_output);
     }
     p.right_bound = -1;

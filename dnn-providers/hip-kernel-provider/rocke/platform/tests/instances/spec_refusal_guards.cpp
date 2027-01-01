@@ -23,14 +23,19 @@
  *
  * Each reason is the one the Python is_valid_spec or __post_init__ gives for
  * the same spec (tests/instances/test_pooling_numeric.py,
- * test_gemm_multi_d_numeric.py, test_matmul_nbits_numeric.py and the
- * library's test_attention_tiled_cpp_entry_guards.py check those). The
- * byte-identity gate compares what both engines build and, of the refusals,
- * only the ones an emitter pair pins (its _EXPECTED_REJECTIONS), so it cannot
- * see an accept/reject drift anywhere else.
+ * test_gemm_multi_d_numeric.py, test_matmul_nbits_numeric.py,
+ * tests/instances/test_attention_band_ir.py and the library's
+ * test_attention_tiled_cpp_entry_guards.py and test_attention_dense_bwd.py
+ * check those). The byte-identity gate compares what both engines build and
+ * flags a config one engine builds and the other refuses, but it compares the
+ * refusal text only where an emitter pair pins it (its _EXPECTED_REJECTIONS),
+ * and it cannot see a spec no emitter config reaches: this program covers
+ * both.
  */
 #include <stdio.h>
 #include <string.h>
+
+#include <initializer_list>
 
 #include "rocke/arena.h"
 #include "rocke/helper_rocke.helpers.attention_band.h"
@@ -118,11 +123,15 @@ struct left_or_right_bound
     const char* reason;
 };
 
+/* The reason for a right bound of -2, below -1 and so not a bound. */
+const char* const RIGHT_BOUND_MINUS_TWO_REASON
+    = "right_bound must be >= -1 (-1 = unbounded), got -2";
+
 const left_or_right_bound RIGHT_BOUNDS[]
     = {{-1, ""},
        {0, ""},
        {ROCKE_ATTENTION_I32_FAR - 1, ""},
-       {-2, "right_bound must be >= -1 (-1 = unbounded), got -2"},
+       {-2, RIGHT_BOUND_MINUS_TWO_REASON},
        {-100, "right_bound must be >= -1 (-1 = unbounded), got -100"},
        {ROCKE_ATTENTION_I32_FAR,
         "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
@@ -155,19 +164,12 @@ void check_left_or_right_bound_range()
     /* The window is checked only once the right bound passes. */
     reason[0] = '\0';
     bool ok = rocke_is_unified_band_in_range(FAR_WINDOWS[0].window, -2, reason, sizeof reason);
-    expect("unified band, both bounds out of range", ok, reason, false, RIGHT_BOUNDS[3].reason);
+    expect(
+        "unified band, both bounds out of range", ok, reason, false, RIGHT_BOUND_MINUS_TWO_REASON);
     reason[0] = '\0';
     ok = rocke_is_unified_band_in_range(FAR_WINDOWS[0].window, -1, reason, sizeof reason);
     expect("unified band, far window", ok, reason, false, FAR_WINDOWS[0].reason);
 }
-
-/* Every FMHA mask mode: the window cap holds in each, not only in the
- * sliding-window mode, whose mask reads the window. */
-const rocke_fmha_mask_mode_t FMHA_MASK_MODES[] = {ROCKE_FMHA_MASK_NONE,
-                                                  ROCKE_FMHA_MASK_CAUSAL,
-                                                  ROCKE_FMHA_MASK_SLIDING_WINDOW,
-                                                  ROCKE_FMHA_MASK_ALIBI,
-                                                  ROCKE_FMHA_MASK_CUSTOM};
 
 void check_fmha_common_window_cap()
 {
@@ -178,24 +180,32 @@ void check_fmha_common_window_cap()
         ++g_failures;
         return;
     }
-    for(rocke_fmha_mask_mode_t mask_mode : FMHA_MASK_MODES)
+    /* Every FMHA mask mode, from the enum's first to its last enumerator
+     * (ROCKE_FMHA_MASK_CUSTOM): the window cap holds in each, not only in the
+     * sliding-window mode, whose mask reads the window. */
+    for(int mode = ROCKE_FMHA_MASK_NONE; mode <= ROCKE_FMHA_MASK_CUSTOM; ++mode)
     {
+        const rocke_fmha_mask_mode_t mask_mode = static_cast<rocke_fmha_mask_mode_t>(mode);
         const char* mode_name = rocke_fmha_mask_mode_name(mask_mode);
         rocke_fmha_common_spec_t common
             = rocke_fmha_common_spec_default(rocke_fmha_shape_default(64, 8, 2));
         common.mask_mode = mask_mode;
         char label[96];
         const char* why = NULL;
-        common.sliding_window = LARGEST_KEPT_WINDOW;
-        bool ok = rocke_fmha_validate_common_spec(&arena, &common, &why);
-        snprintf(label, sizeof label, "FMHA common %s window 2**30 - 1", mode_name);
-        expect(label, ok, why != NULL ? why : "", true, "ok");
+        for(int kept_window : {1, LARGEST_KEPT_WINDOW})
+        {
+            snprintf(label, sizeof label, "FMHA common %s window %d", mode_name, kept_window);
+            common.sliding_window = kept_window;
+            why = NULL;
+            const bool kept = rocke_fmha_validate_common_spec(&arena, &common, &why);
+            expect(label, kept, why != NULL ? why : "", true, "ok");
+        }
         for(const far_window& far : FAR_WINDOWS)
         {
             snprintf(label, sizeof label, "FMHA common %s window %d", mode_name, far.window);
             common.sliding_window = far.window;
             why = NULL;
-            ok = rocke_fmha_validate_common_spec(&arena, &common, &why);
+            const bool ok = rocke_fmha_validate_common_spec(&arena, &common, &why);
             expect(label, ok, why != NULL ? why : "", false, far.reason);
         }
     }
@@ -221,8 +231,16 @@ const dense_bwd_band_field DENSE_BWD_BAND_FIELDS[]
         ROCKE_ATTENTION_I32_FAR,
         "window_left must be < 1073741824 (2**30): a larger bound is past every key and "
         "would overflow the i32 band arithmetic; use -1 for unbounded, got 1073741824"},
+       {"window_left",
+        2147483647,
+        "window_left must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 2147483647"},
        {"window_right", ROCKE_ATTENTION_I32_FAR - 1, ""},
        {"window_right", -2, "window_right must be >= -1 (-1 = unbounded), got -2"},
+       {"window_right",
+        ROCKE_ATTENTION_I32_FAR,
+        "window_right must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 1073741824"},
        {"window_right",
         2147483647,
         "window_right must be < 1073741824 (2**30): a larger bound is past every key and "
@@ -247,9 +265,21 @@ void set_dense_bwd_problem_and_band(DenseBwdSpec& spec, const dense_bwd_band_fie
         spec.window_right = band.value;
 }
 
+/* A refusal of the dense backward specs is a value error: the status a
+ * caller reads as "this spec cannot be built" rather than a failure. */
+void expect_value_error_status(const char* label, rocke_status_t st)
+{
+    if(st != ROCKE_ERR_VALUE)
+    {
+        fprintf(stderr, "FAIL %s: status %d, expected ROCKE_ERR_VALUE\n", label, (int)st);
+        ++g_failures;
+    }
+}
+
 /* The dense backward spec, and the dQ spec through the dense spec of its
  * problem, refuse a window at or past I32_FAR and a window bound outside
- * [-1, I32_FAR) with Python's reasons, and take the largest of each. */
+ * [-1, I32_FAR) with Python's reasons and a value error, and take the largest
+ * of each. */
 void check_dense_bwd_band_range()
 {
     char label[96];
@@ -263,6 +293,8 @@ void check_dense_bwd_band_range()
         rocke_status_t st = rocke_attn_bwd_dense_spec_init(&dense, &err);
         snprintf(label, sizeof label, "dense backward %s %d", band.field, band.value);
         expect(label, st == ROCKE_OK, st == ROCKE_OK ? "" : err.msg, want_ok, band.reason);
+        if(!want_ok)
+            expect_value_error_status(label, st);
 
         rocke_attn_bwd_dense_dq_spec_t dq = rocke_attn_bwd_dense_dq_spec_default();
         set_dense_bwd_problem_and_band(dq, band);
@@ -270,6 +302,8 @@ void check_dense_bwd_band_range()
         st = rocke_attn_bwd_dense_dq_spec_init(&dq, &err);
         snprintf(label, sizeof label, "dense backward dQ %s %d", band.field, band.value);
         expect(label, st == ROCKE_OK, st == ROCKE_OK ? "" : err.msg, want_ok, band.reason);
+        if(!want_ok)
+            expect_value_error_status(label, st);
     }
 }
 

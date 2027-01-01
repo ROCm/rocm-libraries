@@ -31,10 +31,10 @@
  *
  * The expected texts are the Python ones: kernels.common._fmha_common
  * check_head_counts, the gfx950 spec's fast paged-KV rule, the fastKV module's
- * _NOT_GFX950 and rocke.helpers.attention_band.is_band_bound_below_i32_far and
- * is_left_or_right_bound_in_range. The
- * pytest twin, test_attention_tiled_cpp_entry_guards.py, compares the two
- * engines directly where the rocke_engine binding is built.
+ * _NOT_GFX950, and rocke.helpers.attention_band.is_band_bound_below_i32_far
+ * and is_left_or_right_bound_in_range. The pytest twin,
+ * test_attention_tiled_cpp_entry_guards.py, compares the two engines directly
+ * where the rocke_engine binding is built.
  */
 #include <stdio.h>
 #include <stdlib.h>

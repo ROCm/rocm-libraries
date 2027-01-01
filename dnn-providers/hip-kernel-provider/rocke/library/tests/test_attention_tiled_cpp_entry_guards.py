@@ -15,8 +15,8 @@ the same reason, instead of crashing.
   entry (the FMHA variants, sage and sparse) refuses it in every mask mode as
   well; its masks only compare a distance with the window, so there the cap
   keeps the window rule of the other families.
-* A right_bound at or past I32_FAR on the gfx950 2D and 3D entries: past every
-  key, and q + right_bound would overflow i32.
+* A right_bound below -1 (not a bound) or at or past I32_FAR on the gfx950 2D
+  and 3D entries: past every key, and q + right_bound would overflow i32.
 * The tiled-2D spec rules the C++ entries mirror -- the gfx950 32x32 atom
   geometry, the transposed-softmax VALU opts, grouped-KV2 softmax, the
   early-V schedule, and the rest of the gfx950 spec's rules (warp geometry,
@@ -42,7 +42,7 @@ from __future__ import annotations
 import dataclasses
 import re
 from collections.abc import Callable
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, get_args
 
 import numpy as np
 import pytest
@@ -69,7 +69,7 @@ from kernels.common import (
     sage_attention,
     sparse_attention,
 )
-from kernels.common._fmha_common import FmhaCommonSpec, FmhaShape
+from kernels.common._fmha_common import FmhaCommonSpec, FmhaMaskMode, FmhaShape
 from kernels.common.attention_unified import UnifiedAttentionProblem
 from kernels.common.sparse_attention import VsaSparseSpec
 from kernels.gfx942.attention_tiled_2d import (
@@ -1580,9 +1580,10 @@ def _fmha_entry_id(entry: _FmhaWindowEntry) -> str:
     return f"{entry.binding}_{kind}" if kind else entry.binding
 
 
-# Every FMHA mask mode: the window cap holds in each, not only in
-# "sliding_window", the mode whose mask reads the window.
-_FMHA_MASK_MODES = ("none", "causal", "sliding_window", "alibi", "custom")
+# Every FMHA mask mode, read from the type that lists them: the window cap
+# holds in each, not only in "sliding_window", the mode whose mask reads the
+# window.
+_FMHA_MASK_MODES = get_args(FmhaMaskMode)
 
 
 @pytest.mark.parametrize("entry", _FMHA_WINDOW_ENTRIES, ids=_fmha_entry_id)
@@ -1609,13 +1610,13 @@ def test_fmha_entries_refuse_a_window_past_i32_far_like_python(
     rocke_engine, entry, mask_mode
 ):
     """Every C++ FMHA-family entry runs rocke_fmha_validate_common_spec, so in
-    every mask mode it refuses a window at or past I32_FAR and lowers the
-    largest window below it, through the same entry; an entry whose binding
-    reports the refusal carries the Python text."""
+    every mask mode it refuses a window at or past I32_FAR and lowers a window
+    of 1 and the largest window below I32_FAR, through the same entry; an entry
+    whose binding reports the refusal carries the Python text."""
     fields = {**_FMHA_GQA_FIELDS, **entry.fields, "mask_mode": mask_mode}
-    kept = {**fields, "sliding_window": I32_FAR - 1}
     lower = getattr(rocke_engine, f"{entry.binding}_lower_llvm")
-    assert lower(kept, "gfx950")
+    for kept_window in (1, I32_FAR - 1):
+        assert lower({**fields, "sliding_window": kept_window}, "gfx950")
     for window in _FAR_WINDOWS:
         with pytest.raises(RuntimeError) as cpp_err:
             lower({**fields, "sliding_window": window}, "gfx950")

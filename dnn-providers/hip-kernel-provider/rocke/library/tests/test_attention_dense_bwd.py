@@ -625,6 +625,10 @@ def test_dense_plan_serves_every_causal_left_bound_below_i32_far(arch, left):
     explicit = dataclasses.replace(
         spec, causal=False, sliding_window=0, window_left=left, window_right=0
     )
+    if not by_window:
+        # The plan already spells this band with the explicit bounds.
+        assert explicit == spec
+        return
     assert explicit.band() == spec.band()
     assert explicit.kernel_name() == spec.kernel_name()
     assert _lowered_ir_digest(explicit, arch) == _lowered_ir_digest(spec, arch)
