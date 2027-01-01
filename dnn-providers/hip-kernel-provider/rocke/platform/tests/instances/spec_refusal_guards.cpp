@@ -13,13 +13,10 @@
  *  - the range check of a left or right band bound where -1 means unbounded
  *    refuses one below -1 or at or past I32_FAR (2**30), alone and as the
  *    right side of the unified band check;
- *  - the scalar unified-attention problem refuses a sliding window at or past
- *    I32_FAR (2**30): past every key, and the kernels' i32 window terms would
- *    overflow. The scalar unified builders refuse it before building, through
- *    every lower wrapper;
- *  - the FMHA common spec refuses such a window in every mask mode: its masks
- *    only compare a distance with the window, so there the cap keeps the
- *    window rule of the other attention specs;
+ *  - the FMHA common spec refuses a sliding window at or past I32_FAR in every
+ *    mask mode: its masks only compare a distance with the window, so there the
+ *    cap keeps the window rule of the other attention specs (the scalar
+ *    unified problem's band rules are in attention_unified_problem_test.cpp);
  *  - the dense backward spec, and the dQ spec through it, refuse a window at
  *    or past I32_FAR and a window bound outside [-1, I32_FAR): the backward
  *    band adds every bound to a row or key position in i32.
@@ -33,21 +30,17 @@
  * see an accept/reject drift anywhere else.
  */
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "rocke/arena.h"
-#include "rocke/helper_helper_rocke.instances.common.attention_unified.h"
 #include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/helper_rocke.instances.common._fmha_common.h"
 #include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 #include "rocke/helper_rocke.instances.common.gemm_multi_d.h"
 #include "rocke/instance_attention_dense_bwd_dq.h"
 #include "rocke/instance_attention_dense_bwd_spec.h"
-#include "rocke/instance_attention_unified.h"
 #include "rocke/instance_matmul_nbits.h"
 #include "rocke/instance_pooling.h"
-#include "rocke/lower_llvm.h"
 
 namespace
 {
@@ -280,103 +273,6 @@ void check_dense_bwd_band_range()
     }
 }
 
-rocke_unified_attention_problem_t unified_problem(int sliding_window)
-{
-    rocke_unified_attention_problem_t p = rocke_unified_attention_problem_default();
-    p.total_q = 4;
-    p.num_seqs = 2;
-    p.num_query_heads = 8;
-    p.num_kv_heads = 2;
-    p.head_size = 64;
-    p.block_size = 16;
-    p.max_seqlen_q = 2;
-    p.max_seqlen_k = 64;
-    p.dtype = "fp16";
-    p.sliding_window = sliding_window;
-    return p;
-}
-
-enum scalar_kind
-{
-    SCALAR_2D,
-    SCALAR_3D,
-    SCALAR_REDUCE
-};
-
-/* The 3D kernel's Python default segment count, and the reduce kernel's input. */
-const int NUM_SEGMENTS = 8;
-
-/* Lowers through the scalar wrapper of `kind` with a named flavor, so the
- * accepted problem needs no installed COMGR. Returns the status; frees the
- * output. */
-rocke_status_t lower_scalar(scalar_kind kind,
-                            const rocke_unified_attention_problem_t* p,
-                            char* err,
-                            size_t err_cap)
-{
-    char* ll = NULL;
-    rocke_status_t st = ROCKE_ERR_VALUE;
-    switch(kind)
-    {
-    case SCALAR_2D:
-        st = rocke_unified_attention_2d_scalar_lower_to_llvm(
-            p, NULL, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
-        break;
-    case SCALAR_3D:
-        st = rocke_unified_attention_3d_scalar_lower_to_llvm(
-            p, NULL, NUM_SEGMENTS, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
-        break;
-    case SCALAR_REDUCE:
-        st = rocke_unified_attention_reduce_scalar_lower_to_llvm(
-            p, NUM_SEGMENTS, NULL, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
-        break;
-    }
-    free(ll);
-    return st;
-}
-
-void check_unified_problem_window_cap()
-{
-    static const scalar_kind kinds[] = {SCALAR_2D, SCALAR_3D, SCALAR_REDUCE};
-    static const char* const kind_names[] = {"2D", "3D", "reduce"};
-    char reason[512];
-    char label[96];
-
-    const rocke_unified_attention_problem_t kept = unified_problem(LARGEST_KEPT_WINDOW);
-    reason[0] = '\0';
-    bool ok = rocke_unified_attention_problem_validate(&kept, reason, sizeof reason);
-    expect("unified problem window 2**30 - 1", ok, reason, true, "");
-    for(scalar_kind kind : kinds)
-    {
-        reason[0] = '\0';
-        const rocke_status_t st = lower_scalar(kind, &kept, reason, sizeof reason);
-        snprintf(label, sizeof label, "scalar %s lower, window 2**30 - 1", kind_names[kind]);
-        expect(label, st == ROCKE_OK, reason, true, "");
-    }
-
-    for(const far_window& far : FAR_WINDOWS)
-    {
-        const rocke_unified_attention_problem_t p = unified_problem(far.window);
-        reason[0] = '\0';
-        ok = rocke_unified_attention_problem_validate(&p, reason, sizeof reason);
-        snprintf(label, sizeof label, "unified problem window %d", far.window);
-        expect(label, ok, reason, false, far.reason);
-        for(scalar_kind kind : kinds)
-        {
-            reason[0] = '\0';
-            const rocke_status_t st = lower_scalar(kind, &p, reason, sizeof reason);
-            snprintf(
-                label, sizeof label, "scalar %s lower, window %d", kind_names[kind], far.window);
-            expect(label, st == ROCKE_OK, reason, false, far.reason);
-            if(st != ROCKE_OK && st != ROCKE_ERR_VALUE)
-            {
-                fprintf(stderr, "FAIL %s: status %d, want ROCKE_ERR_VALUE\n", label, (int)st);
-                ++g_failures;
-            }
-        }
-    }
-}
-
 } // namespace
 
 int main()
@@ -450,7 +346,6 @@ int main()
     check_left_or_right_bound_range();
     check_fmha_common_window_cap();
     check_dense_bwd_band_range();
-    check_unified_problem_window_cap();
 
     if(g_failures != 0)
     {
