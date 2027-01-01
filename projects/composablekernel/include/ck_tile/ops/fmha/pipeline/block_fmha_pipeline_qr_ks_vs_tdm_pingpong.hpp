@@ -1777,7 +1777,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         // first, a dword a wave, and its round trip passes under the set-up below. RunItems
         // flushes for the carried transfers.
         if constexpr(!Carry::kEnabled)
-            lds_flush_issue(static_cast<const uint32_t*>(smem_arena) +
+            lds_flush_begin(static_cast<const uint32_t*>(smem_arena) +
                             amd_wave_read_first_lane(static_cast<index_t>(get_warp_id())));
         scale_s = ExponentScale(scale_s);
 
@@ -1878,7 +1878,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
         if constexpr(!Carry::kEnabled)
         {
-            lds_flush_wait();
+            lds_flush_end();
             IssueTileTdm(tdm_config_q, q_lds_store_window, q_dram_window);
         }
 

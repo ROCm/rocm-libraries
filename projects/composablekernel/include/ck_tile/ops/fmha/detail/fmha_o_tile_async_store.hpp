@@ -66,7 +66,7 @@ CK_TILE_DEVICE void fmha_store_o_tile_async_from_lds(void* o_lds,
     const index_t i_wave = amd_wave_read_first_lane(static_cast<index_t>(get_warp_id()));
     // (a dword a wave, in a bank of its own: with one for all, the waves would queue at its bank)
     static_assert(kMWarp * sizeof(uint32_t) <= N * sizeof(ODataType));
-    lds_flush_issue(static_cast<const uint32_t*>(o_lds) + i_wave);
+    lds_flush_begin(static_cast<const uint32_t*>(o_lds) + i_wave);
 
     const index_t i_lane = get_lane_id();
     index_t last_row     = -1;
@@ -100,12 +100,12 @@ CK_TILE_DEVICE void fmha_store_o_tile_async_from_lds(void* o_lds,
             });
             // the flush's round trip passes under the first burst's addresses
             if constexpr(decltype(i_group)::value == 0)
-                lds_flush_wait(global_offset, lds_addr);
+                lds_flush_end(global_offset, lds_addr);
             amd_async_global_store_from_lds_b128_x8(o_tile_ptr, global_offset, lds_addr);
         });
     }
     else
-        lds_flush_wait();
+        lds_flush_end();
 }
 
 } // namespace ck_tile

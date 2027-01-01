@@ -1173,10 +1173,11 @@ TEST_P(QrTdmNewHeadDim, DataTypeConfig)
 // dim 256 (the hdim <= 256 gate in fmha_fwd.py), so the d512 rows would only ever CHECK_RESULT-skip
 // -- paying full d512 codegen and build time to produce skips.
 //
-// Beyond the numerics these cases pin what the dispatcher hands out: the head dim's own
-// qr_tdm_pingpong instance, bm0 64 at every seqlen_q (the crossover QrTdmNewHeadDim checks does not
-// apply -- there is no second tile to cross to), and the mask and LSE variants the trait
-// combination selects.
+// Beyond the numerics these cases pin what the dispatcher hands out: bm0 64 at every seqlen_q
+// past the 16-row tile's (the crossover QrTdmNewHeadDim checks does not apply -- there is no
+// second tile to cross to), qr_tdm_sched for d256's calls without a bias from 64 query rows on
+// and the head dim's own qr_tdm_pingpong instance for the others, and the mask and LSE variants
+// the trait combination selects.
 class QrTdmLargeHeadDim
     : public TestWithParam<
           std::tuple<mode_enum, std::tuple<int, int, int, const char*, const char*, bool, bool>>>
@@ -1265,9 +1266,11 @@ TEST_P(QrTdmLargeHeadDim, DataTypeConfig)
             << "no instance for d" << adjusted_hdim << "; check that --optdim in "
             << "example/ck_tile/01_fmha/CMakeLists.txt still lists this head dim";
 
-        // d256/d512 run qr_tdm_pingpong on every call here (no skip, head dims whole
-        // multiples of its 8-element vectors).
-        EXPECT_NE(selected_kernel.find("_qr_tdm_pingpong_"), std::string::npos) << selected_kernel;
+        // Every case has 64 query rows or more, or d512's head dim.
+        const bool is_sched = adjusted_hdim == 256 && bias_str == std::string("n");
+        EXPECT_NE(selected_kernel.find(is_sched ? "_qr_tdm_sched_" : "_qr_tdm_pingpong_"),
+                  std::string::npos)
+            << selected_kernel;
         EXPECT_NE(selected_kernel.find("_d" + std::to_string(adjusted_hdim) + "_"),
                   std::string::npos)
             << selected_kernel;
@@ -1278,11 +1281,13 @@ TEST_P(QrTdmLargeHeadDim, DataTypeConfig)
 
         // Mask variant: no mask stays _nmask_; causal takes the _mc specialisation
         // unless a bias forces the generic path (qr_tdm_pingpong's _mc also stores the
-        // LSE, see get_pipelines in fmha_fwd.py); windows fall back to generic _mask.
+        // LSE, see get_pipelines in fmha_fwd.py); windows and qr_tdm_sched have the generic
+        // _mask.
         const bool is_causal      = mask_str == std::string("1") || mask_str == std::string("2");
-        const char* expected_mask = mask_str == std::string("0")                  ? "_nmask_"
-                                    : (is_causal && bias_str == std::string("n")) ? "_mc_"
-                                                                                  : "_mask_";
+        const char* expected_mask = mask_str == std::string("0") ? "_nmask_"
+                                    : (is_causal && bias_str == std::string("n") && !is_sched)
+                                        ? "_mc_"
+                                        : "_mask_";
         EXPECT_NE(selected_kernel.find(expected_mask), std::string::npos)
             << "expected " << expected_mask << " in " << selected_kernel;
         EXPECT_NE(selected_kernel.find(lse ? "_lse_" : "_nlse_"), std::string::npos)
@@ -7604,12 +7609,14 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
             << "gfx1250 runtime must report cluster size >= 4 for M128xN128 hc4";
 
         const std::vector<M256Hc4TestCase> cases = {
+            // Batch-mode grids have more M128 blocks than CUs (256), so that they select b128x128
+            // instead of the M64 tiles of qr_tdm_sched, and not the 512 of the paired causal order.
             // Short Dense (1K/2K, BSHD & BHSD, R=4 & R=8, unaligned K, with/without LSE) ->
             // b128x128 _o2_hc4.
             {"Batch1KDenseR8BshdNoLse",
              false,
-             8,
-             1,
+             40,
+             5,
              {1024},
              {1024},
              mask_enum::no_mask,
@@ -7621,8 +7628,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              "b128x128"},
             {"Batch2KDenseR4BhsdOddKLse",
              false,
-             4,
-             1,
+             20,
+             5,
              {2048},
              {2053},
              mask_enum::no_mask,
@@ -7635,8 +7642,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
             // Short Causal (1K/2K/4K, top-left & bottom-right, unaligned Q & K, LSE=0/1).
             {"Batch1KCausalTopLeftR8BshdNoLse",
              false,
-             8,
-             1,
+             40,
+             5,
              {1024},
              {1024},
              mask_enum::mask_top_left,
@@ -7648,8 +7655,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              "b128x128"},
             {"Batch2KCausalBottomRightR4OddQKLse",
              false,
-             4,
-             1,
+             20,
+             5,
              {2114},
              {2115},
              mask_enum::mask_bottom_right,
@@ -7661,8 +7668,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              "b128x128"},
             {"Batch4KCausalBottomRightR8BhsdLse",
              false,
-             8,
-             1,
+             24,
+             3,
              {4096},
              {4096},
              mask_enum::mask_bottom_right,
@@ -7675,8 +7682,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
             // SWA 2048 (aligned and unaligned window / K, BSHD & BHSD, LSE=0/1).
             {"Batch2KSwa2048R8BshdNoLse",
              false,
-             8,
-             1,
+             40,
+             5,
              {2048},
              {2048},
              mask_enum::mask_bottom_right,
@@ -7730,14 +7737,13 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              false,
              "b128x128"},
             // Unclustered batch-mode MHA (R=1) unaligned Q dense without LSE -> b128x128 _o2 hc1
-            // (BH=15 stays below pingpong 2*num_cus on both 96-CU and 256-CU, and 800 rows are
-            // past its grids with a CU for each query block).
+            // (BH=96 stays below pingpong 2*num_cus on both 96-CU and 256-CU).
             {"BatchDenseMhaR1UnalignedQNoLse",
              false,
-             5,
-             5,
-             {800, 800, 800},
-             {800, 800, 800},
+             32,
+             32,
+             {300, 300, 300},
+             {300, 300, 300},
              mask_enum::no_mask,
              -1,
              -1,
@@ -7779,8 +7785,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
             // aligned R=1 Dense upgrades to cluster launch (_o2_hc4).
             {"FallbackMhaR1Swa2048",
              false,
-             4,
-             4,
+             12,
+             12,
              {4096},
              {4097},
              mask_enum::mask_bottom_right,
@@ -7792,8 +7798,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              "b128x128"},
             {"GqaR2Causal2KHc1Fallback",
              false,
-             4,
-             2,
+             20,
+             10,
              {2048},
              {2049},
              mask_enum::mask_bottom_right,
@@ -7805,8 +7811,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              "b128x128"},
             {"FallbackGqaR2Causal4K",
              false,
-             4,
-             2,
+             12,
+             6,
              {4096},
              {4097},
              mask_enum::mask_bottom_right,
@@ -7818,8 +7824,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              "b128x128"},
             {"MhaR1Dense1KMultiAxis",
              false,
-             4,
-             4,
+             40,
+             40,
              {1024},
              {1024},
              mask_enum::no_mask,

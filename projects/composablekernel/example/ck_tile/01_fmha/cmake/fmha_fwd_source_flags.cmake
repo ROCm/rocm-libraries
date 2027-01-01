@@ -15,7 +15,7 @@ function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
   string(CONCAT per_trip_row_sum_sync
          "^fmha_fwd_d[0-9]+_(fp16|bf16)_.*"
          "(_lse_dropout_|_b16x[0-9x]+_r1x[2-9]x1_r1x[0-9]x1_.*_lse_)")
-  if(fwd_blob_name MATCHES "^fmha_fwd_d(64|128|192)_(fp16|bf16)_.*_qr_tdm_(sched|asm)(_.*)?_gfx125\\.cpp$"
+  if(fwd_blob_name MATCHES "^fmha_fwd_d(64|128|192|256)_(fp16|bf16)_.*_qr_tdm_(sched|asm)(_.*)?_gfx125\\.cpp$"
      OR (fwd_blob_name MATCHES "${pingpong_or_fp8_sched}"
          AND NOT fwd_blob_name MATCHES "${per_trip_row_sum_sync}"
          AND NOT (fwd_blob_name MATCHES "_mx_" AND DEFINED CMAKE_HIP_COMPILER_VERSION
@@ -33,8 +33,8 @@ function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
          -Xclang -target-feature -Xclang -needs-lds-flush-for-async-lds-access)
   endif()
   # Same scheduling mode for the paged-KV counterpart (qr_pagedkv_tdm_sched),
-  # which currently only ships the hdim=128 geometry.
-  if(fwd_blob_name MATCHES "^fmha_fwd_pagedkv_d128_(fp16|bf16)_.*_qr_pagedkv_tdm_sched_.*_gfx125\\.cpp$")
+  # which ships the hdim=64 and hdim=128 geometries.
+  if(fwd_blob_name MATCHES "^fmha_fwd_pagedkv_d(64|128)_(fp16|bf16)_.*_qr_pagedkv_tdm_sched_.*_gfx125\\.cpp$")
     list(APPEND compile_options ${expert_scheduling})
   endif()
   # Break large PHIs so blockscale and non-MX D64 keep the loop-carried K group in dwords.

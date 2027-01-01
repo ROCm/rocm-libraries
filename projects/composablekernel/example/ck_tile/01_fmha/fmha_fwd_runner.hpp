@@ -619,8 +619,6 @@ fwd_result fmha_fwd_run(mode_enum mode,
             return "bf16";
         else if constexpr(std::is_same_v<DataTypeConfig, FmhaFwdFp8>)
             return "fp8";
-        else if constexpr(std::is_same_v<DataTypeConfig, FmhaFwdBf8>)
-            return "bf8";
         else if constexpr(std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16>)
             return "fp8bf16";
         else if constexpr(std::is_same_v<DataTypeConfig, FmhaFwdMxFp8>)
@@ -1660,7 +1658,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     -std::log2(ck_tile::type_convert<float>(ck_tile::numeric<DataType>::max()));
                 // e8m0_t is basically an exponent of float32
                 // When scales are applied to tensor values, value * exp2(base - range) is around
-                // 0.125 and value * exp2(base + range) is around 8 for all types (fp8/bf8/fp4)
+                // 0.125 and value * exp2(base + range) is around 8 for all types (fp8/fp4)
                 ck_tile::HostTensor<float> pow2(scales.get_lengths());
                 ck_tile::FillUniformDistributionIntegerValue<float>{
                     base - range, base + range, next_seed()}(pow2);
@@ -2546,6 +2544,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 args.batch_stride_block_table = batch_stride_block_table;
                 args.page_block_size          = page_block_size;
                 args.is_gappy = false; // use 'false' for flash-attention integration
+                // The grid needs the longest sequence, as for fmha_fwd_args.
+                if(mode == mode_enum::group && ck_tile::is_gfx125_supported())
+                    args.max_seqlen_q = max_seqlen_q;
 
                 args.cache_batch_idx =
                     (use_cache_batch_idx ? cache_batch_idx_buf.GetDeviceBuffer() : nullptr);
