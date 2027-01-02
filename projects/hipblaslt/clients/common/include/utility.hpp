@@ -222,11 +222,11 @@ public:
         hipblasLtMatmulDescSetAttribute(this->m_descr,
                                         HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_A_EXT,
                                         &compute_input_typeA,
-                                        sizeof(void*));
+                                        sizeof(compute_input_typeA));
         hipblasLtMatmulDescSetAttribute(this->m_descr,
                                         HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_B_EXT,
                                         &compute_input_typeB,
-                                        sizeof(void*));
+                                        sizeof(compute_input_typeB));
     }
 
     ~hipblaslt_local_matmul_descr()

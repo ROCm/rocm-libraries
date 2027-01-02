@@ -36,7 +36,7 @@ void simpleGemm(hipblasLtHandle_t  handle,
                 int64_t            m,
                 int64_t            n,
                 int64_t            k,
-                int64_t            batch_count,
+                int32_t            batch_count,
                 float&             alpha,
                 float&             beta,
                 void*              d_a,
@@ -85,7 +85,7 @@ void simpleGemm(hipblasLtHandle_t  handle,
                 int64_t            m,
                 int64_t            n,
                 int64_t            k,
-                int64_t            batch_count,
+                int32_t            batch_count,
                 float&             alpha,
                 float&             beta,
                 void*              d_a,
@@ -137,10 +137,10 @@ void simpleGemm(hipblasLtHandle_t  handle,
     hipDataType tciB = HIP_R_8F_E4M3_FNUZ;
 
     CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
-        matmul, HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_A_EXT, &tciA, sizeof(void*)));
+        matmul, HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_A_EXT, &tciA, sizeof(tciA)));
 
     CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
-        matmul, HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_B_EXT, &tciB, sizeof(void*)));
+        matmul, HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_B_EXT, &tciB, sizeof(tciB)));
 
     hipblasLtEpilogue_t epilogue = HIPBLASLT_EPILOGUE_DEFAULT;
     CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(

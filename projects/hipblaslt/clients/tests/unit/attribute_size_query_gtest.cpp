@@ -3,8 +3,9 @@
 
 // A size query (sizeInBytes 0) to hipblasLtMatmulPreferenceGetAttribute,
 // hipblasLtMatrixLayoutGetAttribute or hipblasLtEmulationDescGetAttribute succeeds on a freshly
-// created object, reports every attribute's size in sizeWritten, and leaves buf alone. See
-// README.md in this directory for the HostUnit/smoke_ naming and the X-macro tripwire.
+// created object, reports every attribute's size in sizeWritten, and leaves buf alone. The
+// preference and layout setters accept only that size. See README.md in this directory for the
+// HostUnit/smoke_ naming and the X-macro tripwire.
 
 #include <gtest/gtest.h>
 #include <hipblaslt/hipblaslt.h>
@@ -161,6 +162,30 @@ namespace
         }
     }
 
+    template <typename Attr>
+    using Setter = std::function<hipblasStatus_t(Attr, const void*, size_t)>;
+
+    // Each attribute is set to the value it already has. That value is valid, so only the size
+    // can be the reason for a rejection.
+    template <typename Attr>
+    void expectOnlyExactSizes(const std::vector<SizeCase<Attr>>& cases,
+                              const Getter<Attr>&                get,
+                              const Setter<Attr>&                set)
+    {
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.name);
+            alignas(std::max_align_t) std::array<uint8_t, 16> buf{};
+            ASSERT_LE(2 * c.size, buf.size());
+            ASSERT_EQ(get(c.attr, buf.data(), c.size, nullptr), HIPBLAS_STATUS_SUCCESS);
+
+            EXPECT_EQ(set(c.attr, buf.data(), c.size), HIPBLAS_STATUS_SUCCESS);
+            for(size_t wrongSize : {c.size - 1, c.size + 1, 2 * c.size})
+                EXPECT_EQ(set(c.attr, buf.data(), wrongSize), HIPBLAS_STATUS_INVALID_VALUE)
+                    << "sizeInBytes " << wrongSize;
+        }
+    }
+
     template <typename T>
     void expectEmulationRoundTrip(hipblasLtEmulationDesc_t           desc,
                                   hipblasLtEmulationDescAttributes_t attr,
@@ -230,6 +255,39 @@ namespace
         expectEmulationRoundTrip(
             desc, HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER, &mantissaBits);
         EXPECT_EQ(hipblasLtEmulationDescDestroy(desc), HIPBLAS_STATUS_SUCCESS);
+    }
+
+    TEST(HostUnitAttributeSetSize, smoke_PreferenceAcceptsOnlyExactSizes)
+    {
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        expectOnlyExactSizes<hipblasLtMatmulPreferenceAttributes_t>(
+            kPrefSizes,
+            [&](auto attr, void* buf, size_t size, size_t* written) {
+                return hipblasLtMatmulPreferenceGetAttribute(pref, attr, buf, size, written);
+            },
+            [&](auto attr, const void* buf, size_t size) {
+                return hipblasLtMatmulPreferenceSetAttribute(pref, attr, buf, size);
+            });
+        EXPECT_EQ(hipblasLtMatmulPreferenceDestroy(pref), HIPBLAS_STATUS_SUCCESS);
+    }
+
+    // A grouped layout, because the grouped attributes can be set on no other.
+    TEST(HostUnitAttributeSetSize, smoke_MatrixLayoutAcceptsOnlyExactSizes)
+    {
+        hipblasLtMatrixLayout_t layout = nullptr;
+        ASSERT_EQ(
+            hipblasLtGroupedMatrixLayoutCreate(&layout, HIP_R_16F, 4, nullptr, nullptr, nullptr),
+            HIPBLAS_STATUS_SUCCESS);
+        expectOnlyExactSizes<hipblasLtMatrixLayoutAttribute_t>(
+            kLayoutSizes,
+            [&](auto attr, void* buf, size_t size, size_t* written) {
+                return hipblasLtMatrixLayoutGetAttribute(layout, attr, buf, size, written);
+            },
+            [&](auto attr, const void* buf, size_t size) {
+                return hipblasLtMatrixLayoutSetAttribute(layout, attr, buf, size);
+            });
+        EXPECT_EQ(hipblasLtMatrixLayoutDestroy(layout), HIPBLAS_STATUS_SUCCESS);
     }
 
     // The values one past each enum's last attribute stay inside the enum's range of values.

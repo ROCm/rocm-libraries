@@ -1060,7 +1060,7 @@ try
 
     // No kernel applies an aux scale, so refuse one rather than leave E unscaled.
     if(matmulAttr == HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER && buf != nullptr
-       && sizeInBytes >= sizeof(void*))
+       && sizeInBytes == sizeof(void*))
     {
         const void* scaleAux = nullptr;
         memcpy(&scaleAux, buf, sizeof(void*));
