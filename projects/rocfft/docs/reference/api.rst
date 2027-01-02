@@ -70,11 +70,14 @@ Execution
 =========
 
 After creating a plan, execute it using the
-:cpp:func:`rocfft_execute` function.
-This function computes a transform on the specified data. It provides control over the execution and returns useful
-information.
+:cpp:func:`rocfft_execute` function.  This function enqueues the
+computation of a transform to the device on the specified data and
+provides control over the execution.  A successful return status
+means the work was enqueued, not that the transform has finished.
 
-.. doxygenfunction:: rocfft_execute
+To wait for completion of the work, synchronize the streams set with
+:cpp:func:`rocfft_execution_info_set_stream`, or synchronize the
+devices if no streams were set.
 
 Execution info
 -=============

@@ -221,6 +221,14 @@ ROCFFT_EXPORT rocfft_status rocfft_plan_create(rocfft_plan*                  pla
  *
  *  @details This API executes an FFT plan on buffers given by the user.
  *
+ *  This function is asynchronous: it enqueues the work for the
+ *  transform on the GPU and returns without waiting for that work to
+ *  complete.  A return value of ::rocfft_status_success means the
+ *  work was enqueued successfully, not that the transform has
+ *  finished.  To wait for completion of that work, synchronize the
+ *  streams set with :cpp:func:`rocfft_execution_info_set_stream`, or
+ *  synchronize the devices if no streams were set.
+ *
  *  If the transform is in-place, only the input buffer is needed and
  *  the output buffer parameter can be set to NULL. For not in-place
  *  transforms, output buffers have to be specified.
