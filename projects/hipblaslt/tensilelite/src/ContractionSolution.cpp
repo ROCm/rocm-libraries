@@ -1792,8 +1792,12 @@ namespace TensileLite
         uint32_t tiles         = tiles0 * tiles1 * B;
         uint32_t workGroupSize = sizeMapping.workGroupSize.x * sizeMapping.workGroupSize.y
                                  * sizeMapping.workGroupSize.z;
-        uint32_t maxGsuValue = (std::numeric_limits<uint32_t>::max() / workGroupSize) / tiles;
-        gsuVal               = std::min(gsuVal, maxGsuValue);
+        // Rounding M or N up to whole tiles, or multiplying the counts, can wrap
+        // the 32-bit tiles to zero while numWGs is nonzero. Such a grid gets no
+        // automatic split.
+        uint32_t maxGsuValue
+            = tiles == 0 ? 0 : (std::numeric_limits<uint32_t>::max() / workGroupSize) / tiles;
+        gsuVal = std::min(gsuVal, maxGsuValue);
 
         // avoid gsu < 1
         gsuVal = std::max(gsuVal, 1u);
