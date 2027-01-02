@@ -267,9 +267,6 @@ TYPED_TEST(RocprimDeviceSegmentedReduce, Reduce)
     const input_type init              = input_type{TestFixture::params::init};
     const bool       debug_synchronous = false;
 
-    std::random_device                       rd;
-    const size_t                             seed = rd();
-    std::default_random_engine               gen(seed);
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -279,6 +276,8 @@ TYPED_TEST(RocprimDeviceSegmentedReduce, Reduce)
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {
@@ -394,7 +393,6 @@ TYPED_TEST(RocprimDeviceSegmentedReduce, Reduce)
                 gHelper.cleanupGraphHelper();
                 HIP_CHECK(hipStreamDestroy(stream));
             }
-            SCOPED_TRACE(testing::Message() << "with seed = " << seed);
 
             if(size > 0)
             {
@@ -600,8 +598,7 @@ void testLargeIndices()
                   : large_segment_size;
         const T max_segment_length = size;
 
-        std::random_device                       rd;
-        const size_t                             seed = rd();
+        const size_t                             seed = get_random_device_seed();
         std::default_random_engine               gen(seed);
         common::uniform_int_distribution<size_t> segment_length_dis(min_segment_length,
                                                                     max_segment_length);

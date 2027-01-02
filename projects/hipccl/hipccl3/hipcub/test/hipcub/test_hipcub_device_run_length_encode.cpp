@@ -496,7 +496,9 @@ void large_sizes_rle_test()
         HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
     }
 
-    for(size_t seed_index = 0; seed_index < random_seeds_count; seed_index++)
+    // Only random seeds are used here by default. If HIPCUB_FIXED_SEED is set, use those instead.
+    const size_t number_of_runs = use_fixed_seeds ? seed_size : random_seeds_count;
+    for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
     {
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];

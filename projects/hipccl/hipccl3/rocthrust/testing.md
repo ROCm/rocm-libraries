@@ -41,7 +41,7 @@ The sequence a developer follows from writing code to getting it merged:
   * `test/hipstdpar/` — tests for C++ standard parallel algorithms offloaded via `--hipstdpar` (requires TBB; gated by `BUILD_HIPSTDPAR_TEST` / `BUILD_HIPSTDPAR_TEST_WITH_TBB`).
 * **Naming convention:** GoogleTest files are `test_<algorithm>.cpp` producing a `<algorithm>.hip` binary; upstream files are `<algorithm>.cu` producing a `test_thrust_<algorithm>` binary. GoogleTest suites use `TYPED_TEST_SUITE` over parameter lists (e.g. `Params<T>`) so each algorithm runs across many element types.
 * **How to run:** `ctest -L quick` (fast tier) or run a binary directly, e.g. `./test/reduce.hip`.
-* **Reproducibility / seeding:** random test data is seeded at CMake configure time via `RNG_SEED_COUNT` (non-repeatable seeds from `std::random_device`) and `PRNG_SEEDS` (semicolon-delimited repeatable 32-bit seeds). On failure, GoogleTest reports the seed so the case can be reproduced.
+* **Reproducibility / seeding:** random test data is seeded at CMake configure time via `RNG_SEED_COUNT` (non-repeatable seeds from `std::random_device`) and `PRNG_SEEDS` (semicolon-delimited repeatable 32-bit seeds). On failure, GoogleTest reports the seed so the case can be reproduced. To rerun with specific seeds without reconfiguring, set `ROCTHRUST_FIXED_SEED` at runtime to a single unsigned 32-bit integer or a comma-delimited list (e.g. `ROCTHRUST_FIXED_SEED=12345,67890`). `get_seeds()` then returns only those seeds and a warning is printed.
 * **Not covered by unit tests:** end-to-end throughput/performance, packaging/install, and cross-platform behavior beyond the built target.
 
 **What is unit-testable in rocThrust (hardware-independent / host-side):**

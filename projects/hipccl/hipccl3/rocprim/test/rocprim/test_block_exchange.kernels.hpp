@@ -538,11 +538,14 @@ auto test_block_exchange(int /*device_id*/) -> typename std::enable_if<Method ==
     std::vector<unsigned int> ranks(size);
 
     // Calculate input and expected results on host
+    const auto shuffle_seed = get_random_device_seed();
+    SCOPED_TRACE(testing::Message() << "with shuffle seed = " << shuffle_seed);
+    std::mt19937 shuffle_gen{shuffle_seed};
     for(size_t bi = 0; bi < size / items_per_block; bi++)
     {
         auto block_ranks = ranks.begin() + bi * items_per_block;
         std::iota(block_ranks, block_ranks + items_per_block, 0);
-        std::shuffle(block_ranks, block_ranks + items_per_block, std::mt19937{std::random_device{}()});
+        std::shuffle(block_ranks, block_ranks + items_per_block, shuffle_gen);
     }
     std::vector<type> values(size);
     test_utils::iota_modulo(values.begin(),
@@ -620,11 +623,14 @@ auto test_block_exchange(int /*device_id*/) -> typename std::enable_if<Method ==
     std::vector<unsigned int> ranks(size);
 
     // Calculate input and expected results on host
+    const auto shuffle_seed = get_random_device_seed();
+    SCOPED_TRACE(testing::Message() << "with shuffle seed = " << shuffle_seed);
+    std::mt19937 shuffle_gen{shuffle_seed};
     for(size_t bi = 0; bi < size / items_per_block; bi++)
     {
         auto block_ranks = ranks.begin() + bi * items_per_block;
         std::iota(block_ranks, block_ranks + items_per_block, 0);
-        std::shuffle(block_ranks, block_ranks + items_per_block, std::mt19937{std::random_device{}()});
+        std::shuffle(block_ranks, block_ranks + items_per_block, shuffle_gen);
     }
     std::vector<type> values(size);
     test_utils::iota_modulo(values.begin(),

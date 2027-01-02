@@ -86,9 +86,6 @@ TYPED_TEST(HipcubDeviceSegmentedReduceOp, Reduce)
     const input_type init = test_utils::convert_to_device<input_type>(TestFixture::params::init);
     reduce_op_type   reduce_op;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
-
     std::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -105,6 +102,8 @@ TYPED_TEST(HipcubDeviceSegmentedReduceOp, Reduce)
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed= " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {
@@ -1262,10 +1261,8 @@ void test_argminmax_allinf(TypeParam value, TypeParam empty_value)
     using key_value   = typename Iterator::value_type;
     using offset_type = unsigned int;
 
-    hipStream_t                stream = 0; // default
-    DispatchFunction           function;
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    hipStream_t      stream = 0; // default
+    DispatchFunction function;
     // include empty segments
     std::uniform_int_distribution<size_t> segment_length_dis(0, 1000);
     const size_t                          size = 100'000;
@@ -1275,6 +1272,8 @@ void test_argminmax_allinf(TypeParam value, TypeParam empty_value)
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed= " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         // Generate data and calculate expected results
         std::vector<input_type> values_input(size, value);

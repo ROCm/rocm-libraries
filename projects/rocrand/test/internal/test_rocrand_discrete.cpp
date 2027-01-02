@@ -81,8 +81,7 @@ void run_internal_discrete_tests()
         {1, 2, 8, 4, 3, 2, 1}
     };
 
-    std::random_device rd;
-    std::mt19937       gen(rd());
+    std::mt19937 gen(get_random_device_seed());
 
     T*            host_input  = new T[GlobalSizes::size];
     unsigned int* host_output = new unsigned int[GlobalSizes::size];
@@ -760,8 +759,7 @@ void run_internal_host_test(const DiscreteFunc& df)
         {1, 2, 8, 4, 3, 2, 1}
     };
 
-    std::random_device rd;
-    std::mt19937       gen(rd());
+    std::mt19937 gen(get_random_device_seed());
 
     std::vector<T>            input(test_size);
     std::vector<unsigned int> histogram(test_size, 0);

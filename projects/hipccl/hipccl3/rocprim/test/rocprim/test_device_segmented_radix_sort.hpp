@@ -139,9 +139,6 @@ inline void sort_keys()
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
-
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -156,6 +153,8 @@ inline void sort_keys()
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {
@@ -934,9 +933,6 @@ inline void sort_keys_unspecified_ranges()
         HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
     }
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
-
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -946,6 +942,8 @@ inline void sort_keys_unspecified_ranges()
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {
@@ -1088,9 +1086,6 @@ inline void sort_pairs()
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
-
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -1100,6 +1095,8 @@ inline void sort_pairs()
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {
@@ -1240,9 +1237,6 @@ inline void sort_pairs_unspecified_ranges()
         HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
     }
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
-
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -1252,6 +1246,8 @@ inline void sort_pairs_unspecified_ranges()
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {
@@ -1405,9 +1401,6 @@ inline void sort_keys_double_buffer()
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
-
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -1417,6 +1410,8 @@ inline void sort_keys_double_buffer()
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {
@@ -1535,9 +1530,6 @@ inline void sort_pairs_double_buffer()
 
     const bool debug_synchronous = false;
 
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
-
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -1547,6 +1539,8 @@ inline void sort_pairs_double_buffer()
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {

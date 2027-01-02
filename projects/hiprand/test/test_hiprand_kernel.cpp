@@ -757,7 +757,7 @@ void hiprand_kernel_h_hiprand_mtgp_init_test()
 
     HIPRAND_CHECK(hiprandMakeMTGP32Constants(mtgp32dc_params_fast_11213, k));
 
-    unsigned long long seed = 0;
+    const unsigned long long seed = get_fixed_seed_or(0);
     HIPRAND_CHECK(
         hiprandMakeMTGP32KernelState(states, mtgp32dc_params_fast_11213, k, states_size, seed));
 
@@ -980,7 +980,7 @@ void hiprand_kernel_h_hiprand_mtgp_test()
 
     HIPRAND_CHECK(hiprandMakeMTGP32Constants(mtgp32dc_params_fast_11213, k));
 
-    unsigned long long seed = 0;
+    const unsigned long long seed = get_fixed_seed_or(0);
     HIPRAND_CHECK(
         hiprandMakeMTGP32KernelState(states, mtgp32dc_params_fast_11213, k, states_size, seed));
 
@@ -1128,7 +1128,7 @@ void hiprand_kernel_h_hiprand_uniform_mtgp_test()
 
     HIPRAND_CHECK(hiprandMakeMTGP32Constants(mtgp32dc_params_fast_11213, k));
 
-    unsigned long long seed = 0;
+    const unsigned long long seed = get_fixed_seed_or(0);
     HIPRAND_CHECK(
         hiprandMakeMTGP32KernelState(states, mtgp32dc_params_fast_11213, k, states_size, seed));
 
@@ -1292,7 +1292,7 @@ void hiprand_kernel_h_hiprand_normal_mtgp_test()
 
     HIPRAND_CHECK(hiprandMakeMTGP32Constants(mtgp32dc_params_fast_11213, k));
 
-    unsigned long long seed = 0;
+    const unsigned long long seed = get_fixed_seed_or(0);
     HIPRAND_CHECK(
         hiprandMakeMTGP32KernelState(states, mtgp32dc_params_fast_11213, k, states_size, seed));
 
@@ -1477,7 +1477,7 @@ void hiprand_kernel_h_hiprand_log_normal_mtgp_test()
 
     HIPRAND_CHECK(hiprandMakeMTGP32Constants(mtgp32dc_params_fast_11213, k));
 
-    unsigned long long seed = 0;
+    const unsigned long long seed = get_fixed_seed_or(0);
     HIPRAND_CHECK(
         hiprandMakeMTGP32KernelState(states, mtgp32dc_params_fast_11213, k, states_size, seed));
 
@@ -1769,7 +1769,7 @@ void hiprand_kernel_h_hiprand_poisson_mtgp_test(double lambda)
 
     HIPRAND_CHECK(hiprandMakeMTGP32Constants(mtgp32dc_params_fast_11213, k));
 
-    unsigned long long seed = 0;
+    const unsigned long long seed = get_fixed_seed_or(0);
     HIPRAND_CHECK(
         hiprandMakeMTGP32KernelState(states, mtgp32dc_params_fast_11213, k, states_size, seed));
 
@@ -1920,7 +1920,7 @@ void hiprand_kernel_h_hiprand_discrete_mtgp_test(double lambda)
 
     HIPRAND_CHECK(hiprandMakeMTGP32Constants(mtgp32dc_params_fast_11213, k));
 
-    unsigned long long seed = 0;
+    const unsigned long long seed = get_fixed_seed_or(0);
     HIPRAND_CHECK(
         hiprandMakeMTGP32KernelState(states, mtgp32dc_params_fast_11213, k, states_size, seed));
 
