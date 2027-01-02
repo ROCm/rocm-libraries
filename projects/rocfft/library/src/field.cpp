@@ -81,15 +81,15 @@ rocfft_field_t::rocfft_field_t(std::vector<rocfft_brick_t> field_bricks)
         throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION + " cannot operate on empty fields.");
     }
     const auto& ref = bricks[0].layout;
-    if(std::any_of(bricks.begin(), bricks.end(), [&ref](const rocfft_brick_t& b) {
-           return b.layout.array_type == rocfft_array_type_unset
-                  || b.layout.precision == data_set_t::precision_unset
-                  || b.layout.array_type != ref.array_type || b.layout.precision != ref.precision;
-       }))
+    for(const auto& b : bricks)
     {
-        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
-                                    + " requires bricks with set and consistent array types "
-                                      "and precisions");
+        b.layout.assert_typed();
+        if(b.layout.array_type != ref.array_type || b.layout.precision != ref.precision)
+        {
+            throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
+                                        + " requires bricks with consistent array types "
+                                          "and precisions");
+        }
     }
     // compute field's global range: set global lengths and batch for the field based
     // on the bricks's supremum
@@ -172,7 +172,7 @@ bool rocfft_field_t::has_valid_tessellation() const
 
 void rocfft_field_t::erase_unit_length_axis(size_t len_dim)
 {
-    require_finalized();
+    assert_finalized();
     if(len_dim >= global_data_range.get_len_rank())
         throw std::out_of_range(ROCFFT_CURRENT_FUNCTION
                                 + " cannot erase a length dimension that is out of bounds");
@@ -204,7 +204,7 @@ void rocfft_field_t::erase_unit_length_axis(size_t len_dim)
 
 void rocfft_field_t::reorder_length_axes(const std::vector<size_t>& new_order)
 {
-    require_finalized();
+    assert_finalized();
     std::vector<size_t> current_order(global_data_range.get_len_rank());
     std::iota(current_order.begin(), current_order.end(), 0);
     if(!std::is_permutation(
@@ -232,7 +232,7 @@ void rocfft_field_t::reorder_length_axes(const std::vector<size_t>& new_order)
 std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_io_field(
     rocfft_result_placement placement, bool other_innermost_length_is_odd) const
 {
-    require_finalized();
+    assert_finalized();
     if(!has_undistributed_length_axes())
     {
         throw std::logic_error(ROCFFT_CURRENT_FUNCTION
@@ -296,19 +296,19 @@ std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_
 
 rocfft_array_type rocfft_field_t::get_array_type() const
 {
-    require_finalized();
+    assert_finalized();
     return global_data_range.get_array_type();
 }
 
 rocfft_precision rocfft_field_t::get_precision() const
 {
-    require_finalized();
+    assert_finalized();
     return global_data_range.get_precision();
 }
 
 rocfft_field_t rocfft_field_t::reinterpret_as(rocfft_array_type new_array_type) const
 {
-    require_finalized();
+    assert_finalized();
     std::vector<rocfft_brick_t> relabeled_bricks;
     relabeled_bricks.reserve(bricks.size());
     for(const auto& brick : bricks)
@@ -318,7 +318,7 @@ rocfft_field_t rocfft_field_t::reinterpret_as(rocfft_array_type new_array_type) 
 
 rocfft_field_t rocfft_field_t::get_field_for_len_axes(const std::set<size_t>& len_dims) const
 {
-    require_finalized();
+    assert_finalized();
     std::vector<rocfft_brick_t> embedded_bricks;
     embedded_bricks.reserve(bricks.size());
     for(const auto& brick : bricks)
@@ -331,7 +331,7 @@ rocfft_field_t rocfft_field_t::get_field_for_len_axes(const std::set<size_t>& le
 
 rocfft_field_t rocfft_field_t::get_embedding_field() const
 {
-    require_finalized();
+    assert_finalized();
     // bricks share the same embedding (enforced upon construction)
     if(!bricks.front().layout.is_embedded())
         return *this;
