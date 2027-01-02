@@ -636,7 +636,7 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCreateAndDeserializeJsonGraph_
  * is provided along with the message itself.
  *
  * @param [in] severity  The severity level of the message.
- * @param [in] msg        The message to be logged.
+ * @param [in] msg       The message to be logged. A null pointer is ignored.
  */
 HIPDNN_BACKEND_EXPORT void hipdnnLoggingCallback_ext(hipdnnSeverity_t severity, const char* msg);
 

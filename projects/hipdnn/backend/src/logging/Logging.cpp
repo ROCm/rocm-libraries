@@ -640,6 +640,11 @@ hipdnnStatus_t setUserLogCallback(hipdnnUserLogCallback_t callback,
 
 void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
 {
+    if(msg == nullptr)
+    {
+        return;
+    }
+
     // Check the shutdown flag before accessing BackendLogState. The atexit handler sets this
     // flag to prevent any thread from accessing logging infrastructure during static destruction.
     if(sLoggingShutdown.load(std::memory_order_acquire))
