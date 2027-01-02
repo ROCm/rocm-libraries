@@ -39,33 +39,41 @@ __global__ void tensor_min_grid_3channel_result_hip(float* srcPtr, uint xBufferL
     __shared__ float
         partialBMin_smem[256];  // 1024 floats of src reduced to 256 in a 256 x 1 thread block
 
-    uint srcIdx = (id_z * xBufferLength) * 3;
-    partialRMin_smem[hipThreadIdx_x] =
-        srcPtr[srcIdx];  // initialization of LDS for R channel to start of R channel using all 256
-                         // x 1 threads
-    partialGMin_smem[hipThreadIdx_x] =
-        srcPtr[srcIdx + 1];  // initialization of LDS for G channel to start of G channel using all
-                             // 256 x 1 threads
-    partialBMin_smem[hipThreadIdx_x] =
-        srcPtr[srcIdx + 2];  // initialization of LDS for B channel to start of B channel using all
-                             // 256 x 1 threads
+    const uint srcBase = (id_z * xBufferLength) * 3;
+    float partialRMin = srcPtr[srcBase];  // seeds: the first partial result of each channel
+    float partialGMin = srcPtr[srcBase + 1];
+    float partialBMin = srcPtr[srcBase + 2];
 
-    if (id_x >= xBufferLength) return;
+    // One pass covers 256 threads x 8 partial results; step over the rest.
+    for (; id_x < xBufferLength; id_x += 256 * 8) {
+        uint srcIdx = srcBase + id_x * 3;
 
-    srcIdx += id_x * 3;
+        d_float24 src_f24;
+        if ((id_x + 8 <= xBufferLength) || (xBufferLength >= 8)) {
+            if (id_x + 8 > xBufferLength)
+                srcIdx -= (id_x + 8 - xBufferLength) * 3;  // step back, stays inside this image
+            rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr + srcIdx, &src_f24);
+        } else {
+            // fewer than 8 partial results: load each, repeat the first in the unused lanes
+            for (int i = 0; i < 8; i++) {
+                uint j = srcIdx + ((i < xBufferLength) ? i : 0) * 3;
+                src_f24.f8[0].f1[i] = srcPtr[j];
+                src_f24.f8[1].f1[i] = srcPtr[j + 1];
+                src_f24.f8[2].f1[i] = srcPtr[j + 2];
+            }
+        }
 
-    if (id_x + 8 > xBufferLength)
-        srcIdx -= ((8 - (xBufferLength - (xBufferLength & ~7))) *
-                   3);  // using difference between bufferLength and alignedLength, where
-                        // alignedLength = (xBufferLength & ~7)
-
-    d_float24 src_f24;
-    rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr + srcIdx,
-                                                   &src_f24);  // load 24 pixels to local memory
-
-    rpp_hip_math_min8(&src_f24.f8[0], &partialRMin_smem[hipThreadIdx_x]);
-    rpp_hip_math_min8(&src_f24.f8[1], &partialGMin_smem[hipThreadIdx_x]);
-    rpp_hip_math_min8(&src_f24.f8[2], &partialBMin_smem[hipThreadIdx_x]);
+        float chunkR, chunkG, chunkB;
+        rpp_hip_math_min8(&src_f24.f8[0], &chunkR);
+        rpp_hip_math_min8(&src_f24.f8[1], &chunkG);
+        rpp_hip_math_min8(&src_f24.f8[2], &chunkB);
+        partialRMin = fminf(partialRMin, chunkR);
+        partialGMin = fminf(partialGMin, chunkG);
+        partialBMin = fminf(partialBMin, chunkB);
+    }
+    partialRMin_smem[hipThreadIdx_x] = partialRMin;
+    partialGMin_smem[hipThreadIdx_x] = partialGMin;
+    partialBMin_smem[hipThreadIdx_x] = partialBMin;
     __syncthreads();  // syncthreads after min compute
 
     // Reduction of 256 floats on 256 threads per block in x dimension
@@ -100,23 +108,28 @@ __global__ void tensor_min_grid_result_hip(float* srcPtr, uint xBufferLength, T*
     __shared__ float
         partialMin_smem[256];  // 1024 floats of src reduced to 256 in a 256 x 1 thread block
 
-    uint srcIdx = (id_z * xBufferLength);
-    partialMin_smem[hipThreadIdx_x] =
-        srcPtr[srcIdx];  // initialization of LDS to start of buffer using all 256 x 1 threads
+    const uint srcBase = id_z * xBufferLength;
+    float partialMin = srcPtr[srcBase];  // seed: the first partial result
 
-    if (id_x >= xBufferLength) return;
+    // One pass covers 256 threads x 8 partial results; step over the rest.
+    for (; id_x < xBufferLength; id_x += 256 * 8) {
+        uint srcIdx = srcBase + id_x;
 
-    srcIdx += id_x;
-
-    if (id_x + 8 > xBufferLength)
-        srcIdx -= (8 - (xBufferLength -
-                        (xBufferLength &
-                         ~7)));  // using difference between bufferLength and alignedLength, where
-                                 // alignedLength = (xBufferLength & ~7)
-
-    d_float8 src_f8;
-    rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);  // load 8 pixels to local memory
-    rpp_hip_math_min8(&src_f8, &partialMin_smem[hipThreadIdx_x]);
+        d_float8 src_f8;
+        if ((id_x + 8 <= xBufferLength) || (xBufferLength >= 8)) {
+            if (id_x + 8 > xBufferLength)
+                srcIdx -= (id_x + 8 - xBufferLength);  // step back, stays inside this image
+            rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
+        } else {
+            // fewer than 8 partial results: load each, repeat the first in the unused lanes
+            for (int i = 0; i < 8; i++)
+                src_f8.f1[i] = srcPtr[srcIdx + ((i < xBufferLength) ? i : 0)];
+        }
+        float chunkMin;
+        rpp_hip_math_min8(&src_f8, &chunkMin);
+        partialMin = fminf(partialMin, chunkMin);
+    }
+    partialMin_smem[hipThreadIdx_x] = partialMin;
     __syncthreads();  // syncthreads after min compute
 
     // Reduction of 256 floats on 256 threads per block in x dimension
@@ -157,7 +170,8 @@ __global__ void tensor_min_pkd3_hip(T* srcPtr, uint2 srcStridesNH, float* minArr
         &partialBMin_smem[hipThreadIdx_y]
                          [0];  // float pointer to beginning of each row in LDS for B Channel
 
-    uint srcIdx = (id_z * srcStridesNH.x);
+    uint srcIdx = (id_z * srcStridesNH.x) + (roiTensorPtrSrc[id_z].xywhROI.xy.y * srcStridesNH.y) +
+                  (roiTensorPtrSrc[id_z].xywhROI.xy.x * 3);
     partialRMinRowPtr_smem[hipThreadIdx_x] =
         srcPtr[srcIdx];  // initialization of LDS for R channel to start value of R channel using
                          // all 16 x 16 threads
@@ -169,19 +183,37 @@ __global__ void tensor_min_pkd3_hip(T* srcPtr, uint2 srcStridesNH, float* minArr
                              // using all 16 x 16 threads
 
     if ((id_y >= roiTensorPtrSrc[id_z].xywhROI.roiHeight) ||
-        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth))
+        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth)) {
+        // A block wholly outside the ROI still fills its slot, with the ROI's first pixel.
+        if ((hipThreadIdx_x == 0) && (hipThreadIdx_y == 0)) {
+            int idx =
+                ((hipBlockIdx_z * hipGridDim_y + hipBlockIdx_y) * hipGridDim_x + hipBlockIdx_x) * 3;
+            minArr[idx] = partialRMinRowPtr_smem[0];
+            minArr[idx + 1] = partialGMinRowPtr_smem[0];
+            minArr[idx + 2] = partialBMinRowPtr_smem[0];
+        }
         return;
+    }
 
     srcIdx = (id_z * srcStridesNH.x) +
              ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNH.y) +
              ((id_x + roiTensorPtrSrc[id_z].xywhROI.xy.x) * 3);
 
-    if (id_x + 8 > roiTensorPtrSrc[id_z].xywhROI.roiWidth)
-        srcIdx -= (id_x + 8 - roiTensorPtrSrc[id_z].xywhROI.roiWidth) * 3;
-
+    int roiWidth = roiTensorPtrSrc[id_z].xywhROI.roiWidth;
     d_float24 src_f24;
-    rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr + srcIdx,
-                                                   &src_f24);  // load 24 pixels to local memory
+    if ((id_x + 8 <= roiWidth) || (roiWidth >= 8)) {
+        if (id_x + 8 > roiWidth)
+            srcIdx -= (id_x + 8 - roiWidth) * 3;  // step back, stays inside the ROI row
+        rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr + srcIdx, &src_f24);
+    } else {
+        // ROI narrower than 8 pixels: load each, repeat the first in the unused lanes
+        for (int i = 0; i < 8; i++) {
+            uint j = srcIdx + ((i < roiWidth) ? i : 0) * 3;
+            src_f24.f8[0].f1[i] = (float)srcPtr[j];
+            src_f24.f8[1].f1[i] = (float)srcPtr[j + 1];
+            src_f24.f8[2].f1[i] = (float)srcPtr[j + 2];
+        }
+    }
 
     rpp_hip_math_min8(&src_f24.f8[0], &partialRMinRowPtr_smem[hipThreadIdx_x]);
     rpp_hip_math_min8(&src_f24.f8[1], &partialGMinRowPtr_smem[hipThreadIdx_x]);
@@ -250,7 +282,9 @@ __global__ void tensor_min_pln3_hip(T* srcPtr, uint3 srcStridesNCH, float* minAr
     float* partialBMinRowPtr_smem =
         &partialBMin_smem[hipThreadIdx_y][0];  // float pointer to beginning of each row in LDS
 
-    uint srcIdx = (id_z * srcStridesNCH.x);
+    uint srcIdx = (id_z * srcStridesNCH.x) +
+                  (roiTensorPtrSrc[id_z].xywhROI.xy.y * srcStridesNCH.z) +
+                  roiTensorPtrSrc[id_z].xywhROI.xy.x;
     partialRMinRowPtr_smem[hipThreadIdx_x] =
         srcPtr[srcIdx];  // initialization of LDS for R channel to start value of R channel using
                          // all 16 x 16 threads
@@ -262,17 +296,37 @@ __global__ void tensor_min_pln3_hip(T* srcPtr, uint3 srcStridesNCH, float* minAr
                                                // of R channel using all 16 x 16 threads
 
     if ((id_y >= roiTensorPtrSrc[id_z].xywhROI.roiHeight) ||
-        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth))
+        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth)) {
+        // A block wholly outside the ROI still fills its slot, with the ROI's first pixel.
+        if ((hipThreadIdx_x == 0) && (hipThreadIdx_y == 0)) {
+            int idx =
+                ((hipBlockIdx_z * hipGridDim_y + hipBlockIdx_y) * hipGridDim_x + hipBlockIdx_x) * 3;
+            minArr[idx] = partialRMinRowPtr_smem[0];
+            minArr[idx + 1] = partialGMinRowPtr_smem[0];
+            minArr[idx + 2] = partialBMinRowPtr_smem[0];
+        }
         return;
+    }
 
-    srcIdx += ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNCH.z) +
-              (id_x + roiTensorPtrSrc[id_z].xywhROI.xy.x);
+    srcIdx = (id_z * srcStridesNCH.x) +
+             ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNCH.z) +
+             (id_x + roiTensorPtrSrc[id_z].xywhROI.xy.x);
 
-    if (id_x + 8 > roiTensorPtrSrc[id_z].xywhROI.roiWidth)
-        srcIdx -= (id_x + 8 - roiTensorPtrSrc[id_z].xywhROI.roiWidth);
-
+    int roiWidth = roiTensorPtrSrc[id_z].xywhROI.roiWidth;
     d_float24 src_f24;
-    rpp_hip_load24_pln3_and_unpack_to_float24_pln3(srcPtr + srcIdx, srcStridesNCH.y, &src_f24);
+    if ((id_x + 8 <= roiWidth) || (roiWidth >= 8)) {
+        if (id_x + 8 > roiWidth)
+            srcIdx -= (id_x + 8 - roiWidth);  // step back, stays inside the ROI row
+        rpp_hip_load24_pln3_and_unpack_to_float24_pln3(srcPtr + srcIdx, srcStridesNCH.y, &src_f24);
+    } else {
+        // ROI narrower than 8 pixels: load each, repeat the first in the unused lanes
+        for (int i = 0; i < 8; i++) {
+            uint j = srcIdx + ((i < roiWidth) ? i : 0);
+            src_f24.f8[0].f1[i] = (float)srcPtr[j];
+            src_f24.f8[1].f1[i] = (float)srcPtr[j + srcStridesNCH.y];
+            src_f24.f8[2].f1[i] = (float)srcPtr[j + 2 * srcStridesNCH.y];
+        }
+    }
 
     rpp_hip_math_min8(&src_f24.f8[0], &partialRMinRowPtr_smem[hipThreadIdx_x]);
     rpp_hip_math_min8(&src_f24.f8[1], &partialGMinRowPtr_smem[hipThreadIdx_x]);
@@ -330,24 +384,37 @@ __global__ void tensor_min_pln1_hip(T* srcPtr, uint2 srcStridesNH, float* minArr
     __shared__ float partialMin_smem[16][16];  // 16 rows of src, 128 reduced cols of src in a 16 x
                                                // 16 thread block
 
-    uint srcIdx = (id_z * srcStridesNH.x);
+    uint srcIdx = (id_z * srcStridesNH.x) + (roiTensorPtrSrc[id_z].xywhROI.xy.y * srcStridesNH.y) +
+                  roiTensorPtrSrc[id_z].xywhROI.xy.x;
     float* partialMinRowPtr_smem =
         &partialMin_smem[hipThreadIdx_y][0];  // float pointer to beginning of each row in LDS
     partialMinRowPtr_smem[hipThreadIdx_x] =
         srcPtr[srcIdx];  // initialization of LDS to start value using all 16 x 16 threads
 
     if ((id_y >= roiTensorPtrSrc[id_z].xywhROI.roiHeight) ||
-        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth))
+        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth)) {
+        // A block wholly outside the ROI still fills its slot, with the ROI's first pixel.
+        if ((hipThreadIdx_x == 0) && (hipThreadIdx_y == 0)) {
+            minArr[(hipBlockIdx_z * hipGridDim_y + hipBlockIdx_y) * hipGridDim_x + hipBlockIdx_x] =
+                partialMinRowPtr_smem[0];
+        }
         return;
+    }
 
-    srcIdx += ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNH.y) +
-              (id_x + roiTensorPtrSrc[id_z].xywhROI.xy.x);
+    srcIdx = (id_z * srcStridesNH.x) +
+             ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNH.y) +
+             (id_x + roiTensorPtrSrc[id_z].xywhROI.xy.x);
 
-    if (id_x + 8 > roiTensorPtrSrc[id_z].xywhROI.roiWidth)
-        srcIdx -= (id_x + 8 - roiTensorPtrSrc[id_z].xywhROI.roiWidth);
-
+    int roiWidth = roiTensorPtrSrc[id_z].xywhROI.roiWidth;
     d_float8 src_f8;
-    rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);  // load 8 pixels to local memory
+    if ((id_x + 8 <= roiWidth) || (roiWidth >= 8)) {
+        if (id_x + 8 > roiWidth)
+            srcIdx -= (id_x + 8 - roiWidth);  // step back, stays inside the ROI row
+        rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
+    } else {
+        // ROI narrower than 8 pixels: load each, repeat the first in the unused lanes
+        for (int i = 0; i < 8; i++) src_f8.f1[i] = (float)srcPtr[srcIdx + ((i < roiWidth) ? i : 0)];
+    }
     rpp_hip_math_min8(&src_f8, &partialMinRowPtr_smem[hipThreadIdx_x]);
     __syncthreads();  // syncthreads after min compute
 
@@ -395,7 +462,7 @@ RppStatus hip_exec_tensor_min(T* srcPtr, RpptDescPtr srcDescPtr, U* minArr,
     getImageBitDepthMinMax(srcPtr, &bitDepthMinMax_f2);
     float maximum = bitDepthMinMax_f2.y;
 
-    if ((srcDescPtr->c == 1) && (srcDescPtr->layout == RpptLayout::NCHW)) {
+    if (srcDescPtr->c == 1) {
         Rpp32u partialMinArrLength = gridDim_x * gridDim_y * gridDim_z;
         float* partialMinArr;
         partialMinArr = handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem;
