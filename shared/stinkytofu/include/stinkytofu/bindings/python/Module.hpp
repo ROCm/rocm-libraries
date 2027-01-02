@@ -75,6 +75,14 @@
  * On by default. Turn it off, so every instruction is given its whole word,
  * from TensileLite through `StinkyTofuModuleOptions` or `StinkyTofuParameters`,
  * or with stinkytofu-opt `--no-vgpr-msb-unused-slots-dont-care`.
+ * @note GirFrameMode: what the region passes do with the module's GIR frame
+ * contract (GirFrameMode below): 0 Off, 1 Lower, 2 Own. The producer picks it
+ * per kernel.
+ * @note EnableGirFramePipeline: the former spelling of GirFrameMode 2 (Own),
+ * still read for a producer that sets no GirFrameMode.
+ * @note GirFrameDumpPath: when set and GirFrameMode is not Off, append the
+ * backend half of the GIR frame differential to this file (see
+ * GirFrameDumpPass.hpp).
  */
 #define MODULE_OPTIONS_LIST(X)                    \
     X(DebugLevel, int)                            \
@@ -109,8 +117,10 @@
     X(DisableWaitCntRemoval, bool)                \
     X(DisableTensorcntInsertion, bool)            \
     X(EnableLoopCarriedTokenDeps, bool)           \
+    X(GirFrameMode, int)                          \
     X(EnableGirFramePipeline, bool)               \
     X(EnableGirFrameWaitCntInsertion, bool)       \
+    X(GirFrameDumpPath, std::string)              \
     X(EnableESM2, bool)                           \
     X(EnableESM2TrackValuVsrc, bool)              \
     X(VgprMsbMode, int)                           \
@@ -196,6 +206,17 @@ inline std::optional<int> parseDsCatchUpModeToken(std::string_view token) {
     return std::nullopt;
 }
 
+/// What the region passes do with the module's GIR frame contract.
+enum class GirFrameMode : int {
+    /// No contract is imported.
+    Off = 0,
+    /// The contract is imported and lowered to memory tokens, then removed before any pass that
+    /// would read it, so the kernel is optimized as one written with those tokens.
+    Lower = 1,
+    /// GIR owns LDS ordering: its hazards order the DAG, and it places the fences and waits.
+    Own = 2,
+};
+
 /**
  * @brief Assembly IR Module container
  *
@@ -250,6 +271,11 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
         /// that is unset (0) counts as 1. The result is 0 when the wave group is
         /// unset; it is passed through as 0, not defaulted to 1 (see Backend.cpp).
         uint32_t numWaves() const;
+
+        /// The `GirFrameMode` option as its enum. Any other value is a fatal error: read as
+        /// Off, a UseLoopModel kernel would lose the fences its producer left to GIR.
+        /// `EnableGirFramePipeline` alone means Own, and next to Lower it is a fatal error.
+        stinkytofu::GirFrameMode girFrameMode() const;
     };
 
     /**

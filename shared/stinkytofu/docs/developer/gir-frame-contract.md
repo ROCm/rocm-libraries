@@ -57,6 +57,10 @@ The module-scoped portion contains:
 - `generations`: ring size and entry phase for each generation
 - `incomings`: phase assignment or relative advance on a CFG edge
 - `requires_`: phase constraints that make CFG edges feasible or infeasible
+- `cfgEdges`: optional; when present, every CFG edge between two anchors, so
+  that an undeclared physical transition is fatal
+- `texts`: optional; the phase of each generation along the written order of the
+  code, which only the lowering to memory tokens reads
 
 The instruction-scoped portion contains:
 
@@ -95,19 +99,17 @@ it. Both routes produce the same `GirFrameContract` consumed by the analysis.
 `StinkyModifiers.hpp:1116`
 
 ```cpp
-enum class GirActionKind : uint8_t { Other, Read, Copy, Fence, Wmma, WaitCnt };
+enum class GirActionKind : uint8_t { Other, Ds, Tensor, Wmma, Fence, Anchor };
 ```
 
 | Value | Meaning |
 | --- | --- |
 | `Other` | Carries no GIR role |
-| `Read` | Shared to register (`ds_read`) |
-| `Copy` | Global to shared (`tensor_load_to_lds`, `ds_write`) |
-| `Fence` | Orders other actions; owns barrier pieces |
+| `Ds` | An LDS read or write by a DS instruction |
+| `Tensor` | Global to shared (`tensor_load_to_lds`) |
 | `Wmma` | Matrix multiply consuming read results |
-| `WaitCnt` | An already-existing wait represented as an action |
-
-`isGirFence(inst)` (`StinkyAsmIR.hpp:860`) tests `kind == Fence`.
+| `Fence` | A workgroup barrier the producer placed. Its accesses name the buffers it guards; it touches none of them, so no hazard starts or ends at it |
+| `Anchor` | A scheduling fence that emits nothing. It keeps an empty GIR block a block of the frame, orders no wave and covers no hazard |
 
 ### `GirActionData`
 
@@ -157,9 +159,8 @@ The reader applies these rules:
 - If `abs >= 0`, the access is absolute and `gen`/`gdelta` do not select its
   phase.
 - If `abs < 0`, `gen` must name a declared generation.
-- A `read` action contributes accesses only on a DS-read instruction.
-- A `copy` action contributes accesses only on `tensor_load_to_lds` or a
-  DS-write instruction.
+- The accesses of a `fence` action name the buffers it guards and contribute no
+  access.
 
 Do not leave gaps such as `access0_`, `access2_`: `access2_` will not be read.
 Kind names are exact lowercase strings; an unknown name becomes `other`.
@@ -193,8 +194,12 @@ module.setGirFrameContract(
 ```
 
 The structured module contract normally supplies `loaded`, `generations`,
-`incomings`, and `requires_`. Instruction modifiers supply the action and access
-facts that `GirFrameAnalysis` assembles into `actions` and `accesses`.
+`incomings`, `requires_`, `cfgEdges` and `texts`. Instruction modifiers supply the action
+and access facts that `GirFrameAnalysis` assembles into `actions` and `accesses`.
+
+Handing a contract over from Python (`setGirFrameContract`, through
+`declareGirFrameContract`) declares it even when it has no record at all: a
+region whose accesses are all absolute needs no generation and no `incoming`.
 
 ### Textual representation
 
@@ -216,13 +221,15 @@ The first non-comment record must be the exact marker
 `gir-frame-contract`. Empty lines and lines whose first non-space character is
 `#` are ignored. Do not use trailing comments on records.
 
-Only three record tags are accepted:
+Only five record tags are accepted:
 
 | Record | Required spelling | Meaning |
 | --- | --- | --- |
 | Generation | `gen ID ring=R entry=E` | Declare generation `ID`, its rotation period, and its phase on a non-backedge entry into the mapped loop. |
 | Edge assignment | `incoming dst=DST src=SRC gen=G value=V [relative=1]` | On edge `SRC -> DST`, assign phase `V`, or add `V` modulo the ring when relative. |
 | Edge guard | `requires dst=DST src=SRC gen=G values=V0,V1,...` | Permit edge `SRC -> DST` only for the listed phases. |
+| CFG edge | `edge src=SRC dst=DST back=0\|1` | Anchor `DST` is entered from anchor `SRC`, across a back edge when `back=1`. |
+| Text phase | `text anchor=A gen=G phase=P` | Generation `G` has phase `P` where the written order of the code enters the block of anchor `A`. |
 
 `ring` must be positive. `incoming` values are normalized modulo the generation
 ring. Write `requires` values in canonical range `0 <= value < ring`; its parser
@@ -320,6 +327,37 @@ comma-separated list without spaces: `values=0,1`.
 If no matching `requires` exists, the edge is unconstrained. Add these records
 only for real control-flow correlation; unnecessary guards can remove valid
 paths from the frame graph.
+
+### Edge records
+
+`edge` records state every CFG edge between two anchors, walking through blocks
+that carry no anchor, as the producer knows them:
+
+```text
+edge src=10 dst=20 back=0
+edge src=20 dst=20 back=1
+```
+
+A physical edge with no `incoming` forwards the frame unchanged, so a branch the
+producer has no edge for would silently give that path wrong slots. When a
+contract carries any `edge` record, `GirFrameEdgeCheckPass` therefore makes every
+physical anchor-to-anchor transition that is not declared fatal, and names it. A
+contract without `edge` records is not checked. A declared edge with no physical
+transition is not an error.
+
+### Text records
+
+```text
+text anchor=20 gen=0 phase=1
+```
+
+Paths can enter a block with different phases, but a memory token is one number.
+The producer therefore picks one path to number the buffers along, the order the
+code is written in, and a `text` record states the phase a generation has where
+that path enters the block of `anchor`. `GirLowerToMemTokenPass` needs one for
+every generation an action of the block names, and checks that some path does
+enter the block with that phase. Nothing else reads these records, and a
+contract for GirFrameMode Own needs none.
 
 ---
 
@@ -578,7 +616,7 @@ instructions with `CHECK-NEXT`. See
 - Leaving an access-number gap.
 - Misspelling `kind`; an unknown value is read as `other`.
 - Reusing an action id with a different access list.
-- Tagging a DS read as `copy`, or a tensor/DS write as `read`.
+- Leaving `access<N>_write` out on a tensor load or a DS write.
 - Pointing `incoming src=` or `dst=` at an action id instead of the block's
   anchor id.
 - Forgetting an incoming for one predecessor of a phase-changing join.

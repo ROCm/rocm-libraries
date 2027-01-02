@@ -181,6 +181,9 @@ class STINKYTOFU_EXPORT Function {
         if (it == stringMetadata_.end()) return std::nullopt;
         return it->second;
     }
+    void eraseStringMetaData(const std::string& key) {
+        stringMetadata_.erase(key);
+    }
 
     /// A stable identity per T, standing in for a type id: the build is -fno-rtti, so typeid is
     /// unavailable and the enclosing signature names T exactly.
@@ -222,6 +225,9 @@ class STINKYTOFU_EXPORT Function {
     /// only needs to know a contract was loaded and cannot see the payload's definition.
     bool hasStructMetaData(const std::string& key) const {
         return structMetadata_.find(key) != structMetadata_.end();
+    }
+    void eraseStructMetaData(const std::string& key) {
+        structMetadata_.erase(key);
     }
 
     // Iteration over basic blocks

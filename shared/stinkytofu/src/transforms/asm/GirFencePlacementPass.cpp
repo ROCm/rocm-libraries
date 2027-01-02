@@ -6,7 +6,9 @@
 #include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <climits>
+#include <cstdint>
 #include <deque>
 #include <optional>
 #include <set>
@@ -56,8 +58,99 @@ std::string describeHazard(const GirFrameHazard& hazard) {
 
 /// Producer occurrences that have executed with no owned publication crossed since.  A physical
 /// pre-existing fence publishes everything; a virtual marker publishes only the hazard kinds it
-/// owns until the complete marker plan is materialized.
-using Live = std::set<size_t>;
+/// owns until the complete marker plan is materialized.  Stored as a bitset of hazard indices and
+/// iterated in ascending order like the `std::set<size_t>` it replaces.
+class Live {
+   public:
+    static constexpr size_t npos = ~size_t{0};
+
+    Live() = default;
+    template <class It>
+    Live(It first, It last) {
+        for (; first != last; ++first) insert(*first);
+    }
+
+    struct iterator {
+        const Live* set = nullptr;
+        size_t index = npos;
+
+        size_t operator*() const {
+            return index;
+        }
+        iterator& operator++() {
+            index = set->next(index + 1);
+            return *this;
+        }
+        bool operator==(const iterator& other) const {
+            return index == other.index;
+        }
+        bool operator!=(const iterator& other) const {
+            return index != other.index;
+        }
+    };
+
+    iterator begin() const {
+        return {this, next(0)};
+    }
+    iterator end() const {
+        return {this, npos};
+    }
+
+    void insert(size_t h) {
+        const size_t word = h / 64;
+        if (word >= words_.size()) words_.resize(word + 1, 0);
+        words_[word] |= uint64_t{1} << (h % 64);
+    }
+
+    void unite(const Live& other) {
+        if (other.words_.size() > words_.size()) words_.resize(other.words_.size(), 0);
+        for (size_t k = 0; k < other.words_.size(); ++k) words_[k] |= other.words_[k];
+    }
+
+    bool count(size_t h) const {
+        const size_t word = h / 64;
+        return word < words_.size() && ((words_[word] >> (h % 64)) & 1) != 0;
+    }
+
+    iterator erase(iterator it) {
+        words_[it.index / 64] &= ~(uint64_t{1} << (it.index % 64));
+        return {this, next(it.index + 1)};
+    }
+
+    void clear() {
+        std::fill(words_.begin(), words_.end(), 0);
+    }
+
+    bool empty() const {
+        for (uint64_t word : words_)
+            if (word != 0) return false;
+        return true;
+    }
+
+    bool operator==(const Live& other) const {
+        const size_t n = std::max(words_.size(), other.words_.size());
+        for (size_t k = 0; k < n; ++k) {
+            const uint64_t a = k < words_.size() ? words_[k] : 0;
+            const uint64_t b = k < other.words_.size() ? other.words_[k] : 0;
+            if (a != b) return false;
+        }
+        return true;
+    }
+
+   private:
+    size_t next(size_t i) const {
+        size_t k = i / 64;
+        if (k >= words_.size()) return npos;
+        uint64_t bits = words_[k] & (~uint64_t{0} << (i % 64));
+        while (bits == 0) {
+            if (++k >= words_.size()) return npos;
+            bits = words_[k];
+        }
+        return k * 64 + static_cast<size_t>(std::countr_zero(bits));
+    }
+
+    std::vector<uint64_t> words_;
+};
 
 /// `(block, frame)` is the finite quotient the frame model already repeats to, which is what
 /// bounds this fixpoint exactly as it bounds the wait flow.
@@ -307,7 +400,7 @@ std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Resul
         const size_t n = work.front();
         work.pop_front();
         Live merged;
-        for (size_t p : cfg.preds[n]) merged.insert(out[p].begin(), out[p].end());
+        for (size_t p : cfg.preds[n]) merged.unite(out[p]);
         if (merged == in[n] && !out[n].empty()) continue;
         in[n] = merged;
         Live next = transfer(cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers,
@@ -637,6 +730,44 @@ struct Reach {
     size_t from = 0;
 };
 
+/// `girFrameIssuesAcrossSpan` for one pass run. It reads the frame graph and the waits standing in
+/// the IR, and the pass changes neither before its plan is final, so an answer holds until then.
+class SpanIssues {
+   public:
+    explicit SpanIssues(const GirFrameAnalysis::Result& frames) : frames(frames) {}
+
+    int count(waitcnt::CounterKind counter, const GirFrameNode& producer, size_t producerIndex,
+              int span, const GirFrameNode& anchor, size_t anchorIndex) {
+        auto [slot, fresh] =
+            known.try_emplace(Key{producer, anchor, producerIndex, anchorIndex, span, counter}, 0);
+        if (fresh)
+            slot->second = waitcnt::girFrameIssuesAcrossSpan(
+                frames, counter, producer, producerIndex, span, anchor, anchorIndex);
+        return slot->second;
+    }
+
+   private:
+    struct Key {
+        GirFrameNode producer, anchor;
+        size_t producerIndex, anchorIndex;
+        int span;
+        waitcnt::CounterKind counter;
+        bool operator==(const Key&) const = default;
+    };
+    struct KeyHash {
+        size_t operator()(const Key& key) const {
+            size_t hash = GirFrameNodeHash{}(key.producer);
+            for (const size_t part :
+                 {GirFrameNodeHash{}(key.anchor), key.producerIndex, key.anchorIndex,
+                  static_cast<size_t>(key.span), static_cast<size_t>(key.counter)})
+                hash = hash * 1099511628211ULL ^ part;
+            return hash;
+        }
+    };
+    const GirFrameAnalysis::Result& frames;
+    std::unordered_map<Key, int, KeyHash> known;
+};
+
 /// Distance from a producer to the TOP of `anchorNode`. `girFrameDistance` answers 0 for a node
 /// and itself, which is the same-trip answer for a point AFTER the producer; the top of the
 /// producer's own node is behind it, reached only by leaving and coming back, so measure that
@@ -659,8 +790,8 @@ int spanToNodeTop(const GirFrameAnalysis::Result& frames, const GirFrameNode& pr
 
 std::optional<Reach> reachAtBlockStart(
     const GirFrameAnalysis::Result& frames, const NodesByKey& byKey, const Node& node,
-    const GirFrameHazard& hazard,
-    const std::unordered_map<const StinkyInstruction*, size_t>& index) {
+    const GirFrameHazard& hazard, const std::unordered_map<const StinkyInstruction*, size_t>& index,
+    SpanIssues& issues) {
     const Counter counter = counterOfProducer(*hazard.producer);
     if (counter == Counter::None) return std::nullopt;
 
@@ -683,8 +814,8 @@ std::optional<Reach> reachAtBlockStart(
                     ? hazard.gap
                     : spanToNodeTop(frames, producerNode, anchorNode);
             if (span < 0) continue;
-            const int count = waitcnt::girFrameIssuesAcrossSpan(
-                frames, kindOf(counter), producerNode, hazard.producerIndex, span, anchorNode, 0);
+            const int count = issues.count(kindOf(counter), producerNode, hazard.producerIndex,
+                                           span, anchorNode, 0);
             if (count > 0 && (base < 0 || count < base)) base = count;
         }
     if (base < 0) return std::nullopt;
@@ -697,8 +828,8 @@ std::optional<Reach> reachAtBlockStart(
 size_t chooseSlot(const GirFrameAnalysis::Result& frames, const NodesByKey& byKey, const Node& node,
                   const std::vector<StinkyInstruction*>& body,
                   const GirFrameHazardAnalysis::Result& hazards, const std::vector<Live>& live,
-                  const std::vector<size_t>& violating, size_t consumerSlot,
-                  const Markers& markers) {
+                  const std::vector<size_t>& violating, size_t consumerSlot, const Markers& markers,
+                  SpanIssues& issues) {
     // A pure WAR/WAW cut protects the overwrite itself. Hoisting it toward the vacating read
     // creates a barrier before the tensor load exists and can split one logical DS action into
     // physical pieces. RAW may still move earlier to hide producer latency.
@@ -728,9 +859,10 @@ size_t chooseSlot(const GirFrameAnalysis::Result& frames, const NodesByKey& byKe
     const auto reachOf = [&](size_t h) -> const std::optional<Reach>& {
         auto found = reach.find(h);
         if (found == reach.end())
-            found =
-                reach.emplace(h, reachAtBlockStart(frames, byKey, node, hazards.hazards[h], index))
-                    .first;
+            found = reach
+                        .emplace(h, reachAtBlockStart(frames, byKey, node, hazards.hazards[h],
+                                                      index, issues))
+                        .first;
         return found->second;
     };
 
@@ -846,6 +978,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
             STINKY_UNREACHABLE("GirFencePlacementPass: no workgroup barrier on this architecture");
 
         const NodesByKey byKey = collectNodes(frames);
+        SpanIssues issues(frames);
         // ONE program, decided over once.  Every phase below reads this CFG and writes only
         // `markers`; nothing touches the IR until the plan is final, so no hazard index goes
         // stale under an insertion and an undo costs a set erase instead of a block rebuild.
@@ -917,7 +1050,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                                   liveBefore(cfg.nodes[node], cfg.body[node], hazards, index,
                                              classes.expand(in[node], markers, markerCoverage),
                                              markers, markerCoverage),
-                                  violating, slot, markers);
+                                  violating, slot, markers, issues);
                 const StinkyInstruction* marker = cfg.body[node][slot];
                 bool extended = markers.insert(marker).second;
                 for (size_t h : violating) {

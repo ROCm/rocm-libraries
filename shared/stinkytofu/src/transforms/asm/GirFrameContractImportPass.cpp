@@ -12,6 +12,7 @@
 #include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/core/PassManager.hpp"
+#include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/support/ErrorHandling.hpp"
 
 namespace {
@@ -23,7 +24,8 @@ class GirFrameContractImportPass final : public Pass {
 
     explicit GirFrameContractImportPass(const StinkyAsmModule& module)
         : contract(module.getGirFrameContract()),
-          actionTagCount(module.getPluginDataI64("gir.action_tag_count", 0)) {}
+          actionTagCount(module.getPluginDataI64("gir.action_tag_count", 0)),
+          mode(module.getModuleOptions().girFrameMode() == GirFrameMode::Own ? "Own" : "Lower") {}
 
     const char* getName() const override {
         return "GIR Frame Contract Import";
@@ -34,22 +36,25 @@ class GirFrameContractImportPass final : public Pass {
     }
 
     PreservedAnalyses run(Function& function, PassContext&, AnalysisManager&) override {
-        if (!contract || !contract->loaded)
-            STINKY_UNREACHABLE(
-                "GIR frame pipeline enabled but the module carries no frame contract");
-        if (actionTagCount == 0)
-            STINKY_UNREACHABLE(
-                "GIR frame contract imported but rocisa conversion produced no action tags");
+        if (!contract || !contract->loaded) refuse("the module carries no frame contract");
+        if (actionTagCount == 0) refuse("rocisa conversion produced no GIR action tags");
         function.setStructMetaData<GirFrameContract>(kGirFrameContractKey, contract);
         return PreservedAnalyses::none();
     }
 
    private:
+    /// Neither mode can order LDS without what the producer promised.
+    [[noreturn]] void refuse(const std::string& what) const {
+        STINKY_UNREACHABLE(("GirFrameMode " + mode + ", but " + what).c_str());
+    }
+
     std::shared_ptr<const GirFrameContract> contract;
     int64_t actionTagCount = 0;
+    std::string mode;
 };
 
 char GirFrameContractImportPass::ID = 0;
+
 }  // namespace
 
 namespace stinkytofu {

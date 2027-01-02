@@ -4,6 +4,7 @@
  * ************************************************************************ */
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
@@ -57,6 +58,15 @@ WaitInsertionPlan buildGirFrameWaitPlan(
 /// emitted, without weakening either producer's required drains.
 void removeObservedDsWaitsRedundantWithPlan(Function& function, const WaitInsertionPlan& plan,
                                             const std::function<bool(const BasicBlock&)>& covers);
+
+/// How often the planner has done its expensive steps on this thread. Its answers do not depend on
+/// it: tests read it, because work done twice changes compile time and nothing else.
+struct GirPlannerWork {
+    size_t simulations = 0;  ///< Whole-function evaluations of a set of wait decisions.
+    size_t spanQueries = 0;  ///< Calls of `girFrameIssuesAcrossSpan`.
+    size_t blockScans = 0;   ///< Blocks read instruction by instruction for the span walks.
+};
+STINKYTOFU_EXPORT GirPlannerWork& girPlannerWork();
 
 /// Same-counter issues standing at or after `producerIndex` once control reaches `anchorIndex` in
 /// `anchorNode`, `span` frame-graph steps on; the producer itself counts as 1, so the wait that

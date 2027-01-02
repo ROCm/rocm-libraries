@@ -398,6 +398,48 @@ TEST_F(LegalizationUtilsTest, DSSplitsKeepNoDsSpreadOnBothHalves) {
     }
 }
 
+TEST_F(LegalizationUtilsTest, DSSplitsKeepGirActionOnBothHalves) {
+    using Legalizer = Legalized (*)(StinkyInstruction*, AsmIRBuilder&, GfxArchID);
+    struct Case {
+        GFX opcode;
+        bool isLoad;
+        int width;
+        Legalizer legalize;
+    };
+    // ds_store_b256 has no gfx1250 opcode; ds_store_b128 is the surrogate, as above.
+    const Case cases[] = {{GFX::ds_load_b192, true, 6, legalizeDSLoadB192},
+                          {GFX::ds_store_b192, false, 6, legalizeDSStoreB192},
+                          {GFX::ds_store_b128, false, 8, legalizeDSStoreB256}};
+    for (const Case& c : cases) {
+        for (bool tagged : {false, true}) {
+            SetUp();
+            StinkyInstruction* inst = createInst(c.opcode);
+            if (c.isLoad) {
+                inst->addDestReg(StinkyRegister("v", 0, c.width));
+                inst->addSrcReg(StinkyRegister("v", 40, 1));
+            } else {
+                inst->addSrcReg(StinkyRegister("v", 40, 1));
+                inst->addSrcReg(StinkyRegister("v", 0, c.width));
+            }
+            const GirActionData action(/*actionId=*/7, /*anchorAction=*/3, GirActionKind::Other,
+                                       {GirAccessData{}});
+            if (tagged) inst->addModifier<GirActionData>(action);
+
+            AsmIRBuilder builder(*bb, arch);
+            auto result = c.legalize(inst, builder, arch);
+            for (StinkyInstruction* half : {result.first, result.last}) {
+                ASSERT_NE(half, nullptr);
+                const auto* kept = half->getModifier<GirActionData>();
+                ASSERT_EQ(kept != nullptr, tagged);
+                if (!tagged) continue;
+                EXPECT_EQ(kept->actionId, action.actionId);
+                EXPECT_EQ(kept->anchorAction, action.anchorAction);
+                EXPECT_EQ(kept->accesses.size(), action.accesses.size());
+            }
+        }
+    }
+}
+
 TEST_F(LegalizationUtilsTest, VNopAndBarrierKeepNoDsSpread) {
     StinkyInstruction* nop = createInst(GFX::v_nop);
     nop->addSrcReg(StinkyRegister(3));

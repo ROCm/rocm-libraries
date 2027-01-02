@@ -14,6 +14,9 @@ rotation and control-flow facts while instruction modifiers supply the accesses.
 | Component | File |
 | --- | --- |
 | `GirFrameContractImportPass` | `src/transforms/asm/GirFrameContractImportPass.cpp` |
+| `GirLowerToMemTokenPass` | `src/transforms/asm/GirLowerToMemTokenPass.cpp` |
+| `GirFrameEdgeCheckPass` | `src/transforms/asm/GirFrameEdgeCheckPass.cpp` |
+| `GirFrameDumpPass`, `GirFrameCoverageDumpPass` | `src/transforms/asm/GirFrameDumpPass.cpp` |
 | `GirFrameAnalysis` | `src/analysis/asm/GirFrameAnalysis.cpp` |
 | `GirFrameHazardAnalysis` | same file, `GirFrameHazardAnalysis::run` |
 | Split-fence window constraints | same file, `buildGirFenceWindowConstraints` |
@@ -33,7 +36,11 @@ STINKYTOFU_EXPORT std::unique_ptr<Pass> createGirFencePlacementPass();
 
 ```mermaid
 flowchart TD
-  imp["GirFrameContractImportPass"] --> region["addGfx1250RegionPasses (peepholes, wait removal, ...)"]
+  imp["GirFrameContractImportPass"] --> dump["GirFrameDumpPass (with GirFrameDumpPath)"]
+  dump --> edge["GirFrameEdgeCheckPass"]
+  edge -->|Lower| cover["GirFrameCoverageDumpPass (with GirFrameDumpPath)"]
+  cover --> lower["GirLowerToMemTokenPass, then the same passes as Off"]
+  edge -->|Own| region["addGfx1250RegionPasses (peepholes, wait removal, ...)"]
   region --> fence["GirFencePlacementPass"]
   fence --> dep["StinkyBuildImplicitDependencyPass (barrier memory tokens)"]
   dep --> sched["StinkyDAGSchedulerPass + StinkyMergeBarrierPass"]
@@ -42,10 +49,58 @@ flowchart TD
 ```
 
 `GirFrameContractImportPass` runs before ST region scheduling and only moves
-data: it copies the module's contract onto each function as struct metadata, and
-fails loudly if the pipeline is enabled with no contract or with no instruction
-carrying an action tag. See
+data: it copies the module's contract onto each function as struct metadata.
+It fails loudly when the module carries no contract or no instruction carries an
+action tag. See
 [How the contract reaches a function](gir-frame-contract.md#how-the-contract-reaches-a-function).
+
+`GirFrameEdgeCheckPass` runs right after the import and the dump. When the
+contract carries `edge` records, a physical anchor-to-anchor transition that is
+not one of them is fatal: a branch GIR has no edge for would otherwise leave the
+frame unchanged on that path. It runs after the dump so the dump is still
+written.
+
+`GirFrameCoverageDumpPass` runs under Lower only, after the edge check, when
+`GirFrameDumpPath` is set. It appends to the function's dump section what the
+GIR passes would synchronize next to what the code already does:
+
+- a `coverage` record for every cross-agent hazard, from
+  `buildGirPlanFenceCoverage` over the barriers the code holds: the barrier that
+  covers it on each path (`fences`, as `label:index`) and whether a path reaches
+  the consumer with none (`unfenced=1`);
+- a `raw-fence` record for every RAW publication point
+  `computeGirRawPlacementPlan` names (`tensor=1` when it would wait on the tensor
+  counter).
+
+```text
+coverage kind=RAW prod=10 cons=11 gap=1 storage=0 paths=1 unfenced=0 fences=loop:0
+raw-fence at=loop:2 tensor=1 action=11
+```
+
+It only reads the analyses and records no `GirFenceCoverage`, so it changes no
+code. An uncovered cross-agent hazard means the frame and the kernel's own
+barriers disagree.
+
+`GirLowerToMemTokenPass` turns the contract into memory tokens and removes it.
+A token names an LDS buffer by its index, shared by every operand, along the
+order the code is written in. The contract's `text` records give the phase each
+generation has on that path at the start of a block, so every access of an
+action gets
+
+```text
+token = (text[anchor][gen] + gdelta) mod ring      (or its absolute phase)
+```
+
+and an instruction carries the tokens of all its accesses. A workgroup barrier
+is a `fence` action, whose accesses name the buffers it guards, and gets its
+tokens the same way. The pass aborts rather than guess:
+
+- the producer put tokens on an instruction and they are not the ones derived
+  here, or nothing in the contract explains them;
+- a workgroup barrier is not a `fence` action;
+- a generation has no text phase in the block, or no path of `GirFrameAnalysis`
+  enters the block with that phase;
+- the ring has three or more buffers, which no token can order.
 
 Fence placement runs before wait insertion. `StinkyWaitCntInsertionPass` then
 emits register def-use waits and, with `girFrameWaits`, adds the GIR waits last
@@ -64,20 +119,37 @@ scheduler also consumes the hazard analysis; see
 
 ### Enabling
 
+The `GirFrameMode` module option (`ModuleOptions::girFrameMode()`) selects one
+of three modes:
+
+- **Off** (0): no contract is imported.
+- **Lower** (1): the contract is imported, dumped and its edges checked, its
+  coverage dumped, then `GirLowerToMemTokenPass` derives the memory tokens from
+  it and removes it. A contract on the function changes scheduler region cuts,
+  DAG edges, barrier pairing and waits by its presence alone, so nothing after
+  that pass may see it. The kernel is then ordered by its tokens and comes out
+  exactly as one the producer wrote with tokens.
+- **Own** (2): GIR owns LDS ordering, as below.
+
+`EnableGirFramePipeline`, the option Own replaces, still means Own when it is
+set, and next to Lower it is an error. TensileLite sets it for UseLoopModel
+kernels and for the legacy 3-LDS TDM kernels its `GirContract.py` orders.
+
 `Gfx1250Backend.cpp` runs fence placement and GIR wait insertion only when all
-three `ModuleOptions` hold:
+three hold:
 
 ```cpp
 moduleOptions.EnableWaitCntInsertion &&
-moduleOptions.EnableGirFramePipeline &&
+moduleOptions.girFrameMode() == GirFrameMode::Own &&
 moduleOptions.EnableGirFrameWaitCntInsertion
 ```
 
-`GirFrameContractImportPass` itself is gated only by
-`EnableGirFramePipeline`. `StinkyWaitCntInsertionPass` is gated by
-`EnableWaitCntInsertion` and runs whether or not GIR is enabled. A module with
-the GIR frame pipeline off therefore still gets generic register waits, but no
-GIR fence or storage wait.
+The other Own-only effects are the scheduler's `dagFeatures.girFramePipeline`,
+keeping dscnt pruning off, and the tensor-counter stop rule of
+`InsertClusterBarrierPass`. `StinkyWaitCntInsertionPass` is gated by
+`EnableWaitCntInsertion` and runs whatever the mode. A module that GIR does not
+own therefore still gets generic register waits, but no GIR fence or storage
+wait.
 
 Independently of the options, both passes return `PreservedAnalyses::all()`
 immediately when `GirFrameAnalysis` or `GirFrameHazardAnalysis` is empty — no
@@ -595,14 +667,33 @@ For a split all-wave barrier, the anchor is its signal. A same-trip cross-agent
 WAR therefore emits its `s_wait_dscnt` before the signal, not between signal and
 wait and not after the barrier.
 
-### Feasible trip domains
+### Infeasible branch paths
 
-Before accepting a hazard or walking its span, the counter flow propagates
-possible trip counts through recognized prefetch-control branches. It evaluates
-literal scalar compares leading to labels containing `skipPGR`, `toPGR`,
-`LoopEndL` or `NoGlobalLoadLoop`. An impossible short-prefetch path therefore
-cannot lower the steady-loop FIFO rank. Unknown compares remain conservative:
-their whole input domain is retained.
+A PrefetchGlobalRead=2 prologue skips its second fill when the loop counter is
+1, then tests the same unchanged counter again to send that path to the
+one-trip exit. In the static CFG the skipping path still reaches the loop with
+only the first fill in flight, so the loop's reads would wait for the newest
+fill on every trip.
+
+Each path of the span walk therefore carries the `ScalarBranchFacts` its own
+instructions prove from the producer on (eq/ne `s_cmp_*_u32` against a literal;
+a write of the register clears them) and does not take an `s_cbranch_scc0/1`
+edge they contradict. `WaitDataflow` applies the same rule to its queues, and
+both read the edge through `edgeScc`. Other compares and branches prove nothing.
+
+The hazard analysis keeps only the nearest distance of a producer-consumer pair,
+and in that prologue it is the skipping path's: the path that runs crosses one
+GIR block more, the second fill's. When the facts rule out every path that
+reaches the anchor at the hazard's distance, which a walk without the facts
+confirms by reaching it, `walkSpan` looks up to `kMaxFeasibleDetour` GIR blocks
+further for the nearest distance at which a path that can run reaches it. If
+none does, it answers without the facts, which is never weaker. A walk that
+misses the anchor even without the facts disagrees with the hazard analysis and
+is reported as such. A ruled-out path is not an unaccounted one: it ends where
+the program would.
+
+Fence placement counts the issues across a span with the same walk
+(`girFrameIssuesAcrossSpan`), so the facts apply to the waits it plans as well.
 
 ### The span walk
 
@@ -621,9 +712,9 @@ Three properties are deliberate:
 - **`perPred` takes the minimum over all paths through each predecessor**, not
   merely the predecessor of one globally cheapest path.
 - **`count = -1` is not the same as "unaccounted".** See below.
-- **The anchor must match at the hazard's exact span.** Seeing the same static
-  barrier on an earlier frame step does not let a RAW bind to an unrelated
-  publication point.
+- **The anchor must match at the hazard's exact span**, or at the nearest one a
+  path that can run reaches (see above). Seeing the same static barrier on an
+  earlier frame step does not let a RAW bind to an unrelated publication point.
 - **Existing waits retire entries.** `observedWaitDrains` decodes the opcode and
   literal operand (using modifiers only as a fallback), so waits inserted by the
   generic pass participate in the same simulation.

@@ -398,6 +398,8 @@ std::string_view unknownKey(const Record& record) {
         {"gen", {"ring", "entry"}},
         {"incoming", {"dst", "src", "gen", "value", "relative"}},
         {"requires", {"dst", "src", "gen", "values"}},
+        {"edge", {"src", "dst", "back"}},
+        {"text", {"anchor", "gen", "phase"}},
     };
     const auto tag = allowed.find(record.tag);
     if (tag == allowed.end()) return {};  // an unknown TAG is reported by the dispatch
@@ -491,6 +493,21 @@ std::shared_ptr<const GirFrameContract> parseGirFrameContract(std::string_view t
                 rest = rest.substr(comma + 1);
             }
             contract->requires_.push_back(need);
+        } else if (record.tag == "edge") {
+            GirFrameEdgeSpec edge;
+            int back = -1;
+            if (!readAction(record, "src", edge.sourceAction) ||
+                !readAction(record, "dst", edge.destinationAction) ||
+                !readField(record, "back", back) || (back != 0 && back != 1))
+                return fail("edge needs src=, dst= and back=0 or back=1");
+            edge.back = back == 1;
+            contract->cfgEdges.push_back(edge);
+        } else if (record.tag == "text") {
+            GirFrameTextSpec text;
+            if (!readAction(record, "anchor", text.anchorAction) ||
+                !readField(record, "gen", text.genId) || !readField(record, "phase", text.phase))
+                return fail("text needs anchor=, gen= and phase=");
+            contract->texts.push_back(text);
         } else {
             return fail("unknown record '" + std::string(record.tag) + "'");
         }
@@ -499,6 +516,57 @@ std::shared_ptr<const GirFrameContract> parseGirFrameContract(std::string_view t
     if (!marked) return fail("missing the marker line");
     contract->loaded = true;
     return contract;
+}
+
+std::shared_ptr<const GirFrameContract> declareGirFrameContract(GirFrameContract contract) {
+    contract.loaded = true;
+    return std::make_shared<const GirFrameContract>(std::move(contract));
+}
+
+std::unordered_map<const BasicBlock*, GirBlockActions> girBlockActions(Function& function) {
+    std::unordered_map<const BasicBlock*, GirBlockActions> perBlock;
+    for (BasicBlock& block : function) {
+        GirBlockActions& realized = perBlock[&block];
+        for (IRBase& node : block) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&node);
+            const auto* action = inst ? inst->getModifier<GirActionData>() : nullptr;
+            if (!action) continue;
+            if (!realized.realizes(action->actionId)) realized.actions.push_back(action->actionId);
+            realized.anchors.insert(action->anchorAction);
+        }
+    }
+    return perBlock;
+}
+
+std::set<GirAnchorTransition> girAnchorTransitions(Function& function,
+                                                   const GirFrameAnalysis::Result& frames) {
+    const auto realized = girBlockActions(function);
+    std::set<GirAnchorTransition> transitions;
+    for (BasicBlock& block : function) {
+        const auto owner = frames.girBlockOf.find(&block);
+        if (owner == frames.girBlockOf.end()) continue;
+        std::vector<std::pair<BasicBlock*, bool>> work;
+        for (BasicBlock* successor : block.getSuccessors())
+            work.emplace_back(successor, frames.isBackEdge(&block, successor));
+        std::set<std::pair<const BasicBlock*, bool>> seen;
+        while (!work.empty()) {
+            const auto [here, crossed] = work.back();
+            work.pop_back();
+            if (!seen.insert({here, crossed}).second) continue;
+            const auto target = frames.girBlockOf.find(here);
+            if (target == frames.girBlockOf.end()) {
+                for (BasicBlock* successor : here->getSuccessors())
+                    work.emplace_back(successor, crossed || frames.isBackEdge(here, successor));
+                continue;
+            }
+            const auto entered = realized.find(here);
+            const bool restarts =
+                entered != realized.end() && entered->second.realizes(target->second);
+            if (target->second != owner->second || crossed || restarts)
+                transitions.insert({owner->second, target->second, crossed});
+        }
+    }
+    return transitions;
 }
 
 int GirFrame::phaseOf(int genId) const {
@@ -659,6 +727,12 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         need.destinationAction = girInternalActionId(need.destinationAction);
         need.sourceAction = girInternalActionId(need.sourceAction);
     }
+    for (GirFrameEdgeSpec& edge : result.contract.cfgEdges) {
+        edge.sourceAction = girInternalActionId(edge.sourceAction);
+        edge.destinationAction = girInternalActionId(edge.destinationAction);
+    }
+    for (GirFrameTextSpec& text : result.contract.texts)
+        text.anchorAction = girInternalActionId(text.anchorAction);
 
     std::unordered_map<StinkyInstruction*, size_t> instructionIndex;
     std::unordered_map<BasicBlock*, uint64_t> blockAnchorOrder;
@@ -681,7 +755,8 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
                 // carrying the same id, so only the first occurrence contributes its accesses.
                 auto [spec, fresh] = result.contract.actions.try_emplace(
                     actionId, GirActionSpec{actionId, anchorAction, action->kind, {}});
-                if (fresh) {
+                // A fence names what it guards and touches none of it, so it adds no access.
+                if (fresh && action->kind != GirActionKind::Fence) {
                     for (const GirAccessData& touch : action->accesses) {
                         if (touch.ring < 1)
                             STINKY_UNREACHABLE("GirFrameAnalysis: access ring must be positive");
