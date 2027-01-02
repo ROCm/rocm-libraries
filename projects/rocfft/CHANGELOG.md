@@ -47,6 +47,12 @@ Documentation for rocFFT is available at
   `rocfft_status_invalid_arg_value`.
 * Fixed `rocfft_setup` failing when a kernel cache file is corrupt or not a database.  The bad file is now skipped
   and the next cache location is used; the skip is logged when RTC logging is enabled in `ROCFFT_LAYER`.
+* Fixed missing null pointer checks across public C API functions (`rocfft_plan_description_create`,
+  `rocfft_execution_info_create`, `rocfft_field_create`, `rocfft_plan_description_set_scale_factor`,
+  `rocfft_plan_description_set_data_layout`, `rocfft_plan_description_set_comm`,
+  `rocfft_plan_get_print`, `rocfft_plan_create` with null `lengths`, and `rocfft_execute` with null
+  buffer arrays or null buffer pointers). They now return `rocfft_status_invalid_arg_value` instead
+  of crashing or faulting on the GPU.
 
 ### Known issues
 
