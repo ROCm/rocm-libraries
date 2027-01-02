@@ -255,6 +255,9 @@ inline void GetVariantFromKernelId(const std::string& kernel_id,
 inline void DefaultConfigSpatialSingle(const miopen::batchnorm::ProblemDescription& problem,
                                        std::vector<std::string>& valid_kernels)
 {
+    // Variant 1 is supported by every layout and problem
+    valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
+
     int n, c, h, w;
     std::tie(n, c, h, w) = tien<4>(problem.GetXDesc().GetLengths());
 
@@ -283,16 +286,14 @@ inline void DefaultConfigSpatialSingle(const miopen::batchnorm::ProblemDescripti
         {
             if((in_cstride < 200) && (in_cstride > 60) && bfpmixparm)
             {
-                valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
                 return;
             }
 
             // N*H*W < 32M and H*W > 1024
             // use batchnorm variant#1 implementation which parallelize
             // work groups over channels and loop through NHW.
-            if((in_nhw < (32 * 1024 * 1024) && in_cstride > 1024))
+            if(in_nhw < (32 * 1024 * 1024) && in_cstride > 1024)
             {
-                valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
                 return;
             }
             // N*H*W < 32M and H*W > 512
@@ -300,15 +301,9 @@ inline void DefaultConfigSpatialSingle(const miopen::batchnorm::ProblemDescripti
             // parallelize work groups over channels and loop through N.
             else if(in_nhw < (32 * 1024 * 1024) && in_cstride > 512)
             {
-                if(n >= 32)
-                {
-                    valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
-                    return;
-                }
-                else
+                if(n < 32)
                 {
                     valid_kernels.push_back(GetKernelIdFromVariant(3, 1));
-                    valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
                     return;
                 }
             }
@@ -319,13 +314,11 @@ inline void DefaultConfigSpatialSingle(const miopen::batchnorm::ProblemDescripti
                 if((n > 64) && (in_cstride > 160))
                 {
                     valid_kernels.push_back(GetKernelIdFromVariant(3, 1));
-                    valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
                     return;
                 }
                 else
                 {
                     valid_kernels.push_back(GetKernelIdFromVariant(0, 1));
-                    valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
                     return;
                 }
             }
@@ -336,7 +329,6 @@ inline void DefaultConfigSpatialSingle(const miopen::batchnorm::ProblemDescripti
             if(in_cstride > 512 && in_cstride <= 1024 && n < 32)
             {
                 valid_kernels.push_back(GetKernelIdFromVariant(3, 1));
-                valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
                 return;
             }
 
@@ -344,7 +336,6 @@ inline void DefaultConfigSpatialSingle(const miopen::batchnorm::ProblemDescripti
             ((n >= 256) && (in_cstride > 60) && (bfpmixparm || bbfpmixparam)) ||
             ((in_cstride > 512) && (bfpmixparm || bbfpmixparam)))
             {
-                valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
                 if(in_cstride <= 512)
                 {
                     valid_kernels.push_back(GetKernelIdFromVariant(0, 1));
@@ -354,16 +345,10 @@ inline void DefaultConfigSpatialSingle(const miopen::batchnorm::ProblemDescripti
             else if(in_cstride <= 512)
             {
                 valid_kernels.push_back(GetKernelIdFromVariant(0, 1));
-                valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
                 return;
             }
             // clang-format on
         }
-        valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
-    }
-    else
-    {
-        valid_kernels.push_back(GetKernelIdFromVariant(1, 1));
     }
 }
 
@@ -379,6 +364,11 @@ inline bool IsSpatialMultipleApplicable(const miopen::batchnorm::ProblemDescript
     int n, c, h, w;
     std::tie(n, c, h, w)    = tien<4>(problem.GetXDesc().GetLengths());
     unsigned int in_cstride = h * w;
+
+    if(nelements == 0 || n % nelements != 0 || (n / nelements) % zlocalsize != 0)
+    {
+        return false;
+    }
 
     if(problem.IsLayoutNHWC())
     {
@@ -565,11 +555,8 @@ inline void GetHeuristicsConfigTuningNHWC(const miopen::batchnorm::ProblemDescri
 // The first instance added is based on heuristics and is the default one if spatial
 // multiple is the default method.
 // Additional instances are added:
-//  - for NCHW all supported vector sizes smaller than the default one
-//    (the default is the largest applicable)
-//  - for NHWC an hybrid approach is used, xlocalsize and vectorsize are set using heuristics,
-//    while ylocalsize, zlocalsize and nelements are added to the tuning with some
-//    additional restrictions based on heuristics to keep the number of instances low
+//  - the combinations of vectorsize, xlocalsize, ylocalsize, zlocalsize and
+//    nelements that are valid for the implementation and pass a few heuristic filters
 inline void DefaultConfigSpatialMultiple(const miopen::batchnorm::ProblemDescription& problem,
                                          unsigned int stash_values,
                                          std::vector<std::string>& valid_kernels)
@@ -584,156 +571,108 @@ inline void DefaultConfigSpatialMultiple(const miopen::batchnorm::ProblemDescrip
     size_t zlocalsize_default = 1;
     size_t nelements_default  = n;
 
-    // Tuning instances: add the full parameter space
-    if(problem.IsLayoutNHWC())
+    const bool is_layout_nhwc = problem.IsLayoutNHWC();
+
+    // First add the default instance, which should work well for a large range of problems
+    // with the largest applicable vector size
+    for(size_t vs = vectorsize_default; vs > 0; vs >>= 1)
     {
-        // First add the default instance, which should work well for a large range of problems
+        GetSpatialMultipleConfig(problem, vs, xlocalsize_default, ylocalsize_default);
+        if(IsSpatialMultipleApplicable(problem,
+                                       vs,
+                                       stash_values,
+                                       ylocalsize_default,
+                                       zlocalsize_default,
+                                       nelements_default))
         {
-            GetSpatialMultipleConfig(
-                problem, vectorsize_default, xlocalsize_default, ylocalsize_default);
-            if(IsSpatialMultipleApplicable(problem,
-                                           vectorsize_default,
-                                           stash_values,
-                                           ylocalsize_default,
-                                           zlocalsize_default,
-                                           nelements_default))
-            {
-                valid_kernels.push_back(GetKernelIdFromVariant(2,
-                                                               vectorsize_default,
-                                                               xlocalsize_default,
-                                                               ylocalsize_default,
-                                                               zlocalsize_default,
-                                                               nelements_default));
-            }
-            else
-            {
-                if(vectorsize_default > 1)
-                {
-                    vectorsize_default = 1;
-                    GetSpatialMultipleConfig(
-                        problem, vectorsize_default, xlocalsize_default, ylocalsize_default);
+            vectorsize_default = vs;
+            valid_kernels.push_back(GetKernelIdFromVariant(2,
+                                                           vectorsize_default,
+                                                           xlocalsize_default,
+                                                           ylocalsize_default,
+                                                           zlocalsize_default,
+                                                           nelements_default));
+            break;
+        }
+    }
 
-                    if(IsSpatialMultipleApplicable(problem,
-                                                   1,
-                                                   stash_values,
-                                                   ylocalsize_default,
-                                                   zlocalsize_default,
-                                                   nelements_default))
-                    {
-                        valid_kernels.push_back(GetKernelIdFromVariant(2,
-                                                                       vectorsize_default,
-                                                                       xlocalsize_default,
-                                                                       ylocalsize_default,
-                                                                       zlocalsize_default,
-                                                                       nelements_default));
-                    }
+    // Tuning instances: add the full parameter space
+    // The vector size applies to C for NHWC and to HW for NCHW.
+    // All powers of 2 dividing it and 1.
+    const size_t vector_dim = is_layout_nhwc ? c : in_cstride;
+    std::vector<size_t> vectorsizes;
+    for(size_t vs = kMaxSupportedVectorSize; vs > 1; vs >>= 1)
+    {
+        if(vector_dim % vs == 0)
+        {
+            vectorsizes.push_back(vs);
+        }
+    }
+    vectorsizes.push_back(1);
+
+    for(const size_t& vectorsize : vectorsizes)
+    {
+        const size_t cv = c / vectorsize;
+
+        // NHWC: xlocalsize covers c / vectorsize.
+        // NCHW: one channel per workgroup.
+        std::vector<size_t> xlocalsize_vector;
+        if(is_layout_nhwc)
+        {
+            for(size_t xl = 8; xl <= 64; xl <<= 1)
+            {
+                if(cv % xl == 0)
+                {
+                    xlocalsize_vector.push_back(xl);
                 }
             }
         }
-
-        // This is a case where variant 1 will probably work better than variant 2, so
-        // we don't add other instances.
-        if(c <= 4)
+        else
         {
-            return;
+            xlocalsize_vector.push_back(1);
         }
 
-        // Add other instances to be added to tuning
-        // xlocalsize and vectorsize are set using heuristics
-        size_t vectorsize = 1;
-        size_t xlocalsize = 64;
+        // For NHWC, the workgroup size is limited by the shared memory, which is fixed, so with
+        // vectorization the maximum is 1024 / vectorsize
+        const size_t max_localsize = is_layout_nhwc ? 1024 / vectorsize : 1024;
+
+        // NHWC: ylocalsize up to 64.
+        // NCHW: up to the default one, which is not larger than the HW dimension.
+        size_t ylocalsize_max = 64;
+        if(!is_layout_nhwc)
         {
-            size_t reference_dimension = problem.IsLayoutNHWC() ? c : in_cstride;
-            if(problem.IsLayoutNHWC())
-            {
-                GetHeuristicsConfigTuningNHWC(problem, vectorsize, xlocalsize);
-            }
-            while(reference_dimension % vectorsize != 0)
-            {
-                vectorsize >>= 1;
-            }
-            if(vectorsize == 1)
-            {
-                xlocalsize =
-                    std::min(size_t{1 << int(std::ceil(std::log2(c / vectorsize)))}, size_t{64});
-            }
+            size_t xlclsize_temp = 0;
+            GetSpatialMultipleConfig(problem, vectorsize, xlclsize_temp, ylocalsize_max);
         }
 
-        // Given xlocalsize and vectorsize, add instances with different
-        // ylocalsize, zlocalsize, nelements
-
-        // We consider max_localsize = 1024 for vector size 1,2,4 and 512 for vectorsize 8.
-        // Additionally, max_localsize = 1024 / vectorsize is added when vectorization is used.
-        std::vector<size_t> max_localsize_vector = {1024 / (1 << (vectorsize / 8))};
-        if(vectorsize > 1)
+        for(const size_t& xlocalsize : xlocalsize_vector)
         {
-            max_localsize_vector.push_back(1024 / vectorsize);
-        }
-        // Default case is zlocalsize 1, but with batch sizes >= 10, zlocalsize 2
-        // can be beneficial
-        std::vector<size_t> zlocalsize_vector = {1};
-        if(n >= 10)
-        {
-            zlocalsize_vector.push_back(2);
-        }
-        for(const size_t& max_localsize : max_localsize_vector)
-        {
-            for(const size_t& zlocalsize : zlocalsize_vector)
+            // zlocalsize is a power of 2 dividing n until it reaches the batch size
+            for(size_t zlocalsize = 1; zlocalsize <= static_cast<size_t>(n) && n % zlocalsize == 0;
+                zlocalsize <<= 1)
             {
-                // restrictions on ylocalsize are based on heuristics to decrease the amount
-                // of instances removing the least used cases
-                size_t ylocalsize = max_localsize / xlocalsize / zlocalsize;
-                if(problem.GetDirection() == miopen::batchnorm::Direction::ForwardTraining)
+                // Full batch is processed by a single block of z threads
+                const size_t nelements = n / zlocalsize;
+
+                for(size_t ylocalsize = is_layout_nhwc ? 8 : 64; ylocalsize <= ylocalsize_max;
+                    ylocalsize <<= 1)
                 {
-                    if(ylocalsize < 8 || ylocalsize > 32)
+                    if(xlocalsize * ylocalsize * zlocalsize > max_localsize)
                     {
-                        continue;
+                        break;
                     }
-                }
-                else
-                {
-                    if(in_cstride > 16384)
+
+                    // NHWC: restriction based on the number of CUs
+                    if(is_layout_nhwc)
                     {
-                        if(ylocalsize < 8 || ylocalsize > 32)
+                        const size_t xgridsize = xlocalsize * ((cv + xlocalsize - 1) / xlocalsize);
+                        const size_t ygridsize =
+                            ylocalsize * ((in_cstride + ylocalsize - 1) / ylocalsize);
+                        const size_t nWG = (xgridsize / xlocalsize) * (ygridsize / ylocalsize);
+                        if(in_cstride > 64 && nWG < problem.GetMinWorkgroups())
                         {
                             continue;
                         }
-                    }
-                    else
-                    {
-                        if(ylocalsize > 16)
-                        {
-                            continue;
-                        }
-                    }
-                }
-
-                // Use multiple zblocks if batch size is large enough.
-                // nelements = 32 is an optimal value for the current implementation when
-                // the batch size is large enough.
-                std::vector<size_t> nelements_vector = {n / zlocalsize};
-                if(n / zlocalsize > 64)
-                {
-                    nelements_vector.push_back(32);
-                }
-                for(const size_t& nelements : nelements_vector)
-                {
-                    // Restriction of the current implementation
-                    if(n % nelements != 0)
-                    {
-                        continue;
-                    }
-
-                    // Restriction based on the number of CUs
-                    size_t xgridsize =
-                        xlocalsize * ((c / vectorsize + xlocalsize - 1) / xlocalsize);
-                    size_t ygridsize = ylocalsize * ((in_cstride + ylocalsize - 1) / ylocalsize);
-                    size_t zgridsize = zlocalsize * ((n / nelements + zlocalsize - 1) / zlocalsize);
-                    size_t nWG       = (xgridsize / xlocalsize) * (ygridsize / ylocalsize) *
-                                 (zgridsize / zlocalsize);
-                    if(in_cstride > 64 && nWG < problem.GetMinWorkgroups())
-                    {
-                        continue;
                     }
 
                     // Avoid inserting the default spatial multiple instance twice
@@ -744,7 +683,6 @@ inline void DefaultConfigSpatialMultiple(const miopen::batchnorm::ProblemDescrip
                         continue;
                     }
 
-                    // Check if the instance is applicable and add it
                     if(IsSpatialMultipleApplicable(
                            problem, vectorsize, stash_values, ylocalsize, zlocalsize, nelements))
                     {
@@ -753,32 +691,6 @@ inline void DefaultConfigSpatialMultiple(const miopen::batchnorm::ProblemDescrip
                     }
                 }
             }
-        }
-    }
-    else
-    {
-        // For NCHW we add all the supported vector sizes smaller than the default (if they are
-        // applicable)
-        while(vectorsize_default > 0)
-        {
-            GetSpatialMultipleConfig(
-                problem, vectorsize_default, xlocalsize_default, ylocalsize_default);
-
-            if(IsSpatialMultipleApplicable(problem,
-                                           vectorsize_default,
-                                           stash_values,
-                                           ylocalsize_default,
-                                           zlocalsize_default,
-                                           nelements_default))
-            {
-                valid_kernels.push_back(GetKernelIdFromVariant(2,
-                                                               vectorsize_default,
-                                                               xlocalsize_default,
-                                                               ylocalsize_default,
-                                                               zlocalsize_default,
-                                                               nelements_default));
-            }
-            vectorsize_default >>= 1;
         }
     }
 }
