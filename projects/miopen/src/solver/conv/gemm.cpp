@@ -12,9 +12,13 @@
 #include <miopen/util.hpp>
 #include <miopen/conv/data_invoke_params.hpp>
 #include <miopen/solver/gemm_common.hpp>
+#include <miopen/env.hpp>
 
+#include <array>
 #include <ranges>
 #include <set>
+
+MIOPEN_DECLARE_ENV_VAR_UINT64(MIOPEN_DEBUG_CONV_GEMM_FWD_REST_CHUNK_MAX_BYTES, 536870912)
 
 namespace miopen {
 namespace solver {
@@ -950,6 +954,56 @@ ConvSolution GemmFwd1x1_0_1::GetSolution(const ExecutionContext& context,
 #endif
 }
 
+#if MIOPEN_USE_GEMM
+namespace {
+
+// Output (depth, height, width) extent of one Im2Col + GEMM piece; a 2D problem has depth 1. An
+// NCHW or NCDHW problem whose full Im2Col buffer exceeds the cap runs in pieces that fit it: whole
+// depth slices, rows of one slice, or columns of one row (e.g. Conv1d). Each piece is a contiguous
+// span of every output channel. Every other problem runs in one piece.
+std::array<std::size_t, 3> GemmFwdRestPiece(const ProblemDescription& problem)
+{
+    decltype(auto) conv  = problem.GetConv();
+    decltype(auto) wDesc = problem.GetWeights();
+    decltype(auto) yDesc = problem.GetOut();
+
+    const auto spatial_dim = conv.GetSpatialDimension();
+    const auto y_lens      = yDesc.GetLengths();
+    if(spatial_dim != 2 && spatial_dim != 3)
+        return {1, 1, 1};
+    const bool is_3d = spatial_dim == 3;
+    const auto out_d = is_3d ? y_lens[2] : std::size_t(1);
+    const auto out_h = y_lens[is_3d ? 3 : 2];
+    const auto out_w = y_lens[is_3d ? 4 : 3];
+    if(!problem.IsLayoutDefault() || conv.group_count != 1 || wDesc.GetType() == miopenInt8 ||
+       problem.IsTensorsCasted() || problem.IsFp8() || problem.IsBfp8())
+        return {out_d, out_h, out_w};
+    // Im2d2Col caches the whole input in LDS when a piece fits one 32-wide tile.
+    if(!is_3d && out_w <= 32)
+        return {out_d, out_h, out_w};
+
+    const auto wei_lens   = wDesc.GetLengths();
+    std::size_t col_bytes = wei_lens[1] * wei_lens[2] * wei_lens[3] * GetTypeSize(wDesc.GetType());
+    if(is_3d)
+        col_bytes *= wei_lens[4];
+    const std::size_t row_bytes   = col_bytes * out_w;
+    const std::size_t slice_bytes = row_bytes * out_h;
+    const std::size_t cap         = env::value(MIOPEN_DEBUG_CONV_GEMM_FWD_REST_CHUNK_MAX_BYTES);
+    if(cap == 0 || slice_bytes * out_d <= cap)
+        return {out_d, out_h, out_w};
+    if(slice_bytes <= cap)
+        return {cap / slice_bytes, out_h, out_w};
+    if(row_bytes <= cap)
+        return {1, cap / row_bytes, out_w};
+    const auto cols = cap / col_bytes;
+    if(!is_3d && cols <= 32)
+        return {1, 1, out_w};
+    return {1, 1, std::max<std::size_t>(1, cols)};
+}
+
+} // namespace
+#endif
+
 size_t GemmFwdRest::GetWorkspaceSize(const ExecutionContext& context,
                                      const ProblemDescription& problem) const
 {
@@ -969,16 +1023,20 @@ size_t GemmFwdRest::GetWorkspaceSize(const ExecutionContext& context,
         yDesc.GetLengths() | std::views::drop(2) | std::views::take(spatial_dim);
     const auto wei_c = wDesc.GetLengths()[1];
 
+    // Output positions per piece: the full output unless the problem is split.
+    auto out_piece = std::accumulate(
+        out_spatial.begin(), out_spatial.end(), std::size_t(1), std::multiplies<std::size_t>());
+    if(spatial_dim == 2 || spatial_dim == 3)
+    {
+        const auto [piece_d, piece_h, piece_w] = GemmFwdRestPiece(problem);
+        out_piece                              = piece_d * piece_h * piece_w;
+    }
     const auto workspace_size = wei_c *
                                 std::accumulate(wei_spatial.begin(),
                                                 wei_spatial.end(),
                                                 std::size_t(1),
                                                 std::multiplies<std::size_t>()) *
-                                std::accumulate(out_spatial.begin(),
-                                                out_spatial.end(),
-                                                std::size_t(1),
-                                                std::multiplies<std::size_t>()) *
-                                GetTypeSize(wDesc.GetType()) * conv.group_count;
+                                out_piece * GetTypeSize(wDesc.GetType()) * conv.group_count;
 
     const auto ws_sz = (wDesc.GetType() == miopenInt8 ? 2 * workspace_size : workspace_size);
 
@@ -1198,6 +1256,13 @@ ConvSolution GemmFwdRest::GetSolution(const ExecutionContext& context,
         const auto wei_spatial_size = std::accumulate(
             wei_spatial.begin(), wei_spatial.end(), std::size_t(1), std::multiplies<std::size_t>());
 
+        const bool is_3d                       = spatial_dim == 3;
+        const auto [piece_d, piece_h, piece_w] = (spatial_dim == 2 || is_3d)
+                                                     ? GemmFwdRestPiece(problem)
+                                                     : std::array<std::size_t, 3>{1, 1, 1};
+        const bool split =
+            (spatial_dim == 2 || is_3d) && piece_d * piece_h * piece_w < out_spatial_size;
+
         return [=](const Handle& handle, const AnyInvokeParams& primitive_params) {
             float time_gemm          = 0;
             const auto& conv_params  = primitive_params.CastTo<miopen::conv::DataInvokeParams>();
@@ -1216,6 +1281,87 @@ ConvSolution GemmFwdRest::GetSolution(const ExecutionContext& context,
                              std::to_string(workSpaceSize) + " provided, " +
                              std::to_string(workspace_req) + " required)");
             }
+            if(split)
+            {
+                // Pieces of output depths [d0, d0 + n_d) x rows [h0, h0 + n_h) x columns
+                // [w0, w0 + n_w): Im2Col with the pads shifted by -stride * start (the kernel
+                // bounds-checks against the full input), and a GEMM writing those contiguous
+                // output columns in place (ldc stays the full output size).
+                auto pads               = conv.GetConvPads();
+                const auto& strides     = conv.GetConvStrides();
+                const std::size_t h_dim = is_3d ? 1 : 0;
+                const auto out_d        = is_3d ? out_spatial[0] : std::size_t(1);
+                const auto out_h        = out_spatial[h_dim];
+                const auto out_w        = out_spatial[h_dim + 1];
+                for(std::size_t i = 0; i < in_n; i++)
+                {
+                    const std::size_t out_offset = i * wei_k * out_spatial_size;
+                    const std::size_t in_offset  = i * in_c * in_spatial_size;
+                    for(std::size_t d0 = 0; d0 < out_d; d0 += piece_d)
+                    {
+                        for(std::size_t h0 = 0; h0 < out_h; h0 += piece_h)
+                        {
+                            for(std::size_t w0 = 0; w0 < out_w; w0 += piece_w)
+                            {
+                                const auto n_d       = std::min(piece_d, out_d - d0);
+                                const auto n_h       = std::min(piece_h, out_h - h0);
+                                const auto n_w       = std::min(piece_w, out_w - w0);
+                                const auto piece_out = is_3d
+                                                           ? std::vector<std::size_t>{n_d, n_h, n_w}
+                                                           : std::vector<std::size_t>{n_h, n_w};
+                                if(is_3d)
+                                    pads[0] =
+                                        conv.GetConvPads()[0] - static_cast<int>(strides[0] * d0);
+                                pads[h_dim] = conv.GetConvPads()[h_dim] -
+                                              static_cast<int>(strides[h_dim] * h0);
+                                pads[h_dim + 1] = conv.GetConvPads()[h_dim + 1] -
+                                                  static_cast<int>(strides[h_dim + 1] * w0);
+                                time_gemm += Im2ColGPU(handle,
+                                                       spatial_dim,
+                                                       x,
+                                                       in_offset,
+                                                       in_c,
+                                                       in_spatial,
+                                                       wei_spatial,
+                                                       piece_out,
+                                                       pads,
+                                                       strides,
+                                                       conv.GetConvDilations(),
+                                                       workSpace,
+                                                       xDesc.GetType(),
+                                                       false,
+                                                       1);
+
+                                auto gemm_desc            = tmp_gemm_desc;
+                                gemm_desc.gfx90a_alt_impl = conv_params.gfx90aFp16alt;
+                                gemm_desc.n               = static_cast<int>(n_d * n_h * n_w);
+                                gemm_desc.ldb             = gemm_desc.n;
+                                const auto gemm_status =
+                                    CallGemm(handle,
+                                             gemm_desc,
+                                             w,
+                                             0,
+                                             workSpace,
+                                             0,
+                                             y,
+                                             out_offset + (d0 * out_h + h0) * out_w + w0,
+                                             GemmBackend_t::rocblas);
+                                if(gemm_status != miopenStatusSuccess)
+                                    MIOPEN_THROW("GEMM execution failure");
+                                if(handle.IsProfilingEnabled())
+                                    time_gemm += handle.GetKernelTime();
+                            }
+                        }
+                    }
+                }
+                if(handle.IsProfilingEnabled())
+                {
+                    handle.ResetKernelTime();
+                    handle.AccumKernelTime(time_gemm);
+                }
+                return;
+            }
+
             for(std::size_t i = 0; i < in_n; i++)
             {
                 std::size_t out_offset = i * wei_k * out_spatial_size;

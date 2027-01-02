@@ -245,6 +245,12 @@ For more information, see :doc:`Logging and debugging <../how-to/debug-log>`.
       - | 0: Disable
         | 1: Enable
 
+    * - | ``MIOPEN_DEBUG_CONV_GEMM_FWD_REST_CHUNK_MAX_BYTES``
+        | Largest Im2Col workspace of ``GemmFwdRest`` for 2D and 3D NCHW problems. A larger
+          Im2Col runs in pieces of the output that fit it.
+      - | Size in bytes (default: 536870912, 512 MiB)
+        | 0: Do not split
+
     * - | ``MIOPEN_DEBUG_CONV_WINOGRAD``
         | Controls Winograd convolution algorithm.
       - | 0: Disable
