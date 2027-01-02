@@ -151,16 +151,20 @@ struct heuristic_defaults_t {
   static constexpr double GFX1250_EDGE_STORE_EXTRA_CLK_8B  = 47.6 * 2.4;  // 114.24 clk (47.6 ns)
   static constexpr double GFX1250_EDGE_STORE_EXTRA_CLK_16B = 33.7 * 2.4;  // 80.88 clk (33.7 ns)
   static constexpr double GFX1250_EDGE_STORE_EXTRA_CLK_N   = 38.6 * 2.4;  // 92.64 clk (38.6 ns)
+  /// Store-time factor of a SourceSwap D store of 2 B lanes (SVW1) on an aligned tile.  Calibrated so the kernel
+  /// total moves by the measured paired effect (SS1 SVW1 about +8% over its same-tile SS0 SVW8 twin on NN 8192):
+  /// the store term is about 14% of the tile of the reference kernel, so 1 + 0.08 / 0.14 = 1.6.
+  static constexpr double GFX1250_SS1_NARROW_STORE_FACTOR  = 1.6;
   /// Soft-maximum sharpness of a TDM + LDS-read + WMMA K-loop's memory and math times, L2-resident and
   /// DRAM-streaming (fitted to a K-loop microbenchmark).
   static constexpr double GFX1250_KLOOP_L2_OVERLAP   = 1.93;
   static constexpr double GFX1250_KLOOP_DRAM_OVERLAP = 1.73;
   /// Fixed cost of one K-iteration (two barriers, tensor waits, TDM issue), cycles: intercept of a
   /// K-loop DepthU sweep for 4 waves, which nearly all gfx1250 library kernels use (8 waves
-  /// measured 314 clk).  The microbenchmark intercept alone is 207 clk; the value used is refit:
-  /// 263.4 clk on the 145-size N-sweep (see GFX1250_FIT_* below), then x3 on the ranking of
-  /// measured bf16 TN candidates.
-  static constexpr double GFX1250_KITER_FIXED_CLK = 790.3177460482018;  // 3 x 263.4 clk
+  /// measured 314 clk).  Used at the measured 263.4 clk (the 145-size N-sweep refit, see GFX1250_FIT_*
+  /// below).  The earlier 3 x 263.4 = 790.3 clk over-penalized DepthU=64 kernels relative to measured
+  /// bf16 NN / NT / TN 8192^3 and 16384^3 sweeps.
+  static constexpr double GFX1250_KITER_FIXED_CLK = 263.4;
   /// v_wmma_f32_16x16x32_bf16 issue interval per SIMD with 1, 2 and 4 waves on the SIMD, cycles at the engine
   /// clock (WMMA-rate microbenchmark, independent accumulators).
   static constexpr double GFX1250_WMMA_BF16_CLK = 10.1;  // 1 wave per SIMD; 2 / 4 waves measured 7.5 / 6.05

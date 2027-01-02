@@ -3246,6 +3246,36 @@ TEST_CASE("GEMM: gfx1250 non-SourceSwap D stores and per-round fixed cost", "[ge
                        origami::heuristic_defaults_t::GFX1250_TILE_FIXED_CLK_PER_KIB_OP * op_kib));
 }
 
+TEST_CASE("GEMM: gfx1250 SourceSwap narrow-store factor applies only to SS1 aligned 2 B stores",
+          "[gemm][gfx1250][sourceswap]") {
+  const auto hw = gfx1250_hardware();
+  auto epi      = [&](const origami::problem_t& p, const origami::config_t& c) {
+    origami::gemm::context_t ctx(p, hw, c);
+    return origami::gemm::compute_epilogue_latency(p, hw, c, ctx);
+  };
+
+  auto swap                     = gfx1250_config(256, 256, 64, 3);
+  swap.gwvw_d                   = 1;
+  swap.tensile().source_swap    = true;
+  auto nonswap                  = swap;
+  nonswap.tensile().source_swap = false;
+  auto bare                     = make_config(256, 256, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
+  bare.gwvw_d                   = 1;
+  REQUIRE(!bare.has_tensile_params());
+
+  // Aligned tile with 2 B lanes (bf16, SVW1): SS1 is scaled; SS0 and bare configs are not.
+  const auto aligned = make_problem(8192, 8192, 1);
+  REQUIRE(epi(aligned, swap) ==
+          Approx(epi(aligned, nonswap) * origami::heuristic_defaults_t::GFX1250_SS1_NARROW_STORE_FACTOR));
+  REQUIRE(epi(aligned, bare) == Approx(epi(aligned, nonswap)));
+
+  // Edge tiles (M-edge or N-edge) are not scaled.
+  const auto m_edge = make_problem(128, 256, 1);
+  const auto n_edge = make_problem(256, 128, 1);
+  REQUIRE(epi(m_edge, swap) == Approx(epi(m_edge, nonswap)));
+  REQUIRE(epi(n_edge, swap) == Approx(epi(n_edge, nonswap)));
+}
+
 TEST_CASE("GEMM: AdaptiveGemm widens the edge-tile stores", "[gemm][gfx1250][adaptive]") {
   const auto hw = gfx1250_hardware();
   auto plain    = gfx1250_config(256, 256, 64, 3);
