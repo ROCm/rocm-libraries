@@ -29,6 +29,11 @@
 list(APPEND ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   unit_test_device_level2_bsr.cpp
   unit_test_device_level2_bsrsv.cpp
+  # The wide test launches the kernels in bsrsv_device_large.h directly. The
+  # analysis reuse test calls the bsrsv templates, which stay hidden in
+  # librocsparse and are compiled in by ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES.
+  unit_test_internal_level2_bsrsv_wide.cpp
+  unit_test_internal_level2_bsrsv_analysis_reuse.cpp
   unit_test_device_level2_csrcolor.cpp
   unit_test_device_level2_csrmv.cpp
   unit_test_device_level2_dispatch.cpp

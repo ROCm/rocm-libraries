@@ -111,8 +111,15 @@ rocsparse_status rocsparse::position_t::copy_position_async(const position_t* th
 {
     if(that->m_position != nullptr)
     {
+        // create_position_async keeps a buffer of the same batch count with its
+        // index type, so a pivot of another type must go first.
+        if(this->m_position != nullptr && this->m_position_indextype != that->m_position_indextype)
+        {
+            RETURN_IF_ROCSPARSE_ERROR(this->free_position_async(stream));
+        }
         const size_t J_size = rocsparse::indextype_sizeof(that->m_position_indextype);
-        this->create_position_async(that->m_batch_count, that->m_position_indextype, stream);
+        RETURN_IF_ROCSPARSE_ERROR(
+            this->create_position_async(that->m_batch_count, that->m_position_indextype, stream));
         RETURN_IF_HIP_ERROR(hipMemcpyAsync(this->m_position,
                                            that->m_position,
                                            J_size * this->m_batch_count,

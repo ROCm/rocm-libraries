@@ -134,6 +134,9 @@ public:
     void                   set_bsrsv_info(rocsparse_operation    operation,
                                           rocsparse_fill_mode    fill_mode,
                                           rocsparse::trm_info_t* trm_info);
+    bool                   holds_bsrsv_donor(const rocsparse::trm_info_t* trm) const;
+    // The bsrsv container, or null when there is none. Never creates one.
+    const _rocsparse_bsrsv_info* find_bsrsv_info() const;
 
     rocsparse_bsrsm_info   get_bsrsm_info();
     rocsparse::trm_info_t* get_bsrsm_info(rocsparse_operation operation,

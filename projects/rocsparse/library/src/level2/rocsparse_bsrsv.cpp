@@ -110,6 +110,14 @@ try
     // Logging
     rocsparse::log_trace(handle, "rocsparse_bsrsv_clear", (const void*&)info);
 
+    // A solve queued on the handle stream may still write the zero pivot. Clearing
+    // waits for the device only when it deletes an analysis, and an analysis
+    // borrowed from bsric0, bsrilu0 or bsrsm is not deleted.
+    if(info->find_bsrsv_info() != nullptr)
+    {
+        RETURN_IF_ROCSPARSE_ERROR(info->get_bsrsv_info()->free_zero_pivot_async(handle->stream));
+    }
+
     // Clear bsrsv meta data (this includes lower, upper and their transposed equivalents
 
     info->clear_bsrsv_info();
