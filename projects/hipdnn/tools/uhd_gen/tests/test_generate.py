@@ -239,6 +239,54 @@ def test_moving_the_stage_rewrites_its_own_records_and_leaves_bench_output_alone
     assert (stage / "commands" / "000003.stdout.json").read_text(encoding="utf-8") == ""
 
 
+def test_renaming_the_stage_rides_out_a_transient_windows_lock(monkeypatch, tmp_path):
+    """WinError 5 from a scanner holding a just-written stage file is retried."""
+    from uhd_gen.generate import _rename_stage
+
+    stage = tmp_path / ".uhd-generate-1"
+    stage.mkdir()
+    (stage / "generation_manifest.json").write_text("{}", encoding="utf-8")
+    real_rename = Path.rename
+    attempts = []
+
+    def flaky_rename(self, target):
+        attempts.append(target)
+        if len(attempts) < 3:
+            raise PermissionError(5, "Access is denied")
+        return real_rename(self, target)
+
+    delays = []
+    monkeypatch.setattr(Path, "rename", flaky_rename)
+    monkeypatch.setattr("uhd_gen.generate.time.sleep", delays.append)
+    final = tmp_path / "out"
+    _rename_stage(stage, final)
+    assert (final / "generation_manifest.json").exists()
+    assert not stage.exists()
+    assert delays == [0.001, 0.01]
+
+
+def test_renaming_the_stage_gives_up_on_a_lock_that_outlasts_the_retries(
+    monkeypatch, tmp_path
+):
+    """A persistent PermissionError still fails, leaving the stage preserved."""
+    from uhd_gen.generate import _rename_stage
+
+    stage = tmp_path / ".uhd-generate-1"
+    stage.mkdir()
+    attempts = []
+
+    def locked_rename(self, target):
+        attempts.append(target)
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(Path, "rename", locked_rename)
+    monkeypatch.setattr("uhd_gen.generate.time.sleep", lambda delay: None)
+    with pytest.raises(PermissionError):
+        _rename_stage(stage, tmp_path / "out")
+    assert len(attempts) == 5
+    assert stage.exists()
+
+
 def test_an_engine_that_publishes_no_work_count_gets_no_fabricated_throughput(
     monkeypatch, tmp_path
 ):

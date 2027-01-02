@@ -1963,6 +1963,24 @@ def _drop_slice_warning(report: dict) -> None:
     ]
 
 
+def _rename_stage(stage: Path, output: Path) -> None:
+    """Move the stage into place, riding out a transient Windows lock.
+
+    Windows refuses to rename a directory while a file inside it is open, and
+    the stage's files were written moments before, so a scanner or indexer
+    holding one briefly raises PermissionError (WinError 5) even though
+    nothing is wrong. Retry on the schedule Git for Windows uses for renames;
+    a lock that outlasts the retries is a real failure and raises.
+    """
+    for delay in (0.001, 0.01, 0.02, 0.04):
+        try:
+            stage.rename(output)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    stage.rename(output)
+
+
 def _relocate_stage(stage: Path, output: Path) -> None:
     """Recorded paths must refer to the final output rather than the staging directory."""
     old_root = str(stage)
@@ -2231,7 +2249,7 @@ def _generate_published(
         },
     )
     _relocate_stage(stage, output)
-    stage.rename(output)
+    _rename_stage(stage, output)
     print(f"Generated installable UHD: {output / 'model'}")
     return 0
 
@@ -2704,7 +2722,7 @@ def run_generate(args: argparse.Namespace) -> int:
                     failed_graphs, graph_count, args.max_graph_failures, saved
                 )
             if args.collect_only:
-                stage.rename(output)
+                _rename_stage(stage, output)
                 stage = None
                 print(
                     f"Collected {sum(manifest['row_counts'].values())} measurement(s) of "
@@ -3118,7 +3136,7 @@ def run_generate(args: argparse.Namespace) -> int:
             for model in models
         ]
         _relocate_stage(stage, output)
-        stage.rename(output)
+        _rename_stage(stage, output)
         stage = None
         if not args.no_promote:
             _promote_all(args, published_models, tree, args.arch or arches[0], output)
