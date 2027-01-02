@@ -323,8 +323,8 @@ def make_writer_and_tileinfos(kernel, fp4=False):
     from tensilelite.Common.RegisterPool import allocTmpGpr
 
     ri = rocIsa.getInstance()
-    import shutil
-    asmpath = shutil.which('amdclang++') or '/usr/bin/amdclang++'
+    from toolchain_test_helpers import cxx_compiler
+    asmpath = cxx_compiler()
     # Pick ISA + wavesize from the kernel — rocisa is a process-wide singleton,
     # so re-init each call to override any prior state from other tests.
     isa = tuple(kernel.get("ISA", (9, 5, 0)))
@@ -5612,10 +5612,10 @@ class TestMxfp8BodyPasses:
             _registerSpan(sgpr("LocalWriteBaseAddrB")))
 
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -6523,10 +6523,10 @@ class TestC1ScaleShadowReads:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -6668,10 +6668,10 @@ class TestSpillC0ScaleRefreshesSwap:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        ri.init((9, 5, 0), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+        ri.init((9, 5, 0), cxx_compiler())
         ri.setKernel((9, 5, 0), 64)
 
     @staticmethod
@@ -6746,10 +6746,10 @@ class TestHalfDisjointCell:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7152,10 +7152,10 @@ class TestHalfDisjointHalf:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7502,10 +7502,10 @@ class TestKeepValuBehindLeader:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7643,10 +7643,10 @@ class TestIssueSaluFirst:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7741,10 +7741,10 @@ class TestReadInOpeningBarrierGap:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
@@ -7823,10 +7823,10 @@ class TestHalfDisjointClumping:
 
     @pytest.fixture(autouse=True)
     def _gfx950(self):
-        import shutil
+        from toolchain_test_helpers import cxx_compiler
         from rocisa import rocIsa
         ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+        asm = cxx_compiler()
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 

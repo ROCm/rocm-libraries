@@ -200,6 +200,23 @@ class TestAsmCapsVsCompiler:
             self._asm("v_cvt_f16_fp8 v[0], v[1] byte_sel:2")
         )
 
+    def test_packed_fp8_to_f16_caps(self):
+        asm = self._caps()
+        assert asm["HasCvtPkFP8toF16"] == int(
+            self._asm(
+                "v_cvt_pk_f16_fp8 v0, v2 op_sel:[1,0]\n"
+                "v_cvt_pk_f16_fp8 v1, v2 op_sel:[0,0]\n"
+                "v_cvt_pk_f16_fp8 v3, v3 op_sel:[0]"
+            )
+        )
+        assert asm["HasCvtScalePkFP8toF16"] == int(
+            self._asm(
+                "v_cvt_scalef32_pk_f16_fp8 v0, v2, 0x3f800000 op_sel:[1,0,0,0]\n"
+                "v_cvt_scalef32_pk_f16_fp8 v1, v2, 0x3f800000 op_sel:[0,0,0,0]\n"
+                "v_cvt_scalef32_pk_f16_fp8 v3, v3, 0x3f800000"
+            )
+        )
+
     def test_has_v_maximumminimum_f32(self):
         asm = self._caps()
         assert asm["HasVMaximumMinimumF32"] == int(
@@ -272,6 +289,13 @@ class TestArchCaps:
         assert arch["WmmaArbStallBitOffset"] == 2
         assert arch["HasF32XEmulation"] == 1
         assert arch["F32XEmulationInfSupport"] == 1
+
+    def test_gfx1251_memory_type(self):
+        # gfx1251 has its own ISA tuple and no strict variant; like non-strict
+        # gfx1250 it excludes NC mappings while keeping the VMEM-flag fences.
+        arch = stinkytofu.getHardwareCaps([12, 5, 1])["archCaps"]
+        assert arch["HasInvWbDevFences"] == 1
+        assert arch["MTypeNC"] == 0
 
 
 class TestRegCaps:

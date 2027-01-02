@@ -433,6 +433,8 @@ globalParameters["EmitMainloopTraceMarker"] = False
 
 # Emit the CU-occupancy probe in StreamK hybrid-assignment kernels.
 globalParameters["EmitOccupancyProbe"] = False
+# Build the WmmaHiPrec FlipNegate and DoubleStep libraries that serve FAST_ACCUM 0 (create-library only)
+globalParameters["FastAccumVariants"] = True
 
 globalParameters["RocProfCounter"] = None # No rocprof counter
 
@@ -684,6 +686,7 @@ defaultBenchmarkCommonParameters = [
     {"LDSSegmentInterleave": [0]},
     {"LDSSegmentBRotate": [0]},
     {"MXScaleVgprInterleaveExtraVgpr": [False]},
+    {"LDSSegmentARotate": [0]},
     {"DepthU": [-1]},
     {"NonTemporalE": [0]},
     {"NonTemporalGate": [-1]},
@@ -744,6 +747,7 @@ defaultBenchmarkCommonParameters = [
     {"WorkGroupReduction": [False]},
     {"ConvertAfterDS": [False]},
     {"ForceDisableShadowInit": [False]},
+    {"WmmaHiPrec": [0]},
     {"InitCIterWmma": [-1]},
     {"LDSTrInst": [False]},
     {"WaveSplitK": [ False ]},

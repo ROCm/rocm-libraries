@@ -35,10 +35,6 @@ struct FmhaFwdFp8
 {
 };
 
-struct FmhaFwdBf8
-{
-};
-
 struct FmhaFwdFp8Fp16
 {
 };
@@ -124,22 +120,6 @@ struct FmhaFwdTypeConfig<FmhaFwdFp8>
     using PDataType             = ck_tile::fp8_t; // data type for A matrix of second gemm
     using OaccDataType          = float;          // data type for second gemm accumulation
     using ODataType             = float;
-};
-
-template <>
-struct FmhaFwdTypeConfig<FmhaFwdBf8>
-{
-    using QDataType             = ck_tile::bf8_t;
-    using KDataType             = ck_tile::bf8_t;
-    using VDataType             = ck_tile::bf8_t;
-    using BiasDataType          = ck_tile::bf8_t;
-    using RandValOutputDataType = uint8_t;
-    using LSEDataType           = float; // data type for lse(logsumexp L_j = max_j + log(l_j))
-    using SaccDataType          = float; // data type for first gemm accumulation
-    using SMPLComputeDataType   = float; // data type for reduction, softmax
-    using PDataType             = ck_tile::bf8_t; // data type for A matrix of second gemm
-    using OaccDataType          = float;          // data type for second gemm accumulation
-    using ODataType             = ck_tile::bf8_t;
 };
 
 template <>
@@ -901,7 +881,9 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_c
                                              args.sink_ptr,
                                              args.num_head_q_total,
                                              args.head_start,
-                                             s.stream_id_);
+                                             s.stream_id_,
+                                             args.batch,
+                                             args.max_seqlen_q);
         }
     }();
     if constexpr(FmhaKernel::kStoreMaxLogits)
@@ -927,6 +909,11 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_c
                                           args.max_seqlen_q * (args.nhead_q / args.nhead_k),
                                           args.hdim_v,
                                           false);
+        return ck_tile::make_tuple(kargs, grids);
+    }
+    else if constexpr(FmhaKernel::kSupportsAsmDoubleQ)
+    {
+        dim3 grids = FmhaKernel::GridSize(args.batch, args.max_seqlen_q, kargs);
         return ck_tile::make_tuple(kargs, grids);
     }
     else
@@ -1550,11 +1537,12 @@ template <ck_tile::index_t HDim_,
           bool kPadD_,
           bool kPadDv_,
           bool kUseTrLoad_,
-          bool kSkipMinSeqlenQ_ = false,
-          bool kHasSink_        = false,
-          int kOccupancy_       = -1,
-          bool kStoreMaxLogits_ = false,
-          bool kPackGqa_        = false>
+          bool kSkipMinSeqlenQ_          = false,
+          bool kHasSink_                 = false,
+          int kOccupancy_                = -1,
+          bool kStoreMaxLogits_          = false,
+          bool kPackGqa_                 = false,
+          ck_tile::index_t kHeadCluster_ = 1>
 struct fmha_fwd_traits_
 {
     static constexpr ck_tile::index_t HDim           = HDim_;
@@ -1590,6 +1578,9 @@ struct fmha_fwd_traits_
     static constexpr int kOccupancy = kOccupancy_;
     // Query heads sharing a KV head are packed into the tile's query rows.
     static constexpr bool kPackGqa = kPackGqa_;
+    // Maximum workgroups in one 2D head x Q-tile hardware cluster for K/V TDM multicast
+    // (1: unclustered; 4: active cluster dim3(c_h, c_q, 1) with c_h * c_q in {2, 4}).
+    static constexpr ck_tile::index_t kHeadCluster = kHeadCluster_;
 };
 
 template <ck_tile::index_t HDim_,
@@ -1872,6 +1863,36 @@ struct fmha_fwd_traits
 };
 float fmha_fwd(fmha_fwd_traits, fmha_fwd_args, const ck_tile::stream_config&);
 
+// Single host dispatch wrapper sharing CanUseFmhaFwdAsmDoubleQ and SelectFmhaFwdAsmClusterShape
+// with FmhaFwdKernel::MakeKargsImpl so codegen HC4 selection and cluster-shape packing cannot
+// drift.
+inline bool fmha_fwd_can_use_asm_head_cluster(const fmha_fwd_traits& t,
+                                              const fmha_fwd_args& a,
+                                              const ck_tile::stream_config& s,
+                                              unsigned num_cus,
+                                              bool is_m128n256_asm)
+{
+    return ck_tile::CanUseFmhaFwdAsmHeadCluster(is_m128n256_asm,
+                                                t.is_group_mode,
+                                                t.mask_type != mask_enum::no_mask,
+                                                t.mask_type == mask_enum::mask_top_left,
+                                                t.mask_type == mask_enum::mask_bottom_right,
+                                                a.batch,
+                                                a.nhead_q,
+                                                a.nhead_k,
+                                                a.max_seqlen_q,
+                                                a.seqlen_q,
+                                                a.seqlen_k,
+                                                a.hdim_v,
+                                                a.cu_seqlen_q_ptr != nullptr,
+                                                a.cu_seqlen_k_ptr != nullptr,
+                                                a.seqlen_k_ptr != nullptr,
+                                                a.window_size_left,
+                                                a.window_size_right,
+                                                num_cus,
+                                                ck_tile::GetFmhaFwdMaxClusterSize(s.stream_id_));
+}
+
 inline constexpr ck_tile::index_t fmha_fwd_largest_n_tile_size = 128;
 
 ck_tile::index_t fmha_fwd_block_scale_size_kv(const std::string& data_type,
@@ -1882,7 +1903,8 @@ ck_tile::index_t fmha_fwd_block_scale_size_kv(const std::string& data_type,
 // must not straddle two pages: the rows past the page would be zero-filled instead
 // of read from the next page. It takes no kv_l2p_offset either, so gappy group mode
 // (is_gappy; pass false in batch mode, where the flag has no meaning) is declined.
-// Anything declined falls back to the generic paged pipeline.
+// Anything declined goes to the generic paged pipeline where the head dim has one;
+// otherwise fmha_fwd_pagedkv() returns -1 and the caller has to use split-KV.
 inline bool fmha_fwd_pagedkv_tdm_sched_applicable(ck_tile::index_t page_block_size,
                                                   bool is_gappy,
                                                   ck_tile::index_t kN0)

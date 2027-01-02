@@ -344,6 +344,7 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
                                         effective_sm_count_target(handle, matmul_descr, nullptr),
                                         effective_uniform_summation_order(handle, matmul_descr)};
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
+    problem.fastAccum     = matmul_descr->fast_accum != 0;
     problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
     problem.fused_epilogue      = matmul_descr->fused_epilogue;
@@ -603,6 +604,7 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl(const rocblaslt_handle          
                                         effective_sm_count_target(handle, matmul_descr, nullptr),
                                         effective_uniform_summation_order(handle, matmul_descr)};
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
+    problem.fastAccum     = matmul_descr->fast_accum != 0;
     problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
     problem.fused_epilogue = matmul_descr->fused_epilogue;
@@ -962,6 +964,7 @@ rocblaslt_status
                                         effective_sm_count_target(handle, matmul_descr[i], nullptr),
                                         effective_uniform_summation_order(handle, matmul_descr[i])});
         problems.back().int4EncodingA = matmul_descr[i]->int4_encoding_a_ext;
+        problems.back().fastAccum     = matmul_descr[i]->fast_accum != 0;
         problems.back().deviceScalarAlpha = deviceScalarAlpha;
     }
     return groupedGemmCreate(problems, gemmData, gemmCount);
@@ -988,12 +991,18 @@ rocblaslt_status rocblaslt_matmul(rocblaslt_handle             handle,
                                   hipStream_t                  stream)
 
 {
-    // Check if handle is valid
-    if(handle == nullptr || matmul_descr == nullptr || matA == nullptr || matB == nullptr
-       || matC == nullptr || matD == nullptr)
+    // Only a NULL handle means the library is not initialized; a NULL descriptor is an
+    // invalid value.
+    if(handle == nullptr)
     {
         log_error(__func__, "invalid handle pointer");
         return rocblaslt_status_invalid_handle;
+    }
+    if(matmul_descr == nullptr || matA == nullptr || matB == nullptr || matC == nullptr
+       || matD == nullptr)
+    {
+        log_error(__func__, "invalid descriptor pointer");
+        return rocblaslt_status_invalid_pointer;
     }
 
     if(matA->batch_mode == HIPBLASLT_BATCH_MODE_GROUPED

@@ -72,13 +72,26 @@ void mergeRun(WaitInsertionPlan& plan, const std::vector<StinkyInstruction*>& ru
 void WmmaRunWaitMerge::rewrite(WaitInsertionPlan& plan, const DataflowResult&, Function& func) {
     for (BasicBlock& bb : func) {
         std::vector<StinkyInstruction*> run;
+        bool atBlockStart = true;
         for (IRBase& ir : bb) {
             auto* inst = dyn_cast<StinkyInstruction>(&ir);
             if (inst == nullptr) continue;
+            // PHIs and a leading LABEL are not real instructions: a labeled block
+            // still starts with its WMMA.
+            const uint16_t op = inst->getUnifiedOpcode();
+            if (op == GFX::PHI || op == GFX::LABEL) continue;
             if (isMatrixInstruction(*inst)) {
+                // Keep a WMMA at the very start of a basic block in its own
+                // singleton group so it can issue with its own looser wait
+                // instead of stalling on the strictest wait of the whole run.
+                if (atBlockStart) {
+                    atBlockStart = false;
+                    continue;
+                }
                 run.push_back(inst);
                 continue;
             }
+            atBlockStart = false;
             mergeRun(plan, run);
             run.clear();
         }

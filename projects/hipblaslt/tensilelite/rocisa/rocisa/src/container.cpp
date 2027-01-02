@@ -737,7 +737,9 @@ void init_containers(nb::module_ m)
         .def_rw("holderName", &rocisa::HolderContainer::holderName)
         .def_rw("holderIdx", &rocisa::HolderContainer::holderIdx)
         .def_rw("holderType", &rocisa::HolderContainer::holderType)
+        .def_rw("resolveBase", &rocisa::HolderContainer::resolveBase)
         .def("setRegNum", &rocisa::HolderContainer::setRegNum)
+        .def("setResolveBase", &rocisa::HolderContainer::setResolveBase)
         .def("getCopiedRC", &rocisa::HolderContainer::getCopiedRC)
         .def("splitRegContainer", &rocisa::HolderContainer::splitRegContainer)
         .def("__deepcopy__",
@@ -752,7 +754,8 @@ void init_containers(nb::module_ m)
                                         self.regType,
                                         self.regName,
                                         self.regIdx,
-                                        self.regNum);
+                                        self.regNum,
+                                        self.resolveBase);
              })
         .def("__setstate__",
              [](rocisa::HolderContainer& self,
@@ -761,6 +764,7 @@ void init_containers(nb::module_ m)
                            int,
                            std::string,
                            std::optional<rocisa::RegName>,
+                           int,
                            int,
                            int>          t) {
                  new(&self)
@@ -772,6 +776,7 @@ void init_containers(nb::module_ m)
                  self.regName    = std::get<4>(t);
                  self.regIdx     = std::get<5>(t);
                  self.regNum     = std::get<6>(t);
+                 self.resolveBase = std::get<7>(t);
              });
 
     nb::class_<rocisa::MemTokenData, rocisa::Container>(m_con, "MemTokenData")

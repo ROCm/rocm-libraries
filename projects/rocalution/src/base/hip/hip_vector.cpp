@@ -1821,26 +1821,6 @@ namespace rocalution
     }
 
     template <>
-    void HIPAcceleratorVector<std::complex<float>>::Power(double power)
-    {
-        if(this->size_ > 0)
-        {
-            LOG_INFO("HIPAcceleratorVector::Power(), no pow() for complex float in HIP");
-            FATAL_ERROR(__FILE__, __LINE__);
-        }
-    }
-
-    template <>
-    void HIPAcceleratorVector<std::complex<double>>::Power(double power)
-    {
-        if(this->size_ > 0)
-        {
-            LOG_INFO("HIPAcceleratorVector::Power(), no pow() for complex double in HIP");
-            FATAL_ERROR(__FILE__, __LINE__);
-        }
-    }
-
-    template <>
     void HIPAcceleratorVector<int>::Power(double power)
     {
         if(this->size_ > 0)
@@ -1940,6 +1920,7 @@ namespace rocalution
                     HIPSTREAM(_get_backend_descriptor()->HIP_stream_current)));
 
                 free_hip(&buffer);
+                free_hip(&workspace);
             }
         }
     }
