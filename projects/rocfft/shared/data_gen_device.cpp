@@ -639,8 +639,8 @@ __global__ static void __launch_bounds__(DATA_GEN_THREADS)
                                             const Tint             field_contig_stride,
                                             const size_t           field_contig_dist)
 {
-    auto const i = static_cast<size_t>(threadIdx.x) + blockIdx.x * blockDim.x
-                   + blockIdx.y * gridDim.x * DATA_GEN_THREADS;
+    auto const i = static_cast<size_t>(threadIdx.x) + static_cast<size_t>(blockIdx.x) * blockDim.x
+                   + static_cast<size_t>(blockIdx.y) * gridDim.x * DATA_GEN_THREADS;
     static_assert(sizeof(i) >= sizeof(isize));
     if(i < isize)
     {
@@ -677,8 +677,8 @@ __global__ static void __launch_bounds__(DATA_GEN_THREADS)
                                        const Tint   field_contig_stride,
                                        const size_t field_contig_dist)
 {
-    auto const i = static_cast<size_t>(threadIdx.x) + blockIdx.x * blockDim.x
-                   + blockIdx.y * gridDim.x * DATA_GEN_THREADS;
+    auto const i = static_cast<size_t>(threadIdx.x) + static_cast<size_t>(blockIdx.x) * blockDim.x
+                   + static_cast<size_t>(blockIdx.y) * gridDim.x * DATA_GEN_THREADS;
     static_assert(sizeof(i) >= sizeof(isize));
     if(i < isize)
     {
@@ -714,8 +714,8 @@ __global__ static void __launch_bounds__(DATA_GEN_THREADS)
                                      const Tint   field_contig_stride,
                                      const size_t field_contig_dist)
 {
-    auto const i = static_cast<size_t>(threadIdx.x) + blockIdx.x * blockDim.x
-                   + blockIdx.y * gridDim.x * DATA_GEN_THREADS;
+    auto const i = static_cast<size_t>(threadIdx.x) + static_cast<size_t>(blockIdx.x) * blockDim.x
+                   + static_cast<size_t>(blockIdx.y) * gridDim.x * DATA_GEN_THREADS;
     static_assert(sizeof(i) >= sizeof(isize));
     if(i < isize)
     {
@@ -749,8 +749,8 @@ __global__ static void __launch_bounds__(DATA_GEN_THREADS)
                                      const Treal            inv_scale,
                                      rocfft_complex<Treal>* data)
 {
-    auto const i = static_cast<size_t>(threadIdx.x) + blockIdx.x * blockDim.x
-                   + blockIdx.y * gridDim.x * DATA_GEN_THREADS;
+    auto const i = static_cast<size_t>(threadIdx.x) + static_cast<size_t>(blockIdx.x) * blockDim.x
+                   + static_cast<size_t>(blockIdx.y) * gridDim.x * DATA_GEN_THREADS;
     static_assert(sizeof(i) >= sizeof(isize));
     if(i < isize)
     {
@@ -781,8 +781,8 @@ __global__ static void __launch_bounds__(DATA_GEN_THREADS)
                                 Treal*       real_data,
                                 Treal*       imag_data)
 {
-    auto const i = static_cast<size_t>(threadIdx.x) + blockIdx.x * blockDim.x
-                   + blockIdx.y * gridDim.x * DATA_GEN_THREADS;
+    auto const i = static_cast<size_t>(threadIdx.x) + static_cast<size_t>(blockIdx.x) * blockDim.x
+                   + static_cast<size_t>(blockIdx.y) * gridDim.x * DATA_GEN_THREADS;
     static_assert(sizeof(i) >= sizeof(isize));
     if(i < isize)
     {
@@ -816,8 +816,8 @@ __global__ static void __launch_bounds__(DATA_GEN_THREADS)
                               const Tint   field_contig_stride = {},
                               const size_t field_contig_dist   = 0)
 {
-    auto const i = static_cast<size_t>(threadIdx.x) + blockIdx.x * blockDim.x
-                   + blockIdx.y * gridDim.x * DATA_GEN_THREADS;
+    auto const i = static_cast<size_t>(threadIdx.x) + static_cast<size_t>(blockIdx.x) * blockDim.x
+                   + static_cast<size_t>(blockIdx.y) * gridDim.x * DATA_GEN_THREADS;
     static_assert(sizeof(i) >= sizeof(isize));
     if(i < isize)
     {
@@ -852,9 +852,9 @@ static dim3 generate_data_gridDim(const size_t isize)
     //
     // CUDA also generally allows for effectively unlimited grid X
     // dim, but Y and Z are more limited.
-    auto gridDim_y = std::min<unsigned int>(DATA_GEN_GRID_Y_MAX, numBlocks_setup);
-    auto gridDim_x = DivRoundingUp<unsigned int>(numBlocks_setup, DATA_GEN_GRID_Y_MAX);
-    return {gridDim_x, gridDim_y};
+    auto gridDim_y = std::min<size_t>(DATA_GEN_GRID_Y_MAX, numBlocks_setup);
+    auto gridDim_x = DivRoundingUp<size_t>(numBlocks_setup, DATA_GEN_GRID_Y_MAX);
+    return {static_cast<unsigned int>(gridDim_x), static_cast<unsigned int>(gridDim_y)};
 }
 
 #ifdef USE_HIPRAND

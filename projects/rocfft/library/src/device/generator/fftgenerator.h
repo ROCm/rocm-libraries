@@ -242,18 +242,18 @@ struct FFTComputeOffsets
     Variable     dim, lengths, offset, stride, batch, nbatch, thread, write;
     FFTBuffer    lds, x;
     unsigned int threads_per_block, threads_per_transform;
+    bool         split_grid;
 
     std::shared_ptr<Context> context;
 
-    // transform is blockIdx.x scaled by transforms_per_block, so it
-    // outgrows 32 bits while the grid itself is still legal; remaining
-    // and index_along_d are decomposed from it against lengths.  d only
-    // counts dimensions, so it stays narrow.
-    Variable transform{"transform", "integer_type"};
-    Variable remaining{"remaining", "integer_type"};
+    // transform is block_id scaled by transforms_per_block, so it outgrows
+    // 32 bits while the grid itself is still legal; when split_grid is true
+    // use 64-bit size_t so rounding up past 2^32 - 1 threads cannot wrap even
+    // if integer_type is U32.  d only counts dimensions, so it stays narrow.
+    Variable transform;
+    Variable remaining;
     Variable index_along_d{"index_along_d", "integer_type"};
     Variable d{"d", rtc_kint_type(KIntType::U32)};
-
     FFTComputeOffsets() = delete;
     FFTComputeOffsets(unsigned int             length0,
                       Variable const&          dim,
@@ -268,7 +268,8 @@ struct FFTComputeOffsets
                       FFTBuffer const&         x,
                       unsigned int const       threads_per_block,
                       unsigned int const       threads_per_transform,
-                      std::shared_ptr<Context> context)
+                      std::shared_ptr<Context> context,
+                      bool                     split_grid = false)
         : length0(length0)
         , dim(dim)
         , lengths(lengths)
@@ -282,7 +283,10 @@ struct FFTComputeOffsets
         , x(x)
         , threads_per_block(threads_per_block)
         , threads_per_transform(threads_per_transform)
+        , split_grid(split_grid)
         , context(context)
+        , transform{"transform", split_grid ? "size_t" : "integer_type"}
+        , remaining{"remaining", split_grid ? "size_t" : "integer_type"}
     {
         context->add_local(transform);
         context->add_local(remaining);
@@ -295,7 +299,6 @@ struct FFTComputeOffsets
 
     StatementList lower() const
     {
-        Variable block_id{"blockIdx.x", ""};
         Variable thread_id{"threadIdx.x", ""};
 
         auto offset_lds = std::get<Variable>(lds.offset);
@@ -309,8 +312,20 @@ struct FFTComputeOffsets
         stmts += Assign(offset, 0);
         stmts += Assign(stride_x, stride[0]);
         stmts += Assign(stride_lds, 1);
-        stmts += Assign(transform,
-                        block_id * transforms_per_block + thread_id / threads_per_transform);
+        if(split_grid)
+        {
+            stmts += Assign(
+                transform,
+                Parens{Literal{"static_cast<size_t>(blockIdx.y) * gridDim.x + blockIdx.x"}}
+                        * transforms_per_block
+                    + thread_id / threads_per_transform);
+        }
+        else
+        {
+            stmts += Assign(transform,
+                            Literal{"static_cast<integer_type>(blockIdx.x)"} * transforms_per_block
+                                + thread_id / threads_per_transform);
+        }
         stmts += Assign(remaining, transform);
 
         For offset_for{d, 1, d < dim, 1};
@@ -319,12 +334,11 @@ struct FFTComputeOffsets
         offset_for.body += Assign(offset, offset + index_along_d * stride[d]);
         stmts += offset_for;
 
+        stmts += If(remaining >= nbatch, {Return()});
         stmts += Assign(batch, remaining);
         stmts += Assign(offset, offset + batch * stride[dim]);
         stmts += Assign(write, Literal{"true"});
         stmts += Assign(offset_lds, length0 * (transform % transforms_per_block));
-        stmts += If(batch >= nbatch, {Return()});
-
         return stmts;
     }
 };
@@ -1153,6 +1167,7 @@ struct BluesteinTransform
 
     unsigned int threads_per_block;
     unsigned int threads_per_transform;
+    bool         split_grid;
 
     std::shared_ptr<Context> context;
 
@@ -1189,13 +1204,15 @@ struct BluesteinTransform
                        std::vector<unsigned int> factors,
                        unsigned int              threads_per_block,
                        unsigned int              threads_per_transform,
-                       std::shared_ptr<Context>  context)
+                       std::shared_ptr<Context>  context,
+                       bool                      split_grid = false)
         : length(length)
         , lengthBlue(lengthBlue)
         , direction(direction)
         , factors(factors)
         , threads_per_block(threads_per_block)
         , threads_per_transform(threads_per_transform)
+        , split_grid(split_grid)
         , context(context)
     {
         context->add_argument(buf_temp);
@@ -1237,8 +1254,8 @@ struct BluesteinTransform
                                   X,
                                   threads_per_block,
                                   threads_per_transform,
-                                  context};
-
+                                  context,
+                                  split_grid};
         bluestein += offsets;
 
         // pad X to lengthBlue, store X * a -> A

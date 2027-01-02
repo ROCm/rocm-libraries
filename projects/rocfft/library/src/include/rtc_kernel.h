@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "../../../shared/arithmetic.h"
 #include "../../../shared/hip_object_wrapper.h"
 #include "../../../shared/rocfft_complex.h"
 #include "../device/kernels/callback.h"
@@ -412,6 +413,62 @@ static const char* rtc_cbtype_name(CallbackType cbtype)
     case CallbackType::USER_LOAD_STORE_C2R:
         return "_CBc2r";
     }
+}
+
+// Pack `num_blocks` 1-D thread blocks of `block_size` threads into a 1-D or 2-D
+// launch grid whose dimensions fit within both the 2^32 - 1 work-items-per-dim
+// dispatch limit and `prop.maxGridSize` (when populated).
+//
+// Kernels using a split (`gridDim.y > 1`) grid must derive their linear block/thread
+// index across both X and Y in 64 bits and tolerate excess threads/blocks from
+// rounding up past `num_blocks`.
+static inline dim3 flat_grid_dim_for_blocks(size_t                 num_blocks,
+                                            unsigned int           block_size,
+                                            const hipDeviceProp_t& prop)
+{
+    if(block_size == 0)
+        throw std::runtime_error("block_size must be non-zero");
+    if(num_blocks == 0)
+        return {0, 1, 1};
+
+    constexpr size_t max_items = std::numeric_limits<uint32_t>::max();
+    size_t           max_x     = max_items / block_size;
+    if(prop.maxGridSize[0] > 0)
+        max_x = std::min<size_t>(max_x, static_cast<size_t>(prop.maxGridSize[0]));
+    if(num_blocks <= max_x)
+        return {static_cast<unsigned int>(num_blocks), 1, 1};
+
+    const size_t max_y  = prop.maxGridSize[1] > 0
+                              ? std::min<size_t>(max_items, static_cast<size_t>(prop.maxGridSize[1]))
+                              : max_items;
+    const size_t grid_y = DivRoundingUp<size_t>(num_blocks, max_x);
+    if(grid_y > max_y)
+        throw std::runtime_error("work item count too large to dispatch as a 2D grid");
+    const size_t grid_x = DivRoundingUp<size_t>(num_blocks, grid_y);
+    return {static_cast<unsigned int>(grid_x), static_cast<unsigned int>(grid_y), 1};
+}
+
+static inline dim3
+    flat_grid_dim(size_t work_items, unsigned int block_size, const hipDeviceProp_t& prop)
+{
+    if(block_size == 0)
+        throw std::runtime_error("block_size must be non-zero");
+    return flat_grid_dim_for_blocks(
+        DivRoundingUp<size_t>(work_items, block_size), block_size, prop);
+}
+
+// Thread index for a one-thread-per-element grid laid out by flat_grid_dim.
+//
+// A grid that fits in X alone indexes in integer_type, keeping the index 32-bit
+// for the common case.  Once the grid spills into Y, compute the index in 64-bit
+// size_t so rounding up past 2^32 - 1 threads cannot wrap even if integer_type is U32.
+static inline const char* flat_grid_thread_index(bool splitGrid)
+{
+    if(!splitGrid)
+        return "threadIdx.x + static_cast<integer_type>(blockIdx.x) * blockDim.x";
+
+    return "threadIdx.x + static_cast<size_t>(blockIdx.x) * blockDim.x"
+           " + static_cast<size_t>(blockIdx.y) * gridDim.x * blockDim.x";
 }
 #endif
 
