@@ -68,15 +68,7 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, MinimumOccupancy)
 {
 #if(!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx11__) || defined(__gfx12__) || \
     defined(__gfx117__))
-#if defined(__gfx11__) || defined(__gfx117__)
-    // Split-K (AtomicAdd) is rejected on the host for gfx11, do not compile this variant
-    constexpr bool IsSplitKSupported =
-        CGlobalMemoryDataOperation != InMemoryDataOperationEnum::AtomicAdd;
-#else
-    constexpr bool IsSplitKSupported = true;
-#endif
-    if constexpr(IsSplitKSupported &&
-                 GridwiseGemm::template IsValidInstanceDevice<CGlobalMemoryDataOperation>())
+    if constexpr(GridwiseGemm::template IsValidInstanceDevice<CGlobalMemoryDataOperation>())
     {
         using SelectedEpilogue = get_epilogue_t<EpilogueType::CShuffle, GridwiseGemm>;
 
@@ -1236,14 +1228,19 @@ struct DeviceGroupedConvBwdWeightTwoStage_Wmma_CShuffleV3
             return false;
         }
 
-        if(arg.k_batch_ > 1 && (ck::is_gfx11_supported() || ck::is_gfx117_supported()))
+        // Stage one accumulates split-K partial sums atomically into the AccDataType workspace.
+        if constexpr(std::is_same_v<AccDataType, ck::half_t> ||
+                     std::is_same_v<AccDataType, ck::bhalf_t>)
         {
-            if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+            if(arg.k_batch_ > 1 && (ck::is_gfx11_supported() || ck::is_gfx117_supported()))
             {
-                std::cout << "Unsupported splitK on gfx11." << std::endl;
+                if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+                {
+                    std::cout << "Unsupported splitK on gfx11." << std::endl;
+                }
+                // gfx11/gfx117 do not support *_atomic_pk_add_f16/bf16 instructions
+                return false;
             }
-            // gfx11/gfx117 do not support *_atomic_pk_add_f16/bf16 instructions
-            return false;
         }
 
         // Check this here, it allows to use other instances from factory even
