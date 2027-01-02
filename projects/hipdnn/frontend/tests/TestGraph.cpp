@@ -2324,6 +2324,126 @@ TEST_F(TestGraph, ValidateCoversPeerStatRaggedAux)
         << withoutDataType.get_message();
 }
 
+namespace
+{
+void createBatchnormPeerGraph(Graph& graph,
+                              bool backward,
+                              const std::vector<std::shared_ptr<TensorAttributes>>& peerStats)
+{
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto x = std::make_shared<TensorAttributes>();
+    x->set_dim({2, 8, 4, 4}).set_stride({128, 16, 4, 1}).set_data_type(DataType::FLOAT);
+    const auto scale = std::make_shared<TensorAttributes>();
+    scale->set_dim({1, 8, 1, 1}).set_stride({8, 1, 1, 1}).set_data_type(DataType::FLOAT);
+
+    if(backward)
+    {
+        const auto dy = std::make_shared<TensorAttributes>();
+        dy->set_dim({2, 8, 4, 4}).set_stride({128, 16, 4, 1}).set_data_type(DataType::FLOAT);
+        BatchnormBackwardAttributes attributes;
+        attributes.set_peer_stats(peerStats);
+        graph.batchnorm_backward(dy, x, scale, attributes);
+    }
+    else
+    {
+        const auto bias = std::make_shared<TensorAttributes>();
+        bias->set_dim({1, 8, 1, 1}).set_stride({8, 1, 1, 1}).set_data_type(DataType::FLOAT);
+        const auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
+        BatchnormAttributes attributes;
+        attributes.set_epsilon(epsilon).set_peer_stats(peerStats);
+        graph.batchnorm(x, scale, bias, attributes);
+    }
+}
+}
+
+TEST_F(TestGraph, BatchnormPeerStatsRejectInvalidEntries)
+{
+    const auto valid = std::make_shared<TensorAttributes>();
+    valid->set_name("ValidPeer")
+        .set_data_type(DataType::FLOAT)
+        .set_dim({1, 8, 1, 1})
+        .set_stride({8, 1, 1, 1});
+    const auto noType = std::make_shared<TensorAttributes>();
+    noType->set_dim({1, 8, 1, 1}).set_stride({8, 1, 1, 1});
+    const auto noDims = std::make_shared<TensorAttributes>();
+    noDims->set_data_type(DataType::FLOAT);
+    const auto badRank = std::make_shared<TensorAttributes>();
+    badRank->set_data_type(DataType::FLOAT).set_dim({1, 8, 1, 1}).set_stride({8, 1});
+    const auto negativeStride = std::make_shared<TensorAttributes>();
+    negativeStride->set_data_type(DataType::FLOAT).set_dim({1, 8, 1, 1}).set_stride({8, -1, 1, 1});
+
+    struct Case
+    {
+        std::vector<std::shared_ptr<TensorAttributes>> peers;
+        ErrorCode code;
+        const char* index;
+    };
+    const std::vector<Case> cases = {
+        {{nullptr}, ErrorCode::ATTRIBUTE_NOT_SET, "peer_stats[0]"},
+        {{valid, nullptr}, ErrorCode::ATTRIBUTE_NOT_SET, "peer_stats[1]"},
+        {{noType}, ErrorCode::ATTRIBUTE_NOT_SET, "peer_stats[0]"},
+        {{noDims}, ErrorCode::ATTRIBUTE_NOT_SET, "peer_stats[0]"},
+        {{badRank}, ErrorCode::INVALID_VALUE, "peer_stats[0]"},
+        {{negativeStride}, ErrorCode::INVALID_VALUE, "peer_stats[0]"},
+    };
+
+    for(const bool backward : {false, true})
+    {
+        for(const auto& testCase : cases)
+        {
+            SCOPED_TRACE(backward ? "backward" : "forward");
+            SCOPED_TRACE(testCase.index);
+            Graph graph;
+            createBatchnormPeerGraph(graph, backward, testCase.peers);
+
+            const auto validation = graph.validate();
+            EXPECT_EQ(validation.code, testCase.code) << validation.get_message();
+            EXPECT_NE(validation.get_message().find(testCase.index), std::string::npos)
+                << validation.get_message();
+
+            std::vector<uint8_t> data;
+            const auto serialized = graph.serialize(data);
+            EXPECT_EQ(serialized.code, testCase.code) << serialized.get_message();
+            const auto built = graph.build_operation_graph(_handle);
+            EXPECT_EQ(built.code, testCase.code) << built.get_message();
+        }
+    }
+}
+
+TEST_F(TestGraph, BatchnormPeerStatsAcceptValidEntriesAndAssignUids)
+{
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "forward");
+        Graph withoutPeers;
+        createBatchnormPeerGraph(withoutPeers, backward, {});
+        const auto emptyValidation = withoutPeers.validate();
+        ASSERT_TRUE(emptyValidation.is_good()) << emptyValidation.get_message();
+
+        const auto explicitPeer = std::make_shared<TensorAttributes>();
+        explicitPeer->set_uid(42)
+            .set_data_type(DataType::FLOAT)
+            .set_dim({1, 8, 1, 1})
+            .set_stride({8, 1, 1, 1});
+        const auto assignedPeer = std::make_shared<TensorAttributes>();
+        assignedPeer->set_data_type(DataType::FLOAT).set_dim({1, 8, 1, 1}).set_stride({0, 1, 0, 0});
+        Graph graph;
+        createBatchnormPeerGraph(graph, backward, {explicitPeer, assignedPeer});
+        const auto validation = graph.validate();
+        ASSERT_TRUE(validation.is_good()) << validation.get_message();
+        const auto built = graph.build_operation_graph(_handle);
+        ASSERT_TRUE(built.is_good()) << built.get_message();
+        EXPECT_EQ(explicitPeer->get_uid(), 42);
+        EXPECT_NE(assignedPeer->get_uid(), explicitPeer->get_uid());
+        const auto tensors = graph.getTensorsByUid();
+        EXPECT_EQ(tensors.at(explicitPeer->get_uid()), explicitPeer);
+        EXPECT_EQ(tensors.at(assignedPeer->get_uid()), assignedPeer);
+    }
+}
+
 TEST_F(TestGraph, SetAndGetAttributes)
 {
     Graph graph;

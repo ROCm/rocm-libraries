@@ -224,6 +224,15 @@ protected:
     }
 };
 
+TEST_F(TestDescriptorHelpers, EnsureTensorDescRejectsNull)
+{
+    std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor> tensorDescs;
+    EXPECT_CALL(*_mockBackend, backendCreateDescriptor(_, _)).Times(0);
+    const auto error = createOrFindTensorDesc(tensorDescs, nullptr);
+    EXPECT_EQ(error.code, ErrorCode::ATTRIBUTE_NOT_SET);
+    EXPECT_TRUE(tensorDescs.empty());
+}
+
 TEST_F(TestDescriptorHelpers, EnsureTensorDescCreatesNewDescriptor)
 {
     expectCreateAndDestroyDescriptor();

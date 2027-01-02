@@ -86,6 +86,8 @@ public:
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "BatchnormBackwardNode missing dbias for pre-validation");
 
+        HIPDNN_CHECK_ERROR(detail::validateBatchnormPeerStats(attributes.get_peer_stats()));
+
         // Get tensor references
         const auto dy = attributes.get_dy();
         const auto x = attributes.get_x();
