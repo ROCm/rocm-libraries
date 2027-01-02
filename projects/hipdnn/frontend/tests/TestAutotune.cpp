@@ -705,7 +705,7 @@ TEST(TestAutotune, RankAndSelectWinnerSortsSucceededAndSelectsFastest)
 
     const AutotuneConfig config;
     size_t activePlanIndex = SIZE_MAX;
-    const auto err = autotune::detail::rankAndSelectWinner(results, config, activePlanIndex);
+    const auto err = autotune::detail::rankAndSelectWinner(results, config, 4, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.get_message();
     ASSERT_EQ(results.size(), 4u);
@@ -721,6 +721,48 @@ TEST(TestAutotune, RankAndSelectWinnerSortsSucceededAndSelectsFastest)
     EXPECT_EQ(results[3].engineId, 40);
     EXPECT_EQ(results[3].rank, -1);
 
+    EXPECT_EQ(activePlanIndex, 1u);
+}
+
+TEST(TestAutotune, RankAndSelectWinnerRejectsOutOfBoundsRankingFnIndex)
+{
+    constexpr size_t planCount = 2;
+    for(const auto invalidIndex : {static_cast<int>(planCount), std::numeric_limits<int>::max()})
+    {
+        AutotuneResult result;
+        result.succeeded = true;
+        result.compiledPlanIndex = 0;
+        std::vector<AutotuneResult> results = {result};
+
+        AutotuneConfig config;
+        config.rankingFn = [invalidIndex](std::vector<AutotuneResult>& ranked) {
+            ranked[0].compiledPlanIndex = invalidIndex;
+        };
+        size_t activePlanIndex = 7;
+        const auto err
+            = autotune::detail::rankAndSelectWinner(results, config, planCount, activePlanIndex);
+
+        EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
+        EXPECT_NE(err.get_message().find("rankingFn"), std::string::npos);
+        EXPECT_EQ(activePlanIndex, 7u);
+    }
+}
+
+TEST(TestAutotune, RankAndSelectWinnerAcceptsLastPlanIndexFromRankingFn)
+{
+    constexpr size_t planCount = 2;
+    AutotuneResult result;
+    result.succeeded = true;
+    result.compiledPlanIndex = 0;
+    std::vector<AutotuneResult> results = {result};
+
+    AutotuneConfig config;
+    config.rankingFn = [](std::vector<AutotuneResult>& ranked) { ranked[0].compiledPlanIndex = 1; };
+    size_t activePlanIndex = 7;
+    const auto err
+        = autotune::detail::rankAndSelectWinner(results, config, planCount, activePlanIndex);
+
+    ASSERT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(activePlanIndex, 1u);
 }
 

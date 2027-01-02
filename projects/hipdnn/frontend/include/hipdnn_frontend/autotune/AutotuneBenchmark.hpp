@@ -383,6 +383,7 @@ inline SweepRecordPlan sweepRecordPlanFrom(const std::vector<AutotuneResult>& re
 // if no winner is found.
 inline Error rankAndSelectWinner(std::vector<AutotuneResult>& allResults,
                                  const AutotuneConfig& config,
+                                 size_t planCount,
                                  size_t& activePlanIndex)
 {
     // Separate succeeded and failed results
@@ -454,7 +455,11 @@ inline Error rankAndSelectWinner(std::vector<AutotuneResult>& allResults,
         // Defensive check; a succeeded result implies valid index.
         if(!winner && succeededResults[i].compiledPlanIndex >= 0)
         {
-            activePlanIndex = static_cast<size_t>(succeededResults[i].compiledPlanIndex);
+            if(static_cast<size_t>(succeededResults[i].compiledPlanIndex) >= planCount)
+            {
+                return {ErrorCode::INVALID_VALUE,
+                        "rankingFn selected a compiled plan index outside the plan range."};
+            }
             winner = succeededResults[i];
         }
         allResults.push_back(std::move(succeededResults[i]));
@@ -477,6 +482,8 @@ inline Error rankAndSelectWinner(std::vector<AutotuneResult>& allResults,
     HIPDNN_FE_LOG_INFO("autotune: winner - engine " << winner->engineName << " (ID "
                                                     << winner->engineId
                                                     << "), min=" << winner->minTimeMs << "ms");
+
+    activePlanIndex = static_cast<size_t>(winner->compiledPlanIndex);
 
     return {ErrorCode::OK, ""};
 }
