@@ -152,6 +152,7 @@ LAPACK main functions
     :header: "Function", "single", "double", "single complex", "double complex"
 
     :ref:`rocsolver_trtri <trtri>`, x, x, x, x
+    :ref:`rocsolver_trtrs <trtrs>`, x, x, x, x
     :ref:`rocsolver_getri <getri>`, x, x, x, x
     :ref:`rocsolver_getrs <getrs>`, x, x, x, x
     :ref:`rocsolver_gesv <gesv>`, x, x, x, x

@@ -128,6 +128,7 @@ if(BUILD_CLIENTS_BENCHMARKS OR BUILD_CLIENTS_TESTS)
     common/lapack/testing_gesvdj.cpp
     common/lapack/testing_gesvdx.cpp
     common/lapack/testing_trtri.cpp
+    common/lapack/testing_trtrs.cpp
     common/lapack/testing_getri.cpp
     common/lapack/testing_getri_npvt.cpp
     common/lapack/testing_getri_outofplace.cpp

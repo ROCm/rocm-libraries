@@ -6,6 +6,11 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ## (Unreleased) rocSOLVER 3.40.0
 
 ### Added
+
+* Solution of triangular systems
+    * TRTRS (with batched and strided\_batched versions)
+    * TRTRS_64 (with batched and strided\_batched versions)
+
 ### Changed
 ### Removed
 ### Optimized

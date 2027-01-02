@@ -37,6 +37,7 @@ set(roclapack_test_source
   lapack/posv_gtest.cpp
   lapack/potri_gtest.cpp
   lapack/trtri_gtest.cpp
+  lapack/trtrs_gtest.cpp
   lapack/geblttrs_gtest.cpp
   # least squares solvers
   lapack/gels_gtest.cpp

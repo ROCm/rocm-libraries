@@ -537,7 +537,7 @@ try
          value<char>()->default_value('N'),
             "N = non-unit triangular, U = unit triangular.\n"
             "                           Indicates whether the diagonal elements of a triangular matrix are assumed to be one.\n"
-            "                           Only applicable to trtri.\n"
+            "                           Only applicable to trtri and trtrs.\n"
             "                           ")
 
         // stebz options
