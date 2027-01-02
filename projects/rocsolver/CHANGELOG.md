@@ -11,6 +11,7 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Optimized
 ### Resolved issues
 
+* Fixed memory access faults and wrong results for matrices with more than 2^31 elements (for example in GETRF, GEQLF, ORGQL/UNGQL, GELQF, SYTRF, SYEV, SYGV and GEHRD), caused by 32-bit internal matrix offsets and indices.
 * GECON could return a wrong estimate for n larger than the wavefront size (a race in its LACN2
   iteration)
 * GECON caused a memory access fault for n > 480 when the handle was in device pointer mode (the mode
