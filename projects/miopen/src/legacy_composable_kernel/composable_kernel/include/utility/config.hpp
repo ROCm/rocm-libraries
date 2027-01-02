@@ -22,12 +22,13 @@
 // must enable one and only one GPU target
 #if !(defined(CK_AMD_GPU_GFX803) || defined(CK_AMD_GPU_GFX900) || defined(CK_AMD_GPU_GFX906) ||    \
       defined(CK_AMD_GPU_GFX908) || defined(CK_AMD_GPU_GFX90A) || defined(CK_AMD_GPU_GFX942) ||    \
-      defined(CK_AMD_GPU_GFX950) || defined(CK_AMD_GPU_GFX1030) || defined(CK_AMD_GPU_GFX1031) ||  \
-      defined(CK_AMD_GPU_GFX1036) || defined(CK_AMD_GPU_GFX1100) || defined(CK_AMD_GPU_GFX1101) || \
-      defined(CK_AMD_GPU_GFX1102) || defined(CK_AMD_GPU_GFX1103) || defined(CK_AMD_GPU_GFX1150) || \
-      defined(CK_AMD_GPU_GFX1151) || defined(CK_AMD_GPU_GFX1152) || defined(CK_AMD_GPU_GFX1153) || \
-      defined(CK_AMD_GPU_GFX1170) || defined(CK_AMD_GPU_GFX1171) || defined(CK_AMD_GPU_GFX1200) || \
-      defined(CK_AMD_GPU_GFX1201) || defined(CK_AMD_GPU_GFX125X))
+      defined(CK_AMD_GPU_GFX950) || defined(CK_AMD_GPU_GFX1010) || defined(CK_AMD_GPU_GFX1011) ||  \
+      defined(CK_AMD_GPU_GFX1012) || defined(CK_AMD_GPU_GFX1013) || defined(CK_AMD_GPU_GFX1030) || \
+      defined(CK_AMD_GPU_GFX1031) || defined(CK_AMD_GPU_GFX1036) || defined(CK_AMD_GPU_GFX1100) || \
+      defined(CK_AMD_GPU_GFX1101) || defined(CK_AMD_GPU_GFX1102) || defined(CK_AMD_GPU_GFX1103) || \
+      defined(CK_AMD_GPU_GFX1150) || defined(CK_AMD_GPU_GFX1151) || defined(CK_AMD_GPU_GFX1152) || \
+      defined(CK_AMD_GPU_GFX1153) || defined(CK_AMD_GPU_GFX1170) || defined(CK_AMD_GPU_GFX1171) || \
+      defined(CK_AMD_GPU_GFX1200) || defined(CK_AMD_GPU_GFX1201) || defined(CK_AMD_GPU_GFX125X))
 #error No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
 #endif
 
@@ -44,11 +45,13 @@
     defined(CK_AMD_GPU_GFX942) || defined(CK_AMD_GPU_GFX908) || defined(CK_AMD_GPU_GFX90A) || \
     defined(CK_AMD_GPU_GFX950)
 #define CK_BUFFER_RESOURCE_3RD_DWORD 0x00020000
-#elif defined(CK_AMD_GPU_GFX1030) || defined(CK_AMD_GPU_GFX1031) || defined(CK_AMD_GPU_GFX1036) || \
-    defined(CK_AMD_GPU_GFX1100) || defined(CK_AMD_GPU_GFX1101) || defined(CK_AMD_GPU_GFX1102) ||   \
-    defined(CK_AMD_GPU_GFX1103) || defined(CK_AMD_GPU_GFX1150) || defined(CK_AMD_GPU_GFX1151) ||   \
-    defined(CK_AMD_GPU_GFX1152) || defined(CK_AMD_GPU_GFX1153) || defined(CK_AMD_GPU_GFX1170) ||   \
-    defined(CK_AMD_GPU_GFX1171) || defined(CK_AMD_GPU_GFX1200) || defined(CK_AMD_GPU_GFX1201)
+#elif defined(CK_AMD_GPU_GFX1010) || defined(CK_AMD_GPU_GFX1011) || defined(CK_AMD_GPU_GFX1012) || \
+    defined(CK_AMD_GPU_GFX1013) || defined(CK_AMD_GPU_GFX1030) || defined(CK_AMD_GPU_GFX1031) ||   \
+    defined(CK_AMD_GPU_GFX1036) || defined(CK_AMD_GPU_GFX1100) || defined(CK_AMD_GPU_GFX1101) ||   \
+    defined(CK_AMD_GPU_GFX1102) || defined(CK_AMD_GPU_GFX1103) || defined(CK_AMD_GPU_GFX1150) ||   \
+    defined(CK_AMD_GPU_GFX1151) || defined(CK_AMD_GPU_GFX1152) || defined(CK_AMD_GPU_GFX1153) ||   \
+    defined(CK_AMD_GPU_GFX1170) || defined(CK_AMD_GPU_GFX1171) || defined(CK_AMD_GPU_GFX1200) ||   \
+    defined(CK_AMD_GPU_GFX1201)
 #define CK_BUFFER_RESOURCE_3RD_DWORD 0x31014000
 #elif defined(CK_AMD_GPU_GFX125X)
 // gfx125x: word-3 must be 0 (matches CK ck.hpp); otherwise buffer_load treats
@@ -61,13 +64,16 @@
 // FMA instruction
 #if defined(CK_AMD_GPU_GFX803) || defined(CK_AMD_GPU_GFX900)
 #define CK_USE_AMD_V_MAC_F32
-#elif defined(CK_AMD_GPU_GFX906) || defined(CK_AMD_GPU_GFX908) || defined(CK_AMD_GPU_GFX90a) ||  \
-    defined(CK_AMD_GPU_GFX942) || defined(CK_AMD_GPU_GFX1030) || defined(CK_AMD_GPU_GFX1031) ||  \
-    defined(CK_AMD_GPU_GFX1100) || defined(CK_AMD_GPU_GFX1101) || defined(CK_AMD_GPU_GFX1102) || \
-    defined(CK_AMD_GPU_GFX1103) || defined(CK_AMD_GPU_GFX1150) || defined(CK_AMD_GPU_GFX1151) || \
-    defined(CK_AMD_GPU_GFX1152) || defined(CK_AMD_GPU_GFX1153) || defined(CK_AMD_GPU_GFX1200) || \
-    defined(CK_AMD_GPU_GFX1201) || defined(CK_AMD_GPU_GFX1170) || defined(CK_AMD_GPU_GFX1171) || \
-    defined(CK_AMD_GPU_GFX125X)
+#elif defined(CK_AMD_GPU_GFX1010) || defined(CK_AMD_GPU_GFX1013)
+// no dot2 or dot4
+#define CK_USE_AMD_V_FMAC_F32
+#elif defined(CK_AMD_GPU_GFX1011) || defined(CK_AMD_GPU_GFX1012) || defined(CK_AMD_GPU_GFX906) || \
+    defined(CK_AMD_GPU_GFX908) || defined(CK_AMD_GPU_GFX90a) || defined(CK_AMD_GPU_GFX942) ||     \
+    defined(CK_AMD_GPU_GFX1030) || defined(CK_AMD_GPU_GFX1031) || defined(CK_AMD_GPU_GFX1100) ||  \
+    defined(CK_AMD_GPU_GFX1101) || defined(CK_AMD_GPU_GFX1102) || defined(CK_AMD_GPU_GFX1103) ||  \
+    defined(CK_AMD_GPU_GFX1150) || defined(CK_AMD_GPU_GFX1151) || defined(CK_AMD_GPU_GFX1152) ||  \
+    defined(CK_AMD_GPU_GFX1153) || defined(CK_AMD_GPU_GFX1200) || defined(CK_AMD_GPU_GFX1201) ||  \
+    defined(CK_AMD_GPU_GFX1170) || defined(CK_AMD_GPU_GFX1171) || defined(CK_AMD_GPU_GFX125X)
 #define CK_USE_AMD_V_FMAC_F32
 #define CK_USE_AMD_V_DOT2_F32_F16
 #define CK_USE_AMD_V_DOT4_I32_I8
