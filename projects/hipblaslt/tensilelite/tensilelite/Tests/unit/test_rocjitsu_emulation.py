@@ -225,6 +225,54 @@ def test_hang():
 
 
 @linux_only
+def test_sigterm_while_acquiring_waitpid_lock():
+    # Isolate supervise() because it becomes a subreaper and kills adopted children.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+import runpy
+import signal
+import subprocess
+import sys
+from types import SimpleNamespace
+
+popen = subprocess.Popen
+
+def popen_with_signal(*args, **kwargs):
+    child = popen(*args, **kwargs)
+    lock = child._waitpid_lock
+
+    def acquire(*args):
+        acquired = lock.acquire(*args)
+        if acquired:
+            child._waitpid_lock.acquire = lock.acquire
+            # Deliver SIGTERM before Popen can set up its finally block.
+            signal.raise_signal(signal.SIGTERM)
+        return acquired
+
+    child._waitpid_lock = SimpleNamespace(acquire=acquire, release=lock.release)
+    return child
+
+supervise = runpy.run_path(sys.argv[1])["supervise"]
+subprocess.Popen = popen_with_signal
+result = supervise(
+    [sys.executable, "-c", "import time; time.sleep(60)"], os.environ, timeout=5, grace=0.1
+)
+sys.exit(result["exit_code"])
+""",
+            str(EMULATION / "run_rocjitsu.py"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 128 + signal.SIGTERM, result.stdout + result.stderr
+
+
+@linux_only
 def test_missing_durations_file_is_an_error(tmp_path):
     class Config:
         def getoption(self, name):

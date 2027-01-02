@@ -283,22 +283,31 @@ def supervise(command, env, timeout, grace):
     if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "PR_SET_CHILD_SUBREAPER failed")
 
-    def interrupt(signum, frame):
-        raise InterruptedError(signum)
+    received_signal = None
+
+    def interrupt(signum, _frame):
+        # Raising here can interrupt Popen before it can release its waitpid lock.
+        nonlocal received_signal
+        if received_signal is None:
+            received_signal = signum
 
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, interrupt)
-    timed_out = False
     proc = subprocess.Popen(command, env=env, start_new_session=True)
     try:
-        try:
-            status = proc.wait(timeout=timeout)
-        except (subprocess.TimeoutExpired, InterruptedError) as error:
-            timed_out = isinstance(error, subprocess.TimeoutExpired)
-            status = 124 if timed_out else 128 + error.args[0]
+        deadline = time.monotonic() + timeout
+        while received_signal is None and proc.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(remaining, 0.05))
+
+        status = proc.returncode
+        signum = received_signal
+        timed_out = signum is None and status is None
+        if signum is not None or timed_out:
+            status = 124 if signum is None else 128 + signum
             # Give pytest time to stop its xdist workers before the clients are killed.
-            for signum in (signal.SIGTERM, signal.SIGINT):
-                signal.signal(signum, signal.SIG_IGN)
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGINT)
             try:
@@ -308,8 +317,6 @@ def supervise(command, env, timeout, grace):
                 proc.wait(timeout=10)
     finally:
         # This also handles a successful parent that left children behind.
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(signum, signal.SIG_IGN)
         reap_descendants()
     return dict(
         exit_code=status if status >= 0 else 128 - status,
