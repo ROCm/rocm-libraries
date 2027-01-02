@@ -189,6 +189,8 @@ TEST(Core, ScalarTypes) {
         {ScalarType::BFloat16, "bf16"},
         {ScalarType::Float32, "f32"},
         {ScalarType::Float64, "f64"},
+        {ScalarType::ComplexFloat16, "cf16"},
+        {ScalarType::ComplexBFloat16, "cbf16"},
         {ScalarType::ComplexFloat32, "c64"},
         {ScalarType::ComplexFloat64, "c128"},
     };
@@ -282,6 +284,8 @@ TEST(Core, ScalarDispatchTags) {
         {ScalarType::BFloat16, typeid(uint16_t)},
         {ScalarType::Float32, typeid(float)},
         {ScalarType::Float64, typeid(double)},
+        {ScalarType::ComplexFloat16, typeid(detail::ComplexCode16)},
+        {ScalarType::ComplexBFloat16, typeid(detail::ComplexCode16)},
         {ScalarType::ComplexFloat32, typeid(std::complex<float>)},
         {ScalarType::ComplexFloat64, typeid(std::complex<double>)},
     };

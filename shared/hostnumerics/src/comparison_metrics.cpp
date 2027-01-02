@@ -25,16 +25,17 @@ uint64_t orderedFloatingEncoding(uint64_t raw, uint64_t sign) {
     return (raw & sign) != 0 ? sign - (raw & ~sign) : raw | sign;
 }
 
-template <ScalarType Type>
+// Complex types use the encoding of each component.
+template <ScalarType Type, ScalarType Component = scalarComponentType(Type)>
 uint64_t orderedEncoding(double value) {
-    if constexpr (Type == ScalarType::Float32 || Type == ScalarType::ComplexFloat32) {
+    if constexpr (Component == ScalarType::Float32) {
         return orderedFloatingEncoding(std::bit_cast<uint32_t>(static_cast<float>(value)),
                                        uint64_t{1} << 31);
-    } else if constexpr (Type == ScalarType::Float64 || Type == ScalarType::ComplexFloat64) {
+    } else if constexpr (Component == ScalarType::Float64) {
         return orderedFloatingEncoding(std::bit_cast<uint64_t>(value), uint64_t{1} << 63);
     } else {
-        constexpr auto format = detail::smallFloatFormat<Type>();
-        const auto raw = detail::encodeSmallFloat<Type>(value, false, false);
+        constexpr auto format = detail::smallFloatFormat<Component>();
+        const auto raw = detail::encodeSmallFloat<Component>(value, false, false);
         if constexpr (format.signMask == 0)
             return raw;
         else

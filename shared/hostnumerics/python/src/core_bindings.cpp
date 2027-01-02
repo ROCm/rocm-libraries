@@ -51,6 +51,8 @@ void registerCoreBindings(nb::module_& module) {
         .value("BFloat16", ScalarType::BFloat16)
         .value("Float32", ScalarType::Float32)
         .value("Float64", ScalarType::Float64)
+        .value("ComplexFloat16", ScalarType::ComplexFloat16)
+        .value("ComplexBFloat16", ScalarType::ComplexBFloat16)
         .value("ComplexFloat32", ScalarType::ComplexFloat32)
         .value("ComplexFloat64", ScalarType::ComplexFloat64);
 
@@ -67,6 +69,7 @@ void registerCoreBindings(nb::module_& module) {
         .def("is_packed", &ScalarTypeInfo::isPacked);
 
     module.def("scalar_type_info", &scalarTypeInfo, "type"_a);
+    module.def("scalar_component_type", &scalarComponentType, "type"_a);
 
     nb::enum_<IntegerRounding>(module, "IntegerRounding")
         .value("TowardZero", IntegerRounding::TowardZero)
