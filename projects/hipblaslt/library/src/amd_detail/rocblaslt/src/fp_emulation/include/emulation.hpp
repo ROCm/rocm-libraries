@@ -107,16 +107,17 @@ bool fixedPointEmulationIsEnabled(hipDataType type_a);
  * Uses a Roofline performance model calibrated for the target hardware.
  * workspace_bytes -- caller workspace size; ~size_t{0} (SIZE_MAX) means no
  *   budget constraint (optimal, single-pass performance model).
- * desc carries the per-matmul emulation settings (may be nullptr).         */
-bool fixedPointEmulationPerformanceCheck(const _rocblaslt_handle*      h,
-                                         const _rocblaslt_matmul_desc* desc,
-                                         hipDataType                   type_a,
-                                         hipblasOperation_t            opA,
-                                         hipblasOperation_t            opB,
-                                         int64_t                       m,
-                                         int64_t                       n,
-                                         int64_t                       k,
-                                         size_t                        workspace_bytes);
+ * adp_mantissa_bits -- resolved ADP target precision (descriptor, env var or
+ *   default; see FixedPointEmulationSettings::adp_mantissa_bits).           */
+bool fixedPointEmulationPerformanceCheck(const _rocblaslt_handle* h,
+                                         int                      adp_mantissa_bits,
+                                         hipDataType              type_a,
+                                         hipblasOperation_t       opA,
+                                         hipblasOperation_t       opB,
+                                         int64_t                  m,
+                                         int64_t                  n,
+                                         int64_t                  k,
+                                         size_t                   workspace_bytes);
 
 /* Returns true when HIPBLAS_EMULATION_STRATEGY=eager is set, or when the
  * per-matmul desc requests EAGER strategy.
