@@ -95,6 +95,187 @@ struct BlockwiseGemmXdlops_pipeline_base
                                                       NPerXDL,
                                                       xdlops_gemm.KPerXdlops>;
 
+    // Shared instruction estimates and hint sequences for the V3 and V4 intrawave schedulers.
+    struct IntrawaveSchedule
+    {
+        static constexpr bool IsGfx950 = is_same_v<decltype(get_device_arch()), gfx950_t>;
+
+        // Identify regular LDS tiles and their plane strides.
+        struct LdsLayout
+        {
+            // Does the tile use a regular [K0, Rows, K1] layout with ExtraRows of padding?
+            template <typename Tile, index_t Rows, index_t K1, index_t ExtraRows>
+            static constexpr bool IsRegularLdsTile =
+                ExtraRows >= 0 && // Planes do not overlap
+                is_same_v<Tile,
+                          decltype(make_naive_tensor_descriptor(
+                              make_tuple(Number<KPerBlock / K1>{}, Number<Rows>{}, Number<K1>{}),
+                              make_tuple(Number<(Rows + ExtraRows) * K1>{}, Number<K1>{}, I1)))>;
+
+            // Do both A and B have regular LDS tiles with the requested padding?
+            template <index_t ExtraRows>
+            static constexpr bool ABMatchRegularLdsTile =
+                IsRegularLdsTile<ATileDesc, MPerBlock, A_K1, ExtraRows> && // A: M rows
+                IsRegularLdsTile<BTileDesc, NPerBlock, B_K1, ExtraRows>;   // B: N rows
+
+            // How many rows separate the starts of consecutive K0 planes in [K0, Rows, K1]?
+            // Return zero if we cannot determine a regular stride.
+            template <typename Tile, index_t Rows, index_t K1>
+            static constexpr index_t LdsPlaneStrideInRows()
+            {
+                if constexpr(Tile::GetNumOfDimension() == 3 &&     // [K0, Rows, K1]
+                             Tile{}.GetTransforms().Size() == 1 && // No stacked transforms
+                             KPerBlock / K1 > 1)                   // Second plane exists
+                {
+                    constexpr index_t stride_in_rows =
+                        Tile{}.CalculateOffset(make_multi_index(1, 0, 0)) / K1;
+                    if constexpr(IsRegularLdsTile<Tile, Rows, K1, stride_in_rows - Rows>)
+                        return stride_in_rows;
+                }
+                return 0;
+            }
+
+            static constexpr auto AStrideInRows =
+                LdsPlaneStrideInRows<ATileDesc, MPerBlock, A_K1>();
+            static constexpr auto BStrideInRows =
+                LdsPlaneStrideInRows<BTileDesc, NPerBlock, B_K1>();
+        };
+
+        // For uniform copies, count 16-byte transfers. Wide vectors split and adjacent
+        // narrow LDS accesses can merge. Count A and B separately.
+        static constexpr index_t Num16ByteTransfers(index_t elements)
+        {
+            return math::integer_divide_ceil(elements * sizeof(ADataType), 16);
+        }
+
+        static constexpr index_t NumMfmas = HotLoopInstList::C_MFMA_Inst_Num;
+        static constexpr index_t NumLdsReads =
+            Num16ByteTransfers(HotLoopInstList::A_LDS_Read_Inst_Num * A_K1) +
+            Num16ByteTransfers(HotLoopInstList::B_LDS_Read_Inst_Num * B_K1);
+        static constexpr index_t LdsReadSlots = NumLdsReads / 2;
+        static constexpr bool HasNarrowLdsRead =
+            A_K1 * sizeof(ADataType) < 16 || // A row narrower than b128
+            B_K1 * sizeof(BDataType) < 16;   // B row narrower than b128
+
+        // Per-thread estimates for staging A and B from global memory through VGPRs into LDS.
+        template <typename ABlockTransfer,
+                  typename BBlockTransfer,
+                  typename AGridBuffer,
+                  typename BGridBuffer>
+        struct TransferTraits
+        {
+            // A and B may each be supplied as a single buffer or a tuple of buffers.
+            // Our load count assumes one source per operand. Return zero for multiple
+            // sources so HasUniformWidth rejects them and preserves the stock schedule.
+            template <typename Buffer>
+            struct SourceBytes : Number<sizeof(typename Buffer::type)>
+            {
+            };
+
+            template <typename First, typename... Rest>
+            struct SourceBytes<Tuple<First, Rest...>>
+                : Number<sizeof...(Rest) == 0 ? sizeof(typename First::type) : 0>
+            {
+            };
+
+            static constexpr bool HasUniformWidth =
+                sizeof(ADataType) == sizeof(BDataType) &&               // Same LDS element width
+                SourceBytes<AGridBuffer>::value == sizeof(ADataType) && // A preserves width
+                SourceBytes<BGridBuffer>::value == sizeof(BDataType);   // B preserves width
+
+            // The copy cluster can be smaller than the block. Count per participating thread.
+            static constexpr auto AThreadSlice = ABlockTransfer::thread_slice_lengths;
+            static constexpr auto BThreadSlice = BBlockTransfer::thread_slice_lengths;
+            static constexpr index_t AElementsPerThread =
+                reduce_on_sequence(AThreadSlice, math::multiplies{}, Number<1>{});
+            static constexpr index_t BElementsPerThread =
+                reduce_on_sequence(BThreadSlice, math::multiplies{}, Number<1>{});
+
+            // Split each global load separately, but allow adjacent LDS writes to merge.
+            static constexpr index_t NumLoads(index_t elements, index_t width)
+            {
+                return elements / width * Num16ByteTransfers(width);
+            }
+
+            static constexpr index_t VmemLoads =
+                NumLoads(AElementsPerThread, ABlockTransferSrcScalarPerVector) +
+                NumLoads(BElementsPerThread, BBlockTransferSrcScalarPerVector);
+            static constexpr index_t LdsWrites =
+                Num16ByteTransfers(AElementsPerThread) + Num16ByteTransfers(BElementsPerThread);
+        };
+
+        // Estimate 32-bit words per lane, counting four per 16-byte transfer.
+        template <typename Transfer>
+        static constexpr auto EstimatedVgprCount =
+            MPerBlock * NPerBlock / BlockSize * sizeof(AccDataType) / 4 + // Accumulators
+            4 * 2 * NumLdsReads +    // Assume current and prefetched MFMA operands overlap
+            4 * Transfer::LdsWrites; // Global loads staged for LDS writes
+
+        // Above 256 VGPRs only one wave fits per SIMD on gfx950; above 512 it risks spills.
+        template <typename Transfer>
+        static constexpr bool LowPressure = EstimatedVgprCount<Transfer> <= 256;
+
+        template <typename Transfer>
+        static constexpr bool HighPressureWithinBudget =
+            !LowPressure<Transfer> &&            // Likely one wave per SIMD
+            EstimatedVgprCount<Transfer> <= 512; // Within the register budget
+
+        // Emit (group, count) pairs in order, skipping zero counts. All groups use sync ID 0.
+        template <SchedulerGroup Group, index_t Count, auto... Rest>
+        __device__ static constexpr void EmitSchedGroups()
+        {
+            if constexpr(Count > 0)
+                __builtin_amdgcn_sched_group_barrier(Group, Count, 0);
+            if constexpr(sizeof...(Rest) > 0)
+                EmitSchedGroups<Rest...>();
+        }
+
+        template <typename Transfer, index_t Slots>
+        __device__ static constexpr void ScheduleLdsWriteVmemMfma()
+        {
+            // Separating the write and load increased register pressure in fused convolutions.
+            static_for<0, Slots, 1>{}([](auto i) {
+                // clang-format off
+                EmitSchedGroups<SCHED_GROUP_LDS_WRITE, (i < Transfer::LdsWrites),
+                                SCHED_GROUP_VMEM,      (i < Transfer::VmemLoads),
+                                SCHED_GROUP_MFMA,      1>();
+                // clang-format on
+            });
+        }
+
+        template <typename Transfer, index_t MfmasPerSlot, bool PaceLdsWrites>
+        __device__ static constexpr void ScheduleVmemWithMfmaGaps()
+        {
+            static_for<0, Transfer::VmemLoads, 1>{}([](auto i) {
+                // Space LDS writes with MFMAs while a write remains.
+                constexpr bool emit_lds_write = PaceLdsWrites && i < Transfer::LdsWrites;
+
+                // Only the optional write/MFMA pair precedes the first VMEM load.
+                constexpr index_t mfmas_after_write = emit_lds_write ? 1 : 0;
+                constexpr index_t mfmas_before_write =
+                    i == 0 ? 0 : MfmasPerSlot - mfmas_after_write;
+
+                // clang-format off
+                EmitSchedGroups<SCHED_GROUP_MFMA,      mfmas_before_write,
+                                SCHED_GROUP_LDS_WRITE, emit_lds_write,
+                                SCHED_GROUP_MFMA,      mfmas_after_write,
+                                SCHED_GROUP_VMEM,      1>();
+                // clang-format on
+            });
+        }
+
+        template <index_t ReadsPerSlot, index_t MfmasPerSlot = 1, index_t Slots = LdsReadSlots>
+        __device__ static constexpr void ScheduleLdsReadMfma()
+        {
+            static_for<0, Slots, 1>{}([](auto) {
+                // clang-format off
+                EmitSchedGroups<SCHED_GROUP_LDS_READ, ReadsPerSlot,
+                                SCHED_GROUP_MFMA,     MfmasPerSlot>();
+                // clang-format on
+            });
+        }
+    };
+
 #if defined(__HIP_DEVICE_COMPILE__)
     static_assert(WaveSize != get_warp_size() || (KPerThread % KPack == 0),
                   "Wrong KPack setting; try increasing KPerThread or decreasing KPack");

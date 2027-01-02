@@ -129,6 +129,8 @@ struct BlockwiseGemmXdlops_pipeline_v3<BlockGemmPipelineScheduler::Intrawave,
     using Base::KRepeat;
     using Base::xdlops_gemm;
     using typename Base::HotLoopInstList;
+    using Schedule  = typename Base::IntrawaveSchedule;
+    using LdsLayout = typename Schedule::LdsLayout;
 
     using Base::CalculateCThreadOriginDataIndex;
     using Base::CalculateCThreadOriginDataIndex8D;
@@ -165,9 +167,131 @@ struct BlockwiseGemmXdlops_pipeline_v3<BlockGemmPipelineScheduler::Intrawave,
         return TailNumber::Full;
     }
 
+    // VMEM -> MFMAs -> VMEM, then LDS_READ -> MFMA.
+    // Padding changes which LDS banks the lanes hit. VMEM-gap beat stock across the
+    // 32- and 64-byte row sweeps.
+    // Require one extra row per tile unless both K1 rows exceed 16 bytes.
+    __device__ static constexpr bool FavorsVmemGapLayout()
+    {
+        constexpr bool wide_rows =
+            Base::A_K1 * sizeof(ADataType) > 16 && // A row spans multiple reads
+            Base::B_K1 * sizeof(BDataType) > 16;   // B row spans multiple reads
+
+        return LdsLayout::template ABMatchRegularLdsTile<1> || // Both padded by one
+               (wide_rows &&                                   // Allow other padding
+                LdsLayout::AStrideInRows > 0 &&                // Regular A planes
+                LdsLayout::BStrideInRows > 0);                 // Regular B planes
+    }
+
+    // LDS-write-first was more sensitive to bank conflicts than stock. An odd plane stride
+    // helps spread writes across banks, but we saw regressions when a thread copied multiple
+    // K0 planes. Check each operand's copy slice as well as its stride.
+    template <index_t K1, index_t StrideInRows, index_t Xdl, typename Slice>
+    static constexpr bool FavorsLdsWriteFirstLayout(Slice slice)
+    {
+        if constexpr(Slice::Size() != 3)
+            return false;
+        else
+        {
+            // Empirical limit: mixed-width tiles with a 64-byte K1 row often regressed.
+            constexpr bool favorable_width = K1 * sizeof(ADataType) <= 32;
+
+            // Some 16x16 tiles regressed when read origins differed modulo 256 bytes
+            // (64 banks x 4 bytes). The odd stride required below preserves divisibility by 256.
+            // We observed no alignment requirement for 32x32 MFMAs.
+            constexpr bool same_bank_offset = Base::KPerThread * sizeof(ADataType) % 256 == 0;
+            constexpr bool aligned_reads    = Xdl == 32 || (Xdl == 16 && same_bank_offset);
+
+            return favorable_width &&       // At most two b128 vectors per row
+                   aligned_reads &&         // Favorable read alignment
+                   StrideInRows % 2 == 1 && // Odd stride also excludes unknown layouts
+                   slice.At(0) == 1 &&      // One K0 plane per thread
+                   slice.At(2) == K1;       // Full K1 vector
+        }
+    }
+
+    // LDS_WRITE -> VMEM -> MFMA, then LDS_READ -> MFMA -> MFMA.
+    // Under high register pressure, writing staged values before loading replacements
+    // can shorten live ranges. Pair each load with a write and reserve enough MFMAs
+    // to space the reads that follow once V3 has filled its single LDS buffer.
+    template <typename Transfer>
+    __device__ static constexpr bool FavorsLdsWriteFirst()
+    {
+        // One MFMA per paired copy and two per LDS read slot.
+        constexpr bool has_enough_mfmas =
+            Transfer::VmemLoads + 2 * Schedule::LdsReadSlots <= Schedule::NumMfmas;
+        constexpr bool paired_copies = Transfer::VmemLoads == Transfer::LdsWrites;
+        constexpr bool spare_mfmas   = Schedule::NumMfmas > Schedule::NumLdsReads;
+
+        constexpr bool favorable_a =
+            FavorsLdsWriteFirstLayout<Base::A_K1, LdsLayout::AStrideInRows, MPerXDL>(
+                Transfer::AThreadSlice);
+        constexpr bool favorable_b =
+            FavorsLdsWriteFirstLayout<Base::B_K1, LdsLayout::BStrideInRows, NPerXDL>(
+                Transfer::BThreadSlice);
+
+        return Schedule::template HighPressureWithinBudget<Transfer> && // 256 < P <= 512
+               has_enough_mfmas &&                                      // For copies and reads
+               paired_copies &&                                         // One load per write
+               spare_mfmas &&                                           // More MFMAs than reads
+               favorable_a &&                                           // A layout and slice
+               favorable_b;                                             // B layout and slice
+    }
+
+    template <typename Transfer>
     __device__ static constexpr auto HotLoopScheduler()
     {
 #if !defined(__gfx11__)
+        if constexpr(Schedule::IsGfx950 &&        // Tested architecture
+                     Transfer::HasUniformWidth && // One source per operand, same width
+                     !UseDataCachePrefetch)       // Keep stock for prefetched loads
+        {
+            // Use CK's logical read count before splitting wide vectors for the VMEM-gap rule.
+            constexpr auto logical_reads =
+                HotLoopInstList::A_LDS_Read_Inst_Num + HotLoopInstList::B_LDS_Read_Inst_Num;
+            // The 5/8 factor was tuned empirically on gfx950 to issue VMEM loads early
+            // while leaving MFMAs to overlap with LDS reads.
+            constexpr auto mfma_gap = 5 * Schedule::NumMfmas / (8 * Transfer::VmemLoads);
+            constexpr bool use_vmem_gap =
+                Schedule::NumMfmas >= 4 * logical_reads && // Enough math to space loads
+                mfma_gap > 0;                              // At least one MFMA per gap
+
+            // The math budget selects the schedule. A rejected layout falls back to stock.
+            if constexpr(use_vmem_gap)
+            {
+                if constexpr(FavorsVmemGapLayout())
+                {
+                    // Pacing LDS writes helped when A loads split into multiple VMEM
+                    // instructions, but hurt when only B loads split.
+                    constexpr bool pace_writes =
+                        ABlockTransferSrcScalarPerVector * sizeof(ADataType) > 16;
+
+                    // VMEM -> MFMAs -> VMEM. A paced LDS_WRITE precedes the last MFMA.
+                    Schedule::template ScheduleVmemWithMfmaGaps<Transfer, mfma_gap, pace_writes>();
+
+                    // LDS_READ -> MFMA -> ... for every read if enough MFMAs remain after
+                    // the loads. Otherwise leave the other read in each pair to LLVM.
+                    constexpr bool space_every_read =
+                        Schedule::NumMfmas - mfma_gap * Transfer::VmemLoads >=
+                        Schedule::NumLdsReads;
+                    if constexpr(space_every_read)
+                        Schedule::template ScheduleLdsReadMfma<1, 1, Schedule::NumLdsReads>();
+                    else
+                        Schedule::template ScheduleLdsReadMfma<1>();
+                    return;
+                }
+            }
+            else if constexpr(FavorsLdsWriteFirst<Transfer>())
+            {
+                // Fill the single LDS buffer first: LDS_WRITE -> VMEM -> MFMA -> ...
+                Schedule::template ScheduleLdsWriteVmemMfma<Transfer, Transfer::LdsWrites>();
+
+                // LDS_READ -> MFMA -> MFMA -> ...
+                Schedule::template ScheduleLdsReadMfma<1, 2>();
+                return;
+            }
+        }
+
         // A/B split schedule
         // compiler is likely to use ds_read2 when instruction width smaller than 16bytes
         constexpr auto num_ds_read_inst_a =
@@ -302,6 +426,9 @@ struct BlockwiseGemmXdlops_pipeline_v3<BlockGemmPipelineScheduler::Intrawave,
                         CThreadBuffer& c_thread_buf,
                         index_t num_loop) const
     {
+        using Transfer = typename Schedule::
+            template TransferTraits<ABlockTransfer, BBlockTransfer, AGridBuffer, BGridBuffer>;
+
         __builtin_amdgcn_sched_barrier(0);
         auto a_thread_buf = make_static_buffer<AddressSpaceEnum::Vgpr, ComputeDataTypeBuf>(
             a_thread_desc_.GetElementSpaceSize());
@@ -472,7 +599,7 @@ struct BlockwiseGemmXdlops_pipeline_v3<BlockGemmPipelineScheduler::Intrawave,
                     });
                 });
 
-                HotLoopScheduler();
+                HotLoopScheduler<Transfer>();
                 __builtin_amdgcn_sched_barrier(0);
 
                 i += 1;

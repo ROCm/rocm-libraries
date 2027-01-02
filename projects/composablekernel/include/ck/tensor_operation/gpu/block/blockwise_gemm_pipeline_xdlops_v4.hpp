@@ -126,6 +126,7 @@ struct BlockwiseGemmXdlops_pipeline_v4<BlockGemmPipelineScheduler::Intrawave,
     using Base::KRepeat;
     using Base::xdlops_gemm;
     using typename Base::HotLoopInstList;
+    using Schedule = typename Base::IntrawaveSchedule;
 
     using Base::CalculateCThreadOriginDataIndex;
     using Base::CalculateCThreadOriginDataIndex8D;
@@ -169,8 +170,65 @@ struct BlockwiseGemmXdlops_pipeline_v4<BlockGemmPipelineScheduler::Intrawave,
         }
     }
 
+    // Empirical guards for omitting scheduling groups on gfx950.
+    template <typename Transfer>
+    __device__ static constexpr bool FavorsNoSchedGroups()
+    {
+        // A batched GEMM regressed with two VMEM loads per LDS write.
+        constexpr bool paired_copies = Transfer::VmemLoads == Transfer::LdsWrites;
+
+        // FP8 regressed with as many MFMAs as LDS reads.
+        constexpr bool spare_mfmas = Schedule::NumMfmas > Schedule::NumLdsReads;
+
+        // Unpadded GEMMs regressed with 16-byte reads on both operands.
+        constexpr bool favorable_lds_layout =
+            Schedule::LdsLayout::template ABMatchRegularLdsTile<1> || // Both padded by one
+            (Schedule::HasNarrowLdsRead &&                            // At least one narrow read
+             Schedule::LdsLayout::template ABMatchRegularLdsTile<0>); // Both unpadded
+
+        return paired_copies && spare_mfmas && favorable_lds_layout;
+    }
+
+    template <typename Transfer>
     __device__ static constexpr void HotLoopScheduler()
     {
+        if constexpr(Schedule::IsGfx950 &&      // Tested architecture
+                     Transfer::HasUniformWidth) // One source per operand, same width
+        {
+            // Front-loading requests one MFMA per LDS read pair and one per VMEM load.
+            constexpr bool has_enough_mfmas =
+                Schedule::LdsReadSlots + Transfer::VmemLoads <= Schedule::NumMfmas;
+
+            if constexpr(has_enough_mfmas)
+            {
+                // An LDS write can end a staged value's live range before the next load.
+                // Pair every load with a write. At 2:1 a batched GEMM needed 50 more
+                // VGPRs and lost a wave per SIMD on gfx950; 4:1 regressed.
+                constexpr bool has_favorable_load_ratio =
+                    Transfer::VmemLoads <= Transfer::LdsWrites;
+
+                // Early LDS reads extend operand live ranges, so allow register headroom.
+                if constexpr(Schedule::template LowPressure<Transfer> && has_favorable_load_ratio)
+                {
+                    // Front-load reads: LDS_READ -> LDS_READ -> MFMA -> ...
+                    Schedule::template ScheduleLdsReadMfma<2>();
+
+                    // LDS_WRITE -> VMEM -> MFMA, then VMEM -> MFMA once writes run out.
+                    Schedule::template ScheduleLdsWriteVmemMfma<Transfer, Transfer::VmemLoads>();
+                    __builtin_amdgcn_sched_barrier(0);
+                    return;
+                }
+                else if constexpr(Schedule::template HighPressureWithinBudget<Transfer> &&
+                                  FavorsNoSchedGroups<Transfer>())
+                {
+                    // Let LLVM order instructions within the step to reduce spills.
+                    __builtin_amdgcn_sched_barrier(0);
+                    return;
+                }
+            }
+        }
+
+        // Otherwise keep the stock schedule.
         // TODO: Take data type into consideration as pipe ver 3
         // A-B splited schedule
         constexpr auto num_ds_read_inst_a =
@@ -269,6 +327,9 @@ struct BlockwiseGemmXdlops_pipeline_v4<BlockGemmPipelineScheduler::Intrawave,
                         CThreadBuffer& c_thread_buf,
                         index_t num_loop) const
     {
+        using Transfer = typename Schedule::
+            template TransferTraits<ABlockTransfer, BBlockTransfer, AGridBuffer, BGridBuffer>;
+
         auto a_thread_buf = make_static_buffer<AddressSpaceEnum::Vgpr, ComputeDataTypeBuf>(
             a_thread_desc_.GetElementSpaceSize());
         auto b_thread_buf = make_static_buffer<AddressSpaceEnum::Vgpr, ComputeDataTypeBuf>(
@@ -410,7 +471,7 @@ struct BlockwiseGemmXdlops_pipeline_v4<BlockGemmPipelineScheduler::Intrawave,
                                         c_thread_buf.GetVectorTypeReference(Number<c_offset>{}));
                     });
 
-                    HotLoopScheduler();
+                    HotLoopScheduler<Transfer>();
                 };
 
                 LoopFunc(I1, I1, I0, I0);
@@ -485,7 +546,7 @@ struct BlockwiseGemmXdlops_pipeline_v4<BlockGemmPipelineScheduler::Intrawave,
                                     c_thread_buf.GetVectorTypeReference(Number<c_offset>{}));
                 });
 
-                HotLoopScheduler();
+                HotLoopScheduler<Transfer>();
             };
 
         auto ReadCompFunc = [&](auto lds_read_buf, auto lds_read_reg_buf, auto mfma_reg_buf) {
@@ -548,7 +609,7 @@ struct BlockwiseGemmXdlops_pipeline_v4<BlockGemmPipelineScheduler::Intrawave,
                                 c_thread_buf.GetVectorTypeReference(Number<c_offset>{}));
             });
 
-            HotLoopScheduler();
+            HotLoopScheduler<Transfer>();
         };
 
         auto CompFunc = [&](auto mfma_reg_buf) {
