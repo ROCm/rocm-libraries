@@ -74,10 +74,23 @@ jobs:
       )
     env:
       GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
     steps:
       - name: Re-run failed jobs
         run: |
+          # A summary job only reports on the jobs it depends on, and a rerun keeps
+          # their results, so an attempt in which nothing but summaries failed (for
+          # example a draft pull request that skipped every build and test) fails
+          # the same way again.
+          failed=$(gh api --paginate \
+            "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure") | .name')
+          if ! grep -qv ' Summary$' <<< "${failed}"; then
+            echo "Run ${RUN_ID} attempt ${ATTEMPT}: only summary jobs failed; not re-running."
+            echo "${failed}"
+            exit 0
+          fi
           echo "Run ${RUN_ID} failed on attempt ${ATTEMPT}; re-running failed jobs on fresh runners."
-          gh run rerun "${RUN_ID}" --failed --repo "${{ github.repository }}"
+          gh run rerun "${RUN_ID}" --failed --repo "${REPO}"
